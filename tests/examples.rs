@@ -45,11 +45,17 @@ fn examples_produce_expected_output() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(stdout, expected, "output of {}", path.display());
 
-        // Programs that are meant to panic say so in their name.
-        let should_panic = Path::new(&path).file_stem().unwrap() == "overflow";
+        // Programs that are meant to panic say so in their name, or with a
+        // `# test-panic: message` line naming the error they must stop with.
+        let panic_msg = src.lines().find_map(|l| l.strip_prefix("# test-panic: ")).map(str::trim);
+        let should_panic = Path::new(&path).file_stem().unwrap() == "overflow" || panic_msg.is_some();
         let code = out.status.code();
         if should_panic {
             assert_eq!(code, Some(101), "{} should panic", path.display());
+            if let Some(m) = panic_msg {
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(err.contains(m), "{} should stop with `{m}`, got: {err}", path.display());
+            }
         } else {
             assert_eq!(code, Some(0), "{} failed: {}", path.display(), String::from_utf8_lossy(&out.stderr));
         }

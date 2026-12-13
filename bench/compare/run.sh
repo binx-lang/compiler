@@ -15,7 +15,7 @@ set -u
 cd "${0:A:h}"
 HERE=$PWD
 BINX=$HERE/../../target/release/binx
-langs=(${@:-binx go rust erlang elixir})
+langs=($@); (( $#langs )) || langs=(binx go rust erlang elixir)
 ROUNDS=${ROUNDS:-3}
 ONLY=${ONLY:-}
 mkdir -p bin

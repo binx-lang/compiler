@@ -1,0 +1,33 @@
+# Multiplies two 300x300 integer matrices, five times: list reads in nested loops.
+
+fn matmul(a: List[Int], b: List[Int], n: Int) -> List[Int]
+  var c: List[Int] = []
+  for i in 0..n * n
+    c.push(0)
+  end
+  for i in 0..n
+    for k in 0..n
+      let x = a[i * n + k]
+      for j in 0..n
+        c[i * n + j] = c[i * n + j] + x * b[k * n + j]
+      end
+    end
+  end
+  c
+end
+
+fn main()
+  let n = 300
+  var a: List[Int] = []
+  var b: List[Int] = []
+  for i in 0..n * n
+    a.push(i % 7)
+    b.push(i % 5)
+  end
+  var check = 0
+  for round in 0..5
+    let c = matmul(a, b, n)
+    check = check + c[round * 1000 + 17]
+  end
+  print("check: ", check)
+end

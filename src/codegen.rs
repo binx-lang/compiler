@@ -24,7 +24,7 @@
 //!   [x29 + 0]  saved x29     [x29 + 8]  saved x30 (return address)
 //!   [x29 + 16 + 8*k]  local slot k
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
@@ -37,7 +37,7 @@ enum Hold {
     Mem,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Simple {
     Imm(i64),
     Slot(usize),
@@ -72,6 +72,12 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         loops: Vec::new(),
         unique: Vec::new(),
         len_regs: Vec::new(),
+        positive: HashSet::new(),
+        pos_slots: HashSet::new(),
+        leaf: false,
+        not_leaf: HashSet::new(),
+        invariants: Vec::new(),
+        flags_reg: None,
         depth: 0,
         max_depth: 0,
         json_descs: HashMap::new(),
@@ -174,7 +180,21 @@ struct Gen<'a> {
     unique: Vec<usize>,
     /// Of those, lists whose length is kept in a callee-saved register for
     /// the loop (memory is still updated on every push, so it stays exact).
-    len_regs: Vec<(usize, u8)>,
+    /// Lists whose length (and, if the loop never pushes, items pointer)
+    /// live in registers during the current loops: (slot, len reg, items reg).
+    len_regs: Vec<(usize, u8, Option<u8>)>,
+    /// Variables that are always >= 1 (never a zero divisor).
+    positive: HashSet<String>,
+    pos_slots: HashSet<usize>,
+    /// Inside a loop that calls nothing: x11..x15 can hold values too.
+    leaf: bool,
+    /// Loop-invariant products computed before the loop: operands, value
+    /// register, bit of the overflow flags register.
+    invariants: Vec<(Simple, Simple, u8, u8)>,
+    /// Register with one overflow bit per invariant product, if any.
+    flags_reg: Option<u8>,
+    /// Loop bodies found to call something (keyed by address).
+    not_leaf: HashSet<usize>,
     /// Current / maximum number of 16-byte temporaries pushed in this function.
     depth: usize,
     max_depth: usize,
@@ -294,7 +314,15 @@ impl<'a> Gen<'a> {
         self.emit("cmp sp, x9");
         self.emit(format!("b.lo {slow}"));
         self.place(&back);
-        self.slow_paths.push(format!("{slow}:\n    mov x9, #0\n    bl _bx_morestack\n    b {back}\n"));
+        if self.leaf {
+            // Another process may run meanwhile: keep x11..x15 on the stack.
+            self.max_depth = self.max_depth.max(self.depth + 3);
+            self.slow_paths.push(format!(
+                "{slow}:\n    sub sp, sp, #48\n    stp x11, x12, [sp]\n    stp x13, x14, [sp, #16]\n    str x15, [sp, #32]\n    mov x9, #0\n    bl _bx_morestack\n    ldp x11, x12, [sp]\n    ldp x13, x14, [sp, #16]\n    ldr x15, [sp, #32]\n    add sp, sp, #48\n    b {back}\n"
+            ));
+        } else {
+            self.slow_paths.push(format!("{slow}:\n    mov x9, #0\n    bl _bx_morestack\n    b {back}\n"));
+        }
     }
 
     /// Load any 64-bit constant into `reg`.
@@ -388,18 +416,59 @@ impl<'a> Gen<'a> {
 
     fn new_slot(&mut self, is_ref: bool) -> usize {
         self.slots.push(is_ref);
-        let busy = self.slot_regs | self.temp_regs;
-        let reg = if is_ref { None } else { (19..=26u8).find(|r| busy & (1 << r) == 0) };
+        let reg = if is_ref { None } else { self.free_reg() };
         if let Some(r) = reg {
             self.slot_regs |= 1 << r;
-            self.used_regs |= 1 << r;
+            if r >= 19 {
+                self.used_regs |= 1 << r;
+            }
         }
         self.regs.push(reg);
         self.slots.len() - 1
     }
 
+    /// A register no variable or temporary holds: callee-saved x19..x26,
+    /// or in a loop that calls nothing also x11..x15.
+    fn free_reg(&self) -> Option<u8> {
+        let busy = self.slot_regs | self.temp_regs;
+        // x4..x7 survive a turn (bx_morestack keeps them); x11..x15 are
+        // saved around it.
+        let leaf: &[u8] = if self.leaf { &[11, 12, 13, 14, 15, 4, 5, 6, 7] } else { &[] };
+        (19..=26u8).chain(leaf.iter().copied()).find(|r| busy & (1 << r) == 0)
+    }
+
+    /// Generates a loop. The first try lets it keep values in x11..x15; if
+    /// the code then turns out to call anything (which would overwrite
+    /// them), it is generated again without.
+    fn leaf_loop(&mut self, body: &Block, gen: &mut dyn FnMut(&mut Self)) {
+        let key = body as *const Block as usize;
+        if self.leaf || self.not_leaf.contains(&key) {
+            return gen(self);
+        }
+        let (body_len, slow_len, traps_len, sites_len) =
+            (self.body.len(), self.slow_paths.len(), self.traps.len(), self.call_sites.len());
+        self.leaf = true;
+        gen(self);
+        self.leaf = false;
+        let calls = |t: &str| {
+            t.lines().map(str::trim).any(|l| (l.starts_with("bl ") && l != "bl _bx_morestack") || l.starts_with("blr "))
+        };
+        if !calls(&self.body[body_len..]) && !self.slow_paths[slow_len..].iter().any(|p| calls(p)) {
+            return;
+        }
+        self.body.truncate(body_len);
+        self.slow_paths.truncate(slow_len);
+        self.traps.truncate(traps_len);
+        self.call_sites.truncate(sites_len);
+        self.not_leaf.insert(key);
+        gen(self);
+    }
+
     fn declare(&mut self, name: &str, is_ref: bool) -> usize {
         let slot = self.new_slot(is_ref);
+        if self.positive.contains(name) {
+            self.pos_slots.insert(slot);
+        }
         self.scopes.last_mut().unwrap().insert(name.to_string(), slot);
         slot
     }
@@ -485,13 +554,101 @@ impl<'a> Gen<'a> {
     /// The register holding `e`'s value: its own register if it is a
     /// register variable, else `scratch` (or x0 for a computed value).
     fn operand(&mut self, e: &Expr, scratch: &str) -> String {
+        if let ExprKind::Binary(BinOp::Mul, l, r) = &e.kind {
+            if !self.chk.wrap[e.id] {
+                if let Some(v) = self.hoisted_product(l, r, e.span.start) {
+                    return v;
+                }
+            }
+        }
         match self.simple(e) {
             Some(s) => self.simple_reg(s, scratch),
             None => {
                 self.expr(e, true);
+                // `mov x0, x2` just before: use x2 itself.
+                if let Some(src) = self.last_line().and_then(|l| l.strip_prefix("mov x0, ")).map(str::to_string) {
+                    if matches!(src.as_str(), "x2" | "x3") {
+                        self.drop_last_line();
+                        return src;
+                    }
+                }
                 "x0".to_string()
             }
         }
+    }
+
+    /// The last instruction emitted, if the last line is one (not a label).
+    fn last_line(&self) -> Option<&str> {
+        let body = self.body.strip_suffix('\n')?;
+        let line = &body[body.rfind('\n').map_or(0, |i| i + 1)..];
+        line.strip_prefix("    ")
+    }
+
+    fn drop_last_line(&mut self) {
+        let body = self.body.strip_suffix('\n').unwrap_or(&self.body);
+        let cut = body.rfind('\n').map_or(0, |i| i + 1);
+        self.body.truncate(cut);
+    }
+
+    /// Like `store_slot`, for a statement storing x0 into a variable, after
+    /// which x0 is dead: if the variable lives in a register, the instruction
+    /// that computed x0 writes the register directly instead.
+    fn store_slot_dead(&mut self, slot: usize) {
+        let Some(r) = self.regs[slot] else { return self.store_slot(slot) };
+        let dst = format!("x{r}");
+        let Some(last) = self.last_line().map(str::to_string) else { return self.store_slot(slot) };
+        if let Some(src) = last.strip_prefix("mov x0, ") {
+            self.drop_last_line();
+            if src != dst {
+                self.emit(format!("mov {dst}, {src}"));
+            }
+            return;
+        }
+        const OPS: [&str; 12] = ["add", "sub", "adds", "subs", "msub", "sdiv", "cset", "neg", "ldr", "and", "orr", "eor"];
+        if last.starts_with("b.vs ") {
+            // `adds x0, a, b` + `b.vs trap`: a trap never comes back.
+            let body = self.body.strip_suffix('\n').unwrap();
+            let end_prev = body.rfind('\n').unwrap_or(0);
+            let prev_start = body[..end_prev].rfind('\n').map_or(0, |i| i + 1);
+            let prev = &body[prev_start..end_prev];
+            for op in ["adds", "subs"] {
+                let pat = format!("    {op} x0, ");
+                if prev.starts_with(&pat) {
+                    let new = format!("    {op} {dst}, {}", &prev[pat.len()..]);
+                    self.body.replace_range(prev_start..end_prev, &new);
+                    return;
+                }
+            }
+        } else if let Some((op, rest)) = last.split_once(' ') {
+            if OPS.contains(&op) {
+                if let Some(rest) = rest.strip_prefix("x0, ") {
+                    let rest = rest.to_string();
+                    self.drop_last_line();
+                    self.emit(format!("{op} {dst}, {rest}"));
+                    return;
+                }
+            }
+        }
+        self.store_slot(slot)
+    }
+
+    /// After `place_addr`: the address as a load/store operand, folding a
+    /// final `add x0, base, offset` into the operand itself.
+    fn addr_operand(&mut self) -> String {
+        if let Some(rest) = self.last_line().and_then(|l| l.strip_prefix("add x0, ")).map(str::to_string) {
+            let parts: Vec<&str> = rest.split(", ").collect();
+            let reg = |p: &str| p.starts_with('x') && p[1..].parse::<u8>().is_ok();
+            let ok = match parts.as_slice() {
+                [a, b] => reg(a) && (reg(b) || b.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n % 8 == 0 && n < 4096)),
+                [a, b, "lsl #3"] => reg(a) && reg(b),
+                _ => false,
+            };
+            if ok {
+                self.drop_last_line();
+                return format!("[{rest}]");
+            }
+        }
+        "[x0]".to_string()
     }
 
     fn simple_reg(&mut self, s: Simple, scratch: &str) -> String {
@@ -519,14 +676,85 @@ impl<'a> Gen<'a> {
             ExprKind::Binary(_, l, r) => {
                 matches!(self.ty(l), Type::Int | Type::Bool) && self.call_free(l) && self.call_free(r)
             }
+            // Reading an Int or Bool out of a list variable: a bounds check.
+            ExprKind::Index { base, index } => {
+                matches!(base.kind, ExprKind::Var(_))
+                    && !self.chk.wrap[base.id]
+                    && matches!(self.ty(e), Type::Int | Type::Bool)
+                    && self.call_free(index)
+            }
+            ExprKind::Method { recv, args, .. } => {
+                matches!(self.chk.callees[e.id], Some(Callee::Len))
+                    && matches!((&recv.kind, self.ty(recv)), (ExprKind::Var(_), Type::List(_)))
+                    && args.is_empty()
+            }
             _ => false,
         }
+    }
+
+    /// `place = place op v` with Int arithmetic, where computing the place
+    /// and `v` calls nothing and changes nothing: (op, v).
+    fn compound<'e>(&self, target: &Expr, value: &'e Expr) -> Option<(BinOp, &'e Expr)> {
+        let ExprKind::Binary(op, l, r) = &value.kind else { return None };
+        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) || *self.ty(value) != Type::Int || self.chk.wrap[value.id] {
+            return None;
+        }
+        let p = as_place(target)?;
+        if p.steps.is_empty() || !same_pure(target, l) || !self.call_free(r) {
+            return None;
+        }
+        let pure = p.steps.iter().all(|st| match st {
+            Step::Index { index, .. } => self.call_free(index),
+            Step::Field { .. } => true,
+        });
+        pure.then_some((*op, &**r))
+    }
+
+    /// Can computing the address of this place call anything? (A shared
+    /// list or struct along the way is copied first, which calls.)
+    fn place_call_free(&self, target: &Expr) -> bool {
+        let Some(p) = as_place(target) else { return false };
+        let root = self.lookup(p.root);
+        p.steps.len() == 1
+            && self.unique.contains(&root)
+            && p.steps.iter().all(|st| match st {
+                Step::Index { index, .. } => self.call_free(index),
+                Step::Field { .. } => true,
+            })
     }
 
     /// Keeps x0 while other code runs: in a scratch register if that code makes
     /// no calls, else in a free callee-saved register, else on the stack.
     fn hold(&mut self, crosses_call: bool) -> Hold {
         self.hold_owned(crosses_call, false)
+    }
+
+    /// `hold`, when x0 is not used again: the instruction that computed x0
+    /// writes the holding register directly.
+    fn hold_dead(&mut self, crosses_call: bool) -> Hold {
+        let before = self.body.len();
+        let h = self.hold(crosses_call);
+        let Hold::Reg(r) = h else { return h };
+        let mov = format!("mov x{r}, x0");
+        if self.last_line() != Some(mov.as_str()) {
+            return h;
+        }
+        self.drop_last_line();
+        let Some(prev) = self.last_line().map(str::to_string) else {
+            self.body.truncate(before);
+            self.emit(mov);
+            return h;
+        };
+        let (op, rest) = prev.split_once(' ').unwrap_or((prev.as_str(), ""));
+        let retarget = matches!(op, "add" | "sub" | "ldr" | "mov" | "mul" | "msub" | "sdiv") && rest.starts_with("x0, ");
+        if retarget && self.body.len() == before {
+            let new = format!("{op} x{r}, {}", &rest[4..]);
+            self.drop_last_line();
+            self.emit(new);
+        } else {
+            self.emit(mov);
+        }
+        h
     }
 
     /// `owned_ref`: x0 is a reference this code owns. Those always go on the
@@ -536,16 +764,19 @@ impl<'a> Gen<'a> {
             self.push_owned(true);
             return Hold::Mem;
         }
-        if !crosses_call && self.ctemps < 7 {
+        if !crosses_call && self.ctemps < if self.leaf { 2 } else { 7 } {
             let r = 9 + self.ctemps;
             self.ctemps += 1;
             self.emit(format!("mov x{r}, x0"));
             return Hold::Reg(r);
         }
         let busy = self.slot_regs | self.temp_regs;
-        if let Some(r) = (19..=26u8).find(|r| busy & (1 << r) == 0) {
+        let r = if self.leaf { self.free_reg() } else { (19..=26u8).find(|r| busy & (1 << r) == 0) };
+        if let Some(r) = r {
             self.temp_regs |= 1 << r;
-            self.used_regs |= 1 << r;
+            if r >= 19 {
+                self.used_regs |= 1 << r;
+            }
             self.emit(format!("mov x{r}, x0"));
             return Hold::Reg(r);
         }
@@ -558,7 +789,7 @@ impl<'a> Gen<'a> {
     fn unhold_name(&mut self, h: Hold, scratch: &str) -> String {
         match h {
             Hold::Reg(r) => {
-                if r < 19 {
+                if self.temp_regs & (1 << r) == 0 {
                     self.ctemps -= 1;
                 } else {
                     self.temp_regs &= !(1 << r);
@@ -576,7 +807,7 @@ impl<'a> Gen<'a> {
     fn unhold(&mut self, h: Hold, reg: &str) {
         match h {
             Hold::Reg(r) => {
-                if r < 19 {
+                if self.temp_regs & (1 << r) == 0 {
                     self.ctemps -= 1;
                 } else {
                     self.temp_regs &= !(1 << r);
@@ -604,6 +835,11 @@ impl<'a> Gen<'a> {
                         && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
                     if int_cmp {
                         let (a, b) = self.int_operands(l, r);
+                        if b == "#0" && matches!(op, BinOp::Eq | BinOp::Ne) {
+                            let zero = (*op == BinOp::Eq) == when;
+                            self.emit(format!("{} {a}, {target}", if zero { "cbz" } else { "cbnz" }));
+                            return;
+                        }
                         self.emit(format!("cmp {a}, {b}"));
                         let (yes, no) = match op {
                             BinOp::Eq => ("eq", "ne"),
@@ -690,6 +926,8 @@ impl<'a> Gen<'a> {
         self.depth = 0;
         self.max_depth = 0;
         self.ret_label = self.label("ret");
+        self.positive = positive_names(f);
+        self.pos_slots.clear();
 
         let param_types: Vec<bool> = f.params.iter().map(|p| param_is_ref(&p.ty)).collect();
         for (i, p) in f.params.iter().enumerate() {
@@ -864,11 +1102,14 @@ impl<'a> Gen<'a> {
     }
 
     fn block(&mut self, b: &Block, want: bool) {
+        let saved = self.slot_regs;
         self.scopes.push(HashMap::new());
         for (i, s) in b.iter().enumerate() {
             self.stmt(s, want && i + 1 == b.len());
         }
         self.scopes.pop();
+        // Variables of the block are gone: their registers are free again.
+        self.slot_regs = saved;
     }
 
     // ------------------------------------------------------------ statements
@@ -880,27 +1121,66 @@ impl<'a> Gen<'a> {
                 // Declared after evaluating, so `let x = x + 1` reads the outer `x`.
                 let r = self.val_ref(value);
                 let slot = self.declare(name, r);
-                self.store_slot(slot);
+                self.store_slot_dead(slot);
             }
             StmtKind::Assign { target, value } if as_place(target).is_some_and(|p| p.steps.is_empty()) => {
                 // Plain `x = value`: the slot releases the old value itself.
                 let root = self.lookup(as_place(target).unwrap().root);
                 self.expr(value, true);
-                self.store_slot(root);
+                self.store_slot_dead(root);
             }
             StmtKind::Assign { target, value } if !is_ref(self.ty(target)) && self.simple(value).is_some() => {
                 // `xs[i] = 0`, `p.x = n`: no stack traffic, nothing to release.
                 let sv = self.simple(value).unwrap();
                 let byte = self.place_addr(target);
+                let at = self.addr_operand();
                 if let Simple::Imm(0) = sv {
-                    self.emit(if byte { "strb wzr, [x0]" } else { "str xzr, [x0]" });
+                    self.emit(if byte { format!("strb wzr, {at}") } else { format!("str xzr, {at}") });
                 } else {
                     let r = self.simple_reg(sv, "x2");
                     if byte {
-                        self.emit(format!("strb w{}, [x0]", &r[1..]));
+                        self.emit(format!("strb w{}, {at}", &r[1..]));
                     } else {
-                        self.emit(format!("str {r}, [x0]"));
+                        self.emit(format!("str {r}, {at}"));
                     }
+                }
+            }
+            StmtKind::Assign { target, value } if !is_ref(self.ty(target)) && self.compound(target, value).is_some() => {
+                // `xs[i] = xs[i] + v`: find the cell once, then read,
+                // compute and write it.
+                let (op, rhs) = self.compound(target, value).unwrap();
+                let byte = self.place_addr(target);
+                let ha = self.hold_dead(false);
+                let addr = match ha {
+                    Hold::Reg(r) => format!("x{r}"),
+                    Hold::Mem => {
+                        self.emit("ldr x1, [sp]");
+                        "x1".to_string()
+                    }
+                };
+                self.emit(if byte { format!("ldrb w0, [{addr}]") } else { format!("ldr x0, [{addr}]") });
+                let hv = self.hold_dead(false);
+                let b = match self.simple(rhs) {
+                    Some(Simple::Imm(v)) if (0..=4095).contains(&v) => format!("#{v}"),
+                    _ => self.operand(rhs, "x1"),
+                };
+                let a = self.unhold_name(hv, "x17");
+                self.int_arith(op, a, b, rhs, value.span.start);
+                let addr = self.unhold_name(ha, "x1");
+                self.emit(if byte { format!("strb w0, [{addr}]") } else { format!("str x0, [{addr}]") });
+            }
+            StmtKind::Assign { target, value } if !is_ref(self.ty(target)) => {
+                // An Int or Bool into a list item or field: value first,
+                // kept in a register while the cell is found.
+                self.expr(value, true);
+                let h = self.hold(!self.place_call_free(target));
+                let byte = self.place_addr(target);
+                let at = self.addr_operand();
+                let v = self.unhold_name(h, "x2");
+                if byte {
+                    self.emit(format!("strb w{}, {at}", &v[1..]));
+                } else {
+                    self.emit(format!("str {v}, {at}"));
                 }
             }
             StmtKind::Assign { target, value } => {
@@ -920,27 +1200,9 @@ impl<'a> Gen<'a> {
                     self.call("bx_release");
                 }
             }
-            StmtKind::While { cond, body } => {
-                // The test is at the bottom: one branch per turn, not two.
-                let top = self.label("while");
-                let cont = self.label("wnext");
-                let test = self.label("wtest");
-                let done = self.label("wend");
-                let mark = self.hoist_unique(Some(cond), body);
-                self.emit(format!("b {test}"));
-                self.place(&top);
-                self.loops.push((cont.clone(), done.clone()));
-                self.block(body, false);
-                self.loops.pop();
-                self.place(&cont);
-                self.reductions();
-                self.place(&test);
-                self.branch(cond, &top, true);
-                self.place(&done);
-                self.end_hoist(mark);
-            }
+            StmtKind::While { cond, body } => self.leaf_loop(body, &mut |g| g.while_loop(cond, body)),
             StmtKind::Spawn(call) => self.spawn(call),
-            StmtKind::For { var, iter, body, .. } => self.for_loop(var, iter, body),
+            StmtKind::For { var, iter, body, .. } => self.leaf_loop(body, &mut |g| g.for_loop(var, iter, body)),
             StmtKind::Break => {
                 let l = self.loops.last().expect("checked").1.clone();
                 self.emit(format!("b {l}"));
@@ -956,15 +1218,37 @@ impl<'a> Gen<'a> {
                 let l = self.ret_label.clone();
                 self.emit(format!("b {l}"));
             }
-            StmtKind::Expr(e) => {
-                if matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. }) {
-                    self.expr(e, keep);
-                } else {
-                    self.expr(e, true);
-                    if !keep && self.val_ref(e) && *self.ty(e) != Type::Never {
-                        self.call("bx_release");
-                    }
-                }
+            StmtKind::Expr(e) => self.expr_stmt(e, keep),
+        }
+    }
+
+    fn while_loop(&mut self, cond: &Expr, body: &Block) {
+                // The test is at the bottom: one branch per turn, not two.
+                let top = self.label("while");
+                let cont = self.label("wnext");
+                let test = self.label("wtest");
+                let done = self.label("wend");
+                let mark = self.hoist_unique(Some(cond), body, None);
+                self.emit(format!("b {test}"));
+                self.place(&top);
+                self.loops.push((cont.clone(), done.clone()));
+                self.block(body, false);
+                self.loops.pop();
+                self.place(&cont);
+                self.reductions();
+                self.place(&test);
+                self.branch(cond, &top, true);
+                self.place(&done);
+                self.end_hoist(mark);
+    }
+
+    fn expr_stmt(&mut self, e: &Expr, keep: bool) {
+        if matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. }) {
+            self.expr(e, keep);
+        } else {
+            self.expr(e, true);
+            if !keep && self.val_ref(e) && *self.ty(e) != Type::Never {
+                self.call("bx_release");
             }
         }
     }
@@ -973,18 +1257,31 @@ impl<'a> Gen<'a> {
         let top = self.label("for");
         let cont = self.label("fnext");
         let done = self.label("fend");
+        let saved_regs = self.slot_regs;
         self.scopes.push(HashMap::new());
         match iter {
             ForIter::Range(a, b) => {
-                self.expr(a, true);
-                self.push();
-                self.expr(b, true);
-                let end = self.new_slot(false);
-                self.store_slot(end);
-                self.pop("x0");
+                // `0..n` with `n` a variable the loop never sets: compare
+                // with `n` itself instead of a copy.
+                let fixed_end = match &b.kind {
+                    ExprKind::Var(n) if self.simple(b).is_some() && !assigns(body, n) && n != var => Some(self.lookup(n)),
+                    _ => None,
+                };
+                let end = if let Some(end) = fixed_end {
+                    self.expr(a, true);
+                    end
+                } else {
+                    self.expr(a, true);
+                    self.push();
+                    self.expr(b, true);
+                    let end = self.new_slot(false);
+                    self.store_slot(end);
+                    self.pop("x0");
+                    end
+                };
                 let i = self.declare(var, false);
-                self.store_slot(i);
-                let mark = self.hoist_unique(None, body);
+                self.store_slot_dead(i);
+                let mark = self.hoist_unique(None, body, Some(var));
                 // The test is at the bottom: one branch per turn, not two.
                 let test = self.label("ftest");
                 self.emit(format!("b {test}"));
@@ -1046,14 +1343,39 @@ impl<'a> Gen<'a> {
                 let idx = self.new_slot(false);
                 self.slot_op("str", "xzr", idx);
                 let x = self.declare(var, item_ref);
+                // The loop holds its own reference to the list, which nothing
+                // can change: its length and items can stay in registers.
+                let cache = match (self.grab_reg(), self.grab_reg()) {
+                    (Some(n), Some(d)) => Some((n, d)),
+                    (a, b) => {
+                        for r in [a, b].into_iter().flatten() {
+                            self.temp_regs &= !(1 << r);
+                        }
+                        None
+                    }
+                };
+                if let Some((n, d)) = cache {
+                    self.slot_op("ldr", "x1", l);
+                    self.emit(format!("ldr x{n}, [x1, #16]"));
+                    self.emit(format!("ldr x{d}, [x1, #32]"));
+                }
                 self.place(&top);
-                self.load_slot(idx);
-                self.slot_op("ldr", "x1", l);
-                self.emit("ldr x2, [x1, #16]");
-                self.emit("cmp x0, x2");
-                self.emit(format!("b.ge {done}"));
-                self.emit("ldr x1, [x1, #32]");
-                self.emit(load_item("x0", "x1", "x0", **item == Type::Bool));
+                let ir = self.simple_reg(Simple::Slot(idx), "x0");
+                match cache {
+                    Some((n, d)) => {
+                        self.emit(format!("cmp {ir}, x{n}"));
+                        self.emit(format!("b.ge {done}"));
+                        self.emit(load_item("x0", &format!("x{d}"), &ir, **item == Type::Bool));
+                    }
+                    None => {
+                        self.slot_op("ldr", "x1", l);
+                        self.emit("ldr x2, [x1, #16]");
+                        self.emit(format!("cmp {ir}, x2"));
+                        self.emit(format!("b.ge {done}"));
+                        self.emit("ldr x1, [x1, #32]");
+                        self.emit(load_item("x0", "x1", &ir, **item == Type::Bool));
+                    }
+                }
                 if item_ref {
                     self.call("bx_retain");
                 }
@@ -1062,16 +1384,22 @@ impl<'a> Gen<'a> {
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
-                self.load_slot(idx);
-                self.emit("add x0, x0, #1");
-                self.slot_op("str", "x0", idx);
+                let ir = self.simple_reg(Simple::Slot(idx), "x0");
+                self.emit(format!("add {ir}, {ir}, #1"));
+                if ir == "x0" {
+                    self.slot_op("str", "x0", idx);
+                }
                 self.reductions();
                 self.emit(format!("b {top}"));
                 self.place(&done);
+                if let Some((n, d)) = cache {
+                    self.temp_regs &= !((1 << n) | (1 << d));
+                }
                 self.clear_slot(l);
             }
         }
         self.scopes.pop();
+        self.slot_regs = saved_regs;
     }
 
     /// Leaves in x0 the address of the cell a place refers to, making every
@@ -1081,13 +1409,34 @@ impl<'a> Gen<'a> {
         let place = as_place(target).expect("checked place");
         let root = self.lookup(place.root);
         let pre_unique = !place.steps.is_empty() && self.unique.contains(&root);
-        if pre_unique {
-            self.load_slot(root);
-        } else {
-            self.slot_addr(root);
-        }
+        let cached = self.len_regs.iter().find(|(s, _, _)| *s == root).and_then(|(_, l, d)| d.map(|d| (*l, d)));
         let mut byte = false;
-        for (k, step) in place.steps.iter().enumerate() {
+        let mut first = 0;
+        match (&place.steps.first(), cached) {
+            (Some(Step::Index { id, index }), Some((l, d))) if pre_unique => {
+                // The loop keeps this (unshared) list's length and items in registers.
+                byte = self.chk.types[*id] == Type::Bool;
+                let idx = match self.simple(index) {
+                    Some(si) => self.simple_reg(si, "x0"),
+                    None => {
+                        self.expr(index, true);
+                        "x0".to_string()
+                    }
+                };
+                let t = self.trap(Trap::Bounds, index.span.start);
+                self.emit(format!("cmp {idx}, x{l}"));
+                self.emit(format!("b.hs {t}"));
+                if byte {
+                    self.emit(format!("add x0, x{d}, {idx}"));
+                } else {
+                    self.emit(format!("add x0, x{d}, {idx}, lsl #3"));
+                }
+                first = 1;
+            }
+            _ if pre_unique => self.load_slot(root),
+            _ => self.slot_addr(root),
+        }
+        for (k, step) in place.steps.iter().enumerate().skip(first) {
             if !(k == 0 && pre_unique) {
                 self.make_unique_at();
             }
@@ -1155,11 +1504,42 @@ impl<'a> Gen<'a> {
     /// replaces, make its value unshared once here; inside the loop nothing
     /// can share it again, so the writes skip their copy-on-write check.
     /// Returns the mark to truncate `unique` back to after the loop.
-    fn hoist_unique(&mut self, cond: Option<&Expr>, body: &Block) -> (usize, usize) {
-        let mark = self.unique.len();
-        let mut names: Vec<(String, bool)> = Vec::new();
+    fn hoist_unique(&mut self, cond: Option<&Expr>, body: &Block, loop_var: Option<&str>) -> (usize, usize, usize) {
+        let mark = (self.unique.len(), self.len_regs.len(), self.invariants.len());
+        self.hoist_products(cond, body, loop_var);
+        let mut names: Vec<(String, u8)> = Vec::new();
         written_roots(body, &mut names);
-        for (name, is_list) in names {
+        // Lists the loop only reads (`xs[i]`, `xs.len()`): their length and
+        // items can't change during it, so both stay in registers.
+        let mut reads: Vec<String> = Vec::new();
+        if let Some(c) = cond {
+            read_lists(self.chk, c, &mut reads);
+        }
+        read_lists_block(self.chk, body, &mut reads);
+        for name in reads {
+            if names.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(&name)).copied() else { continue };
+            if !self.slots[slot] || self.len_reg_of(slot).is_some() {
+                continue;
+            }
+            let safe = cond.is_none_or(|c| only_in_place_expr(self.chk, &name, c)) && only_in_place_block(self.chk, &name, body);
+            if !safe {
+                continue;
+            }
+            let Some(l) = self.grab_reg() else { break };
+            let Some(d) = self.grab_reg() else {
+                self.temp_regs &= !(1 << l);
+                break;
+            };
+            self.load_slot(slot);
+            self.emit(format!("ldr x{l}, [x0, #16]"));
+            self.emit(format!("ldr x{d}, [x0, #32]"));
+            self.len_regs.push((slot, l, Some(d)));
+        }
+        for (name, flags) in names {
+            let is_list = flags & 1 != 0;
             let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(&name)).copied() else { continue };
             if !self.slots[slot] || self.unique.contains(&slot) {
                 continue;
@@ -1171,27 +1551,139 @@ impl<'a> Gen<'a> {
             self.slot_addr(slot);
             self.make_unique_at();
             self.unique.push(slot);
-            let busy = self.slot_regs | self.temp_regs;
-            if let Some(r) = (19..=26u8).find(|r| busy & (1 << r) == 0).filter(|_| is_list) {
-                self.temp_regs |= 1 << r;
-                self.used_regs |= 1 << r;
+            if !is_list || self.len_reg_of(slot).is_some() {
+                continue;
+            }
+            if let Some(r) = self.grab_reg() {
                 self.emit(format!("ldr x{r}, [x0, #16]"));
-                self.len_regs.push((slot, r));
+                // Only a push can move the items: without one, keep them too.
+                let d = if flags & 2 == 0 { self.grab_reg() } else { None };
+                if let Some(d) = d {
+                    self.emit(format!("ldr x{d}, [x0, #32]"));
+                }
+                self.len_regs.push((slot, r, d));
             }
         }
-        (mark, self.len_regs.len())
+        mark
+    }
+
+    /// Products of values the loop never changes (`i * n` inside a loop over
+    /// `j`) are computed once before it. They can't trap there: an overflow
+    /// only sets a bit, and the place in the loop that uses the product
+    /// traps if its bit is set, exactly when the plain code would have.
+    fn hoist_products(&mut self, cond: Option<&Expr>, body: &Block, loop_var: Option<&str>) {
+        let found = std::cell::RefCell::new(Vec::new());
+        if let Some(c) = cond {
+            collect_products(c, &found);
+        }
+        for_each_expr(body, &mut |e| collect_products(e, &found));
+        for (l, r) in found.into_inner() {
+            if self.invariants.len() >= 32 {
+                break;
+            }
+            let fixed = |g: &Self, leaf: &Leaf| match leaf {
+                Leaf::Int(v) => Some(Simple::Imm(*v)),
+                Leaf::Var(n) => {
+                    let ok = Some(n.as_str()) != loop_var
+                        && g.scopes.iter().any(|s| s.contains_key(n))
+                        && !assigns(body, n)
+                        && !declares(body, n);
+                    let slot = ok.then(|| g.lookup(n))?;
+                    (!g.slots[slot]).then_some(Simple::Slot(slot))
+                }
+            };
+            if matches!((&l, &r), (Leaf::Int(_), Leaf::Int(_))) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (fixed(self, &l), fixed(self, &r)) else { continue };
+            if self.invariants.iter().any(|(x, y, _, _)| *x == a && *y == b) {
+                continue;
+            }
+            let flags = match self.flags_reg {
+                Some(f) => f,
+                None => {
+                    let Some(f) = self.grab_reg() else { break };
+                    self.emit(format!("mov x{f}, #0"));
+                    self.flags_reg = Some(f);
+                    f
+                }
+            };
+            let Some(v) = self.grab_reg() else { break };
+            let bit = self.invariants.len() as u8;
+            let ra = self.simple_reg(a, "x1");
+            let rb = match b {
+                Simple::Imm(k) => {
+                    self.load_imm("x2", k);
+                    "x2".to_string()
+                }
+                _ => self.simple_reg(b, "x2"),
+            };
+            let ra = if ra.starts_with('#') { unreachable!() } else { ra };
+            self.emit(format!("mul x{v}, {ra}, {rb}"));
+            self.emit(format!("smulh x3, {ra}, {rb}"));
+            self.emit(format!("cmp x3, x{v}, asr #63"));
+            self.emit("cset x3, ne");
+            // Set (or clear) this product's bit: the loop may run again.
+            self.emit(format!("bfi x{flags}, x3, #{bit}, #1"));
+            self.invariants.push((a, b, v, bit));
+        }
+    }
+
+    /// If `l * r` was computed before the loop: checks its overflow bit
+    /// (trapping at `at`) and names the register with the product.
+    fn hoisted_product(&mut self, l: &Expr, r: &Expr, at: usize) -> Option<String> {
+        if self.invariants.is_empty() {
+            return None;
+        }
+        let (a, b) = (self.simple(l)?, self.simple(r)?);
+        let &(_, _, v, bit) = self.invariants.iter().find(|(x, y, _, _)| *x == a && *y == b)?;
+        let f = self.flags_reg.expect("invariants have a flags register");
+        let t = self.trap(Trap::Overflow, at);
+        self.emit(format!("tbnz x{f}, #{bit}, {t}"));
+        Some(format!("x{v}"))
+    }
+
+    /// A free callee-saved register for a temporary value, if any.
+    fn grab_reg(&mut self) -> Option<u8> {
+        let r = self.free_reg()?;
+        self.temp_regs |= 1 << r;
+        if r >= 19 {
+            self.used_regs |= 1 << r;
+        }
+        Some(r)
     }
 
     /// After the loop `hoist_unique` prepared.
-    fn end_hoist(&mut self, mark: (usize, usize)) {
-        self.unique.truncate(mark.0);
-        for (_, r) in self.len_regs.drain(mark.1..) {
+    fn end_hoist(&mut self, mark: (usize, usize, usize)) {
+        for (_, _, r, _) in self.invariants.drain(mark.2..) {
             self.temp_regs &= !(1 << r);
+        }
+        if self.invariants.is_empty() {
+            if let Some(f) = self.flags_reg.take() {
+                self.temp_regs &= !(1 << f);
+            }
+        }
+        self.unique.truncate(mark.0);
+        for (_, r, d) in self.len_regs.drain(mark.1..) {
+            self.temp_regs &= !(1 << r);
+            if let Some(d) = d {
+                self.temp_regs &= !(1 << d);
+            }
         }
     }
 
     fn len_reg_of(&self, slot: usize) -> Option<u8> {
-        self.len_regs.iter().find(|(s, _)| *s == slot).map(|(_, r)| *r)
+        self.len_regs.iter().find(|(s, _, _)| *s == slot).map(|(_, r, _)| *r)
+    }
+
+    /// The registers holding list variable `e`'s length and items, if any.
+    fn items_regs_expr(&self, e: &Expr) -> Option<(u8, u8)> {
+        let ExprKind::Var(n) = &e.kind else { return None };
+        if self.len_regs.is_empty() {
+            return None;
+        }
+        let slot = self.lookup(n);
+        self.len_regs.iter().find(|(s, _, _)| *s == slot).and_then(|(_, r, d)| d.map(|d| (*r, d)))
     }
 
     /// The length register of list variable `e`, if it has one now.
@@ -1505,6 +1997,24 @@ impl<'a> Gen<'a> {
                 }
                 self.drop_base(owned);
             }
+            ExprKind::Index { base, index } if !self.chk.wrap[base.id] && self.items_regs_expr(base).is_some() => {
+                // A list whose length and items a loop keeps in registers.
+                let (l, d) = self.items_regs_expr(base).unwrap();
+                let idx = match self.simple(index) {
+                    Some(si) => self.simple_reg(si, "x0"),
+                    None => {
+                        self.expr(index, true);
+                        "x0".to_string()
+                    }
+                };
+                let t = self.trap(Trap::Bounds, index.span.start);
+                self.emit(format!("cmp {idx}, x{l}"));
+                self.emit(format!("b.hs {t}"));
+                self.emit(load_item("x0", &format!("x{d}"), &idx, *self.ty(e) == Type::Bool));
+                if is_ref(self.ty(e)) {
+                    self.call("bx_retain");
+                }
+            }
             ExprKind::Index { base, index } if !self.chk.wrap[base.id] && matches!(base.kind, ExprKind::Var(_)) => {
                 // A list variable: borrow it in a register, no stack traffic.
                 let item_ref = is_ref(self.ty(e));
@@ -1772,6 +2282,7 @@ impl<'a> Gen<'a> {
         let end = self.label("mend");
         for arm in arms {
             let next = self.label("arm");
+            let saved_regs = self.slot_regs;
             self.scopes.push(HashMap::new());
             match &arm.pat {
                 Pattern::Wildcard => {}
@@ -1816,6 +2327,7 @@ impl<'a> Gen<'a> {
             }
             self.block(&arm.body, want);
             self.scopes.pop();
+            self.slot_regs = saved_regs;
             self.emit(format!("b {end}"));
             self.place(&next);
         }
@@ -1863,14 +2375,34 @@ impl<'a> Gen<'a> {
             return;
         }
 
-        let (a, mut b) = self.int_operands(l, r);
+        if op == BinOp::Mul {
+            if let Some(v) = self.hoisted_product(l, r, e.span.start) {
+                self.emit(format!("mov x0, {v}"));
+                return;
+            }
+        }
+        let (a, b) = self.int_operands(l, r);
+        self.int_arith(op, a, b, r, e.span.start);
+    }
+
+    /// x0 = `a op b` for Ints, with its checks; `r` is the right operand.
+    fn int_arith(&mut self, op: BinOp, a: String, mut b: String, r: &Expr, at: usize) {
+        // A divisor known to be >= 1 can't be zero or -1.
+        let positive = match &r.kind {
+            ExprKind::Int(v) => *v >= 1,
+            ExprKind::Var(n) => self.pos_slots.contains(&self.lookup(n)),
+            _ => false,
+        };
         if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Rem) && b.starts_with('#') {
             // These take registers only.
             self.load_imm("x1", b[1..].parse().unwrap());
             b = "x1".to_string();
         }
 
-        let at = e.span.start;
+        // Scratch registers that are neither operand (an operand may be
+        // passed in x2 or x3 straight from the code that computed it).
+        let mut free = ["x2", "x3", "x17"].into_iter().filter(|r| *r != a && *r != b);
+        let (p, h) = (free.next().unwrap(), free.next().unwrap());
         match op {
             BinOp::Add | BinOp::Sub => {
                 let t = self.trap(Trap::Overflow, at);
@@ -1879,28 +2411,32 @@ impl<'a> Gen<'a> {
             }
             BinOp::Mul => {
                 let t = self.trap(Trap::Overflow, at);
-                self.emit(format!("mul x2, {a}, {b}"));
-                self.emit(format!("smulh x3, {a}, {b}"));
-                self.emit("cmp x3, x2, asr #63");
+                self.emit(format!("mul {p}, {a}, {b}"));
+                self.emit(format!("smulh {h}, {a}, {b}"));
+                self.emit(format!("cmp {h}, {p}, asr #63"));
                 self.emit(format!("b.ne {t}"));
-                self.emit("mov x0, x2");
+                self.emit(format!("mov x0, {p}"));
             }
             BinOp::Div | BinOp::Rem => {
-                let z = self.trap(Trap::DivZero, at);
-                self.emit(format!("cbz {b}, {z}"));
+                if !positive {
+                    let z = self.trap(Trap::DivZero, at);
+                    self.emit(format!("cbz {b}, {z}"));
+                }
                 if op == BinOp::Div {
-                    // Int.MIN / -1 does not fit in an Int.
-                    let ok = self.label("divok");
-                    let t = self.trap(Trap::Overflow, at);
-                    self.emit(format!("cmn {b}, #1"));
-                    self.emit(format!("b.ne {ok}"));
-                    self.emit(format!("negs x2, {a}"));
-                    self.emit(format!("b.vs {t}"));
-                    self.place(&ok);
+                    if !positive {
+                        // Int.MIN / -1 does not fit in an Int.
+                        let ok = self.label("divok");
+                        let t = self.trap(Trap::Overflow, at);
+                        self.emit(format!("cmn {b}, #1"));
+                        self.emit(format!("b.ne {ok}"));
+                        self.emit(format!("negs {p}, {a}"));
+                        self.emit(format!("b.vs {t}"));
+                        self.place(&ok);
+                    }
                     self.emit(format!("sdiv x0, {a}, {b}"));
                 } else {
-                    self.emit(format!("sdiv x2, {a}, {b}"));
-                    self.emit(format!("msub x0, x2, {b}, {a}"));
+                    self.emit(format!("sdiv {p}, {a}, {b}"));
+                    self.emit(format!("msub x0, {p}, {b}, {a}"));
                 }
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -1967,35 +2503,27 @@ fn json_escape(s: &str) -> String {
 
 /// Variables the block writes into through a place (`xs[i] = v`, `p.x = v`)
 /// or pushes onto (`xs.push(v)`).
-fn written_roots(b: &Block, out: &mut Vec<(String, bool)>) {
-    /// `list`: written as a list (`xs[i] = v`, `xs.push(v)`).
-    fn add(out: &mut Vec<(String, bool)>, n: &str, list: bool) {
+/// Flags: 1 = written as a list (`xs[i] = v`, `xs.push(v)`), 2 = pushed onto.
+fn written_roots(b: &Block, out: &mut Vec<(String, u8)>) {
+    fn add(out: &mut Vec<(String, u8)>, n: &str, flags: u8) {
         match out.iter_mut().find(|(x, _)| x == n) {
-            Some(e) => e.1 |= list,
-            None => out.push((n.to_string(), list)),
+            Some(e) => e.1 |= flags,
+            None => out.push((n.to_string(), flags)),
         }
     }
-    fn expr(e: &Expr, out: &mut Vec<(String, bool)>) {
+    fn expr(e: &Expr, out: &mut Vec<(String, u8)>) {
         match &e.kind {
             ExprKind::Method { recv, name, args, .. } => {
                 if let (ExprKind::Var(n), "push") = (&recv.kind, name.as_str()) {
-                    add(out, n, true);
+                    add(out, n, 3);
                 }
                 expr(recv, out);
                 args.iter().for_each(|a| expr(&a.value, out));
             }
-            ExprKind::If { cond, then, els } => {
-                expr(cond, out);
-                written_roots(then, out);
-                if let Some(b) = els {
-                    written_roots(b, out);
-                }
+            _ => {
+                let cell = std::cell::RefCell::new(out);
+                each_child(e, &mut |x| expr(x, &mut cell.borrow_mut()), &mut |b| written_roots(b, &mut cell.borrow_mut()));
             }
-            ExprKind::Match { scrut, arms } => {
-                expr(scrut, out);
-                arms.iter().for_each(|a| written_roots(&a.body, out));
-            }
-            _ => {}
         }
     }
     for s in b {
@@ -2003,17 +2531,27 @@ fn written_roots(b: &Block, out: &mut Vec<(String, bool)>) {
             StmtKind::Assign { target, value } => {
                 if let Some(p) = as_place(target) {
                     if let Some(first) = p.steps.first() {
-                        add(out, p.root, matches!(first, Step::Index { .. }));
+                        add(out, p.root, matches!(first, Step::Index { .. }) as u8);
                     }
                 }
+                expr(target, out);
                 expr(value, out);
             }
             StmtKind::While { cond, body } => {
                 expr(cond, out);
                 written_roots(body, out);
             }
-            StmtKind::For { body, .. } => written_roots(body, out),
-            StmtKind::Expr(e) => expr(e, out),
+            StmtKind::For { iter, body, .. } => {
+                match iter {
+                    ForIter::Range(a, z) => {
+                        expr(a, out);
+                        expr(z, out);
+                    }
+                    ForIter::List(x) => expr(x, out),
+                }
+                written_roots(body, out)
+            }
+            StmtKind::Let { value: e, .. } | StmtKind::Expr(e) | StmtKind::Spawn(e) | StmtKind::Return(Some(e)) => expr(e, out),
             _ => {}
         }
     }
@@ -2081,4 +2619,325 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
                 && arms.iter().all(|a| !matches!(&a.pat, Pattern::Some(n) if n == name) && only_in_place_block(chk, name, &a.body))
         }
     }
+}
+
+/// List variables the expression reads by index or `.len()`.
+fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
+    let add = |n: &String, out: &mut Vec<String>| {
+        if !out.contains(n) {
+            out.push(n.clone());
+        }
+    };
+    match &e.kind {
+        ExprKind::Index { base, index } => {
+            if let (ExprKind::Var(n), Type::List(_)) = (&base.kind, &chk.types[base.id]) {
+                add(n, out);
+            } else {
+                read_lists(chk, base, out);
+            }
+            read_lists(chk, index, out);
+        }
+        ExprKind::Method { recv, args, .. } => {
+            if let (ExprKind::Var(n), Some(Callee::Len), Type::List(_)) = (&recv.kind, &chk.callees[e.id], &chk.types[recv.id]) {
+                add(n, out);
+            } else {
+                read_lists(chk, recv, out);
+            }
+            args.iter().for_each(|a| read_lists(chk, &a.value, out));
+        }
+        ExprKind::Interp(parts) => parts.iter().for_each(|p| {
+            if let InterpPart::Expr(x) = p {
+                read_lists(chk, x, out);
+            }
+        }),
+        ExprKind::List(items) => items.iter().for_each(|x| read_lists(chk, x, out)),
+        ExprKind::Unary(_, x) => read_lists(chk, x, out),
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
+            read_lists(chk, l, out);
+            read_lists(chk, r, out);
+        }
+        ExprKind::Call { args, .. } => args.iter().for_each(|a| read_lists(chk, &a.value, out)),
+        ExprKind::Field { base, .. } => read_lists(chk, base, out),
+        ExprKind::If { cond, then, els } => {
+            read_lists(chk, cond, out);
+            read_lists_block(chk, then, out);
+            if let Some(b) = els {
+                read_lists_block(chk, b, out);
+            }
+        }
+        ExprKind::Match { scrut, arms } => {
+            read_lists(chk, scrut, out);
+            arms.iter().for_each(|a| read_lists_block(chk, &a.body, out));
+        }
+        _ => {}
+    }
+}
+
+fn read_lists_block(chk: &Checked, b: &Block, out: &mut Vec<String>) {
+    for s in b {
+        match &s.kind {
+            StmtKind::Let { value, .. } => read_lists(chk, value, out),
+            StmtKind::Assign { target, value } => {
+                read_lists(chk, target, out);
+                read_lists(chk, value, out);
+            }
+            StmtKind::While { cond, body } => {
+                read_lists(chk, cond, out);
+                read_lists_block(chk, body, out);
+            }
+            StmtKind::For { iter, body, .. } => {
+                match iter {
+                    ForIter::Range(a, z) => {
+                        read_lists(chk, a, out);
+                        read_lists(chk, z, out);
+                    }
+                    ForIter::List(x) => read_lists(chk, x, out),
+                }
+                read_lists_block(chk, body, out);
+            }
+            StmtKind::Spawn(e) | StmtKind::Expr(e) => read_lists(chk, e, out),
+            StmtKind::Return(Some(e)) => read_lists(chk, e, out),
+            _ => {}
+        }
+    }
+}
+
+/// Variables of `f` that are always >= 1: declared once (`var d = 2`, or
+/// `for i in 1..n`) and only ever set to a constant >= 1, increased by a
+/// constant >= 0 or multiplied by one >= 1. Overflow traps, so they can't
+/// wrap around to zero or below.
+fn positive_names(f: &Func) -> HashSet<String> {
+    #[derive(Default)]
+    struct St {
+        decls: HashMap<String, usize>,
+        good_init: HashSet<String>,
+        bad: HashSet<String>,
+    }
+    fn is_int(e: &Expr, min: i64) -> bool {
+        matches!(e.kind, ExprKind::Int(v) if v >= min)
+    }
+    fn is_var(e: &Expr, n: &str) -> bool {
+        matches!(&e.kind, ExprKind::Var(x) if x == n)
+    }
+    fn keeps(n: &str, v: &Expr) -> bool {
+        match &v.kind {
+            ExprKind::Int(c) => *c >= 1,
+            ExprKind::Binary(BinOp::Add, l, r) => (is_var(l, n) && is_int(r, 0)) || (is_int(l, 0) && is_var(r, n)),
+            ExprKind::Binary(BinOp::Mul, l, r) => (is_var(l, n) && is_int(r, 1)) || (is_int(l, 1) && is_var(r, n)),
+            _ => false,
+        }
+    }
+    fn decl(st: &mut St, n: &str) {
+        *st.decls.entry(n.to_string()).or_default() += 1;
+    }
+    fn expr(st: &mut St, e: &Expr) {
+        if let ExprKind::Match { arms, .. } = &e.kind {
+            for a in arms {
+                if let Pattern::Some(n) = &a.pat {
+                    decl(st, n);
+                }
+            }
+        }
+        let cell = std::cell::RefCell::new(st);
+        each_child(e, &mut |x| expr(&mut cell.borrow_mut(), x), &mut |b| block(&mut cell.borrow_mut(), b));
+    }
+    fn block(st: &mut St, b: &Block) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Let { name, value, .. } => {
+                    decl(st, name);
+                    if is_int(value, 1) {
+                        st.good_init.insert(name.clone());
+                    }
+                    expr(st, value);
+                }
+                StmtKind::Assign { target, value } => {
+                    if let ExprKind::Var(n) = &target.kind {
+                        if !keeps(n, value) {
+                            st.bad.insert(n.clone());
+                        }
+                    }
+                    expr(st, target);
+                    expr(st, value);
+                }
+                StmtKind::While { cond, body } => {
+                    expr(st, cond);
+                    block(st, body);
+                }
+                StmtKind::For { var, iter, body, .. } => {
+                    decl(st, var);
+                    match iter {
+                        ForIter::Range(a, z) => {
+                            if is_int(a, 1) {
+                                st.good_init.insert(var.clone());
+                            }
+                            expr(st, a);
+                            expr(st, z);
+                        }
+                        ForIter::List(x) => expr(st, x),
+                    }
+                    block(st, body);
+                }
+                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => expr(st, e),
+                _ => {}
+            }
+        }
+    }
+    let mut st = St::default();
+    for p in &f.params {
+        decl(&mut st, &p.name);
+    }
+    block(&mut st, &f.body);
+    st.good_init.into_iter().filter(|n| st.decls.get(n) == Some(&1) && !st.bad.contains(n)).collect()
+}
+
+/// Calls `f` on each direct sub-expression of `e` and `g` on each block it holds.
+fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Block)) {
+    match &e.kind {
+        ExprKind::Interp(parts) => parts.iter().for_each(|p| {
+            if let InterpPart::Expr(x) = p {
+                f(x);
+            }
+        }),
+        ExprKind::List(items) => items.iter().for_each(|x| f(x)),
+        ExprKind::Unary(_, x) => f(x),
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
+            f(l);
+            f(r);
+        }
+        ExprKind::Call { args, .. } => args.iter().for_each(|a| f(&a.value)),
+        ExprKind::Method { recv, args, .. } => {
+            f(recv);
+            args.iter().for_each(|a| f(&a.value));
+        }
+        ExprKind::Field { base, .. } => f(base),
+        ExprKind::Index { base, index } => {
+            f(base);
+            f(index);
+        }
+        ExprKind::If { cond, then, els } => {
+            f(cond);
+            g(then);
+            if let Some(b) = els {
+                g(b);
+            }
+        }
+        ExprKind::Match { scrut, arms } => {
+            f(scrut);
+            arms.iter().for_each(|a| g(&a.body));
+        }
+        _ => {}
+    }
+}
+
+/// Does the block assign to variable `name` (`name = v`) anywhere?
+fn assigns(b: &Block, name: &str) -> bool {
+    fn expr(e: &Expr, name: &str) -> bool {
+        let found = std::cell::Cell::new(false);
+        each_child(e, &mut |x| found.set(found.get() || expr(x, name)), &mut |b| found.set(found.get() || assigns(b, name)));
+        found.get()
+    }
+    b.iter().any(|s| match &s.kind {
+        StmtKind::Assign { target, value } => matches!(&target.kind, ExprKind::Var(n) if n == name) || expr(target, name) || expr(value, name),
+        StmtKind::Let { value, .. } => expr(value, name),
+        StmtKind::While { cond, body } => expr(cond, name) || assigns(body, name),
+        StmtKind::For { iter, body, .. } => {
+            (match iter {
+                ForIter::Range(a, z) => expr(a, name) || expr(z, name),
+                ForIter::List(x) => expr(x, name),
+            }) || assigns(body, name)
+        }
+        StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => expr(e, name),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
+    })
+}
+
+/// Are `a` and `b` the same side-effect-free place expression?
+fn same_pure(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
+        (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+        (ExprKind::Field { base: b1, name: n1, .. }, ExprKind::Field { base: b2, name: n2, .. }) => n1 == n2 && same_pure(b1, b2),
+        (ExprKind::Index { base: b1, index: i1 }, ExprKind::Index { base: b2, index: i2 }) => same_pure(b1, b2) && same_pure(i1, i2),
+        (ExprKind::Binary(o1, l1, r1), ExprKind::Binary(o2, l2, r2)) => o1 == o2 && same_pure(l1, l2) && same_pure(r1, r2),
+        (ExprKind::Unary(o1, x1), ExprKind::Unary(o2, x2)) => o1 == o2 && same_pure(x1, x2),
+        _ => false,
+    }
+}
+
+enum Leaf {
+    Var(String),
+    Int(i64),
+}
+
+/// The `l * r` products in `e` whose operands are both variables or constants.
+fn collect_products(e: &Expr, out: &std::cell::RefCell<Vec<(Leaf, Leaf)>>) {
+    if let ExprKind::Binary(BinOp::Mul, l, r) = &e.kind {
+        let leaf = |x: &Expr| match &x.kind {
+            ExprKind::Var(n) => Some(Leaf::Var(n.clone())),
+            ExprKind::Int(v) => Some(Leaf::Int(*v)),
+            _ => None,
+        };
+        if let (Some(a), Some(b)) = (leaf(l), leaf(r)) {
+            out.borrow_mut().push((a, b));
+        }
+    }
+    each_child(e, &mut |x| collect_products(x, out), &mut |b| for_each_expr(b, &mut |x| collect_products(x, out)));
+}
+
+/// Calls `f` on each top-level expression of the block's statements
+/// (`f` is expected to recurse itself), including those of nested blocks.
+fn for_each_expr(b: &Block, f: &mut dyn FnMut(&Expr)) {
+    for s in b {
+        match &s.kind {
+            StmtKind::Let { value, .. } => f(value),
+            StmtKind::Assign { target, value } => {
+                f(target);
+                f(value);
+            }
+            StmtKind::While { cond, body } => {
+                f(cond);
+                for_each_expr(body, f);
+            }
+            StmtKind::For { iter, body, .. } => {
+                match iter {
+                    ForIter::Range(a, z) => {
+                        f(a);
+                        f(z);
+                    }
+                    ForIter::List(x) => f(x),
+                }
+                for_each_expr(body, f);
+            }
+            StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => f(e),
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+}
+
+/// Does the block declare a variable called `name` anywhere?
+fn declares(b: &Block, name: &str) -> bool {
+    fn expr(e: &Expr, name: &str) -> bool {
+        let found = std::cell::Cell::new(false);
+        if let ExprKind::Match { arms, .. } = &e.kind {
+            if arms.iter().any(|a| matches!(&a.pat, Pattern::Some(n) if n == name)) {
+                return true;
+            }
+        }
+        each_child(e, &mut |x| found.set(found.get() || expr(x, name)), &mut |b| found.set(found.get() || declares(b, name)));
+        found.get()
+    }
+    let mut hit = false;
+    for s in b {
+        match &s.kind {
+            StmtKind::Let { name: n, .. } if n == name => return true,
+            StmtKind::For { var, .. } if var == name => return true,
+            _ => {}
+        }
+    }
+    for_each_expr(b, &mut |e| hit |= expr(e, name));
+    hit || b.iter().any(|s| match &s.kind {
+        StmtKind::While { body, .. } | StmtKind::For { body, .. } => declares(body, name),
+        _ => false,
+    })
 }
