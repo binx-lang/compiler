@@ -71,6 +71,7 @@ void *bx_alloc(size_t size);
 void *bx_retain(void *o);
 void bx_release(void *o);
 void *bx_box(int64_t v);
+void *bx_struct_new(const BxDesc *desc);
 void *bx_deep_copy(void *o);
 void bx_chan_free(void *o);
 // A panic stops the running process (and releases what it held); the rest

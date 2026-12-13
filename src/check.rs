@@ -116,6 +116,8 @@ pub enum Callee {
     ChanClose,
     /// Calling a function stored in a variable or parameter.
     Indirect,
+    /// `json.decode(text)`: the result type (`T?`) is the expression's type.
+    JsonDecode,
 }
 
 /// Parameter/result types of built-in methods.
@@ -225,6 +227,9 @@ struct Checker {
     ret: Type,
     fn_name: String,
     loops: usize,
+    /// The type the next block's last expression must have, when known
+    /// (a function body's result), for expressions typed by their use.
+    tail_want: Option<Type>,
 }
 
 type R<T> = Result<T, Diag>;
@@ -245,6 +250,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         ret: Type::Unit,
         fn_name: String::new(),
         loops: 0,
+        tail_want: None,
     };
 
     // Types: names first, so fields can refer to any type.
@@ -453,6 +459,9 @@ impl Checker {
         }
         self.scopes.push(scope);
         let need_value = self.ret != Type::Unit;
+        if need_value {
+            self.tail_want = Some(self.ret.clone());
+        }
         let body_ty = self.block(&f.body, need_value)?;
         self.scopes.pop();
 
@@ -495,10 +504,18 @@ impl Checker {
     /// its last statement when that is an expression, else `Unit`.
     fn block(&mut self, block: &Block, need_value: bool) -> R<Type> {
         self.scopes.push(HashMap::new());
+        let want = self.tail_want.take();
         let mut result = Type::Unit;
         let mut diverged = false;
         for (i, stmt) in block.iter().enumerate() {
             let last = i + 1 == block.len();
+            if let (true, Some(w), StmtKind::Expr(e)) = (last, &want, &stmt.kind) {
+                if let Some(args) = self.json_decode_call(e) {
+                    self.json_decode(e, args, w, "the result")?;
+                    result = w.clone();
+                    continue;
+                }
+            }
             let t = self.stmt(stmt, last && need_value)?;
             if t == Type::Never {
                 diverged = true;
@@ -637,6 +654,9 @@ impl Checker {
 
     /// Checks `e` and requires it to fit `want`, marking an optional-wrap if needed.
     fn coerce(&mut self, e: &Expr, want: &Type, what: &str) -> R<()> {
+        if let Some(args) = self.json_decode_call(e) {
+            return self.json_decode(e, args, want, what);
+        }
         let t = self.expr(e, true)?;
         match compat(&t, want) {
             Some(w) => {
@@ -653,6 +673,38 @@ impl Checker {
                 })
             }
         }
+    }
+
+    /// The arguments of `json.decode(...)`, if `e` is that call.
+    fn json_decode_call<'e>(&self, e: &'e Expr) -> Option<&'e [Arg]> {
+        let ExprKind::Method { recv, name, args, .. } = &e.kind else { return None };
+        let ExprKind::Var(m) = &recv.kind else { return None };
+        (m == "json" && name == "decode" && self.lookup(m).is_none() && self.imports_module(m)).then_some(args.as_slice())
+    }
+
+    /// `json.decode(text)` where a `want` is known: it reads `want`.
+    fn json_decode(&mut self, e: &Expr, args: &[Arg], want: &Type, what: &str) -> R<()> {
+        if args.len() != 1 || args[0].name.is_some() {
+            return Err(Diag::new("`json.decode` takes one argument: the JSON text", e.span));
+        }
+        self.coerce(&args[0].value, &Type::Str, "the JSON text")?;
+        let inner = match want {
+            Type::Opt(x) if !matches!(**x, Type::Opt(_) | Type::Never) => (**x).clone(),
+            _ => {
+                return Err(Diag::new(format!("{what} must be {}, but `json.decode` gives an optional", self.tn(want)), e.span)
+                    .help("reading JSON can fail, so it gives `T?`: none if the text isn't valid JSON of that shape"));
+            }
+        };
+        if let Err(bad) = self.encodable(&inner, &mut Vec::new()) {
+            return Err(Diag::new(format!("{bad} cannot be read from JSON"), e.span)
+                .help("JSON works with Int, Bool, String, lists, optionals and your own types made of those"));
+        }
+        if contains_never(&inner) {
+            return Err(Diag::new(format!("cannot read {} from JSON", self.tn(&inner)), e.span));
+        }
+        self.callees[e.id] = Some(Callee::JsonDecode);
+        self.types[e.id] = want.clone();
+        Ok(())
     }
 
     /// Joins the result types of branches; marks wraps on branch tails that need boxing.
@@ -837,6 +889,11 @@ impl Checker {
                 self.call_key(e, &key, name, *name_span, None, args)?
             }
             ExprKind::Method { recv, name, name_span, args } => {
+                if self.json_decode_call(e).is_some() {
+                    return Err(Diag::new("`json.decode` needs to know which type to read", e.span).help(
+                        "say it where the value goes: `let user: User? = json.decode(text)`, or return it from a function that returns `User?`",
+                    ));
+                }
                 // `module.function(...)` / `module.Type(...)`
                 if let ExprKind::Var(m) = &recv.kind {
                     if self.lookup(m).is_none() && self.imports_module(m) {

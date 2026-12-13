@@ -84,7 +84,7 @@ end
 | Types | `Int` (64-bit, overflow-checked), `Bool`, `String`, `List[T]`, optionals `T?`, and your own `type`s |
 | Your own types | `type User` + `name: String` lines + `end`; create with `User(name: "Ana")` or `User("Ana")` |
 | Lists | `[1, 2, 3]`, `xs[0]` (bounds-checked), `xs.len()`, `xs.push(4)` |
-| Strings | `"Hello, {name}!"` interpolation, `a + b`, `==`, and the methods `len` (bytes), `starts_with`, `ends_with`, `contains`, `find` (→ `Int?`), `slice(a, b)`, `split(sep)`, `trim`, `lower`, `upper`, `replace(a, b)`, `to_int` (→ `Int?`) |
+| Strings | `"Hello, {name}!"` interpolation; `'...'` literal strings as in PHP (no interpolation, only `\'` and `\\` escapes; handy for JSON: `'{"age": 31}'`); `a + b`, `==`, and the methods `len` (bytes), `starts_with`, `ends_with`, `contains`, `find` (→ `Int?`), `slice(a, b)`, `split(sep)`, `trim`, `lower`, `upper`, `replace(a, b)`, `to_int` (→ `Int?`) |
 | Optionals | `none`; a `T` converts to `T?` automatically; unwrap with `match` or `x ?? default` |
 | Control flow | `if` / `else if` / `else` / `end` (also an expression), `while`, `for x in list`, `for i in 0..10`, `break`, `continue`, `return` |
 | match | `match value`, then arms, then one `end`. An arm is `pattern -> statement`, or `pattern ->` followed by lines up to the next arm. Patterns: `some(x)`, `none`, numbers, strings, `true`/`false`, `_`. Must handle every case. |
@@ -104,7 +104,7 @@ end
 |---|---|
 | `net` | TCP: `net.listen(port) -> Listener?`, `listener.accept() -> Conn?`, `conn.read() -> String?`, `conn.write(s) -> Bool`, `conn.close()`. Calls that would block park only the calling process. |
 | `http` | HTTP/1.1 server: `http.serve(port, handler)` with `fn handler(req: http.Request) -> http.Response`; responses `http.json(value)`, `http.text(s)`, `http.html(s)`, then `.status(404)` or `.with_header(name, value)`; `req.method`, `req.path`, `req.query`, `req.body`, `req.header("name") -> String?`. One process per connection, keep-alive, pipelining, size limits (431/413), malformed requests answered with 400. |
-| `json` | `json.encode(value) -> String` for any encodable value; `none` becomes `null` |
+| `json` | `json.encode(value) -> String` for any encodable value; `none` becomes `null`. `json.decode(text)` reads JSON into the type it is assigned to: `let user: User? = json.decode(req.body)`. It gives `none` for anything that isn't valid JSON of that shape (missing fields, wrong types, fractions for an Int, numbers too big, trailing text, nesting deeper than 200). Unknown keys are ignored and missing optional fields become `none`. Example: `examples/servers/users_api.bx`. |
 | `time` | `time.now_ms() -> Int`, `time.sleep(ms)`, which parks only the calling process |
 
 The standard library is written in BinX (`std/`). Only standard-library modules may declare `extern fn`, which calls into the small C runtime, and an `extern fn` can only be called inside the module that declares it. Your own code can't reach raw system calls or pointers, only the safe wrappers.
@@ -161,7 +161,7 @@ BinX now ties Rust on a million processes while using a third less memory, and i
 7. **Optimizing backend**: keep values in registers, avoid needless reference counting and copies, then optionally LLVM. Goal: match or beat Rust's speed.
 8. **Stackless processes**: when the compiler can prove how much memory a process needs, it compiles it into a compact state object instead of giving it a stack, with no `async`/`await` in your code. Goal: match or beat Rust's memory per process.
 9. ~~**Crash isolation**: a panic stops only its own process (as in Erlang), so one bad request can't take a server down~~ ✅
-10. `json.decode`: reading JSON into your own types, for request bodies.
+10. ~~`json.decode`: reading JSON into your own types, for request bodies~~ ✅ (`examples/servers/users_api.bx`: about 120k POST requests/s, 3 MB)
 
 ### Concurrency design
 

@@ -322,6 +322,34 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                 };
                 out.push(Token { tok, span: Span::new(start, i) });
             }
+            b'\'' => {
+                // A literal string, as in PHP: no interpolation, and the only
+                // escapes are \' and \\. Handy for JSON: '{"name": "Ana"}'.
+                i += 1;
+                let mut bytes: Vec<u8> = Vec::new();
+                loop {
+                    if i >= n || b[i] == b'\n' {
+                        return Err(Diag::new("unterminated string", Span::new(start, i))
+                            .help("close the string with `'` on the same line"));
+                    }
+                    match b[i] {
+                        b'\'' => {
+                            i += 1;
+                            break;
+                        }
+                        b'\\' if i + 1 < n && (b[i + 1] == b'\'' || b[i + 1] == b'\\') => {
+                            bytes.push(b[i + 1]);
+                            i += 2;
+                        }
+                        c => {
+                            bytes.push(c);
+                            i += 1;
+                        }
+                    }
+                }
+                let lit = String::from_utf8(bytes).expect("source is UTF-8");
+                out.push(Token { tok: Tok::Str(lit), span: Span::new(start, i) });
+            }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                     i += 1;

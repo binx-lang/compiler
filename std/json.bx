@@ -17,6 +17,19 @@
 #
 # Your own functions can take any value as JSON too: a parameter of type
 # `Json` accepts any of these values and receives its JSON text as a String.
+#
+# Reading JSON: json.decode(text) reads the type its result goes to, and
+# gives none if the text isn't valid JSON of that shape:
+#
+#   let user: User? = json.decode('{"name": "Ana", "age": 31}')
+#
+#   fn read_user(body: String) -> User?
+#     json.decode(body)
+#   end
+#
+# Missing optional fields become none; keys the type doesn't have are
+# ignored. Ints must be whole numbers that fit; nesting is limited to 200.
+# (decode is built into the compiler, so it has no definition here.)
 
 fn encode(value: Json) -> String
   value

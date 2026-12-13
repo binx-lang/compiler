@@ -1,0 +1,10 @@
+# Two kinds of strings: "..." interpolates {expressions}; '...' is taken
+# literally, as in PHP (only \' and \\ are escapes).
+
+fn main()
+  let name = "Ana"
+  print("Hello, {name}!")
+  print('Hello, {name}!')
+  print('{"name": "Ana", "tags": ["a", "b"]}')
+  print('it\'s a back\\slash, and \n stays as typed')
+end

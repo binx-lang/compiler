@@ -1,0 +1,51 @@
+# A small JSON API: reads JSON request bodies with json.decode.
+#
+#   binx run examples/servers/users_api.bx
+#   curl -X POST localhost:8081/users -d '{"name": "Ana", "age": 31}'
+#   curl -X POST localhost:8081/users -d '{"name": "Ana"}'          # 400: age missing
+
+import http
+import json
+
+type NewUser
+  name: String
+  age: Int
+  email: String?
+end
+
+type Created
+  id: Int
+  name: String
+  adult: Bool
+end
+
+type Problem
+  error: String
+end
+
+fn read_user(body: String) -> NewUser?
+  json.decode(body)
+end
+
+fn create(req: http.Request) -> http.Response
+  match read_user(req.body)
+    some(u) ->
+      if u.name.trim() == ""
+        return http.json(Problem("name must not be empty")).status(422)
+      end
+      http.json(Created(id: 1, name: u.name, adult: u.age >= 18)).status(201)
+    none -> http.json(Problem('expected {"name": String, "age": Int, "email": String?}')).status(400)
+  end
+end
+
+fn route(req: http.Request) -> http.Response
+  if req.method == "POST" and req.path == "/users"
+    return create(req)
+  end
+  http.json(Problem("not found")).status(404)
+end
+
+fn main()
+  print("Listening on http://localhost:8081")
+  http.serve(8081, route)
+end

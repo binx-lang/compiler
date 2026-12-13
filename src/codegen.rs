@@ -1180,6 +1180,8 @@ impl<'a> Gen<'a> {
                     let fl = self.json_desc(ft);
                     let _ = write!(b, "\n    .quad {kl}, {fl}");
                 }
+                // For decoding: the type's own descriptor, to create values.
+                let _ = write!(b, "\n    .quad Ldesc{sid}");
                 b
             }
             other => unreachable!("checker allows only encodable types, got {other:?}"),
@@ -1281,6 +1283,16 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Call { args, .. } => self.call_expr(args, e),
             ExprKind::Method { recv, args, .. } => match self.callee(e) {
+                Callee::JsonDecode => {
+                    let Type::Opt(inner) = self.ty(e).clone() else { unreachable!() };
+                    let desc = self.json_desc(&inner);
+                    let owned = self.base(&args[0].value);
+                    self.push_owned(owned);
+                    self.load_addr("x1", &desc);
+                    self.call("bx_json_decode");
+                    self.drop_base(owned);
+                    let _ = recv;
+                }
                 Callee::Len => {
                     let owned = self.base(recv);
                     self.push_owned(owned);

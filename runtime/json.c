@@ -134,3 +134,320 @@ BxStr *bx_json_encode(int64_t v, const int64_t *d) {
     if (b.p != b.local) free(b.p);
     return s;
 }
+
+// ---------------------------------------------------------------- decoding
+//
+// json.decode: parses JSON text into a value shaped by descriptor `d` (the
+// same descriptors as encoding; a type's descriptor also ends with its
+// struct descriptor). Strict: the text must be exactly one JSON value of
+// the right shape. Unknown object keys are ignored; a missing key is none
+// for an optional field and an error otherwise. Any error gives NULL
+// (none) and releases whatever was built.
+
+typedef struct {
+    const unsigned char *p, *end;
+    int depth;
+} Rd;
+
+enum { MAX_DEPTH = 200 };
+
+static void ws(Rd *r) {
+    while (r->p < r->end && (*r->p == ' ' || *r->p == '\t' || *r->p == '\n' || *r->p == '\r')) r->p++;
+}
+
+static int lit(Rd *r, const char *w, int n) {
+    if (r->end - r->p < n || memcmp(r->p, w, (size_t)n) != 0) return 0;
+    r->p += n;
+    return 1;
+}
+
+static int hex4(Rd *r, uint32_t *out) {
+    if (r->end - r->p < 4) return 0;
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) {
+        unsigned char c = r->p[i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= (uint32_t)(c - 'A' + 10);
+        else return 0;
+    }
+    r->p += 4;
+    *out = v;
+    return 1;
+}
+
+static void put_utf8(Buf *b, uint32_t c) {
+    char u[4];
+    int n;
+    if (c < 0x80) { u[0] = (char)c; n = 1; }
+    else if (c < 0x800) { u[0] = (char)(0xC0 | c >> 6); u[1] = (char)(0x80 | (c & 63)); n = 2; }
+    else if (c < 0x10000) { u[0] = (char)(0xE0 | c >> 12); u[1] = (char)(0x80 | (c >> 6 & 63)); u[2] = (char)(0x80 | (c & 63)); n = 3; }
+    else { u[0] = (char)(0xF0 | c >> 18); u[1] = (char)(0x80 | (c >> 12 & 63)); u[2] = (char)(0x80 | (c >> 6 & 63)); u[3] = (char)(0x80 | (c & 63)); n = 4; }
+    put(b, u, n);
+}
+
+// A JSON string (r->p at the opening quote) into `b`. 0 on error.
+static int read_str(Rd *r, Buf *b) {
+    if (r->p >= r->end || *r->p != '"') return 0;
+    r->p++;
+    for (;;) {
+        const unsigned char *run = r->p;
+        while (r->p < r->end && *r->p != '"' && *r->p != '\\' && *r->p >= 0x20) r->p++;
+        put(b, (const char *)run, r->p - run);
+        if (r->p >= r->end || *r->p < 0x20) return 0; // unterminated, or a raw control character
+        if (*r->p++ == '"') return 1;
+        if (r->p >= r->end) return 0;
+        unsigned char e = *r->p++;
+        switch (e) {
+        case '"': putc1(b, '"'); break;
+        case '\\': putc1(b, '\\'); break;
+        case '/': putc1(b, '/'); break;
+        case 'b': putc1(b, '\b'); break;
+        case 'f': putc1(b, '\f'); break;
+        case 'n': putc1(b, '\n'); break;
+        case 'r': putc1(b, '\r'); break;
+        case 't': putc1(b, '\t'); break;
+        case 'u': {
+            uint32_t c;
+            if (!hex4(r, &c)) return 0;
+            if (c >= 0xD800 && c < 0xDC00) { // high surrogate: a low one must follow
+                uint32_t lo;
+                if (!lit(r, "\\u", 2) || !hex4(r, &lo) || lo < 0xDC00 || lo >= 0xE000) return 0;
+                c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00);
+            } else if (c >= 0xDC00 && c < 0xE000) {
+                return 0;
+            }
+            put_utf8(b, c);
+            break;
+        }
+        default: return 0;
+        }
+    }
+}
+
+static void buf_init(Buf *b) {
+    b->p = b->local;
+    b->len = 0;
+    b->cap = sizeof b->local;
+}
+
+static void buf_free(Buf *b) {
+    if (b->p != b->local) free(b->p);
+}
+
+static int read_int(Rd *r, int64_t *out) {
+    int neg = 0;
+    if (r->p < r->end && *r->p == '-') { neg = 1; r->p++; }
+    if (r->p >= r->end || *r->p < '0' || *r->p > '9') return 0;
+    if (*r->p == '0' && r->p + 1 < r->end && r->p[1] >= '0' && r->p[1] <= '9') return 0; // no leading zeros
+    uint64_t v = 0, lim = neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    while (r->p < r->end && *r->p >= '0' && *r->p <= '9') {
+        uint64_t dgt = (uint64_t)(*r->p++ - '0');
+        if (v > (lim - dgt) / 10) return 0; // does not fit an Int
+        v = v * 10 + dgt;
+    }
+    // A fraction or exponent is not an Int.
+    if (r->p < r->end && (*r->p == '.' || *r->p == 'e' || *r->p == 'E')) return 0;
+    *out = neg ? (int64_t)(0 - v) : (int64_t)v;
+    return 1;
+}
+
+// Skips any one JSON value (for keys the type doesn't have). 1 if valid.
+static int skip_value(Rd *r) {
+    ws(r);
+    if (r->p >= r->end) return 0;
+    unsigned char c = *r->p;
+    if (c == '"') {
+        Buf b;
+        buf_init(&b);
+        int ok = read_str(r, &b);
+        buf_free(&b);
+        return ok;
+    }
+    if (c == '{' || c == '[') {
+        if (++r->depth > MAX_DEPTH) return 0;
+        unsigned char close = c == '{' ? '}' : ']';
+        r->p++;
+        ws(r);
+        if (r->p < r->end && *r->p == close) { r->p++; r->depth--; return 1; }
+        for (;;) {
+            if (c == '{') {
+                ws(r);
+                Buf b;
+                buf_init(&b);
+                int ok = read_str(r, &b);
+                buf_free(&b);
+                if (!ok) return 0;
+                ws(r);
+                if (r->p >= r->end || *r->p != ':') return 0;
+                r->p++;
+            }
+            if (!skip_value(r)) return 0;
+            ws(r);
+            if (r->p < r->end && *r->p == ',') { r->p++; continue; }
+            if (r->p < r->end && *r->p == close) { r->p++; r->depth--; return 1; }
+            return 0;
+        }
+    }
+    if (lit(r, "true", 4) || lit(r, "false", 5) || lit(r, "null", 4)) return 1;
+    // A number: -?int(.digits)?([eE][+-]?digits)?
+    if (c == '-') r->p++;
+    if (r->p >= r->end || *r->p < '0' || *r->p > '9') return 0;
+    if (*r->p == '0') r->p++;
+    else while (r->p < r->end && *r->p >= '0' && *r->p <= '9') r->p++;
+    if (r->p < r->end && *r->p == '.') {
+        r->p++;
+        if (r->p >= r->end || *r->p < '0' || *r->p > '9') return 0;
+        while (r->p < r->end && *r->p >= '0' && *r->p <= '9') r->p++;
+    }
+    if (r->p < r->end && (*r->p == 'e' || *r->p == 'E')) {
+        r->p++;
+        if (r->p < r->end && (*r->p == '+' || *r->p == '-')) r->p++;
+        if (r->p >= r->end || *r->p < '0' || *r->p > '9') return 0;
+        while (r->p < r->end && *r->p >= '0' && *r->p <= '9') r->p++;
+    }
+    return 1;
+}
+
+static int list_kind_of(const int64_t *item) {
+    return item[0] == 0 ? LIST_VALS : item[0] == 1 ? LIST_BYTES : LIST_REFS;
+}
+
+static void drop_value(int64_t v, const int64_t *d) {
+    if (d[0] >= 2 && v) bx_release((void *)v);
+}
+
+// One value of shape `d`. 1 on success (owned result in *out).
+static int decode(Rd *r, const int64_t *d, int64_t *out) {
+    ws(r);
+    if (r->p >= r->end) return 0;
+    switch (d[0]) {
+    case 0: return read_int(r, out);
+    case 1:
+        if (lit(r, "true", 4)) { *out = 1; return 1; }
+        if (lit(r, "false", 5)) { *out = 0; return 1; }
+        return 0;
+    case 2: {
+        Buf b;
+        buf_init(&b);
+        int ok = read_str(r, &b);
+        if (ok) *out = (int64_t)bx_str_from(b.p, b.len);
+        buf_free(&b);
+        return ok;
+    }
+    case 5:
+    case 6:
+    case 7:
+        if (lit(r, "null", 4)) { *out = 0; return 1; }
+        if (d[0] == 7) return 0;
+        if (d[0] == 5) return decode(r, (const int64_t *)d[1], out);
+        int64_t v;
+        if (!decode(r, (const int64_t *)d[1], &v)) return 0;
+        *out = (int64_t)bx_box(v);
+        return 1;
+    case 4: {
+        if (*r->p != '[' || ++r->depth > MAX_DEPTH) return 0;
+        r->p++;
+        const int64_t *item = (const int64_t *)d[1];
+        int kind = list_kind_of(item);
+        BxList *l = bx_list_new(kind, 0);
+        ws(r);
+        if (r->p < r->end && *r->p == ']') {
+            r->p++;
+            r->depth--;
+            *out = (int64_t)l;
+            return 1;
+        }
+        for (;;) {
+            int64_t v;
+            if (!decode(r, item, &v)) break;
+            bx_list_push(l, (void *)v, kind);
+            ws(r);
+            if (r->p < r->end && *r->p == ',') { r->p++; continue; }
+            if (r->p < r->end && *r->p == ']') {
+                r->p++;
+                r->depth--;
+                *out = (int64_t)l;
+                return 1;
+            }
+            break;
+        }
+        bx_release(l);
+        return 0;
+    }
+    case 3: {
+        if (*r->p != '{' || ++r->depth > MAX_DEPTH) return 0;
+        r->p++;
+        int64_t n = d[1];
+        BxStruct *s = bx_struct_new((const BxDesc *)d[2 + 2 * n]);
+        int64_t *fields = (int64_t *)s + 2;
+        uint64_t seen[4] = {0}; // up to 256 fields
+        int ok = 0;
+        Buf key;
+        buf_init(&key);
+        ws(r);
+        if (r->p < r->end && *r->p == '}') {
+            r->p++;
+            ok = 1;
+        } else
+            for (;;) {
+                ws(r);
+                key.len = 0;
+                if (!read_str(r, &key)) break;
+                ws(r);
+                if (r->p >= r->end || *r->p != ':') break;
+                r->p++;
+                int64_t fi = -1;
+                for (int64_t i = 0; i < n && fi < 0; i++) {
+                    // Keys are stored for encoding as `"name":`, after a comma from the second on.
+                    const BxStr *k = (const BxStr *)d[2 + 2 * i];
+                    int64_t off = i ? 2 : 1;
+                    if (k->len - off - 2 == key.len && memcmp(k->data + off, key.p, (size_t)key.len) == 0) fi = i;
+                }
+                if (fi < 0) {
+                    if (!skip_value(r)) break;
+                } else {
+                    const int64_t *fd = (const int64_t *)d[3 + 2 * fi];
+                    int64_t v;
+                    if (!decode(r, fd, &v)) break;
+                    if (seen[fi / 64] >> (fi % 64) & 1) drop_value(fields[fi], fd); // a repeated key: the last one wins
+                    seen[fi / 64] |= 1ull << (fi % 64);
+                    fields[fi] = v;
+                }
+                ws(r);
+                if (r->p < r->end && *r->p == ',') { r->p++; continue; }
+                if (r->p < r->end && *r->p == '}') { r->p++; ok = 1; }
+                break;
+            }
+        buf_free(&key);
+        // Every field must be given, except optionals (none when missing).
+        for (int64_t i = 0; ok && i < n; i++) {
+            int64_t k = ((const int64_t *)d[3 + 2 * i])[0];
+            if (!(seen[i / 64] >> (i % 64) & 1) && k != 5 && k != 6 && k != 7) ok = 0;
+        }
+        if (!ok) {
+            bx_release(s); // fields not set are 0, which release ignores
+            return 0;
+        }
+        r->depth--;
+        *out = (int64_t)s;
+        return 1;
+    }
+    default: return 0;
+    }
+}
+
+// json.decode: the value (owned), or NULL (none) if `text` isn't JSON of
+// shape `d`. For an Int/Bool result, the value comes boxed.
+void *bx_json_decode(const BxStr *text, const int64_t *d) {
+    Rd r = {(const unsigned char *)text->data, (const unsigned char *)text->data + text->len, 0};
+    int64_t v;
+    if (!decode(&r, d, &v)) return NULL;
+    ws(&r);
+    if (r.p != r.end) { // trailing garbage
+        drop_value(v, d);
+        return NULL;
+    }
+    return d[0] <= 1 ? bx_box(v) : (void *)v;
+}

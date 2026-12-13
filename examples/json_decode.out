@@ -1,0 +1,12 @@
+full: {"name":"Ana \"A\" é😀","age":-31,"admin":true,"tags":["a","b"],"scores":[1,2,9223372036854775807],"flags":[true,false],"address":{"city":"Porto","zip":null},"nick":"an","lucky":7}
+missing optionals: {"name":"Bo","age":5,"admin":false,"tags":[],"scores":[],"flags":[],"address":null,"nick":null,"lucky":null}
+missing required: none
+wrong type: none
+float age: none
+overflow: none
+trailing: none
+broken: none
+dup key: {"name":"Cy","age":1,"admin":false,"tags":["y"],"scores":[],"flags":[],"address":null,"nick":null,"lucky":null}
+int: 42
+list len: 3
+trailing comma: none

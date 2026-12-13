@@ -1,0 +1,4 @@
+Hello, Ana!
+Hello, {name}!
+{"name": "Ana", "tags": ["a", "b"]}
+it's a back\slash, and \n stays as typed
