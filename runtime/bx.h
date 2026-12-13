@@ -132,13 +132,15 @@ typedef struct BxWorker {
     int64_t scratch[12]; // @40  used by bx_morestack and bx_proc_finish;
                          //      scratch[11] (@128): bx_morestack must yield
     BxCtx sched;         // @136 the scheduler loop's registers
-    os_unfair_lock lock;
-    BxProc *head, *tail; // run queue
-    int64_t qlen;        // its length (under `lock`)
     int id;
     int kq;                  // this worker's kqueue: its sockets' and timers' events
+    // What other workers write (pushing, stealing, waking) has a cache line
+    // of its own, away from what this worker writes on every switch.
+    _Alignas(128) os_unfair_lock lock;
+    BxProc *head, *tail; // run queue
+    int64_t qlen;        // its length (under `lock`)
     _Atomic int sleeping;    // blocked in kevent(); wake it with a user event
-    _Atomic int64_t n_active; // per-worker parts of the deadlock-detection counts
+    _Alignas(128) _Atomic int64_t n_active; // per-worker parts of the deadlock-detection counts
     _Atomic int64_t n_io;
     _Atomic uint64_t turns;  // processes run so far (the monitor watches it)
 } __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing

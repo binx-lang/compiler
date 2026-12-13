@@ -133,7 +133,12 @@ static BxProc *dequeue(BxWorker *w) {
     return p;
 }
 
-// Steals half of `v`'s queue (at least one process) onto `w`; returns one to run.
+// Most processes one steal takes: the walk to the cut happens under the
+// victim's lock, so it must stay short even when its queue holds millions.
+#define STEAL_MAX 64
+
+// Steals half of `v`'s queue (at least one process, at most STEAL_MAX) onto
+// `w`; returns one to run.
 static BxProc *steal(BxWorker *w, BxWorker *v) {
     if (!v->head) return NULL;
     os_unfair_lock_lock(&v->lock);
@@ -142,13 +147,16 @@ static BxProc *steal(BxWorker *w, BxWorker *v) {
         os_unfair_lock_unlock(&v->lock);
         return NULL;
     }
-    int n = 0;
-    for (BxProc *q = first; q; q = q->next) n++;
+    int64_t n = (v->qlen + 1) / 2;
+    if (n > STEAL_MAX) n = STEAL_MAX;
+    if (n < 1) n = 1;
     BxProc *last = first;
-    for (int i = 1; i < (n + 1) / 2; i++) last = last->next;
+    int64_t took = 1;
+    for (; took < n && last->next; took++) last = last->next;
+    n = took;
     v->head = last->next;
     if (!v->head) v->tail = NULL;
-    v->qlen -= (n + 1) / 2;
+    v->qlen -= n;
     os_unfair_lock_unlock(&v->lock);
     last->next = NULL;
     BxProc *rest = first->next;
@@ -159,7 +167,7 @@ static BxProc *steal(BxWorker *w, BxWorker *v) {
         if (w->tail) w->tail->next = rest;
         else w->head = rest;
         w->tail = tail;
-        w->qlen += (n + 1) / 2 - 1;
+        w->qlen += n - 1;
         os_unfair_lock_unlock(&w->lock);
     }
     first->next = NULL;
@@ -590,23 +598,31 @@ void bx_time_sleep_register(int64_t ms) { bx_timer_register(ms); }
 
 // ---------------------------------------------------------------- channels
 
+// Cache lines are 128 bytes on Apple chips. The reference count, which
+// every spawn and every finished process changes, gets a line of its own,
+// away from the lock and queue that senders and receivers use.
+#define CACHE_LINE 128
+
 typedef struct {
     BxHdr h; // rc = RC_SHARED
     _Atomic int64_t refs;
+    char pad[CACHE_LINE - sizeof(BxHdr) - sizeof(int64_t)];
     os_unfair_lock lock;
     int64_t *buf;
-    int64_t cap, head, len;
+    int64_t cap, head, len; // len: written under the lock, read without it
     int item_refs;
-    int closed;
-    BxProc **waiters;
-    int64_t nwait, wcap;
+    _Atomic int closed;
+    BxProc **waiters; // a ring: nwait of them from whead
+    int64_t whead, nwait, wcap;
 } BxChan;
 
 static const BxDesc CHAN_DESC = {K_CHAN, 0, 0};
 
 void *bx_chan_new(void) {
-    BxChan *c = calloc(1, sizeof(BxChan));
+    size_t size = (sizeof(BxChan) + CACHE_LINE - 1) / CACHE_LINE * CACHE_LINE;
+    BxChan *c = aligned_alloc(CACHE_LINE, size);
     if (!c) bx_fatal("out of memory");
+    memset(c, 0, size);
     c->h.rc = RC_SHARED;
     c->h.desc = &CHAN_DESC;
     atomic_store(&c->refs, 1);
@@ -643,11 +659,12 @@ void bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         c->head = 0;
     }
     c->buf[(c->head + c->len) % c->cap] = copy;
-    c->len++;
+    __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
     BxProc *w = NULL;
     if (c->nwait > 0) {
-        w = c->waiters[0];
-        memmove(c->waiters, c->waiters + 1, sizeof(BxProc *) * (size_t)--c->nwait);
+        w = c->waiters[c->whead];
+        c->whead = (c->whead + 1) % c->wcap;
+        c->nwait--;
     }
     os_unfair_lock_unlock(&c->lock);
     if (w) bx_wake(w);
@@ -661,11 +678,16 @@ typedef struct {
 // Takes the next message. `box`: wrap an Int/Bool value as an optional.
 BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     BxRecv r = {0, 0};
+    // Closed and empty stays that way (nothing can send any more): no lock.
+    if (atomic_load_explicit(&c->closed, memory_order_acquire) && __atomic_load_n(&c->len, __ATOMIC_RELAXED) == 0) {
+        r.status = 2;
+        return r;
+    }
     os_unfair_lock_lock(&c->lock);
     if (c->len > 0) {
         r.value = c->buf[c->head];
         c->head = (c->head + 1) % c->cap;
-        c->len--;
+        __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
         os_unfair_lock_unlock(&c->lock);
         if (box) r.value = (int64_t)bx_box(r.value);
         return r;
@@ -676,11 +698,17 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
         return r;
     }
     if (c->nwait == c->wcap) {
-        c->wcap = c->wcap ? c->wcap * 2 : 4;
-        c->waiters = realloc(c->waiters, sizeof(BxProc *) * (size_t)c->wcap);
-        if (!c->waiters) bx_fatal("out of memory");
+        int64_t ncap = c->wcap ? c->wcap * 2 : 4;
+        BxProc **nw = malloc(sizeof(BxProc *) * (size_t)ncap);
+        if (!nw) bx_fatal("out of memory");
+        for (int64_t i = 0; i < c->nwait; i++) nw[i] = c->waiters[(c->whead + i) % c->wcap];
+        free(c->waiters);
+        c->waiters = nw;
+        c->wcap = ncap;
+        c->whead = 0;
     }
-    c->waiters[c->nwait++] = bx_current();
+    c->waiters[(c->whead + c->nwait) % c->wcap] = bx_current();
+    c->nwait++;
     os_unfair_lock_unlock(&c->lock);
     r.status = 1;
     return r;
@@ -688,13 +716,13 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
 
 void bx_chan_close(BxChan *c) {
     os_unfair_lock_lock(&c->lock);
-    c->closed = 1;
+    atomic_store_explicit(&c->closed, 1, memory_order_release);
     BxProc **ws = c->waiters;
-    int64_t n = c->nwait;
+    int64_t n = c->nwait, h = c->whead, cap = c->wcap;
     c->waiters = NULL;
-    c->nwait = c->wcap = 0;
+    c->nwait = c->wcap = c->whead = 0;
     os_unfair_lock_unlock(&c->lock);
-    for (int64_t i = 0; i < n; i++) bx_wake(ws[i]);
+    for (int64_t i = 0; i < n; i++) bx_wake(ws[(h + i) % cap]);
     free(ws);
 }
 
