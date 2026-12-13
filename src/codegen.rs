@@ -16,9 +16,11 @@
 //! Processes: code runs on small, growable process stacks, with x28 pointing
 //! at the current worker (see runtime/bx.h). Each function checks in its
 //! prologue that its frame fits (else bx_morestack moves the stack), and
-//! counts down the worker's reductions at entry and loop back-edges, yielding
-//! at zero so no process can hog a thread. Calls into C switch to the
-//! worker's own stack first (`ccall`), so C never runs on a 2 KB stack.
+//! loop back-edges repeat that check. To preempt a process that has run for
+//! a whole time slice, the runtime's monitor lowers the worker's stack limit,
+//! so the next check fails into bx_morestack, which yields: no counters.
+//! Calls into C switch to the worker's own stack first (`ccall`), so C never
+//! runs on a small process stack.
 //!
 //! Frame layout (x29 = frame base):
 //!   [x29 + 0]  saved x29     [x29 + 8]  saved x30 (return address)

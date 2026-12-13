@@ -21,6 +21,8 @@ fn main()
 end
 ```
 
+**Documentation:** [docs/](docs/README.md): [getting started](docs/getting-started.md), [language reference](docs/language.md), [standard library](docs/stdlib.md), [concurrency](docs/concurrency.md), [safety and security](docs/security.md), [command line](docs/cli.md), [developing BinX](docs/development.md).
+
 ## Usage
 
 ```sh
