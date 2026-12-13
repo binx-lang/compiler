@@ -80,6 +80,8 @@ void *bx_list_new(int64_t refs, int64_t n);
 int64_t bx_fd_register(int64_t fd);
 int64_t bx_fd_wait(int64_t fd, int64_t dir);
 void bx_fd_forget(int64_t fd);
+int64_t bx_fd_before_read(int64_t fd);
+void bx_fd_after_read(int64_t fd, int64_t drained);
 int bx_fmt_int(char out[24], int64_t v); // decimal digits, returns the length
 void bx_list_push(BxList *l, void *item, int64_t refs);
 
@@ -124,6 +126,7 @@ typedef struct BxWorker {
     BxCtx sched;         // @136 the scheduler loop's registers
     os_unfair_lock lock;
     BxProc *head, *tail; // run queue
+    int64_t qlen;        // its length (under `lock`)
     int id;
     int kq;                  // this worker's kqueue: its sockets' and timers' events
     _Atomic int sleeping;    // blocked in kevent(); wake it with a user event

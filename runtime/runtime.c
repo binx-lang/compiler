@@ -446,8 +446,12 @@ void *bx_net_read(int64_t fd, int64_t max) {
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
     for (;;) {
+        if (bx_fd_before_read(fd)) return NULL; // known empty: wait for data
         ssize_t n = read((int)fd, read_buf, (size_t)max);
-        if (n > 0) return bx_str_from(read_buf, n); // exactly the bytes received
+        if (n > 0) {
+            bx_fd_after_read(fd, n < max);
+            return bx_str_from(read_buf, n); // exactly the bytes received
+        }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno == EAGAIN && !bx_fd_wait(fd, 0)) continue;
         return NULL;

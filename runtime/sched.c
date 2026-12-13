@@ -46,8 +46,21 @@ static int nworkers;
 static _Atomic unsigned rr;
 
 static _Atomic int spinning; // workers actively looking for work
+// A queue this long is worth waking another worker for. Shorter bursts of
+// work stay on one worker: handing work over costs more than it saves
+// (the monitor still gets help for a queue that stays non-empty).
+static const int share_at = 8;
 
 #define WAKE_IDENT 1 // EVFILT_USER event that wakes a worker sleeping in kevent()
+
+// All sockets, one-shot waits and timers are registered with one kqueue,
+// polled by one worker at a time (the "poller"), as in Go and tokio. A busy
+// worker collects events in batches; idle workers sleep in their own kqueue
+// (which only ever holds their wake-up event) instead of each waking up for
+// every event on "its" sockets.
+static int gkq;
+static _Atomic int poll_role; // 1 = a worker is polling gkq
+enum { AWAKE = 0, SLEEPING = 1, POLLING = 2 }; // BxWorker.sleeping
 
 // Deadlock detection counts processes that are running or queued (`active`)
 // and processes waiting on I/O or timers (`io`), which something outside can
@@ -71,11 +84,12 @@ static void deadlock(void) {
 // ---------------------------------------------------------------- run queues
 
 static void notify(BxWorker *w) {
-    if (atomic_exchange(&w->sleeping, 0)) {
-        struct kevent ev;
-        EV_SET(&ev, WAKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
-        kevent(w->kq, &ev, 1, NULL, 0, NULL);
-    }
+    int was = atomic_exchange(&w->sleeping, AWAKE);
+    if (was == AWAKE) return;
+    // The poller blocks in the shared kqueue, the others in their own.
+    struct kevent ev;
+    EV_SET(&ev, WAKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    kevent(was == POLLING ? gkq : w->kq, &ev, 1, NULL, 0, NULL);
 }
 
 // Wakes one sleeping worker, if any, so it can steal work.
@@ -93,13 +107,13 @@ static void wake_idle(void) {
 static void push(BxWorker *w, BxProc *p) {
     p->next = NULL;
     os_unfair_lock_lock(&w->lock);
-    int had = w->head != NULL;
+    int64_t n = ++w->qlen;
     if (w->tail) w->tail->next = p;
     else w->head = p;
     w->tail = p;
     os_unfair_lock_unlock(&w->lock);
     if (w != bx_tls_worker) notify(w); // another worker's queue: make sure it runs
-    else if (had && atomic_load(&spinning) == 0) wake_idle(); // a backlog here: get help
+    else if (n >= share_at && atomic_load(&spinning) == 0) wake_idle(); // a backlog here: get help
 }
 
 // Runnable again: stays on this worker (its cache, its sockets' kqueue).
@@ -112,6 +126,7 @@ static BxProc *dequeue(BxWorker *w) {
     if (p) {
         w->head = p->next;
         if (!w->head) w->tail = NULL;
+        w->qlen--;
     }
     os_unfair_lock_unlock(&w->lock);
     return p;
@@ -132,6 +147,7 @@ static BxProc *steal(BxWorker *w, BxWorker *v) {
     for (int i = 1; i < (n + 1) / 2; i++) last = last->next;
     v->head = last->next;
     if (!v->head) v->tail = NULL;
+    v->qlen -= (n + 1) / 2;
     os_unfair_lock_unlock(&v->lock);
     last->next = NULL;
     BxProc *rest = first->next;
@@ -142,6 +158,7 @@ static BxProc *steal(BxWorker *w, BxWorker *v) {
         if (w->tail) w->tail->next = rest;
         else w->head = rest;
         w->tail = tail;
+        w->qlen += (n + 1) / 2 - 1;
         os_unfair_lock_unlock(&w->lock);
     }
     first->next = NULL;
@@ -154,11 +171,17 @@ static int any_queued(void) {
     return 0;
 }
 
+// Is some worker's queue long enough to be worth sharing?
+static int backlog(void) {
+    for (int i = 0; i < nworkers; i++)
+        if (workers[i].qlen >= share_at) return 1;
+    return 0;
+}
+
 // ---------------------------------------------------------------- sockets
 //
-// A socket is registered with kqueue once, edge-triggered for reading and
-// writing, the first time a process waits on it, with the kqueue of the
-// worker running that process: its events then come back to that worker.
+// A socket is registered with the shared kqueue once, edge-triggered for
+// reading and writing, the first time a process waits on it.
 // Waiting needs no system call after that: the process puts itself in its
 // socket's slot and parks (bx_fd_wait). An event takes the waiter out of the
 // slot and wakes it; if nobody is waiting it leaves a `ready` mark instead,
@@ -167,7 +190,8 @@ static int any_queued(void) {
 typedef struct {
     BxProc *_Atomic waiter[2]; // 0 = reader, 1 = writer
     _Atomic int ready[2];
-    int kq; // -1 = not registered yet
+    int kq; // -1 = not registered yet (else gkq)
+    int drained; // the last read emptied it (only its owner reads this)
 } FdSlot;
 
 static FdSlot *fds;
@@ -182,6 +206,7 @@ int64_t bx_fd_register(int64_t fd) {
     atomic_store(&s->ready[0], 0);
     atomic_store(&s->ready[1], 0);
     s->kq = -1;
+    s->drained = 0;
     return 1;
 }
 
@@ -193,6 +218,27 @@ void bx_fd_forget(int64_t fd) {
         atomic_store(&fds[fd].ready[d], 0);
     }
     fds[fd].kq = -1;
+    fds[fd].drained = 0;
+}
+
+// Reading a socket without a wasted read() call (as tokio does). A read that
+// returns less than it asked for emptied the socket, so the next read waits
+// for a readiness event first instead of trying and getting EAGAIN.
+// Returns 1 if the caller must park (bx_fd_wait registered it) instead.
+int64_t bx_fd_before_read(int64_t fd) {
+    if (fd < 0 || fd >= nfds) return 0;
+    FdSlot *s = &fds[fd];
+    if (s->drained) {
+        s->drained = 0;
+        if (bx_fd_wait(fd, 0)) return 1;
+    }
+    // Events from now on mean data that this read may not see.
+    atomic_store(&s->ready[0], 0);
+    return 0;
+}
+
+void bx_fd_after_read(int64_t fd, int64_t drained) {
+    if (fd >= 0 && fd < nfds) fds[fd].drained = (int)drained;
 }
 
 // The current process found `fd` not ready (`dir` 0 = read, 1 = write).
@@ -205,7 +251,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     }
     FdSlot *s = &fds[fd];
     if (s->kq < 0) {
-        s->kq = bx_tls_worker->kq;
+        s->kq = gkq;
         struct kevent ev[2];
         EV_SET(&ev[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
         EV_SET(&ev[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, NULL);
@@ -237,11 +283,18 @@ static int socket_event(struct kevent *ev) {
     return 1;
 }
 
-// Collects this worker's ready I/O and timer events and wakes their
-// processes onto its queue. `timeout` NULL blocks. Returns how many woke.
+// Collects ready I/O and timer events from the shared kqueue and wakes
+// their processes onto this worker's queue. Only one worker polls at a time;
+// returns -1 if another one is polling. `timeout` NULL blocks.
 static int poll_io(BxWorker *w, const struct timespec *timeout) {
+    int expect = 0;
+    if (!atomic_compare_exchange_strong(&poll_role, &expect, 1)) return -1;
+    int blocking = timeout == NULL || timeout->tv_sec || timeout->tv_nsec;
+    if (blocking) atomic_store(&w->sleeping, POLLING);
     struct kevent evs[128];
-    int n = kevent(w->kq, NULL, 0, evs, 128, timeout);
+    int n = kevent(gkq, NULL, 0, evs, 128, timeout);
+    if (blocking) atomic_store(&w->sleeping, AWAKE);
+    atomic_store(&poll_role, 0);
     int woke = 0;
     for (int i = 0; i < n; i++) {
         if (evs[i].filter == EVFILT_USER) continue;
@@ -261,7 +314,7 @@ static void check_deadlock(void) {
     for (int round = 0; round < 2; round++) {
         int64_t act = 0, io = 0;
         for (int i = 0; i < nworkers; i++) {
-            if (!atomic_load(&workers[i].sleeping) && &workers[i] != bx_tls_worker) return;
+            if (atomic_load(&workers[i].sleeping) == AWAKE && &workers[i] != bx_tls_worker) return;
             act += atomic_load(&workers[i].n_active);
             io += atomic_load(&workers[i].n_io);
         }
@@ -279,7 +332,7 @@ static const struct timespec IDLE_WAIT = {0, 10000000}; // 10 ms: recheck for st
 // Found work after searching: if this was the last searching worker and more
 // work is waiting, wake another one to search (as Go does).
 static BxProc *found(BxProc *p) {
-    if (atomic_fetch_sub(&spinning, 1) == 1 && any_queued()) wake_idle();
+    if (atomic_fetch_sub(&spinning, 1) == 1 && backlog()) wake_idle();
     return p;
 }
 
@@ -295,7 +348,7 @@ static BxProc *find_work(BxWorker *w) {
     int spins = 0;
     if (atomic_fetch_add(&spinning, 1) >= max_spin) spins = 1 << 30;
     for (;; spins++) {
-        // This worker's ready I/O first: its processes run right here.
+        // Ready I/O first: its processes run right here.
         if (poll_io(w, &NO_WAIT) > 0) p = dequeue(w);
         if (!p) p = dequeue(w);
         for (int i = 1; i < nworkers && !p; i++) p = steal(w, &workers[(w->id + i) % nworkers]);
@@ -307,16 +360,29 @@ static BxProc *find_work(BxWorker *w) {
         spins = 0;
         atomic_fetch_sub(&spinning, 1);
 
-        // Out of work: sleep in this worker's kqueue until an event, a
-        // wake-up from another worker, or the idle timeout.
-        atomic_store(&w->sleeping, 1);
+        // Out of work: become the poller and block in the shared kqueue, or,
+        // if another worker is the poller, sleep in this worker's own
+        // kqueue, until an event, a wake-up from another worker, or the
+        // idle timeout.
         int woke = 0;
         if (!any_queued()) {
             woke = poll_io(w, &IDLE_WAIT);
-            if (woke == 0 && !w->head) check_deadlock();
+            if (woke < 0) {
+                atomic_store(&w->sleeping, SLEEPING);
+                if (!any_queued()) {
+                    struct kevent ev;
+                    kevent(w->kq, NULL, 0, &ev, 1, &IDLE_WAIT);
+                }
+                atomic_store(&w->sleeping, AWAKE);
+                woke = 0;
+            }
+            if (woke == 0 && !w->head) {
+                atomic_store(&w->sleeping, SLEEPING);
+                check_deadlock();
+                atomic_store(&w->sleeping, AWAKE);
+            }
         }
-        atomic_store(&w->sleeping, 0);
-        if (woke > 1) wake_idle(); // several processes woke: share them
+        if (woke >= share_at) wake_idle(); // several processes woke: share them
         atomic_fetch_add(&spinning, 1);
     }
 }
@@ -483,7 +549,7 @@ void bx_io_register(int fd, int16_t filter) {
     p->io_wait = 1;
     struct kevent ev;
     EV_SET(&ev, fd, filter, EV_ADD | EV_ONESHOT, 0, 0, p);
-    if (kevent(bx_tls_worker->kq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot wait for I/O (kevent failed)");
+    if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot wait for I/O (kevent failed)");
 }
 
 void bx_timer_register(int64_t ms) {
@@ -492,7 +558,7 @@ void bx_timer_register(int64_t ms) {
     p->io_wait = 1;
     struct kevent ev;
     EV_SET(&ev, (uintptr_t)p, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, ms < 0 ? 0 : ms, p);
-    if (kevent(bx_tls_worker->kq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot start a timer (kevent failed)");
+    if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot start a timer (kevent failed)");
 }
 
 // time module
@@ -622,7 +688,8 @@ void bx_chan_close(BxChan *c) {
 static void *monitor(void *arg) {
     (void)arg;
     uint64_t *seen = calloc((size_t)nworkers, sizeof(uint64_t));
-    if (!seen) return NULL;
+    int64_t *queued = calloc((size_t)nworkers, sizeof(int64_t));
+    if (!seen || !queued) return NULL;
     for (;;) {
         int busy = 0;
         for (int i = 0; i < nworkers; i++) {
@@ -636,6 +703,12 @@ static void *monitor(void *arg) {
                 __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
             }
             seen[i] = t;
+            // Work waited in this queue for a whole slice: this worker can't
+            // keep up alone, so wake another to share it (short bursts are
+            // cheaper to run on one worker than to hand over).
+            int64_t q = w->qlen;
+            if (q > 0 && queued[i] > 0) wake_idle();
+            queued[i] = q;
         }
         // Idle programs: wake up rarely.
         struct timespec ts = {0, (busy ? TIME_SLICE_MS : 100) * 1000000L};
@@ -665,6 +738,13 @@ int main(void) {
     if (nfds > (1 << 20)) nfds = 1 << 20;
     fds = calloc((size_t)nfds, sizeof(FdSlot));
     if (!fds) bx_panic_msg("out of memory");
+    gkq = kqueue();
+    if (gkq < 0) bx_panic_msg("cannot create kqueue");
+    {
+        struct kevent ev;
+        EV_SET(&ev, WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot set up kqueue");
+    }
     for (int i = 0; i < nworkers; i++) {
         BxWorker *w = &workers[i];
         w->id = i;
