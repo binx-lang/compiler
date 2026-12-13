@@ -1,0 +1,9 @@
+method=GET target=/users/42?debug=1 version=HTTP/1.1
+path=/users/42
+header host = localhost
+header accept = */*
+user id = 42, next = 43
+[Padded] [  PADDED  ] [padded]
+a + b + c
+json? true, GET? true
+to_int: -17, bad: 0

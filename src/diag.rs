@@ -78,3 +78,47 @@ pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
     }
     s
 }
+
+/// All source files of a program, laid out in one offset space so a plain
+/// `Span` identifies both the file and the position.
+pub struct SourceFile {
+    pub path: String,
+    pub text: String,
+    pub base: usize,
+}
+
+#[derive(Default)]
+pub struct SourceMap {
+    pub files: Vec<SourceFile>,
+}
+
+impl SourceMap {
+    /// Adds a file and returns the base offset of its spans.
+    pub fn add(&mut self, path: String, text: String) -> usize {
+        let base = self.files.last().map(|f| f.base + f.text.len() + 1).unwrap_or(0);
+        self.files.push(SourceFile { path, text, base });
+        base
+    }
+
+    pub fn file_at(&self, offset: usize) -> &SourceFile {
+        self.files.iter().rev().find(|f| f.base <= offset).expect("offset inside the source map")
+    }
+
+    /// `file.bx:line` for runtime error messages.
+    pub fn location(&self, offset: usize) -> String {
+        let f = self.file_at(offset);
+        let (line, _) = line_col(&f.text, offset - f.base);
+        let name = std::path::Path::new(&f.path).file_name().and_then(|n| n.to_str()).unwrap_or(&f.path);
+        format!("{name}:{line}")
+    }
+
+    pub fn render(&self, d: &Diag, color: bool) -> String {
+        let f = self.file_at(d.span.start);
+        let local = Diag {
+            msg: d.msg.clone(),
+            span: Span::new(d.span.start - f.base, d.span.end.saturating_sub(f.base)),
+            help: d.help.clone(),
+        };
+        render(&local, &f.path, &f.text, color)
+    }
+}

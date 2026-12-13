@@ -16,6 +16,8 @@ pub enum Tok {
     Ident(String),
     // keywords
     Fn,
+    Extern,
+    Import,
     End,
     Let,
     Var,
@@ -87,6 +89,8 @@ impl Tok {
             Newline => "end of line".into(),
             Eof => "end of file".into(),
             Fn => "`fn`".into(),
+            Extern => "`extern`".into(),
+            Import => "`import`".into(),
             End => "`end`".into(),
             Let => "`let`".into(),
             Var => "`var`".into(),
@@ -149,8 +153,27 @@ pub struct Token {
     pub span: Span,
 }
 
-pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
-    lex_range(src, 0, src.len(), true)
+/// Lexes a whole file whose spans start at `base` in the source map.
+pub fn lex(src: &str, base: usize) -> Result<Vec<Token>, Diag> {
+    let mut toks = lex_range(src, 0, src.len(), true).map_err(|mut d| {
+        d.span = Span::new(d.span.start + base, d.span.end + base);
+        d
+    })?;
+    shift(&mut toks, base);
+    Ok(toks)
+}
+
+fn shift(toks: &mut [Token], base: usize) {
+    for t in toks {
+        t.span = Span::new(t.span.start + base, t.span.end + base);
+        if let Tok::Interp(parts) = &mut t.tok {
+            for p in parts {
+                if let IPart::Code(inner) = p {
+                    shift(inner, base);
+                }
+            }
+        }
+    }
 }
 
 /// Lexes `src[from..to]`; spans stay relative to the whole source.
@@ -304,6 +327,8 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                 let word = &src[start..i];
                 let tok = match word {
                     "fn" => Tok::Fn,
+                    "extern" => Tok::Extern,
+                    "import" => Tok::Import,
                     "end" => Tok::End,
                     "let" => Tok::Let,
                     "var" => Tok::Var,

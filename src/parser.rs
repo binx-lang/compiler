@@ -12,13 +12,17 @@ pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
     next_id: usize,
+    module: String,
+    /// Standard-library modules may declare `extern fn`.
+    is_std: bool,
 }
 
-/// Parses a whole program. Returns the AST and the number of expression ids used.
-pub fn parse(toks: Vec<Token>) -> Result<(Program, usize), Diag> {
-    let mut p = Parser { toks, pos: 0, next_id: 0 };
-    let prog = p.program()?;
-    Ok((prog, p.next_id))
+/// Parses one file of `module`. Expression ids start at `first_id`; returns
+/// the module and the next free id.
+pub fn parse(toks: Vec<Token>, first_id: usize, module: &str, is_std: bool) -> Result<(Module, usize), Diag> {
+    let mut p = Parser { toks, pos: 0, next_id: first_id, module: module.to_string(), is_std };
+    let m = p.module()?;
+    Ok((m, p.next_id))
 }
 
 type R<T> = Result<T, Diag>;
@@ -119,29 +123,52 @@ impl Parser {
         }
     }
 
-    fn program(&mut self) -> R<Program> {
+    fn module(&mut self) -> R<Module> {
         let mut funcs = Vec::new();
         let mut types = Vec::new();
+        let mut imports = Vec::new();
         loop {
             self.skip_newlines();
             match self.peek() {
                 Tok::Eof => break,
                 Tok::Fn => funcs.push(self.func()?),
                 Tok::Type => types.push(self.type_decl()?),
+                Tok::Import => {
+                    self.advance();
+                    imports.push(self.ident("of the module to import")?);
+                    self.end_of_statement()?;
+                }
+                Tok::Extern => {
+                    let span = self.span();
+                    if !self.is_std {
+                        return Err(Diag::new("`extern` functions can only be declared in the standard library", span)
+                            .help("BinX code calls the system through safe standard-library modules, like `import net`"));
+                    }
+                    self.advance();
+                    funcs.push(self.func_sig(true)?);
+                    self.end_of_statement()?;
+                }
                 other => {
                     return Err(Diag::new(
-                        format!("expected `fn` or `type` at the top level, found {}", other.describe()),
+                        format!("expected `fn`, `type` or `import` at the top level, found {}", other.describe()),
                         self.span(),
                     )
                     .help("code runs inside functions: put it in `fn main()` ... `end`"))
                 }
             }
         }
-        Ok(Program { types, funcs })
+        Ok(Module { imports, types, funcs })
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {
-        let (name, span) = self.ident("for the type")?;
+        let (mut name, mut span) = self.ident("for the type")?;
+        if self.at(&Tok::Dot) {
+            // A type from another module: `net.Conn`.
+            self.advance();
+            let (inner, s) = self.ident("for the type after `.`")?;
+            name = format!("{name}.{inner}");
+            span = span.to(s);
+        }
         let mut t = if self.at(&Tok::LBracket) {
             self.advance();
             let inner = self.type_expr()?;
@@ -183,10 +210,20 @@ impl Parser {
             self.end_of_statement()?;
         }
         self.end_of_statement()?;
-        Ok(TypeDecl { name, name_span, fields })
+        Ok(TypeDecl { module: self.module.clone(), name, name_span, fields })
     }
 
     fn func(&mut self) -> R<Func> {
+        let mut f = self.func_sig(false)?;
+        self.expect_line_break("the function signature")?;
+        f.body = self.block()?;
+        self.expect(Tok::End, &format!("to close function `{}`", f.name))?;
+        self.end_of_statement()?;
+        Ok(f)
+    }
+
+    /// `fn name(params) -> Ret`, without a body.
+    fn func_sig(&mut self, is_extern: bool) -> R<Func> {
         self.expect(Tok::Fn, "")?;
         let (name, name_span) = self.ident("for the function")?;
         self.expect(Tok::LParen, "after the function name")?;
@@ -202,11 +239,7 @@ impl Parser {
         }
         self.expect(Tok::RParen, "to close the parameter list")?;
         let ret = if self.eat(&Tok::Arrow) { Some(self.type_expr()?) } else { None };
-        self.expect_line_break("the function signature")?;
-        let body = self.block()?;
-        self.expect(Tok::End, &format!("to close function `{name}`"))?;
-        self.end_of_statement()?;
-        Ok(Func { name, name_span, params, ret, body })
+        Ok(Func { module: self.module.clone(), is_extern, name, name_span, params, ret, body: Vec::new() })
     }
 
     /// Statements up to (not including) `end` or `else`.
@@ -219,7 +252,7 @@ impl Parser {
                 Tok::Eof => {
                     return Err(Diag::new("unexpected end of file: a block is missing its `end`", self.span()))
                 }
-                Tok::Fn | Tok::Type => {
+                Tok::Fn | Tok::Type | Tok::Import | Tok::Extern => {
                     return Err(Diag::new("functions and types are declared at the top level", self.span())
                         .help("is an `end` missing above this line?"))
                 }
@@ -437,7 +470,7 @@ impl Parser {
             if self.eat(&Tok::Dot) {
                 let (name, name_span) = self.ident("after `.`")?;
                 if self.eat(&Tok::LParen) {
-                    let args = self.call_args()?.into_iter().map(|a| a.value).collect();
+                    let args = self.call_args()?;
                     let span = e.span.to(self.prev_span());
                     e = self.node(ExprKind::Method { recv: Box::new(e), name, name_span, args }, span);
                 } else {
@@ -495,7 +528,13 @@ impl Parser {
                     match p {
                         IPart::Lit(s) => out.push(InterpPart::Lit(s)),
                         IPart::Code(toks) => {
-                            let mut sub = Parser { toks, pos: 0, next_id: self.next_id };
+                            let mut sub = Parser {
+                                toks,
+                                pos: 0,
+                                next_id: self.next_id,
+                                module: self.module.clone(),
+                                is_std: self.is_std,
+                            };
                             let e = sub.expr().map_err(|mut d| {
                                 d.msg = d.msg.replace("found end of file", "found `}`");
                                 d
@@ -576,7 +615,8 @@ impl Parser {
         Ok(self.node(ExprKind::If { cond: Box::new(cond), then, els }, span))
     }
 
-    /// `match value` then arms `pattern -> statement`, or `pattern ->` + lines + `end`.
+    /// `match value`, then arms, then `end`. An arm is `pattern -> statement`,
+    /// or `pattern ->` followed by lines up to the next arm or the `end`.
     fn match_rest(&mut self, start: Span) -> R<Expr> {
         let scrut = self.expr()?;
         self.expect_line_break("the `match` value")?;
@@ -591,9 +631,17 @@ impl Parser {
             let pat_span = pat_start.to(self.prev_span());
             self.expect(Tok::Arrow, "after the pattern")?;
             let body = if self.eat(&Tok::Newline) {
-                let b = self.block()?;
-                self.expect(Tok::End, "to close this match arm")?;
-                self.end_of_statement()?;
+                let mut b = Vec::new();
+                loop {
+                    self.skip_newlines();
+                    if matches!(self.peek(), Tok::End | Tok::Eof) || self.at_arm_start() {
+                        break;
+                    }
+                    if self.at(&Tok::Else) {
+                        return Err(Diag::new("`else` without `if`", self.span()));
+                    }
+                    b.push(self.stmt()?);
+                }
                 b
             } else {
                 vec![self.stmt()?]
@@ -605,6 +653,27 @@ impl Parser {
         }
         let span = start.to(self.prev_span());
         Ok(self.node(ExprKind::Match { scrut: Box::new(scrut), arms }, span))
+    }
+
+    /// Is the next line the start of a match arm (`pattern ->`)?
+    fn at_arm_start(&self) -> bool {
+        let k = match self.peek() {
+            Tok::None | Tok::True | Tok::False | Tok::Str(_) | Tok::Int(_) => 1,
+            Tok::Ident(n) if n == "_" => 1,
+            Tok::Minus if matches!(self.peek_at(1), Tok::Int(_)) => 2,
+            Tok::Ident(n) if n == "some" => {
+                if matches!(self.peek_at(1), Tok::LParen)
+                    && matches!(self.peek_at(2), Tok::Ident(_))
+                    && matches!(self.peek_at(3), Tok::RParen)
+                {
+                    4
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        };
+        matches!(self.peek_at(k), Tok::Arrow)
     }
 
     fn pattern(&mut self) -> R<Pattern> {

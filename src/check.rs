@@ -78,20 +78,106 @@ fn join2(a: &Type, b: &Type) -> Option<Type> {
 }
 
 pub struct StructInfo {
+    /// Display name, qualified outside the root module (`net.Conn`).
     pub name: String,
+    pub module: String,
     pub fields: Vec<(String, Type)>,
 }
+
+/// What a call or method call refers to, resolved by the checker for the code generator.
+#[derive(Clone, Debug)]
+pub enum Callee {
+    Print,
+    /// Creating a value of a `type`.
+    Ctor(usize),
+    /// A function. `ext` = implemented in C: arguments are borrowed, not handed over.
+    /// For a `Method` node, `ufcs` means the receiver is the first argument
+    /// (`conn.write(x)`); otherwise the receiver was a module name (`net.listen(80)`).
+    Func { sym: String, ext: bool, ufcs: bool },
+    Len,
+    Push,
+    /// Index into `STR_METHODS`.
+    StrMethod(usize),
+}
+
+/// Parameter/result types of built-in methods.
+#[derive(Clone, Copy)]
+pub enum BT {
+    Int,
+    Bool,
+    Str,
+    OptInt,
+    ListStr,
+}
+
+impl BT {
+    fn ty(self) -> Type {
+        match self {
+            BT::Int => Type::Int,
+            BT::Bool => Type::Bool,
+            BT::Str => Type::Str,
+            BT::OptInt => Type::Opt(Box::new(Type::Int)),
+            BT::ListStr => Type::List(Box::new(Type::Str)),
+        }
+    }
+}
+
+pub struct BuiltinMethod {
+    pub name: &'static str,
+    /// C function in the runtime: receiver and arguments are borrowed, result is owned.
+    pub sym: &'static str,
+    pub params: &'static [BT],
+    pub ret: BT,
+}
+
+pub const STR_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod { name: "starts_with", sym: "bx_str_starts_with", params: &[BT::Str], ret: BT::Bool },
+    BuiltinMethod { name: "ends_with", sym: "bx_str_ends_with", params: &[BT::Str], ret: BT::Bool },
+    BuiltinMethod { name: "contains", sym: "bx_str_contains", params: &[BT::Str], ret: BT::Bool },
+    BuiltinMethod { name: "find", sym: "bx_str_find", params: &[BT::Str], ret: BT::OptInt },
+    BuiltinMethod { name: "slice", sym: "bx_str_slice", params: &[BT::Int, BT::Int], ret: BT::Str },
+    BuiltinMethod { name: "split", sym: "bx_str_split", params: &[BT::Str], ret: BT::ListStr },
+    BuiltinMethod { name: "trim", sym: "bx_str_trim", params: &[], ret: BT::Str },
+    BuiltinMethod { name: "lower", sym: "bx_str_lower", params: &[], ret: BT::Str },
+    BuiltinMethod { name: "upper", sym: "bx_str_upper", params: &[], ret: BT::Str },
+    BuiltinMethod { name: "replace", sym: "bx_str_replace", params: &[BT::Str, BT::Str], ret: BT::Str },
+    BuiltinMethod { name: "to_int", sym: "bx_str_to_int", params: &[], ret: BT::OptInt },
+];
 
 pub struct Checked {
     pub types: Vec<Type>,
     /// Expressions whose Int/Bool value must be boxed into an optional.
     pub wrap: Vec<bool>,
     pub structs: Vec<StructInfo>,
+    /// What each Call / Method expression calls.
+    pub callees: Vec<Option<Callee>>,
+}
+
+/// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
+pub fn qualify(module: &str, name: &str) -> String {
+    if module.is_empty() {
+        name.to_string()
+    } else {
+        format!("{module}.{name}")
+    }
+}
+
+/// Assembly symbol of a function.
+pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
+    if is_extern {
+        format!("_{name}")
+    } else if module.is_empty() && name == "main" {
+        "_main".into()
+    } else {
+        format!("_bx_{}", qualify(module, name).replace('.', "__"))
+    }
 }
 
 struct Sig {
     params: Vec<Type>,
     ret: Type,
+    sym: String,
+    ext: bool,
 }
 
 struct Local {
@@ -105,6 +191,10 @@ struct Checker {
     struct_ids: HashMap<String, usize>,
     types: Vec<Type>,
     wrap: Vec<bool>,
+    callees: Vec<Option<Callee>>,
+    imports: HashMap<String, Vec<String>>,
+    /// Module of the code being checked.
+    module: String,
     scopes: Vec<HashMap<String, Local>>,
     ret: Type,
     fn_name: String,
@@ -120,6 +210,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         struct_ids: HashMap::new(),
         types: vec![Type::Unit; nexprs],
         wrap: vec![false; nexprs],
+        callees: vec![None; nexprs],
+        imports: prog.imports.clone(),
+        module: String::new(),
         scopes: Vec::new(),
         ret: Type::Unit,
         fn_name: String::new(),
@@ -131,12 +224,14 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         if matches!(t.name.as_str(), "Int" | "Bool" | "String" | "List") {
             return Err(Diag::new(format!("`{}` is a built-in type", t.name), t.name_span));
         }
-        if c.struct_ids.insert(t.name.clone(), i).is_some() {
+        let key = qualify(&t.module, &t.name);
+        if c.struct_ids.insert(key.clone(), i).is_some() {
             return Err(Diag::new(format!("type `{}` is defined twice", t.name), t.name_span));
         }
-        c.structs.push(StructInfo { name: t.name.clone(), fields: Vec::new() });
+        c.structs.push(StructInfo { name: key, module: t.module.clone(), fields: Vec::new() });
     }
     for (i, t) in prog.types.iter().enumerate() {
+        c.module = t.module.clone();
         if t.fields.len() > 64 {
             return Err(Diag::new("types with more than 64 fields are not supported", t.name_span));
         }
@@ -158,13 +253,15 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
 
     // Function signatures, so functions can call each other in any order.
     for f in &prog.funcs {
+        c.module = f.module.clone();
+        let key = qualify(&f.module, &f.name);
         if f.name == "print" {
             return Err(Diag::new("`print` is a built-in function and cannot be redefined", f.name_span));
         }
-        if c.struct_ids.contains_key(&f.name) {
+        if c.struct_ids.contains_key(&key) {
             return Err(Diag::new(format!("`{}` is already the name of a type", f.name), f.name_span));
         }
-        if c.sigs.contains_key(&f.name) {
+        if c.sigs.contains_key(&key) {
             return Err(Diag::new(format!("function `{}` is defined twice", f.name), f.name_span));
         }
         let params = f.params.iter().map(|p| c.resolve(&p.ty)).collect::<R<Vec<_>>>()?;
@@ -172,10 +269,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             Some(t) => c.resolve(t)?,
             None => Type::Unit,
         };
-        c.sigs.insert(f.name.clone(), Sig { params, ret });
+        let sym = symbol(&f.module, &f.name, f.is_extern);
+        c.sigs.insert(key, Sig { params, ret, sym, ext: f.is_extern });
     }
 
-    match prog.funcs.iter().find(|f| f.name == "main") {
+    match prog.funcs.iter().find(|f| f.module.is_empty() && f.name == "main") {
         None => {
             return Err(Diag::new("this program has no `main` function", Span::new(0, 0))
                 .help("add `fn main()` ... `end`: it is where the program starts"))
@@ -189,9 +287,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
 
     for f in &prog.funcs {
-        c.check_func(f)?;
+        if !f.is_extern {
+            c.check_func(f)?;
+        }
     }
-    Ok(Checked { types: c.types, wrap: c.wrap, structs: c.structs })
+    Ok(Checked { types: c.types, wrap: c.wrap, structs: c.structs, callees: c.callees })
 }
 
 impl Checker {
@@ -209,6 +309,10 @@ impl Checker {
         }
     }
 
+    fn imports_module(&self, m: &str) -> bool {
+        self.imports.get(&self.module).is_some_and(|v| v.iter().any(|x| x == m))
+    }
+
     fn resolve(&self, t: &TypeExpr) -> R<Type> {
         match t {
             TypeExpr::List(inner, _) => Ok(Type::List(Box::new(self.resolve(inner)?))),
@@ -219,7 +323,17 @@ impl Checker {
                 "String" => Ok(Type::Str),
                 "List" => Err(Diag::new("`List` needs an item type", *span).help("e.g. `List[Int]`")),
                 other => {
-                    if let Some(&id) = self.struct_ids.get(other) {
+                    let key = match other.split_once('.') {
+                        Some((m, _)) => {
+                            if !self.imports_module(m) {
+                                return Err(Diag::new(format!("module `{m}` is not imported"), *span)
+                                    .help(format!("add `import {m}` at the top of the file")));
+                            }
+                            other.to_string()
+                        }
+                        None => qualify(&self.module, other),
+                    };
+                    if let Some(&id) = self.struct_ids.get(&key) {
                         return Ok(Type::Struct(id));
                     }
                     let d = Diag::new(format!("unknown type `{other}`"), *span);
@@ -248,7 +362,8 @@ impl Checker {
     }
 
     fn check_func(&mut self, f: &Func) -> R<()> {
-        let sig = &self.sigs[&f.name];
+        self.module = f.module.clone();
+        let sig = &self.sigs[&qualify(&f.module, &f.name)];
         self.ret = sig.ret.clone();
         self.fn_name = f.name.clone();
         let mut scope = HashMap::new();
@@ -587,6 +702,7 @@ impl Checker {
             }
             ExprKind::Call { name, name_span, args } => {
                 if name == "print" {
+                    self.callees[e.id] = Some(Callee::Print);
                     for a in args {
                         if let Some((_, s)) = &a.name {
                             return Err(Diag::new("`print` does not take named arguments", *s));
@@ -599,40 +715,28 @@ impl Checker {
                     }
                     return Ok(Type::Unit);
                 }
-                if let Some(&sid) = self.struct_ids.get(name) {
-                    return self.construct(sid, args, e.span);
-                }
-                let Some(sig) = self.sigs.get(name) else {
-                    return Err(Diag::new(format!("function `{name}` is not defined"), *name_span));
-                };
-                let (params, ret) = (sig.params.clone(), sig.ret.clone());
-                if params.len() != args.len() {
-                    return Err(Diag::new(
-                        format!("`{name}` takes {} argument(s), but {} were given", params.len(), args.len()),
-                        e.span,
-                    ));
-                }
-                if args.len() > 8 {
-                    return Err(Diag::new("functions with more than 8 parameters are not supported yet", e.span));
-                }
-                for (i, (a, p)) in args.iter().zip(params).enumerate() {
-                    if let Some((_, s)) = &a.name {
-                        return Err(Diag::new("named arguments are only used when creating a type's value", *s));
-                    }
-                    self.coerce(&a.value, &p, &format!("argument {} of `{name}`", i + 1))?;
-                }
-                ret
+                let key = qualify(&self.module, name);
+                self.call_key(e, &key, name, *name_span, None, args)?
             }
             ExprKind::Method { recv, name, name_span, args } => {
+                // `module.function(...)` / `module.Type(...)`
+                if let ExprKind::Var(m) = &recv.kind {
+                    if self.lookup(m).is_none() && self.imports_module(m) {
+                        let key = qualify(m, name);
+                        return self.call_key(e, &key, &key, *name_span, None, args);
+                    }
+                }
                 let rt = self.expr(recv, true)?;
                 match (name.as_str(), &rt) {
                     ("len", Type::Str | Type::List(_)) => {
                         if !args.is_empty() {
                             return Err(Diag::new("`len()` takes no arguments", e.span));
                         }
+                        self.callees[e.id] = Some(Callee::Len);
                         Type::Int
                     }
                     ("push", Type::List(item)) => {
+                        no_named(args)?;
                         let item = (**item).clone();
                         let Some(place) = as_place(recv) else {
                             return Err(Diag::new("`push` needs a list stored in a `var`", recv.span));
@@ -650,16 +754,51 @@ impl Checker {
                         if args.len() != 1 {
                             return Err(Diag::new("`push` takes exactly one item", e.span));
                         }
-                        self.coerce(&args[0], &item, "the pushed item")?;
+                        self.coerce(&args[0].value, &item, "the pushed item")?;
+                        self.callees[e.id] = Some(Callee::Push);
                         Type::Unit
+                    }
+                    (_, Type::Str) if STR_METHODS.iter().any(|m| m.name == name) => {
+                        no_named(args)?;
+                        let (idx, m) = STR_METHODS.iter().enumerate().find(|(_, m)| m.name == name).unwrap();
+                        if args.len() != m.params.len() {
+                            return Err(Diag::new(
+                                format!("`{name}` takes {} argument(s), but {} were given", m.params.len(), args.len()),
+                                e.span,
+                            ));
+                        }
+                        for (i, (a, p)) in args.iter().zip(m.params).enumerate() {
+                            self.coerce(&a.value, &p.ty(), &format!("argument {} of `{name}`", i + 1))?;
+                        }
+                        self.callees[e.id] = Some(Callee::StrMethod(idx));
+                        m.ret.ty()
                     }
                     (_, Type::Opt(_)) => {
                         return Err(Diag::new(format!("this value might be none ({})", self.tn(&rt)), recv.span)
                             .help("unwrap it first with `match`, or give a default with `??`"))
                     }
                     _ => {
-                        return Err(Diag::new(format!("{} has no method `{name}`", self.tn(&rt)), *name_span)
-                            .help("available: String.len(), List.len(), List.push(item)"))
+                        // `x.f(args)` = `f(x, args)`, looking in the module of x's type, then here.
+                        let mut candidates = Vec::new();
+                        if let Type::Struct(sid) = &rt {
+                            candidates.push(qualify(&self.structs[*sid].module, name));
+                        }
+                        candidates.push(qualify(&self.module, name));
+                        let found = candidates.into_iter().find(|k| {
+                            self.sigs.get(k).is_some_and(|s| s.params.first().is_some_and(|p| compat(&rt, p).is_some()))
+                        });
+                        let Some(key) = found else {
+                            let help = match rt {
+                                Type::Str => format!(
+                                    "String methods: len, {}",
+                                    STR_METHODS.iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
+                                ),
+                                Type::List(_) => "List methods: len, push".to_string(),
+                                _ => format!("define `fn {name}(value: {}, ...)` to call it like this", self.tn(&rt)),
+                            };
+                            return Err(Diag::new(format!("{} has no method `{name}`", self.tn(&rt)), *name_span).help(help));
+                        };
+                        self.call_key(e, &key, name, *name_span, Some(recv), args)?
                     }
                 }
             }
@@ -712,6 +851,46 @@ impl Checker {
             }
             ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms, need_value)?,
         })
+    }
+
+    /// Checks a call to the function or type `key`. With `recv`, the receiver
+    /// is the first argument (`x.f(a)` = `f(x, a)`); it has been checked already.
+    fn call_key(&mut self, e: &Expr, key: &str, shown: &str, name_span: Span, recv: Option<&Expr>, args: &[Arg]) -> R<Type> {
+        if recv.is_none() {
+            if let Some(&sid) = self.struct_ids.get(key) {
+                self.callees[e.id] = Some(Callee::Ctor(sid));
+                return self.construct(sid, args, e.span);
+            }
+        }
+        let Some(sig) = self.sigs.get(key) else {
+            return Err(Diag::new(format!("function `{shown}` is not defined"), name_span));
+        };
+        let (params, ret) = (sig.params.clone(), sig.ret.clone());
+        self.callees[e.id] = Some(Callee::Func { sym: sig.sym.clone(), ext: sig.ext, ufcs: recv.is_some() });
+        let given = args.len() + recv.is_some() as usize;
+        if params.len() != given {
+            return Err(Diag::new(
+                format!("`{shown}` takes {} argument(s), but {given} were given", params.len()),
+                e.span,
+            ));
+        }
+        if given > 8 {
+            return Err(Diag::new("functions with more than 8 parameters are not supported yet", e.span));
+        }
+        if let Some(r) = recv {
+            let rt = self.types[r.id].clone();
+            if let Some(true) = compat(&rt, &params[0]) {
+                self.wrap[r.id] = true;
+            }
+        }
+        let skip = recv.is_some() as usize;
+        for (i, (a, p)) in args.iter().zip(&params[skip..]).enumerate() {
+            if let Some((_, s)) = &a.name {
+                return Err(Diag::new("named arguments are only used when creating a type's value", *s));
+            }
+            self.coerce(&a.value, p, &format!("argument {} of `{shown}`", i + 1 + skip))?;
+        }
+        Ok(ret)
     }
 
     fn construct(&mut self, sid: usize, args: &[Arg], span: Span) -> R<Type> {
@@ -800,6 +979,13 @@ impl Checker {
             return Ok(if branches.iter().all(|(t, _)| *t == Type::Never) { Type::Never } else { Type::Unit });
         }
         self.join(&branches, e.span, "the arms of this `match`")
+    }
+}
+
+fn no_named(args: &[Arg]) -> R<()> {
+    match args.iter().find_map(|a| a.name.as_ref()) {
+        Some((_, s)) => Err(Diag::new("named arguments are only used when creating a type's value", *s)),
+        None => Ok(()),
     }
 }
 

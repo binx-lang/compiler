@@ -1,0 +1,42 @@
+# String methods: the toolbox for parsing text like HTTP requests.
+
+fn main()
+  let request = "GET /users/42?debug=1 HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\r\n"
+
+  let lines = request.split("\r\n")
+  let first = lines[0].split(" ")
+  let method = first[0]
+  let target = first[1]
+  print("method={method} target={target} version={first[2]}")
+
+  let path = match target.find("?")
+    some(i) -> target.slice(0, i)
+    none -> target
+  end
+  print("path={path}")
+
+  # Headers: "Name: value" lines until the empty line.
+  for line in lines
+    match line.find(":")
+      some(i) -> print("header {line.slice(0, i).lower()} = {line.slice(i + 1, line.len()).trim()}")
+      none -> continue
+    end
+  end
+
+  if path.starts_with("/users/")
+    let id = path.slice(7, path.len()).to_int() ?? -1
+    print("user id = {id}, next = {id + 1}")
+  end
+
+  let word = "  Padded  "
+  print("[{word.trim()}] [{word.upper()}] [{word.lower().trim()}]")
+  let sum = "a-b-c".replace("-", " + ")
+  print(sum)
+  let file = "data.json"
+  let json = file.ends_with(".json")
+  let get = request.contains("GET")
+  print("json? {json}, GET? {get}")
+  let good = "-17".to_int() ?? 0
+  let bad = "abc".to_int() ?? 0
+  print("to_int: {good}, bad: {bad}")
+end

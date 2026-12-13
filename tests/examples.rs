@@ -14,6 +14,10 @@ fn examples_produce_expected_output() {
         if path.extension().and_then(|e| e.to_str()) != Some("bx") {
             continue;
         }
+        // Modules imported by other examples have no `main`.
+        if !fs::read_to_string(&path).unwrap().contains("fn main()") {
+            continue;
+        }
         let expected_path = path.with_extension("out");
         let expected = fs::read_to_string(&expected_path)
             .unwrap_or_else(|_| panic!("missing {}", expected_path.display()));

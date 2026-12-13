@@ -1,0 +1,68 @@
+# net: TCP networking.
+#
+#   import net
+#
+#   match net.listen(8080)
+#     some(server) ->
+#       ...
+#     none -> print("port 8080 is not available")
+#   end
+#
+# Every operation that can fail returns an optional, so failures can't be ignored.
+
+extern fn bx_net_listen(port: Int) -> Int
+extern fn bx_net_accept(fd: Int) -> Int
+extern fn bx_net_read(fd: Int, max: Int) -> String?
+extern fn bx_net_write(fd: Int, data: String) -> Bool
+extern fn bx_net_close(fd: Int)
+
+# A socket waiting for connections.
+type Listener
+  fd: Int
+  port: Int
+end
+
+# One connection with a client.
+type Conn
+  fd: Int
+end
+
+# Starts listening for TCP connections on `port` (all interfaces).
+# none if the port is taken or not allowed.
+fn listen(port: Int) -> Listener?
+  let fd = bx_net_listen(port)
+  if fd < 0
+    none
+  else
+    Listener(fd: fd, port: port)
+  end
+end
+
+# Waits for the next client. none if accepting failed.
+fn accept(l: Listener) -> Conn?
+  let fd = bx_net_accept(l.fd)
+  if fd < 0
+    none
+  else
+    Conn(fd)
+  end
+end
+
+# Reads what the client has sent, up to 64 KB. none when the client has
+# closed the connection, or on error.
+fn read(c: Conn) -> String?
+  bx_net_read(c.fd, 65536)
+end
+
+# Sends all of `data`. false if the connection is broken.
+fn write(c: Conn, data: String) -> Bool
+  bx_net_write(c.fd, data)
+end
+
+fn close(c: Conn)
+  bx_net_close(c.fd)
+end
+
+fn close_listener(l: Listener)
+  bx_net_close(l.fd)
+end

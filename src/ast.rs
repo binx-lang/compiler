@@ -5,14 +5,28 @@
 //! (A compound assignment `x += 1` clones its target expression, ids
 //! included; both copies get identical types, so sharing ids is harmless.)
 
+use std::collections::HashMap;
+
 use crate::diag::Span;
 
+/// A whole program: every module's types and functions together.
+/// The root file is module `""`; `import net` adds module `"net"`.
 pub struct Program {
+    pub types: Vec<TypeDecl>,
+    pub funcs: Vec<Func>,
+    /// For each module, the modules it imports.
+    pub imports: HashMap<String, Vec<String>>,
+}
+
+/// One parsed file.
+pub struct Module {
+    pub imports: Vec<(String, Span)>,
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
 }
 
 pub struct TypeDecl {
+    pub module: String,
     pub name: String,
     pub name_span: Span,
     pub fields: Vec<FieldDecl>,
@@ -25,6 +39,9 @@ pub struct FieldDecl {
 }
 
 pub struct Func {
+    pub module: String,
+    /// `extern fn`: implemented in the C runtime (standard library only). No body.
+    pub is_extern: bool,
     pub name: String,
     pub name_span: Span,
     pub params: Vec<Param>,
@@ -104,7 +121,9 @@ pub enum ExprKind {
     Coalesce(Box<Expr>, Box<Expr>),
     /// A function call or a struct construction.
     Call { name: String, name_span: Span, args: Vec<Arg> },
-    Method { recv: Box<Expr>, name: String, name_span: Span, args: Vec<Expr> },
+    /// `recv.name(args)`: a built-in method, a function of the receiver's
+    /// module (`conn.write(x)` = `write(conn, x)`), or `module.function(args)`.
+    Method { recv: Box<Expr>, name: String, name_span: Span, args: Vec<Arg> },
     Field { base: Box<Expr>, name: String, name_span: Span },
     Index { base: Box<Expr>, index: Box<Expr> },
     If { cond: Box<Expr>, then: Block, els: Option<Block> },

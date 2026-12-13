@@ -11,6 +11,7 @@ mod diag;
 mod lexer;
 mod parser;
 
+use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
@@ -37,18 +38,59 @@ fn fail(msg: impl AsRef<str>) -> ! {
     exit(1);
 }
 
-/// Source -> assembly. Prints a diagnostic and exits on any error.
+/// Standard-library modules, built into the compiler.
+const STD: &[(&str, &str)] = &[("net", include_str!("../std/net.bx"))];
+
+fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
+    eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));
+    exit(1);
+}
+
+/// Source -> assembly: loads the file and everything it imports, checks the
+/// whole program and generates code. Prints a diagnostic and exits on error.
 fn compile(path: &Path) -> String {
-    let src = fs::read_to_string(path).unwrap_or_else(|e| fail(format!("cannot read {}: {e}", path.display())));
-    let shown = path.display().to_string();
-    let report = |d: diag::Diag| -> ! {
-        eprint!("{}", diag::render(&d, &shown, &src, std::io::stderr().is_terminal()));
-        exit(1);
-    };
-    let toks = lexer::lex(&src).unwrap_or_else(|d| report(d));
-    let (prog, nexprs) = parser::parse(toks).unwrap_or_else(|d| report(d));
-    let checked = check::check(&prog, nexprs).unwrap_or_else(|d| report(d));
-    codegen::generate(&prog, &checked, &src)
+    let root = fs::read_to_string(path).unwrap_or_else(|e| fail(format!("cannot read {}: {e}", path.display())));
+    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut sm = diag::SourceMap::default();
+    let mut prog = ast::Program { types: Vec::new(), funcs: Vec::new(), imports: HashMap::new() };
+    let mut seen: HashSet<String> = HashSet::from([String::new()]);
+    // (module name, path to show, source, is standard library)
+    let mut queue = vec![(String::new(), path.display().to_string(), root, false)];
+    let mut next_id = 0;
+
+    while let Some((name, shown, text, is_std)) = queue.pop() {
+        let base = sm.add(shown, text.clone());
+        let toks = lexer::lex(&text, base).unwrap_or_else(|d| report(&sm, d));
+        let (module, n) = parser::parse(toks, next_id, &name, is_std).unwrap_or_else(|d| report(&sm, d));
+        next_id = n;
+        let mut imports = Vec::new();
+        for (imp, span) in module.imports {
+            if seen.insert(imp.clone()) {
+                if let Some((_, src)) = STD.iter().find(|(n, _)| *n == imp) {
+                    queue.push((imp.clone(), format!("<std>/{imp}.bx"), src.to_string(), true));
+                } else {
+                    let file = dir.join(format!("{imp}.bx"));
+                    match fs::read_to_string(&file) {
+                        Ok(src) => queue.push((imp.clone(), file.display().to_string(), src, false)),
+                        Err(_) => report(
+                            &sm,
+                            diag::Diag::new(format!("module `{imp}` not found"), span).help(format!(
+                                "standard modules: {}; or create `{imp}.bx` next to this file",
+                                STD.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+                            )),
+                        ),
+                    }
+                }
+            }
+            imports.push(imp);
+        }
+        prog.imports.insert(name, imports);
+        prog.types.extend(module.types);
+        prog.funcs.extend(module.funcs);
+    }
+
+    let checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
+    codegen::generate(&prog, &checked, &sm)
 }
 
 fn temp_dir() -> PathBuf {
