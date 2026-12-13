@@ -32,6 +32,12 @@ use crate::check::{is_ref, needs_box, symbol, Callee, Checked, Type, STR_METHODS
 use crate::diag::SourceMap;
 
 #[derive(Clone, Copy)]
+enum Hold {
+    Reg(u8),
+    Mem,
+}
+
+#[derive(Clone, Copy)]
 enum Simple {
     Imm(i64),
     Slot(usize),
@@ -54,7 +60,10 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         scopes: Vec::new(),
         slots: Vec::new(),
         regs: Vec::new(),
-        nregs: 0,
+        slot_regs: 0,
+        temp_regs: 0,
+        used_regs: 0,
+        ctemps: 0,
         ret_label: String::new(),
         traps: Vec::new(),
         loops: Vec::new(),
@@ -127,7 +136,13 @@ struct Gen<'a> {
     /// For each slot: the callee-saved register (19..=26) holding it, if any.
     /// The first Int/Bool slots of a function live in registers, not memory.
     regs: Vec<Option<u8>>,
-    nregs: u8,
+    /// Callee-saved registers (bit n = xn) taken by slots / held temporaries,
+    /// and every one used in this function (saved in the prologue).
+    slot_regs: u32,
+    temp_regs: u32,
+    used_regs: u32,
+    /// Temporaries held in caller-saved x9..x15 (only across code with no calls).
+    ctemps: u8,
     ret_label: String,
     /// (label, kind, location string label)
     traps: Vec<(String, Trap, String)>,
@@ -204,14 +219,16 @@ impl<'a> Gen<'a> {
         self.body.push_str(&ccall_text(&format!("_{f}")));
     }
 
-    /// Counts down the reductions; yields to other processes at zero.
+    /// A loop's back edge: yields if the monitor thread says this process's
+    /// time slice is over (it moves the stack limit; see runtime/sched.c).
+    /// Function calls get the same check from their prologue's stack check.
     fn reductions(&mut self) {
         let l = self.label("nr");
-        self.emit("ldr x9, [x28, #8]");
-        self.emit("subs x9, x9, #1");
-        self.emit("str x9, [x28, #8]");
-        self.emit(format!("b.gt {l}"));
-        self.emit("bl _bx_yield");
+        self.emit("ldr x9, [x28]");
+        self.emit("cmp sp, x9");
+        self.emit(format!("b.hs {l}"));
+        self.emit("mov x9, #0");
+        self.emit("bl _bx_morestack");
         self.place(&l);
     }
 
@@ -306,12 +323,12 @@ impl<'a> Gen<'a> {
 
     fn new_slot(&mut self, is_ref: bool) -> usize {
         self.slots.push(is_ref);
-        let reg = if !is_ref && self.nregs < 8 {
-            self.nregs += 1;
-            Some(18 + self.nregs)
-        } else {
-            None
-        };
+        let busy = self.slot_regs | self.temp_regs;
+        let reg = if is_ref { None } else { (19..=26u8).find(|r| busy & (1 << r) == 0) };
+        if let Some(r) = reg {
+            self.slot_regs |= 1 << r;
+            self.used_regs |= 1 << r;
+        }
         self.regs.push(reg);
         self.slots.len() - 1
     }
@@ -368,33 +385,129 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Evaluates the Int operands of a binary operator: the left one into x0,
-    /// the right one into x1, or returns it as a small immediate (0..=4095).
-    fn int_operands(&mut self, l: &Expr, r: &Expr) -> Option<i64> {
+    /// Evaluates the Int operands of a binary operator and returns where they
+    /// are: the left one in a register, the right one in a register or as a
+    /// small immediate (`#n`, 0..=4095). Variables kept in registers are used
+    /// in place; anything else lands in x0/x1.
+    fn int_operands(&mut self, l: &Expr, r: &Expr) -> (String, String) {
         match self.simple(r) {
             Some(Simple::Imm(v)) if (0..=4095).contains(&v) => {
-                self.expr(l, true);
-                Some(v)
+                let a = self.operand(l, "x0");
+                (a, format!("#{v}"))
             }
             Some(rs) => {
-                self.expr(l, true);
-                self.load_simple("x1", rs);
-                None
+                let a = self.operand(l, "x0");
+                let b = self.simple_reg(rs, "x1");
+                (a, b)
             }
             None => {
                 if let Some(ls) = self.simple(l) {
                     self.expr(r, true);
-                    self.emit("mov x1, x0");
-                    self.load_simple("x0", ls);
+                    let a = self.simple_reg(ls, "x1");
+                    (a, "x0".to_string())
                 } else {
                     self.expr(l, true);
-                    self.push();
+                    let h = self.hold(!self.call_free(r));
                     self.expr(r, true);
-                    self.emit("mov x1, x0");
-                    self.pop("x0");
+                    let a = self.unhold_name(h, "x1");
+                    (a, "x0".to_string())
                 }
-                None
             }
+        }
+    }
+
+    /// The register holding `e`'s value: its own register if it is a
+    /// register variable, else `scratch` (or x0 for a computed value).
+    fn operand(&mut self, e: &Expr, scratch: &str) -> String {
+        match self.simple(e) {
+            Some(s) => self.simple_reg(s, scratch),
+            None => {
+                self.expr(e, true);
+                "x0".to_string()
+            }
+        }
+    }
+
+    fn simple_reg(&mut self, s: Simple, scratch: &str) -> String {
+        match s {
+            Simple::Slot(k) if self.regs[k].is_some() => format!("x{}", self.regs[k].unwrap()),
+            _ => {
+                self.load_simple(scratch, s);
+                scratch.to_string()
+            }
+        }
+    }
+
+    /// Can `e` be evaluated without calling anything (so caller-saved
+    /// registers survive it)? Conservative: Int/Bool arithmetic on constants
+    /// and variables only. (A failed overflow check calls panic, which never
+    /// returns.)
+    fn call_free(&self, e: &Expr) -> bool {
+        if self.chk.wrap[e.id] || self.chk.json[e.id].is_some() || self.chk.fnrefs[e.id].is_some() {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) => true,
+            ExprKind::Var(_) => matches!(self.ty(e), Type::Int | Type::Bool),
+            ExprKind::Unary(_, x) => matches!(self.ty(e), Type::Int | Type::Bool) && self.call_free(x),
+            ExprKind::Binary(_, l, r) => {
+                matches!(self.ty(l), Type::Int | Type::Bool) && self.call_free(l) && self.call_free(r)
+            }
+            _ => false,
+        }
+    }
+
+    /// Keeps x0 while other code runs: in a scratch register if that code makes
+    /// no calls, else in a free callee-saved register, else on the stack.
+    fn hold(&mut self, crosses_call: bool) -> Hold {
+        if !crosses_call && self.ctemps < 7 {
+            let r = 9 + self.ctemps;
+            self.ctemps += 1;
+            self.emit(format!("mov x{r}, x0"));
+            return Hold::Reg(r);
+        }
+        let busy = self.slot_regs | self.temp_regs;
+        if let Some(r) = (19..=26u8).find(|r| busy & (1 << r) == 0) {
+            self.temp_regs |= 1 << r;
+            self.used_regs |= 1 << r;
+            self.emit(format!("mov x{r}, x0"));
+            return Hold::Reg(r);
+        }
+        self.push();
+        Hold::Mem
+    }
+
+    /// Releases a hold and names the register with the value, to be used at
+    /// once (a value on the stack is popped into `scratch`).
+    fn unhold_name(&mut self, h: Hold, scratch: &str) -> String {
+        match h {
+            Hold::Reg(r) => {
+                if r < 19 {
+                    self.ctemps -= 1;
+                } else {
+                    self.temp_regs &= !(1 << r);
+                }
+                format!("x{r}")
+            }
+            Hold::Mem => {
+                self.pop(scratch);
+                scratch.to_string()
+            }
+        }
+    }
+
+    /// Moves a held value into `reg`. Holds are released in reverse order.
+    fn unhold(&mut self, h: Hold, reg: &str) {
+        match h {
+            Hold::Reg(r) => {
+                if r < 19 {
+                    self.ctemps -= 1;
+                } else {
+                    self.temp_regs &= !(1 << r);
+                }
+                self.emit(format!("mov {reg}, x{r}"));
+            }
+            Hold::Mem => self.pop(reg),
         }
     }
 
@@ -406,10 +519,8 @@ impl<'a> Gen<'a> {
                 let int_cmp = matches!(self.ty(l), Type::Int | Type::Bool)
                     && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
                 if int_cmp {
-                    match self.int_operands(l, r) {
-                        Some(v) => self.emit(format!("cmp x0, #{v}")),
-                        None => self.emit("cmp x0, x1"),
-                    }
+                    let (a, b) = self.int_operands(l, r);
+                    self.emit(format!("cmp {a}, {b}"));
                     let inverse = match op {
                         BinOp::Eq => "ne",
                         BinOp::Ne => "eq",
@@ -468,7 +579,10 @@ impl<'a> Gen<'a> {
         self.scopes = vec![HashMap::new()];
         self.slots.clear();
         self.regs.clear();
-        self.nregs = 0;
+        self.slot_regs = 0;
+        self.temp_regs = 0;
+        self.used_regs = 0;
+        self.ctemps = 0;
         self.traps.clear();
         self.loops.clear();
         self.depth = 0;
@@ -480,13 +594,13 @@ impl<'a> Gen<'a> {
             let slot = self.declare(&p.name, param_types[i]);
             self.slot_op("str", &format!("x{i}"), slot);
         }
-        self.reductions();
         let want = f.ret.is_some();
         self.block(&f.body, want);
 
         // Callee-saved registers used for slots are saved after the slots.
         let save_off = 16 + 8 * self.slots.len();
-        let nsave = (self.nregs as usize + 1) & !1; // saved in pairs
+        let saved: Vec<usize> = (19..=26usize).filter(|r| self.used_regs & (1 << r) != 0).collect();
+        let nsave = (saved.len() + 1) & !1;
         let frame = (save_off + 8 * nsave + 15) & !15;
         let save_base = if save_off + 8 * nsave <= 504 { None } else { Some(()) };
         let save_regs = |op: &str| -> String {
@@ -498,8 +612,17 @@ impl<'a> Gen<'a> {
                     ("x16".to_string(), 0)
                 }
             };
-            for k in (0..nsave).step_by(2) {
-                let _ = writeln!(t, "    {op} x{}, x{}, [{base}, #{}]", 19 + k, 20 + k, off0 + 8 * k);
+            for (k, pair) in saved.chunks(2).enumerate() {
+                match pair {
+                    [x, y] => {
+                        let _ = writeln!(t, "    {op} x{x}, x{y}, [{base}, #{}]", off0 + 16 * k);
+                    }
+                    [x] => {
+                        let single = if op == "stp" { "str" } else { "ldr" };
+                        let _ = writeln!(t, "    {single} x{x}, [{base}, #{}]", off0 + 16 * k);
+                    }
+                    _ => unreachable!(),
+                }
             }
             t
         };
@@ -522,12 +645,17 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "    cmp x10, x9\n    b.hs {ok}");
         let _ = writeln!(out, "    mov x9, #{}\n    movk x9, #{}, lsl #16", need & 0xffff, need >> 16);
         let _ = writeln!(out, "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n{ok}:");
-        if frame <= 4095 {
-            let _ = writeln!(out, "    sub sp, sp, #{frame}");
+        if frame <= 504 {
+            let _ = writeln!(out, "    stp x29, x30, [sp, #-{frame}]!");
         } else {
-            let _ = writeln!(out, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    sub sp, sp, x16", frame & 0xffff, frame >> 16);
+            if frame <= 4095 {
+                let _ = writeln!(out, "    sub sp, sp, #{frame}");
+            } else {
+                let _ = writeln!(out, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    sub sp, sp, x16", frame & 0xffff, frame >> 16);
+            }
+            out.push_str("    stp x29, x30, [sp]\n");
         }
-        out.push_str("    stp x29, x30, [sp]\n    mov x29, sp\n");
+        out.push_str("    mov x29, sp\n");
         out.push_str(&save_regs("stp"));
         // Reference slots start empty so overwriting/releasing them is always safe.
         for (k, &r) in self.slots.iter().enumerate().skip(f.params.len()) {
@@ -540,18 +668,26 @@ impl<'a> Gen<'a> {
         let refs: Vec<usize> = self.slots.iter().enumerate().filter(|(_, r)| **r).map(|(k, _)| k).collect();
         if !refs.is_empty() {
             out.push_str("    str x0, [sp, #-16]!\n");
-            for k in refs {
+            for &k in &refs {
                 let _ = writeln!(out, "    ldr x0, [x29, #{}]", 16 + 8 * k);
                 out.push_str(&ccall_text("_bx_release"));
             }
             out.push_str("    ldr x0, [sp], #16\n");
         }
         out.push_str(&save_regs("ldp"));
-        out.push_str("    mov sp, x29\n    ldp x29, x30, [sp]\n");
-        if frame <= 4095 {
-            let _ = writeln!(out, "    add sp, sp, #{frame}");
+        // With no temporaries ever pushed, sp is still x29 here.
+        if self.max_depth > 0 || !refs.is_empty() {
+            out.push_str("    mov sp, x29\n");
+        }
+        if frame <= 504 {
+            let _ = writeln!(out, "    ldp x29, x30, [sp], #{frame}");
         } else {
-            let _ = writeln!(out, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add sp, sp, x16", frame & 0xffff, frame >> 16);
+            out.push_str("    ldp x29, x30, [sp]\n");
+            if frame <= 4095 {
+                let _ = writeln!(out, "    add sp, sp, #{frame}");
+            } else {
+                let _ = writeln!(out, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add sp, sp, x16", frame & 0xffff, frame >> 16);
+            }
         }
         out.push_str("    ret\n");
         for (label, kind, loc) in &self.traps {
@@ -1045,29 +1181,37 @@ impl<'a> Gen<'a> {
     fn call_expr(&mut self, args: &[Arg], e: &Expr) {
         match self.callee(e) {
             Callee::Print => {
+                // Evaluate everything first (that may switch processes), then
+                // print the line with runtime calls only, so it can't be split.
+                let mut owned = Vec::new();
                 for a in args {
                     let v = &a.value;
-                    match self.ty(v) {
-                        Type::Str => {
-                            let owned = self.base(v);
-                            self.push();
-                            self.call("bx_print_str");
-                            self.pop("x0");
-                            if owned {
-                                self.call("bx_release");
-                            }
-                        }
-                        Type::Bool => {
-                            self.expr(v, true);
-                            self.call("bx_print_bool");
-                        }
-                        _ => {
-                            self.expr(v, true);
-                            self.call("bx_print_int");
-                        }
+                    if *self.ty(v) == Type::Str {
+                        owned.push(self.base(v));
+                    } else {
+                        self.expr(v, true);
+                        owned.push(false);
                     }
+                    self.push();
+                }
+                let n = args.len();
+                for (i, a) in args.iter().enumerate() {
+                    let off = 16 * (n - 1 - i);
+                    self.emit(format!("ldr x0, [sp, #{off}]"));
+                    self.call(match self.ty(&a.value) {
+                        Type::Str => "bx_print_str",
+                        Type::Bool => "bx_print_bool",
+                        _ => "bx_print_int",
+                    });
                 }
                 self.call("bx_print_newline");
+                for (i, &o) in owned.iter().enumerate() {
+                    if o {
+                        self.emit(format!("ldr x0, [sp, #{}]", 16 * (n - 1 - i)));
+                        self.call("bx_release");
+                    }
+                }
+                self.sp_add(16 * n);
             }
             Callee::Ctor(sid) => self.construct(sid, args),
             Callee::Func { sym, ext, .. } => {
@@ -1140,13 +1284,19 @@ impl<'a> Gen<'a> {
             if i != 0 {
                 self.emit(format!("mov x{i}, x0"));
             }
-        } else {
-            for &i in &complex {
+        } else if let Some((&last, rest)) = complex.split_last() {
+            let mut holds = Vec::new();
+            for (k, &i) in rest.iter().enumerate() {
                 self.expr(args[i], true);
-                self.push();
+                let later_calls = complex[k + 1..].iter().any(|&j| !self.call_free(args[j]));
+                holds.push((i, self.hold(later_calls)));
             }
-            for &i in complex.iter().rev() {
-                self.pop(&format!("x{i}"));
+            self.expr(args[last], true);
+            if last != 0 {
+                self.emit(format!("mov x{last}, x0"));
+            }
+            for (i, h) in holds.into_iter().rev() {
+                self.unhold(h, &format!("x{i}"));
             }
         }
         for (i, s) in simple.iter().enumerate() {
@@ -1311,57 +1461,44 @@ impl<'a> Gen<'a> {
             return;
         }
 
-        let imm = match op {
-            BinOp::Add | BinOp::Sub | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                self.int_operands(l, r)
-            }
-            _ => {
-                // Mul/Div/Rem take registers only.
-                match self.int_operands(l, r) {
-                    Some(v) => {
-                        self.load_imm("x1", v);
-                        None
-                    }
-                    None => None,
-                }
-            }
-        };
-        let rhs = match imm {
-            Some(v) => format!("#{v}"),
-            None => "x1".to_string(),
-        };
+        let (a, mut b) = self.int_operands(l, r);
+        if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Rem) && b.starts_with('#') {
+            // These take registers only.
+            self.load_imm("x1", b[1..].parse().unwrap());
+            b = "x1".to_string();
+        }
 
         let at = e.span.start;
         match op {
             BinOp::Add | BinOp::Sub => {
                 let t = self.trap(Trap::Overflow, at);
-                self.emit(format!("{} x0, x0, {rhs}", if op == BinOp::Add { "adds" } else { "subs" }));
+                self.emit(format!("{} x0, {a}, {b}", if op == BinOp::Add { "adds" } else { "subs" }));
                 self.emit(format!("b.vs {t}"));
             }
             BinOp::Mul => {
                 let t = self.trap(Trap::Overflow, at);
-                self.emit("mul x2, x0, x1");
-                self.emit("smulh x3, x0, x1");
+                self.emit(format!("mul x2, {a}, {b}"));
+                self.emit(format!("smulh x3, {a}, {b}"));
                 self.emit("cmp x3, x2, asr #63");
                 self.emit(format!("b.ne {t}"));
                 self.emit("mov x0, x2");
             }
             BinOp::Div | BinOp::Rem => {
                 let z = self.trap(Trap::DivZero, at);
-                self.emit(format!("cbz x1, {z}"));
+                self.emit(format!("cbz {b}, {z}"));
                 if op == BinOp::Div {
                     // Int.MIN / -1 does not fit in an Int.
                     let ok = self.label("divok");
                     let t = self.trap(Trap::Overflow, at);
-                    self.emit("cmn x1, #1");
+                    self.emit(format!("cmn {b}, #1"));
                     self.emit(format!("b.ne {ok}"));
-                    self.emit("negs x2, x0");
+                    self.emit(format!("negs x2, {a}"));
                     self.emit(format!("b.vs {t}"));
                     self.place(&ok);
-                    self.emit("sdiv x0, x0, x1");
+                    self.emit(format!("sdiv x0, {a}, {b}"));
                 } else {
-                    self.emit("sdiv x2, x0, x1");
-                    self.emit("msub x0, x2, x1, x0");
+                    self.emit(format!("sdiv x2, {a}, {b}"));
+                    self.emit(format!("msub x0, x2, {b}, {a}"));
                 }
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -1373,7 +1510,7 @@ impl<'a> Gen<'a> {
                     BinOp::Gt => "gt",
                     _ => "ge",
                 };
-                self.emit(format!("cmp x0, {rhs}"));
+                self.emit(format!("cmp {a}, {b}"));
                 self.emit(format!("cset x0, {cond}"));
             }
             BinOp::And | BinOp::Or => unreachable!(),

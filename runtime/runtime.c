@@ -475,13 +475,45 @@ void bx_net_close(int64_t fd) {
 
 // ---------------------------------------------------------------- printing
 
-void bx_print_int(int64_t v) { printf("%lld", (long long)v); }
+// A print statement builds its line in a per-thread buffer and writes it
+// with one call at the end, so lines from different processes never mix.
+// (Compiled code evaluates every argument before printing any of them, so
+// nothing can switch processes in the middle of a line.)
+static _Thread_local char *line_buf;
+static _Thread_local size_t line_len, line_cap;
 
-void bx_print_bool(int64_t v) { fputs(v ? "true" : "false", stdout); }
+static void line_add(const char *p, size_t n) {
+    if (line_len + n > line_cap) {
+        size_t cap = line_cap ? line_cap : 256;
+        while (cap < line_len + n) cap *= 2;
+        char *b = realloc(line_buf, cap);
+        if (!b) bx_panic_msg("out of memory");
+        line_buf = b;
+        line_cap = cap;
+    }
+    memcpy(line_buf + line_len, p, n);
+    line_len += n;
+}
 
-void bx_print_str(const BxStr *s) { fwrite(s->data, 1, (size_t)s->len, stdout); }
+void bx_print_int(int64_t v) {
+    char buf[24];
+    line_add(buf, (size_t)bx_fmt_int(buf, v));
+}
 
-void bx_print_newline(void) { putchar('\n'); }
+void bx_print_bool(int64_t v) { v ? line_add("true", 4) : line_add("false", 5); }
+
+void bx_print_str(const BxStr *s) { line_add(s->data, (size_t)s->len); }
+
+void bx_print_newline(void) {
+    line_add("\n", 1);
+    fwrite(line_buf, 1, line_len, stdout);
+    line_len = 0;
+    if (line_cap > 65536) { // don't keep a huge buffer around
+        free(line_buf);
+        line_buf = NULL;
+        line_cap = 0;
+    }
+}
 
 // ---------------------------------------------------------------- errors
 

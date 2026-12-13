@@ -31,7 +31,8 @@
 #define INITIAL_STACK 256
 #define RED_ZONE 128 // below every frame: room for the registers a parking process saves
 #define MAX_STACK ((size_t)1 << 30)
-#define REDUCTIONS 2000
+#define TIME_SLICE_MS 10 // a process running longer yields at its next call or loop turn
+#define YIELD_ROOM 160    // what bx_morestack pushes to yield (96) + the park (64)
 
 enum { ACT_PARK = 1, ACT_YIELD = 2, ACT_FINISH = 3 };
 
@@ -362,6 +363,15 @@ int64_t bx_io_wait_needed(void) {
 // Moves the running process to a bigger stack. Returns how far it moved.
 int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     BxProc *p = w->current;
+    // Is this a preemption (the monitor's "yield soon")? Then yield after.
+    int yield = atomic_exchange_explicit(&w->preempt, 0, memory_order_relaxed) != 0;
+    w->scratch[11] = yield;
+    if (sp - need - (yield ? YIELD_ROOM : 0) >= p->stack_lo + RED_ZONE) {
+        // The stack is big enough: only the limit was moved.
+        __atomic_store_n(&w->limit, (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
+        return 0;
+    }
+    need += YIELD_ROOM;
     size_t used = (size_t)(p->stack_hi - sp);
     size_t size = (size_t)(p->stack_hi - p->stack_lo) * 2;
     while (size < used + (size_t)need + RED_ZONE + 256) size *= 2;
@@ -380,7 +390,7 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     free(p->stack_lo);
     p->stack_lo = lo;
     p->stack_hi = hi;
-    w->limit = (int64_t)(lo + RED_ZONE);
+    __atomic_store_n(&w->limit, (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
     return delta;
 }
 
@@ -431,16 +441,21 @@ static void *worker_loop(void *arg) {
     BxWorker *w = arg;
     bx_tls_worker = w;
     for (;;) {
+        // A busy worker still collects I/O and timer events now and then, so
+        // a full run queue can't starve the processes waiting on them.
+        if (w->turns % 61 == 0) poll_io(w, &NO_WAIT);
         BxProc *p = find_work(w);
         w->current = p;
-        w->limit = (int64_t)(p->stack_lo + RED_ZONE);
-        w->reds = REDUCTIONS;
+        atomic_store_explicit(&w->turns, w->turns + 1, memory_order_relaxed);
+        atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
+        __atomic_store_n(&w->limit, (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
         bx_run_proc(w, p);
         switch (w->action) {
         case ACT_PARK:
             commit_park(p);
             break;
-        case ACT_YIELD:
+        case ACT_YIELD: // its turn was over: what woke meanwhile runs first
+            poll_io(w, &NO_WAIT);
             enqueue(p);
             break;
         case ACT_FINISH:
@@ -598,6 +613,37 @@ void bx_chan_close(BxChan *c) {
     free(ws);
 }
 
+// ---------------------------------------------------------------- preemption
+
+// A process that runs for a whole time slice without waiting or yielding is
+// asked to yield: its worker's stack limit is set so that the next stack
+// check (every function call and loop turn already does one) fails into
+// bx_morestack, which yields. Running code pays nothing extra for this.
+static void *monitor(void *arg) {
+    (void)arg;
+    uint64_t *seen = calloc((size_t)nworkers, sizeof(uint64_t));
+    if (!seen) return NULL;
+    for (;;) {
+        int busy = 0;
+        for (int i = 0; i < nworkers; i++) {
+            BxWorker *w = &workers[i];
+            if (atomic_load_explicit(&w->sleeping, memory_order_relaxed)) continue;
+            busy = 1;
+            uint64_t t = atomic_load_explicit(&w->turns, memory_order_relaxed);
+            if (t == seen[i]) {
+                // The same process ran for the whole slice.
+                atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
+                __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+            }
+            seen[i] = t;
+        }
+        // Idle programs: wake up rarely.
+        struct timespec ts = {0, (busy ? TIME_SLICE_MS : 100) * 1000000L};
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
 // ---------------------------------------------------------------- startup
 
 int main(void) {
@@ -640,6 +686,10 @@ int main(void) {
     pthread_attr_setstacksize(&attr, 8 << 20); // C code (and deep frees) run here
     pthread_t t;
     for (int i = 1; i < nworkers; i++) pthread_create(&t, &attr, worker_loop, &workers[i]);
+    pthread_attr_t small;
+    pthread_attr_init(&small);
+    pthread_attr_setstacksize(&small, 64 << 10);
+    pthread_create(&t, &small, monitor, NULL);
     worker_loop(&workers[0]);
     return 0;
 }

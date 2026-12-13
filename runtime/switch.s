@@ -105,9 +105,12 @@ _bx_proc_entry:
     blr x20
     b _bx_proc_finish
 
-// Called from a function prologue when the process stack is too small.
+// Called from a function prologue when the process stack is too small, or
+// from a loop's back edge (x9 = 0). It is also how a process is preempted:
+// the monitor thread sets the stack limit so that the next check fails.
 // x9 = bytes needed, x10 = the function's return address (its x30).
 // Arguments x0..x7 are preserved; sp and x29 are moved to the new stack.
+// Yields afterwards if the process's turn is over.
 .globl _bx_morestack
 .p2align 2
 _bx_morestack:
@@ -136,4 +139,21 @@ _bx_morestack:
     ldp x2, x3, [x28, #56]
     ldp x10, x30, [x28, #104]
     ldp x0, x1, [x28, #40]
+    ldr x9, [x28, #128]
+    cbnz x9, 2f
+    ret
+2:  str xzr, [x28, #128]    // turn over: yield, keeping x0..x7, x10, x30
+    sub sp, sp, #96
+    stp x0, x1, [sp]
+    stp x2, x3, [sp, #16]
+    stp x4, x5, [sp, #32]
+    stp x6, x7, [sp, #48]
+    stp x10, x30, [sp, #64]
+    bl _bx_yield
+    ldp x0, x1, [sp]
+    ldp x2, x3, [sp, #16]
+    ldp x4, x5, [sp, #32]
+    ldp x6, x7, [sp, #48]
+    ldp x10, x30, [sp, #64]
+    add sp, sp, #96
     ret

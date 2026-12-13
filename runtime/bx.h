@@ -106,12 +106,14 @@ typedef struct BxProc {
 // One per OS thread running processes. Compiled code keeps a pointer to the
 // current worker in x28 and reads the first fields at fixed offsets.
 typedef struct BxWorker {
-    int64_t limit;       // @0   lowest allowed sp of the running process
-    int64_t reds;        // @8   calls/loop iterations left before yielding
+    int64_t limit;       // @0   lowest allowed sp of the running process (all
+                         //      ones: "yield soon", set by the monitor thread)
+    _Atomic int64_t preempt; // @8 the running process has had its turn
     int64_t sys_sp;      // @16  stack for C calls made by the running process
     int64_t action;      // @24  why the process switched back (park/yield/finish)
     BxProc *current;     // @32
-    int64_t scratch[12]; // @40  used by bx_morestack and bx_proc_finish
+    int64_t scratch[12]; // @40  used by bx_morestack and bx_proc_finish;
+                         //      scratch[11] (@128): bx_morestack must yield
     BxCtx sched;         // @136 the scheduler loop's registers
     os_unfair_lock lock;
     BxProc *head, *tail; // run queue
@@ -120,6 +122,7 @@ typedef struct BxWorker {
     _Atomic int sleeping;    // blocked in kevent(); wake it with a user event
     _Atomic int64_t n_active; // per-worker parts of the deadlock-detection counts
     _Atomic int64_t n_io;
+    _Atomic uint64_t turns;  // processes run so far (the monitor watches it)
 } __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing
 
 _Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");
