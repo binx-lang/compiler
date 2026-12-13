@@ -119,36 +119,37 @@ The standard library is written in BinX (`std/`). Only standard-library modules 
 
 ## Status
 
-| Plain computation, M1 Mac (best of 3) | fib(40) | primes below 3M | sieve to 20M, 10× |
-|---|---|---|---|
-| C (`cc -O2`) | 0.31 s | 0.27 s | 0.71 s |
-| Rust (release) | 0.31 s | 0.27 s | 0.73 s |
-| Go | 0.36 s | 0.22 s | 0.73 s |
-| BinX milestone 1 | 0.90 s | – | – |
-| **BinX now** | **0.36 s** | 0.35 s | 0.90 s |
+| Plain computation, M1 Mac (`bench/compute`, best of 5) | fib(40) | primes below 3M | sieve to 20M, 10× | matmul 300×300, 5× |
+|---|---|---|---|---|
+| C (`cc -O2`) | 0.31 s | 0.26 s | 0.70 s | 0.04 s |
+| Rust (release) | 0.31 s | 0.27 s | 0.70 s | 0.04 s |
+| Rust (release + overflow checks) | 0.40 s | 0.28 s | 0.71 s | 0.07 s |
+| Go | 0.35 s | 0.22 s | 0.71 s | 0.09 s |
+| BinX milestone 1 | 0.90 s | – | – | – |
+| **BinX now** | **0.36 s** | 0.29 s | 0.84 s | 0.22 s |
 
-BinX matches Go on function calls and is within about 1.2–1.3× of C on loops over numbers and lists, while still checking every addition for overflow and every index for bounds (Rust with overflow checks turned on: 0.39 s on fib). Binaries are about 35 KB, and memory use matches C. A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM.
+BinX matches Go on function calls and is within about 1.1–1.2× of C on loops over numbers and lists, while still checking every addition and multiplication for overflow and every index it can't prove safe for bounds. The exception is heavy array math (matmul), where C, Rust and Go use vector instructions that BinX's code generator doesn't emit yet. Binaries are about 35 KB, and memory use matches C. A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM.
 
 **Concurrency** (`bench/compare`: the same programs in each language, all run natively on the same M1 Mac, medians of interleaved rounds):
 
 | 1,000,000 processes alive at once | Total time | Peak memory |
 |---|---|---|
-| **BinX** | 1.08 s | **321 MB** |
-| Rust + tokio (stackless tasks) | **1.01 s** | 501 MB |
-| Go 1.25 (goroutines) | 2.39 s | 2.5 GB |
-| Erlang/OTP 29 | 2.38 s | 2.5 GB |
-| Elixir 1.20 | 2.95 s | 2.4 GB |
+| **BinX** | **0.95 s** | **323 MB** |
+| Rust + tokio (stackless tasks) | 1.05 s | 501 MB |
+| Go 1.25 (goroutines) | 2.15 s | 2.6 GB |
+| Erlang/OTP 29 | 2.50 s | 2.4 GB |
+| Elixir 1.20 | 2.92 s | 2.5 GB |
 
 | JSON server, one process per connection | req/s (100 conns) | req/s (2,000 conns) | Memory at 2,000 conns |
 |---|---|---|---|
-| **BinX** (`std/http`: full request parsing) | **124,400** | **129,000** | **5 MB** |
-| Rust + tokio, minimal hand-written HTTP | 121,900 | 123,400 | 34 MB |
-| Go, minimal hand-written HTTP | 106,200 | 101,300 | 191 MB |
-| Go, `net/http` | 96,400 | 94,200 | 76 MB |
-| Erlang/OTP 29 | 93,800 | 86,400 | 157 MB |
-| Elixir 1.20 | 94,600 | 85,400 | 169 MB |
+| **BinX** (`std/http`: full request parsing) | **133,200** | **128,600** | **5 MB** |
+| Rust + tokio, minimal hand-written HTTP | 117,800 | 114,900 | 34 MB |
+| Go, minimal hand-written HTTP | 104,800 | 102,300 | 189 MB |
+| Go, `net/http` | 96,300 | 93,800 | 76 MB |
+| Erlang/OTP 29 | 93,900 | 86,200 | 154 MB |
+| Elixir 1.20 | 93,600 | 86,500 | 170 MB |
 
-On the web server BinX is now the fastest of the six and uses about 7× less memory than Rust. With a million processes it uses the least memory and is within about 7% of Rust's time, without `async`/`await`. A BinX process starts with a 256-byte stack that grows when needed, and the process record itself is 72 bytes. See `bench/compare/README.md` for the method and caveats.
+BinX is now ahead of all five on every concurrency measure: the fastest web server of the six, using about 7× less memory than Rust, and a million processes in less time and memory than Rust, without `async`/`await`. A BinX process starts with a 256-byte stack that grows when needed, and the process record itself is 72 bytes. See `bench/compare/README.md` for the method and caveats.
 
 ## Roadmap
 
@@ -158,7 +159,7 @@ On the web server BinX is now the fastest of the six and uses about 7× less mem
 4. ~~Processes: `spawn`, channels, an M:N scheduler with work stealing, growable stacks (256 bytes to start), per-thread kqueue I/O and timers, deadlock detection~~ ✅
 5. ~~Standard library: `http` server and `json` encoding (generated at compile time per type), functions as values~~ ✅
 6. ~~JSON web server example built on `http`/`json`, benchmarked against Go, Rust, Erlang and Elixir~~ ✅ (`examples/servers/hello_json.bx`, `bench/compare`)
-7. **Optimizing backend** (in progress): done so far: Int/Bool variables and temporaries in registers, Go-style preemption with no counters, inline fast paths for lists and copy-on-write, copy-on-write checks hoisted out of loops, list lengths in registers inside loops. Next: removing overflow and bounds checks the compiler can prove unnecessary; optionally LLVM.
+7. **Optimizing backend** (in progress): done so far: Int/Bool variables and temporaries in registers (up to 17 in loops that call nothing), Go-style preemption with no counters, inline fast paths for lists and copy-on-write, copy-on-write checks hoisted out of loops, list lengths and items in registers inside loops, loop-invariant products computed once (overflow still reported where it happens), `xs[i] = xs[i] + v` in one step, no bounds check on `xs[i]` in `for i in 0..xs.len()`, no zero check for divisors known to be positive. Next: more checks proven unnecessary from conditions (`if n >= 2` ⇒ `n - 1` can't overflow), then an LLVM back end for functions that only compute (vector instructions, inlining), keeping BinX's own back end for processes.
 8. **Stackless processes**: when the compiler can prove how much memory a process needs, it compiles it into a compact state object instead of giving it a stack, with no `async`/`await` in your code. Goal: match or beat Rust's memory per process.
 9. ~~**Crash isolation**: a panic stops only its own process (as in Erlang), so one bad request can't take a server down~~ ✅
 10. ~~`json.decode`: reading JSON into your own types, for request bodies~~ ✅ (`examples/servers/users_api.bx`: about 120k POST requests/s, 3 MB)
@@ -182,4 +183,4 @@ end
 - **M:N scheduler**: one OS thread per CPU core with work stealing. All sockets and timers share one kqueue, polled by one thread at a time. Preemption is Go-style: a monitor thread flags a process that has run for 10 ms, and the next function call or loop turn yields, so one busy process can't freeze the others and no counters are needed.
 - **No async/await**: I/O looks blocking, but under the hood it parks the process on kqueue or epoll.
 - **Deadlock detection**: if every process is waiting on a channel and no I/O or timer can wake one, the program stops with a clear `panic: deadlock` instead of hanging forever.
-- **Measured**: 1M live processes in 321 MB, against 501 MB for Rust + tokio and about 2.5 GB for Go and Erlang (see Status).
+- **Measured**: 1M live processes in 323 MB, against 501 MB for Rust + tokio and about 2.5 GB for Go and Erlang (see Status).

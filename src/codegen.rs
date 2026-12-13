@@ -78,6 +78,7 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         not_leaf: HashSet::new(),
         invariants: Vec::new(),
         flags_reg: None,
+        in_bounds: Vec::new(),
         depth: 0,
         max_depth: 0,
         json_descs: HashMap::new(),
@@ -193,6 +194,9 @@ struct Gen<'a> {
     invariants: Vec<(Simple, Simple, u8, u8)>,
     /// Register with one overflow bit per invariant product, if any.
     flags_reg: Option<u8>,
+    /// (index variable, list variable) slots of `for i in 0..xs.len()` loops
+    /// that never change the list's length: `xs[i]` needs no bounds check.
+    in_bounds: Vec<(usize, usize)>,
     /// Loop bodies found to call something (keyed by address).
     not_leaf: HashSet<usize>,
     /// Current / maximum number of 16-byte temporaries pushed in this function.
@@ -1281,6 +1285,26 @@ impl<'a> Gen<'a> {
                 };
                 let i = self.declare(var, false);
                 self.store_slot_dead(i);
+                // `for i in 0..xs.len()`: if the loop never changes i or the
+                // length of xs, every `xs[i]` in it is in bounds.
+                let bound_list = match (&a.kind, &b.kind) {
+                    (ExprKind::Int(start), ExprKind::Method { recv, args, .. })
+                        if *start >= 0
+                            && args.is_empty()
+                            && matches!(self.chk.callees[b.id], Some(Callee::Len))
+                            && matches!(self.ty(recv), Type::List(_))
+                            && !assigns(body, var) =>
+                    {
+                        match &recv.kind {
+                            ExprKind::Var(xs) if !assigns(body, xs) && !pushes(body, xs) => Some(self.lookup(xs)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(l) = bound_list {
+                    self.in_bounds.push((i, l));
+                }
                 let mark = self.hoist_unique(None, body, Some(var));
                 // The test is at the bottom: one branch per turn, not two.
                 let test = self.label("ftest");
@@ -1303,6 +1327,9 @@ impl<'a> Gen<'a> {
                 self.emit(format!("b.lt {top}"));
                 self.place(&done);
                 self.end_hoist(mark);
+                if bound_list.is_some() {
+                    self.in_bounds.pop();
+                }
             }
             ForIter::List(list) if matches!(self.ty(list), Type::Chan(_)) => {
                 let Type::Chan(item) = self.ty(list) else { unreachable!() };
@@ -1423,9 +1450,11 @@ impl<'a> Gen<'a> {
                         "x0".to_string()
                     }
                 };
-                let t = self.trap(Trap::Bounds, index.span.start);
-                self.emit(format!("cmp {idx}, x{l}"));
-                self.emit(format!("b.hs {t}"));
+                if !self.known_in_bounds_of(place.root, index) {
+                    let t = self.trap(Trap::Bounds, index.span.start);
+                    self.emit(format!("cmp {idx}, x{l}"));
+                    self.emit(format!("b.hs {t}"));
+                }
                 if byte {
                     self.emit(format!("add x0, x{d}, {idx}"));
                 } else {
@@ -1457,15 +1486,17 @@ impl<'a> Gen<'a> {
                         self.pop("x3");
                         "x0".to_string()
                     };
-                    let t = self.trap(Trap::Bounds, index.span.start);
-                    match self.len_reg_of(root).filter(|_| k == 0 && pre_unique) {
-                        Some(r) => self.emit(format!("cmp {idx}, x{r}")),
-                        None => {
-                            self.emit("ldr x2, [x3, #16]");
-                            self.emit(format!("cmp {idx}, x2"));
+                    if !(k == 0 && self.known_in_bounds_of(place.root, index)) {
+                        let t = self.trap(Trap::Bounds, index.span.start);
+                        match self.len_reg_of(root).filter(|_| k == 0 && pre_unique) {
+                            Some(r) => self.emit(format!("cmp {idx}, x{r}")),
+                            None => {
+                                self.emit("ldr x2, [x3, #16]");
+                                self.emit(format!("cmp {idx}, x2"));
+                            }
                         }
+                        self.emit(format!("b.hs {t}"));
                     }
-                    self.emit(format!("b.hs {t}"));
                     self.emit("ldr x3, [x3, #32]");
                     if byte {
                         self.emit(format!("add x0, x3, {idx}"));
@@ -1674,6 +1705,24 @@ impl<'a> Gen<'a> {
 
     fn len_reg_of(&self, slot: usize) -> Option<u8> {
         self.len_regs.iter().find(|(s, _, _)| *s == slot).map(|(_, r, _)| *r)
+    }
+
+    /// Is `base[index]` known to be in bounds (`for i in 0..xs.len()`)?
+    fn known_in_bounds(&self, base: &Expr, index: &Expr) -> bool {
+        match &base.kind {
+            ExprKind::Var(l) => self.known_in_bounds_of(l, index),
+            _ => false,
+        }
+    }
+
+    /// Is `list[index]` known to be in bounds, for list variable `list`?
+    fn known_in_bounds_of(&self, list: &str, index: &Expr) -> bool {
+        if self.in_bounds.is_empty() {
+            return false;
+        }
+        let ExprKind::Var(i) = &index.kind else { return false };
+        let (ls, is) = (self.lookup(list), self.lookup(i));
+        self.in_bounds.iter().any(|&(a, b)| a == is && b == ls)
     }
 
     /// The registers holding list variable `e`'s length and items, if any.
@@ -2007,9 +2056,11 @@ impl<'a> Gen<'a> {
                         "x0".to_string()
                     }
                 };
-                let t = self.trap(Trap::Bounds, index.span.start);
-                self.emit(format!("cmp {idx}, x{l}"));
-                self.emit(format!("b.hs {t}"));
+                if !self.known_in_bounds(base, index) {
+                    let t = self.trap(Trap::Bounds, index.span.start);
+                    self.emit(format!("cmp {idx}, x{l}"));
+                    self.emit(format!("b.hs {t}"));
+                }
                 self.emit(load_item("x0", &format!("x{d}"), &idx, *self.ty(e) == Type::Bool));
                 if is_ref(self.ty(e)) {
                     self.call("bx_retain");
@@ -2028,15 +2079,17 @@ impl<'a> Gen<'a> {
                     self.expr(index, true);
                     (self.unhold_name(h, "x1"), "x0".to_string())
                 };
-                let t = self.trap(Trap::Bounds, index.span.start);
-                match self.len_reg_expr(base) {
-                    Some(r) => self.emit(format!("cmp {idx}, x{r}")),
-                    None => {
-                        self.emit(format!("ldr x2, [{obj}, #16]"));
-                        self.emit(format!("cmp {idx}, x2"));
+                if !self.known_in_bounds(base, index) {
+                    let t = self.trap(Trap::Bounds, index.span.start);
+                    match self.len_reg_expr(base) {
+                        Some(r) => self.emit(format!("cmp {idx}, x{r}")),
+                        None => {
+                            self.emit(format!("ldr x2, [{obj}, #16]"));
+                            self.emit(format!("cmp {idx}, x2"));
+                        }
                     }
+                    self.emit(format!("b.hs {t}"));
                 }
-                self.emit(format!("b.hs {t}"));
                 self.emit(format!("ldr x2, [{obj}, #32]"));
                 self.emit(load_item("x0", "x2", &idx, *self.ty(e) == Type::Bool));
                 if item_ref {
@@ -2940,4 +2993,11 @@ fn declares(b: &Block, name: &str) -> bool {
         StmtKind::While { body, .. } | StmtKind::For { body, .. } => declares(body, name),
         _ => false,
     })
+}
+
+/// Does the block push onto variable `name` anywhere?
+fn pushes(b: &Block, name: &str) -> bool {
+    let mut names = Vec::new();
+    written_roots(b, &mut names);
+    names.iter().any(|(n, f)| n == name && f & 2 != 0)
 }
