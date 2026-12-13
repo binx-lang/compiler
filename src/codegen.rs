@@ -64,6 +64,7 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         temp_regs: 0,
         used_regs: 0,
         ctemps: 0,
+        slow_paths: Vec::new(),
         ret_label: String::new(),
         traps: Vec::new(),
         loops: Vec::new(),
@@ -143,6 +144,8 @@ struct Gen<'a> {
     used_regs: u32,
     /// Temporaries held in caller-saved x9..x15 (only across code with no calls).
     ctemps: u8,
+    /// Rarely taken code, placed after the function's return.
+    slow_paths: Vec<String>,
     ret_label: String,
     /// (label, kind, location string label)
     traps: Vec<(String, Trap, String)>,
@@ -223,13 +226,13 @@ impl<'a> Gen<'a> {
     /// time slice is over (it moves the stack limit; see runtime/sched.c).
     /// Function calls get the same check from their prologue's stack check.
     fn reductions(&mut self) {
-        let l = self.label("nr");
+        let back = self.label("nr");
+        let slow = self.label("turn");
         self.emit("ldr x9, [x28]");
         self.emit("cmp sp, x9");
-        self.emit(format!("b.hs {l}"));
-        self.emit("mov x9, #0");
-        self.emit("bl _bx_morestack");
-        self.place(&l);
+        self.emit(format!("b.lo {slow}"));
+        self.place(&back);
+        self.slow_paths.push(format!("{slow}:\n    mov x9, #0\n    bl _bx_morestack\n    b {back}\n"));
     }
 
     /// Load any 64-bit constant into `reg`.
@@ -514,33 +517,56 @@ impl<'a> Gen<'a> {
     /// Jumps to `target` when `cond` is false. Comparisons of Ints branch
     /// directly on the flags instead of making a Bool first.
     fn branch_false(&mut self, cond: &Expr, target: &str) {
+        self.branch(cond, target, false);
+    }
+
+    /// Jumps to `target` when `cond` is `when`, else falls through.
+    /// Int comparisons branch on the flags without making a Bool first;
+    /// `and`/`or`/`not` become control flow.
+    fn branch(&mut self, cond: &Expr, target: &str, when: bool) {
         if !self.chk.wrap[cond.id] {
-            if let ExprKind::Binary(op, l, r) = &cond.kind {
-                let int_cmp = matches!(self.ty(l), Type::Int | Type::Bool)
-                    && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
-                if int_cmp {
-                    let (a, b) = self.int_operands(l, r);
-                    self.emit(format!("cmp {a}, {b}"));
-                    let inverse = match op {
-                        BinOp::Eq => "ne",
-                        BinOp::Ne => "eq",
-                        BinOp::Lt => "ge",
-                        BinOp::Le => "gt",
-                        BinOp::Gt => "le",
-                        _ => "lt",
-                    };
-                    self.emit(format!("b.{inverse} {target}"));
+            match &cond.kind {
+                ExprKind::Binary(op, l, r) => {
+                    let int_cmp = matches!(self.ty(l), Type::Int | Type::Bool)
+                        && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                    if int_cmp {
+                        let (a, b) = self.int_operands(l, r);
+                        self.emit(format!("cmp {a}, {b}"));
+                        let (yes, no) = match op {
+                            BinOp::Eq => ("eq", "ne"),
+                            BinOp::Ne => ("ne", "eq"),
+                            BinOp::Lt => ("lt", "ge"),
+                            BinOp::Le => ("le", "gt"),
+                            BinOp::Gt => ("gt", "le"),
+                            _ => ("ge", "lt"),
+                        };
+                        self.emit(format!("b.{} {target}", if when { yes } else { no }));
+                        return;
+                    }
+                    // `a and b` is false if either is; `a or b` true if either is.
+                    let all = if when { BinOp::Or } else { BinOp::And };
+                    if *op == all {
+                        self.branch(l, target, when);
+                        self.branch(r, target, when);
+                        return;
+                    }
+                    if matches!(op, BinOp::And | BinOp::Or) {
+                        let skip = self.label("sk");
+                        self.branch(l, &skip, !when);
+                        self.branch(r, target, when);
+                        self.place(&skip);
+                        return;
+                    }
+                }
+                ExprKind::Unary(UnOp::Not, x) => {
+                    self.branch(x, target, !when);
                     return;
                 }
-                if *op == BinOp::And {
-                    self.branch_false(l, target);
-                    self.branch_false(r, target);
-                    return;
-                }
+                _ => {}
             }
         }
         self.expr(cond, true);
-        self.emit(format!("cbz x0, {target}"));
+        self.emit(format!("{} x0, {target}", if when { "cbnz" } else { "cbz" }));
     }
 
     /// Evaluates `e` for looking into it. Variables are borrowed (returns false);
@@ -583,6 +609,7 @@ impl<'a> Gen<'a> {
         self.temp_regs = 0;
         self.used_regs = 0;
         self.ctemps = 0;
+        self.slow_paths.clear();
         self.traps.clear();
         self.loops.clear();
         self.depth = 0;
@@ -642,9 +669,9 @@ impl<'a> Gen<'a> {
         } else {
             let _ = writeln!(out, "    mov x10, #{}\n    movk x10, #{}, lsl #16\n    sub x10, sp, x10", need & 0xffff, need >> 16);
         }
-        let _ = writeln!(out, "    cmp x10, x9\n    b.hs {ok}");
-        let _ = writeln!(out, "    mov x9, #{}\n    movk x9, #{}, lsl #16", need & 0xffff, need >> 16);
-        let _ = writeln!(out, "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n{ok}:");
+        // The common case falls through; growing the stack is out of line.
+        let more = self.label("more");
+        let _ = writeln!(out, "    cmp x10, x9\n    b.lo {more}\n{ok}:");
         if frame <= 504 {
             let _ = writeln!(out, "    stp x29, x30, [sp, #-{frame}]!");
         } else {
@@ -663,33 +690,59 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(out, "    str xzr, [x29, #{}]", 16 + 8 * k);
             }
         }
-        out.push_str(&self.body);
-        let _ = writeln!(out, "{}:", self.ret_label);
         let refs: Vec<usize> = self.slots.iter().enumerate().filter(|(_, r)| **r).map(|(k, _)| k).collect();
+        let mut epi = String::new();
         if !refs.is_empty() {
-            out.push_str("    str x0, [sp, #-16]!\n");
+            epi.push_str("    str x0, [sp, #-16]!\n");
             for &k in &refs {
-                let _ = writeln!(out, "    ldr x0, [x29, #{}]", 16 + 8 * k);
-                out.push_str(&ccall_text("_bx_release"));
+                let _ = writeln!(epi, "    ldr x0, [x29, #{}]", 16 + 8 * k);
+                epi.push_str(&ccall_text("_bx_release"));
             }
-            out.push_str("    ldr x0, [sp], #16\n");
+            epi.push_str("    ldr x0, [sp], #16\n");
         }
-        out.push_str(&save_regs("ldp"));
+        epi.push_str(&save_regs("ldp"));
         // With no temporaries ever pushed, sp is still x29 here.
         if self.max_depth > 0 || !refs.is_empty() {
-            out.push_str("    mov sp, x29\n");
+            epi.push_str("    mov sp, x29\n");
         }
         if frame <= 504 {
-            let _ = writeln!(out, "    ldp x29, x30, [sp], #{frame}");
+            let _ = writeln!(epi, "    ldp x29, x30, [sp], #{frame}");
         } else {
-            out.push_str("    ldp x29, x30, [sp]\n");
+            epi.push_str("    ldp x29, x30, [sp]\n");
             if frame <= 4095 {
-                let _ = writeln!(out, "    add sp, sp, #{frame}");
+                let _ = writeln!(epi, "    add sp, sp, #{frame}");
             } else {
-                let _ = writeln!(out, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add sp, sp, x16", frame & 0xffff, frame >> 16);
+                let _ = writeln!(epi, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add sp, sp, x16", frame & 0xffff, frame >> 16);
             }
         }
-        out.push_str("    ret\n");
+        epi.push_str("    ret\n");
+
+        // A jump that only leads to the return (a `return`, or the end of an
+        // `if` branch in tail position) becomes a copy of the short exit code:
+        // a taken branch costs more than a few extra instructions.
+        let mut body = std::mem::take(&mut self.body);
+        if refs.len() <= 2 {
+            let mut exits = vec![self.ret_label.clone()];
+            for line in body.lines().rev() {
+                if line.starts_with('L') && line.ends_with(':') {
+                    exits.push(line.trim_end_matches(':').to_string());
+                } else {
+                    break;
+                }
+            }
+            for l in &exits {
+                body = body.replace(&format!("    b {l}\n"), &epi);
+            }
+        }
+        out.push_str(&body);
+        let _ = writeln!(out, "{}:", self.ret_label);
+        out.push_str(&epi);
+        let _ = writeln!(out, "{more}:");
+        let _ = writeln!(out, "    mov x9, #{}\n    movk x9, #{}, lsl #16", need & 0xffff, need >> 16);
+        let _ = writeln!(out, "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n    b {ok}");
+        for p in &self.slow_paths {
+            out.push_str(p);
+        }
         for (label, kind, loc) in &self.traps {
             let msg = match kind {
                 Trap::Overflow => "Lmsg_overflow",
@@ -730,28 +783,52 @@ impl<'a> Gen<'a> {
                 self.expr(value, true);
                 self.store_slot(root);
             }
+            StmtKind::Assign { target, value } if !is_ref(self.ty(target)) && self.simple(value).is_some() => {
+                // `xs[i] = 0`, `p.x = n`: no stack traffic, nothing to release.
+                let sv = self.simple(value).unwrap();
+                let byte = self.place_addr(target);
+                if let Simple::Imm(0) = sv {
+                    self.emit(if byte { "strb wzr, [x0]" } else { "str xzr, [x0]" });
+                } else {
+                    let r = self.simple_reg(sv, "x2");
+                    if byte {
+                        self.emit(format!("strb w{}, [x0]", &r[1..]));
+                    } else {
+                        self.emit(format!("str {r}, [x0]"));
+                    }
+                }
+            }
             StmtKind::Assign { target, value } => {
                 self.expr(value, true);
                 self.push();
-                self.place_addr(target);
+                let byte = self.place_addr(target);
                 self.emit("mov x1, x0");
                 self.pop("x2");
-                self.emit("ldr x0, [x1]");
-                self.emit("str x2, [x1]");
+                if byte {
+                    self.emit("strb w2, [x1]");
+                } else {
+                    self.emit("ldr x0, [x1]");
+                    self.emit("str x2, [x1]");
+                }
                 if is_ref(self.ty(target)) {
                     self.call("bx_release");
                 }
             }
             StmtKind::While { cond, body } => {
+                // The test is at the bottom: one branch per turn, not two.
                 let top = self.label("while");
+                let cont = self.label("wnext");
+                let test = self.label("wtest");
                 let done = self.label("wend");
+                self.emit(format!("b {test}"));
                 self.place(&top);
-                self.branch_false(cond, &done);
-                self.loops.push((top.clone(), done.clone()));
+                self.loops.push((cont.clone(), done.clone()));
                 self.block(body, false);
                 self.loops.pop();
+                self.place(&cont);
                 self.reductions();
-                self.emit(format!("b {top}"));
+                self.place(&test);
+                self.branch(cond, &top, true);
                 self.place(&done);
             }
             StmtKind::Spawn(call) => self.spawn(call),
@@ -799,20 +876,25 @@ impl<'a> Gen<'a> {
                 self.pop("x0");
                 let i = self.declare(var, false);
                 self.store_slot(i);
+                // The test is at the bottom: one branch per turn, not two.
+                let test = self.label("ftest");
+                self.emit(format!("b {test}"));
                 self.place(&top);
-                self.load_slot(i);
-                self.slot_op("ldr", "x1", end);
-                self.emit("cmp x0, x1");
-                self.emit(format!("b.ge {done}"));
                 self.loops.push((cont.clone(), done.clone()));
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
-                self.load_slot(i);
-                self.emit("add x0, x0, #1");
-                self.store_slot(i);
+                let ir = self.simple_reg(Simple::Slot(i), "x0");
+                self.emit(format!("add {ir}, {ir}, #1"));
+                if ir == "x0" {
+                    self.store_slot(i);
+                }
                 self.reductions();
-                self.emit(format!("b {top}"));
+                self.place(&test);
+                let ir = self.simple_reg(Simple::Slot(i), "x0");
+                let er = self.simple_reg(Simple::Slot(end), "x1");
+                self.emit(format!("cmp {ir}, {er}"));
+                self.emit(format!("b.lt {top}"));
                 self.place(&done);
             }
             ForIter::List(list) if matches!(self.ty(list), Type::Chan(_)) => {
@@ -861,7 +943,7 @@ impl<'a> Gen<'a> {
                 self.emit("cmp x0, x2");
                 self.emit(format!("b.ge {done}"));
                 self.emit("ldr x1, [x1, #32]");
-                self.emit("ldr x0, [x1, x0, lsl #3]");
+                self.emit(load_item("x0", "x1", "x0", **item == Type::Bool));
                 if item_ref {
                     self.call("bx_retain");
                 }
@@ -884,35 +966,64 @@ impl<'a> Gen<'a> {
 
     /// Leaves in x0 the address of the cell a place refers to, making every
     /// struct/list along the path unique first (copy-on-write).
-    fn place_addr(&mut self, target: &Expr) {
+    /// Returns whether the cell is a byte (an item of a `List[Bool]`).
+    fn place_addr(&mut self, target: &Expr) -> bool {
         let place = as_place(target).expect("checked place");
         let root = self.lookup(place.root);
         self.slot_addr(root);
+        let mut byte = false;
         for step in &place.steps {
-            self.push();
-            self.emit("ldr x0, [x0]");
-            self.call("bx_make_unique");
-            self.emit("ldr x1, [sp]");
-            self.emit("str x0, [x1]");
+            self.make_unique_at();
             match step {
                 Step::Field { base_id, name } => {
                     let (fi, _) = self.field_index(&self.chk.types[*base_id], name);
-                    self.sp_add(16);
                     self.emit(format!("add x0, x0, #{}", 16 + 8 * fi));
+                    byte = false;
                 }
-                Step::Index { index, .. } => {
-                    self.emit("str x0, [sp]");
-                    self.expr(index, true);
-                    self.pop("x1");
+                Step::Index { id, index } => {
+                    byte = self.chk.types[*id] == Type::Bool;
+                    let idx = if let Some(si) = self.simple(index) {
+                        self.emit("mov x3, x0");
+                        self.simple_reg(si, "x0")
+                    } else {
+                        self.push();
+                        self.expr(index, true);
+                        self.pop("x3");
+                        "x0".to_string()
+                    };
                     let t = self.trap(Trap::Bounds, index.span.start);
-                    self.emit("ldr x2, [x1, #16]");
-                    self.emit("cmp x0, x2");
+                    self.emit("ldr x2, [x3, #16]");
+                    self.emit(format!("cmp {idx}, x2"));
                     self.emit(format!("b.hs {t}"));
-                    self.emit("ldr x1, [x1, #32]");
-                    self.emit("add x0, x1, x0, lsl #3");
+                    self.emit("ldr x3, [x3, #32]");
+                    if byte {
+                        self.emit(format!("add x0, x3, {idx}"));
+                    } else {
+                        self.emit(format!("add x0, x3, {idx}, lsl #3"));
+                    }
                 }
             }
         }
+        byte
+    }
+
+    /// x0 = the address of a reference. Makes the object there unique (copies
+    /// it if it is shared: values never change under anyone else) and leaves
+    /// the object in x0. Not shared is the common case, checked inline.
+    fn make_unique_at(&mut self) {
+        let slow = self.label("cow");
+        let back = self.label("uniq");
+        self.emit("mov x1, x0");
+        self.emit("ldr x0, [x1]");
+        self.emit("ldr x16, [x0]");
+        self.emit("cmp x16, #1");
+        self.emit(format!("b.ne {slow}"));
+        self.place(&back);
+        self.max_depth = self.max_depth.max(self.depth + 1);
+        let mut p = format!("{slow}:\n    str x1, [sp, #-16]!\n");
+        p.push_str(&ccall_text("_bx_make_unique"));
+        let _ = write!(p, "    ldr x1, [sp], #16\n    str x0, [x1]\n    b {back}\n");
+        self.slow_paths.push(p);
     }
 
     // ------------------------------------------------------------ expressions
@@ -1020,22 +1131,24 @@ impl<'a> Gen<'a> {
             }
             ExprKind::List(items) => {
                 let Type::List(item) = self.ty(e) else { unreachable!() };
-                let refs = is_ref(item);
+                let kind = list_kind(item);
                 for it in items {
                     self.expr(it, true);
                     self.push();
                 }
-                self.emit(format!("mov x0, #{}", refs as u8));
+                self.emit(format!("mov x0, #{kind}"));
                 self.load_imm("x1", items.len() as i64);
                 self.call("bx_list_new");
                 self.emit("ldr x1, [x0, #32]");
+                let size = if kind == 2 { 1 } else { 8 };
                 for i in (0..items.len()).rev() {
                     self.pop("x2");
-                    if 8 * i <= 32760 {
-                        self.emit(format!("str x2, [x1, #{}]", 8 * i));
+                    let st = if kind == 2 { "strb w2" } else { "str x2" };
+                    if size * i <= 4095 {
+                        self.emit(format!("{st}, [x1, #{}]", size * i));
                     } else {
-                        self.load_imm("x3", (8 * i) as i64);
-                        self.emit("str x2, [x1, x3]");
+                        self.load_imm("x3", (size * i) as i64);
+                        self.emit(format!("{st}, [x1, x3]"));
                     }
                 }
             }
@@ -1077,18 +1190,45 @@ impl<'a> Gen<'a> {
                 }
                 Callee::Push => {
                     let Type::List(item) = self.ty(recv) else { unreachable!() };
-                    let refs = is_ref(item);
-                    self.expr(&args[0].value, true);
-                    self.push();
-                    self.place_addr(recv);
-                    self.push();
-                    self.emit("ldr x0, [x0]");
-                    self.call("bx_make_unique");
-                    self.pop("x1");
-                    self.emit("str x0, [x1]");
-                    self.pop("x1");
-                    self.emit(format!("mov x2, #{}", refs as u8));
-                    self.call("bx_list_push");
+                    let kind = list_kind(item);
+                    let simple = self.simple(&args[0].value);
+                    if simple.is_none() {
+                        self.expr(&args[0].value, true);
+                        self.push();
+                    }
+                    let _ = self.place_addr(recv);
+                    self.make_unique_at();
+                    let item_reg = match simple {
+                        Some(si) => self.simple_reg(si, "x1"),
+                        None => {
+                            self.pop("x1");
+                            "x1".to_string()
+                        }
+                    };
+                    // Room left: store it inline. Full (or new): the runtime grows
+                    // the list (which also records whether items are references).
+                    let slow = self.label("grow");
+                    let done = self.label("pushed");
+                    self.emit("ldp x2, x3, [x0, #16]");
+                    self.emit("cmp x2, x3");
+                    self.emit(format!("b.hs {slow}"));
+                    self.emit("ldr x3, [x0, #32]");
+                    if kind == 2 {
+                        self.emit(format!("strb w{}, [x3, x2]", &item_reg[1..]));
+                    } else {
+                        self.emit(format!("str {item_reg}, [x3, x2, lsl #3]"));
+                    }
+                    self.emit("add x2, x2, #1");
+                    self.emit("str x2, [x0, #16]");
+                    self.place(&done);
+                    let mut p = format!("{slow}:\n");
+                    if item_reg != "x1" {
+                        let _ = writeln!(p, "    mov x1, {item_reg}");
+                    }
+                    let _ = writeln!(p, "    mov x2, #{kind}");
+                    p.push_str(&ccall_text("_bx_list_push"));
+                    let _ = writeln!(p, "    b {done}");
+                    self.slow_paths.push(p);
                 }
                 Callee::StrMethod(i) => {
                     let mut all: Vec<&Expr> = vec![recv];
@@ -1141,6 +1281,29 @@ impl<'a> Gen<'a> {
                 }
                 self.drop_base(owned);
             }
+            ExprKind::Index { base, index } if !self.chk.wrap[base.id] && matches!(base.kind, ExprKind::Var(_)) => {
+                // A list variable: borrow it in a register, no stack traffic.
+                let item_ref = is_ref(self.ty(e));
+                let owned = self.base(base);
+                debug_assert!(!owned);
+                let (obj, idx) = if let Some(si) = self.simple(index) {
+                    self.emit("mov x3, x0");
+                    ("x3".to_string(), self.simple_reg(si, "x0"))
+                } else {
+                    let h = self.hold(!self.call_free(index));
+                    self.expr(index, true);
+                    (self.unhold_name(h, "x1"), "x0".to_string())
+                };
+                let t = self.trap(Trap::Bounds, index.span.start);
+                self.emit(format!("ldr x2, [{obj}, #16]"));
+                self.emit(format!("cmp {idx}, x2"));
+                self.emit(format!("b.hs {t}"));
+                self.emit(format!("ldr x2, [{obj}, #32]"));
+                self.emit(load_item("x0", "x2", &idx, *self.ty(e) == Type::Bool));
+                if item_ref {
+                    self.call("bx_retain");
+                }
+            }
             ExprKind::Index { base, index } => {
                 let item_ref = is_ref(self.ty(e));
                 let owned = self.base(base);
@@ -1152,7 +1315,7 @@ impl<'a> Gen<'a> {
                 self.emit("cmp x0, x2");
                 self.emit(format!("b.hs {t}"));
                 self.emit("ldr x1, [x1, #32]");
-                self.emit("ldr x0, [x1, x0, lsl #3]");
+                self.emit(load_item("x0", "x1", "x0", *self.ty(e) == Type::Bool));
                 if item_ref {
                     self.call("bx_retain");
                 }
@@ -1515,6 +1678,26 @@ impl<'a> Gen<'a> {
             }
             BinOp::And | BinOp::Or => unreachable!(),
         }
+    }
+}
+
+/// How a list stores items of type `t` (runtime/bx.h): 0 values, 1
+/// references, 2 Bools as single bytes.
+fn list_kind(t: &Type) -> u8 {
+    match t {
+        Type::Bool => 2,
+        _ if is_ref(t) => 1,
+        _ => 0,
+    }
+}
+
+/// The instruction loading list item `idx` from the items array at `items`
+/// into `dst` (an x register).
+fn load_item(dst: &str, items: &str, idx: &str, byte: bool) -> String {
+    if byte {
+        format!("ldrb w{}, [{items}, {idx}]", &dst[1..])
+    } else {
+        format!("ldr {dst}, [{items}, {idx}, lsl #3]")
     }
 }
 

@@ -222,7 +222,8 @@ pub struct Place<'a> {
 pub enum Step<'a> {
     /// Field access; `base_id` is the id of the expression the field is read from.
     Field { base_id: usize, name: &'a str },
-    Index { index: &'a Expr },
+    /// `id` is the id of the indexing expression (its type is the item's).
+    Index { id: usize, index: &'a Expr },
 }
 
 /// Interprets an expression as a place, if it is one.
@@ -236,7 +237,7 @@ pub fn as_place(e: &Expr) -> Option<Place<'_>> {
         }
         ExprKind::Index { base, index } => {
             let mut p = as_place(base)?;
-            p.steps.push(Step::Index { index });
+            p.steps.push(Step::Index { id: e.id, index });
             Some(p)
         }
         _ => None,

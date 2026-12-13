@@ -20,8 +20,7 @@
 
 static const BxDesc STR_DESC = {K_STR, 0, 0};
 static const BxDesc BOX_DESC = {K_BOX, 0, 0};
-static const BxDesc LIST_VAL_DESC = {K_LIST, 0, 0};
-static const BxDesc LIST_REF_DESC = {K_LIST, 0, 1};
+static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_REFS}, {K_LIST, 0, LIST_BYTES}};
 
 void *bx_alloc(size_t size) {
     void *p = malloc(size);
@@ -88,8 +87,11 @@ void *bx_deep_copy(void *o) {
         c->h.desc = h->desc;
         c->len = l->len;
         c->cap = l->len < 4 ? 4 : l->len;
-        c->items = bx_alloc(8 * (size_t)c->cap);
-        for (int64_t i = 0; i < l->len; i++) c->items[i] = h->desc->refmask ? bx_deep_copy(l->items[i]) : l->items[i];
+        c->items = bx_alloc(bx_item_size(l) * (size_t)c->cap);
+        if (h->desc->refmask == LIST_REFS)
+            for (int64_t i = 0; i < l->len; i++) c->items[i] = bx_deep_copy(l->items[i]);
+        else if (l->len)
+            memcpy(c->items, l->items, bx_item_size(l) * (size_t)l->len);
         return c;
     }
     }
@@ -106,7 +108,7 @@ static void bx_drop(BxHdr *h) {
     }
     case K_LIST: {
         BxList *l = (BxList *)h;
-        if (h->desc->refmask)
+        if (h->desc->refmask == LIST_REFS)
             for (int64_t i = 0; i < l->len; i++) bx_release(l->items[i]);
         free(l->items);
         break;
@@ -139,9 +141,9 @@ void *bx_make_unique(void *o) {
         c->h.desc = h->desc;
         c->len = l->len;
         c->cap = l->len < 4 ? 4 : l->len;
-        c->items = bx_alloc(8 * (size_t)c->cap);
-        if (l->len) memcpy(c->items, l->items, 8 * (size_t)l->len);
-        if (h->desc->refmask)
+        c->items = bx_alloc(bx_item_size(l) * (size_t)c->cap);
+        if (l->len) memcpy(c->items, l->items, bx_item_size(l) * (size_t)l->len);
+        if (h->desc->refmask == LIST_REFS)
             for (int64_t i = 0; i < l->len; i++) bx_retain(c->items[i]);
         copy = c;
     }
@@ -169,28 +171,31 @@ void *bx_box(int64_t v) {
 
 // ---------------------------------------------------------------- lists
 
-// A list of `n` items (filled in by the caller).
-void *bx_list_new(int64_t refs, int64_t n) {
+// A list of `n` items (filled in by the caller). `kind`: LIST_VALS,
+// LIST_REFS or LIST_BYTES.
+void *bx_list_new(int64_t kind, int64_t n) {
     BxList *l = bx_alloc(sizeof(BxList));
     l->h.rc = 1;
-    l->h.desc = refs ? &LIST_REF_DESC : &LIST_VAL_DESC;
+    l->h.desc = &LIST_DESCS[kind];
     l->len = n;
     l->cap = n;
-    l->items = n ? bx_alloc(8 * (size_t)n) : NULL; // `[]` allocates nothing more
+    l->items = n ? bx_alloc(bx_item_size(l) * (size_t)n) : NULL; // `[]` allocates nothing more
     return l;
 }
 
 // Appends `item` (ownership moves into the list). `l` must be unique.
-// `refs` says whether items are references: an empty literal `[]` cannot know
-// its item type when created, but every push site does.
-void bx_list_push(BxList *l, void *item, int64_t refs) {
-    l->h.desc = refs ? &LIST_REF_DESC : &LIST_VAL_DESC;
+// `kind` is the item kind: an empty literal `[]` may not know it when
+// created, but every push site does (and an empty list has no items to
+// reinterpret).
+void bx_list_push(BxList *l, void *item, int64_t kind) {
+    if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
     if (l->len == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 4;
-        l->items = realloc(l->items, 8 * (size_t)l->cap);
+        l->items = realloc(l->items, bx_item_size(l) * (size_t)l->cap);
         if (!l->items) bx_panic_msg("out of memory");
     }
-    l->items[l->len++] = item;
+    if (kind == LIST_BYTES) ((uint8_t *)l->items)[l->len++] = (uint8_t)(int64_t)item;
+    else l->items[l->len++] = item;
 }
 
 // ---------------------------------------------------------------- strings

@@ -29,7 +29,8 @@ enum { K_STR = 0, K_STRUCT = 1, K_LIST = 2, K_BOX = 3, K_CHAN = 4 };
 typedef struct {
     int64_t kind;
     int64_t nfields;  // structs: number of fields
-    uint64_t refmask; // structs: bit i = field i is a reference; lists: 1 = items are references
+    uint64_t refmask; // structs: bit i = field i is a reference; lists: the item kind
+                      // (LIST_VALS, LIST_REFS, or LIST_BYTES: Bools, one byte each)
 } BxDesc;
 
 typedef struct {
@@ -47,8 +48,14 @@ typedef struct {
     BxHdr h;
     int64_t len;
     int64_t cap;
-    void **items;
+    void **items; // a LIST_BYTES list stores one byte per item here
 } BxList;
+
+enum { LIST_VALS = 0, LIST_REFS = 1, LIST_BYTES = 2 };
+static inline size_t bx_item_size(const BxList *l) { return l->h.desc->refmask == LIST_BYTES ? 1 : 8; }
+static inline int64_t bx_list_get(const BxList *l, int64_t i) {
+    return l->h.desc->refmask == LIST_BYTES ? ((const uint8_t *)l->items)[i] : (int64_t)l->items[i];
+}
 
 typedef struct {
     BxHdr h;

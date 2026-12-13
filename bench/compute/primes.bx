@@ -1,0 +1,25 @@
+# Counts the primes below 3,000,000 by trial division: loops and arithmetic.
+
+fn is_prime(n: Int) -> Bool
+  if n < 2
+    return false
+  end
+  var d = 2
+  while d * d <= n
+    if n % d == 0
+      return false
+    end
+    d = d + 1
+  end
+  true
+end
+
+fn main()
+  var count = 0
+  for n in 0..3000000
+    if is_prime(n)
+      count = count + 1
+    end
+  end
+  print("primes below 3000000: ", count)
+end

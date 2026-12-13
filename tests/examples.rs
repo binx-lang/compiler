@@ -3,7 +3,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[test]
 fn examples_produce_expected_output() {
@@ -21,7 +22,26 @@ fn examples_produce_expected_output() {
         let expected_path = path.with_extension("out");
         let expected = fs::read_to_string(&expected_path)
             .unwrap_or_else(|_| panic!("missing {}", expected_path.display()));
-        let out = Command::new(binx).arg("run").arg(&path).output().unwrap();
+        let src = fs::read_to_string(&path).unwrap();
+        let mut cmd = Command::new(binx);
+        cmd.arg("run").arg(&path);
+        // `# test-env: NAME=value` lines set environment variables.
+        for line in src.lines() {
+            if let Some((k, v)) = line.strip_prefix("# test-env: ").and_then(|kv| kv.split_once('=')) {
+                cmd.env(k.trim(), v.trim());
+            }
+        }
+        // A hung program (say, broken preemption) fails instead of hanging.
+        let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(60) {
+                let _ = child.kill();
+                panic!("{} did not finish within 60 s", path.display());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let out = child.wait_with_output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(stdout, expected, "output of {}", path.display());
 

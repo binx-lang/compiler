@@ -1,0 +1,55 @@
+# Lists of Bool are stored one byte per item; this exercises every list
+# operation on them (and on a list of lists), copy-on-write included.
+
+import json
+
+type Flags
+  name: String
+  on: List[Bool]
+end
+
+fn count(xs: List[Bool]) -> Int
+  var n = 0
+  for x in xs
+    if x
+      n = n + 1
+    end
+  end
+  n
+end
+
+fn worker(xs: List[Bool], out: Channel[Int])
+  out.send(count(xs))
+end
+
+fn main()
+  var a = [true, false, true]
+  var b = a
+  b[1] = true
+  b.push(false)
+  b.push(true)
+  print(count(a), " ", count(b), " ", a.len(), " ", b.len())
+  print(a[0], " ", a[1], " ", b[1], " ", b[3])
+  var grid: List[List[Bool]] = []
+  for i in 0..3
+    var row: List[Bool] = []
+    for j in 0..4
+      row.push(i == j)
+    end
+    grid.push(row)
+  end
+  grid[2][3] = true
+  print(count(grid[0]), count(grid[1]), count(grid[2]))
+  let f = Flags(name: "x", on: b)
+  print(json.encode(f))
+  print(json.encode(grid))
+  var big: List[Bool] = []
+  for i in 0..100000
+    big.push(i % 3 == 0)
+  end
+  let out: Channel[Int] = channel()
+  spawn worker(big, out)
+  print("worker counted ", out.receive() ?? -1)
+  var e: List[Bool] = []
+  print(json.encode(e), " ", e.len())
+end

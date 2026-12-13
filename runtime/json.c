@@ -106,7 +106,7 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
         putc1(b, '[');
         for (int64_t i = 0; i < l->len; i++) {
             if (i) putc1(b, ',');
-            encode(b, (int64_t)l->items[i], (const int64_t *)d[1]);
+            encode(b, bx_list_get(l, i), (const int64_t *)d[1]);
         }
         putc1(b, ']');
         return;
