@@ -28,7 +28,10 @@ cargo build --release
 ./target/release/binx run   examples/tour.bx                       # compile and run
 ./target/release/binx build examples/fib.bx -o fib [--emit-asm]    # native executable
 ./target/release/binx check examples/tour.bx                       # type-check only
+./target/release/binx build --unchecked bench/compute/sieve.bx     # no overflow/bounds checks
 ```
+
+`--unchecked` (for `build` and `run`) leaves the integer-overflow and list-bounds checks out of **your** code, for C speed. Overflow then wraps around (`Int.MAX + 1` becomes `Int.MIN`), and a bad index reads or writes outside the list: memory corruption, exactly as in C. Use it only for code you trust and have tested with checks on. The standard library (`http`, `json`, `net`, `time`) keeps every check, so a server built this way still parses untrusted requests safely. Division by zero, string slicing and stack overflow stay checked too, since they cost almost nothing.
 
 Requirements: macOS on Apple Silicon (arm64), Rust, and the system `cc` from the Xcode Command Line Tools.
 
@@ -114,7 +117,7 @@ The standard library is written in BinX (`std/`). Only standard-library modules 
 - **Everything is a value.** `var b = a` followed by `b.age = 5` never changes `a`. Copies are cheap: they share memory until one side changes (copy-on-write).
 - **Automatic memory without a garbage collector.** Heap values are reference counted and freed the moment they're no longer used. Value semantics make reference cycles, and therefore leaks, impossible. Every example passes macOS's `leaks` checker.
 - **No null.** Only `T?` can be `none`, and the compiler refuses to read a field of a `T?` before you check it.
-- **Runtime checks.** Overflow, division by zero, out-of-bounds indexes, bad string slices and runaway recursion cause a `panic: ... (at file.bx:N)` instead of continuing with wrong data.
+- **Runtime checks.** Overflow, division by zero, out-of-bounds indexes, bad string slices and runaway recursion cause a `panic: ... (at file.bx:N)` instead of continuing with wrong data. `--unchecked` turns the overflow and bounds checks off in your own code (see Usage).
 - **Crash isolation, as in Erlang.** A panic stops only the process it happens in. The runtime releases everything that process held (the compiler emits a table of where each function keeps its references) and closes the sockets it was using; the rest of the program goes on. A web server whose handler crashes on one request keeps serving every other request, with no memory leaked (`examples/crash.bx`). A panic in `main` still ends the program with exit status 101.
 
 ## Status
@@ -126,9 +129,10 @@ The standard library is written in BinX (`std/`). Only standard-library modules 
 | Rust (release + overflow checks) | 0.40 s | 0.28 s | 0.71 s | 0.07 s |
 | Go | 0.35 s | 0.22 s | 0.71 s | 0.09 s |
 | BinX milestone 1 | 0.90 s | – | – | – |
-| **BinX now** | **0.36 s** | 0.29 s | 0.84 s | 0.22 s |
+| **BinX now** | **0.35 s** | 0.29 s | 0.85 s | 0.22 s |
+| **BinX `--unchecked`** | 0.35 s | **0.27 s** | **0.72 s** | 0.11 s |
 
-BinX matches Go on function calls and is within about 1.1–1.2× of C on loops over numbers and lists, while still checking every addition and multiplication for overflow and every index it can't prove safe for bounds. The exception is heavy array math (matmul), where C, Rust and Go use vector instructions that BinX's code generator doesn't emit yet. Binaries are about 35 KB, and memory use matches C. A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM.
+BinX matches Go on function calls and is within about 1.1–1.2× of C on loops over numbers and lists, while still checking every addition and multiplication for overflow and every index it can't prove safe for bounds. With `--unchecked` it ties C and Rust on primes and sieve. The exception is heavy array math (matmul), where C, Rust and Go use vector instructions that BinX's code generator doesn't emit yet. Binaries are about 35 KB, and memory use matches C. A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM.
 
 **Concurrency** (`bench/compare`: the same programs in each language, all run natively on the same M1 Mac, medians of interleaved rounds):
 

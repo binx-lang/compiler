@@ -23,41 +23,76 @@ fn examples_produce_expected_output() {
         let expected = fs::read_to_string(&expected_path)
             .unwrap_or_else(|_| panic!("missing {}", expected_path.display()));
         let src = fs::read_to_string(&path).unwrap();
-        let mut cmd = Command::new(binx);
-        cmd.arg("run").arg(&path);
-        // `# test-env: NAME=value` lines set environment variables.
-        for line in src.lines() {
-            if let Some((k, v)) = line.strip_prefix("# test-env: ").and_then(|kv| kv.split_once('=')) {
-                cmd.env(k.trim(), v.trim());
-            }
-        }
-        // A hung program (say, broken preemption) fails instead of hanging.
-        let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let start = Instant::now();
-        while child.try_wait().unwrap().is_none() {
-            if start.elapsed() > Duration::from_secs(60) {
-                let _ = child.kill();
-                panic!("{} did not finish within 60 s", path.display());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let out = child.wait_with_output().unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(stdout, expected, "output of {}", path.display());
-
-        // Programs that are meant to panic say so in their name, or with a
-        // `# test-panic: message` line naming the error they must stop with.
-        let panic_msg = src.lines().find_map(|l| l.strip_prefix("# test-panic: ")).map(str::trim);
-        let should_panic = Path::new(&path).file_stem().unwrap() == "overflow" || panic_msg.is_some();
-        let code = out.status.code();
-        if should_panic {
-            assert_eq!(code, Some(101), "{} should panic", path.display());
-            if let Some(m) = panic_msg {
-                let err = String::from_utf8_lossy(&out.stderr);
-                assert!(err.contains(m), "{} should stop with `{m}`, got: {err}", path.display());
-            }
+        let panic_msg = src
+            .lines()
+            .find_map(|l| l.strip_prefix("# test-panic: "))
+            .map(str::trim);
+        let should_panic =
+            Path::new(&path).file_stem().unwrap() == "overflow" || panic_msg.is_some();
+        // Every program runs as is; one that must not panic also runs with
+        // --unchecked, which must not change its output.
+        let modes: &[bool] = if should_panic || src.contains("# test-checked-only") {
+            &[false]
         } else {
-            assert_eq!(code, Some(0), "{} failed: {}", path.display(), String::from_utf8_lossy(&out.stderr));
+            &[false, true]
+        };
+        for &unchecked in modes {
+            let mut cmd = Command::new(binx);
+            cmd.arg("run");
+            if unchecked {
+                cmd.arg("--unchecked");
+            }
+            cmd.arg(&path);
+            // `# test-env: NAME=value` lines set environment variables.
+            for line in src.lines() {
+                if let Some((k, v)) = line
+                    .strip_prefix("# test-env: ")
+                    .and_then(|kv| kv.split_once('='))
+                {
+                    cmd.env(k.trim(), v.trim());
+                }
+            }
+            // A hung program (say, broken preemption) fails instead of hanging.
+            let mut child = cmd
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                if start.elapsed() > Duration::from_secs(60) {
+                    let _ = child.kill();
+                    panic!("{} did not finish within 60 s", path.display());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let out = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mode = if unchecked { " (--unchecked)" } else { "" };
+            assert_eq!(stdout, expected, "output of {}{mode}", path.display());
+
+            // Programs that are meant to panic say so in their name, or with a
+            // `# test-panic: message` line naming the error they must stop with.
+            let code = out.status.code();
+            if should_panic {
+                assert_eq!(code, Some(101), "{} should panic", path.display());
+                if let Some(m) = panic_msg {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    assert!(
+                        err.contains(m),
+                        "{} should stop with `{m}`, got: {err}",
+                        path.display()
+                    );
+                }
+            } else {
+                assert_eq!(
+                    code,
+                    Some(0),
+                    "{}{mode} failed: {}",
+                    path.display(),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
         }
         checked += 1;
     }

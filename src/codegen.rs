@@ -50,9 +50,20 @@ enum Trap {
     Bounds,
 }
 
-pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
+/// `unchecked`: user code (not the standard library) is compiled without
+/// overflow and bounds checks (`binx build --unchecked`).
+pub fn generate(
+    prog: &Program,
+    chk: &Checked,
+    sm: &SourceMap,
+    unchecked: bool,
+    std_modules: &[&str],
+) -> String {
     let mut g = Gen {
         chk,
+        unchecked,
+        std_modules: std_modules.iter().map(|s| s.to_string()).collect(),
+        checks: true,
         sm,
         strings: Vec::new(),
         label_n: 0,
@@ -99,7 +110,12 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
     data.push_str(".section __TEXT,__const\n");
     let mut emit_str = |label: &str, s: &str| {
         // Immortal string: rc = -1, no descriptor.
-        let _ = writeln!(data, ".p2align 3\n{label}:\n    .quad -1, 0, {}\n    .ascii \"{}\"", s.len(), escape(s));
+        let _ = writeln!(
+            data,
+            ".p2align 3\n{label}:\n    .quad -1, 0, {}\n    .ascii \"{}\"",
+            s.len(),
+            escape(s)
+        );
     };
     emit_str("Lmsg_overflow", "integer overflow");
     emit_str("Lmsg_divzero", "division by zero");
@@ -111,8 +127,19 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
     }
     g.json_data = json_data;
     for (i, st) in chk.structs.iter().enumerate() {
-        let mask: u64 = st.fields.iter().enumerate().filter(|(_, (_, t))| is_ref(t)).map(|(k, _)| 1u64 << k).sum();
-        let _ = writeln!(data, ".p2align 3\nLdesc{i}: // type {}\n    .quad 1, {}, {mask}", st.name, st.fields.len());
+        let mask: u64 = st
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, t))| is_ref(t))
+            .map(|(k, _)| 1u64 << k)
+            .sum();
+        let _ = writeln!(
+            data,
+            ".p2align 3\nLdesc{i}: // type {}\n    .quad 1, {}, {mask}",
+            st.name,
+            st.fields.len()
+        );
     }
     // Descriptors and the frame table hold pointers, which must live in a
     // relocatable section.
@@ -120,8 +147,16 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
     data.push_str(&g.json_data);
     // Frame table: lets the runtime release a crashed process's references
     // (runtime/runtime.c, crash_process): {start, end, ref slots, name}.
-    let _ = writeln!(data, ".p2align 3\n.globl _bx_frame_table\n_bx_frame_table:\n{}", g.frames);
-    let _ = writeln!(data, ".globl _bx_frame_count\n_bx_frame_count:\n    .quad {}", g.nframes);
+    let _ = writeln!(
+        data,
+        ".p2align 3\n.globl _bx_frame_table\n_bx_frame_table:\n{}",
+        g.frames
+    );
+    let _ = writeln!(
+        data,
+        ".globl _bx_frame_count\n_bx_frame_count:\n    .quad {}",
+        g.nframes
+    );
     let _ = writeln!(data, ".p2align 3\n{}", g.frame_data);
     text + "\n" + &data
 }
@@ -197,6 +232,12 @@ struct Gen<'a> {
     /// (index variable, list variable) slots of `for i in 0..xs.len()` loops
     /// that never change the list's length: `xs[i]` needs no bounds check.
     in_bounds: Vec<(usize, usize)>,
+    /// `--unchecked` was given.
+    unchecked: bool,
+    std_modules: Vec<String>,
+    /// Emit overflow and bounds checks in the current function
+    /// (always on for the standard library).
+    checks: bool,
     /// Loop bodies found to call something (keyed by address).
     not_leaf: HashSet<usize>,
     /// Current / maximum number of 16-byte temporaries pushed in this function.
@@ -272,7 +313,12 @@ impl<'a> Gen<'a> {
 
     /// The x29 offsets of the owned references pushed now.
     fn owned_temps(&self) -> Vec<i64> {
-        self.push_tags.iter().enumerate().filter(|(_, o)| **o).map(|(k, _)| -16 * (k as i64 + 1)).collect()
+        self.push_tags
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| **o)
+            .map(|(k, _)| -16 * (k as i64 + 1))
+            .collect()
     }
 
     /// After a call instruction: labels its return address for the stack map
@@ -325,7 +371,9 @@ impl<'a> Gen<'a> {
                 "{slow}:\n    sub sp, sp, #48\n    stp x11, x12, [sp]\n    stp x13, x14, [sp, #16]\n    str x15, [sp, #32]\n    mov x9, #0\n    bl _bx_morestack\n    ldp x11, x12, [sp]\n    ldp x13, x14, [sp, #16]\n    ldr x15, [sp, #32]\n    add sp, sp, #48\n    b {back}\n"
             ));
         } else {
-            self.slow_paths.push(format!("{slow}:\n    mov x9, #0\n    bl _bx_morestack\n    b {back}\n"));
+            self.slow_paths.push(format!(
+                "{slow}:\n    mov x9, #0\n    bl _bx_morestack\n    b {back}\n"
+            ));
         }
     }
 
@@ -437,8 +485,14 @@ impl<'a> Gen<'a> {
         let busy = self.slot_regs | self.temp_regs;
         // x4..x7 survive a turn (bx_morestack keeps them); x11..x15 are
         // saved around it.
-        let leaf: &[u8] = if self.leaf { &[11, 12, 13, 14, 15, 4, 5, 6, 7] } else { &[] };
-        (19..=26u8).chain(leaf.iter().copied()).find(|r| busy & (1 << r) == 0)
+        let leaf: &[u8] = if self.leaf {
+            &[11, 12, 13, 14, 15, 4, 5, 6, 7]
+        } else {
+            &[]
+        };
+        (19..=26u8)
+            .chain(leaf.iter().copied())
+            .find(|r| busy & (1 << r) == 0)
     }
 
     /// Generates a loop. The first try lets it keep values in x11..x15; if
@@ -449,13 +503,19 @@ impl<'a> Gen<'a> {
         if self.leaf || self.not_leaf.contains(&key) {
             return gen(self);
         }
-        let (body_len, slow_len, traps_len, sites_len) =
-            (self.body.len(), self.slow_paths.len(), self.traps.len(), self.call_sites.len());
+        let (body_len, slow_len, traps_len, sites_len) = (
+            self.body.len(),
+            self.slow_paths.len(),
+            self.traps.len(),
+            self.call_sites.len(),
+        );
         self.leaf = true;
         gen(self);
         self.leaf = false;
         let calls = |t: &str| {
-            t.lines().map(str::trim).any(|l| (l.starts_with("bl ") && l != "bl _bx_morestack") || l.starts_with("blr "))
+            t.lines()
+                .map(str::trim)
+                .any(|l| (l.starts_with("bl ") && l != "bl _bx_morestack") || l.starts_with("blr "))
         };
         if !calls(&self.body[body_len..]) && !self.slow_paths[slow_len..].iter().any(|p| calls(p)) {
             return;
@@ -473,7 +533,10 @@ impl<'a> Gen<'a> {
         if self.positive.contains(name) {
             self.pos_slots.insert(slot);
         }
-        self.scopes.last_mut().unwrap().insert(name.to_string(), slot);
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(name.to_string(), slot);
         slot
     }
 
@@ -497,9 +560,14 @@ impl<'a> Gen<'a> {
     }
 
     fn field_index(&self, struct_ty: &Type, name: &str) -> (usize, bool) {
-        let Type::Struct(sid) = struct_ty else { unreachable!("field of non-struct") };
+        let Type::Struct(sid) = struct_ty else {
+            unreachable!("field of non-struct")
+        };
         let fields = &self.chk.structs[*sid].fields;
-        let i = fields.iter().position(|(n, _)| n == name).expect("checked field");
+        let i = fields
+            .iter()
+            .position(|(n, _)| n == name)
+            .expect("checked field");
         (i, is_ref(&fields[i].1))
     }
 
@@ -512,7 +580,9 @@ impl<'a> Gen<'a> {
         match &e.kind {
             ExprKind::Int(v) => Some(Simple::Imm(*v)),
             ExprKind::Bool(b) => Some(Simple::Imm(*b as i64)),
-            ExprKind::Var(name) if matches!(self.ty(e), Type::Int | Type::Bool) => Some(Simple::Slot(self.lookup(name))),
+            ExprKind::Var(name) if matches!(self.ty(e), Type::Int | Type::Bool) => {
+                Some(Simple::Slot(self.lookup(name)))
+            }
             _ => None,
         }
     }
@@ -570,7 +640,11 @@ impl<'a> Gen<'a> {
             None => {
                 self.expr(e, true);
                 // `mov x0, x2` just before: use x2 itself.
-                if let Some(src) = self.last_line().and_then(|l| l.strip_prefix("mov x0, ")).map(str::to_string) {
+                if let Some(src) = self
+                    .last_line()
+                    .and_then(|l| l.strip_prefix("mov x0, "))
+                    .map(str::to_string)
+                {
                     if matches!(src.as_str(), "x2" | "x3") {
                         self.drop_last_line();
                         return src;
@@ -598,9 +672,13 @@ impl<'a> Gen<'a> {
     /// which x0 is dead: if the variable lives in a register, the instruction
     /// that computed x0 writes the register directly instead.
     fn store_slot_dead(&mut self, slot: usize) {
-        let Some(r) = self.regs[slot] else { return self.store_slot(slot) };
+        let Some(r) = self.regs[slot] else {
+            return self.store_slot(slot);
+        };
         let dst = format!("x{r}");
-        let Some(last) = self.last_line().map(str::to_string) else { return self.store_slot(slot) };
+        let Some(last) = self.last_line().map(str::to_string) else {
+            return self.store_slot(slot);
+        };
         if let Some(src) = last.strip_prefix("mov x0, ") {
             self.drop_last_line();
             if src != dst {
@@ -608,7 +686,9 @@ impl<'a> Gen<'a> {
             }
             return;
         }
-        const OPS: [&str; 12] = ["add", "sub", "adds", "subs", "msub", "sdiv", "cset", "neg", "ldr", "and", "orr", "eor"];
+        const OPS: [&str; 12] = [
+            "add", "sub", "adds", "subs", "msub", "sdiv", "cset", "neg", "ldr", "and", "orr", "eor",
+        ];
         if last.starts_with("b.vs ") {
             // `adds x0, a, b` + `b.vs trap`: a trap never comes back.
             let body = self.body.strip_suffix('\n').unwrap();
@@ -639,11 +719,21 @@ impl<'a> Gen<'a> {
     /// After `place_addr`: the address as a load/store operand, folding a
     /// final `add x0, base, offset` into the operand itself.
     fn addr_operand(&mut self) -> String {
-        if let Some(rest) = self.last_line().and_then(|l| l.strip_prefix("add x0, ")).map(str::to_string) {
+        if let Some(rest) = self
+            .last_line()
+            .and_then(|l| l.strip_prefix("add x0, "))
+            .map(str::to_string)
+        {
             let parts: Vec<&str> = rest.split(", ").collect();
             let reg = |p: &str| p.starts_with('x') && p[1..].parse::<u8>().is_ok();
             let ok = match parts.as_slice() {
-                [a, b] => reg(a) && (reg(b) || b.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n % 8 == 0 && n < 4096)),
+                [a, b] => {
+                    reg(a)
+                        && (reg(b)
+                            || b.strip_prefix('#')
+                                .and_then(|n| n.parse::<u32>().ok())
+                                .is_some_and(|n| n % 8 == 0 && n < 4096))
+                }
                 [a, b, "lsl #3"] => reg(a) && reg(b),
                 _ => false,
             };
@@ -676,9 +766,13 @@ impl<'a> Gen<'a> {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Bool(_) => true,
             ExprKind::Var(_) => matches!(self.ty(e), Type::Int | Type::Bool),
-            ExprKind::Unary(_, x) => matches!(self.ty(e), Type::Int | Type::Bool) && self.call_free(x),
+            ExprKind::Unary(_, x) => {
+                matches!(self.ty(e), Type::Int | Type::Bool) && self.call_free(x)
+            }
             ExprKind::Binary(_, l, r) => {
-                matches!(self.ty(l), Type::Int | Type::Bool) && self.call_free(l) && self.call_free(r)
+                matches!(self.ty(l), Type::Int | Type::Bool)
+                    && self.call_free(l)
+                    && self.call_free(r)
             }
             // Reading an Int or Bool out of a list variable: a bounds check.
             ExprKind::Index { base, index } => {
@@ -689,7 +783,10 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Method { recv, args, .. } => {
                 matches!(self.chk.callees[e.id], Some(Callee::Len))
-                    && matches!((&recv.kind, self.ty(recv)), (ExprKind::Var(_), Type::List(_)))
+                    && matches!(
+                        (&recv.kind, self.ty(recv)),
+                        (ExprKind::Var(_), Type::List(_))
+                    )
                     && args.is_empty()
             }
             _ => false,
@@ -699,8 +796,13 @@ impl<'a> Gen<'a> {
     /// `place = place op v` with Int arithmetic, where computing the place
     /// and `v` calls nothing and changes nothing: (op, v).
     fn compound<'e>(&self, target: &Expr, value: &'e Expr) -> Option<(BinOp, &'e Expr)> {
-        let ExprKind::Binary(op, l, r) = &value.kind else { return None };
-        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) || *self.ty(value) != Type::Int || self.chk.wrap[value.id] {
+        let ExprKind::Binary(op, l, r) = &value.kind else {
+            return None;
+        };
+        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+            || *self.ty(value) != Type::Int
+            || self.chk.wrap[value.id]
+        {
             return None;
         }
         let p = as_place(target)?;
@@ -717,7 +819,9 @@ impl<'a> Gen<'a> {
     /// Can computing the address of this place call anything? (A shared
     /// list or struct along the way is copied first, which calls.)
     fn place_call_free(&self, target: &Expr) -> bool {
-        let Some(p) = as_place(target) else { return false };
+        let Some(p) = as_place(target) else {
+            return false;
+        };
         let root = self.lookup(p.root);
         p.steps.len() == 1
             && self.unique.contains(&root)
@@ -750,7 +854,8 @@ impl<'a> Gen<'a> {
             return h;
         };
         let (op, rest) = prev.split_once(' ').unwrap_or((prev.as_str(), ""));
-        let retarget = matches!(op, "add" | "sub" | "ldr" | "mov" | "mul" | "msub" | "sdiv") && rest.starts_with("x0, ");
+        let retarget = matches!(op, "add" | "sub" | "ldr" | "mov" | "mul" | "msub" | "sdiv")
+            && rest.starts_with("x0, ");
         if retarget && self.body.len() == before {
             let new = format!("{op} x{r}, {}", &rest[4..]);
             self.drop_last_line();
@@ -775,7 +880,11 @@ impl<'a> Gen<'a> {
             return Hold::Reg(r);
         }
         let busy = self.slot_regs | self.temp_regs;
-        let r = if self.leaf { self.free_reg() } else { (19..=26u8).find(|r| busy & (1 << r) == 0) };
+        let r = if self.leaf {
+            self.free_reg()
+        } else {
+            (19..=26u8).find(|r| busy & (1 << r) == 0)
+        };
         if let Some(r) = r {
             self.temp_regs |= 1 << r;
             if r >= 19 {
@@ -836,12 +945,18 @@ impl<'a> Gen<'a> {
             match &cond.kind {
                 ExprKind::Binary(op, l, r) => {
                     let int_cmp = matches!(self.ty(l), Type::Int | Type::Bool)
-                        && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                        && matches!(
+                            op,
+                            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                        );
                     if int_cmp {
                         let (a, b) = self.int_operands(l, r);
                         if b == "#0" && matches!(op, BinOp::Eq | BinOp::Ne) {
                             let zero = (*op == BinOp::Eq) == when;
-                            self.emit(format!("{} {a}, {target}", if zero { "cbz" } else { "cbnz" }));
+                            self.emit(format!(
+                                "{} {a}, {target}",
+                                if zero { "cbz" } else { "cbnz" }
+                            ));
                             return;
                         }
                         self.emit(format!("cmp {a}, {b}"));
@@ -879,7 +994,10 @@ impl<'a> Gen<'a> {
             }
         }
         self.expr(cond, true);
-        self.emit(format!("{} x0, {target}", if when { "cbnz" } else { "cbz" }));
+        self.emit(format!(
+            "{} x0, {target}",
+            if when { "cbnz" } else { "cbz" }
+        ));
     }
 
     /// Evaluates `e` for looking into it. Variables are borrowed (returns false);
@@ -887,7 +1005,10 @@ impl<'a> Gen<'a> {
     /// released afterwards.
     fn base(&mut self, e: &Expr) -> bool {
         if let ExprKind::Var(name) = &e.kind {
-            if !self.chk.wrap[e.id] && self.chk.json[e.id].is_none() && self.chk.fnrefs[e.id].is_none() {
+            if !self.chk.wrap[e.id]
+                && self.chk.json[e.id].is_none()
+                && self.chk.fnrefs[e.id].is_none()
+            {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
                 return false;
@@ -914,6 +1035,7 @@ impl<'a> Gen<'a> {
     // ------------------------------------------------------------ functions
 
     fn func(&mut self, f: &Func) -> String {
+        self.checks = !self.unchecked || self.std_modules.iter().any(|m| *m == f.module);
         self.body.clear();
         self.scopes = vec![HashMap::new()];
         self.slots.clear();
@@ -930,7 +1052,12 @@ impl<'a> Gen<'a> {
         self.depth = 0;
         self.max_depth = 0;
         self.ret_label = self.label("ret");
-        self.positive = positive_names(f);
+        // Unchecked arithmetic can wrap, so "stays positive" proves nothing.
+        self.positive = if self.checks {
+            positive_names(f)
+        } else {
+            HashSet::new()
+        };
         self.pos_slots.clear();
 
         let param_types: Vec<bool> = f.params.iter().map(|p| param_is_ref(&p.ty)).collect();
@@ -943,16 +1070,27 @@ impl<'a> Gen<'a> {
 
         // Callee-saved registers used for slots are saved after the slots.
         let save_off = 16 + 8 * self.slots.len();
-        let saved: Vec<usize> = (19..=26usize).filter(|r| self.used_regs & (1 << r) != 0).collect();
+        let saved: Vec<usize> = (19..=26usize)
+            .filter(|r| self.used_regs & (1 << r) != 0)
+            .collect();
         let nsave = (saved.len() + 1) & !1;
         let frame = (save_off + 8 * nsave + 15) & !15;
-        let save_base = if save_off + 8 * nsave <= 504 { None } else { Some(()) };
+        let save_base = if save_off + 8 * nsave <= 504 {
+            None
+        } else {
+            Some(())
+        };
         let save_regs = |op: &str| -> String {
             let mut t = String::new();
             let (base, off0) = match save_base {
                 None => ("x29".to_string(), save_off),
                 Some(()) => {
-                    let _ = writeln!(t, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add x16, x29, x16", save_off & 0xffff, save_off >> 16);
+                    let _ = writeln!(
+                        t,
+                        "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add x16, x29, x16",
+                        save_off & 0xffff,
+                        save_off >> 16
+                    );
                     ("x16".to_string(), 0)
                 }
             };
@@ -984,7 +1122,12 @@ impl<'a> Gen<'a> {
         if need <= 4095 {
             let _ = writeln!(out, "    sub x10, sp, #{need}");
         } else {
-            let _ = writeln!(out, "    mov x10, #{}\n    movk x10, #{}, lsl #16\n    sub x10, sp, x10", need & 0xffff, need >> 16);
+            let _ = writeln!(
+                out,
+                "    mov x10, #{}\n    movk x10, #{}, lsl #16\n    sub x10, sp, x10",
+                need & 0xffff,
+                need >> 16
+            );
         }
         // The common case falls through; growing the stack is out of line.
         let more = self.label("more");
@@ -995,7 +1138,12 @@ impl<'a> Gen<'a> {
             if frame <= 4095 {
                 let _ = writeln!(out, "    sub sp, sp, #{frame}");
             } else {
-                let _ = writeln!(out, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    sub sp, sp, x16", frame & 0xffff, frame >> 16);
+                let _ = writeln!(
+                    out,
+                    "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    sub sp, sp, x16",
+                    frame & 0xffff,
+                    frame >> 16
+                );
             }
             out.push_str("    stp x29, x30, [sp]\n");
         }
@@ -1007,7 +1155,13 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(out, "    str xzr, [x29, #{}]", 16 + 8 * k);
             }
         }
-        let refs: Vec<usize> = self.slots.iter().enumerate().filter(|(_, r)| **r).map(|(k, _)| k).collect();
+        let refs: Vec<usize> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| **r)
+            .map(|(k, _)| k)
+            .collect();
         let mut epi = String::new();
         if !refs.is_empty() {
             epi.push_str("    str x0, [sp, #-16]!\n");
@@ -1029,7 +1183,12 @@ impl<'a> Gen<'a> {
             if frame <= 4095 {
                 let _ = writeln!(epi, "    add sp, sp, #{frame}");
             } else {
-                let _ = writeln!(epi, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add sp, sp, x16", frame & 0xffff, frame >> 16);
+                let _ = writeln!(
+                    epi,
+                    "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add sp, sp, x16",
+                    frame & 0xffff,
+                    frame >> 16
+                );
             }
         }
         epi.push_str("    ret\n");
@@ -1055,8 +1214,16 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "{}:", self.ret_label);
         out.push_str(&epi);
         let _ = writeln!(out, "{more}:");
-        let _ = writeln!(out, "    mov x9, #{}\n    movk x9, #{}, lsl #16", need & 0xffff, need >> 16);
-        let _ = writeln!(out, "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n    b {ok}");
+        let _ = writeln!(
+            out,
+            "    mov x9, #{}\n    movk x9, #{}, lsl #16",
+            need & 0xffff,
+            need >> 16
+        );
+        let _ = writeln!(
+            out,
+            "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n    b {ok}"
+        );
         for p in &self.slow_paths {
             out.push_str(p);
         }
@@ -1088,10 +1255,17 @@ impl<'a> Gen<'a> {
         // references (offsets from x29), for releasing them if it crashes.
         let offs: Vec<String> = refs.iter().map(|&k| (16 + 8 * k).to_string()).collect();
         let fn_calls = self.label("fcalls");
-        let _ = writeln!(self.frames, "    .quad {sym}, {fn_end}, {fn_refs}, {fn_name}, {fn_calls}");
+        let _ = writeln!(
+            self.frames,
+            "    .quad {sym}, {fn_end}, {fn_refs}, {fn_name}, {fn_calls}"
+        );
         let sites = std::mem::take(&mut self.call_sites);
         let mut lists = String::new();
-        let _ = write!(self.frame_data, ".p2align 3\n{fn_calls}:\n    .quad {}\n", sites.len());
+        let _ = write!(
+            self.frame_data,
+            ".p2align 3\n{fn_calls}:\n    .quad {}\n",
+            sites.len()
+        );
         for (i, (l, offs)) in sites.iter().enumerate() {
             let ol = format!("{fn_calls}_{i}");
             let _ = writeln!(self.frame_data, "    .quad {l}, {ol}");
@@ -1099,8 +1273,18 @@ impl<'a> Gen<'a> {
             let _ = writeln!(lists, "{ol}:\n    .quad {}, {}", offs.len(), o.join(", "));
         }
         self.frame_data.push_str(&lists);
-        let _ = writeln!(self.frame_data, ".p2align 3\n{fn_refs}:\n    .quad {}{}{}", offs.len(), if offs.is_empty() { "" } else { ", " }, offs.join(", "));
-        let _ = writeln!(self.frame_data, "{fn_name}:\n    .asciz \"{}\"", escape(&f.name));
+        let _ = writeln!(
+            self.frame_data,
+            ".p2align 3\n{fn_refs}:\n    .quad {}{}{}",
+            offs.len(),
+            if offs.is_empty() { "" } else { ", " },
+            offs.join(", ")
+        );
+        let _ = writeln!(
+            self.frame_data,
+            "{fn_name}:\n    .asciz \"{}\"",
+            escape(&f.name)
+        );
         self.nframes += 1;
         out
     }
@@ -1127,19 +1311,27 @@ impl<'a> Gen<'a> {
                 let slot = self.declare(name, r);
                 self.store_slot_dead(slot);
             }
-            StmtKind::Assign { target, value } if as_place(target).is_some_and(|p| p.steps.is_empty()) => {
+            StmtKind::Assign { target, value }
+                if as_place(target).is_some_and(|p| p.steps.is_empty()) =>
+            {
                 // Plain `x = value`: the slot releases the old value itself.
                 let root = self.lookup(as_place(target).unwrap().root);
                 self.expr(value, true);
                 self.store_slot_dead(root);
             }
-            StmtKind::Assign { target, value } if !is_ref(self.ty(target)) && self.simple(value).is_some() => {
+            StmtKind::Assign { target, value }
+                if !is_ref(self.ty(target)) && self.simple(value).is_some() =>
+            {
                 // `xs[i] = 0`, `p.x = n`: no stack traffic, nothing to release.
                 let sv = self.simple(value).unwrap();
                 let byte = self.place_addr(target);
                 let at = self.addr_operand();
                 if let Simple::Imm(0) = sv {
-                    self.emit(if byte { format!("strb wzr, {at}") } else { format!("str xzr, {at}") });
+                    self.emit(if byte {
+                        format!("strb wzr, {at}")
+                    } else {
+                        format!("str xzr, {at}")
+                    });
                 } else {
                     let r = self.simple_reg(sv, "x2");
                     if byte {
@@ -1149,7 +1341,9 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
-            StmtKind::Assign { target, value } if !is_ref(self.ty(target)) && self.compound(target, value).is_some() => {
+            StmtKind::Assign { target, value }
+                if !is_ref(self.ty(target)) && self.compound(target, value).is_some() =>
+            {
                 // `xs[i] = xs[i] + v`: find the cell once, then read,
                 // compute and write it.
                 let (op, rhs) = self.compound(target, value).unwrap();
@@ -1162,7 +1356,11 @@ impl<'a> Gen<'a> {
                         "x1".to_string()
                     }
                 };
-                self.emit(if byte { format!("ldrb w0, [{addr}]") } else { format!("ldr x0, [{addr}]") });
+                self.emit(if byte {
+                    format!("ldrb w0, [{addr}]")
+                } else {
+                    format!("ldr x0, [{addr}]")
+                });
                 let hv = self.hold_dead(false);
                 let b = match self.simple(rhs) {
                     Some(Simple::Imm(v)) if (0..=4095).contains(&v) => format!("#{v}"),
@@ -1171,7 +1369,11 @@ impl<'a> Gen<'a> {
                 let a = self.unhold_name(hv, "x17");
                 self.int_arith(op, a, b, rhs, value.span.start);
                 let addr = self.unhold_name(ha, "x1");
-                self.emit(if byte { format!("strb w0, [{addr}]") } else { format!("str x0, [{addr}]") });
+                self.emit(if byte {
+                    format!("strb w0, [{addr}]")
+                } else {
+                    format!("str x0, [{addr}]")
+                });
             }
             StmtKind::Assign { target, value } if !is_ref(self.ty(target)) => {
                 // An Int or Bool into a list item or field: value first,
@@ -1204,9 +1406,13 @@ impl<'a> Gen<'a> {
                     self.call("bx_release");
                 }
             }
-            StmtKind::While { cond, body } => self.leaf_loop(body, &mut |g| g.while_loop(cond, body)),
+            StmtKind::While { cond, body } => {
+                self.leaf_loop(body, &mut |g| g.while_loop(cond, body))
+            }
             StmtKind::Spawn(call) => self.spawn(call),
-            StmtKind::For { var, iter, body, .. } => self.leaf_loop(body, &mut |g| g.for_loop(var, iter, body)),
+            StmtKind::For {
+                var, iter, body, ..
+            } => self.leaf_loop(body, &mut |g| g.for_loop(var, iter, body)),
             StmtKind::Break => {
                 let l = self.loops.last().expect("checked").1.clone();
                 self.emit(format!("b {l}"));
@@ -1227,23 +1433,23 @@ impl<'a> Gen<'a> {
     }
 
     fn while_loop(&mut self, cond: &Expr, body: &Block) {
-                // The test is at the bottom: one branch per turn, not two.
-                let top = self.label("while");
-                let cont = self.label("wnext");
-                let test = self.label("wtest");
-                let done = self.label("wend");
-                let mark = self.hoist_unique(Some(cond), body, None);
-                self.emit(format!("b {test}"));
-                self.place(&top);
-                self.loops.push((cont.clone(), done.clone()));
-                self.block(body, false);
-                self.loops.pop();
-                self.place(&cont);
-                self.reductions();
-                self.place(&test);
-                self.branch(cond, &top, true);
-                self.place(&done);
-                self.end_hoist(mark);
+        // The test is at the bottom: one branch per turn, not two.
+        let top = self.label("while");
+        let cont = self.label("wnext");
+        let test = self.label("wtest");
+        let done = self.label("wend");
+        let mark = self.hoist_unique(Some(cond), body, None);
+        self.emit(format!("b {test}"));
+        self.place(&top);
+        self.loops.push((cont.clone(), done.clone()));
+        self.block(body, false);
+        self.loops.pop();
+        self.place(&cont);
+        self.reductions();
+        self.place(&test);
+        self.branch(cond, &top, true);
+        self.place(&done);
+        self.end_hoist(mark);
     }
 
     fn expr_stmt(&mut self, e: &Expr, keep: bool) {
@@ -1268,7 +1474,11 @@ impl<'a> Gen<'a> {
                 // `0..n` with `n` a variable the loop never sets: compare
                 // with `n` itself instead of a copy.
                 let fixed_end = match &b.kind {
-                    ExprKind::Var(n) if self.simple(b).is_some() && !assigns(body, n) && n != var => Some(self.lookup(n)),
+                    ExprKind::Var(n)
+                        if self.simple(b).is_some() && !assigns(body, n) && n != var =>
+                    {
+                        Some(self.lookup(n))
+                    }
                     _ => None,
                 };
                 let end = if let Some(end) = fixed_end {
@@ -1296,7 +1506,9 @@ impl<'a> Gen<'a> {
                             && !assigns(body, var) =>
                     {
                         match &recv.kind {
-                            ExprKind::Var(xs) if !assigns(body, xs) && !pushes(body, xs) => Some(self.lookup(xs)),
+                            ExprKind::Var(xs) if !assigns(body, xs) && !pushes(body, xs) => {
+                                Some(self.lookup(xs))
+                            }
                             _ => None,
                         }
                     }
@@ -1332,7 +1544,9 @@ impl<'a> Gen<'a> {
                 }
             }
             ForIter::List(list) if matches!(self.ty(list), Type::Chan(_)) => {
-                let Type::Chan(item) = self.ty(list) else { unreachable!() };
+                let Type::Chan(item) = self.ty(list) else {
+                    unreachable!()
+                };
                 let item_ref = is_ref(item);
                 self.expr(list, true);
                 let ch = self.new_slot(true);
@@ -1362,7 +1576,9 @@ impl<'a> Gen<'a> {
                 self.clear_slot(ch);
             }
             ForIter::List(list) => {
-                let Type::List(item) = self.ty(list) else { unreachable!("checked") };
+                let Type::List(item) = self.ty(list) else {
+                    unreachable!("checked")
+                };
                 let item_ref = is_ref(item);
                 self.expr(list, true);
                 let l = self.new_slot(true);
@@ -1436,7 +1652,11 @@ impl<'a> Gen<'a> {
         let place = as_place(target).expect("checked place");
         let root = self.lookup(place.root);
         let pre_unique = !place.steps.is_empty() && self.unique.contains(&root);
-        let cached = self.len_regs.iter().find(|(s, _, _)| *s == root).and_then(|(_, l, d)| d.map(|d| (*l, d)));
+        let cached = self
+            .len_regs
+            .iter()
+            .find(|(s, _, _)| *s == root)
+            .and_then(|(_, l, d)| d.map(|d| (*l, d)));
         let mut byte = false;
         let mut first = 0;
         match (&place.steps.first(), cached) {
@@ -1535,8 +1755,17 @@ impl<'a> Gen<'a> {
     /// replaces, make its value unshared once here; inside the loop nothing
     /// can share it again, so the writes skip their copy-on-write check.
     /// Returns the mark to truncate `unique` back to after the loop.
-    fn hoist_unique(&mut self, cond: Option<&Expr>, body: &Block, loop_var: Option<&str>) -> (usize, usize, usize) {
-        let mark = (self.unique.len(), self.len_regs.len(), self.invariants.len());
+    fn hoist_unique(
+        &mut self,
+        cond: Option<&Expr>,
+        body: &Block,
+        loop_var: Option<&str>,
+    ) -> (usize, usize, usize) {
+        let mark = (
+            self.unique.len(),
+            self.len_regs.len(),
+            self.invariants.len(),
+        );
         self.hoist_products(cond, body, loop_var);
         let mut names: Vec<(String, u8)> = Vec::new();
         written_roots(body, &mut names);
@@ -1551,11 +1780,14 @@ impl<'a> Gen<'a> {
             if names.iter().any(|(n, _)| *n == name) {
                 continue;
             }
-            let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(&name)).copied() else { continue };
+            let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(&name)).copied() else {
+                continue;
+            };
             if !self.slots[slot] || self.len_reg_of(slot).is_some() {
                 continue;
             }
-            let safe = cond.is_none_or(|c| only_in_place_expr(self.chk, &name, c)) && only_in_place_block(self.chk, &name, body);
+            let safe = cond.is_none_or(|c| only_in_place_expr(self.chk, &name, c))
+                && only_in_place_block(self.chk, &name, body);
             if !safe {
                 continue;
             }
@@ -1571,11 +1803,14 @@ impl<'a> Gen<'a> {
         }
         for (name, flags) in names {
             let is_list = flags & 1 != 0;
-            let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(&name)).copied() else { continue };
+            let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(&name)).copied() else {
+                continue;
+            };
             if !self.slots[slot] || self.unique.contains(&slot) {
                 continue;
             }
-            let safe = cond.is_none_or(|c| only_in_place_expr(self.chk, &name, c)) && only_in_place_block(self.chk, &name, body);
+            let safe = cond.is_none_or(|c| only_in_place_expr(self.chk, &name, c))
+                && only_in_place_block(self.chk, &name, body);
             if !safe {
                 continue;
             }
@@ -1588,7 +1823,11 @@ impl<'a> Gen<'a> {
             if let Some(r) = self.grab_reg() {
                 self.emit(format!("ldr x{r}, [x0, #16]"));
                 // Only a push can move the items: without one, keep them too.
-                let d = if flags & 2 == 0 { self.grab_reg() } else { None };
+                let d = if flags & 2 == 0 {
+                    self.grab_reg()
+                } else {
+                    None
+                };
                 if let Some(d) = d {
                     self.emit(format!("ldr x{d}, [x0, #32]"));
                 }
@@ -1626,11 +1865,18 @@ impl<'a> Gen<'a> {
             if matches!((&l, &r), (Leaf::Int(_), Leaf::Int(_))) {
                 continue;
             }
-            let (Some(a), Some(b)) = (fixed(self, &l), fixed(self, &r)) else { continue };
-            if self.invariants.iter().any(|(x, y, _, _)| *x == a && *y == b) {
+            let (Some(a), Some(b)) = (fixed(self, &l), fixed(self, &r)) else {
+                continue;
+            };
+            if self
+                .invariants
+                .iter()
+                .any(|(x, y, _, _)| *x == a && *y == b)
+            {
                 continue;
             }
             let flags = match self.flags_reg {
+                _ if !self.checks => 0,
                 Some(f) => f,
                 None => {
                     let Some(f) = self.grab_reg() else { break };
@@ -1649,8 +1895,16 @@ impl<'a> Gen<'a> {
                 }
                 _ => self.simple_reg(b, "x2"),
             };
-            let ra = if ra.starts_with('#') { unreachable!() } else { ra };
+            let ra = if ra.starts_with('#') {
+                unreachable!()
+            } else {
+                ra
+            };
             self.emit(format!("mul x{v}, {ra}, {rb}"));
+            if !self.checks {
+                self.invariants.push((a, b, v, bit));
+                continue;
+            }
             self.emit(format!("smulh x3, {ra}, {rb}"));
             self.emit(format!("cmp x3, x{v}, asr #63"));
             self.emit("cset x3, ne");
@@ -1667,10 +1921,15 @@ impl<'a> Gen<'a> {
             return None;
         }
         let (a, b) = (self.simple(l)?, self.simple(r)?);
-        let &(_, _, v, bit) = self.invariants.iter().find(|(x, y, _, _)| *x == a && *y == b)?;
-        let f = self.flags_reg.expect("invariants have a flags register");
-        let t = self.trap(Trap::Overflow, at);
-        self.emit(format!("tbnz x{f}, #{bit}, {t}"));
+        let &(_, _, v, bit) = self
+            .invariants
+            .iter()
+            .find(|(x, y, _, _)| *x == a && *y == b)?;
+        if self.checks {
+            let f = self.flags_reg.expect("invariants have a flags register");
+            let t = self.trap(Trap::Overflow, at);
+            self.emit(format!("tbnz x{f}, #{bit}, {t}"));
+        }
         Some(format!("x{v}"))
     }
 
@@ -1704,7 +1963,10 @@ impl<'a> Gen<'a> {
     }
 
     fn len_reg_of(&self, slot: usize) -> Option<u8> {
-        self.len_regs.iter().find(|(s, _, _)| *s == slot).map(|(_, r, _)| *r)
+        self.len_regs
+            .iter()
+            .find(|(s, _, _)| *s == slot)
+            .map(|(_, r, _)| *r)
     }
 
     /// Is `base[index]` known to be in bounds (`for i in 0..xs.len()`)?
@@ -1717,22 +1979,32 @@ impl<'a> Gen<'a> {
 
     /// Is `list[index]` known to be in bounds, for list variable `list`?
     fn known_in_bounds_of(&self, list: &str, index: &Expr) -> bool {
+        if !self.checks {
+            return true;
+        }
         if self.in_bounds.is_empty() {
             return false;
         }
-        let ExprKind::Var(i) = &index.kind else { return false };
+        let ExprKind::Var(i) = &index.kind else {
+            return false;
+        };
         let (ls, is) = (self.lookup(list), self.lookup(i));
         self.in_bounds.iter().any(|&(a, b)| a == is && b == ls)
     }
 
     /// The registers holding list variable `e`'s length and items, if any.
     fn items_regs_expr(&self, e: &Expr) -> Option<(u8, u8)> {
-        let ExprKind::Var(n) = &e.kind else { return None };
+        let ExprKind::Var(n) = &e.kind else {
+            return None;
+        };
         if self.len_regs.is_empty() {
             return None;
         }
         let slot = self.lookup(n);
-        self.len_regs.iter().find(|(s, _, _)| *s == slot).and_then(|(_, r, d)| d.map(|d| (*r, d)))
+        self.len_regs
+            .iter()
+            .find(|(s, _, _)| *s == slot)
+            .and_then(|(_, r, d)| d.map(|d| (*r, d)))
     }
 
     /// The length register of list variable `e`, if it has one now.
@@ -1792,7 +2064,11 @@ impl<'a> Gen<'a> {
                 let fields = self.chk.structs[*sid].fields.clone();
                 let mut b = format!(".quad 3, {}", fields.len());
                 for (i, (name, ft)) in fields.iter().enumerate() {
-                    let key = format!("{}\"{}\":", if i == 0 { "" } else { "," }, json_escape(name));
+                    let key = format!(
+                        "{}\"{}\":",
+                        if i == 0 { "" } else { "," },
+                        json_escape(name)
+                    );
                     let kl = self.string_label(&key);
                     let fl = self.json_desc(ft);
                     let _ = write!(b, "\n    .quad {kl}, {fl}");
@@ -1847,7 +2123,9 @@ impl<'a> Gen<'a> {
                 self.sp_add(16 * parts.len());
             }
             ExprKind::List(items) => {
-                let Type::List(item) = self.ty(e) else { unreachable!() };
+                let Type::List(item) = self.ty(e) else {
+                    unreachable!()
+                };
                 let kind = list_kind(item);
                 for it in items {
                     self.expr(it, true);
@@ -1873,6 +2151,7 @@ impl<'a> Gen<'a> {
             ExprKind::Unary(op, inner) => {
                 self.expr(inner, true);
                 match op {
+                    UnOp::Neg if !self.checks => self.emit("neg x0, x0"),
                     UnOp::Neg => {
                         let t = self.trap(Trap::Overflow, e.span.start);
                         self.emit("negs x0, x0");
@@ -1901,7 +2180,9 @@ impl<'a> Gen<'a> {
             ExprKind::Call { args, .. } => self.call_expr(args, e),
             ExprKind::Method { recv, args, .. } => match self.callee(e) {
                 Callee::JsonDecode => {
-                    let Type::Opt(inner) = self.ty(e).clone() else { unreachable!() };
+                    let Type::Opt(inner) = self.ty(e).clone() else {
+                        unreachable!()
+                    };
                     let desc = self.json_desc(&inner);
                     let owned = self.base(&args[0].value);
                     self.push_owned(owned);
@@ -1921,7 +2202,9 @@ impl<'a> Gen<'a> {
                     self.drop_base(owned);
                 }
                 Callee::Push => {
-                    let Type::List(item) = self.ty(recv) else { unreachable!() };
+                    let Type::List(item) = self.ty(recv) else {
+                        unreachable!()
+                    };
                     let kind = list_kind(item);
                     let simple = self.simple(&args[0].value);
                     if simple.is_none() {
@@ -2010,12 +2293,16 @@ impl<'a> Gen<'a> {
                     self.call_fn(&sym, ext, &all, &[]);
                 }
                 Callee::ChanSend => {
-                    let Type::Chan(item) = self.ty(recv) else { unreachable!() };
+                    let Type::Chan(item) = self.ty(recv) else {
+                        unreachable!()
+                    };
                     let refs = is_ref(item) as i64;
                     self.call_fn("_bx_chan_send", true, &[recv, &args[0].value], &[refs]);
                 }
                 Callee::ChanRecv => {
-                    let Type::Chan(item) = self.ty(recv) else { unreachable!() };
+                    let Type::Chan(item) = self.ty(recv) else {
+                        unreachable!()
+                    };
                     let boxed = needs_box(item);
                     let owned = self.base(recv);
                     self.push_owned(owned);
@@ -2046,7 +2333,9 @@ impl<'a> Gen<'a> {
                 }
                 self.drop_base(owned);
             }
-            ExprKind::Index { base, index } if !self.chk.wrap[base.id] && self.items_regs_expr(base).is_some() => {
+            ExprKind::Index { base, index }
+                if !self.chk.wrap[base.id] && self.items_regs_expr(base).is_some() =>
+            {
                 // A list whose length and items a loop keeps in registers.
                 let (l, d) = self.items_regs_expr(base).unwrap();
                 let idx = match self.simple(index) {
@@ -2061,12 +2350,19 @@ impl<'a> Gen<'a> {
                     self.emit(format!("cmp {idx}, x{l}"));
                     self.emit(format!("b.hs {t}"));
                 }
-                self.emit(load_item("x0", &format!("x{d}"), &idx, *self.ty(e) == Type::Bool));
+                self.emit(load_item(
+                    "x0",
+                    &format!("x{d}"),
+                    &idx,
+                    *self.ty(e) == Type::Bool,
+                ));
                 if is_ref(self.ty(e)) {
                     self.call("bx_retain");
                 }
             }
-            ExprKind::Index { base, index } if !self.chk.wrap[base.id] && matches!(base.kind, ExprKind::Var(_)) => {
+            ExprKind::Index { base, index }
+                if !self.chk.wrap[base.id] && matches!(base.kind, ExprKind::Var(_)) =>
+            {
                 // A list variable: borrow it in a register, no stack traffic.
                 let item_ref = is_ref(self.ty(e));
                 let owned = self.base(base);
@@ -2101,11 +2397,13 @@ impl<'a> Gen<'a> {
                 let owned = self.base(base);
                 self.push_owned(owned);
                 self.expr(index, true);
-                let t = self.trap(Trap::Bounds, index.span.start);
                 self.emit("ldr x1, [sp]");
-                self.emit("ldr x2, [x1, #16]");
-                self.emit("cmp x0, x2");
-                self.emit(format!("b.hs {t}"));
+                if self.checks {
+                    let t = self.trap(Trap::Bounds, index.span.start);
+                    self.emit("ldr x2, [x1, #16]");
+                    self.emit("cmp x0, x2");
+                    self.emit(format!("b.hs {t}"));
+                }
                 self.emit("ldr x1, [x1, #32]");
                 self.emit(load_item("x0", "x1", "x0", *self.ty(e) == Type::Bool));
                 if item_ref {
@@ -2130,7 +2428,9 @@ impl<'a> Gen<'a> {
     }
 
     fn callee(&self, e: &Expr) -> Callee {
-        self.chk.callees[e.id].clone().expect("checker resolves every call")
+        self.chk.callees[e.id]
+            .clone()
+            .expect("checker resolves every call")
     }
 
     fn call_expr(&mut self, args: &[Arg], e: &Expr) {
@@ -2176,7 +2476,9 @@ impl<'a> Gen<'a> {
             }
             Callee::ChanNew => self.call("bx_chan_new"),
             Callee::Indirect => {
-                let ExprKind::Call { name, .. } = &e.kind else { unreachable!() };
+                let ExprKind::Call { name, .. } = &e.kind else {
+                    unreachable!()
+                };
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.args_to_regs(&all);
                 let slot = self.lookup(name);
@@ -2271,7 +2573,9 @@ impl<'a> Gen<'a> {
 
     /// `spawn f(args)`: the runtime deep-copies the arguments for the new process.
     fn spawn(&mut self, call: &Expr) {
-        let Some(Callee::Func { sym, ufcs, .. }) = self.chk.callees[call.id].clone() else { unreachable!() };
+        let Some(Callee::Func { sym, ufcs, .. }) = self.chk.callees[call.id].clone() else {
+            unreachable!()
+        };
         let mut args: Vec<&Expr> = Vec::new();
         match &call.kind {
             ExprKind::Call { args: a, .. } => args.extend(a.iter().map(|a| &a.value)),
@@ -2410,7 +2714,11 @@ impl<'a> Gen<'a> {
             self.push_owned(ro);
             self.emit("ldr x0, [sp, #16]");
             self.emit("ldr x1, [sp]");
-            self.call(if op == BinOp::Add { "bx_str_concat" } else { "bx_str_eq" });
+            self.call(if op == BinOp::Add {
+                "bx_str_concat"
+            } else {
+                "bx_str_eq"
+            });
             if op == BinOp::Ne {
                 self.emit("eor x0, x0, #1");
             }
@@ -2454,12 +2762,24 @@ impl<'a> Gen<'a> {
 
         // Scratch registers that are neither operand (an operand may be
         // passed in x2 or x3 straight from the code that computed it).
-        let mut free = ["x2", "x3", "x17"].into_iter().filter(|r| *r != a && *r != b);
+        let mut free = ["x2", "x3", "x17"]
+            .into_iter()
+            .filter(|r| *r != a && *r != b);
         let (p, h) = (free.next().unwrap(), free.next().unwrap());
         match op {
+            BinOp::Add | BinOp::Sub if !self.checks => {
+                self.emit(format!(
+                    "{} x0, {a}, {b}",
+                    if op == BinOp::Add { "add" } else { "sub" }
+                ));
+            }
+            BinOp::Mul if !self.checks => self.emit(format!("mul x0, {a}, {b}")),
             BinOp::Add | BinOp::Sub => {
                 let t = self.trap(Trap::Overflow, at);
-                self.emit(format!("{} x0, {a}, {b}", if op == BinOp::Add { "adds" } else { "subs" }));
+                self.emit(format!(
+                    "{} x0, {a}, {b}",
+                    if op == BinOp::Add { "adds" } else { "subs" }
+                ));
                 self.emit(format!("b.vs {t}"));
             }
             BinOp::Mul => {
@@ -2476,7 +2796,7 @@ impl<'a> Gen<'a> {
                     self.emit(format!("cbz {b}, {z}"));
                 }
                 if op == BinOp::Div {
-                    if !positive {
+                    if !positive && self.checks {
                         // Int.MIN / -1 does not fit in an Int.
                         let ok = self.label("divok");
                         let t = self.trap(Trap::Overflow, at);
@@ -2566,7 +2886,9 @@ fn written_roots(b: &Block, out: &mut Vec<(String, u8)>) {
     }
     fn expr(e: &Expr, out: &mut Vec<(String, u8)>) {
         match &e.kind {
-            ExprKind::Method { recv, name, args, .. } => {
+            ExprKind::Method {
+                recv, name, args, ..
+            } => {
                 if let (ExprKind::Var(n), "push") = (&recv.kind, name.as_str()) {
                     add(out, n, 3);
                 }
@@ -2575,7 +2897,9 @@ fn written_roots(b: &Block, out: &mut Vec<(String, u8)>) {
             }
             _ => {
                 let cell = std::cell::RefCell::new(out);
-                each_child(e, &mut |x| expr(x, &mut cell.borrow_mut()), &mut |b| written_roots(b, &mut cell.borrow_mut()));
+                each_child(e, &mut |x| expr(x, &mut cell.borrow_mut()), &mut |b| {
+                    written_roots(b, &mut cell.borrow_mut())
+                });
             }
         }
     }
@@ -2604,7 +2928,10 @@ fn written_roots(b: &Block, out: &mut Vec<(String, u8)>) {
                 }
                 written_roots(body, out)
             }
-            StmtKind::Let { value: e, .. } | StmtKind::Expr(e) | StmtKind::Spawn(e) | StmtKind::Return(Some(e)) => expr(e, out),
+            StmtKind::Let { value: e, .. }
+            | StmtKind::Expr(e)
+            | StmtKind::Spawn(e)
+            | StmtKind::Return(Some(e)) => expr(e, out),
             _ => {}
         }
     }
@@ -2618,7 +2945,9 @@ fn only_in_place_block(chk: &Checked, name: &str, b: &Block) -> bool {
     b.iter().all(|s| match &s.kind {
         StmtKind::Let { name: n, value, .. } => n != name && only_in_place_expr(chk, name, value),
         StmtKind::Assign { target, value } => {
-            let Some(p) = as_place(target) else { return false };
+            let Some(p) = as_place(target) else {
+                return false;
+            };
             if p.root == name && p.steps.is_empty() {
                 return false;
             }
@@ -2628,11 +2957,17 @@ fn only_in_place_block(chk: &Checked, name: &str, b: &Block) -> bool {
             });
             idx_ok && only_in_place_expr(chk, name, value)
         }
-        StmtKind::While { cond, body } => only_in_place_expr(chk, name, cond) && only_in_place_block(chk, name, body),
-        StmtKind::For { var, iter, body, .. } => {
+        StmtKind::While { cond, body } => {
+            only_in_place_expr(chk, name, cond) && only_in_place_block(chk, name, body)
+        }
+        StmtKind::For {
+            var, iter, body, ..
+        } => {
             var != name
                 && match iter {
-                    ForIter::Range(a, z) => only_in_place_expr(chk, name, a) && only_in_place_expr(chk, name, z),
+                    ForIter::Range(a, z) => {
+                        only_in_place_expr(chk, name, a) && only_in_place_expr(chk, name, z)
+                    }
                     ForIter::List(e) => only_in_place_expr(chk, name, e),
                 }
                 && only_in_place_block(chk, name, body)
@@ -2657,7 +2992,12 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         ExprKind::Unary(_, x) => ok(x),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => ok(l) && ok(r),
         ExprKind::Call { args, .. } => args.iter().all(|a| ok(&a.value)),
-        ExprKind::Method { recv, name: m, args, .. } => {
+        ExprKind::Method {
+            recv,
+            name: m,
+            args,
+            ..
+        } => {
             let builtin = matches!(chk.callees[e.id], Some(Callee::Len | Callee::Push));
             let _ = m;
             (if is_it(recv) { builtin } else { ok(recv) }) && args.iter().all(|a| ok(&a.value))
@@ -2665,11 +3005,18 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         ExprKind::Field { base, .. } => is_it(base) || ok(base),
         ExprKind::Index { base, index } => (is_it(base) || ok(base)) && ok(index),
         ExprKind::If { cond, then, els } => {
-            ok(cond) && only_in_place_block(chk, name, then) && els.as_ref().is_none_or(|b| only_in_place_block(chk, name, b))
+            ok(cond)
+                && only_in_place_block(chk, name, then)
+                && els
+                    .as_ref()
+                    .is_none_or(|b| only_in_place_block(chk, name, b))
         }
         ExprKind::Match { scrut, arms } => {
             ok(scrut)
-                && arms.iter().all(|a| !matches!(&a.pat, Pattern::Some(n) if n == name) && only_in_place_block(chk, name, &a.body))
+                && arms.iter().all(|a| {
+                    !matches!(&a.pat, Pattern::Some(n) if n == name)
+                        && only_in_place_block(chk, name, &a.body)
+                })
         }
     }
 }
@@ -2691,7 +3038,9 @@ fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
             read_lists(chk, index, out);
         }
         ExprKind::Method { recv, args, .. } => {
-            if let (ExprKind::Var(n), Some(Callee::Len), Type::List(_)) = (&recv.kind, &chk.callees[e.id], &chk.types[recv.id]) {
+            if let (ExprKind::Var(n), Some(Callee::Len), Type::List(_)) =
+                (&recv.kind, &chk.callees[e.id], &chk.types[recv.id])
+            {
                 add(n, out);
             } else {
                 read_lists(chk, recv, out);
@@ -2720,7 +3069,8 @@ fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
         }
         ExprKind::Match { scrut, arms } => {
             read_lists(chk, scrut, out);
-            arms.iter().for_each(|a| read_lists_block(chk, &a.body, out));
+            arms.iter()
+                .for_each(|a| read_lists_block(chk, &a.body, out));
         }
         _ => {}
     }
@@ -2775,8 +3125,12 @@ fn positive_names(f: &Func) -> HashSet<String> {
     fn keeps(n: &str, v: &Expr) -> bool {
         match &v.kind {
             ExprKind::Int(c) => *c >= 1,
-            ExprKind::Binary(BinOp::Add, l, r) => (is_var(l, n) && is_int(r, 0)) || (is_int(l, 0) && is_var(r, n)),
-            ExprKind::Binary(BinOp::Mul, l, r) => (is_var(l, n) && is_int(r, 1)) || (is_int(l, 1) && is_var(r, n)),
+            ExprKind::Binary(BinOp::Add, l, r) => {
+                (is_var(l, n) && is_int(r, 0)) || (is_int(l, 0) && is_var(r, n))
+            }
+            ExprKind::Binary(BinOp::Mul, l, r) => {
+                (is_var(l, n) && is_int(r, 1)) || (is_int(l, 1) && is_var(r, n))
+            }
             _ => false,
         }
     }
@@ -2792,7 +3146,9 @@ fn positive_names(f: &Func) -> HashSet<String> {
             }
         }
         let cell = std::cell::RefCell::new(st);
-        each_child(e, &mut |x| expr(&mut cell.borrow_mut(), x), &mut |b| block(&mut cell.borrow_mut(), b));
+        each_child(e, &mut |x| expr(&mut cell.borrow_mut(), x), &mut |b| {
+            block(&mut cell.borrow_mut(), b)
+        });
     }
     fn block(st: &mut St, b: &Block) {
         for s in b {
@@ -2817,7 +3173,9 @@ fn positive_names(f: &Func) -> HashSet<String> {
                     expr(st, cond);
                     block(st, body);
                 }
-                StmtKind::For { var, iter, body, .. } => {
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
                     decl(st, var);
                     match iter {
                         ForIter::Range(a, z) => {
@@ -2841,7 +3199,10 @@ fn positive_names(f: &Func) -> HashSet<String> {
         decl(&mut st, &p.name);
     }
     block(&mut st, &f.body);
-    st.good_init.into_iter().filter(|n| st.decls.get(n) == Some(&1) && !st.bad.contains(n)).collect()
+    st.good_init
+        .into_iter()
+        .filter(|n| st.decls.get(n) == Some(&1) && !st.bad.contains(n))
+        .collect()
 }
 
 /// Calls `f` on each direct sub-expression of `e` and `g` on each block it holds.
@@ -2887,11 +3248,19 @@ fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Block)) {
 fn assigns(b: &Block, name: &str) -> bool {
     fn expr(e: &Expr, name: &str) -> bool {
         let found = std::cell::Cell::new(false);
-        each_child(e, &mut |x| found.set(found.get() || expr(x, name)), &mut |b| found.set(found.get() || assigns(b, name)));
+        each_child(
+            e,
+            &mut |x| found.set(found.get() || expr(x, name)),
+            &mut |b| found.set(found.get() || assigns(b, name)),
+        );
         found.get()
     }
     b.iter().any(|s| match &s.kind {
-        StmtKind::Assign { target, value } => matches!(&target.kind, ExprKind::Var(n) if n == name) || expr(target, name) || expr(value, name),
+        StmtKind::Assign { target, value } => {
+            matches!(&target.kind, ExprKind::Var(n) if n == name)
+                || expr(target, name)
+                || expr(value, name)
+        }
         StmtKind::Let { value, .. } => expr(value, name),
         StmtKind::While { cond, body } => expr(cond, name) || assigns(body, name),
         StmtKind::For { iter, body, .. } => {
@@ -2910,9 +3279,27 @@ fn same_pure(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
         (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
-        (ExprKind::Field { base: b1, name: n1, .. }, ExprKind::Field { base: b2, name: n2, .. }) => n1 == n2 && same_pure(b1, b2),
-        (ExprKind::Index { base: b1, index: i1 }, ExprKind::Index { base: b2, index: i2 }) => same_pure(b1, b2) && same_pure(i1, i2),
-        (ExprKind::Binary(o1, l1, r1), ExprKind::Binary(o2, l2, r2)) => o1 == o2 && same_pure(l1, l2) && same_pure(r1, r2),
+        (
+            ExprKind::Field {
+                base: b1, name: n1, ..
+            },
+            ExprKind::Field {
+                base: b2, name: n2, ..
+            },
+        ) => n1 == n2 && same_pure(b1, b2),
+        (
+            ExprKind::Index {
+                base: b1,
+                index: i1,
+            },
+            ExprKind::Index {
+                base: b2,
+                index: i2,
+            },
+        ) => same_pure(b1, b2) && same_pure(i1, i2),
+        (ExprKind::Binary(o1, l1, r1), ExprKind::Binary(o2, l2, r2)) => {
+            o1 == o2 && same_pure(l1, l2) && same_pure(r1, r2)
+        }
         (ExprKind::Unary(o1, x1), ExprKind::Unary(o2, x2)) => o1 == o2 && same_pure(x1, x2),
         _ => false,
     }
@@ -2935,7 +3322,9 @@ fn collect_products(e: &Expr, out: &std::cell::RefCell<Vec<(Leaf, Leaf)>>) {
             out.borrow_mut().push((a, b));
         }
     }
-    each_child(e, &mut |x| collect_products(x, out), &mut |b| for_each_expr(b, &mut |x| collect_products(x, out)));
+    each_child(e, &mut |x| collect_products(x, out), &mut |b| {
+        for_each_expr(b, &mut |x| collect_products(x, out))
+    });
 }
 
 /// Calls `f` on each top-level expression of the block's statements
@@ -2973,11 +3362,18 @@ fn declares(b: &Block, name: &str) -> bool {
     fn expr(e: &Expr, name: &str) -> bool {
         let found = std::cell::Cell::new(false);
         if let ExprKind::Match { arms, .. } = &e.kind {
-            if arms.iter().any(|a| matches!(&a.pat, Pattern::Some(n) if n == name)) {
+            if arms
+                .iter()
+                .any(|a| matches!(&a.pat, Pattern::Some(n) if n == name))
+            {
                 return true;
             }
         }
-        each_child(e, &mut |x| found.set(found.get() || expr(x, name)), &mut |b| found.set(found.get() || declares(b, name)));
+        each_child(
+            e,
+            &mut |x| found.set(found.get() || expr(x, name)),
+            &mut |b| found.set(found.get() || declares(b, name)),
+        );
         found.get()
     }
     let mut hit = false;

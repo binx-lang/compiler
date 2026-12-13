@@ -11,9 +11,10 @@ OUT=${TMPDIR:-/tmp}/binx-compute
 ROUNDS=${ROUNDS:-5}
 progs=($@); (( $#progs )) || progs=(fib primes sieve matmul)
 mkdir -p $OUT
-langs=(binx c rust rust+checks go)
+langs=(binx binx-unchecked c rust rust+checks go)
 for p in $progs; do
   $BINX build $p.bx -o $OUT/${p}_binx || exit 1
+  $BINX build --unchecked $p.bx -o $OUT/${p}_binx-unchecked || exit 1
   cc -O2 $p.c -o $OUT/${p}_c || exit 1
   rustc -O $p.rs -o $OUT/${p}_rust 2>/dev/null || exit 1
   rustc -O -C overflow-checks=on $p.rs -o $OUT/${p}_rust+checks 2>/dev/null || exit 1
