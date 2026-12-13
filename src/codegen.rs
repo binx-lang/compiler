@@ -32,6 +32,12 @@ use crate::check::{is_ref, needs_box, symbol, Callee, Checked, Type, STR_METHODS
 use crate::diag::SourceMap;
 
 #[derive(Clone, Copy)]
+enum Simple {
+    Imm(i64),
+    Slot(usize),
+}
+
+#[derive(Clone, Copy)]
 enum Trap {
     Overflow,
     DivZero,
@@ -47,6 +53,8 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         body: String::new(),
         scopes: Vec::new(),
         slots: Vec::new(),
+        regs: Vec::new(),
+        nregs: 0,
         ret_label: String::new(),
         traps: Vec::new(),
         loops: Vec::new(),
@@ -116,6 +124,10 @@ struct Gen<'a> {
     scopes: Vec<HashMap<String, usize>>,
     /// For each slot: does it hold a reference-counted value?
     slots: Vec<bool>,
+    /// For each slot: the callee-saved register (19..=26) holding it, if any.
+    /// The first Int/Bool slots of a function live in registers, not memory.
+    regs: Vec<Option<u8>>,
+    nregs: u8,
     ret_label: String,
     /// (label, kind, location string label)
     traps: Vec<(String, Trap, String)>,
@@ -236,6 +248,18 @@ impl<'a> Gen<'a> {
     }
 
     fn slot_op(&mut self, op: &str, reg: &str, slot: usize) {
+        if let Some(r) = self.regs[slot] {
+            match op {
+                "ldr" => {
+                    if reg != format!("x{r}") {
+                        self.emit(format!("mov {reg}, x{r}"));
+                    }
+                }
+                "str" => self.emit(format!("mov x{r}, {reg}")),
+                _ => unreachable!("register slots only load and store"),
+            }
+            return;
+        }
         let off = 16 + 8 * slot;
         if off <= 32760 {
             self.emit(format!("{op} {reg}, [x29, #{off}]"));
@@ -270,6 +294,7 @@ impl<'a> Gen<'a> {
     }
 
     fn slot_addr(&mut self, slot: usize) {
+        assert!(self.regs[slot].is_none(), "register slots have no address");
         let off = 16 + 8 * slot;
         if off <= 4095 {
             self.emit(format!("add x0, x29, #{off}"));
@@ -281,6 +306,13 @@ impl<'a> Gen<'a> {
 
     fn new_slot(&mut self, is_ref: bool) -> usize {
         self.slots.push(is_ref);
+        let reg = if !is_ref && self.nregs < 8 {
+            self.nregs += 1;
+            Some(18 + self.nregs)
+        } else {
+            None
+        };
+        self.regs.push(reg);
         self.slots.len() - 1
     }
 
@@ -313,6 +345,91 @@ impl<'a> Gen<'a> {
         let fields = &self.chk.structs[*sid].fields;
         let i = fields.iter().position(|(n, _)| n == name).expect("checked field");
         (i, is_ref(&fields[i].1))
+    }
+
+    /// A pure Int/Bool operand that can be loaded straight into a register,
+    /// with no evaluation and no stack traffic: a constant or a variable.
+    fn simple(&self, e: &Expr) -> Option<Simple> {
+        if self.chk.wrap[e.id] || self.chk.json[e.id].is_some() || self.chk.fnrefs[e.id].is_some() {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Int(v) => Some(Simple::Imm(*v)),
+            ExprKind::Bool(b) => Some(Simple::Imm(*b as i64)),
+            ExprKind::Var(name) if matches!(self.ty(e), Type::Int | Type::Bool) => Some(Simple::Slot(self.lookup(name))),
+            _ => None,
+        }
+    }
+
+    fn load_simple(&mut self, reg: &str, s: Simple) {
+        match s {
+            Simple::Imm(v) => self.load_imm(reg, v),
+            Simple::Slot(k) => self.slot_op("ldr", reg, k),
+        }
+    }
+
+    /// Evaluates the Int operands of a binary operator: the left one into x0,
+    /// the right one into x1, or returns it as a small immediate (0..=4095).
+    fn int_operands(&mut self, l: &Expr, r: &Expr) -> Option<i64> {
+        match self.simple(r) {
+            Some(Simple::Imm(v)) if (0..=4095).contains(&v) => {
+                self.expr(l, true);
+                Some(v)
+            }
+            Some(rs) => {
+                self.expr(l, true);
+                self.load_simple("x1", rs);
+                None
+            }
+            None => {
+                if let Some(ls) = self.simple(l) {
+                    self.expr(r, true);
+                    self.emit("mov x1, x0");
+                    self.load_simple("x0", ls);
+                } else {
+                    self.expr(l, true);
+                    self.push();
+                    self.expr(r, true);
+                    self.emit("mov x1, x0");
+                    self.pop("x0");
+                }
+                None
+            }
+        }
+    }
+
+    /// Jumps to `target` when `cond` is false. Comparisons of Ints branch
+    /// directly on the flags instead of making a Bool first.
+    fn branch_false(&mut self, cond: &Expr, target: &str) {
+        if !self.chk.wrap[cond.id] {
+            if let ExprKind::Binary(op, l, r) = &cond.kind {
+                let int_cmp = matches!(self.ty(l), Type::Int | Type::Bool)
+                    && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                if int_cmp {
+                    match self.int_operands(l, r) {
+                        Some(v) => self.emit(format!("cmp x0, #{v}")),
+                        None => self.emit("cmp x0, x1"),
+                    }
+                    let inverse = match op {
+                        BinOp::Eq => "ne",
+                        BinOp::Ne => "eq",
+                        BinOp::Lt => "ge",
+                        BinOp::Le => "gt",
+                        BinOp::Gt => "le",
+                        _ => "lt",
+                    };
+                    self.emit(format!("b.{inverse} {target}"));
+                    return;
+                }
+                if *op == BinOp::And {
+                    self.branch_false(l, target);
+                    self.branch_false(r, target);
+                    return;
+                }
+            }
+        }
+        self.expr(cond, true);
+        self.emit(format!("cbz x0, {target}"));
     }
 
     /// Evaluates `e` for looking into it. Variables are borrowed (returns false);
@@ -350,6 +467,8 @@ impl<'a> Gen<'a> {
         self.body.clear();
         self.scopes = vec![HashMap::new()];
         self.slots.clear();
+        self.regs.clear();
+        self.nregs = 0;
         self.traps.clear();
         self.loops.clear();
         self.depth = 0;
@@ -365,7 +484,25 @@ impl<'a> Gen<'a> {
         let want = f.ret.is_some();
         self.block(&f.body, want);
 
-        let frame = (16 + 8 * self.slots.len() + 15) & !15;
+        // Callee-saved registers used for slots are saved after the slots.
+        let save_off = 16 + 8 * self.slots.len();
+        let nsave = (self.nregs as usize + 1) & !1; // saved in pairs
+        let frame = (save_off + 8 * nsave + 15) & !15;
+        let save_base = if save_off + 8 * nsave <= 504 { None } else { Some(()) };
+        let save_regs = |op: &str| -> String {
+            let mut t = String::new();
+            let (base, off0) = match save_base {
+                None => ("x29".to_string(), save_off),
+                Some(()) => {
+                    let _ = writeln!(t, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    add x16, x29, x16", save_off & 0xffff, save_off >> 16);
+                    ("x16".to_string(), 0)
+                }
+            };
+            for k in (0..nsave).step_by(2) {
+                let _ = writeln!(t, "    {op} x{}, x{}, [{base}, #{}]", 19 + k, 20 + k, off0 + 8 * k);
+            }
+            t
+        };
         let sym = symbol(&f.module, &f.name, false);
         let mut out = String::new();
         let _ = writeln!(out, "\n// fn {}", f.name);
@@ -391,6 +528,7 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    sub sp, sp, x16", frame & 0xffff, frame >> 16);
         }
         out.push_str("    stp x29, x30, [sp]\n    mov x29, sp\n");
+        out.push_str(&save_regs("stp"));
         // Reference slots start empty so overwriting/releasing them is always safe.
         for (k, &r) in self.slots.iter().enumerate().skip(f.params.len()) {
             if r {
@@ -408,6 +546,7 @@ impl<'a> Gen<'a> {
             }
             out.push_str("    ldr x0, [sp], #16\n");
         }
+        out.push_str(&save_regs("ldp"));
         out.push_str("    mov sp, x29\n    ldp x29, x30, [sp]\n");
         if frame <= 4095 {
             let _ = writeln!(out, "    add sp, sp, #{frame}");
@@ -449,6 +588,12 @@ impl<'a> Gen<'a> {
                 let slot = self.declare(name, r);
                 self.store_slot(slot);
             }
+            StmtKind::Assign { target, value } if as_place(target).is_some_and(|p| p.steps.is_empty()) => {
+                // Plain `x = value`: the slot releases the old value itself.
+                let root = self.lookup(as_place(target).unwrap().root);
+                self.expr(value, true);
+                self.store_slot(root);
+            }
             StmtKind::Assign { target, value } => {
                 self.expr(value, true);
                 self.push();
@@ -465,8 +610,7 @@ impl<'a> Gen<'a> {
                 let top = self.label("while");
                 let done = self.label("wend");
                 self.place(&top);
-                self.expr(cond, true);
-                self.emit(format!("cbz x0, {done}"));
+                self.branch_false(cond, &done);
                 self.loops.push((top.clone(), done.clone()));
                 self.block(body, false);
                 self.loops.pop();
@@ -881,8 +1025,7 @@ impl<'a> Gen<'a> {
             ExprKind::If { cond, then, els } => {
                 let else_l = self.label("else");
                 let end_l = self.label("endif");
-                self.expr(cond, true);
-                self.emit(format!("cbz x0, {else_l}"));
+                self.branch_false(cond, &else_l);
                 self.block(then, want);
                 self.emit(format!("b {end_l}"));
                 self.place(&else_l);
@@ -934,14 +1077,8 @@ impl<'a> Gen<'a> {
             Callee::ChanNew => self.call("bx_chan_new"),
             Callee::Indirect => {
                 let ExprKind::Call { name, .. } = &e.kind else { unreachable!() };
-                let n = args.len();
-                for a in args {
-                    self.expr(&a.value, true);
-                    self.push();
-                }
-                for i in (0..n).rev() {
-                    self.pop(&format!("x{i}"));
-                }
+                let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+                self.args_to_regs(&all);
                 let slot = self.lookup(name);
                 self.slot_op("ldr", "x16", slot);
                 self.emit("blr x16");
@@ -960,13 +1097,7 @@ impl<'a> Gen<'a> {
             return;
         }
         if !ext {
-            for a in args {
-                self.expr(a, true);
-                self.push();
-            }
-            for i in (0..n).rev() {
-                self.pop(&format!("x{i}"));
-            }
+            self.args_to_regs(args);
             self.emit(format!("bl {sym}"));
             return;
         }
@@ -994,6 +1125,35 @@ impl<'a> Gen<'a> {
             self.pop("x0");
         }
         self.sp_add(16 * n);
+    }
+
+    /// Evaluates call arguments into x0..x7. Constants and Int/Bool
+    /// variables are loaded last, straight into their registers (loading them
+    /// has no effects, so the order does not matter); other arguments are
+    /// evaluated in order, through the stack only if there is more than one.
+    fn args_to_regs(&mut self, args: &[&Expr]) {
+        let simple: Vec<Option<Simple>> = args.iter().map(|a| self.simple(a)).collect();
+        let complex: Vec<usize> = (0..args.len()).filter(|&i| simple[i].is_none()).collect();
+        if complex.len() == 1 {
+            let i = complex[0];
+            self.expr(args[i], true);
+            if i != 0 {
+                self.emit(format!("mov x{i}, x0"));
+            }
+        } else {
+            for &i in &complex {
+                self.expr(args[i], true);
+                self.push();
+            }
+            for &i in complex.iter().rev() {
+                self.pop(&format!("x{i}"));
+            }
+        }
+        for (i, s) in simple.iter().enumerate() {
+            if let Some(s) = s {
+                self.load_simple(&format!("x{i}"), *s);
+            }
+        }
     }
 
     /// `spawn f(args)`: the runtime deep-copies the arguments for the new process.
@@ -1151,17 +1311,31 @@ impl<'a> Gen<'a> {
             return;
         }
 
-        self.expr(l, true);
-        self.push();
-        self.expr(r, true);
-        self.emit("mov x1, x0");
-        self.pop("x0");
+        let imm = match op {
+            BinOp::Add | BinOp::Sub | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                self.int_operands(l, r)
+            }
+            _ => {
+                // Mul/Div/Rem take registers only.
+                match self.int_operands(l, r) {
+                    Some(v) => {
+                        self.load_imm("x1", v);
+                        None
+                    }
+                    None => None,
+                }
+            }
+        };
+        let rhs = match imm {
+            Some(v) => format!("#{v}"),
+            None => "x1".to_string(),
+        };
 
         let at = e.span.start;
         match op {
             BinOp::Add | BinOp::Sub => {
                 let t = self.trap(Trap::Overflow, at);
-                self.emit(if op == BinOp::Add { "adds x0, x0, x1" } else { "subs x0, x0, x1" });
+                self.emit(format!("{} x0, x0, {rhs}", if op == BinOp::Add { "adds" } else { "subs" }));
                 self.emit(format!("b.vs {t}"));
             }
             BinOp::Mul => {
@@ -1199,7 +1373,7 @@ impl<'a> Gen<'a> {
                     BinOp::Gt => "gt",
                     _ => "ge",
                 };
-                self.emit("cmp x0, x1");
+                self.emit(format!("cmp x0, {rhs}"));
                 self.emit(format!("cset x0, {cond}"));
             }
             BinOp::And | BinOp::Or => unreachable!(),

@@ -3,7 +3,9 @@
 // Compiled BinX code keeps the current worker (BxWorker*) in x28.
 // Worker fields: limit @0, reds @8, sys_sp @16, action @24, current @32,
 // scratch @40, sched (BxCtx) @136. BxCtx: x19..x28 @0, x29 @80, x30 @88,
-// sp @96, d8..d15 @104.
+// sp @96, d8..d15 @104. BxProc: x29 @0, x30 @8, sp @16. A process keeps its
+// callee-saved x19..x26 (where compiled code holds Int variables) on its own
+// stack while it is switched out: 64 bytes at sp, x19 first.
 
 .text
 
@@ -31,14 +33,13 @@ _bx_run_proc:
     and x10, x10, #-16
     str x10, [x0, #16]
     // Resume the process.
-    ldp x19, x20, [x1, #0]
-    ldp x21, x22, [x1, #16]
-    ldp x23, x24, [x1, #32]
-    ldp x25, x26, [x1, #48]
-    ldr x27, [x1, #64]
-    ldp x29, x30, [x1, #80]
-    ldr x10, [x1, #96]
+    ldp x29, x30, [x1, #0]
+    ldr x10, [x1, #16]
     mov sp, x10
+    ldp x19, x20, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x25, x26, [sp], #16
     mov x28, x0
     ret
 
@@ -65,15 +66,16 @@ _bx_proc_finish:            // x0 = the process function's result
 Lswitch_out:
     str x9, [x28, #24]
     str x0, [x28, #40]
+    // Keep the process's callee-saved registers on its own stack (the red
+    // zone below every frame leaves room for them).
+    stp x25, x26, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x19, x20, [sp, #-16]!
     ldr x10, [x28, #32]
     mov x11, sp
-    stp x19, x20, [x10, #0]
-    stp x21, x22, [x10, #16]
-    stp x23, x24, [x10, #32]
-    stp x25, x26, [x10, #48]
-    stp x27, x28, [x10, #64]
-    stp x29, x30, [x10, #80]
-    str x11, [x10, #96]
+    stp x29, x30, [x10, #0]
+    str x11, [x10, #16]
     add x9, x28, #136
     ldp x19, x20, [x9, #0]
     ldp x21, x22, [x9, #16]
@@ -89,7 +91,8 @@ Lswitch_out:
     ldp d14, d15, [x9, #152]
     ret
 
-// First code a new process runs: x19 = &proc->args, x20 = the function.
+// First code a new process runs: x19 = its arguments (8 slots at the top of
+// its stack, where sp points), x20 = the function.
 .globl _bx_proc_entry
 .p2align 2
 _bx_proc_entry:
@@ -98,6 +101,7 @@ _bx_proc_entry:
     ldp x2, x3, [x19, #16]
     ldp x4, x5, [x19, #32]
     ldp x6, x7, [x19, #48]
+    add sp, sp, #64         // the argument slots are free again
     blr x20
     b _bx_proc_finish
 

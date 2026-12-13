@@ -70,6 +70,10 @@ void bx_panic_msg(const char *msg);
 BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1
 BxStr *bx_str_from(const char *p, int64_t n);
 void *bx_list_new(int64_t refs, int64_t n);
+int64_t bx_fd_register(int64_t fd);
+int64_t bx_fd_wait(int64_t fd, int64_t dir);
+void bx_fd_forget(int64_t fd);
+int bx_fmt_int(char out[24], int64_t v); // decimal digits, returns the length
 void bx_list_push(BxList *l, void *item, int64_t refs);
 
 // ---------------------------------------------------------------- processes
@@ -85,15 +89,17 @@ typedef struct {
 
 enum { ST_RUNNING = 0, ST_WAITING = 1, ST_NOTIFIED = 2 };
 
+// A process. Kept small: a million of them should cost little memory.
+// It is only ever switched out by its own call to bx_park/bx_yield/finish,
+// so only sp, x29 and x30 are kept here; its callee-saved x19..x26 go on its
+// own stack (see switch.s). C code never runs on a process stack.
 typedef struct BxProc {
-    BxCtx ctx;
+    uint64_t fp, lr, sp; // @0 @8 @16  saved when it is switched out
     _Atomic int state;
-    int is_main;
-    int ret_ref;  // the function's result is a reference to release on exit
-    int io_wait;  // the last runtime call asked this process to wait (I/O, timer, channel)
+    uint8_t is_main;
+    uint8_t ret_ref; // the function's result is a reference to release on exit
+    uint8_t io_wait; // the last runtime call asked this process to wait
     char *stack_lo, *stack_hi;
-    void *fn;
-    int64_t args[8];
     struct BxProc *next;
 } BxProc;
 
@@ -110,12 +116,16 @@ typedef struct BxWorker {
     os_unfair_lock lock;
     BxProc *head, *tail; // run queue
     int id;
-} BxWorker;
+    int kq;                  // this worker's kqueue: its sockets' and timers' events
+    _Atomic int sleeping;    // blocked in kevent(); wake it with a user event
+    _Atomic int64_t n_active; // per-worker parts of the deadlock-detection counts
+    _Atomic int64_t n_io;
+} __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing
 
 _Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");
 _Static_assert(offsetof(BxWorker, scratch) == 40, "switch.s offsets");
 _Static_assert(offsetof(BxWorker, sched) == 136, "switch.s offsets");
-_Static_assert(offsetof(BxProc, ctx) == 0, "switch.s offsets");
+_Static_assert(offsetof(BxProc, sp) == 16, "switch.s offsets");
 
 extern _Thread_local BxWorker *bx_tls_worker;
 BxProc *bx_current(void);

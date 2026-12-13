@@ -140,7 +140,7 @@ void *bx_make_unique(void *o) {
         c->len = l->len;
         c->cap = l->len < 4 ? 4 : l->len;
         c->items = bx_alloc(8 * (size_t)c->cap);
-        memcpy(c->items, l->items, 8 * (size_t)l->len);
+        if (l->len) memcpy(c->items, l->items, 8 * (size_t)l->len);
         if (h->desc->refmask)
             for (int64_t i = 0; i < l->len; i++) bx_retain(c->items[i]);
         copy = c;
@@ -175,8 +175,8 @@ void *bx_list_new(int64_t refs, int64_t n) {
     l->h.rc = 1;
     l->h.desc = refs ? &LIST_REF_DESC : &LIST_VAL_DESC;
     l->len = n;
-    l->cap = n < 4 ? 4 : n;
-    l->items = bx_alloc(8 * (size_t)l->cap);
+    l->cap = n;
+    l->items = n ? bx_alloc(8 * (size_t)n) : NULL; // `[]` allocates nothing more
     return l;
 }
 
@@ -186,7 +186,7 @@ void *bx_list_new(int64_t refs, int64_t n) {
 void bx_list_push(BxList *l, void *item, int64_t refs) {
     l->h.desc = refs ? &LIST_REF_DESC : &LIST_VAL_DESC;
     if (l->len == l->cap) {
-        l->cap *= 2;
+        l->cap = l->cap ? l->cap * 2 : 4;
         l->items = realloc(l->items, 8 * (size_t)l->cap);
         if (!l->items) bx_panic_msg("out of memory");
     }
@@ -208,18 +208,32 @@ int64_t bx_str_eq(const BxStr *a, const BxStr *b) {
 }
 
 BxStr *bx_str_concat(const BxStr *a, const BxStr *b) {
+    // Strings never change, so "" + b can simply be b.
+    if (a->len == 0) return bx_retain((void *)b);
+    if (b->len == 0) return bx_retain((void *)a);
     BxStr *s = bx_str_alloc(a->len + b->len);
     memcpy(s->data, a->data, (size_t)a->len);
     memcpy(s->data + a->len, b->data, (size_t)b->len);
     return s;
 }
 
+int bx_fmt_int(char out[24], int64_t v) {
+    char tmp[24];
+    int i = 24;
+    uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    do {
+        tmp[--i] = (char)('0' + u % 10);
+        u /= 10;
+    } while (u);
+    if (v < 0) tmp[--i] = '-';
+    memcpy(out, tmp + i, (size_t)(24 - i));
+    return 24 - i;
+}
+
 BxStr *bx_int_to_str(int64_t v) {
     char buf[24];
-    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
-    BxStr *s = bx_str_alloc(n);
-    memcpy(s->data, buf, (size_t)n);
-    return s;
+    int n = bx_fmt_int(buf, v);
+    return bx_str_from(buf, n);
 }
 
 BxStr *bx_bool_to_str(int64_t v) {
@@ -246,7 +260,14 @@ BxStr *bx_str_join(BxStr **stack, int64_t n) {
     return s;
 }
 
+// The empty string, shared (immortal: never counted or freed).
+static struct {
+    BxHdr h;
+    int64_t len;
+} EMPTY_STR = {{RC_IMMORTAL, NULL}, 0};
+
 BxStr *bx_str_from(const char *p, int64_t n) {
+    if (n == 0) return (BxStr *)&EMPTY_STR;
     BxStr *s = bx_str_alloc(n);
     memcpy(s->data, p, (size_t)n);
     return s;
@@ -387,6 +408,7 @@ int64_t bx_net_listen(int64_t port) {
         return -1;
     }
     set_nonblocking(fd);
+    bx_fd_register(fd);
     return fd;
 }
 
@@ -399,11 +421,12 @@ int64_t bx_net_accept(int64_t fd) {
             setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
             setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
             set_nonblocking(c);
+            bx_fd_register(c);
             return c;
         }
         if (errno == EINTR || errno == ECONNABORTED) continue;
         if (errno == EAGAIN) {
-            bx_io_register((int)fd, EVFILT_READ);
+            if (!bx_fd_wait(fd, 0)) continue;
             return -2;
         }
         return -1;
@@ -412,24 +435,18 @@ int64_t bx_net_accept(int64_t fd) {
 
 // Up to `max` bytes as a String?; none on end of stream, error, or when the
 // caller must park and retry (bx_io_wait_needed() tells which).
+static _Thread_local char read_buf[65536]; // per worker thread, reused
+
 void *bx_net_read(int64_t fd, int64_t max) {
     if (max <= 0) max = 1;
-    BxStr *s = bx_str_alloc(max);
-    ssize_t n;
-    do {
-        n = read((int)fd, s->data, (size_t)max);
-    } while (n < 0 && errno == EINTR);
-    if (n <= 0) {
-        free(s);
-        if (n < 0 && errno == EAGAIN) bx_io_register((int)fd, EVFILT_READ);
+    if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
+    for (;;) {
+        ssize_t n = read((int)fd, read_buf, (size_t)max);
+        if (n > 0) return bx_str_from(read_buf, n); // exactly the bytes received
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EAGAIN && !bx_fd_wait(fd, 0)) continue;
         return NULL;
     }
-    s->len = n;
-    if (n < max) {
-        BxStr *small = realloc(s, sizeof(BxStr) + (size_t)n); // keep memory small
-        if (small) s = small;
-    }
-    return s;
 }
 
 // Writes `data` from byte `from` on. Returns how far it got (the caller parks
@@ -441,7 +458,7 @@ int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN) {
-                bx_io_register((int)fd, EVFILT_WRITE);
+                if (!bx_fd_wait(fd, 1)) continue;
                 return done;
             }
             return -1;
@@ -451,7 +468,10 @@ int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
     return done;
 }
 
-void bx_net_close(int64_t fd) { close((int)fd); }
+void bx_net_close(int64_t fd) {
+    bx_fd_forget(fd);
+    close((int)fd);
+}
 
 // ---------------------------------------------------------------- printing
 

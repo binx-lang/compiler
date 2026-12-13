@@ -122,38 +122,39 @@ The standard library is written in BinX (`std/`). Only standard-library modules 
 |---|---|---|---|
 | C (`cc -O2`) | 0.31 s | 1.4 MB | 33 KB |
 | BinX milestone 1 | 0.90 s | 1.4 MB | 34 KB |
+| BinX now (Int variables in registers) | 0.67 s | 1.4 MB | 34 KB |
 
 Memory use and binary size already match C.
 
-A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM. The speed gap on fib comes from the deliberately simple code generator: every value goes through the stack and there is no register allocation. Optimization is a planned milestone.
+A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM. C is still about 2× faster on fib: BinX checks every call for stack growth and for its turn to yield to other processes, checks every addition for overflow, and still keeps temporaries on the stack. Closing that gap is milestone 7.
 
 **Concurrency** (`bench/compare`: the same programs in each language, all run natively on the same M1 Mac, medians of interleaved rounds):
 
 | 1,000,000 processes alive at once | Total time | Peak memory |
 |---|---|---|
-| **BinX** | 2.5 s | 2.2 GB |
-| Go 1.25 (goroutines) | 3.0 s | 2.1 GB |
-| Erlang/OTP 29 | 2.9 s | 2.0 GB |
-| Elixir 1.20 | 3.6 s | 2.1 GB |
-| Rust + tokio (stackless tasks) | 1.2 s | 0.5 GB |
+| **BinX** | **1.03 s** | **337 MB** |
+| Rust + tokio (stackless tasks) | 1.03 s | 501 MB |
+| Go 1.25 (goroutines) | 1.92 s | 2.6 GB |
+| Erlang/OTP 29 | 2.30 s | 3.0 GB |
+| Elixir 1.20 | 2.78 s | 3.0 GB |
 
 | JSON server, one process per connection | req/s (100 conns) | req/s (2,000 conns) | Memory at 2,000 conns |
 |---|---|---|---|
-| **BinX** (`std/http`: full request parsing) | 98,600 | 95,700 | **8 MB** |
-| Go, `net/http` | 96,700 | 91,600 | 77 MB |
-| Go, minimal hand-written HTTP | 103,900 | 99,200 | 191 MB |
-| Rust + tokio, minimal hand-written HTTP | 118,200 | 117,600 | 34 MB |
-| Erlang/OTP 29 | 94,700 | 86,200 | 156 MB |
-| Elixir 1.20 | 92,300 | 86,600 | 168 MB |
+| **BinX** (`std/http`: full request parsing) | 114,000 | 111,200 | **4 MB** |
+| Go, `net/http` | 97,500 | 95,000 | 78 MB |
+| Go, minimal hand-written HTTP | 109,200 | 104,800 | 189 MB |
+| Rust + tokio, minimal hand-written HTTP | 126,300 | 128,600 | 34 MB |
+| Erlang/OTP 29 | 94,400 | 86,500 | 151 MB |
+| Elixir 1.20 | 94,300 | 86,500 | 165 MB |
 
-Rust's tokio tasks are compiled into state machines with no stack of their own, which is why they need the least memory per task. BinX, Go and the BEAM give every process a real stack, and that's what makes plain blocking-style code possible. See `bench/compare/README.md` for the method and caveats.
+BinX now ties Rust on a million processes while using a third less memory, and it beats Go, Erlang and Elixir on both. A BinX process starts with a 256-byte stack that grows when needed, and the process record itself is 72 bytes. On the web server BinX beats Go, Erlang and Elixir and uses the least memory of all, but Rust is still about 12–15% faster. See `bench/compare/README.md` for the method and caveats.
 
 ## Roadmap
 
 1. ~~Core: functions, Int/Bool/String, let/var, if/while, type checking, native ARM64 binaries~~ ✅
 2. ~~Data: string interpolation, `type` structs, lists, `for`, optionals (`T?`) with `match` and `??`, automatic memory~~ ✅
 3. ~~System access: modules and `import`, a standard library in BinX over a small C layer, `net` (TCP), string methods~~ ✅
-4. ~~Processes: `spawn`, channels, an M:N scheduler with work stealing, growable 2 KB stacks, kqueue I/O and timers, deadlock detection~~ ✅
+4. ~~Processes: `spawn`, channels, an M:N scheduler with work stealing, growable stacks (256 bytes to start), per-thread kqueue I/O and timers, deadlock detection~~ ✅
 5. ~~Standard library: `http` server and `json` encoding (generated at compile time per type), functions as values~~ ✅
 6. ~~JSON web server example built on `http`/`json`, benchmarked against Go, Rust, Erlang and Elixir~~ ✅ (`examples/servers/hello_json.bx`, `bench/compare`)
 7. **Optimizing backend**: keep values in registers, avoid needless reference counting and copies, then optionally LLVM. Goal: match or beat Rust's speed.

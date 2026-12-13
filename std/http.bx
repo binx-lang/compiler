@@ -25,6 +25,11 @@ import net
 extern fn bx_http_head_end(data: String) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
 extern fn bx_http_bytes(data: String, from: Int, to: Int) -> String
+extern fn bx_http_header(head: String, name: String) -> String?
+extern fn bx_http_header_pairs(head: String) -> List[String]
+extern fn bx_http_content_length(head: String) -> Int
+extern fn bx_http_keep_alive(head: String, version: String) -> Bool
+extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
 
 type Header
   name: String
@@ -37,8 +42,8 @@ type Request
   # The part of the URL after `?`, or "".
   query: String
   version: String
-  # Header names are lowercase.
-  headers: List[Header]
+  # The raw request line and headers; read them with `header` or `headers`.
+  head: String
   body: String
 end
 
@@ -53,13 +58,19 @@ end
 
 # The value of header `name` (any case), or none.
 fn header(req: Request, name: String) -> String?
-  let want = name.lower()
-  for h in req.headers
-    if h.name == want
-      return h.value
-    end
+  bx_http_header(req.head, name)
+end
+
+# Every header, names lowercased.
+fn headers(req: Request) -> List[Header]
+  let pairs = bx_http_header_pairs(req.head)
+  var out: List[Header] = []
+  var i = 0
+  while i + 1 < pairs.len()
+    out.push(Header(pairs[i], pairs[i + 1]))
+    i += 2
   end
-  none
+  out
 end
 
 # ---------------------------------------------------------------- responses
@@ -119,10 +130,7 @@ fn encode_response(res: Response, keep_alive: Bool) -> String
   for h in res.headers
     extra = extra + "{h.name}: {h.value}\r\n"
   end
-  if not keep_alive
-    extra = extra + "Connection: close\r\n"
-  end
-  "HTTP/1.1 {res.code} {reason(res.code)}\r\nContent-Type: {res.content_type}\r\nContent-Length: {res.body.len()}\r\n{extra}\r\n{res.body}"
+  bx_http_response(res.code, reason(res.code), res.content_type, res.body, extra, keep_alive)
 end
 
 fn error_response(code: Int) -> String
@@ -168,17 +176,13 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
         conn.write(error_response(400))
         break
       some(parts) ->
-        var headers: List[Header] = []
-        var i = 4
-        while i + 1 < parts.len()
-          headers.push(Header(parts[i], parts[i + 1]))
-          i += 2
-        end
-        var req = Request(parts[0], parts[1], parts[2], parts[3], headers, "")
-
         # The body, if there is one.
-        let length = (req.header("content-length") ?? "0").to_int() ?? -1
-        if length < 0 or length > 16_777_216
+        let length = bx_http_content_length(buf)
+        if length < 0
+          conn.write(error_response(400))
+          break
+        end
+        if length > 16_777_216
           conn.write(error_response(413))
           break
         end
@@ -195,15 +199,9 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
         if closed
           break
         end
-        req.body = bx_http_bytes(buf, head_end, head_end + length)
+        let req = Request(parts[0], parts[1], parts[2], parts[3], buf, bx_http_bytes(buf, head_end, head_end + length))
+        let keep_alive = bx_http_keep_alive(buf, req.version)
         buf = bx_http_bytes(buf, head_end + length, buf.len())
-
-        let connection = (req.header("connection") ?? "").lower()
-        let keep_alive = if req.version == "HTTP/1.0"
-          connection == "keep-alive"
-        else
-          connection != "close"
-        end
 
         if not conn.write(encode_response(handler(req), keep_alive))
           break
