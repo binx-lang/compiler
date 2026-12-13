@@ -1,0 +1,62 @@
+# A tour of BinX milestone 1.
+
+# The last expression is the result: no `return` needed.
+fn max(a: Int, b: Int) -> Int
+  if a > b
+    a
+  else
+    b
+  end
+end
+
+# `return` is there when you want to leave early.
+fn is_prime(n: Int) -> Bool
+  if n < 2
+    return false
+  end
+  var i = 2
+  while i * i <= n
+    if n % i == 0
+      return false
+    end
+    i += 1
+  end
+  true
+end
+
+fn grade(score: Int) -> String
+  if score >= 90
+    "excellent"
+  else if score >= 70
+    "good"
+  else if score >= 50
+    "pass"
+  else
+    "try again"
+  end
+end
+
+fn main()
+  let name = "BinX"          # types are inferred: name is a String
+  var count = 0              # `var` can change, `let` cannot
+
+  print("Welcome to ", name)
+  print("max(3, 7) = ", max(3, 7))
+
+  var n = 1
+  while n <= 30
+    if is_prime(n)
+      count += 1
+    end
+    n += 1
+  end
+  print("primes up to 30: ", count)
+
+  print("85 is ", grade(85), ", 42 is ", grade(42))
+  print("is 97 prime? ", is_prime(97))
+  print("same name? ", name == "BinX")
+
+  let total = 1_000_000 * 3 +
+              500
+  print("total = ", total)
+end

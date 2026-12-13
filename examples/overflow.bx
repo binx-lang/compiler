@@ -1,0 +1,9 @@
+# BinX never wraps around silently: overflow stops the program.
+
+fn main()
+  var x = 9_223_372_036_854_775_000
+  while true
+    x += 100
+    print(x)
+  end
+end

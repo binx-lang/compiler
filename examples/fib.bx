@@ -1,0 +1,13 @@
+# Recursive Fibonacci: the classic first benchmark.
+
+fn fib(n: Int) -> Int
+  if n < 2
+    n
+  else
+    fib(n - 1) + fib(n - 2)
+  end
+end
+
+fn main()
+  print("fib(35) = ", fib(35))
+end
