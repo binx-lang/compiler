@@ -65,6 +65,8 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         used_regs: 0,
         ctemps: 0,
         slow_paths: Vec::new(),
+        push_tags: Vec::new(),
+        call_sites: Vec::new(),
         ret_label: String::new(),
         traps: Vec::new(),
         loops: Vec::new(),
@@ -72,6 +74,9 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         max_depth: 0,
         json_descs: HashMap::new(),
         json_data: String::new(),
+        frames: String::new(),
+        frame_data: String::new(),
+        nframes: 0,
     };
 
     let mut text = String::new();
@@ -100,11 +105,15 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         let mask: u64 = st.fields.iter().enumerate().filter(|(_, (_, t))| is_ref(t)).map(|(k, _)| 1u64 << k).sum();
         let _ = writeln!(data, ".p2align 3\nLdesc{i}: // type {}\n    .quad 1, {}, {mask}", st.name, st.fields.len());
     }
-    if !g.json_data.is_empty() {
-        // Descriptors hold pointers, which must live in a relocatable section.
-        data.push_str(".section __DATA,__const\n");
-        data.push_str(&g.json_data);
-    }
+    // Descriptors and the frame table hold pointers, which must live in a
+    // relocatable section.
+    data.push_str(".section __DATA,__const\n");
+    data.push_str(&g.json_data);
+    // Frame table: lets the runtime release a crashed process's references
+    // (runtime/runtime.c, crash_process): {start, end, ref slots, name}.
+    let _ = writeln!(data, ".p2align 3\n.globl _bx_frame_table\n_bx_frame_table:\n{}", g.frames);
+    let _ = writeln!(data, ".globl _bx_frame_count\n_bx_frame_count:\n    .quad {}", g.nframes);
+    let _ = writeln!(data, ".p2align 3\n{}", g.frame_data);
     text + "\n" + &data
 }
 
@@ -146,14 +155,25 @@ struct Gen<'a> {
     ctemps: u8,
     /// Rarely taken code, placed after the function's return.
     slow_paths: Vec<String>,
+    /// For each 16-byte temporary pushed now: does it hold an owned reference?
+    /// (Push k sits at x29 - 16*(k+1): BinX frames start with sp == x29.)
+    push_tags: Vec<bool>,
+    /// Stack map: call sites (return-address labels) made while owned
+    /// references sat in pushed temporaries, with their x29 offsets. If the
+    /// process crashes below such a call, the runtime releases them.
+    call_sites: Vec<(String, Vec<i64>)>,
     ret_label: String,
     /// (label, kind, location string label)
-    traps: Vec<(String, Trap, String)>,
+    traps: Vec<(String, Trap, String, Vec<i64>)>,
     /// (continue label, break label) of enclosing loops.
     loops: Vec<(String, String)>,
     /// Current / maximum number of 16-byte temporaries pushed in this function.
     depth: usize,
     max_depth: usize,
+    /// The frame table (see `func`): one entry per function.
+    frames: String,
+    frame_data: String,
+    nframes: usize,
     /// JSON shape descriptor label of each encoded type (see runtime/json.c).
     json_descs: HashMap<Type, String>,
     json_data: String,
@@ -162,7 +182,12 @@ struct Gen<'a> {
 /// Calls C function `sym` on the worker's stack (x27 keeps the process sp;
 /// C preserves x27 and x28).
 fn ccall_text(sym: &str) -> String {
-    format!("    mov x27, sp\n    ldr x16, [x28, #16]\n    mov sp, x16\n    bl {sym}\n    mov sp, x27\n")
+    ccall_text_at(sym, "")
+}
+
+/// The same, with `site` (a label line, or empty) at the return address.
+fn ccall_text_at(sym: &str, site: &str) -> String {
+    format!("    mov x27, sp\n    ldr x16, [x28, #16]\n    mov sp, x16\n    bl {sym}\n{site}    mov sp, x27\n")
 }
 
 impl<'a> Gen<'a> {
@@ -194,14 +219,40 @@ impl<'a> Gen<'a> {
     }
 
     fn push(&mut self) {
+        self.push_owned(false);
+    }
+
+    /// Pushes x0; `owned` = it is a reference this code must release (the
+    /// stack map lets a crash release it too). Immortal strings count as
+    /// owned harmlessly.
+    fn push_owned(&mut self, owned: bool) {
         self.emit("str x0, [sp, #-16]!");
         self.depth += 1;
         self.max_depth = self.max_depth.max(self.depth);
+        self.push_tags.push(owned);
     }
 
     fn pop(&mut self, reg: &str) {
         self.emit(format!("ldr {reg}, [sp], #16"));
         self.depth -= 1;
+        self.push_tags.pop();
+    }
+
+    /// The x29 offsets of the owned references pushed now.
+    fn owned_temps(&self) -> Vec<i64> {
+        self.push_tags.iter().enumerate().filter(|(_, o)| **o).map(|(k, _)| -16 * (k as i64 + 1)).collect()
+    }
+
+    /// After a call instruction: labels its return address for the stack map
+    /// if owned temporaries are pushed.
+    fn call_site(&mut self) -> String {
+        let offs = self.owned_temps();
+        if offs.is_empty() {
+            return String::new();
+        }
+        let l = self.label("cs");
+        self.call_sites.push((l.clone(), offs));
+        format!("{l}:\n")
     }
 
     fn sp_add(&mut self, bytes: usize) {
@@ -209,6 +260,8 @@ impl<'a> Gen<'a> {
             return;
         }
         self.depth -= bytes / 16;
+        let keep = self.push_tags.len() - bytes / 16;
+        self.push_tags.truncate(keep);
         if bytes <= 4095 {
             self.emit(format!("add sp, sp, #{bytes}"));
         } else {
@@ -219,7 +272,8 @@ impl<'a> Gen<'a> {
 
     /// Calls a C runtime function (on the worker's stack).
     fn call(&mut self, f: &str) {
-        self.body.push_str(&ccall_text(&format!("_{f}")));
+        let site = self.call_site();
+        self.body.push_str(&ccall_text_at(&format!("_{f}"), &site));
     }
 
     /// A loop's back edge: yields if the monitor thread says this process's
@@ -356,7 +410,8 @@ impl<'a> Gen<'a> {
         let l = self.label("trap");
         let loc = self.sm.location(span_start);
         let loc_label = self.string_label(&loc);
-        self.traps.push((l.clone(), kind, loc_label));
+        let offs = self.owned_temps();
+        self.traps.push((l.clone(), kind, loc_label, offs));
         l
     }
 
@@ -463,6 +518,16 @@ impl<'a> Gen<'a> {
     /// Keeps x0 while other code runs: in a scratch register if that code makes
     /// no calls, else in a free callee-saved register, else on the stack.
     fn hold(&mut self, crosses_call: bool) -> Hold {
+        self.hold_owned(crosses_call, false)
+    }
+
+    /// `owned_ref`: x0 is a reference this code owns. Those always go on the
+    /// stack, where the stack map can find them if the process crashes.
+    fn hold_owned(&mut self, crosses_call: bool, owned_ref: bool) -> Hold {
+        if owned_ref {
+            self.push_owned(true);
+            return Hold::Mem;
+        }
         if !crosses_call && self.ctemps < 7 {
             let r = 9 + self.ctemps;
             self.ctemps += 1;
@@ -610,6 +675,8 @@ impl<'a> Gen<'a> {
         self.used_regs = 0;
         self.ctemps = 0;
         self.slow_paths.clear();
+        self.push_tags.clear();
+        self.call_sites.clear();
         self.traps.clear();
         self.loops.clear();
         self.depth = 0;
@@ -743,7 +810,11 @@ impl<'a> Gen<'a> {
         for p in &self.slow_paths {
             out.push_str(p);
         }
-        for (label, kind, loc) in &self.traps {
+        let fn_end = self.label("fnend");
+        let fn_refs = self.label("frefs");
+        let fn_name = self.label("fname");
+        let traps = std::mem::take(&mut self.traps);
+        for (label, kind, loc, offs) in &traps {
             let msg = match kind {
                 Trap::Overflow => "Lmsg_overflow",
                 Trap::DivZero => "Lmsg_divzero",
@@ -753,8 +824,34 @@ impl<'a> Gen<'a> {
                 out,
                 "{label}:\n    adrp x0, {msg}@PAGE\n    add x0, x0, {msg}@PAGEOFF\n    adrp x1, {loc}@PAGE\n    add x1, x1, {loc}@PAGEOFF"
             );
-            out.push_str(&ccall_text("_bx_panic"));
+            let site = if offs.is_empty() {
+                String::new()
+            } else {
+                let l = self.label("cs");
+                self.call_sites.push((l.clone(), offs.clone()));
+                format!("{l}:\n")
+            };
+            out.push_str(&ccall_text_at("_bx_panic", &site));
         }
+        let _ = writeln!(out, "{fn_end}:");
+        // Frame table entry: which stack slots of this function's frame hold
+        // references (offsets from x29), for releasing them if it crashes.
+        let offs: Vec<String> = refs.iter().map(|&k| (16 + 8 * k).to_string()).collect();
+        let fn_calls = self.label("fcalls");
+        let _ = writeln!(self.frames, "    .quad {sym}, {fn_end}, {fn_refs}, {fn_name}, {fn_calls}");
+        let sites = std::mem::take(&mut self.call_sites);
+        let mut lists = String::new();
+        let _ = write!(self.frame_data, ".p2align 3\n{fn_calls}:\n    .quad {}\n", sites.len());
+        for (i, (l, offs)) in sites.iter().enumerate() {
+            let ol = format!("{fn_calls}_{i}");
+            let _ = writeln!(self.frame_data, "    .quad {l}, {ol}");
+            let o: Vec<String> = offs.iter().map(|x| x.to_string()).collect();
+            let _ = writeln!(lists, "{ol}:\n    .quad {}, {}", offs.len(), o.join(", "));
+        }
+        self.frame_data.push_str(&lists);
+        let _ = writeln!(self.frame_data, ".p2align 3\n{fn_refs}:\n    .quad {}{}{}", offs.len(), if offs.is_empty() { "" } else { ", " }, offs.join(", "));
+        let _ = writeln!(self.frame_data, "{fn_name}:\n    .asciz \"{}\"", escape(&f.name));
+        self.nframes += 1;
         out
     }
 
@@ -800,7 +897,8 @@ impl<'a> Gen<'a> {
             }
             StmtKind::Assign { target, value } => {
                 self.expr(value, true);
-                self.push();
+                let o = self.val_ref(value);
+                self.push_owned(o);
                 let byte = self.place_addr(target);
                 self.emit("mov x1, x0");
                 self.pop("x2");
@@ -1045,7 +1143,7 @@ impl<'a> Gen<'a> {
             // Passed to a `Json` parameter: convert to JSON text.
             let t = t.clone();
             let desc = self.json_desc(&t);
-            self.push();
+            self.push_owned(is_ref(&t));
             self.load_addr("x1", &desc);
             self.call("bx_json_encode");
             self.drop_base(is_ref(&t));
@@ -1122,7 +1220,7 @@ impl<'a> Gen<'a> {
                             }
                         }
                     }
-                    self.push();
+                    self.push_owned(true);
                 }
                 self.emit("mov x0, sp");
                 self.load_imm("x1", parts.len() as i64);
@@ -1134,7 +1232,8 @@ impl<'a> Gen<'a> {
                 let kind = list_kind(item);
                 for it in items {
                     self.expr(it, true);
-                    self.push();
+                    let o = self.val_ref(it);
+                    self.push_owned(o);
                 }
                 self.emit(format!("mov x0, #{kind}"));
                 self.load_imm("x1", items.len() as i64);
@@ -1184,7 +1283,7 @@ impl<'a> Gen<'a> {
             ExprKind::Method { recv, args, .. } => match self.callee(e) {
                 Callee::Len => {
                     let owned = self.base(recv);
-                    self.push();
+                    self.push_owned(owned);
                     self.emit("ldr x0, [x0, #16]");
                     self.drop_base(owned);
                 }
@@ -1194,7 +1293,8 @@ impl<'a> Gen<'a> {
                     let simple = self.simple(&args[0].value);
                     if simple.is_none() {
                         self.expr(&args[0].value, true);
-                        self.push();
+                        let o = self.val_ref(&args[0].value);
+                        self.push_owned(o);
                     }
                     let _ = self.place_addr(recv);
                     self.make_unique_at();
@@ -1253,7 +1353,7 @@ impl<'a> Gen<'a> {
                     let Type::Chan(item) = self.ty(recv) else { unreachable!() };
                     let boxed = needs_box(item);
                     let owned = self.base(recv);
-                    self.push();
+                    self.push_owned(owned);
                     let top = self.label("recv");
                     let got = self.label("got");
                     self.place(&top);
@@ -1274,7 +1374,7 @@ impl<'a> Gen<'a> {
             ExprKind::Field { base, name, .. } => {
                 let (fi, fref) = self.field_index(self.ty(base), name);
                 let owned = self.base(base);
-                self.push();
+                self.push_owned(owned);
                 self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * fi));
                 if fref {
                     self.call("bx_retain");
@@ -1307,7 +1407,7 @@ impl<'a> Gen<'a> {
             ExprKind::Index { base, index } => {
                 let item_ref = is_ref(self.ty(e));
                 let owned = self.base(base);
-                self.push();
+                self.push_owned(owned);
                 self.expr(index, true);
                 let t = self.trap(Trap::Bounds, index.span.start);
                 self.emit("ldr x1, [sp]");
@@ -1355,7 +1455,8 @@ impl<'a> Gen<'a> {
                         self.expr(v, true);
                         owned.push(false);
                     }
-                    self.push();
+                    let o = *owned.last().unwrap();
+                    self.push_owned(o);
                 }
                 let n = args.len();
                 for (i, a) in args.iter().enumerate() {
@@ -1389,6 +1490,8 @@ impl<'a> Gen<'a> {
                 let slot = self.lookup(name);
                 self.slot_op("ldr", "x16", slot);
                 self.emit("blr x16");
+                let site = self.call_site();
+                self.body.push_str(&site);
             }
             other => unreachable!("call resolved to {other:?}"),
         }
@@ -1406,13 +1509,16 @@ impl<'a> Gen<'a> {
         if !ext {
             self.args_to_regs(args);
             self.emit(format!("bl {sym}"));
+            let site = self.call_site();
+            self.body.push_str(&site);
             return;
         }
         let mut owned = Vec::new();
         for a in args {
             let o = self.base(a);
             owned.push(o && self.val_ref(a));
-            self.push();
+            let o = *owned.last().unwrap();
+            self.push_owned(o);
         }
         for i in 0..n {
             self.emit(format!("ldr x{i}, [sp, #{}]", 16 * (n - 1 - i)));
@@ -1420,7 +1526,8 @@ impl<'a> Gen<'a> {
         for (k, v) in extra.iter().enumerate() {
             self.load_imm(&format!("x{}", n + k), *v);
         }
-        self.body.push_str(&ccall_text(sym));
+        let site = self.call_site();
+        self.body.push_str(&ccall_text_at(sym, &site));
         if owned.iter().any(|o| *o) {
             self.push();
             for (i, o) in owned.iter().enumerate() {
@@ -1452,7 +1559,8 @@ impl<'a> Gen<'a> {
             for (k, &i) in rest.iter().enumerate() {
                 self.expr(args[i], true);
                 let later_calls = complex[k + 1..].iter().any(|&j| !self.call_free(args[j]));
-                holds.push((i, self.hold(later_calls)));
+                let owned = self.val_ref(args[i]);
+                holds.push((i, self.hold_owned(later_calls, owned)));
             }
             self.expr(args[last], true);
             if last != 0 {
@@ -1486,7 +1594,8 @@ impl<'a> Gen<'a> {
         let mut mask: i64 = 0;
         for (i, a) in args.iter().enumerate() {
             self.expr(a, true);
-            self.push();
+            let o = self.val_ref(a);
+            self.push_owned(o);
             if self.val_ref(a) {
                 mask |= 1 << i;
             }
@@ -1514,7 +1623,8 @@ impl<'a> Gen<'a> {
             .collect();
         for a in args {
             self.expr(&a.value, true);
-            self.push();
+            let o = self.val_ref(&a.value);
+            self.push_owned(o);
         }
         self.load_addr("x0", &format!("Ldesc{sid}"));
         self.call("bx_struct_new");
@@ -1601,9 +1711,9 @@ impl<'a> Gen<'a> {
         if *self.ty(l) == Type::Str {
             // String + and ==/!=: borrow variables, release temporaries.
             let lo = self.base(l);
-            self.push();
+            self.push_owned(lo);
             let ro = self.base(r);
-            self.push();
+            self.push_owned(ro);
             self.emit("ldr x0, [sp, #16]");
             self.emit("ldr x1, [sp]");
             self.call(if op == BinOp::Add { "bx_str_concat" } else { "bx_str_eq" });

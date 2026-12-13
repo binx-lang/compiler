@@ -34,7 +34,8 @@
 #define TIME_SLICE_MS 10 // a process running longer yields at its next call or loop turn
 #define YIELD_ROOM 160    // what bx_morestack pushes to yield (96) + the park (64)
 
-enum { ACT_PARK = 1, ACT_YIELD = 2, ACT_FINISH = 3 };
+enum { ACT_PARK = 1, ACT_YIELD = 2, ACT_FINISH = 3, ACT_CRASH = 4 };
+_Noreturn void bx_proc_crash(BxWorker *w);
 
 void bx_run_proc(BxWorker *w, BxProc *p);
 void bx_proc_entry(void);
@@ -192,10 +193,16 @@ typedef struct {
     _Atomic int ready[2];
     int kq; // -1 = not registered yet (else gkq)
     int drained; // the last read emptied it (only its owner reads this)
+    BxProc *owner; // the process that last read or wrote it (closed if that one crashes)
 } FdSlot;
 
 static FdSlot *fds;
 static int64_t nfds;
+static _Atomic int64_t fd_hi; // highest descriptor ever registered
+
+void bx_fd_own(int64_t fd) {
+    if (fd >= 0 && fd < nfds) fds[fd].owner = bx_tls_worker ? bx_tls_worker->current : NULL;
+}
 
 // A new socket (or a reused descriptor number): clear its slot.
 int64_t bx_fd_register(int64_t fd) {
@@ -207,6 +214,10 @@ int64_t bx_fd_register(int64_t fd) {
     atomic_store(&s->ready[1], 0);
     s->kq = -1;
     s->drained = 0;
+    s->owner = bx_tls_worker ? bx_tls_worker->current : NULL;
+    int64_t hi = atomic_load(&fd_hi);
+    while (fd > hi && !atomic_compare_exchange_weak(&fd_hi, &hi, fd)) {
+    }
     return 1;
 }
 
@@ -219,6 +230,7 @@ void bx_fd_forget(int64_t fd) {
     }
     fds[fd].kq = -1;
     fds[fd].drained = 0;
+    fds[fd].owner = NULL;
 }
 
 // Reading a socket without a wasted read() call (as tokio does). A read that
@@ -228,6 +240,7 @@ void bx_fd_forget(int64_t fd) {
 int64_t bx_fd_before_read(int64_t fd) {
     if (fd < 0 || fd >= nfds) return 0;
     FdSlot *s = &fds[fd];
+    s->owner = bx_tls_worker->current;
     if (s->drained) {
         s->drained = 0;
         if (bx_fd_wait(fd, 0)) return 1;
@@ -255,7 +268,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
         struct kevent ev[2];
         EV_SET(&ev[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
         EV_SET(&ev[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, NULL);
-        if (kevent(s->kq, ev, 2, NULL, 0, NULL) < 0) bx_panic_msg("cannot wait for I/O (kevent failed)");
+        if (kevent(s->kq, ev, 2, NULL, 0, NULL) < 0) bx_fatal("cannot wait for I/O (kevent failed)");
     }
     BxProc *p = bx_current();
     add_io(1);
@@ -464,7 +477,7 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
 
 static BxProc *new_proc(void *fn) {
     BxProc *p = calloc(1, sizeof(BxProc));
-    if (!p) bx_panic_msg("out of memory");
+    if (!p) bx_fatal("out of memory");
     p->stack_lo = bx_alloc(INITIAL_STACK);
     p->stack_hi = p->stack_lo + INITIAL_STACK;
     // Top of the new stack: 64 bytes of arguments, and below them the
@@ -524,6 +537,11 @@ static void *worker_loop(void *arg) {
             poll_io(w, &NO_WAIT);
             enqueue(p);
             break;
+        case ACT_CRASH: // bx_crash already released what it held
+            free(p->stack_lo);
+            free(p);
+            add_active(-1);
+            break;
         case ACT_FINISH:
             if (p->is_main) {
                 fflush(stdout);
@@ -549,7 +567,7 @@ void bx_io_register(int fd, int16_t filter) {
     p->io_wait = 1;
     struct kevent ev;
     EV_SET(&ev, fd, filter, EV_ADD | EV_ONESHOT, 0, 0, p);
-    if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot wait for I/O (kevent failed)");
+    if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot wait for I/O (kevent failed)");
 }
 
 void bx_timer_register(int64_t ms) {
@@ -558,7 +576,7 @@ void bx_timer_register(int64_t ms) {
     p->io_wait = 1;
     struct kevent ev;
     EV_SET(&ev, (uintptr_t)p, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, ms < 0 ? 0 : ms, p);
-    if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot start a timer (kevent failed)");
+    if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot start a timer (kevent failed)");
 }
 
 // time module
@@ -588,7 +606,7 @@ static const BxDesc CHAN_DESC = {K_CHAN, 0, 0};
 
 void *bx_chan_new(void) {
     BxChan *c = calloc(1, sizeof(BxChan));
-    if (!c) bx_panic_msg("out of memory");
+    if (!c) bx_fatal("out of memory");
     c->h.rc = RC_SHARED;
     c->h.desc = &CHAN_DESC;
     atomic_store(&c->refs, 1);
@@ -611,6 +629,7 @@ void bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     os_unfair_lock_lock(&c->lock);
     if (c->closed) {
         os_unfair_lock_unlock(&c->lock);
+        if (refs) bx_release((void *)copy);
         bx_panic_msg("send on a closed channel");
     }
     c->item_refs = (int)refs;
@@ -659,7 +678,7 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     if (c->nwait == c->wcap) {
         c->wcap = c->wcap ? c->wcap * 2 : 4;
         c->waiters = realloc(c->waiters, sizeof(BxProc *) * (size_t)c->wcap);
-        if (!c->waiters) bx_panic_msg("out of memory");
+        if (!c->waiters) bx_fatal("out of memory");
     }
     c->waiters[c->nwait++] = bx_current();
     os_unfair_lock_unlock(&c->lock);
@@ -677,6 +696,86 @@ void bx_chan_close(BxChan *c) {
     os_unfair_lock_unlock(&c->lock);
     for (int64_t i = 0; i < n; i++) bx_wake(ws[i]);
     free(ws);
+}
+
+// ---------------------------------------------------------------- crashes
+
+// The compiler's frame table: for each function, its code and the stack
+// slots of its frame (offsets from its frame pointer) that hold references.
+typedef struct {
+    uintptr_t start, end;
+    const int64_t *refs; // count, then offsets
+    const char *name;
+    // Calls made while owned temporaries were pushed: count, then pairs of
+    // (return address, list: count, then offsets from the frame pointer).
+    const int64_t *calls;
+} FrameInfo;
+
+static void release_at(uint64_t *f, int64_t off) {
+    void **slot = (void **)((char *)f + off);
+    void *o = *slot;
+    *slot = NULL;
+    bx_release(o);
+}
+extern const FrameInfo bx_frame_table[];
+extern const int64_t bx_frame_count;
+
+static const FrameInfo *frame_info(uintptr_t pc) {
+    for (int64_t i = 0; i < bx_frame_count; i++)
+        if (pc > bx_frame_table[i].start && pc <= bx_frame_table[i].end) return &bx_frame_table[i];
+    return NULL;
+}
+
+static int on_stack(BxProc *p, uint64_t *f) {
+    return (char *)f >= p->stack_lo && (char *)f < p->stack_hi;
+}
+
+// A panic (overflow, bad index, ...): as in Erlang, it stops only the
+// process it happened in. Its frames' references are released and the
+// sockets it was using are closed, so a crash leaks nothing much (only
+// temporaries of the expression being evaluated). A panic in main ends the
+// program, as before.
+_Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
+    BxWorker *w = bx_tls_worker;
+    BxProc *p = w ? w->current : NULL;
+    // From here (C, on the worker's stack) to the process's newest frame:
+    // `pc` is where the code of the frame at `f` was when the panic began.
+    uint64_t *f = __builtin_frame_address(0);
+    uintptr_t pc = 0;
+    if (p)
+        while (f && !on_stack(p, f)) {
+            pc = (uintptr_t)f[1];
+            f = (uint64_t *)f[0];
+        }
+    // The newest frame the table knows (stack growth runs before a frame exists).
+    const FrameInfo *top = NULL;
+    if (p)
+        for (uint64_t *g = f, *pg = (uint64_t *)pc; g && on_stack(p, g) && !top; pg = (uint64_t *)g[1], g = (uint64_t *)g[0])
+            top = frame_info((uintptr_t)pg);
+    fflush(stdout);
+    fprintf(stderr, "panic: %.*s", (int)len, msg);
+    if (where) fprintf(stderr, " (at %.*s)", (int)where->len, where->data);
+    else if (top) fprintf(stderr, " (in `%s`)", top->name);
+    fputc('\n', stderr);
+    if (!p || p->is_main) exit(101);
+    fprintf(stderr, "       this process stopped; the rest of the program goes on\n");
+    for (; f && on_stack(p, f); pc = (uintptr_t)f[1], f = (uint64_t *)f[0]) {
+        const FrameInfo *fi = frame_info(pc);
+        if (!fi) continue;
+        for (int64_t i = 0; i < fi->refs[0]; i++) release_at(f, fi->refs[1 + i]);
+        for (int64_t i = 0; i < fi->calls[0]; i++) {
+            if ((uintptr_t)fi->calls[1 + 2 * i] != pc) continue;
+            const int64_t *offs = (const int64_t *)fi->calls[2 + 2 * i];
+            for (int64_t k = 0; k < offs[0]; k++) release_at(f, offs[1 + k]);
+        }
+    }
+    int64_t hi = atomic_load(&fd_hi);
+    for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
+        if (fds[fd].owner != p) continue;
+        bx_fd_forget(fd);
+        close((int)fd);
+    }
+    bx_proc_crash(w);
 }
 
 // ---------------------------------------------------------------- preemption
@@ -730,30 +829,30 @@ int main(void) {
     if (nworkers < 1) nworkers = 1;
     if (nworkers > 256) nworkers = 256;
     workers = aligned_alloc(_Alignof(BxWorker), sizeof(BxWorker) * (size_t)nworkers);
-    if (!workers) bx_panic_msg("out of memory");
+    if (!workers) bx_fatal("out of memory");
     memset(workers, 0, sizeof(BxWorker) * (size_t)nworkers);
     // One slot per possible socket. Untouched pages cost no memory.
     struct rlimit rl;
     nfds = getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY ? (int64_t)rl.rlim_cur : 65536;
     if (nfds > (1 << 20)) nfds = 1 << 20;
     fds = calloc((size_t)nfds, sizeof(FdSlot));
-    if (!fds) bx_panic_msg("out of memory");
+    if (!fds) bx_fatal("out of memory");
     gkq = kqueue();
-    if (gkq < 0) bx_panic_msg("cannot create kqueue");
+    if (gkq < 0) bx_fatal("cannot create kqueue");
     {
         struct kevent ev;
         EV_SET(&ev, WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
-        if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot set up kqueue");
+        if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot set up kqueue");
     }
     for (int i = 0; i < nworkers; i++) {
         BxWorker *w = &workers[i];
         w->id = i;
         w->lock = OS_UNFAIR_LOCK_INIT;
         w->kq = kqueue();
-        if (w->kq < 0) bx_panic_msg("cannot create kqueue");
+        if (w->kq < 0) bx_fatal("cannot create kqueue");
         struct kevent ev;
         EV_SET(&ev, WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
-        if (kevent(w->kq, &ev, 1, NULL, 0, NULL) < 0) bx_panic_msg("cannot set up kqueue");
+        if (kevent(w->kq, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot set up kqueue");
     }
 
     BxProc *m = new_proc((void *)bx_main);

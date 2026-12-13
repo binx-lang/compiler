@@ -73,7 +73,13 @@ void bx_release(void *o);
 void *bx_box(int64_t v);
 void *bx_deep_copy(void *o);
 void bx_chan_free(void *o);
+// A panic stops the running process (and releases what it held); the rest
+// of the program goes on. In main, or outside any process, it ends the
+// program with status 101, as does bx_fatal (for failures of the system
+// itself, such as running out of memory).
 void bx_panic_msg(const char *msg);
+_Noreturn void bx_fatal(const char *msg);
+_Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where);
 BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1
 BxStr *bx_str_from(const char *p, int64_t n);
 void *bx_list_new(int64_t refs, int64_t n);
@@ -81,6 +87,7 @@ int64_t bx_fd_register(int64_t fd);
 int64_t bx_fd_wait(int64_t fd, int64_t dir);
 void bx_fd_forget(int64_t fd);
 int64_t bx_fd_before_read(int64_t fd);
+void bx_fd_own(int64_t fd);
 void bx_fd_after_read(int64_t fd, int64_t drained);
 int bx_fmt_int(char out[24], int64_t v); // decimal digits, returns the length
 void bx_list_push(BxList *l, void *item, int64_t refs);

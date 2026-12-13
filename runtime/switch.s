@@ -63,6 +63,13 @@ _bx_proc_finish:            // x0 = the process function's result
     mov x9, #3
     b Lswitch_out
 
+.globl _bx_proc_crash
+.p2align 2
+_bx_proc_crash:             // x0 = worker. From C, after a panic: never returns
+    mov x28, x0
+    mov x9, #4
+    b Lswitch_out
+
 Lswitch_out:
     str x9, [x28, #24]
     str x0, [x28, #40]

@@ -24,7 +24,7 @@ static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_RE
 
 void *bx_alloc(size_t size) {
     void *p = malloc(size);
-    if (!p) bx_panic_msg("out of memory");
+    if (!p) bx_fatal("out of memory");
     return p;
 }
 
@@ -192,7 +192,7 @@ void bx_list_push(BxList *l, void *item, int64_t kind) {
     if (l->len == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 4;
         l->items = realloc(l->items, bx_item_size(l) * (size_t)l->cap);
-        if (!l->items) bx_panic_msg("out of memory");
+        if (!l->items) bx_fatal("out of memory");
     }
     if (kind == LIST_BYTES) ((uint8_t *)l->items)[l->len++] = (uint8_t)(int64_t)item;
     else l->items[l->len++] = item;
@@ -461,6 +461,7 @@ void *bx_net_read(int64_t fd, int64_t max) {
 // Writes `data` from byte `from` on. Returns how far it got (the caller parks
 // and retries when bx_io_wait_needed()), or -1 if the connection is broken.
 int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
+    bx_fd_own(fd);
     int64_t done = from;
     while (done < data->len) {
         ssize_t n = write((int)fd, data->data + done, (size_t)(data->len - done));
@@ -478,6 +479,7 @@ int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
 }
 
 void bx_net_close(int64_t fd) {
+    if (fd < 0) return;
     bx_fd_forget(fd);
     close((int)fd);
 }
@@ -496,7 +498,7 @@ static void line_add(const char *p, size_t n) {
         size_t cap = line_cap ? line_cap : 256;
         while (cap < line_len + n) cap *= 2;
         char *b = realloc(line_buf, cap);
-        if (!b) bx_panic_msg("out of memory");
+        if (!b) bx_fatal("out of memory");
         line_buf = b;
         line_cap = cap;
     }
@@ -528,13 +530,11 @@ void bx_print_newline(void) {
 
 // Called by compiled code on overflow, division by zero, bad index, etc.
 // Exits with status 101 instead of continuing with a wrong result.
-void bx_panic(const BxStr *msg, const BxStr *where) {
-    fflush(stdout);
-    fprintf(stderr, "panic: %.*s (at %.*s)\n", (int)msg->len, msg->data, (int)where->len, where->data);
-    exit(101);
-}
+void bx_panic(const BxStr *msg, const BxStr *where) { bx_crash(msg->data, (size_t)msg->len, where); }
 
-void bx_panic_msg(const char *msg) {
+void bx_panic_msg(const char *msg) { bx_crash(msg, strlen(msg), NULL); }
+
+void bx_fatal(const char *msg) {
     fflush(stdout);
     fprintf(stderr, "panic: %s\n", msg);
     exit(101);

@@ -114,7 +114,8 @@ The standard library is written in BinX (`std/`). Only standard-library modules 
 - **Everything is a value.** `var b = a` followed by `b.age = 5` never changes `a`. Copies are cheap: they share memory until one side changes (copy-on-write).
 - **Automatic memory without a garbage collector.** Heap values are reference counted and freed the moment they're no longer used. Value semantics make reference cycles, and therefore leaks, impossible. Every example passes macOS's `leaks` checker.
 - **No null.** Only `T?` can be `none`, and the compiler refuses to read a field of a `T?` before you check it.
-- **Runtime checks.** Overflow, division by zero and out-of-bounds indexes stop the program with `panic: ... (line N)` and exit status 101, instead of continuing with wrong data.
+- **Runtime checks.** Overflow, division by zero, out-of-bounds indexes, bad string slices and runaway recursion cause a `panic: ... (at file.bx:N)` instead of continuing with wrong data.
+- **Crash isolation, as in Erlang.** A panic stops only the process it happens in. The runtime releases everything that process held (the compiler emits a table of where each function keeps its references) and closes the sockets it was using; the rest of the program goes on. A web server whose handler crashes on one request keeps serving every other request, with no memory leaked (`examples/crash.bx`). A panic in `main` still ends the program with exit status 101.
 
 ## Status
 
@@ -159,7 +160,7 @@ BinX now ties Rust on a million processes while using a third less memory, and i
 6. ~~JSON web server example built on `http`/`json`, benchmarked against Go, Rust, Erlang and Elixir~~ ✅ (`examples/servers/hello_json.bx`, `bench/compare`)
 7. **Optimizing backend**: keep values in registers, avoid needless reference counting and copies, then optionally LLVM. Goal: match or beat Rust's speed.
 8. **Stackless processes**: when the compiler can prove how much memory a process needs, it compiles it into a compact state object instead of giving it a stack, with no `async`/`await` in your code. Goal: match or beat Rust's memory per process.
-9. **Crash isolation**: a panic stops only its own process (as in Erlang), so one bad request can't take a server down.
+9. ~~**Crash isolation**: a panic stops only its own process (as in Erlang), so one bad request can't take a server down~~ ✅
 10. `json.decode`: reading JSON into your own types, for request bodies.
 
 ### Concurrency design

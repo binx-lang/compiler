@@ -26,12 +26,12 @@ static void grow(Buf *b, int64_t need) {
     while (cap < b->len + need) cap *= 2;
     if (b->p == b->local) {
         char *n = malloc((size_t)cap);
-        if (!n) bx_panic_msg("out of memory");
+        if (!n) bx_fatal("out of memory");
         memcpy(n, b->local, (size_t)b->len);
         b->p = n;
     } else {
         b->p = realloc(b->p, (size_t)cap);
-        if (!b->p) bx_panic_msg("out of memory");
+        if (!b->p) bx_fatal("out of memory");
     }
     b->cap = cap;
 }
