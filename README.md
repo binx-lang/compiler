@@ -93,6 +93,8 @@ end
 | Operators | `+ - * / %`, `== != < <= > >=`, `and or not`, `??` |
 | Output | `print(a, b, ...)` prints the values joined together, then a newline |
 | Processes | `spawn f(a, b)` runs `f` as a lightweight process. Arguments are copied, so processes never share data. |
+| Functions as values | Pass a function by name: `http.serve(8080, route)`. Its type is written `fn(Int, String) -> Bool`. Call it like any function: `handler(req)`. |
+| JSON | A parameter of type `Json` accepts any value (Int, Bool, String, lists, optionals, your own types) and receives its JSON text. The compiler generates each type's encoding at compile time. |
 | Channels | `let ch: Channel[Int] = channel()`, `ch.send(x)` (never blocks), `ch.receive() -> Int?` (waits; `none` once closed and empty), `ch.close()`, `for x in ch` |
 | Comments | `# like this` |
 
@@ -101,9 +103,11 @@ end
 | Module | What |
 |---|---|
 | `net` | TCP: `net.listen(port) -> Listener?`, `listener.accept() -> Conn?`, `conn.read() -> String?`, `conn.write(s) -> Bool`, `conn.close()`. Calls that would block park only the calling process. |
+| `http` | HTTP/1.1 server: `http.serve(port, handler)` with `fn handler(req: http.Request) -> http.Response`; responses `http.json(value)`, `http.text(s)`, `http.html(s)`, then `.status(404)` or `.with_header(name, value)`; `req.method`, `req.path`, `req.query`, `req.body`, `req.header("name") -> String?`. One process per connection, keep-alive, pipelining, size limits (431/413), malformed requests answered with 400. |
+| `json` | `json.encode(value) -> String` for any encodable value; `none` becomes `null` |
 | `time` | `time.now_ms() -> Int`, `time.sleep(ms)`, which parks only the calling process |
 
-The standard library is written in BinX (`std/`). Only standard-library modules may declare `extern fn`, which calls into the small C runtime. Your own code can't reach raw system calls or pointers, only the safe wrappers.
+The standard library is written in BinX (`std/`). Only standard-library modules may declare `extern fn`, which calls into the small C runtime, and an `extern fn` can only be called inside the module that declares it. Your own code can't reach raw system calls or pointers, only the safe wrappers.
 
 ### Values, memory and safety
 
@@ -135,12 +139,12 @@ A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM. T
 
 | JSON server, one process per connection | req/s (100 conns) | req/s (2,000 conns) | Memory at 2,000 conns |
 |---|---|---|---|
-| **BinX** (`examples/servers/hello_json.bx`) | 86,700 | 83,700 | **7 MB** |
-| Go, `net/http` | 78,300 | 80,300 | 78 MB |
-| Go, same minimal HTTP as BinX | 87,200 | 84,000 | 194 MB |
-| Rust + tokio, same minimal HTTP | 97,500 | 90,600 | 34 MB |
-| Erlang/OTP 29 | 84,500 | 74,800 | 155 MB |
-| Elixir 1.20 | 83,800 | 75,600 | 178 MB |
+| **BinX** (`std/http`: full request parsing) | 98,600 | 95,700 | **8 MB** |
+| Go, `net/http` | 96,700 | 91,600 | 77 MB |
+| Go, minimal hand-written HTTP | 103,900 | 99,200 | 191 MB |
+| Rust + tokio, minimal hand-written HTTP | 118,200 | 117,600 | 34 MB |
+| Erlang/OTP 29 | 94,700 | 86,200 | 156 MB |
+| Elixir 1.20 | 92,300 | 86,600 | 168 MB |
 
 Rust's tokio tasks are compiled into state machines with no stack of their own, which is why they need the least memory per task. BinX, Go and the BEAM give every process a real stack, and that's what makes plain blocking-style code possible. See `bench/compare/README.md` for the method and caveats.
 
@@ -150,9 +154,12 @@ Rust's tokio tasks are compiled into state machines with no stack of their own, 
 2. ~~Data: string interpolation, `type` structs, lists, `for`, optionals (`T?`) with `match` and `??`, automatic memory~~ ✅
 3. ~~System access: modules and `import`, a standard library in BinX over a small C layer, `net` (TCP), string methods~~ ✅
 4. ~~Processes: `spawn`, channels, an M:N scheduler with work stealing, growable 2 KB stacks, kqueue I/O and timers, deadlock detection~~ ✅
-5. **Standard library**: `http` and `json` (JSON code generated at compile time per type)
-6. JSON web server example built on `http`/`json`, benchmarked against Go, Rust, Erlang and Elixir (harness ready in `bench/compare`)
-7. Optimizing backend: register allocation, then optionally LLVM
+5. ~~Standard library: `http` server and `json` encoding (generated at compile time per type), functions as values~~ ✅
+6. ~~JSON web server example built on `http`/`json`, benchmarked against Go, Rust, Erlang and Elixir~~ ✅ (`examples/servers/hello_json.bx`, `bench/compare`)
+7. **Optimizing backend**: keep values in registers, avoid needless reference counting and copies, then optionally LLVM. Goal: match or beat Rust's speed.
+8. **Stackless processes**: when the compiler can prove how much memory a process needs, it compiles it into a compact state object instead of giving it a stack, with no `async`/`await` in your code. Goal: match or beat Rust's memory per process.
+9. **Crash isolation**: a panic stops only its own process (as in Erlang), so one bad request can't take a server down.
+10. `json.decode`: reading JSON into your own types, for request bodies.
 
 ### Concurrency design
 

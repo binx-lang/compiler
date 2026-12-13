@@ -1,0 +1,217 @@
+# http: an HTTP/1.1 server.
+#
+#   import http
+#
+#   type Hello
+#     message: String
+#   end
+#
+#   fn route(req: http.Request) -> http.Response
+#     match req.path
+#       "/" -> http.json(Hello("Hello!"))
+#       _ -> http.text("not found").status(404)
+#     end
+#   end
+#
+#   fn main()
+#     http.serve(8080, route)
+#   end
+#
+# Every connection runs in its own lightweight process, so a slow client
+# never holds up the others. Connections are kept alive between requests.
+
+import net
+
+extern fn bx_http_head_end(data: String) -> Int
+extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
+extern fn bx_http_bytes(data: String, from: Int, to: Int) -> String
+
+type Header
+  name: String
+  value: String
+end
+
+type Request
+  method: String
+  path: String
+  # The part of the URL after `?`, or "".
+  query: String
+  version: String
+  # Header names are lowercase.
+  headers: List[Header]
+  body: String
+end
+
+type Response
+  code: Int
+  content_type: String
+  body: String
+  headers: List[Header]
+end
+
+# ---------------------------------------------------------------- requests
+
+# The value of header `name` (any case), or none.
+fn header(req: Request, name: String) -> String?
+  let want = name.lower()
+  for h in req.headers
+    if h.name == want
+      return h.value
+    end
+  end
+  none
+end
+
+# ---------------------------------------------------------------- responses
+
+# 200 with `value` as JSON: any Int, Bool, String, list, optional or your own type.
+fn json(value: Json) -> Response
+  Response(200, "application/json", value, [])
+end
+
+# 200 with plain text.
+fn text(body: String) -> Response
+  Response(200, "text/plain; charset=utf-8", body, [])
+end
+
+# 200 with HTML.
+fn html(body: String) -> Response
+  Response(200, "text/html; charset=utf-8", body, [])
+end
+
+# The same response with another status code: `http.text("gone").status(410)`.
+fn status(res: Response, code: Int) -> Response
+  var r = res
+  r.code = code
+  r
+end
+
+# The same response with an extra header.
+fn with_header(res: Response, name: String, value: String) -> Response
+  var r = res
+  r.headers.push(Header(name, value))
+  r
+end
+
+fn reason(code: Int) -> String
+  match code
+    200 -> "OK"
+    201 -> "Created"
+    204 -> "No Content"
+    301 -> "Moved Permanently"
+    302 -> "Found"
+    304 -> "Not Modified"
+    400 -> "Bad Request"
+    401 -> "Unauthorized"
+    403 -> "Forbidden"
+    404 -> "Not Found"
+    405 -> "Method Not Allowed"
+    413 -> "Content Too Large"
+    431 -> "Request Header Fields Too Large"
+    500 -> "Internal Server Error"
+    503 -> "Service Unavailable"
+    _ -> "Unknown"
+  end
+end
+
+fn encode_response(res: Response, keep_alive: Bool) -> String
+  var extra = ""
+  for h in res.headers
+    extra = extra + "{h.name}: {h.value}\r\n"
+  end
+  if not keep_alive
+    extra = extra + "Connection: close\r\n"
+  end
+  "HTTP/1.1 {res.code} {reason(res.code)}\r\nContent-Type: {res.content_type}\r\nContent-Length: {res.body.len()}\r\n{extra}\r\n{res.body}"
+end
+
+fn error_response(code: Int) -> String
+  encode_response(text(reason(code)).status(code), false)
+end
+
+# ---------------------------------------------------------------- server
+
+# Serves HTTP on `port`, calling `handler` for every request. Runs forever.
+fn serve(port: Int, handler: fn(Request) -> Response)
+  match net.listen(port)
+    none -> print("http: cannot listen on port {port}")
+    some(server) ->
+      while true
+        match server.accept()
+          some(conn) -> spawn serve_conn(conn, handler)
+          none -> continue
+        end
+      end
+  end
+end
+
+# One connection: reads requests and answers them until either side closes.
+fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
+  var buf = ""
+  while true
+    let head_end = bx_http_head_end(buf)
+    if head_end < 0
+      # Need more of the request head.
+      if buf.len() > 65536
+        conn.write(error_response(431))
+        break
+      end
+      match conn.read()
+        none -> break
+        some(chunk) -> buf = buf + chunk
+      end
+      continue
+    end
+
+    match bx_http_parse_head(buf, head_end)
+      none ->
+        conn.write(error_response(400))
+        break
+      some(parts) ->
+        var headers: List[Header] = []
+        var i = 4
+        while i + 1 < parts.len()
+          headers.push(Header(parts[i], parts[i + 1]))
+          i += 2
+        end
+        var req = Request(parts[0], parts[1], parts[2], parts[3], headers, "")
+
+        # The body, if there is one.
+        let length = (req.header("content-length") ?? "0").to_int() ?? -1
+        if length < 0 or length > 16_777_216
+          conn.write(error_response(413))
+          break
+        end
+        var closed = false
+        while buf.len() < head_end + length
+          match conn.read()
+            none -> closed = true
+            some(chunk) -> buf = buf + chunk
+          end
+          if closed
+            break
+          end
+        end
+        if closed
+          break
+        end
+        req.body = bx_http_bytes(buf, head_end, head_end + length)
+        buf = bx_http_bytes(buf, head_end + length, buf.len())
+
+        let connection = (req.header("connection") ?? "").lower()
+        let keep_alive = if req.version == "HTTP/1.0"
+          connection == "keep-alive"
+        else
+          connection != "close"
+        end
+
+        if not conn.write(encode_response(handler(req), keep_alive))
+          break
+        end
+        if not keep_alive
+          break
+        end
+    end
+  end
+  conn.close()
+end

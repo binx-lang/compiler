@@ -8,13 +8,13 @@ import (
 )
 
 func route(path []byte) string {
-	status, body := "200 OK", `{"message": "Hello from BinX!", "version": 1}`
+	status, body := "200 OK", `{"message":"Hello from BinX!","version":1}`
 	switch string(path) {
 	case "/":
 	case "/health":
-		body = `{"status": "ok"}`
+		body = `{"status":"ok"}`
 	default:
-		status, body = "404 Not Found", `{"error": "not found"}`
+		status, body = "404 Not Found", `{"status":"not found"}`
 	}
 	return fmt.Sprintf("HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, len(body), body)
 }

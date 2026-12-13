@@ -161,6 +161,25 @@ impl Parser {
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {
+        if self.at(&Tok::Fn) {
+            // A function type: `fn(Int, String) -> Bool`.
+            let start = self.advance().span;
+            self.expect(Tok::LParen, "after `fn` in a function type")?;
+            let mut params = Vec::new();
+            while !self.at(&Tok::RParen) {
+                params.push(self.type_expr()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "to close the parameter types")?;
+            let ret = if self.eat(&Tok::Arrow) { Some(Box::new(self.type_expr()?)) } else { None };
+            let span = start.to(self.prev_span());
+            if self.at(&Tok::Question) {
+                return Err(Diag::new("a function type cannot be optional", self.span()));
+            }
+            return Ok(TypeExpr::Fn(params, ret, span));
+        }
         let (mut name, mut span) = self.ident("for the type")?;
         if self.at(&Tok::Dot) {
             // A type from another module: `net.Conn`.

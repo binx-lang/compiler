@@ -61,12 +61,18 @@ pub enum TypeExpr {
     List(Box<TypeExpr>, Span),
     Chan(Box<TypeExpr>, Span),
     Opt(Box<TypeExpr>, Span),
+    /// A function type: `fn(Int, String) -> Bool`.
+    Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Named(_, s) | TypeExpr::List(_, s) | TypeExpr::Chan(_, s) | TypeExpr::Opt(_, s) => *s,
+            TypeExpr::Named(_, s)
+            | TypeExpr::List(_, s)
+            | TypeExpr::Chan(_, s)
+            | TypeExpr::Opt(_, s)
+            | TypeExpr::Fn(_, _, s) => *s,
         }
     }
 }

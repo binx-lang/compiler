@@ -29,9 +29,9 @@ loop(S) ->
         _ -> gen_tcp:close(S)
     end.
 
-route(<<"/">>) -> respond(<<"200 OK">>, <<"{\"message\": \"Hello from BinX!\", \"version\": 1}">>);
-route(<<"/health">>) -> respond(<<"200 OK">>, <<"{\"status\": \"ok\"}">>);
-route(_) -> respond(<<"404 Not Found">>, <<"{\"error\": \"not found\"}">>).
+route(<<"/">>) -> respond(<<"200 OK">>, <<"{\"message\":\"Hello from BinX!\",\"version\":1}">>);
+route(<<"/health">>) -> respond(<<"200 OK">>, <<"{\"status\":\"ok\"}">>);
+route(_) -> respond(<<"404 Not Found">>, <<"{\"status\":\"not found\"}">>).
 
 respond(Status, Body) ->
     [<<"HTTP/1.1 ">>, Status, <<"\r\nContent-Type: application/json\r\nContent-Length: ">>,

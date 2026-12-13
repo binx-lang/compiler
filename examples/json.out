@@ -1,0 +1,10 @@
+{"name":"Ana","age":31,"admin":true,"score":97,"address":{"city":"Lisboa","zip":"1100-148"},"tags":["admin","dev"]}
+{"name":"Rui \"the kid\"","age":-17,"admin":false,"score":null,"address":null,"tags":[]}
+2
+["tab\there","line\nbreak","back\\slash","olá 👋"]
+null
+[[1,2],[],[-9223372036854775808]]
+true
+21
+HI!
+22

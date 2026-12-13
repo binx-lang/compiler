@@ -1,0 +1,53 @@
+# Converting values to JSON, and functions as values.
+
+import json
+
+type Address
+  city: String
+  zip: String?
+end
+
+type User
+  name: String
+  age: Int
+  admin: Bool
+  score: Int?
+  address: Address?
+  tags: List[String]
+end
+
+fn twice(f: fn(Int) -> Int, x: Int) -> Int
+  f(f(x))
+end
+
+fn add_ten(x: Int) -> Int
+  x + 10
+end
+
+fn shout(s: String) -> String
+  s.upper() + "!"
+end
+
+fn main()
+  let ana = User("Ana", 31, true, 97, Address("Lisboa", "1100-148"), ["admin", "dev"])
+  let rui = User("Rui \"the kid\"", -17, false, none, none, [])
+  print(json.encode(ana))
+  print(json.encode(rui))
+  print(json.encode([ana, rui].len()))
+  print(json.encode(["tab\there", "line\nbreak", "back\\slash", "olá 👋"]))
+  let maybe: Int? = none
+  print(json.encode(maybe))
+  print(json.encode([[1, 2], [], [-9223372036854775807 - 1]]))
+  print(json.encode(true))
+
+  # Functions are values too.
+  print(twice(add_ten, 1))
+  let f = shout
+  print(f("hi"))
+  let fs = [add_ten, add_ten]
+  var total = 0
+  for g in fs
+    total += g(1)
+  end
+  print(total)
+end

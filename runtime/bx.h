@@ -67,6 +67,10 @@ void *bx_box(int64_t v);
 void *bx_deep_copy(void *o);
 void bx_chan_free(void *o);
 void bx_panic_msg(const char *msg);
+BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1
+BxStr *bx_str_from(const char *p, int64_t n);
+void *bx_list_new(int64_t refs, int64_t n);
+void bx_list_push(BxList *l, void *item, int64_t refs);
 
 // ---------------------------------------------------------------- processes
 

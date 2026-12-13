@@ -30,9 +30,9 @@ defmodule Server do
     end
   end
 
-  defp route("/"), do: respond("200 OK", ~s({"message": "Hello from BinX!", "version": 1}))
-  defp route("/health"), do: respond("200 OK", ~s({"status": "ok"}))
-  defp route(_), do: respond("404 Not Found", ~s({"error": "not found"}))
+  defp route("/"), do: respond("200 OK", ~s({"message":"Hello from BinX!","version":1}))
+  defp route("/health"), do: respond("200 OK", ~s({"status":"ok"}))
+  defp route(_), do: respond("404 Not Found", ~s({"status":"not found"}))
 
   defp respond(status, body) do
     ["HTTP/1.1 ", status, "\r\nContent-Type: application/json\r\nContent-Length: ",

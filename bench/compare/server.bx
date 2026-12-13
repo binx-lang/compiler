@@ -1,52 +1,23 @@
-# A first JSON web server, built directly on TCP.
-#
-#   binx run examples/servers/hello_json.bx
-#   curl http://localhost:8080/
-#
-# Every connection gets its own lightweight process. Connections are kept
-# alive (HTTP/1.1 keep-alive). Milestone 5 replaces this hand-written HTTP
-# with the `http` and `json` modules.
+# The benchmark server: the same JSON as the other languages, via std http.
+import http
 
-import net
-
-fn respond(status: String, body: String) -> String
-  "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {body.len()}\r\n\r\n{body}"
+type Hello
+  message: String
+  version: Int
 end
 
-fn route(path: String) -> String
-  match path
-    "/" -> respond("200 OK", "\{\"message\": \"Hello from BinX!\", \"version\": 1\}")
-    "/health" -> respond("200 OK", "\{\"status\": \"ok\"\}")
-    _ -> respond("404 Not Found", "\{\"error\": \"not found\"\}")
-  end
+type Status
+  status: String
 end
 
-# One process per connection: serves requests until the client hangs up.
-fn handle(conn: net.Conn)
-  while true
-    match conn.read()
-      none -> break
-      some(request) ->
-        let path = request.split(" ")[1]
-        if not conn.write(route(path))
-          break
-        end
-    end
+fn route(req: http.Request) -> http.Response
+  match req.path
+    "/" -> http.json(Hello(message: "Hello from BinX!", version: 1))
+    "/health" -> http.json(Status("ok"))
+    _ -> http.json(Status("not found")).status(404)
   end
-  conn.close()
 end
 
 fn main()
-  let port = 8080
-  match net.listen(port)
-    none -> print("cannot listen on port {port}")
-    some(server) ->
-      print("Listening on http://localhost:{port}")
-      while true
-        match server.accept()
-          some(conn) -> spawn handle(conn)
-          none -> continue
-        end
-      end
-  end
+  http.serve(8080, route)
 end

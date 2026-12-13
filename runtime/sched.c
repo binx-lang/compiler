@@ -417,7 +417,9 @@ void bx_chan_close(BxChan *c) {
 // ---------------------------------------------------------------- startup
 
 int main(void) {
-    setvbuf(stdout, NULL, _IOFBF, 1 << 16);
+    // Line-buffered: each printed line appears at once, even in a log file
+    // of a long-running server.
+    setvbuf(stdout, NULL, _IOLBF, 1 << 16);
     kq = kqueue();
     if (kq < 0) bx_panic_msg("cannot create kqueue");
 

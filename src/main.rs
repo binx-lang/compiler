@@ -23,6 +23,8 @@ const RUNTIME: &[(&str, &str)] = &[
     ("bx.h", include_str!("../runtime/bx.h")),
     ("runtime.c", include_str!("../runtime/runtime.c")),
     ("sched.c", include_str!("../runtime/sched.c")),
+    ("json.c", include_str!("../runtime/json.c")),
+    ("http.c", include_str!("../runtime/http.c")),
     ("switch.s", include_str!("../runtime/switch.s")),
 ];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -45,7 +47,12 @@ fn fail(msg: impl AsRef<str>) -> ! {
 }
 
 /// Standard-library modules, built into the compiler.
-const STD: &[(&str, &str)] = &[("net", include_str!("../std/net.bx")), ("time", include_str!("../std/time.bx"))];
+const STD: &[(&str, &str)] = &[
+    ("net", include_str!("../std/net.bx")),
+    ("time", include_str!("../std/time.bx")),
+    ("json", include_str!("../std/json.bx")),
+    ("http", include_str!("../std/http.bx")),
+];
 
 fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
     eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));

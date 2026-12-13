@@ -195,7 +195,7 @@ void bx_list_push(BxList *l, void *item, int64_t refs) {
 
 // ---------------------------------------------------------------- strings
 
-static BxStr *str_alloc(int64_t len) {
+BxStr *bx_str_alloc(int64_t len) {
     BxStr *s = bx_alloc(sizeof(BxStr) + (size_t)len);
     s->h.rc = 1;
     s->h.desc = &STR_DESC;
@@ -208,7 +208,7 @@ int64_t bx_str_eq(const BxStr *a, const BxStr *b) {
 }
 
 BxStr *bx_str_concat(const BxStr *a, const BxStr *b) {
-    BxStr *s = str_alloc(a->len + b->len);
+    BxStr *s = bx_str_alloc(a->len + b->len);
     memcpy(s->data, a->data, (size_t)a->len);
     memcpy(s->data + a->len, b->data, (size_t)b->len);
     return s;
@@ -217,7 +217,7 @@ BxStr *bx_str_concat(const BxStr *a, const BxStr *b) {
 BxStr *bx_int_to_str(int64_t v) {
     char buf[24];
     int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
-    BxStr *s = str_alloc(n);
+    BxStr *s = bx_str_alloc(n);
     memcpy(s->data, buf, (size_t)n);
     return s;
 }
@@ -225,7 +225,7 @@ BxStr *bx_int_to_str(int64_t v) {
 BxStr *bx_bool_to_str(int64_t v) {
     const char *t = v ? "true" : "false";
     int64_t n = (int64_t)strlen(t);
-    BxStr *s = str_alloc(n);
+    BxStr *s = bx_str_alloc(n);
     memcpy(s->data, t, (size_t)n);
     return s;
 }
@@ -235,7 +235,7 @@ BxStr *bx_bool_to_str(int64_t v) {
 BxStr *bx_str_join(BxStr **stack, int64_t n) {
     int64_t total = 0;
     for (int64_t i = 0; i < n; i++) total += stack[(n - 1 - i) * 2]->len;
-    BxStr *s = str_alloc(total);
+    BxStr *s = bx_str_alloc(total);
     char *p = s->data;
     for (int64_t i = 0; i < n; i++) {
         BxStr *part = stack[(n - 1 - i) * 2];
@@ -246,10 +246,8 @@ BxStr *bx_str_join(BxStr **stack, int64_t n) {
     return s;
 }
 
-void bx_list_push(BxList *l, void *item, int64_t refs);
-
-static BxStr *str_from(const char *p, int64_t n) {
-    BxStr *s = str_alloc(n);
+BxStr *bx_str_from(const char *p, int64_t n) {
+    BxStr *s = bx_str_alloc(n);
     memcpy(s->data, p, (size_t)n);
     return s;
 }
@@ -284,7 +282,7 @@ BxStr *bx_str_slice(const BxStr *s, int64_t start, int64_t end) {
     if (start < 0 || end < start || end > s->len) bx_panic_msg("string slice out of range");
     if ((start < s->len && (s->data[start] & 0xC0) == 0x80) || (end < s->len && (s->data[end] & 0xC0) == 0x80))
         bx_panic_msg("string slice would cut a character in half");
-    return str_from(s->data + start, end - start);
+    return bx_str_from(s->data + start, end - start);
 }
 
 void *bx_list_new(int64_t refs, int64_t n);
@@ -293,17 +291,17 @@ void *bx_list_new(int64_t refs, int64_t n);
 void *bx_str_split(const BxStr *s, const BxStr *sep) {
     BxList *l = bx_list_new(1, 0);
     if (sep->len == 0) {
-        bx_list_push(l, str_from(s->data, s->len), 1);
+        bx_list_push(l, bx_str_from(s->data, s->len), 1);
         return l;
     }
     int64_t from = 0;
     for (;;) {
         int64_t i = str_index(s, sep, from);
         if (i < 0) break;
-        bx_list_push(l, str_from(s->data + from, i - from), 1);
+        bx_list_push(l, bx_str_from(s->data + from, i - from), 1);
         from = i + sep->len;
     }
-    bx_list_push(l, str_from(s->data + from, s->len - from), 1);
+    bx_list_push(l, bx_str_from(s->data + from, s->len - from), 1);
     return l;
 }
 
@@ -311,26 +309,26 @@ BxStr *bx_str_trim(const BxStr *s) {
     int64_t a = 0, b = s->len;
     while (a < b && isspace((unsigned char)s->data[a])) a++;
     while (b > a && isspace((unsigned char)s->data[b - 1])) b--;
-    return str_from(s->data + a, b - a);
+    return bx_str_from(s->data + a, b - a);
 }
 
 BxStr *bx_str_lower(const BxStr *s) {
-    BxStr *r = str_from(s->data, s->len);
+    BxStr *r = bx_str_from(s->data, s->len);
     for (int64_t i = 0; i < r->len; i++) r->data[i] = (char)tolower((unsigned char)r->data[i]);
     return r;
 }
 
 BxStr *bx_str_upper(const BxStr *s) {
-    BxStr *r = str_from(s->data, s->len);
+    BxStr *r = bx_str_from(s->data, s->len);
     for (int64_t i = 0; i < r->len; i++) r->data[i] = (char)toupper((unsigned char)r->data[i]);
     return r;
 }
 
 BxStr *bx_str_replace(const BxStr *s, const BxStr *from, const BxStr *to) {
-    if (from->len == 0) return str_from(s->data, s->len);
+    if (from->len == 0) return bx_str_from(s->data, s->len);
     int64_t count = 0;
     for (int64_t i = str_index(s, from, 0); i >= 0; i = str_index(s, from, i + from->len)) count++;
-    BxStr *r = str_alloc(s->len + count * (to->len - from->len));
+    BxStr *r = bx_str_alloc(s->len + count * (to->len - from->len));
     char *p = r->data;
     int64_t pos = 0;
     for (int64_t i = str_index(s, from, 0); i >= 0; i = str_index(s, from, pos)) {
@@ -416,7 +414,7 @@ int64_t bx_net_accept(int64_t fd) {
 // caller must park and retry (bx_io_wait_needed() tells which).
 void *bx_net_read(int64_t fd, int64_t max) {
     if (max <= 0) max = 1;
-    BxStr *s = str_alloc(max);
+    BxStr *s = bx_str_alloc(max);
     ssize_t n;
     do {
         n = read((int)fd, s->data, (size_t)max);

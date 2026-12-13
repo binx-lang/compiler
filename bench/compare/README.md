@@ -43,18 +43,23 @@ Docker services on the machine were paused during the run.
 | Elixir | 3.6 s | 1.42 s | 2.1 GB |
 | Rust + tokio | 1.2 s | 0.24 s | 0.5 GB |
 
-**JSON server** (5 rounds; every server answered correctly and none crashed)
+**JSON server** (5 rounds; every server answered correctly and none crashed). BinX uses
+its standard `http` module, which parses every header; the Rust, Go-raw, Erlang and
+Elixir servers only read the request path.
 
 | | req/s, 100 conns | req/s, 2,000 conns | Memory (2,000 conns) |
 |---|---|---|---|
-| BinX | 86,700 | 83,700 | 7 MB |
-| Go `net/http` | 78,300 | 80,300 | 78 MB |
-| Go, raw | 87,200 | 84,000 | 194 MB |
-| Rust + tokio | 97,500 | 90,600 | 34 MB |
-| Erlang | 84,500 | 74,800 | 155 MB |
-| Elixir | 83,800 | 75,600 | 178 MB |
+| BinX | 98,600 | 95,700 | 8 MB |
+| Go `net/http` | 96,700 | 91,600 | 77 MB |
+| Go, raw | 103,900 | 99,200 | 191 MB |
+| Rust + tokio | 118,200 | 117,600 | 34 MB |
+| Erlang | 94,700 | 86,200 | 156 MB |
+| Elixir | 92,300 | 86,600 | 168 MB |
 
-Average latency was about 1–2 ms at 100 connections and about 20–25 ms at 2,000 for all of them.
+The server figures were measured on a quieter machine than the million-process
+figures, so compare languages within one table, not across tables.
+
+Average latency was about 1 ms at 100 connections for all of them. At 2,000 connections it was about 17 ms for Rust and 19–23 ms for the rest.
 
 ### Caveats
 

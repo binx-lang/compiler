@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crate::ast::*;
 use crate::diag::{Diag, Span};
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
     Int,
     Bool,
@@ -27,6 +27,11 @@ pub enum Type {
     /// copies of a channel refer to the same channel.
     Chan(Box<Type>),
     Opt(Box<Type>),
+    /// A function value: a plain code pointer (BinX has no closures).
+    Func(Vec<Type>, Box<Type>),
+    /// Only as a parameter type: accepts any value, which the caller converts
+    /// to JSON text. Inside the function the parameter is a String.
+    Json,
 }
 
 /// Values of these types live on the heap and are reference counted.
@@ -59,7 +64,7 @@ pub fn compat(a: &Type, e: &Type) -> Option<bool> {
         {
             Some(false)
         }
-        (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit) => {
+        (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit | Type::Func(..)) => {
             compat(a, inner).map(|_| needs_box(inner))
         }
         _ => None,
@@ -74,7 +79,7 @@ fn join2(a: &Type, b: &Type) -> Option<Type> {
         return Some(a.clone());
     }
     let none = Type::Opt(Box::new(Type::Never));
-    let plain = |t: &Type| !matches!(t, Type::Opt(_) | Type::Unit | Type::Never);
+    let plain = |t: &Type| !matches!(t, Type::Opt(_) | Type::Unit | Type::Never | Type::Func(..));
     if *a == none && plain(b) {
         return Some(Type::Opt(Box::new(b.clone())));
     }
@@ -109,6 +114,8 @@ pub enum Callee {
     ChanSend,
     ChanRecv,
     ChanClose,
+    /// Calling a function stored in a variable or parameter.
+    Indirect,
 }
 
 /// Parameter/result types of built-in methods.
@@ -162,6 +169,10 @@ pub struct Checked {
     pub structs: Vec<StructInfo>,
     /// What each Call / Method expression calls.
     pub callees: Vec<Option<Callee>>,
+    /// Expressions that name a function used as a value: its symbol.
+    pub fnrefs: Vec<Option<String>>,
+    /// Arguments passed to a `Json` parameter: the type to encode.
+    pub json: Vec<Option<Type>>,
 }
 
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
@@ -189,6 +200,8 @@ struct Sig {
     ret: Type,
     sym: String,
     ext: bool,
+    /// Module that declares it: `extern fn`s are private to it.
+    module: String,
 }
 
 struct Local {
@@ -203,6 +216,8 @@ struct Checker {
     types: Vec<Type>,
     wrap: Vec<bool>,
     callees: Vec<Option<Callee>>,
+    fnrefs: Vec<Option<String>>,
+    json: Vec<Option<Type>>,
     imports: HashMap<String, Vec<String>>,
     /// Module of the code being checked.
     module: String,
@@ -222,6 +237,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         types: vec![Type::Unit; nexprs],
         wrap: vec![false; nexprs],
         callees: vec![None; nexprs],
+        fnrefs: vec![None; nexprs],
+        json: vec![None; nexprs],
         imports: prog.imports.clone(),
         module: String::new(),
         scopes: Vec::new(),
@@ -275,13 +292,13 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         if c.sigs.contains_key(&key) {
             return Err(Diag::new(format!("function `{}` is defined twice", f.name), f.name_span));
         }
-        let params = f.params.iter().map(|p| c.resolve(&p.ty)).collect::<R<Vec<_>>>()?;
+        let params = f.params.iter().map(|p| c.resolve_param(&p.ty)).collect::<R<Vec<_>>>()?;
         let ret = match &f.ret {
             Some(t) => c.resolve(t)?,
             None => Type::Unit,
         };
         let sym = symbol(&f.module, &f.name, f.is_extern);
-        c.sigs.insert(key, Sig { params, ret, sym, ext: f.is_extern });
+        c.sigs.insert(key, Sig { params, ret, sym, ext: f.is_extern, module: f.module.clone() });
     }
 
     match prog.funcs.iter().find(|f| f.module.is_empty() && f.name == "main") {
@@ -302,7 +319,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             c.check_func(f)?;
         }
     }
-    Ok(Checked { types: c.types, wrap: c.wrap, structs: c.structs, callees: c.callees })
+    Ok(Checked { types: c.types, wrap: c.wrap, structs: c.structs, callees: c.callees, fnrefs: c.fnrefs, json: c.json })
 }
 
 impl Checker {
@@ -318,6 +335,41 @@ impl Checker {
             Type::Chan(x) => format!("Channel[{}]", self.tn(x)),
             Type::Opt(x) if **x == Type::Never => "none".into(),
             Type::Opt(x) => format!("{}?", self.tn(x)),
+            Type::Func(ps, r) => {
+                let ps: Vec<String> = ps.iter().map(|p| self.tn(p)).collect();
+                match **r {
+                    Type::Unit => format!("fn({})", ps.join(", ")),
+                    _ => format!("fn({}) -> {}", ps.join(", "), self.tn(r)),
+                }
+            }
+            Type::Json => "Json".into(),
+        }
+    }
+
+    /// A parameter's type: like `resolve`, but `Json` is allowed.
+    fn resolve_param(&self, t: &TypeExpr) -> R<Type> {
+        match t {
+            TypeExpr::Named(n, _) if n == "Json" => Ok(Type::Json),
+            _ => self.resolve(t),
+        }
+    }
+
+    /// Can values of type `t` be converted to JSON? Err names the part that can't.
+    fn encodable(&self, t: &Type, seen: &mut Vec<usize>) -> Result<(), String> {
+        match t {
+            Type::Int | Type::Bool | Type::Str | Type::Never => Ok(()),
+            Type::List(x) | Type::Opt(x) => self.encodable(x, seen),
+            Type::Struct(sid) => {
+                if seen.contains(sid) {
+                    return Ok(());
+                }
+                seen.push(*sid);
+                for (_, ft) in &self.structs[*sid].fields {
+                    self.encodable(ft, seen)?;
+                }
+                Ok(())
+            }
+            other => Err(self.tn(other)),
         }
     }
 
@@ -330,7 +382,17 @@ impl Checker {
             TypeExpr::List(inner, _) => Ok(Type::List(Box::new(self.resolve(inner)?))),
             TypeExpr::Chan(inner, _) => Ok(Type::Chan(Box::new(self.resolve(inner)?))),
             TypeExpr::Opt(inner, _) => Ok(Type::Opt(Box::new(self.resolve(inner)?))),
+            TypeExpr::Fn(params, ret, _) => {
+                let ps = params.iter().map(|p| self.resolve(p)).collect::<R<Vec<_>>>()?;
+                let r = match ret {
+                    Some(r) => self.resolve(r)?,
+                    None => Type::Unit,
+                };
+                Ok(Type::Func(ps, Box::new(r)))
+            }
             TypeExpr::Named(name, span) => match name.as_str() {
+                "Json" => Err(Diag::new("`Json` can only be the type of a function parameter", *span)
+                    .help("a `Json` parameter accepts any value and receives it as JSON text (a String)")),
                 "Int" => Ok(Type::Int),
                 "Bool" => Ok(Type::Bool),
                 "String" => Ok(Type::Str),
@@ -385,6 +447,8 @@ impl Checker {
             if scope.contains_key(&p.name) {
                 return Err(Diag::new(format!("parameter `{}` is declared twice", p.name), p.span));
             }
+            // A `Json` parameter holds the JSON text of whatever was passed.
+            let ty = if ty == Type::Json { Type::Str } else { ty };
             scope.insert(p.name.clone(), Local { ty, mutable: false });
         }
         self.scopes.push(scope);
@@ -627,7 +691,13 @@ impl Checker {
             ExprKind::None => Type::Opt(Box::new(Type::Never)),
             ExprKind::Var(name) => match self.lookup(name) {
                 Some(l) => l.ty.clone(),
-                None => return Err(Diag::new(format!("`{name}` is not declared"), e.span)),
+                None => {
+                    let key = qualify(&self.module, name);
+                    if self.sigs.contains_key(&key) {
+                        return self.fn_value(e, &key, name);
+                    }
+                    return Err(Diag::new(format!("`{name}` is not declared"), e.span));
+                }
             },
             ExprKind::Interp(parts) => {
                 for p in parts {
@@ -744,6 +814,25 @@ impl Checker {
                     self.callees[e.id] = Some(Callee::ChanNew);
                     return Ok(Type::Chan(Box::new(Type::Never)));
                 }
+                // A function stored in a variable or parameter.
+                if let Some(Local { ty: Type::Func(params, ret), .. }) = self.lookup(name) {
+                    let (params, ret) = (params.clone(), (**ret).clone());
+                    no_named(args)?;
+                    if args.len() != params.len() {
+                        return Err(Diag::new(
+                            format!("`{name}` takes {} argument(s), but {} were given", params.len(), args.len()),
+                            e.span,
+                        ));
+                    }
+                    for (i, (a, p)) in args.iter().zip(&params).enumerate() {
+                        self.coerce(&a.value, p, &format!("argument {} of `{name}`", i + 1))?;
+                    }
+                    self.callees[e.id] = Some(Callee::Indirect);
+                    return Ok(ret);
+                }
+                if self.lookup(name).is_some() {
+                    return Err(Diag::new(format!("`{name}` is a value, not a function"), *name_span));
+                }
                 let key = qualify(&self.module, name);
                 self.call_key(e, &key, name, *name_span, None, args)?
             }
@@ -850,6 +939,16 @@ impl Checker {
                 }
             }
             ExprKind::Field { base, name, name_span } => {
+                // `module.function` used as a value.
+                if let ExprKind::Var(m) = &base.kind {
+                    if self.lookup(m).is_none() && self.imports_module(m) {
+                        let key = qualify(m, name);
+                        if self.sigs.contains_key(&key) {
+                            return self.fn_value(e, &key, &key);
+                        }
+                        return Err(Diag::new(format!("module `{m}` has no function `{name}`"), *name_span));
+                    }
+                }
                 let bt = self.expr(base, true)?;
                 match &bt {
                     Type::Struct(sid) => {
@@ -912,6 +1011,11 @@ impl Checker {
         let Some(sig) = self.sigs.get(key) else {
             return Err(Diag::new(format!("function `{shown}` is not defined"), name_span));
         };
+        if sig.ext && sig.module != self.module {
+            // Raw C functions stay behind their module's safe wrappers.
+            return Err(Diag::new(format!("`{shown}` is internal to the `{}` module", sig.module), name_span)
+                .help(format!("use the functions `{}` offers instead", sig.module)));
+        }
         let (params, ret) = (sig.params.clone(), sig.ret.clone());
         self.callees[e.id] = Some(Callee::Func { sym: sig.sym.clone(), ext: sig.ext, ufcs: recv.is_some() });
         let given = args.len() + recv.is_some() as usize;
@@ -935,9 +1039,36 @@ impl Checker {
             if let Some((_, s)) = &a.name {
                 return Err(Diag::new("named arguments are only used when creating a type's value", *s));
             }
+            if *p == Type::Json {
+                let t = self.expr(&a.value, true)?;
+                if let Err(bad) = self.encodable(&t, &mut Vec::new()) {
+                    let d = if t == Type::Unit {
+                        Diag::new("this produces no value to convert to JSON", a.value.span)
+                    } else {
+                        Diag::new(format!("{bad} cannot be converted to JSON"), a.value.span)
+                    };
+                    return Err(d.help("JSON works with Int, Bool, String, lists, optionals and your own types made of those"));
+                }
+                self.json[a.value.id] = Some(t);
+                continue;
+            }
             self.coerce(&a.value, p, &format!("argument {} of `{shown}`", i + 1 + skip))?;
         }
         Ok(ret)
+    }
+
+    /// A function named as a value (`http.serve(8080, route)`).
+    fn fn_value(&mut self, e: &Expr, key: &str, shown: &str) -> R<Type> {
+        let sig = &self.sigs[key];
+        if sig.ext {
+            return Err(Diag::new(format!("`{shown}` is implemented in C and cannot be used as a value"), e.span));
+        }
+        if sig.params.contains(&Type::Json) {
+            return Err(Diag::new(format!("`{shown}` takes a `Json` parameter, so it cannot be used as a value"), e.span));
+        }
+        let t = Type::Func(sig.params.clone(), Box::new(sig.ret.clone()));
+        self.fnrefs[e.id] = Some(sig.sym.clone());
+        Ok(t)
     }
 
     fn construct(&mut self, sid: usize, args: &[Arg], span: Span) -> R<Type> {

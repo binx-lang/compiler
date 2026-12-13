@@ -52,6 +52,8 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         loops: Vec::new(),
         depth: 0,
         max_depth: 0,
+        json_descs: HashMap::new(),
+        json_data: String::new(),
     };
 
     let mut text = String::new();
@@ -70,12 +72,20 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
     emit_str("Lmsg_overflow", "integer overflow");
     emit_str("Lmsg_divzero", "division by zero");
     emit_str("Lmsg_bounds", "list index out of bounds");
+    // JSON descriptors may add strings (field keys), so they go first.
+    let json_data = std::mem::take(&mut g.json_data);
     for (i, s) in g.strings.iter().enumerate() {
         emit_str(&format!("Lstr{i}"), s);
     }
+    g.json_data = json_data;
     for (i, st) in chk.structs.iter().enumerate() {
         let mask: u64 = st.fields.iter().enumerate().filter(|(_, (_, t))| is_ref(t)).map(|(k, _)| 1u64 << k).sum();
         let _ = writeln!(data, ".p2align 3\nLdesc{i}: // type {}\n    .quad 1, {}, {mask}", st.name, st.fields.len());
+    }
+    if !g.json_data.is_empty() {
+        // Descriptors hold pointers, which must live in a relocatable section.
+        data.push_str(".section __DATA,__const\n");
+        data.push_str(&g.json_data);
     }
     text + "\n" + &data
 }
@@ -114,6 +124,9 @@ struct Gen<'a> {
     /// Current / maximum number of 16-byte temporaries pushed in this function.
     depth: usize,
     max_depth: usize,
+    /// JSON shape descriptor label of each encoded type (see runtime/json.c).
+    json_descs: HashMap<Type, String>,
+    json_data: String,
 }
 
 /// Calls C function `sym` on the worker's stack (x27 keeps the process sp;
@@ -307,7 +320,7 @@ impl<'a> Gen<'a> {
     /// released afterwards.
     fn base(&mut self, e: &Expr) -> bool {
         if let ExprKind::Var(name) = &e.kind {
-            if !self.chk.wrap[e.id] {
+            if !self.chk.wrap[e.id] && self.chk.json[e.id].is_none() && self.chk.fnrefs[e.id].is_none() {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
                 return false;
@@ -627,10 +640,63 @@ impl<'a> Gen<'a> {
     /// Evaluates `e` into x0 (owned, if a reference). `want` = the value is
     /// used; only matters for `if`/`match`, whose branches otherwise discard.
     fn expr(&mut self, e: &Expr, want: bool) {
+        if let Some(sym) = &self.chk.fnrefs[e.id] {
+            // A function used as a value: its address.
+            let sym = sym.clone();
+            self.load_addr("x0", &sym);
+            return;
+        }
         self.expr_inner(e, want);
         if self.chk.wrap[e.id] {
             self.call("bx_box");
         }
+        if let Some(t) = &self.chk.json[e.id] {
+            // Passed to a `Json` parameter: convert to JSON text.
+            let t = t.clone();
+            let desc = self.json_desc(&t);
+            self.push();
+            self.load_addr("x1", &desc);
+            self.call("bx_json_encode");
+            self.drop_base(is_ref(&t));
+        }
+    }
+
+    /// The JSON shape descriptor of `t`, generated once per type:
+    ///   .quad kind [, ...]   kind 0 Int, 1 Bool, 2 String, 3 type, 4 List, 5 optional
+    ///   (reference inside), 6 optional Int/Bool (boxed), 7 always null
+    ///   type: .quad 3, nfields, then per field .quad key, field_desc, where key
+    ///   is the String `"name":` written before the field's value.
+    fn json_desc(&mut self, t: &Type) -> String {
+        if let Some(l) = self.json_descs.get(t) {
+            return l.clone();
+        }
+        let label = format!("Ljson{}", self.json_descs.len());
+        self.json_descs.insert(t.clone(), label.clone());
+        let body = match t {
+            Type::Int => ".quad 0".to_string(),
+            Type::Bool => ".quad 1".to_string(),
+            Type::Str => ".quad 2".to_string(),
+            Type::Never => ".quad 7".to_string(),
+            Type::List(x) => format!(".quad 4, {}", self.json_desc(x)),
+            Type::Opt(x) => {
+                let kind = if needs_box(x) { 6 } else { 5 };
+                format!(".quad {kind}, {}", self.json_desc(x))
+            }
+            Type::Struct(sid) => {
+                let fields = self.chk.structs[*sid].fields.clone();
+                let mut b = format!(".quad 3, {}", fields.len());
+                for (i, (name, ft)) in fields.iter().enumerate() {
+                    let key = format!("{}\"{}\":", if i == 0 { "" } else { "," }, json_escape(name));
+                    let kl = self.string_label(&key);
+                    let fl = self.json_desc(ft);
+                    let _ = write!(b, "\n    .quad {kl}, {fl}");
+                }
+                b
+            }
+            other => unreachable!("checker allows only encodable types, got {other:?}"),
+        };
+        let _ = writeln!(self.json_data, ".p2align 3\n{label}:\n    {body}");
+        label
     }
 
     fn expr_inner(&mut self, e: &Expr, want: bool) {
@@ -783,7 +849,7 @@ impl<'a> Gen<'a> {
                     self.drop_base(owned);
                 }
                 Callee::ChanClose => self.call_fn("_bx_chan_close", true, &[recv], &[]),
-                Callee::Print | Callee::ChanNew => unreachable!(),
+                Callee::Print | Callee::ChanNew | Callee::Indirect => unreachable!(),
             },
             ExprKind::Field { base, name, .. } => {
                 let (fi, fref) = self.field_index(self.ty(base), name);
@@ -866,6 +932,20 @@ impl<'a> Gen<'a> {
                 self.call_fn(&sym, ext, &all, &[]);
             }
             Callee::ChanNew => self.call("bx_chan_new"),
+            Callee::Indirect => {
+                let ExprKind::Call { name, .. } = &e.kind else { unreachable!() };
+                let n = args.len();
+                for a in args {
+                    self.expr(&a.value, true);
+                    self.push();
+                }
+                for i in (0..n).rev() {
+                    self.pop(&format!("x{i}"));
+                }
+                let slot = self.lookup(name);
+                self.slot_op("ldr", "x16", slot);
+                self.emit("blr x16");
+            }
             other => unreachable!("call resolved to {other:?}"),
         }
     }
@@ -1132,5 +1212,22 @@ fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
         TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Bool"),
         TypeExpr::List(..) | TypeExpr::Chan(..) | TypeExpr::Opt(..) => true,
+        TypeExpr::Fn(..) => false,
     }
+}
+
+/// Escapes a field name for use inside a JSON string.
+fn json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }

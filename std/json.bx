@@ -1,0 +1,23 @@
+# json: converting values to JSON text.
+#
+#   import json
+#
+#   type User
+#     name: String
+#     age: Int
+#     email: String?
+#   end
+#
+#   print(json.encode(User("Ana", 31, none)))
+#   # {"name":"Ana","age":31,"email":null}
+#
+# Works with Int, Bool, String, lists, optionals (none becomes null) and your
+# own types made of those. The compiler generates the encoding for each type
+# when it compiles your program, so nothing is looked up at run time.
+#
+# Your own functions can take any value as JSON too: a parameter of type
+# `Json` accepts any of these values and receives its JSON text as a String.
+
+fn encode(value: Json) -> String
+  value
+end
