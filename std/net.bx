@@ -9,12 +9,17 @@
 #   end
 #
 # Every operation that can fail returns an optional, so failures can't be ignored.
+#
+# Operations look blocking, but only the calling process waits: while it does,
+# its thread runs other processes. Spawn one process per connection.
 
 extern fn bx_net_listen(port: Int) -> Int
 extern fn bx_net_accept(fd: Int) -> Int
 extern fn bx_net_read(fd: Int, max: Int) -> String?
-extern fn bx_net_write(fd: Int, data: String) -> Bool
+extern fn bx_net_write(fd: Int, data: String, from: Int) -> Int
 extern fn bx_net_close(fd: Int)
+extern fn bx_io_wait_needed() -> Bool
+extern fn bx_park()
 
 # A socket waiting for connections.
 type Listener
@@ -40,23 +45,45 @@ end
 
 # Waits for the next client. none if accepting failed.
 fn accept(l: Listener) -> Conn?
-  let fd = bx_net_accept(l.fd)
-  if fd < 0
-    none
-  else
-    Conn(fd)
+  while true
+    let fd = bx_net_accept(l.fd)
+    if fd >= 0
+      return Conn(fd)
+    end
+    if fd == -1
+      return none
+    end
+    bx_park()
   end
+  none
 end
 
 # Reads what the client has sent, up to 64 KB. none when the client has
 # closed the connection, or on error.
 fn read(c: Conn) -> String?
-  bx_net_read(c.fd, 65536)
+  while true
+    let data = bx_net_read(c.fd, 65536)
+    if not bx_io_wait_needed()
+      return data
+    end
+    bx_park()
+  end
+  none
 end
 
 # Sends all of `data`. false if the connection is broken.
 fn write(c: Conn, data: String) -> Bool
-  bx_net_write(c.fd, data)
+  var done = 0
+  while done < data.len()
+    done = bx_net_write(c.fd, data, done)
+    if done < 0
+      return false
+    end
+    if bx_io_wait_needed()
+      bx_park()
+    end
+  end
+  true
 end
 
 fn close(c: Conn)

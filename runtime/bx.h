@@ -1,0 +1,122 @@
+// BinX runtime: shared definitions.
+#ifndef BX_H
+#define BX_H
+
+#include <os/lock.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// ---------------------------------------------------------------- heap values
+//
+// Every heap value starts with a header { rc, desc }:
+//   rc > 0   reference count (only ever touched by the one process that owns it)
+//   rc == -1 immortal (string literals in the binary)
+//   rc == -2 shared between processes (channels): count kept atomically elsewhere
+//
+// Layouts (offsets in bytes):
+//   String  { rc, desc, len @16, bytes @24 }
+//   List    { rc, desc, len @16, cap @24, items @32 }
+//   Struct  { rc, desc, fields @16 ... }
+//   Box     { rc, desc, value @16 }          (an Int? or Bool? that is present)
+
+enum { K_STR = 0, K_STRUCT = 1, K_LIST = 2, K_BOX = 3, K_CHAN = 4 };
+
+#define RC_IMMORTAL (-1)
+#define RC_SHARED (-2)
+
+typedef struct {
+    int64_t kind;
+    int64_t nfields;  // structs: number of fields
+    uint64_t refmask; // structs: bit i = field i is a reference; lists: 1 = items are references
+} BxDesc;
+
+typedef struct {
+    int64_t rc;
+    const BxDesc *desc;
+} BxHdr;
+
+typedef struct {
+    BxHdr h;
+    int64_t len;
+    char data[];
+} BxStr;
+
+typedef struct {
+    BxHdr h;
+    int64_t len;
+    int64_t cap;
+    void **items;
+} BxList;
+
+typedef struct {
+    BxHdr h;
+    void *f[];
+} BxStruct;
+
+typedef struct {
+    BxHdr h;
+    int64_t v;
+} BxBox;
+
+void *bx_alloc(size_t size);
+void *bx_retain(void *o);
+void bx_release(void *o);
+void *bx_box(int64_t v);
+void *bx_deep_copy(void *o);
+void bx_chan_free(void *o);
+void bx_panic_msg(const char *msg);
+
+// ---------------------------------------------------------------- processes
+
+// Saved registers of a suspended process or scheduler. Offsets are used by switch.s.
+typedef struct {
+    uint64_t x[10]; // x19..x28   @0
+    uint64_t fp;    // x29        @80
+    uint64_t lr;    // x30        @88
+    uint64_t sp;    //            @96
+    uint64_t d[8];  // d8..d15    @104
+} BxCtx;
+
+enum { ST_RUNNING = 0, ST_WAITING = 1, ST_NOTIFIED = 2 };
+
+typedef struct BxProc {
+    BxCtx ctx;
+    _Atomic int state;
+    int is_main;
+    int ret_ref;  // the function's result is a reference to release on exit
+    int io_wait;  // the last runtime call asked this process to wait (I/O, timer, channel)
+    char *stack_lo, *stack_hi;
+    void *fn;
+    int64_t args[8];
+    struct BxProc *next;
+} BxProc;
+
+// One per OS thread running processes. Compiled code keeps a pointer to the
+// current worker in x28 and reads the first fields at fixed offsets.
+typedef struct BxWorker {
+    int64_t limit;       // @0   lowest allowed sp of the running process
+    int64_t reds;        // @8   calls/loop iterations left before yielding
+    int64_t sys_sp;      // @16  stack for C calls made by the running process
+    int64_t action;      // @24  why the process switched back (park/yield/finish)
+    BxProc *current;     // @32
+    int64_t scratch[12]; // @40  used by bx_morestack and bx_proc_finish
+    BxCtx sched;         // @136 the scheduler loop's registers
+    os_unfair_lock lock;
+    BxProc *head, *tail; // run queue
+    int id;
+} BxWorker;
+
+_Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");
+_Static_assert(offsetof(BxWorker, scratch) == 40, "switch.s offsets");
+_Static_assert(offsetof(BxWorker, sched) == 136, "switch.s offsets");
+_Static_assert(offsetof(BxProc, ctx) == 0, "switch.s offsets");
+
+extern _Thread_local BxWorker *bx_tls_worker;
+BxProc *bx_current(void);
+void bx_wake(BxProc *p);
+void bx_io_register(int fd, int16_t filter);
+void bx_timer_register(int64_t ms);
+
+#endif

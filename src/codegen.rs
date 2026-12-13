@@ -13,6 +13,13 @@
 //! release their old value when overwritten and all are released when the
 //! function exits.
 //!
+//! Processes: code runs on small, growable process stacks, with x28 pointing
+//! at the current worker (see runtime/bx.h). Each function checks in its
+//! prologue that its frame fits (else bx_morestack moves the stack), and
+//! counts down the worker's reductions at entry and loop back-edges, yielding
+//! at zero so no process can hog a thread. Calls into C switch to the
+//! worker's own stack first (`ccall`), so C never runs on a 2 KB stack.
+//!
 //! Frame layout (x29 = frame base):
 //!   [x29 + 0]  saved x29     [x29 + 8]  saved x30 (return address)
 //!   [x29 + 16 + 8*k]  local slot k
@@ -43,6 +50,8 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         ret_label: String::new(),
         traps: Vec::new(),
         loops: Vec::new(),
+        depth: 0,
+        max_depth: 0,
     };
 
     let mut text = String::new();
@@ -102,6 +111,15 @@ struct Gen<'a> {
     traps: Vec<(String, Trap, String)>,
     /// (continue label, break label) of enclosing loops.
     loops: Vec<(String, String)>,
+    /// Current / maximum number of 16-byte temporaries pushed in this function.
+    depth: usize,
+    max_depth: usize,
+}
+
+/// Calls C function `sym` on the worker's stack (x27 keeps the process sp;
+/// C preserves x27 and x28).
+fn ccall_text(sym: &str) -> String {
+    format!("    mov x27, sp\n    ldr x16, [x28, #16]\n    mov sp, x16\n    bl {sym}\n    mov sp, x27\n")
 }
 
 impl<'a> Gen<'a> {
@@ -134,16 +152,20 @@ impl<'a> Gen<'a> {
 
     fn push(&mut self) {
         self.emit("str x0, [sp, #-16]!");
+        self.depth += 1;
+        self.max_depth = self.max_depth.max(self.depth);
     }
 
     fn pop(&mut self, reg: &str) {
         self.emit(format!("ldr {reg}, [sp], #16"));
+        self.depth -= 1;
     }
 
     fn sp_add(&mut self, bytes: usize) {
         if bytes == 0 {
             return;
         }
+        self.depth -= bytes / 16;
         if bytes <= 4095 {
             self.emit(format!("add sp, sp, #{bytes}"));
         } else {
@@ -152,8 +174,20 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Calls a C runtime function (on the worker's stack).
     fn call(&mut self, f: &str) {
-        self.emit(format!("bl _{f}"));
+        self.body.push_str(&ccall_text(&format!("_{f}")));
+    }
+
+    /// Counts down the reductions; yields to other processes at zero.
+    fn reductions(&mut self) {
+        let l = self.label("nr");
+        self.emit("ldr x9, [x28, #8]");
+        self.emit("subs x9, x9, #1");
+        self.emit("str x9, [x28, #8]");
+        self.emit(format!("b.gt {l}"));
+        self.emit("bl _bx_yield");
+        self.place(&l);
     }
 
     /// Load any 64-bit constant into `reg`.
@@ -305,6 +339,8 @@ impl<'a> Gen<'a> {
         self.slots.clear();
         self.traps.clear();
         self.loops.clear();
+        self.depth = 0;
+        self.max_depth = 0;
         self.ret_label = self.label("ret");
 
         let param_types: Vec<bool> = f.params.iter().map(|p| param_is_ref(&p.ty)).collect();
@@ -312,6 +348,7 @@ impl<'a> Gen<'a> {
             let slot = self.declare(&p.name, param_types[i]);
             self.slot_op("str", &format!("x{i}"), slot);
         }
+        self.reductions();
         let want = f.ret.is_some();
         self.block(&f.body, want);
 
@@ -319,10 +356,22 @@ impl<'a> Gen<'a> {
         let sym = symbol(&f.module, &f.name, false);
         let mut out = String::new();
         let _ = writeln!(out, "\n// fn {}", f.name);
-        if sym == "_main" {
+        if sym == "_bx_main" {
             let _ = writeln!(out, ".globl {sym}");
         }
         let _ = writeln!(out, ".p2align 2\n{sym}:");
+        // Stack check: frame + temporaries (+ the exit sequence's one push).
+        let need = frame + 16 * (self.max_depth + 2);
+        let ok = self.label("stk");
+        out.push_str("    ldr x9, [x28]\n");
+        if need <= 4095 {
+            let _ = writeln!(out, "    sub x10, sp, #{need}");
+        } else {
+            let _ = writeln!(out, "    mov x10, #{}\n    movk x10, #{}, lsl #16\n    sub x10, sp, x10", need & 0xffff, need >> 16);
+        }
+        let _ = writeln!(out, "    cmp x10, x9\n    b.hs {ok}");
+        let _ = writeln!(out, "    mov x9, #{}\n    movk x9, #{}, lsl #16", need & 0xffff, need >> 16);
+        let _ = writeln!(out, "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n{ok}:");
         if frame <= 4095 {
             let _ = writeln!(out, "    sub sp, sp, #{frame}");
         } else {
@@ -341,12 +390,10 @@ impl<'a> Gen<'a> {
         if !refs.is_empty() {
             out.push_str("    str x0, [sp, #-16]!\n");
             for k in refs {
-                let _ = writeln!(out, "    ldr x0, [x29, #{}]\n    bl _bx_release", 16 + 8 * k);
+                let _ = writeln!(out, "    ldr x0, [x29, #{}]", 16 + 8 * k);
+                out.push_str(&ccall_text("_bx_release"));
             }
             out.push_str("    ldr x0, [sp], #16\n");
-        }
-        if sym == "_main" {
-            out.push_str("    mov x0, #0\n");
         }
         out.push_str("    mov sp, x29\n    ldp x29, x30, [sp]\n");
         if frame <= 4095 {
@@ -363,8 +410,9 @@ impl<'a> Gen<'a> {
             };
             let _ = writeln!(
                 out,
-                "{label}:\n    adrp x0, {msg}@PAGE\n    add x0, x0, {msg}@PAGEOFF\n    adrp x1, {loc}@PAGE\n    add x1, x1, {loc}@PAGEOFF\n    bl _bx_panic"
+                "{label}:\n    adrp x0, {msg}@PAGE\n    add x0, x0, {msg}@PAGEOFF\n    adrp x1, {loc}@PAGE\n    add x1, x1, {loc}@PAGEOFF"
             );
+            out.push_str(&ccall_text("_bx_panic"));
         }
         out
     }
@@ -409,9 +457,11 @@ impl<'a> Gen<'a> {
                 self.loops.push((top.clone(), done.clone()));
                 self.block(body, false);
                 self.loops.pop();
+                self.reductions();
                 self.emit(format!("b {top}"));
                 self.place(&done);
             }
+            StmtKind::Spawn(call) => self.spawn(call),
             StmtKind::For { var, iter, body, .. } => self.for_loop(var, iter, body),
             StmtKind::Break => {
                 let l = self.loops.last().expect("checked").1.clone();
@@ -468,8 +518,39 @@ impl<'a> Gen<'a> {
                 self.load_slot(i);
                 self.emit("add x0, x0, #1");
                 self.store_slot(i);
+                self.reductions();
                 self.emit(format!("b {top}"));
                 self.place(&done);
+            }
+            ForIter::List(list) if matches!(self.ty(list), Type::Chan(_)) => {
+                let Type::Chan(item) = self.ty(list) else { unreachable!() };
+                let item_ref = is_ref(item);
+                self.expr(list, true);
+                let ch = self.new_slot(true);
+                self.store_slot(ch);
+                let x = self.declare(var, item_ref);
+                self.place(&top);
+                self.load_slot(ch);
+                self.emit("mov x1, #0");
+                self.call("bx_chan_recv");
+                let got = self.label("got");
+                self.emit("cmp x0, #1");
+                self.emit(format!("b.ne {got}"));
+                self.emit("bl _bx_park");
+                self.emit(format!("b {top}"));
+                self.place(&got);
+                self.emit("cmp x0, #2");
+                self.emit(format!("b.eq {done}"));
+                self.emit("mov x0, x1");
+                self.store_slot(x);
+                self.loops.push((cont.clone(), done.clone()));
+                self.block(body, false);
+                self.loops.pop();
+                self.place(&cont);
+                self.reductions();
+                self.emit(format!("b {top}"));
+                self.place(&done);
+                self.clear_slot(ch);
             }
             ForIter::List(list) => {
                 let Type::List(item) = self.ty(list) else { unreachable!("checked") };
@@ -499,6 +580,7 @@ impl<'a> Gen<'a> {
                 self.load_slot(idx);
                 self.emit("add x0, x0, #1");
                 self.slot_op("str", "x0", idx);
+                self.reductions();
                 self.emit(format!("b {top}"));
                 self.place(&done);
                 self.clear_slot(l);
@@ -665,7 +747,7 @@ impl<'a> Gen<'a> {
                 Callee::StrMethod(i) => {
                     let mut all: Vec<&Expr> = vec![recv];
                     all.extend(args.iter().map(|a| &a.value));
-                    self.call_fn(&format!("_{}", STR_METHODS[i].sym), true, &all);
+                    self.call_fn(&format!("_{}", STR_METHODS[i].sym), true, &all, &[]);
                 }
                 Callee::Ctor(sid) => self.construct(sid, args),
                 Callee::Func { sym, ext, ufcs } => {
@@ -674,9 +756,34 @@ impl<'a> Gen<'a> {
                         all.push(recv);
                     }
                     all.extend(args.iter().map(|a| &a.value));
-                    self.call_fn(&sym, ext, &all);
+                    self.call_fn(&sym, ext, &all, &[]);
                 }
-                Callee::Print => unreachable!(),
+                Callee::ChanSend => {
+                    let Type::Chan(item) = self.ty(recv) else { unreachable!() };
+                    let refs = is_ref(item) as i64;
+                    self.call_fn("_bx_chan_send", true, &[recv, &args[0].value], &[refs]);
+                }
+                Callee::ChanRecv => {
+                    let Type::Chan(item) = self.ty(recv) else { unreachable!() };
+                    let boxed = needs_box(item);
+                    let owned = self.base(recv);
+                    self.push();
+                    let top = self.label("recv");
+                    let got = self.label("got");
+                    self.place(&top);
+                    self.emit("ldr x0, [sp]");
+                    self.emit(format!("mov x1, #{}", boxed as u8));
+                    self.call("bx_chan_recv");
+                    self.emit("cmp x0, #1");
+                    self.emit(format!("b.ne {got}"));
+                    self.emit("bl _bx_park");
+                    self.emit(format!("b {top}"));
+                    self.place(&got);
+                    self.emit("mov x0, x1");
+                    self.drop_base(owned);
+                }
+                Callee::ChanClose => self.call_fn("_bx_chan_close", true, &[recv], &[]),
+                Callee::Print | Callee::ChanNew => unreachable!(),
             },
             ExprKind::Field { base, name, .. } => {
                 let (fi, fref) = self.field_index(self.ty(base), name);
@@ -756,16 +863,22 @@ impl<'a> Gen<'a> {
             Callee::Ctor(sid) => self.construct(sid, args),
             Callee::Func { sym, ext, .. } => {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
-                self.call_fn(&sym, ext, &all);
+                self.call_fn(&sym, ext, &all, &[]);
             }
+            Callee::ChanNew => self.call("bx_chan_new"),
             other => unreachable!("call resolved to {other:?}"),
         }
     }
 
     /// Calls a function. BinX functions take ownership of their arguments;
     /// C functions (`ext`) only borrow them, so the caller releases afterwards.
-    fn call_fn(&mut self, sym: &str, ext: bool, args: &[&Expr]) {
+    fn call_fn(&mut self, sym: &str, ext: bool, args: &[&Expr], extra: &[i64]) {
         let n = args.len();
+        if sym == "_bx_park" {
+            // Switches processes: must run on the process stack.
+            self.emit("bl _bx_park");
+            return;
+        }
         if !ext {
             for a in args {
                 self.expr(a, true);
@@ -786,7 +899,10 @@ impl<'a> Gen<'a> {
         for i in 0..n {
             self.emit(format!("ldr x{i}, [sp, #{}]", 16 * (n - 1 - i)));
         }
-        self.emit(format!("bl {sym}"));
+        for (k, v) in extra.iter().enumerate() {
+            self.load_imm(&format!("x{}", n + k), *v);
+        }
+        self.body.push_str(&ccall_text(sym));
         if owned.iter().any(|o| *o) {
             self.push();
             for (i, o) in owned.iter().enumerate() {
@@ -798,6 +914,38 @@ impl<'a> Gen<'a> {
             self.pop("x0");
         }
         self.sp_add(16 * n);
+    }
+
+    /// `spawn f(args)`: the runtime deep-copies the arguments for the new process.
+    fn spawn(&mut self, call: &Expr) {
+        let Some(Callee::Func { sym, ufcs, .. }) = self.chk.callees[call.id].clone() else { unreachable!() };
+        let mut args: Vec<&Expr> = Vec::new();
+        match &call.kind {
+            ExprKind::Call { args: a, .. } => args.extend(a.iter().map(|a| &a.value)),
+            ExprKind::Method { recv, args: a, .. } => {
+                if ufcs {
+                    args.push(recv);
+                }
+                args.extend(a.iter().map(|a| &a.value));
+            }
+            _ => unreachable!(),
+        }
+        let mut mask: i64 = 0;
+        for (i, a) in args.iter().enumerate() {
+            self.expr(a, true);
+            self.push();
+            if self.val_ref(a) {
+                mask |= 1 << i;
+            }
+        }
+        let ret_ref = is_ref(self.ty(call)) as u8;
+        self.load_addr("x0", &sym);
+        self.load_imm("x1", args.len() as i64);
+        self.load_imm("x2", mask);
+        self.emit("mov x3, sp");
+        self.emit(format!("mov x4, #{ret_ref}"));
+        self.call("bx_spawn");
+        self.sp_add(16 * args.len());
     }
 
     /// Creates a value of a `type`: evaluates the fields in source order, then fills them in.
@@ -983,6 +1131,6 @@ impl<'a> Gen<'a> {
 fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
         TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Bool"),
-        TypeExpr::List(..) | TypeExpr::Opt(..) => true,
+        TypeExpr::List(..) | TypeExpr::Chan(..) | TypeExpr::Opt(..) => true,
     }
 }

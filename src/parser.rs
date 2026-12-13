@@ -174,11 +174,14 @@ impl Parser {
             let inner = self.type_expr()?;
             self.expect(Tok::RBracket, "to close the type argument")?;
             let span = span.to(self.prev_span());
-            if name != "List" {
-                return Err(Diag::new(format!("`{name}` does not take a type argument"), span)
-                    .help("only `List[T]` takes one, e.g. `List[Int]`"));
+            match name.as_str() {
+                "List" => TypeExpr::List(Box::new(inner), span),
+                "Channel" => TypeExpr::Chan(Box::new(inner), span),
+                _ => {
+                    return Err(Diag::new(format!("`{name}` does not take a type argument"), span)
+                        .help("only `List[T]` and `Channel[T]` take one, e.g. `List[Int]`"))
+                }
             }
-            TypeExpr::List(Box::new(inner), span)
         } else {
             TypeExpr::Named(name, span)
         };
@@ -299,6 +302,15 @@ impl Parser {
             Tok::Break => {
                 self.advance();
                 StmtKind::Break
+            }
+            Tok::Spawn => {
+                self.advance();
+                let call = self.expr()?;
+                if !matches!(call.kind, ExprKind::Call { .. } | ExprKind::Method { .. }) {
+                    return Err(Diag::new("`spawn` needs a function call", call.span)
+                        .help("e.g. `spawn worker(jobs)`"));
+                }
+                StmtKind::Spawn(call)
             }
             Tok::Continue => {
                 self.advance();

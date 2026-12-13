@@ -1,75 +1,29 @@
 // BinX runtime: memory management (reference counting with copy-on-write),
-// strings, lists, printing and runtime errors. Linked into every BinX program.
-//
-// Every heap value starts with a header { rc, desc }:
-//   rc   reference count; negative = immortal (string literals in the binary)
-//   desc describes the value's layout so it can be copied and freed
-//
-// Layouts (offsets in bytes):
-//   String  { rc, desc, len @16, bytes @24 }
-//   List    { rc, desc, len @16, cap @24, items @32 }
-//   Struct  { rc, desc, fields @16 ... }
-//   Box     { rc, desc, value @16 }          (an Int? or Bool? that is present)
-//
-// Programs are single-threaded for now; when processes arrive each will own
-// its heap, so these counts never need atomic operations.
+// strings, lists, networking, printing and runtime errors.
+// Layouts and the meaning of the header are described in bx.h.
+
+#include "bx.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <signal.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/event.h>
 #include <sys/socket.h>
 #include <unistd.h>
-
-enum { K_STR = 0, K_STRUCT = 1, K_LIST = 2, K_BOX = 3 };
-
-typedef struct {
-    int64_t kind;
-    int64_t nfields;  // structs: number of fields
-    uint64_t refmask; // structs: bit i set = field i is a reference; lists: 1 = items are references
-} BxDesc;
-
-typedef struct {
-    int64_t rc;
-    const BxDesc *desc;
-} BxHdr;
-
-typedef struct {
-    BxHdr h;
-    int64_t len;
-    char data[];
-} BxStr;
-
-typedef struct {
-    BxHdr h;
-    int64_t len;
-    int64_t cap;
-    void **items;
-} BxList;
-
-typedef struct {
-    BxHdr h;
-    void *f[];
-} BxStruct;
-
-typedef struct {
-    BxHdr h;
-    int64_t v;
-} BxBox;
 
 static const BxDesc STR_DESC = {K_STR, 0, 0};
 static const BxDesc BOX_DESC = {K_BOX, 0, 0};
 static const BxDesc LIST_VAL_DESC = {K_LIST, 0, 0};
 static const BxDesc LIST_REF_DESC = {K_LIST, 0, 1};
 
-void bx_panic_msg(const char *msg);
-
-static void *bx_alloc(size_t size) {
+void *bx_alloc(size_t size) {
     void *p = malloc(size);
     if (!p) bx_panic_msg("out of memory");
     return p;
@@ -77,9 +31,16 @@ static void *bx_alloc(size_t size) {
 
 // ---------------------------------------------------------------- refcounts
 
+typedef struct {
+    BxHdr h;
+    _Atomic int64_t refs; // channels: shared count (see sched.c)
+} BxShared;
+
 void *bx_retain(void *o) {
     BxHdr *h = o;
-    if (h && h->rc > 0) h->rc++;
+    if (!h) return o;
+    if (h->rc > 0) h->rc++;
+    else if (h->rc == RC_SHARED) atomic_fetch_add(&((BxShared *)h)->refs, 1);
     return o;
 }
 
@@ -87,7 +48,52 @@ static void bx_drop(BxHdr *h);
 
 void bx_release(void *o) {
     BxHdr *h = o;
-    if (h && h->rc > 0 && --h->rc == 0) bx_drop(h);
+    if (!h) return;
+    if (h->rc > 0) {
+        if (--h->rc == 0) bx_drop(h);
+    } else if (h->rc == RC_SHARED) {
+        if (atomic_fetch_sub(&((BxShared *)h)->refs, 1) == 1) bx_chan_free(h);
+    }
+}
+
+// A copy of `o` sharing nothing with it, for another process (spawn, send).
+// Literals are immutable and channels are shared on purpose: both are reused.
+void *bx_deep_copy(void *o) {
+    BxHdr *h = o;
+    if (!h) return o;
+    if (h->rc < 0) return bx_retain(o);
+    switch (h->desc->kind) {
+    case K_STR: {
+        BxStr *s = o;
+        BxStr *c = bx_alloc(sizeof(BxStr) + (size_t)s->len);
+        memcpy(c, s, sizeof(BxStr) + (size_t)s->len);
+        c->h.rc = 1;
+        return c;
+    }
+    case K_BOX:
+        return bx_box(((BxBox *)o)->v);
+    case K_STRUCT: {
+        int64_t n = h->desc->nfields;
+        BxStruct *s = o;
+        BxStruct *c = bx_alloc(sizeof(BxHdr) + 8 * (size_t)n);
+        c->h.rc = 1;
+        c->h.desc = h->desc;
+        for (int64_t i = 0; i < n; i++) c->f[i] = (h->desc->refmask >> i & 1) ? bx_deep_copy(s->f[i]) : s->f[i];
+        return c;
+    }
+    case K_LIST: {
+        BxList *l = o;
+        BxList *c = bx_alloc(sizeof(BxList));
+        c->h.rc = 1;
+        c->h.desc = h->desc;
+        c->len = l->len;
+        c->cap = l->len < 4 ? 4 : l->len;
+        c->items = bx_alloc(8 * (size_t)c->cap);
+        for (int64_t i = 0; i < l->len; i++) c->items[i] = h->desc->refmask ? bx_deep_copy(l->items[i]) : l->items[i];
+        return c;
+    }
+    }
+    return o;
 }
 
 static void bx_drop(BxHdr *h) {
@@ -358,8 +364,12 @@ void *bx_str_to_int(const BxStr *s) {
 }
 
 // ---------------------------------------------------------------- networking
-// Blocking for now. With lightweight processes (milestone 4) these park the
-// calling process instead of blocking the thread.
+// Sockets are non-blocking. When an operation would block, the function
+// registers the current process with the poller and reports it through
+// bx_io_wait_needed(); the std library then parks and retries. The thread
+// meanwhile runs other processes.
+
+static void set_nonblocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
 
 int64_t bx_net_listen(int64_t port) {
     if (port < 0 || port > 65535) return -1;
@@ -374,26 +384,36 @@ int64_t bx_net_listen(int64_t port) {
     addr.sin6_family = AF_INET6;
     addr.sin6_addr = in6addr_any;
     addr.sin6_port = htons((uint16_t)port);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(fd, 1024) < 0) {
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(fd, 4096) < 0) {
         close(fd);
         return -1;
     }
+    set_nonblocking(fd);
     return fd;
 }
 
+// A connected socket, -1 on error, or -2 if the caller must park and retry.
 int64_t bx_net_accept(int64_t fd) {
     for (;;) {
         int c = accept((int)fd, NULL, NULL);
         if (c >= 0) {
             int on = 1;
             setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+            setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+            set_nonblocking(c);
             return c;
         }
-        if (errno != EINTR) return -1;
+        if (errno == EINTR || errno == ECONNABORTED) continue;
+        if (errno == EAGAIN) {
+            bx_io_register((int)fd, EVFILT_READ);
+            return -2;
+        }
+        return -1;
     }
 }
 
-// Up to `max` bytes as a String?; none on end of stream or error.
+// Up to `max` bytes as a String?; none on end of stream, error, or when the
+// caller must park and retry (bx_io_wait_needed() tells which).
 void *bx_net_read(int64_t fd, int64_t max) {
     if (max <= 0) max = 1;
     BxStr *s = str_alloc(max);
@@ -403,6 +423,7 @@ void *bx_net_read(int64_t fd, int64_t max) {
     } while (n < 0 && errno == EINTR);
     if (n <= 0) {
         free(s);
+        if (n < 0 && errno == EAGAIN) bx_io_register((int)fd, EVFILT_READ);
         return NULL;
     }
     s->len = n;
@@ -413,17 +434,23 @@ void *bx_net_read(int64_t fd, int64_t max) {
     return s;
 }
 
-int64_t bx_net_write(int64_t fd, const BxStr *data) {
-    int64_t done = 0;
+// Writes `data` from byte `from` on. Returns how far it got (the caller parks
+// and retries when bx_io_wait_needed()), or -1 if the connection is broken.
+int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
+    int64_t done = from;
     while (done < data->len) {
         ssize_t n = write((int)fd, data->data + done, (size_t)(data->len - done));
         if (n < 0) {
             if (errno == EINTR) continue;
-            return 0;
+            if (errno == EAGAIN) {
+                bx_io_register((int)fd, EVFILT_WRITE);
+                return done;
+            }
+            return -1;
         }
         done += n;
     }
-    return 1;
+    return done;
 }
 
 void bx_net_close(int64_t fd) { close((int)fd); }

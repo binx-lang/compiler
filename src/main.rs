@@ -18,7 +18,13 @@ use std::process::{exit, Command};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
-const RUNTIME_C: &str = include_str!("../runtime/runtime.c");
+/// The runtime, built into the compiler and linked into every program.
+const RUNTIME: &[(&str, &str)] = &[
+    ("bx.h", include_str!("../runtime/bx.h")),
+    ("runtime.c", include_str!("../runtime/runtime.c")),
+    ("sched.c", include_str!("../runtime/sched.c")),
+    ("switch.s", include_str!("../runtime/switch.s")),
+];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage() -> ! {
@@ -39,7 +45,7 @@ fn fail(msg: impl AsRef<str>) -> ! {
 }
 
 /// Standard-library modules, built into the compiler.
-const STD: &[(&str, &str)] = &[("net", include_str!("../std/net.bx"))];
+const STD: &[(&str, &str)] = &[("net", include_str!("../std/net.bx")), ("time", include_str!("../std/time.bx"))];
 
 fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
     eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));
@@ -104,14 +110,17 @@ fn temp_dir() -> PathBuf {
 fn link(asm: &str, out: &Path) {
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
-    let rt_path = dir.join("runtime.c");
     fs::write(&asm_path, asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
-    fs::write(&rt_path, RUNTIME_C).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
-    let status = Command::new("cc")
-        .args(["-O2", "-Wl,-dead_strip", "-o"])
-        .arg(out)
-        .arg(&asm_path)
-        .arg(&rt_path)
+    let mut cmd = Command::new("cc");
+    cmd.args(["-O2", "-Wl,-dead_strip", "-o"]).arg(out).arg(&asm_path);
+    for (name, text) in RUNTIME {
+        let p = dir.join(name);
+        fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
+        if !name.ends_with(".h") {
+            cmd.arg(&p);
+        }
+    }
+    let status = cmd
         .status()
         .unwrap_or_else(|e| fail(format!("cannot run the system linker `cc`: {e}")));
     let _ = fs::remove_dir_all(&dir);

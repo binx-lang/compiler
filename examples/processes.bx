@@ -1,0 +1,74 @@
+# Lightweight processes and channels.
+
+type Job
+  id: Int
+  text: String
+end
+
+type Result
+  id: Int
+  words: Int
+  by: Int
+end
+
+fn count_words(text: String) -> Int
+  var n = 0
+  for w in text.split(" ")
+    if w.len() > 0
+      n += 1
+    end
+  end
+  n
+end
+
+# A worker takes jobs until the channel is closed.
+fn worker(id: Int, jobs: Channel[Job], results: Channel[Result])
+  for job in jobs
+    results.send(Result(id: job.id, words: count_words(job.text), by: id))
+  end
+end
+
+# Recursion this deep needs a much bigger stack than the 2 KB a process
+# starts with: the stack grows automatically.
+fn depth(n: Int) -> Int
+  if n == 0
+    0
+  else
+    1 + depth(n - 1)
+  end
+end
+
+fn deep(out: Channel[Int])
+  out.send(depth(100_000))
+end
+
+fn main()
+  let jobs: Channel[Job] = channel()
+  let results: Channel[Result] = channel()
+
+  for w in 0..4
+    spawn worker(w, jobs, results)
+  end
+
+  let texts = ["the quick brown fox", "jumps over", "the lazy dog", "hello", "a b c d e f"]
+  var id = 0
+  for t in texts
+    jobs.send(Job(id, t))
+    id += 1
+  end
+  jobs.close()
+
+  var total = 0
+  for i in 0..texts.len()
+    match results.receive()
+      some(r) -> total += r.words
+      none -> print("results closed early")
+    end
+  end
+  print("total words: {total}")
+
+  let out: Channel[Int] = channel()
+  spawn deep(out)
+  print("recursion depth reached: {out.receive() ?? -1}")
+  print("in main too: {depth(200_000)}")
+end

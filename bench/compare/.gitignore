@@ -1,0 +1,3 @@
+bin/
+rust/target/
+erl_crash.dump

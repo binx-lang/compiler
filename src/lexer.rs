@@ -37,6 +37,7 @@ pub enum Tok {
     None,
     Break,
     Continue,
+    Spawn,
     // punctuation
     LParen,
     RParen,
@@ -110,6 +111,7 @@ impl Tok {
             None => "`none`".into(),
             Break => "`break`".into(),
             Continue => "`continue`".into(),
+            Spawn => "`spawn`".into(),
             LBracket => "`[`".into(),
             RBracket => "`]`".into(),
             Dot => "`.`".into(),
@@ -352,6 +354,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     }
                     "break" => Tok::Break,
                     "continue" => Tok::Continue,
+                    "spawn" => Tok::Spawn,
                     _ => Tok::Ident(word.to_string()),
                 };
                 out.push(Token { tok, span: Span::new(start, i) });

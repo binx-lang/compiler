@@ -1,3 +1,5 @@
 /target
-*.s
 /out
+# compiler output (runtime/*.s is source)
+*.s
+!runtime/*.s

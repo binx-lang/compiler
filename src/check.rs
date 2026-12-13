@@ -23,12 +23,15 @@ pub enum Type {
     Never,
     Struct(usize),
     List(Box<Type>),
+    /// A channel between processes. Unlike every other value it is shared:
+    /// copies of a channel refer to the same channel.
+    Chan(Box<Type>),
     Opt(Box<Type>),
 }
 
 /// Values of these types live on the heap and are reference counted.
 pub fn is_ref(t: &Type) -> bool {
-    matches!(t, Type::Str | Type::Struct(_) | Type::List(_) | Type::Opt(_))
+    matches!(t, Type::Str | Type::Struct(_) | Type::List(_) | Type::Chan(_) | Type::Opt(_))
 }
 
 /// Optionals of these types are stored as a heap "box" (null = none).
@@ -39,7 +42,7 @@ pub fn needs_box(t: &Type) -> bool {
 fn contains_never(t: &Type) -> bool {
     match t {
         Type::Never => true,
-        Type::List(x) | Type::Opt(x) => contains_never(x),
+        Type::List(x) | Type::Chan(x) | Type::Opt(x) => contains_never(x),
         _ => false,
     }
 }
@@ -51,7 +54,11 @@ pub fn compat(a: &Type, e: &Type) -> Option<bool> {
         return Some(false);
     }
     match (a, e) {
-        (Type::List(x), Type::List(_)) | (Type::Opt(x), Type::Opt(_)) if **x == Type::Never => Some(false),
+        (Type::List(x), Type::List(_)) | (Type::Chan(x), Type::Chan(_)) | (Type::Opt(x), Type::Opt(_))
+            if **x == Type::Never =>
+        {
+            Some(false)
+        }
         (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit) => {
             compat(a, inner).map(|_| needs_box(inner))
         }
@@ -98,6 +105,10 @@ pub enum Callee {
     Push,
     /// Index into `STR_METHODS`.
     StrMethod(usize),
+    ChanNew,
+    ChanSend,
+    ChanRecv,
+    ChanClose,
 }
 
 /// Parameter/result types of built-in methods.
@@ -167,7 +178,7 @@ pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
     if is_extern {
         format!("_{name}")
     } else if module.is_empty() && name == "main" {
-        "_main".into()
+        "_bx_main".into()
     } else {
         format!("_bx_{}", qualify(module, name).replace('.', "__"))
     }
@@ -255,8 +266,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     for f in &prog.funcs {
         c.module = f.module.clone();
         let key = qualify(&f.module, &f.name);
-        if f.name == "print" {
-            return Err(Diag::new("`print` is a built-in function and cannot be redefined", f.name_span));
+        if f.name == "print" || f.name == "channel" {
+            return Err(Diag::new(format!("`{}` is a built-in function and cannot be redefined", f.name), f.name_span));
         }
         if c.struct_ids.contains_key(&key) {
             return Err(Diag::new(format!("`{}` is already the name of a type", f.name), f.name_span));
@@ -304,6 +315,7 @@ impl Checker {
             Type::Never => "unknown".into(),
             Type::Struct(i) => self.structs[*i].name.clone(),
             Type::List(x) => format!("List[{}]", self.tn(x)),
+            Type::Chan(x) => format!("Channel[{}]", self.tn(x)),
             Type::Opt(x) if **x == Type::Never => "none".into(),
             Type::Opt(x) => format!("{}?", self.tn(x)),
         }
@@ -316,12 +328,14 @@ impl Checker {
     fn resolve(&self, t: &TypeExpr) -> R<Type> {
         match t {
             TypeExpr::List(inner, _) => Ok(Type::List(Box::new(self.resolve(inner)?))),
+            TypeExpr::Chan(inner, _) => Ok(Type::Chan(Box::new(self.resolve(inner)?))),
             TypeExpr::Opt(inner, _) => Ok(Type::Opt(Box::new(self.resolve(inner)?))),
             TypeExpr::Named(name, span) => match name.as_str() {
                 "Int" => Ok(Type::Int),
                 "Bool" => Ok(Type::Bool),
                 "String" => Ok(Type::Str),
                 "List" => Err(Diag::new("`List` needs an item type", *span).help("e.g. `List[Int]`")),
+                "Channel" => Err(Diag::new("`Channel` needs a message type", *span).help("e.g. `Channel[String]`")),
                 other => {
                     let key = match other.split_once('.') {
                         Some((m, _)) => {
@@ -503,10 +517,10 @@ impl Checker {
                         Type::Int
                     }
                     ForIter::List(e) => match self.expr(e, true)? {
-                        Type::List(t) => *t,
+                        Type::List(t) | Type::Chan(t) => *t,
                         other => {
                             return Err(Diag::new(format!("cannot loop over {}", self.tn(&other)), e.span)
-                                .help("`for` loops over a list, or a range of numbers like `0..10`"))
+                                .help("`for` loops over a list, a channel, or a range of numbers like `0..10`"))
                         }
                     },
                 };
@@ -517,6 +531,14 @@ impl Checker {
                 self.loops -= 1;
                 self.scopes.pop();
                 Ok(Type::Unit)
+            }
+            StmtKind::Spawn(call) => {
+                self.expr(call, true)?;
+                match &self.callees[call.id] {
+                    Some(Callee::Func { ext: false, .. }) => Ok(Type::Unit),
+                    _ => Err(Diag::new("only your own functions can be spawned", call.span)
+                        .help("write a function for the process to run, then `spawn that_function(args)`")),
+                }
             }
             StmtKind::Break | StmtKind::Continue => {
                 if self.loops == 0 {
@@ -715,6 +737,13 @@ impl Checker {
                     }
                     return Ok(Type::Unit);
                 }
+                if name == "channel" {
+                    if !args.is_empty() {
+                        return Err(Diag::new("`channel()` takes no arguments", e.span));
+                    }
+                    self.callees[e.id] = Some(Callee::ChanNew);
+                    return Ok(Type::Chan(Box::new(Type::Never)));
+                }
                 let key = qualify(&self.module, name);
                 self.call_key(e, &key, name, *name_span, None, args)?
             }
@@ -758,6 +787,23 @@ impl Checker {
                         self.callees[e.id] = Some(Callee::Push);
                         Type::Unit
                     }
+                    ("send" | "receive" | "close", Type::Chan(item)) => {
+                        no_named(args)?;
+                        let item = (**item).clone();
+                        let (want, callee, ret) = match name.as_str() {
+                            "send" => (1, Callee::ChanSend, Type::Unit),
+                            "receive" => (0, Callee::ChanRecv, Type::Opt(Box::new(item.clone()))),
+                            _ => (0, Callee::ChanClose, Type::Unit),
+                        };
+                        if args.len() != want {
+                            return Err(Diag::new(format!("`{name}` takes {want} argument(s)"), e.span));
+                        }
+                        if want == 1 {
+                            self.coerce(&args[0].value, &item, "the message")?;
+                        }
+                        self.callees[e.id] = Some(callee);
+                        ret
+                    }
                     (_, Type::Str) if STR_METHODS.iter().any(|m| m.name == name) => {
                         no_named(args)?;
                         let (idx, m) = STR_METHODS.iter().enumerate().find(|(_, m)| m.name == name).unwrap();
@@ -794,6 +840,7 @@ impl Checker {
                                     STR_METHODS.iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
                                 ),
                                 Type::List(_) => "List methods: len, push".to_string(),
+                                Type::Chan(_) => "Channel methods: send, receive, close".to_string(),
                                 _ => format!("define `fn {name}(value: {}, ...)` to call it like this", self.tn(&rt)),
                             };
                             return Err(Diag::new(format!("{} has no method `{name}`", self.tn(&rt)), *name_span).help(help));

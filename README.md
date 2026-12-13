@@ -92,13 +92,16 @@ end
 | Method calls | `x.f(a)` calls `f(x, a)`, looking first in the module that defines `x`'s type: `conn.write("hi")`, `rect.area()` |
 | Operators | `+ - * / %`, `== != < <= > >=`, `and or not`, `??` |
 | Output | `print(a, b, ...)` prints the values joined together, then a newline |
+| Processes | `spawn f(a, b)` runs `f` as a lightweight process. Arguments are copied, so processes never share data. |
+| Channels | `let ch: Channel[Int] = channel()`, `ch.send(x)` (never blocks), `ch.receive() -> Int?` (waits; `none` once closed and empty), `ch.close()`, `for x in ch` |
 | Comments | `# like this` |
 
 ### Standard library
 
 | Module | What |
 |---|---|
-| `net` | TCP: `net.listen(port) -> Listener?`, `listener.accept() -> Conn?`, `conn.read() -> String?`, `conn.write(s) -> Bool`, `conn.close()` |
+| `net` | TCP: `net.listen(port) -> Listener?`, `listener.accept() -> Conn?`, `conn.read() -> String?`, `conn.write(s) -> Bool`, `conn.close()`. Calls that would block park only the calling process. |
+| `time` | `time.now_ms() -> Int`, `time.sleep(ms)`, which parks only the calling process |
 
 The standard library is written in BinX (`std/`). Only standard-library modules may declare `extern fn`, which calls into the small C runtime. Your own code can't reach raw system calls or pointers, only the safe wrappers.
 
@@ -118,19 +121,40 @@ The standard library is written in BinX (`std/`). Only standard-library modules 
 
 Memory use and binary size already match C.
 
-`examples/servers/hello_json.bx`, a JSON web server written directly on TCP, serves about 9,600 requests/second one connection at a time with 0 errors under `ab`, using 1.6 MB of RAM. A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM. The speed gap comes from the deliberately simple code generator: every value goes through the stack and there is no register allocation. Optimization is a planned milestone.
+A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM. The speed gap on fib comes from the deliberately simple code generator: every value goes through the stack and there is no register allocation. Optimization is a planned milestone.
+
+**Concurrency** (`bench/compare`: the same programs in each language, all run natively on the same M1 Mac, medians of interleaved rounds):
+
+| 1,000,000 processes alive at once | Total time | Peak memory |
+|---|---|---|
+| **BinX** | 2.5 s | 2.2 GB |
+| Go 1.25 (goroutines) | 3.0 s | 2.1 GB |
+| Erlang/OTP 29 | 2.9 s | 2.0 GB |
+| Elixir 1.20 | 3.6 s | 2.1 GB |
+| Rust + tokio (stackless tasks) | 1.2 s | 0.5 GB |
+
+| JSON server, one process per connection | req/s (100 conns) | req/s (2,000 conns) | Memory at 2,000 conns |
+|---|---|---|---|
+| **BinX** (`examples/servers/hello_json.bx`) | 86,700 | 83,700 | **7 MB** |
+| Go, `net/http` | 78,300 | 80,300 | 78 MB |
+| Go, same minimal HTTP as BinX | 87,200 | 84,000 | 194 MB |
+| Rust + tokio, same minimal HTTP | 97,500 | 90,600 | 34 MB |
+| Erlang/OTP 29 | 84,500 | 74,800 | 155 MB |
+| Elixir 1.20 | 83,800 | 75,600 | 178 MB |
+
+Rust's tokio tasks are compiled into state machines with no stack of their own, which is why they need the least memory per task. BinX, Go and the BEAM give every process a real stack, and that's what makes plain blocking-style code possible. See `bench/compare/README.md` for the method and caveats.
 
 ## Roadmap
 
 1. ~~Core: functions, Int/Bool/String, let/var, if/while, type checking, native ARM64 binaries~~ ✅
 2. ~~Data: string interpolation, `type` structs, lists, `for`, optionals (`T?`) with `match` and `??`, automatic memory~~ ✅
 3. ~~System access: modules and `import`, a standard library in BinX over a small C layer, `net` (TCP), string methods~~ ✅
-4. **Processes**: `spawn`, channels, an M:N scheduler and a kqueue/epoll event loop. Code looks blocking; only the process waits.
-5. Standard library: `http` and `json` (JSON code generated at compile time per type)
-6. JSON web server example, benchmarked against Go, Rust and Elixir
+4. ~~Processes: `spawn`, channels, an M:N scheduler with work stealing, growable 2 KB stacks, kqueue I/O and timers, deadlock detection~~ ✅
+5. **Standard library**: `http` and `json` (JSON code generated at compile time per type)
+6. JSON web server example built on `http`/`json`, benchmarked against Go, Rust, Erlang and Elixir (harness ready in `bench/compare`)
 7. Optimizing backend: register allocation, then optionally LLVM
 
-### Concurrency design (milestone 4)
+### Concurrency design
 
 ```
 fn handle(conn: Connection)
@@ -144,8 +168,9 @@ fn main()
 end
 ```
 
-- **Isolated processes**, as in Erlang: each process owns its data, and processes talk by sending messages. There's no shared mutable memory, so data races and locks don't exist. Each process's own memory is only ever touched by one thread, so reference counting needs no atomic operations.
+- **Isolated processes**, as in Erlang: each process owns its data, and processes talk through channels. `spawn` arguments and channel messages are copied, so there's no shared mutable memory, and data races and locks don't exist in BinX code. A process's own memory is only ever touched by one thread at a time, so reference counting needs no atomic operations. Channels themselves are the only shared objects, and they use atomic counts.
 - **Small growable stacks**, as in Go: each process starts with about 2 KB, and the stack grows when needed. Function prologues include a 2-instruction stack check. BinX has no pointers into the stack, so stacks can always be moved safely.
 - **M:N scheduler**: one OS thread per CPU core with work stealing. Preemption happens at function calls and loop back-edges (as in Erlang's reductions), so one busy process can't freeze the others.
 - **No async/await**: I/O looks blocking, but under the hood it parks the process on kqueue or epoll.
-- **Target**: about 1M idle processes in roughly 2–3 GB of RAM, similar to Go and Erlang. This is to be measured, not promised.
+- **Deadlock detection**: if every process is waiting on a channel and no I/O or timer can wake one, the program stops with a clear `panic: deadlock` instead of hanging forever.
+- **Measured**: 1M live processes in about 2.2 GB, on par with Go and Erlang (see Status).

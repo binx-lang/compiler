@@ -3,22 +3,37 @@
 #   binx run examples/servers/hello_json.bx
 #   curl http://localhost:8080/
 #
-# It serves one connection at a time. Milestone 4 adds lightweight processes
-# (one per connection), and milestone 5 replaces this hand-written HTTP with
-# the `http` and `json` modules.
+# Every connection gets its own lightweight process. Connections are kept
+# alive (HTTP/1.1 keep-alive). Milestone 5 replaces this hand-written HTTP
+# with the `http` and `json` modules.
 
 import net
 
 fn respond(status: String, body: String) -> String
-  "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n{body}"
+  "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {body.len()}\r\n\r\n{body}"
 end
 
-fn route(path: String, count: Int) -> String
+fn route(path: String) -> String
   match path
     "/" -> respond("200 OK", "\{\"message\": \"Hello from BinX!\", \"version\": 1\}")
-    "/health" -> respond("200 OK", "\{\"status\": \"ok\", \"requests\": {count}\}")
+    "/health" -> respond("200 OK", "\{\"status\": \"ok\"\}")
     _ -> respond("404 Not Found", "\{\"error\": \"not found\"\}")
   end
+end
+
+# One process per connection: serves requests until the client hangs up.
+fn handle(conn: net.Conn)
+  while true
+    match conn.read()
+      none -> break
+      some(request) ->
+        let path = request.split(" ")[1]
+        if not conn.write(route(path))
+          break
+        end
+    end
+  end
+  conn.close()
 end
 
 fn main()
@@ -27,19 +42,10 @@ fn main()
     none -> print("cannot listen on port {port}")
     some(server) ->
       print("Listening on http://localhost:{port}")
-      var count = 0
       while true
         match server.accept()
+          some(conn) -> spawn handle(conn)
           none -> continue
-          some(conn) ->
-            match conn.read()
-              none -> conn.close()
-              some(request) ->
-                count += 1
-                let path = request.split(" ")[1]
-                conn.write(route(path, count))
-                conn.close()
-            end
         end
       end
   end

@@ -59,13 +59,14 @@ pub struct Param {
 pub enum TypeExpr {
     Named(String, Span),
     List(Box<TypeExpr>, Span),
+    Chan(Box<TypeExpr>, Span),
     Opt(Box<TypeExpr>, Span),
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Named(_, s) | TypeExpr::List(_, s) | TypeExpr::Opt(_, s) => *s,
+            TypeExpr::Named(_, s) | TypeExpr::List(_, s) | TypeExpr::Chan(_, s) | TypeExpr::Opt(_, s) => *s,
         }
     }
 }
@@ -87,6 +88,8 @@ pub enum StmtKind {
     For { var: String, var_span: Span, iter: ForIter, body: Block },
     Break,
     Continue,
+    /// `spawn f(args)`: run the call in a new lightweight process.
+    Spawn(Expr),
     Return(Option<Expr>),
     Expr(Expr),
 }
