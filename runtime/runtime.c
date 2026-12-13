@@ -187,7 +187,8 @@ void *bx_list_new(int64_t kind, int64_t n) {
 // `kind` is the item kind: an empty literal `[]` may not know it when
 // created, but every push site does (and an empty list has no items to
 // reinterpret).
-void bx_list_push(BxList *l, void *item, int64_t kind) {
+// Returns the new length (compiled loops may keep it in a register).
+int64_t bx_list_push(BxList *l, void *item, int64_t kind) {
     if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
     if (l->len == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 4;
@@ -196,6 +197,7 @@ void bx_list_push(BxList *l, void *item, int64_t kind) {
     }
     if (kind == LIST_BYTES) ((uint8_t *)l->items)[l->len++] = (uint8_t)(int64_t)item;
     else l->items[l->len++] = item;
+    return l->len;
 }
 
 // ---------------------------------------------------------------- strings

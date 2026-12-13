@@ -31,17 +31,19 @@ runs only one part, with more rounds.
 
 Go 1.25, Rust 1.99 + tokio 1, Erlang/OTP 29 and Elixir 1.20.5 (Homebrew). Languages
 take turns within each round, each figure is the median of the rounds, and the
-Docker services on the machine were paused during the run.
+Docker services on the machine were paused for the run (some of them were
+resumed partway through by something else on the machine, so there was a
+little background load in the later rounds; it hits every language alike).
 
 **1,000,000 processes** (3 rounds; every run returned the correct sum)
 
 | | Total | Spawn 1M | Peak memory |
 |---|---|---|---|
-| BinX | 1.03 s | 0.21 s | 337 MB |
-| Rust + tokio | 1.03 s | 0.18 s | 501 MB |
-| Go | 1.92 s | 0.54 s | 2.6 GB |
-| Erlang | 2.30 s | 0.77 s | 3.0 GB |
-| Elixir | 2.78 s | 1.08 s | 3.0 GB |
+| BinX | 1.08 s | 0.25 s | **321 MB** |
+| Rust + tokio | **1.01 s** | 0.17 s | 501 MB |
+| Go | 2.39 s | 0.61 s | 2.5 GB |
+| Erlang | 2.38 s | 0.82 s | 2.5 GB |
+| Elixir | 2.95 s | 1.18 s | 2.4 GB |
 
 **JSON server** (5 rounds; every server answered correctly and none crashed). BinX uses
 its standard `http` module, which parses every header; the Rust, Go-raw, Erlang and
@@ -49,20 +51,34 @@ Elixir servers only read the request path.
 
 | | req/s, 100 conns | req/s, 2,000 conns | Memory (2,000 conns) |
 |---|---|---|---|
-| BinX | 114,000 | 111,200 | 4 MB |
-| Go `net/http` | 97,500 | 95,000 | 78 MB |
-| Go, raw | 109,200 | 104,800 | 189 MB |
-| Rust + tokio | 126,300 | 128,600 | 34 MB |
-| Erlang | 94,400 | 86,500 | 151 MB |
-| Elixir | 94,300 | 86,500 | 165 MB |
+| **BinX** | **124,400** | **129,000** | **5 MB** |
+| Rust + tokio | 121,900 | 123,400 | 34 MB |
+| Go, raw | 106,200 | 101,300 | 191 MB |
+| Go `net/http` | 96,400 | 94,200 | 76 MB |
+| Erlang | 93,800 | 86,400 | 157 MB |
+| Elixir | 94,600 | 85,400 | 169 MB |
 
-Both tables come from one run, with the Docker services paused throughout.
+Both tables come from one run (round-by-round figures for the server: BinX 114k–135k at
+100 connections, Rust 117k–124k).
 
-Average latency was about 0.8–1 ms at 100 connections for all of them. At 2,000 connections it was about 16 ms for Rust, 18–19 ms for BinX and Go, and 22–23 ms for Erlang and Elixir.
+Average latency was about 0.7–0.8 ms at 100 connections for BinX and Rust and about 1 ms for the others. At 2,000 connections it was about 16 ms for BinX and Rust, 19–21 ms for Go, and 22–23 ms for Erlang and Elixir.
+
+### Plain computation (`bench/compute`)
+
+Single-threaded, best of 3 runs. BinX checks every addition and multiplication for
+overflow and every list index for bounds; C, Go and release Rust don't check overflow.
+
+| | fib(40) | primes below 3M | sieve to 20M, 10× |
+|---|---|---|---|
+| C (`cc -O2`) | 0.31 s | 0.27 s | 0.71 s |
+| Rust (release) | 0.31 s | 0.27 s | 0.73 s |
+| Rust (release + overflow checks) | 0.39 s | 0.28 s | – |
+| Go | 0.36 s | 0.22 s | 0.73 s |
+| **BinX** | 0.36 s | 0.35 s | 0.90 s |
 
 ### Caveats
 
 - **Shared laptop.** A browser and other apps were still running. That load hits all languages alike, because they take turns within each round, but single runs vary by about ±10%. Compare the medians, not single runs.
 - **`wrk` shares the CPU** with the server it measures (4 threads), so these are not peak server numbers. They do compare fairly.
 - **Rust's low memory** for a million tasks comes from tokio tasks being stackless state machines (`async`). BinX, Go and the BEAM give each process a real stack, which is what lets code look blocking without `async`/`await`. BinX's stacks start at 256 bytes and grow on demand, which is how it gets under Rust here.
-- **Socket errors.** Erlang and Elixir reported a few socket read errors in every 2,000-connection run (18–374 per run); Go `net/http` in two of five. BinX, Rust and Go-raw had none in this run.
+- **Socket errors.** Erlang and Elixir reported a few socket read errors in every 2,000-connection run (70–533 per run); Go reported some in a few runs. BinX and Rust had none.

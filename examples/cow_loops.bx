@@ -1,0 +1,69 @@
+# Copies stay independent even when loops write into lists and types.
+# (The compiler checks once before a loop that a list is unshared when the
+# loop only writes into it; these cases must still copy where needed.)
+
+type Point
+  x: Int
+  y: Int
+end
+
+fn total(p: Point) -> Int
+  p.x + p.y
+end
+
+fn main()
+  var a = [1, 2, 3]
+  let b = a
+  var i = 0
+  while i < 3
+    a[i] = 9
+    i = i + 1
+  end
+  print("b: ", b[0], b[1], b[2], "  a: ", a[0], a[1], a[2])
+
+  # The loop copies `a` itself: every snapshot keeps its own values.
+  var snaps: List[List[Int]] = []
+  for k in 0..3
+    a[k] = k
+    snaps.push(a)
+  end
+  for s in snaps
+    print("snap: ", s[0], s[1], s[2])
+  end
+
+  # A type written in a loop and passed to a function in it.
+  var p = Point(1, 1)
+  var sums: List[Int] = []
+  for k in 0..3
+    p.x = p.x + 10
+    sums.push(total(p))
+  end
+  print("sums: ", sums[0], " ", sums[1], " ", sums[2])
+
+  # Nested loops over a grid; a copy taken before must not change.
+  var grid: List[List[Int]] = [[0, 0], [0, 0]]
+  let before = grid
+  for r in 0..2
+    for c in 0..2
+      grid[r][c] = r * 2 + c + 1
+    end
+  end
+  print("grid: ", grid[0][0], grid[0][1], grid[1][0], grid[1][1], "  before: ", before[0][0], before[1][1])
+
+  # A row shared with another variable, written in a loop.
+  var rows = [[1, 1], [2, 2]]
+  let row0 = rows[0]
+  for c in 0..2
+    rows[0][c] = 7
+  end
+  print("rows[0]: ", rows[0][0], rows[0][1], "  row0: ", row0[0], row0[1])
+
+  # Replaced inside the loop: the new value may be shared.
+  var xs = [1, 2]
+  let ys = [5, 5]
+  for k in 0..2
+    xs = ys
+    xs[k] = 0
+  end
+  print("xs: ", xs[0], xs[1], "  ys: ", ys[0], ys[1])
+end

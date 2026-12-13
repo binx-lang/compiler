@@ -91,7 +91,7 @@ int64_t bx_fd_before_read(int64_t fd);
 void bx_fd_own(int64_t fd);
 void bx_fd_after_read(int64_t fd, int64_t drained);
 int bx_fmt_int(char out[24], int64_t v); // decimal digits, returns the length
-void bx_list_push(BxList *l, void *item, int64_t refs);
+int64_t bx_list_push(BxList *l, void *item, int64_t refs);
 
 // ---------------------------------------------------------------- processes
 

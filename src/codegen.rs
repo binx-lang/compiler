@@ -70,6 +70,8 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap) -> String {
         ret_label: String::new(),
         traps: Vec::new(),
         loops: Vec::new(),
+        unique: Vec::new(),
+        len_regs: Vec::new(),
         depth: 0,
         max_depth: 0,
         json_descs: HashMap::new(),
@@ -167,6 +169,12 @@ struct Gen<'a> {
     traps: Vec<(String, Trap, String, Vec<i64>)>,
     /// (continue label, break label) of enclosing loops.
     loops: Vec<(String, String)>,
+    /// Reference slots known to hold an unshared value for the code being
+    /// generated (checked once before a loop), so writes skip copy-on-write.
+    unique: Vec<usize>,
+    /// Of those, lists whose length is kept in a callee-saved register for
+    /// the loop (memory is still updated on every push, so it stays exact).
+    len_regs: Vec<(usize, u8)>,
     /// Current / maximum number of 16-byte temporaries pushed in this function.
     depth: usize,
     max_depth: usize,
@@ -918,6 +926,7 @@ impl<'a> Gen<'a> {
                 let cont = self.label("wnext");
                 let test = self.label("wtest");
                 let done = self.label("wend");
+                let mark = self.hoist_unique(Some(cond), body);
                 self.emit(format!("b {test}"));
                 self.place(&top);
                 self.loops.push((cont.clone(), done.clone()));
@@ -928,6 +937,7 @@ impl<'a> Gen<'a> {
                 self.place(&test);
                 self.branch(cond, &top, true);
                 self.place(&done);
+                self.end_hoist(mark);
             }
             StmtKind::Spawn(call) => self.spawn(call),
             StmtKind::For { var, iter, body, .. } => self.for_loop(var, iter, body),
@@ -974,6 +984,7 @@ impl<'a> Gen<'a> {
                 self.pop("x0");
                 let i = self.declare(var, false);
                 self.store_slot(i);
+                let mark = self.hoist_unique(None, body);
                 // The test is at the bottom: one branch per turn, not two.
                 let test = self.label("ftest");
                 self.emit(format!("b {test}"));
@@ -994,6 +1005,7 @@ impl<'a> Gen<'a> {
                 self.emit(format!("cmp {ir}, {er}"));
                 self.emit(format!("b.lt {top}"));
                 self.place(&done);
+                self.end_hoist(mark);
             }
             ForIter::List(list) if matches!(self.ty(list), Type::Chan(_)) => {
                 let Type::Chan(item) = self.ty(list) else { unreachable!() };
@@ -1068,10 +1080,17 @@ impl<'a> Gen<'a> {
     fn place_addr(&mut self, target: &Expr) -> bool {
         let place = as_place(target).expect("checked place");
         let root = self.lookup(place.root);
-        self.slot_addr(root);
+        let pre_unique = !place.steps.is_empty() && self.unique.contains(&root);
+        if pre_unique {
+            self.load_slot(root);
+        } else {
+            self.slot_addr(root);
+        }
         let mut byte = false;
-        for step in &place.steps {
-            self.make_unique_at();
+        for (k, step) in place.steps.iter().enumerate() {
+            if !(k == 0 && pre_unique) {
+                self.make_unique_at();
+            }
             match step {
                 Step::Field { base_id, name } => {
                     let (fi, _) = self.field_index(&self.chk.types[*base_id], name);
@@ -1090,8 +1109,13 @@ impl<'a> Gen<'a> {
                         "x0".to_string()
                     };
                     let t = self.trap(Trap::Bounds, index.span.start);
-                    self.emit("ldr x2, [x3, #16]");
-                    self.emit(format!("cmp {idx}, x2"));
+                    match self.len_reg_of(root).filter(|_| k == 0 && pre_unique) {
+                        Some(r) => self.emit(format!("cmp {idx}, x{r}")),
+                        None => {
+                            self.emit("ldr x2, [x3, #16]");
+                            self.emit(format!("cmp {idx}, x2"));
+                        }
+                    }
                     self.emit(format!("b.hs {t}"));
                     self.emit("ldr x3, [x3, #32]");
                     if byte {
@@ -1125,6 +1149,58 @@ impl<'a> Gen<'a> {
     }
 
     // ------------------------------------------------------------ expressions
+
+    /// Before a loop: for each list/struct variable the loop writes into
+    /// (`xs[i] = v`, `p.x = v`, `xs.push(v)`) but never copies, passes on or
+    /// replaces, make its value unshared once here; inside the loop nothing
+    /// can share it again, so the writes skip their copy-on-write check.
+    /// Returns the mark to truncate `unique` back to after the loop.
+    fn hoist_unique(&mut self, cond: Option<&Expr>, body: &Block) -> (usize, usize) {
+        let mark = self.unique.len();
+        let mut names: Vec<(String, bool)> = Vec::new();
+        written_roots(body, &mut names);
+        for (name, is_list) in names {
+            let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(&name)).copied() else { continue };
+            if !self.slots[slot] || self.unique.contains(&slot) {
+                continue;
+            }
+            let safe = cond.is_none_or(|c| only_in_place_expr(self.chk, &name, c)) && only_in_place_block(self.chk, &name, body);
+            if !safe {
+                continue;
+            }
+            self.slot_addr(slot);
+            self.make_unique_at();
+            self.unique.push(slot);
+            let busy = self.slot_regs | self.temp_regs;
+            if let Some(r) = (19..=26u8).find(|r| busy & (1 << r) == 0).filter(|_| is_list) {
+                self.temp_regs |= 1 << r;
+                self.used_regs |= 1 << r;
+                self.emit(format!("ldr x{r}, [x0, #16]"));
+                self.len_regs.push((slot, r));
+            }
+        }
+        (mark, self.len_regs.len())
+    }
+
+    /// After the loop `hoist_unique` prepared.
+    fn end_hoist(&mut self, mark: (usize, usize)) {
+        self.unique.truncate(mark.0);
+        for (_, r) in self.len_regs.drain(mark.1..) {
+            self.temp_regs &= !(1 << r);
+        }
+    }
+
+    fn len_reg_of(&self, slot: usize) -> Option<u8> {
+        self.len_regs.iter().find(|(s, _)| *s == slot).map(|(_, r)| *r)
+    }
+
+    /// The length register of list variable `e`, if it has one now.
+    fn len_reg_expr(&self, e: &Expr) -> Option<u8> {
+        match &e.kind {
+            ExprKind::Var(n) if !self.len_regs.is_empty() => self.len_reg_of(self.lookup(n)),
+            _ => None,
+        }
+    }
 
     /// Evaluates `e` into x0 (owned, if a reference). `want` = the value is
     /// used; only matters for `if`/`match`, whose branches otherwise discard.
@@ -1293,6 +1369,10 @@ impl<'a> Gen<'a> {
                     self.drop_base(owned);
                     let _ = recv;
                 }
+                Callee::Len if self.len_reg_expr(recv).is_some() => {
+                    let r = self.len_reg_expr(recv).unwrap();
+                    self.emit(format!("mov x0, x{r}"));
+                }
                 Callee::Len => {
                     let owned = self.base(recv);
                     self.push_owned(owned);
@@ -1308,8 +1388,16 @@ impl<'a> Gen<'a> {
                         let o = self.val_ref(&args[0].value);
                         self.push_owned(o);
                     }
-                    let _ = self.place_addr(recv);
-                    self.make_unique_at();
+                    match &recv.kind {
+                        ExprKind::Var(n) if self.unique.contains(&self.lookup(n)) => {
+                            let slot = self.lookup(n);
+                            self.load_slot(slot);
+                        }
+                        _ => {
+                            let _ = self.place_addr(recv);
+                            self.make_unique_at();
+                        }
+                    }
                     let item_reg = match simple {
                         Some(si) => self.simple_reg(si, "x1"),
                         None => {
@@ -1321,6 +1409,30 @@ impl<'a> Gen<'a> {
                     // the list (which also records whether items are references).
                     let slow = self.label("grow");
                     let done = self.label("pushed");
+                    if let Some(r) = self.len_reg_expr(recv) {
+                        // Length in x{r}: no load of it, so turns don't wait on each other.
+                        self.emit("ldr x3, [x0, #24]");
+                        self.emit(format!("cmp x{r}, x3"));
+                        self.emit(format!("b.hs {slow}"));
+                        self.emit("ldr x3, [x0, #32]");
+                        if kind == 2 {
+                            self.emit(format!("strb w{}, [x3, x{r}]", &item_reg[1..]));
+                        } else {
+                            self.emit(format!("str {item_reg}, [x3, x{r}, lsl #3]"));
+                        }
+                        self.emit(format!("add x{r}, x{r}, #1"));
+                        self.emit(format!("str x{r}, [x0, #16]"));
+                        self.place(&done);
+                        let mut p = format!("{slow}:\n");
+                        if item_reg != "x1" {
+                            let _ = writeln!(p, "    mov x1, {item_reg}");
+                        }
+                        let _ = writeln!(p, "    mov x2, #{kind}");
+                        p.push_str(&ccall_text("_bx_list_push"));
+                        let _ = writeln!(p, "    mov x{r}, x0\n    b {done}");
+                        self.slow_paths.push(p);
+                        return;
+                    }
                     self.emit("ldp x2, x3, [x0, #16]");
                     self.emit("cmp x2, x3");
                     self.emit(format!("b.hs {slow}"));
@@ -1407,8 +1519,13 @@ impl<'a> Gen<'a> {
                     (self.unhold_name(h, "x1"), "x0".to_string())
                 };
                 let t = self.trap(Trap::Bounds, index.span.start);
-                self.emit(format!("ldr x2, [{obj}, #16]"));
-                self.emit(format!("cmp {idx}, x2"));
+                match self.len_reg_expr(base) {
+                    Some(r) => self.emit(format!("cmp {idx}, x{r}")),
+                    None => {
+                        self.emit(format!("ldr x2, [{obj}, #16]"));
+                        self.emit(format!("cmp {idx}, x2"));
+                    }
+                }
                 self.emit(format!("b.hs {t}"));
                 self.emit(format!("ldr x2, [{obj}, #32]"));
                 self.emit(load_item("x0", "x2", &idx, *self.ty(e) == Type::Bool));
@@ -1846,4 +1963,122 @@ fn json_escape(s: &str) -> String {
         }
     }
     out
+}
+
+/// Variables the block writes into through a place (`xs[i] = v`, `p.x = v`)
+/// or pushes onto (`xs.push(v)`).
+fn written_roots(b: &Block, out: &mut Vec<(String, bool)>) {
+    /// `list`: written as a list (`xs[i] = v`, `xs.push(v)`).
+    fn add(out: &mut Vec<(String, bool)>, n: &str, list: bool) {
+        match out.iter_mut().find(|(x, _)| x == n) {
+            Some(e) => e.1 |= list,
+            None => out.push((n.to_string(), list)),
+        }
+    }
+    fn expr(e: &Expr, out: &mut Vec<(String, bool)>) {
+        match &e.kind {
+            ExprKind::Method { recv, name, args, .. } => {
+                if let (ExprKind::Var(n), "push") = (&recv.kind, name.as_str()) {
+                    add(out, n, true);
+                }
+                expr(recv, out);
+                args.iter().for_each(|a| expr(&a.value, out));
+            }
+            ExprKind::If { cond, then, els } => {
+                expr(cond, out);
+                written_roots(then, out);
+                if let Some(b) = els {
+                    written_roots(b, out);
+                }
+            }
+            ExprKind::Match { scrut, arms } => {
+                expr(scrut, out);
+                arms.iter().for_each(|a| written_roots(&a.body, out));
+            }
+            _ => {}
+        }
+    }
+    for s in b {
+        match &s.kind {
+            StmtKind::Assign { target, value } => {
+                if let Some(p) = as_place(target) {
+                    if let Some(first) = p.steps.first() {
+                        add(out, p.root, matches!(first, Step::Index { .. }));
+                    }
+                }
+                expr(value, out);
+            }
+            StmtKind::While { cond, body } => {
+                expr(cond, out);
+                written_roots(body, out);
+            }
+            StmtKind::For { body, .. } => written_roots(body, out),
+            StmtKind::Expr(e) => expr(e, out),
+            _ => {}
+        }
+    }
+}
+
+/// Is every use of variable `name` in the block one that can't share its
+/// value: reading `name[i]`, `name.field` or `name.len()`, writing through
+/// `name[i] = v` / `name.field = v`, or `name.push(v)`? (Not: using `name`
+/// itself as a value, assigning `name = v`, or declaring another `name`.)
+fn only_in_place_block(chk: &Checked, name: &str, b: &Block) -> bool {
+    b.iter().all(|s| match &s.kind {
+        StmtKind::Let { name: n, value, .. } => n != name && only_in_place_expr(chk, name, value),
+        StmtKind::Assign { target, value } => {
+            let Some(p) = as_place(target) else { return false };
+            if p.root == name && p.steps.is_empty() {
+                return false;
+            }
+            let idx_ok = p.steps.iter().all(|st| match st {
+                Step::Index { index, .. } => only_in_place_expr(chk, name, index),
+                Step::Field { .. } => true,
+            });
+            idx_ok && only_in_place_expr(chk, name, value)
+        }
+        StmtKind::While { cond, body } => only_in_place_expr(chk, name, cond) && only_in_place_block(chk, name, body),
+        StmtKind::For { var, iter, body, .. } => {
+            var != name
+                && match iter {
+                    ForIter::Range(a, z) => only_in_place_expr(chk, name, a) && only_in_place_expr(chk, name, z),
+                    ForIter::List(e) => only_in_place_expr(chk, name, e),
+                }
+                && only_in_place_block(chk, name, body)
+        }
+        StmtKind::Break | StmtKind::Continue => true,
+        StmtKind::Spawn(e) | StmtKind::Expr(e) => only_in_place_expr(chk, name, e),
+        StmtKind::Return(v) => v.as_ref().is_none_or(|e| only_in_place_expr(chk, name, e)),
+    })
+}
+
+fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
+    let is_it = |x: &Expr| matches!(&x.kind, ExprKind::Var(n) if n == name);
+    let ok = |x: &Expr| only_in_place_expr(chk, name, x);
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None => true,
+        ExprKind::Var(n) => n != name,
+        ExprKind::Interp(parts) => parts.iter().all(|p| match p {
+            InterpPart::Lit(_) => true,
+            InterpPart::Expr(x) => ok(x),
+        }),
+        ExprKind::List(items) => items.iter().all(ok),
+        ExprKind::Unary(_, x) => ok(x),
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => ok(l) && ok(r),
+        ExprKind::Call { args, .. } => args.iter().all(|a| ok(&a.value)),
+        ExprKind::Method { recv, name: m, args, .. } => {
+            let builtin = matches!(chk.callees[e.id], Some(Callee::Len | Callee::Push));
+            let _ = m;
+            (if is_it(recv) { builtin } else { ok(recv) }) && args.iter().all(|a| ok(&a.value))
+        }
+        ExprKind::Field { base, .. } => is_it(base) || ok(base),
+        ExprKind::Index { base, index } => (is_it(base) || ok(base)) && ok(index),
+        ExprKind::If { cond, then, els } => {
+            ok(cond) && only_in_place_block(chk, name, then) && els.as_ref().is_none_or(|b| only_in_place_block(chk, name, b))
+        }
+        ExprKind::Match { scrut, arms } => {
+            ok(scrut)
+                && arms.iter().all(|a| !matches!(&a.pat, Pattern::Some(n) if n == name) && only_in_place_block(chk, name, &a.body))
+        }
+    }
 }
