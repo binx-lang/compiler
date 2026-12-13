@@ -1,13 +1,27 @@
 //! Abstract syntax tree.
 //!
-//! Every expression has a unique `id`; the type checker records each
-//! expression's type in a table indexed by that id, which the code
-//! generator then reads.
+//! Every expression has an `id`; the type checker records each expression's
+//! type in a table indexed by that id, which the code generator then reads.
+//! (A compound assignment `x += 1` clones its target expression, ids
+//! included; both copies get identical types, so sharing ids is harmless.)
 
 use crate::diag::Span;
 
 pub struct Program {
+    pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
+}
+
+pub struct TypeDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<FieldDecl>,
+}
+
+pub struct FieldDecl {
+    pub name: String,
+    pub span: Span,
+    pub ty: TypeExpr,
 }
 
 pub struct Func {
@@ -24,41 +38,107 @@ pub struct Param {
     pub ty: TypeExpr,
 }
 
-pub struct TypeExpr {
-    pub name: String,
-    pub span: Span,
+#[derive(Clone, Debug)]
+pub enum TypeExpr {
+    Named(String, Span),
+    List(Box<TypeExpr>, Span),
+    Opt(Box<TypeExpr>, Span),
+}
+
+impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named(_, s) | TypeExpr::List(_, s) | TypeExpr::Opt(_, s) => *s,
+        }
+    }
 }
 
 pub type Block = Vec<Stmt>;
 
+#[derive(Clone)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
 }
 
+#[derive(Clone)]
 pub enum StmtKind {
     Let { name: String, name_span: Span, mutable: bool, ty: Option<TypeExpr>, value: Expr },
-    Assign { name: String, name_span: Span, value: Expr },
+    /// `target` is a place: a variable, optionally followed by `.field` / `[index]` steps.
+    Assign { target: Expr, value: Expr },
     While { cond: Expr, body: Block },
+    For { var: String, var_span: Span, iter: ForIter, body: Block },
+    Break,
+    Continue,
     Return(Option<Expr>),
     Expr(Expr),
 }
 
+#[derive(Clone)]
+pub enum ForIter {
+    List(Expr),
+    /// `start..end`, end exclusive.
+    Range(Expr, Expr),
+}
+
+#[derive(Clone)]
 pub struct Expr {
     pub id: usize,
     pub kind: ExprKind,
     pub span: Span,
 }
 
+#[derive(Clone)]
 pub enum ExprKind {
     Int(i64),
     Bool(bool),
     Str(String),
+    None,
     Var(String),
+    /// `"text {expr} text"`
+    Interp(Vec<InterpPart>),
+    List(Vec<Expr>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
-    Call { name: String, name_span: Span, args: Vec<Expr> },
+    /// `a ?? b`: the value inside optional `a`, or `b` if it is none.
+    Coalesce(Box<Expr>, Box<Expr>),
+    /// A function call or a struct construction.
+    Call { name: String, name_span: Span, args: Vec<Arg> },
+    Method { recv: Box<Expr>, name: String, name_span: Span, args: Vec<Expr> },
+    Field { base: Box<Expr>, name: String, name_span: Span },
+    Index { base: Box<Expr>, index: Box<Expr> },
     If { cond: Box<Expr>, then: Block, els: Option<Block> },
+    Match { scrut: Box<Expr>, arms: Vec<Arm> },
+}
+
+#[derive(Clone)]
+pub struct Arg {
+    pub name: Option<(String, Span)>,
+    pub value: Expr,
+}
+
+#[derive(Clone)]
+pub enum InterpPart {
+    Lit(String),
+    Expr(Expr),
+}
+
+#[derive(Clone)]
+pub struct Arm {
+    pub pat: Pattern,
+    pub pat_span: Span,
+    pub body: Block,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Pattern {
+    Wildcard,
+    None,
+    /// `some(name)`; name may be `_`.
+    Some(String),
+    Int(i64),
+    Str(String),
+    Bool(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -101,5 +181,36 @@ impl BinOp {
             BinOp::And => "and",
             BinOp::Or => "or",
         }
+    }
+}
+
+/// A place that can be assigned to: `root(.field | [index])*`.
+pub struct Place<'a> {
+    pub root: &'a str,
+    pub root_span: Span,
+    pub steps: Vec<Step<'a>>,
+}
+
+pub enum Step<'a> {
+    /// Field access; `base_id` is the id of the expression the field is read from.
+    Field { base_id: usize, name: &'a str },
+    Index { index: &'a Expr },
+}
+
+/// Interprets an expression as a place, if it is one.
+pub fn as_place(e: &Expr) -> Option<Place<'_>> {
+    match &e.kind {
+        ExprKind::Var(name) => Some(Place { root: name, root_span: e.span, steps: Vec::new() }),
+        ExprKind::Field { base, name, .. } => {
+            let mut p = as_place(base)?;
+            p.steps.push(Step::Field { base_id: base.id, name });
+            Some(p)
+        }
+        ExprKind::Index { base, index } => {
+            let mut p = as_place(base)?;
+            p.steps.push(Step::Index { index });
+            Some(p)
+        }
+        _ => None,
     }
 }

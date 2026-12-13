@@ -11,6 +11,8 @@ pub enum Tok {
     /// Integer literal magnitude. Up to 2^63 so that `-9223372036854775808` works.
     Int(u64),
     Str(String),
+    /// A string with `{expr}` parts.
+    Interp(Vec<IPart>),
     Ident(String),
     // keywords
     Fn,
@@ -26,9 +28,22 @@ pub enum Tok {
     And,
     Or,
     Not,
+    Type,
+    For,
+    In,
+    Match,
+    None,
+    Break,
+    Continue,
     // punctuation
     LParen,
     RParen,
+    LBracket,
+    RBracket,
+    Dot,
+    DotDot,
+    Question,
+    Coalesce,
     Comma,
     Colon,
     Arrow,
@@ -58,7 +73,8 @@ impl Tok {
         matches!(
             self,
             Plus | Minus | Star | Slash | Percent | EqEq | NotEq | Lt | Le | Gt | Ge | And | Or
-                | Not | Assign | PlusAssign | MinusAssign | StarAssign | Comma | LParen | Arrow
+                | Not | Assign | PlusAssign | MinusAssign | StarAssign | Comma | LParen | LBracket
+                | Coalesce | DotDot
         )
     }
 
@@ -66,7 +82,7 @@ impl Tok {
         use Tok::*;
         match self {
             Int(v) => format!("number `{v}`"),
-            Str(_) => "string".into(),
+            Str(_) | Interp(_) => "string".into(),
             Ident(n) => format!("`{n}`"),
             Newline => "end of line".into(),
             Eof => "end of file".into(),
@@ -83,6 +99,19 @@ impl Tok {
             And => "`and`".into(),
             Or => "`or`".into(),
             Not => "`not`".into(),
+            Type => "`type`".into(),
+            For => "`for`".into(),
+            In => "`in`".into(),
+            Match => "`match`".into(),
+            None => "`none`".into(),
+            Break => "`break`".into(),
+            Continue => "`continue`".into(),
+            LBracket => "`[`".into(),
+            RBracket => "`]`".into(),
+            Dot => "`.`".into(),
+            DotDot => "`..`".into(),
+            Question => "`?`".into(),
+            Coalesce => "`??`".into(),
             LParen => "`(`".into(),
             RParen => "`)`".into(),
             Comma => "`,`".into(),
@@ -107,16 +136,29 @@ impl Tok {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum IPart {
+    Lit(String),
+    /// Tokens of the embedded expression, ending with `Eof`.
+    Code(Vec<Token>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub tok: Tok,
     pub span: Span,
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
-    let b = src.as_bytes();
-    let n = b.len();
-    let mut i = 0;
+    lex_range(src, 0, src.len(), true)
+}
+
+/// Lexes `src[from..to]`; spans stay relative to the whole source.
+/// `top` is false for the code inside a string's `{...}`.
+fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>, Diag> {
+    let b = &src.as_bytes()[..to];
+    let n = to;
+    let mut i = from;
     let mut out: Vec<Token> = Vec::new();
     let mut depth: i32 = 0;
 
@@ -169,6 +211,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
             }
             b'"' => {
                 i += 1;
+                let mut parts: Vec<IPart> = Vec::new();
                 let mut bytes: Vec<u8> = Vec::new();
                 loop {
                     if i >= n || b[i] == b'\n' {
@@ -200,8 +243,41 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                             i += 2;
                         }
                         b'{' => {
-                            return Err(Diag::new("string interpolation is not available yet", Span::new(i, i + 1))
-                                .help("it arrives in milestone 2; for now pass values to print separately: print(\"a = \", a), or write \\{ for a literal brace"));
+                            // Find the matching `}` on this line.
+                            let open = i;
+                            let mut j = i + 1;
+                            let mut depth = 1;
+                            loop {
+                                if j >= n || b[j] == b'\n' {
+                                    return Err(Diag::new("`{` in a string is never closed", Span::new(open, open + 1))
+                                        .help("close it with `}`, or write `\\{` for a literal brace"));
+                                }
+                                match b[j] {
+                                    b'"' => {
+                                        return Err(Diag::new("strings cannot be nested inside `{...}`", Span::new(j, j + 1))
+                                            .help("put the inner value in a variable first"))
+                                    }
+                                    b'{' => depth += 1,
+                                    b'}' => {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                j += 1;
+                            }
+                            let inner = lex_range(src, open + 1, j, false)?;
+                            if inner.len() == 1 {
+                                return Err(Diag::new("empty `{}` in string", Span::new(open, j + 1))
+                                    .help("put a value inside, like {name}, or write `\\{` for a literal brace"));
+                            }
+                            if !bytes.is_empty() {
+                                parts.push(IPart::Lit(String::from_utf8(std::mem::take(&mut bytes)).expect("utf-8")));
+                            }
+                            parts.push(IPart::Code(inner));
+                            i = j + 1;
                         }
                         other => {
                             bytes.push(other);
@@ -210,8 +286,16 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                     }
                 }
                 // Source is valid UTF-8 and we only split at ASCII bytes, so this cannot fail.
-                let s = String::from_utf8(bytes).expect("utf-8 string literal");
-                out.push(Token { tok: Tok::Str(s), span: Span::new(start, i) });
+                let lit = String::from_utf8(bytes).expect("utf-8 string literal");
+                let tok = if parts.is_empty() {
+                    Tok::Str(lit)
+                } else {
+                    if !lit.is_empty() {
+                        parts.push(IPart::Lit(lit));
+                    }
+                    Tok::Interp(parts)
+                };
+                out.push(Token { tok, span: Span::new(start, i) });
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -232,6 +316,17 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                     "and" => Tok::And,
                     "or" => Tok::Or,
                     "not" => Tok::Not,
+                    "type" => Tok::Type,
+                    "for" => Tok::For,
+                    "in" => Tok::In,
+                    "match" => Tok::Match,
+                    "none" => Tok::None,
+                    "null" | "nil" => {
+                        return Err(Diag::new(format!("BinX has no `{word}`"), Span::new(start, i))
+                            .help("a missing value is `none`, and only optional types (like `User?`) can hold it"))
+                    }
+                    "break" => Tok::Break,
+                    "continue" => Tok::Continue,
                     _ => Tok::Ident(word.to_string()),
                 };
                 out.push(Token { tok, span: Span::new(start, i) });
@@ -247,8 +342,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                     "+=" => (Tok::PlusAssign, 2),
                     "-=" => (Tok::MinusAssign, 2),
                     "*=" => (Tok::StarAssign, 2),
+                    ".." => (Tok::DotDot, 2),
+                    "??" => (Tok::Coalesce, 2),
                     _ => match c {
                         b'(' => (Tok::LParen, 1),
+                        b'[' => (Tok::LBracket, 1),
+                        b']' => (Tok::RBracket, 1),
+                        b'.' => (Tok::Dot, 1),
+                        b'?' => (Tok::Question, 1),
                         b')' => (Tok::RParen, 1),
                         b',' => (Tok::Comma, 1),
                         b':' => (Tok::Colon, 1),
@@ -277,8 +378,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                     },
                 };
                 match tok {
-                    Tok::LParen => depth += 1,
-                    Tok::RParen => depth -= 1,
+                    Tok::LParen | Tok::LBracket => depth += 1,
+                    Tok::RParen | Tok::RBracket => depth -= 1,
                     _ => {}
                 }
                 out.push(Token { tok, span: Span::new(i, i + len) });
@@ -287,7 +388,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
         }
     }
 
-    if !matches!(out.last(), None | Some(Token { tok: Tok::Newline, .. })) {
+    if top && !matches!(out.last(), None | Some(Token { tok: Tok::Newline, .. })) {
         out.push(Token { tok: Tok::Newline, span: Span::new(n, n) });
     }
     out.push(Token { tok: Tok::Eof, span: Span::new(n, n) });

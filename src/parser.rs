@@ -1,11 +1,12 @@
 //! Recursive-descent parser.
 //!
 //! Precedence, lowest to highest:
-//!   or  <  and  <  not  <  comparisons (non-chaining)  <  + -  <  * / %  <  unary -  <  calls / literals
+//!   ??  <  or  <  and  <  not  <  comparisons (non-chaining)  <  + -  <  * / %
+//!   <  unary -  <  postfix (.field, .method(), [index])  <  literals / calls
 
 use crate::ast::*;
 use crate::diag::{Diag, Span};
-use crate::lexer::{Tok, Token};
+use crate::lexer::{IPart, Tok, Token};
 
 pub struct Parser {
     toks: Vec<Token>,
@@ -87,7 +88,7 @@ impl Parser {
         }
     }
 
-    fn expr_node(&mut self, kind: ExprKind, span: Span) -> Expr {
+    fn node(&mut self, kind: ExprKind, span: Span) -> Expr {
         let id = self.next_id;
         self.next_id += 1;
         Expr { id, kind, span }
@@ -101,11 +102,8 @@ impl Parser {
                 Ok(())
             }
             Tok::End | Tok::Else | Tok::Eof => Ok(()),
-            other => Err(Diag::new(
-                format!("expected end of line, found {}", other.describe()),
-                self.span(),
-            )
-            .help("put each statement on its own line")),
+            other => Err(Diag::new(format!("expected end of line, found {}", other.describe()), self.span())
+                .help("put each statement on its own line")),
         }
     }
 
@@ -123,26 +121,69 @@ impl Parser {
 
     fn program(&mut self) -> R<Program> {
         let mut funcs = Vec::new();
+        let mut types = Vec::new();
         loop {
             self.skip_newlines();
             match self.peek() {
                 Tok::Eof => break,
                 Tok::Fn => funcs.push(self.func()?),
+                Tok::Type => types.push(self.type_decl()?),
                 other => {
                     return Err(Diag::new(
-                        format!("expected a function (`fn`) at the top level, found {}", other.describe()),
+                        format!("expected `fn` or `type` at the top level, found {}", other.describe()),
                         self.span(),
                     )
                     .help("code runs inside functions: put it in `fn main()` ... `end`"))
                 }
             }
         }
-        Ok(Program { funcs })
+        Ok(Program { types, funcs })
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {
         let (name, span) = self.ident("for the type")?;
-        Ok(TypeExpr { name, span })
+        let mut t = if self.at(&Tok::LBracket) {
+            self.advance();
+            let inner = self.type_expr()?;
+            self.expect(Tok::RBracket, "to close the type argument")?;
+            let span = span.to(self.prev_span());
+            if name != "List" {
+                return Err(Diag::new(format!("`{name}` does not take a type argument"), span)
+                    .help("only `List[T]` takes one, e.g. `List[Int]`"));
+            }
+            TypeExpr::List(Box::new(inner), span)
+        } else {
+            TypeExpr::Named(name, span)
+        };
+        if self.at(&Tok::Question) {
+            let q = self.advance().span;
+            let span = t.span().to(q);
+            t = TypeExpr::Opt(Box::new(t), span);
+            if self.at(&Tok::Question) {
+                return Err(Diag::new("a type can only be optional once", self.span()));
+            }
+        }
+        Ok(t)
+    }
+
+    fn type_decl(&mut self) -> R<TypeDecl> {
+        self.expect(Tok::Type, "")?;
+        let (name, name_span) = self.ident("for the type")?;
+        self.expect_line_break("the type name")?;
+        let mut fields = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::End) {
+                break;
+            }
+            let (fname, fspan) = self.ident("for the field (or `end` to finish the type)")?;
+            self.expect(Tok::Colon, "after the field name (fields need a type, like `age: Int`)")?;
+            let ty = self.type_expr()?;
+            fields.push(FieldDecl { name: fname, span: fspan, ty });
+            self.end_of_statement()?;
+        }
+        self.end_of_statement()?;
+        Ok(TypeDecl { name, name_span, fields })
     }
 
     fn func(&mut self) -> R<Func> {
@@ -178,8 +219,8 @@ impl Parser {
                 Tok::Eof => {
                     return Err(Diag::new("unexpected end of file: a block is missing its `end`", self.span()))
                 }
-                Tok::Fn => {
-                    return Err(Diag::new("functions cannot be declared inside other functions (yet)", self.span())
+                Tok::Fn | Tok::Type => {
+                    return Err(Diag::new("functions and types are declared at the top level", self.span())
                         .help("is an `end` missing above this line?"))
                 }
                 _ => stmts.push(self.stmt()?),
@@ -207,6 +248,29 @@ impl Parser {
                 self.expect(Tok::End, "to close `while`")?;
                 StmtKind::While { cond, body }
             }
+            Tok::For => {
+                self.advance();
+                let (var, var_span) = self.ident("for the loop variable")?;
+                self.expect(Tok::In, "after the loop variable")?;
+                let first = self.expr()?;
+                let iter = if self.eat(&Tok::DotDot) {
+                    ForIter::Range(first, self.expr()?)
+                } else {
+                    ForIter::List(first)
+                };
+                self.expect_line_break("the `for` header")?;
+                let body = self.block()?;
+                self.expect(Tok::End, "to close `for`")?;
+                StmtKind::For { var, var_span, iter, body }
+            }
+            Tok::Break => {
+                self.advance();
+                StmtKind::Break
+            }
+            Tok::Continue => {
+                self.advance();
+                StmtKind::Continue
+            }
             Tok::Return => {
                 self.advance();
                 let value = match self.peek() {
@@ -215,28 +279,35 @@ impl Parser {
                 };
                 StmtKind::Return(value)
             }
-            Tok::Ident(name)
-                if matches!(self.peek_at(1), Tok::Assign | Tok::PlusAssign | Tok::MinusAssign | Tok::StarAssign) =>
-            {
-                let name_span = self.advance().span;
-                let op = self.advance().tok;
-                let rhs = self.expr()?;
-                let value = match op {
-                    Tok::Assign => rhs,
-                    _ => {
-                        let bop = match op {
-                            Tok::PlusAssign => BinOp::Add,
-                            Tok::MinusAssign => BinOp::Sub,
-                            _ => BinOp::Mul,
-                        };
-                        let span = name_span.to(rhs.span);
-                        let lhs = self.expr_node(ExprKind::Var(name.clone()), name_span);
-                        self.expr_node(ExprKind::Binary(bop, Box::new(lhs), Box::new(rhs)), span)
-                    }
+            _ => {
+                let e = self.expr()?;
+                let op = match self.peek() {
+                    Tok::Assign => Some(None),
+                    Tok::PlusAssign => Some(Some(BinOp::Add)),
+                    Tok::MinusAssign => Some(Some(BinOp::Sub)),
+                    Tok::StarAssign => Some(Some(BinOp::Mul)),
+                    _ => None,
                 };
-                StmtKind::Assign { name, name_span, value }
+                match op {
+                    None => StmtKind::Expr(e),
+                    Some(op) => {
+                        self.advance();
+                        if as_place(&e).is_none() {
+                            return Err(Diag::new("cannot assign to this expression", e.span)
+                                .help("you can assign to a variable, a field (`user.age = 3`) or a list item (`xs[0] = 3`)"));
+                        }
+                        let rhs = self.expr()?;
+                        let value = match op {
+                            None => rhs,
+                            Some(bop) => {
+                                let span = e.span.to(rhs.span);
+                                self.node(ExprKind::Binary(bop, Box::new(e.clone()), Box::new(rhs)), span)
+                            }
+                        };
+                        StmtKind::Assign { target: e, value }
+                    }
+                }
             }
-            _ => StmtKind::Expr(self.expr()?),
         };
         let span = start.to(self.prev_span());
         self.end_of_statement()?;
@@ -244,7 +315,13 @@ impl Parser {
     }
 
     pub fn expr(&mut self) -> R<Expr> {
-        self.or_expr()
+        let lhs = self.or_expr()?;
+        if self.eat(&Tok::Coalesce) {
+            let rhs = self.expr()?; // right-associative: a ?? b ?? c
+            let span = lhs.span.to(rhs.span);
+            return Ok(self.node(ExprKind::Coalesce(Box::new(lhs), Box::new(rhs)), span));
+        }
+        Ok(lhs)
     }
 
     fn or_expr(&mut self) -> R<Expr> {
@@ -252,7 +329,7 @@ impl Parser {
         while self.eat(&Tok::Or) {
             let rhs = self.and_expr()?;
             let span = lhs.span.to(rhs.span);
-            lhs = self.expr_node(ExprKind::Binary(BinOp::Or, Box::new(lhs), Box::new(rhs)), span);
+            lhs = self.node(ExprKind::Binary(BinOp::Or, Box::new(lhs), Box::new(rhs)), span);
         }
         Ok(lhs)
     }
@@ -262,7 +339,7 @@ impl Parser {
         while self.eat(&Tok::And) {
             let rhs = self.not_expr()?;
             let span = lhs.span.to(rhs.span);
-            lhs = self.expr_node(ExprKind::Binary(BinOp::And, Box::new(lhs), Box::new(rhs)), span);
+            lhs = self.node(ExprKind::Binary(BinOp::And, Box::new(lhs), Box::new(rhs)), span);
         }
         Ok(lhs)
     }
@@ -272,7 +349,7 @@ impl Parser {
             let start = self.advance().span;
             let inner = self.not_expr()?;
             let span = start.to(inner.span);
-            return Ok(self.expr_node(ExprKind::Unary(UnOp::Not, Box::new(inner)), span));
+            return Ok(self.node(ExprKind::Unary(UnOp::Not, Box::new(inner)), span));
         }
         self.cmp_expr()
     }
@@ -299,7 +376,7 @@ impl Parser {
                 .help("combine them with `and`, e.g. `a < b and b < c`"));
         }
         let span = lhs.span.to(rhs.span);
-        Ok(self.expr_node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span))
+        Ok(self.node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span))
     }
 
     fn add_expr(&mut self) -> R<Expr> {
@@ -313,7 +390,7 @@ impl Parser {
             self.advance();
             let rhs = self.mul_expr()?;
             let span = lhs.span.to(rhs.span);
-            lhs = self.expr_node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
+            lhs = self.node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
         }
         Ok(lhs)
     }
@@ -330,7 +407,7 @@ impl Parser {
             self.advance();
             let rhs = self.unary_expr()?;
             let span = lhs.span.to(rhs.span);
-            lhs = self.expr_node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
+            lhs = self.node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
         }
         Ok(lhs)
     }
@@ -340,16 +417,65 @@ impl Parser {
             let start = self.advance().span;
             // Fold `-literal` so the most negative Int can be written.
             if let Tok::Int(v) = *self.peek() {
-                let lit = self.advance().span;
-                let span = start.to(lit);
-                let value = (v as i128).wrapping_neg() as i64;
-                return Ok(self.expr_node(ExprKind::Int(value), span));
+                if !matches!(self.peek_at(1), Tok::Dot | Tok::LBracket) {
+                    let lit = self.advance().span;
+                    let span = start.to(lit);
+                    let value = (v as i128).wrapping_neg() as i64;
+                    return Ok(self.node(ExprKind::Int(value), span));
+                }
             }
             let inner = self.unary_expr()?;
             let span = start.to(inner.span);
-            return Ok(self.expr_node(ExprKind::Unary(UnOp::Neg, Box::new(inner)), span));
+            return Ok(self.node(ExprKind::Unary(UnOp::Neg, Box::new(inner)), span));
         }
-        self.primary()
+        self.postfix_expr()
+    }
+
+    fn postfix_expr(&mut self) -> R<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            if self.eat(&Tok::Dot) {
+                let (name, name_span) = self.ident("after `.`")?;
+                if self.eat(&Tok::LParen) {
+                    let args = self.call_args()?.into_iter().map(|a| a.value).collect();
+                    let span = e.span.to(self.prev_span());
+                    e = self.node(ExprKind::Method { recv: Box::new(e), name, name_span, args }, span);
+                } else {
+                    let span = e.span.to(name_span);
+                    e = self.node(ExprKind::Field { base: Box::new(e), name, name_span }, span);
+                }
+            } else if self.at(&Tok::LBracket) {
+                self.advance();
+                let index = self.expr()?;
+                self.expect(Tok::RBracket, "to close the index")?;
+                let span = e.span.to(self.prev_span());
+                e = self.node(ExprKind::Index { base: Box::new(e), index: Box::new(index) }, span);
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    /// Arguments after `(`, through `)`. Each may be named: `name: value`.
+    fn call_args(&mut self) -> R<Vec<Arg>> {
+        let mut args = Vec::new();
+        while !self.at(&Tok::RParen) {
+            let name = match (self.peek().clone(), self.peek_at(1)) {
+                (Tok::Ident(n), Tok::Colon) => {
+                    let s = self.advance().span;
+                    self.advance();
+                    Some((n, s))
+                }
+                _ => None,
+            };
+            let value = self.expr()?;
+            args.push(Arg { name, value });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "to close the argument list")?;
+        Ok(args)
     }
 
     fn primary(&mut self) -> R<Expr> {
@@ -363,20 +489,38 @@ impl Parser {
                 ExprKind::Int(v as i64)
             }
             Tok::Str(s) => ExprKind::Str(s),
-            Tok::True => ExprKind::Bool(true),
-            Tok::False => ExprKind::Bool(false),
-            Tok::Ident(name) => {
-                if self.eat(&Tok::LParen) {
-                    let mut args = Vec::new();
-                    while !self.at(&Tok::RParen) {
-                        args.push(self.expr()?);
-                        if !self.eat(&Tok::Comma) {
-                            break;
+            Tok::Interp(parts) => {
+                let mut out = Vec::new();
+                for p in parts {
+                    match p {
+                        IPart::Lit(s) => out.push(InterpPart::Lit(s)),
+                        IPart::Code(toks) => {
+                            let mut sub = Parser { toks, pos: 0, next_id: self.next_id };
+                            let e = sub.expr().map_err(|mut d| {
+                                d.msg = d.msg.replace("found end of file", "found `}`");
+                                d
+                            })?;
+                            if !sub.at(&Tok::Eof) {
+                                return Err(Diag::new(
+                                    format!("expected `}}` after the value, found {}", sub.peek().describe()),
+                                    sub.span(),
+                                ));
+                            }
+                            self.next_id = sub.next_id;
+                            out.push(InterpPart::Expr(e));
                         }
                     }
-                    self.expect(Tok::RParen, "to close the argument list")?;
+                }
+                ExprKind::Interp(out)
+            }
+            Tok::True => ExprKind::Bool(true),
+            Tok::False => ExprKind::Bool(false),
+            Tok::None => ExprKind::None,
+            Tok::Ident(name) => {
+                if self.eat(&Tok::LParen) {
+                    let args = self.call_args()?;
                     let span = t.span.to(self.prev_span());
-                    return Ok(self.expr_node(ExprKind::Call { name, name_span: t.span, args }, span));
+                    return Ok(self.node(ExprKind::Call { name, name_span: t.span, args }, span));
                 }
                 ExprKind::Var(name)
             }
@@ -385,12 +529,25 @@ impl Parser {
                 self.expect(Tok::RParen, "to close `(`")?;
                 return Ok(inner);
             }
+            Tok::LBracket => {
+                let mut items = Vec::new();
+                while !self.at(&Tok::RBracket) {
+                    items.push(self.expr()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBracket, "to close the list")?;
+                let span = t.span.to(self.prev_span());
+                return Ok(self.node(ExprKind::List(items), span));
+            }
             Tok::If => return self.if_rest(t.span),
+            Tok::Match => return self.match_rest(t.span),
             other => {
                 return Err(Diag::new(format!("expected an expression, found {}", other.describe()), t.span))
             }
         };
-        Ok(self.expr_node(kind, t.span))
+        Ok(self.node(kind, t.span))
     }
 
     /// Parses the rest of an `if` after the keyword. `else if` chains share one `end`.
@@ -416,6 +573,63 @@ impl Parser {
             None
         };
         let span = start.to(self.prev_span());
-        Ok(self.expr_node(ExprKind::If { cond: Box::new(cond), then, els }, span))
+        Ok(self.node(ExprKind::If { cond: Box::new(cond), then, els }, span))
+    }
+
+    /// `match value` then arms `pattern -> statement`, or `pattern ->` + lines + `end`.
+    fn match_rest(&mut self, start: Span) -> R<Expr> {
+        let scrut = self.expr()?;
+        self.expect_line_break("the `match` value")?;
+        let mut arms = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::End) {
+                break;
+            }
+            let pat_start = self.span();
+            let pat = self.pattern()?;
+            let pat_span = pat_start.to(self.prev_span());
+            self.expect(Tok::Arrow, "after the pattern")?;
+            let body = if self.eat(&Tok::Newline) {
+                let b = self.block()?;
+                self.expect(Tok::End, "to close this match arm")?;
+                self.end_of_statement()?;
+                b
+            } else {
+                vec![self.stmt()?]
+            };
+            arms.push(Arm { pat, pat_span, body });
+        }
+        if arms.is_empty() {
+            return Err(Diag::new("`match` needs at least one arm", start));
+        }
+        let span = start.to(self.prev_span());
+        Ok(self.node(ExprKind::Match { scrut: Box::new(scrut), arms }, span))
+    }
+
+    fn pattern(&mut self) -> R<Pattern> {
+        let t = self.advance();
+        Ok(match t.tok {
+            Tok::None => Pattern::None,
+            Tok::True => Pattern::Bool(true),
+            Tok::False => Pattern::Bool(false),
+            Tok::Str(s) => Pattern::Str(s),
+            Tok::Int(v) if v <= i64::MAX as u64 => Pattern::Int(v as i64),
+            Tok::Minus => match self.advance().tok {
+                Tok::Int(v) => Pattern::Int((v as i128).wrapping_neg() as i64),
+                _ => return Err(Diag::new("expected a number after `-`", self.prev_span())),
+            },
+            Tok::Ident(n) if n == "_" => Pattern::Wildcard,
+            Tok::Ident(n) if n == "some" => {
+                self.expect(Tok::LParen, "after `some`")?;
+                let (name, _) = self.ident("to bind the value")?;
+                self.expect(Tok::RParen, "to close `some(...)`")?;
+                Pattern::Some(name)
+            }
+            other => {
+                return Err(Diag::new(format!("expected a pattern, found {}", other.describe()), t.span)
+                    .help("patterns are: some(name), none, a number, a string, true, false, or _ for anything else"))
+            }
+        })
     }
 }

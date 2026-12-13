@@ -1,40 +1,48 @@
 //! Code generator: AST -> AArch64 assembly (Apple / Mach-O flavour).
 //!
-//! Milestone 1 is a straightforward single-pass generator: every expression
-//! leaves its result in `x0`, temporaries go on the stack, and each local
-//! variable has a fixed 8-byte slot in the frame. It is correct and safe
-//! (overflow and division checks on every operation), not yet optimized; an
-//! optimizing backend comes later.
+//! A straightforward single-pass generator: every expression leaves its result
+//! in `x0`, temporaries go on the stack (16 bytes each, keeping `sp` aligned),
+//! and each local variable has a fixed 8-byte slot in the frame.
 //!
-//! Frame layout (x29 = frame base, grows down):
-//!   [x29 + 0]   saved x29
-//!   [x29 + 8]   saved x30 (return address)
-//!   [x29 + 16 + 8*k]   local slot k
+//! Memory: heap values (String, structs, lists, optionals) are reference
+//! counted. The rule is simple: every expression produces an *owned*
+//! reference (+1). Whoever receives it either stores it (variable, field,
+//! list item, argument, return value) or releases it. Reading a variable
+//! retains; when a variable is only *looked into* (`user.name`, `xs[i]`,
+//! `s.len()`), it is borrowed instead, with no count traffic. Variable slots
+//! release their old value when overwritten and all are released when the
+//! function exits.
+//!
+//! Frame layout (x29 = frame base):
+//!   [x29 + 0]  saved x29     [x29 + 8]  saved x30 (return address)
+//!   [x29 + 16 + 8*k]  local slot k
 
 use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::check::Type;
+use crate::check::{is_ref, needs_box, Checked, Type};
 use crate::diag::line_col;
 
 #[derive(Clone, Copy)]
 enum Trap {
     Overflow,
     DivZero,
+    Bounds,
 }
 
-pub fn generate(prog: &Program, types: &[Type], src: &str) -> String {
+pub fn generate(prog: &Program, chk: &Checked, src: &str) -> String {
     let mut g = Gen {
-        types,
+        chk,
         src,
         strings: Vec::new(),
         label_n: 0,
         body: String::new(),
         scopes: Vec::new(),
-        nslots: 0,
+        slots: Vec::new(),
         ret_label: String::new(),
         traps: Vec::new(),
+        loops: Vec::new(),
     };
 
     let mut text = String::new();
@@ -47,12 +55,18 @@ pub fn generate(prog: &Program, types: &[Type], src: &str) -> String {
     let mut data = String::new();
     data.push_str(".section __TEXT,__const\n");
     let mut emit_str = |label: &str, s: &str| {
-        let _ = writeln!(data, ".p2align 3\n{label}:\n    .quad {}\n    .ascii \"{}\"", s.len(), escape(s));
+        // Immortal string: rc = -1, no descriptor.
+        let _ = writeln!(data, ".p2align 3\n{label}:\n    .quad -1, 0, {}\n    .ascii \"{}\"", s.len(), escape(s));
     };
     emit_str("Lmsg_overflow", "integer overflow");
     emit_str("Lmsg_divzero", "division by zero");
+    emit_str("Lmsg_bounds", "list index out of bounds");
     for (i, s) in g.strings.iter().enumerate() {
         emit_str(&format!("Lstr{i}"), s);
+    }
+    for (i, st) in chk.structs.iter().enumerate() {
+        let mask: u64 = st.fields.iter().enumerate().filter(|(_, (_, t))| is_ref(t)).map(|(k, _)| 1u64 << k).sum();
+        let _ = writeln!(data, ".p2align 3\nLdesc{i}: // type {}\n    .quad 1, {}, {mask}", st.name, st.fields.len());
     }
     text + "\n" + &data
 }
@@ -82,19 +96,33 @@ fn symbol(name: &str) -> String {
 }
 
 struct Gen<'a> {
-    types: &'a [Type],
+    chk: &'a Checked,
     src: &'a str,
     strings: Vec<String>,
     label_n: usize,
     // per function
     body: String,
     scopes: Vec<HashMap<String, usize>>,
-    nslots: usize,
+    /// For each slot: does it hold a reference-counted value?
+    slots: Vec<bool>,
     ret_label: String,
     traps: Vec<(String, Trap, usize)>,
+    /// (continue label, break label) of enclosing loops.
+    loops: Vec<(String, String)>,
 }
 
 impl<'a> Gen<'a> {
+    // ------------------------------------------------------------ helpers
+
+    fn ty(&self, e: &Expr) -> &'a Type {
+        &self.chk.types[e.id]
+    }
+
+    /// Does the value of `e` (after any optional-wrap) need reference counting?
+    fn val_ref(&self, e: &Expr) -> bool {
+        self.chk.wrap[e.id] || is_ref(self.ty(e))
+    }
+
     fn emit(&mut self, s: impl AsRef<str>) {
         self.body.push_str("    ");
         self.body.push_str(s.as_ref());
@@ -119,6 +147,22 @@ impl<'a> Gen<'a> {
         self.emit(format!("ldr {reg}, [sp], #16"));
     }
 
+    fn sp_add(&mut self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        if bytes <= 4095 {
+            self.emit(format!("add sp, sp, #{bytes}"));
+        } else {
+            self.load_imm("x16", bytes as i64);
+            self.emit("add sp, sp, x16");
+        }
+    }
+
+    fn call(&mut self, f: &str) {
+        self.emit(format!("bl _{f}"));
+    }
+
     /// Load any 64-bit constant into `reg`.
     fn load_imm(&mut self, reg: &str, v: i64) {
         if (0..=0xffff).contains(&v) || (-0x10000..0).contains(&v) {
@@ -135,19 +179,73 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn slot_access(&mut self, op: &str, slot: usize) {
+    fn string_label(&mut self, s: &str) -> String {
+        let idx = match self.strings.iter().position(|x| x == s) {
+            Some(i) => i,
+            None => {
+                self.strings.push(s.to_string());
+                self.strings.len() - 1
+            }
+        };
+        format!("Lstr{idx}")
+    }
+
+    fn load_addr(&mut self, reg: &str, label: &str) {
+        self.emit(format!("adrp {reg}, {label}@PAGE"));
+        self.emit(format!("add {reg}, {reg}, {label}@PAGEOFF"));
+    }
+
+    fn slot_op(&mut self, op: &str, reg: &str, slot: usize) {
         let off = 16 + 8 * slot;
         if off <= 32760 {
-            self.emit(format!("{op} x0, [x29, #{off}]"));
+            self.emit(format!("{op} {reg}, [x29, #{off}]"));
         } else {
             self.load_imm("x16", off as i64);
-            self.emit(format!("{op} x0, [x29, x16]"));
+            self.emit(format!("{op} {reg}, [x29, x16]"));
         }
     }
 
-    fn new_slot(&mut self, name: &str) -> usize {
-        let slot = self.nslots;
-        self.nslots += 1;
+    fn load_slot(&mut self, slot: usize) {
+        self.slot_op("ldr", "x0", slot);
+    }
+
+    /// Store the owned value in x0 into `slot`, releasing what was there.
+    fn store_slot(&mut self, slot: usize) {
+        if self.slots[slot] {
+            self.push();
+            self.load_slot(slot);
+            self.call("bx_release");
+            self.pop("x0");
+        }
+        self.slot_op("str", "x0", slot);
+    }
+
+    /// Release the slot's value now and clear it.
+    fn clear_slot(&mut self, slot: usize) {
+        self.push();
+        self.load_slot(slot);
+        self.call("bx_release");
+        self.slot_op("str", "xzr", slot);
+        self.pop("x0");
+    }
+
+    fn slot_addr(&mut self, slot: usize) {
+        let off = 16 + 8 * slot;
+        if off <= 4095 {
+            self.emit(format!("add x0, x29, #{off}"));
+        } else {
+            self.load_imm("x16", off as i64);
+            self.emit("add x0, x29, x16");
+        }
+    }
+
+    fn new_slot(&mut self, is_ref: bool) -> usize {
+        self.slots.push(is_ref);
+        self.slots.len() - 1
+    }
+
+    fn declare(&mut self, name: &str, is_ref: bool) -> usize {
+        let slot = self.new_slot(is_ref);
         self.scopes.last_mut().unwrap().insert(name.to_string(), slot);
         slot
     }
@@ -169,21 +267,61 @@ impl<'a> Gen<'a> {
         l
     }
 
+    fn field_index(&self, struct_ty: &Type, name: &str) -> (usize, bool) {
+        let Type::Struct(sid) = struct_ty else { unreachable!("field of non-struct") };
+        let fields = &self.chk.structs[*sid].fields;
+        let i = fields.iter().position(|(n, _)| n == name).expect("checked field");
+        (i, is_ref(&fields[i].1))
+    }
+
+    /// Evaluates `e` for looking into it. Variables are borrowed (returns false);
+    /// anything else is computed as an owned value (returns true) and must be
+    /// released afterwards.
+    fn base(&mut self, e: &Expr) -> bool {
+        if let ExprKind::Var(name) = &e.kind {
+            if !self.chk.wrap[e.id] {
+                let slot = self.lookup(name);
+                self.load_slot(slot);
+                return false;
+            }
+        }
+        self.expr(e, true);
+        true
+    }
+
+    /// Stack top holds a base from `base()`, x0 holds the result. Drops the base
+    /// (releasing it if owned), keeping x0.
+    fn drop_base(&mut self, owned: bool) {
+        if owned {
+            self.emit("ldr x1, [sp]");
+            self.emit("str x0, [sp]");
+            self.emit("mov x0, x1");
+            self.call("bx_release");
+            self.pop("x0");
+        } else {
+            self.sp_add(16);
+        }
+    }
+
+    // ------------------------------------------------------------ functions
+
     fn func(&mut self, f: &Func) -> String {
         self.body.clear();
         self.scopes = vec![HashMap::new()];
-        self.nslots = 0;
+        self.slots.clear();
         self.traps.clear();
+        self.loops.clear();
         self.ret_label = self.label("ret");
 
+        let param_types: Vec<bool> = f.params.iter().map(|p| param_is_ref(&p.ty)).collect();
         for (i, p) in f.params.iter().enumerate() {
-            let slot = self.new_slot(&p.name);
-            let off = 16 + 8 * slot;
-            self.emit(format!("str x{i}, [x29, #{off}]"));
+            let slot = self.declare(&p.name, param_types[i]);
+            self.slot_op("str", &format!("x{i}"), slot);
         }
-        self.block(&f.body);
+        let want = f.ret.is_some();
+        self.block(&f.body, want);
 
-        let frame = (16 + 8 * self.nslots + 15) & !15;
+        let frame = (16 + 8 * self.slots.len() + 15) & !15;
         let sym = symbol(&f.name);
         let mut out = String::new();
         let _ = writeln!(out, "\n// fn {}", f.name);
@@ -197,8 +335,22 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "    mov x16, #{}\n    movk x16, #{}, lsl #16\n    sub sp, sp, x16", frame & 0xffff, frame >> 16);
         }
         out.push_str("    stp x29, x30, [sp]\n    mov x29, sp\n");
+        // Reference slots start empty so overwriting/releasing them is always safe.
+        for (k, &r) in self.slots.iter().enumerate().skip(f.params.len()) {
+            if r {
+                let _ = writeln!(out, "    str xzr, [x29, #{}]", 16 + 8 * k);
+            }
+        }
         out.push_str(&self.body);
         let _ = writeln!(out, "{}:", self.ret_label);
+        let refs: Vec<usize> = self.slots.iter().enumerate().filter(|(_, r)| **r).map(|(k, _)| k).collect();
+        if !refs.is_empty() {
+            out.push_str("    str x0, [sp, #-16]!\n");
+            for k in refs {
+                let _ = writeln!(out, "    ldr x0, [x29, #{}]\n    bl _bx_release", 16 + 8 * k);
+            }
+            out.push_str("    ldr x0, [sp], #16\n");
+        }
         if f.name == "main" {
             out.push_str("    mov x0, #0\n");
         }
@@ -213,6 +365,7 @@ impl<'a> Gen<'a> {
             let msg = match kind {
                 Trap::Overflow => "Lmsg_overflow",
                 Trap::DivZero => "Lmsg_divzero",
+                Trap::Bounds => "Lmsg_bounds",
             };
             let _ = writeln!(
                 out,
@@ -223,69 +376,250 @@ impl<'a> Gen<'a> {
         out
     }
 
-    fn block(&mut self, b: &Block) {
+    fn block(&mut self, b: &Block, want: bool) {
         self.scopes.push(HashMap::new());
-        for s in b {
-            self.stmt(s);
+        for (i, s) in b.iter().enumerate() {
+            self.stmt(s, want && i + 1 == b.len());
         }
         self.scopes.pop();
     }
 
-    fn stmt(&mut self, s: &Stmt) {
+    // ------------------------------------------------------------ statements
+
+    fn stmt(&mut self, s: &Stmt, keep: bool) {
         match &s.kind {
             StmtKind::Let { name, value, .. } => {
-                self.expr(value);
-                // Declare after evaluating, so `let x = x + 1` reads the outer `x`.
-                let slot = self.new_slot(name);
-                self.slot_access("str", slot);
+                self.expr(value, true);
+                // Declared after evaluating, so `let x = x + 1` reads the outer `x`.
+                let r = self.val_ref(value);
+                let slot = self.declare(name, r);
+                self.store_slot(slot);
             }
-            StmtKind::Assign { name, value, .. } => {
-                self.expr(value);
-                let slot = self.lookup(name);
-                self.slot_access("str", slot);
+            StmtKind::Assign { target, value } => {
+                self.expr(value, true);
+                self.push();
+                self.place_addr(target);
+                self.emit("mov x1, x0");
+                self.pop("x2");
+                self.emit("ldr x0, [x1]");
+                self.emit("str x2, [x1]");
+                if is_ref(self.ty(target)) {
+                    self.call("bx_release");
+                }
             }
             StmtKind::While { cond, body } => {
                 let top = self.label("while");
                 let done = self.label("wend");
                 self.place(&top);
-                self.expr(cond);
+                self.expr(cond, true);
                 self.emit(format!("cbz x0, {done}"));
-                self.block(body);
+                self.loops.push((top.clone(), done.clone()));
+                self.block(body, false);
+                self.loops.pop();
                 self.emit(format!("b {top}"));
                 self.place(&done);
             }
+            StmtKind::For { var, iter, body, .. } => self.for_loop(var, iter, body),
+            StmtKind::Break => {
+                let l = self.loops.last().expect("checked").1.clone();
+                self.emit(format!("b {l}"));
+            }
+            StmtKind::Continue => {
+                let l = self.loops.last().expect("checked").0.clone();
+                self.emit(format!("b {l}"));
+            }
             StmtKind::Return(value) => {
                 if let Some(v) = value {
-                    self.expr(v);
+                    self.expr(v, true);
                 }
                 let l = self.ret_label.clone();
                 self.emit(format!("b {l}"));
             }
-            StmtKind::Expr(e) => self.expr(e),
+            StmtKind::Expr(e) => {
+                if matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. }) {
+                    self.expr(e, keep);
+                } else {
+                    self.expr(e, true);
+                    if !keep && self.val_ref(e) && *self.ty(e) != Type::Never {
+                        self.call("bx_release");
+                    }
+                }
+            }
         }
     }
 
-    fn expr(&mut self, e: &Expr) {
+    fn for_loop(&mut self, var: &str, iter: &ForIter, body: &Block) {
+        let top = self.label("for");
+        let cont = self.label("fnext");
+        let done = self.label("fend");
+        self.scopes.push(HashMap::new());
+        match iter {
+            ForIter::Range(a, b) => {
+                self.expr(a, true);
+                self.push();
+                self.expr(b, true);
+                let end = self.new_slot(false);
+                self.store_slot(end);
+                self.pop("x0");
+                let i = self.declare(var, false);
+                self.store_slot(i);
+                self.place(&top);
+                self.load_slot(i);
+                self.slot_op("ldr", "x1", end);
+                self.emit("cmp x0, x1");
+                self.emit(format!("b.ge {done}"));
+                self.loops.push((cont.clone(), done.clone()));
+                self.block(body, false);
+                self.loops.pop();
+                self.place(&cont);
+                self.load_slot(i);
+                self.emit("add x0, x0, #1");
+                self.store_slot(i);
+                self.emit(format!("b {top}"));
+                self.place(&done);
+            }
+            ForIter::List(list) => {
+                let Type::List(item) = self.ty(list) else { unreachable!("checked") };
+                let item_ref = is_ref(item);
+                self.expr(list, true);
+                let l = self.new_slot(true);
+                self.store_slot(l);
+                let idx = self.new_slot(false);
+                self.slot_op("str", "xzr", idx);
+                let x = self.declare(var, item_ref);
+                self.place(&top);
+                self.load_slot(idx);
+                self.slot_op("ldr", "x1", l);
+                self.emit("ldr x2, [x1, #16]");
+                self.emit("cmp x0, x2");
+                self.emit(format!("b.ge {done}"));
+                self.emit("ldr x1, [x1, #32]");
+                self.emit("ldr x0, [x1, x0, lsl #3]");
+                if item_ref {
+                    self.call("bx_retain");
+                }
+                self.store_slot(x);
+                self.loops.push((cont.clone(), done.clone()));
+                self.block(body, false);
+                self.loops.pop();
+                self.place(&cont);
+                self.load_slot(idx);
+                self.emit("add x0, x0, #1");
+                self.slot_op("str", "x0", idx);
+                self.emit(format!("b {top}"));
+                self.place(&done);
+                self.clear_slot(l);
+            }
+        }
+        self.scopes.pop();
+    }
+
+    /// Leaves in x0 the address of the cell a place refers to, making every
+    /// struct/list along the path unique first (copy-on-write).
+    fn place_addr(&mut self, target: &Expr) {
+        let place = as_place(target).expect("checked place");
+        let root = self.lookup(place.root);
+        self.slot_addr(root);
+        for step in &place.steps {
+            self.push();
+            self.emit("ldr x0, [x0]");
+            self.call("bx_make_unique");
+            self.emit("ldr x1, [sp]");
+            self.emit("str x0, [x1]");
+            match step {
+                Step::Field { base_id, name } => {
+                    let (fi, _) = self.field_index(&self.chk.types[*base_id], name);
+                    self.sp_add(16);
+                    self.emit(format!("add x0, x0, #{}", 16 + 8 * fi));
+                }
+                Step::Index { index, .. } => {
+                    self.emit("str x0, [sp]");
+                    self.expr(index, true);
+                    self.pop("x1");
+                    let t = self.trap(Trap::Bounds, index.span.start);
+                    self.emit("ldr x2, [x1, #16]");
+                    self.emit("cmp x0, x2");
+                    self.emit(format!("b.hs {t}"));
+                    self.emit("ldr x1, [x1, #32]");
+                    self.emit("add x0, x1, x0, lsl #3");
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    /// Evaluates `e` into x0 (owned, if a reference). `want` = the value is
+    /// used; only matters for `if`/`match`, whose branches otherwise discard.
+    fn expr(&mut self, e: &Expr, want: bool) {
+        self.expr_inner(e, want);
+        if self.chk.wrap[e.id] {
+            self.call("bx_box");
+        }
+    }
+
+    fn expr_inner(&mut self, e: &Expr, want: bool) {
         match &e.kind {
             ExprKind::Int(v) => self.load_imm("x0", *v),
             ExprKind::Bool(b) => self.emit(format!("mov x0, #{}", *b as u8)),
+            ExprKind::None => self.emit("mov x0, #0"),
             ExprKind::Str(s) => {
-                let idx = match self.strings.iter().position(|x| x == s) {
-                    Some(i) => i,
-                    None => {
-                        self.strings.push(s.clone());
-                        self.strings.len() - 1
-                    }
-                };
-                self.emit(format!("adrp x0, Lstr{idx}@PAGE"));
-                self.emit(format!("add x0, x0, Lstr{idx}@PAGEOFF"));
+                let l = self.string_label(s);
+                self.load_addr("x0", &l);
             }
             ExprKind::Var(name) => {
                 let slot = self.lookup(name);
-                self.slot_access("ldr", slot);
+                self.load_slot(slot);
+                if is_ref(self.ty(e)) {
+                    self.call("bx_retain");
+                }
+            }
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    match p {
+                        InterpPart::Lit(s) => {
+                            let l = self.string_label(s);
+                            self.load_addr("x0", &l);
+                        }
+                        InterpPart::Expr(x) => {
+                            self.expr(x, true);
+                            match self.ty(x) {
+                                Type::Int => self.call("bx_int_to_str"),
+                                Type::Bool => self.call("bx_bool_to_str"),
+                                _ => {}
+                            }
+                        }
+                    }
+                    self.push();
+                }
+                self.emit("mov x0, sp");
+                self.load_imm("x1", parts.len() as i64);
+                self.call("bx_str_join");
+                self.sp_add(16 * parts.len());
+            }
+            ExprKind::List(items) => {
+                let Type::List(item) = self.ty(e) else { unreachable!() };
+                let refs = is_ref(item);
+                for it in items {
+                    self.expr(it, true);
+                    self.push();
+                }
+                self.emit(format!("mov x0, #{}", refs as u8));
+                self.load_imm("x1", items.len() as i64);
+                self.call("bx_list_new");
+                self.emit("ldr x1, [x0, #32]");
+                for i in (0..items.len()).rev() {
+                    self.pop("x2");
+                    if 8 * i <= 32760 {
+                        self.emit(format!("str x2, [x1, #{}]", 8 * i));
+                    } else {
+                        self.load_imm("x3", (8 * i) as i64);
+                        self.emit("str x2, [x1, x3]");
+                    }
+                }
             }
             ExprKind::Unary(op, inner) => {
-                self.expr(inner);
+                self.expr(inner, true);
                 match op {
                     UnOp::Neg => {
                         let t = self.trap(Trap::Overflow, e.span.start);
@@ -296,42 +630,212 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e),
-            ExprKind::Call { name, args, .. } => {
-                if name == "print" {
-                    for a in args {
-                        self.expr(a);
-                        let f = match self.types[a.id] {
-                            Type::Int => "_bx_print_int",
-                            Type::Bool => "_bx_print_bool",
-                            _ => "_bx_print_str",
-                        };
-                        self.emit(format!("bl {f}"));
-                    }
-                    self.emit("bl _bx_print_newline");
-                    return;
-                }
-                for a in args {
-                    self.expr(a);
+            ExprKind::Coalesce(l, r) => {
+                let none = self.label("none");
+                let end = self.label("coal");
+                self.expr(l, true);
+                self.emit(format!("cbz x0, {none}"));
+                if needs_box(self.ty(e)) {
+                    // Unbox the value and free the box.
                     self.push();
+                    self.emit("ldr x0, [x0, #16]");
+                    self.drop_base(true);
                 }
-                for i in (0..args.len()).rev() {
-                    self.pop(&format!("x{i}"));
+                self.emit(format!("b {end}"));
+                self.place(&none);
+                self.expr(r, true);
+                self.place(&end);
+            }
+            ExprKind::Call { name, args, .. } => self.call_expr(name, args, e),
+            ExprKind::Method { recv, name, args, .. } => match name.as_str() {
+                "len" => {
+                    let owned = self.base(recv);
+                    self.push();
+                    self.emit("ldr x0, [x0, #16]");
+                    self.drop_base(owned);
                 }
-                self.emit(format!("bl {}", symbol(name)));
+                "push" => {
+                    let Type::List(item) = self.ty(recv) else { unreachable!() };
+                    let refs = is_ref(item);
+                    self.expr(&args[0], true);
+                    self.push();
+                    self.place_addr(recv);
+                    self.push();
+                    self.emit("ldr x0, [x0]");
+                    self.call("bx_make_unique");
+                    self.pop("x1");
+                    self.emit("str x0, [x1]");
+                    self.pop("x1");
+                    self.emit(format!("mov x2, #{}", refs as u8));
+                    self.call("bx_list_push");
+                }
+                other => unreachable!("unchecked method {other}"),
+            },
+            ExprKind::Field { base, name, .. } => {
+                let (fi, fref) = self.field_index(self.ty(base), name);
+                let owned = self.base(base);
+                self.push();
+                self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * fi));
+                if fref {
+                    self.call("bx_retain");
+                }
+                self.drop_base(owned);
+            }
+            ExprKind::Index { base, index } => {
+                let item_ref = is_ref(self.ty(e));
+                let owned = self.base(base);
+                self.push();
+                self.expr(index, true);
+                let t = self.trap(Trap::Bounds, index.span.start);
+                self.emit("ldr x1, [sp]");
+                self.emit("ldr x2, [x1, #16]");
+                self.emit("cmp x0, x2");
+                self.emit(format!("b.hs {t}"));
+                self.emit("ldr x1, [x1, #32]");
+                self.emit("ldr x0, [x1, x0, lsl #3]");
+                if item_ref {
+                    self.call("bx_retain");
+                }
+                self.drop_base(owned);
             }
             ExprKind::If { cond, then, els } => {
                 let else_l = self.label("else");
                 let end_l = self.label("endif");
-                self.expr(cond);
+                self.expr(cond, true);
                 self.emit(format!("cbz x0, {else_l}"));
-                self.block(then);
+                self.block(then, want);
                 self.emit(format!("b {end_l}"));
                 self.place(&else_l);
                 if let Some(eb) = els {
-                    self.block(eb);
+                    self.block(eb, want);
                 }
                 self.place(&end_l);
             }
+            ExprKind::Match { scrut, arms } => self.match_expr(scrut, arms, want),
+        }
+    }
+
+    fn call_expr(&mut self, name: &str, args: &[Arg], e: &Expr) {
+        if name == "print" {
+            for a in args {
+                let v = &a.value;
+                match self.ty(v) {
+                    Type::Str => {
+                        let owned = self.base(v);
+                        self.push();
+                        self.call("bx_print_str");
+                        self.pop("x0");
+                        if owned {
+                            self.call("bx_release");
+                        }
+                    }
+                    Type::Bool => {
+                        self.expr(v, true);
+                        self.call("bx_print_bool");
+                    }
+                    _ => {
+                        self.expr(v, true);
+                        self.call("bx_print_int");
+                    }
+                }
+            }
+            self.call("bx_print_newline");
+            return;
+        }
+        if let Type::Struct(sid) = self.ty(e) {
+            if self.chk.structs[*sid].name == name {
+                // Constructor: evaluate in source order, then fill the fields.
+                let fields = &self.chk.structs[*sid].fields;
+                let order: Vec<usize> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| match &a.name {
+                        None => i,
+                        Some((n, _)) => fields.iter().position(|(f, _)| f == n).expect("checked"),
+                    })
+                    .collect();
+                for a in args {
+                    self.expr(&a.value, true);
+                    self.push();
+                }
+                self.load_addr("x0", &format!("Ldesc{sid}"));
+                self.call("bx_struct_new");
+                for fi in order.iter().rev() {
+                    self.pop("x1");
+                    self.emit(format!("str x1, [x0, #{}]", 16 + 8 * fi));
+                }
+                return;
+            }
+        }
+        for a in args {
+            self.expr(&a.value, true);
+            self.push();
+        }
+        for i in (0..args.len()).rev() {
+            self.pop(&format!("x{i}"));
+        }
+        self.emit(format!("bl {}", symbol(name)));
+    }
+
+    fn match_expr(&mut self, scrut: &Expr, arms: &[Arm], want: bool) {
+        let st = self.ty(scrut);
+        let scrut_ref = is_ref(st);
+        self.expr(scrut, true);
+        let h = self.new_slot(scrut_ref);
+        self.store_slot(h);
+        let end = self.label("mend");
+        for arm in arms {
+            let next = self.label("arm");
+            self.scopes.push(HashMap::new());
+            match &arm.pat {
+                Pattern::Wildcard => {}
+                Pattern::None => {
+                    self.load_slot(h);
+                    self.emit(format!("cbnz x0, {next}"));
+                }
+                Pattern::Some(name) => {
+                    self.load_slot(h);
+                    self.emit(format!("cbz x0, {next}"));
+                    if name != "_" {
+                        let Type::Opt(inner) = st else { unreachable!() };
+                        if needs_box(inner) {
+                            self.emit("ldr x0, [x0, #16]");
+                            let s = self.declare(name, false);
+                            self.store_slot(s);
+                        } else {
+                            self.call("bx_retain");
+                            let s = self.declare(name, true);
+                            self.store_slot(s);
+                        }
+                    }
+                }
+                Pattern::Int(v) => {
+                    self.load_slot(h);
+                    self.load_imm("x1", *v);
+                    self.emit("cmp x0, x1");
+                    self.emit(format!("b.ne {next}"));
+                }
+                Pattern::Bool(b) => {
+                    self.load_slot(h);
+                    self.emit(format!("cmp x0, #{}", *b as u8));
+                    self.emit(format!("b.ne {next}"));
+                }
+                Pattern::Str(s) => {
+                    let l = self.string_label(s);
+                    self.load_slot(h);
+                    self.load_addr("x1", &l);
+                    self.call("bx_str_eq");
+                    self.emit(format!("cbz x0, {next}"));
+                }
+            }
+            self.block(&arm.body, want);
+            self.scopes.pop();
+            self.emit(format!("b {end}"));
+            self.place(&next);
+        }
+        self.place(&end);
+        if scrut_ref {
+            self.clear_slot(h);
         }
     }
 
@@ -339,17 +843,43 @@ impl<'a> Gen<'a> {
         // Short-circuit logic.
         if matches!(op, BinOp::And | BinOp::Or) {
             let done = self.label("sc");
-            self.expr(l);
+            self.expr(l, true);
             let br = if op == BinOp::And { "cbz" } else { "cbnz" };
             self.emit(format!("{br} x0, {done}"));
-            self.expr(r);
+            self.expr(r, true);
             self.place(&done);
             return;
         }
 
-        self.expr(l);
+        if *self.ty(l) == Type::Str {
+            // String + and ==/!=: borrow variables, release temporaries.
+            let lo = self.base(l);
+            self.push();
+            let ro = self.base(r);
+            self.push();
+            self.emit("ldr x0, [sp, #16]");
+            self.emit("ldr x1, [sp]");
+            self.call(if op == BinOp::Add { "bx_str_concat" } else { "bx_str_eq" });
+            if op == BinOp::Ne {
+                self.emit("eor x0, x0, #1");
+            }
+            self.push();
+            if ro {
+                self.emit("ldr x0, [sp, #16]");
+                self.call("bx_release");
+            }
+            if lo {
+                self.emit("ldr x0, [sp, #32]");
+                self.call("bx_release");
+            }
+            self.pop("x0");
+            self.sp_add(32);
+            return;
+        }
+
+        self.expr(l, true);
         self.push();
-        self.expr(r);
+        self.expr(r, true);
         self.emit("mov x1, x0");
         self.pop("x0");
 
@@ -386,12 +916,6 @@ impl<'a> Gen<'a> {
                     self.emit("msub x0, x2, x1, x0");
                 }
             }
-            BinOp::Eq | BinOp::Ne if self.types[l.id] == Type::Str => {
-                self.emit("bl _bx_str_eq");
-                if op == BinOp::Ne {
-                    self.emit("eor x0, x0, #1");
-                }
-            }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let cond = match op {
                     BinOp::Eq => "eq",
@@ -406,5 +930,13 @@ impl<'a> Gen<'a> {
             }
             BinOp::And | BinOp::Or => unreachable!(),
         }
+    }
+}
+
+/// Whether a parameter of this declared type is reference counted.
+fn param_is_ref(t: &TypeExpr) -> bool {
+    match t {
+        TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Bool"),
+        TypeExpr::List(..) | TypeExpr::Opt(..) => true,
     }
 }

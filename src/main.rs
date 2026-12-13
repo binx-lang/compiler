@@ -47,8 +47,8 @@ fn compile(path: &Path) -> String {
     };
     let toks = lexer::lex(&src).unwrap_or_else(|d| report(d));
     let (prog, nexprs) = parser::parse(toks).unwrap_or_else(|d| report(d));
-    let types = check::check(&prog, nexprs).unwrap_or_else(|d| report(d));
-    codegen::generate(&prog, &types, &src)
+    let checked = check::check(&prog, nexprs).unwrap_or_else(|d| report(d));
+    codegen::generate(&prog, &checked, &src)
 }
 
 fn temp_dir() -> PathBuf {

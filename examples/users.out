@@ -1,0 +1,16 @@
+Ana <ana@mail.com>, 31 (adult), 2 tag(s)
+Rui <rui@mail.com>, 17 (minor), 0 tag(s)
+Bia <bia@mail.com>, 25 (adult), 1 tag(s)
+found: Rui
+nobody with that email
+(and that's handled safely)
+first even: 8
+first even: -1
+original: Ana 2 tags
+copy:     Ana Maria 3 tags
+Rui is now 18
+total = 37
+200 OK
+404 Not Found
+500 Error
+Hello, world! length = 12

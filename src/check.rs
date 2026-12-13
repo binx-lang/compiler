@@ -1,36 +1,92 @@
 //! Type checker.
 //!
 //! Records the type of every expression (by id) for the code generator and
-//! enforces BinX's safety rules: no implicit conversions, immutable `let`,
-//! every path of a function returns a value of its declared type.
+//! enforces BinX's safety rules: no implicit conversions (except wrapping a
+//! value into an optional), immutable `let`, no use of an optional without
+//! checking it, exhaustive `match`, and every path of a function returns a
+//! value of its declared type.
 
 use std::collections::HashMap;
-use std::fmt;
 
 use crate::ast::*;
 use crate::diag::{Diag, Span};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Type {
     Int,
     Bool,
     Str,
     /// No value (functions without `-> Type`, loops, assignments).
     Unit,
-    /// The type of something that never finishes normally (e.g. a block that always returns).
+    /// Something that never finishes normally (`return`, `break`, ...).
+    /// Inside List/Opt it stands for "unknown yet": `[]` is List(Never), `none` is Opt(Never).
     Never,
+    Struct(usize),
+    List(Box<Type>),
+    Opt(Box<Type>),
 }
 
-impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(match self {
-            Type::Int => "Int",
-            Type::Bool => "Bool",
-            Type::Str => "String",
-            Type::Unit => "no value",
-            Type::Never => "Never",
-        })
+/// Values of these types live on the heap and are reference counted.
+pub fn is_ref(t: &Type) -> bool {
+    matches!(t, Type::Str | Type::Struct(_) | Type::List(_) | Type::Opt(_))
+}
+
+/// Optionals of these types are stored as a heap "box" (null = none).
+pub fn needs_box(t: &Type) -> bool {
+    matches!(t, Type::Int | Type::Bool)
+}
+
+fn contains_never(t: &Type) -> bool {
+    match t {
+        Type::Never => true,
+        Type::List(x) | Type::Opt(x) => contains_never(x),
+        _ => false,
     }
+}
+
+/// Can a value of type `a` be used where `e` is expected?
+/// `Some(true)` means yes, after wrapping it into a boxed optional.
+pub fn compat(a: &Type, e: &Type) -> Option<bool> {
+    if a == e || *a == Type::Never {
+        return Some(false);
+    }
+    match (a, e) {
+        (Type::List(x), Type::List(_)) | (Type::Opt(x), Type::Opt(_)) if **x == Type::Never => Some(false),
+        (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit) => {
+            compat(a, inner).map(|_| needs_box(inner))
+        }
+        _ => None,
+    }
+}
+
+fn join2(a: &Type, b: &Type) -> Option<Type> {
+    if compat(a, b).is_some() {
+        return Some(b.clone());
+    }
+    if compat(b, a).is_some() {
+        return Some(a.clone());
+    }
+    let none = Type::Opt(Box::new(Type::Never));
+    let plain = |t: &Type| !matches!(t, Type::Opt(_) | Type::Unit | Type::Never);
+    if *a == none && plain(b) {
+        return Some(Type::Opt(Box::new(b.clone())));
+    }
+    if *b == none && plain(a) {
+        return Some(Type::Opt(Box::new(a.clone())));
+    }
+    None
+}
+
+pub struct StructInfo {
+    pub name: String,
+    pub fields: Vec<(String, Type)>,
+}
+
+pub struct Checked {
+    pub types: Vec<Type>,
+    /// Expressions whose Int/Bool value must be boxed into an optional.
+    pub wrap: Vec<bool>,
+    pub structs: Vec<StructInfo>,
 }
 
 struct Sig {
@@ -45,35 +101,75 @@ struct Local {
 
 struct Checker {
     sigs: HashMap<String, Sig>,
+    structs: Vec<StructInfo>,
+    struct_ids: HashMap<String, usize>,
     types: Vec<Type>,
+    wrap: Vec<bool>,
     scopes: Vec<HashMap<String, Local>>,
     ret: Type,
     fn_name: String,
+    loops: usize,
 }
 
 type R<T> = Result<T, Diag>;
 
-pub fn check(prog: &Program, nexprs: usize) -> R<Vec<Type>> {
+pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let mut c = Checker {
         sigs: HashMap::new(),
+        structs: Vec::new(),
+        struct_ids: HashMap::new(),
         types: vec![Type::Unit; nexprs],
+        wrap: vec![false; nexprs],
         scopes: Vec::new(),
         ret: Type::Unit,
         fn_name: String::new(),
+        loops: 0,
     };
 
-    // Pass 1: signatures, so functions can call each other in any order.
-    let mut seen: HashMap<&str, Span> = HashMap::new();
+    // Types: names first, so fields can refer to any type.
+    for (i, t) in prog.types.iter().enumerate() {
+        if matches!(t.name.as_str(), "Int" | "Bool" | "String" | "List") {
+            return Err(Diag::new(format!("`{}` is a built-in type", t.name), t.name_span));
+        }
+        if c.struct_ids.insert(t.name.clone(), i).is_some() {
+            return Err(Diag::new(format!("type `{}` is defined twice", t.name), t.name_span));
+        }
+        c.structs.push(StructInfo { name: t.name.clone(), fields: Vec::new() });
+    }
+    for (i, t) in prog.types.iter().enumerate() {
+        if t.fields.len() > 64 {
+            return Err(Diag::new("types with more than 64 fields are not supported", t.name_span));
+        }
+        let mut fields: Vec<(String, Type)> = Vec::new();
+        for f in &t.fields {
+            if fields.iter().any(|(n, _)| *n == f.name) {
+                return Err(Diag::new(format!("field `{}` is declared twice", f.name), f.span));
+            }
+            fields.push((f.name.clone(), c.resolve(&f.ty)?));
+        }
+        c.structs[i].fields = fields;
+    }
+    for (i, t) in prog.types.iter().enumerate() {
+        if c.contains_itself(i, i, &mut vec![false; c.structs.len()]) {
+            return Err(Diag::new(format!("type `{}` contains itself, so it could never be created", t.name), t.name_span)
+                .help("make the field optional (like `next: Node?`) or a list"));
+        }
+    }
+
+    // Function signatures, so functions can call each other in any order.
     for f in &prog.funcs {
         if f.name == "print" {
             return Err(Diag::new("`print` is a built-in function and cannot be redefined", f.name_span));
         }
-        if seen.insert(&f.name, f.name_span).is_some() {
+        if c.struct_ids.contains_key(&f.name) {
+            return Err(Diag::new(format!("`{}` is already the name of a type", f.name), f.name_span));
+        }
+        if c.sigs.contains_key(&f.name) {
             return Err(Diag::new(format!("function `{}` is defined twice", f.name), f.name_span));
         }
-        let params = f.params.iter().map(|p| resolve_type(&p.ty)).collect::<R<Vec<_>>>()?;
+        let params = f.params.iter().map(|p| c.resolve(&p.ty)).collect::<R<Vec<_>>>()?;
         let ret = match &f.ret {
-            Some(t) => resolve_type(t)?,
+            Some(t) => c.resolve(t)?,
             None => Type::Unit,
         };
         c.sigs.insert(f.name.clone(), Sig { params, ret });
@@ -92,39 +188,68 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Vec<Type>> {
         }
     }
 
-    // Pass 2: bodies.
     for f in &prog.funcs {
         c.check_func(f)?;
     }
-    Ok(c.types)
-}
-
-fn resolve_type(t: &TypeExpr) -> R<Type> {
-    match t.name.as_str() {
-        "Int" => Ok(Type::Int),
-        "Bool" => Ok(Type::Bool),
-        "String" => Ok(Type::Str),
-        other => {
-            let d = Diag::new(format!("unknown type `{other}`"), t.span);
-            Err(match other {
-                "int" | "integer" | "i64" | "number" => d.help("did you mean `Int`?"),
-                "bool" | "boolean" => d.help("did you mean `Bool`?"),
-                "string" | "str" => d.help("did you mean `String`?"),
-                _ => d.help("available types: Int, Bool, String"),
-            })
-        }
-    }
-}
-
-/// `actual` fits where `expected` is required. `Never` fits anywhere.
-fn fits(actual: Type, expected: Type) -> bool {
-    actual == expected || actual == Type::Never
+    Ok(Checked { types: c.types, wrap: c.wrap, structs: c.structs })
 }
 
 impl Checker {
+    pub fn tn(&self, t: &Type) -> String {
+        match t {
+            Type::Int => "Int".into(),
+            Type::Bool => "Bool".into(),
+            Type::Str => "String".into(),
+            Type::Unit => "no value".into(),
+            Type::Never => "unknown".into(),
+            Type::Struct(i) => self.structs[*i].name.clone(),
+            Type::List(x) => format!("List[{}]", self.tn(x)),
+            Type::Opt(x) if **x == Type::Never => "none".into(),
+            Type::Opt(x) => format!("{}?", self.tn(x)),
+        }
+    }
+
+    fn resolve(&self, t: &TypeExpr) -> R<Type> {
+        match t {
+            TypeExpr::List(inner, _) => Ok(Type::List(Box::new(self.resolve(inner)?))),
+            TypeExpr::Opt(inner, _) => Ok(Type::Opt(Box::new(self.resolve(inner)?))),
+            TypeExpr::Named(name, span) => match name.as_str() {
+                "Int" => Ok(Type::Int),
+                "Bool" => Ok(Type::Bool),
+                "String" => Ok(Type::Str),
+                "List" => Err(Diag::new("`List` needs an item type", *span).help("e.g. `List[Int]`")),
+                other => {
+                    if let Some(&id) = self.struct_ids.get(other) {
+                        return Ok(Type::Struct(id));
+                    }
+                    let d = Diag::new(format!("unknown type `{other}`"), *span);
+                    Err(match other {
+                        "int" | "integer" | "i64" | "number" => d.help("did you mean `Int`?"),
+                        "bool" | "boolean" => d.help("did you mean `Bool`?"),
+                        "string" | "str" => d.help("did you mean `String`?"),
+                        "array" | "Array" | "list" => d.help("did you mean `List[...]`?"),
+                        _ => d.help("built-in types are Int, Bool, String and List[T]; declare your own with `type`"),
+                    })
+                }
+            },
+        }
+    }
+
+    /// Does struct `cur` (transitively, through non-optional struct fields) contain `target`?
+    fn contains_itself(&self, target: usize, cur: usize, seen: &mut Vec<bool>) -> bool {
+        if seen[cur] {
+            return false;
+        }
+        seen[cur] = true;
+        self.structs[cur].fields.iter().any(|(_, t)| match t {
+            Type::Struct(j) => *j == target || self.contains_itself(target, *j, seen),
+            _ => false,
+        })
+    }
+
     fn check_func(&mut self, f: &Func) -> R<()> {
         let sig = &self.sigs[&f.name];
-        self.ret = sig.ret;
+        self.ret = sig.ret.clone();
         self.fn_name = f.name.clone();
         let mut scope = HashMap::new();
         for (p, ty) in f.params.iter().zip(sig.params.clone()) {
@@ -138,15 +263,33 @@ impl Checker {
         let body_ty = self.block(&f.body, need_value)?;
         self.scopes.pop();
 
-        if need_value && !fits(body_ty, self.ret) {
-            let span = f.body.last().map(|s| s.span).unwrap_or(f.name_span);
-            let msg = if body_ty == Type::Unit {
-                format!("`{}` must return {}, but its body can finish without a value", f.name, self.ret)
-            } else {
-                format!("`{}` must return {}, but its body ends with a value of type {}", f.name, self.ret, body_ty)
-            };
-            return Err(Diag::new(msg, span)
-                .help("the last expression of a function is its result; every `if` used as a result needs an `else`"));
+        if need_value {
+            let ret = self.ret.clone();
+            match compat(&body_ty, &ret) {
+                Some(w) => {
+                    if w {
+                        if let Some(id) = tail_id(&f.body) {
+                            self.wrap[id] = true;
+                        }
+                    }
+                }
+                None => {
+                    let span = f.body.last().map(|s| s.span).unwrap_or(f.name_span);
+                    let msg = if body_ty == Type::Unit {
+                        format!("`{}` must return {}, but its body can finish without a value", f.name, self.tn(&ret))
+                    } else {
+                        format!(
+                            "`{}` must return {}, but its body ends with a value of type {}",
+                            f.name,
+                            self.tn(&ret),
+                            self.tn(&body_ty)
+                        )
+                    };
+                    return Err(Diag::new(msg, span).help(
+                        "the last expression of a function is its result; every `if` used as a result needs an `else`",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -156,7 +299,7 @@ impl Checker {
     }
 
     /// Checks a block. Its type is `Never` if it always diverges, else the type of
-    /// its last statement when that statement is an expression, else `Unit`.
+    /// its last statement when that is an expression, else `Unit`.
     fn block(&mut self, block: &Block, need_value: bool) -> R<Type> {
         self.scopes.push(HashMap::new());
         let mut result = Type::Unit;
@@ -173,77 +316,116 @@ impl Checker {
         Ok(if diverged { Type::Never } else { result })
     }
 
+    fn declare(&mut self, name: &str, span: Span, ty: Type, mutable: bool) -> R<()> {
+        let scope = self.scopes.last_mut().unwrap();
+        if scope.contains_key(name) {
+            return Err(Diag::new(format!("`{name}` is already declared in this block"), span)
+                .help(format!("to change it, declare it with `var` and assign: `{name} = ...`")));
+        }
+        scope.insert(name.to_string(), Local { ty, mutable });
+        Ok(())
+    }
+
     fn stmt(&mut self, s: &Stmt, need_value: bool) -> R<Type> {
         match &s.kind {
             StmtKind::Let { name, name_span, mutable, ty, value } => {
-                let vt = self.expr(value, true)?;
-                if vt == Type::Unit {
-                    return Err(Diag::new("this expression produces no value to store", value.span));
-                }
                 let declared = match ty {
                     Some(t) => {
-                        let d = resolve_type(t)?;
-                        if !fits(vt, d) {
-                            return Err(Diag::new(
-                                format!("`{name}` is declared as {d}, but its value is {vt}"),
-                                value.span,
-                            ));
-                        }
+                        let d = self.resolve(t)?;
+                        self.coerce(value, &d, &format!("the value of `{name}`"))?;
                         d
                     }
-                    None => vt,
-                };
-                let scope = self.scopes.last_mut().unwrap();
-                if scope.contains_key(name) {
-                    return Err(Diag::new(format!("`{name}` is already declared in this block"), *name_span)
-                        .help(format!("to change it, declare it with `var` and assign: `{name} = ...`")));
-                }
-                scope.insert(name.clone(), Local { ty: declared, mutable: *mutable });
-                Ok(if vt == Type::Never { Type::Never } else { Type::Unit })
-            }
-            StmtKind::Assign { name, name_span, value } => {
-                let (ty, mutable) = match self.lookup(name) {
-                    Some(l) => (l.ty, l.mutable),
                     None => {
-                        return Err(Diag::new(format!("`{name}` is not declared"), *name_span)
-                            .help(format!("declare it first: `var {name} = ...`")))
+                        let vt = self.expr(value, true)?;
+                        if vt == Type::Unit {
+                            return Err(Diag::new("this expression produces no value to store", value.span));
+                        }
+                        if vt != Type::Never && contains_never(&vt) {
+                            return Err(Diag::new(format!("cannot tell what type `{name}` should have"), value.span)
+                                .help(format!("write the type, e.g. `{} {name}: List[Int] = []` or `{} {name}: Int? = none`",
+                                    if *mutable { "var" } else { "let" }, if *mutable { "var" } else { "let" })));
+                        }
+                        vt
                     }
                 };
-                if !mutable {
-                    return Err(Diag::new(format!("cannot change `{name}`: it was declared with `let`"), *name_span)
-                        .help(format!("declare it with `var {name} = ...` if it needs to change")));
+                let diverges = self.types[value.id] == Type::Never;
+                self.declare(name, *name_span, declared, *mutable)?;
+                Ok(if diverges { Type::Never } else { Type::Unit })
+            }
+            StmtKind::Assign { target, value } => {
+                let place = as_place(target).expect("parser only builds assignments to places");
+                match self.lookup(place.root) {
+                    None => {
+                        return Err(Diag::new(format!("`{}` is not declared", place.root), place.root_span)
+                            .help(format!("declare it first: `var {} = ...`", place.root)))
+                    }
+                    Some(l) if !l.mutable => {
+                        let what = if place.steps.is_empty() { "change" } else { "modify" };
+                        return Err(Diag::new(
+                            format!("cannot {what} `{}`: it was declared with `let`", place.root),
+                            place.root_span,
+                        )
+                        .help(format!("declare it with `var {} = ...` if it needs to change", place.root)));
+                    }
+                    _ => {}
                 }
-                let vt = self.expr(value, true)?;
-                if !fits(vt, ty) {
-                    return Err(Diag::new(format!("`{name}` holds {ty}, but this value is {vt}"), value.span));
-                }
-                Ok(if vt == Type::Never { Type::Never } else { Type::Unit })
+                let tt = self.expr(target, true)?;
+                self.coerce(value, &tt, "the new value")?;
+                Ok(Type::Unit)
             }
             StmtKind::While { cond, body } => {
-                self.expect(cond, Type::Bool, "a `while` condition")?;
+                self.coerce(cond, &Type::Bool, "a `while` condition")?;
+                self.loops += 1;
                 self.block(body, false)?;
+                self.loops -= 1;
                 Ok(Type::Unit)
+            }
+            StmtKind::For { var, var_span, iter, body } => {
+                let item = match iter {
+                    ForIter::Range(a, b) => {
+                        self.coerce(a, &Type::Int, "the start of a range")?;
+                        self.coerce(b, &Type::Int, "the end of a range")?;
+                        Type::Int
+                    }
+                    ForIter::List(e) => match self.expr(e, true)? {
+                        Type::List(t) => *t,
+                        other => {
+                            return Err(Diag::new(format!("cannot loop over {}", self.tn(&other)), e.span)
+                                .help("`for` loops over a list, or a range of numbers like `0..10`"))
+                        }
+                    },
+                };
+                self.scopes.push(HashMap::new());
+                self.declare(var, *var_span, item, false)?;
+                self.loops += 1;
+                self.block(body, false)?;
+                self.loops -= 1;
+                self.scopes.pop();
+                Ok(Type::Unit)
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.loops == 0 {
+                    return Err(Diag::new("`break` and `continue` can only be used inside a loop", s.span));
+                }
+                Ok(Type::Never)
             }
             StmtKind::Return(value) => {
                 match value {
                     None => {
                         if self.ret != Type::Unit {
                             return Err(Diag::new(
-                                format!("`{}` must return {}, but this `return` has no value", self.fn_name, self.ret),
+                                format!("`{}` must return {}, but this `return` has no value", self.fn_name, self.tn(&self.ret)),
                                 s.span,
                             ));
                         }
                     }
                     Some(v) => {
                         if self.ret == Type::Unit {
-                            return Err(Diag::new(
-                                format!("`{}` does not return a value", self.fn_name),
-                                v.span,
-                            )
-                            .help("declare the result type in the signature, e.g. `fn name() -> Int`"));
+                            return Err(Diag::new(format!("`{}` does not return a value", self.fn_name), v.span)
+                                .help("declare the result type in the signature, e.g. `fn name() -> Int`"));
                         }
-                        let ret = self.ret;
-                        self.expect(v, ret, "the return value")?;
+                        let ret = self.ret.clone();
+                        self.coerce(v, &ret, "the return value")?;
                     }
                 }
                 Ok(Type::Never)
@@ -252,17 +434,51 @@ impl Checker {
         }
     }
 
-    fn expect(&mut self, e: &Expr, want: Type, what: &str) -> R<Type> {
+    /// Checks `e` and requires it to fit `want`, marking an optional-wrap if needed.
+    fn coerce(&mut self, e: &Expr, want: &Type, what: &str) -> R<()> {
         let t = self.expr(e, true)?;
-        if !fits(t, want) {
-            return Err(Diag::new(format!("{what} must be {want}, but this is {t}"), e.span));
+        match compat(&t, want) {
+            Some(w) => {
+                if w {
+                    self.wrap[e.id] = true;
+                }
+                Ok(())
+            }
+            None => {
+                let d = Diag::new(format!("{what} must be {}, but this is {}", self.tn(want), self.tn(&t)), e.span);
+                Err(match (&t, want) {
+                    (Type::Opt(_), _) => d.help("this value might be none: unwrap it with `match` or give a default with `??`"),
+                    _ => d,
+                })
+            }
         }
-        Ok(t)
+    }
+
+    /// Joins the result types of branches; marks wraps on branch tails that need boxing.
+    fn join(&mut self, branches: &[(Type, Option<usize>)], span: Span, what: &str) -> R<Type> {
+        let mut r = Type::Never;
+        for (t, _) in branches {
+            r = match join2(&r, t) {
+                Some(j) => j,
+                None => {
+                    return Err(Diag::new(
+                        format!("{what} have different types: {} and {}", self.tn(&r), self.tn(t)),
+                        span,
+                    ))
+                }
+            };
+        }
+        for (t, tail) in branches {
+            if let (Some(true), Some(id)) = (compat(t, &r), tail) {
+                self.wrap[*id] = true;
+            }
+        }
+        Ok(r)
     }
 
     fn expr(&mut self, e: &Expr, need_value: bool) -> R<Type> {
         let t = self.expr_inner(e, need_value)?;
-        self.types[e.id] = t;
+        self.types[e.id] = t.clone();
         Ok(t)
     }
 
@@ -271,76 +487,125 @@ impl Checker {
             ExprKind::Int(_) => Type::Int,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
+            ExprKind::None => Type::Opt(Box::new(Type::Never)),
             ExprKind::Var(name) => match self.lookup(name) {
-                Some(l) => l.ty,
+                Some(l) => l.ty.clone(),
                 None => return Err(Diag::new(format!("`{name}` is not declared"), e.span)),
             },
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(x) = p {
+                        let t = self.expr(x, true)?;
+                        if !matches!(t, Type::Int | Type::Bool | Type::Str | Type::Never) {
+                            return Err(Diag::new(format!("cannot put {} into a string", self.tn(&t)), x.span)
+                                .help("only Int, Bool and String values can be interpolated for now"));
+                        }
+                    }
+                }
+                Type::Str
+            }
+            ExprKind::List(items) => {
+                let mut branches = Vec::new();
+                for it in items {
+                    let t = self.expr(it, true)?;
+                    if t == Type::Unit {
+                        return Err(Diag::new("this produces no value to put in a list", it.span));
+                    }
+                    branches.push((t, Some(it.id)));
+                }
+                let elem = self.join(&branches, e.span, "the items of this list")?;
+                Type::List(Box::new(elem))
+            }
             ExprKind::Unary(op, inner) => match op {
                 UnOp::Neg => {
-                    self.expect(inner, Type::Int, "the operand of `-`")?;
+                    self.coerce(inner, &Type::Int, "the operand of `-`")?;
                     Type::Int
                 }
                 UnOp::Not => {
-                    self.expect(inner, Type::Bool, "the operand of `not`")?;
+                    self.coerce(inner, &Type::Bool, "the operand of `not`")?;
                     Type::Bool
                 }
             },
             ExprKind::Binary(op, l, r) => {
                 let lt = self.expr(l, true)?;
                 let rt = self.expr(r, true)?;
-                let both = |t: Type| fits(lt, t) && fits(rt, t);
-                let bad = || {
-                    Diag::new(format!("`{}` cannot be used with {lt} and {rt}", op.symbol()), e.span)
-                };
+                let both = |t: Type| compat(&lt, &t) == Some(false) && compat(&rt, &t) == Some(false);
+                let bad = Diag::new(
+                    format!("`{}` cannot be used with {} and {}", op.symbol(), self.tn(&lt), self.tn(&rt)),
+                    e.span,
+                );
                 match op {
+                    BinOp::Add if both(Type::Str) => Type::Str,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                         if !both(Type::Int) {
-                            let d = bad();
                             return Err(if *op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
-                                d.help("joining strings arrives in milestone 2; for printing, pass the pieces to print(a, b, c)")
+                                bad.help("to combine text with other values, use interpolation: \"total: {n}\"")
+                            } else if matches!(lt, Type::Opt(_)) || matches!(rt, Type::Opt(_)) {
+                                bad.help("an optional might be none: unwrap it with `match` or `??` first")
                             } else {
-                                d.help("arithmetic works on Int values; BinX never converts types implicitly")
+                                bad.help("arithmetic works on Int values; BinX never converts types implicitly")
                             });
                         }
                         Type::Int
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         if !both(Type::Int) {
-                            return Err(bad().help("ordering comparisons work on Int values"));
+                            return Err(bad.help("ordering comparisons work on Int values"));
                         }
                         Type::Bool
                     }
                     BinOp::Eq | BinOp::Ne => {
-                        let ok = lt == rt && matches!(lt, Type::Int | Type::Bool | Type::Str)
-                            || lt == Type::Never
-                            || rt == Type::Never;
+                        let ok = [Type::Int, Type::Bool, Type::Str].into_iter().any(|t| both(t));
                         if !ok {
-                            return Err(bad().help("only values of the same type can be compared; `\"1\" == 1` is always an error in BinX"));
+                            return Err(if lt == rt || (matches!(lt, Type::Opt(_)) && matches!(rt, Type::Opt(_))) {
+                                bad.help("only Int, Bool and String values can be compared with `==` for now; use `match` for optionals")
+                            } else {
+                                bad.help("only values of the same type can be compared; `\"1\" == 1` is always an error in BinX")
+                            });
                         }
                         Type::Bool
                     }
                     BinOp::And | BinOp::Or => {
                         if !both(Type::Bool) {
-                            return Err(bad().help("`and` / `or` work on Bool values"));
+                            return Err(bad.help("`and` / `or` work on Bool values"));
                         }
                         Type::Bool
                     }
                 }
             }
+            ExprKind::Coalesce(l, r) => {
+                let lt = self.expr(l, true)?;
+                let inner = match &lt {
+                    Type::Opt(x) if **x != Type::Never => (**x).clone(),
+                    _ => {
+                        return Err(Diag::new(format!("`??` needs an optional on its left, but this is {}", self.tn(&lt)), l.span)
+                            .help("`a ?? b` gives the value inside `a`, or `b` when `a` is none"))
+                    }
+                };
+                self.coerce(r, &inner, "the default after `??`")?;
+                inner
+            }
             ExprKind::Call { name, name_span, args } => {
                 if name == "print" {
                     for a in args {
-                        let t = self.expr(a, true)?;
+                        if let Some((_, s)) = &a.name {
+                            return Err(Diag::new("`print` does not take named arguments", *s));
+                        }
+                        let t = self.expr(&a.value, true)?;
                         if !matches!(t, Type::Int | Type::Bool | Type::Str | Type::Never) {
-                            return Err(Diag::new(format!("cannot print {t}"), a.span));
+                            return Err(Diag::new(format!("cannot print {}", self.tn(&t)), a.value.span)
+                                .help("print Int, Bool or String values, e.g. print(\"{user.name}\")"));
                         }
                     }
                     return Ok(Type::Unit);
                 }
+                if let Some(&sid) = self.struct_ids.get(name) {
+                    return self.construct(sid, args, e.span);
+                }
                 let Some(sig) = self.sigs.get(name) else {
                     return Err(Diag::new(format!("function `{name}` is not defined"), *name_span));
                 };
-                let (params, ret) = (sig.params.clone(), sig.ret);
+                let (params, ret) = (sig.params.clone(), sig.ret.clone());
                 if params.len() != args.len() {
                     return Err(Diag::new(
                         format!("`{name}` takes {} argument(s), but {} were given", params.len(), args.len()),
@@ -351,32 +616,197 @@ impl Checker {
                     return Err(Diag::new("functions with more than 8 parameters are not supported yet", e.span));
                 }
                 for (i, (a, p)) in args.iter().zip(params).enumerate() {
-                    self.expect(a, p, &format!("argument {} of `{name}`", i + 1))?;
+                    if let Some((_, s)) = &a.name {
+                        return Err(Diag::new("named arguments are only used when creating a type's value", *s));
+                    }
+                    self.coerce(&a.value, &p, &format!("argument {} of `{name}`", i + 1))?;
                 }
                 ret
             }
+            ExprKind::Method { recv, name, name_span, args } => {
+                let rt = self.expr(recv, true)?;
+                match (name.as_str(), &rt) {
+                    ("len", Type::Str | Type::List(_)) => {
+                        if !args.is_empty() {
+                            return Err(Diag::new("`len()` takes no arguments", e.span));
+                        }
+                        Type::Int
+                    }
+                    ("push", Type::List(item)) => {
+                        let item = (**item).clone();
+                        let Some(place) = as_place(recv) else {
+                            return Err(Diag::new("`push` needs a list stored in a `var`", recv.span));
+                        };
+                        match self.lookup(place.root) {
+                            Some(l) if l.mutable => {}
+                            _ => {
+                                return Err(Diag::new(
+                                    format!("cannot modify `{}`: it was declared with `let`", place.root),
+                                    place.root_span,
+                                )
+                                .help(format!("declare it with `var {} = ...` to add items", place.root)))
+                            }
+                        }
+                        if args.len() != 1 {
+                            return Err(Diag::new("`push` takes exactly one item", e.span));
+                        }
+                        self.coerce(&args[0], &item, "the pushed item")?;
+                        Type::Unit
+                    }
+                    (_, Type::Opt(_)) => {
+                        return Err(Diag::new(format!("this value might be none ({})", self.tn(&rt)), recv.span)
+                            .help("unwrap it first with `match`, or give a default with `??`"))
+                    }
+                    _ => {
+                        return Err(Diag::new(format!("{} has no method `{name}`", self.tn(&rt)), *name_span)
+                            .help("available: String.len(), List.len(), List.push(item)"))
+                    }
+                }
+            }
+            ExprKind::Field { base, name, name_span } => {
+                let bt = self.expr(base, true)?;
+                match &bt {
+                    Type::Struct(sid) => {
+                        match self.structs[*sid].fields.iter().find(|(n, _)| n == name) {
+                            Some((_, t)) => t.clone(),
+                            None => {
+                                let names: Vec<_> = self.structs[*sid].fields.iter().map(|(n, _)| n.as_str()).collect();
+                                return Err(Diag::new(
+                                    format!("`{}` has no field `{name}`", self.structs[*sid].name),
+                                    *name_span,
+                                )
+                                .help(format!("its fields are: {}", names.join(", "))));
+                            }
+                        }
+                    }
+                    Type::Opt(_) => {
+                        return Err(Diag::new(format!("this value might be none ({})", self.tn(&bt)), base.span)
+                            .help("unwrap it first: `match x` with `some(v) -> ...` and `none -> ...`, or use `??`"))
+                    }
+                    _ => return Err(Diag::new(format!("{} has no fields", self.tn(&bt)), *name_span)),
+                }
+            }
+            ExprKind::Index { base, index } => {
+                let bt = self.expr(base, true)?;
+                let Type::List(item) = &bt else {
+                    return Err(Diag::new(format!("cannot index into {}", self.tn(&bt)), base.span)
+                        .help("only lists can be indexed, like `items[0]`"));
+                };
+                let item = (**item).clone();
+                self.coerce(index, &Type::Int, "a list index")?;
+                item
+            }
             ExprKind::If { cond, then, els } => {
-                self.expect(cond, Type::Bool, "an `if` condition")?;
+                self.coerce(cond, &Type::Bool, "an `if` condition")?;
                 let tt = self.block(then, need_value)?;
                 match els {
                     None => Type::Unit,
                     Some(eb) => {
                         let et = self.block(eb, need_value)?;
-                        if tt == Type::Never {
-                            et
-                        } else if et == Type::Never || tt == et {
-                            tt
-                        } else if need_value {
-                            return Err(Diag::new(
-                                format!("the branches of this `if` produce different types: {tt} and {et}"),
-                                e.span,
-                            ));
-                        } else {
-                            Type::Unit
+                        if !need_value {
+                            return Ok(if tt == Type::Never && et == Type::Never { Type::Never } else { Type::Unit });
                         }
+                        self.join(&[(tt, tail_id(then)), (et, tail_id(eb))], e.span, "the branches of this `if`")?
                     }
                 }
             }
+            ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms, need_value)?,
         })
+    }
+
+    fn construct(&mut self, sid: usize, args: &[Arg], span: Span) -> R<Type> {
+        let fields = self.structs[sid].fields.clone();
+        let name = self.structs[sid].name.clone();
+        let named = args.iter().filter(|a| a.name.is_some()).count();
+        if named != 0 && named != args.len() {
+            return Err(Diag::new("use either all named arguments or none", span));
+        }
+        if args.len() != fields.len() {
+            let list: Vec<_> = fields.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(Diag::new(
+                format!("`{name}` has {} field(s), but {} value(s) were given", fields.len(), args.len()),
+                span,
+            )
+            .help(format!("give every field a value: {name}({})", list.iter().map(|n| format!("{n}: ...")).collect::<Vec<_>>().join(", "))));
+        }
+        let mut seen = vec![false; fields.len()];
+        for (i, a) in args.iter().enumerate() {
+            let fi = match &a.name {
+                None => i,
+                Some((n, s)) => match fields.iter().position(|(f, _)| f == n) {
+                    Some(fi) => fi,
+                    None => return Err(Diag::new(format!("`{name}` has no field `{n}`"), *s)),
+                },
+            };
+            if seen[fi] {
+                return Err(Diag::new(format!("field `{}` is given twice", fields[fi].0), a.value.span));
+            }
+            seen[fi] = true;
+            self.coerce(&a.value, &fields[fi].1, &format!("field `{}`", fields[fi].0))?;
+        }
+        Ok(Type::Struct(sid))
+    }
+
+    fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm], need_value: bool) -> R<Type> {
+        let st = self.expr(scrut, true)?;
+        if st == Type::Opt(Box::new(Type::Never)) {
+            return Err(Diag::new("this value is always none", scrut.span));
+        }
+        let mut branches = Vec::new();
+        for arm in arms {
+            let ok = match (&arm.pat, &st) {
+                (Pattern::Wildcard, _) => true,
+                (Pattern::None | Pattern::Some(_), Type::Opt(_)) => true,
+                (Pattern::Int(_), Type::Int) | (Pattern::Str(_), Type::Str) | (Pattern::Bool(_), Type::Bool) => true,
+                _ => false,
+            };
+            if !ok {
+                let d = Diag::new(format!("this pattern cannot match a value of type {}", self.tn(&st)), arm.pat_span);
+                return Err(if matches!(arm.pat, Pattern::Some(_) | Pattern::None) {
+                    d.help("`some(...)` and `none` match optional values (like `User?`)")
+                } else {
+                    d
+                });
+            }
+            self.scopes.push(HashMap::new());
+            if let (Pattern::Some(name), Type::Opt(inner)) = (&arm.pat, &st) {
+                if name != "_" {
+                    self.declare(name, arm.pat_span, (**inner).clone(), false)?;
+                }
+            }
+            let t = self.block(&arm.body, need_value)?;
+            self.scopes.pop();
+            branches.push((t, tail_id(&arm.body)));
+        }
+
+        let has = |f: &dyn Fn(&Pattern) -> bool| arms.iter().any(|a| f(&a.pat));
+        let wild = has(&|p| *p == Pattern::Wildcard);
+        let exhaustive = wild
+            || match st {
+                Type::Opt(_) => has(&|p| matches!(p, Pattern::Some(_))) && has(&|p| *p == Pattern::None),
+                Type::Bool => has(&|p| *p == Pattern::Bool(true)) && has(&|p| *p == Pattern::Bool(false)),
+                _ => false,
+            };
+        if !exhaustive {
+            let help = match st {
+                Type::Opt(_) => "handle both `some(value) -> ...` and `none -> ...`",
+                Type::Bool => "handle both `true` and `false`",
+                _ => "add `_ -> ...` to handle every other value",
+            };
+            return Err(Diag::new("this `match` does not handle every possible value", e.span).help(help));
+        }
+
+        if !need_value {
+            return Ok(if branches.iter().all(|(t, _)| *t == Type::Never) { Type::Never } else { Type::Unit });
+        }
+        self.join(&branches, e.span, "the arms of this `match`")
+    }
+}
+
+/// Id of a block's final expression (its value), if any.
+pub fn tail_id(b: &Block) -> Option<usize> {
+    match b.last().map(|s| &s.kind) {
+        Some(StmtKind::Expr(e)) => Some(e.id),
+        _ => None,
     }
 }
