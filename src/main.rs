@@ -35,6 +35,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("http.c", include_str!("../runtime/http.c")),
     ("float.c", include_str!("../runtime/float.c")),
     ("decimal.c", include_str!("../runtime/decimal.c")),
+    ("map.c", include_str!("../runtime/map.c")),
     ("switch.s", include_str!("../runtime/switch.s")),
 ];
 const VERSION: &str = env!("CARGO_PKG_VERSION");

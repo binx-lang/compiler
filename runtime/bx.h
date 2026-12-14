@@ -21,11 +21,12 @@
 //   Struct  { rc, desc, fields @16 ... }
 //   Box     { rc, desc, value @16 }          (an Int? or Bool? that is present)
 //   Decimal { rc, desc, scale @16, coefficient @24 (128 bits) }   (runtime/decimal.c)
+//   Map     { rc, desc, len @16, ... }                            (runtime/map.c)
 //
 // Literals (strings and Decimals in the binary) are immortal and have no
 // descriptor (desc NULL): nothing that reads `desc` ever sees them.
 
-enum { K_STR = 0, K_STRUCT = 1, K_LIST = 2, K_BOX = 3, K_CHAN = 4, K_DEC = 5 };
+enum { K_STR = 0, K_STRUCT = 1, K_LIST = 2, K_BOX = 3, K_CHAN = 4, K_DEC = 5, K_MAP = 6 };
 
 #define RC_IMMORTAL (-1)
 #define RC_SHARED (-2)
@@ -80,6 +81,12 @@ int bx_fmt_float(char *out, double x);
 int bx_float_syntax(const char *p, int64_t n);
 int bx_float_parse(const char *p, int64_t n, double *out);
 void *bx_struct_new(const BxDesc *desc);
+// Maps (runtime/map.c).
+void *bx_map_new(int64_t kind);
+void bx_map_put(void *m, int64_t key, int64_t val);
+void bx_map_drop(void *m);
+void *bx_map_copy(const void *m, int deep);
+int bx_map_next(const void *m, int64_t *pos, int64_t *key, int64_t *val);
 // Decimals (runtime/decimal.c).
 void *bx_dec_copy(const void *d);
 int bx_dec_fmt(char *out, const void *d);         // needs 48 bytes

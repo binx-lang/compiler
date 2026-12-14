@@ -73,6 +73,8 @@ void *bx_deep_copy(void *o) {
         return bx_box(((BxBox *)o)->v);
     case K_DEC:
         return bx_dec_copy(o);
+    case K_MAP:
+        return bx_map_copy(o, 1);
     case K_STRUCT: {
         int64_t n = h->desc->nfields;
         BxStruct *s = o;
@@ -115,6 +117,9 @@ static void bx_drop(BxHdr *h) {
         free(l->items);
         break;
     }
+    case K_MAP:
+        bx_map_drop(h);
+        break;
     default:
         break;
     }
@@ -127,7 +132,9 @@ void *bx_make_unique(void *o) {
     BxHdr *h = o;
     if (h->rc == 1) return o;
     void *copy;
-    if (h->desc->kind == K_STRUCT) {
+    if (h->desc->kind == K_MAP) {
+        copy = bx_map_copy(o, 0);
+    } else if (h->desc->kind == K_STRUCT) {
         int64_t n = h->desc->nfields;
         BxStruct *s = (BxStruct *)h;
         BxStruct *c = bx_alloc(sizeof(BxHdr) + 8 * (size_t)n);

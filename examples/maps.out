@@ -1,0 +1,23 @@
+cities: 3
+Montreal: 1762949
+Toronto: -1
+removed: true false, has Laval: true
+  Montreal: 1762949
+  Laval: 440000
+  Gatineau: 291041
+order after re-adding: Quebec City
+original 4, copy 5
+squares: 999, 999 -> 998001, 500 -> -1
+YQB is Quebec City
+even numbers: 4, last 8, odd numbers: 5
+  le 3
+  chat 1
+  et 2
+  chien 1
+  poisson 1
+words: 8
+poutine 12.50, sugar 1.0
+{"Montreal":1762949,"Laval":440000,"Gatineau":291041,"Quebec City":549459}
+decoded 4 cities, Laval 440000
+Int keys: twenty
+a non-number key is rejected for Int keys

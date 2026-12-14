@@ -5,6 +5,7 @@
 // by name at run time: it walks the value and the descriptor together.
 //
 //   kind 0 Int, 1 Bool, 2 String, 7 null, 8 Float, 9 Decimal
+//   kind 10 Map:      { 10, key_desc, value_desc }   (an object; Int keys as "12")
 //   kind 3 type:      { 3, nfields, key0, desc0, key1, desc1, ... }
 //                     key = the String `"name":` (with a leading comma after the first)
 //   kind 4 List:      { 4, item_desc }
@@ -125,6 +126,24 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
             encode(b, bx_list_get(l, i), (const int64_t *)d[1]);
         }
         putc1(b, ']');
+        return;
+    }
+    case 10: {
+        const int64_t *kd = (const int64_t *)d[1];
+        int64_t pos = 0, key, val;
+        putc1(b, '{');
+        for (int first = 1; bx_map_next((const void *)v, &pos, &key, &val); first = 0) {
+            if (!first) putc1(b, ',');
+            if (kd[0] == 2) put_str(b, (const BxStr *)key);
+            else {
+                putc1(b, '"');
+                put_int(b, key);
+                putc1(b, '"');
+            }
+            putc1(b, ':');
+            encode(b, val, (const int64_t *)d[2]);
+        }
+        putc1(b, '}');
         return;
     }
     case 5:
@@ -348,7 +367,7 @@ static int list_kind_of(const int64_t *item) {
 }
 
 static void drop_value(int64_t v, const int64_t *d) {
-    if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9) && v) bx_release((void *)v);
+    if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10) && v) bx_release((void *)v);
 }
 
 // One value of shape `d`. 1 on success (owned result in *out).
@@ -375,6 +394,54 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
         void *dec = bx_dec_parse(p, n);
         if (!dec) return 0;
         *out = (int64_t)dec;
+        return 1;
+    }
+    case 10: {
+        // An object: every key, in order; the last of repeated keys wins.
+        if (*r->p != '{' || ++r->depth > MAX_DEPTH) return 0;
+        r->p++;
+        const int64_t *kd = (const int64_t *)d[1], *vd = (const int64_t *)d[2];
+        int vref = vd[0] >= 2 && vd[0] != 8; // values that are references
+        void *m = bx_map_new((kd[0] == 2) | (vref << 1));
+        Buf key;
+        buf_init(&key);
+        int ok = 0;
+        ws(r);
+        if (r->p < r->end && *r->p == '}') {
+            r->p++;
+            ok = 1;
+        } else
+            for (;;) {
+                ws(r);
+                key.len = 0;
+                if (!read_str(r, &key)) break;
+                ws(r);
+                if (r->p >= r->end || *r->p != ':') break;
+                r->p++;
+                int64_t k;
+                if (kd[0] == 2) {
+                    k = (int64_t)bx_str_from(key.p, key.len);
+                } else {
+                    Rd kr = {(const unsigned char *)key.p, (const unsigned char *)key.p + key.len, 0};
+                    if (!read_int(&kr, &k) || kr.p != kr.end) break; // "12" for an Int key
+                }
+                int64_t v;
+                int got = decode(r, vd, &v);
+                if (got) bx_map_put(m, k, v);
+                if (kd[0] == 2) bx_release((void *)k);
+                if (!got) break;
+                ws(r);
+                if (r->p < r->end && *r->p == ',') { r->p++; continue; }
+                if (r->p < r->end && *r->p == '}') { r->p++; ok = 1; }
+                break;
+            }
+        buf_free(&key);
+        if (!ok) {
+            bx_release(m);
+            return 0;
+        }
+        r->depth--;
+        *out = (int64_t)m;
         return 1;
     }
     case 1:

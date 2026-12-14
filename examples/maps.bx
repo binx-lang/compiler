@@ -1,0 +1,111 @@
+# Map: keys to values, kept in insertion order (like a PHP array).
+import json
+
+type City
+  name: String
+  population: Int
+end
+
+# Word count: the classic use of a Map.
+fn word_count(text: String) -> Map[String, Int]
+  var counts: Map[String, Int] = {}
+  for word in text.split(" ")
+    if word != ""
+      counts[word] = (counts[word] ?? 0) + 1
+    end
+  end
+  counts
+end
+
+fn total(m: Map[String, Int]) -> Int
+  var sum = 0
+  for v in m.values()
+    sum += v
+  end
+  sum
+end
+
+fn main()
+  var population = {"Montreal": 1_762_949, "Quebec City": 549_459, "Laval": 438_366}
+  print("cities: {population.len()}")
+  print("Montreal: {population["Montreal"] ?? 0}")
+  let missing = population["Toronto"] ?? -1
+  print("Toronto: {missing}")
+
+  # Add, replace, remove.
+  population["Gatineau"] = 291_041
+  population["Laval"] = 440_000
+  let removed = population.remove("Quebec City")
+  let again = population.remove("Quebec City")
+  print("removed: {removed} {again}, has Laval: {population.has("Laval")}")
+  for name in population.keys()
+    print("  {name}: {population[name] ?? 0}")
+  end
+  population["Quebec City"] = 549_459
+  print("order after re-adding: {population.keys()[population.len() - 1]}")
+
+  # A copy is a separate value: changing it leaves the original alone.
+  var copy = population
+  copy["Sherbrooke"] = 172_950
+  print("original {population.len()}, copy {copy.len()}")
+
+  # Int keys.
+  var squares: Map[Int, Int] = {}
+  for i in 0..1000
+    squares[i] = i * i
+  end
+  squares.remove(500)
+  print("squares: {squares.len()}, 999 -> {squares[999] ?? 0}, 500 -> {squares[500] ?? -1}")
+
+  # Values of any type.
+  var by_code: Map[String, City] = {}
+  by_code["YUL"] = City(name: "Montreal", population: 1_762_949)
+  by_code["YQB"] = City(name: "Quebec City", population: 549_459)
+  match by_code["YQB"]
+    some(c) -> print("YQB is {c.name}")
+    none -> print("unknown airport")
+  end
+  var lists: Map[String, List[Int]] = {"even": [], "odd": []}
+  for i in 1..10
+    let key = if i % 2 == 0
+      "even"
+    else
+      "odd"
+    end
+    var l = lists[key] ?? []
+    l.push(i)
+    lists[key] = l
+  end
+  let evens = lists["even"] ?? []
+  print("even numbers: {evens.len()}, last {evens[evens.len() - 1]}, odd numbers: {(lists["odd"] ?? []).len()}")
+
+  let counts = word_count("le chat et le chien et le poisson")
+  for w in counts.keys()
+    print("  {w} {counts[w] ?? 0}")
+  end
+  print("words: {total(counts)}")
+
+  # Floats and Decimals as values.
+  let prices: Map[String, Decimal] = {"poutine": 12.50, "bagel": 3.25}
+  let grams = {"flour": 500.0, "sugar": 1}
+  print("poutine {prices["poutine"] ?? 0}, sugar {grams["sugar"] ?? 0.0}")
+
+  # JSON: an object, keys in order.
+  let text = json.encode(population)
+  print(text)
+  let back: Map[String, Int]? = json.decode(text)
+  match back
+    some(m) -> print("decoded {m.len()} cities, Laval {m["Laval"] ?? 0}")
+    none -> print("decode failed")
+  end
+  let ids: Map[Int, String]? = json.decode('{"1": "one", "20": "twenty"}')
+  match ids
+    some(m) -> print("Int keys: {m[20] ?? "?"}")
+    none -> print("decode failed")
+  end
+  let bad: Map[Int, String]? = json.decode('{"x": "one"}')
+  match bad
+    some(_) -> print("a non-number key decoded as Int")
+    none -> print("a non-number key is rejected for Int keys")
+  end
+end

@@ -47,6 +47,8 @@ pub enum Tok {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Dot,
     DotDot,
     Question,
@@ -78,6 +80,55 @@ pub enum Tok {
     Eof,
 }
 
+/// After the `{` of an interpolation at `k`: the position after its
+/// matching `}`, skipping strings inside it. None if the line ends first.
+fn skip_code(b: &[u8], mut k: usize, n: usize) -> Option<usize> {
+    let mut depth = 1;
+    while k < n && b[k] != b'\n' {
+        match b[k] {
+            b'"' => k = skip_str(b, k, n)?,
+            b'\'' => {
+                // A literal string: only \' and \\ escapes.
+                k += 1;
+                while k < n && b[k] != b'\'' && b[k] != b'\n' {
+                    k += if b[k] == b'\\' { 2 } else { 1 };
+                }
+                if k >= n || b[k] != b'\'' {
+                    return None;
+                }
+                k += 1;
+            }
+            b'{' => {
+                depth += 1;
+                k += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                k += 1;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+            _ => k += 1,
+        }
+    }
+    None
+}
+
+/// At the `"` of a string at `k`: the position after its closing `"`.
+fn skip_str(b: &[u8], mut k: usize, n: usize) -> Option<usize> {
+    k += 1;
+    while k < n && b[k] != b'\n' {
+        match b[k] {
+            b'\\' => k += 2,
+            b'"' => return Some(k + 1),
+            b'{' => k = skip_code(b, k + 1, n)?,
+            _ => k += 1,
+        }
+    }
+    None
+}
+
 impl Tok {
     /// Tokens after which a line break does not end the statement.
     fn continues_line(&self) -> bool {
@@ -86,7 +137,7 @@ impl Tok {
             self,
             Plus | Minus | Star | Slash | Percent | EqEq | NotEq | Lt | Le | Gt | Ge | And | Or
                 | Not | Assign | PlusAssign | MinusAssign | StarAssign | SlashAssign | PercentAssign
-                | Comma | LParen | LBracket
+                | Comma | LParen | LBracket | LBrace
                 | Coalesce | DotDot
         )
     }
@@ -126,6 +177,8 @@ impl Tok {
             Spawn => "`spawn`".into(),
             LBracket => "`[`".into(),
             RBracket => "`]`".into(),
+            LBrace => "`{`".into(),
+            RBrace => "`}`".into(),
             Dot => "`.`".into(),
             DotDot => "`..`".into(),
             Question => "`?`".into(),
@@ -315,31 +368,14 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                             i += 2;
                         }
                         b'{' => {
-                            // Find the matching `}` on this line.
+                            // Find the matching `}` on this line (strings inside
+                            // it may hold their own `{...}`: `"{ages["Ana"]}"`).
                             let open = i;
-                            let mut j = i + 1;
-                            let mut depth = 1;
-                            loop {
-                                if j >= n || b[j] == b'\n' {
-                                    return Err(Diag::new("`{` in a string is never closed", Span::new(open, open + 1))
-                                        .help("close it with `}`, or write `\\{` for a literal brace"));
-                                }
-                                match b[j] {
-                                    b'"' => {
-                                        return Err(Diag::new("strings cannot be nested inside `{...}`", Span::new(j, j + 1))
-                                            .help("put the inner value in a variable first"))
-                                    }
-                                    b'{' => depth += 1,
-                                    b'}' => {
-                                        depth -= 1;
-                                        if depth == 0 {
-                                            break;
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                j += 1;
-                            }
+                            let Some(close) = skip_code(b, i + 1, n) else {
+                                return Err(Diag::new("`{` in a string is never closed", Span::new(open, open + 1))
+                                    .help("close it with `}`, or write `\\{` for a literal brace"));
+                            };
+                            let j = close - 1;
                             let inner = lex_range(src, open + 1, j, false)?;
                             if inner.len() == 1 {
                                 return Err(Diag::new("empty `{}` in string", Span::new(open, j + 1))
@@ -455,6 +491,8 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                         b'(' => (Tok::LParen, 1),
                         b'[' => (Tok::LBracket, 1),
                         b']' => (Tok::RBracket, 1),
+                        b'{' => (Tok::LBrace, 1),
+                        b'}' => (Tok::RBrace, 1),
                         b'.' => (Tok::Dot, 1),
                         b'?' => (Tok::Question, 1),
                         b')' => (Tok::RParen, 1),
@@ -485,8 +523,8 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     },
                 };
                 match tok {
-                    Tok::LParen | Tok::LBracket => depth += 1,
-                    Tok::RParen | Tok::RBracket => depth -= 1,
+                    Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                    Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
                     _ => {}
                 }
                 out.push(Token { tok, span: Span::new(i, i + len) });

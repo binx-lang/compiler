@@ -29,6 +29,8 @@ pub enum Type {
     Never,
     Struct(usize),
     List(Box<Type>),
+    /// Keys (Int or String) to values, in insertion order (runtime/map.c).
+    Map(Box<Type>, Box<Type>),
     /// A channel between processes. Unlike every other value it is shared:
     /// copies of a channel refer to the same channel.
     Chan(Box<Type>),
@@ -42,7 +44,7 @@ pub enum Type {
 
 /// Values of these types live on the heap and are reference counted.
 pub fn is_ref(t: &Type) -> bool {
-    matches!(t, Type::Str | Type::Decimal | Type::Struct(_) | Type::List(_) | Type::Chan(_) | Type::Opt(_))
+    matches!(t, Type::Str | Type::Decimal | Type::Struct(_) | Type::List(_) | Type::Map(..) | Type::Chan(_) | Type::Opt(_))
 }
 
 /// Optionals of these types are stored as a heap "box" (null = none).
@@ -54,6 +56,7 @@ fn contains_never(t: &Type) -> bool {
     match t {
         Type::Never => true,
         Type::List(x) | Type::Chan(x) | Type::Opt(x) => contains_never(x),
+        Type::Map(k, v) => contains_never(k) || contains_never(v),
         _ => false,
     }
 }
@@ -70,6 +73,11 @@ pub fn compat(a: &Type, e: &Type) -> Option<bool> {
         {
             Some(false)
         }
+        // `{}` fits any Map; `{"a": []}` a Map[String, List[Int]].
+        (Type::Map(k, _), Type::Map(..)) if **k == Type::Never => Some(false),
+        (Type::Map(k1, v1), Type::Map(k2, v2)) if k1 == k2 && compat(v1, v2) == Some(false) => Some(false),
+        // `[[]]` is a List[List[Int]].
+        (Type::List(x), Type::List(y)) if compat(x, y) == Some(false) => Some(false),
         (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit | Type::Func(..)) => {
             compat(a, inner).map(|_| needs_box(inner))
         }
@@ -122,6 +130,10 @@ pub enum Callee {
     FloatMethod(usize),
     /// Index into `DEC_METHODS`.
     DecMethod(usize),
+    MapHas,
+    MapRemove,
+    MapKeys,
+    MapValues,
     ChanNew,
     ChanSend,
     ChanRecv,
@@ -544,6 +556,7 @@ impl Checker {
             Type::Never => "unknown".into(),
             Type::Struct(i) => self.structs[*i].name.clone(),
             Type::List(x) => format!("List[{}]", self.tn(x)),
+            Type::Map(k, v) => format!("Map[{}, {}]", self.tn(k), self.tn(v)),
             Type::Chan(x) => format!("Channel[{}]", self.tn(x)),
             Type::Opt(x) if **x == Type::Never => "none".into(),
             Type::Opt(x) => format!("{}?", self.tn(x)),
@@ -571,6 +584,8 @@ impl Checker {
         match t {
             Type::Int | Type::Float | Type::Decimal | Type::Bool | Type::Str | Type::Never => Ok(()),
             Type::List(x) | Type::Opt(x) => self.encodable(x, seen),
+            // A JSON object; Int keys are written as strings ("1").
+            Type::Map(_, v) => self.encodable(v, seen),
             Type::Struct(sid) => {
                 if seen.contains(sid) {
                     return Ok(());
@@ -597,6 +612,19 @@ impl Checker {
     fn resolve(&self, t: &TypeExpr) -> R<Type> {
         match t {
             TypeExpr::List(inner, _) => Ok(Type::List(Box::new(self.resolve(inner)?))),
+            TypeExpr::Map(k, v, _) => {
+                let kt = self.resolve(k)?;
+                if !matches!(kt, Type::Int | Type::Str) {
+                    return Err(Diag::new(format!("a Map key can't be {}", self.tn(&kt)), k.span())
+                        .help("Map keys are Int or String, e.g. `Map[String, Int]`"));
+                }
+                let vt = self.resolve(v)?;
+                if matches!(vt, Type::Opt(_)) {
+                    return Err(Diag::new("a Map can't hold optional values", v.span())
+                        .help("leave the key out instead: reading a missing key already gives none"));
+                }
+                Ok(Type::Map(Box::new(kt), Box::new(vt)))
+            }
             TypeExpr::Chan(inner, _) => Ok(Type::Chan(Box::new(self.resolve(inner)?))),
             TypeExpr::Opt(inner, _) => Ok(Type::Opt(Box::new(self.resolve(inner)?))),
             TypeExpr::Fn(params, ret, _) => {
@@ -815,9 +843,14 @@ impl Checker {
                             return Err(Diag::new("this expression produces no value to store", value.span));
                         }
                         if vt != Type::Never && contains_never(&vt) {
+                            let kw = if *mutable { "var" } else { "let" };
+                            let example = match &vt {
+                                Type::Map(..) => format!("`{kw} {name}: Map[String, Int] = {{}}`"),
+                                Type::Opt(_) => format!("`{kw} {name}: Int? = none`"),
+                                _ => format!("`{kw} {name}: List[Int] = []`"),
+                            };
                             return Err(Diag::new(format!("cannot tell what type `{name}` should have"), value.span)
-                                .help(format!("write the type, e.g. `{} {name}: List[Int] = []` or `{} {name}: Int? = none`",
-                                    if *mutable { "var" } else { "let" }, if *mutable { "var" } else { "let" })));
+                                .help(format!("write the type, e.g. {example}")));
                         }
                         vt
                     }
@@ -849,7 +882,15 @@ impl Checker {
                 // Assigning a new value to a variable doesn't use it (but
                 // `x += 1` reads it: the value `x + 1` counts).
                 let was_used = self.lookup_quiet(place.root).is_some_and(|l| l.used.get());
-                let tt = self.expr(target, true)?;
+                let mut tt = self.expr(target, true)?;
+                self.map_steps(&place, true)?;
+                if let Some(Step::Index { id, base_id, .. }) = place.steps.last() {
+                    if let Type::Map(_, v) = &self.types[*base_id] {
+                        // `m[k] = v` stores a value; reading `m[k]` gives an optional.
+                        tt = (**v).clone();
+                        self.types[*id] = tt.clone();
+                    }
+                }
                 if place.steps.is_empty() {
                     if let Some(l) = self.lookup_quiet(place.root) {
                         if !was_used {
@@ -877,6 +918,10 @@ impl Checker {
                     }
                     ForIter::List(e) => match self.expr(e, true)? {
                         Type::List(t) | Type::Chan(t) => *t,
+                        Type::Map(..) => {
+                            return Err(Diag::new("cannot loop over a Map directly", e.span)
+                                .help("loop over its keys or values: `for key in m.keys()`, `for value in m.values()`"))
+                        }
                         other => {
                             return Err(Diag::new(format!("cannot loop over {}", self.tn(&other)), e.span)
                                 .help("`for` loops over a list, a channel, or a range of numbers like `0..10`"))
@@ -958,6 +1003,24 @@ impl Checker {
                         self.lit_as_float(it);
                     }
                     ok &= compat(&self.types[it.id], wi) == Some(false);
+                }
+                if ok {
+                    t = want.clone();
+                    self.types[e.id] = t.clone();
+                }
+            }
+        }
+        // The same for the values of a Map literal: `{"poutine": 12.50}`.
+        if let (ExprKind::Map(entries), Type::Map(wk, wv)) = (&e.kind, want) {
+            if matches!(**wv, Type::Decimal | Type::Float) && !entries.is_empty() {
+                let mut ok = true;
+                for (k, v) in entries {
+                    if **wv == Type::Decimal {
+                        self.lit_as_decimal(v);
+                    } else if self.types[v.id] == Type::Int {
+                        self.lit_as_float(v);
+                    }
+                    ok &= compat(&self.types[v.id], wv) == Some(false) && compat(&self.types[k.id], wk) == Some(false);
                 }
                 if ok {
                     t = want.clone();
@@ -1050,6 +1113,23 @@ impl Checker {
         }
     }
 
+    /// A place may go through a Map only at its end: `m[k] = v`. Inside it
+    /// (`m[k].x = v`, `m[k].push(x)`), the value must be read, changed and
+    /// stored back. `last_ok`: the place itself may end in a Map key.
+    fn map_steps(&self, place: &Place, last_ok: bool) -> R<()> {
+        let n = place.steps.len();
+        for (i, s) in place.steps.iter().enumerate() {
+            if let Step::Index { base_id, index, .. } = s {
+                if matches!(self.types[*base_id], Type::Map(..)) && !(last_ok && i + 1 == n) {
+                    return Err(Diag::new("a value inside a Map can't be changed in place", index.span).help(
+                        "read it, change the copy, then store it back: `var v = m[k] ?? default`, change `v`, `m[k] = v`",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `e` is a number literal where a Decimal is expected (`price * 2`,
     /// `total + 0.05`): it becomes a Decimal, read exactly from its text.
     /// Only literals: a variable needs `.to_decimal()`.
@@ -1106,6 +1186,41 @@ impl Checker {
                     }
                 }
                 Type::Str
+            }
+            ExprKind::Map(entries) => {
+                let (mut keys, mut vals) = (Vec::new(), Vec::new());
+                for (k, v) in entries {
+                    keys.push((self.expr(k, true)?, Some(k.id)));
+                    let vt = self.expr(v, true)?;
+                    if vt == Type::Unit {
+                        return Err(Diag::new("this produces no value to put in a Map", v.span));
+                    }
+                    vals.push((vt, Some(v.id)));
+                }
+                if vals.iter().any(|(t, _)| *t == Type::Decimal) {
+                    for ((_, v), b) in entries.iter().zip(vals.iter_mut()) {
+                        if self.lit_as_decimal(v) {
+                            b.0 = Type::Decimal;
+                        }
+                    }
+                } else if vals.iter().any(|(t, _)| *t == Type::Float) {
+                    for ((_, v), b) in entries.iter().zip(vals.iter_mut()) {
+                        if b.0 == Type::Int && self.lit_as_float(v) {
+                            b.0 = Type::Float;
+                        }
+                    }
+                }
+                let kt = self.join(&keys, e.span, "the keys of this Map")?;
+                let vt = self.join(&vals, e.span, "the values of this Map")?;
+                if !matches!(kt, Type::Int | Type::Str | Type::Never) {
+                    return Err(Diag::new(format!("a Map key can't be {}", self.tn(&kt)), entries[0].0.span)
+                        .help("Map keys are Int or String"));
+                }
+                if matches!(vt, Type::Opt(_)) {
+                    return Err(Diag::new("a Map can't hold optional values", e.span)
+                        .help("leave the key out instead: reading a missing key already gives none"));
+                }
+                Type::Map(Box::new(kt), Box::new(vt))
             }
             ExprKind::List(items) => {
                 let mut branches = Vec::new();
@@ -1298,12 +1413,47 @@ impl Checker {
                 }
                 let rt = self.expr(recv, true)?;
                 match (name.as_str(), &rt) {
-                    ("len", Type::Str | Type::List(_)) => {
+                    ("len", Type::Str | Type::List(_) | Type::Map(..)) => {
                         if !args.is_empty() {
                             return Err(Diag::new("`len()` takes no arguments", e.span));
                         }
                         self.callees[e.id] = Some(Callee::Len);
                         Type::Int
+                    }
+                    ("has" | "remove" | "keys" | "values", Type::Map(kt, vt)) => {
+                        no_named(args)?;
+                        let (kt, vt) = ((**kt).clone(), (**vt).clone());
+                        let want = if matches!(name.as_str(), "has" | "remove") { 1 } else { 0 };
+                        if args.len() != want {
+                            return Err(Diag::new(format!("`{name}` takes {want} argument(s)"), e.span));
+                        }
+                        if want == 1 {
+                            self.coerce(&args[0].value, &kt, "the key")?;
+                        }
+                        if name == "remove" {
+                            let Some(place) = as_place(recv) else {
+                                return Err(Diag::new("`remove` needs a Map stored in a `var`", recv.span));
+                            };
+                            match self.lookup(place.root) {
+                                Some(l) if l.mutable => {}
+                                _ => {
+                                    return Err(Diag::new(
+                                        format!("cannot modify `{}`: it was declared with `let`", place.root),
+                                        place.root_span,
+                                    )
+                                    .help(format!("declare it with `var {} = ...` to remove keys", place.root)))
+                                }
+                            }
+                            self.map_steps(&place, false)?;
+                        }
+                        let (callee, t) = match name.as_str() {
+                            "has" => (Callee::MapHas, Type::Bool),
+                            "remove" => (Callee::MapRemove, Type::Bool),
+                            "keys" => (Callee::MapKeys, Type::List(Box::new(kt))),
+                            _ => (Callee::MapValues, Type::List(Box::new(vt))),
+                        };
+                        self.callees[e.id] = Some(callee);
+                        t
                     }
                     ("push", Type::List(item)) => {
                         no_named(args)?;
@@ -1311,6 +1461,7 @@ impl Checker {
                         let Some(place) = as_place(recv) else {
                             return Err(Diag::new("`push` needs a list stored in a `var`", recv.span));
                         };
+                        self.map_steps(&place, false)?;
                         match self.lookup(place.root) {
                             Some(l) if l.mutable => {}
                             _ => {
@@ -1394,6 +1545,7 @@ impl Checker {
                                     builtin_table(&rt).iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
                                 ),
                                 Type::List(_) => "List methods: len, push".to_string(),
+                                Type::Map(..) => "Map methods: len, has, remove, keys, values".to_string(),
                                 Type::Chan(_) => "Channel methods: send, receive, close".to_string(),
                                 _ => format!("define `fn {name}(value: {}, ...)` to call it like this", self.tn(&rt)),
                             };
@@ -1438,9 +1590,21 @@ impl Checker {
             }
             ExprKind::Index { base, index } => {
                 let bt = self.expr(base, true)?;
+                if let Type::Map(k, v) = &bt {
+                    // A key that isn't there gives none.
+                    let (k, v) = ((**k).clone(), (**v).clone());
+                    self.coerce(index, &k, "a Map key")?;
+                    return Ok(Type::Opt(Box::new(v)));
+                }
                 let Type::List(item) = &bt else {
-                    return Err(Diag::new(format!("cannot index into {}", self.tn(&bt)), base.span)
-                        .help("only lists can be indexed, like `items[0]`"));
+                    let help = if matches!(&bt, Type::Opt(x) if matches!(**x, Type::Map(..) | Type::List(_))) {
+                        // `m["a"]["b"]`: the inner value might be missing.
+                        "reading a Map gives an optional: take the inner value out first, \
+                         e.g. `var inner = m[\"a\"] ?? {}`, change it, then put it back with `m[\"a\"] = inner`"
+                    } else {
+                        "lists and Maps can be indexed, like `items[0]` or `ages[\"Ana\"]`"
+                    };
+                    return Err(Diag::new(format!("cannot index into {}", self.tn(&bt)), base.span).help(help));
                 };
                 let item = (**item).clone();
                 self.coerce(index, &Type::Int, "a list index")?;

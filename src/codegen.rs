@@ -858,6 +858,7 @@ impl<'a> Gen<'a> {
         p.steps.len() == 1
             && self.unique.contains(&root)
             && p.steps.iter().all(|st| match st {
+                Step::Index { base_id, .. } if matches!(self.chk.types[*base_id], Type::Map(..)) => false,
                 Step::Index { index, .. } => self.call_free(index),
                 Step::Field { .. } => true,
             })
@@ -1048,6 +1049,13 @@ impl<'a> Gen<'a> {
         }
         self.expr(e, true);
         true
+    }
+
+    /// A Map key in x0, as `base()`: true if it is an owned String to release
+    /// afterwards (Int keys are plain values).
+    fn key_base(&mut self, e: &Expr) -> bool {
+        let owned = self.base(e);
+        owned && is_ref(self.ty(e))
     }
 
     /// Stack top holds a base from `base()`, x0 holds the result. Drops the base
@@ -1336,6 +1344,57 @@ impl<'a> Gen<'a> {
             escape(&f.name)
         );
         self.nframes += 1;
+        self.long_branches(out)
+    }
+
+    /// Conditional branches reach ±1 MB (`tbz`/`tbnz`: ±32 KB), and error and
+    /// slow paths sit at the function's end. In a function too big for that,
+    /// each becomes an inverted branch over a plain `b` (±128 MB).
+    fn long_branches(&mut self, text: String) -> String {
+        let lines = text.lines().count();
+        let (cond, tb) = (lines > 60_000, lines > 6_000);
+        if !cond && !tb {
+            return text;
+        }
+        let invert = |c: &str| -> Option<&'static str> {
+            Some(match c {
+                "eq" => "ne", "ne" => "eq", "hs" | "cs" => "lo", "lo" | "cc" => "hs",
+                "hi" => "ls", "ls" => "hi", "ge" => "lt", "lt" => "ge",
+                "gt" => "le", "le" => "gt", "mi" => "pl", "pl" => "mi",
+                "vs" => "vc", "vc" => "vs",
+                _ => return None,
+            })
+        };
+        let mut out = String::with_capacity(text.len() + text.len() / 8);
+        for line in text.lines() {
+            let t = line.trim_start();
+            let (op, rest) = t.split_once(' ').unwrap_or((t, ""));
+            let args: Vec<&str> = rest.split(", ").collect();
+            let target = args.last().copied().unwrap_or("");
+            let long = match op {
+                _ if !target.starts_with('L') => None,
+                "cbz" | "cbnz" if cond => {
+                    let inv = if op == "cbz" { "cbnz" } else { "cbz" };
+                    Some(format!("{inv} {}, ", args[0]))
+                }
+                "tbz" | "tbnz" if tb => {
+                    let inv = if op == "tbz" { "tbnz" } else { "tbz" };
+                    Some(format!("{inv} {}, {}, ", args[0], args[1]))
+                }
+                _ if cond && op.starts_with("b.") => invert(&op[2..]).map(|c| format!("b.{c} ")),
+                _ => None,
+            };
+            match long {
+                Some(skip) => {
+                    let over = self.label("far");
+                    let _ = writeln!(out, "    {skip}{over}\n    b {target}\n{over}:");
+                }
+                None => {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        }
         out
     }
 
@@ -1569,7 +1628,7 @@ impl<'a> Gen<'a> {
                             && !assigns(body, var) =>
                     {
                         match &recv.kind {
-                            ExprKind::Var(xs) if !assigns(body, xs) && !pushes(body, xs) => {
+                            ExprKind::Var(xs) if !assigns(body, xs) && !pushes(self.chk, body, xs) => {
                                 Some(self.lookup(xs))
                             }
                             _ => None,
@@ -1723,7 +1782,7 @@ impl<'a> Gen<'a> {
         let mut byte = false;
         let mut first = 0;
         match (&place.steps.first(), cached) {
-            (Some(Step::Index { id, index }), Some((l, d))) if pre_unique => {
+            (Some(Step::Index { id, index, .. }), Some((l, d))) if pre_unique => {
                 // The loop keeps this (unshared) list's length and items in registers.
                 byte = self.chk.types[*id] == Type::Bool;
                 let idx = match self.simple(index) {
@@ -1758,7 +1817,29 @@ impl<'a> Gen<'a> {
                     self.emit(format!("add x0, x0, #{}", 16 + 8 * fi));
                     byte = false;
                 }
-                Step::Index { id, index } => {
+                Step::Index { base_id, index, .. } if matches!(self.chk.types[*base_id], Type::Map(..)) => {
+                    // x0 = the (unshared) Map: the cell of the key, added if missing.
+                    let kind = map_kind(&self.chk.types[*base_id]);
+                    self.push();
+                    let ko = self.key_base(index);
+                    self.push_owned(ko);
+                    self.emit("ldr x0, [sp, #16]");
+                    self.emit("ldr x1, [sp]");
+                    self.emit(format!("mov x2, #{kind}"));
+                    self.call("bx_map_slot");
+                    if ko {
+                        self.emit("str x0, [sp, #16]");
+                        self.pop("x0");
+                        self.call("bx_release");
+                        self.pop("x0");
+                    } else {
+                        self.emit("str x0, [sp, #16]");
+                        self.sp_add(16);
+                        self.pop("x0");
+                    }
+                    byte = false;
+                }
+                Step::Index { id, index, .. } => {
                     byte = self.chk.types[*id] == Type::Bool;
                     let idx = if let Some(si) = self.simple(index) {
                         self.emit("mov x3, x0");
@@ -1831,7 +1912,7 @@ impl<'a> Gen<'a> {
         );
         self.hoist_products(cond, body, loop_var);
         let mut names: Vec<(String, u8)> = Vec::new();
-        written_roots(body, &mut names);
+        written_roots(self.chk, body, &mut names);
         // Lists the loop only reads (`xs[i]`, `xs.len()`): their length and
         // items can't change during it, so both stay in registers.
         let mut reads: Vec<String> = Vec::new();
@@ -2121,6 +2202,7 @@ impl<'a> Gen<'a> {
             Type::Str => ".quad 2".to_string(),
             Type::Never => ".quad 7".to_string(),
             Type::List(x) => format!(".quad 4, {}", self.json_desc(x)),
+            Type::Map(k, v) => format!(".quad 10, {}, {}", self.json_desc(k), self.json_desc(v)),
             Type::Opt(x) => {
                 let kind = if needs_box(x) { 6 } else { 5 };
                 format!(".quad {kind}, {}", self.json_desc(x))
@@ -2153,6 +2235,26 @@ impl<'a> Gen<'a> {
             ExprKind::Int(v) => self.load_imm("x0", *v),
             ExprKind::Float(bits) => self.load_imm("x0", *bits as i64),
             ExprKind::BigInt => unreachable!("checked: became a Decimal"),
+            ExprKind::Map(entries) => {
+                let kind = map_kind(self.ty(e));
+                self.emit(format!("mov x0, #{kind}"));
+                self.call("bx_map_new");
+                self.push_owned(true);
+                for (k, v) in entries {
+                    let ko = self.key_base(k);
+                    self.push_owned(ko);
+                    self.expr(v, true);
+                    self.emit("mov x2, x0");
+                    self.emit("ldr x1, [sp]");
+                    self.emit("ldr x0, [sp, #16]");
+                    self.call("bx_map_put");
+                    self.pop("x0");
+                    if ko {
+                        self.call("bx_release");
+                    }
+                }
+                self.pop("x0");
+            }
             ExprKind::Decimal(d) => {
                 let i = match self.decimals.iter().position(|x| x == d) {
                     Some(i) => i,
@@ -2243,6 +2345,37 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e),
+            ExprKind::Coalesce(l, r)
+                if needs_box(self.ty(e))
+                    && self.simple(r).is_some()
+                    && matches!(&l.kind, ExprKind::Index { base, .. } if matches!(self.ty(base), Type::Map(..))) =>
+            {
+                // `m[k] ?? 0`: the value itself, or the default; no box.
+                let ExprKind::Index { base, index } = &l.kind else { unreachable!() };
+                let mo = self.base(base);
+                self.push_owned(mo);
+                let ko = self.key_base(index);
+                self.push_owned(ko);
+                let si = self.simple(r).expect("checked above");
+                let d = self.simple_reg(si, "x2");
+                if d != "x2" {
+                    self.emit(format!("mov x2, {d}"));
+                }
+                self.emit("ldr x0, [sp, #16]");
+                self.emit("ldr x1, [sp]");
+                self.call("bx_map_get_or");
+                self.push();
+                if ko {
+                    self.emit("ldr x0, [sp, #16]");
+                    self.call("bx_release");
+                }
+                if mo {
+                    self.emit("ldr x0, [sp, #32]");
+                    self.call("bx_release");
+                }
+                self.pop("x0");
+                self.sp_add(32);
+            }
             ExprKind::Coalesce(l, r) => {
                 let none = self.label("none");
                 let end = self.label("coal");
@@ -2360,6 +2493,33 @@ impl<'a> Gen<'a> {
                     let _ = writeln!(p, "    b {done}");
                     self.slow_paths.push(p);
                 }
+                Callee::MapHas => self.call_fn("_bx_map_has", true, &[recv, &args[0].value], &[]),
+                Callee::MapKeys | Callee::MapValues => {
+                    let Type::Map(kt, vt) = self.ty(recv).clone() else { unreachable!() };
+                    let (sym, item) = match self.callee(e) {
+                        Callee::MapKeys => ("_bx_map_keys", kt),
+                        _ => ("_bx_map_values", vt),
+                    };
+                    self.call_fn(sym, true, &[recv], &[list_kind(&item) as i64]);
+                }
+                Callee::MapRemove => {
+                    // The key first, then the Map made unshared (as `push`).
+                    let ko = self.key_base(&args[0].value);
+                    self.push_owned(ko);
+                    match &recv.kind {
+                        ExprKind::Var(n) if self.unique.contains(&self.lookup(n)) => {
+                            let slot = self.lookup(n);
+                            self.load_slot(slot);
+                        }
+                        _ => {
+                            let _ = self.place_addr(recv);
+                            self.make_unique_at();
+                        }
+                    }
+                    self.emit("ldr x1, [sp]");
+                    self.call("bx_map_remove");
+                    self.drop_base(ko);
+                }
                 Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) | Callee::DecMethod(i) => {
                     let sym = builtin_table(self.ty(recv))[i].sym;
                     let mut all: Vec<&Expr> = vec![recv];
@@ -2442,6 +2602,29 @@ impl<'a> Gen<'a> {
                 if is_ref(self.ty(e)) {
                     self.call("bx_retain");
                 }
+            }
+            ExprKind::Index { base, index } if matches!(self.ty(base), Type::Map(..)) => {
+                // m[k]: an optional, none when the key isn't there.
+                let Type::Map(_, vt) = self.ty(base).clone() else { unreachable!() };
+                let mo = self.base(base);
+                self.push_owned(mo);
+                let ko = self.key_base(index);
+                self.push_owned(ko);
+                self.emit("ldr x0, [sp, #16]");
+                self.emit("ldr x1, [sp]");
+                self.emit(format!("mov x2, #{}", needs_box(&vt) as u8));
+                self.call("bx_map_get");
+                self.push();
+                if ko {
+                    self.emit("ldr x0, [sp, #16]");
+                    self.call("bx_release");
+                }
+                if mo {
+                    self.emit("ldr x0, [sp, #32]");
+                    self.call("bx_release");
+                }
+                self.pop("x0");
+                self.sp_add(32);
             }
             ExprKind::Index { base, index }
                 if !self.chk.wrap[base.id] && matches!(base.kind, ExprKind::Var(_)) =>
@@ -3003,6 +3186,14 @@ impl<'a> Gen<'a> {
 
 /// How a list stores items of type `t` (runtime/bx.h): 0 values, 1
 /// references, 2 Bools as single bytes.
+/// A Map's kind for the runtime: bit 0 keys are Strings, bit 1 values are references.
+fn map_kind(t: &Type) -> u8 {
+    match t {
+        Type::Map(k, v) => is_ref(k) as u8 | (is_ref(v) as u8) << 1,
+        _ => 0,
+    }
+}
+
 fn list_kind(t: &Type) -> u8 {
     match t {
         Type::Bool => 2,
@@ -3025,7 +3216,7 @@ fn load_item(dst: &str, items: &str, idx: &str, byte: bool) -> String {
 fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
         TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Float" | "Bool"),
-        TypeExpr::List(..) | TypeExpr::Chan(..) | TypeExpr::Opt(..) => true,
+        TypeExpr::List(..) | TypeExpr::Map(..) | TypeExpr::Chan(..) | TypeExpr::Opt(..) => true,
         TypeExpr::Fn(..) => false,
     }
 }
@@ -3049,14 +3240,14 @@ fn json_escape(s: &str) -> String {
 /// Variables the block writes into through a place (`xs[i] = v`, `p.x = v`)
 /// or pushes onto (`xs.push(v)`).
 /// Flags: 1 = written as a list (`xs[i] = v`, `xs.push(v)`), 2 = pushed onto.
-fn written_roots(b: &Block, out: &mut Vec<(String, u8)>) {
+fn written_roots(chk: &Checked, b: &Block, out: &mut Vec<(String, u8)>) {
     fn add(out: &mut Vec<(String, u8)>, n: &str, flags: u8) {
         match out.iter_mut().find(|(x, _)| x == n) {
             Some(e) => e.1 |= flags,
             None => out.push((n.to_string(), flags)),
         }
     }
-    fn expr(e: &Expr, out: &mut Vec<(String, u8)>) {
+    fn expr(chk: &Checked, e: &Expr, out: &mut Vec<(String, u8)>) {
         match &e.kind {
             ExprKind::Method {
                 recv, name, args, ..
@@ -3064,13 +3255,13 @@ fn written_roots(b: &Block, out: &mut Vec<(String, u8)>) {
                 if let (ExprKind::Var(n), "push") = (&recv.kind, name.as_str()) {
                     add(out, n, 3);
                 }
-                expr(recv, out);
-                args.iter().for_each(|a| expr(&a.value, out));
+                expr(chk, recv, out);
+                args.iter().for_each(|a| expr(chk, &a.value, out));
             }
             _ => {
                 let cell = std::cell::RefCell::new(out);
-                each_child(e, &mut |x| expr(x, &mut cell.borrow_mut()), &mut |b| {
-                    written_roots(b, &mut cell.borrow_mut())
+                each_child(e, &mut |x| expr(chk, x, &mut cell.borrow_mut()), &mut |b| {
+                    written_roots(chk, b, &mut cell.borrow_mut())
                 });
             }
         }
@@ -3080,30 +3271,32 @@ fn written_roots(b: &Block, out: &mut Vec<(String, u8)>) {
             StmtKind::Assign { target, value } => {
                 if let Some(p) = as_place(target) {
                     if let Some(first) = p.steps.first() {
-                        add(out, p.root, matches!(first, Step::Index { .. }) as u8);
+                        // Flag 1: written by index as a list (`xs[i] = v`), not a Map key.
+                        let list = matches!(first, Step::Index { base_id, .. } if matches!(chk.types[*base_id], Type::List(_)));
+                        add(out, p.root, list as u8);
                     }
                 }
-                expr(target, out);
-                expr(value, out);
+                expr(chk, target, out);
+                expr(chk, value, out);
             }
             StmtKind::While { cond, body } => {
-                expr(cond, out);
-                written_roots(body, out);
+                expr(chk, cond, out);
+                written_roots(chk, body, out);
             }
             StmtKind::For { iter, body, .. } => {
                 match iter {
                     ForIter::Range(a, z) => {
-                        expr(a, out);
-                        expr(z, out);
+                        expr(chk, a, out);
+                        expr(chk, z, out);
                     }
-                    ForIter::List(x) => expr(x, out),
+                    ForIter::List(x) => expr(chk, x, out),
                 }
-                written_roots(body, out)
+                written_roots(chk, body, out)
             }
             StmtKind::Let { value: e, .. }
             | StmtKind::Expr(e)
             | StmtKind::Spawn(e)
-            | StmtKind::Return(Some(e)) => expr(e, out),
+            | StmtKind::Return(Some(e)) => expr(chk, e, out),
             _ => {}
         }
     }
@@ -3167,6 +3360,7 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
             InterpPart::Expr(x) => ok(x),
         }),
         ExprKind::List(items) => items.iter().all(ok),
+        ExprKind::Map(entries) => entries.iter().all(|(k, v)| ok(k) && ok(v)),
         ExprKind::Unary(_, x) => ok(x),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => ok(l) && ok(r),
         ExprKind::Call { args, .. } => args.iter().all(|a| ok(&a.value)),
@@ -3231,6 +3425,10 @@ fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
             }
         }),
         ExprKind::List(items) => items.iter().for_each(|x| read_lists(chk, x, out)),
+        ExprKind::Map(entries) => entries.iter().for_each(|(k, v)| {
+            read_lists(chk, k, out);
+            read_lists(chk, v, out);
+        }),
         ExprKind::Unary(_, x) => read_lists(chk, x, out),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
             read_lists(chk, l, out);
@@ -3392,6 +3590,10 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&
             }
         }),
         ExprKind::List(items) => items.iter().for_each(|x| f(x)),
+        ExprKind::Map(entries) => entries.iter().for_each(|(k, v)| {
+            f(k);
+            f(v);
+        }),
         ExprKind::Unary(_, x) => f(x),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
             f(l);
@@ -3610,8 +3812,8 @@ fn declares(b: &Block, name: &str) -> bool {
 }
 
 /// Does the block push onto variable `name` anywhere?
-fn pushes(b: &Block, name: &str) -> bool {
+fn pushes(chk: &Checked, b: &Block, name: &str) -> bool {
     let mut names = Vec::new();
-    written_roots(b, &mut names);
+    written_roots(chk, b, &mut names);
     names.iter().any(|(n, f)| n == name && f & 2 != 0)
 }

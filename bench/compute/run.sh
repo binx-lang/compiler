@@ -9,7 +9,7 @@ cd "${0:A:h}"
 BINX=$PWD/../../target/release/binx
 OUT=${TMPDIR:-/tmp}/binx-compute
 ROUNDS=${ROUNDS:-5}
-progs=($@); (( $#progs )) || progs=(fib primes sieve matmul)
+progs=($@); (( $#progs )) || progs=(fib primes sieve matmul maps)
 mkdir -p $OUT
 langs=(binx-own binx binx-nopreempt binx-unchecked binx-fast c rust rust+checks go)
 for p in $progs; do
@@ -20,25 +20,28 @@ for p in $progs; do
   $BINX build --no-preempt $p.bx -o $OUT/${p}_binx-nopreempt || exit 1
   $BINX build --unchecked $p.bx -o $OUT/${p}_binx-unchecked || exit 1
   $BINX build --unchecked --no-preempt $p.bx -o $OUT/${p}_binx-fast || exit 1
-  cc -O2 $p.c -o $OUT/${p}_c || exit 1
-  rustc -O $p.rs -o $OUT/${p}_rust 2>/dev/null || exit 1
-  rustc -O -C overflow-checks=on $p.rs -o $OUT/${p}_rust+checks 2>/dev/null || exit 1
-  go build -o $OUT/${p}_go $p.go || exit 1
+  # A program may have no version in some language (maps: C has no standard hash map).
+  rm -f $OUT/${p}_c $OUT/${p}_rust $OUT/${p}_rust+checks $OUT/${p}_go
+  [[ -f $p.c ]] && { cc -O2 $p.c -o $OUT/${p}_c || exit 1; }
+  [[ -f $p.rs ]] && { rustc -O $p.rs -o $OUT/${p}_rust 2>/dev/null || exit 1; }
+  [[ -f $p.rs ]] && { rustc -O -C overflow-checks=on $p.rs -o $OUT/${p}_rust+checks 2>/dev/null || exit 1; }
+  [[ -f $p.go ]] && { go build -o $OUT/${p}_go $p.go || exit 1; }
 done
 secs() { /usr/bin/time -p "$@" 2>&1 >/dev/null | awk '/^real/ {print $2}'; }
 for p in $progs; do
+  have=(); for l in $langs; do [[ -x $OUT/${p}_$l ]] && have+=($l); done
   # Every build must print the same answer.
-  answers=$(for l in $langs; do $OUT/${p}_$l; done | sort -u | wc -l)
+  answers=$(for l in $have; do $OUT/${p}_$l | tr '\n' ' '; echo; done | sort -u | wc -l)
   [[ $answers -eq 1 ]] || { echo "$p: builds disagree"; exit 1; }
   typeset -A best
-  for l in $langs; do best[$l]=999; done
+  for l in $have; do best[$l]=999; done
   for i in $(seq 1 $ROUNDS); do
-    for l in $langs; do
+    for l in $have; do
       t=$(secs $OUT/${p}_$l)
       (( t < best[$l] )) && best[$l]=$t
     done
   done
   printf "%-8s" $p
-  for l in $langs; do printf "  %s %.2fs" $l $best[$l]; done
+  for l in $have; do printf "  %s %.2fs" $l $best[$l]; done
   echo
 done

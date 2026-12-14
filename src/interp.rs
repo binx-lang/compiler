@@ -35,9 +35,66 @@ pub enum V {
     Bool(bool),
     Str(Rc<str>),
     List(Rc<Vec<V>>),
+    Map(Rc<MapV>),
     Struct(Rc<Vec<V>>),
     Chan(usize),
     Func(u32),
+}
+
+/// A Map key: an Int or a String.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum MKey {
+    I(i64),
+    S(Rc<str>),
+}
+
+impl MKey {
+    fn of(v: &V) -> MKey {
+        match v {
+            V::Int(n) => MKey::I(*n),
+            V::Str(s) => MKey::S(s.clone()),
+            _ => unreachable!("checked: Map keys are Int or String"),
+        }
+    }
+    fn value(&self) -> V {
+        match self {
+            MKey::I(n) => V::Int(*n),
+            MKey::S(s) => V::Str(s.clone()),
+        }
+    }
+}
+
+/// A Map: pairs in insertion order, and where each key is (as runtime/map.c).
+#[derive(Clone, Debug, Default)]
+pub struct MapV {
+    pairs: Vec<(MKey, V)>,
+    at: HashMap<MKey, usize>,
+}
+
+impl MapV {
+    fn get(&self, k: &MKey) -> Option<&V> {
+        self.at.get(k).map(|&i| &self.pairs[i].1)
+    }
+    /// The value cell of `k`, added (as Unit) when missing.
+    fn slot(&mut self, k: MKey) -> &mut V {
+        let i = match self.at.get(&k) {
+            Some(&i) => i,
+            None => {
+                self.pairs.push((k.clone(), V::Unit));
+                self.at.insert(k, self.pairs.len() - 1);
+                self.pairs.len() - 1
+            }
+        };
+        &mut self.pairs[i].1
+    }
+    fn remove(&mut self, k: &MKey) -> bool {
+        let Some(i) = self.at.remove(k) else { return false };
+        self.pairs.remove(i);
+        for (j, (key, _)) in self.pairs.iter().enumerate().skip(i) {
+            self.at.insert(key.clone(), j);
+        }
+        true
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -77,6 +134,12 @@ enum Op {
     FloatM(u8),
     DecM(u8),
     MkList(u32),
+    /// Pops n keys and values (key, value, key, value, ...).
+    MkMap(u32),
+    MapHas,
+    MapKeys,
+    MapValues,
+    RemovePath(u32, Rc<[PStep]>),
     MkStruct(Rc<[u32]>),
     Field(u32),
     Index(u32),
@@ -400,6 +463,13 @@ impl<'a> Comp<'a> {
                 self.emit(Op::Push(V::Float(f64::from_bits(*bits))));
             }
             ExprKind::BigInt => unreachable!("checked: became a Decimal"),
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    self.expr(k);
+                    self.expr(v);
+                }
+                self.emit(Op::MkMap(entries.len() as u32));
+            }
             ExprKind::Decimal(d) => {
                 self.emit(Op::Push(V::Dec(*d)));
             }
@@ -510,6 +580,22 @@ impl<'a> Comp<'a> {
                     let steps = self.place_steps(&p);
                     self.expr(&args[0].value);
                     self.emit(Op::PushPath(root, steps));
+                }
+                Callee::MapRemove => {
+                    let p = as_place(recv).expect("checked: remove on a place");
+                    let root = self.slot(p.root);
+                    let steps = self.place_steps(&p);
+                    self.expr(&args[0].value);
+                    self.emit(Op::RemovePath(root, steps));
+                }
+                Callee::MapHas => {
+                    self.expr(recv);
+                    self.expr(&args[0].value);
+                    self.emit(Op::MapHas);
+                }
+                Callee::MapKeys | Callee::MapValues => {
+                    self.expr(recv);
+                    self.emit(if matches!(self.chk.callees[e.id], Some(Callee::MapKeys)) { Op::MapKeys } else { Op::MapValues });
                 }
                 Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) | Callee::DecMethod(i) => {
                     self.expr(recv);
@@ -1079,6 +1165,7 @@ impl Vm {
                 let n = match st.pop().unwrap() {
                     V::Str(s) => s.len(),
                     V::List(l) => l.len(),
+                    V::Map(m) => m.pairs.len(),
                     _ => unreachable!(),
                 };
                 st.push(V::Int(n as i64));
@@ -1129,6 +1216,46 @@ impl Vm {
             Op::Field(i) => {
                 let V::Struct(s) = st.pop().unwrap() else { unreachable!() };
                 st.push(s[i as usize].clone());
+            }
+            Op::Index(_) if matches!(st[st.len() - 2], V::Map(_)) => {
+                let k = MKey::of(&st.pop().unwrap());
+                let V::Map(m) = st.pop().unwrap() else { unreachable!() };
+                st.push(m.get(&k).cloned().unwrap_or(V::None));
+            }
+            Op::MkMap(n) => {
+                let flat = st.split_off(st.len() - 2 * n as usize);
+                let mut m = MapV::default();
+                for kv in flat.chunks(2) {
+                    *m.slot(MKey::of(&kv[0])) = kv[1].clone();
+                }
+                st.push(V::Map(Rc::new(m)));
+            }
+            Op::MapHas => {
+                let k = MKey::of(&st.pop().unwrap());
+                let V::Map(m) = st.pop().unwrap() else { unreachable!() };
+                st.push(V::Bool(m.at.contains_key(&k)));
+            }
+            Op::MapKeys | Op::MapValues => {
+                let V::Map(m) = st.pop().unwrap() else { unreachable!() };
+                let keys = matches!(op, Op::MapKeys);
+                let items = m.pairs.iter().map(|(k, v)| if keys { k.value() } else { v.clone() }).collect();
+                st.push(V::List(Rc::new(items)));
+            }
+            Op::RemovePath(slot, steps) => {
+                let k = MKey::of(&st.pop().unwrap());
+                let nidx = steps.iter().filter(|s| matches!(s, PStep::Index(_))).count();
+                let idx = st.split_off(st.len() - nidx);
+                let root = &mut st[base + slot as usize];
+                let mut removed = false;
+                let r = write_path(root, &steps, &idx, |t| {
+                    if let V::Map(m) = t {
+                        removed = Rc::make_mut(m).remove(&k);
+                    }
+                });
+                if let Err(pos) = r {
+                    return Err(format!("list index out of bounds{}", self.at(pos)));
+                }
+                self.procs[pid].as_mut().unwrap().stack.push(V::Bool(removed));
             }
             Op::Index(pos) => {
                 let V::Int(i) = st.pop().unwrap() else { unreachable!() };
@@ -1254,6 +1381,12 @@ fn write_path(root: &mut V, steps: &[PStep], idx: &[V], f: impl FnOnce(&mut V)) 
     for s in steps {
         cur = match (s, cur) {
             (PStep::Field(i), V::Struct(fields)) => &mut Rc::make_mut(fields)[*i as usize],
+            (PStep::Index(_), V::Map(m)) => {
+                // `m[k] = v`: the key's cell, added when missing.
+                let key = MKey::of(&idx[k]);
+                k += 1;
+                Rc::make_mut(m).slot(key)
+            }
             (PStep::Index(pos), V::List(items)) => {
                 let V::Int(i) = idx[k] else { unreachable!() };
                 k += 1;
@@ -1615,6 +1748,21 @@ fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
             }
             out.push(']');
         }
+        (Type::Map(_, vt), V::Map(m)) => {
+            out.push('{');
+            for (i, (k, v)) in m.pairs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                match k {
+                    MKey::S(s) => json_str(s, out),
+                    MKey::I(n) => out.push_str(&format!("\"{n}\"")),
+                }
+                out.push(':');
+                json_encode(v, vt, structs, out);
+            }
+            out.push('}');
+        }
         (Type::Struct(sid), V::Struct(fields)) => {
             out.push('{');
             for (i, ((name, ft), x)) in structs[*sid].1.iter().zip(fields.iter()).enumerate() {
@@ -1907,6 +2055,55 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
                     _ => return None,
                 }
             }
+        }
+        Type::Map(kt, vt) => {
+            if r.peek()? != b'{' {
+                return None;
+            }
+            r.depth += 1;
+            if r.depth > 200 {
+                return None;
+            }
+            r.i += 1;
+            let mut m = MapV::default();
+            r.ws();
+            if r.peek() == Some(b'}') {
+                r.i += 1;
+            } else {
+                loop {
+                    r.ws();
+                    let key = r.string()?;
+                    r.ws();
+                    if r.peek()? != b':' {
+                        return None;
+                    }
+                    r.i += 1;
+                    let k = if **kt == Type::Str {
+                        MKey::S(key.as_str().into())
+                    } else {
+                        // An Int key is written "12".
+                        let mut kr = Rd { b: key.as_bytes(), i: 0, depth: 0 };
+                        let n = kr.int()?;
+                        if kr.i != key.len() {
+                            return None;
+                        }
+                        MKey::I(n)
+                    };
+                    let v = json_decode(r, vt, structs)?;
+                    *m.slot(k) = v;
+                    r.ws();
+                    match r.peek()? {
+                        b',' => r.i += 1,
+                        b'}' => {
+                            r.i += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            r.depth -= 1;
+            Some(V::Map(Rc::new(m)))
         }
         Type::Struct(sid) => {
             if r.peek()? != b'{' {

@@ -61,6 +61,8 @@ pub struct Param {
 pub enum TypeExpr {
     Named(String, Span),
     List(Box<TypeExpr>, Span),
+    /// `Map[K, V]`.
+    Map(Box<TypeExpr>, Box<TypeExpr>, Span),
     Chan(Box<TypeExpr>, Span),
     Opt(Box<TypeExpr>, Span),
     /// A function type: `fn(Int, String) -> Bool`.
@@ -72,6 +74,7 @@ impl TypeExpr {
         match self {
             TypeExpr::Named(_, s)
             | TypeExpr::List(_, s)
+            | TypeExpr::Map(_, _, s)
             | TypeExpr::Chan(_, s)
             | TypeExpr::Opt(_, s)
             | TypeExpr::Fn(_, _, s) => *s,
@@ -121,6 +124,8 @@ pub enum ExprKind {
     Int(i64),
     /// A Float literal, as f64 bits.
     Float(u64),
+    /// `{key: value, ...}`; `{}` is an empty Map.
+    Map(Vec<(Expr, Expr)>),
     /// A whole-number literal too large for an Int: an error unless it is
     /// used as a Decimal (then `check::literals` makes it one).
     BigInt,
@@ -232,8 +237,9 @@ pub struct Place<'a> {
 pub enum Step<'a> {
     /// Field access; `base_id` is the id of the expression the field is read from.
     Field { base_id: usize, name: &'a str },
-    /// `id` is the id of the indexing expression (its type is the item's).
-    Index { id: usize, index: &'a Expr },
+    /// `id` is the id of the indexing expression (its type is the item's);
+    /// `base_id` the id of what is indexed (a List or a Map).
+    Index { id: usize, base_id: usize, index: &'a Expr },
 }
 
 /// Interprets an expression as a place, if it is one.
@@ -247,7 +253,7 @@ pub fn as_place(e: &Expr) -> Option<Place<'_>> {
         }
         ExprKind::Index { base, index } => {
             let mut p = as_place(base)?;
-            p.steps.push(Step::Index { id: e.id, index });
+            p.steps.push(Step::Index { id: e.id, base_id: base.id, index });
             Some(p)
         }
         _ => None,
@@ -306,6 +312,12 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
                 }
             }
             ExprKind::List(items) => items.iter_mut().for_each(|x| expr(x, f)),
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    expr(k, f);
+                    expr(v, f);
+                }
+            }
             ExprKind::Unary(_, x) => expr(x, f),
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
                 expr(l, f);

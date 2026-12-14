@@ -193,7 +193,14 @@ impl Parser {
             name = format!("{name}.{inner}");
             span = span.to(s);
         }
-        let mut t = if self.at(&Tok::LBracket) {
+        let mut t = if self.at(&Tok::LBracket) && name == "Map" {
+            self.advance();
+            let key = self.type_expr()?;
+            self.expect(Tok::Comma, "between the key and value types of `Map[K, V]`")?;
+            let value = self.type_expr()?;
+            self.expect(Tok::RBracket, "to close the type arguments")?;
+            TypeExpr::Map(Box::new(key), Box::new(value), span.to(self.prev_span()))
+        } else if self.at(&Tok::LBracket) {
             self.advance();
             let inner = self.type_expr()?;
             self.expect(Tok::RBracket, "to close the type argument")?;
@@ -203,7 +210,7 @@ impl Parser {
                 "Channel" => TypeExpr::Chan(Box::new(inner), span),
                 _ => {
                     return Err(Diag::new(format!("`{name}` does not take a type argument"), span)
-                        .help("only `List[T]` and `Channel[T]` take one, e.g. `List[Int]`"))
+                        .help("only `List[T]`, `Map[K, V]` and `Channel[T]` take them, e.g. `List[Int]`"))
                 }
             }
         } else {
@@ -647,6 +654,22 @@ impl Parser {
                 self.expect(Tok::RBracket, "to close the list")?;
                 let span = t.span.to(self.prev_span());
                 return Ok(self.node(ExprKind::List(items), span));
+            }
+            Tok::LBrace => {
+                // A Map: `{"Montreal": 1_762_949, "Laval": 438_366}`.
+                let mut entries = Vec::new();
+                while !self.at(&Tok::RBrace) {
+                    let key = self.expr()?;
+                    self.expect(Tok::Colon, "between a key and its value in a Map")?;
+                    let value = self.expr()?;
+                    entries.push((key, value));
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBrace, "to close the Map")?;
+                let span = t.span.to(self.prev_span());
+                return Ok(self.node(ExprKind::Map(entries), span));
             }
             Tok::If => return self.if_rest(t.span),
             Tok::Match => return self.match_rest(t.span),

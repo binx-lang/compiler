@@ -128,7 +128,7 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
         let mut arm_line = false;
         let this_indent = if !new_stmt[i] {
             // A long statement continued on this line.
-            if matches!(first, Tok::RParen | Tok::RBracket) { stmt_level } else { stmt_level + 1 }
+            if matches!(first, Tok::RParen | Tok::RBracket | Tok::RBrace) { stmt_level } else { stmt_level + 1 }
         } else {
             if let Some(f) = frames.last_mut() {
                 let inside = level == f.arm || (f.body_open && level == f.arm + 1);
@@ -237,6 +237,7 @@ fn ends_value(t: &Tok) -> bool {
             | Tok::Ident(_)
             | Tok::RParen
             | Tok::RBracket
+            | Tok::RBrace
             | Tok::True
             | Tok::False
             | Tok::None
@@ -262,10 +263,10 @@ fn join(src: &str, toks: &[&Token]) -> String {
 
 fn space_between(before: Option<&Tok>, prev: &Tok, cur: &Tok) -> bool {
     use Tok::*;
-    if matches!(cur, RParen | RBracket | Comma | Dot | Colon | Question | PlusPlus | MinusMinus | DotDot) {
+    if matches!(cur, RParen | RBracket | RBrace | Comma | Dot | Colon | Question | PlusPlus | MinusMinus | DotDot) {
         return false;
     }
-    if matches!(prev, LParen | LBracket | Dot | DotDot) {
+    if matches!(prev, LParen | LBracket | LBrace | Dot | DotDot) {
         return false;
     }
     // A unary minus sticks to its operand: `-1`, `f(-x)`, `a * -b`.
