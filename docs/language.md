@@ -82,6 +82,7 @@ Indentation is only for readers: blocks end with `end`, not with a change of ind
 | Type | Values | Notes |
 |---|---|---|
 | `Int` | 64-bit signed whole numbers: `-9223372036854775808` to `9223372036854775807` | Literals may use `_`: `1_000_000`. Overflow stops the program unless built with `--unchecked`. |
+| `Float` | 64-bit floating-point numbers: `3.14`, `-0.5`, `2e9`, `1.5e-7` | IEEE 754, as in C, Rust and Go. See [Numbers](#numbers). |
 | `Bool` | `true`, `false` | |
 | `String` | Immutable UTF-8 text: `"hello"`, `'hello'` | See [Strings](#strings). |
 | `List[T]` | `[1, 2, 3]` | Items all have type `T`. |
@@ -90,8 +91,6 @@ Indentation is only for readers: blocks end with `end`, not with a change of ind
 | `fn(A, B) -> R` | The name of a function | See [Functions as values](#functions-as-values). |
 | your own `type` | `User(name: "Ana", age: 31)` | |
 | `Json` | Any JSON-encodable value | Only as a function parameter type; see [JSON](#json). |
-
-There are no floating-point numbers yet.
 
 **Types never convert silently.** `"1" == 1` and `"total: " + 5` are compile errors. Use interpolation instead: `"total: {5}"`.
 
@@ -194,6 +193,42 @@ end
 - An empty list needs its type from somewhere: `var xs: List[Int] = []`.
 - `==` doesn't compare lists yet.
 
+## Numbers
+
+BinX has two number types: `Int` for whole numbers and `Float` for numbers with a fractional part.
+
+```
+let price = 19.99
+let qty = 3
+let total = price * qty.to_float()      # 59.97
+print("total: {total.fixed(2)}")        # total: 59.97
+```
+
+**`Int` and `Float` never mix silently.** `qty * price` is a compile error: convert one side, with `qty.to_float()` or `price.round().to_int()`. The exception is a whole number written directly in the code where a `Float` is expected (`half(3)`, `radius * 2`, `[1, 2.5]`). That conversion is exact, so the compiler does it for you.
+
+**Float literals** have a point with digits on both sides, an exponent, or both: `1.0`, `0.5`, `2e9`, `6.02e23`, `1.5e-7`, `1_000.25`. `1.` and `.5` aren't numbers. `x.5` would be a method call.
+
+**Arithmetic** is IEEE 754, the same as C, Rust and Go, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. `%` works only on `Int`.
+
+**Printing** writes the shortest text that reads back as the same number: `0.1`, `2.5`, `1.0`, `0.30000000000000004`. Very large and very small numbers switch to scientific notation (`1e16`, `1.5e-7`). For a fixed number of decimals, use `x.fixed(2)`.
+
+| Method | Result | Example |
+|---|---|---|
+| `n.to_float()` | `Float`, from an `Int` | `7.to_float()` is `7.0` |
+| `x.to_int()` | `Int?`: toward zero; `none` for `NaN`, infinity or out of range | `(-7.9).to_int()` is `-7` |
+| `x.round()` | `Float`: nearest whole number, halves away from zero | `2.5.round()` is `3.0` |
+| `x.floor()` / `x.ceil()` / `x.trunc()` | `Float`: down, up, toward zero | `(-7.5).floor()` is `-8.0` |
+| `x.abs()` | `Float` | |
+| `x.sqrt()` | `Float`; `NaN` for negative numbers | |
+| `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored | |
+| `x.is_nan()` | `Bool` | |
+| `x.fixed(n)` | `String` with `n` decimals (0 to 30), rounded half to even | `0.125.fixed(2)` is `"0.12"` |
+| `s.to_float()` | `Float?` from a `String`: `"3.25"`, `"-1e3"`; `none` otherwise | `"  2.5 ".to_float() ?? 0.0` |
+
+Trigonometry, logarithms and powers are in the [`math`](stdlib.md#math) module.
+
+`Float` is right for science, measurements and statistics. Money needs exact decimal arithmetic (`0.1 + 0.2` is exactly `0.3`): the `Decimal` type is on the [roadmap](roadmap.md).
+
 ## Strings
 
 ```
@@ -203,7 +238,7 @@ let raw = '{"name": "Ana"}'                                # single quotes: no i
 let both = greeting + " Welcome."                          # join with +
 ```
 
-**Double-quoted strings** support `{expression}` interpolation of `Int`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. An interpolated expression can't contain another string literal.
+**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. An interpolated expression can't contain another string literal.
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
 
@@ -227,7 +262,7 @@ A string must start and end on the same line.
 
 `slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
 
-Strings compare with `==` and `!=`. `<`, `>` and the other ordering comparisons work only on `Int`.
+Strings compare with `==` and `!=`. `<`, `>` and the other ordering comparisons work only on numbers.
 
 ## Optionals and `none`
 
@@ -321,14 +356,16 @@ From lowest to highest precedence:
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |
-| `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: `Int`, `Bool`, `String`; ordering: `Int` |
-| `+` `-` | Add, subtract; `+` also joins strings | `Int`, `String` (`+` only) |
-| `*` `/` `%` | Multiply, divide, remainder | `Int` |
+| `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: `Int`, `Float`, `Bool`, `String`; ordering: `Int`, `Float` |
+| `+` `-` | Add, subtract; `+` also joins strings | `Int`, `Float`, `String` (`+` only) |
+| `*` `/` `%` | Multiply, divide, remainder | `Int`, `Float` (`%` is `Int` only) |
 | | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `++` `--` | |
-| `-x` | Negate | `Int` |
+| `-x` | Negate | `Int`, `Float` |
 | `.` `[]` `()` | Field or method, index, call | |
 
-Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. Dividing by zero stops the program, in every build mode.
+Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`.
+
+Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. Dividing an `Int` by zero stops the program, in every build mode. `Float` division follows IEEE 754 instead (`1.0 / 0.0` is `inf`).
 
 ## Modules and `import`
 
@@ -436,13 +473,13 @@ let text = json.encode(User("Ana", 31, none))   # {"name":"Ana","age":31,"email"
 let user: User? = json.decode(text)              # none if the text doesn't fit the type
 ```
 
-A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Bool`, `String`, lists, optionals, and your own types made of those. See the [standard library](stdlib.md#json).
+A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Float`, `Bool`, `String`, lists, optionals, and your own types made of those. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).
 
 ## Built-in functions
 
 | Function | Meaning |
 |---|---|
-| `print(a, b, ...)` | Prints the values (`Int`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
+| `print(a, b, ...)` | Prints the values (`Int`, `Float`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
 | `channel()` | Makes a new channel; its type comes from the variable: `let ch: Channel[Int] = channel()`. |
 
 Their names can't be reused for your own functions.

@@ -9,7 +9,7 @@ import json
 
 Only standard-library modules may declare `extern fn` (functions implemented in C), and those functions are private to their module. Your code reaches the operating system only through the safe functions listed here.
 
-All four modules keep their safety checks even when your program is built with `--unchecked`.
+The modules keep their safety checks even when your program is built with `--unchecked`.
 
 ## `http`: an HTTP/1.1 server
 
@@ -133,6 +133,29 @@ The compiler generates the encoder and decoder for each type while it compiles y
 Keys the type doesn't have are ignored. Missing optional fields become `none`.
 
 A full JSON API is in `examples/servers/users_api.bx`.
+
+## `math`
+
+Mathematical functions on `Float`. Rounding, `abs`, `sqrt`, `min` and `max` are methods of `Float` itself (see [Numbers](language.md#numbers)).
+
+```
+import math
+
+let rad = math.pi() / 180.0
+let dist = 2.0 * 6371.0 * math.asin(math.sin(dlat * rad / 2).sqrt())
+```
+
+| Function | Result |
+|---|---|
+| `math.pi()`, `math.tau()`, `math.e()` | π, 2π and e |
+| `math.sin(x)`, `math.cos(x)`, `math.tan(x)` | Trigonometry, `x` in radians |
+| `math.asin(x)`, `math.acos(x)`, `math.atan(x)` | The inverse functions, in radians; `NaN` outside their domain |
+| `math.atan2(y, x)` | The angle of the point (x, y), from -π to π |
+| `math.exp(x)` | e raised to `x` |
+| `math.ln(x)`, `math.log10(x)`, `math.log2(x)` | Logarithms; `NaN` for negative numbers, `-inf` for 0 |
+| `math.pow(x, y)` | `x` raised to `y` |
+
+The results come from the system's math library, which is correct to within one unit in the last digit. A different machine (or the playground in your browser) can occasionally differ in that last digit. Print with `x.fixed(n)` when output must match exactly across machines. In compute-only functions (the LLVM back end), the calls go straight to the C library, so `math.sin` in a loop runs at C speed.
 
 ## `net`: TCP
 

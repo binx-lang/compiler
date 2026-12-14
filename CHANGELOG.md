@@ -40,6 +40,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language and runtime
 
+- **`Float`**: 64-bit floating-point numbers (`3.14`, `2e9`, `1.5e-7`) with `+ - * /`, comparisons, `print`, interpolation, lists, optionals, fields, channels and JSON. Methods `round`, `floor`, `ceil`, `trunc`, `abs`, `sqrt`, `min`, `max`, `is_nan`, `fixed(n)` and `to_int`; `Int.to_float()` and `String.to_float()`. `Int` and `Float` never mix silently, but a whole number written in the code is accepted where a `Float` is expected (`half(3)`). A Float prints as the shortest text that reads back as the same number, identically in compiled programs and in the playground (checked on a million random numbers). [Numbers](docs/language.md#numbers)
+- **The `math` module**: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`, `log10`, `log2`, `pow`, and `pi()`, `tau()`, `e()`. [math](docs/stdlib.md#math)
+- **Float runs at C speed**: compute-only functions using `Float` and `List[Float]` (and `math` functions) go through LLVM. A sum of 200 million terms takes 0.19 s, the same as C, and the n-body simulation is within 10% of C. Results are the same bit for bit in every build mode and in the playground, because BinX never lets the compiler reorder or fuse Float operations (C does by default, so its last digits can differ).
 - **Crash isolation**: a panic stops only the process it happens in, frees everything it held and closes its sockets; the rest of the program goes on, as in Erlang.
 - **`json.decode`**: read JSON into your own types. PHP-style single-quoted strings (`'...'`) with no interpolation.
 - **`http` and `json` modules**: an HTTP server where each connection is its own process, and JSON encoding generated at compile time for each type. Functions can be passed as values.
