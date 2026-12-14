@@ -29,6 +29,19 @@ Much of bioinformatics is a good match for BinX's design, once the pieces on the
 - **Safety matters in science.** A silent overflow or out-of-bounds read in C code gives wrong results that look right. BinX stops with an error and the line number instead.
 - **Readable by scientists.** Researchers usually write Python and call fast libraries written in C, C++ or Rust by specialists. BinX aims to be simple enough to write the fast part yourself.
 
+**Working examples today**, all in `compiler/examples/science/` and on the website's [Science page](https://binx-lang.org/science), each checked by the test suite and runnable in the playground:
+
+| Example | What it does |
+|---|---|
+| `dna_basics.bx` | Base counts, GC content, reverse complement, transcription, translation with the genetic code, motif search |
+| `dna_kmers.bx` | Sequencing quality control: k-mer counting across reads on 8 processes, finding adapter contamination |
+| `dna_align.bx` | Needleman-Wunsch global alignment with traceback, and edit distance |
+| `epidemic.bx` | An SIR epidemic model for four Quebec cities, one process per city |
+| `monte_carlo_pi.bx` | Monte Carlo estimation over 8 processes, reproducible on every machine |
+| `game_of_life.bx` | A cellular automaton on a wrapping grid |
+
+They use whole numbers (and fixed point where a fraction is needed) and generate their data, because BinX has no decimal numbers or file reading yet.
+
 The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting, alignment algorithms) wouldn't be part of the language: they'd be a `dna` package you `import`, written in plain BinX and compiled with your program at full speed. The language only supplies the general building blocks such a package needs. What's missing today (all on the roadmap): floating-point numbers for statistics and probabilities, reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, `Map` for counting, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
 
 ## A modern replacement for COBOL

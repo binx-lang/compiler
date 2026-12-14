@@ -6,6 +6,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **Science examples and page**: DNA basics, k-mer quality control, sequence alignment, an epidemic model, Monte Carlo and the Game of Life, each checked by the test suite, shown with its real output on the website's Science page and runnable in the playground.
+- **`binx fmt` refuses code that doesn't parse**, instead of re-indenting a half-written program.
+- The test suite now also runs every example through the playground's interpreter and checks that it gives the same output as native code.
 - **The website**, with the documentation, roadmap, changelog, ideas, packages and security pages, a ⌘K command palette, light and dark themes, and a cat logo that plays.
 - **The playground**: write, check and run BinX in the browser. The checker, formatter and an interpreter (with processes and channels) are the compiler's own code compiled to WebAssembly.
 - **One repository per part**: the compiler, the website, editor support and the package index each have their own, inside a workspace repository with the docs.
@@ -18,6 +21,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **Constant parameters**: when every call passes the same number (`count(reads, 8)`), the LLVM back end builds the function with that number in it, so a `% size` becomes a bit mask, as in C and Rust after inlining. K-mer counting went from 0.84 s to 0.41 s (0.36 s `--unchecked`, tying C). See `compiler/bench/science/`.
 - **LLVM back end** for functions that only compute (numbers, true/false and lists of them): the same optimizer as C and Rust, with every safety check kept. With `--unchecked`, BinX ties C on fib, sieve and matrix multiplication.
 - **`--no-preempt`**: turns off time slicing between processes for batch jobs.
 - **`--unchecked`**: builds your code without integer-overflow and list-bounds checks (the standard library keeps them). See [security.md](docs/security.md).
