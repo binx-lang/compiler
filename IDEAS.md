@@ -22,6 +22,7 @@ Ideas for BinX that aren't on the [roadmap](docs/roadmap.md) yet, or that need a
 - **Enums with data** (`type Shape = Circle(r: Int) | Square(side: Int)`) with `match` over them. Needed for compilers, parsers and state machines.
 - **Generics**, so packages can offer their own collection types.
 - **Closures**: functions without a name that can use variables around them.
+- **`?.` for optionals**, like PHP's `?->`: `user?.email` reads the field when `user` isn't none and gives none otherwise, so `(db.find_user(23)?.name) ?? "guest"` replaces a `match`. Handy with database rows, where many columns can be NULL (`String?`).
 
 ## Platforms
 

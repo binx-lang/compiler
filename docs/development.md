@@ -71,11 +71,11 @@ To add a test, write `examples/thing.bx`, check its output by hand once, and sav
 
 ### Memory leak checks
 
-Every example should report zero leaks with macOS's `leaks` tool:
+Every example should report zero leaks with macOS's `leaks` tool. BinX keeps small blocks in its own pools, which `leaks` can't see, so send everything to `malloc` while checking:
 
 ```sh
 ./target/release/binx build examples/users.bx -o /tmp/users
-leaks --atExit -- /tmp/users | tail -3
+BINX_SYSTEM_MALLOC=1 leaks --atExit -- /tmp/users | tail -3
 ```
 
 Do this after any change to reference counting, copy-on-write or crash cleanup.

@@ -178,6 +178,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 
 | Variable | Meaning |
 |---|---|
+| `BINX_SYSTEM_MALLOC=1` | Set when running a compiled program: every allocation goes to the system's `malloc` instead of BinX's small-block pools. Slower; for memory tools such as macOS's `leaks`. |
 | `BINX_WORKERS=N` | Number of worker threads running processes (1 to 256). The default is the number of CPU cores. `BINX_WORKERS=1` runs everything on one thread, which is handy for checking that a program doesn't depend on parallel timing. |
 
 ## Error output

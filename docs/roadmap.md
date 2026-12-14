@@ -24,6 +24,14 @@ What's done, what's being worked on, and what's planned. Struck-through items wi
     - **Principle: the language stays small; specialized tools are packages.** The language and standard library provide general building blocks that packages can't build themselves (numbers, `Bytes`, `Map`, files, parallelism, system access). Anything domain-specific (DNA and bioinformatics, database drivers, payment providers, image formats) lives in packages you import only when you need them. Packages compile together with your program, so they run at full native speed, and their unused parts are left out of the binary. Packages maintained by the BinX project (like `binx/dna`) can offer trusted versions of the most-wanted ones, as Go does with `golang.org/x`.
 13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
 14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data, and file and process access in the standard library first (`Map` is done).
+32. **Build settings in the code, always visible**: so a program doesn't depend on someone remembering the right flags.
+    - Program-wide settings (worker threads, preemption) go in `binx.json`: `"build": {"workers": "all", "preempt": true}`.
+    - Safety trade-offs go on one function, never a whole file: `@unchecked` before `fn matmul(...)` runs only that function without checks, as Zig's `@setRuntimeSafety` does. More precise than the global `--unchecked`.
+    - Every `build` and `run` prints the settings in effect and where each comes from (`@unchecked matmul (src/math.bx:12)`), and `binx check` lists them. This summary can't be turned off.
+    - A command-line flag wins over `binx.json`, and the summary says so. `--strict` turns every check back on, ignoring every `@unchecked` (for tests and security audits).
+    - An `@unchecked` inside an installed package is ignored unless your `binx.json` allows that package by name.
+33. **Say when `main` ends with processes still running**: today they stop silently, so a program that spawns 100 processes and returns can print nothing (in the playground, always nothing). `binx run` and the playground will print a notice ("main returned while 100 processes were still running; see Waiting for processes"); compiled programs stay quiet.
+
 
 ## Production readiness
 
