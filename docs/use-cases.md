@@ -42,7 +42,7 @@ Much of bioinformatics is a good match for BinX's design, once the pieces on the
 
 They use whole numbers (and fixed point where a fraction is needed) and generate their data, because BinX has no decimal numbers or file reading yet.
 
-The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting, alignment algorithms) wouldn't be part of the language: they'd be a `dna` package you `import`, written in plain BinX and compiled with your program at full speed. The language only supplies the general building blocks such a package needs. What's missing today (all on the roadmap): reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, `Map` for counting, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
+The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting, alignment algorithms) wouldn't be part of the language: they'd be a `dna` package you `import`, written in plain BinX and compiled with your program at full speed. The language only supplies the general building blocks such a package needs. What's missing today (all on the roadmap): reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
 
 ## A modern replacement for COBOL
 
@@ -73,7 +73,7 @@ A PHP developer can read BinX on day one: `fn`, `if` ... `end`, `"Hello {name}"`
 Being honest about the current limits:
 
 - **Platforms.** BinX only produces macOS executables for Apple Silicon so far. Linux (needed for most servers in production) is the most important missing target.
-- **Missing pieces of the language:** no `Map`/dictionary type, no enums with data, no generics, and no closures (functions can be passed by name).
+- **Missing pieces of the language:** no enums with data, no generics, and no closures (functions can be passed by name).
 - **Missing standard library:** no files, databases, HTTPS/TLS, or calling other programs yet. Today a BinX server would sit behind a proxy for TLS.
 - **No package ecosystem yet:** the package manager is on the roadmap.
 - **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.

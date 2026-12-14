@@ -22,7 +22,7 @@ What's done, what's being worked on, and what's planned. Struck-through items wi
     - Safety: packages can't declare `extern` functions (only the standard library can), so a package can't reach the operating system except through the standard library's safe APIs. Checksums in `binx.lock` catch a package whose code changed under the same version.
     - **Principle: the language stays small; specialized tools are packages.** The language and standard library provide general building blocks that packages can't build themselves (numbers, `Bytes`, `Map`, files, parallelism, system access). Anything domain-specific (DNA and bioinformatics, database drivers, payment providers, image formats) lives in packages you import only when you need them. Packages compile together with your program, so they run at full native speed, and their unused parts are left out of the binary. Packages maintained by the BinX project (like `binx/dna`) can offer trusted versions of the most-wanted ones, as Go does with `golang.org/x`.
 13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
-14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data, `Map`, and file and process access in the standard library first.
+14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data, and file and process access in the standard library first (`Map` is done).
 
 ## Production readiness
 
@@ -42,7 +42,7 @@ For example DNA sequencing and analysis. These are the general building blocks; 
     - Built on it, a **`cobol` package** (not part of the language) would make BinX a modern replacement for COBOL: fixed-width record layouts like COBOL copybooks, packed decimal (COMP-3) and EBCDIC conversion to read mainframe data files as they are, `PIC`-style number formatting, interest and day-count calculations, and report generation.
 21. **Files and streams**: read and write files, including multi-gigabyte ones, line by line or in chunks, plus gzip (sequencing data ships as `.fastq.gz`).
     - **Environment and `.env` files**: an `env` module, `env.get("DATABASE_URL")` giving a `String?` and `env.load()` reading a `.env` file in the usual format (`KEY=value`, quotes and `#` comments), as Laravel and most frameworks do. Values already set in the real environment win over the file, so production settings can't be overridden by a stray `.env`.
-22. **Compact data**: a `Bytes` type and `List[Byte]`, so data like DNA bases (A, C, G, T) is stored one byte or less per item; `Map` (dictionaries) for counting and lookups.
+22. **Compact data**: a `Bytes` type and `List[Byte]`, so data like DNA bases (A, C, G, T) is stored one byte or less per item; ~~`Map` (dictionaries) for counting and lookups~~ (done: `Map[K, V]`, faster than Rust's and Go's built-in maps in the benchmark).
 23. **Data parallelism**: split one big computation across all CPU cores in one line (a parallel `map`/`for` built on processes), and SIMD vector instructions for loops over numbers.
 
 ## Memory
@@ -77,4 +77,4 @@ BinX's biggest inspiration is Laravel: its simplicity, and how good it feels to 
 - Templates for HTML (in the spirit of Blade), sessions, authentication, mail, queues and jobs (each job a BinX process), scheduling, events, and a command-line tool in the spirit of Artisan.
 - Every request runs as its own process, so the framework gets crash isolation and BinX's speed and memory use for free.
 
-It needs, first: the package manager, `Map`, `Decimal`, files, Linux and HTTPS, database drivers, and one-line functions and closures (see [IDEAS.md](../IDEAS.md)).
+It needs, first: the package manager, files, Linux and HTTPS, database drivers, and one-line functions and closures (see [IDEAS.md](../IDEAS.md)).

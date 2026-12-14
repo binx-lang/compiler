@@ -87,6 +87,7 @@ Indentation is only for readers: blocks end with `end`, not with a change of ind
 | `Bool` | `true`, `false` | |
 | `String` | Immutable UTF-8 text: `"hello"`, `'hello'` | See [Strings](#strings). |
 | `List[T]` | `[1, 2, 3]` | Items all have type `T`. |
+| `Map[K, V]` | `{"Ana": 31, "Rui": 25}` | Keys (`Int` or `String`) to values, in insertion order. See [Maps](#maps). |
 | `T?` | A `T`, or `none` | See [Optionals](#optionals-and-none). |
 | `Channel[T]` | Made by `channel()` | Passes values between processes. |
 | `fn(A, B) -> R` | The name of a function | See [Functions as values](#functions-as-values). |
@@ -95,7 +96,7 @@ Indentation is only for readers: blocks end with `end`, not with a change of ind
 
 **Types never convert silently.** `"1" == 1` and `"total: " + 5` are compile errors. Use interpolation instead: `"total: {5}"`.
 
-**Everything is a value.** Assigning or passing a list or your own type makes a logical copy, so changing the copy never changes the original:
+**Everything is a value.** Assigning or passing a list, a Map or your own type makes a logical copy, so changing the copy never changes the original:
 
 ```
 var a = User("Ana", 31)
@@ -194,6 +195,51 @@ end
 - An empty list needs its type from somewhere: `var xs: List[Int] = []`.
 - `==` doesn't compare lists yet.
 
+## Maps
+
+A `Map[K, V]` maps keys to values, like a PHP array with keys, a Python `dict` or a Go `map`. Keys are `Int` or `String`; values can be any type except an optional.
+
+```
+var population = {"Montreal": 1_762_949, "Laval": 438_366}   # Map[String, Int]
+population["Gatineau"] = 291_041          # add (only on a `var`)
+population["Laval"] = 440_000             # replace
+print(population.len())                   # 3
+print(population["Montreal"] ?? 0)        # 1762949
+print(population["Toronto"] ?? 0)         # 0: reading gives an optional
+population.remove("Laval")                # true if it was there
+for city in population.keys()
+  print("{city}: {population[city] ?? 0}")
+end
+```
+
+- **Reading** `m[key]` gives `V?`: `none` when the key isn't there, so a missing key can never be used by mistake. Unwrap it with `??` or `match`.
+- **Order:** keys come out in the order they were first added. Replacing a value keeps its place; removing and adding again moves it to the end. That's PHP's and Python's order, not Go's random one.
+- **An empty Map** needs its type from somewhere: `var counts: Map[String, Int] = {}`.
+- **Maps are values**, like lists: `var b = a` copies (cheaply, sharing memory until one side changes).
+- **Nested Maps:** `m["a"]["b"] = 1` isn't allowed, because `m["a"]` might be missing. Take the inner Map out, change it and put it back: `var inner = m["a"] ?? {}`, `inner["b"] = 1`, `m["a"] = inner`.
+- **A `for` loop** goes over `m.keys()` or `m.values()`, not the Map itself.
+- **Security:** keys are hashed with a random seed chosen when the program starts, so input from a client (JSON keys, form fields) can't be chosen to make lookups slow.
+
+| Method | Result |
+|---|---|
+| `m.len()` | `Int`: the number of keys |
+| `m.has(key)` | `Bool` |
+| `m.remove(key)` | `Bool`: `true` if the key was there (only on a `var`) |
+| `m.keys()` | `List[K]`, in order |
+| `m.values()` | `List[V]`, in the same order |
+
+A classic use, counting words:
+
+```
+fn word_count(text: String) -> Map[String, Int]
+  var counts: Map[String, Int] = {}
+  for word in text.split(" ")
+    counts[word] = (counts[word] ?? 0) + 1
+  end
+  counts
+end
+```
+
 ## Numbers
 
 BinX has two number types: `Int` for whole numbers and `Float` for numbers with a fractional part.
@@ -279,7 +325,7 @@ let raw = '{"name": "Ana"}'                                # single quotes: no i
 let both = greeting + " Welcome."                          # join with +
 ```
 
-**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. An interpolated expression can't contain another string literal.
+**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
 
@@ -514,7 +560,7 @@ let text = json.encode(User("Ana", 31, none))   # {"name":"Ana","age":31,"email"
 let user: User? = json.decode(text)              # none if the text doesn't fit the type
 ```
 
-A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Float`, `Decimal`, `Bool`, `String`, lists, optionals, and your own types made of those. A `Decimal` is written exactly, with its decimal places (`19.90`), and read exactly from any JSON number. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).
+A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Float`, `Decimal`, `Bool`, `String`, lists, Maps, optionals, and your own types made of those. A Map is a JSON object with its keys in order; `Int` keys are written as strings (`{"12": "x"}`), and decoding rejects keys that aren't whole numbers. A `Decimal` is written exactly, with its decimal places (`19.90`), and read exactly from any JSON number. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).
 
 ## Built-in functions
 
@@ -532,7 +578,8 @@ Before your program runs, the compiler rejects:
 - **Types:** a value of the wrong type anywhere, unknown names, comparing different types, and implicit conversions.
 - **Optionals:** using an optional without checking it, and a `match` that doesn't handle every case.
 - **Functions:** a function that can finish without its result, `return` with a value in a function that has none, and calls with the wrong number of arguments.
-- **Variables:** changing a `let`, and `push` on a list that isn't stored in a `var`.
+- **Variables:** changing a `let`, and `push` or `remove` on a list or Map that isn't stored in a `var`.
+- **Maps:** a key of the wrong type (`Float` keys aren't allowed), optional values, and a `for` loop over a Map itself.
 - **Structure:** code outside functions, a missing `end`, and statements sharing a line.
 - **Familiar slips:** `null`, `$var`, `;`, `!`, `&&`, `||`, and `int` instead of `Int`.
 
