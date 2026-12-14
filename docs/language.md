@@ -83,6 +83,7 @@ Indentation is only for readers: blocks end with `end`, not with a change of ind
 |---|---|---|
 | `Int` | 64-bit signed whole numbers: `-9223372036854775808` to `9223372036854775807` | Literals may use `_`: `1_000_000`. Overflow stops the program unless built with `--unchecked`. |
 | `Float` | 64-bit floating-point numbers: `3.14`, `-0.5`, `2e9`, `1.5e-7` | IEEE 754, as in C, Rust and Go. See [Numbers](#numbers). |
+| `Decimal` | Exact base-10 numbers: `19.99`, `0.05` | For money. Up to 38 digits. See [Decimal](#decimal). |
 | `Bool` | `true`, `false` | |
 | `String` | Immutable UTF-8 text: `"hello"`, `'hello'` | See [Strings](#strings). |
 | `List[T]` | `[1, 2, 3]` | Items all have type `T`. |
@@ -227,7 +228,47 @@ print("total: {total.fixed(2)}")        # total: 59.97
 
 Trigonometry, logarithms and powers are in the [`math`](stdlib.md#math) module.
 
-`Float` is right for science, measurements and statistics. Money needs exact decimal arithmetic (`0.1 + 0.2` is exactly `0.3`): the `Decimal` type is on the [roadmap](roadmap.md).
+`Float` is right for science, measurements and statistics. For money, use [`Decimal`](#decimal).
+
+### Decimal
+
+`Decimal` stores numbers exactly as you write them in base 10, so `0.1 + 0.2` is exactly `0.3` and a column of cents always adds up. Use it for prices, invoices, taxes, interest and anything else where a fraction of a cent matters.
+
+```
+let price: Decimal = 19.90
+let qty = 3
+let subtotal = price * qty.to_decimal()        # 59.70
+let gst = (subtotal * 0.05).round(2)           # 2.99
+let qst = (subtotal * 0.09975).round(2)        # 5.96
+print("total: {subtotal + gst + qst}")         # total: 68.65
+```
+
+**Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, and `[9.99, 100]` as a `List[Decimal]`. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
+
+**Precision.** A Decimal has at most 38 digits in total, and at most 38 after the point.
+
+- `+`, `-` and `*` are always exact. `1.10 + 2.205` is `3.305`.
+- `/` is exact when the answer ends: `10 / 4` is `2.5`. Otherwise it keeps 38 significant digits, rounded half to even: `1 / 3` is `0.33333333333333333333333333333333333333`.
+- A result that doesn't fit is never shortened silently. The program stops with "Decimal overflow" at that line, in every build mode, as integer overflow does. Dividing by zero stops it too.
+
+**The scale is kept.** `19.90` prints as `19.90`, `price * 3` as `59.70`, and JSON writes `19.90`. Comparisons ignore trailing zeros: `1.50 == 1.5` is `true`.
+
+**Mixing types.** `Decimal` never mixes with `Int` or `Float` silently. `price * qty` is an error; write `price * qty.to_decimal()`. A literal is fine: `price * 3`.
+
+| Method | Result |
+|---|---|
+| `d.round(n)` | `n` decimal places, halves away from zero (2.345 → 2.35, -2.345 → -2.35). Pads with zeros: 5 rounded to 2 places is `5.00` |
+| `d.round_even(n)` | Halves to the even digit, "banker's rounding" (2.345 → 2.34) |
+| `d.trunc(n)` / `d.floor(n)` / `d.ceil(n)` | Toward zero / down / up, to `n` places |
+| `d.abs()` | Without the sign |
+| `d.places()` | `Int`: how many decimal places it has (`19.90` has 2) |
+| `d.to_float()` | `Float`, the nearest one |
+| `d.to_int()` | `Int?`, toward zero; `none` if it's out of range |
+| `n.to_decimal()` | From an `Int`, exactly |
+| `x.to_decimal()` | `Decimal?` from a `Float`: the shortest text of the Float (`0.1` gives `0.1`); `none` for `NaN` or infinity |
+| `s.to_decimal()` | `Decimal?` from a `String`: `"1234.50"`, `"-3"`, `"1.5e3"`; `none` otherwise |
+
+`%` doesn't work on Decimals: use `x - (x / y).trunc(0) * y`.
 
 ## Strings
 
@@ -238,7 +279,7 @@ let raw = '{"name": "Ana"}'                                # single quotes: no i
 let both = greeting + " Welcome."                          # join with +
 ```
 
-**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. An interpolated expression can't contain another string literal.
+**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. An interpolated expression can't contain another string literal.
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
 
@@ -356,14 +397,14 @@ From lowest to highest precedence:
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |
-| `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: `Int`, `Float`, `Bool`, `String`; ordering: `Int`, `Float` |
-| `+` `-` | Add, subtract; `+` also joins strings | `Int`, `Float`, `String` (`+` only) |
-| `*` `/` `%` | Multiply, divide, remainder | `Int`, `Float` (`%` is `Int` only) |
+| `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: `Int`, `Float`, `Decimal`, `Bool`, `String`; ordering: the three number types |
+| `+` `-` | Add, subtract; `+` also joins strings | `Int`, `Float`, `Decimal`, `String` (`+` only) |
+| `*` `/` `%` | Multiply, divide, remainder | `Int`, `Float`, `Decimal` (`%` is `Int` only) |
 | | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `++` `--` | |
-| `-x` | Negate | `Int`, `Float` |
+| `-x` | Negate | `Int`, `Float`, `Decimal` |
 | `.` `[]` `()` | Field or method, index, call | |
 
-Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`.
+Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`, `Decimal` with `Decimal`.
 
 Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. Dividing an `Int` by zero stops the program, in every build mode. `Float` division follows IEEE 754 instead (`1.0 / 0.0` is `inf`).
 
@@ -473,13 +514,13 @@ let text = json.encode(User("Ana", 31, none))   # {"name":"Ana","age":31,"email"
 let user: User? = json.decode(text)              # none if the text doesn't fit the type
 ```
 
-A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Float`, `Bool`, `String`, lists, optionals, and your own types made of those. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).
+A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Float`, `Decimal`, `Bool`, `String`, lists, optionals, and your own types made of those. A `Decimal` is written exactly, with its decimal places (`19.90`), and read exactly from any JSON number. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).
 
 ## Built-in functions
 
 | Function | Meaning |
 |---|---|
-| `print(a, b, ...)` | Prints the values (`Int`, `Float`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
+| `print(a, b, ...)` | Prints the values (`Int`, `Float`, `Decimal`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
 | `channel()` | Makes a new channel; its type comes from the variable: `let ch: Channel[Int] = channel()`. |
 
 Their names can't be reused for your own functions.

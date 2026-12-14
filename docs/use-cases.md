@@ -73,7 +73,7 @@ A PHP developer can read BinX on day one: `fn`, `if` ... `end`, `"Hello {name}"`
 Being honest about the current limits:
 
 - **Platforms.** BinX only produces macOS executables for Apple Silicon so far. Linux (needed for most servers in production) is the most important missing target.
-- **Missing pieces of the language:** no exact `Decimal` yet (money needs it; `Float` is there for science), no `Map`/dictionary type, no enums with data, no generics, and no closures (functions can be passed by name).
+- **Missing pieces of the language:** no `Map`/dictionary type, no enums with data, no generics, and no closures (functions can be passed by name).
 - **Missing standard library:** no files, databases, HTTPS/TLS, or calling other programs yet. Today a BinX server would sit behind a proxy for TLS.
 - **No package ecosystem yet:** the package manager is on the roadmap.
 - **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.
