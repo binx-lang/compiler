@@ -1,0 +1,148 @@
+# Mistakes in statements: variables, assignments, loops, returns.
+
+# case: `n` is assigned but its value is never used
+fn main() {
+  var n = 1
+  n = 2
+}
+
+# case: needs your decision
+fn one() -> Int {
+  1
+}
+
+fn main() {
+  var n = one()
+  n = 2
+}
+
+# case: `x` is already declared in this block
+fn main() {
+  let x = 1
+  let x = 2
+  print(x)
+}
+
+# case: this expression produces no value to store
+fn nothing() {
+}
+
+fn main() {
+  let x = nothing()
+  print(x)
+}
+
+# case: cannot tell what type `xs` should have
+fn main() {
+  var xs = []
+  print(xs.len())
+}
+
+# case: write the type, e.g. `var m: Map[String, Int] = {}`
+fn main() {
+  var m = {}
+  print(m.len())
+}
+
+# case: write the type, e.g. `let n: Int? = none`
+fn main() {
+  let n = none
+  print(n ?? 0)
+}
+
+# case: `y` is not declared
+fn main() {
+  y = 1
+}
+
+# case: cannot change `x`: it was declared with `let`
+fn main() {
+  let x = 1
+  x = 2
+  print(x)
+}
+
+# case: cannot modify `xs`: it was declared with `let`
+fn main() {
+  let xs = [1, 2]
+  xs[0] = 3
+  print(xs.len())
+}
+
+# case: cannot loop over a Map directly
+fn main() {
+  let m = {"a": 1}
+  for k in m {
+    print(k)
+  }
+}
+
+# case: cannot loop over Int
+fn main() {
+  for k in 5 {
+    print(k)
+  }
+}
+
+# case: only your own functions can be spawned
+fn main() {
+  spawn print("x")
+}
+
+# case: `break` and `continue` can only be used inside a loop
+fn main() {
+  break
+}
+
+# case: `f` must return Int, but this `return` has no value
+fn f() -> Int {
+  return
+}
+
+fn main() {
+  print(f())
+}
+
+# case: `f` does not return a value
+fn f() {
+  return 1
+}
+
+fn main() {
+  f()
+}
+
+# case: the value of `n` must be Int, but this is String
+fn main() {
+  let n: Int = "one"
+  print(n)
+}
+
+# case: this value might be none: unwrap it with `match` or give a default with `??`
+fn main() {
+  let m = {"a": 1}
+  let n: Int = m["a"]
+  print(n)
+}
+
+# case: a value inside a Map can't be changed in place: read it, change the copy
+type City {
+  people: Int
+}
+
+fn main() {
+  var m = {"Laval": City(438_366)}
+  m["Laval"].people = 1
+}
+
+# case: a value inside a Map can't be changed in place
+fn main() {
+  var m: Map[String, List[Int]] = {}
+  m["a"].push(1)
+}
+
+# case: unwrap it first with `match`, or give a default with `??`
+fn main() {
+  let xs: List[Int]? = none
+  print(xs.len())
+}

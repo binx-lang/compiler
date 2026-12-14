@@ -6,6 +6,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **Every error says how to fix it:** each build error now has a `help:` line, including "did you mean `total`?" for a misspelled variable or function, the real signature when a call has the wrong number of arguments, and, for a missing `}`, the `{` that was never closed instead of the end of the file. A test fails any error without a help line.
+- **[Error messages](docs/errors.md):** a reference page with every build error, the code that causes it and exactly what BinX prints, generated from the compiler's tests so it never goes out of date.
+- **Coverage required for every change:** CI measures which lines of the compiler the tests run, on macOS and Linux together, and fails a pull request that lowers it (`ci/coverage.sh`, `ci/coverage-check.py`, `ci/coverage-floor`). It starts at 86.19%; the goal is 100%.
 - **Curly braces instead of `end`**, as in PHP, C, Rust and Go: `fn main() {` ... `}`, `if x > 3 {` ... `} else {` ... `}`, `match v {` ... `}`, `type User {` ... `}`. Parentheses around conditions are optional, and there are still no semicolons. Every example, the standard library, the docs, the formatter and the playground use the new syntax; `end` is no longer a keyword. `binx fmt` keeps a block's `{` on the line that opens it and writes `} else {`, moving a `{` or `else` written on its own line up.
 - **Fixed:** a function whose last statement was an `if`/`else` with a `return` in every branch crashed the compiler when it went through LLVM.
 - **`binx test --coverage`**, as in PestPHP: which lines of your code the tests ran, file by file, with the lines that never ran; `--min 80` fails the run below 80%. See [Testing](docs/testing.md#coverage).

@@ -1,0 +1,198 @@
+# Mistakes in declarations: types, functions, `main`.
+
+# case: this number doesn't fit in a Decimal
+fn main() {
+  let d: Decimal = 1234567890123456789012345678901234567890.5
+  print(d)
+}
+
+# case: `Int` is a built-in type
+type Int {
+  x: Int
+}
+
+fn main() {
+}
+
+# case: type `User` is defined twice
+type User {
+  name: String
+}
+
+type User {
+  age: Int
+}
+
+fn main() {
+}
+
+# case: field `name` is declared twice
+type User {
+  name: String
+  name: String
+}
+
+fn main() {
+}
+
+# case: type `Node` contains itself, so it could never be created
+type Node {
+  next: Node
+}
+
+fn main() {
+}
+
+# case: type `A` contains itself
+type A {
+  b: B
+}
+
+type B {
+  a: A
+}
+
+fn main() {
+}
+
+# case: `print` is a built-in function and cannot be redefined
+fn print(s: String) {
+}
+
+fn main() {
+}
+
+# case: `User` is already the name of a type
+type User {
+  name: String
+}
+
+fn User() {
+}
+
+fn main() {
+}
+
+# case: function `f` is defined twice
+fn f() {
+}
+
+fn f() {
+}
+
+fn main() {
+}
+
+# case: this program has no `main` function
+fn helper() {
+}
+
+# case: `main` takes no parameters and returns no value
+fn main(x: Int) {
+}
+
+# case: `main` takes no parameters and returns no value
+fn main() -> Int {
+  1
+}
+
+# case: number is too large for Int
+fn main() {
+  let x = -9223372036854775809
+}
+
+# case: a Map key can't be Bool
+fn f(m: Map[Bool, Int]) {
+}
+
+fn main() {
+}
+
+# case: a Map can't hold optional values
+fn f(m: Map[String, Int?]) {
+}
+
+fn main() {
+}
+
+# case: `Json` can only be the type of a function parameter
+fn f() -> Json {
+  1
+}
+
+fn main() {
+}
+
+# case: `List` needs an item type
+fn f(xs: List) {
+}
+
+fn main() {
+}
+
+# case: `Channel` needs a message type
+fn f(c: Channel) {
+}
+
+fn main() {
+}
+
+# case: module `http` is not imported
+fn f(r: http.Request) {
+}
+
+fn main() {
+}
+
+# case: did you mean `Int`?
+fn f(x: int) {
+}
+
+fn main() {
+}
+
+# case: did you mean `Bool`?
+fn f(x: bool) {
+}
+
+fn main() {
+}
+
+# case: did you mean `String`?
+fn f(x: string) {
+}
+
+fn main() {
+}
+
+# case: did you mean `List[...]`?
+fn f(x: array) {
+}
+
+fn main() {
+}
+
+# case: unknown type `Thing`
+fn f(x: Thing) {
+}
+
+fn main() {
+}
+
+# case: parameter `a` is declared twice
+fn f(a: Int, a: Int) {
+}
+
+fn main() {
+}
+
+# case: every `if` used as a result needs an `else`
+fn f(n: Int) -> Int {
+  if n > 0 {
+    1
+  }
+}
+
+fn main() {
+  print(f(1))
+}

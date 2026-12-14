@@ -1,0 +1,169 @@
+# Mistakes the parser catches: code in the wrong shape.
+
+# case: expected `)` to close the argument list, found `}`
+fn main() {
+  print(1
+}
+
+# case: expected a name for the parameter, found number `1`
+fn f(1: Int) {
+}
+
+# case: `assert` does not take named arguments
+fn main() {
+  assert(ok: true)
+}
+
+# case: `assert` takes a condition and, optionally, a message
+fn main() {
+  assert()
+}
+
+# case: `assert_eq` takes two values
+fn main() {
+  assert_eq(1)
+}
+
+# case: `++` can't be used inside an expression
+fn main() {
+  var i = 0
+  let j = i++
+}
+
+# case: `--` can't be used inside an expression
+fn main() {
+  var i = 0
+  let j = i--
+}
+
+# case: expected end of line, found number `2`
+fn main() {
+  let x = 1 2
+}
+
+# case: expected `{` to start function `main`, found `let`
+fn main() let x = 1
+
+# case: expected `{` to start the `if`, found end of line
+fn main() {
+  if true
+
+# case: `extern` functions can only be declared in the standard library
+extern fn system(cmd: String) -> Int
+
+# case: expected `fn`, `type` or `import` at the top level, found `let`
+let x = 1
+
+# case: a function type cannot be optional
+fn f(g: fn(Int)?) {
+}
+
+# case: `Int` does not take a type argument
+fn f(x: Int[String]) {
+}
+
+# case: a type can only be optional once
+fn f(x: Int? ?) {
+}
+
+# case: after the field name (fields need a type, like `age: Int`)
+type User {
+  name
+}
+
+# case: after the parameter name (parameters need a type, like `n: Int`)
+fn f(n) {
+}
+
+# case: this `{` is never closed
+fn main() {
+  print(1)
+
+# case: `else` without `if`
+fn main() {
+  else {
+  }
+}
+
+# case: functions and types are declared at the top level
+fn main() {
+  fn inner() {
+  }
+}
+
+# case: `spawn` needs a function call
+fn main() {
+  spawn 1 + 2
+}
+
+# case: cannot use `++` here
+fn main() {
+  (1 + 2)++
+}
+
+# case: cannot assign to this expression
+fn main() {
+  1 + 2 = 3
+}
+
+# case: comparisons cannot be chained
+fn main() {
+  let ok = 1 < 2 < 3
+}
+
+# case: number is too large for Int
+fn main() {
+  let x = 9223372036854775808
+}
+
+# case: expected `}` after the value, found number `2`
+fn main() {
+  print("a {1 2} b")
+}
+
+# case: a Map here needs parentheses
+fn main() {
+  for k in {"a": 1}.keys() {
+  }
+}
+
+# case: expected an expression, found `)`
+fn main() {
+  let x = )
+}
+
+# case: `match` needs at least one arm
+fn main() {
+  match 1 {
+  }
+}
+
+# case: this `{` is never closed
+fn main() {
+  match 1 {
+    1 -> print(1)
+
+# case: expected the next arm, found number `2`
+fn main() {
+  match 1 {
+    1 -> { print(1) } 2 -> print(2)
+  }
+}
+
+# case: expected a number after `-`
+fn main() {
+  match 1 {
+    -x -> print(1)
+  }
+}
+
+# case: expected a pattern, found `(`
+fn main() {
+  match 1 {
+    (1) -> print(1)
+  }
+}
+
+# case: add a `}` to close the fields of `User`
+type User {
+  name: String

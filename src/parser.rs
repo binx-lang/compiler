@@ -90,6 +90,21 @@ impl Parser {
         if self.at(&t) {
             Ok(self.advance())
         } else {
+            let help = match t {
+                Tok::RParen => {
+                    "every `(` needs a matching `)`: add the missing `)`, or a `,` between values"
+                }
+                Tok::RBracket => {
+                    "every `[` needs a matching `]`: add the missing `]`, or a `,` between items"
+                }
+                Tok::RBrace => "every `{` needs a matching `}`",
+                Tok::Colon => {
+                    "a name and its type are written with `:` between them, like `age: Int`"
+                }
+                Tok::Arrow => "a `match` arm is written `pattern -> what to do`",
+                Tok::In => "a loop is written `for item in list {` or `for i in 0..10 {`",
+                _ => "this line has a symbol missing or one too many here",
+            };
             Err(Diag::new(
                 format!(
                     "expected {} {ctx}, found {}",
@@ -97,7 +112,8 @@ impl Parser {
                     self.peek().describe()
                 ),
                 self.span(),
-            ))
+            )
+            .help(help))
         }
     }
 
@@ -110,7 +126,8 @@ impl Parser {
             other => Err(Diag::new(
                 format!("expected a name {ctx}, found {}", other.describe()),
                 self.span(),
-            )),
+            )
+            .help("names start with a letter or `_` and use letters, digits and `_`, like `total` or `user_name`")),
         }
     }
 
@@ -129,7 +146,8 @@ impl Parser {
             return Err(Diag::new(
                 format!("`{name}` does not take named arguments"),
                 a.name.as_ref().unwrap().1,
-            ));
+            )
+            .help("pass the values in order: assert(total > 0, \"the total must be positive\")"));
         }
         let mut vals: Vec<Expr> = args.into_iter().map(|a| a.value).collect();
         let lit = |p: &mut Self, s: &str| p.node(ExprKind::Str(s.to_string()), span);
@@ -302,12 +320,12 @@ impl Parser {
     }
 
     /// The `{` that opens the body of `what`: on the same line, or the next.
-    fn open_block(&mut self, what: &str) -> R<()> {
+    fn open_block(&mut self, what: &str) -> R<Span> {
         if self.at(&Tok::Newline) && self.peek_past_newlines() == &Tok::LBrace {
             self.skip_newlines();
         }
-        if self.eat(&Tok::LBrace) {
-            return Ok(());
+        if self.at(&Tok::LBrace) {
+            return Ok(self.advance().span);
         }
         Err(Diag::new(
             format!(
@@ -321,12 +339,12 @@ impl Parser {
 
     /// `{ statements }`: the body of `what`.
     fn braced_block(&mut self, what: &str) -> R<Block> {
-        self.open_block(what)?;
+        let open = self.open_block(what)?;
         let saved = (self.no_map, self.in_arm);
         (self.no_map, self.in_arm) = (false, false);
         let b = self.block();
         (self.no_map, self.in_arm) = saved;
-        let b = b?;
+        let b = b.map_err(|d| unclosed(d, open, what))?;
         self.expect(Tok::RBrace, &format!("to close {what}"))?;
         Ok(b)
     }
@@ -424,7 +442,7 @@ impl Parser {
             };
             let span = start.to(self.prev_span());
             if self.at(&Tok::Question) {
-                return Err(Diag::new("a function type cannot be optional", self.span()));
+                return Err(Diag::new("a function type cannot be optional", self.span()).help("a function parameter always gets a function: pass one that does nothing when there's nothing to do"));
             }
             return Ok(TypeExpr::Fn(params, ret, span));
         }
@@ -465,7 +483,8 @@ impl Parser {
             let span = t.span().to(q);
             t = TypeExpr::Opt(Box::new(t), span);
             if self.at(&Tok::Question) {
-                return Err(Diag::new("a type can only be optional once", self.span()));
+                return Err(Diag::new("a type can only be optional once", self.span())
+                    .help("`Int?` can already be none: write the `?` once"));
             }
         }
         Ok(t)
@@ -474,12 +493,16 @@ impl Parser {
     fn type_decl(&mut self) -> R<TypeDecl> {
         self.expect(Tok::Type, "")?;
         let (name, name_span) = self.ident("for the type")?;
-        self.open_block(&format!("the fields of `{name}`"))?;
+        let open = self.open_block(&format!("the fields of `{name}`"))?;
         let mut fields = Vec::new();
         loop {
             self.skip_newlines();
             if self.eat(&Tok::RBrace) {
                 break;
+            }
+            if self.at(&Tok::Eof) {
+                let d = Diag::new("unexpected end of file", self.span());
+                return Err(unclosed(d, open, &format!("the fields of `{name}`")));
             }
             let (fname, fspan) = self.ident("for the field (or `}` to finish the type)")?;
             self.expect(
@@ -966,7 +989,7 @@ impl Parser {
                                         sub.peek().describe()
                                     ),
                                     sub.span(),
-                                ));
+                                ).help("put one value inside `{...}` in a string, like \"{a + b}\""));
                             }
                             self.next_id = sub.next_id;
                             self.twins.append(&mut sub.twins);
@@ -1052,7 +1075,8 @@ impl Parser {
                 return Err(Diag::new(
                     format!("expected an expression, found {}", other.describe()),
                     t.span,
-                ))
+                )
+                .help("a value goes here: a number, a string, a variable, a call, or an expression in parentheses"))
             }
         };
         Ok(self.node(kind, t.span))
@@ -1098,13 +1122,13 @@ impl Parser {
     /// separate lines, or separated by commas.
     fn match_rest(&mut self, start: Span) -> R<Expr> {
         let scrut = self.cond_expr()?;
-        self.open_block("the arms of `match`")?;
+        let open = self.open_block("the arms of `match`")?;
         let saved = (self.no_map, self.in_arm);
         let arms = self.arms();
         (self.no_map, self.in_arm) = saved;
-        let arms = arms?;
+        let arms = arms.map_err(|d| unclosed(d, open, "this `match`"))?;
         if arms.is_empty() {
-            return Err(Diag::new("`match` needs at least one arm", start));
+            return Err(Diag::new("`match` needs at least one arm", start).help("add an arm for each value, like `1 -> print(\"one\")`, and `_ -> ...` for the rest"));
         }
         let span = start.to(self.prev_span());
         Ok(self.node(
@@ -1176,7 +1200,7 @@ impl Parser {
             Tok::Int(v) if v <= i64::MAX as u64 => Pattern::Int(v as i64),
             Tok::Minus => match self.advance().tok {
                 Tok::Int(v) => Pattern::Int((v as i128).wrapping_neg() as i64),
-                _ => return Err(Diag::new("expected a number after `-`", self.prev_span())),
+                _ => return Err(Diag::new("expected a number after `-`", self.prev_span()).help("a pattern can be a negative number, like `-1`, but not a negative name")),
             },
             Tok::Ident(n) if n == "_" => Pattern::Wildcard,
             Tok::Ident(n) if n == "some" => {
@@ -1191,4 +1215,15 @@ impl Parser {
             }
         })
     }
+}
+
+/// An "unexpected end of file" inside a block becomes an error at the `{`
+/// that was never closed, which is where the fix goes.
+fn unclosed(d: Diag, open: Span, what: &str) -> Diag {
+    if !d.msg.starts_with("unexpected end of file") {
+        return d;
+    }
+    Diag::new("this `{` is never closed", open).help(format!(
+        "add a `}}` to close {what}; if it looks closed, a `{{` inside it is the one missing its `}}`"
+    ))
 }

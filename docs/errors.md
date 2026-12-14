@@ -1,0 +1,3190 @@
+# Error messages
+
+Every error BinX reports when it checks your code, with a small program that causes it and exactly what BinX prints. Each message says where the problem is and, on the `help:` line, how to fix it.
+
+This page is generated from the compiler's tests (`tests/errors/`), so it always matches what BinX prints. Errors that happen while a program runs (like a list index out of range) are described in [the language guide](language.md).
+
+## Types and functions
+
+### this number doesn't fit in a Decimal
+
+```binx
+fn main() {
+  let d: Decimal = 1234567890123456789012345678901234567890.5
+  print(d)
+}
+```
+
+```text
+error: this number doesn't fit in a Decimal
+ --> app.bx:2:20
+  |
+2 |   let d: Decimal = 1234567890123456789012345678901234567890.5
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: a Decimal has at most 38 digits, and at most 38 of them after the point
+```
+
+### `Int` is a built-in type
+
+```binx
+type Int {
+  x: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Int` is a built-in type
+ --> app.bx:1:6
+  |
+1 | type Int {
+  |      ^^^
+  = help: built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json) keep their names: pick another name for your type
+```
+
+### type `User` is defined twice
+
+```binx
+type User {
+  name: String
+}
+
+type User {
+  age: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: type `User` is defined twice
+ --> app.bx:5:6
+  |
+5 | type User {
+  |      ^^^^
+  = help: rename one of them, or put all the fields in one `type User { ... }`
+```
+
+### field `name` is declared twice
+
+```binx
+type User {
+  name: String
+  name: String
+}
+
+fn main() {
+}
+```
+
+```text
+error: field `name` is declared twice
+ --> app.bx:3:3
+  |
+3 |   name: String
+  |   ^^^^
+  = help: remove one of them, or give it another name
+```
+
+### type `Node` contains itself, so it could never be created
+
+```binx
+type Node {
+  next: Node
+}
+
+fn main() {
+}
+```
+
+```text
+error: type `Node` contains itself, so it could never be created
+ --> app.bx:1:6
+  |
+1 | type Node {
+  |      ^^^^
+  = help: make the field optional (like `next: Node?`) or a list
+```
+
+### type `A` contains itself, so it could never be created
+
+```binx
+type A {
+  b: B
+}
+
+type B {
+  a: A
+}
+
+fn main() {
+}
+```
+
+```text
+error: type `A` contains itself, so it could never be created
+ --> app.bx:1:6
+  |
+1 | type A {
+  |      ^
+  = help: make the field optional (like `next: Node?`) or a list
+```
+
+### `print` is a built-in function and cannot be redefined
+
+```binx
+fn print(s: String) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: `print` is a built-in function and cannot be redefined
+ --> app.bx:1:4
+  |
+1 | fn print(s: String) {
+  |    ^^^^^
+  = help: pick another name, like `my_print`
+```
+
+### `User` is already the name of a type
+
+```binx
+type User {
+  name: String
+}
+
+fn User() {
+}
+
+fn main() {
+}
+```
+
+```text
+error: `User` is already the name of a type
+ --> app.bx:5:4
+  |
+5 | fn User() {
+  |    ^^^^
+  = help: functions and types share one set of names: rename the function (function names are lowercase by convention, like `make_user`)
+```
+
+### function `f` is defined twice
+
+```binx
+fn f() {
+}
+
+fn f() {
+}
+
+fn main() {
+}
+```
+
+```text
+error: function `f` is defined twice
+ --> app.bx:4:4
+  |
+4 | fn f() {
+  |    ^
+  = help: rename one of them: BinX has no overloading, so each function name is used once per file
+```
+
+### this program has no `main` function
+
+```binx
+fn helper() {
+}
+```
+
+```text
+error: this program has no `main` function
+ --> app.bx:1:1
+  |
+1 | fn helper() {
+  | ^
+  = help: add `fn main() { ... }`: it is where the program starts
+```
+
+### `main` takes no parameters and returns no value
+
+```binx
+fn main(x: Int) {
+}
+```
+
+```text
+error: `main` takes no parameters and returns no value
+ --> app.bx:1:4
+  |
+1 | fn main(x: Int) {
+  |    ^^^^
+  = help: write it as `fn main()`
+```
+
+### `main` takes no parameters and returns no value
+
+```binx
+fn main() -> Int {
+  1
+}
+```
+
+```text
+error: `main` takes no parameters and returns no value
+ --> app.bx:1:4
+  |
+1 | fn main() -> Int {
+  |    ^^^^
+  = help: write it as `fn main()`
+```
+
+### number is too large for Int
+
+```binx
+fn main() {
+  let x = -9223372036854775809
+}
+```
+
+```text
+error: number is too large for Int
+ --> app.bx:2:11
+  |
+2 |   let x = -9223372036854775809
+  |           ^^^^^^^^^^^^^^^^^^^^
+  = help: Int is a 64-bit signed integer: -9223372036854775808 to 9223372036854775807 (a Decimal can have up to 38 digits)
+```
+
+### a Map key can't be Bool
+
+```binx
+fn f(m: Map[Bool, Int]) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: a Map key can't be Bool
+ --> app.bx:1:13
+  |
+1 | fn f(m: Map[Bool, Int]) {
+  |             ^^^^
+  = help: Map keys are Int or String, e.g. `Map[String, Int]`
+```
+
+### a Map can't hold optional values
+
+```binx
+fn f(m: Map[String, Int?]) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: a Map can't hold optional values
+ --> app.bx:1:21
+  |
+1 | fn f(m: Map[String, Int?]) {
+  |                     ^^^^
+  = help: leave the key out instead: reading a missing key already gives none
+```
+
+### `Json` can only be the type of a function parameter
+
+```binx
+fn f() -> Json {
+  1
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Json` can only be the type of a function parameter
+ --> app.bx:1:11
+  |
+1 | fn f() -> Json {
+  |           ^^^^
+  = help: a `Json` parameter accepts any value and receives it as JSON text (a String)
+```
+
+### `List` needs an item type
+
+```binx
+fn f(xs: List) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: `List` needs an item type
+ --> app.bx:1:10
+  |
+1 | fn f(xs: List) {
+  |          ^^^^
+  = help: e.g. `List[Int]`
+```
+
+### `Channel` needs a message type
+
+```binx
+fn f(c: Channel) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Channel` needs a message type
+ --> app.bx:1:9
+  |
+1 | fn f(c: Channel) {
+  |         ^^^^^^^
+  = help: e.g. `Channel[String]`
+```
+
+### module `http` is not imported
+
+```binx
+fn f(r: http.Request) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: module `http` is not imported
+ --> app.bx:1:9
+  |
+1 | fn f(r: http.Request) {
+  |         ^^^^^^^^^^^^
+  = help: add `import http` at the top of the file
+```
+
+### unknown type `int`
+
+```binx
+fn f(x: int) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: unknown type `int`
+ --> app.bx:1:9
+  |
+1 | fn f(x: int) {
+  |         ^^^
+  = help: did you mean `Int`?
+```
+
+### unknown type `bool`
+
+```binx
+fn f(x: bool) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: unknown type `bool`
+ --> app.bx:1:9
+  |
+1 | fn f(x: bool) {
+  |         ^^^^
+  = help: did you mean `Bool`?
+```
+
+### unknown type `string`
+
+```binx
+fn f(x: string) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: unknown type `string`
+ --> app.bx:1:9
+  |
+1 | fn f(x: string) {
+  |         ^^^^^^
+  = help: did you mean `String`?
+```
+
+### unknown type `array`
+
+```binx
+fn f(x: array) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: unknown type `array`
+ --> app.bx:1:9
+  |
+1 | fn f(x: array) {
+  |         ^^^^^
+  = help: did you mean `List[...]`?
+```
+
+### unknown type `Thing`
+
+```binx
+fn f(x: Thing) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: unknown type `Thing`
+ --> app.bx:1:9
+  |
+1 | fn f(x: Thing) {
+  |         ^^^^^
+  = help: built-in types are Int, Bool, String and List[T]; declare your own with `type`
+```
+
+### parameter `a` is declared twice
+
+```binx
+fn f(a: Int, a: Int) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: parameter `a` is declared twice
+ --> app.bx:1:14
+  |
+1 | fn f(a: Int, a: Int) {
+  |              ^
+  = help: give each parameter its own name
+```
+
+### `f` must return Int, but its body can finish without a value
+
+```binx
+fn f(n: Int) -> Int {
+  if n > 0 {
+    1
+  }
+}
+
+fn main() {
+  print(f(1))
+}
+```
+
+```text
+error: `f` must return Int, but its body can finish without a value
+ --> app.bx:2:3
+  |
+2 |   if n > 0 {
+  |   ^^^^^^^^^^
+  = help: the last expression of a function is its result; every `if` used as a result needs an `else`
+```
+
+## Values, operators and calls
+
+### `json.decode` takes one argument: the JSON text
+
+```binx
+import json
+
+type User {
+  name: String
+}
+
+fn main() {
+  let u: User? = json.decode('{}', 1)
+  print(u == none)
+}
+```
+
+```text
+error: `json.decode` takes one argument: the JSON text
+ --> app.bx:8:18
+  |
+8 |   let u: User? = json.decode('{}', 1)
+  |                  ^^^^^^^^^^^^^^^^^^^^
+  = help: the type to read comes from where the value goes: `let user: User? = json.decode(text)`
+```
+
+### the value of `u` must be User, but `json.decode` gives an optional
+
+```binx
+import json
+
+type User {
+  name: String
+}
+
+fn main() {
+  let u: User = json.decode('{}')
+  print(u.name)
+}
+```
+
+```text
+error: the value of `u` must be User, but `json.decode` gives an optional
+ --> app.bx:8:17
+  |
+8 |   let u: User = json.decode('{}')
+  |                 ^^^^^^^^^^^^^^^^^
+  = help: reading JSON can fail, so it gives `T?`: none if the text isn't valid JSON of that shape
+```
+
+### Channel[Int] cannot be read from JSON
+
+```binx
+import json
+
+fn main() {
+  let c: Channel[Int]? = json.decode("1")
+  print(c == none)
+}
+```
+
+```text
+error: Channel[Int] cannot be read from JSON
+ --> app.bx:4:26
+  |
+4 |   let c: Channel[Int]? = json.decode("1")
+  |                          ^^^^^^^^^^^^^^^^
+  = help: JSON works with Int, Bool, String, lists, optionals and your own types made of those
+```
+
+### `json.decode` needs to know which type to read
+
+```binx
+import json
+
+fn main() {
+  print(json.decode("1"))
+}
+```
+
+```text
+error: `json.decode` needs to know which type to read
+ --> app.bx:4:9
+  |
+4 |   print(json.decode("1"))
+  |         ^^^^^^^^^^^^^^^^
+  = help: say it where the value goes: `let user: User? = json.decode(text)`, or return it from a function that returns `User?`
+```
+
+### the branches of this `if` have different types: Int and String
+
+```binx
+fn main() {
+  let x = if true { 1 } else { "one" }
+  print(x)
+}
+```
+
+```text
+error: the branches of this `if` have different types: Int and String
+ --> app.bx:2:11
+  |
+2 |   let x = if true { 1 } else { "one" }
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: every branch must give a value of the same type: convert one of them (text from a number: "{n}"; a number from text: `s.to_int()`)
+```
+
+### `nope` is not declared
+
+```binx
+fn main() {
+  print(nope)
+}
+```
+
+```text
+error: `nope` is not declared
+ --> app.bx:2:9
+  |
+2 |   print(nope)
+  |         ^^^^
+  = help: declare it before using it: `let nope = ...`
+```
+
+### cannot put List[Int] into a string
+
+```binx
+fn main() {
+  let xs = [1, 2]
+  print("items: {xs}")
+}
+```
+
+```text
+error: cannot put List[Int] into a string
+ --> app.bx:3:18
+  |
+3 |   print("items: {xs}")
+  |                  ^^
+  = help: only Int, Float, Decimal, Bool and String values can be interpolated for now
+```
+
+### this produces no value to put in a Map
+
+```binx
+fn nothing() {
+}
+
+fn main() {
+  let m = {"a": nothing()}
+  print(m.len())
+}
+```
+
+```text
+error: this produces no value to put in a Map
+ --> app.bx:5:17
+  |
+5 |   let m = {"a": nothing()}
+  |                 ^^^^^^^^^
+  = help: this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here
+```
+
+### a Map key can't be Bool
+
+```binx
+fn main() {
+  let m = {true: 1}
+  print(m.len())
+}
+```
+
+```text
+error: a Map key can't be Bool
+ --> app.bx:2:12
+  |
+2 |   let m = {true: 1}
+  |            ^^^^
+  = help: Map keys are Int or String
+```
+
+### a Map can't hold optional values
+
+```binx
+fn main() {
+  let n: Int? = none
+  let m = {"a": n}
+  print(m.len())
+}
+```
+
+```text
+error: a Map can't hold optional values
+ --> app.bx:3:11
+  |
+3 |   let m = {"a": n}
+  |           ^^^^^^^^
+  = help: leave the key out instead: reading a missing key already gives none
+```
+
+### this produces no value to put in a list
+
+```binx
+fn nothing() {
+}
+
+fn main() {
+  let xs = [nothing()]
+  print(xs.len())
+}
+```
+
+```text
+error: this produces no value to put in a list
+ --> app.bx:5:13
+  |
+5 |   let xs = [nothing()]
+  |             ^^^^^^^^^
+  = help: this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here
+```
+
+### `%` cannot be used with Float and Float
+
+```binx
+fn main() {
+  print(5.5 % 2.0)
+}
+```
+
+```text
+error: `%` cannot be used with Float and Float
+ --> app.bx:2:9
+  |
+2 |   print(5.5 % 2.0)
+  |         ^^^^^^^^^
+  = help: `%` works on Int values; for Float use `x - (x / y).trunc() * y`
+```
+
+### `%` cannot be used with Decimal and Decimal
+
+```binx
+fn main() {
+  let a: Decimal = 5.50
+  print(a % a)
+}
+```
+
+```text
+error: `%` cannot be used with Decimal and Decimal
+ --> app.bx:3:9
+  |
+3 |   print(a % a)
+  |         ^^^^^
+  = help: `%` works on Int values; for Decimal use `x - (x / y).trunc(0) * y`
+```
+
+### `+` cannot be used with Decimal and Int
+
+```binx
+fn main() {
+  let a: Decimal = 5.50
+  let n = 1
+  print(a + n)
+}
+```
+
+```text
+error: `+` cannot be used with Decimal and Int
+ --> app.bx:4:9
+  |
+4 |   print(a + n)
+  |         ^^^^^
+  = help: BinX never mixes Decimal with Int or Float silently: convert one side, e.g. `n.to_decimal()` or `price.to_float()`
+```
+
+### `+` cannot be used with Int and Float
+
+```binx
+fn main() {
+  let n = 1
+  let x = 2.5
+  print(n + x)
+}
+```
+
+```text
+error: `+` cannot be used with Int and Float
+ --> app.bx:4:9
+  |
+4 |   print(n + x)
+  |         ^^^^^
+  = help: BinX never mixes Int and Float silently: convert one side, e.g. `n.to_float()` or `x.round().to_int()`
+```
+
+### `+` cannot be used with String and Int
+
+```binx
+fn main() {
+  print("total: " + 5)
+}
+```
+
+```text
+error: `+` cannot be used with String and Int
+ --> app.bx:2:9
+  |
+2 |   print("total: " + 5)
+  |         ^^^^^^^^^^^^^
+  = help: to combine text with other values, use interpolation: "total: {n}"
+```
+
+### `+` cannot be used with Int? and Int
+
+```binx
+fn main() {
+  let n: Int? = none
+  print(n + 1)
+}
+```
+
+```text
+error: `+` cannot be used with Int? and Int
+ --> app.bx:3:9
+  |
+3 |   print(n + 1)
+  |         ^^^^^
+  = help: an optional might be none: unwrap it with `match` or `??` first
+```
+
+### `+` cannot be used with Bool and Bool
+
+```binx
+fn main() {
+  print(true + true)
+}
+```
+
+```text
+error: `+` cannot be used with Bool and Bool
+ --> app.bx:2:9
+  |
+2 |   print(true + true)
+  |         ^^^^^^^^^^^
+  = help: arithmetic works on Int values; BinX never converts types implicitly
+```
+
+### `<` cannot be used with String and Int
+
+```binx
+fn main() {
+  print("a" < 1)
+}
+```
+
+```text
+error: `<` cannot be used with String and Int
+ --> app.bx:2:9
+  |
+2 |   print("a" < 1)
+  |         ^^^^^^^
+  = help: ordering comparisons work on two numbers of the same type
+```
+
+### `==` cannot be used with User and User
+
+```binx
+type User {
+  name: String
+}
+
+fn main() {
+  print(User("a") == User("b"))
+}
+```
+
+```text
+error: `==` cannot be used with User and User
+ --> app.bx:6:9
+  |
+6 |   print(User("a") == User("b"))
+  |         ^^^^^^^^^^^^^^^^^^^^^^
+  = help: only Int, Float, Decimal, Bool and String values can be compared with `==` for now; use `match` for optionals
+```
+
+### `==` cannot be used with String and Int
+
+```binx
+fn main() {
+  print("1" == 1)
+}
+```
+
+```text
+error: `==` cannot be used with String and Int
+ --> app.bx:2:9
+  |
+2 |   print("1" == 1)
+  |         ^^^^^^^^
+  = help: only values of the same type can be compared; `"1" == 1` is always an error in BinX
+```
+
+### `and` cannot be used with Int and Int
+
+```binx
+fn main() {
+  print(1 and 2)
+}
+```
+
+```text
+error: `and` cannot be used with Int and Int
+ --> app.bx:2:9
+  |
+2 |   print(1 and 2)
+  |         ^^^^^^^
+  = help: `and` / `or` work on Bool values
+```
+
+### `??` needs an optional on its left, but this is Int
+
+```binx
+fn main() {
+  print(1 ?? 2)
+}
+```
+
+```text
+error: `??` needs an optional on its left, but this is Int
+ --> app.bx:2:9
+  |
+2 |   print(1 ?? 2)
+  |         ^
+  = help: `a ?? b` gives the value inside `a`, or `b` when `a` is none
+```
+
+### `panic` takes one message
+
+```binx
+fn main() {
+  panic("a", "b")
+}
+```
+
+```text
+error: `panic` takes one message
+ --> app.bx:2:3
+  |
+2 |   panic("a", "b")
+  |   ^^^^^
+  = help: panic("the total can't be negative")
+```
+
+### `print` does not take named arguments
+
+```binx
+fn main() {
+  print(x: 1)
+}
+```
+
+```text
+error: `print` does not take named arguments
+ --> app.bx:2:9
+  |
+2 |   print(x: 1)
+  |         ^
+  = help: pass the values in order: print("total: {n}")
+```
+
+### cannot print List[Int]
+
+```binx
+fn main() {
+  print([1, 2])
+}
+```
+
+```text
+error: cannot print List[Int]
+ --> app.bx:2:9
+  |
+2 |   print([1, 2])
+  |         ^^^^^^
+  = help: print Int, Float, Decimal, Bool or String values, e.g. print("{user.name}")
+```
+
+### `channel()` takes no arguments
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(5)
+  c.close()
+}
+```
+
+```text
+error: `channel()` takes no arguments
+ --> app.bx:2:25
+  |
+2 |   let c: Channel[Int] = channel(5)
+  |                         ^^^^^^^^^^
+  = help: a channel has no size to give: `let c: Channel[Int] = channel()`
+```
+
+### `f` takes 1 argument(s), but 2 were given
+
+```binx
+fn main() {
+  let f: fn(Int) -> Int = double
+  print(f(1, 2))
+}
+
+fn double(n: Int) -> Int {
+  n * 2
+}
+```
+
+```text
+error: `f` takes 1 argument(s), but 2 were given
+ --> app.bx:3:9
+  |
+3 |   print(f(1, 2))
+  |         ^^^^^^^
+  = help: pass exactly the values its type lists, in order
+```
+
+### `n` is a value, not a function
+
+```binx
+fn main() {
+  let n = 1
+  print(n())
+}
+```
+
+```text
+error: `n` is a value, not a function
+ --> app.bx:3:9
+  |
+3 |   print(n())
+  |         ^
+  = help: remove the `()` to use the value; if a function has this name too, the variable hides it: rename the variable
+```
+
+### `len()` takes no arguments
+
+```binx
+fn main() {
+  print("abc".len(1))
+}
+```
+
+```text
+error: `len()` takes no arguments
+ --> app.bx:2:9
+  |
+2 |   print("abc".len(1))
+  |         ^^^^^^^^^^^^
+  = help: write `.len()` with nothing between the parentheses
+```
+
+### `has` takes 1 argument(s)
+
+```binx
+fn main() {
+  let m = {"a": 1}
+  print(m.has())
+}
+```
+
+```text
+error: `has` takes 1 argument(s)
+ --> app.bx:3:9
+  |
+3 |   print(m.has())
+  |         ^^^^^^^
+  = help: e.g. `ages.has("Ana")`
+```
+
+### `remove` needs a Map stored in a `var`
+
+```binx
+fn make() -> Map[String, Int] {
+  {"a": 1}
+}
+
+fn main() {
+  print(make().remove("a"))
+}
+```
+
+```text
+error: `remove` needs a Map stored in a `var`
+ --> app.bx:6:9
+  |
+6 |   print(make().remove("a"))
+  |         ^^^^^^
+  = help: store the Map in a variable first: `var m = make()`, then `m.remove(key)`
+```
+
+### cannot modify `m`: it was declared with `let`
+
+```binx
+fn main() {
+  let m = {"a": 1}
+  print(m.remove("a"))
+}
+```
+
+```text
+error: cannot modify `m`: it was declared with `let`
+ --> app.bx:3:9
+  |
+3 |   print(m.remove("a"))
+  |         ^
+  = help: declare it with `var m = ...` to remove keys
+```
+
+### `push` needs a list stored in a `var`
+
+```binx
+fn make() -> List[Int] {
+  [1]
+}
+
+fn main() {
+  make().push(2)
+}
+```
+
+```text
+error: `push` needs a list stored in a `var`
+ --> app.bx:6:3
+  |
+6 |   make().push(2)
+  |   ^^^^^^
+  = help: store the list in a variable first: `var xs = make()`, then `xs.push(item)`
+```
+
+### cannot modify `xs`: it was declared with `let`
+
+```binx
+fn main() {
+  let xs = [1]
+  xs.push(2)
+}
+```
+
+```text
+error: cannot modify `xs`: it was declared with `let`
+ --> app.bx:3:3
+  |
+3 |   xs.push(2)
+  |   ^^
+  = help: declare it with `var xs = ...` to add items
+```
+
+### `push` takes exactly one item
+
+```binx
+fn main() {
+  var xs = [1]
+  xs.push(2, 3)
+}
+```
+
+```text
+error: `push` takes exactly one item
+ --> app.bx:3:3
+  |
+3 |   xs.push(2, 3)
+  |   ^^^^^^^^^^^^^
+  = help: push items one at a time: `xs.push(a)`, then `xs.push(b)`
+```
+
+### `send` takes 1 argument(s)
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel()
+  c.send()
+}
+```
+
+```text
+error: `send` takes 1 argument(s)
+ --> app.bx:3:3
+  |
+3 |   c.send()
+  |   ^^^^^^^^
+  = help: e.g. `jobs.send(job)`
+```
+
+### `replace` takes 2 argument(s), but 1 were given
+
+```binx
+fn main() {
+  print("abc".replace("a"))
+}
+```
+
+```text
+error: `replace` takes 2 argument(s), but 1 were given
+ --> app.bx:2:9
+  |
+2 |   print("abc".replace("a"))
+  |         ^^^^^^^^^^^^^^^^^^
+  = help: call it as `.replace(String, String)`
+```
+
+### String has no method `shout`
+
+```binx
+fn main() {
+  print("abc".shout())
+}
+```
+
+```text
+error: String has no method `shout`
+ --> app.bx:2:15
+  |
+2 |   print("abc".shout())
+  |               ^^^^^
+  = help: String methods: len, starts_with, ends_with, contains, find, slice, split, trim, lower, upper, replace, to_int, to_float, to_decimal
+```
+
+### Int has no method `shout`
+
+```binx
+fn main() {
+  print(5.shout())
+}
+```
+
+```text
+error: Int has no method `shout`
+ --> app.bx:2:11
+  |
+2 |   print(5.shout())
+  |           ^^^^^
+  = help: Int methods: to_float, to_decimal
+```
+
+### List[Int] has no method `shout`
+
+```binx
+fn main() {
+  print([1].shout())
+}
+```
+
+```text
+error: List[Int] has no method `shout`
+ --> app.bx:2:13
+  |
+2 |   print([1].shout())
+  |             ^^^^^
+  = help: List methods: len, push
+```
+
+### Map[String, Int] has no method `shout`
+
+```binx
+fn main() {
+  print({"a": 1}.shout())
+}
+```
+
+```text
+error: Map[String, Int] has no method `shout`
+ --> app.bx:2:18
+  |
+2 |   print({"a": 1}.shout())
+  |                  ^^^^^
+  = help: Map methods: len, has, remove, keys, values
+```
+
+### Channel[Int] has no method `shout`
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel()
+  c.shout()
+}
+```
+
+```text
+error: Channel[Int] has no method `shout`
+ --> app.bx:3:5
+  |
+3 |   c.shout()
+  |     ^^^^^
+  = help: Channel methods: send, receive, close
+```
+
+### Bool has no method `shout`
+
+```binx
+fn main() {
+  print(true.shout())
+}
+```
+
+```text
+error: Bool has no method `shout`
+ --> app.bx:2:14
+  |
+2 |   print(true.shout())
+  |              ^^^^^
+  = help: define `fn shout(value: Bool, ...)` to call it like this
+```
+
+### module `math` has no function `nope`
+
+```binx
+import math
+
+fn main() {
+  let f = math.nope
+  f()
+}
+```
+
+```text
+error: module `math` has no function `nope`
+ --> app.bx:4:16
+  |
+4 |   let f = math.nope
+  |                ^^^^
+  = help: check the spelling; docs/stdlib.md lists what `math` offers
+```
+
+### `User` has no field `age`
+
+```binx
+type User {
+  name: String
+}
+
+fn main() {
+  let u = User("Ana")
+  print(u.age)
+}
+```
+
+```text
+error: `User` has no field `age`
+ --> app.bx:7:11
+  |
+7 |   print(u.age)
+  |           ^^^
+  = help: its fields are: name
+```
+
+### this value might be none (User?)
+
+```binx
+type User {
+  name: String
+}
+
+fn main() {
+  let u: User? = none
+  print(u.name)
+}
+```
+
+```text
+error: this value might be none (User?)
+ --> app.bx:7:9
+  |
+7 |   print(u.name)
+  |         ^
+  = help: unwrap it first: `match x` with `some(v) -> ...` and `none -> ...`, or use `??`
+```
+
+### Int has no fields
+
+```binx
+fn main() {
+  let n = 1
+  print(n.size)
+}
+```
+
+```text
+error: Int has no fields
+ --> app.bx:3:11
+  |
+3 |   print(n.size)
+  |           ^^^^
+  = help: only your own types (declared with `type`) have fields
+```
+
+### cannot index into Int
+
+```binx
+fn main() {
+  let n = 1
+  print(n[0])
+}
+```
+
+```text
+error: cannot index into Int
+ --> app.bx:3:9
+  |
+3 |   print(n[0])
+  |         ^
+  = help: lists and Maps can be indexed, like `items[0]` or `ages["Ana"]`
+```
+
+### cannot index into Map[String, Int]?
+
+```binx
+fn main() {
+  let m = {"a": {"b": 1}}
+  print(m["a"]["b"] ?? 0)
+}
+```
+
+```text
+error: cannot index into Map[String, Int]?
+ --> app.bx:3:9
+  |
+3 |   print(m["a"]["b"] ?? 0)
+  |         ^^^^^^
+  = help: reading a Map gives an optional: take the inner value out first, e.g. `var inner = m["a"] ?? {}`, change it, then put it back with `m["a"] = inner`
+```
+
+### function `nope` is not defined
+
+```binx
+fn main() {
+  nope()
+}
+```
+
+```text
+error: function `nope` is not defined
+ --> app.bx:2:3
+  |
+2 |   nope()
+  |   ^^^^
+  = help: define it: `fn nope() { ... }`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`
+```
+
+### `f` takes 1 argument(s), but 0 were given
+
+```binx
+fn f(n: Int) {
+  print(n)
+}
+
+fn main() {
+  f()
+}
+```
+
+```text
+error: `f` takes 1 argument(s), but 0 were given
+ --> app.bx:6:3
+  |
+6 |   f()
+  |   ^^^
+  = help: it is declared as `fn f(Int)`
+```
+
+### functions with more than 8 parameters are not supported yet
+
+```binx
+fn f(a: Int, b: Int, c: Int, d: Int, e: Int, g: Int, h: Int, i: Int, j: Int) {
+}
+
+fn main() {
+  f(1, 2, 3, 4, 5, 6, 7, 8, 9)
+}
+```
+
+```text
+error: functions with more than 8 parameters are not supported yet
+ --> app.bx:5:3
+  |
+5 |   f(1, 2, 3, 4, 5, 6, 7, 8, 9)
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: group related values into a type (`type Options { ... }`) and pass one value of it
+```
+
+### named arguments are only used when creating a type's value
+
+```binx
+fn f(n: Int) {
+  print(n)
+}
+
+fn main() {
+  f(n: 1)
+}
+```
+
+```text
+error: named arguments are only used when creating a type's value
+ --> app.bx:6:5
+  |
+6 |   f(n: 1)
+  |     ^
+  = help: pass the values in order, without names: names are for creating a value of a type, like User(name: "Ana")
+```
+
+### fn() cannot be converted to JSON
+
+```binx
+import json
+
+fn hi() {
+}
+
+fn main() {
+  print(json.encode([hi]))
+}
+```
+
+```text
+error: fn() cannot be converted to JSON
+ --> app.bx:7:21
+  |
+7 |   print(json.encode([hi]))
+  |                     ^^^^
+  = help: JSON works with Int, Bool, String, lists, optionals and your own types made of those
+```
+
+### this produces no value to convert to JSON
+
+```binx
+import json
+
+fn nothing() {
+}
+
+fn main() {
+  print(json.encode(nothing()))
+}
+```
+
+```text
+error: this produces no value to convert to JSON
+ --> app.bx:7:21
+  |
+7 |   print(json.encode(nothing()))
+  |                     ^^^^^^^^^
+  = help: JSON works with Int, Bool, String, lists, optionals and your own types made of those
+```
+
+### use either all named arguments or none
+
+```binx
+type User {
+  name: String
+  age: Int
+}
+
+fn main() {
+  let u = User(name: "Ana", 31)
+  print(u.age)
+}
+```
+
+```text
+error: use either all named arguments or none
+ --> app.bx:7:11
+  |
+7 |   let u = User(name: "Ana", 31)
+  |           ^^^^^^^^^^^^^^^^^^^^^
+  = help: name every field, like User(name: "Ana", age: 31), or none, like User("Ana", 31)
+```
+
+### `User` has 2 field(s), but 1 value(s) were given
+
+```binx
+type User {
+  name: String
+  age: Int
+}
+
+fn main() {
+  let u = User("Ana")
+  print(u.age)
+}
+```
+
+```text
+error: `User` has 2 field(s), but 1 value(s) were given
+ --> app.bx:7:11
+  |
+7 |   let u = User("Ana")
+  |           ^^^^^^^^^^^
+  = help: give every field a value: User(name: ..., age: ...)
+```
+
+### `User` has no field `email`
+
+```binx
+type User {
+  name: String
+}
+
+fn main() {
+  let u = User(email: "a")
+  print(u.name)
+}
+```
+
+```text
+error: `User` has no field `email`
+ --> app.bx:6:16
+  |
+6 |   let u = User(email: "a")
+  |                ^^^^^
+  = help: its fields are: name
+```
+
+### field `name` is given twice
+
+```binx
+type User {
+  name: String
+  age: Int
+}
+
+fn main() {
+  let u = User(name: "a", name: "b")
+  print(u.age)
+}
+```
+
+```text
+error: field `name` is given twice
+ --> app.bx:7:33
+  |
+7 |   let u = User(name: "a", name: "b")
+  |                                 ^^^
+  = help: give each field one value
+```
+
+### this value is always none
+
+```binx
+fn main() {
+  match none {
+    _ -> print(1)
+  }
+}
+```
+
+```text
+error: this value is always none
+ --> app.bx:2:9
+  |
+2 |   match none {
+  |         ^^^^
+  = help: `match` on a value that can hold something, like a variable of type `Int?`
+```
+
+### this pattern cannot match a value of type Int
+
+```binx
+fn main() {
+  match 1 {
+    none -> print(1)
+    _ -> print(2)
+  }
+}
+```
+
+```text
+error: this pattern cannot match a value of type Int
+ --> app.bx:3:5
+  |
+3 |     none -> print(1)
+  |     ^^^^
+  = help: `some(...)` and `none` match optional values (like `User?`)
+```
+
+### this pattern cannot match a value of type Int
+
+```binx
+fn main() {
+  match 1 {
+    some(v) -> print(v)
+    _ -> print(2)
+  }
+}
+```
+
+```text
+error: this pattern cannot match a value of type Int
+ --> app.bx:3:5
+  |
+3 |     some(v) -> print(v)
+  |     ^^^^^^^
+  = help: `some(...)` and `none` match optional values (like `User?`)
+```
+
+### this `match` does not handle every possible value
+
+```binx
+fn main() {
+  let n: Int? = none
+  match n {
+    some(v) -> print(v)
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:3:3
+  |
+3 |   match n {
+  |   ^^^^^^^^^
+  = help: handle both `some(value) -> ...` and `none -> ...`
+```
+
+### this `match` does not handle every possible value
+
+```binx
+fn main() {
+  match true {
+    true -> print(1)
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:2:3
+  |
+2 |   match true {
+  |   ^^^^^^^^^^^^
+  = help: handle both `true` and `false`
+```
+
+### this `match` does not handle every possible value
+
+```binx
+fn main() {
+  match 3 {
+    1 -> print(1)
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:2:3
+  |
+2 |   match 3 {
+  |   ^^^^^^^^^
+  = help: add `_ -> ...` to handle every other value
+```
+
+### `time.bx_time_now_ms` is internal to the `time` module
+
+```binx
+import time
+
+fn main() {
+  print(time.bx_time_now_ms())
+}
+```
+
+```text
+error: `time.bx_time_now_ms` is internal to the `time` module
+ --> app.bx:4:14
+  |
+4 |   print(time.bx_time_now_ms())
+  |              ^^^^^^^^^^^^^^
+  = help: use the functions `time` offers instead
+```
+
+### `time.bx_time_now_ms` is implemented in C and cannot be used as a value
+
+```binx
+import time
+
+fn main() {
+  let f = time.bx_time_now_ms
+  print(f())
+}
+```
+
+```text
+error: `time.bx_time_now_ms` is implemented in C and cannot be used as a value
+ --> app.bx:4:11
+  |
+4 |   let f = time.bx_time_now_ms
+  |           ^^^^^^^^^^^^^^^^^^^
+  = help: call it directly: `time.bx_time_now_ms(...)`
+```
+
+### `json.encode` takes a `Json` parameter, so it cannot be used as a value
+
+```binx
+import json
+
+fn main() {
+  let f = json.encode
+  print(f(1))
+}
+```
+
+```text
+error: `json.encode` takes a `Json` parameter, so it cannot be used as a value
+ --> app.bx:4:11
+  |
+4 |   let f = json.encode
+  |           ^^^^^^^^^^^
+  = help: call it directly: `json.encode(value)`
+```
+
+### `totl` is not declared
+
+```binx
+fn main() {
+  let total = 10
+  print(totl)
+}
+```
+
+```text
+error: `totl` is not declared
+ --> app.bx:3:9
+  |
+3 |   print(totl)
+  |         ^^^^
+  = help: did you mean `total`?
+```
+
+### function `avrage` is not defined
+
+```binx
+fn average(a: Int, b: Int) -> Int {
+  (a + b) / 2
+}
+
+fn main() {
+  print(avrage(1, 3))
+}
+```
+
+```text
+error: function `avrage` is not defined
+ --> app.bx:6:9
+  |
+6 |   print(avrage(1, 3))
+  |         ^^^^^^
+  = help: did you mean `average`?
+```
+
+### `average` takes 2 argument(s), but 1 were given
+
+```binx
+fn average(a: Int, b: Int) -> Int {
+  (a + b) / 2
+}
+
+fn main() {
+  print(average(1))
+}
+```
+
+```text
+error: `average` takes 2 argument(s), but 1 were given
+ --> app.bx:6:9
+  |
+6 |   print(average(1))
+  |         ^^^^^^^^^^
+  = help: it is declared as `fn average(Int, Int)`
+```
+
+### function `math.coss` is not defined
+
+```binx
+import math
+
+fn main() {
+  print(math.coss(1.0))
+}
+```
+
+```text
+error: function `math.coss` is not defined
+ --> app.bx:4:14
+  |
+4 |   print(math.coss(1.0))
+  |              ^^^^
+  = help: did you mean `cos`?
+```
+
+### `replace` takes 2 argument(s), but 1 were given
+
+```binx
+fn main() {
+  print("abc".replace("a"))
+}
+```
+
+```text
+error: `replace` takes 2 argument(s), but 1 were given
+ --> app.bx:2:9
+  |
+2 |   print("abc".replace("a"))
+  |         ^^^^^^^^^^^^^^^^^^
+  = help: call it as `.replace(String, String)`
+```
+
+## Characters, numbers and strings
+
+### invalid number
+
+```binx
+fn main() {
+  let x = 12abc
+}
+```
+
+```text
+error: invalid number
+ --> app.bx:2:11
+  |
+2 |   let x = 12abc
+  |           ^^^^^
+  = help: numbers are written like 42, 1_000 or 3.14, and names can't start with a digit
+```
+
+### number is too large for Float
+
+```binx
+fn main() {
+  let x = 1e999
+}
+```
+
+```text
+error: number is too large for Float
+ --> app.bx:2:11
+  |
+2 |   let x = 1e999
+  |           ^^^^^
+  = help: the largest Float is about 1.8e308
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  print("hello)
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:9
+  |
+2 |   print("hello)
+  |         ^^^^^^^
+  = help: close the string with `"` on the same line
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  print('hello)
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:9
+  |
+2 |   print('hello)
+  |         ^^^^^^^
+  = help: close the string with `'` on the same line
+```
+
+### unknown escape sequence
+
+```binx
+fn main() {
+  print("a\qb")
+}
+```
+
+```text
+error: unknown escape sequence
+ --> app.bx:2:11
+  |
+2 |   print("a\qb")
+  |           ^^
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+```
+
+### `{` in a string is never closed
+
+```binx
+fn main() {
+  print("total {x")
+}
+```
+
+```text
+error: `{` in a string is never closed
+ --> app.bx:2:16
+  |
+2 |   print("total {x")
+  |                ^
+  = help: close it with `}`, or write `\{` for a literal brace
+```
+
+### `{` in a string is never closed
+
+```binx
+fn main() {
+  print("a {f('it)}")
+}
+```
+
+```text
+error: `{` in a string is never closed
+ --> app.bx:2:12
+  |
+2 |   print("a {f('it)}")
+  |            ^
+  = help: close it with `}`, or write `\{` for a literal brace
+```
+
+### `{` in a string is never closed
+
+```binx
+fn main() {
+  print("a {g("b {1")}")
+}
+```
+
+```text
+error: `{` in a string is never closed
+ --> app.bx:2:12
+  |
+2 |   print("a {g("b {1")}")
+  |            ^
+  = help: close it with `}`, or write `\{` for a literal brace
+```
+
+### empty `{}` in string
+
+```binx
+fn main() {
+  print("a {} b")
+}
+```
+
+```text
+error: empty `{}` in string
+ --> app.bx:2:12
+  |
+2 |   print("a {} b")
+  |            ^^
+  = help: put a value inside, like {name}, or write `\{` for a literal brace
+```
+
+### BinX has no `null`
+
+```binx
+fn main() {
+  let x = null
+}
+```
+
+```text
+error: BinX has no `null`
+ --> app.bx:2:11
+  |
+2 |   let x = null
+  |           ^^^^
+  = help: a missing value is `none`, and only optional types (like `User?`) can hold it
+```
+
+### BinX has no `nil`
+
+```binx
+fn main() {
+  let x = nil
+}
+```
+
+```text
+error: BinX has no `nil`
+ --> app.bx:2:11
+  |
+2 |   let x = nil
+  |           ^^^
+  = help: a missing value is `none`, and only optional types (like `User?`) can hold it
+```
+
+### unexpected character `!`
+
+```binx
+fn main() {
+  let x = !true
+}
+```
+
+```text
+error: unexpected character `!`
+ --> app.bx:2:11
+  |
+2 |   let x = !true
+  |           ^
+  = help: use `not` for negation
+```
+
+### unexpected character `$`
+
+```binx
+fn main() {
+  let $name = 1
+}
+```
+
+```text
+error: unexpected character `$`
+ --> app.bx:2:7
+  |
+2 |   let $name = 1
+  |       ^
+  = help: BinX variables have no `$`: write `name`, not `$name`
+```
+
+### unexpected character `;`
+
+```binx
+fn main() {
+  let x = 1;
+}
+```
+
+```text
+error: unexpected character `;`
+ --> app.bx:2:12
+  |
+2 |   let x = 1;
+  |            ^
+  = help: BinX needs no semicolons: each statement ends at the end of the line
+```
+
+### unexpected character `&`
+
+```binx
+fn main() {
+  let x = true && false
+}
+```
+
+```text
+error: unexpected character `&`
+ --> app.bx:2:16
+  |
+2 |   let x = true && false
+  |                ^
+  = help: use `and` / `or`
+```
+
+### unexpected character `@`
+
+```binx
+fn main() {
+  let x = @1
+}
+```
+
+```text
+error: unexpected character `@`
+ --> app.bx:2:11
+  |
+2 |   let x = @1
+  |           ^
+  = help: this character isn't part of BinX code: it can only appear inside a string or a comment
+```
+
+## Code structure
+
+### expected `)` to close the argument list, found `}`
+
+```binx
+fn main() {
+  print(1
+}
+```
+
+```text
+error: expected `)` to close the argument list, found `}`
+ --> app.bx:3:1
+  |
+3 | }
+  | ^
+  = help: every `(` needs a matching `)`: add the missing `)`, or a `,` between values
+```
+
+### expected a name for the parameter, found number `1`
+
+```binx
+fn f(1: Int) {
+}
+```
+
+```text
+error: expected a name for the parameter, found number `1`
+ --> app.bx:1:6
+  |
+1 | fn f(1: Int) {
+  |      ^
+  = help: names start with a letter or `_` and use letters, digits and `_`, like `total` or `user_name`
+```
+
+### `assert` does not take named arguments
+
+```binx
+fn main() {
+  assert(ok: true)
+}
+```
+
+```text
+error: `assert` does not take named arguments
+ --> app.bx:2:10
+  |
+2 |   assert(ok: true)
+  |          ^^
+  = help: pass the values in order: assert(total > 0, "the total must be positive")
+```
+
+### `assert` takes a condition and, optionally, a message
+
+```binx
+fn main() {
+  assert()
+}
+```
+
+```text
+error: `assert` takes a condition and, optionally, a message
+ --> app.bx:2:3
+  |
+2 |   assert()
+  |   ^^^^^^
+  = help: assert(total > 0) or assert(total > 0, "the total must be positive")
+```
+
+### `assert_eq` takes two values: what you got, then what you expected
+
+```binx
+fn main() {
+  assert_eq(1)
+}
+```
+
+```text
+error: `assert_eq` takes two values: what you got, then what you expected
+ --> app.bx:2:3
+  |
+2 |   assert_eq(1)
+  |   ^^^^^^^^^
+  = help: assert_eq(total(prices), 42)
+```
+
+### `++` can't be used inside an expression
+
+```binx
+fn main() {
+  var i = 0
+  let j = i++
+}
+```
+
+```text
+error: `++` can't be used inside an expression
+ --> app.bx:3:12
+  |
+3 |   let j = i++
+  |            ^^
+  = help: `i++` is a statement of its own: put it on its own line, then use `i`
+```
+
+### `--` can't be used inside an expression
+
+```binx
+fn main() {
+  var i = 0
+  let j = i--
+}
+```
+
+```text
+error: `--` can't be used inside an expression
+ --> app.bx:3:12
+  |
+3 |   let j = i--
+  |            ^^
+  = help: `i++` is a statement of its own: put it on its own line, then use `i`
+```
+
+### expected end of line, found number `2`
+
+```binx
+fn main() {
+  let x = 1 2
+}
+```
+
+```text
+error: expected end of line, found number `2`
+ --> app.bx:2:13
+  |
+2 |   let x = 1 2
+  |             ^
+  = help: put each statement on its own line
+```
+
+### expected `{` to start function `main`, found `let`
+
+```binx
+fn main() let x = 1
+```
+
+```text
+error: expected `{` to start function `main`, found `let`
+ --> app.bx:1:11
+  |
+1 | fn main() let x = 1
+  |           ^^^
+  = help: a block is written in braces: `if total > 0 {` ... `}`
+```
+
+### expected `{` to start the `if`, found end of line
+
+```binx
+fn main() {
+  if true
+```
+
+```text
+error: expected `{` to start the `if`, found end of line
+ --> app.bx:2:10
+  |
+2 |   if true
+  |          ^
+  = help: a block is written in braces: `if total > 0 {` ... `}`
+```
+
+### `extern` functions can only be declared in the standard library
+
+```binx
+extern fn system(cmd: String) -> Int
+```
+
+```text
+error: `extern` functions can only be declared in the standard library
+ --> app.bx:1:1
+  |
+1 | extern fn system(cmd: String) -> Int
+  | ^^^^^^
+  = help: BinX code calls the system through safe standard-library modules, like `import net`
+```
+
+### expected `fn`, `type` or `import` at the top level, found `let`
+
+```binx
+let x = 1
+```
+
+```text
+error: expected `fn`, `type` or `import` at the top level, found `let`
+ --> app.bx:1:1
+  |
+1 | let x = 1
+  | ^^^
+  = help: code runs inside functions: put it in `fn main() {` ... `}`
+```
+
+### a function type cannot be optional
+
+```binx
+fn f(g: fn(Int)?) {
+}
+```
+
+```text
+error: a function type cannot be optional
+ --> app.bx:1:16
+  |
+1 | fn f(g: fn(Int)?) {
+  |                ^
+  = help: a function parameter always gets a function: pass one that does nothing when there's nothing to do
+```
+
+### `Int` does not take a type argument
+
+```binx
+fn f(x: Int[String]) {
+}
+```
+
+```text
+error: `Int` does not take a type argument
+ --> app.bx:1:9
+  |
+1 | fn f(x: Int[String]) {
+  |         ^^^^^^^^^^^
+  = help: only `List[T]`, `Map[K, V]` and `Channel[T]` take them, e.g. `List[Int]`
+```
+
+### a type can only be optional once
+
+```binx
+fn f(x: Int? ?) {
+}
+```
+
+```text
+error: a type can only be optional once
+ --> app.bx:1:14
+  |
+1 | fn f(x: Int? ?) {
+  |              ^
+  = help: `Int?` can already be none: write the `?` once
+```
+
+### expected `:` after the field name (fields need a type, like `age: Int`), found end of line
+
+```binx
+type User {
+  name
+}
+```
+
+```text
+error: expected `:` after the field name (fields need a type, like `age: Int`), found end of line
+ --> app.bx:2:7
+  |
+2 |   name
+  |       ^
+  = help: a name and its type are written with `:` between them, like `age: Int`
+```
+
+### expected `:` after the parameter name (parameters need a type, like `n: Int`), found `)`
+
+```binx
+fn f(n) {
+}
+```
+
+```text
+error: expected `:` after the parameter name (parameters need a type, like `n: Int`), found `)`
+ --> app.bx:1:7
+  |
+1 | fn f(n) {
+  |       ^
+  = help: a name and its type are written with `:` between them, like `age: Int`
+```
+
+### this `{` is never closed
+
+```binx
+fn main() {
+  print(1)
+```
+
+```text
+error: this `{` is never closed
+ --> app.bx:1:11
+  |
+1 | fn main() {
+  |           ^
+  = help: add a `}` to close function `main`; if it looks closed, a `{` inside it is the one missing its `}`
+```
+
+### `else` without `if`
+
+```binx
+fn main() {
+  else {
+  }
+}
+```
+
+```text
+error: `else` without `if`
+ --> app.bx:2:3
+  |
+2 |   else {
+  |   ^^^^
+  = help: `else` follows the `}` of an `if`: `} else {`
+```
+
+### functions and types are declared at the top level
+
+```binx
+fn main() {
+  fn inner() {
+  }
+}
+```
+
+```text
+error: functions and types are declared at the top level
+ --> app.bx:2:3
+  |
+2 |   fn inner() {
+  |   ^^
+  = help: is a `}` missing above this line?
+```
+
+### `spawn` needs a function call
+
+```binx
+fn main() {
+  spawn 1 + 2
+}
+```
+
+```text
+error: `spawn` needs a function call
+ --> app.bx:2:9
+  |
+2 |   spawn 1 + 2
+  |         ^^^^^
+  = help: e.g. `spawn worker(jobs)`
+```
+
+### cannot use `++` here
+
+```binx
+fn main() {
+  (1 + 2)++
+}
+```
+
+```text
+error: cannot use `++` here
+ --> app.bx:2:4
+  |
+2 |   (1 + 2)++
+  |    ^^^^^
+  = help: `++` and `--` work on a variable, a field or a list item: `i++`, `xs[0]--`
+```
+
+### cannot assign to this expression
+
+```binx
+fn main() {
+  1 + 2 = 3
+}
+```
+
+```text
+error: cannot assign to this expression
+ --> app.bx:2:3
+  |
+2 |   1 + 2 = 3
+  |   ^^^^^
+  = help: you can assign to a variable, a field (`user.age = 3`) or a list item (`xs[0] = 3`)
+```
+
+### comparisons cannot be chained
+
+```binx
+fn main() {
+  let ok = 1 < 2 < 3
+}
+```
+
+```text
+error: comparisons cannot be chained
+ --> app.bx:2:18
+  |
+2 |   let ok = 1 < 2 < 3
+  |                  ^
+  = help: combine them with `and`, e.g. `a < b and b < c`
+```
+
+### number is too large for Int
+
+```binx
+fn main() {
+  let x = 9223372036854775808
+}
+```
+
+```text
+error: number is too large for Int
+ --> app.bx:2:11
+  |
+2 |   let x = 9223372036854775808
+  |           ^^^^^^^^^^^^^^^^^^^
+  = help: the largest Int is 9223372036854775807
+```
+
+### expected `}` after the value, found number `2`
+
+```binx
+fn main() {
+  print("a {1 2} b")
+}
+```
+
+```text
+error: expected `}` after the value, found number `2`
+ --> app.bx:2:15
+  |
+2 |   print("a {1 2} b")
+  |               ^
+  = help: put one value inside `{...}` in a string, like "{a + b}"
+```
+
+### a Map here needs parentheses
+
+```binx
+fn main() {
+  for k in {"a": 1}.keys() {
+  }
+}
+```
+
+```text
+error: a Map here needs parentheses
+ --> app.bx:2:12
+  |
+2 |   for k in {"a": 1}.keys() {
+  |            ^
+  = help: after `if`, `while`, `for` and `match`, a `{` starts the block: write `({...})` for a Map
+```
+
+### expected an expression, found `)`
+
+```binx
+fn main() {
+  let x = )
+}
+```
+
+```text
+error: expected an expression, found `)`
+ --> app.bx:2:11
+  |
+2 |   let x = )
+  |           ^
+  = help: a value goes here: a number, a string, a variable, a call, or an expression in parentheses
+```
+
+### `match` needs at least one arm
+
+```binx
+fn main() {
+  match 1 {
+  }
+}
+```
+
+```text
+error: `match` needs at least one arm
+ --> app.bx:2:3
+  |
+2 |   match 1 {
+  |   ^^^^^
+  = help: add an arm for each value, like `1 -> print("one")`, and `_ -> ...` for the rest
+```
+
+### this `{` is never closed
+
+```binx
+fn main() {
+  match 1 {
+    1 -> print(1)
+```
+
+```text
+error: this `{` is never closed
+ --> app.bx:2:11
+  |
+2 |   match 1 {
+  |           ^
+  = help: add a `}` to close this `match`; if it looks closed, a `{` inside it is the one missing its `}`
+```
+
+### expected the next arm, found number `2`
+
+```binx
+fn main() {
+  match 1 {
+    1 -> { print(1) } 2 -> print(2)
+  }
+}
+```
+
+```text
+error: expected the next arm, found number `2`
+ --> app.bx:3:23
+  |
+3 |     1 -> { print(1) } 2 -> print(2)
+  |                       ^
+  = help: put each arm on its own line, or separate arms with `,`
+```
+
+### expected a number after `-`
+
+```binx
+fn main() {
+  match 1 {
+    -x -> print(1)
+  }
+}
+```
+
+```text
+error: expected a number after `-`
+ --> app.bx:3:6
+  |
+3 |     -x -> print(1)
+  |      ^
+  = help: a pattern can be a negative number, like `-1`, but not a negative name
+```
+
+### expected a pattern, found `(`
+
+```binx
+fn main() {
+  match 1 {
+    (1) -> print(1)
+  }
+}
+```
+
+```text
+error: expected a pattern, found `(`
+ --> app.bx:3:5
+  |
+3 |     (1) -> print(1)
+  |     ^
+  = help: patterns are: some(name), none, a number, a string, true, false, or _ for anything else
+```
+
+### this `{` is never closed
+
+```binx
+type User {
+  name: String
+```
+
+```text
+error: this `{` is never closed
+ --> app.bx:1:11
+  |
+1 | type User {
+  |           ^
+  = help: add a `}` to close the fields of `User`; if it looks closed, a `{` inside it is the one missing its `}`
+```
+
+## Variables, loops and returns
+
+### `n` is assigned but its value is never used
+
+```binx
+fn main() {
+  var n = 1
+  n = 2
+}
+```
+
+```text
+error: `n` is assigned but its value is never used
+ --> app.bx:2:7
+  |
+2 |   var n = 1
+  |       ^
+  = help: remove it, or name it `_n` to keep it on purpose (`binx check --fix` can do this)
+
+1 unused declaration: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### `n` is assigned but its value is never used
+
+```binx
+fn one() -> Int {
+  1
+}
+
+fn main() {
+  var n = one()
+  n = 2
+}
+```
+
+```text
+error: `n` is assigned but its value is never used
+ --> app.bx:6:7
+  |
+6 |   var n = one()
+  |       ^
+  = help: its value calls a function, so this needs your decision: remove it, or rename it `_n` everywhere to keep it on purpose
+
+1 unused declaration to fix by hand
+```
+
+### `x` is already declared in this block
+
+```binx
+fn main() {
+  let x = 1
+  let x = 2
+  print(x)
+}
+```
+
+```text
+error: `x` is already declared in this block
+ --> app.bx:3:7
+  |
+3 |   let x = 2
+  |       ^
+  = help: to change it, declare it with `var` and assign: `x = ...`
+```
+
+### this expression produces no value to store
+
+```binx
+fn nothing() {
+}
+
+fn main() {
+  let x = nothing()
+  print(x)
+}
+```
+
+```text
+error: this expression produces no value to store
+ --> app.bx:5:11
+  |
+5 |   let x = nothing()
+  |           ^^^^^^^^^
+  = help: this function gives no result: declare one in its signature (`fn name() -> Int`), or don't store it
+```
+
+### cannot tell what type `xs` should have
+
+```binx
+fn main() {
+  var xs = []
+  print(xs.len())
+}
+```
+
+```text
+error: cannot tell what type `xs` should have
+ --> app.bx:2:12
+  |
+2 |   var xs = []
+  |            ^^
+  = help: write the type, e.g. `var xs: List[Int] = []`
+```
+
+### cannot tell what type `m` should have
+
+```binx
+fn main() {
+  var m = {}
+  print(m.len())
+}
+```
+
+```text
+error: cannot tell what type `m` should have
+ --> app.bx:2:11
+  |
+2 |   var m = {}
+  |           ^^
+  = help: write the type, e.g. `var m: Map[String, Int] = {}`
+```
+
+### cannot tell what type `n` should have
+
+```binx
+fn main() {
+  let n = none
+  print(n ?? 0)
+}
+```
+
+```text
+error: cannot tell what type `n` should have
+ --> app.bx:2:11
+  |
+2 |   let n = none
+  |           ^^^^
+  = help: write the type, e.g. `let n: Int? = none`
+```
+
+### `y` is not declared
+
+```binx
+fn main() {
+  y = 1
+}
+```
+
+```text
+error: `y` is not declared
+ --> app.bx:2:3
+  |
+2 |   y = 1
+  |   ^
+  = help: declare it first: `var y = ...`
+```
+
+### cannot change `x`: it was declared with `let`
+
+```binx
+fn main() {
+  let x = 1
+  x = 2
+  print(x)
+}
+```
+
+```text
+error: cannot change `x`: it was declared with `let`
+ --> app.bx:3:3
+  |
+3 |   x = 2
+  |   ^
+  = help: declare it with `var x = ...` if it needs to change
+```
+
+### cannot modify `xs`: it was declared with `let`
+
+```binx
+fn main() {
+  let xs = [1, 2]
+  xs[0] = 3
+  print(xs.len())
+}
+```
+
+```text
+error: cannot modify `xs`: it was declared with `let`
+ --> app.bx:3:3
+  |
+3 |   xs[0] = 3
+  |   ^^
+  = help: declare it with `var xs = ...` if it needs to change
+```
+
+### cannot loop over a Map directly
+
+```binx
+fn main() {
+  let m = {"a": 1}
+  for k in m {
+    print(k)
+  }
+}
+```
+
+```text
+error: cannot loop over a Map directly
+ --> app.bx:3:12
+  |
+3 |   for k in m {
+  |            ^
+  = help: loop over its keys or values: `for key in m.keys()`, `for value in m.values()`
+```
+
+### cannot loop over Int
+
+```binx
+fn main() {
+  for k in 5 {
+    print(k)
+  }
+}
+```
+
+```text
+error: cannot loop over Int
+ --> app.bx:2:12
+  |
+2 |   for k in 5 {
+  |            ^
+  = help: `for` loops over a list, a channel, or a range of numbers like `0..10`
+```
+
+### only your own functions can be spawned
+
+```binx
+fn main() {
+  spawn print("x")
+}
+```
+
+```text
+error: only your own functions can be spawned
+ --> app.bx:2:9
+  |
+2 |   spawn print("x")
+  |         ^^^^^^^^^^
+  = help: write a function for the process to run, then `spawn that_function(args)`
+```
+
+### `break` and `continue` can only be used inside a loop
+
+```binx
+fn main() {
+  break
+}
+```
+
+```text
+error: `break` and `continue` can only be used inside a loop
+ --> app.bx:2:3
+  |
+2 |   break
+  |   ^^^^^
+  = help: to leave a function early, use `return`
+```
+
+### `f` must return Int, but this `return` has no value
+
+```binx
+fn f() -> Int {
+  return
+}
+
+fn main() {
+  print(f())
+}
+```
+
+```text
+error: `f` must return Int, but this `return` has no value
+ --> app.bx:2:3
+  |
+2 |   return
+  |   ^^^^^^
+  = help: give the `return` a value: `return 0`
+```
+
+### `f` does not return a value
+
+```binx
+fn f() {
+  return 1
+}
+
+fn main() {
+  f()
+}
+```
+
+```text
+error: `f` does not return a value
+ --> app.bx:2:10
+  |
+2 |   return 1
+  |          ^
+  = help: declare the result type in the signature, e.g. `fn name() -> Int`
+```
+
+### the value of `n` must be Int, but this is String
+
+```binx
+fn main() {
+  let n: Int = "one"
+  print(n)
+}
+```
+
+```text
+error: the value of `n` must be Int, but this is String
+ --> app.bx:2:16
+  |
+2 |   let n: Int = "one"
+  |                ^^^^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### the value of `n` must be Int, but this is Int?
+
+```binx
+fn main() {
+  let m = {"a": 1}
+  let n: Int = m["a"]
+  print(n)
+}
+```
+
+```text
+error: the value of `n` must be Int, but this is Int?
+ --> app.bx:3:16
+  |
+3 |   let n: Int = m["a"]
+  |                ^^^^^^
+  = help: this value might be none: unwrap it with `match` or give a default with `??`
+```
+
+### this value might be none (City?)
+
+```binx
+type City {
+  people: Int
+}
+
+fn main() {
+  var m = {"Laval": City(438_366)}
+  m["Laval"].people = 1
+}
+```
+
+```text
+error: this value might be none (City?)
+ --> app.bx:7:3
+  |
+7 |   m["Laval"].people = 1
+  |   ^^^^^^^^^^
+  = help: reading a Map gives an optional, so a value inside a Map can't be changed in place: read it, change the copy, then store it back: `var v = m[k] ?? default`, change `v`, `m[k] = v`
+```
+
+### this value might be none (List[Int]?)
+
+```binx
+fn main() {
+  var m: Map[String, List[Int]] = {}
+  m["a"].push(1)
+}
+```
+
+```text
+error: this value might be none (List[Int]?)
+ --> app.bx:3:3
+  |
+3 |   m["a"].push(1)
+  |   ^^^^^^
+  = help: reading a Map gives an optional, so a value inside a Map can't be changed in place: read it, change the copy, then store it back: `var v = m[k] ?? default`, change `v`, `m[k] = v`
+```
+
+### this value might be none (List[Int]?)
+
+```binx
+fn main() {
+  let xs: List[Int]? = none
+  print(xs.len())
+}
+```
+
+```text
+error: this value might be none (List[Int]?)
+ --> app.bx:3:9
+  |
+3 |   print(xs.len())
+  |         ^^
+  = help: unwrap it first with `match`, or give a default with `??`
+```

@@ -344,7 +344,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                         i += 1;
                     }
-                    return Err(Diag::new("invalid number", Span::new(start, i)));
+                    return Err(Diag::new("invalid number", Span::new(start, i)).help("numbers are written like 42, 1_000 or 3.14, and names can't start with a digit"));
                 }
                 if frac || exp {
                     let text: String = src[start..i].chars().filter(|&c| c != '_').collect();
@@ -580,6 +580,8 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                                 d = d.help("BinX needs no semicolons: each statement ends at the end of the line");
                             } else if ch == '&' || ch == '|' {
                                 d = d.help("use `and` / `or`");
+                            } else {
+                                d = d.help("this character isn't part of BinX code: it can only appear inside a string or a comment");
                             }
                             return Err(d);
                         }
@@ -622,4 +624,24 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
         span: Span::new(n, n),
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lex;
+
+    /// Every token names itself in error messages ("expected `)`, found ...").
+    #[test]
+    fn every_token_describes_itself() {
+        let src = "fn extern import let var if else while return true false and or not type for in match none break continue spawn [ ] { } . .. ? ?? ( ) , : -> + - * / % == != < <= > >= = += -= *= /= %= ++ -- name 42 99999999999999999999 1.5 \"s\" \"a{1}\"";
+        let names: Vec<String> = lex(src, 0)
+            .unwrap()
+            .iter()
+            .map(|t| t.tok.describe())
+            .collect();
+        assert_eq!(
+            names.join(" "),
+            "`fn` `extern` `import` `let` `var` `if` `else` `while` `return` `true` `false` `and` `or` `not` `type` `for` `in` `match` `none` `break` `continue` `spawn` `[` `]` `{` `}` `.` `..` `?` `??` `(` `)` `,` `:` `->` `+` `-` `*` `/` `%` `==` `!=` `<` `<=` `>` `>=` `=` `+=` `-=` `*=` `/=` `%=` `++` `--` `name` number `42` number number `1.5` string string end of line end of file"
+        );
+    }
 }

@@ -583,7 +583,7 @@ Before your program runs, the compiler rejects:
 - **Structure:** code outside functions, a missing `}`, and statements sharing a line.
 - **Familiar slips:** `null`, `$var`, `;`, `!`, `&&`, `||`, and `int` instead of `Int`.
 
-Every error points at the exact spot and usually suggests the fix:
+Every error points at the exact spot and says how to fix it on its `help:` line. [Error messages](errors.md) lists all of them, each with a program that causes it:
 
 ```
 error: this value might be none (User?)

@@ -1,0 +1,26 @@
+# Less common shapes the parser must get right.
+
+fn hello() {
+  print("hello")
+}
+
+fn twice(f: fn()) {
+  f()
+  f()
+}
+
+fn kind(n: Int) -> String {
+  match n {
+    0 -> return "zero", 1 -> return "one"
+    _ -> return "many"
+  }
+}
+
+fn main() {
+  twice(hello)
+  # A method call binds tighter than a leading minus: -(5.to_float()).
+  print(-5.to_float(), -1.5.abs())
+  let x = -2.5
+  assert_eq(x, -2.5)
+  print(kind(0), kind(1), kind(7))
+}

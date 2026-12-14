@@ -502,6 +502,48 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
 }
 
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
+/// The candidate closest to `name` (a likely typo), if one is close enough:
+/// at most 1 edit for short names, 2 for longer ones.
+fn did_you_mean<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let limit = if name.chars().count() <= 4 { 1 } else { 2 };
+    candidates
+        .filter(|c| *c != name)
+        .map(|c| (edit_distance(name, c), c))
+        .filter(|(d, _)| *d <= limit)
+        .min()
+        .map(|(_, c)| c)
+}
+
+/// Levenshtein distance, ignoring case (`Total` and `total` are 0 apart).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + (ca != cb) as usize).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// How a Map or Channel method is called, for "takes N argument(s)".
+fn method_example(name: &str) -> &'static str {
+    match name {
+        "has" => "e.g. `ages.has(\"Ana\")`",
+        "remove" => "e.g. `ages.remove(\"Ana\")`",
+        "keys" => "e.g. `for name in ages.keys() {`",
+        "values" => "e.g. `for age in ages.values() {`",
+        "send" => "e.g. `jobs.send(job)`",
+        "receive" => "e.g. `let job = jobs.receive()`",
+        _ => "e.g. `jobs.close()`",
+    }
+}
+
 pub fn qualify(module: &str, name: &str) -> String {
     if module.is_empty() {
         name.to_string()
@@ -664,14 +706,18 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             return Err(Diag::new(
                 format!("`{}` is a built-in type", t.name),
                 t.name_span,
-            ));
+            ).help("built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json) keep their names: pick another name for your type"));
         }
         let key = qualify(&t.module, &t.name);
         if c.struct_ids.insert(key.clone(), i).is_some() {
-            return Err(Diag::new(
-                format!("type `{}` is defined twice", t.name),
-                t.name_span,
-            ));
+            return Err(
+                Diag::new(format!("type `{}` is defined twice", t.name), t.name_span).help(
+                    format!(
+                        "rename one of them, or put all the fields in one `type {} {{ ... }}`",
+                        t.name
+                    ),
+                ),
+            );
         }
         c.structs.push(StructInfo {
             name: key,
@@ -690,10 +736,10 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         let mut fields: Vec<(String, Type)> = Vec::new();
         for f in &t.fields {
             if fields.iter().any(|(n, _)| *n == f.name) {
-                return Err(Diag::new(
-                    format!("field `{}` is declared twice", f.name),
-                    f.span,
-                ));
+                return Err(
+                    Diag::new(format!("field `{}` is declared twice", f.name), f.span)
+                        .help("remove one of them, or give it another name"),
+                );
             }
             fields.push((f.name.clone(), c.resolve(&f.ty)?));
         }
@@ -723,19 +769,20 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                     f.name
                 ),
                 f.name_span,
-            ));
+            )
+            .help(format!("pick another name, like `my_{}`", f.name)));
         }
         if c.struct_ids.contains_key(&key) {
             return Err(Diag::new(
                 format!("`{}` is already the name of a type", f.name),
                 f.name_span,
-            ));
+            ).help("functions and types share one set of names: rename the function (function names are lowercase by convention, like `make_user`)"));
         }
         if c.sigs.contains_key(&key) {
             return Err(Diag::new(
                 format!("function `{}` is defined twice", f.name),
                 f.name_span,
-            ));
+            ).help("rename one of them: BinX has no overloading, so each function name is used once per file"));
         }
         let params = f
             .params
@@ -1012,10 +1059,10 @@ impl Checker {
         let mut scope = HashMap::new();
         for (p, ty) in f.params.iter().zip(sig.params.clone()) {
             if scope.contains_key(&p.name) {
-                return Err(Diag::new(
-                    format!("parameter `{}` is declared twice", p.name),
-                    p.span,
-                ));
+                return Err(
+                    Diag::new(format!("parameter `{}` is declared twice", p.name), p.span)
+                        .help("give each parameter its own name"),
+                );
             }
             // A `Json` parameter holds the JSON text of whatever was passed.
             let ty = if ty == Type::Json { Type::Str } else { ty };
@@ -1195,7 +1242,7 @@ impl Checker {
                             return Err(Diag::new(
                                 "this expression produces no value to store",
                                 value.span,
-                            ));
+                            ).help("this function gives no result: declare one in its signature (`fn name() -> Int`), or don't store it"));
                         }
                         if vt != Type::Never && contains_never(&vt) {
                             let kw = if *mutable { "var" } else { "let" };
@@ -1251,7 +1298,6 @@ impl Checker {
                 // `x += 1` reads it: the value `x + 1` counts).
                 let was_used = self.lookup_quiet(place.root).is_some_and(|l| l.used.get());
                 let mut tt = self.expr(target, true)?;
-                self.map_steps(&place, true)?;
                 if let Some(Step::Index { id, base_id, .. }) = place.steps.last() {
                     if let Type::Map(_, v) = &self.types[*base_id] {
                         // `m[k] = v` stores a value; reading `m[k]` gives an optional.
@@ -1322,7 +1368,8 @@ impl Checker {
                     return Err(Diag::new(
                         "`break` and `continue` can only be used inside a loop",
                         s.span,
-                    ));
+                    )
+                    .help("to leave a function early, use `return`"));
                 }
                 Ok(Type::Never)
             }
@@ -1337,7 +1384,8 @@ impl Checker {
                                     self.tn(&self.ret)
                                 ),
                                 s.span,
-                            ));
+                            )
+                            .help("give the `return` a value: `return 0`"));
                         }
                     }
                     Some(v) => {
@@ -1431,7 +1479,7 @@ impl Checker {
                         self.tn(&t)
                     ),
                     e.span,
-                );
+                ).help("BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `\"{n}\"` for text), or change the declared type");
                 Err(match (&t, want) {
                     (Type::Opt(_), _) => d.help("this value might be none: unwrap it with `match` or give a default with `??`"),
                     _ => d,
@@ -1463,7 +1511,7 @@ impl Checker {
             return Err(Diag::new(
                 "`json.decode` takes one argument: the JSON text",
                 e.span,
-            ));
+            ).help("the type to read comes from where the value goes: `let user: User? = json.decode(text)`"));
         }
         self.coerce(&args[0].value, &Type::Str, "the JSON text")?;
         let inner = match want {
@@ -1502,7 +1550,7 @@ impl Checker {
                             self.tn(t)
                         ),
                         span,
-                    ))
+                    ).help("every branch must give a value of the same type: convert one of them (text from a number: \"{n}\"; a number from text: `s.to_int()`)"))
                 }
             };
         }
@@ -1528,21 +1576,17 @@ impl Checker {
         }
     }
 
-    /// A place may go through a Map only at its end: `m[k] = v`. Inside it
-    /// (`m[k].x = v`, `m[k].push(x)`), the value must be read, changed and
-    /// stored back. `last_ok`: the place itself may end in a Map key.
-    fn map_steps(&self, place: &Place, last_ok: bool) -> R<()> {
-        let n = place.steps.len();
-        for (i, s) in place.steps.iter().enumerate() {
-            if let Step::Index { base_id, index, .. } = s {
-                if matches!(self.types[*base_id], Type::Map(..)) && !(last_ok && i + 1 == n) {
-                    return Err(Diag::new("a value inside a Map can't be changed in place", index.span).help(
-                        "read it, change the copy, then store it back: `var v = m[k] ?? default`, change `v`, `m[k] = v`",
-                    ));
-                }
+    /// The help for "this value might be none" on `e`: a value read from a
+    /// Map (`m[k].x = 1`, `m[k].push(x)`) gets how to change it instead.
+    fn none_help(&self, e: &Expr, default: &str) -> String {
+        match &e.kind {
+            ExprKind::Index { base, .. } if matches!(self.types[base.id], Type::Map(..)) => {
+                "reading a Map gives an optional, so a value inside a Map can't be changed in place: \
+                 read it, change the copy, then store it back: `var v = m[k] ?? default`, change `v`, `m[k] = v`"
+                    .to_string()
             }
+            _ => default.to_string(),
         }
-        Ok(())
     }
 
     /// `e` is a number literal where a Decimal is expected (`price * 2`,
@@ -1587,7 +1631,13 @@ impl Checker {
                     if self.sigs.contains_key(&key) {
                         return self.fn_value(e, &key, name);
                     }
-                    return Err(Diag::new(format!("`{name}` is not declared"), e.span));
+                    let locals: Vec<String> =
+                        self.scopes.iter().flat_map(|s| s.keys().cloned()).collect();
+                    let help = match did_you_mean(name, locals.iter().map(String::as_str)) {
+                        Some(close) => format!("did you mean `{close}`?"),
+                        None => format!("declare it before using it: `let {name} = ...`"),
+                    };
+                    return Err(Diag::new(format!("`{name}` is not declared"), e.span).help(help));
                 }
             },
             ExprKind::Interp(parts) => {
@@ -1630,7 +1680,7 @@ impl Checker {
                     keys.push((self.expr(k, true)?, Some(k.id)));
                     let vt = self.expr(v, true)?;
                     if vt == Type::Unit {
-                        return Err(Diag::new("this produces no value to put in a Map", v.span));
+                        return Err(Diag::new("this produces no value to put in a Map", v.span).help("this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here"));
                     }
                     vals.push((vt, Some(v.id)));
                 }
@@ -1671,7 +1721,7 @@ impl Checker {
                         return Err(Diag::new(
                             "this produces no value to put in a list",
                             it.span,
-                        ));
+                        ).help("this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here"));
                     }
                     branches.push((t, Some(it.id)));
                 }
@@ -1828,7 +1878,8 @@ impl Checker {
                     self.callees[e.id] = Some(Callee::Print);
                     for a in args {
                         if let Some((_, s)) = &a.name {
-                            return Err(Diag::new("`print` does not take named arguments", *s));
+                            return Err(Diag::new("`print` does not take named arguments", *s)
+                                .help("pass the values in order: print(\"total: {n}\")"));
                         }
                         let t = self.expr(&a.value, true)?;
                         if !matches!(
@@ -1848,7 +1899,9 @@ impl Checker {
                 }
                 if name == "channel" {
                     if !args.is_empty() {
-                        return Err(Diag::new("`channel()` takes no arguments", e.span));
+                        return Err(Diag::new("`channel()` takes no arguments", e.span).help(
+                            "a channel has no size to give: `let c: Channel[Int] = channel()`",
+                        ));
                     }
                     self.callees[e.id] = Some(Callee::ChanNew);
                     return Ok(Type::Chan(Box::new(Type::Never)));
@@ -1869,7 +1922,8 @@ impl Checker {
                                 args.len()
                             ),
                             e.span,
-                        ));
+                        )
+                        .help("pass exactly the values its type lists, in order"));
                     }
                     for (i, (a, p)) in args.iter().zip(&params).enumerate() {
                         self.coerce(&a.value, p, &format!("argument {} of `{name}`", i + 1))?;
@@ -1881,7 +1935,7 @@ impl Checker {
                     return Err(Diag::new(
                         format!("`{name}` is a value, not a function"),
                         *name_span,
-                    ));
+                    ).help("remove the `()` to use the value; if a function has this name too, the variable hides it: rename the variable"));
                 }
                 let key = qualify(&self.module, name);
                 self.call_key(e, &key, name, *name_span, None, args)?
@@ -1914,7 +1968,8 @@ impl Checker {
                 match (name.as_str(), &rt) {
                     ("len", Type::Str | Type::List(_) | Type::Map(..)) => {
                         if !args.is_empty() {
-                            return Err(Diag::new("`len()` takes no arguments", e.span));
+                            return Err(Diag::new("`len()` takes no arguments", e.span)
+                                .help("write `.len()` with nothing between the parentheses"));
                         }
                         self.callees[e.id] = Some(Callee::Len);
                         Type::Int
@@ -1931,7 +1986,8 @@ impl Checker {
                             return Err(Diag::new(
                                 format!("`{name}` takes {want} argument(s)"),
                                 e.span,
-                            ));
+                            )
+                            .help(method_example(name)));
                         }
                         if want == 1 {
                             self.coerce(&args[0].value, &kt, "the key")?;
@@ -1941,7 +1997,7 @@ impl Checker {
                                 return Err(Diag::new(
                                     "`remove` needs a Map stored in a `var`",
                                     recv.span,
-                                ));
+                                ).help("store the Map in a variable first: `var m = make()`, then `m.remove(key)`"));
                             };
                             match self.lookup(place.root) {
                                 Some(l) if l.mutable => {}
@@ -1959,7 +2015,6 @@ impl Checker {
                                     )))
                                 }
                             }
-                            self.map_steps(&place, false)?;
                         }
                         let (callee, t) = match name.as_str() {
                             "has" => (Callee::MapHas, Type::Bool),
@@ -1977,9 +2032,8 @@ impl Checker {
                             return Err(Diag::new(
                                 "`push` needs a list stored in a `var`",
                                 recv.span,
-                            ));
+                            ).help("store the list in a variable first: `var xs = make()`, then `xs.push(item)`"));
                         };
-                        self.map_steps(&place, false)?;
                         match self.lookup(place.root) {
                             Some(l) if l.mutable => {}
                             _ => {
@@ -1997,7 +2051,9 @@ impl Checker {
                             }
                         }
                         if args.len() != 1 {
-                            return Err(Diag::new("`push` takes exactly one item", e.span));
+                            return Err(Diag::new("`push` takes exactly one item", e.span).help(
+                                "push items one at a time: `xs.push(a)`, then `xs.push(b)`",
+                            ));
                         }
                         self.coerce(&args[0].value, &item, "the pushed item")?;
                         self.callees[e.id] = Some(Callee::Push);
@@ -2015,7 +2071,8 @@ impl Checker {
                             return Err(Diag::new(
                                 format!("`{name}` takes {want} argument(s)"),
                                 e.span,
-                            ));
+                            )
+                            .help(method_example(name)));
                         }
                         if want == 1 {
                             self.coerce(&args[0].value, &item, "the message")?;
@@ -2041,7 +2098,15 @@ impl Checker {
                                     args.len()
                                 ),
                                 e.span,
-                            ));
+                            )
+                            .help(format!(
+                                "call it as `.{name}({})`",
+                                m.params
+                                    .iter()
+                                    .map(|p| self.tn(&p.ty()))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )));
                         }
                         for (i, (a, p)) in args.iter().zip(m.params).enumerate() {
                             self.coerce(
@@ -2063,7 +2128,10 @@ impl Checker {
                             format!("this value might be none ({})", self.tn(&rt)),
                             recv.span,
                         )
-                        .help("unwrap it first with `match`, or give a default with `??`"))
+                        .help(self.none_help(
+                            recv,
+                            "unwrap it first with `match`, or give a default with `??`",
+                        )))
                     }
                     _ => {
                         // `x.f(args)` = `f(x, args)`, looking in the module of x's type, then here.
@@ -2138,7 +2206,10 @@ impl Checker {
                         return Err(Diag::new(
                             format!("module `{m}` has no function `{name}`"),
                             *name_span,
-                        ));
+                        )
+                        .help(format!(
+                            "check the spelling; docs/stdlib.md lists what `{m}` offers"
+                        )));
                     }
                 }
                 let bt = self.expr(base, true)?;
@@ -2158,9 +2229,12 @@ impl Checker {
                     }
                     Type::Opt(_) => {
                         return Err(Diag::new(format!("this value might be none ({})", self.tn(&bt)), base.span)
-                            .help("unwrap it first: `match x` with `some(v) -> ...` and `none -> ...`, or use `??`"))
+                            .help(self.none_help(
+                                base,
+                                "unwrap it first: `match x` with `some(v) -> ...` and `none -> ...`, or use `??`",
+                            )))
                     }
-                    _ => return Err(Diag::new(format!("{} has no fields", self.tn(&bt)), *name_span)),
+                    _ => return Err(Diag::new(format!("{} has no fields", self.tn(&bt)), *name_span).help("only your own types (declared with `type`) have fields")),
                 }
             }
             ExprKind::Index { base, index } => {
@@ -2234,10 +2308,29 @@ impl Checker {
             }
         }
         let Some(sig) = self.sigs.get(key) else {
-            return Err(Diag::new(
-                format!("function `{shown}` is not defined"),
-                name_span,
-            ));
+            // A typo of a function in the same module (or of a type)?
+            let (module, bare) = key.rsplit_once('.').unwrap_or(("", key));
+            let names: Vec<&str> = self
+                .sigs
+                .keys()
+                .chain(self.struct_ids.keys())
+                .filter_map(|k| match k.rsplit_once('.') {
+                    Some((m, n)) if m == module => Some(n),
+                    None if module.is_empty() => Some(k.as_str()),
+                    _ => None,
+                })
+                .filter(|n| !n.starts_with("bx_"))
+                .collect();
+            let help = match did_you_mean(bare, names.into_iter()) {
+                Some(close) => format!("did you mean `{close}`?"),
+                None if module.is_empty() => format!(
+                    "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`"
+                ),
+                None => format!("docs/stdlib.md lists what `{module}` offers"),
+            };
+            return Err(
+                Diag::new(format!("function `{shown}` is not defined"), name_span).help(help),
+            );
         };
         if sig.ext && sig.module != self.module {
             // Raw C functions stay behind their module's safe wrappers.
@@ -2261,13 +2354,21 @@ impl Checker {
                     params.len()
                 ),
                 e.span,
-            ));
+            )
+            .help(format!(
+                "it is declared as `fn {shown}({})`",
+                params
+                    .iter()
+                    .map(|p| self.tn(p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
         }
         if given > 8 {
             return Err(Diag::new(
                 "functions with more than 8 parameters are not supported yet",
                 e.span,
-            ));
+            ).help("group related values into a type (`type Options { ... }`) and pass one value of it"));
         }
         if let Some(r) = recv {
             let rt = self.types[r.id].clone();
@@ -2281,7 +2382,8 @@ impl Checker {
                 return Err(Diag::new(
                     "named arguments are only used when creating a type's value",
                     *s,
-                ));
+                )
+                .help("pass the values in order, without names: names are for creating a value of a type, like User(name: \"Ana\")"));
             }
             if *p == Type::Json {
                 let t = self.expr(&a.value, true)?;
@@ -2312,13 +2414,15 @@ impl Checker {
             return Err(Diag::new(
                 format!("`{shown}` is implemented in C and cannot be used as a value"),
                 e.span,
-            ));
+            )
+            .help(format!("call it directly: `{shown}(...)`")));
         }
         if sig.params.contains(&Type::Json) {
             return Err(Diag::new(
                 format!("`{shown}` takes a `Json` parameter, so it cannot be used as a value"),
                 e.span,
-            ));
+            )
+            .help(format!("call it directly: `{shown}(value)`")));
         }
         let t = Type::Func(sig.params.clone(), Box::new(sig.ret.clone()));
         self.fnrefs[e.id] = Some(sig.sym.clone());
@@ -2330,7 +2434,7 @@ impl Checker {
         let name = self.structs[sid].name.clone();
         let named = args.iter().filter(|a| a.name.is_some()).count();
         if named != 0 && named != args.len() {
-            return Err(Diag::new("use either all named arguments or none", span));
+            return Err(Diag::new("use either all named arguments or none", span).help("name every field, like User(name: \"Ana\", age: 31), or none, like User(\"Ana\", 31)"));
         }
         if args.len() != fields.len() {
             let list: Vec<_> = fields.iter().map(|(n, _)| n.as_str()).collect();
@@ -2356,14 +2460,26 @@ impl Checker {
                 None => i,
                 Some((n, s)) => match fields.iter().position(|(f, _)| f == n) {
                     Some(fi) => fi,
-                    None => return Err(Diag::new(format!("`{name}` has no field `{n}`"), *s)),
+                    None => {
+                        return Err(Diag::new(format!("`{name}` has no field `{n}`"), *s).help(
+                            format!(
+                                "its fields are: {}",
+                                fields
+                                    .iter()
+                                    .map(|(f, _)| f.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        ))
+                    }
                 },
             };
             if seen[fi] {
                 return Err(Diag::new(
                     format!("field `{}` is given twice", fields[fi].0),
                     a.value.span,
-                ));
+                )
+                .help("give each field one value"));
             }
             seen[fi] = true;
             self.coerce(
@@ -2378,7 +2494,9 @@ impl Checker {
     fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm], need_value: bool) -> R<Type> {
         let st = self.expr(scrut, true)?;
         if st == Type::Opt(Box::new(Type::Never)) {
-            return Err(Diag::new("this value is always none", scrut.span));
+            return Err(Diag::new("this value is always none", scrut.span).help(
+                "`match` on a value that can hold something, like a variable of type `Int?`",
+            ));
         }
         let mut branches = Vec::new();
         for arm in arms {
@@ -2451,7 +2569,8 @@ fn no_named(args: &[Arg]) -> R<()> {
         Some((_, s)) => Err(Diag::new(
             "named arguments are only used when creating a type's value",
             *s,
-        )),
+        )
+        .help("pass the values in order, without names: names are for creating a value of a type, like User(name: \"Ana\")")),
         None => Ok(()),
     }
 }

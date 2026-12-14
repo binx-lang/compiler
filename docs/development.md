@@ -144,6 +144,12 @@ Functions that can block must park the calling process (see `std/net.bx`, `std/t
 
 Only the lexer and parser know how code looks. Everything after the AST is independent of syntax. To change a keyword or a block style, edit `src/lexer.rs` and `src/parser.rs`, then update the examples, the standard library (`std/*.bx`) and these docs. The test suite will show anything missed.
 
+### Test coverage of the compiler
+
+The goal is that every line of the compiler is run by a test. `ci/coverage.sh` builds an instrumented copy (in `target/coverage`, apart from your normal build), runs the whole suite, and writes an lcov file. `ci/coverage-check.py` reports each file's percentage with the lines no test runs, merging the lcov files of several systems: code only macOS or only Linux uses counts as covered when that system's run covers it. CI runs it on both systems for every pull request and fails if the total drops below `ci/coverage-floor`, which only goes up (`--update`) until it reaches 100%.
+
+Most uncovered lines are error paths. The cheapest way to cover one is an example program that makes that mistake, with the expected message in a `# test-error:` or `# test-panic:` line, or a small unit test next to the code.
+
 ## Conventions
 
 - **Error messages are part of the language.** Say what's wrong in plain words, point at the exact span, and add a `.help(...)` with the fix. Anticipate habits from PHP and other languages.

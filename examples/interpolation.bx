@@ -1,0 +1,16 @@
+# Code inside "{...}": single-quoted strings, Maps, strings with their own
+# interpolation, and the escapes \0 and \}.
+
+fn shout(s: String) -> String {
+  s.upper()
+}
+
+fn main() {
+  let city = "Montreal"
+  print("{shout('hello')}, {city}!")
+  print("cities: {({"Montreal": 1, "Laval": 2}).len()}")
+  print("nested: {shout("from {city}")}")
+  print("braces: \{ and \}")
+  let z = "a\0b"
+  print("bytes: {z.len()}")
+}

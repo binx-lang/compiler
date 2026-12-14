@@ -12,8 +12,15 @@ Thank you for helping. The rules are short, and they're the same ones PHP, Rust 
 
 3. **The code is formatted.** `binx fmt examples bench std` for BinX code; `cargo fmt` for the compiler.
 4. **The docs say what changed.** Update the guide in `docs/` that describes the feature, and add a line to `CHANGELOG.md`.
+5. **Coverage never goes down.** CI measures which lines of the compiler the tests run, on macOS and Linux together, and fails if the total drops below `ci/coverage-floor`. In practice: every line you add needs a test that runs it. The goal is 100%, and the floor only goes up. To see your coverage and the lines your tests miss:
 
-GitHub runs the whole suite on macOS and Linux for every pull request (`.github/workflows/test.yml`). A pull request is merged only when it's green.
+   ```sh
+   ci/coverage.sh                                  # writes target/coverage/<os>.lcov
+   ci/coverage-check.py target/coverage/darwin.lcov
+   ci/coverage-check.py --update target/coverage/darwin.lcov   # after adding tests: raise the floor
+   ```
+
+GitHub runs the whole suite and the coverage check on macOS and Linux for every pull request (`.github/workflows/test.yml`). A pull request is merged only when it's green.
 
 ## Where tests go
 

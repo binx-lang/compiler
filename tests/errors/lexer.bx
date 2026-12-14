@@ -1,0 +1,81 @@
+# Mistakes the lexer catches: the characters themselves.
+
+# case: invalid number
+fn main() {
+  let x = 12abc
+}
+
+# case: number is too large for Float
+fn main() {
+  let x = 1e999
+}
+
+# case: unterminated string
+fn main() {
+  print("hello)
+}
+
+# case: unterminated string
+fn main() {
+  print('hello)
+}
+
+# case: unknown escape sequence
+fn main() {
+  print("a\qb")
+}
+
+# case: `{` in a string is never closed
+fn main() {
+  print("total {x")
+}
+
+# case: `{` in a string is never closed
+fn main() {
+  print("a {f('it)}")
+}
+
+# case: `{` in a string is never closed
+fn main() {
+  print("a {g("b {1")}")
+}
+
+# case: empty `{}` in string
+fn main() {
+  print("a {} b")
+}
+
+# case: BinX has no `null`
+fn main() {
+  let x = null
+}
+
+# case: BinX has no `nil`
+fn main() {
+  let x = nil
+}
+
+# case: use `not` for negation
+fn main() {
+  let x = !true
+}
+
+# case: BinX variables have no `$`
+fn main() {
+  let $name = 1
+}
+
+# case: BinX needs no semicolons
+fn main() {
+  let x = 1;
+}
+
+# case: use `and` / `or`
+fn main() {
+  let x = true && false
+}
+
+# case: unexpected character `@`
+fn main() {
+  let x = @1
+}
