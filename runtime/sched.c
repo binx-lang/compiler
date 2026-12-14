@@ -190,8 +190,13 @@ static int backlog(void) {
 
 // ---------------------------------------------------------------- sockets
 //
-// A socket is registered with the shared kqueue once, edge-triggered for
-// reading and writing, the first time a process waits on it.
+// A socket is registered with the shared kqueue, edge-triggered, for each
+// direction the first time a process waits on it: reading on its first read
+// wait, writing only if a write ever has to wait (a full send buffer). A
+// write filter registered up front would fire after nearly every reply: one
+// more kernel event per request for nothing (C servers don't do it either).
+// Adding a filter reports the socket at once if it is already ready, so a
+// late registration loses no wake-up.
 // Waiting needs no system call after that: the process puts itself in its
 // socket's slot and parks (bx_fd_wait). An event takes the waiter out of the
 // slot and wakes it; if nobody is waiting it leaves a `ready` mark instead,
@@ -200,7 +205,7 @@ static int backlog(void) {
 typedef struct {
     BxProc *_Atomic waiter[2]; // 0 = reader, 1 = writer
     _Atomic int ready[2];
-    int kq; // -1 = not registered yet (else gkq)
+    _Atomic int reg; // directions registered with gkq: bit 0 read, bit 1 write
     int drained; // the last read emptied it (only its owner reads this)
     BxProc *owner; // the process that last read or wrote it (closed if that one crashes)
 } FdSlot;
@@ -221,7 +226,7 @@ int64_t bx_fd_register(int64_t fd) {
     atomic_store(&s->waiter[1], NULL);
     atomic_store(&s->ready[0], 0);
     atomic_store(&s->ready[1], 0);
-    s->kq = -1;
+    atomic_store(&s->reg, 0);
     s->drained = 0;
     s->owner = bx_tls_worker ? bx_tls_worker->current : NULL;
     int64_t hi = atomic_load(&fd_hi);
@@ -237,7 +242,7 @@ void bx_fd_forget(int64_t fd) {
         if (atomic_exchange(&fds[fd].waiter[d], NULL)) add_io(-1);
         atomic_store(&fds[fd].ready[d], 0);
     }
-    fds[fd].kq = -1;
+    atomic_store(&fds[fd].reg, 0);
     fds[fd].drained = 0;
     fds[fd].owner = NULL;
 }
@@ -272,12 +277,11 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
         return 1;
     }
     FdSlot *s = &fds[fd];
-    if (s->kq < 0) {
-        s->kq = gkq;
-        struct kevent ev[2];
-        EV_SET(&ev[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
-        EV_SET(&ev[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, NULL);
-        if (kevent(s->kq, ev, 2, NULL, 0, NULL) < 0) bx_fatal("cannot wait for I/O (kevent failed)");
+    int bit = 1 << dir;
+    if (!(atomic_fetch_or(&s->reg, bit) & bit)) {
+        struct kevent ev;
+        EV_SET(&ev, fd, dir ? EVFILT_WRITE : EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        if (kevent(gkq, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot wait for I/O (kevent failed)");
     }
     BxProc *p = bx_current();
     add_io(1);
