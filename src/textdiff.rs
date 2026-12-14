@@ -132,3 +132,52 @@ pub fn render(path: &str, old: &str, new: &str, color: bool) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::render;
+
+    #[test]
+    fn equal_texts_have_no_diff() {
+        assert_eq!(render("a.bx", "x\ny\n", "x\ny\n", false), "");
+    }
+
+    #[test]
+    fn removed_added_and_changed_lines() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let new = "a\nB\nc\nd\ne\nf\ng\nh\ni\n";
+        let d = render("app.bx", old, new, false);
+        assert!(d.starts_with("--- app.bx\n+++ app.bx (after)\n"), "{d}");
+        assert!(d.contains("- b\n+ B\n"), "{d}");
+        assert!(d.contains("+ i\n"), "{d}");
+        // Lines far from any change aren't shown.
+        assert!(!d.contains("  e\n"), "{d}");
+        let only_added = render("app.bx", "a\nz\n", "a\nb\nc\nz\n", false);
+        assert!(only_added.contains("+ b\n+ c\n"), "{only_added}");
+        assert!(
+            !only_added.lines().any(|l| l.starts_with("- ")),
+            "{only_added}"
+        );
+    }
+
+    #[test]
+    fn only_the_final_newline() {
+        let d = render("app.bx", "a\nb", "a\nb\n", false);
+        assert!(d.contains("@@ end of file @@"), "{d}");
+        assert!(d.contains("+ newline at the end of the file"), "{d}");
+    }
+
+    #[test]
+    fn colors_and_huge_files() {
+        let d = render("app.bx", "a\n", "b\n", true);
+        assert!(
+            d.contains("\x1b[31m- a") && d.contains("\x1b[32m+ b"),
+            "{d:?}"
+        );
+        // Too many lines to compare one by one: shown as replaced.
+        let old: String = (0..4100).map(|i| format!("old {i}\n")).collect();
+        let new: String = (0..4100).map(|i| format!("new {i}\n")).collect();
+        let d = render("big.bx", &old, &new, false);
+        assert!(d.contains("- old 0\n") && d.contains("+ new 4099\n"));
+    }
+}

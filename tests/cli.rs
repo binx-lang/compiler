@@ -1,0 +1,165 @@
+//! The command line itself: `binx build`, `binx fmt` and `binx check --fix`
+//! in the cases the other tests don't reach, and the usage and error
+//! messages for wrong arguments.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn binx(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("binx runs")
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn fails_with(o: &Output, code: i32, want: &str) {
+    assert_eq!(o.status.code(), Some(code), "{}", err(o));
+    assert!(err(o).contains(want), "expected {want:?} in:\n{}", err(o));
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-cli-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn usage_errors() {
+    let d = temp("usage");
+    for args in [
+        &[][..],
+        &["nonsense"],
+        &["run"],
+        &["build"],
+        &["build", "a.bx", "b.bx"],
+        &["build", "a.bx", "-o"],
+        &["check"],
+    ] {
+        fails_with(&binx(&d, args), 2, "binx build");
+    }
+    fs::write(d.join("lib.bx"), "fn helper() -> Int {\n  1\n}\n").unwrap();
+    fails_with(
+        &binx(&d, &["build", "lib.bx"]),
+        1,
+        "this program has no `main` function",
+    );
+    fails_with(
+        &binx(&d, &["interp", "lib.bx"]),
+        1,
+        "this program has no `main` function",
+    );
+    fails_with(&binx(&d, &["run", "missing.bx"]), 1, "missing.bx");
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn build_writes_a_program_and_its_assembly() {
+    let d = temp("build");
+    fs::write(
+        d.join("app.bx"),
+        "fn fib(n: Int) -> Int {\n  if n < 2 {\n    return n\n  }\n  fib(n - 1) + fib(n - 2)\n}\n\nfn main() {\n  print(\"Montreal \", fib(20))\n}\n",
+    )
+    .unwrap();
+    let o = binx(
+        &d,
+        &[
+            "build",
+            "app.bx",
+            "-o",
+            "out/app",
+            "--emit-asm",
+            "--unchecked",
+        ],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    let run = Command::new(d.join("out/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "Montreal 6765\n");
+    assert!(
+        fs::read_to_string(d.join("out/app.s"))
+            .unwrap()
+            .contains("_main")
+            || cfg!(target_os = "linux")
+    );
+    // Without -o, the program is named after the file.
+    let o = binx(&d, &["build", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(d.join("app").is_file());
+    let o = binx(&d, &["check", "app.bx"]);
+    assert!(
+        o.status.success() && err(&o).contains("ok: app.bx"),
+        "{}",
+        err(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn fmt_command() {
+    let d = temp("fmt");
+    let messy = "fn main() {\n    let x = 1+2\n  print(x)\n}\n";
+    let tidy = "fn main() {\n  let x = 1 + 2\n  print(x)\n}\n";
+    fs::write(d.join("a.bx"), messy).unwrap();
+    fs::write(d.join("b.bx"), messy).unwrap();
+    // --check shows the diff and changes nothing.
+    let o = binx(&d, &["fmt", "--check", "a.bx", "b.bx"]);
+    fails_with(&o, 1, "2 files not formatted: run `binx fmt` on them");
+    assert!(String::from_utf8_lossy(&o.stdout).contains("-     let x = 1+2\n+   let x = 1 + 2"));
+    assert_eq!(fs::read_to_string(d.join("a.bx")).unwrap(), messy);
+    let o = binx(&d, &["fmt", "--check", "a.bx"]);
+    fails_with(&o, 1, "1 file not formatted: run `binx fmt` on it");
+    // Without --check it rewrites the files.
+    let o = binx(&d, &["fmt", "."]);
+    assert!(
+        o.status.success() && err(&o).contains("formatted: ./a.bx"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(fs::read_to_string(d.join("b.bx")).unwrap(), tidy);
+    // Code that doesn't parse isn't touched.
+    fs::write(d.join("bad.bx"), "fn main() {\n  let = 1\n}\n").unwrap();
+    fails_with(&binx(&d, &["fmt", "bad.bx"]), 1, "expected a name");
+    fails_with(
+        &binx(&d, &["fmt", "nowhere.bx"]),
+        1,
+        "nowhere.bx does not exist",
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn check_fix_outcomes() {
+    let d = temp("fix");
+    // Nothing to fix.
+    fs::write(d.join("clean.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let o = binx(&d, &["check", "--fix", "clean.bx"]);
+    assert!(
+        o.status.success() && err(&o).contains("nothing unused"),
+        "{}",
+        err(&o)
+    );
+    // Without --yes and no one to answer: nothing is written.
+    let src = "fn make() -> Int {\n  print(\"made\")\n  1\n}\n\nfn main() {\n  let x = make()\n  print(2)\n}\n";
+    fs::write(d.join("app.bx"), src).unwrap();
+    fails_with(
+        &binx(&d, &["check", "--fix", "app.bx"]),
+        1,
+        "not applied: run with --yes",
+    );
+    assert_eq!(fs::read_to_string(d.join("app.bx")).unwrap(), src);
+    // A value with a call that must still run is renamed, not deleted.
+    let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(fs::read_to_string(d.join("app.bx"))
+        .unwrap()
+        .contains("let _x = make()"));
+    let _ = fs::remove_dir_all(&d);
+}

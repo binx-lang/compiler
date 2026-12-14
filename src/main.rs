@@ -802,6 +802,11 @@ fn main() {
             let file = file.unwrap_or_else(|| usage());
             let out = out.unwrap_or_else(|| PathBuf::from(file.file_stem().unwrap_or_default()));
             let prog = compile(&file, opts);
+            // `-o build/app` creates `build/` if needed.
+            if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+                fs::create_dir_all(dir)
+                    .unwrap_or_else(|e| fail(format!("cannot create {}: {e}", dir.display())));
+            }
             if emit_asm {
                 let p = out.with_extension("s");
                 fs::write(&p, &prog.asm)
@@ -859,9 +864,8 @@ fn interp_cmd(args: &[String]) {
         }
         exit(1);
     }
-    let Some(prog) = interp::compile(&l.prog, &l.checked, l.sm) else {
-        fail("the program has no `fn main()`")
-    };
+    // The checker has made sure there is a `main`.
+    let prog = interp::compile(&l.prog, &l.checked, l.sm).expect("checked: the program has a main");
     let start = std::time::Instant::now();
     let mut vm = interp::Vm::new(prog, Box::new(move || start.elapsed().as_millis() as i64));
     loop {

@@ -7,6 +7,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Website and tooling
 
 - **Every error says how to fix it:** each build error now has a `help:` line, including "did you mean `total`?" for a misspelled variable or function, the real signature when a call has the wrong number of arguments, and, for a missing `}`, the `{` that was never closed instead of the end of the file. A test fails any error without a help line.
+- **`binx build -o build/app` creates the `build` folder** if it doesn't exist yet.
+- **`binx add` checks the package's code file:** a package without `<name>.bx` is refused when you add it, instead of on your next build.
 - **Unreachable code is an error:** lines after a `return`, `break`, `continue` or `panic` (or after an `if`/`else` that returns in every branch) stop the build, like unused variables, and `binx check --fix` removes them.
 - **Runtime errors show the code:** a panic (overflow, a bad index, division by zero, a failed `assert`, your own `panic`) now prints the line of code with the failing part underlined, and the built-in checks say how to fix it. A bad list index also shows the values: "the index is 2, but the list has 2 items (indexes 0 to 1)". Same output native, with `--unchecked` and in the playground, at no cost while the program runs.
 - **[Error messages](docs/errors.md):** a reference page with every build error, the code that causes it and exactly what BinX prints, generated from the compiler's tests so it never goes out of date.

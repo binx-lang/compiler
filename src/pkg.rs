@@ -635,6 +635,13 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                         "two packages are both named `{n}`: {other} and {k}"
                     ));
                 }
+                // Its code is in <name>.bx: checked here, so `binx add`
+                // refuses a package that has none.
+                if !c.dir.join(format!("{n}.bx")).is_file() {
+                    return Err(format!(
+                        "package {k} has no {n}.bx: its code goes in a file named after the package"
+                    ));
+                }
             }
             let new_lock: BTreeMap<String, Locked> = chosen
                 .iter()
@@ -673,14 +680,6 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         let mut deps = HashMap::new();
         for (alias, s) in &c.manifest.deps {
             deps.insert(alias.clone(), index(&c.dir, s)?);
-        }
-        let entry = c.dir.join(format!("{}.bx", c.manifest.name));
-        if !entry.is_file() {
-            return Err(format!(
-                "package {} has no {}.bx",
-                c.src.key(),
-                c.manifest.name
-            ));
         }
         pkgs.push(Pkg {
             name: c.manifest.name.clone(),

@@ -415,4 +415,25 @@ mod tests {
         assert_eq!(d("1.50").cmp(d("1.5")), std::cmp::Ordering::Equal);
         assert_eq!(d("-2").cmp(d("1")), std::cmp::Ordering::Less);
     }
+
+    #[test]
+    fn division_overflow() {
+        let big = d("99999999999999999999999999999999999999");
+        // The quotient alone has more than 38 digits.
+        assert!(matches!(big.div(d("0.1")), Err(DivError::Overflow)));
+        // More digits are needed to remove a negative scale.
+        assert!(matches!(
+            d("9999999999999999999999999999999999999").div(d("0.01")),
+            Err(DivError::Overflow)
+        ));
+        assert!(matches!(d("1").div(d("0")), Err(DivError::DivZero)));
+        // Adding numbers whose decimals can't be lined up within 38 digits.
+        assert!(d("99999999999999999999999999999999999999")
+            .add(d("0.1"))
+            .is_none());
+        // 1 with 37 decimals fits in 38 digits; with 38 it doesn't.
+        assert!(d("1").round_to(37, 0).is_some());
+        assert!(d("1").round_to(38, 0).is_none());
+        assert!(big.round_to(1, 0).is_none());
+    }
 }

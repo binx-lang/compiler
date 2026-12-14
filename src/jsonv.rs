@@ -301,4 +301,70 @@ mod tests {
         assert!(parse("{\"a\": }").is_err());
         assert!(parse("{\"a\": 1} x").is_err());
     }
+
+    #[test]
+    fn strings_and_escapes() {
+        let v = parse(r#""q\" b\\ s\/ n\n t\t r\r b\b f\f u\u00e9""#).unwrap();
+        assert_eq!(
+            v.str(),
+            Some("q\" b\\ s/ n\n t\t r\r b\u{8} f\u{c} u\u{e9}")
+        );
+        // Written back with escapes, and read back the same.
+        let s = J::Str("q\" b\\ n\n t\t r\r \u{1}".into());
+        assert_eq!(s.pretty(), "\"q\\\" b\\\\ n\\n t\\t r\\r \\u0001\"\n");
+        assert_eq!(parse(&s.pretty()).unwrap(), s);
+        for (bad, why) in [
+            ("\"abc", "unterminated string"),
+            ("\"a\nb\"", "unterminated string"),
+            ("\"\\", "unterminated string"),
+            ("\"\\x\"", "unknown escape"),
+            ("\"\\u12\"", "bad \\u escape"),
+            ("\"\\uzzzz\"", "bad \\u escape"),
+            ("\"\\ud800\"", "unsupported \\u escape"),
+        ] {
+            let e = parse(bad).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn values_and_errors() {
+        let v = parse("[false, true, null, -3, 1.5e2, [], {}]").unwrap();
+        assert_eq!(
+            v,
+            J::Arr(vec![
+                J::Bool(false),
+                J::Bool(true),
+                J::Null,
+                J::Num(-3.0),
+                J::Num(150.0),
+                J::Arr(vec![]),
+                J::Obj(vec![])
+            ])
+        );
+        assert_eq!(J::Num(0.25).pretty(), "0.25\n");
+        assert_eq!(v.get("x"), None);
+        assert_eq!(v.str(), None);
+        assert_eq!(v.obj(), None);
+        let mut not_obj = J::Null;
+        not_obj.set("a", J::Null);
+        assert!(!not_obj.remove("a"));
+        assert_eq!(not_obj, J::Null);
+        let mut o = parse("{\"a\": 1, \"b\": 2}").unwrap();
+        o.set("a", J::Num(3.0));
+        assert!(o.remove("b"));
+        assert!(!o.remove("b"));
+        assert_eq!(o.pretty(), "{\n  \"a\": 3\n}\n");
+        for (bad, why) in [
+            ("{\"a\" 1}", "expected `:`"),
+            ("{\"a\": 1 \"b\"}", "expected `,` or `}`"),
+            ("[1 2]", "expected `,` or `]`"),
+            ("nope", "line 1"),
+        ] {
+            let e = parse(bad).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        let deep = "[".repeat(200) + &"]".repeat(200);
+        assert!(parse(&deep).unwrap_err().contains("nested too deeply"));
+    }
 }

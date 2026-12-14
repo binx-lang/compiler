@@ -190,3 +190,241 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+impl Env {
+    /// Runs binx and returns stdout; fails the test if binx fails.
+    fn ok(&self, args: &[&str]) -> String {
+        let o = self.binx(args);
+        assert!(
+            o.status.success(),
+            "binx {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+    /// Runs binx, which must fail with `want` in its error.
+    fn fails(&self, args: &[&str], want: &str) {
+        let o = self.binx(args);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            !o.status.success() && err.contains(want),
+            "binx {args:?} should fail with {want:?}, got: {err}"
+        );
+    }
+    /// A fresh project folder.
+    fn project(root: &Path, name: &str) -> Env {
+        let app = root.join(name);
+        fs::create_dir_all(&app).unwrap();
+        Env {
+            home: root.join("home"),
+            app,
+        }
+    }
+    fn manifest(&self, text: &str) {
+        fs::write(self.app.join("binx.json"), text).unwrap();
+    }
+}
+
+/// Every way `init`, `add`, `remove`, `update` and a build can refuse a
+/// project or a package, each with a message that says what to do, and the
+/// commands not used above: local-folder dependencies, `@main`, `--as`,
+/// and `update` finding a newer version.
+#[test]
+fn package_commands_and_errors() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-errors-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let lib = |name: &str| -> Vec<(String, String)> {
+        vec![
+            ("binx.json".into(), format!(r#"{{"name": "{name}"}}"#)),
+            (format!("{name}.bx"), "fn one() -> Int {\n  1\n}\n".into()),
+        ]
+    };
+    let make = |name: &str, versions: &[(&str, Vec<(String, String)>)]| -> String {
+        let owned: Vec<(&str, Vec<(&str, &str)>)> = versions
+            .iter()
+            .map(|(t, f)| {
+                (
+                    *t,
+                    f.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect(),
+                )
+            })
+            .collect();
+        let refs: Vec<(&str, &[(&str, &str)])> =
+            owned.iter().map(|(t, f)| (*t, f.as_slice())).collect();
+        repo(&root, name, &refs)
+    };
+    let tax = make("tax", &[("v1.0.0", lib("tax"))]);
+
+    // init: a name from the folder, a given name, and refusals.
+    let a = Env::project(&root, "My-Shop");
+    assert!(a.ok(&["init"]).contains("created binx.json for `my_shop`"));
+    a.fails(&["init"], "binx.json already exists here");
+    let b = Env::project(&root, "9lives");
+    assert!(b.ok(&["init"]).contains("`app_9lives`"));
+    let c = Env::project(&root, "named");
+    c.fails(&["init", "Bad-Name"], "can't be a package name");
+    assert!(c.ok(&["init", "shop"]).contains("`shop`"));
+
+    // Commands outside a project.
+    let none = Env::project(&root, "no-project");
+    none.fails(&["add", &tax], "no binx.json here or in a folder above");
+
+    // add: bad sources and arguments.
+    c.fails(&["add"], "usage: binx add");
+    c.fails(&["add", &tax, "extra"], "unexpected `extra`");
+    c.fails(&["add", &tax, "--as"], "--as needs a name");
+    c.fails(
+        &["add", "git@github.com:acme/money.git"],
+        "write a repository as host/path",
+    );
+    c.fails(&["add", "money"], "isn't a repository");
+    c.fails(&["add", &format!("{tax}@")], "nothing after `@`");
+    c.fails(&["add", "./nowhere"], "folder `./nowhere` not found");
+    c.fails(
+        &["add", &format!("{tax}@1.0.0"), "--as", "Tax"],
+        "can't be imported",
+    );
+    c.fails(
+        &["add", &format!("{tax}@2.0.0")],
+        "has no version 2.0.0 or newer with major version 2 (it has: v1.0.0)",
+    );
+    c.fails(
+        &["add", &format!("{tax}@nope")],
+        "has no branch, tag or commit `nope`",
+    );
+    c.fails(
+        &["add", "file:///nonexistent/repo.git@1.0.0"],
+        "git ls-remote",
+    );
+    let untagged = root.join("src").join("untagged");
+    fs::create_dir_all(&untagged).unwrap();
+    git(&untagged, &["init", "-q", "-b", "main"]);
+    for (f, t) in lib("untagged") {
+        fs::write(untagged.join(f), t).unwrap();
+    }
+    git(&untagged, &["add", "-A"]);
+    git(&untagged, &["commit", "-qm", "first"]);
+    let untagged_url = format!("file://{}", untagged.display());
+    c.fails(&["add", &untagged_url], "has no version tags (like v1.0.0)");
+    // A failed add leaves binx.json as it was.
+    assert!(!fs::read_to_string(c.app.join("binx.json"))
+        .unwrap()
+        .contains("dependencies\": {\""));
+
+    // add: a branch, an alias, and a local folder.
+    assert!(c
+        .ok(&["add", &format!("{untagged_url}@main")])
+        .contains("use it with `import untagged`"));
+    assert!(c
+        .ok(&["add", &format!("{tax}@1.0.0"), "--as", "vat"])
+        .contains("as `vat`"));
+    let local = root.join("money");
+    fs::create_dir_all(&local).unwrap();
+    for (f, t) in lib("money") {
+        fs::write(local.join(f), t).unwrap();
+    }
+    assert!(c.ok(&["add", "../money"]).contains("added ../money"));
+    fs::write(
+        c.app.join("main.bx"),
+        "import untagged\nimport vat\nimport money\n\nfn main() {\n  print(untagged.one() + vat.one() + money.one())\n}\n",
+    )
+    .unwrap();
+    assert_eq!(c.ok(&["run", "main.bx"]), "3\n");
+
+    // remove and update.
+    c.fails(&["remove"], "usage: binx remove");
+    c.fails(&["remove", "nope"], "`nope` isn't a dependency");
+    c.fails(&["update", "nope"], "`nope` isn't a dependency");
+    assert!(c.ok(&["update"]).contains("everything is up to date"));
+    let src = root.join("src").join("tax");
+    fs::write(src.join("tax.bx"), "fn one() -> Int {\n  10\n}\n").unwrap();
+    git(&src, &["commit", "-qam", "v1.1"]);
+    git(&src, &["tag", "v1.1.0"]);
+    let bare = tax.trim_start_matches("file://").to_string();
+    git(&src, &["push", "-q", &bare, "main", "v1.1.0"]);
+    assert!(c.ok(&["update", "vat"]).contains("v1.0.0 -> v1.1.0"));
+    assert_eq!(c.ok(&["run", "main.bx"]), "12\n");
+    assert!(c.ok(&["remove", "money"]).contains("removed `money`"));
+
+    // Broken manifests and locks.
+    let d = Env::project(&root, "broken");
+    fs::write(d.app.join("main.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    for (manifest, want) in [
+        (r#"{"name": "Bad"}"#, "\"name\" must be a lowercase name"),
+        (
+            r#"{"name": "x", "dependencies": []}"#,
+            "\"dependencies\" must be an object",
+        ),
+        (
+            r#"{"name": "x", "dependencies": {"tax": 1}}"#,
+            "dependency `tax` must be a string",
+        ),
+        (
+            r#"{"name": "x", "dependencies": {"Tax": "a/b@1.0.0"}}"#,
+            "`Tax` can't be imported",
+        ),
+        (
+            r#"{"name": "x", "dependencies": {"json": "a/b@1.0.0"}}"#,
+            "`json` is a standard module",
+        ),
+    ] {
+        d.manifest(manifest);
+        d.fails(&["run", "main.bx"], want);
+    }
+    d.manifest(&format!(
+        r#"{{"name": "x", "dependencies": {{"tax": "{tax}@1.0.0"}}}}"#
+    ));
+    fs::write(d.app.join("binx.lock"), r#"{"packages": {"x": {}}}"#).unwrap();
+    d.fails(
+        &["run", "main.bx"],
+        "is incomplete; delete the file and build again",
+    );
+    fs::remove_file(d.app.join("binx.lock")).unwrap();
+
+    // Packages that can't be used.
+    let jsonpkg = make("jsonpkg", &[("v1.0.0", lib("json"))]);
+    let nofile = make(
+        "nofile",
+        &[(
+            "v1.0.0",
+            vec![("binx.json".into(), r#"{"name": "nofile"}"#.into())],
+        )],
+    );
+    let twin = make("twin", &[("v1.0.0", lib("tax"))]);
+    let needy = make(
+        "needy",
+        &[(
+            "v1.0.0",
+            vec![
+                (
+                    "binx.json".into(),
+                    format!(r#"{{"name": "needy", "dependencies": {{"tax": "{tax}"}}}}"#),
+                ),
+                ("needy.bx".into(), "fn one() -> Int {\n  1\n}\n".into()),
+            ],
+        )],
+    );
+    let e = Env::project(&root, "users");
+    e.ok(&["init", "users"]);
+    e.fails(
+        &["add", &format!("{jsonpkg}@1.0.0")],
+        "`json` is a standard module",
+    );
+    e.fails(
+        &["add", &format!("{jsonpkg}@1.0.0"), "--as", "myjson"],
+        "like a standard module",
+    );
+    e.fails(&["add", &format!("{nofile}@1.0.0")], "has no nofile.bx");
+    e.fails(&["add", &format!("{needy}@1.0.0")], "needs a version");
+    e.ok(&["add", &format!("{tax}@1.0.0")]);
+    e.fails(
+        &["add", &format!("{twin}@1.0.0"), "--as", "other"],
+        "two packages are both named `tax`",
+    );
+    e.fails(
+        &["add", &format!("{tax}@main"), "--as", "pinned"],
+        "is needed at two different versions",
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
