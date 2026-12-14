@@ -40,36 +40,35 @@ Docker services on the machine were paused for the run.
 
 | | Total | Spawn 1M | Peak memory |
 |---|---|---|---|
-| **BinX** | **0.94 s** | **0.16 s** | **339 MB** |
-| Rust + tokio | 1.07 s | 0.18 s | 501 MB |
-| Erlang | 2.58 s | 0.88 s | 2.0 GB |
-| Go | 2.92 s | 0.90 s | 2.0 GB |
-| Elixir | 2.96 s | 1.17 s | 2.0 GB |
+| **BinX** | **0.96 s** | 0.18 s | **338 MB** |
+| Rust + tokio | 1.03 s | **0.17 s** | 501 MB |
+| Go | 2.32 s | 0.63 s | 2.4 GB |
+| Erlang | 2.33 s | 0.77 s | 2.4 GB |
+| Elixir | 2.97 s | 1.15 s | 2.2 GB |
 
 **JSON server** (3 rounds; every server answered correctly and none crashed). BinX uses
-its standard `http` module, which parses every header; the C, Rust, Go-raw, Erlang and
+its standard `http` module, which checks every header; the C, Rust, Go-raw, Erlang and
 Elixir servers only read the request path. wrk runs on the same 8 cores, so a server
 that needs less CPU per request leaves more for the load generator.
 
 | | req/s, 100 conns | req/s, 2,000 conns | Memory (100 / 2,000 conns) | CPU per request |
 |---|---|---|---|---|
-| C (kqueue, hand-written) | **172,800** | **145,300** | **1 / 1 MB** | **5.5 µs** |
-| **BinX** | 131,800 | 125,900 | 3 / 5 MB | 11–15 µs |
-| Rust + tokio | 121,300 | 119,600 | 3 / 34 MB | 14–18 µs |
-| Go, raw | 106,300 | 101,700 | 18 / 194 MB | 26–28 µs |
-| Go `net/http` | 95,900 | 90,400 | 19 / 75 MB | 35–38 µs |
-| Erlang | 93,900 | 85,800 | 92 / 152 MB | 41–47 µs |
-| Elixir | 89,900 | 86,300 | 109 / 171 MB | 41–48 µs |
+| C (kqueue, hand-written) | **183,800** | 139,000 | **1 / 1 MB** | **5.2 µs** |
+| **BinX** | 142,400 | **141,100** | 3 / 5 MB | 9–13 µs |
+| Rust + tokio | 119,000 | 115,900 | 3 / 34 MB | 14–17 µs |
+| Go, raw | 104,700 | 100,900 | 19 / 190 MB | 26 µs |
+| Go `net/http` | 98,100 | 88,700 | 19 / 76 MB | 34–36 µs |
+| Erlang | 97,500 | 88,500 | 93 / 152 MB | 38–42 µs |
+| Elixir | 94,300 | 87,100 | 107 / 162 MB | 36–42 µs |
 
-Average latency at 100 connections: C 0.57 ms, BinX 0.72 ms, Rust 0.79 ms, the others
-about 1–1.3 ms. At 2,000 connections: C 13.7 ms, BinX 15.7 ms, Rust 16.5 ms, Go 19–21 ms,
-Erlang and Elixir 23 ms. Go, Erlang and Elixir had some read/write socket errors
-(connection resets) at 2,000 connections; BinX, C and Rust had none.
+Average latency at 100 connections: C 0.53 ms, BinX 0.67 ms, Rust 0.74 ms, the others
+about 1–1.3 ms. At 2,000 connections: BinX 14.1 ms, C 14.7 ms, Rust 17.0 ms, Go 19–21 ms,
+Erlang and Elixir 22 ms. At 2,000 connections Rust, Go-raw, Erlang and Elixir had some
+read/write socket errors (connection resets); BinX, C and Go `net/http` had none.
 
-C is fastest because it does the least: no processes, no scheduler, no memory
-management, one fixed response per path. BinX's gap to it is the price of one
-process per connection (with crash isolation) and a real HTTP parser; it is the
-fastest of the languages that give each connection its own process.
+At 2,000 connections BinX matched C (141k vs 139k req/s; the rounds overlap). At 100
+connections C stays ahead: it does the least work (no processes, no scheduler, no memory
+management, one fixed response per path) and needs about half the CPU per request.
 
 ### Plain computation (`bench/compute`)
 
