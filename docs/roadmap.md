@@ -29,7 +29,10 @@ What's done, what's being worked on, and what's planned. Struck-through items wi
 
 The path to running systems at Erlang's scale (as at WhatsApp or Discord).
 
-15. **Linux** (epoll instead of kqueue, x86-64 and arm64) and **TLS/HTTPS**. Most servers run Linux, so this comes first.
+15. ~~**Linux** on 64-bit ARM (epoll instead of kqueue)~~ ✅ Raspberry Pi, AWS Graviton and other ARM servers. The whole test suite passes on Linux, with and without clang (`compiler/ci/linux/test.sh`).
+    - **Next: Intel and AMD (x86-64).** BinX's code generator writes ARM assembly, so this needs a second back end: the largest remaining piece of platform work, since most cloud servers are x86-64.
+    - **Cross-compiling**: `binx build --target linux-arm64` on a Mac, to build Linux programs without a Linux machine.
+    - **TLS/HTTPS** (separate item, still to come). Until then, a BinX server sits behind a proxy (Caddy, nginx) for HTTPS.
 16. **Supervisors, links and monitors**, as in Erlang/OTP: a process can watch another and learn when it dies, and supervisors restart crashed processes automatically, in trees with restart strategies ("let it crash, and heal"). Builds on the crash isolation that already exists.
 17. **Distribution**: processes on different machines send each other messages as if they were local, with node discovery and failure detection.
 18. **Hot code reloading**: deploy new code to a running server without dropping its connections.
@@ -65,7 +68,7 @@ Devices, sensors and microcontrollers.
     - Your own code may use `unsafe`; a package may only if your `binx.json` allows that package by name. `binx check` lists every `unsafe` block in the program, so you always know where the risky code is.
     - There's no "address of this variable" operator, even in `unsafe`: process stacks move as they grow, so an address of a BinX value would go stale. `mem` works on hardware addresses, and on buffers from `mem.pinned(size)`, which never move (for hardware that reads memory directly, like DMA).
     - The intended use is small driver packages that wrap the raw access in safe functions, so application code never needs `unsafe` at all.
-29. **Linux devices first**: BinX on Linux for ARM (Raspberry Pi, IoT gateways, industrial PCs), with standard-library access to GPIO pins, I2C, SPI and serial ports. This needs no `unsafe` (Linux exposes the hardware safely) and arrives with Linux support (item 15).
+29. **Linux devices first**: BinX on Linux for ARM (Raspberry Pi, IoT gateways, industrial PCs), with standard-library access to GPIO pins, I2C, SPI and serial ports. This needs no `unsafe` (Linux exposes the hardware safely) and builds on Linux support (item 15, done for ARM).
 30. **Microcontrollers without an operating system** (ARM Cortex-M, RISC-V, ESP32), compiled through LLVM: a small runtime with a single-core scheduler driven by hardware timers; hardware interrupts delivered as messages to processes (a button press arrives like any other message); process stack sizes worked out at compile time instead of growing (see item 8); and an optional no-heap mode for the smallest chips. Each sensor or task is its own process, with crash isolation.
 31. **Hardware packages**: safe APIs over the raw registers (`board.led.on()`, `sensor.temperature()`), generated from the chip makers' description files (SVD), so most hardware code is ordinary, safe BinX.
 
@@ -78,4 +81,4 @@ BinX's biggest inspiration is Laravel: its simplicity, and how good it feels to 
 - Templates for HTML (in the spirit of Blade), sessions, authentication, mail, queues and jobs (each job a BinX process), scheduling, events, and a command-line tool in the spirit of Artisan.
 - Every request runs as its own process, so the framework gets crash isolation and BinX's speed and memory use for free.
 
-It needs, first: files, Linux and HTTPS, database drivers, and one-line functions and closures (see [IDEAS.md](../IDEAS.md)).
+It needs, first: files, HTTPS, database drivers, and one-line functions and closures (see [IDEAS.md](../IDEAS.md)).

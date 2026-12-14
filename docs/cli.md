@@ -172,7 +172,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 |---|---|
 | `BINX_LLVM=0` | Compiles everything with BinX's own back end, skipping LLVM for compute functions. For comparing the two back ends, and for compiler work. |
 | `BINX_HOME=path` | Where downloaded packages are kept (in `packages/` inside it). The default is `~/.binx`. |
-| `BINX_CLANG=path` | Compiles the compute functions' LLVM code with this compiler instead of the system's `cc`, for example a newer LLVM from Homebrew (`brew install llvm`, then `BINX_CLANG=/opt/homebrew/opt/llvm/bin/clang`). The runtime and linking still use `cc`. LLVM 23 measured no faster than Apple's clang 17 on BinX's benchmarks, because BinX's own range analysis already supplies what the newer optimizer works out, so this is for experiments. |
+| `BINX_CLANG=path` | Compiles the compute functions' LLVM code with this compiler instead of the system's `cc`, for example a newer LLVM from Homebrew (`brew install llvm`, then `BINX_CLANG=/opt/homebrew/opt/llvm/bin/clang`). The runtime and linking still use `cc`. On macOS, LLVM 23 measured no faster than Apple's clang 17 on BinX's benchmarks, because BinX's own range analysis already supplies what the newer optimizer works out, so there it's for experiments. On Linux, BinX looks for `clang` (or a `cc` that is clang), version 15 or newer; set this for one with a version in its name, like `BINX_CLANG=clang-16`. Without any, BinX compiles everything with its own back end. |
 
 ## Environment variables for compiled programs
 

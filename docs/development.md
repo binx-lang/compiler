@@ -35,7 +35,7 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `src/textdiff.rs` | GitHub-style line diffs for `binx check --fix` and `binx fmt --check`. |
 | `runtime/bx.h` | Shared runtime definitions: heap layouts, `BxWorker`, `BxProc`. |
 | `runtime/runtime.c` | Reference counting, copy-on-write, strings, lists, printing, networking primitives and panics. |
-| `runtime/sched.c` | The process scheduler, channels, stack growth, kqueue I/O, timers, preemption, deadlock detection and crash isolation. Also `main()`. |
+| `runtime/sched.c` | The process scheduler, channels, stack growth, kqueue/epoll I/O, timers, preemption, deadlock detection and crash isolation. Also `main()`. |
 | `runtime/switch.s` | Assembly for switching between processes. |
 | `runtime/http.c`, `runtime/json.c` | Fast C helpers for the `http` and `json` modules. |
 | `std/*.bx` | The standard library, in BinX. |

@@ -87,7 +87,7 @@ panic: deadlock: every process is waiting on a channel, and nothing can wake the
 - **Preemption without counters.** A monitor thread checks the workers every 10 ms. When one process has run for a whole time slice, the monitor lowers that worker's stack limit. The process's next function call or loop turn then fails the stack check it was already doing and yields. A busy loop can't freeze the other processes, and normal code pays nothing extra.
 - **Compute functions on their own stack.** Functions that only compute (numbers, true/false and lists of them) are compiled by LLVM, the optimizer behind C's clang and Rust. LLVM code can't have its stack moved, so a process calling one switches to a large, fixed compute stack: 16 MB of address space, of which only the pages actually used take memory. Those functions check the time slice every 4,096 loop turns and on entry to recursive functions, so they stay preemptible too.
 - **`--no-preempt`.** Turns time slicing off for the whole program: processes switch only when they wait or finish, like Rust's tokio. See [cli.md](cli.md).
-- **I/O with kqueue.** Each worker waits on its own network events and timers, so there's no single shared I/O queue to fight over.
+- **I/O with kqueue (macOS) or epoll (Linux).** Each worker waits on its own network events and timers, so there's no single shared I/O queue to fight over.
 - **Memory without atomics.** A process's values are only ever touched by one thread at a time, so reference counting uses plain, cheap instructions. Channels are the only shared objects.
 
 ## Performance

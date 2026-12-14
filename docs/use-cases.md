@@ -60,7 +60,7 @@ As with DNA, the COBOL-specific parts belong in an importable package. Only `Dec
 - **Finance and trading:** low, predictable latency (no garbage-collector pauses) and safety. Needs `Decimal` first.
 - **Ad tech and real-time bidding:** huge request rates with tight deadlines and small servers.
 - **Game servers:** one process per player or per match, with crash isolation.
-- **IoT gateways and telecom:** many slow connections, low memory, long uptime (Erlang was created for telephone switches). Needs Linux on ARM.
+- **IoT gateways and telecom:** many slow connections, low memory, long uptime (Erlang was created for telephone switches). Linux on ARM is supported.
 - **Hardware and microcontrollers** (planned, roadmap items 27–31): BinX's design suits small devices better than most high-level languages: no garbage collector, so memory use is predictable; tiny processes, so each sensor or task can be its own isolated process; and hardware interrupts could arrive as ordinary messages. Direct memory access to hardware registers would be allowed only inside `unsafe` blocks, mostly in small driver packages that offer safe functions like `led.on()`, so application code stays safe.
 - **Log and event processing, search indexing:** fast text handling across all cores.
 
@@ -72,10 +72,10 @@ A PHP developer can read BinX on day one: `fn`, `if` ... `end`, `"Hello {name}"`
 
 Being honest about the current limits:
 
-- **Platforms.** BinX only produces macOS executables for Apple Silicon so far. Linux (needed for most servers in production) is the most important missing target.
+- **Platforms.** BinX runs on 64-bit ARM: macOS on Apple Silicon and Linux (Raspberry Pi, AWS Graviton and other ARM servers). Intel and AMD processors (x86-64), which most cloud servers use, aren't supported yet.
 - **Missing pieces of the language:** no enums with data, no generics, and no closures (functions can be passed by name).
 - **Missing standard library:** no files, databases, HTTPS/TLS, or calling other programs yet. Today a BinX server would sit behind a proxy for TLS.
-- **No package ecosystem yet:** the package manager is on the roadmap.
+- **No package ecosystem yet:** the package manager works (`binx add`), but there are no community packages yet.
 - **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.
 
 As these fill in, the sweet spot stays the same: services that must be fast, cheap to run, safe with untrusted input, and simple for a team to maintain.

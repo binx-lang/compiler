@@ -2,7 +2,7 @@
 
 What changed in BinX, newest first. BinX hasn't had a numbered release yet: everything so far is part of the first development version, **0.1.0-dev**. Every item links to what it is, in the docs.
 
-## 0.1.0-dev (in development, macOS on Apple Silicon)
+## 0.1.0-dev (in development, macOS and Linux on 64-bit ARM)
 
 ### Website and tooling
 
@@ -40,6 +40,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language and runtime
 
+- **Linux** on 64-bit ARM (Raspberry Pi, AWS Graviton and other ARM servers): the runtime uses epoll where macOS uses kqueue, and the compiler writes ELF assembly. The whole test suite passes on Linux, with clang (compute functions through LLVM) and without it (BinX's own back end). In Docker on a MacBook, the JSON server handled about 390,000 requests per second with 2,000 connections, and a million processes peaked at 353 MB. [Getting started](docs/getting-started.md)
+- **Fixed**: `json.decode` left a missing optional field uninitialized instead of `none`. macOS happened to hand out zeroed memory; on Linux the previous decode's values showed through.
 - **Packages**: `binx init`, `binx add github.com/acme/money@1.2.0`, `binx remove`, `binx update`, with `binx.json` and `binx.lock`, like Composer. Packages come from any git repository (or a local folder), versions are git tags, shared dependencies get the highest minimum version asked for, and the lock pins each package's commit with a SHA-256 checksum, so builds are reproducible and a moved tag or changed cache is caught. Packages can't declare `extern` functions, their own modules can't clash with yours, and their unused code never fails your build. [Packages](docs/packages.md)
 - **`Map[K, V]`**: keys (`Int` or `String`) to values, in insertion order, like PHP arrays with keys. `{"Montreal": 1_762_949}`, `m[k]` gives an optional (`none` when missing), `m[k] = v`, `len`, `has`, `remove`, `keys`, `values`; JSON objects both ways. Keys are hashed with a random seed per run, so a client can't send keys chosen to slow lookups down. Checked against Python's `dict` on 24,000 random operations, with no memory leaks. On the new map benchmark (1 million `Int` keys and 10 million lookups, then 200,000 `String` keys): BinX 0.25 s, Rust 0.39 s, Go 0.49 s, Python 3.40 s; BinX uses the least memory. Rust's default hash (SipHash) is stronger than BinX's but slower; with a faster third-party hasher, Rust would close much of that gap. [Maps](docs/language.md#maps)
 - **Strings inside interpolation**: `"{ages["Ana"] ?? 0}"` now works; before, an interpolated expression couldn't contain a string.
