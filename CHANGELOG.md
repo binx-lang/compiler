@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **Math examples in the playground**: 500 digits of pi, the Mandelbrot set, a year on each planet from Newton's law of gravity, primes below 3 million, the longest Collatz chain, and perfect and amicable numbers. After a run, the playground shows how long the browser's interpreter took next to the time the native build takes (20 to 130 times faster).
+- `BINX_CLANG` chooses the compiler for the LLVM code, for trying newer LLVM versions.
 - **Science examples and page**: DNA basics, k-mer quality control, sequence alignment, an epidemic model, Monte Carlo and the Game of Life, each checked by the test suite, shown with its real output on the website's Science page and runnable in the playground.
 - **`binx fmt` refuses code that doesn't parse**, instead of re-indenting a half-written program.
 - The test suite now also runs every example through the playground's interpreter and checks that it gives the same output as native code.
