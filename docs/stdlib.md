@@ -65,6 +65,15 @@ Each connection runs in its own lightweight process, so a slow client never hold
 
 These chain: `http.text("gone").status(410).with_header("Cache-Control", "no-store")`.
 
+### Testing a handler without a network
+
+`http.respond_to(raw, handler)` gives the full response text your handler produces for one raw request, exactly as the server would send it. Malformed requests get the same error response the server sends. It needs no sockets, so it also works in the browser playground.
+
+```
+let res = http.respond_to("GET /users?page=2 HTTP/1.1\r\nHost: example\r\n\r\n", route)
+print(res)    # HTTP/1.1 200 OK, headers, then the body
+```
+
 ### Built-in protection
 
 The server answers bad input itself, before your handler runs:
