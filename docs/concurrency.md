@@ -64,7 +64,7 @@ Network operations (`conn.read()`, `server.accept()`), `time.sleep` and `ch.rece
 When a process panics (overflow, a bad index, division by zero, a bad string slice, stack overflow), only that process stops, as in Erlang:
 
 ```
-panic: list index out of bounds (at server.bx:42)
+panic: list index out of bounds: the index is 7, but the list has 5 items (indexes 0 to 4) (at server.bx:42)
   --> server.bx:42:21
    |
 42 |   let user = users[id]

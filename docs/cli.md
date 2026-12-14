@@ -76,7 +76,18 @@ error: `total` is declared but never used
 
 A variable counts as used when its value is read. Assigning to it (`total = 5`) doesn't count. Starting a name with `_` marks a value you ignore on purpose.
 
-### `--fix`: remove unused code automatically
+Code that can never run is refused the same way, as in Java, Zig and Swift: lines after a `return`, `break`, `continue` or `panic`, or after an `if`/`else` or `match` that returns in every branch. Such code is usually a mistake, like a line meant to run before the `return`:
+
+```
+error: this code never runs
+ --> app.bx:5:7
+  |
+5 |       print("found {id}")
+  |       ^^^^^^^^^^^^^^^^^^^
+  = help: it comes after the `return` above it: remove it, or move it before (`binx check --fix` removes it)
+```
+
+### `--fix`: remove unused and unreachable code automatically
 
 ```sh
 binx check --fix app.bx         # show what would change, then ask

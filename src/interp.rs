@@ -1102,6 +1102,12 @@ impl Vm {
         }
     }
 
+    fn out_of_bounds(&self, pos: u32, i: i64, len: usize) -> String {
+        let msg = crate::diag::bounds_message(i, len as i64);
+        let at = self.at(pos, &msg);
+        format!("{msg}{at}")
+    }
+
     fn at(&self, pos: u32, msg: &str) -> String {
         self.p.sm.runtime_where(pos as usize, msg)
     }
@@ -1376,11 +1382,8 @@ impl Vm {
                         removed = Rc::make_mut(m).remove(&k);
                     }
                 });
-                if let Err(pos) = r {
-                    return Err(format!(
-                        "list index out of bounds{}",
-                        self.at(pos, "list index out of bounds")
-                    ));
+                if let Err((pos, i, n)) = r {
+                    return Err(self.out_of_bounds(pos, i, n));
                 }
                 self.procs[pid]
                     .as_mut()
@@ -1396,10 +1399,7 @@ impl Vm {
                     unreachable!()
                 };
                 if i < 0 || i as usize >= l.len() {
-                    return Err(format!(
-                        "list index out of bounds{}",
-                        self.at(pos, "list index out of bounds")
-                    ));
+                    return Err(self.out_of_bounds(pos, i, l.len()));
                 }
                 st.push(l[i as usize].clone());
             }
@@ -1411,11 +1411,8 @@ impl Vm {
                     .count();
                 let idx = st.split_off(st.len() - nidx);
                 let root = &mut st[base + slot as usize];
-                if let Err(pos) = write_path(root, &steps, &idx, |t| *t = v) {
-                    return Err(format!(
-                        "list index out of bounds{}",
-                        self.at(pos, "list index out of bounds")
-                    ));
+                if let Err((pos, i, n)) = write_path(root, &steps, &idx, |t| *t = v) {
+                    return Err(self.out_of_bounds(pos, i, n));
                 }
             }
             Op::PushPath(slot, steps) => {
@@ -1431,11 +1428,8 @@ impl Vm {
                         Rc::make_mut(l).push(v);
                     }
                 });
-                if let Err(pos) = r {
-                    return Err(format!(
-                        "list index out of bounds{}",
-                        self.at(pos, "list index out of bounds")
-                    ));
+                if let Err((pos, i, n)) = r {
+                    return Err(self.out_of_bounds(pos, i, n));
                 }
                 self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
             }
@@ -1546,8 +1540,13 @@ impl Vm {
 }
 
 /// Walks `steps` from `root` (copying shared values on the way) and applies `f`.
-/// Err(position) if an index is out of bounds.
-fn write_path(root: &mut V, steps: &[PStep], idx: &[V], f: impl FnOnce(&mut V)) -> Result<(), u32> {
+/// Err((position, index, length)) if an index is out of bounds.
+fn write_path(
+    root: &mut V,
+    steps: &[PStep],
+    idx: &[V],
+    f: impl FnOnce(&mut V),
+) -> Result<(), (u32, i64, usize)> {
     let mut cur = root;
     let mut k = 0;
     for s in steps {
@@ -1563,7 +1562,7 @@ fn write_path(root: &mut V, steps: &[PStep], idx: &[V], f: impl FnOnce(&mut V)) 
                 let V::Int(i) = idx[k] else { unreachable!() };
                 k += 1;
                 if i < 0 || i as usize >= items.len() {
-                    return Err(*pos);
+                    return Err((*pos, i, items.len()));
                 }
                 &mut Rc::make_mut(items)[i as usize]
             }

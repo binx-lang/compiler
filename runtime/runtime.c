@@ -738,6 +738,32 @@ void bx_panic(const BxStr *msg, const BxStr *where) { bx_crash(msg->data, (size_
 
 void bx_panic_msg(const char *msg) { bx_crash(msg, strlen(msg), NULL); }
 
+// A bad list index, with the index and the list's length in the message
+// (the same text as the playground's interpreter, src/diag.rs).
+static int bounds_message(char *buf, size_t cap, int64_t idx, int64_t len) {
+    if (len == 0)
+        return snprintf(buf, cap, "list index out of bounds: the index is %lld, but the list is empty", (long long)idx);
+    if (len == 1)
+        return snprintf(buf, cap, "list index out of bounds: the index is %lld, but the list has 1 item (index 0)",
+                        (long long)idx);
+    return snprintf(buf, cap, "list index out of bounds: the index is %lld, but the list has %lld items (indexes 0 to %lld)",
+                    (long long)idx, (long long)len, (long long)(len - 1));
+}
+
+void bx_panic_bounds(const BxStr *msg, const BxStr *where, int64_t idx, int64_t len) {
+    (void)msg;
+    char buf[160];
+    int n = bounds_message(buf, sizeof buf, idx, len);
+    bx_crash(buf, (size_t)n, where);
+}
+
+void bx_compute_panic_bounds(const char *where, int64_t idx, int64_t len) {
+    char buf[160];
+    int n = bounds_message(buf, sizeof buf, idx, len);
+    BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash(buf, (size_t)n, w);
+}
+
 /* `binx test --coverage`: byte k is set when counted statement k runs
    (src/codegen.rs). With BINX_COVERAGE set, the bytes are written to that
    file when the program exits, however it exits. */

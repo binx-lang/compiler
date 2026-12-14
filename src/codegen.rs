@@ -45,11 +45,12 @@ enum Simple {
     Slot(usize),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Trap {
     Overflow,
     DivZero,
-    Bounds,
+    /// The registers holding the index and the list's length, for the message.
+    Bounds(String, String),
     /// A Decimal result needs more than 38 digits.
     DecOverflow,
 }
@@ -626,7 +627,7 @@ impl<'a> Gen<'a> {
         let msg = match kind {
             Trap::Overflow => "integer overflow",
             Trap::DivZero => "division by zero",
-            Trap::Bounds => "list index out of bounds",
+            Trap::Bounds(..) => "list index out of bounds",
             Trap::DecOverflow => "Decimal overflow",
         };
         let loc = self.sm.runtime_loc(span_start, msg);
@@ -1342,12 +1343,21 @@ impl<'a> Gen<'a> {
             let msg = match kind {
                 Trap::Overflow => "Lmsg_overflow",
                 Trap::DivZero => "Lmsg_divzero",
-                Trap::Bounds => "Lmsg_bounds",
+                Trap::Bounds(..) => "Lmsg_bounds",
                 Trap::DecOverflow => "Lmsg_decoverflow",
             };
+            let _ = writeln!(out, "{label}:");
+            if let Trap::Bounds(idx, len) = kind {
+                // Index in x2 and length in x3 for the message (through x16
+                // and x17, in case they are each other's registers).
+                let _ = writeln!(
+                    out,
+                    "    mov x16, {idx}\n    mov x17, {len}\n    mov x2, x16\n    mov x3, x17"
+                );
+            }
             let _ = writeln!(
                 out,
-                "{label}:\n    adrp x0, {msg}@PAGE\n    add x0, x0, {msg}@PAGEOFF\n    adrp x1, {loc}@PAGE\n    add x1, x1, {loc}@PAGEOFF"
+                "    adrp x0, {msg}@PAGE\n    add x0, x0, {msg}@PAGEOFF\n    adrp x1, {loc}@PAGE\n    add x1, x1, {loc}@PAGEOFF"
             );
             let site = if offs.is_empty() {
                 String::new()
@@ -1356,7 +1366,12 @@ impl<'a> Gen<'a> {
                 self.call_sites.push((l.clone(), offs.clone()));
                 format!("{l}:\n")
             };
-            out.push_str(&ccall_text_at("_bx_panic", &site));
+            let f = if matches!(kind, Trap::Bounds(..)) {
+                "_bx_panic_bounds"
+            } else {
+                "_bx_panic"
+            };
+            out.push_str(&ccall_text_at(f, &site));
         }
         let _ = writeln!(out, "{fn_end}:");
         // Frame table entry: which stack slots of this function's frame hold
@@ -1873,7 +1888,7 @@ impl<'a> Gen<'a> {
                     }
                 };
                 if !self.known_in_bounds_of(place.root, index) {
-                    let t = self.trap(Trap::Bounds, index.span.start);
+                    let t = self.trap(Trap::Bounds(idx.clone(), format!("x{l}")), index.span.start);
                     self.emit(format!("cmp {idx}, x{l}"));
                     self.emit(format!("b.hs {t}"));
                 }
@@ -1933,14 +1948,15 @@ impl<'a> Gen<'a> {
                         "x0".to_string()
                     };
                     if !(k == 0 && self.known_in_bounds_of(place.root, index)) {
-                        let t = self.trap(Trap::Bounds, index.span.start);
-                        match self.len_reg_of(root).filter(|_| k == 0 && pre_unique) {
-                            Some(r) => self.emit(format!("cmp {idx}, x{r}")),
+                        let len = match self.len_reg_of(root).filter(|_| k == 0 && pre_unique) {
+                            Some(r) => format!("x{r}"),
                             None => {
                                 self.emit("ldr x2, [x3, #16]");
-                                self.emit(format!("cmp {idx}, x2"));
+                                "x2".to_string()
                             }
-                        }
+                        };
+                        let t = self.trap(Trap::Bounds(idx.clone(), len.clone()), index.span.start);
+                        self.emit(format!("cmp {idx}, {len}"));
                         self.emit(format!("b.hs {t}"));
                     }
                     self.emit("ldr x3, [x3, #32]");
@@ -2687,7 +2703,7 @@ impl<'a> Gen<'a> {
                     }
                 };
                 if !self.known_in_bounds(base, index) {
-                    let t = self.trap(Trap::Bounds, index.span.start);
+                    let t = self.trap(Trap::Bounds(idx.clone(), format!("x{l}")), index.span.start);
                     self.emit(format!("cmp {idx}, x{l}"));
                     self.emit(format!("b.hs {t}"));
                 }
@@ -2742,14 +2758,15 @@ impl<'a> Gen<'a> {
                     (self.unhold_name(h, "x1"), "x0".to_string())
                 };
                 if !self.known_in_bounds(base, index) {
-                    let t = self.trap(Trap::Bounds, index.span.start);
-                    match self.len_reg_expr(base) {
-                        Some(r) => self.emit(format!("cmp {idx}, x{r}")),
+                    let len = match self.len_reg_expr(base) {
+                        Some(r) => format!("x{r}"),
                         None => {
                             self.emit(format!("ldr x2, [{obj}, #16]"));
-                            self.emit(format!("cmp {idx}, x2"));
+                            "x2".to_string()
                         }
-                    }
+                    };
+                    let t = self.trap(Trap::Bounds(idx.clone(), len.clone()), index.span.start);
+                    self.emit(format!("cmp {idx}, {len}"));
                     self.emit(format!("b.hs {t}"));
                 }
                 self.emit(format!("ldr x2, [{obj}, #32]"));
@@ -2765,7 +2782,7 @@ impl<'a> Gen<'a> {
                 self.expr(index, true);
                 self.emit("ldr x1, [sp]");
                 if self.checks {
-                    let t = self.trap(Trap::Bounds, index.span.start);
+                    let t = self.trap(Trap::Bounds("x0".into(), "x2".into()), index.span.start);
                     self.emit("ldr x2, [x1, #16]");
                     self.emit("cmp x0, x2");
                     self.emit(format!("b.hs {t}"));

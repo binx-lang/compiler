@@ -92,6 +92,19 @@ pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
     s
 }
 
+/// The message for a bad list index, with the values: what the runtime's
+/// `bx_bounds_message` prints too.
+pub fn bounds_message(index: i64, len: i64) -> String {
+    match len {
+        0 => format!("list index out of bounds: the index is {index}, but the list is empty"),
+        1 => format!("list index out of bounds: the index is {index}, but the list has 1 item (index 0)"),
+        _ => format!(
+            "list index out of bounds: the index is {index}, but the list has {len} items (indexes 0 to {})",
+            len - 1
+        ),
+    }
+}
+
 /// All source files of a program, laid out in one offset space so a plain
 /// `Span` identifies both the file and the position.
 pub struct SourceFile {

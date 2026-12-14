@@ -606,7 +606,7 @@ pub struct Unused {
     pub fix: Fix,
 }
 
-/// How `binx check --fix` can remove an unused declaration.
+/// How `binx check --fix` can remove unused or unreachable code.
 pub enum Fix {
     /// Delete these statements (whole lines).
     Delete(Vec<Span>),
@@ -1182,6 +1182,7 @@ impl Checker {
         let want = self.tail_want.take();
         let mut result = Type::Unit;
         let mut diverged = false;
+        let mut reported = false;
         for (i, stmt) in block.iter().enumerate() {
             let last = i + 1 == block.len();
             if let (true, Some(w), StmtKind::Expr(e)) = (last, &want, &stmt.kind) {
@@ -1190,6 +1191,28 @@ impl Checker {
                     result = w.clone();
                     continue;
                 }
+            }
+            if diverged && !reported {
+                // Code after a `return`, `break`, `continue` or `panic` (or an
+                // `if` that returns in every branch) can never run: an error,
+                // like an unused variable, so it can't hide a mistake.
+                reported = true;
+                let ends = match &block[i - 1].kind {
+                    StmtKind::Return(_) => "the `return` above it",
+                    StmtKind::Break => "the `break` above it",
+                    StmtKind::Continue => "the `continue` above it",
+                    StmtKind::Expr(e) if matches!(&e.kind, ExprKind::Call { name, .. } if name == "panic") => {
+                        "the `panic` above it"
+                    }
+                    _ => "the statement above it, which never finishes (every branch returns, breaks or panics)",
+                };
+                self.unused.push(Unused {
+                    module: self.module.clone(),
+                    diag: Diag::new("this code never runs", stmt.span).help(format!(
+                        "it comes after {ends}: remove it, or move it before (`binx check --fix` removes it)"
+                    )),
+                    fix: Fix::Delete(block[i..].iter().map(|s| s.span).collect()),
+                });
             }
             let t = self.stmt(stmt, last && need_value)?;
             if t == Type::Never {

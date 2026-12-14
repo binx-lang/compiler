@@ -25,10 +25,10 @@ BinX is designed so that whole classes of bugs can't happen, or can't go unnotic
 | Sending on a closed channel | `send on a closed channel` | No |
 | Every process stuck forever | `deadlock: ...` | No |
 
-A panic prints what went wrong, the line of code with the failing part underlined, and, for the built-in checks, how to fix it:
+A panic prints what went wrong (with the values involved, for a bad list index), the line of code with the failing part underlined, and, for the built-in checks, how to fix it:
 
 ```
-panic: list index out of bounds (at app.bx:9)
+panic: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at app.bx:9)
  --> app.bx:9:16
   |
 9 |   print(cities[i])

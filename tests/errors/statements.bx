@@ -146,3 +146,41 @@ fn main() {
   let xs: List[Int]? = none
   print(xs.len())
 }
+
+# case: it comes after the `return` above it
+fn first(xs: List[Int]) -> Int {
+  return xs[0]
+  print("done")
+}
+
+fn main() {
+  print(first([1]))
+}
+
+# case: it comes after the `break` above it
+fn main() {
+  for i in 0..3 {
+    break
+    print(i)
+  }
+}
+
+# case: it comes after the `panic` above it
+fn main() {
+  panic("stop")
+  print("after")
+}
+
+# case: which never finishes (every branch returns, breaks or panics)
+fn sign(n: Int) -> Int {
+  if n < 0 {
+    return -1
+  } else {
+    return 1
+  }
+  return 0
+}
+
+fn main() {
+  print(sign(2))
+}

@@ -212,11 +212,11 @@ fn report_unused(l: &Loaded, path: &Path) -> ! {
         .any(|u| !matches!(u.fix, check::Fix::Manual))
     {
         eprintln!(
-            "\n{n} unused declaration{s}: run `binx check --fix {}` to see the fix and apply it",
+            "\n{n} piece{s} of unused or unreachable code: run `binx check --fix {}` to see the fix and apply it",
             path.display()
         );
     } else {
-        eprintln!("\n{n} unused declaration{s} to fix by hand");
+        eprintln!("\n{n} piece{s} of unused or unreachable code to fix by hand");
     }
     exit(1);
 }

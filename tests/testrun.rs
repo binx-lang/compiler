@@ -82,7 +82,7 @@ fn test_uses_a_helper() {
         "money_test.bx\n",
         "  ✓ taxes are rounded to the cent",
         "  ✗ cheaper with taxes\n      the bill is 114.98\n      panic: taxes can't make a bill cheaper (at money_test.bx:10)\n",
-        "  ✗ out of bounds\n      panic: list index out of bounds (at money_test.bx:15)\n",
+        "  ✗ out of bounds\n      panic: list index out of bounds: the index is 5, but the list has 3 items (indexes 0 to 2) (at money_test.bx:15)\n        --> money_test.bx:15:12\n",
         "  ✗ never ends\n      still running after 2 s",
         "  ✓ uses a helper",
         "more/strings_test.bx\n  ✓ join",

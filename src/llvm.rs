@@ -1274,6 +1274,7 @@ pub fn generate(
     out.push_str(
         "declare void @bx_compute_slow()\n\
          declare void @bx_compute_panic(ptr, ptr) noreturn cold nounwind\n\
+         declare void @bx_compute_panic_bounds(ptr, i64, i64) noreturn cold nounwind\n\
          declare i64 @bx_cref_mark() nounwind\n\
          declare ptr @bx_cref_list(i64, i64) nounwind\n\
          declare void @bx_cref_keep(ptr) nounwind\n\
@@ -1858,7 +1859,18 @@ impl Fg<'_> {
             let len = self.list_len(l);
             let bad = self.tmp();
             self.ins(format!("{bad} = icmp uge i64 {i}, {len}"));
-            self.check(&bad, "list index out of bounds", at);
+            // The failure path passes the index and length, for the message.
+            let t = self.label("trap");
+            let loc = self
+                .globals
+                .cstr(&self.sm.runtime_loc(at, "list index out of bounds"));
+            let _ = writeln!(
+                self.traps,
+                "{t}:\n  call void @bx_compute_panic_bounds(ptr {loc}, i64 {i}, i64 {len})\n  unreachable"
+            );
+            let ok = self.label("ok");
+            self.term(format!("br i1 {bad}, label %{t}, label %{ok}, !prof !0"));
+            self.start(&ok);
         }
         let items = self.header(l, 32, "ptr");
         let p = self.tmp();

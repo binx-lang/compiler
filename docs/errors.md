@@ -2803,7 +2803,7 @@ error: `n` is assigned but its value is never used
   |       ^
   = help: remove it, or name it `_n` to keep it on purpose (`binx check --fix` can do this)
 
-1 unused declaration: run `binx check --fix app.bx` to see the fix and apply it
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
 ```
 
 ### `n` is assigned but its value is never used
@@ -2827,7 +2827,7 @@ error: `n` is assigned but its value is never used
   |       ^
   = help: its value calls a function, so this needs your decision: remove it, or rename it `_n` everywhere to keep it on purpose
 
-1 unused declaration to fix by hand
+1 piece of unused or unreachable code to fix by hand
 ```
 
 ### `x` is already declared in this block
@@ -3187,4 +3187,98 @@ error: this value might be none (List[Int]?)
 3 |   print(xs.len())
   |         ^^
   = help: unwrap it first with `match`, or give a default with `??`
+```
+
+### this code never runs
+
+```binx
+fn first(xs: List[Int]) -> Int {
+  return xs[0]
+  print("done")
+}
+
+fn main() {
+  print(first([1]))
+}
+```
+
+```text
+error: this code never runs
+ --> app.bx:3:3
+  |
+3 |   print("done")
+  |   ^^^^^^^^^^^^^
+  = help: it comes after the `return` above it: remove it, or move it before (`binx check --fix` removes it)
+
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### this code never runs
+
+```binx
+fn main() {
+  for i in 0..3 {
+    break
+    print(i)
+  }
+}
+```
+
+```text
+error: this code never runs
+ --> app.bx:4:5
+  |
+4 |     print(i)
+  |     ^^^^^^^^
+  = help: it comes after the `break` above it: remove it, or move it before (`binx check --fix` removes it)
+
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### this code never runs
+
+```binx
+fn main() {
+  panic("stop")
+  print("after")
+}
+```
+
+```text
+error: this code never runs
+ --> app.bx:3:3
+  |
+3 |   print("after")
+  |   ^^^^^^^^^^^^^^
+  = help: it comes after the `panic` above it: remove it, or move it before (`binx check --fix` removes it)
+
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### this code never runs
+
+```binx
+fn sign(n: Int) -> Int {
+  if n < 0 {
+    return -1
+  } else {
+    return 1
+  }
+  return 0
+}
+
+fn main() {
+  print(sign(2))
+}
+```
+
+```text
+error: this code never runs
+ --> app.bx:7:3
+  |
+7 |   return 0
+  |   ^^^^^^^^
+  = help: it comes after the statement above it, which never finishes (every branch returns, breaks or panics): remove it, or move it before (`binx check --fix` removes it)
+
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
 ```

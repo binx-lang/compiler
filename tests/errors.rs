@@ -163,7 +163,7 @@ fn runtime_errors_show_the_code_and_a_fix() {
     let cases = [
         (
             "fn main() {\n  let cities = [\"Montreal\", \"Laval\"]\n  let i = 2\n  print(cities[i])\n}\n",
-            "panic: list index out of bounds (at app.bx:4)\n --> app.bx:4:16\n  |\n4 |   print(cities[i])\n  |                ^\n  = help: a list's indexes go from 0",
+            "panic: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at app.bx:4)\n --> app.bx:4:16\n  |\n4 |   print(cities[i])\n  |                ^\n  = help: a list's indexes go from 0",
             false,
         ),
         (

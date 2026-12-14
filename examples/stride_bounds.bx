@@ -1,4 +1,4 @@
-# test-panic: list index out of bounds (at stride_bounds.bx:12)
+# test-panic: list index out of bounds: the index is 10, but the list has 10 items (indexes 0 to 9) (at stride_bounds.bx:12)
 # A strided index that runs past the end partway through the loop: the
 # passes before it still run, and the program stops at the same line it
 # would without the up-front range check.
