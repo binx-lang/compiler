@@ -65,3 +65,14 @@ Devices, sensors and microcontrollers.
 29. **Linux devices first**: BinX on Linux for ARM (Raspberry Pi, IoT gateways, industrial PCs), with standard-library access to GPIO pins, I2C, SPI and serial ports. This needs no `unsafe` (Linux exposes the hardware safely) and arrives with Linux support (item 15).
 30. **Microcontrollers without an operating system** (ARM Cortex-M, RISC-V, ESP32), compiled through LLVM: a small runtime with a single-core scheduler driven by hardware timers; hardware interrupts delivered as messages to processes (a button press arrives like any other message); process stack sizes worked out at compile time instead of growing (see item 8); and an optional no-heap mode for the smallest chips. Each sensor or task is its own process, with crash isolation.
 31. **Hardware packages**: safe APIs over the raw registers (`board.led.on()`, `sensor.temperature()`), generated from the chip makers' description files (SVD), so most hardware code is ordinary, safe BinX.
+
+## A Laravel-like framework
+
+BinX's biggest inspiration is Laravel: its simplicity, and how good it feels to write. The goal is to bring that joy to BinX with a full web framework, as a package (the language stays small) built on the standard library:
+
+- Routing with expressive route definitions, middleware, controllers and request validation.
+- An ORM in the spirit of Eloquent, with models, relationships, query building and migrations, on the database drivers.
+- Templates for HTML (in the spirit of Blade), sessions, authentication, mail, queues and jobs (each job a BinX process), scheduling, events, and a command-line tool in the spirit of Artisan.
+- Every request runs as its own process, so the framework gets crash isolation and BinX's speed and memory use for free.
+
+It needs, first: the package manager, `Map`, `Decimal`, files, Linux and HTTPS, database drivers, and one-line functions and closures (see [IDEAS.md](../IDEAS.md)).
