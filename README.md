@@ -35,15 +35,15 @@ Measured natively on one M1 Mac, with the same programs in every language. Media
 
 | | BinX | C | Rust | Go | Erlang | Elixir |
 |---|---|---|---|---|---|---|
-| JSON server, requests/s (2,000 connections) | **141,100** | 139,000 | 115,900 | 100,900 | 88,500 | 87,100 |
-| Memory of that server | 3–5 MB | 1 MB | 3–34 MB | 19–190 MB | 93–152 MB | 107–162 MB |
-| 1 million processes alive at once | **0.96 s, 338 MB** | | 1.03 s, 501 MB | 2.32 s, 2.4 GB | 2.33 s, 2.4 GB | 2.97 s, 2.2 GB |
+| JSON server, requests/s (2,000 connections) | 127,700 | **147,400** | 110,100 | 101,900 | 85,200 | 84,500 |
+| Memory of that server | 2–5 MB | **1 MB** | 3–34 MB | 19–200 MB | 89–160 MB | 30–163 MB |
+| 1 million processes alive at once | **0.91 s, 339 MB** | | 1.02 s, 501 MB | 2.53 s, 2.2 GB | 2.46 s, 2.1 GB | 3.00 s, 2.0 GB |
 | Hash map, 1M keys + 10M lookups | **0.24 s** | 0.61 s | 0.46 s | 0.53 s | | |
 | Exact decimals, 5M invoice lines | 0.25 s | | 0.23 s | 1.73 s | | |
 | Matrix multiply 600×600, `--unchecked` | 0.73 s | 0.70 s | 0.72 s | | | |
 | Planet simulation (Float) | **0.65 s** | 0.98 s | 0.76 s | 1.02 s | | |
 
-With 100 connections, hand-written C still serves more requests than BinX (184k against 142k). On floating-point code BinX now leads too, by unrolling short loops the way Rust does for fixed-size arrays. The [roadmap](docs/roadmap.md) tracks what's left.
+Hand-written C (one event loop per core, no safety checks) serves more requests than BinX: 177k against 142k with 100 connections, and 147k against 128k with 2,000. Between runs on the same machine these numbers move by about 10%; BinX's server code itself didn't change between the last two runs. On floating-point code BinX now leads too, by unrolling short loops the way Rust does for fixed-size arrays. The [roadmap](docs/roadmap.md) tracks what's left.
 
 ## Getting started
 
