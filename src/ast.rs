@@ -18,6 +18,10 @@ pub struct Program {
     pub imports: HashMap<String, Vec<String>>,
     /// The same, with where each `import` is written (for warnings).
     pub import_spans: HashMap<String, Vec<(String, Span)>>,
+    /// Imports whose module has another name program-wide: inside package
+    /// `money`, `import util` is module `money$util` (src/pkg.rs). Per
+    /// module: name as written -> module name.
+    pub aliases: HashMap<String, HashMap<String, String>>,
 }
 
 /// One parsed file.

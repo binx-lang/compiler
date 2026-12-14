@@ -3,6 +3,7 @@
 //!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt]
 //!   binx run   [--unchecked] [--no-preempt] <file.bx> [args...]
 //!   binx check <file.bx>
+//!   binx init | add | remove | update          packages (src/pkg.rs)
 
 mod ast;
 mod check;
@@ -13,10 +14,13 @@ mod fmt;
 mod frontend;
 mod interp;
 mod interp_http;
+mod jsonv;
 mod lexer;
 mod llvm;
 mod parser;
+mod pkg;
 mod stdlib;
+mod sha256;
 mod textdiff;
 
 use std::collections::{HashMap, HashSet};
@@ -52,6 +56,14 @@ usage:
                                                               code, and apply it if you agree
   binx fmt [--check] <files or folders...>                    format .bx files (--check: only
                                                               show the changes, exit 1 if any)
+
+packages (binx.json and binx.lock, in your project's folder):
+  binx init [name]                                            start a project: create binx.json
+  binx add <repository>[@version] [--as name]                 add a package, e.g.
+                                                              binx add github.com/acme/money
+  binx remove <name>                                          remove a package
+  binx update [name]                                          newest versions with the same
+                                                              major version
 
 options for build and run:
   --unchecked    leave out integer-overflow and list-bounds checks in your
@@ -174,13 +186,20 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         funcs: Vec::new(),
         imports: HashMap::new(),
         import_spans: HashMap::new(),
+        aliases: HashMap::new(),
     };
+    // Packages from binx.json (src/pkg.rs), if the file is in a project.
+    let project = pkg::project_for(path).unwrap_or_else(|e| fail(e));
+    let no_deps = HashMap::new();
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
-    // (module name, path to show, source, is standard library)
-    let mut queue = vec![(String::new(), path.display().to_string(), root, false)];
+    // Modules of packages: their unused code isn't your build's problem.
+    let mut pkg_modules: HashSet<String> = HashSet::new();
+    // (module name, path to show, source, is standard library, package or
+    // None for your own code)
+    let mut queue = vec![(String::new(), path.display().to_string(), root, false, None::<usize>)];
     let mut next_id = 0;
 
-    while let Some((name, shown, text, is_std)) = queue.pop() {
+    while let Some((name, shown, text, is_std, ctx)) = queue.pop() {
         let base = sm.add(shown, text.clone());
         let toks = lexer::lex(&text, base).unwrap_or_else(|d| report(&sm, d));
         let (module, n) =
@@ -188,32 +207,80 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         next_id = n;
         let mut imports = Vec::new();
         let mut spans = Vec::new();
+        let (deps, here) = match (ctx, &project) {
+            (Some(i), Some(p)) => (&p.pkgs[i].deps, p.pkgs[i].dir.clone()),
+            (None, Some(p)) => (&p.deps, dir.clone()),
+            _ => (&no_deps, dir.clone()),
+        };
         for (imp, span) in module.imports {
             spans.push((imp.clone(), span));
-            if seen.insert(imp.clone()) {
-                if let Some((_, src)) = STD.iter().find(|(n, _)| *n == imp) {
-                    queue.push((
-                        imp.clone(),
-                        format!("<std>/{imp}.bx"),
-                        src.to_string(),
-                        true,
-                    ));
-                } else {
-                    let file = dir.join(format!("{imp}.bx"));
-                    match read_source(&file, edits) {
-                        Ok(src) => {
-                            queue.push((imp.clone(), file.display().to_string(), src, false))
-                        }
-                        Err(_) => report(
-                            &sm,
-                            diag::Diag::new(format!("module `{imp}` not found"), span).help(
-                                format!(
-                                    "standard modules: {}; or create `{imp}.bx` next to this file",
-                                    STD.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
-                                ),
-                            ),
-                        ),
+            // Where `import imp` leads: (module name, file to read, its package).
+            let target = if STD.iter().any(|(n, _)| *n == imp) {
+                None
+            } else if let Some(&j) = deps.get(&imp) {
+                let p = &project.as_ref().expect("deps come from a project").pkgs[j];
+                if here.join(format!("{imp}.bx")).is_file() {
+                    report(
+                        &sm,
+                        diag::Diag::new(format!("`{imp}` is both a package in binx.json and the file {imp}.bx here"), span)
+                            .help(format!("rename {imp}.bx, or import the package under another name: `\"other_name\": ...` in binx.json")),
+                    );
+                }
+                Some((p.name.clone(), p.dir.join(format!("{}.bx", p.name)), Some(j)))
+            } else {
+                let global = match ctx {
+                    Some(i) => {
+                        let pname = &project.as_ref().expect("in a package").pkgs[i].name;
+                        if imp == *pname { pname.clone() } else { format!("{pname}${imp}") }
                     }
+                    None => {
+                        if let Some(p) = project.as_ref().and_then(|p| p.pkgs.iter().find(|p| p.name == imp)) {
+                            report(
+                                &sm,
+                                diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
+                                    .help(format!("rename {imp}.bx, or add the package to binx.json to use it (it is in {})", p.dir.display())),
+                            );
+                        }
+                        imp.clone()
+                    }
+                };
+                Some((global, here.join(format!("{imp}.bx")), ctx))
+            };
+            let global = target.as_ref().map_or(imp.clone(), |t| t.0.clone());
+            if global != imp {
+                prog.aliases.entry(name.clone()).or_default().insert(imp.clone(), global.clone());
+            }
+            if seen.insert(global.clone()) {
+                match target {
+                    None => {
+                        let src = STD.iter().find(|(n, _)| *n == imp).expect("checked above").1;
+                        queue.push((imp.clone(), format!("<std>/{imp}.bx"), src.to_string(), true, None));
+                    }
+                    Some((global, file, owner)) => match read_source(&file, edits) {
+                        Ok(src) => {
+                            if owner.is_some() {
+                                pkg_modules.insert(global.clone());
+                            }
+                            queue.push((global, file.display().to_string(), src, false, owner))
+                        }
+                        Err(_) => {
+                            let pkgs = if deps.is_empty() {
+                                String::new()
+                            } else {
+                                let mut d: Vec<&String> = deps.keys().collect();
+                                d.sort();
+                                format!("; packages: {}", d.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+                            };
+                            report(
+                                &sm,
+                                diag::Diag::new(format!("module `{imp}` not found"), span).help(format!(
+                                    "standard modules: {}{pkgs}; or create `{imp}.bx` next to this file{}",
+                                    STD.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "),
+                                    if ctx.is_none() { ", or add a package with `binx add`" } else { "" }
+                                )),
+                            )
+                        }
+                    },
                 }
             }
             imports.push(imp);
@@ -230,7 +297,7 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
     }
     let mut unused: Vec<check::Unused> = std::mem::take(&mut checked.unused)
         .into_iter()
-        .filter(|u| !STD.iter().any(|(n, _)| *n == u.module))
+        .filter(|u| !STD.iter().any(|(n, _)| *n == u.module) && !pkg_modules.contains(&u.module))
         .collect();
     unused.sort_by_key(|u| u.diag.span.start);
     Loaded { sm, prog, checked, unused }
@@ -524,6 +591,18 @@ fn main() {
             }
         }
         "fmt" => fmt_cmd(&args[1..]),
+        "init" | "add" | "remove" | "update" => {
+            let rest = &args[1..];
+            let r = match args[0].as_str() {
+                "init" => pkg::init(rest),
+                "add" => pkg::add(rest),
+                "remove" => pkg::remove(rest),
+                _ => pkg::update(rest),
+            };
+            if let Err(e) = r {
+                fail(e);
+            }
+        }
         // Runs a program with the playground's interpreter (for testing it
         // against the native compiler); not in the usage text.
         "interp" => interp_cmd(&args[1..]),

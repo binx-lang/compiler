@@ -22,7 +22,7 @@ pub struct Loaded {
 /// is one file.
 pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
     let mut sm = SourceMap::default();
-    let mut prog = Program { types: Vec::new(), funcs: Vec::new(), imports: HashMap::new(), import_spans: HashMap::new() };
+    let mut prog = Program { types: Vec::new(), funcs: Vec::new(), imports: HashMap::new(), import_spans: HashMap::new(), aliases: HashMap::new() };
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];
     let mut next_id = 0;

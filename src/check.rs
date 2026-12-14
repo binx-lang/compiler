@@ -318,6 +318,8 @@ pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
     } else if module.is_empty() && name == "main" {
         "_bx_main".into()
     } else {
+        // A package's own module `money$util` keeps its `$`, which no
+        // name in BinX code can contain, so symbols never collide.
         format!("_bx_{}", qualify(module, name).replace('.', "__"))
     }
 }
@@ -397,6 +399,7 @@ struct Checker {
     fnrefs: Vec<Option<String>>,
     json: Vec<Option<Type>>,
     imports: HashMap<String, Vec<String>>,
+    aliases: HashMap<String, HashMap<String, String>>,
     /// (module, import) pairs that the module actually uses.
     used_imports: std::cell::RefCell<HashSet<(String, String)>>,
     /// Unused variables and imports.
@@ -428,6 +431,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         fnrefs: vec![None; nexprs],
         json: vec![None; nexprs],
         imports: prog.imports.clone(),
+        aliases: prog.aliases.clone(),
         used_imports: Default::default(),
         unused: Vec::new(),
         module: String::new(),
@@ -600,6 +604,15 @@ impl Checker {
         }
     }
 
+    /// The program-wide name of module `m` as the current module imports it,
+    /// if it does (counting the import as used).
+    fn import_target(&self, m: &str) -> Option<String> {
+        if !self.imports_module(m) {
+            return None;
+        }
+        Some(self.aliases.get(&self.module).and_then(|a| a.get(m)).cloned().unwrap_or_else(|| m.to_string()))
+    }
+
     /// Does the current module import `m`? Counts the import as used.
     fn imports_module(&self, m: &str) -> bool {
         let yes = self.imports.get(&self.module).is_some_and(|v| v.iter().any(|x| x == m));
@@ -647,12 +660,12 @@ impl Checker {
                 "Channel" => Err(Diag::new("`Channel` needs a message type", *span).help("e.g. `Channel[String]`")),
                 other => {
                     let key = match other.split_once('.') {
-                        Some((m, _)) => {
-                            if !self.imports_module(m) {
+                        Some((m, t)) => {
+                            let Some(target) = self.import_target(m) else {
                                 return Err(Diag::new(format!("module `{m}` is not imported"), *span)
                                     .help(format!("add `import {m}` at the top of the file")));
-                            }
-                            other.to_string()
+                            };
+                            qualify(&target, t)
                         }
                         None => qualify(&self.module, other),
                     };
@@ -1049,7 +1062,7 @@ impl Checker {
     fn json_decode_call<'e>(&self, e: &'e Expr) -> Option<&'e [Arg]> {
         let ExprKind::Method { recv, name, args, .. } = &e.kind else { return None };
         let ExprKind::Var(m) = &recv.kind else { return None };
-        (m == "json" && name == "decode" && self.lookup(m).is_none() && self.imports_module(m)).then_some(args.as_slice())
+        (name == "decode" && self.lookup(m).is_none() && self.import_target(m).as_deref() == Some("json")).then_some(args.as_slice())
     }
 
     /// `json.decode(text)` where a `want` is known: it reads `want`.
@@ -1406,9 +1419,10 @@ impl Checker {
                 }
                 // `module.function(...)` / `module.Type(...)`
                 if let ExprKind::Var(m) = &recv.kind {
-                    if self.lookup(m).is_none() && self.imports_module(m) {
-                        let key = qualify(m, name);
-                        return self.call_key(e, &key, &key, *name_span, None, args);
+                    if let Some(target) = self.lookup(m).is_none().then(|| self.import_target(m)).flatten() {
+                        let key = qualify(&target, name);
+                        let shown = qualify(m, name);
+                        return self.call_key(e, &key, &shown, *name_span, None, args);
                     }
                 }
                 let rt = self.expr(recv, true)?;
@@ -1558,10 +1572,10 @@ impl Checker {
             ExprKind::Field { base, name, name_span } => {
                 // `module.function` used as a value.
                 if let ExprKind::Var(m) = &base.kind {
-                    if self.lookup(m).is_none() && self.imports_module(m) {
-                        let key = qualify(m, name);
+                    if let Some(target) = self.lookup(m).is_none().then(|| self.import_target(m)).flatten() {
+                        let key = qualify(&target, name);
                         if self.sigs.contains_key(&key) {
-                            return self.fn_value(e, &key, &key);
+                            return self.fn_value(e, &key, &qualify(m, name));
                         }
                         return Err(Diag::new(format!("module `{m}` has no function `{name}`"), *name_span));
                     }
