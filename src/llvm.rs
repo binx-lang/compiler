@@ -537,6 +537,33 @@ fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i6
         .collect()
 }
 
+/// An innermost loop body (no loop inside it) that multiplies whole
+/// numbers, other than by a power of two (a shift): see `for_loop`.
+fn scalar_multiplies(body: &Block) -> bool {
+    fn expr(e: &Expr, found: &std::cell::Cell<(bool, bool)>) {
+        if let ExprKind::Binary(BinOp::Mul, l, r) = &e.kind {
+            let shift = |x: &Expr| matches!(x.kind, ExprKind::Int(v) if v > 0 && (v as u64).is_power_of_two());
+            if !shift(l) && !shift(r) {
+                found.set((true, found.get().1));
+            }
+        }
+        crate::codegen::each_child(e, &mut |x| expr(x, found), &mut |b| block(b, found));
+    }
+    fn block(b: &Block, found: &std::cell::Cell<(bool, bool)>) {
+        for s in b {
+            if matches!(s.kind, StmtKind::While { .. } | StmtKind::For { .. }) {
+                found.set((found.get().0, true));
+            }
+        }
+        crate::codegen::for_each_expr(b, &mut |e| expr(e, found));
+    }
+    // (multiplies, has a loop inside)
+    let found = std::cell::Cell::new((false, false));
+    block(body, &found);
+    let (mul, inner) = found.get();
+    mul && !inner
+}
+
 /// Names a function binds exactly once, with `let` (not `var`) to a
 /// whole-number literal: `let n = 600` makes `matmul(a, b, n)` a call with
 /// a constant, as if it said `matmul(a, b, 600)`.
@@ -830,8 +857,11 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
          !4 = !{!\"Int item\", !1, i64 0}\n\
          !5 = !{!4, !4, i64 0}\n\
          !6 = !{!\"Bool item\", !1, i64 0}\n\
-         !7 = !{!6, !6, i64 0}\n",
+         !7 = !{!6, !6, i64 0}\n\
+         !8 = !{!\"llvm.loop.vectorize.width\", i32 1}\n\
+         !9 = !{!\"llvm.loop.interleave.count\", i32 4}\n",
     );
+    out.push_str(&globals.meta);
     out
 }
 
@@ -839,6 +869,9 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
 struct Globals {
     text: String,
     strings: HashMap<String, String>,
+    /// Per-loop metadata (see `Fg::for_loop`), numbered from 100.
+    meta: String,
+    next_meta: usize,
 }
 
 impl Globals {
@@ -1495,7 +1528,20 @@ impl Fg<'_> {
         // i < end <= Int.MAX: adding 1 can't overflow.
         self.ins(format!("{y} = add nsw i64 {x}, 1"));
         self.ins(format!("store i64 {y}, ptr {i}"));
-        self.br(&head);
+        if !self.terminated && scalar_multiplies(body) {
+            // ARM's vector unit has no 64-bit integer multiply, and LLVM's
+            // cost model often vectorizes such loops anyway, moving every
+            // value out to multiply it, which is slower than plain code.
+            // Ask for what Rust's newer LLVM picks: no vectors, four
+            // passes interleaved (paired loads and stores). Matmul: 0.74 s
+            // -> 0.71 s, tying Rust and C.
+            let m = format!("!{}", 100 + self.globals.next_meta);
+            self.globals.next_meta += 1;
+            let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !8, !9}}");
+            self.term(format!("br label %{head}, !llvm.loop {m}"));
+        } else {
+            self.br(&head);
+        }
         if let Some((outer, after, _)) = chunk_end {
             self.terminated = true;
             let _ = writeln!(self.body, "{after}:");
