@@ -1527,6 +1527,19 @@ impl<'a> Gen<'a> {
                 };
                 let i = self.declare(var, false);
                 self.store_slot_dead(i);
+                // Room for every item the loop pushes, in one allocation.
+                for (list, kind) in pushed_once(self.chk, body) {
+                    if list == var {
+                        continue;
+                    }
+                    let l = self.lookup(&list);
+                    self.slot_op("ldr", "x1", end);
+                    self.slot_op("ldr", "x2", i);
+                    self.emit("sub x1, x1, x2");
+                    self.emit(format!("mov x2, #{kind}"));
+                    self.slot_op("ldr", "x0", l);
+                    self.call("bx_list_reserve");
+                }
                 // `for i in 0..xs.len()`: if the loop never changes i or the
                 // length of xs, every `xs[i]` in it is in bounds.
                 let bound_list = match (&a.kind, &b.kind) {
@@ -3387,6 +3400,46 @@ pub(crate) fn for_each_expr(b: &Block, f: &mut dyn FnMut(&Expr)) {
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
         }
     }
+}
+
+/// List variables a loop body pushes to exactly once per pass, each with a
+/// push that is one of the body's own statements (not inside an `if`), and
+/// not declared inside the body. The loop reserves room for all their items
+/// first (`bx_list_reserve`): one allocation of the right size instead of a
+/// buffer that doubles and moves, which also sits better in the CPU caches.
+/// Each with its item kind (`list_kind`), which an empty list learns there.
+pub(crate) fn pushed_once(chk: &Checked, body: &Block) -> Vec<(String, u8)> {
+    let push_on = |e: &Expr| match &e.kind {
+        ExprKind::Method { recv, .. } if matches!(chk.callees[e.id], Some(Callee::Push)) => {
+            match (&recv.kind, &chk.types[recv.id]) {
+                (ExprKind::Var(n), Type::List(item)) => Some((n.clone(), list_kind(item))),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    fn count(e: &Expr, chk: &Checked, name: &str, n: &std::cell::Cell<usize>) {
+        if let ExprKind::Method { recv, .. } = &e.kind {
+            if matches!(chk.callees[e.id], Some(Callee::Push)) && matches!(&recv.kind, ExprKind::Var(v) if v == name) {
+                n.set(n.get() + 1);
+            }
+        }
+        each_child(e, &mut |x| count(x, chk, name, n), &mut |b| for_each_expr(b, &mut |x| count(x, chk, name, n)));
+    }
+    let mut out: Vec<(String, u8)> = Vec::new();
+    for s in body {
+        let StmtKind::Expr(e) = &s.kind else { continue };
+        let Some((name, kind)) = push_on(e) else { continue };
+        if out.iter().any(|(n, _)| *n == name) || declares(body, &name) {
+            continue;
+        }
+        let n = std::cell::Cell::new(0);
+        for_each_expr(body, &mut |e| count(e, chk, &name, &n));
+        if n.get() == 1 {
+            out.push((name, kind));
+        }
+    }
+    out
 }
 
 /// Does the block declare a variable called `name` anywhere?

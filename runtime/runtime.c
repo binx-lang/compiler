@@ -183,6 +183,23 @@ void *bx_list_new(int64_t kind, int64_t n) {
     return l;
 }
 
+// Makes room for `extra` more items in one allocation, before a loop that
+// will push them one by one: one block of the right size instead of a
+// buffer that doubles (and moves) as it grows, which also lands better in
+// the CPU's caches. Only for a list nothing else holds; otherwise, and when
+// there is room already, it does nothing.
+// `kind` is the item kind, as for bx_list_push: an empty list learns it
+// here, because the pushes that follow may all take the compiled fast path.
+void bx_list_reserve(BxList *l, int64_t extra, int64_t kind) {
+    if (extra <= 0 || l->h.rc != 1) return;
+    int64_t want = l->len + extra;
+    if (want <= l->cap) return;
+    if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
+    l->items = realloc(l->items, bx_item_size(l) * (size_t)want);
+    if (!l->items) bx_fatal("out of memory");
+    l->cap = want;
+}
+
 // Appends `item` (ownership moves into the list). `l` must be unique.
 // `kind` is the item kind: an empty literal `[]` may not know it when
 // created, but every push site does (and an empty list has no items to

@@ -809,6 +809,7 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
          declare void @bx_cref_keep(ptr) nounwind\n\
          declare void @bx_cref_drop(i64, ptr) nounwind\n\
          declare i64 @bx_list_push(ptr, i64, i64) nounwind\n\
+         declare void @bx_list_reserve(ptr, i64, i64) nounwind\n\
          declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n\
          declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)\n\
          declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n\
@@ -1187,6 +1188,16 @@ impl Fg<'_> {
                     let start = self.expr(a);
                     let end = self.expr(b);
                     if !self.terminated {
+                        for (list, kind) in crate::codegen::pushed_once(self.chk, body) {
+                            // One allocation for every item the loop adds.
+                            let lv = self.load_var(&list);
+                            let n = self.tmp();
+                            self.ins(format!("{n} = sub i64 {}, {}", end.0, start.0));
+                            self.ins(format!("call void @bx_list_reserve(ptr {}, i64 {n}, i64 {kind})", lv.0));
+                            if let Some(v) = self.loaded.get(&lv.0).cloned() {
+                                self.shadow_reload(&v, &lv.0);
+                            }
+                        }
                         self.for_loop(var, &start.0, &end.0, None, body);
                     }
                 }
