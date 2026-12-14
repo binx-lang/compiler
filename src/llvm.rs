@@ -49,8 +49,17 @@ const CHUNK: i64 = 4096;
 enum K {
     Int,
     Bool,
-    /// A list of Int (false) or Bool (true).
-    List(bool),
+    /// A Float: a `double` in the code, its bit pattern (i64) across calls.
+    Float,
+    List(Item),
+}
+
+/// What a list holds. Float items are 8 bytes, like Int items.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Item {
+    Int,
+    Bool,
+    Float,
 }
 
 impl K {
@@ -58,8 +67,10 @@ impl K {
         match t {
             Type::Int => Some(K::Int),
             Type::Bool => Some(K::Bool),
-            Type::List(i) if **i == Type::Int => Some(K::List(false)),
-            Type::List(i) if **i == Type::Bool => Some(K::List(true)),
+            Type::Float => Some(K::Float),
+            Type::List(i) if **i == Type::Int => Some(K::List(Item::Int)),
+            Type::List(i) if **i == Type::Bool => Some(K::List(Item::Bool)),
+            Type::List(i) if **i == Type::Float => Some(K::List(Item::Float)),
             _ => None,
         }
     }
@@ -68,16 +79,20 @@ impl K {
         match t {
             TypeExpr::Named(n, _) if n == "Int" => Some(K::Int),
             TypeExpr::Named(n, _) if n == "Bool" => Some(K::Bool),
+            TypeExpr::Named(n, _) if n == "Float" => Some(K::Float),
             TypeExpr::List(i, _) => match K::of_te(i)? {
-                K::Int => Some(K::List(false)),
-                K::Bool => Some(K::List(true)),
+                K::Int => Some(K::List(Item::Int)),
+                K::Bool => Some(K::List(Item::Bool)),
+                K::Float => Some(K::List(Item::Float)),
                 K::List(_) => None,
             },
             _ => None,
         }
     }
 
-    /// The type in LLVM's calling convention (Bools travel as i64 0/1).
+    /// The type in LLVM's calling convention (Bools travel as i64 0/1,
+    /// Floats as their bits: compiled BinX code passes everything in
+    /// general registers).
     fn abi(self) -> &'static str {
         match self {
             K::List(_) => "ptr",
@@ -90,6 +105,7 @@ impl K {
         match self {
             K::Int => "i64",
             K::Bool => "i1",
+            K::Float => "double",
             K::List(_) => "ptr",
         }
     }
@@ -137,7 +153,7 @@ impl Scan<'_> {
     }
 
     fn scalar(&self, e: &Expr) -> bool {
-        matches!(self.kind(e), Some(K::Int | K::Bool))
+        matches!(self.kind(e), Some(K::Int | K::Bool | K::Float))
     }
 
     /// A list variable that can be read: `xs` in `xs[i]`, `xs.len()`.
@@ -197,7 +213,7 @@ impl Scan<'_> {
             StmtKind::Let { name, value, ty, .. } => {
                 let declared = ty.as_ref().and_then(K::of_te).or_else(|| self.kind(value));
                 let v = match declared {
-                    Some(K::Int | K::Bool) => {
+                    Some(K::Int | K::Bool | K::Float) => {
                         if !(self.scalar(value) && self.expr(value)) {
                             return false;
                         }
@@ -279,17 +295,21 @@ impl Scan<'_> {
         if self.chk.wrap[e.id] || self.chk.json[e.id].is_some() || self.chk.fnrefs[e.id].is_some() {
             return false;
         }
-        if !matches!(self.chk.types[e.id], Type::Int | Type::Bool | Type::Unit | Type::Never) {
+        if !matches!(self.chk.types[e.id], Type::Int | Type::Bool | Type::Float | Type::Unit | Type::Never) {
             return false;
         }
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Bool(_) => true,
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) => true,
             ExprKind::Var(n) => self.var(n) == Some(Var::Scalar),
             ExprKind::Unary(_, x) => self.scalar(x) && self.expr(x),
             ExprKind::Binary(_, l, r) => self.scalar(l) && self.scalar(r) && self.expr(l) && self.expr(r),
             ExprKind::Index { base, index } => self.list_var(base) && self.scalar(index) && self.expr(index),
             ExprKind::Method { recv, args, .. } if matches!(self.chk.callees[e.id], Some(Callee::Len)) => {
                 args.is_empty() && self.list_var(recv)
+            }
+            // Number methods LLVM has as instructions: `n.to_float()`, `x.sqrt()`, ...
+            ExprKind::Method { recv, args, .. } if float_op(self.chk, e).is_some() => {
+                self.scalar(recv) && self.expr(recv) && args.iter().all(|a| self.scalar(&a.value) && self.expr(&a.value))
             }
             ExprKind::Call { args, .. } => self.call(e, None, args, false),
             ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args, false),
@@ -643,29 +663,53 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
     out
 }
 
+/// The LLVM operation for a number method call `e`, if it has one:
+/// (name, is an intrinsic `@llvm.NAME.f64`).
+fn float_op(chk: &Checked, e: &Expr) -> Option<(&'static str, bool)> {
+    let m = match chk.callees[e.id] {
+        Some(Callee::IntMethod(i)) => crate::check::INT_METHODS[i].name,
+        Some(Callee::FloatMethod(i)) => crate::check::FLOAT_METHODS[i].name,
+        _ => return None,
+    };
+    Some(match m {
+        "to_float" => ("sitofp", false),
+        "is_nan" => ("isnan", false),
+        "abs" => ("fabs", true),
+        "sqrt" => ("sqrt", true),
+        "floor" => ("floor", true),
+        "ceil" => ("ceil", true),
+        "round" => ("round", true),
+        "trunc" => ("trunc", true),
+        "min" => ("minnum", true),
+        "max" => ("maxnum", true),
+        _ => return None, // to_int (an optional), fixed (a String)
+    })
+}
+
 /// An innermost loop body (no loop inside it) that multiplies whole
 /// numbers, other than by a power of two (a shift): see `for_loop`.
-fn scalar_multiplies(body: &Block) -> bool {
-    fn expr(e: &Expr, found: &std::cell::Cell<(bool, bool)>) {
-        if let ExprKind::Binary(BinOp::Mul, l, r) = &e.kind {
+/// (Float multiplies vectorize well; only 64-bit Int multiplies don't.)
+fn scalar_multiplies(chk: &Checked, body: &Block) -> bool {
+    fn expr(chk: &Checked, e: &Expr, found: &std::cell::Cell<(bool, bool)>) {
+        if let (ExprKind::Binary(BinOp::Mul, l, r), Type::Int) = (&e.kind, &chk.types[e.id]) {
             let shift = |x: &Expr| matches!(x.kind, ExprKind::Int(v) if v > 0 && (v as u64).is_power_of_two());
             if !shift(l) && !shift(r) {
                 found.set((true, found.get().1));
             }
         }
-        crate::codegen::each_child(e, &mut |x| expr(x, found), &mut |b| block(b, found));
+        crate::codegen::each_child(e, &mut |x| expr(chk, x, found), &mut |b| block(chk, b, found));
     }
-    fn block(b: &Block, found: &std::cell::Cell<(bool, bool)>) {
+    fn block(chk: &Checked, b: &Block, found: &std::cell::Cell<(bool, bool)>) {
         for s in b {
             if matches!(s.kind, StmtKind::While { .. } | StmtKind::For { .. }) {
                 found.set((found.get().0, true));
             }
         }
-        crate::codegen::for_each_expr(b, &mut |e| expr(e, found));
+        crate::codegen::for_each_expr(b, &mut |e| expr(chk, e, found));
     }
     // (multiplies, has a loop inside)
     let found = std::cell::Cell::new((false, false));
-    block(body, &found);
+    block(chk, body, &found);
     let (mul, inner) = found.get();
     mul && !inner
 }
@@ -947,7 +991,15 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
          declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n\
          declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)\n\
          declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n\
-         declare i64 @llvm.umin.i64(i64, i64)\n\n",
+         declare i64 @llvm.umin.i64(i64, i64)\n\
+         declare double @llvm.fabs.f64(double)\n\
+         declare double @llvm.sqrt.f64(double)\n\
+         declare double @llvm.floor.f64(double)\n\
+         declare double @llvm.ceil.f64(double)\n\
+         declare double @llvm.round.f64(double)\n\
+         declare double @llvm.trunc.f64(double)\n\
+         declare double @llvm.minnum.f64(double, double)\n\
+         declare double @llvm.maxnum.f64(double, double)\n\n",
     );
     out.push_str(&funcs);
     // x27/x28 reserved (see the top of this file); frame records kept, so
@@ -966,7 +1018,9 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
          !6 = !{!\"Bool item\", !1, i64 0}\n\
          !7 = !{!6, !6, i64 0}\n\
          !8 = !{!\"llvm.loop.vectorize.width\", i32 1}\n\
-         !9 = !{!\"llvm.loop.interleave.count\", i32 4}\n",
+         !9 = !{!\"llvm.loop.interleave.count\", i32 4}\n\
+         !10 = !{!\"Float item\", !1, i64 0}\n\
+         !11 = !{!10, !10, i64 0}\n",
     );
     out.push_str(&globals.meta);
     out
@@ -1120,7 +1174,7 @@ impl Fg<'_> {
     /// Starts keeping header copies for list variable `var` (an alloca)
     /// holding list `ptr`.
     fn shadow_init(&mut self, var: &str, ptr: &str) {
-        let sh = [self.alloca(K::Int), self.alloca(K::Int), self.alloca(K::List(false))];
+        let sh = [self.alloca(K::Int), self.alloca(K::Int), self.alloca(K::List(Item::Int))];
         self.shadows.insert(var.to_string(), sh);
         self.shadow_reload(var, ptr);
     }
@@ -1240,22 +1294,34 @@ impl Fg<'_> {
     }
 
     fn to_abi(&mut self, v: &V, k: K) -> String {
-        if k == K::Bool {
-            let t = self.tmp();
-            self.ins(format!("{t} = zext i1 {} to i64", v.0));
-            t
-        } else {
-            v.0.clone()
+        match k {
+            K::Bool => {
+                let t = self.tmp();
+                self.ins(format!("{t} = zext i1 {} to i64", v.0));
+                t
+            }
+            K::Float => {
+                let t = self.tmp();
+                self.ins(format!("{t} = bitcast double {} to i64", v.0));
+                t
+            }
+            _ => v.0.clone(),
         }
     }
 
     fn from_abi(&mut self, x: &str, k: K) -> V {
-        if k == K::Bool {
-            let t = self.tmp();
-            self.ins(format!("{t} = trunc i64 {x} to i1"));
-            V(t, Some(k))
-        } else {
-            V(x.to_string(), Some(k))
+        match k {
+            K::Bool => {
+                let t = self.tmp();
+                self.ins(format!("{t} = trunc i64 {x} to i1"));
+                V(t, Some(k))
+            }
+            K::Float => {
+                let t = self.tmp();
+                self.ins(format!("{t} = bitcast i64 {x} to double"));
+                V(t, Some(k))
+            }
+            _ => V(x.to_string(), Some(k)),
         }
     }
 
@@ -1386,7 +1452,11 @@ impl Fg<'_> {
     // ------------------------------------------------------------ lists
 
     fn is_bool_list(l: &V) -> bool {
-        l.1 == Some(K::List(true))
+        l.1 == Some(K::List(Item::Bool))
+    }
+
+    fn is_float_list(l: &V) -> bool {
+        l.1 == Some(K::List(Item::Float))
     }
 
     /// A header field of list `l`: from the variable's copies when it was
@@ -1434,6 +1504,10 @@ impl Fg<'_> {
 
     fn load_item(&mut self, l: &V, p: &str) -> V {
         let t = self.tmp();
+        if Self::is_float_list(l) {
+            self.ins(format!("{t} = load double, ptr {p}, !tbaa !11"));
+            return V(t, Some(K::Float));
+        }
         if Self::is_bool_list(l) {
             let b = self.tmp();
             self.ins(format!("{t} = load i8, ptr {p}, !tbaa !7"));
@@ -1446,6 +1520,10 @@ impl Fg<'_> {
     }
 
     fn store_item(&mut self, l: &V, p: &str, v: &V) {
+        if Self::is_float_list(l) {
+            self.ins(format!("store double {}, ptr {p}, !tbaa !11", v.0));
+            return;
+        }
         if Self::is_bool_list(l) {
             let b = self.tmp();
             self.ins(format!("{b} = zext i1 {} to i8", v.0));
@@ -1461,7 +1539,7 @@ impl Fg<'_> {
         if self.terminated {
             return V("null".into(), Some(k));
         }
-        let kind = if k == K::List(true) { 2 } else { 0 };
+        let kind = if k == K::List(Item::Bool) { 2 } else { 0 };
         let l = self.tmp();
         self.ins(format!("{l} = call ptr @bx_cref_list(i64 {kind}, i64 {})", vals.len()));
         let lv = V(l, Some(k));
@@ -1469,7 +1547,7 @@ impl Fg<'_> {
             let items_p = self.header(&lv, 32, "ptr");
             for (i, v) in vals.iter().enumerate() {
                 let p = self.tmp();
-                let ty = if k == K::List(true) { "i8" } else { "i64" };
+                let ty = if k == K::List(Item::Bool) { "i8" } else { "i64" };
                 self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items_p}, i64 {i}"));
                 self.store_item(&lv, &p, v);
             }
@@ -1504,11 +1582,7 @@ impl Fg<'_> {
         self.br(&done);
         self.start(&slow);
         let x = match v.1 {
-            Some(K::Bool) => {
-                let t = self.tmp();
-                self.ins(format!("{t} = zext i1 {} to i64", v.0));
-                t
-            }
+            Some(k @ (K::Bool | K::Float)) => self.to_abi(v, k),
             _ => v.0.clone(),
         };
         let kind = if Self::is_bool_list(l) { 2 } else { 0 };
@@ -1689,7 +1763,13 @@ impl Fg<'_> {
         let i = self.alloca(K::Int);
         self.ins(format!("store i64 {start}, ptr {i}"));
         let item = over.as_ref().map(|l| {
-            let k = if Self::is_bool_list(l) { K::Bool } else { K::Int };
+            let k = if Self::is_bool_list(l) {
+                K::Bool
+            } else if Self::is_float_list(l) {
+                K::Float
+            } else {
+                K::Int
+            };
             (self.alloca(k), k)
         });
         let exit = self.label("fend");
@@ -1758,7 +1838,7 @@ impl Fg<'_> {
         // i < end <= Int.MAX: adding 1 can't overflow.
         self.ins(format!("{y} = add nsw i64 {x}, 1"));
         self.ins(format!("store i64 {y}, ptr {i}"));
-        if !self.terminated && scalar_multiplies(body) {
+        if !self.terminated && scalar_multiplies(self.chk, body) {
             // ARM's vector unit has no 64-bit integer multiply, and LLVM's
             // cost model often vectorizes such loops anyway, moving every
             // value out to multiply it, which is slower than plain code.
@@ -1792,6 +1872,8 @@ impl Fg<'_> {
         }
         match &e.kind {
             ExprKind::Int(v) => V(v.to_string(), Some(K::Int)),
+            // The exact bits, in LLVM's hexadecimal double notation.
+            ExprKind::Float(bits) => V(format!("0x{bits:016X}"), Some(K::Float)),
             ExprKind::Bool(b) => V(b.to_string(), Some(K::Bool)),
             ExprKind::Var(n) => self.load_var(n),
             ExprKind::Unary(UnOp::Not, x) => {
@@ -1802,6 +1884,11 @@ impl Fg<'_> {
             }
             ExprKind::Unary(UnOp::Neg, x) => {
                 let v = self.expr(x);
+                if v.1 == Some(K::Float) {
+                    let t = self.tmp();
+                    self.ins(format!("{t} = fneg double {}", v.0));
+                    return V(t, Some(K::Float));
+                }
                 V(self.arith("sub", "ssub", "0", &v.0, e.span.start), Some(K::Int))
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e),
@@ -1819,6 +1906,31 @@ impl Fg<'_> {
                 let ExprKind::Var(n) = &recv.kind else { unreachable!("checked by Scan") };
                 let l = self.load_var(n);
                 V(self.list_len(&l), Some(K::Int))
+            }
+            ExprKind::Method { recv, args, .. } if float_op(self.chk, e).is_some() => {
+                let (op, intrinsic) = float_op(self.chk, e).unwrap();
+                let x = self.expr(recv);
+                let mut ops = vec![format!("double {}", x.0)];
+                for a in args {
+                    let v = self.expr(&a.value);
+                    ops.push(format!("double {}", v.0));
+                }
+                let t = self.tmp();
+                match op {
+                    "sitofp" => {
+                        self.ins(format!("{t} = sitofp i64 {} to double", x.0));
+                        V(t, Some(K::Float))
+                    }
+                    "isnan" => {
+                        self.ins(format!("{t} = fcmp uno double {}, {}", x.0, x.0));
+                        V(t, Some(K::Bool))
+                    }
+                    _ => {
+                        debug_assert!(intrinsic);
+                        self.ins(format!("{t} = call double @llvm.{op}.f64({})", ops.join(", ")));
+                        V(t, Some(K::Float))
+                    }
+                }
             }
             ExprKind::Call { args, .. } => self.call(e, None, args),
             ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args),
@@ -1870,6 +1982,26 @@ impl Fg<'_> {
         let lv = self.expr(l);
         let rv = self.expr(r);
         let (a, b) = (lv.0.clone(), rv.0.clone());
+        if lv.1 == Some(K::Float) {
+            // IEEE 754, no fast-math flags: the same results, bit for bit,
+            // as the native back end and the interpreter.
+            let t = self.tmp();
+            let (ins, k) = match op {
+                BinOp::Add => ("fadd double", K::Float),
+                BinOp::Sub => ("fsub double", K::Float),
+                BinOp::Mul => ("fmul double", K::Float),
+                BinOp::Div => ("fdiv double", K::Float),
+                BinOp::Eq => ("fcmp oeq double", K::Bool),
+                BinOp::Ne => ("fcmp une double", K::Bool),
+                BinOp::Lt => ("fcmp olt double", K::Bool),
+                BinOp::Le => ("fcmp ole double", K::Bool),
+                BinOp::Gt => ("fcmp ogt double", K::Bool),
+                BinOp::Ge => ("fcmp oge double", K::Bool),
+                _ => unreachable!("checked: no % on Float"),
+            };
+            self.ins(format!("{t} = {ins} {a}, {b}"));
+            return V(t, Some(k));
+        }
         let at = e.span.start;
         let int = |s: String| V(s, Some(K::Int));
         match op {
@@ -1975,7 +2107,7 @@ impl Fg<'_> {
     /// Where an `if` or `match` stores its value, if it has one.
     fn result_slot(&mut self, e: &Expr) -> Option<(String, K)> {
         match self.kind(e) {
-            Some(k @ (K::Int | K::Bool)) => Some((self.alloca(k), k)),
+            Some(k @ (K::Int | K::Bool | K::Float)) => Some((self.alloca(k), k)),
             _ => None,
         }
     }
