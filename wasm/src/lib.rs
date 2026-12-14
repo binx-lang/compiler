@@ -1,0 +1,202 @@
+//! BinX in the browser: the playground's checker, formatter and interpreter.
+//!
+//! These are the compiler's own source files (the `#[path]` modules below),
+//! compiled to WebAssembly, so the playground reports exactly the errors
+//! `binx check` reports and runs programs as `binx run` does. The page talks
+//! to it through a few plain exported functions that exchange UTF-8 JSON
+//! (no generated bindings): see site/public/playground/worker.js.
+
+// Parts of the compiler that only native code generation uses are unused here.
+#![allow(dead_code)]
+
+#[path = "../../src/ast.rs"]
+mod ast;
+#[path = "../../src/check.rs"]
+mod check;
+#[path = "../../src/diag.rs"]
+mod diag;
+#[path = "../../src/fmt.rs"]
+mod fmt;
+#[path = "../../src/frontend.rs"]
+mod frontend;
+#[path = "../../src/interp.rs"]
+mod interp;
+#[path = "../../src/lexer.rs"]
+mod lexer;
+#[path = "../../src/parser.rs"]
+mod parser;
+#[path = "../../src/stdlib.rs"]
+mod stdlib;
+
+use std::cell::RefCell;
+
+use diag::{Diag, SourceMap};
+
+const FILE: &str = "main.bx";
+
+#[link(wasm_import_module = "env")]
+extern "C" {
+    /// The page's clock in ms (`performance.now()`).
+    fn binx_now() -> f64;
+}
+
+thread_local! {
+    static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static VM: RefCell<Option<interp::Vm>> = const { RefCell::new(None) };
+}
+
+#[no_mangle]
+pub extern "C" fn binx_alloc(n: usize) -> *mut u8 {
+    let mut v = Vec::<u8>::with_capacity(n.max(1));
+    let p = v.as_mut_ptr();
+    std::mem::forget(v);
+    p
+}
+
+/// # Safety
+/// `p` and `n` come from `binx_alloc`.
+#[no_mangle]
+pub unsafe extern "C" fn binx_free(p: *mut u8, n: usize) {
+    drop(Vec::from_raw_parts(p, 0, n.max(1)));
+}
+
+/// The length of the last result (its address is what the call returned).
+#[no_mangle]
+pub extern "C" fn binx_result_len() -> usize {
+    RESULT.with(|r| r.borrow().len())
+}
+
+fn result(json: String) -> *const u8 {
+    RESULT.with(|r| {
+        *r.borrow_mut() = json.into_bytes();
+        r.borrow().as_ptr()
+    })
+}
+
+unsafe fn input(p: *const u8, n: usize) -> String {
+    String::from_utf8_lossy(std::slice::from_raw_parts(p, n)).into_owned()
+}
+
+fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// A byte offset in `src` as a UTF-16 position (what the editor counts).
+fn utf16(src: &str, byte: usize) -> usize {
+    let mut b = byte.min(src.len());
+    while !src.is_char_boundary(b) {
+        b -= 1;
+    }
+    src[..b].encode_utf16().count()
+}
+
+/// One diagnostic as JSON. Positions outside the user's file (in the
+/// standard library) are shown at the start of it.
+fn diag_json(sm: &SourceMap, src: &str, d: &Diag, kind: &str) -> String {
+    let in_root = sm.files.first().is_some_and(|f| d.span.start < f.text.len() + 1 && f.path == FILE);
+    let (a, b) = if in_root { (d.span.start, d.span.end.max(d.span.start)) } else { (0, 0) };
+    let (line, col) = diag::line_col(src, a.min(src.len()));
+    format!(
+        "{{\"kind\":{},\"from\":{},\"to\":{},\"line\":{line},\"col\":{col},\"message\":{},\"help\":{},\"rendered\":{}}}",
+        esc(kind),
+        utf16(src, a),
+        utf16(src, b),
+        esc(&d.msg),
+        d.help.as_deref().map(esc).unwrap_or_else(|| "null".into()),
+        esc(&sm.render(d, false)),
+    )
+}
+
+/// Loads and checks `src`: the program, or its diagnostics as JSON.
+fn load(src: &str) -> Result<frontend::Loaded, String> {
+    match frontend::load(FILE, src) {
+        Err((sm, d)) => Err(format!("[{}]", diag_json(&sm, src, &d, "error"))),
+        Ok(l) if !l.unused.is_empty() => {
+            let ds: Vec<String> = l.unused.iter().map(|u| diag_json(&l.sm, src, &u.diag, "unused")).collect();
+            Err(format!("[{}]", ds.join(",")))
+        }
+        Ok(l) => Ok(l),
+    }
+}
+
+/// `{"diagnostics": [...]}`: empty when the program is fine.
+#[no_mangle]
+pub unsafe extern "C" fn binx_check(p: *const u8, n: usize) -> *const u8 {
+    let src = input(p, n);
+    let ds = match load(&src) {
+        Ok(_) => "[]".to_string(),
+        Err(ds) => ds,
+    };
+    result(format!("{{\"diagnostics\":{ds}}}"))
+}
+
+/// `{"ok": true, "text": ...}`, or `{"ok": false, "diagnostics": [...]}`.
+#[no_mangle]
+pub unsafe extern "C" fn binx_format(p: *const u8, n: usize) -> *const u8 {
+    let src = input(p, n);
+    result(match fmt::format(&src) {
+        Ok(text) => format!("{{\"ok\":true,\"text\":{}}}", esc(&text)),
+        Err(d) => {
+            let mut sm = SourceMap::default();
+            sm.add(FILE.into(), src.clone());
+            format!("{{\"ok\":false,\"diagnostics\":[{}]}}", diag_json(&sm, &src, &d, "error"))
+        }
+    })
+}
+
+/// Checks and starts a program: `{"ok": true}` or `{"ok": false, "diagnostics": [...]}`.
+#[no_mangle]
+pub unsafe extern "C" fn binx_run_start(p: *const u8, n: usize) -> *const u8 {
+    let src = input(p, n);
+    VM.with(|v| *v.borrow_mut() = None);
+    let l = match load(&src) {
+        Ok(l) => l,
+        Err(ds) => return result(format!("{{\"ok\":false,\"diagnostics\":{ds}}}")),
+    };
+    let Some(prog) = interp::compile(&l.prog, &l.checked, l.sm) else {
+        let mut sm = SourceMap::default();
+        sm.add(FILE.into(), src.clone());
+        let d = Diag::new("the program has no `fn main()`", diag::Span::new(0, 0))
+            .help("a program starts in `fn main()` ... `end`");
+        return result(format!("{{\"ok\":false,\"diagnostics\":[{}]}}", diag_json(&sm, &src, &d, "error")));
+    };
+    let vm = interp::Vm::new(prog, Box::new(|| unsafe { binx_now() } as i64));
+    VM.with(|v| *v.borrow_mut() = Some(vm));
+    result("{\"ok\":true}".into())
+}
+
+/// Runs about `budget` instructions: `{"state": "running" | "idle" | "done",
+/// "wait": ms, "code": exit code, "out": stdout, "err": stderr}`.
+#[no_mangle]
+pub extern "C" fn binx_run_step(budget: u32) -> *const u8 {
+    let json = VM.with(|v| {
+        let mut v = v.borrow_mut();
+        let Some(vm) = v.as_mut() else {
+            return "{\"state\":\"done\",\"wait\":0,\"code\":0,\"out\":\"\",\"err\":\"\"}".to_string();
+        };
+        let st = vm.run(budget as u64);
+        let out = std::mem::take(&mut vm.out);
+        let err = std::mem::take(&mut vm.err);
+        let (state, wait, code) = match st {
+            interp::Status::Running => ("running", 0, 0),
+            interp::Status::Idle(ms) => ("idle", ms, 0),
+            interp::Status::Done(c) => ("done", 0, c),
+        };
+        format!("{{\"state\":\"{state}\",\"wait\":{wait},\"code\":{code},\"out\":{},\"err\":{}}}", esc(&out), esc(&err))
+    });
+    result(json)
+}

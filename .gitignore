@@ -3,3 +3,4 @@
 # compiler output (runtime/*.s is source)
 *.s
 !runtime/*.s
+/wasm/target

@@ -1,0 +1,20 @@
+[package]
+name = "binx-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "BinX's checker, formatter and interpreter for the browser (the website's playground)"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+# Its own workspace: built only for wasm32-unknown-unknown (see build.sh).
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = true
