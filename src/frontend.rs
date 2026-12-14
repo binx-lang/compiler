@@ -1,0 +1,71 @@
+//! Loading and checking a single-file program from memory (no file system):
+//! used by the playground (WebAssembly) and by `binx interp`.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::Program;
+use crate::check::{self, Checked, Unused};
+use crate::diag::{Diag, SourceMap};
+use crate::stdlib::STD;
+use crate::{lexer, parser};
+
+pub struct Loaded {
+    pub sm: SourceMap,
+    pub prog: Program,
+    pub checked: Checked,
+    /// Unused variables and imports in the root file, in source order.
+    pub unused: Vec<Unused>,
+}
+
+/// Loads `src` (shown as `name`) and the standard modules it imports, and
+/// type-checks the program. Other imports are an error: a playground program
+/// is one file.
+pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
+    let mut sm = SourceMap::default();
+    let mut prog = Program { types: Vec::new(), funcs: Vec::new(), imports: HashMap::new(), import_spans: HashMap::new() };
+    let mut seen: HashSet<String> = HashSet::from([String::new()]);
+    let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];
+    let mut next_id = 0;
+    while let Some((module, shown, text, is_std)) = queue.pop() {
+        let base = sm.add(shown, text.clone());
+        let toks = match lexer::lex(&text, base) {
+            Ok(t) => t,
+            Err(d) => return Err((sm, d)),
+        };
+        let (m, n) = match parser::parse(toks, next_id, &module, is_std) {
+            Ok(r) => r,
+            Err(d) => return Err((sm, d)),
+        };
+        next_id = n;
+        let mut imports = Vec::new();
+        let mut spans = Vec::new();
+        for (imp, span) in m.imports {
+            spans.push((imp.clone(), span));
+            if seen.insert(imp.clone()) {
+                match STD.iter().find(|(n, _)| *n == imp) {
+                    Some((_, s)) => queue.push((imp.clone(), format!("<std>/{imp}.bx"), s.to_string(), true)),
+                    None => {
+                        let d = Diag::new(format!("module `{imp}` not found"), span).help(format!(
+                            "standard modules: {}; a playground program is a single file",
+                            STD.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+                        ));
+                        return Err((sm, d));
+                    }
+                }
+            }
+            imports.push(imp);
+        }
+        prog.imports.insert(module.clone(), imports);
+        prog.import_spans.insert(module, spans);
+        prog.types.extend(m.types);
+        prog.funcs.extend(m.funcs);
+    }
+    let mut checked = match check::check(&prog, next_id) {
+        Ok(c) => c,
+        Err(d) => return Err((sm, d)),
+    };
+    let mut unused: Vec<Unused> =
+        std::mem::take(&mut checked.unused).into_iter().filter(|u| !STD.iter().any(|(n, _)| *n == u.module)).collect();
+    unused.sort_by_key(|u| u.diag.span.start);
+    Ok(Loaded { sm, prog, checked, unused })
+}

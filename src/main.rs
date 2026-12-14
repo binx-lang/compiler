@@ -9,9 +9,12 @@ mod check;
 mod codegen;
 mod diag;
 mod fmt;
+mod frontend;
+mod interp;
 mod lexer;
 mod llvm;
 mod parser;
+mod stdlib;
 mod textdiff;
 
 use std::collections::{HashMap, HashSet};
@@ -65,12 +68,7 @@ fn fail(msg: impl AsRef<str>) -> ! {
 }
 
 /// Standard-library modules, built into the compiler.
-const STD: &[(&str, &str)] = &[
-    ("net", include_str!("../std/net.bx")),
-    ("time", include_str!("../std/time.bx")),
-    ("json", include_str!("../std/json.bx")),
-    ("http", include_str!("../std/http.bx")),
-];
+use stdlib::STD;
 
 fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
     eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));
@@ -493,6 +491,9 @@ fn main() {
             }
         }
         "fmt" => fmt_cmd(&args[1..]),
+        // Runs a program with the playground's interpreter (for testing it
+        // against the native compiler); not in the usage text.
+        "interp" => interp_cmd(&args[1..]),
         "build" => {
             let mut file = None;
             let mut out = None;
@@ -544,5 +545,40 @@ fn main() {
             exit(status.code().unwrap_or(1));
         }
         _ => usage(),
+    }
+}
+
+/// `binx interp file.bx`: runs a single-file program with the interpreter
+/// the playground uses, with the same output and exit codes as native.
+fn interp_cmd(args: &[String]) {
+    let Some(path) = args.first() else { usage() };
+    let src = fs::read_to_string(path).unwrap_or_else(|e| fail(format!("cannot read {path}: {e}")));
+    let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string();
+    let l = match frontend::load(&name, &src) {
+        Ok(l) => l,
+        Err((sm, d)) => report(&sm, d),
+    };
+    if !l.unused.is_empty() {
+        for u in &l.unused {
+            eprint!("{}", l.sm.render(&u.diag, false));
+        }
+        exit(1);
+    }
+    let Some(prog) = interp::compile(&l.prog, &l.checked, l.sm) else { fail("the program has no `fn main()`") };
+    let start = std::time::Instant::now();
+    let mut vm = interp::Vm::new(prog, Box::new(move || start.elapsed().as_millis() as i64));
+    loop {
+        let st = vm.run(1_000_000);
+        print!("{}", std::mem::take(&mut vm.out));
+        eprint!("{}", std::mem::take(&mut vm.err));
+        match st {
+            interp::Status::Running => {}
+            interp::Status::Idle(ms) => std::thread::sleep(std::time::Duration::from_millis(ms as u64)),
+            interp::Status::Done(code) => {
+                use std::io::Write;
+                std::io::stdout().flush().ok();
+                exit(code)
+            }
+        }
     }
 }

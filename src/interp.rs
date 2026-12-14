@@ -1,0 +1,1695 @@
+//! An interpreter for checked BinX programs: the playground runs programs
+//! with it in the browser (WebAssembly), where native code can't run.
+//!
+//! The checked AST is compiled to a small stack bytecode, run by a VM with
+//! explicit frames, so a process can stop at any instruction and resume
+//! later. That gives the same model as the native runtime: lightweight
+//! processes, channels, time slicing (a process that runs for a whole slice
+//! yields), crash isolation and deadlock detection. It must behave exactly
+//! like the native compiler; `binx interp` runs the examples through it.
+//!
+//! Values: Int, Bool, String, lists and your own types are immutable values
+//! shared by reference count and copied when written (`Rc::make_mut`), as
+//! the native runtime does. `some(x)` is `x` itself and `none` is `V::None`
+//! (an optional never holds an optional). The standard library's C parts
+//! (`extern fn`) don't exist here: `time` is provided by the VM, and
+//! `net`, which needs sockets, stops the program with a clear message.
+
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::check::{self, Callee, Checked, Type, STR_METHODS};
+use crate::diag::SourceMap;
+
+#[derive(Clone, Debug)]
+pub enum V {
+    Unit,
+    None,
+    Int(i64),
+    Bool(bool),
+    Str(Rc<str>),
+    List(Rc<Vec<V>>),
+    Struct(Rc<Vec<V>>),
+    Chan(usize),
+    Func(u32),
+}
+
+#[derive(Clone, Copy)]
+enum PStep {
+    Field(u32),
+    /// The index is on the stack; `u32` is the source position for errors.
+    Index(u32),
+}
+
+#[derive(Clone)]
+enum Op {
+    Push(V),
+    Load(u32),
+    Store(u32),
+    Pop,
+    Bin(BinOp, u32),
+    Neg(u32),
+    Not,
+    Jmp(u32),
+    /// Pops a Bool; jumps if false.
+    Jz(u32),
+    /// `and`: if the top is false, jump keeping it; else pop it.
+    JzKeep(u32),
+    /// `or`: if the top is true, jump keeping it; else pop it.
+    JnzKeep(u32),
+    /// `??`: if the top is a value, jump keeping it; else pop it.
+    JSome(u32),
+    IsNone,
+    Call(u32, u32),
+    CallInd(u32),
+    Ret,
+    Print(u32),
+    Interp(u32),
+    Len,
+    StrM(u8),
+    MkList(u32),
+    MkStruct(Rc<[u32]>),
+    Field(u32),
+    Index(u32),
+    StorePath(u32, Rc<[PStep]>),
+    PushPath(u32, Rc<[PStep]>),
+    IncLocal(u32),
+    ChanNew,
+    Send,
+    Recv,
+    Close,
+    Spawn(u32, u32),
+    SpawnInd(u32),
+    JsonEnc(Rc<Type>),
+    JsonDec(Rc<Type>),
+}
+
+enum Native {
+    Sleep,
+    NowMs,
+    /// An `extern fn` of this module: not available here.
+    Unavailable(String),
+}
+
+struct FnCode {
+    name: String,
+    nlocals: u32,
+    code: Vec<Op>,
+    native: Option<Native>,
+}
+
+// ---------------------------------------------------------------- compiler
+
+struct Loop {
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+}
+
+struct Comp<'a> {
+    chk: &'a Checked,
+    syms: &'a HashMap<String, u32>,
+    code: Vec<Op>,
+    scopes: Vec<HashMap<String, u32>>,
+    nlocals: u32,
+    loops: Vec<Loop>,
+}
+
+impl<'a> Comp<'a> {
+    fn emit(&mut self, op: Op) -> usize {
+        self.code.push(op);
+        self.code.len() - 1
+    }
+    fn here(&self) -> u32 {
+        self.code.len() as u32
+    }
+    fn patch(&mut self, at: usize) {
+        let t = self.here();
+        match &mut self.code[at] {
+            Op::Jmp(x) | Op::Jz(x) | Op::JzKeep(x) | Op::JnzKeep(x) | Op::JSome(x) => *x = t,
+            _ => unreachable!(),
+        }
+    }
+    fn new_local(&mut self, name: &str) -> u32 {
+        let s = self.nlocals;
+        self.nlocals += 1;
+        self.scopes.last_mut().unwrap().insert(name.to_string(), s);
+        s
+    }
+    fn hidden(&mut self) -> u32 {
+        self.nlocals += 1;
+        self.nlocals - 1
+    }
+    fn slot(&self, name: &str) -> u32 {
+        for s in self.scopes.iter().rev() {
+            if let Some(&x) = s.get(name) {
+                return x;
+            }
+        }
+        panic!("interp: unknown variable `{name}` (the checker accepted it)")
+    }
+    fn ty(&self, e: &Expr) -> &Type {
+        &self.chk.types[e.id]
+    }
+    fn func(&self, sym: &str) -> u32 {
+        self.syms[sym]
+    }
+
+    /// A block; pushes its value (the last expression's, else Unit).
+    fn block(&mut self, b: &Block) {
+        self.scopes.push(HashMap::new());
+        let mut pushed = false;
+        for (i, s) in b.iter().enumerate() {
+            let last = i + 1 == b.len();
+            match &s.kind {
+                StmtKind::Expr(e) if last => {
+                    self.expr(e);
+                    pushed = true;
+                }
+                _ => self.stmt(s),
+            }
+        }
+        if !pushed {
+            self.emit(Op::Push(V::Unit));
+        }
+        self.scopes.pop();
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Let { name, value, .. } => {
+                self.expr(value);
+                let slot = self.new_local(name);
+                self.emit(Op::Store(slot));
+            }
+            StmtKind::Assign { target, value } => {
+                let p = as_place(target).expect("checked: assignment target is a place");
+                let root = self.slot(p.root);
+                if p.steps.is_empty() {
+                    self.expr(value);
+                    self.emit(Op::Store(root));
+                } else {
+                    let steps = self.place_steps(&p);
+                    self.expr(value);
+                    self.emit(Op::StorePath(root, steps));
+                }
+            }
+            StmtKind::While { cond, body } => {
+                let top = self.here();
+                self.expr(cond);
+                let jz = self.emit(Op::Jz(0));
+                self.loops.push(Loop { breaks: vec![], continues: vec![] });
+                self.block(body);
+                self.emit(Op::Pop);
+                let l = self.loops.pop().unwrap();
+                for c in l.continues {
+                    self.code[c] = Op::Jmp(top);
+                }
+                self.emit(Op::Jmp(top));
+                self.patch(jz);
+                for b in l.breaks {
+                    self.patch(b);
+                }
+            }
+            StmtKind::For { var, iter: ForIter::List(e), body, .. } if matches!(self.ty(e), Type::Chan(_)) => {
+                // `for x in channel`: receive until it is closed and empty.
+                let ch = self.hidden();
+                let tmp = self.hidden();
+                self.expr(e);
+                self.emit(Op::Store(ch));
+                let top = self.here();
+                self.emit(Op::Load(ch));
+                self.emit(Op::Recv);
+                self.emit(Op::Store(tmp));
+                self.emit(Op::Load(tmp));
+                self.emit(Op::IsNone);
+                self.emit(Op::Not);
+                let jz = self.emit(Op::Jz(0));
+                self.scopes.push(HashMap::new());
+                let v = self.new_local(var);
+                self.emit(Op::Load(tmp));
+                self.emit(Op::Store(v));
+                self.loops.push(Loop { breaks: vec![], continues: vec![] });
+                self.block(body);
+                self.emit(Op::Pop);
+                self.scopes.pop();
+                let l = self.loops.pop().unwrap();
+                for c in l.continues {
+                    self.code[c] = Op::Jmp(top);
+                }
+                self.emit(Op::Jmp(top));
+                self.patch(jz);
+                for b in l.breaks {
+                    self.patch(b);
+                }
+            }
+            StmtKind::For { var, iter, body, .. } => {
+                let counter = self.hidden();
+                let (list, end) = match iter {
+                    ForIter::Range(a, b) => {
+                        self.expr(a);
+                        self.emit(Op::Store(counter));
+                        let end = self.hidden();
+                        self.expr(b);
+                        self.emit(Op::Store(end));
+                        (None, end)
+                    }
+                    ForIter::List(e) => {
+                        let list = self.hidden();
+                        self.expr(e);
+                        self.emit(Op::Store(list));
+                        self.emit(Op::Push(V::Int(0)));
+                        self.emit(Op::Store(counter));
+                        (Some(list), 0)
+                    }
+                };
+                let top = self.here();
+                self.emit(Op::Load(counter));
+                match list {
+                    Some(l) => {
+                        self.emit(Op::Load(l));
+                        self.emit(Op::Len);
+                    }
+                    None => {
+                        self.emit(Op::Load(end));
+                    }
+                }
+                self.emit(Op::Bin(BinOp::Lt, 0));
+                let jz = self.emit(Op::Jz(0));
+                self.scopes.push(HashMap::new());
+                let v = self.new_local(var);
+                match list {
+                    Some(l) => {
+                        self.emit(Op::Load(l));
+                        self.emit(Op::Load(counter));
+                        self.emit(Op::Index(0));
+                    }
+                    None => {
+                        self.emit(Op::Load(counter));
+                    }
+                }
+                self.emit(Op::Store(v));
+                self.loops.push(Loop { breaks: vec![], continues: vec![] });
+                self.block(body);
+                self.emit(Op::Pop);
+                self.scopes.pop();
+                let l = self.loops.pop().unwrap();
+                let cont = self.here();
+                for c in l.continues {
+                    self.code[c] = Op::Jmp(cont);
+                }
+                self.emit(Op::IncLocal(counter));
+                self.emit(Op::Jmp(top));
+                self.patch(jz);
+                for b in l.breaks {
+                    self.patch(b);
+                }
+            }
+            StmtKind::Break => {
+                let j = self.emit(Op::Jmp(0));
+                self.loops.last_mut().unwrap().breaks.push(j);
+            }
+            StmtKind::Continue => {
+                let j = self.emit(Op::Jmp(0));
+                self.loops.last_mut().unwrap().continues.push(j);
+            }
+            StmtKind::Spawn(call) => match (&call.kind, self.chk.callees[call.id].as_ref()) {
+                (ExprKind::Call { args, .. }, Some(Callee::Func { sym, .. })) => {
+                    let f = self.func(sym);
+                    self.args(args);
+                    self.emit(Op::Spawn(f, args.len() as u32));
+                }
+                (ExprKind::Method { recv, args, .. }, Some(Callee::Func { sym, ufcs, .. })) => {
+                    let f = self.func(sym);
+                    if *ufcs {
+                        self.expr(recv);
+                    }
+                    self.args(args);
+                    self.emit(Op::Spawn(f, (args.len() + *ufcs as usize) as u32));
+                }
+                (ExprKind::Call { name, args, .. }, Some(Callee::Indirect)) => {
+                    self.args(args);
+                    let s = self.slot(name);
+                    self.emit(Op::Load(s));
+                    self.emit(Op::SpawnInd(args.len() as u32));
+                }
+                _ => panic!("interp: spawn of something other than a function call"),
+            },
+            StmtKind::Return(e) => {
+                match e {
+                    Some(e) => self.expr(e),
+                    None => {
+                        self.emit(Op::Push(V::Unit));
+                    }
+                }
+                self.emit(Op::Ret);
+            }
+            StmtKind::Expr(e) => {
+                self.expr(e);
+                self.emit(Op::Pop);
+            }
+        }
+    }
+
+    /// Pushes the index of every `[index]` step, and returns the steps.
+    fn place_steps(&mut self, p: &Place) -> Rc<[PStep]> {
+        let mut steps = Vec::new();
+        for s in &p.steps {
+            match s {
+                Step::Field { base_id, name } => {
+                    let Type::Struct(sid) = &self.chk.types[*base_id] else { panic!("interp: field of a non-struct") };
+                    let fi = self.chk.structs[*sid].fields.iter().position(|(n, _)| n == name).unwrap();
+                    steps.push(PStep::Field(fi as u32));
+                }
+                Step::Index { index, .. } => {
+                    self.expr(index);
+                    steps.push(PStep::Index(index.span.start as u32));
+                }
+            }
+        }
+        steps.into()
+    }
+
+    fn args(&mut self, args: &[Arg]) {
+        for a in args {
+            self.expr(&a.value);
+            if let Some(t) = &self.chk.json[a.value.id] {
+                self.emit(Op::JsonEnc(Rc::new(t.clone())));
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Int(n) => {
+                self.emit(Op::Push(V::Int(*n)));
+            }
+            ExprKind::Bool(b) => {
+                self.emit(Op::Push(V::Bool(*b)));
+            }
+            ExprKind::Str(s) => {
+                self.emit(Op::Push(V::Str(s.as_str().into())));
+            }
+            ExprKind::None => {
+                self.emit(Op::Push(V::None));
+            }
+            ExprKind::Var(name) => match &self.chk.fnrefs[e.id] {
+                Some(sym) => {
+                    let f = self.func(sym);
+                    self.emit(Op::Push(V::Func(f)));
+                }
+                None => {
+                    let s = self.slot(name);
+                    self.emit(Op::Load(s));
+                }
+            },
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    match p {
+                        InterpPart::Lit(s) => {
+                            self.emit(Op::Push(V::Str(s.as_str().into())));
+                        }
+                        InterpPart::Expr(x) => self.expr(x),
+                    }
+                }
+                self.emit(Op::Interp(parts.len() as u32));
+            }
+            ExprKind::List(items) => {
+                for x in items {
+                    self.expr(x);
+                }
+                self.emit(Op::MkList(items.len() as u32));
+            }
+            ExprKind::Unary(op, x) => {
+                self.expr(x);
+                match op {
+                    UnOp::Neg => self.emit(Op::Neg(e.span.start as u32)),
+                    UnOp::Not => self.emit(Op::Not),
+                };
+            }
+            ExprKind::Binary(op, l, r) => {
+                self.expr(l);
+                match op {
+                    BinOp::And | BinOp::Or => {
+                        let j = self.emit(if *op == BinOp::And { Op::JzKeep(0) } else { Op::JnzKeep(0) });
+                        self.expr(r);
+                        self.patch(j);
+                    }
+                    _ => {
+                        self.expr(r);
+                        self.emit(Op::Bin(*op, e.span.start as u32));
+                    }
+                }
+            }
+            ExprKind::Coalesce(l, r) => {
+                self.expr(l);
+                let j = self.emit(Op::JSome(0));
+                self.expr(r);
+                self.patch(j);
+            }
+            ExprKind::Call { name, args, .. } => match self.chk.callees[e.id].clone().expect("checked call") {
+                Callee::Print => {
+                    for a in args {
+                        self.expr(&a.value);
+                    }
+                    self.emit(Op::Print(args.len() as u32));
+                }
+                Callee::ChanNew => {
+                    self.emit(Op::ChanNew);
+                }
+                Callee::Indirect => {
+                    self.args(args);
+                    let s = self.slot(name);
+                    self.emit(Op::Load(s));
+                    self.emit(Op::CallInd(args.len() as u32));
+                }
+                Callee::Ctor(sid) => self.construct(sid, args),
+                Callee::Func { sym, .. } => {
+                    let f = self.func(&sym);
+                    self.args(args);
+                    self.emit(Op::Call(f, args.len() as u32));
+                }
+                c => panic!("interp: unexpected callee {c:?} for a call"),
+            },
+            ExprKind::Method { recv, args, .. } => match self.chk.callees[e.id].clone().expect("checked method") {
+                Callee::Func { sym, ufcs, .. } => {
+                    let f = self.func(&sym);
+                    if ufcs {
+                        self.expr(recv);
+                    }
+                    self.args(args);
+                    self.emit(Op::Call(f, (args.len() + ufcs as usize) as u32));
+                }
+                Callee::Ctor(sid) => self.construct(sid, args),
+                Callee::Len => {
+                    self.expr(recv);
+                    self.emit(Op::Len);
+                }
+                Callee::Push => {
+                    let p = as_place(recv).expect("checked: push on a place");
+                    let root = self.slot(p.root);
+                    let steps = self.place_steps(&p);
+                    self.expr(&args[0].value);
+                    self.emit(Op::PushPath(root, steps));
+                }
+                Callee::StrMethod(i) => {
+                    self.expr(recv);
+                    for a in args {
+                        self.expr(&a.value);
+                    }
+                    self.emit(Op::StrM(i as u8));
+                }
+                Callee::ChanSend => {
+                    self.expr(recv);
+                    self.expr(&args[0].value);
+                    self.emit(Op::Send);
+                }
+                Callee::ChanRecv => {
+                    self.expr(recv);
+                    self.emit(Op::Recv);
+                }
+                Callee::ChanClose => {
+                    self.expr(recv);
+                    self.emit(Op::Close);
+                }
+                Callee::JsonDecode => {
+                    self.expr(&args[0].value);
+                    let Type::Opt(inner) = self.ty(e).clone() else { panic!("interp: json.decode type") };
+                    self.emit(Op::JsonDec(Rc::new(*inner)));
+                }
+                c => panic!("interp: unexpected callee {c:?} for a method"),
+            },
+            ExprKind::Field { base, name, .. } => match &self.chk.fnrefs[e.id] {
+                Some(sym) => {
+                    let f = self.func(sym);
+                    self.emit(Op::Push(V::Func(f)));
+                }
+                None => {
+                    let Type::Struct(sid) = self.ty(base).clone() else { panic!("interp: field of a non-struct") };
+                    let fi = self.chk.structs[sid].fields.iter().position(|(n, _)| n == name).unwrap();
+                    self.expr(base);
+                    self.emit(Op::Field(fi as u32));
+                }
+            },
+            ExprKind::Index { base, index } => {
+                self.expr(base);
+                self.expr(index);
+                self.emit(Op::Index(index.span.start as u32));
+            }
+            ExprKind::If { cond, then, els } => {
+                self.expr(cond);
+                let jz = self.emit(Op::Jz(0));
+                self.block(then);
+                let j = self.emit(Op::Jmp(0));
+                self.patch(jz);
+                match els {
+                    Some(b) => self.block(b),
+                    None => {
+                        self.emit(Op::Push(V::Unit));
+                    }
+                }
+                self.patch(j);
+            }
+            ExprKind::Match { scrut, arms } => {
+                self.expr(scrut);
+                let s = self.hidden();
+                self.emit(Op::Store(s));
+                let mut ends = Vec::new();
+                for arm in arms {
+                    self.scopes.push(HashMap::new());
+                    let next = match &arm.pat {
+                        Pattern::Wildcard => None,
+                        Pattern::None => {
+                            self.emit(Op::Load(s));
+                            self.emit(Op::IsNone);
+                            Some(self.emit(Op::Jz(0)))
+                        }
+                        Pattern::Some(name) => {
+                            self.emit(Op::Load(s));
+                            self.emit(Op::IsNone);
+                            self.emit(Op::Not);
+                            let j = self.emit(Op::Jz(0));
+                            if name != "_" {
+                                let v = self.new_local(name);
+                                self.emit(Op::Load(s));
+                                self.emit(Op::Store(v));
+                            }
+                            Some(j)
+                        }
+                        Pattern::Int(n) => Some(self.test_eq(s, V::Int(*n))),
+                        Pattern::Bool(b) => Some(self.test_eq(s, V::Bool(*b))),
+                        Pattern::Str(t) => Some(self.test_eq(s, V::Str(t.as_str().into()))),
+                    };
+                    self.block(&arm.body);
+                    self.scopes.pop();
+                    ends.push(self.emit(Op::Jmp(0)));
+                    if let Some(n) = next {
+                        self.patch(n);
+                    }
+                }
+                self.emit(Op::Push(V::Unit));
+                for j in ends {
+                    self.patch(j);
+                }
+            }
+        }
+    }
+
+    fn test_eq(&mut self, s: u32, v: V) -> usize {
+        self.emit(Op::Load(s));
+        self.emit(Op::Push(v));
+        self.emit(Op::Bin(BinOp::Eq, 0));
+        self.emit(Op::Jz(0))
+    }
+
+    fn construct(&mut self, sid: usize, args: &[Arg]) {
+        let fields = &self.chk.structs[sid].fields;
+        let perm: Vec<u32> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| match &a.name {
+                None => i as u32,
+                Some((n, _)) => fields.iter().position(|(f, _)| f == n).unwrap() as u32,
+            })
+            .collect();
+        for a in args {
+            self.expr(&a.value);
+        }
+        self.emit(Op::MkStruct(perm.into()));
+    }
+}
+
+// ---------------------------------------------------------------- program
+
+pub struct Program {
+    funcs: Vec<FnCode>,
+    structs: Vec<(String, Vec<(String, Type)>)>,
+    main: u32,
+    /// For `(at file.bx:line)` in error messages.
+    sm: SourceMap,
+}
+
+/// Compiles a checked program. `None` if it has no `fn main()`.
+pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Option<Program> {
+    let mut syms = HashMap::new();
+    for (i, f) in prog.funcs.iter().enumerate() {
+        syms.insert(check::symbol(&f.module, &f.name, f.is_extern), i as u32);
+    }
+    let main = *syms.get(&check::symbol("", "main", false))?;
+    let mut funcs = Vec::new();
+    for f in &prog.funcs {
+        let native = if f.is_extern {
+            Some(Native::Unavailable(f.module.clone()))
+        } else if f.module == "time" && f.name == "sleep" {
+            Some(Native::Sleep)
+        } else if f.module == "time" && f.name == "now_ms" {
+            Some(Native::NowMs)
+        } else {
+            None
+        };
+        let mut c = Comp { chk, syms: &syms, code: Vec::new(), scopes: vec![HashMap::new()], nlocals: 0, loops: Vec::new() };
+        for p in &f.params {
+            c.new_local(&p.name);
+        }
+        if native.is_none() {
+            c.block(&f.body);
+            c.emit(Op::Ret);
+        }
+        funcs.push(FnCode {
+            name: f.name.clone(),
+            nlocals: c.nlocals.max(f.params.len() as u32),
+            code: c.code,
+            native,
+        });
+    }
+    let structs = chk.structs.iter().map(|s| (s.name.clone(), s.fields.clone())).collect();
+    Some(Program { funcs, structs, main, sm })
+}
+
+// ---------------------------------------------------------------- VM
+
+/// Instructions a process runs before it must let others run.
+const SLICE: u32 = 2_000;
+/// Deeper than this, recursion stops with "stack overflow".
+const MAX_FRAMES: usize = 1_000_000;
+
+struct Frame {
+    f: u32,
+    pc: u32,
+    base: u32,
+}
+
+struct Proc {
+    stack: Vec<V>,
+    frames: Vec<Frame>,
+    main: bool,
+}
+
+struct Chan {
+    q: VecDeque<V>,
+    closed: bool,
+    waiters: VecDeque<usize>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Status {
+    /// The instruction budget ran out: call `run` again.
+    Running,
+    /// Every process is asleep: call `run` again after this many ms.
+    Idle(i64),
+    /// The program ended with this exit code (0, or 101 after a panic).
+    Done(i32),
+}
+
+pub struct Vm {
+    p: Program,
+    procs: Vec<Option<Proc>>,
+    ready: VecDeque<usize>,
+    chans: Vec<Chan>,
+    /// (wake time, process), unordered.
+    sleepers: Vec<(i64, usize)>,
+    pub out: String,
+    pub err: String,
+    done: Option<i32>,
+    now: Box<dyn Fn() -> i64>,
+}
+
+enum Stop {
+    /// Keep running this process.
+    Go,
+    /// It waits (channel or sleep): don't requeue it.
+    Park,
+    /// It finished.
+    Exit,
+    Panic(String),
+}
+
+fn fmt_v(v: &V, out: &mut String) {
+    match v {
+        V::Int(n) => out.push_str(&n.to_string()),
+        V::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        V::Str(s) => out.push_str(s),
+        _ => out.push_str("?"),
+    }
+}
+
+impl Vm {
+    /// `now` gives the current time in ms (the browser's clock in the playground).
+    pub fn new(p: Program, now: Box<dyn Fn() -> i64>) -> Vm {
+        let main = Proc { stack: Vec::new(), frames: Vec::new(), main: true };
+        let mut vm = Vm {
+            p,
+            procs: vec![Some(main)],
+            ready: VecDeque::from([0]),
+            chans: Vec::new(),
+            sleepers: Vec::new(),
+            out: String::new(),
+            err: String::new(),
+            done: None,
+            now,
+        };
+        let m = vm.p.main;
+        vm.enter(0, m, Vec::new());
+        vm
+    }
+
+    fn enter(&mut self, pid: usize, f: u32, args: Vec<V>) {
+        let fc = &self.p.funcs[f as usize];
+        let n = fc.nlocals as usize;
+        let p = self.procs[pid].as_mut().unwrap();
+        let base = p.stack.len() as u32;
+        p.stack.extend(args);
+        p.stack.resize(base as usize + n, V::Unit);
+        p.frames.push(Frame { f, pc: 0, base });
+    }
+
+    fn spawn(&mut self, f: u32, args: Vec<V>) {
+        let pid = match self.procs.iter().position(|p| p.is_none()) {
+            Some(i) => i,
+            None => {
+                self.procs.push(None);
+                self.procs.len() - 1
+            }
+        };
+        self.procs[pid] = Some(Proc { stack: Vec::new(), frames: Vec::new(), main: false });
+        self.call(pid, f, args).ok();
+        if self.procs[pid].is_some() {
+            self.ready.push_back(pid);
+        }
+    }
+
+    /// Calls `f` in process `pid` (native functions run right away).
+    fn call(&mut self, pid: usize, f: u32, args: Vec<V>) -> Result<Stop, String> {
+        let fc = &self.p.funcs[f as usize];
+        match &fc.native {
+            None => {
+                if self.procs[pid].as_ref().unwrap().frames.len() >= MAX_FRAMES {
+                    return Err("stack overflow (is there a function that calls itself forever?)".into());
+                }
+                self.enter(pid, f, args);
+                Ok(Stop::Go)
+            }
+            Some(Native::NowMs) => {
+                let t = (self.now)();
+                self.procs[pid].as_mut().unwrap().stack.push(V::Int(t));
+                Ok(Stop::Go)
+            }
+            Some(Native::Sleep) => {
+                let ms = match args.first() {
+                    Some(V::Int(n)) => *n,
+                    _ => 0,
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
+                if ms <= 0 {
+                    return Ok(Stop::Go);
+                }
+                let at = (self.now)() + ms;
+                self.sleepers.push((at, pid));
+                Ok(Stop::Park)
+            }
+            Some(Native::Unavailable(m)) => Err(format!(
+                "the `{m}` module can't run in the browser: it needs the operating system (build the program with `binx build` to run it)"
+            )),
+        }
+    }
+
+    /// Runs up to about `budget` instructions.
+    pub fn run(&mut self, budget: u64) -> Status {
+        if let Some(c) = self.done {
+            return Status::Done(c);
+        }
+        let mut used = 0u64;
+        loop {
+            // Wake sleepers whose time has come.
+            if !self.sleepers.is_empty() {
+                let t = (self.now)();
+                let mut i = 0;
+                while i < self.sleepers.len() {
+                    if self.sleepers[i].0 <= t {
+                        let (_, pid) = self.sleepers.swap_remove(i);
+                        if self.procs[pid].is_some() {
+                            self.ready.push_back(pid);
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            let Some(pid) = self.ready.pop_front() else {
+                if let Some(&(at, _)) = self.sleepers.iter().min_by_key(|s| s.0) {
+                    return Status::Idle((at - (self.now)()).max(1));
+                }
+                self.err.push_str("panic: deadlock: every process is waiting on a channel, and nothing can wake them\n");
+                self.done = Some(101);
+                return Status::Done(101);
+            };
+            if self.procs[pid].is_none() {
+                continue;
+            }
+            let (stop, n) = self.slice(pid);
+            used += n as u64;
+            match stop {
+                Stop::Go => self.ready.push_back(pid),
+                Stop::Park => {}
+                Stop::Exit => {
+                    let main = self.procs[pid].as_ref().unwrap().main;
+                    self.procs[pid] = None;
+                    if main {
+                        self.done = Some(0);
+                        return Status::Done(0);
+                    }
+                }
+                Stop::Panic(msg) => {
+                    let main = self.procs[pid].as_ref().is_some_and(|p| p.main);
+                    self.err.push_str(&format!("panic: {msg}\n"));
+                    self.procs[pid] = None;
+                    if main {
+                        self.done = Some(101);
+                        return Status::Done(101);
+                    }
+                    self.err.push_str("       this process stopped; the rest of the program goes on\n");
+                }
+            }
+            if used >= budget {
+                return Status::Running;
+            }
+        }
+    }
+
+    fn at(&self, pos: u32) -> String {
+        format!(" (at {})", self.p.sm.location(pos as usize))
+    }
+
+    fn in_fn(&self, pid: usize) -> String {
+        let p = self.procs[pid].as_ref().unwrap();
+        match p.frames.last() {
+            Some(fr) => format!(" (in `{}`)", self.p.funcs[fr.f as usize].name),
+            None => String::new(),
+        }
+    }
+
+    /// Runs process `pid` for one time slice.
+    fn slice(&mut self, pid: usize) -> (Stop, u32) {
+        let mut n = 0;
+        while n < SLICE {
+            n += 1;
+            match self.step(pid) {
+                Ok(Stop::Go) => {}
+                Ok(s) => return (s, n),
+                Err(msg) => return (Stop::Panic(msg), n),
+            }
+        }
+        (Stop::Go, n)
+    }
+
+    fn step(&mut self, pid: usize) -> Result<Stop, String> {
+        let p = self.procs[pid].as_mut().unwrap();
+        let fr = p.frames.last_mut().unwrap();
+        let (f, pc, base) = (fr.f, fr.pc, fr.base as usize);
+        fr.pc += 1;
+        // Ops are cloned out so the VM can be borrowed while running one; cheap (Rc).
+        let op = self.p.funcs[f as usize].code[pc as usize].clone();
+        let p = self.procs[pid].as_mut().unwrap();
+        let st = &mut p.stack;
+        match op {
+            Op::Push(v) => st.push(v),
+            Op::Load(s) => st.push(st[base + s as usize].clone()),
+            Op::Store(s) => {
+                let v = st.pop().unwrap();
+                st[base + s as usize] = v;
+            }
+            Op::Pop => {
+                st.pop();
+            }
+            Op::IncLocal(s) => {
+                if let V::Int(x) = &mut st[base + s as usize] {
+                    *x += 1;
+                }
+            }
+            Op::Bin(op, pos) => {
+                let r = st.pop().unwrap();
+                let l = st.pop().unwrap();
+                let v = match binop(op, l, r) {
+                    Ok(v) => v,
+                    Err(m) => return Err(format!("{m}{}", self.at(pos))),
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(v);
+            }
+            Op::Neg(pos) => {
+                let V::Int(x) = st.pop().unwrap() else { unreachable!() };
+                match x.checked_neg() {
+                    Some(v) => st.push(V::Int(v)),
+                    None => return Err(format!("integer overflow{}", self.at(pos))),
+                }
+            }
+            Op::Not => {
+                let V::Bool(b) = st.pop().unwrap() else { unreachable!() };
+                st.push(V::Bool(!b));
+            }
+            Op::Jmp(t) => p.frames.last_mut().unwrap().pc = t,
+            Op::Jz(t) => {
+                if let V::Bool(false) = st.pop().unwrap() {
+                    p.frames.last_mut().unwrap().pc = t;
+                }
+            }
+            Op::JzKeep(t) => {
+                if let Some(V::Bool(false)) = st.last() {
+                    p.frames.last_mut().unwrap().pc = t;
+                } else {
+                    st.pop();
+                }
+            }
+            Op::JnzKeep(t) => {
+                if let Some(V::Bool(true)) = st.last() {
+                    p.frames.last_mut().unwrap().pc = t;
+                } else {
+                    st.pop();
+                }
+            }
+            Op::JSome(t) => {
+                if matches!(st.last(), Some(V::None)) {
+                    st.pop();
+                } else {
+                    p.frames.last_mut().unwrap().pc = t;
+                }
+            }
+            Op::IsNone => {
+                let v = st.pop().unwrap();
+                st.push(V::Bool(matches!(v, V::None)));
+            }
+            Op::Call(g, argc) => {
+                let args = st.split_off(st.len() - argc as usize);
+                return self.call(pid, g, args);
+            }
+            Op::CallInd(argc) => {
+                let V::Func(g) = st.pop().unwrap() else { unreachable!() };
+                let args = st.split_off(st.len() - argc as usize);
+                return self.call(pid, g, args);
+            }
+            Op::Ret => {
+                let v = st.pop().unwrap_or(V::Unit);
+                let fr = p.frames.pop().unwrap();
+                st.truncate(fr.base as usize);
+                if p.frames.is_empty() {
+                    return Ok(Stop::Exit);
+                }
+                st.push(v);
+            }
+            Op::Print(k) => {
+                let vals = st.split_off(st.len() - k as usize);
+                let mut line = String::new();
+                for v in &vals {
+                    fmt_v(v, &mut line);
+                }
+                st.push(V::Unit);
+                line.push('\n');
+                self.out.push_str(&line);
+            }
+            Op::Interp(k) => {
+                let vals = st.split_off(st.len() - k as usize);
+                let mut s = String::new();
+                for v in &vals {
+                    fmt_v(v, &mut s);
+                }
+                st.push(V::Str(s.into()));
+            }
+            Op::Len => {
+                let n = match st.pop().unwrap() {
+                    V::Str(s) => s.len(),
+                    V::List(l) => l.len(),
+                    _ => unreachable!(),
+                };
+                st.push(V::Int(n as i64));
+            }
+            Op::StrM(i) => {
+                let np = STR_METHODS[i as usize].params.len();
+                let args = st.split_off(st.len() - np);
+                let V::Str(s) = st.pop().unwrap() else { unreachable!() };
+                match str_method(STR_METHODS[i as usize].name, &s, &args) {
+                    Ok(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
+                    Err(m) => return Err(format!("{m}{}", self.in_fn(pid))),
+                }
+            }
+            Op::MkList(k) => {
+                let items = st.split_off(st.len() - k as usize);
+                st.push(V::List(Rc::new(items)));
+            }
+            Op::MkStruct(perm) => {
+                let vals = st.split_off(st.len() - perm.len());
+                let mut fields = vec![V::Unit; perm.len()];
+                for (v, &fi) in vals.into_iter().zip(perm.iter()) {
+                    fields[fi as usize] = v;
+                }
+                st.push(V::Struct(Rc::new(fields)));
+            }
+            Op::Field(i) => {
+                let V::Struct(s) = st.pop().unwrap() else { unreachable!() };
+                st.push(s[i as usize].clone());
+            }
+            Op::Index(pos) => {
+                let V::Int(i) = st.pop().unwrap() else { unreachable!() };
+                let V::List(l) = st.pop().unwrap() else { unreachable!() };
+                if i < 0 || i as usize >= l.len() {
+                    return Err(format!("list index out of bounds{}", self.at(pos)));
+                }
+                st.push(l[i as usize].clone());
+            }
+            Op::StorePath(slot, steps) => {
+                let v = st.pop().unwrap();
+                let nidx = steps.iter().filter(|s| matches!(s, PStep::Index(_))).count();
+                let idx = st.split_off(st.len() - nidx);
+                let root = &mut st[base + slot as usize];
+                if let Err(pos) = write_path(root, &steps, &idx, |t| *t = v) {
+                    return Err(format!("list index out of bounds{}", self.at(pos)));
+                }
+            }
+            Op::PushPath(slot, steps) => {
+                let v = st.pop().unwrap();
+                let nidx = steps.iter().filter(|s| matches!(s, PStep::Index(_))).count();
+                let idx = st.split_off(st.len() - nidx);
+                let root = &mut st[base + slot as usize];
+                let r = write_path(root, &steps, &idx, |t| {
+                    if let V::List(l) = t {
+                        Rc::make_mut(l).push(v);
+                    }
+                });
+                if let Err(pos) = r {
+                    return Err(format!("list index out of bounds{}", self.at(pos)));
+                }
+                self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
+            }
+            Op::ChanNew => {
+                self.chans.push(Chan { q: VecDeque::new(), closed: false, waiters: VecDeque::new() });
+                let id = self.chans.len() - 1;
+                self.procs[pid].as_mut().unwrap().stack.push(V::Chan(id));
+            }
+            Op::Send => {
+                let v = st.pop().unwrap();
+                let V::Chan(c) = st.pop().unwrap() else { unreachable!() };
+                st.push(V::Unit);
+                let ch = &mut self.chans[c];
+                if ch.closed {
+                    return Err(format!("send on a closed channel{}", self.in_fn(pid)));
+                }
+                ch.q.push_back(v);
+                while let Some(w) = ch.waiters.pop_front() {
+                    if self.procs[w].is_some() {
+                        self.ready.push_back(w);
+                        break;
+                    }
+                }
+            }
+            Op::Recv => {
+                let V::Chan(c) = st.last().cloned().unwrap() else { unreachable!() };
+                let ch = &mut self.chans[c];
+                if let Some(v) = ch.q.pop_front() {
+                    st.pop();
+                    st.push(v);
+                } else if ch.closed {
+                    st.pop();
+                    st.push(V::None);
+                } else {
+                    // Wait, then run this instruction again.
+                    ch.waiters.push_back(pid);
+                    p.frames.last_mut().unwrap().pc = pc;
+                    return Ok(Stop::Park);
+                }
+            }
+            Op::Close => {
+                let V::Chan(c) = st.pop().unwrap() else { unreachable!() };
+                st.push(V::Unit);
+                let ch = &mut self.chans[c];
+                ch.closed = true;
+                for w in std::mem::take(&mut ch.waiters) {
+                    if self.procs[w].is_some() {
+                        self.ready.push_back(w);
+                    }
+                }
+            }
+            Op::Spawn(g, argc) => {
+                let args = st.split_off(st.len() - argc as usize);
+                self.spawn(g, args);
+            }
+            Op::SpawnInd(argc) => {
+                let V::Func(g) = st.pop().unwrap() else { unreachable!() };
+                let args = st.split_off(st.len() - argc as usize);
+                self.spawn(g, args);
+            }
+            Op::JsonEnc(t) => {
+                let v = st.pop().unwrap();
+                let mut s = String::new();
+                json_encode(&v, &t, &self.p.structs, &mut s);
+                self.procs[pid].as_mut().unwrap().stack.push(V::Str(s.into()));
+            }
+            Op::JsonDec(t) => {
+                let V::Str(s) = st.pop().unwrap() else { unreachable!() };
+                let mut r = Rd { b: s.as_bytes(), i: 0, depth: 0 };
+                let v = match json_decode(&mut r, &t, &self.p.structs) {
+                    Some(v) => {
+                        r.ws();
+                        if r.i == r.b.len() {
+                            v
+                        } else {
+                            V::None
+                        }
+                    }
+                    None => V::None,
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(v);
+            }
+        }
+        Ok(Stop::Go)
+    }
+}
+
+/// Walks `steps` from `root` (copying shared values on the way) and applies `f`.
+/// Err(position) if an index is out of bounds.
+fn write_path(root: &mut V, steps: &[PStep], idx: &[V], f: impl FnOnce(&mut V)) -> Result<(), u32> {
+    let mut cur = root;
+    let mut k = 0;
+    for s in steps {
+        cur = match (s, cur) {
+            (PStep::Field(i), V::Struct(fields)) => &mut Rc::make_mut(fields)[*i as usize],
+            (PStep::Index(pos), V::List(items)) => {
+                let V::Int(i) = idx[k] else { unreachable!() };
+                k += 1;
+                if i < 0 || i as usize >= items.len() {
+                    return Err(*pos);
+                }
+                &mut Rc::make_mut(items)[i as usize]
+            }
+            _ => unreachable!(),
+        };
+    }
+    f(cur);
+    Ok(())
+}
+
+fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
+    use BinOp::*;
+    Ok(match (l, r) {
+        (V::Int(a), V::Int(b)) => match op {
+            Add => V::Int(a.checked_add(b).ok_or("integer overflow")?),
+            Sub => V::Int(a.checked_sub(b).ok_or("integer overflow")?),
+            Mul => V::Int(a.checked_mul(b).ok_or("integer overflow")?),
+            Div => {
+                if b == 0 {
+                    return Err("division by zero");
+                }
+                V::Int(a.checked_div(b).ok_or("integer overflow")?)
+            }
+            Rem => {
+                if b == 0 {
+                    return Err("division by zero");
+                }
+                // As the native code: `Int.MIN % -1` is 0, not an overflow.
+                V::Int(a.wrapping_rem(b))
+            }
+            Eq => V::Bool(a == b),
+            Ne => V::Bool(a != b),
+            Lt => V::Bool(a < b),
+            Le => V::Bool(a <= b),
+            Gt => V::Bool(a > b),
+            Ge => V::Bool(a >= b),
+            And | Or => unreachable!(),
+        },
+        (V::Str(a), V::Str(b)) => match op {
+            Add => {
+                let mut s = String::with_capacity(a.len() + b.len());
+                s.push_str(&a);
+                s.push_str(&b);
+                V::Str(s.into())
+            }
+            Eq => V::Bool(a == b),
+            Ne => V::Bool(a != b),
+            Lt => V::Bool(a < b),
+            Le => V::Bool(a <= b),
+            Gt => V::Bool(a > b),
+            Ge => V::Bool(a >= b),
+            _ => unreachable!(),
+        },
+        (V::Bool(a), V::Bool(b)) => match op {
+            Eq => V::Bool(a == b),
+            Ne => V::Bool(a != b),
+            _ => unreachable!(),
+        },
+        _ => unreachable!(),
+    })
+}
+
+fn is_space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+/// The string methods, as the C runtime implements them (byte positions).
+fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
+    let st = |i: usize| match &a[i] {
+        V::Str(x) => x.clone(),
+        _ => unreachable!(),
+    };
+    let int = |i: usize| match &a[i] {
+        V::Int(x) => *x,
+        _ => unreachable!(),
+    };
+    Ok(match name {
+        "starts_with" => V::Bool(s.as_bytes().starts_with(st(0).as_bytes())),
+        "ends_with" => V::Bool(s.as_bytes().ends_with(st(0).as_bytes())),
+        "contains" => V::Bool(s.contains(&*st(0))),
+        "find" => match s.find(&*st(0)) {
+            Some(i) => V::Int(i as i64),
+            None => V::None,
+        },
+        "slice" => {
+            let (start, end) = (int(0), int(1));
+            let b = s.as_bytes();
+            if start < 0 || end < start || end as usize > b.len() {
+                return Err("string slice out of range".into());
+            }
+            let (st_, en) = (start as usize, end as usize);
+            if !s.is_char_boundary(st_) || !s.is_char_boundary(en) {
+                return Err("string slice would cut a character in half".into());
+            }
+            V::Str(s[st_..en].into())
+        }
+        "split" => {
+            let sep = st(0);
+            let parts: Vec<V> =
+                if sep.is_empty() { vec![V::Str(s.into())] } else { s.split(&*sep).map(|p| V::Str(p.into())).collect() };
+            V::List(Rc::new(parts))
+        }
+        "trim" => {
+            let b = s.as_bytes();
+            let (mut i, mut j) = (0, b.len());
+            while i < j && is_space(b[i]) {
+                i += 1;
+            }
+            while j > i && is_space(b[j - 1]) {
+                j -= 1;
+            }
+            V::Str(s[i..j].into())
+        }
+        "lower" => V::Str(s.to_ascii_lowercase().into()),
+        "upper" => V::Str(s.to_ascii_uppercase().into()),
+        "replace" => {
+            let from = st(0);
+            if from.is_empty() {
+                V::Str(s.into())
+            } else {
+                V::Str(s.replace(&*from, &st(1)).into())
+            }
+        }
+        "to_int" => {
+            let b = s.as_bytes();
+            let (mut i, mut n) = (0, b.len());
+            while i < n && is_space(b[i]) {
+                i += 1;
+            }
+            while n > i && is_space(b[n - 1]) {
+                n -= 1;
+            }
+            let mut neg = false;
+            if i < n && (b[i] == b'-' || b[i] == b'+') {
+                neg = b[i] == b'-';
+                i += 1;
+            }
+            if i == n {
+                return Ok(V::None);
+            }
+            let mut v: u64 = 0;
+            for &c in &b[i..n] {
+                if !c.is_ascii_digit() {
+                    return Ok(V::None);
+                }
+                v = match v.checked_mul(10).and_then(|x| x.checked_add((c - b'0') as u64)) {
+                    Some(x) if x <= i64::MAX as u64 + 1 => x,
+                    _ => return Ok(V::None),
+                };
+            }
+            if !neg && v > i64::MAX as u64 {
+                return Ok(V::None);
+            }
+            V::Int(if neg { 0i64.wrapping_sub(v as i64) } else { v as i64 })
+        }
+        _ => unreachable!("unknown string method {name}"),
+    })
+}
+
+// ---------------------------------------------------------------- JSON
+
+fn json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+type Structs = [(String, Vec<(String, Type)>)];
+
+fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
+    match (t, v) {
+        (_, V::None) => out.push_str("null"),
+        (Type::Opt(inner), v) => json_encode(v, inner, structs, out),
+        (Type::Int, V::Int(n)) => out.push_str(&n.to_string()),
+        (Type::Bool, V::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+        (Type::Str, V::Str(s)) => json_str(s, out),
+        (Type::List(item), V::List(l)) => {
+            out.push('[');
+            for (i, x) in l.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_encode(x, item, structs, out);
+            }
+            out.push(']');
+        }
+        (Type::Struct(sid), V::Struct(fields)) => {
+            out.push('{');
+            for (i, ((name, ft), x)) in structs[*sid].1.iter().zip(fields.iter()).enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_str(name, out);
+                out.push(':');
+                json_encode(x, ft, structs, out);
+            }
+            out.push('}');
+        }
+        _ => out.push_str("null"),
+    }
+}
+
+struct Rd<'a> {
+    b: &'a [u8],
+    i: usize,
+    depth: u32,
+}
+
+impl Rd<'_> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+            self.i += 1;
+        }
+    }
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+    fn lit(&mut self, w: &str) -> bool {
+        if self.b[self.i..].starts_with(w.as_bytes()) {
+            self.i += w.len();
+            true
+        } else {
+            false
+        }
+    }
+    fn hex4(&mut self) -> Option<u32> {
+        let h = self.b.get(self.i..self.i + 4)?;
+        let s = std::str::from_utf8(h).ok()?;
+        let v = u32::from_str_radix(s, 16).ok()?;
+        if !h.iter().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.i += 4;
+        Some(v)
+    }
+    fn string(&mut self) -> Option<String> {
+        if self.peek()? != b'"' {
+            return None;
+        }
+        self.i += 1;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let c = self.peek()?;
+            if c < 0x20 {
+                return None;
+            }
+            self.i += 1;
+            match c {
+                b'"' => return String::from_utf8(out).ok(),
+                b'\\' => {
+                    let e = self.peek()?;
+                    self.i += 1;
+                    let ch = match e {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => {
+                            let mut c = self.hex4()?;
+                            if (0xD800..0xDC00).contains(&c) {
+                                if !self.lit("\\u") {
+                                    return None;
+                                }
+                                let lo = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return None;
+                                }
+                                c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00);
+                            } else if (0xDC00..0xE000).contains(&c) {
+                                return None;
+                            }
+                            char::from_u32(c)?
+                        }
+                        _ => return None,
+                    };
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+                c => out.push(c),
+            }
+        }
+    }
+    fn int(&mut self) -> Option<i64> {
+        let neg = self.peek() == Some(b'-');
+        if neg {
+            self.i += 1;
+        }
+        let c = self.peek()?;
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        if c == b'0' && self.b.get(self.i + 1).is_some_and(|d| d.is_ascii_digit()) {
+            return None;
+        }
+        let lim: u64 = if neg { i64::MAX as u64 + 1 } else { i64::MAX as u64 };
+        let mut v: u64 = 0;
+        while let Some(c) = self.peek().filter(|c| c.is_ascii_digit()) {
+            let d = (c - b'0') as u64;
+            if v > (lim - d) / 10 {
+                return None;
+            }
+            v = v * 10 + d;
+            self.i += 1;
+        }
+        if matches!(self.peek(), Some(b'.' | b'e' | b'E')) {
+            return None;
+        }
+        Some(if neg { 0i64.wrapping_sub(v as i64) } else { v as i64 })
+    }
+    fn skip(&mut self) -> bool {
+        self.ws();
+        let Some(c) = self.peek() else { return false };
+        if c == b'"' {
+            return self.string().is_some();
+        }
+        if c == b'{' || c == b'[' {
+            self.depth += 1;
+            if self.depth > 200 {
+                return false;
+            }
+            let close = if c == b'{' { b'}' } else { b']' };
+            self.i += 1;
+            self.ws();
+            if self.peek() == Some(close) {
+                self.i += 1;
+                self.depth -= 1;
+                return true;
+            }
+            loop {
+                if c == b'{' {
+                    self.ws();
+                    if self.string().is_none() {
+                        return false;
+                    }
+                    self.ws();
+                    if self.peek() != Some(b':') {
+                        return false;
+                    }
+                    self.i += 1;
+                }
+                if !self.skip() {
+                    return false;
+                }
+                self.ws();
+                match self.peek() {
+                    Some(b',') => self.i += 1,
+                    Some(x) if x == close => {
+                        self.i += 1;
+                        self.depth -= 1;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        if self.lit("true") || self.lit("false") || self.lit("null") {
+            return true;
+        }
+        if c == b'-' {
+            self.i += 1;
+        }
+        let digits = |r: &mut Self| {
+            let s = r.i;
+            while r.peek().is_some_and(|c| c.is_ascii_digit()) {
+                r.i += 1;
+            }
+            r.i > s
+        };
+        match self.peek() {
+            Some(b'0') => self.i += 1,
+            Some(c) if c.is_ascii_digit() => {
+                digits(self);
+            }
+            _ => return false,
+        }
+        if self.peek() == Some(b'.') {
+            self.i += 1;
+            if !digits(self) {
+                return false;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.i += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.i += 1;
+            }
+            if !digits(self) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
+    r.ws();
+    r.peek()?;
+    match t {
+        Type::Int => r.int().map(V::Int),
+        Type::Bool => {
+            if r.lit("true") {
+                Some(V::Bool(true))
+            } else if r.lit("false") {
+                Some(V::Bool(false))
+            } else {
+                None
+            }
+        }
+        Type::Str => r.string().map(|s| V::Str(s.into())),
+        Type::Opt(inner) => {
+            if r.lit("null") {
+                Some(V::None)
+            } else if **inner == Type::Never {
+                None
+            } else {
+                json_decode(r, inner, structs)
+            }
+        }
+        Type::List(item) => {
+            if r.peek()? != b'[' {
+                return None;
+            }
+            r.depth += 1;
+            if r.depth > 200 {
+                return None;
+            }
+            r.i += 1;
+            let mut items = Vec::new();
+            r.ws();
+            if r.peek() == Some(b']') {
+                r.i += 1;
+                r.depth -= 1;
+                return Some(V::List(Rc::new(items)));
+            }
+            loop {
+                items.push(json_decode(r, item, structs)?);
+                r.ws();
+                match r.peek()? {
+                    b',' => r.i += 1,
+                    b']' => {
+                        r.i += 1;
+                        r.depth -= 1;
+                        return Some(V::List(Rc::new(items)));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        Type::Struct(sid) => {
+            if r.peek()? != b'{' {
+                return None;
+            }
+            r.depth += 1;
+            if r.depth > 200 {
+                return None;
+            }
+            r.i += 1;
+            let fields = &structs[*sid].1;
+            let mut vals: Vec<Option<V>> = vec![None; fields.len()];
+            r.ws();
+            if r.peek() == Some(b'}') {
+                r.i += 1;
+            } else {
+                loop {
+                    r.ws();
+                    let key = r.string()?;
+                    r.ws();
+                    if r.peek()? != b':' {
+                        return None;
+                    }
+                    r.i += 1;
+                    match fields.iter().position(|(n, _)| *n == key) {
+                        Some(fi) => vals[fi] = Some(json_decode(r, &fields[fi].1, structs)?),
+                        None => {
+                            if !r.skip() {
+                                return None;
+                            }
+                        }
+                    }
+                    r.ws();
+                    match r.peek()? {
+                        b',' => r.i += 1,
+                        b'}' => {
+                            r.i += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            let mut out = Vec::with_capacity(fields.len());
+            for (v, (_, ft)) in vals.into_iter().zip(fields) {
+                match v {
+                    Some(v) => out.push(v),
+                    None if matches!(ft, Type::Opt(_)) => out.push(V::None),
+                    None => return None,
+                }
+            }
+            r.depth -= 1;
+            Some(V::Struct(Rc::new(out)))
+        }
+        _ => None,
+    }
+}
