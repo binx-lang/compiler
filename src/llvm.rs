@@ -486,9 +486,11 @@ pub struct Options<'a> {
 /// with named arguments, as a method or through a function value keeps
 /// all its parameters.
 fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i64> {
-    fn literal(e: &Expr) -> Option<i64> {
+    type Lets = HashMap<String, i64>;
+    fn literal(e: &Expr, lets: &Lets) -> Option<i64> {
         match &e.kind {
             ExprKind::Int(v) => Some(*v),
+            ExprKind::Var(n) => lets.get(n).copied(),
             ExprKind::Unary(UnOp::Neg, x) => match x.kind {
                 ExprKind::Int(v) => v.checked_neg(),
                 _ => None,
@@ -497,7 +499,7 @@ fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i6
         }
     }
     type Seen = HashMap<(String, usize), Option<i64>>;
-    fn walk(e: &Expr, chk: &Checked, st: &std::cell::RefCell<(Seen, HashSet<String>)>) {
+    fn walk(e: &Expr, chk: &Checked, lets: &Lets, st: &std::cell::RefCell<(Seen, HashSet<String>)>) {
         {
             let (seen, opaque) = &mut *st.borrow_mut();
             if let Some(sym) = &chk.fnrefs[e.id] {
@@ -509,7 +511,7 @@ fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i6
                         opaque.insert(sym.clone());
                     }
                     for (i, a) in args.iter().enumerate() {
-                        let v = literal(&a.value);
+                        let v = literal(&a.value, lets);
                         seen.entry((sym.clone(), i)).and_modify(|old| if *old != v { *old = None }).or_insert(v);
                     }
                 }
@@ -519,19 +521,91 @@ fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i6
                 _ => {}
             }
         }
-        crate::codegen::each_child(e, &mut |x| walk(x, chk, st), &mut |b| {
-            crate::codegen::for_each_expr(b, &mut |x| walk(x, chk, st))
+        crate::codegen::each_child(e, &mut |x| walk(x, chk, lets, st), &mut |b| {
+            crate::codegen::for_each_expr(b, &mut |x| walk(x, chk, lets, st))
         });
     }
     let st = std::cell::RefCell::new((HashMap::new(), HashSet::new()));
     for f in &prog.funcs {
-        crate::codegen::for_each_expr(&f.body, &mut |e| walk(e, chk, &st));
+        let lets = literal_lets(f);
+        crate::codegen::for_each_expr(&f.body, &mut |e| walk(e, chk, &lets, &st));
     }
     let (seen, opaque) = st.into_inner();
     seen.into_iter()
         .filter_map(|((sym, i), v)| Some(((sym, i), v?)))
         .filter(|((sym, _), _)| !opaque.contains(sym))
         .collect()
+}
+
+/// Names a function binds exactly once, with `let` (not `var`) to a
+/// whole-number literal: `let n = 600` makes `matmul(a, b, n)` a call with
+/// a constant, as if it said `matmul(a, b, 600)`.
+fn literal_lets(f: &Func) -> HashMap<String, i64> {
+    // How often each name is bound (parameters, let, var, for, patterns),
+    // and the literal of each `let name = literal`.
+    type St = std::cell::RefCell<(HashMap<String, usize>, HashMap<String, i64>)>;
+    fn bind(st: &St, n: &str) {
+        *st.borrow_mut().0.entry(n.to_string()).or_insert(0) += 1;
+    }
+    fn expr(e: &Expr, st: &St) {
+        if let ExprKind::Match { arms, .. } = &e.kind {
+            for a in arms {
+                if let Pattern::Some(n) = &a.pat {
+                    bind(st, n);
+                }
+            }
+        }
+        crate::codegen::each_child(e, &mut |x| expr(x, st), &mut |b| block(b, st));
+    }
+    fn block(b: &Block, st: &St) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Let { name, mutable, value, .. } => {
+                    bind(st, name);
+                    let lit = match &value.kind {
+                        ExprKind::Int(v) => Some(*v),
+                        ExprKind::Unary(UnOp::Neg, x) => match x.kind {
+                            ExprKind::Int(v) => v.checked_neg(),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let (false, Some(v)) = (*mutable, lit) {
+                        st.borrow_mut().1.insert(name.clone(), v);
+                    }
+                    expr(value, st);
+                }
+                StmtKind::Assign { target, value } => {
+                    expr(target, st);
+                    expr(value, st);
+                }
+                StmtKind::While { cond, body } => {
+                    expr(cond, st);
+                    block(body, st);
+                }
+                StmtKind::For { var, iter, body, .. } => {
+                    bind(st, var);
+                    match iter {
+                        ForIter::Range(a, z) => {
+                            expr(a, st);
+                            expr(z, st);
+                        }
+                        ForIter::List(x) => expr(x, st),
+                    }
+                    block(body, st);
+                }
+                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => expr(e, st),
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+    let st: St = std::cell::RefCell::new((HashMap::new(), HashMap::new()));
+    for p in &f.params {
+        bind(&st, &p.name);
+    }
+    block(&f.body, &st);
+    let (counts, lits) = st.into_inner();
+    lits.into_iter().filter(|(n, _)| counts.get(n) == Some(&1)).collect()
 }
 
 /// Range analysis for `/` and `%`: for each variable of a function, the
