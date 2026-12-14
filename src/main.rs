@@ -11,6 +11,7 @@ mod diag;
 mod fmt;
 mod frontend;
 mod interp;
+mod interp_http;
 mod lexer;
 mod llvm;
 mod parser;

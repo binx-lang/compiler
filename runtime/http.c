@@ -33,15 +33,42 @@ static BxStr *intern(const char *p, int64_t n) {
     return bx_str_from(p, n);
 }
 
-// Index just past the "\r\n\r\n" that ends a request head, or -1.
-int64_t bx_http_head_end(const BxStr *buf) {
-    const char *p = memmem(buf->data, (size_t)buf->len, "\r\n\r\n", 4);
-    return p ? (int64_t)(p - buf->data) + 4 : -1;
+// The next "\r\n" in p..e, or NULL. memchr is vectorized; memmem with a
+// two-byte needle is far slower (it was most of the time spent per request).
+static inline const char *find_crlf(const char *p, const char *e) {
+    while (p < e) {
+        const char *r = memchr(p, '\r', (size_t)(e - p));
+        if (!r || r + 1 >= e) return NULL;
+        if (r[1] == '\n') return r;
+        p = r + 1;
+    }
+    return NULL;
 }
 
-static int is_token(unsigned char c) {
-    return c > 0x20 && c < 0x7f && !strchr("()<>@,;:\\\"/[]?={}", c);
+// Index just past the "\r\n\r\n" that ends a request head, or -1.
+int64_t bx_http_head_end(const BxStr *buf) {
+    const char *p = buf->data, *e = buf->data + buf->len;
+    while ((p = find_crlf(p, e)) != NULL) {
+        if (e - p >= 4 && p[2] == '\r' && p[3] == '\n') return (int64_t)(p - buf->data) + 4;
+        p += 2;
+    }
+    return -1;
 }
+
+// HTTP token characters (RFC 9110): visible ASCII except separators.
+static const unsigned char TOKEN[256] = {
+    ['!'] = 1, ['#'] = 1, ['$'] = 1, ['%'] = 1, ['&'] = 1, ['\''] = 1, ['*'] = 1, ['+'] = 1,
+    ['-'] = 1, ['.'] = 1, ['^'] = 1, ['_'] = 1, ['`'] = 1, ['|'] = 1, ['~'] = 1,
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1,
+    ['J'] = 1, ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1,
+    ['S'] = 1, ['T'] = 1, ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,
+    ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1,
+    ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1,
+    ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
+
+static inline int is_token(unsigned char c) { return TOKEN[c]; }
 
 static inline unsigned char lower(unsigned char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -51,11 +78,11 @@ static inline unsigned char lower(unsigned char c) { return c >= 'A' && c <= 'Z'
 typedef int (*HeaderFn)(const char *name, int64_t nlen, const char *val, int64_t vlen, void *ctx);
 
 static int each_header(const char *p, const char *e, HeaderFn f, void *ctx) {
-    const char *h = memmem(p, (size_t)(e - p), "\r\n", 2); // skip the request line
+    const char *h = find_crlf(p, e); // skip the request line
     if (!h) return 0;
     h += 2;
     while (h < e) {
-        const char *le = memmem(h, (size_t)(e - h), "\r\n", 2);
+        const char *le = find_crlf(h, e);
         if (!le) le = e;
         if (le == h) break; // the blank line that ends the head
         const char *colon = memchr(h, ':', (size_t)(le - h));
@@ -72,17 +99,12 @@ static int each_header(const char *p, const char *e, HeaderFn f, void *ctx) {
     return 0;
 }
 
-static int no_op(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {
-    (void)n, (void)nl, (void)v, (void)vl, (void)ctx;
-    return 0;
-}
-
 // Parses the request line of the head buf[0..end] into
 //   [method, path, query, version]
-// and checks every header line. NULL (none) if malformed.
+// NULL (none) if malformed. The header lines are checked by bx_http_meta.
 void *bx_http_parse_head(const BxStr *buf, int64_t end) {
     const char *p = buf->data, *e = buf->data + end;
-    const char *line_end = memmem(p, (size_t)(e - p), "\r\n", 2);
+    const char *line_end = find_crlf(p, e);
     if (!line_end) return NULL;
 
     // METHOD SP target SP version
@@ -95,7 +117,7 @@ void *bx_http_parse_head(const BxStr *buf, int64_t end) {
     if (line_end - ver != 8 || memcmp(ver, "HTTP/1.", 7) != 0) return NULL;
     for (const char *c = p; c < sp1; c++)
         if (!is_token((unsigned char)*c)) return NULL;
-    if (each_header(p, e, no_op, NULL) < 0) return NULL;
+    (void)e;
 
     BxList *l = bx_list_new(1, 4);
     l->items[0] = intern(p, sp1 - p);
@@ -146,17 +168,54 @@ void *bx_http_header(const BxStr *head, const BxStr *name) {
     return bx_str_from(f.val, f.vlen);
 }
 
-// Content-Length: 0 if absent, -1 if invalid.
-int64_t bx_http_content_length(const BxStr *head) {
-    Find f;
-    if (!find_header(head, "content-length", 14, &f)) return 0;
-    if (f.vlen == 0 || f.vlen > 15) return -1;
-    int64_t n = 0;
-    for (int64_t i = 0; i < f.vlen; i++) {
-        if (f.val[i] < '0' || f.val[i] > '9') return -1;
-        n = n * 10 + (f.val[i] - '0');
+typedef struct {
+    int has_len, has_conn;
+    const char *len, *conn;
+    int64_t lenn, connn;
+} Meta;
+
+static int meta_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {
+    Meta *m = ctx;
+    if (nl == 14 && !m->has_len) {
+        static const char cl[] = "content-length";
+        int same = 1;
+        for (int i = 0; i < 14 && same; i++) same = lower((unsigned char)n[i]) == (unsigned char)cl[i];
+        if (same) {
+            m->has_len = 1, m->len = v, m->lenn = vl;
+            return 0;
+        }
     }
-    return n;
+    if (nl == 10 && !m->has_conn) {
+        static const char cn[] = "connection";
+        int same = 1;
+        for (int i = 0; i < 10 && same; i++) same = lower((unsigned char)n[i]) == (unsigned char)cn[i];
+        if (same) m->has_conn = 1, m->conn = v, m->connn = vl;
+    }
+    return 0;
+}
+
+static int eq_nocase(const char *a, int64_t n, const char *b);
+
+// One pass over the header lines of head buf[0..end]: checks every line
+// and finds Content-Length and Connection (the first of each, as `header`
+// does). Returns -1 if a line is malformed or Content-Length is invalid,
+// else length * 2 + (1 if the connection stays open). Replaces three
+// separate scans (checking, bx_http_content_length, bx_http_keep_alive).
+int64_t bx_http_meta(const BxStr *buf, int64_t end, const BxStr *version) {
+    Meta m = {0};
+    if (each_header(buf->data, buf->data + end, meta_fn, &m) < 0) return -1;
+    int64_t n = 0;
+    if (m.has_len) {
+        if (m.lenn == 0 || m.lenn > 15) return -1;
+        for (int64_t i = 0; i < m.lenn; i++) {
+            if (m.len[i] < '0' || m.len[i] > '9') return -1;
+            n = n * 10 + (m.len[i] - '0');
+        }
+    }
+    int keep;
+    if (version->len == 8 && memcmp(version->data, "HTTP/1.0", 8) == 0) keep = m.has_conn && eq_nocase(m.conn, m.connn, "keep-alive");
+    else keep = !(m.has_conn && eq_nocase(m.conn, m.connn, "close"));
+    return n * 2 + keep;
 }
 
 static int eq_nocase(const char *a, int64_t n, const char *b) {
@@ -164,14 +223,6 @@ static int eq_nocase(const char *a, int64_t n, const char *b) {
     for (int64_t i = 0; i < n; i++)
         if (lower((unsigned char)a[i]) != (unsigned char)b[i]) return 0;
     return 1;
-}
-
-// Should the connection stay open after this request?
-int64_t bx_http_keep_alive(const BxStr *head, const BxStr *version) {
-    Find f;
-    int has = find_header(head, "connection", 10, &f);
-    if (version->len == 8 && memcmp(version->data, "HTTP/1.0", 8) == 0) return has && eq_nocase(f.val, f.vlen, "keep-alive");
-    return !(has && eq_nocase(f.val, f.vlen, "close"));
 }
 
 static int collect_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {

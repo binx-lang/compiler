@@ -21,6 +21,8 @@ mod fmt;
 mod frontend;
 #[path = "../../src/interp.rs"]
 mod interp;
+#[path = "../../src/interp_http.rs"]
+mod interp_http;
 #[path = "../../src/lexer.rs"]
 mod lexer;
 #[path = "../../src/parser.rs"]

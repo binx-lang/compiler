@@ -12,8 +12,10 @@
 //! shared by reference count and copied when written (`Rc::make_mut`), as
 //! the native runtime does. `some(x)` is `x` itself and `none` is `V::None`
 //! (an optional never holds an optional). The standard library's C parts
-//! (`extern fn`) don't exist here: `time` is provided by the VM, and
-//! `net`, which needs sockets, stops the program with a clear message.
+//! (`extern fn`) don't exist here: `time` is provided by the VM, `http`'s
+//! parsing helpers are ported in src/interp_http.rs (so `http.respond_to`
+//! works), and `net`, which needs sockets, stops the program with a clear
+//! message.
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -88,6 +90,8 @@ enum Op {
 enum Native {
     Sleep,
     NowMs,
+    /// An `extern fn` of std/http.bx, done in Rust (src/interp_http.rs).
+    Http(String),
     /// An `extern fn` of this module: not available here.
     Unavailable(String),
 }
@@ -638,7 +642,9 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
     let main = *syms.get(&check::symbol("", "main", false))?;
     let mut funcs = Vec::new();
     for f in &prog.funcs {
-        let native = if f.is_extern {
+        let native = if f.is_extern && f.module == "http" {
+            Some(Native::Http(f.name.clone()))
+        } else if f.is_extern {
             Some(Native::Unavailable(f.module.clone()))
         } else if f.module == "time" && f.name == "sleep" {
             Some(Native::Sleep)
@@ -807,6 +813,13 @@ impl Vm {
                 self.sleepers.push((at, pid));
                 Ok(Stop::Park)
             }
+            Some(Native::Http(name)) => match crate::interp_http::call(name, &args) {
+                Some(v) => {
+                    self.procs[pid].as_mut().unwrap().stack.push(v);
+                    Ok(Stop::Go)
+                }
+                None => Err(format!("the http helper `{name}` isn't available in the browser")),
+            },
             Some(Native::Unavailable(m)) => Err(format!(
                 "the `{m}` module can't run in the browser: it needs the operating system (build the program with `binx build` to run it)"
             )),

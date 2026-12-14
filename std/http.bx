@@ -27,8 +27,7 @@ extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
 extern fn bx_http_bytes(data: String, from: Int, to: Int) -> String
 extern fn bx_http_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
-extern fn bx_http_content_length(head: String) -> Int
-extern fn bx_http_keep_alive(head: String, version: String) -> Bool
+extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
 extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
 
 type Header
@@ -137,6 +136,30 @@ fn error_response(code: Int) -> String
   encode_response(text(reason(code)).status(code), false)
 end
 
+# ---------------------------------------------------------------- testing
+
+# The full response `handler` gives to one raw request (request line,
+# headers, blank line, body), as it would be sent: handy for testing a
+# handler without a network. A malformed request gets the error response
+# the server would send.
+fn respond_to(raw: String, handler: fn(Request) -> Response) -> String
+  let head_end = bx_http_head_end(raw)
+  if head_end < 0
+    return error_response(400)
+  end
+  match bx_http_parse_head(raw, head_end)
+    none -> error_response(400)
+    some(parts) ->
+      let meta = bx_http_meta(raw, head_end, parts[3])
+      let length = meta / 2
+      if meta < 0 or raw.len() < head_end + length
+        return error_response(400)
+      end
+      let req = Request(parts[0], parts[1], parts[2], parts[3], raw, bx_http_bytes(raw, head_end, head_end + length))
+      encode_response(handler(req), meta % 2 == 1)
+  end
+end
+
 # ---------------------------------------------------------------- server
 
 # Serves HTTP on `port`, calling `handler` for every request. Runs forever.
@@ -176,12 +199,14 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
         conn.write(error_response(400))
         break
       some(parts) ->
-        # The body, if there is one.
-        let length = bx_http_content_length(buf)
-        if length < 0
+        # Header lines checked, and the body length and keep-alive found,
+        # in one pass: length * 2 + (1 to keep the connection open).
+        let meta = bx_http_meta(buf, head_end, parts[3])
+        if meta < 0
           conn.write(error_response(400))
           break
         end
+        let length = meta / 2
         if length > 16_777_216
           conn.write(error_response(413))
           break
@@ -200,7 +225,7 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
           break
         end
         let req = Request(parts[0], parts[1], parts[2], parts[3], buf, bx_http_bytes(buf, head_end, head_end + length))
-        let keep_alive = bx_http_keep_alive(buf, req.version)
+        let keep_alive = meta % 2 == 1
         buf = bx_http_bytes(buf, head_end + length, buf.len())
 
         if not conn.write(encode_response(handler(req), keep_alive))
