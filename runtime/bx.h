@@ -2,11 +2,51 @@
 #ifndef BX_H
 #define BX_H
 
-#include <os/lock.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+
+// ---------------------------------------------------------------- locks
+//
+// A small lock for short critical sections (run queues, channels): 4 bytes,
+// so a million channels don't pay for a 40- or 64-byte pthread mutex.
+// macOS: the system's os_unfair_lock. Linux: the classic futex lock
+// (Drepper, "Futexes Are Tricky"): 0 free, 1 held, 2 held with waiters;
+// it spins briefly, then sleeps in the kernel.
+#if defined(__APPLE__)
+#include <os/lock.h>
+typedef os_unfair_lock bx_lock_t;
+#define BX_LOCK_INIT OS_UNFAIR_LOCK_INIT
+static inline void bx_lock(bx_lock_t *l) { os_unfair_lock_lock(l); }
+static inline void bx_unlock(bx_lock_t *l) { os_unfair_lock_unlock(l); }
+#elif defined(__linux__)
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+typedef _Atomic uint32_t bx_lock_t;
+#define BX_LOCK_INIT 0
+static inline void bx_lock(bx_lock_t *l) {
+    uint32_t c = 0;
+    if (atomic_compare_exchange_strong_explicit(l, &c, 1, memory_order_acquire, memory_order_relaxed)) return;
+    for (int i = 0; i < 100; i++) { // held briefly, usually: spin a little first
+        __asm__ volatile("yield");
+        c = 0;
+        if (atomic_load_explicit(l, memory_order_relaxed) == 0 &&
+            atomic_compare_exchange_weak_explicit(l, &c, 1, memory_order_acquire, memory_order_relaxed))
+            return;
+    }
+    // Mark it contended (2), then sleep until it's handed back.
+    while (atomic_exchange_explicit(l, 2, memory_order_acquire) != 0)
+        syscall(SYS_futex, l, FUTEX_WAIT_PRIVATE, 2, NULL, NULL, 0);
+}
+static inline void bx_unlock(bx_lock_t *l) {
+    if (atomic_exchange_explicit(l, 0, memory_order_release) == 2)
+        syscall(SYS_futex, l, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+}
+#else
+#error "BinX's runtime supports macOS and Linux"
+#endif
 
 // ---------------------------------------------------------------- heap values
 //
@@ -159,13 +199,14 @@ typedef struct BxWorker {
     BxCtx sched;         // @136 the scheduler loop's registers
     char *cstack_spare;  // @304 a free compute stack kept for this worker
     int id;
-    int kq;                  // this worker's kqueue: its sockets' and timers' events
+    int kq;                  // this worker's own kqueue/epoll: only its wake-up event
+    int wakefd;              // Linux: the eventfd that wakes it (kqueue has a user event)
     // What other workers write (pushing, stealing, waking) has a cache line
     // of its own, away from what this worker writes on every switch.
-    _Alignas(128) os_unfair_lock lock;
+    _Alignas(128) bx_lock_t lock;
     BxProc *head, *tail; // run queue
     int64_t qlen;        // its length (under `lock`)
-    _Atomic int sleeping;    // blocked in kevent(); wake it with a user event
+    _Atomic int sleeping;    // blocked waiting for events; wake it through its queue
     _Alignas(128) _Atomic int64_t n_active; // per-worker parts of the deadlock-detection counts
     _Atomic int64_t n_io;
     _Atomic uint64_t turns;  // processes run so far (the monitor watches it)
@@ -187,7 +228,7 @@ _Static_assert(offsetof(BxWorker, cstack_spare) == 304, "switch.s offsets");
 extern _Thread_local BxWorker *bx_tls_worker;
 BxProc *bx_current(void);
 void bx_wake(BxProc *p);
-void bx_io_register(int fd, int16_t filter);
+void bx_io_register(int fd, int dir); // dir 0 = read, 1 = write
 void bx_timer_register(int64_t ms);
 
 #endif

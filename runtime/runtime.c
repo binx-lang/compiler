@@ -14,7 +14,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/event.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -448,12 +447,20 @@ int64_t bx_net_listen(int64_t port) {
 // A connected socket, -1 on error, or -2 if the caller must park and retry.
 int64_t bx_net_accept(int64_t fd) {
     for (;;) {
+#if defined(__linux__)
+        int c = accept4((int)fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC); // one call instead of three
+#else
         int c = accept((int)fd, NULL, NULL);
+#endif
         if (c >= 0) {
             int on = 1;
+#ifdef SO_NOSIGPIPE
             setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
             setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+#if !defined(__linux__)
             set_nonblocking(c);
+#endif
             bx_fd_register(c);
             return c;
         }

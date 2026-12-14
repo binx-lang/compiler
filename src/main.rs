@@ -21,6 +21,7 @@ mod parser;
 mod pkg;
 mod stdlib;
 mod sha256;
+mod target;
 mod textdiff;
 
 use std::collections::{HashMap, HashSet};
@@ -147,7 +148,8 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
     let Loaded { sm, prog, checked, .. } = l;
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
     // BINX_LLVM=0 keeps everything on BinX's own back end (for comparing).
-    let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0");
+    // So does a Linux system without clang (gcc can't read LLVM IR).
+    let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0") && ir_compiler().is_some();
     let compute = if use_llvm { llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names) } else { HashSet::new() };
     let asm = codegen::generate(&prog, &checked, &sm, opts.unchecked, &std_names, &compute, opts.no_preempt);
     let ir = (!compute.is_empty()).then(|| {
@@ -505,51 +507,91 @@ fn temp_dir() -> PathBuf {
     dir
 }
 
-/// The LLVM compiler for compute functions, when `BINX_CLANG` names one
-/// (say Homebrew's, `/opt/homebrew/opt/llvm/bin/clang`); otherwise the
-/// system's `cc` does it all. LLVM 23 measured no faster than Apple's
-/// clang 17 on BinX's benchmarks (BinX's own range analysis supplies what
-/// the newer optimizer infers), so it's opt-in, for experiments.
-fn llvm_clang() -> Option<PathBuf> {
-    env::var("BINX_CLANG").ok().filter(|c| !c.is_empty() && c != "cc").map(PathBuf::from)
+/// The compiler for compute functions' LLVM IR, if any.
+/// - `BINX_CLANG` names one (say Homebrew's newer LLVM,
+///   `/opt/homebrew/opt/llvm/bin/clang`). LLVM 23 measured no faster than
+///   Apple's clang 17 on BinX's benchmarks (BinX's own range analysis
+///   supplies what the newer optimizer infers), so it's for experiments.
+/// - macOS: the system's `cc` is clang, so it compiles IR along with the rest
+///   (returned as `cc`).
+/// - Linux: `clang` if it's installed, or `cc` if that is clang: version 15
+///   or newer, since BinX writes LLVM's opaque pointers (`ptr`). Without one,
+///   everything stays on BinX's own back end: correct, slower on number loops.
+fn ir_compiler() -> Option<PathBuf> {
+    static IR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    IR.get_or_init(|| {
+        if let Some(c) = env::var("BINX_CLANG").ok().filter(|c| !c.is_empty()) {
+            return Some(PathBuf::from(c));
+        }
+        if !target::LINUX {
+            return Some(PathBuf::from("cc"));
+        }
+        let new_clang = |cmd: &str| {
+            let Ok(o) = Command::new(cmd).arg("--version").output() else { return false };
+            let text = String::from_utf8_lossy(&o.stdout);
+            // "Debian clang version 16.0.6 (...)", "clang version 18.1.3", ...
+            let major = text
+                .split("clang version ")
+                .nth(1)
+                .and_then(|v| v.split('.').next())
+                .and_then(|m| m.trim().parse::<u32>().ok());
+            o.status.success() && major.is_some_and(|m| m >= 15)
+        };
+        ["clang", "cc"].into_iter().find(|c| new_clang(c)).map(PathBuf::from)
+    })
+    .clone()
 }
 
 /// Assemble and link `asm` with the runtime into the executable `out`.
 fn link(prog: &Compiled, out: &Path) {
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
-    fs::write(&asm_path, &prog.asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
+    let asm = if target::LINUX { target::elf_asm(&prog.asm) } else { prog.asm.clone() };
+    fs::write(&asm_path, asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
     let mut cmd = Command::new("cc");
-    cmd.args(["-O2", "-Wno-override-module", "-Wl,-dead_strip", "-o"])
-        .arg(out)
-        .arg(&asm_path);
+    cmd.arg("-O2");
+    if target::LINUX {
+        // Unused runtime functions are dropped per section on Linux (macOS
+        // drops them per symbol with -dead_strip).
+        cmd.args(["-D_GNU_SOURCE", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]);
+    } else {
+        cmd.args(["-Wno-override-module", "-Wl,-dead_strip"]);
+    }
+    cmd.arg("-o").arg(out).arg(&asm_path);
     if let Some(ir) = &prog.ir {
         let p = dir.join("compute.ll");
         fs::write(&p, ir).unwrap_or_else(|e| fail(format!("cannot write LLVM IR: {e}")));
-        // A newer LLVM optimizes compute functions better (Rust ships its
-        // own); the rest still goes through the system's `cc`.
-        match llvm_clang() {
-            Some(clang) => {
-                let obj = dir.join("compute.o");
-                let ok = Command::new(&clang)
-                    .args(["-O2", "-c", "-Wno-override-module", "-mmacosx-version-min=11.0", "-o"])
-                    .arg(&obj)
-                    .arg(&p)
-                    .status()
-                    .is_ok_and(|s| s.success());
-                cmd.arg(if ok { &obj } else { &p });
-            }
-            None => {
+        match ir_compiler() {
+            // macOS's cc compiles the IR along with everything else.
+            Some(c) if c.as_os_str() == "cc" && !target::LINUX => {
                 cmd.arg(&p);
             }
+            Some(clang) => {
+                let obj = dir.join("compute.o");
+                let mut c = Command::new(&clang);
+                c.args(["-O2", "-c", "-Wno-override-module"]);
+                if !target::LINUX {
+                    c.arg("-mmacosx-version-min=11.0");
+                }
+                let ok = c.arg("-o").arg(&obj).arg(&p).status().is_ok_and(|s| s.success());
+                if !ok {
+                    fail(format!("compiling the compute functions with {} failed (this is a compiler bug; please report it)", clang.display()));
+                }
+                cmd.arg(&obj);
+            }
+            None => fail("compute functions need clang to compile (this is a compiler bug: they should have been left out)"),
         }
     }
     for (name, text) in RUNTIME {
         let p = dir.join(name);
+        let text = if target::LINUX && name.ends_with(".s") { target::elf_asm(text) } else { text.to_string() };
         fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
         if !name.ends_with(".h") {
             cmd.arg(&p);
         }
+    }
+    if target::LINUX {
+        cmd.args(["-lm", "-lpthread"]); // after the files that use them
     }
     let status = cmd
         .status()

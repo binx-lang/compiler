@@ -49,7 +49,14 @@ static const BxDesc MAP_DESCS[4] = {{K_MAP, 0, 0}, {K_MAP, 0, 1}, {K_MAP, 0, 2},
 
 static uint64_t seed;
 
+#if defined(__linux__)
+#include <sys/random.h>
+__attribute__((constructor)) static void map_seed(void) {
+    if (getrandom(&seed, sizeof seed, 0) != sizeof seed) seed = (uint64_t)(uintptr_t)&seed ^ 0x9e3779b97f4a7c15u;
+}
+#else
 __attribute__((constructor)) static void map_seed(void) { arc4random_buf(&seed, sizeof seed); }
+#endif
 
 static inline int key_ref(const BxMap *m) { return m->h.desc->refmask & 1; }
 static inline int val_ref(const BxMap *m) { return (m->h.desc->refmask >> 1) & 1; }

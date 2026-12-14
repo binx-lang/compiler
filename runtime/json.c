@@ -502,6 +502,10 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
         int64_t n = d[1];
         BxStruct *s = bx_struct_new((const BxDesc *)d[2 + 2 * n]);
         int64_t *fields = (int64_t *)s + 2;
+        // bx_struct_new leaves the fields unset (constructors set them all).
+        // Here a missing optional field must be none (0), and on an error
+        // only the fields set so far may be released.
+        memset(fields, 0, 8 * (size_t)n);
         uint64_t seen[4] = {0}; // up to 256 fields
         int ok = 0;
         Buf key;
