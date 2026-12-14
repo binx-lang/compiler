@@ -41,6 +41,27 @@ use crate::ast::*;
 use crate::check::{symbol, Callee, Checked, Type};
 use crate::diag::SourceMap;
 
+/// The `math` module's C functions (runtime/float.c) and the C library
+/// function each wraps: compute functions call the library directly.
+const MATH_EXTERNS: &[(&str, &str, usize)] = &[
+    ("_bx_math_sin", "sin", 1),
+    ("_bx_math_cos", "cos", 1),
+    ("_bx_math_tan", "tan", 1),
+    ("_bx_math_asin", "asin", 1),
+    ("_bx_math_acos", "acos", 1),
+    ("_bx_math_atan", "atan", 1),
+    ("_bx_math_atan2", "atan2", 2),
+    ("_bx_math_exp", "exp", 1),
+    ("_bx_math_ln", "log", 1),
+    ("_bx_math_log10", "log10", 1),
+    ("_bx_math_log2", "log2", 1),
+    ("_bx_math_pow", "pow", 2),
+];
+
+fn math_extern(sym: &str) -> Option<&'static (&'static str, &'static str, usize)> {
+    MATH_EXTERNS.iter().find(|m| m.0 == sym)
+}
+
 /// Loop turns between preemption checks.
 const CHUNK: i64 = 4096;
 
@@ -330,6 +351,12 @@ impl Scan<'_> {
     /// A call to another compute function. `list_result`: the call makes
     /// a list (only allowed where it is stored or returned).
     fn call(&mut self, e: &Expr, recv: Option<&Expr>, args: &[Arg], list_result: bool) -> bool {
+        if let Some(Callee::Func { sym, ext: true, .. }) = &self.chk.callees[e.id] {
+            // The math module's C functions: plain calls into the C library.
+            return !list_result
+                && math_extern(sym).is_some()
+                && args.iter().all(|a| a.name.is_none() && self.scalar(&a.value) && self.expr(&a.value));
+        }
         let Some(Callee::Func { sym, ext: false, ufcs }) = &self.chk.callees[e.id] else { return false };
         if list_result != self.list_fns.contains(sym) {
             return false;
@@ -999,7 +1026,19 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
          declare double @llvm.round.f64(double)\n\
          declare double @llvm.trunc.f64(double)\n\
          declare double @llvm.minnum.f64(double, double)\n\
-         declare double @llvm.maxnum.f64(double, double)\n\n",
+         declare double @llvm.maxnum.f64(double, double)\n\
+         declare double @sin(double) nounwind\n\
+         declare double @cos(double) nounwind\n\
+         declare double @tan(double) nounwind\n\
+         declare double @asin(double) nounwind\n\
+         declare double @acos(double) nounwind\n\
+         declare double @atan(double) nounwind\n\
+         declare double @atan2(double, double) nounwind\n\
+         declare double @exp(double) nounwind\n\
+         declare double @log(double) nounwind\n\
+         declare double @log10(double) nounwind\n\
+         declare double @log2(double) nounwind\n\
+         declare double @pow(double, double) nounwind\n\n",
     );
     out.push_str(&funcs);
     // x27/x28 reserved (see the top of this file); frame records kept, so
@@ -2084,7 +2123,14 @@ impl Fg<'_> {
     }
 
     fn call(&mut self, e: &Expr, recv: Option<&Expr>, args: &[Arg]) -> V {
-        let Some(Callee::Func { sym, ufcs, .. }) = &self.chk.callees[e.id] else { unreachable!("checked by Scan") };
+        let Some(Callee::Func { sym, ufcs, ext }) = &self.chk.callees[e.id] else { unreachable!("checked by Scan") };
+        if *ext {
+            let (_, libm, _) = math_extern(sym).expect("checked by Scan");
+            let vals: Vec<String> = args.iter().map(|a| format!("double {}", self.expr(&a.value).0)).collect();
+            let t = self.tmp();
+            self.ins(format!("{t} = call double @{libm}({}) nounwind", vals.join(", ")));
+            return V(t, Some(K::Float));
+        }
         let mut vals = Vec::new();
         let receiver = recv.filter(|_| *ufcs);
         for a in receiver.into_iter().chain(args.iter().map(|a| &a.value)) {

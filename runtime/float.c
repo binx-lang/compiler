@@ -224,3 +224,19 @@ void *bx_str_to_float(const BxStr *s) {
     if (!bx_float_syntax(s->data + i, n - i) || !bx_float_parse(s->data + i, n - i, &x)) return NULL;
     return bx_box(B(x));
 }
+
+// ---------------------------------------------------------------- math module
+// std/math.bx. The LLVM back end calls the C functions directly instead
+// (src/llvm.rs, MATH_EXTERNS): keep the two lists in step.
+int64_t bx_math_sin(int64_t x) { return B(sin(F(x))); }
+int64_t bx_math_cos(int64_t x) { return B(cos(F(x))); }
+int64_t bx_math_tan(int64_t x) { return B(tan(F(x))); }
+int64_t bx_math_asin(int64_t x) { return B(asin(F(x))); }
+int64_t bx_math_acos(int64_t x) { return B(acos(F(x))); }
+int64_t bx_math_atan(int64_t x) { return B(atan(F(x))); }
+int64_t bx_math_atan2(int64_t y, int64_t x) { return B(atan2(F(y), F(x))); }
+int64_t bx_math_exp(int64_t x) { return B(exp(F(x))); }
+int64_t bx_math_ln(int64_t x) { return B(log(F(x))); }
+int64_t bx_math_log10(int64_t x) { return B(log10(F(x))); }
+int64_t bx_math_log2(int64_t x) { return B(log2(F(x))); }
+int64_t bx_math_pow(int64_t x, int64_t y) { return B(pow(F(x), F(y))); }

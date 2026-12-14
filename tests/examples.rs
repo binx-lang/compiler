@@ -132,7 +132,7 @@ fn interpreter_matches_native() {
         let src = fs::read_to_string(&path).unwrap();
         // The playground runs one file: examples importing their own modules are skipped.
         let local_import = src.lines().any(|l| {
-            l.strip_prefix("import ").is_some_and(|m| !["net", "time", "json", "http"].contains(&m.trim()))
+            l.strip_prefix("import ").is_some_and(|m| !["net", "time", "json", "http", "math"].contains(&m.trim()))
         });
         if local_import {
             continue;

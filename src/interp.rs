@@ -95,6 +95,8 @@ enum Native {
     NowMs,
     /// An `extern fn` of std/http.bx, done in Rust (src/interp_http.rs).
     Http(String),
+    /// An `extern fn` of std/math.bx.
+    Math(String),
     /// An `extern fn` of this module: not available here.
     Unavailable(String),
 }
@@ -654,6 +656,8 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
     for f in &prog.funcs {
         let native = if f.is_extern && f.module == "http" {
             Some(Native::Http(f.name.clone()))
+        } else if f.is_extern && f.module == "math" {
+            Some(Native::Math(f.name.clone()))
         } else if f.is_extern {
             Some(Native::Unavailable(f.module.clone()))
         } else if f.module == "time" && f.name == "sleep" {
@@ -831,6 +835,29 @@ impl Vm {
                 }
                 None => Err(format!("the http helper `{name}` isn't available in the browser")),
             },
+            Some(Native::Math(name)) => {
+                let a = |i: usize| match args.get(i) {
+                    Some(V::Float(x)) => *x,
+                    _ => 0.0,
+                };
+                let r = match name.as_str() {
+                    "bx_math_sin" => a(0).sin(),
+                    "bx_math_cos" => a(0).cos(),
+                    "bx_math_tan" => a(0).tan(),
+                    "bx_math_asin" => a(0).asin(),
+                    "bx_math_acos" => a(0).acos(),
+                    "bx_math_atan" => a(0).atan(),
+                    "bx_math_atan2" => a(0).atan2(a(1)),
+                    "bx_math_exp" => a(0).exp(),
+                    "bx_math_ln" => a(0).ln(),
+                    "bx_math_log10" => a(0).log10(),
+                    "bx_math_log2" => a(0).log2(),
+                    "bx_math_pow" => a(0).powf(a(1)),
+                    _ => return Err(format!("the math function `{name}` isn't available in the browser")),
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(V::Float(r));
+                Ok(Stop::Go)
+            }
             Some(Native::Unavailable(m)) => Err(format!(
                 "the `{m}` module can't run in the browser: it needs the operating system (build the program with `binx build` to run it)"
             )),

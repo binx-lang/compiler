@@ -230,6 +230,7 @@ fn ends_value(t: &Tok) -> bool {
     matches!(
         t,
         Tok::Int(_)
+            | Tok::Float(_)
             | Tok::Str(_)
             | Tok::Interp(_)
             | Tok::Ident(_)
@@ -307,6 +308,13 @@ mod tests {
     fn comments_and_continuations() {
         let src = "# top\nfn main()   # entry\n    # inside\n  let t = 1 +\n  2\n  var i = 0\n  i ++\nend\n";
         assert_eq!(f(src), "# top\nfn main()   # entry\n  # inside\n  let t = 1 +\n    2\n  var i = 0\n  i++\nend\n");
+    }
+
+    #[test]
+    fn float_literals() {
+        // Kept as written; a `-` after a Float is binary.
+        let src = "fn main()\nlet x = 1.0-2.5e3*1_000.25\nprint((1.0 -x)*-0.5, 2E-3)\nend\n";
+        assert_eq!(f(src), "fn main()\n  let x = 1.0 - 2.5e3 * 1_000.25\n  print((1.0 - x) * -0.5, 2E-3)\nend\n");
     }
 
     #[test]

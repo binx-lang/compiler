@@ -1,0 +1,11 @@
+pi:      3.1415926536  tau: 6.2831853072  e: 2.7182818285
+sin/cos: 0.500000 0.500000 1.000000
+inverse: 1.570796 1.570796 0.785398 -2.356194
+logs:    1.000000 3.000000 10.000000 2.718282
+powers:  1024.0 3.0 0.5
+edges:   -inf NaN NaN 1.0
+identity sin^2 + cos^2 = 1.000000000000
+integral of sin over [0, pi]: 2.000000000
+Montreal to Quebec City: 233.0 km
+Montreal to Sao Paulo:   8148 km
+1000 at 5% for 10 years: 1628.89 vs 1628.89

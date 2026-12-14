@@ -5,4 +5,5 @@ pub const STD: &[(&str, &str)] = &[
     ("time", include_str!("../std/time.bx")),
     ("json", include_str!("../std/json.bx")),
     ("http", include_str!("../std/http.bx")),
+    ("math", include_str!("../std/math.bx")),
 ];
