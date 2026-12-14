@@ -2,6 +2,8 @@
 
 This guide is for working on BinX itself: the compiler, the runtime and the standard library.
 
+BinX is several git repositories side by side in one workspace folder: `compiler/` (this guide), `site/` (the website), `editors/` (the syntax grammar) and `packages/` (the package index), inside the workspace repository that holds these docs. Paths below are inside `compiler/` unless they say otherwise.
+
 ## Overview
 
 ```
@@ -13,7 +15,7 @@ app.bx ──► lexer ──► parser ──► type checker ─┬─► code
 
 The compiler is written in Rust and has no dependencies beyond the standard library. It produces AArch64 assembly for macOS (Mach-O). Functions that only compute also go out as LLVM IR. The system `cc` (Apple clang) optimizes the IR, assembles everything and links it with the runtime, which is embedded in the `binx` binary and written to a temporary folder at link time. Linking uses `-dead_strip`, so anything nothing calls is left out of the executable.
 
-## Repository layout
+## Repository layout (`compiler/`)
 
 | Path | What it is |
 |---|---|
@@ -24,6 +26,10 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `src/check.rs` | The type checker. It infers types, checks mutability, returns and `match` exhaustiveness, resolves what every call means (`Callee`), and produces `Checked`. `STR_METHODS` lists the built-in string methods. |
 | `src/codegen.rs` | The code generator: AST plus `Checked` to assembly. Also generates JSON encoders and decoders per type, and the frame tables used for crash cleanup. |
 | `src/llvm.rs` | The LLVM generator for compute-only functions. `compute_functions` decides which functions qualify (the comment at its top lists the rules); `generate` writes their IR, keeping every safety check. |
+| `src/frontend.rs` | Loads a single-file program from memory (no file system), for the playground and `binx interp`. |
+| `src/interp.rs` | The interpreter the playground runs programs with: the checked AST compiled to a stack bytecode, run by a VM with explicit frames, so processes can stop at any instruction. Same results as native code; `binx interp file.bx` runs a program with it. |
+| `src/stdlib.rs` | The standard library's source, built into the compiler. |
+| `wasm/` | The playground's WebAssembly module: the files above compiled for `wasm32-unknown-unknown` through `#[path]` modules. `wasm/build.sh` builds it and copies it to `site/public/playground/binx.wasm`. |
 | `src/diag.rs` | Error messages with source snippets (`Diag`, `SourceMap`). |
 | `src/fmt.rs` | `binx fmt`: a token-based formatter (indentation and spacing rules are listed at its top). It re-lexes its output and refuses to change anything if the tokens differ. Unit tests at the bottom. |
 | `src/textdiff.rs` | GitHub-style line diffs for `binx check --fix` and `binx fmt --check`. |
@@ -141,3 +147,7 @@ Only the lexer and parser know how code looks. Everything after the AST is indep
 - **Safety first.** A new optimization must keep every check that it can't *prove* unnecessary, and must never change a program's output. Run the tests in both modes, and the leak checks.
 - **Measure, don't guess.** Performance changes come with before and after numbers from `bench/`.
 - **Runtime C code** compiles cleanly with `cc -Wall -Wextra`.
+
+## The playground
+
+The website's playground runs BinX in the browser with the compiler's own code: the checker and formatter for errors and formatting as you type, and the interpreter (`src/interp.rs`) to run programs, all compiled to WebAssembly in `wasm/`. Native code can't run in a browser, so the interpreter has to give exactly the same output, exit codes and error messages as the native compiler: check that with `binx interp` on the examples after changing either. After changing anything the playground uses, run `wasm/build.sh` (once: `rustup target add wasm32-unknown-unknown`) and commit the new `site/public/playground/binx.wasm` in the site repository.

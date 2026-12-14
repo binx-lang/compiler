@@ -4,12 +4,17 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development, macOS on Apple Silicon)
 
-### Tooling
+### Website and tooling
+
+- **The website**, with the documentation, roadmap, changelog, ideas, packages and security pages, a ⌘K command palette, light and dark themes, and a cat logo that plays.
+- **The playground**: write, check and run BinX in the browser. The checker, formatter and an interpreter (with processes and channels) are the compiler's own code compiled to WebAssembly.
+- **One repository per part**: the compiler, the website, editor support and the package index each have their own, inside a workspace repository with the docs.
+- `binx interp file.bx` runs a program with the playground's interpreter.
 
 - **`binx fmt`**: a code formatter. It normalizes indentation and spacing, keeps your line breaks and comments, and verifies that the formatted file is still the same program. `--check` shows the changes as a diff. See [cli.md](docs/cli.md#binx-fmt).
 - **Unused imports and variables are compile errors**, as in Go. `binx check --fix` shows a red/green diff of what it would remove and asks before changing anything. See [cli.md](docs/cli.md#binx-check).
 - **New operators**: `/=`, `%=`, and `i++` / `i--` as statements.
-- Full documentation in `docs/`, and a website with a playground.
+- Full documentation in `docs/`.
 
 ### Performance
 
