@@ -21,6 +21,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **Range analysis for `/` and `%`**: the compiler works out when both sides can never be negative and divides unsigned, so `% 65536` becomes a bit mask. K-mer counting now ties Rust (0.26 s) with every safety check on. Overflow checks make the proof possible, so here the checked build is faster than `--unchecked`.
 - **Constant parameters**: when every call passes the same number (`count(reads, 8)`), the LLVM back end builds the function with that number in it, so a `% size` becomes a bit mask, as in C and Rust after inlining. K-mer counting went from 0.84 s to 0.41 s (0.36 s `--unchecked`, tying C). See `compiler/bench/science/`.
 - **LLVM back end** for functions that only compute (numbers, true/false and lists of them): the same optimizer as C and Rust, with every safety check kept. With `--unchecked`, BinX ties C on fib, sieve and matrix multiplication.
 - **`--no-preempt`**: turns off time slicing between processes for batch jobs.
