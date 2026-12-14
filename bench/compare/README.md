@@ -1,4 +1,4 @@
-# BinX vs Go, Rust, Erlang and Elixir
+# BinX vs C, Go, Rust, Erlang and Elixir
 
 Two benchmarks, the same program in each language, all run natively on the
 same machine by `run.sh`:
@@ -10,10 +10,13 @@ same machine by `run.sh`:
 2. **JSON web server.** One process per connection, HTTP/1.1 keep-alive,
    returning `{"message": "Hello from BinX!", "version": 1}`. Load comes from
    `wrk -t4 -c100` and `-c2000` for 8 s each. The run reports requests per second,
-   latency, errors and memory.
+   latency, errors, memory, and CPU time per request (the server's CPU time over
+   the run, all threads, divided by the requests it answered).
 
-The servers for BinX, Rust, Erlang, Elixir and `go-raw` all use the same minimal
-hand-written HTTP. `go-nethttp` is idiomatic Go with the standard library's full
+The servers for BinX, C, Rust, Erlang, Elixir and `go-raw` all use the same minimal
+hand-written HTTP. The C server (`server.c`) is how fast C servers are written: one
+kqueue event loop per CPU core, non-blocking sockets, no lightweight processes, so
+C appears in the server benchmark only. `go-nethttp` is idiomatic Go with the standard library's full
 HTTP server, which does more work per request.
 
 ```sh
@@ -37,29 +40,36 @@ Docker services on the machine were paused for the run.
 
 | | Total | Spawn 1M | Peak memory |
 |---|---|---|---|
-| **BinX** | **0.95 s** | **0.16 s** | **323 MB** |
-| Rust + tokio | 1.05 s | 0.18 s | 501 MB |
-| Go | 2.15 s | 0.59 s | 2.6 GB |
-| Erlang | 2.50 s | 0.83 s | 2.4 GB |
-| Elixir | 2.92 s | 1.11 s | 2.5 GB |
+| **BinX** | **0.94 s** | **0.16 s** | **339 MB** |
+| Rust + tokio | 1.07 s | 0.18 s | 501 MB |
+| Erlang | 2.58 s | 0.88 s | 2.0 GB |
+| Go | 2.92 s | 0.90 s | 2.0 GB |
+| Elixir | 2.96 s | 1.17 s | 2.0 GB |
 
 **JSON server** (3 rounds; every server answered correctly and none crashed). BinX uses
-its standard `http` module, which parses every header; the Rust, Go-raw, Erlang and
-Elixir servers only read the request path.
+its standard `http` module, which parses every header; the C, Rust, Go-raw, Erlang and
+Elixir servers only read the request path. wrk runs on the same 8 cores, so a server
+that needs less CPU per request leaves more for the load generator.
 
-| | req/s, 100 conns | req/s, 2,000 conns | Memory (2,000 conns) |
-|---|---|---|---|
-| **BinX** | **133,200** | **128,600** | **5 MB** |
-| Rust + tokio | 117,800 | 114,900 | 34 MB |
-| Go, raw | 104,800 | 102,300 | 189 MB |
-| Go `net/http` | 96,300 | 93,800 | 76 MB |
-| Erlang | 93,900 | 86,200 | 154 MB |
-| Elixir | 93,600 | 86,500 | 170 MB |
+| | req/s, 100 conns | req/s, 2,000 conns | Memory (100 / 2,000 conns) | CPU per request |
+|---|---|---|---|---|
+| C (kqueue, hand-written) | **172,800** | **145,300** | **1 / 1 MB** | **5.5 µs** |
+| **BinX** | 131,800 | 125,900 | 3 / 5 MB | 11–15 µs |
+| Rust + tokio | 121,300 | 119,600 | 3 / 34 MB | 14–18 µs |
+| Go, raw | 106,300 | 101,700 | 18 / 194 MB | 26–28 µs |
+| Go `net/http` | 95,900 | 90,400 | 19 / 75 MB | 35–38 µs |
+| Erlang | 93,900 | 85,800 | 92 / 152 MB | 41–47 µs |
+| Elixir | 89,900 | 86,300 | 109 / 171 MB | 41–48 µs |
 
-Both tables come from one run (round-by-round figures for the server: BinX 128k–134k at
-100 connections, Rust 113k–126k).
+Average latency at 100 connections: C 0.57 ms, BinX 0.72 ms, Rust 0.79 ms, the others
+about 1–1.3 ms. At 2,000 connections: C 13.7 ms, BinX 15.7 ms, Rust 16.5 ms, Go 19–21 ms,
+Erlang and Elixir 23 ms. Go, Erlang and Elixir had some read/write socket errors
+(connection resets) at 2,000 connections; BinX, C and Rust had none.
 
-Average latency was about 0.7–0.8 ms at 100 connections for BinX, 0.8 ms for Rust and about 1 ms for the others. At 2,000 connections it was about 15 ms for BinX, 17 ms for Rust, 19–21 ms for Go, and 23 ms for Erlang and Elixir.
+C is fastest because it does the least: no processes, no scheduler, no memory
+management, one fixed response per path. BinX's gap to it is the price of one
+process per connection (with crash isolation) and a real HTTP parser; it is the
+fastest of the languages that give each connection its own process.
 
 ### Plain computation (`bench/compute`)
 

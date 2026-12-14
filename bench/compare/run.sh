@@ -1,7 +1,10 @@
 #!/bin/zsh
 # Runs the same two benchmarks for each language, natively on this machine:
 #   1. one million lightweight processes (alive at once), time + peak memory
-#   2. a JSON HTTP server under wrk (100 and 2000 connections), req/s + memory
+#   2. a JSON HTTP server under wrk (100 and 2000 connections): req/s,
+#      latency, memory, and CPU time per request (all threads)
+#
+# C runs in part 2 only: it has no lightweight processes for part 1.
 #
 #   ./run.sh                      all languages
 #   ./run.sh binx go rust         only these
@@ -15,7 +18,7 @@ set -u
 cd "${0:A:h}"
 HERE=$PWD
 BINX=$HERE/../../target/release/binx
-langs=($@); (( $#langs )) || langs=(binx go rust erlang elixir)
+langs=($@); (( $#langs )) || langs=(binx c go rust erlang elixir)
 ROUNDS=${ROUNDS:-3}
 ONLY=${ONLY:-}
 mkdir -p bin
@@ -23,6 +26,7 @@ mkdir -p bin
 build() {
   case $1 in
     binx)   $BINX build million.bx -o bin/million_bx && $BINX build server.bx -o bin/server_bx ;;
+    c)      cc -O2 server.c -o bin/server_c ;;
     go)     go build -o bin/million_go million.go && go build -o bin/server_nethttp_go server_nethttp.go && go build -o bin/server_raw_go server_raw.go ;;
     rust)   (cd rust && cargo build --release -q) && cp rust/target/release/million bin/million_rust && cp rust/target/release/server bin/server_rust ;;
     erlang) erlc -o bin million.erl server.erl ;;
@@ -43,7 +47,8 @@ million_cmd() {
 # name port command...
 servers() {
   case $1 in
-    binx)   echo "binx 8080 bin/server_bx" ;;
+    binx)   echo "binx 8090 bin/server_bx" ;;
+    c)      echo "c 8086 bin/server_c" ;;
     go)     echo "go-nethttp 8081 bin/server_nethttp_go"; echo "go-raw 8085 bin/server_raw_go" ;;
     rust)   echo "rust 8082 bin/server_rust" ;;
     erlang) echo "erlang 8083 erl +P 2000000 -noshell -pa bin -s server start" ;;
@@ -52,6 +57,8 @@ servers() {
 }
 
 rss_mb() { ps -o rss= -p $1 | awk '{printf "%d", $1/1024}'; }
+# CPU seconds a process has used so far, all threads ("M:SS.ss" from ps).
+cpu_s() { ps -o time= -p $1 | awk -F: '{ if (NF == 3) print $1*3600 + $2*60 + $3; else print $1*60 + $2 }'; }
 
 for l in $langs; do build $l || { echo "build failed: $l"; exit 1; }; done
 
@@ -59,6 +66,7 @@ if [[ $ONLY != server ]]; then
 echo "== 1,000,000 processes"
 for i in $(seq 1 $ROUNDS); do
   for l in $langs; do
+    [[ $l == c ]] && continue
     out=$( { /usr/bin/time -l zsh -c "$(million_cmd $l)" ; } 2>&1 )
     res=$(echo $out | grep -o 'spawned.*sum = [0-9]*')
     real=$(echo $out | awk '/ real /{print $1}')
@@ -87,12 +95,16 @@ for i in $(seq 1 $ROUNDS); do
         kill $pid 2>/dev/null; wait $pid 2>/dev/null; continue
       fi
       for c in 100 2000; do
+        cpu0=$(cpu_s $pid)
         r=$(wrk -t4 -c$c -d8s http://127.0.0.1:$port/ 2>&1)
+        cpu1=$(cpu_s $pid)
+        reqs=$(echo $r | awk '/requests in/{print $1}')
         rps=$(echo $r | awk '/Requests\/sec/{printf "%d", $2}')
         lat=$(echo $r | awk '/^ +Latency/{print $2}')
         err=$(echo $r | grep -o 'Socket errors.*' || echo "no errors")
         alive=$(kill -0 $pid 2>/dev/null && echo "" || echo "  SERVER DIED")
-        printf "round %d %-11s c=%-5s %7s req/s  avg latency %-9s RSS %4s MB  %s%s\n" $i $name $c "$rps" "$lat" "$(rss_mb $pid)" "$err" "$alive"
+        cpu=$(awk -v a=$cpu0 -v b=$cpu1 -v n=$reqs 'BEGIN{ if (n > 0) printf "%.1f", (b - a) / n * 1e6; else print "-" }')
+        printf "round %d %-11s c=%-5s %7s req/s  avg latency %-9s RSS %4s MB  CPU %5s us/req  %s%s\n" $i $name $c "$rps" "$lat" "$(rss_mb $pid)" "$cpu" "$err" "$alive"
       done
       kill $pid 2>/dev/null; wait $pid 2>/dev/null
       sleep 1
