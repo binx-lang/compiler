@@ -19,7 +19,6 @@ use crate::lexer::{lex, Tok, Token};
 
 const INDENT: &str = "  ";
 
-
 /// Formats BinX source. Code that doesn't parse is refused (with the
 /// parser's error), so formatting never rearranges a half-written program.
 pub fn format(src: &str) -> Result<String, Diag> {
