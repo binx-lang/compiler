@@ -1,0 +1,58 @@
+# Crashes inside LLVM-compiled functions stop only their own process (the
+# compute stack is given back), and runaway recursion is caught as a stack
+# overflow instead of corrupting memory.
+# test-checked-only (it crashes on purpose through the checks)
+
+fn down(n: Int) -> Int
+  down(n + 1) + 1
+end
+
+fn halve(n: Int) -> Int
+  var total = 0
+  for i in 0..n
+    total += 100 / (n - i - 1)
+  end
+  total
+end
+
+fn work(n: Int) -> Int
+  var x = 1
+  for i in 0..n
+    x = (x * 31 + i) % 1_000_003
+  end
+  x
+end
+
+fn deep(out: Channel[Int])
+  out.send(down(0))
+end
+
+fn divide(out: Channel[Int])
+  out.send(halve(10))
+end
+
+fn fine(out: Channel[Int])
+  out.send(work(1_000_000))
+end
+
+fn main()
+  let out: Channel[Int] = channel()
+  spawn deep(out)
+  spawn divide(out)
+  for i in 0..20
+    spawn fine(out)
+  end
+  var total = 0
+  for i in 0..20
+    total += out.receive() ?? 0
+  end
+  print("20 processes finished: ", total)
+  # The crashed processes' compute stacks are reused.
+  for i in 0..20
+    spawn fine(out)
+  end
+  for i in 0..20
+    total -= out.receive() ?? 0
+  end
+  print("and 20 more: ", total)
+end

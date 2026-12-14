@@ -1,0 +1,1453 @@
+//! LLVM back end for compute-only functions.
+//!
+//! A function qualifies when it only computes: Int, Bool, List[Int] and
+//! List[Bool] values; arithmetic, comparisons, `if`, `match` on Int/Bool,
+//! `while`, `for`; list indexing, `len` and `push`; and calls only to other
+//! such functions. Those functions are written out as LLVM IR here and
+//! optimized by the system's clang (the same optimizer C and Rust use). The
+//! rest of the program, with everything to do with processes, strings,
+//! structs and I/O, stays on BinX's own back end (codegen.rs).
+//!
+//! Safety is kept exactly: overflow, division by zero, Int.MIN / -1 and
+//! list bounds are checked with explicit branches to a panic, and nothing is
+//! left to LLVM's undefined behaviour. Unchecked builds (`--unchecked`, user
+//! code only) use plain wrapping arithmetic and unchecked indexes, but
+//! division stays checked and is written so that it can never be undefined.
+//!
+//! Lists: list parameters are borrowed (the BinX function that calls the
+//! LLVM code owns them; see codegen.rs). Lists a compute function creates
+//! are registered with the process (`bx_cref_*` in runtime/sched.c) until
+//! the function returns, so a crash in the middle releases them too. To
+//! keep that simple, a list variable is only ever created fresh (a literal,
+//! or the result of another compute function), never copied from another
+//! variable, and not declared inside a loop; so it is never shared, and
+//! writing to it needs no copy-on-write check.
+//!
+//! Where the code runs: LLVM keeps pointers into its stack, so its stack
+//! can't be moved the way process stacks grow. Compiled BinX code calls a
+//! compute function through `_bx_compute_call` (runtime/switch.s), which
+//! runs it on a large, fixed "compute stack" of the process. To stay
+//! preemptible, loops check every few thousand turns whether the process's
+//! time slice is over (and recursive functions check on entry, which also
+//! catches runaway recursion); `_bx_compute_slow` then yields. x27 and x28
+//! are reserved: x28 holds the current worker, which changes when a
+//! process moves to another thread, so LLVM code must never save and
+//! restore it.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+
+use crate::ast::*;
+use crate::check::{symbol, Callee, Checked, Type};
+use crate::diag::SourceMap;
+
+/// Loop turns between preemption checks.
+const CHUNK: i64 = 4096;
+
+/// What a compute function's parameter, result or variable holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum K {
+    Int,
+    Bool,
+    /// A list of Int (false) or Bool (true).
+    List(bool),
+}
+
+impl K {
+    fn of_type(t: &Type) -> Option<K> {
+        match t {
+            Type::Int => Some(K::Int),
+            Type::Bool => Some(K::Bool),
+            Type::List(i) if **i == Type::Int => Some(K::List(false)),
+            Type::List(i) if **i == Type::Bool => Some(K::List(true)),
+            _ => None,
+        }
+    }
+
+    fn of_te(t: &TypeExpr) -> Option<K> {
+        match t {
+            TypeExpr::Named(n, _) if n == "Int" => Some(K::Int),
+            TypeExpr::Named(n, _) if n == "Bool" => Some(K::Bool),
+            TypeExpr::List(i, _) => match K::of_te(i)? {
+                K::Int => Some(K::List(false)),
+                K::Bool => Some(K::List(true)),
+                K::List(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The type in LLVM's calling convention (Bools travel as i64 0/1).
+    fn abi(self) -> &'static str {
+        match self {
+            K::List(_) => "ptr",
+            _ => "i64",
+        }
+    }
+
+    /// The type of a local variable's slot.
+    fn slot(self) -> &'static str {
+        match self {
+            K::Int => "i64",
+            K::Bool => "i1",
+            K::List(_) => "ptr",
+        }
+    }
+}
+
+fn func_sym(f: &Func) -> String {
+    symbol(&f.module, &f.name, f.is_extern)
+}
+
+/// The LLVM name of a compute function: `_bx_foo` -> `bxl_foo`.
+pub fn llvm_name(sym: &str) -> String {
+    format!("bxl_{}", sym.trim_start_matches("_bx_"))
+}
+
+// ---------------------------------------------------------------- which functions
+
+/// How a variable may be used in compute code.
+#[derive(Clone, Copy, PartialEq)]
+enum Var {
+    Scalar,
+    /// A list parameter: borrowed, read only.
+    ParamList,
+    /// A list this function created and owns.
+    LocalList,
+}
+
+/// Can a function body be compiled by LLVM? Collects the functions it calls.
+struct Scan<'a> {
+    chk: &'a Checked,
+    calls: Vec<String>,
+    scopes: Vec<HashMap<String, Var>>,
+    loop_depth: usize,
+    ret: Option<K>,
+    /// Functions known to return a list (fresh, owned by the caller).
+    list_fns: &'a HashSet<String>,
+}
+
+impl Scan<'_> {
+    fn var(&self, name: &str) -> Option<Var> {
+        self.scopes.iter().rev().find_map(|s| s.get(name)).copied()
+    }
+
+    fn kind(&self, e: &Expr) -> Option<K> {
+        K::of_type(&self.chk.types[e.id])
+    }
+
+    fn scalar(&self, e: &Expr) -> bool {
+        matches!(self.kind(e), Some(K::Int | K::Bool))
+    }
+
+    /// A list variable that can be read: `xs` in `xs[i]`, `xs.len()`.
+    fn list_var(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(n) => matches!(self.var(n), Some(Var::ParamList | Var::LocalList)),
+            _ => false,
+        }
+    }
+
+    fn local_list(&self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Var(n) if self.var(n) == Some(Var::LocalList) => Some(n.clone()),
+            _ => None,
+        }
+    }
+
+    /// A new list this function will own: a literal of Ints or Bools, or
+    /// the result of a compute function that returns one.
+    fn fresh_list(&mut self, e: &Expr) -> bool {
+        if self.chk.wrap[e.id] || !matches!(self.chk.types[e.id], Type::List(_)) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::List(items) => items.iter().all(|i| self.scalar(i) && self.expr(i)),
+            ExprKind::Call { args, .. } => self.call(e, None, args, true),
+            ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args, true),
+            _ => false,
+        }
+    }
+
+    fn block(&mut self, b: &Block) -> bool {
+        self.scopes.push(HashMap::new());
+        let ok = b.iter().enumerate().all(|(i, s)| {
+            // A list-returning function ends with the list it returns.
+            if i + 1 == b.len() && self.scopes.len() == 2 && matches!(self.ret, Some(K::List(_))) {
+                if let StmtKind::Expr(e) = &s.kind {
+                    return self.returned(e);
+                }
+            }
+            self.stmt(s)
+        });
+        self.scopes.pop();
+        ok
+    }
+
+    /// The value of `return` (or the function's last expression).
+    fn returned(&mut self, e: &Expr) -> bool {
+        match self.ret {
+            Some(K::List(_)) => self.local_list(e).is_some() || self.fresh_list(e),
+            _ => self.scalar(e) && self.expr(e),
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> bool {
+        match &s.kind {
+            StmtKind::Let { name, value, ty, .. } => {
+                let declared = ty.as_ref().and_then(K::of_te).or_else(|| self.kind(value));
+                let v = match declared {
+                    Some(K::Int | K::Bool) => {
+                        if !(self.scalar(value) && self.expr(value)) {
+                            return false;
+                        }
+                        Var::Scalar
+                    }
+                    Some(K::List(_)) => {
+                        if self.loop_depth > 0 || !self.fresh_list(value) {
+                            return false;
+                        }
+                        Var::LocalList
+                    }
+                    None => return false,
+                };
+                self.scopes.last_mut().unwrap().insert(name.clone(), v);
+                true
+            }
+            StmtKind::Assign { target, value } => {
+                let ok_target = match &target.kind {
+                    ExprKind::Var(n) => self.var(n) == Some(Var::Scalar),
+                    ExprKind::Index { base, index } => {
+                        self.local_list(base).is_some() && self.scalar(index) && self.expr(index)
+                    }
+                    _ => false,
+                };
+                ok_target && self.scalar(value) && self.expr(value)
+            }
+            StmtKind::While { cond, body } => {
+                if !self.expr(cond) {
+                    return false;
+                }
+                self.loop_depth += 1;
+                let ok = self.block(body);
+                self.loop_depth -= 1;
+                ok
+            }
+            StmtKind::For { var, iter, body, .. } => {
+                let ok = match iter {
+                    ForIter::Range(a, b) => self.expr(a) && self.expr(b),
+                    // Reading a list the loop doesn't change.
+                    ForIter::List(l) => {
+                        self.list_var(l)
+                            && matches!(self.chk.types[l.id], Type::List(_))
+                            && match &l.kind {
+                                ExprKind::Var(n) => !mutates(body, n),
+                                _ => false,
+                            }
+                    }
+                };
+                if !ok {
+                    return false;
+                }
+                self.scopes.push(HashMap::from([(var.clone(), Var::Scalar)]));
+                self.loop_depth += 1;
+                let ok = self.block(body);
+                self.loop_depth -= 1;
+                self.scopes.pop();
+                ok
+            }
+            StmtKind::Spawn(_) => false,
+            StmtKind::Break | StmtKind::Continue => true,
+            StmtKind::Return(v) => match v {
+                None => self.ret.is_none(),
+                Some(v) => self.returned(v),
+            },
+            StmtKind::Expr(e) => match &e.kind {
+                // `xs.push(v)` on a list this function owns.
+                ExprKind::Method { recv, args, .. } if matches!(self.chk.callees[e.id], Some(Callee::Push)) => {
+                    self.local_list(recv).is_some()
+                        && args.len() == 1
+                        && self.scalar(&args[0].value)
+                        && self.expr(&args[0].value)
+                }
+                _ => self.expr(e),
+            },
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) -> bool {
+        if self.chk.wrap[e.id] || self.chk.json[e.id].is_some() || self.chk.fnrefs[e.id].is_some() {
+            return false;
+        }
+        if !matches!(self.chk.types[e.id], Type::Int | Type::Bool | Type::Unit | Type::Never) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) => true,
+            ExprKind::Var(n) => self.var(n) == Some(Var::Scalar),
+            ExprKind::Unary(_, x) => self.scalar(x) && self.expr(x),
+            ExprKind::Binary(_, l, r) => self.scalar(l) && self.scalar(r) && self.expr(l) && self.expr(r),
+            ExprKind::Index { base, index } => self.list_var(base) && self.scalar(index) && self.expr(index),
+            ExprKind::Method { recv, args, .. } if matches!(self.chk.callees[e.id], Some(Callee::Len)) => {
+                args.is_empty() && self.list_var(recv)
+            }
+            ExprKind::Call { args, .. } => self.call(e, None, args, false),
+            ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args, false),
+            ExprKind::If { cond, then, els } => {
+                self.expr(cond) && self.block(then) && els.as_ref().is_none_or(|b| self.block(b))
+            }
+            ExprKind::Match { scrut, arms } => {
+                self.scalar(scrut)
+                    && self.expr(scrut)
+                    && arms.iter().all(|a| {
+                        matches!(a.pat, Pattern::Int(_) | Pattern::Bool(_) | Pattern::Wildcard) && self.block(&a.body)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// A call to another compute function. `list_result`: the call makes
+    /// a list (only allowed where it is stored or returned).
+    fn call(&mut self, e: &Expr, recv: Option<&Expr>, args: &[Arg], list_result: bool) -> bool {
+        let Some(Callee::Func { sym, ext: false, ufcs }) = &self.chk.callees[e.id] else { return false };
+        if list_result != self.list_fns.contains(sym) {
+            return false;
+        }
+        let arg_ok = |s: &mut Self, a: &Expr| (s.scalar(a) && s.expr(a)) || s.list_var(a);
+        if let (Some(r), true) = (recv, *ufcs) {
+            if !arg_ok(self, r) {
+                return false;
+            }
+        }
+        self.calls.push(sym.clone());
+        args.iter().all(|a| a.name.is_none() && arg_ok(self, &a.value))
+    }
+}
+
+/// Does `body` change list `name` (push, or assign to an item)?
+fn mutates(body: &Block, name: &str) -> bool {
+    fn in_expr(e: &Expr, name: &str) -> bool {
+        match &e.kind {
+            ExprKind::Method { recv, args, .. } => {
+                matches!(&recv.kind, ExprKind::Var(n) if n == name) || in_expr(recv, name)
+                    || args.iter().any(|a| in_expr(&a.value, name))
+            }
+            ExprKind::If { then, els, cond } => {
+                in_expr(cond, name) || mutates(then, name) || els.as_ref().is_some_and(|b| mutates(b, name))
+            }
+            ExprKind::Match { scrut, arms } => in_expr(scrut, name) || arms.iter().any(|a| mutates(&a.body, name)),
+            _ => false,
+        }
+    }
+    body.iter().any(|s| match &s.kind {
+        StmtKind::Assign { target, value } => {
+            matches!(&target.kind, ExprKind::Index { base, .. } if matches!(&base.kind, ExprKind::Var(n) if n == name))
+                || in_expr(value, name)
+        }
+        StmtKind::While { cond, body } => in_expr(cond, name) || mutates(body, name),
+        StmtKind::For { body, .. } => mutates(body, name),
+        StmtKind::Expr(e) | StmtKind::Let { value: e, .. } => in_expr(e, name),
+        StmtKind::Return(Some(e)) => in_expr(e, name),
+        _ => false,
+    })
+}
+
+/// A function's parameters and result, if LLVM can take it at all.
+fn signature(f: &Func) -> Option<(Vec<K>, Option<K>)> {
+    if f.is_extern || (f.module.is_empty() && f.name == "main") {
+        return None;
+    }
+    let params = f.params.iter().map(|p| K::of_te(&p.ty)).collect::<Option<Vec<_>>>()?;
+    let ret = match &f.ret {
+        None => None,
+        Some(t) => Some(K::of_te(t)?),
+    };
+    Some((params, ret))
+}
+
+fn scan<'a>(f: &Func, chk: &'a Checked, list_fns: &'a HashSet<String>) -> Option<Vec<String>> {
+    let (params, ret) = signature(f)?;
+    let mut top = HashMap::new();
+    for (p, k) in f.params.iter().zip(&params) {
+        top.insert(p.name.clone(), if matches!(k, K::List(_)) { Var::ParamList } else { Var::Scalar });
+    }
+    let mut s = Scan { chk, calls: Vec::new(), scopes: vec![top], loop_depth: 0, ret, list_fns };
+    s.block(&f.body).then_some(s.calls)
+}
+
+/// The functions LLVM compiles, by symbol.
+pub fn compute_functions(prog: &Program, chk: &Checked) -> HashSet<String> {
+    let list_fns: HashSet<String> = prog
+        .funcs
+        .iter()
+        .filter(|f| matches!(signature(f), Some((_, Some(K::List(_))))))
+        .map(func_sym)
+        .collect();
+    let mut cand: HashMap<String, Vec<String>> = HashMap::new();
+    for f in &prog.funcs {
+        if let Some(calls) = scan(f, chk, &list_fns) {
+            cand.insert(func_sym(f), calls);
+        }
+    }
+    // Drop functions that call something LLVM doesn't compile, until stable.
+    loop {
+        let bad: Vec<String> =
+            cand.iter().filter(|(_, calls)| calls.iter().any(|c| !cand.contains_key(c))).map(|(k, _)| k.clone()).collect();
+        if bad.is_empty() {
+            break;
+        }
+        for b in bad {
+            cand.remove(&b);
+        }
+    }
+    cand.into_keys().collect()
+}
+
+/// Functions on a call cycle (they need a stack check on entry).
+fn recursive(prog: &Program, chk: &Checked, set: &HashSet<String>) -> HashSet<String> {
+    let list_fns: HashSet<String> = set
+        .iter()
+        .filter(|s| prog.funcs.iter().any(|f| &func_sym(f) == *s && matches!(signature(f), Some((_, Some(K::List(_)))))))
+        .cloned()
+        .collect();
+    let mut graph: HashMap<String, Vec<String>> = HashMap::new();
+    for f in prog.funcs.iter().filter(|f| set.contains(&func_sym(f))) {
+        graph.insert(func_sym(f), scan(f, chk, &list_fns).unwrap_or_default());
+    }
+    let mut out = HashSet::new();
+    for start in graph.keys() {
+        let mut seen = HashSet::new();
+        let mut stack: Vec<&String> = graph[start].iter().collect();
+        while let Some(n) = stack.pop() {
+            if n == start {
+                out.insert(start.clone());
+                break;
+            }
+            if seen.insert(n.clone()) {
+                if let Some(next) = graph.get(n) {
+                    stack.extend(next.iter());
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- IR
+
+pub struct Options<'a> {
+    pub unchecked: bool,
+    pub preempt: bool,
+    pub std_modules: &'a [&'a str],
+}
+
+/// LLVM IR for the compute functions of `prog`.
+pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<String>, opt: &Options) -> String {
+    let rec = recursive(prog, chk, set);
+    let mut globals = Globals::default();
+    let mut funcs = String::new();
+    let mut sigs: HashMap<String, Option<K>> = HashMap::new();
+    for f in &prog.funcs {
+        if let Some((_, r)) = signature(f) {
+            sigs.insert(func_sym(f), r);
+        }
+    }
+    for f in prog.funcs.iter().filter(|f| set.contains(&func_sym(f))) {
+        let checks = !opt.unchecked || opt.std_modules.contains(&f.module.as_str());
+        let mut g = Fg {
+            chk,
+            sm,
+            sigs: &sigs,
+            globals: &mut globals,
+            checks,
+            preempt: opt.preempt,
+            body: String::new(),
+            allocas: String::new(),
+            traps: String::new(),
+            n: 0,
+            terminated: false,
+            scopes: Vec::new(),
+            loops: Vec::new(),
+            ret: None,
+            mark: None,
+            shadows: HashMap::new(),
+            loaded: HashMap::new(),
+        };
+        funcs.push_str(&g.func(f, rec.contains(&func_sym(f))));
+    }
+
+    let mut out = String::new();
+    out.push_str("; Generated by the BinX compiler: compute-only functions, for LLVM.\n\n");
+    out.push_str(&globals.text);
+    out.push_str(
+        "declare void @bx_compute_slow()\n\
+         declare void @bx_compute_panic(ptr, ptr) noreturn cold nounwind\n\
+         declare i64 @bx_cref_mark() nounwind\n\
+         declare ptr @bx_cref_list(i64, i64) nounwind\n\
+         declare void @bx_cref_keep(ptr) nounwind\n\
+         declare void @bx_cref_drop(i64, ptr) nounwind\n\
+         declare i64 @bx_list_push(ptr, i64, i64) nounwind\n\
+         declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n\
+         declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)\n\
+         declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n\
+         declare i64 @llvm.umin.i64(i64, i64)\n\n",
+    );
+    out.push_str(&funcs);
+    // x27/x28 reserved (see the top of this file); frame records kept, so
+    // a panic can walk back into the process's stack. TBAA: a list's
+    // header (length, capacity, items pointer) never aliases its items, so
+    // LLVM may keep the length and items pointer in registers in a loop
+    // that writes items.
+    out.push_str(
+        "attributes #0 = { nounwind \"frame-pointer\"=\"non-leaf\" \"target-features\"=\"+reserve-x27,+reserve-x28\" }\n\
+         !0 = !{!\"branch_weights\", i32 1, i32 1048576}\n\
+         !1 = !{!\"binx\"}\n\
+         !2 = !{!\"list header\", !1, i64 0}\n\
+         !3 = !{!2, !2, i64 0}\n\
+         !4 = !{!\"Int item\", !1, i64 0}\n\
+         !5 = !{!4, !4, i64 0}\n\
+         !6 = !{!\"Bool item\", !1, i64 0}\n\
+         !7 = !{!6, !6, i64 0}\n",
+    );
+    out
+}
+
+#[derive(Default)]
+struct Globals {
+    text: String,
+    strings: HashMap<String, String>,
+}
+
+impl Globals {
+    /// A constant C string; returns its global name.
+    fn cstr(&mut self, s: &str) -> String {
+        if let Some(n) = self.strings.get(s) {
+            return n.clone();
+        }
+        let name = format!("@.s{}", self.strings.len());
+        let mut esc = String::new();
+        for b in s.bytes() {
+            if b.is_ascii_graphic() && b != b'"' && b != b'\\' || b == b' ' {
+                esc.push(b as char);
+            } else {
+                let _ = write!(esc, "\\{b:02X}");
+            }
+        }
+        let _ = writeln!(
+            self.text,
+            "{name} = private unnamed_addr constant [{} x i8] c\"{esc}\\00\"",
+            s.len() + 1
+        );
+        self.strings.insert(s.to_string(), name.clone());
+        name
+    }
+}
+
+/// A value in the generated code: its LLVM operand and what it holds.
+#[derive(Clone)]
+struct V(String, Option<K>);
+
+impl V {
+    fn none() -> V {
+        V(String::new(), None)
+    }
+}
+
+struct Fg<'a> {
+    chk: &'a Checked,
+    sm: &'a SourceMap,
+    sigs: &'a HashMap<String, Option<K>>,
+    globals: &'a mut Globals,
+    checks: bool,
+    preempt: bool,
+    body: String,
+    allocas: String,
+    traps: String,
+    n: usize,
+    /// The current block already ends in a branch or return.
+    terminated: bool,
+    /// name -> (alloca, kind)
+    scopes: Vec<HashMap<String, (String, K)>>,
+    /// (continue target, break target)
+    loops: Vec<(String, String)>,
+    ret: Option<K>,
+    /// The process's list registry depth on entry, if the function owns lists.
+    mark: Option<String>,
+    /// For each list variable (by its alloca): copies of its header (length,
+    /// capacity, items pointer) in allocas that LLVM keeps in registers. Only
+    /// this function's own pushes change a list's header while it runs (list
+    /// parameters are read-only, and a list it owns is never shared), so the
+    /// copies stay right; a push updates them.
+    shadows: HashMap<String, [String; 3]>,
+    /// Loaded list pointers (SSA names) -> the variable they came from.
+    loaded: HashMap<String, String>,
+}
+
+impl Fg<'_> {
+    fn tmp(&mut self) -> String {
+        self.n += 1;
+        format!("%t{}", self.n)
+    }
+
+    fn label(&mut self, what: &str) -> String {
+        self.n += 1;
+        format!("{what}{}", self.n)
+    }
+
+    fn ins(&mut self, s: impl AsRef<str>) {
+        if self.terminated {
+            // Code after a return/break: unreachable, but must be in a block.
+            let l = self.label("dead");
+            self.start(&l);
+        }
+        let _ = writeln!(self.body, "  {}", s.as_ref());
+    }
+
+    fn term(&mut self, s: impl AsRef<str>) {
+        self.ins(s);
+        self.terminated = true;
+    }
+
+    fn br(&mut self, l: &str) {
+        if !self.terminated {
+            self.term(format!("br label %{l}"));
+        }
+    }
+
+    fn start(&mut self, l: &str) {
+        if !self.terminated {
+            let _ = writeln!(self.body, "  br label %{l}");
+        }
+        let _ = writeln!(self.body, "{l}:");
+        self.terminated = false;
+    }
+
+    fn alloca(&mut self, k: K) -> String {
+        let a = self.tmp();
+        let _ = writeln!(self.allocas, "  {a} = alloca {}", k.slot());
+        a
+    }
+
+    fn kind(&self, e: &Expr) -> Option<K> {
+        K::of_type(&self.chk.types[e.id])
+    }
+
+    fn lookup(&self, name: &str) -> (String, K) {
+        self.scopes.iter().rev().find_map(|s| s.get(name)).cloned().expect("checked variable")
+    }
+
+    fn load_var(&mut self, name: &str) -> V {
+        let (a, k) = self.lookup(name);
+        let t = self.tmp();
+        self.ins(format!("{t} = load {}, ptr {a}", k.slot()));
+        if self.shadows.contains_key(&a) {
+            self.loaded.insert(t.clone(), a);
+        }
+        V(t, Some(k))
+    }
+
+    /// Starts keeping header copies for list variable `var` (an alloca)
+    /// holding list `ptr`.
+    fn shadow_init(&mut self, var: &str, ptr: &str) {
+        let sh = [self.alloca(K::Int), self.alloca(K::Int), self.alloca(K::List(false))];
+        self.shadows.insert(var.to_string(), sh);
+        self.shadow_reload(var, ptr);
+    }
+
+    /// Copies list `ptr`'s header into the copies of variable `var`.
+    fn shadow_reload(&mut self, var: &str, ptr: &str) {
+        let sh = self.shadows[var].clone();
+        let l = V(ptr.to_string(), None);
+        for (slot, (off, ty)) in sh.iter().zip([(16, "i64"), (24, "i64"), (32, "ptr")]) {
+            let v = self.raw_header(&l, off, ty);
+            self.ins(format!("store {ty} {v}, ptr {slot}"));
+        }
+    }
+
+    fn store_var(&mut self, a: &str, k: K, v: &V) {
+        if !self.terminated {
+            self.ins(format!("store {} {}, ptr {a}", k.slot(), v.0));
+        }
+    }
+
+    /// A panic block for `msg` at source offset `at`; returns its label.
+    fn trap(&mut self, msg: &str, at: usize) -> String {
+        let l = self.label("trap");
+        let m = self.globals.cstr(msg);
+        let loc = self.globals.cstr(&self.sm.location(at));
+        let _ = writeln!(self.traps, "{l}:\n  call void @bx_compute_panic(ptr {m}, ptr {loc})\n  unreachable");
+        l
+    }
+
+    /// Branches to a panic if `cond` (i1) holds.
+    fn check(&mut self, cond: &str, msg: &str, at: usize) {
+        let t = self.trap(msg, at);
+        let ok = self.label("ok");
+        self.term(format!("br i1 {cond}, label %{t}, label %{ok}, !prof !0"));
+        self.start(&ok);
+    }
+
+    /// Yields if the time slice is over; on function entry it also catches
+    /// stack overflow (the limit check is the same one).
+    fn yield_check(&mut self) {
+        let f = self.tmp();
+        self.ins(format!(
+            "{f} = call i64 asm sideeffect \"ldr $0, [x28]\\0A\\09cmp sp, $0\\0A\\09cset $0, lo\", \"=r,~{{cc}}\"()"
+        ));
+        let c = self.tmp();
+        self.ins(format!("{c} = icmp ne i64 {f}, 0"));
+        let slow = self.label("slow");
+        let go = self.label("go");
+        self.term(format!("br i1 {c}, label %{slow}, label %{go}, !prof !0"));
+        self.start(&slow);
+        self.ins("call void @bx_compute_slow()");
+        self.start(&go);
+    }
+
+    fn func(&mut self, f: &Func, recursive: bool) -> String {
+        let (params, ret) = signature(f).expect("compute function");
+        self.ret = ret;
+        self.scopes.push(HashMap::new());
+        let sig: Vec<String> = params.iter().enumerate().map(|(i, k)| format!("{} %p{i}", k.abi())).collect();
+        if recursive {
+            self.yield_check();
+        }
+        if owns_lists(self.chk, &f.body) {
+            let m = self.tmp();
+            self.ins(format!("{m} = call i64 @bx_cref_mark()"));
+            self.mark = Some(m);
+        }
+        for (i, (p, k)) in f.params.iter().zip(&params).enumerate() {
+            let a = self.alloca(*k);
+            let v = self.from_abi(&format!("%p{i}"), *k);
+            self.store_var(&a, *k, &v);
+            if matches!(k, K::List(_)) {
+                self.shadow_init(&a, &v.0);
+            }
+            self.scopes[0].insert(p.name.clone(), (a, *k));
+        }
+        let v = self.block(&f.body, ret.is_some());
+        if !self.terminated {
+            self.ret_value(if ret.is_some() { Some(v) } else { None });
+        }
+        if !self.terminated {
+            self.term("unreachable");
+        }
+        let mut out = String::new();
+        let ret_ty = ret.map_or("i64", K::abi);
+        let _ = writeln!(out, "define {ret_ty} @{}({}) #0 {{", llvm_name(&func_sym(f)), sig.join(", "));
+        out.push_str("entry:\n");
+        out.push_str(&self.allocas);
+        out.push_str("  br label %body\nbody:\n");
+        out.push_str(&self.body);
+        out.push_str(&self.traps);
+        out.push_str("}\n\n");
+        out
+    }
+
+    /// Returns `v` (or nothing), first releasing the lists this function owns.
+    fn ret_value(&mut self, v: Option<V>) {
+        let keep = match &v {
+            Some(V(x, Some(K::List(_)))) => x.clone(),
+            _ => "null".to_string(),
+        };
+        if let Some(m) = self.mark.clone() {
+            self.ins(format!("call void @bx_cref_drop(i64 {m}, ptr {keep})"));
+        }
+        match v {
+            Some(v) => {
+                let k = v.1.expect("value");
+                let r = self.to_abi(&v, k);
+                self.term(format!("ret {} {r}", k.abi()));
+            }
+            None => self.term("ret i64 0"),
+        }
+    }
+
+    fn to_abi(&mut self, v: &V, k: K) -> String {
+        if k == K::Bool {
+            let t = self.tmp();
+            self.ins(format!("{t} = zext i1 {} to i64", v.0));
+            t
+        } else {
+            v.0.clone()
+        }
+    }
+
+    fn from_abi(&mut self, x: &str, k: K) -> V {
+        if k == K::Bool {
+            let t = self.tmp();
+            self.ins(format!("{t} = trunc i64 {x} to i1"));
+            V(t, Some(k))
+        } else {
+            V(x.to_string(), Some(k))
+        }
+    }
+
+    /// Statements of a block; with `want`, the value of the last one.
+    fn block(&mut self, b: &Block, want: bool) -> V {
+        self.scopes.push(HashMap::new());
+        let mut v = V::none();
+        for (i, s) in b.iter().enumerate() {
+            let last = i + 1 == b.len();
+            match &s.kind {
+                StmtKind::Expr(e) if last && want => v = self.value(e),
+                _ => self.stmt(s),
+            }
+        }
+        self.scopes.pop();
+        v
+    }
+
+    /// An expression whose value is kept: like `expr`, but a list
+    /// variable or a fresh list is allowed (returned or stored).
+    fn value(&mut self, e: &Expr) -> V {
+        match (&e.kind, self.kind(e)) {
+            (ExprKind::Var(n), Some(K::List(_))) => self.load_var(n),
+            // `[]` has no item type of its own: it is the function's result.
+            (ExprKind::List(items), k) => self.list_literal(items, k.or(self.ret).expect("list type")),
+            _ => self.expr(e),
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Let { name, value, ty, .. } => {
+                let k = ty.as_ref().and_then(K::of_te).or_else(|| self.kind(value)).expect("checked by Scan");
+                let v = match (&value.kind, k) {
+                    (ExprKind::List(items), K::List(_)) => self.list_literal(items, k),
+                    (_, K::List(_)) => {
+                        // A list made by another compute function: ours now.
+                        let v = self.expr(value);
+                        if !self.terminated {
+                            self.ins(format!("call void @bx_cref_keep(ptr {})", v.0));
+                        }
+                        v
+                    }
+                    _ => self.expr(value),
+                };
+                let a = self.alloca(k);
+                self.store_var(&a, k, &v);
+                if matches!(k, K::List(_)) {
+                    self.shadow_init(&a, &v.0);
+                }
+                self.scopes.last_mut().unwrap().insert(name.clone(), (a, k));
+            }
+            StmtKind::Assign { target, value } => match &target.kind {
+                ExprKind::Var(name) => {
+                    let v = self.expr(value);
+                    let (a, k) = self.lookup(name);
+                    self.store_var(&a, k, &v);
+                }
+                ExprKind::Index { base, index } => {
+                    let ExprKind::Var(list) = &base.kind else { unreachable!("checked by Scan") };
+                    let l = self.load_var(list);
+                    let i = self.expr(index);
+                    let v = self.expr(value);
+                    if !self.terminated {
+                        let p = self.item_ptr(&l, &i.0, index.span.start);
+                        self.store_item(&l, &p, &v);
+                    }
+                }
+                _ => unreachable!("checked by Scan"),
+            },
+            StmtKind::While { cond, body } => self.while_loop(cond, body),
+            StmtKind::For { var, iter, body, .. } => match iter {
+                ForIter::Range(a, b) => {
+                    let start = self.expr(a);
+                    let end = self.expr(b);
+                    if !self.terminated {
+                        self.for_loop(var, &start.0, &end.0, None, body);
+                    }
+                }
+                ForIter::List(l) => {
+                    let ExprKind::Var(n) = &l.kind else { unreachable!("checked by Scan") };
+                    let lv = self.load_var(n);
+                    let len = self.list_len(&lv);
+                    self.for_loop(var, "0", &len, Some(lv), body);
+                }
+            },
+            StmtKind::Spawn(_) => unreachable!("checked by Scan"),
+            StmtKind::Break => {
+                let l = self.loops.last().expect("checked").1.clone();
+                self.br(&l);
+            }
+            StmtKind::Continue => {
+                let l = self.loops.last().expect("checked").0.clone();
+                self.br(&l);
+            }
+            StmtKind::Return(v) => {
+                let v = v.as_ref().map(|e| self.value(e));
+                if !self.terminated {
+                    self.ret_value(v);
+                }
+            }
+            StmtKind::Expr(e) => match &e.kind {
+                ExprKind::Method { recv, args, .. } if matches!(self.chk.callees[e.id], Some(Callee::Push)) => {
+                    let ExprKind::Var(n) = &recv.kind else { unreachable!("checked by Scan") };
+                    let l = self.load_var(n);
+                    let v = self.expr(&args[0].value);
+                    if !self.terminated {
+                        self.push(&l, &v);
+                    }
+                }
+                _ => {
+                    self.expr(e);
+                }
+            },
+        }
+    }
+
+    // ------------------------------------------------------------ lists
+
+    fn is_bool_list(l: &V) -> bool {
+        l.1 == Some(K::List(true))
+    }
+
+    /// A header field of list `l`: from the variable's copies when it was
+    /// loaded from a variable.
+    fn header(&mut self, l: &V, off: u8, ty: &str) -> String {
+        if let Some(var) = self.loaded.get(&l.0) {
+            let slot = self.shadows[var][match off {
+                16 => 0,
+                24 => 1,
+                _ => 2,
+            }]
+            .clone();
+            let t = self.tmp();
+            self.ins(format!("{t} = load {ty}, ptr {slot}"));
+            return t;
+        }
+        self.raw_header(l, off, ty)
+    }
+
+    fn raw_header(&mut self, l: &V, off: u8, ty: &str) -> String {
+        let (p, t) = (self.tmp(), self.tmp());
+        self.ins(format!("{p} = getelementptr inbounds i8, ptr {}, i64 {off}", l.0));
+        self.ins(format!("{t} = load {ty}, ptr {p}, !tbaa !3"));
+        t
+    }
+
+    fn list_len(&mut self, l: &V) -> String {
+        self.header(l, 16, "i64")
+    }
+
+    /// The address of item `i` of list `l`, after the bounds check.
+    fn item_ptr(&mut self, l: &V, i: &str, at: usize) -> String {
+        if self.checks {
+            let len = self.list_len(l);
+            let bad = self.tmp();
+            self.ins(format!("{bad} = icmp uge i64 {i}, {len}"));
+            self.check(&bad, "list index out of bounds", at);
+        }
+        let items = self.header(l, 32, "ptr");
+        let p = self.tmp();
+        let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+        self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"));
+        p
+    }
+
+    fn load_item(&mut self, l: &V, p: &str) -> V {
+        let t = self.tmp();
+        if Self::is_bool_list(l) {
+            let b = self.tmp();
+            self.ins(format!("{t} = load i8, ptr {p}, !tbaa !7"));
+            self.ins(format!("{b} = icmp ne i8 {t}, 0"));
+            V(b, Some(K::Bool))
+        } else {
+            self.ins(format!("{t} = load i64, ptr {p}, !tbaa !5"));
+            V(t, Some(K::Int))
+        }
+    }
+
+    fn store_item(&mut self, l: &V, p: &str, v: &V) {
+        if Self::is_bool_list(l) {
+            let b = self.tmp();
+            self.ins(format!("{b} = zext i1 {} to i8", v.0));
+            self.ins(format!("store i8 {b}, ptr {p}, !tbaa !7"));
+        } else {
+            self.ins(format!("store i64 {}, ptr {p}, !tbaa !5", v.0));
+        }
+    }
+
+    /// A new list from `[a, b, ...]`, registered with the process.
+    fn list_literal(&mut self, items: &[Expr], k: K) -> V {
+        let vals: Vec<V> = items.iter().map(|e| self.expr(e)).collect();
+        if self.terminated {
+            return V("null".into(), Some(k));
+        }
+        let kind = if k == K::List(true) { 2 } else { 0 };
+        let l = self.tmp();
+        self.ins(format!("{l} = call ptr @bx_cref_list(i64 {kind}, i64 {})", vals.len()));
+        let lv = V(l, Some(k));
+        if !vals.is_empty() {
+            let items_p = self.header(&lv, 32, "ptr");
+            for (i, v) in vals.iter().enumerate() {
+                let p = self.tmp();
+                let ty = if k == K::List(true) { "i8" } else { "i64" };
+                self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items_p}, i64 {i}"));
+                self.store_item(&lv, &p, v);
+            }
+        }
+        lv
+    }
+
+    /// `l.push(v)` on a list this function owns (so it isn't shared): in
+    /// place while there is room, else through the runtime.
+    fn push(&mut self, l: &V, v: &V) {
+        let len = self.list_len(l);
+        let cap = self.header(l, 24, "i64");
+        let room = self.tmp();
+        self.ins(format!("{room} = icmp slt i64 {len}, {cap}"));
+        let (fast, slow, done) = (self.label("pfast"), self.label("pslow"), self.label("pdone"));
+        self.term(format!("br i1 {room}, label %{fast}, label %{slow}"));
+        self.start(&fast);
+        let items = self.header(l, 32, "ptr");
+        let p = self.tmp();
+        let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+        self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items}, i64 {len}"));
+        self.store_item(l, &p, v);
+        let (n1, lp) = (self.tmp(), self.tmp());
+        self.ins(format!("{n1} = add nsw i64 {len}, 1"));
+        self.ins(format!("{lp} = getelementptr inbounds i8, ptr {}, i64 16", l.0));
+        self.ins(format!("store i64 {n1}, ptr {lp}, !tbaa !3"));
+        let var = self.loaded.get(&l.0).cloned();
+        if let Some(var) = &var {
+            let len_slot = self.shadows[var][0].clone();
+            self.ins(format!("store i64 {n1}, ptr {len_slot}"));
+        }
+        self.br(&done);
+        self.start(&slow);
+        let x = match v.1 {
+            Some(K::Bool) => {
+                let t = self.tmp();
+                self.ins(format!("{t} = zext i1 {} to i64", v.0));
+                t
+            }
+            _ => v.0.clone(),
+        };
+        let kind = if Self::is_bool_list(l) { 2 } else { 0 };
+        let r = self.tmp();
+        self.ins(format!("{r} = call i64 @bx_list_push(ptr {}, i64 {x}, i64 {kind})", l.0));
+        if let Some(var) = &var {
+            // The list grew: new capacity and items pointer.
+            self.shadow_reload(var, &l.0);
+        }
+        self.start(&done);
+    }
+
+    // ------------------------------------------------------------ loops
+
+    fn while_loop(&mut self, cond: &Expr, body: &Block) {
+        let budget = if self.preempt {
+            let a = self.alloca(K::Int);
+            self.ins(format!("store i64 {CHUNK}, ptr {a}"));
+            Some(a)
+        } else {
+            None
+        };
+        let head = self.label("while");
+        let latch = self.label("wnext");
+        let end = self.label("wend");
+        let body_l = self.label("wbody");
+        self.start(&head);
+        let c = self.expr(cond);
+        self.term(format!("br i1 {}, label %{body_l}, label %{end}", c.0));
+        self.start(&body_l);
+        self.loops.push((latch.clone(), end.clone()));
+        self.block(body, false);
+        self.loops.pop();
+        self.start(&latch);
+        if let Some(a) = budget {
+            // Every CHUNK turns: has the time slice run out?
+            let (x, y, z) = (self.tmp(), self.tmp(), self.tmp());
+            self.ins(format!("{x} = load i64, ptr {a}"));
+            self.ins(format!("{y} = sub i64 {x}, 1"));
+            self.ins(format!("store i64 {y}, ptr {a}"));
+            self.ins(format!("{z} = icmp eq i64 {y}, 0"));
+            let chk = self.label("wchk");
+            self.term(format!("br i1 {z}, label %{chk}, label %{head}, !prof !0"));
+            self.start(&chk);
+            self.ins(format!("store i64 {CHUNK}, ptr {a}"));
+            self.yield_check();
+        }
+        self.br(&head);
+        self.start(&end);
+    }
+
+    /// `for var in start..end` (end evaluated once), or over the items of
+    /// list `over` (indexes 0..end). With preemption, it runs in chunks of
+    /// at most CHUNK turns with a check between them, so the inner loop
+    /// stays free of anything that would stop LLVM optimizing it.
+    fn for_loop(&mut self, var: &str, start: &str, endv: &str, over: Option<V>, body: &Block) {
+        let end = self.tmp();
+        self.ins(format!("{end} = add i64 {endv}, 0"));
+        let i = self.alloca(K::Int);
+        self.ins(format!("store i64 {start}, ptr {i}"));
+        let item = over.as_ref().map(|l| {
+            let k = if Self::is_bool_list(l) { K::Bool } else { K::Int };
+            (self.alloca(k), k)
+        });
+        let exit = self.label("fend");
+        let latch = self.label("fnext");
+        let head = self.label("for");
+        let body_l = self.label("fbody");
+        let chunk_end = if self.preempt {
+            // outer: while i < end { ce = i + min(end - i, CHUNK); inner; check }
+            let outer = self.label("fouter");
+            let after = self.label("fchk");
+            let ce = self.alloca(K::Int);
+            self.start(&outer);
+            let (iv, c) = (self.tmp(), self.tmp());
+            self.ins(format!("{iv} = load i64, ptr {i}"));
+            self.ins(format!("{c} = icmp slt i64 {iv}, {end}"));
+            let setup = self.label("fsetup");
+            self.term(format!("br i1 {c}, label %{setup}, label %{exit}"));
+            self.start(&setup);
+            let (rem, step, e2) = (self.tmp(), self.tmp(), self.tmp());
+            self.ins(format!("{rem} = sub i64 {end}, {iv}"));
+            self.ins(format!("{step} = call i64 @llvm.umin.i64(i64 {rem}, i64 {CHUNK})"));
+            self.ins(format!("{e2} = add nsw i64 {iv}, {step}"));
+            self.ins(format!("store i64 {e2}, ptr {ce}"));
+            Some((outer, after, ce))
+        } else {
+            None
+        };
+        self.start(&head);
+        let (iv, c) = (self.tmp(), self.tmp());
+        self.ins(format!("{iv} = load i64, ptr {i}"));
+        match &chunk_end {
+            Some((_, after, ce)) => {
+                let cev = self.tmp();
+                self.ins(format!("{cev} = load i64, ptr {ce}"));
+                self.ins(format!("{c} = icmp slt i64 {iv}, {cev}"));
+                self.term(format!("br i1 {c}, label %{body_l}, label %{after}"));
+            }
+            None => {
+                self.ins(format!("{c} = icmp slt i64 {iv}, {end}"));
+                self.term(format!("br i1 {c}, label %{body_l}, label %{exit}"));
+            }
+        }
+        self.start(&body_l);
+        let binding = match (&over, &item) {
+            (Some(l), Some((a, k))) => {
+                // The list isn't changed by the loop (checked by Scan): no
+                // bounds check needed, i < its length.
+                let items = self.header(l, 32, "ptr");
+                let p = self.tmp();
+                let ty = if *k == K::Bool { "i8" } else { "i64" };
+                self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items}, i64 {iv}"));
+                let v = self.load_item(l, &p);
+                self.store_var(a, *k, &v);
+                (a.clone(), *k)
+            }
+            _ => (i.clone(), K::Int),
+        };
+        self.scopes.push(HashMap::from([(var.to_string(), binding)]));
+        self.loops.push((latch.clone(), exit.clone()));
+        self.block(body, false);
+        self.loops.pop();
+        self.scopes.pop();
+        self.start(&latch);
+        let (x, y) = (self.tmp(), self.tmp());
+        self.ins(format!("{x} = load i64, ptr {i}"));
+        // i < end <= Int.MAX: adding 1 can't overflow.
+        self.ins(format!("{y} = add nsw i64 {x}, 1"));
+        self.ins(format!("store i64 {y}, ptr {i}"));
+        self.br(&head);
+        if let Some((outer, after, _)) = chunk_end {
+            self.terminated = true;
+            let _ = writeln!(self.body, "{after}:");
+            self.terminated = false;
+            self.yield_check();
+            self.br(&outer);
+        }
+        self.start(&exit);
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    fn expr(&mut self, e: &Expr) -> V {
+        if self.terminated {
+            // Unreachable code still has to produce well-formed IR.
+            let l = self.label("dead");
+            self.start(&l);
+        }
+        match &e.kind {
+            ExprKind::Int(v) => V(v.to_string(), Some(K::Int)),
+            ExprKind::Bool(b) => V(b.to_string(), Some(K::Bool)),
+            ExprKind::Var(n) => self.load_var(n),
+            ExprKind::Unary(UnOp::Not, x) => {
+                let v = self.expr(x);
+                let t = self.tmp();
+                self.ins(format!("{t} = xor i1 {}, true", v.0));
+                V(t, Some(K::Bool))
+            }
+            ExprKind::Unary(UnOp::Neg, x) => {
+                let v = self.expr(x);
+                V(self.arith("sub", "ssub", "0", &v.0, e.span.start), Some(K::Int))
+            }
+            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e),
+            ExprKind::Index { base, index } => {
+                let ExprKind::Var(n) = &base.kind else { unreachable!("checked by Scan") };
+                let l = self.load_var(n);
+                let i = self.expr(index);
+                if self.terminated {
+                    return V("0".into(), self.kind(e));
+                }
+                let p = self.item_ptr(&l, &i.0, index.span.start);
+                self.load_item(&l, &p)
+            }
+            ExprKind::Method { recv, .. } if matches!(self.chk.callees[e.id], Some(Callee::Len)) => {
+                let ExprKind::Var(n) = &recv.kind else { unreachable!("checked by Scan") };
+                let l = self.load_var(n);
+                V(self.list_len(&l), Some(K::Int))
+            }
+            ExprKind::Call { args, .. } => self.call(e, None, args),
+            ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args),
+            ExprKind::If { cond, then, els } => self.if_expr(e, cond, then, els.as_ref()),
+            ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms),
+            _ => unreachable!("checked by Scan"),
+        }
+    }
+
+    /// `a op b` with an overflow check (or plain wrapping when unchecked).
+    fn arith(&mut self, plain: &str, intr: &str, a: &str, b: &str, at: usize) -> String {
+        let t = self.tmp();
+        if !self.checks {
+            self.ins(format!("{t} = {plain} i64 {a}, {b}"));
+            return t;
+        }
+        let r = self.tmp();
+        self.ins(format!("{r} = call {{ i64, i1 }} @llvm.{intr}.with.overflow.i64(i64 {a}, i64 {b})"));
+        self.ins(format!("{t} = extractvalue {{ i64, i1 }} {r}, 0"));
+        let o = self.tmp();
+        self.ins(format!("{o} = extractvalue {{ i64, i1 }} {r}, 1"));
+        self.check(&o, "integer overflow", at);
+        t
+    }
+
+    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, e: &Expr) -> V {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            // Short-circuit.
+            let res = self.alloca(K::Bool);
+            let lv = self.expr(l);
+            self.ins(format!("store i1 {}, ptr {res}", lv.0));
+            let rhs = self.label("rhs");
+            let done = self.label("sc");
+            if op == BinOp::And {
+                self.term(format!("br i1 {}, label %{rhs}, label %{done}", lv.0));
+            } else {
+                self.term(format!("br i1 {}, label %{done}, label %{rhs}", lv.0));
+            }
+            self.start(&rhs);
+            let rv = self.expr(r);
+            if !self.terminated {
+                self.ins(format!("store i1 {}, ptr {res}", rv.0));
+            }
+            self.start(&done);
+            let t = self.tmp();
+            self.ins(format!("{t} = load i1, ptr {res}"));
+            return V(t, Some(K::Bool));
+        }
+        let lv = self.expr(l);
+        let rv = self.expr(r);
+        let (a, b) = (lv.0.clone(), rv.0.clone());
+        let at = e.span.start;
+        let int = |s: String| V(s, Some(K::Int));
+        match op {
+            BinOp::Add => int(self.arith("add", "sadd", &a, &b, at)),
+            BinOp::Sub => int(self.arith("sub", "ssub", &a, &b, at)),
+            BinOp::Mul => int(self.arith("mul", "smul", &a, &b, at)),
+            BinOp::Div | BinOp::Rem => int(self.divide(op, &a, &b, at)),
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let cc = match op {
+                    BinOp::Eq => "eq",
+                    BinOp::Ne => "ne",
+                    BinOp::Lt => "slt",
+                    BinOp::Le => "sle",
+                    BinOp::Gt => "sgt",
+                    _ => "sge",
+                };
+                let ty = if lv.1 == Some(K::Bool) { "i1" } else { "i64" };
+                let t = self.tmp();
+                self.ins(format!("{t} = icmp {cc} {ty} {a}, {b}"));
+                V(t, Some(K::Bool))
+            }
+            BinOp::And | BinOp::Or => unreachable!(),
+        }
+    }
+
+    /// Division and remainder, never undefined in LLVM: a zero divisor
+    /// panics, and a divisor of -1 is replaced by 1 before the hardware
+    /// divide (Int.MIN / -1 is undefined in LLVM). Int.MIN / -1 panics when
+    /// checked and wraps when not; x % -1 is 0, as in BinX's own back end.
+    fn divide(&mut self, op: BinOp, a: &str, b: &str, at: usize) -> String {
+        let z = self.tmp();
+        self.ins(format!("{z} = icmp eq i64 {b}, 0"));
+        self.check(&z, "division by zero", at);
+        let m1 = self.tmp();
+        self.ins(format!("{m1} = icmp eq i64 {b}, -1"));
+        if op == BinOp::Div && self.checks {
+            let (amin, both) = (self.tmp(), self.tmp());
+            self.ins(format!("{amin} = icmp eq i64 {a}, -9223372036854775808"));
+            self.ins(format!("{both} = and i1 {m1}, {amin}"));
+            self.check(&both, "integer overflow", at);
+        }
+        let d = self.tmp();
+        self.ins(format!("{d} = select i1 {m1}, i64 1, i64 {b}"));
+        let q = self.tmp();
+        if op == BinOp::Rem {
+            // a % 1 == 0 == a % -1
+            self.ins(format!("{q} = srem i64 {a}, {d}"));
+            return q;
+        }
+        self.ins(format!("{q} = sdiv i64 {a}, {d}"));
+        // a / -1 = -a (wrapping; Int.MIN already panicked when checked).
+        let (neg, t) = (self.tmp(), self.tmp());
+        self.ins(format!("{neg} = sub i64 0, {a}"));
+        self.ins(format!("{t} = select i1 {m1}, i64 {neg}, i64 {q}"));
+        t
+    }
+
+    fn call(&mut self, e: &Expr, recv: Option<&Expr>, args: &[Arg]) -> V {
+        let Some(Callee::Func { sym, ufcs, .. }) = &self.chk.callees[e.id] else { unreachable!("checked by Scan") };
+        let mut vals = Vec::new();
+        let receiver = recv.filter(|_| *ufcs);
+        for a in receiver.into_iter().chain(args.iter().map(|a| &a.value)) {
+            // Lists are passed borrowed.
+            let v = self.value(a);
+            let k = v.1.expect("argument value");
+            let x = self.to_abi(&v, k);
+            vals.push(format!("{} {x}", k.abi()));
+        }
+        let ret = self.sigs[sym];
+        let t = self.tmp();
+        let ty = ret.map_or("i64", K::abi);
+        self.ins(format!("{t} = call {ty} @{}({})", llvm_name(sym), vals.join(", ")));
+        match ret {
+            Some(k) => self.from_abi(&t, k),
+            None => V::none(),
+        }
+    }
+
+    /// Where an `if` or `match` stores its value, if it has one.
+    fn result_slot(&mut self, e: &Expr) -> Option<(String, K)> {
+        match self.kind(e) {
+            Some(k @ (K::Int | K::Bool)) => Some((self.alloca(k), k)),
+            _ => None,
+        }
+    }
+
+    fn store_result(&mut self, slot: &Option<(String, K)>, v: V) {
+        if let (Some((a, k)), false) = (slot, self.terminated) {
+            if v.1.is_some() {
+                self.ins(format!("store {} {}, ptr {a}", k.slot(), v.0));
+            }
+        }
+    }
+
+    fn load_result(&mut self, slot: Option<(String, K)>) -> V {
+        match slot {
+            Some((a, k)) => {
+                let t = self.tmp();
+                self.ins(format!("{t} = load {}, ptr {a}", k.slot()));
+                V(t, Some(k))
+            }
+            None => V::none(),
+        }
+    }
+
+    fn if_expr(&mut self, e: &Expr, cond: &Expr, then: &Block, els: Option<&Block>) -> V {
+        let slot = self.result_slot(e);
+        let c = self.expr(cond);
+        let (tl, el, end) = (self.label("then"), self.label("else"), self.label("endif"));
+        self.term(format!("br i1 {}, label %{tl}, label %{el}", c.0));
+        self.start(&tl);
+        let v = self.block(then, slot.is_some());
+        self.store_result(&slot, v);
+        self.br(&end);
+        self.terminated = true;
+        self.start(&el);
+        if let Some(b) = els {
+            let v = self.block(b, slot.is_some());
+            self.store_result(&slot, v);
+        }
+        self.start(&end);
+        self.load_result(slot)
+    }
+
+    fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm]) -> V {
+        let slot = self.result_slot(e);
+        let sv = self.expr(scrut);
+        let ty = if sv.1 == Some(K::Bool) { "i1" } else { "i64" };
+        let s = sv.0.clone();
+        let end = self.label("mend");
+        for arm in arms {
+            let body = self.label("arm");
+            let next = self.label("next");
+            let pat = match &arm.pat {
+                Pattern::Int(v) => Some(v.to_string()),
+                Pattern::Bool(b) => Some(b.to_string()),
+                Pattern::Wildcard => None,
+                _ => unreachable!("checked by Scan"),
+            };
+            match pat {
+                Some(p) => {
+                    let c = self.tmp();
+                    self.ins(format!("{c} = icmp eq {ty} {s}, {p}"));
+                    self.term(format!("br i1 {c}, label %{body}, label %{next}"));
+                }
+                None => self.term(format!("br label %{body}")),
+            }
+            self.start(&body);
+            let v = self.block(&arm.body, slot.is_some());
+            self.store_result(&slot, v);
+            self.br(&end);
+            self.terminated = true;
+            self.start(&next);
+        }
+        // The checker made sure every value has an arm.
+        self.term("unreachable");
+        self.start(&end);
+        self.load_result(slot)
+    }
+}
+
+/// Does the function create lists it must release: any list literal, or
+/// a list variable (which holds a literal or another compute function's
+/// result)? Then it records the registry depth on entry.
+fn owns_lists(chk: &Checked, b: &Block) -> bool {
+    fn expr(chk: &Checked, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::List(_) => true,
+            ExprKind::Unary(_, x) => expr(chk, x),
+            ExprKind::Binary(_, l, r) => expr(chk, l) || expr(chk, r),
+            ExprKind::Index { index, .. } => expr(chk, index),
+            ExprKind::Call { args, .. } => args.iter().any(|a| expr(chk, &a.value)),
+            ExprKind::Method { recv, args, .. } => expr(chk, recv) || args.iter().any(|a| expr(chk, &a.value)),
+            ExprKind::If { cond, then, els } => {
+                expr(chk, cond) || owns_lists(chk, then) || els.as_ref().is_some_and(|b| owns_lists(chk, b))
+            }
+            ExprKind::Match { scrut, arms } => expr(chk, scrut) || arms.iter().any(|a| owns_lists(chk, &a.body)),
+            _ => false,
+        }
+    }
+    b.iter().any(|s| match &s.kind {
+        StmtKind::Let { value, ty, .. } => {
+            matches!(ty, Some(TypeExpr::List(..))) || matches!(chk.types[value.id], Type::List(_)) || expr(chk, value)
+        }
+        StmtKind::Assign { target, value } => expr(chk, target) || expr(chk, value),
+        StmtKind::While { cond, body } => expr(chk, cond) || owns_lists(chk, body),
+        StmtKind::For { iter, body, .. } => {
+            let it = match iter {
+                ForIter::Range(a, z) => expr(chk, a) || expr(chk, z),
+                ForIter::List(l) => expr(chk, l),
+            };
+            it || owns_lists(chk, body)
+        }
+        StmtKind::Return(Some(e)) | StmtKind::Expr(e) => expr(chk, e),
+        _ => false,
+    })
+}

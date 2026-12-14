@@ -1,0 +1,30 @@
+# Many processes run long LLVM-compiled loops at once. They are preempted
+# in the middle (every 10 ms) and may continue on another worker thread;
+# every result must still be right.
+
+fn lcg(seed: Int, n: Int) -> Int
+  var x = seed
+  for i in 0..n
+    x = (x * 1103515245 + 12345) % 2147483648
+  end
+  x
+end
+
+fn job(seed: Int, out: Channel[Int])
+  out.send(lcg(seed, 3_000_000) - lcg(seed, 3_000_000))
+end
+
+fn main()
+  let out: Channel[Int] = channel()
+  for s in 0..48
+    spawn job(s, out)
+  end
+  var bad = 0
+  for i in 0..48
+    if (out.receive() ?? 1) != 0
+      bad += 1
+    end
+  end
+  print("wrong results: ", bad)
+  print("one run: ", lcg(7, 3_000_000))
+end

@@ -29,18 +29,31 @@ fn examples_produce_expected_output() {
             .map(str::trim);
         let should_panic =
             Path::new(&path).file_stem().unwrap() == "overflow" || panic_msg.is_some();
-        // Every program runs as is; one that must not panic also runs with
-        // --unchecked, which must not change its output.
-        let modes: &[bool] = if should_panic || src.contains("# test-checked-only") {
-            &[false]
-        } else {
-            &[false, true]
-        };
-        for &unchecked in modes {
+        // Every program runs as is, and again on BinX's own back end only
+        // (no LLVM), which must not change anything. One that must not
+        // panic also runs with --unchecked and with --no-preempt (unless it
+        // relies on the checks or on preemption), with the same output.
+        let mut modes: Vec<(&str, Option<&str>)> = vec![("", None), (" (BINX_LLVM=0)", Some("BINX_LLVM"))];
+        if !should_panic && !src.contains("# test-checked-only") {
+            modes.push((" (--unchecked)", None));
+        }
+        if !should_panic && !src.contains("# test-needs-preempt") {
+            modes.push((" (--no-preempt)", None));
+        }
+        for (mode, env) in modes {
             let mut cmd = Command::new(binx);
             cmd.arg("run");
-            if unchecked {
-                cmd.arg("--unchecked");
+            match mode {
+                " (--unchecked)" => {
+                    cmd.arg("--unchecked");
+                }
+                " (--no-preempt)" => {
+                    cmd.arg("--no-preempt");
+                }
+                _ => {}
+            }
+            if let Some(var) = env {
+                cmd.env(var, "0");
             }
             cmd.arg(&path);
             // `# test-env: NAME=value` lines set environment variables.
@@ -68,7 +81,6 @@ fn examples_produce_expected_output() {
             }
             let out = child.wait_with_output().unwrap();
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let mode = if unchecked { " (--unchecked)" } else { "" };
             assert_eq!(stdout, expected, "output of {}{mode}", path.display());
 
             // Programs that are meant to panic say so in their name, or with a

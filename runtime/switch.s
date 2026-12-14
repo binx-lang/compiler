@@ -164,3 +164,100 @@ _bx_morestack:
     ldp x10, x30, [sp, #64]
     add sp, sp, #96
     ret
+
+// Calls a compute function (compiled by LLVM; src/llvm.rs) from BinX code.
+// x16 = the function, x0..x7 = its arguments; returns its x0. It runs on a
+// compute stack of the process: fixed and large, because LLVM code may keep
+// pointers into its stack, so it can't be moved the way process stacks
+// grow. The worker's spare stack is taken (or one from the pool) and given
+// back afterwards; while the process holds it, BxProc.cstack (@56) says
+// so, and the stack limit is the compute stack's (see bx_compute_check).
+// The process may yield inside and come back on another worker: x28 is
+// reserved in LLVM code, and only reloaded here.
+.globl _bx_compute_call
+.p2align 2
+_bx_compute_call:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldr x9, [x28, #304]         // this worker's spare compute stack
+    cbz x9, Lcs_get
+    str xzr, [x28, #304]
+Lcs_have:
+    ldr x10, [x28, #32]         // the current process
+    str x9, [x10, #56]
+    ldr x11, [x28]
+    cmn x11, #1                 // a pending "yield soon" stays
+    b.eq 1f
+    sub x11, x9, #0xff0, lsl #12    // CSTACK_SIZE - CSTACK_MARGIN
+    str x11, [x28]
+1:  mov sp, x9
+    blr x16
+    mov sp, x29
+    ldr x10, [x28, #32]
+    ldr x9, [x10, #56]
+    str xzr, [x10, #56]
+    ldr x11, [x28, #304]
+    cbnz x11, Lcs_put
+    str x9, [x28, #304]
+Lcs_done:
+    ldr x11, [x28]
+    cmn x11, #1
+    b.eq 2f
+    ldr x11, [x10, #32]         // the process stack's limit again
+    add x11, x11, #128          // RED_ZONE
+    str x11, [x28]
+2:  ldp x29, x30, [sp], #16
+    ret
+Lcs_get:                        // no spare: from the pool (C, on the thread's stack)
+    stp x0, x1, [x28, #40]
+    stp x2, x3, [x28, #56]
+    stp x4, x5, [x28, #72]
+    stp x6, x7, [x28, #88]
+    str x16, [x28, #104]
+    ldr x12, [x28, #16]
+    mov sp, x12
+    bl _bx_cstack_get
+    mov x9, x0
+    mov sp, x29
+    ldp x0, x1, [x28, #40]
+    ldp x2, x3, [x28, #56]
+    ldp x4, x5, [x28, #72]
+    ldp x6, x7, [x28, #88]
+    ldr x16, [x28, #104]
+    b Lcs_have
+Lcs_put:                        // this worker has a spare already: to the pool
+    str x0, [x28, #40]
+    ldr x12, [x28, #16]
+    mov sp, x12
+    mov x0, x9
+    bl _bx_cstack_put
+    mov sp, x29
+    ldr x0, [x28, #40]
+    ldr x10, [x28, #32]
+    b Lcs_done
+
+// Called by compute code (C calling convention, on the compute stack) when
+// its stack check fails: the time slice is over, or the stack is exhausted
+// (bx_compute_check panics then). Yields if the turn is over. x27 and x28
+// are reserved in compute code; d8..d15 are kept here because switching
+// processes doesn't keep them.
+.globl _bx_compute_slow
+.p2align 2
+_bx_compute_slow:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp d8, d9, [sp, #16]
+    stp d10, d11, [sp, #32]
+    stp d12, d13, [sp, #48]
+    stp d14, d15, [sp, #64]
+    mov x0, x28
+    mov x1, sp
+    bl _bx_compute_check
+    cbz x0, 1f
+    bl _bx_yield
+1:  ldp d8, d9, [sp, #16]
+    ldp d10, d11, [sp, #32]
+    ldp d12, d13, [sp, #48]
+    ldp d14, d15, [sp, #64]
+    ldp x29, x30, [sp], #80
+    ret

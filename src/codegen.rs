@@ -60,9 +60,13 @@ pub fn generate(
     sm: &SourceMap,
     unchecked: bool,
     std_modules: &[&str],
+    compute: &HashSet<String>,
+    no_preempt: bool,
 ) -> String {
     let mut g = Gen {
         chk,
+        no_preempt,
+        compute: compute.clone(),
         unchecked,
         std_modules: std_modules.iter().map(|s| s.to_string()).collect(),
         checks: true,
@@ -160,6 +164,8 @@ pub fn generate(
         g.nframes
     );
     let _ = writeln!(data, ".p2align 3\n{}", g.frame_data);
+    // Read by the runtime: `--no-preempt` (no time slices).
+    let _ = writeln!(data, ".p2align 3\n.globl _bx_opt_no_preempt\n_bx_opt_no_preempt:\n    .quad {}", no_preempt as u8);
     text + "\n" + &data
 }
 
@@ -234,6 +240,10 @@ struct Gen<'a> {
     /// (index variable, list variable) slots of `for i in 0..xs.len()` loops
     /// that never change the list's length: `xs[i]` needs no bounds check.
     in_bounds: Vec<(usize, usize)>,
+    /// `--no-preempt`: loops don't check for the end of the time slice.
+    no_preempt: bool,
+    /// Functions compiled by LLVM (src/llvm.rs), by symbol.
+    compute: HashSet<String>,
     /// `--unchecked` was given.
     unchecked: bool,
     std_modules: Vec<String>,
@@ -360,6 +370,9 @@ impl<'a> Gen<'a> {
     /// time slice is over (it moves the stack limit; see runtime/sched.c).
     /// Function calls get the same check from their prologue's stack check.
     fn reductions(&mut self) {
+        if self.no_preempt {
+            return;
+        }
         let back = self.label("nr");
         let slow = self.label("turn");
         self.emit("ldr x9, [x28]");
@@ -1068,7 +1081,24 @@ impl<'a> Gen<'a> {
             self.slot_op("str", &format!("x{i}"), slot);
         }
         let want = f.ret.is_some();
-        self.block(&f.body, want);
+        let sym = symbol(&f.module, &f.name, false);
+        if self.compute.contains(&sym) {
+            // Compiled by LLVM: this function only owns the arguments (so a
+            // crash releases them as usual) and runs the LLVM code on a
+            // compute stack, passing lists borrowed (runtime/switch.s).
+            for (i, p) in f.params.iter().enumerate() {
+                let slot = self.lookup(&p.name);
+                self.slot_op("ldr", &format!("x{i}"), slot);
+            }
+            let l = crate::llvm::llvm_name(&sym);
+            self.emit(format!("adrp x16, _{l}@PAGE"));
+            self.emit(format!("add x16, x16, _{l}@PAGEOFF"));
+            self.emit("bl _bx_compute_call");
+            let site = self.call_site();
+            self.body.push_str(&site);
+        } else {
+            self.block(&f.body, want);
+        }
 
         // Callee-saved registers used for slots are saved after the slots.
         let save_off = 16 + 8 * self.slots.len();

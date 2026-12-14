@@ -1,0 +1,16 @@
+# An overflow inside an LLVM-compiled function stops the program with the
+# right message and line, exactly like BinX's own back end.
+# test-panic: integer overflow (at llvm_panic.bx:8)
+
+fn grow(n: Int) -> Int
+  var x = n
+  while true
+    x = x * 3
+  end
+  x
+end
+
+fn main()
+  print("before")
+  print(grow(7))
+end

@@ -1,7 +1,7 @@
 //! `binx`: the BinX compiler.
 //!
-//!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked]
-//!   binx run   <file.bx> [--unchecked]
+//!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt]
+//!   binx run   [--unchecked] [--no-preempt] <file.bx> [args...]
 //!   binx check <file.bx>
 
 mod ast;
@@ -9,6 +9,7 @@ mod check;
 mod codegen;
 mod diag;
 mod lexer;
+mod llvm;
 mod parser;
 
 use std::collections::{HashMap, HashSet};
@@ -34,16 +35,20 @@ fn usage() -> ! {
         "BinX {VERSION}
 
 usage:
-  binx build <file.bx> [-o <output>] [--emit-asm]   compile to a native executable
-  binx run   <file.bx> [args...]                    compile and run
-  binx check <file.bx>                              type-check only
+  binx build <file.bx> [-o <output>] [--emit-asm] [options]   compile to a native executable
+  binx run   [options] <file.bx> [args...]                    compile and run
+  binx check <file.bx>                                        type-check only
 
 options for build and run:
-  --unchecked   leave out integer-overflow and list-bounds checks in your
-                code, for C speed. Overflow wraps around and a bad index
-                reads or writes outside the list (memory corruption), so
-                use it only for code you trust. The standard library
-                (http, json, net) keeps every check."
+  --unchecked    leave out integer-overflow and list-bounds checks in your
+                 code, for C speed. Overflow wraps around and a bad index
+                 reads or writes outside the list (memory corruption), so
+                 use it only for code you trust. The standard library
+                 (http, json, net, time) keeps every check.
+  --no-preempt   no time slices: a process runs until it waits (I/O,
+                 channel, sleep) or finishes, so loops need no checks.
+                 Slightly faster number crunching; a long computation then
+                 holds its thread until it's done."
     );
     exit(2);
 }
@@ -68,7 +73,33 @@ fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
 
 /// Source -> assembly: loads the file and everything it imports, checks the
 /// whole program and generates code. Prints a diagnostic and exits on error.
-fn compile(path: &Path, unchecked: bool) -> String {
+/// What `build` and `run` were asked for.
+#[derive(Default, Clone, Copy)]
+struct Opts {
+    unchecked: bool,
+    no_preempt: bool,
+}
+
+impl Opts {
+    /// Takes `--unchecked` / `--no-preempt`; false for anything else.
+    fn take(&mut self, a: &str) -> bool {
+        match a {
+            "--unchecked" => self.unchecked = true,
+            "--no-preempt" => self.no_preempt = true,
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// A compiled program: assembly for BinX's own back end, and LLVM IR for
+/// the compute-only functions (src/llvm.rs), if there are any.
+struct Compiled {
+    asm: String,
+    ir: Option<String>,
+}
+
+fn compile(path: &Path, opts: Opts) -> Compiled {
     let root = fs::read_to_string(path)
         .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", path.display())));
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -126,7 +157,15 @@ fn compile(path: &Path, unchecked: bool) -> String {
 
     let checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
-    codegen::generate(&prog, &checked, &sm, unchecked, &std_names)
+    // BINX_LLVM=0 keeps everything on BinX's own back end (for comparing).
+    let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0");
+    let compute = if use_llvm { llvm::compute_functions(&prog, &checked) } else { HashSet::new() };
+    let asm = codegen::generate(&prog, &checked, &sm, opts.unchecked, &std_names, &compute, opts.no_preempt);
+    let ir = (!compute.is_empty()).then(|| {
+        let o = llvm::Options { unchecked: opts.unchecked, preempt: !opts.no_preempt, std_modules: &std_names };
+        llvm::generate(&prog, &checked, &sm, &compute, &o)
+    });
+    Compiled { asm, ir }
 }
 
 fn temp_dir() -> PathBuf {
@@ -140,14 +179,19 @@ fn temp_dir() -> PathBuf {
 }
 
 /// Assemble and link `asm` with the runtime into the executable `out`.
-fn link(asm: &str, out: &Path) {
+fn link(prog: &Compiled, out: &Path) {
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
-    fs::write(&asm_path, asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
+    fs::write(&asm_path, &prog.asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
     let mut cmd = Command::new("cc");
-    cmd.args(["-O2", "-Wl,-dead_strip", "-o"])
+    cmd.args(["-O2", "-Wno-override-module", "-Wl,-dead_strip", "-o"])
         .arg(out)
         .arg(&asm_path);
+    if let Some(ir) = &prog.ir {
+        let p = dir.join("compute.ll");
+        fs::write(&p, ir).unwrap_or_else(|e| fail(format!("cannot write LLVM IR: {e}")));
+        cmd.arg(&p);
+    }
     for (name, text) in RUNTIME {
         let p = dir.join(name);
         fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
@@ -173,51 +217,52 @@ fn main() {
         "--version" | "-V" => println!("binx {VERSION}"),
         "check" => {
             let file = args.get(1).unwrap_or_else(|| usage());
-            compile(Path::new(file), false);
+            compile(Path::new(file), Opts::default());
             eprintln!("ok: {file}");
         }
         "build" => {
             let mut file = None;
             let mut out = None;
             let mut emit_asm = false;
-            let mut unchecked = false;
+            let mut opts = Opts::default();
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "-o" => out = Some(PathBuf::from(it.next().unwrap_or_else(|| usage()))),
                     "--emit-asm" => emit_asm = true,
-                    "--unchecked" => unchecked = true,
+                    _ if opts.take(a) => {}
                     _ if file.is_none() => file = Some(PathBuf::from(a)),
                     _ => usage(),
                 }
             }
             let file = file.unwrap_or_else(|| usage());
             let out = out.unwrap_or_else(|| PathBuf::from(file.file_stem().unwrap_or_default()));
-            let asm = compile(&file, unchecked);
+            let prog = compile(&file, opts);
             if emit_asm {
                 let p = out.with_extension("s");
-                fs::write(&p, &asm)
+                fs::write(&p, &prog.asm)
                     .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));
+                if let Some(ir) = &prog.ir {
+                    let p = out.with_extension("ll");
+                    fs::write(&p, ir).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));
+                }
             }
-            link(&asm, &out);
+            link(&prog, &out);
         }
         "run" => {
-            // `binx run [--unchecked] <file.bx> [program args...]`
+            // `binx run [options] <file.bx> [program args...]`: options go
+            // before the file; everything after it belongs to the program.
+            let mut opts = Opts::default();
             let mut rest = &args[1..];
-            let unchecked = rest.first().is_some_and(|a| a == "--unchecked")
-                || rest.get(1).is_some_and(|a| a == "--unchecked");
-            if rest.first().is_some_and(|a| a == "--unchecked") {
+            while rest.first().is_some_and(|a| opts.take(a)) {
                 rest = &rest[1..];
             }
             let file = PathBuf::from(rest.first().unwrap_or_else(|| usage()));
-            let mut prog_args = &rest[1..];
-            if prog_args.first().is_some_and(|a| a == "--unchecked") {
-                prog_args = &prog_args[1..];
-            }
-            let asm = compile(&file, unchecked);
+            let prog_args = &rest[1..];
+            let prog = compile(&file, opts);
             let dir = temp_dir();
             let exe = dir.join("program");
-            link(&asm, &exe);
+            link(&prog, &exe);
             let status = Command::new(&exe)
                 .args(prog_args)
                 .status()

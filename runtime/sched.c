@@ -21,6 +21,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
@@ -481,6 +482,111 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     return delta;
 }
 
+// ---------------------------------------------------------------- compute stacks
+
+// Compute functions (compiled by LLVM, src/llvm.rs) run on a compute stack:
+// large and fixed, since LLVM code may keep pointers into its stack. A
+// process holds one only while it runs such a function (switch.s,
+// bx_compute_call); each worker keeps one spare, the rest are pooled.
+
+extern const int64_t bx_opt_no_preempt;
+static os_unfair_lock cs_lock = OS_UNFAIR_LOCK_INIT;
+static char *cs_free; // free compute stacks, linked through the word at top - 16
+
+char *bx_cstack_get(void) {
+    os_unfair_lock_lock(&cs_lock);
+    char *top = cs_free;
+    if (top) cs_free = *(char **)(top - 16);
+    os_unfair_lock_unlock(&cs_lock);
+    if (top) return top;
+    char *lo = mmap(NULL, CSTACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (lo == MAP_FAILED) bx_fatal("out of memory (compute stack)");
+    // Guard page: even a runaway frame can't write past the bottom.
+    if (mprotect(lo, 16384, PROT_NONE) != 0) bx_fatal("cannot protect a compute stack");
+    return lo + CSTACK_SIZE;
+}
+
+void bx_cstack_put(char *top) {
+    os_unfair_lock_lock(&cs_lock);
+    *(char **)(top - 16) = cs_free;
+    cs_free = top;
+    os_unfair_lock_unlock(&cs_lock);
+}
+
+static int64_t cstack_limit(const BxProc *p) { return (int64_t)(p->cstack - CSTACK_SIZE + CSTACK_MARGIN); }
+
+static int64_t proc_limit(const BxProc *p) {
+    return p->cstack ? cstack_limit(p) : (int64_t)(p->stack_lo + RED_ZONE);
+}
+
+// Compute code found its stack check failing (bx_compute_slow): either the
+// time slice is over (returns 1: yield) or the stack is really exhausted.
+int64_t bx_compute_check(BxWorker *w, char *sp) {
+    BxProc *p = w->current;
+    int yield = atomic_exchange_explicit(&w->preempt, 0, memory_order_relaxed) != 0;
+    __atomic_store_n(&w->limit, cstack_limit(p), __ATOMIC_RELAXED);
+    if ((int64_t)sp < cstack_limit(p)) bx_panic_msg("stack overflow (is there a function that calls itself forever?)");
+    return yield;
+}
+
+// Lists that compute functions create are owned by the function until it
+// returns. They are registered here meanwhile, so a crash releases them.
+// A function notes the depth on entry and drops back to it when it returns
+// (keeping the list it returns, if any).
+typedef struct BxCRefs {
+    void **v;
+    int64_t n, cap;
+} BxCRefs;
+
+int64_t bx_cref_mark(void) {
+    BxCRefs *c = bx_current()->crefs;
+    return c ? c->n : 0;
+}
+
+void bx_cref_keep(void *o) {
+    BxProc *p = bx_current();
+    BxCRefs *c = p->crefs;
+    if (!c) {
+        c = p->crefs = calloc(1, sizeof(BxCRefs));
+        if (!c) bx_fatal("out of memory");
+    }
+    if (c->n == c->cap) {
+        c->cap = c->cap ? c->cap * 2 : 8;
+        c->v = realloc(c->v, sizeof(void *) * (size_t)c->cap);
+        if (!c->v) bx_fatal("out of memory");
+    }
+    c->v[c->n++] = o;
+}
+
+void *bx_cref_list(int64_t kind, int64_t n) {
+    void *l = bx_list_new(kind, n);
+    bx_cref_keep(l);
+    return l;
+}
+
+void bx_cref_drop(int64_t mark, void *keep) {
+    BxCRefs *c = bx_current()->crefs;
+    if (!c) return;
+    for (int64_t i = c->n - 1; i >= mark; i--)
+        if (c->v[i] != keep) bx_release(c->v[i]);
+    c->n = mark;
+}
+
+static void cref_free(BxProc *p) {
+    BxCRefs *c = p->crefs;
+    if (!c) return;
+    for (int64_t i = 0; i < c->n; i++) bx_release(c->v[i]);
+    free(c->v);
+    free(c);
+    p->crefs = NULL;
+}
+
+// A failed check in compute code: `where` is "file.bx:line".
+_Noreturn void bx_compute_panic(const char *msg, const char *where) {
+    BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash(msg, strlen(msg), w);
+}
+
 // ---------------------------------------------------------------- processes
 
 static BxProc *new_proc(void *fn) {
@@ -535,7 +641,7 @@ static void *worker_loop(void *arg) {
         w->current = p;
         atomic_store_explicit(&w->turns, w->turns + 1, memory_order_relaxed);
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
-        __atomic_store_n(&w->limit, (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
+        __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
         bx_run_proc(w, p);
         switch (w->action) {
         case ACT_PARK:
@@ -546,6 +652,8 @@ static void *worker_loop(void *arg) {
             enqueue(p);
             break;
         case ACT_CRASH: // bx_crash already released what it held
+            if (p->cstack) bx_cstack_put(p->cstack);
+            cref_free(p);
             free(p->stack_lo);
             free(p);
             add_active(-1);
@@ -556,6 +664,7 @@ static void *worker_loop(void *arg) {
                 exit(0);
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
+            cref_free(p);
             free(p->stack_lo);
             free(p);
             add_active(-1);
@@ -824,7 +933,7 @@ static void *monitor(void *arg) {
             if (atomic_load_explicit(&w->sleeping, memory_order_relaxed)) continue;
             busy = 1;
             uint64_t t = atomic_load_explicit(&w->turns, memory_order_relaxed);
-            if (t == seen[i]) {
+            if (t == seen[i] && !bx_opt_no_preempt) {
                 // The same process ran for the whole slice.
                 atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
                 __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);

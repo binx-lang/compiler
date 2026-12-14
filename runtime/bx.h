@@ -118,6 +118,12 @@ typedef struct BxProc {
     uint8_t io_wait; // the last runtime call asked this process to wait
     char *stack_lo, *stack_hi;
     struct BxProc *next;
+    // While the process runs a compute function (LLVM code, see
+    // src/llvm.rs): the top of the compute stack it runs on. Else NULL.
+    char *cstack;
+    // Lists created by compute functions that haven't returned yet: a crash
+    // releases them (bx_cref_* in sched.c). NULL until first used.
+    struct BxCRefs *crefs;
 } BxProc;
 
 // One per OS thread running processes. Compiled code keeps a pointer to the
@@ -132,6 +138,7 @@ typedef struct BxWorker {
     int64_t scratch[12]; // @40  used by bx_morestack and bx_proc_finish;
                          //      scratch[11] (@128): bx_morestack must yield
     BxCtx sched;         // @136 the scheduler loop's registers
+    char *cstack_spare;  // @304 a free compute stack kept for this worker
     int id;
     int kq;                  // this worker's kqueue: its sockets' and timers' events
     // What other workers write (pushing, stealing, waking) has a cache line
@@ -149,6 +156,14 @@ _Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");
 _Static_assert(offsetof(BxWorker, scratch) == 40, "switch.s offsets");
 _Static_assert(offsetof(BxWorker, sched) == 136, "switch.s offsets");
 _Static_assert(offsetof(BxProc, sp) == 16, "switch.s offsets");
+_Static_assert(offsetof(BxProc, stack_lo) == 32, "switch.s offsets");
+_Static_assert(offsetof(BxProc, cstack) == 56, "switch.s offsets");
+_Static_assert(offsetof(BxWorker, cstack_spare) == 304, "switch.s offsets");
+
+// Compute stacks: fixed, never moved (LLVM code keeps pointers into its
+// stack). Address space is reserved; memory is used only where touched.
+#define CSTACK_SIZE ((size_t)16 << 20)
+#define CSTACK_MARGIN ((size_t)64 << 10) // below the limit: guard page + room for a panic
 
 extern _Thread_local BxWorker *bx_tls_worker;
 BxProc *bx_current(void);

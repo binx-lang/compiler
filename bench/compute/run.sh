@@ -11,10 +11,15 @@ OUT=${TMPDIR:-/tmp}/binx-compute
 ROUNDS=${ROUNDS:-5}
 progs=($@); (( $#progs )) || progs=(fib primes sieve matmul)
 mkdir -p $OUT
-langs=(binx binx-unchecked c rust rust+checks go)
+langs=(binx-own binx binx-nopreempt binx-unchecked binx-fast c rust rust+checks go)
 for p in $progs; do
+  # binx-own: BinX's own back end only; binx: with LLVM for compute-only
+  # functions (the default); binx-fast: --unchecked --no-preempt.
+  BINX_LLVM=0 $BINX build $p.bx -o $OUT/${p}_binx-own || exit 1
   $BINX build $p.bx -o $OUT/${p}_binx || exit 1
+  $BINX build --no-preempt $p.bx -o $OUT/${p}_binx-nopreempt || exit 1
   $BINX build --unchecked $p.bx -o $OUT/${p}_binx-unchecked || exit 1
+  $BINX build --unchecked --no-preempt $p.bx -o $OUT/${p}_binx-fast || exit 1
   cc -O2 $p.c -o $OUT/${p}_c || exit 1
   rustc -O $p.rs -o $OUT/${p}_rust 2>/dev/null || exit 1
   rustc -O -C overflow-checks=on $p.rs -o $OUT/${p}_rust+checks 2>/dev/null || exit 1

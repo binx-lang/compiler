@@ -1,0 +1,78 @@
+# Lists in LLVM-compiled functions: reading lists passed in, creating,
+# growing, writing and returning lists. The test suite also runs this on
+# BinX's own back end, and both must print the same.
+
+fn sum(xs: List[Int]) -> Int
+  var t = 0
+  for x in xs
+    t += x
+  end
+  t
+end
+
+fn count_true(bs: List[Bool]) -> Int
+  var n = 0
+  for i in 0..bs.len()
+    if bs[i]
+      n += 1
+    end
+  end
+  n
+end
+
+fn squares(n: Int) -> List[Int]
+  var out: List[Int] = []
+  for i in 0..n
+    out.push(i * i)
+  end
+  out
+end
+
+fn evens(n: Int) -> List[Bool]
+  var out: List[Bool] = []
+  for i in 0..n
+    out.push(i % 2 == 0)
+  end
+  out
+end
+
+fn prefix_sums(xs: List[Int]) -> List[Int]
+  var out = [0]
+  for i in 0..xs.len()
+    out.push(out[i] + xs[i])
+  end
+  out
+end
+
+fn bump(n: Int) -> List[Int]
+  var xs = [10, 20, 30]
+  xs[1] += n
+  xs[2] = xs[0] * n
+  xs
+end
+
+fn nothing(n: Int) -> List[Int]
+  if n > 0
+    return [n, n]
+  end
+  []
+end
+
+fn total_of_squares(n: Int) -> Int
+  let sq = squares(n)
+  let ps = prefix_sums(sq)
+  ps[ps.len() - 1] + sum(sq) - sum(sq)
+end
+
+fn main()
+  print(sum([1, 2, 3, 4]), " ", sum([]))
+  print(count_true([true, false, true, true]), " ", count_true(evens(1001)))
+  let sq = squares(10)
+  print(sq.len(), " ", sq[9], " ", sum(sq))
+  print(prefix_sums([1, 2, 3, 4, 5])[5], " ", prefix_sums([]).len())
+  print(bump(5)[0], " ", bump(5)[1], " ", bump(5)[2])
+  print(nothing(3).len(), " ", nothing(0).len())
+  print(total_of_squares(100_000))
+  let big = squares(1_000_000)
+  print(big[999_999])
+end
