@@ -40,7 +40,7 @@ cargo build --release
 
 `--unchecked` (for `build` and `run`) leaves the integer-overflow and list-bounds checks out of **your** code, for C speed. Overflow then wraps around (`Int.MAX + 1` becomes `Int.MIN`), and a bad index reads or writes outside the list: memory corruption, exactly as in C. Use it only for code you trust and have tested with checks on. The standard library (`http`, `json`, `net`, `time`) keeps every check, so a server built this way still parses untrusted requests safely. Division by zero, string slicing and stack overflow stay checked too, since they cost almost nothing.
 
-Requirements: macOS on Apple Silicon (arm64), Rust, and the system `cc` from the Xcode Command Line Tools.
+Requirements: 64-bit ARM, on macOS (Apple Silicon, with the Xcode Command Line Tools' `cc`) or Linux (a C compiler, and clang 15 or newer for the LLVM-compiled compute functions), plus Rust. `ci/linux/test.sh` runs the whole test suite on Linux in Docker.
 
 ## How it works
 
@@ -183,7 +183,7 @@ end
 
 - **Isolated processes**, as in Erlang: each process owns its data, and processes talk through channels. `spawn` arguments and channel messages are copied, so there's no shared mutable memory, and data races and locks don't exist in BinX code. A process's own memory is only ever touched by one thread at a time, so reference counting needs no atomic operations. Channels themselves are the only shared objects, and they use atomic counts.
 - **Small growable stacks**, as in Go: each process starts with a 256-byte stack, which grows when needed. Function prologues include a 2-instruction stack check. BinX has no pointers into the stack, so stacks can always be moved safely.
-- **M:N scheduler**: one OS thread per CPU core with work stealing. All sockets and timers share one kqueue, polled by one thread at a time. Preemption is Go-style: a monitor thread flags a process that has run for 10 ms, and the next function call or loop turn yields, so one busy process can't freeze the others and no counters are needed.
+- **M:N scheduler**: one OS thread per CPU core with work stealing. All sockets and timers share one kqueue (macOS) or epoll set (Linux), polled by one thread at a time. Preemption is Go-style: a monitor thread flags a process that has run for 10 ms, and the next function call or loop turn yields, so one busy process can't freeze the others and no counters are needed.
 - **No async/await**: I/O looks blocking, but under the hood it parks the process on kqueue or epoll.
 - **Deadlock detection**: if every process is waiting on a channel and no I/O or timer can wake one, the program stops with a clear `panic: deadlock` instead of hanging forever.
 - **Measured**: 1M live processes in 323 MB, against 501 MB for Rust + tokio and about 2.5 GB for Go and Erlang (see Status).
