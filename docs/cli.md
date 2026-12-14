@@ -5,6 +5,10 @@ binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt]
 binx run   [--unchecked] [--no-preempt] <file.bx> [program arguments...]
 binx check [--fix [--yes]] <file.bx>
 binx fmt [--check] <files or folders...>
+binx init [name]
+binx add <repository or folder>[@version] [--as name]
+binx remove <name>
+binx update [name]
 binx --version
 ```
 
@@ -128,6 +132,23 @@ What it changes:
 
 What it keeps: your line breaks, your comments (including the gap before a trailing comment, so comments lined up in a column stay lined up), and everything inside strings. The formatter checks its own work: if the result doesn't read as exactly the same program, it changes nothing and reports an error. Folders named `target` and hidden folders are skipped.
 
+## Packages: `binx init`, `add`, `remove`, `update`
+
+These work on the `binx.json` and `binx.lock` of the project you're in (the nearest folder at or above the current one with a `binx.json`). See [Packages](packages.md) for the whole story.
+
+| Command | What it does |
+|---|---|
+| `binx init [name]` | Creates `binx.json` in the current folder. The name defaults to the folder's. |
+| `binx add github.com/acme/money` | Adds the newest version of a package and writes it into `binx.json` and `binx.lock`. |
+| `binx add github.com/acme/money@1.2.0` | Adds version 1.2.0 or a newer 1.x. `@main` or `@<commit>` pins exactly. |
+| `binx add ../money` | Adds a package from a folder on your computer. |
+| `binx add ... --as cash` | Imports it as `cash` instead of its own name. |
+| `binx remove money` | Removes a dependency (and, from the lock, what only it needed). |
+| `binx update` | Moves every dependency to its newest version with the same major version. |
+| `binx update money` | The same, for one dependency. |
+
+If `binx add` fails (a repository it can't reach, a version that doesn't exist), `binx.json` is left as it was. `build`, `run` and `check` download any package that's missing from the cache, and otherwise never touch the network.
+
 ## Exit statuses
 
 **From the compiler:**
@@ -150,6 +171,7 @@ What it keeps: your line breaks, your comments (including the gap before a trail
 | Variable | Meaning |
 |---|---|
 | `BINX_LLVM=0` | Compiles everything with BinX's own back end, skipping LLVM for compute functions. For comparing the two back ends, and for compiler work. |
+| `BINX_HOME=path` | Where downloaded packages are kept (in `packages/` inside it). The default is `~/.binx`. |
 | `BINX_CLANG=path` | Compiles the compute functions' LLVM code with this compiler instead of the system's `cc`, for example a newer LLVM from Homebrew (`brew install llvm`, then `BINX_CLANG=/opt/homebrew/opt/llvm/bin/clang`). The runtime and linking still use `cc`. LLVM 23 measured no faster than Apple's clang 17 on BinX's benchmarks, because BinX's own range analysis already supplies what the newer optimizer works out, so this is for experiments. |
 
 ## Environment variables for compiled programs

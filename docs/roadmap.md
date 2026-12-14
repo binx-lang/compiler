@@ -15,11 +15,12 @@ What's done, what's being worked on, and what's planned. Struck-through items wi
 9. ~~**Crash isolation**: a panic stops only its own process (as in Erlang), so one bad request can't take a server down~~ ✅
 10. ~~`json.decode`: reading JSON into your own types, for request bodies~~ ✅ (`examples/servers/users_api.bx`: about 120k POST requests/s, 3 MB)
 11. ~~**Tooling**: `binx fmt` (formatter), unused imports and variables as compile errors (as in Go), and `binx check --fix` to remove them with a GitHub-style diff, after asking~~ ✅
-12. **Package manager** (planned, like PHP's Composer): share and reuse BinX libraries. Planned design:
-    - `binx.json` in a project lists its dependencies; `binx.lock` pins exact versions and checksums, so every build gets the same code.
-    - `binx add github.com/someone/money@1.2` adds one, `binx update` moves to newer compatible versions, `binx remove` drops one. Packages come straight from git repositories (as in Go), so there's no central server to run at first.
-    - `import money` works the same as for the standard library or your own files. As now, only the code a program actually calls ends up in its executable.
+12. ~~**Package manager** (like PHP's Composer): share and reuse BinX libraries~~ ✅ See [Packages](packages.md).
+    - `binx.json` in a project lists its dependencies; `binx.lock` pins exact commits and checksums, so every build gets the same code.
+    - `binx add github.com/someone/money@1.2` adds one, `binx update` moves to newer compatible versions, `binx remove` drops one. Packages come straight from git repositories (as in Go), so there's no central server to run.
+    - `import money` works the same as for the standard library or your own files. As always, only the code a program actually calls ends up in its executable.
     - Safety: packages can't declare `extern` functions (only the standard library can), so a package can't reach the operating system except through the standard library's safe APIs. Checksums in `binx.lock` catch a package whose code changed under the same version.
+    - Still to come: a package index to search by name (the `packages/` repository), and permission by name for packages that need C code.
     - **Principle: the language stays small; specialized tools are packages.** The language and standard library provide general building blocks that packages can't build themselves (numbers, `Bytes`, `Map`, files, parallelism, system access). Anything domain-specific (DNA and bioinformatics, database drivers, payment providers, image formats) lives in packages you import only when you need them. Packages compile together with your program, so they run at full native speed, and their unused parts are left out of the binary. Packages maintained by the BinX project (like `binx/dna`) can offer trusted versions of the most-wanted ones, as Go does with `golang.org/x`.
 13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
 14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data, and file and process access in the standard library first (`Map` is done).
@@ -77,4 +78,4 @@ BinX's biggest inspiration is Laravel: its simplicity, and how good it feels to 
 - Templates for HTML (in the spirit of Blade), sessions, authentication, mail, queues and jobs (each job a BinX process), scheduling, events, and a command-line tool in the spirit of Artisan.
 - Every request runs as its own process, so the framework gets crash isolation and BinX's speed and memory use for free.
 
-It needs, first: the package manager, files, Linux and HTTPS, database drivers, and one-line functions and closures (see [IDEAS.md](../IDEAS.md)).
+It needs, first: files, Linux and HTTPS, database drivers, and one-line functions and closures (see [IDEAS.md](../IDEAS.md)).
