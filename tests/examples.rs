@@ -108,7 +108,7 @@ fn examples_produce_expected_output() {
 /// The example programs (with a `main`; modules imported by others have none).
 fn example_programs() -> Vec<std::path::PathBuf> {
     let mut all = Vec::new();
-    for dir in ["examples", "examples/science"] {
+    for dir in ["examples", "examples/science", "examples/math"] {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().and_then(|e| e.to_str()) == Some("bx")

@@ -1,0 +1,126 @@
+# How long is a year on each planet? Newton's law of gravity, simulated
+# hour by hour: each planet starts on a circular orbit around the Sun and
+# runs in its own process until it has gone all the way round.
+# Jupiter and Saturn come out slightly long: the model leaves out the
+# planets' own mass and their pull on each other, which matter for them.
+#
+# No decimal numbers yet, so the units are chosen to keep everything whole
+# and well inside 64 bits: positions in millimetres, distances in
+# kilometres, speeds in nanometres per second.
+
+type Planet
+  name: String
+  # Distance from the Sun, in km.
+  distance: Int
+  # The real length of its year, in tenths of a day.
+  real_year: Int
+end
+
+type Orbit
+  index: Int
+  # Measured length of the year, in tenths of a day.
+  year: Int
+  steps: Int
+end
+
+# Whole-number square root, by Newton's method from a starting guess.
+fn isqrt(n: Int, guess: Int) -> Int
+  var x = guess
+  if x <= 0
+    x = 1
+  end
+  while true
+    let next = (x + n / x) / 2
+    if next >= x - 1 and next <= x + 1
+      if next * next <= n
+        x = next
+      end
+      while x * x > n
+        x -= 1
+      end
+      return x
+    end
+    x = next
+  end
+  x
+end
+
+fn orbit(index: Int, distance: Int, out: Channel[Orbit])
+  # The Sun's gravitational parameter, G times its mass, in km³/s².
+  let gm = 132712440018
+  let dt = 3600
+  # Start at (distance, 0), moving along +y at the circular speed
+  # sqrt(gm / r), here in 1/10000 m/s and then in nm/s.
+  var x = distance * 1000000
+  var y = 0
+  var vx = 0
+  var vy = isqrt(gm * 1000000 / distance * 100000000, 300000000) * 100000
+  var r = distance
+  var steps = 0
+  var below = false
+  while true
+    let xk = x / 1000000
+    let yk = y / 1000000
+    r = isqrt(xk * xk + yk * yk, r)
+    # Acceleration towards the Sun, gm / r², in nm/s².
+    let a = gm * 1000 / r * 1000000000 / r
+    vx -= a * xk / r * dt
+    vy -= a * yk / r * dt
+    x += vx * dt / 1000000
+    y += vy * dt / 1000000
+    steps += 1
+    if y < 0
+      below = true
+    else if below and x > 0
+      # Back where it started: one year, in tenths of a day.
+      out.send(Orbit(index, steps * dt * 10 / 86400, steps))
+      return
+    end
+  end
+end
+
+fn pad(text: String, width: Int) -> String
+  var out = text
+  while out.len() < width
+    out = " " + out
+  end
+  out
+end
+
+fn days(tenths: Int) -> String
+  "{tenths / 10}.{tenths % 10}"
+end
+
+fn main()
+  let planets = [
+    Planet("Mercury", 57909050, 880),
+    Planet("Venus", 108208000, 2247),
+    Planet("Earth", 149598023, 3653),
+    Planet("Mars", 227939200, 6870),
+    Planet("Jupiter", 778570000, 43326),
+    Planet("Saturn", 1433530000, 107592),
+  ]
+  let results: Channel[Orbit] = channel()
+  for i in 0..planets.len()
+    spawn orbit(i, planets[i].distance, results)
+  end
+  var years: List[Orbit] = []
+  for _i in 0..planets.len()
+    years.push(Orbit(-1, 0, 0))
+  end
+  var steps = 0
+  for _i in 0..planets.len()
+    match results.receive()
+      some(o) ->
+        years[o.index] = o
+        steps += o.steps
+      none -> print("a planet got lost")
+    end
+  end
+  print("planet      simulated year    real year   (days)")
+  for i in 0..planets.len()
+    let p = planets[i]
+    print(pad(p.name, 7) + pad(days(years[i].year), 17) + pad(days(p.real_year), 13))
+  end
+  print("{steps} hours of orbits simulated")
+end

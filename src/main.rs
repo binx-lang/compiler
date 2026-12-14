@@ -430,6 +430,15 @@ fn temp_dir() -> PathBuf {
     dir
 }
 
+/// The LLVM compiler for compute functions, when `BINX_CLANG` names one
+/// (say Homebrew's, `/opt/homebrew/opt/llvm/bin/clang`); otherwise the
+/// system's `cc` does it all. LLVM 23 measured no faster than Apple's
+/// clang 17 on BinX's benchmarks (BinX's own range analysis supplies what
+/// the newer optimizer infers), so it's opt-in, for experiments.
+fn llvm_clang() -> Option<PathBuf> {
+    env::var("BINX_CLANG").ok().filter(|c| !c.is_empty() && c != "cc").map(PathBuf::from)
+}
+
 /// Assemble and link `asm` with the runtime into the executable `out`.
 fn link(prog: &Compiled, out: &Path) {
     let dir = temp_dir();
@@ -442,7 +451,23 @@ fn link(prog: &Compiled, out: &Path) {
     if let Some(ir) = &prog.ir {
         let p = dir.join("compute.ll");
         fs::write(&p, ir).unwrap_or_else(|e| fail(format!("cannot write LLVM IR: {e}")));
-        cmd.arg(&p);
+        // A newer LLVM optimizes compute functions better (Rust ships its
+        // own); the rest still goes through the system's `cc`.
+        match llvm_clang() {
+            Some(clang) => {
+                let obj = dir.join("compute.o");
+                let ok = Command::new(&clang)
+                    .args(["-O2", "-c", "-Wno-override-module", "-mmacosx-version-min=11.0", "-o"])
+                    .arg(&obj)
+                    .arg(&p)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                cmd.arg(if ok { &obj } else { &p });
+            }
+            None => {
+                cmd.arg(&p);
+            }
+        }
     }
     for (name, text) in RUNTIME {
         let p = dir.join(name);
