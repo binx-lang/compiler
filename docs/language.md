@@ -1,0 +1,597 @@
+# Language reference
+
+- [Source files](#source-files)
+- [Keywords](#keywords)
+- [Comments and lines](#comments-and-lines)
+- [Values and types](#values-and-types)
+- [Variables](#variables)
+- [Functions](#functions)
+- [Your own types](#your-own-types)
+- [Lists](#lists)
+- [Strings](#strings)
+- [Optionals and `none`](#optionals-and-none)
+- [Control flow](#control-flow)
+- [`match`](#match)
+- [Operators](#operators)
+- [Modules and `import`](#modules-and-import)
+- [Methods](#methods)
+- [Functions as values](#functions-as-values)
+- [Processes and channels](#processes-and-channels)
+- [JSON](#json)
+- [Built-in functions](#built-in-functions)
+- [Errors the compiler catches](#errors-the-compiler-catches)
+
+## Source files
+
+A BinX file ends in `.bx` and is UTF-8 text. At the top level a file holds only:
+
+- `import name` lines
+- `type` declarations
+- `fn` declarations
+
+A program starts at `fn main()`, which takes no parameters and returns nothing. Functions and types can be used before they're declared.
+
+## Keywords
+
+| Keyword | Meaning |
+|---|---|
+| `fn` | Declares a function: `fn name(a: Int) -> Int`. Also used to write a function type: `fn(Int) -> Bool`. |
+| `end` | Closes a block: `fn`, `type`, `if`, `while`, `for` and `match`. |
+| `let` | Declares a variable that can't change. |
+| `var` | Declares a variable that can change. |
+| `type` | Declares your own type, a record with named fields. |
+| `if` / `else` | Conditionals. `else if` chains share one `end`. `if` is also an expression. |
+| `while` | Repeats while a condition is `true`. |
+| `for` / `in` | Loops over a list, a range (`0..10`) or a channel. |
+| `break` / `continue` | Leave the loop, or go to its next turn. |
+| `return` | Leaves a function early, with a value if the function has one. |
+| `match` | Picks a branch by value. Every case must be handled. |
+| `none` | The missing value of an optional type (`T?`). |
+| `true` / `false` | The two `Bool` values. |
+| `and` / `or` / `not` | Boolean logic. `and` and `or` short-circuit. |
+| `import` | Loads a module: `import http` or `import shapes`. |
+| `spawn` | Runs a function call as a new lightweight process. |
+| `extern` | Declares a function implemented in C. Allowed only in the standard library. |
+
+Not keywords, but special names: `some` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print` and `channel`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel` and `Json`.
+
+Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch`, and the symbols `$`, `;`, `!`, `&&` and `||`.
+
+## Comments and lines
+
+```
+# A comment runs to the end of the line.
+let total = price * quantity   # also after code
+```
+
+Each statement sits on its own line, and no semicolons are needed. A long expression can continue on the next line when the line ends with an operator or a comma, or when it's inside `(...)` or `[...]`:
+
+```
+let total = 1_000_000 * 3 +
+            500
+let users = [
+  User("Ana", 31),
+  User("Rui", 17),
+]
+```
+
+Indentation is only for readers: blocks end with `end`, not with a change of indentation. The convention is two spaces.
+
+## Values and types
+
+| Type | Values | Notes |
+|---|---|---|
+| `Int` | 64-bit signed whole numbers: `-9223372036854775808` to `9223372036854775807` | Literals may use `_`: `1_000_000`. Overflow stops the program unless built with `--unchecked`. |
+| `Float` | 64-bit floating-point numbers: `3.14`, `-0.5`, `2e9`, `1.5e-7` | IEEE 754, as in C, Rust and Go. See [Numbers](#numbers). |
+| `Decimal` | Exact base-10 numbers: `19.99`, `0.05` | For money. Up to 38 digits. See [Decimal](#decimal). |
+| `Bool` | `true`, `false` | |
+| `String` | Immutable UTF-8 text: `"hello"`, `'hello'` | See [Strings](#strings). |
+| `List[T]` | `[1, 2, 3]` | Items all have type `T`. |
+| `Map[K, V]` | `{"Ana": 31, "Rui": 25}` | Keys (`Int` or `String`) to values, in insertion order. See [Maps](#maps). |
+| `T?` | A `T`, or `none` | See [Optionals](#optionals-and-none). |
+| `Channel[T]` | Made by `channel()` | Passes values between processes. |
+| `fn(A, B) -> R` | The name of a function | See [Functions as values](#functions-as-values). |
+| your own `type` | `User(name: "Ana", age: 31)` | |
+| `Json` | Any JSON-encodable value | Only as a function parameter type; see [JSON](#json). |
+
+**Types never convert silently.** `"1" == 1` and `"total: " + 5` are compile errors. Use interpolation instead: `"total: {5}"`.
+
+**Everything is a value.** Assigning or passing a list, a Map or your own type makes a logical copy, so changing the copy never changes the original:
+
+```
+var a = User("Ana", 31)
+var b = a
+b.age = 40
+print(a.age)    # 31
+```
+
+Copies are cheap: they share memory until one side changes (copy-on-write).
+
+## Variables
+
+```
+let name = "Ana"           # immutable; the type (String) is inferred
+var count = 0              # mutable
+count += 1
+var ids: List[Int] = []    # a type annotation is needed when the value doesn't decide it
+var found: User? = none
+```
+
+- Every variable needs a starting value.
+- Assigning to a `let` variable is a compile error. Assigning to a field (`user.age = 3`) or list item (`xs[0] = 3`) needs the root variable to be a `var`.
+- Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=`. They work on variables, fields and list items: `xs[0] *= 2`, `user.age += 1`.
+- `i++` and `i--` add or subtract 1. They're statements of their own, on their own line, never part of an expression: `let j = i++` is an error, which avoids the classic "was it incremented before or after?" confusion.
+- **Unused variables are errors**, as in Go: a `let` or `var` whose value is never used stops the build. A plain assignment (`y = 3`) doesn't count as using it. Remove the variable, or start its name with `_` (`let _reply = conn.read()`) when ignoring a value is intended. `binx check --fix` removes them for you after showing the change (see [cli.md](cli.md#binx-check)). Function parameters and `for` loop variables are exempt.
+- A name can't be declared twice in the same block. An inner block (inside `if`, `for` and so on) may declare a new variable with the same name; it hides the outer one until that block ends.
+- Function parameters are immutable.
+
+## Functions
+
+```
+fn add(a: Int, b: Int) -> Int
+  a + b                       # the last expression is the result
+end
+
+fn greet(name: String)        # no `->`: returns nothing
+  print("Hello, {name}")
+end
+
+fn sign(n: Int) -> Int
+  if n < 0
+    return -1                 # `return` leaves early
+  end
+  if n == 0
+    0
+  else
+    1
+  end
+end
+```
+
+- Parameters always have types; the return type follows `->`.
+- A function with a return type must produce a value on every path. If the last expression is an `if`, it needs an `else`. The compiler rejects a function that can reach its end without a value.
+- At most 8 parameters for now.
+- Function names must be unique in a module: there's no overloading.
+- Calls can name their arguments only when creating a value of your own type: `User(name: "Ana", age: 31)`.
+
+## Your own types
+
+```
+type User
+  name: String
+  age: Int
+  email: String?
+  tags: List[String]
+end
+
+let a = User(name: "Ana", age: 31, email: none, tags: ["admin"])   # named
+let b = User("Rui", 17, "rui@mail.com", [])                       # positional
+print(a.name)
+```
+
+- Give every field a value, either all named (in any order) or all positional.
+- Read fields with `.`. Change them with `.` on a `var`: `user.age += 1`.
+- A type can't contain itself directly (it could never be created), but `next: Node?` and `children: List[Node]` are fine.
+- Up to 64 fields.
+- Behaviour comes from functions, not classes: see [Methods](#methods).
+
+## Lists
+
+```
+var xs = [3, 1, 2]
+xs.push(4)                 # only on a `var`
+print(xs.len())            # 4
+print(xs[0])               # 3; indexes start at 0
+xs[1] = 10
+for x in xs
+  print(x)
+end
+for i in 0..xs.len()
+  print("{i}: {xs[i]}")
+end
+```
+
+- `xs[i]` outside `0 .. xs.len() - 1` stops the program with `list index out of bounds`. That doesn't apply under `--unchecked`; see [security](security.md).
+- An empty list needs its type from somewhere: `var xs: List[Int] = []`.
+- `==` doesn't compare lists yet.
+
+## Maps
+
+A `Map[K, V]` maps keys to values, like a PHP array with keys, a Python `dict` or a Go `map`. Keys are `Int` or `String`; values can be any type except an optional.
+
+```
+var population = {"Montreal": 1_762_949, "Laval": 438_366}   # Map[String, Int]
+population["Gatineau"] = 291_041          # add (only on a `var`)
+population["Laval"] = 440_000             # replace
+print(population.len())                   # 3
+print(population["Montreal"] ?? 0)        # 1762949
+print(population["Toronto"] ?? 0)         # 0: reading gives an optional
+population.remove("Laval")                # true if it was there
+for city in population.keys()
+  print("{city}: {population[city] ?? 0}")
+end
+```
+
+- **Reading** `m[key]` gives `V?`: `none` when the key isn't there, so a missing key can never be used by mistake. Unwrap it with `??` or `match`.
+- **Order:** keys come out in the order they were first added. Replacing a value keeps its place; removing and adding again moves it to the end. That's PHP's and Python's order, not Go's random one.
+- **An empty Map** needs its type from somewhere: `var counts: Map[String, Int] = {}`.
+- **Maps are values**, like lists: `var b = a` copies (cheaply, sharing memory until one side changes).
+- **Nested Maps:** `m["a"]["b"] = 1` isn't allowed, because `m["a"]` might be missing. Take the inner Map out, change it and put it back: `var inner = m["a"] ?? {}`, `inner["b"] = 1`, `m["a"] = inner`.
+- **A `for` loop** goes over `m.keys()` or `m.values()`, not the Map itself.
+- **Security:** keys are hashed with a random seed chosen when the program starts, so input from a client (JSON keys, form fields) can't be chosen to make lookups slow.
+
+| Method | Result |
+|---|---|
+| `m.len()` | `Int`: the number of keys |
+| `m.has(key)` | `Bool` |
+| `m.remove(key)` | `Bool`: `true` if the key was there (only on a `var`) |
+| `m.keys()` | `List[K]`, in order |
+| `m.values()` | `List[V]`, in the same order |
+
+A classic use, counting words:
+
+```
+fn word_count(text: String) -> Map[String, Int]
+  var counts: Map[String, Int] = {}
+  for word in text.split(" ")
+    counts[word] = (counts[word] ?? 0) + 1
+  end
+  counts
+end
+```
+
+## Numbers
+
+BinX has two number types: `Int` for whole numbers and `Float` for numbers with a fractional part.
+
+```
+let price = 19.99
+let qty = 3
+let total = price * qty.to_float()      # 59.97
+print("total: {total.fixed(2)}")        # total: 59.97
+```
+
+**`Int` and `Float` never mix silently.** `qty * price` is a compile error: convert one side, with `qty.to_float()` or `price.round().to_int()`. The exception is a whole number written directly in the code where a `Float` is expected (`half(3)`, `radius * 2`, `[1, 2.5]`). That conversion is exact, so the compiler does it for you.
+
+**Float literals** have a point with digits on both sides, an exponent, or both: `1.0`, `0.5`, `2e9`, `6.02e23`, `1.5e-7`, `1_000.25`. `1.` and `.5` aren't numbers. `x.5` would be a method call.
+
+**Arithmetic** is IEEE 754, the same as C, Rust and Go, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. `%` works only on `Int`.
+
+**Printing** writes the shortest text that reads back as the same number: `0.1`, `2.5`, `1.0`, `0.30000000000000004`. Very large and very small numbers switch to scientific notation (`1e16`, `1.5e-7`). For a fixed number of decimals, use `x.fixed(2)`.
+
+| Method | Result | Example |
+|---|---|---|
+| `n.to_float()` | `Float`, from an `Int` | `7.to_float()` is `7.0` |
+| `x.to_int()` | `Int?`: toward zero; `none` for `NaN`, infinity or out of range | `(-7.9).to_int()` is `-7` |
+| `x.round()` | `Float`: nearest whole number, halves away from zero | `2.5.round()` is `3.0` |
+| `x.floor()` / `x.ceil()` / `x.trunc()` | `Float`: down, up, toward zero | `(-7.5).floor()` is `-8.0` |
+| `x.abs()` | `Float` | |
+| `x.sqrt()` | `Float`; `NaN` for negative numbers | |
+| `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored | |
+| `x.is_nan()` | `Bool` | |
+| `x.fixed(n)` | `String` with `n` decimals (0 to 30), rounded half to even | `0.125.fixed(2)` is `"0.12"` |
+| `s.to_float()` | `Float?` from a `String`: `"3.25"`, `"-1e3"`; `none` otherwise | `"  2.5 ".to_float() ?? 0.0` |
+
+Trigonometry, logarithms and powers are in the [`math`](stdlib.md#math) module.
+
+`Float` is right for science, measurements and statistics. For money, use [`Decimal`](#decimal).
+
+### Decimal
+
+`Decimal` stores numbers exactly as you write them in base 10, so `0.1 + 0.2` is exactly `0.3` and a column of cents always adds up. Use it for prices, invoices, taxes, interest and anything else where a fraction of a cent matters.
+
+```
+let price: Decimal = 19.90
+let qty = 3
+let subtotal = price * qty.to_decimal()        # 59.70
+let gst = (subtotal * 0.05).round(2)           # 2.99
+let qst = (subtotal * 0.09975).round(2)        # 5.96
+print("total: {subtotal + gst + qst}")         # total: 68.65
+```
+
+**Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, and `[9.99, 100]` as a `List[Decimal]`. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
+
+**Precision.** A Decimal has at most 38 digits in total, and at most 38 after the point.
+
+- `+`, `-` and `*` are always exact. `1.10 + 2.205` is `3.305`.
+- `/` is exact when the answer ends: `10 / 4` is `2.5`. Otherwise it keeps 38 significant digits, rounded half to even: `1 / 3` is `0.33333333333333333333333333333333333333`.
+- A result that doesn't fit is never shortened silently. The program stops with "Decimal overflow" at that line, in every build mode, as integer overflow does. Dividing by zero stops it too.
+
+**The scale is kept.** `19.90` prints as `19.90`, `price * 3` as `59.70`, and JSON writes `19.90`. Comparisons ignore trailing zeros: `1.50 == 1.5` is `true`.
+
+**Mixing types.** `Decimal` never mixes with `Int` or `Float` silently. `price * qty` is an error; write `price * qty.to_decimal()`. A literal is fine: `price * 3`.
+
+| Method | Result |
+|---|---|
+| `d.round(n)` | `n` decimal places, halves away from zero (2.345 → 2.35, -2.345 → -2.35). Pads with zeros: 5 rounded to 2 places is `5.00` |
+| `d.round_even(n)` | Halves to the even digit, "banker's rounding" (2.345 → 2.34) |
+| `d.trunc(n)` / `d.floor(n)` / `d.ceil(n)` | Toward zero / down / up, to `n` places |
+| `d.abs()` | Without the sign |
+| `d.places()` | `Int`: how many decimal places it has (`19.90` has 2) |
+| `d.to_float()` | `Float`, the nearest one |
+| `d.to_int()` | `Int?`, toward zero; `none` if it's out of range |
+| `n.to_decimal()` | From an `Int`, exactly |
+| `x.to_decimal()` | `Decimal?` from a `Float`: the shortest text of the Float (`0.1` gives `0.1`); `none` for `NaN` or infinity |
+| `s.to_decimal()` | `Decimal?` from a `String`: `"1234.50"`, `"-3"`, `"1.5e3"`; `none` otherwise |
+
+`%` doesn't work on Decimals: use `x - (x / y).trunc(0) * y`.
+
+## Strings
+
+```
+let name = "Ana"
+let greeting = "Hello, {name}! You are {age} years old."   # interpolation
+let raw = '{"name": "Ana"}'                                # single quotes: no interpolation
+let both = greeting + " Welcome."                          # join with +
+```
+
+**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
+
+**Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
+
+A string must start and end on the same line.
+
+**Methods:**
+
+| Method | Result | Example |
+|---|---|---|
+| `s.len()` | `Int`: length in bytes (UTF-8) | `"héllo".len()` is 6 |
+| `s.starts_with(t)` | `Bool` | |
+| `s.ends_with(t)` | `Bool` | |
+| `s.contains(t)` | `Bool` | |
+| `s.find(t)` | `Int?`: byte position of the first match, or `none` | `"hello".find("l")` is 2 |
+| `s.slice(a, b)` | `String`: bytes `a` up to (not including) `b` | `"abc".slice(1, 3)` is `"bc"` |
+| `s.split(sep)` | `List[String]` | `"a,b,,c".split(",")` has 4 items |
+| `s.trim()` | `String` without surrounding whitespace | |
+| `s.lower()` / `s.upper()` | `String` (ASCII letters) | |
+| `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
+| `s.to_int()` | `Int?`: `none` if it isn't a whole number that fits | `"42".to_int() ?? 0` |
+
+`slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
+
+Strings compare with `==` and `!=`. `<`, `>` and the other ordering comparisons work only on numbers.
+
+## Optionals and `none`
+
+Only an optional type (`T?`) can be `none`. The compiler won't let you use the value inside until you've checked it:
+
+```
+fn find(users: List[User], name: String) -> User?
+  for u in users
+    if u.name == name
+      return u              # a User becomes User? automatically
+    end
+  end
+  none
+end
+
+match find(users, "Ana")
+  some(u) -> print("found {u.name}")
+  none -> print("not found")
+end
+
+let age = "42".to_int() ?? 0      # ?? gives a default when the left side is none
+```
+
+`find(users, "Ana").name` is a compile error: "this value might be none". `??` can be chained: `a ?? b ?? 0`.
+
+## Control flow
+
+```
+if score >= 90
+  print("excellent")
+else if score >= 50
+  print("pass")
+else
+  print("try again")
+end
+
+let label = if n > 0
+  "positive"
+else
+  "not positive"
+end
+
+while i < 10
+  i += 1
+end
+
+for x in [1, 2, 3]       # each item of a list
+for i in 0..10           # 0, 1, ..., 9: the end is excluded
+for msg in ch            # each message until the channel is closed and empty
+```
+
+`break` leaves the innermost loop, and `continue` goes to its next turn. A condition must be a `Bool`: there's no "truthy" `0` or `""`.
+
+## `match`
+
+```
+match req.path
+  "/" -> http.text("home")
+  "/health" -> http.text("ok")
+  _ -> http.text("not found").status(404)
+end
+
+match user
+  some(u) ->
+    print("hello {u.name}")      # an arm can have several lines,
+    count += 1                   # up to the next pattern
+  none -> print("nobody")
+end
+```
+
+**Patterns:**
+
+| Pattern | Matches |
+|---|---|
+| `some(name)` | The value inside an optional, bound to `name` |
+| `none` | A missing optional |
+| `42`, `-1` | An Int |
+| `"text"` | A String |
+| `true` / `false` | A Bool |
+| `_` | Anything |
+
+A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an Int or String, finish with `_`. Like `if`, `match` can produce a value, and one `end` closes the whole `match`.
+
+## Operators
+
+From lowest to highest precedence:
+
+| Operators | Meaning | Works on |
+|---|---|---|
+| `??` | Value or default (right-associative) | `T?` and `T` |
+| `or` | Logical or (short-circuit) | `Bool` |
+| `and` | Logical and (short-circuit) | `Bool` |
+| `not` | Logical not | `Bool` |
+| `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: `Int`, `Float`, `Decimal`, `Bool`, `String`; ordering: the three number types |
+| `+` `-` | Add, subtract; `+` also joins strings | `Int`, `Float`, `Decimal`, `String` (`+` only) |
+| `*` `/` `%` | Multiply, divide, remainder | `Int`, `Float`, `Decimal` (`%` is `Int` only) |
+| | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `++` `--` | |
+| `-x` | Negate | `Int`, `Float`, `Decimal` |
+| `.` `[]` `()` | Field or method, index, call | |
+
+Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`, `Decimal` with `Decimal`.
+
+Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. Dividing an `Int` by zero stops the program, in every build mode. `Float` division follows IEEE 754 instead (`1.0 / 0.0` is `inf`).
+
+## Modules and `import`
+
+```
+# shapes.bx
+type Rect
+  w: Int
+  h: Int
+end
+
+fn area(r: Rect) -> Int
+  r.w * r.h
+end
+```
+
+```
+# main.bx
+import shapes
+
+fn main()
+  let r = shapes.Rect(3, 4)
+  print(shapes.area(r))   # or r.area()
+end
+```
+
+- `import name` first looks for a standard-library module (`net`, `http`, `json`, `time`), then for `name.bx` in the same folder as the importing file.
+- Use a module's types and functions through its name: `shapes.Rect` and `shapes.area`.
+- Each module is loaded once, however many files import it.
+- **An `import` that's never used is an error** (`module json is imported but never used`), as in Go, so unused imports can't pile up. `binx check --fix` removes the line.
+- Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 50 KB in all.
+
+## Methods
+
+BinX has no classes. Any function can be called as a method of its first parameter: `x.f(a, b)` means `f(x, a, b)`. The compiler looks for `f` first in the module that defines `x`'s type, then in the current module:
+
+```
+fn full_name(u: User) -> String
+  "{u.first} {u.last}"
+end
+
+print(user.full_name())       # the same as full_name(user)
+```
+
+This is how the standard library reads: `conn.write("hi")`, `req.header("host")`, `http.text("x").status(404)`.
+
+## Functions as values
+
+A function's name can be passed as a value. Its type is written `fn(ParamTypes) -> Result`:
+
+```
+fn twice(f: fn(Int) -> Int, x: Int) -> Int
+  f(f(x))
+end
+
+fn inc(n: Int) -> Int
+  n + 1
+end
+
+print(twice(inc, 5))          # 7
+http.serve(8080, route)       # the web server takes your handler this way
+```
+
+There are no anonymous functions (lambdas) or closures yet.
+
+## Processes and channels
+
+```
+fn worker(id: Int, jobs: Channel[String], done: Channel[Int])
+  for job in jobs
+    print("worker {id}: {job}")
+  end
+  done.send(id)
+end
+
+fn main()
+  let jobs: Channel[String] = channel()
+  let done: Channel[Int] = channel()
+  for w in 0..4
+    spawn worker(w, jobs, done)
+  end
+  jobs.send("a")
+  jobs.send("b")
+  jobs.close()
+  for i in 0..4
+    let _ = done.receive()
+  end
+end
+```
+
+- `spawn f(args)` starts `f` as a new lightweight process and continues at once. Only your own functions can be spawned.
+- The arguments are copied into the new process, so processes never share data.
+- `ch.send(x)` never waits: channels have no fixed capacity.
+- `ch.receive()` waits for a message and gives `T?`, which is `none` once the channel is closed and empty.
+- `for x in ch` receives until the channel is closed and empty.
+- `ch.close()` closes the channel. Sending on a closed channel stops the process.
+
+The [concurrency guide](concurrency.md) explains scheduling, crashes and deadlock detection.
+
+## JSON
+
+```
+import json
+
+let text = json.encode(User("Ana", 31, none))   # {"name":"Ana","age":31,"email":null}
+let user: User? = json.decode(text)              # none if the text doesn't fit the type
+```
+
+A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Float`, `Decimal`, `Bool`, `String`, lists, Maps, optionals, and your own types made of those. A Map is a JSON object with its keys in order; `Int` keys are written as strings (`{"12": "x"}`), and decoding rejects keys that aren't whole numbers. A `Decimal` is written exactly, with its decimal places (`19.90`), and read exactly from any JSON number. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).
+
+## Built-in functions
+
+| Function | Meaning |
+|---|---|
+| `print(a, b, ...)` | Prints the values (`Int`, `Float`, `Decimal`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
+| `channel()` | Makes a new channel; its type comes from the variable: `let ch: Channel[Int] = channel()`. |
+
+Their names can't be reused for your own functions.
+
+## Errors the compiler catches
+
+Before your program runs, the compiler rejects:
+
+- **Types:** a value of the wrong type anywhere, unknown names, comparing different types, and implicit conversions.
+- **Optionals:** using an optional without checking it, and a `match` that doesn't handle every case.
+- **Functions:** a function that can finish without its result, `return` with a value in a function that has none, and calls with the wrong number of arguments.
+- **Variables:** changing a `let`, and `push` or `remove` on a list or Map that isn't stored in a `var`.
+- **Maps:** a key of the wrong type (`Float` keys aren't allowed), optional values, and a `for` loop over a Map itself.
+- **Structure:** code outside functions, a missing `end`, and statements sharing a line.
+- **Familiar slips:** `null`, `$var`, `;`, `!`, `&&`, `||`, and `int` instead of `Int`.
+
+Every error points at the exact spot and usually suggests the fix:
+
+```
+error: this value might be none (User?)
+  --> app.bx:62:9
+   |
+62 |   print(find(users, "Ana").name)
+   |         ^^^^^^^^^^^^^^^^^^
+   = help: unwrap it first: `match x` with `some(v) -> ...` and `none -> ...`, or use `??`
+```
+
+The checks that happen while the program runs are described in [Safety and security](security.md).

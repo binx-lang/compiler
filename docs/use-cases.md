@@ -1,0 +1,81 @@
+# What BinX is good for
+
+BinX combines three things that rarely come together: code as simple to read as PHP or Visual Basic, native speed close to C and Rust, and Erlang-style concurrency with millions of cheap, isolated processes. It's strongest where those three meet.
+
+## Where it shines
+
+**Web services and APIs.** This is what BinX was built around. Each connection gets its own process, so handlers are written as plain top-to-bottom code with no `async`/`await` and no callbacks. A crash in one request stops only that request. JSON encoding and decoding are generated at compile time for your own types. Measured on an M1 Mac, a BinX JSON server answers about 130,000 requests per second in 5 MB of memory, faster than the same server in Go, Erlang and Elixir, and in about a seventh of Rust's memory.
+
+**Real-time and connection-heavy servers.** Chat, notifications, multiplayer game servers, live dashboards, WebSocket-style push. Each user can have their own process holding their state, and a million idle connections fit in about 320 MB. Erlang made this model famous (WhatsApp, Discord); BinX offers it with native speed and a single small executable.
+
+**Microservices, proxies and gateways.** A service is one self-contained executable of a few hundred kilobytes, using a few megabytes of RAM and starting instantly, with nothing to install next to it. That means small containers, cheap cloud bills, and many services per machine.
+
+**Background workers and job processing.** Queues, schedulers and pipelines where many tasks wait on the network at once: fetching, transforming and forwarding data. Channels connect the stages, and a failing job doesn't take the worker down.
+
+**Command-line tools.** Fast startup, one binary to copy, and no runtime to install. Good for internal tools that PHP or Python would make slow or awkward to distribute.
+
+**Number crunching with safety.** Loops over numbers and lists run at C speed with `--unchecked`, and within a few percent of Rust with every safety check on. Simulations, data processing, scoring and analytics fit well, especially inside a server, where time slicing keeps one heavy calculation from freezing everyone else.
+
+**Embedded logic in a larger system, safely.** Because overflow, bounds and null mistakes stop with a clear error instead of corrupting memory, and processes isolate crashes, BinX suits components that must stay up: payment handling, rate limiters, routing, anything facing the internet.
+
+**Teaching and readable codebases.** Little syntax, no null, no hidden type juggling, unused code refused, and one formatter for everyone. Code reads the same regardless of who wrote it.
+
+## Science, for example DNA sequencing
+
+Much of bioinformatics is a good match for BinX's design, once the pieces on the roadmap are in:
+
+- **DNA is integers.** A base (A, C, G, T) fits in 2 bits, and the core work (counting k-mers, hashing, building indexes, and aligning reads with dynamic programming such as Smith-Waterman) is integer arithmetic in tight loops over large arrays. That is exactly what BinX's LLVM-compiled compute functions run at C speed, with overflow and bounds checks on unless you turn them off.
+- **Lots of independent work.** A sequencing run produces millions of reads that can be processed separately. With processes, spreading them across every core is natural, and one malformed record crashes only its own process instead of a run that's been going for hours.
+- **Safety matters in science.** A silent overflow or out-of-bounds read in C code gives wrong results that look right. BinX stops with an error and the line number instead.
+- **Readable by scientists.** Researchers usually write Python and call fast libraries written in C, C++ or Rust by specialists. BinX aims to be simple enough to write the fast part yourself.
+
+**Working examples today**, all in `compiler/examples/science/` and on the website's [Science page](https://binx-lang.org/science), each checked by the test suite and runnable in the playground:
+
+| Example | What it does |
+|---|---|
+| `dna_basics.bx` | Base counts, GC content, reverse complement, transcription, translation with the genetic code, motif search |
+| `dna_kmers.bx` | Sequencing quality control: k-mer counting across reads on 8 processes, finding adapter contamination |
+| `dna_align.bx` | Needleman-Wunsch global alignment with traceback, and edit distance |
+| `epidemic.bx` | An SIR epidemic model for four Quebec cities, one process per city |
+| `monte_carlo_pi.bx` | Monte Carlo estimation over 8 processes, reproducible on every machine |
+| `game_of_life.bx` | A cellular automaton on a wrapping grid |
+
+They use whole numbers (and fixed point where a fraction is needed) and generate their data, because BinX has no decimal numbers or file reading yet.
+
+The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting, alignment algorithms) wouldn't be part of the language: they'd be a `dna` package you `import`, written in plain BinX and compiled with your program at full speed. The language only supplies the general building blocks such a package needs. What's missing today (all on the roadmap): reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
+
+## A modern replacement for COBOL
+
+Banks, insurers and governments still run billions of lines of COBOL, mostly batch jobs doing exact decimal arithmetic on fixed-width records. BinX suits this work:
+
+- **Exact money math** with the planned `Decimal` type: base-10, up to 38 digits, with explicit rounding.
+- **No silent truncation.** COBOL's classic bug is a result too big for its field losing its leading digits unless every statement has an `ON SIZE ERROR` clause. In BinX, overflow always stops with an error and the line number.
+- **Fast batch runs** at native speed across all cores, with `--no-preempt` for long jobs.
+- **Gradual migration.** A `cobol` package (record layouts like copybooks, packed decimal and EBCDIC conversion, `PIC`-style formatting) would let BinX read the mainframe's own data files, so batch jobs can move one at a time.
+
+As with DNA, the COBOL-specific parts belong in an importable package. Only `Decimal` itself needs to be in the language, so that `price * quantity` simply works.
+
+## Other areas
+
+- **Finance and trading:** low, predictable latency (no garbage-collector pauses) and safety. Needs `Decimal` first.
+- **Ad tech and real-time bidding:** huge request rates with tight deadlines and small servers.
+- **Game servers:** one process per player or per match, with crash isolation.
+- **IoT gateways and telecom:** many slow connections, low memory, long uptime (Erlang was created for telephone switches). Linux on ARM is supported.
+- **Hardware and microcontrollers** (planned, roadmap items 27–31): BinX's design suits small devices better than most high-level languages: no garbage collector, so memory use is predictable; tiny processes, so each sensor or task can be its own isolated process; and hardware interrupts could arrive as ordinary messages. Direct memory access to hardware registers would be allowed only inside `unsafe` blocks, mostly in small driver packages that offer safe functions like `led.on()`, so application code stays safe.
+- **Log and event processing, search indexing:** fast text handling across all cores.
+
+## A good fit for a PHP team
+
+A PHP developer can read BinX on day one: `fn`, `if` ... `end`, `"Hello {name}"`, `'single-quoted'` strings. What changes is what happens underneath. Instead of one PHP-FPM worker per request with a framework booting each time, one small BinX process serves everything from memory, keeps state between requests when you want it to, and uses a fraction of the RAM. A common first step is to move one hot endpoint or a background job to BinX and leave the rest in PHP.
+
+## Not a good fit yet
+
+Being honest about the current limits:
+
+- **Platforms.** BinX runs on 64-bit ARM: macOS on Apple Silicon and Linux (Raspberry Pi, AWS Graviton and other ARM servers). Intel and AMD processors (x86-64), which most cloud servers use, aren't supported yet.
+- **Missing pieces of the language:** no enums with data, no generics, and no closures (functions can be passed by name).
+- **Missing standard library:** no files, databases, HTTPS/TLS, or calling other programs yet. Today a BinX server would sit behind a proxy for TLS.
+- **No package ecosystem yet:** the package manager works (`binx add`), but there are no community packages yet.
+- **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.
+
+As these fill in, the sweet spot stays the same: services that must be fast, cheap to run, safe with untrusted input, and simple for a team to maintain.
