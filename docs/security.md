@@ -27,7 +27,7 @@ BinX is designed so that whole classes of bugs can't happen, or can't go unnotic
 
 A panic prints where it happened (`panic: integer overflow (at app.bx:7)`) and stops **only the process it happened in**. The runtime frees that process's memory and closes its sockets, and the rest of the program carries on (see [concurrency](concurrency.md)). A panic in `main` ends the program with exit status 101.
 
-The compiler leaves out checks it can prove are unnecessary, so safety costs less than you might expect. In `for i in 0..xs.len()`, for example, `xs[i]` needs no bounds check. A division by a value known to be positive needs no zero check.
+The compiler leaves out checks it can prove are unnecessary, so safety costs less than you might expect. In `for i in 0..xs.len()`, for example, `xs[i]` needs no bounds check. A division by a value known to be positive needs no zero check. In a loop such as `for j in 0..n` that reads `xs[base + j]`, the compiler checks once, before the loop, that every pass stays inside the list, then runs the loop without per-item checks. If that check fails, the ordinary checked loop runs instead, so a bad index still stops the program at the same pass and line as before.
 
 ## Memory safety
 

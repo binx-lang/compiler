@@ -23,6 +23,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **Index checks in loops are done once, before the loop.** For `for j in 0..n` reading or writing `xs[j]` or `xs[base + j]`, BinX checks that the whole range fits the list before the loop starts, then runs it without per-item index checks. This is safe because a BinX list can't change length behind the loop. If the check fails, the normal loop runs, so errors stop at the same place as before. Default (checked) matrix multiplication: 1.80 s → 1.25 s, tying Rust built with its overflow checks on (1.22 s).
 - **Matrix multiplication ties Rust and C** (600×600, `--unchecked`: 0.71 s, Rust 0.71 s, C 0.70 s). ARM's vector unit can't multiply 64-bit integers, but Apple's LLVM vectorizes such loops anyway, which is slower than plain code. BinX now marks those loops to be unrolled four ways instead, the choice Rust's newer LLVM makes.
 - **Lists filled by a loop get their room in one go**: a `for` loop that pushes one item per pass reserves space for all of them first, instead of doubling the list as it grows. Less copying and less memory: the 600×600 matrix benchmark went from 21 MB to 13 MB.
 - **Constants through `let`**: `let n = 600` followed by `matmul(a, b, n)` now passes the constant into `matmul`, as a literal argument already did. Matrix multiplication (600×600) went from 0.87 s to 0.74 s with `--unchecked` (Rust: 0.70 s) and from 2.82 s to 1.8 s with checks on.
