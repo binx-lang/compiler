@@ -31,6 +31,17 @@ Much of bioinformatics is a good match for BinX's design, once the pieces on the
 
 The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting, alignment algorithms) wouldn't be part of the language: they'd be a `dna` package you `import`, written in plain BinX and compiled with your program at full speed. The language only supplies the general building blocks such a package needs. What's missing today (all on the roadmap): floating-point numbers for statistics and probabilities, reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, `Map` for counting, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
 
+## A modern replacement for COBOL
+
+Banks, insurers and governments still run billions of lines of COBOL, mostly batch jobs doing exact decimal arithmetic on fixed-width records. BinX suits this work:
+
+- **Exact money math** with the planned `Decimal` type: base-10, up to 38 digits, with explicit rounding.
+- **No silent truncation.** COBOL's classic bug is a result too big for its field losing its leading digits unless every statement has an `ON SIZE ERROR` clause. In BinX, overflow always stops with an error and the line number.
+- **Fast batch runs** at native speed across all cores, with `--no-preempt` for long jobs.
+- **Gradual migration.** A `cobol` package (record layouts like copybooks, packed decimal and EBCDIC conversion, `PIC`-style formatting) would let BinX read the mainframe's own data files, so batch jobs can move one at a time.
+
+As with DNA, the COBOL-specific parts belong in an importable package. Only `Decimal` itself needs to be in the language, so that `price * quantity` simply works.
+
 ## Other areas
 
 - **Finance and trading:** low, predictable latency (no garbage-collector pauses) and safety. Needs `Decimal` first.

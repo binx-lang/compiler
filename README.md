@@ -195,7 +195,8 @@ BinX is now ahead of all five on every concurrency measure: the fastest web serv
 
 **Science and data work** (for example DNA sequencing and analysis). These are the general building blocks; the DNA-specific parts (FASTQ/FASTA reading, 2-bit base packing, k-mers, alignment) belong in a `dna` package built on them:
 
-20. **Numbers for science**: `Float` (64-bit floating point, with math functions) and an exact `Decimal` for money.
+20. **Numbers**: `Float` (64-bit floating point, with math functions) for science, and an exact `Decimal` for money and business: base-10 math with up to 38 digits as in COBOL (`0.1 + 0.2` is exactly `0.3`), `+ - * /` working directly, rounding always explicit (`x.round(2, half_even)`), and overflow stopping with an error rather than silently losing digits. Precision comes from the type, never from a mode that would change what `+` means elsewhere in the program.
+    - Built on it, a **`cobol` package** (not part of the language) would make BinX a modern replacement for COBOL: fixed-width record layouts like COBOL copybooks, packed decimal (COMP-3) and EBCDIC conversion to read mainframe data files as they are, `PIC`-style number formatting, interest and day-count calculations, and report generation.
 21. **Files and streams**: read and write files, including multi-gigabyte ones, line by line or in chunks, plus gzip (sequencing data ships as `.fastq.gz`).
 22. **Compact data**: a `Bytes` type and `List[Byte]`, so data like DNA bases (A, C, G, T) is stored one byte or less per item; `Map` (dictionaries) for counting and lookups.
 23. **Data parallelism**: split one big computation across all CPU cores in one line (a parallel `map`/`for` built on processes), and SIMD vector instructions for loops over numbers.
