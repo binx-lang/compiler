@@ -37,7 +37,7 @@ What's done, what's being worked on, and what's planned. Struck-through items wi
 
 The path to running systems at Erlang's scale (as at WhatsApp or Discord).
 
-15. ~~**Linux** on 64-bit ARM (epoll instead of kqueue)~~ ✅ Raspberry Pi, AWS Graviton and other ARM servers. The whole test suite passes on Linux, with and without clang (`compiler/ci/linux/test.sh`).
+15. ~~**Linux** on 64-bit ARM (epoll instead of kqueue)~~ ✅ Raspberry Pi, AWS Graviton and other ARM servers. The whole test suite passes on Linux, with and without clang (`ci/linux/test.sh`).
     - **Next: Intel and AMD (x86-64).** BinX's code generator writes ARM assembly, so this needs a second back end: the largest remaining piece of platform work, since most cloud servers are x86-64.
     - **Cross-compiling**: `binx build --target linux-arm64` on a Mac, to build Linux programs without a Linux machine.
     - **TLS/HTTPS** (separate item, still to come). Until then, a BinX server sits behind a proxy (Caddy, nginx) for HTTPS.

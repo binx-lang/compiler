@@ -29,7 +29,7 @@ Much of bioinformatics is a good match for BinX's design, once the pieces on the
 - **Safety matters in science.** A silent overflow or out-of-bounds read in C code gives wrong results that look right. BinX stops with an error and the line number instead.
 - **Readable by scientists.** Researchers usually write Python and call fast libraries written in C, C++ or Rust by specialists. BinX aims to be simple enough to write the fast part yourself.
 
-**Working examples today**, all in `compiler/examples/science/` and on the website's [Science page](https://binx-lang.org/science), each checked by the test suite and runnable in the playground:
+**Working examples today**, all in `examples/science/` and on the website's [Science page](https://binx-lang.org/science), each checked by the test suite and runnable in the playground:
 
 | Example | What it does |
 |---|---|

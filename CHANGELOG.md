@@ -13,7 +13,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - The test suite now also runs every example through the playground's interpreter and checks that it gives the same output as native code.
 - **The website**, with the documentation, roadmap, changelog, ideas, packages and security pages, a ⌘K command palette, light and dark themes, and a cat logo that plays.
 - **The playground**: write, check and run BinX in the browser. The checker, formatter and an interpreter (with processes and channels) are the compiler's own code compiled to WebAssembly.
-- **One repository per part**: the compiler, the website, editor support and the package index each have their own, inside a workspace repository with the docs.
+- **One repository per part**: the language (compiler, standard library and docs together, in `binx`), the website, editor support and the package index each have their own.
 - `binx interp file.bx` runs a program with the playground's interpreter.
 
 - **`binx fmt`**: a code formatter. It normalizes indentation and spacing, keeps your line breaks and comments, and verifies that the formatted file is still the same program. `--check` shows the changes as a diff. See [cli.md](docs/cli.md#binx-fmt).
@@ -36,7 +36,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Lists filled by a loop get their room in one go**: a `for` loop that pushes one item per pass reserves space for all of them first, instead of doubling the list as it grows. Less copying and less memory: the 600×600 matrix benchmark went from 21 MB to 13 MB.
 - **Constants through `let`**: `let n = 600` followed by `matmul(a, b, n)` now passes the constant into `matmul`, as a literal argument already did. Matrix multiplication (600×600) went from 0.87 s to 0.74 s with `--unchecked` (Rust: 0.70 s) and from 2.82 s to 1.8 s with checks on.
 - **Range analysis for `/` and `%`**: the compiler works out when both sides can never be negative and divides unsigned, so `% 65536` becomes a bit mask. K-mer counting now ties Rust (0.26 s) with every safety check on. Overflow checks make the proof possible, so here the checked build is faster than `--unchecked`.
-- **Constant parameters**: when every call passes the same number (`count(reads, 8)`), the LLVM back end builds the function with that number in it, so a `% size` becomes a bit mask, as in C and Rust after inlining. K-mer counting went from 0.84 s to 0.41 s (0.36 s `--unchecked`, tying C). See `compiler/bench/science/`.
+- **Constant parameters**: when every call passes the same number (`count(reads, 8)`), the LLVM back end builds the function with that number in it, so a `% size` becomes a bit mask, as in C and Rust after inlining. K-mer counting went from 0.84 s to 0.41 s (0.36 s `--unchecked`, tying C). See `bench/science/`.
 - **LLVM back end** for functions that only compute (numbers, true/false and lists of them): the same optimizer as C and Rust, with every safety check kept. With `--unchecked`, BinX ties C on fib, sieve and matrix multiplication.
 - **`--no-preempt`**: turns off time slicing between processes for batch jobs.
 - **`--unchecked`**: builds your code without integer-overflow and list-bounds checks (the standard library keeps them). See [security.md](docs/security.md).

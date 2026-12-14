@@ -2,7 +2,7 @@
 
 This guide is for working on BinX itself: the compiler, the runtime and the standard library.
 
-BinX is several git repositories side by side in one workspace folder: `compiler/` (this guide), `site/` (the website), `editors/` (the syntax grammar) and `packages/` (the package index), inside the workspace repository that holds these docs. Paths below are inside `compiler/` unless they say otherwise.
+The `binx` repository holds the language: the compiler, runtime, standard library, examples, tests, benchmarks and these docs. The website (`site`), the syntax grammar (`editors`) and the package index (`packages`) are separate repositories. Check them out side by side in one folder (`binx/`, `site/`, `editors/`, `packages/`): the website reads the docs and examples from `../binx`.
 
 ## Overview
 
@@ -15,7 +15,7 @@ app.bx ──► lexer ──► parser ──► type checker ─┬─► code
 
 The compiler is written in Rust and has no dependencies beyond the standard library. It produces AArch64 assembly for macOS (Mach-O). Functions that only compute also go out as LLVM IR. The system `cc` (Apple clang) optimizes the IR, assembles everything and links it with the runtime, which is embedded in the `binx` binary and written to a temporary folder at link time. Linking uses `-dead_strip`, so anything nothing calls is left out of the executable.
 
-## Repository layout (`compiler/`)
+## Repository layout
 
 | Path | What it is |
 |---|---|
@@ -43,7 +43,8 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `tests/examples.rs` | Runs every example and compares the output. |
 | `bench/compute/` | Number-crunching benchmarks in BinX, C, Rust and Go. |
 | `bench/compare/` | Concurrency benchmarks (a million processes, and the JSON server) against Go, Rust, Erlang and Elixir. |
-| `docs/` | This documentation. |
+| `docs/` | This documentation. The website renders it. |
+| `CHANGELOG.md`, `IDEAS.md`, `SECURITY.md` | What changed, ideas not on the roadmap yet, and how to report a vulnerability. |
 
 ## Building and testing
 
