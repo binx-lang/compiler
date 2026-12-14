@@ -9,7 +9,7 @@ cd "${0:A:h}"
 BINX=$PWD/../../target/release/binx
 OUT=${TMPDIR:-/tmp}/binx-compute
 ROUNDS=${ROUNDS:-5}
-progs=($@); (( $#progs )) || progs=(fib primes sieve matmul maps)
+progs=($@); (( $#progs )) || progs=(fib primes sieve matmul maps nbody money)
 mkdir -p $OUT
 langs=(binx-own binx binx-nopreempt binx-unchecked binx-fast c rust rust+checks go)
 for p in $progs; do
@@ -20,7 +20,7 @@ for p in $progs; do
   $BINX build --no-preempt $p.bx -o $OUT/${p}_binx-nopreempt || exit 1
   $BINX build --unchecked $p.bx -o $OUT/${p}_binx-unchecked || exit 1
   $BINX build --unchecked --no-preempt $p.bx -o $OUT/${p}_binx-fast || exit 1
-  # A program may have no version in some language (maps: C has no standard hash map).
+  # A program may have no version in some language (money_cents.bx is BinX-only).
   rm -f $OUT/${p}_c $OUT/${p}_rust $OUT/${p}_rust+checks $OUT/${p}_go
   [[ -f $p.c ]] && { cc -O2 $p.c -o $OUT/${p}_c || exit 1; }
   [[ -f $p.rs ]] && { rustc -O $p.rs -o $OUT/${p}_rust 2>/dev/null || exit 1; }
