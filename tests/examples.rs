@@ -1,5 +1,7 @@
-//! Compiles and runs every program in `examples/` and compares its output
-//! with the matching `.out` file. Run with `cargo test`.
+//! Compiles and runs every program in `examples/` (and `examples/science/`)
+//! and compares its output with the matching `.out` file; runs them again
+//! with the playground's interpreter, which must give the same results.
+//! Run with `cargo test`.
 
 use std::fs;
 use std::path::Path;
@@ -10,15 +12,7 @@ use std::time::{Duration, Instant};
 fn examples_produce_expected_output() {
     let binx = env!("CARGO_BIN_EXE_binx");
     let mut checked = 0;
-    for entry in fs::read_dir("examples").unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("bx") {
-            continue;
-        }
-        // Modules imported by other examples have no `main`.
-        if !fs::read_to_string(&path).unwrap().contains("fn main()") {
-            continue;
-        }
+    for path in example_programs() {
         let expected_path = path.with_extension("out");
         let expected = fs::read_to_string(&expected_path)
             .unwrap_or_else(|_| panic!("missing {}", expected_path.display()));
@@ -109,6 +103,53 @@ fn examples_produce_expected_output() {
         checked += 1;
     }
     assert!(checked >= 5);
+}
+
+/// The example programs (with a `main`; modules imported by others have none).
+fn example_programs() -> Vec<std::path::PathBuf> {
+    let mut all = Vec::new();
+    for dir in ["examples", "examples/science"] {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) == Some("bx")
+                && fs::read_to_string(&path).unwrap().contains("fn main()")
+            {
+                all.push(path);
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+/// The playground's interpreter (`binx interp`) gives the same output, exit
+/// code and panic message as native code, for every single-file example.
+#[test]
+fn interpreter_matches_native() {
+    let binx = env!("CARGO_BIN_EXE_binx");
+    let mut checked = 0;
+    for path in example_programs() {
+        let src = fs::read_to_string(&path).unwrap();
+        // The playground runs one file: examples importing their own modules are skipped.
+        let local_import = src.lines().any(|l| {
+            l.strip_prefix("import ").is_some_and(|m| !["net", "time", "json", "http"].contains(&m.trim()))
+        });
+        if local_import {
+            continue;
+        }
+        let expected = fs::read_to_string(path.with_extension("out")).unwrap();
+        let out = Command::new(binx).arg("interp").arg(&path).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "interpreter output of {}", path.display());
+        let panic_msg = src.lines().find_map(|l| l.strip_prefix("# test-panic: ")).map(str::trim);
+        let should_panic = path.file_stem().unwrap() == "overflow" || panic_msg.is_some();
+        assert_eq!(out.status.code(), Some(if should_panic { 101 } else { 0 }), "interpreter exit code of {}", path.display());
+        if let Some(m) = panic_msg {
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains(m), "{} should stop with `{m}` in the interpreter, got: {err}", path.display());
+        }
+        checked += 1;
+    }
+    assert!(checked >= 30);
 }
 
 /// Every BinX file in the repository is formatted with `binx fmt`.

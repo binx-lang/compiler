@@ -1,0 +1,44 @@
+# Estimating pi with random points (the Monte Carlo method), split over
+# worker processes. Points fall in a square; the share that lands inside
+# the circle drawn in it approaches pi / 4.
+#
+# Each worker has its own random number generator (a linear congruential
+# generator), so the result is the same on every run and every machine.
+
+fn sample(seed: Int, points: Int, out: Channel[Int])
+  let r = 32768
+  var x = seed
+  var inside = 0
+  for _i in 0..points
+    x = (x * 1103515245 + 12345) % 2147483648
+    let px = x / 65536 % r
+    x = (x * 1103515245 + 12345) % 2147483648
+    let py = x / 65536 % r
+    if px * px + py * py < r * r
+      inside += 1
+    end
+  end
+  out.send(inside)
+end
+
+fn main()
+  let workers = 8
+  let per_worker = 250000
+  let results: Channel[Int] = channel()
+  for w in 0..workers
+    spawn sample(w * 1000 + 7, per_worker, results)
+  end
+  var inside = 0
+  for _w in 0..workers
+    inside += results.receive() ?? 0
+  end
+  let total = workers * per_worker
+  # pi to 4 decimals, in whole numbers: 4 * inside / total, times 10000.
+  let pi = (4 * inside * 10000 + total / 2) / total
+  print("{total} random points, {inside} inside the circle")
+  var decimals = "{pi % 10000}"
+  while decimals.len() < 4
+    decimals = "0" + decimals
+  end
+  print("pi is about {pi / 10000}.{decimals}")
+end

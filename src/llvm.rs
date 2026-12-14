@@ -479,8 +479,64 @@ pub struct Options<'a> {
 }
 
 /// LLVM IR for the compute functions of `prog`.
+/// Parameters that get the same whole-number literal at every call, as
+/// (function symbol, parameter index) -> value. Compute functions use the
+/// value itself, so LLVM can fold it in, as C and Rust do once they inline:
+/// `count(reads, 8)` turns a `% size` into a bit mask. A function called
+/// with named arguments, as a method or through a function value keeps
+/// all its parameters.
+fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i64> {
+    fn literal(e: &Expr) -> Option<i64> {
+        match &e.kind {
+            ExprKind::Int(v) => Some(*v),
+            ExprKind::Unary(UnOp::Neg, x) => match x.kind {
+                ExprKind::Int(v) => v.checked_neg(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    type Seen = HashMap<(String, usize), Option<i64>>;
+    fn walk(e: &Expr, chk: &Checked, st: &std::cell::RefCell<(Seen, HashSet<String>)>) {
+        {
+            let (seen, opaque) = &mut *st.borrow_mut();
+            if let Some(sym) = &chk.fnrefs[e.id] {
+                opaque.insert(sym.clone());
+            }
+            match (&e.kind, &chk.callees[e.id]) {
+                (ExprKind::Call { args, .. }, Some(Callee::Func { sym, ext: false, .. })) => {
+                    if args.iter().any(|a| a.name.is_some()) {
+                        opaque.insert(sym.clone());
+                    }
+                    for (i, a) in args.iter().enumerate() {
+                        let v = literal(&a.value);
+                        seen.entry((sym.clone(), i)).and_modify(|old| if *old != v { *old = None }).or_insert(v);
+                    }
+                }
+                (ExprKind::Method { .. }, Some(Callee::Func { sym, .. })) => {
+                    opaque.insert(sym.clone());
+                }
+                _ => {}
+            }
+        }
+        crate::codegen::each_child(e, &mut |x| walk(x, chk, st), &mut |b| {
+            crate::codegen::for_each_expr(b, &mut |x| walk(x, chk, st))
+        });
+    }
+    let st = std::cell::RefCell::new((HashMap::new(), HashSet::new()));
+    for f in &prog.funcs {
+        crate::codegen::for_each_expr(&f.body, &mut |e| walk(e, chk, &st));
+    }
+    let (seen, opaque) = st.into_inner();
+    seen.into_iter()
+        .filter_map(|((sym, i), v)| Some(((sym, i), v?)))
+        .filter(|((sym, _), _)| !opaque.contains(sym))
+        .collect()
+}
+
 pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<String>, opt: &Options) -> String {
     let rec = recursive(prog, chk, set);
+    let consts = constant_params(prog, chk);
     let mut globals = Globals::default();
     let mut funcs = String::new();
     let mut sigs: HashMap<String, Option<K>> = HashMap::new();
@@ -509,6 +565,7 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
             mark: None,
             shadows: HashMap::new(),
             loaded: HashMap::new(),
+            consts: &consts,
         };
         funcs.push_str(&g.func(f, rec.contains(&func_sym(f))));
     }
@@ -592,6 +649,8 @@ impl V {
 
 struct Fg<'a> {
     chk: &'a Checked,
+    /// Parameters with the same literal at every call (see `constant_params`).
+    consts: &'a HashMap<(String, usize), i64>,
     sm: &'a SourceMap,
     sigs: &'a HashMap<String, Option<K>>,
     globals: &'a mut Globals,
@@ -756,7 +815,10 @@ impl Fg<'_> {
         }
         for (i, (p, k)) in f.params.iter().zip(&params).enumerate() {
             let a = self.alloca(*k);
-            let v = self.from_abi(&format!("%p{i}"), *k);
+            let v = match self.consts.get(&(func_sym(f), i)) {
+                Some(c) if *k == K::Int => V(c.to_string(), Some(K::Int)),
+                _ => self.from_abi(&format!("%p{i}"), *k),
+            };
             self.store_var(&a, *k, &v);
             if matches!(k, K::List(_)) {
                 self.shadow_init(&a, &v.0);

@@ -3238,7 +3238,7 @@ fn positive_names(f: &Func) -> HashSet<String> {
 }
 
 /// Calls `f` on each direct sub-expression of `e` and `g` on each block it holds.
-fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Block)) {
+pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Block)) {
     match &e.kind {
         ExprKind::Interp(parts) => parts.iter().for_each(|p| {
             if let InterpPart::Expr(x) = p {
@@ -3361,7 +3361,7 @@ fn collect_products(e: &Expr, out: &std::cell::RefCell<Vec<(Leaf, Leaf)>>) {
 
 /// Calls `f` on each top-level expression of the block's statements
 /// (`f` is expected to recurse itself), including those of nested blocks.
-fn for_each_expr(b: &Block, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn for_each_expr(b: &Block, f: &mut dyn FnMut(&Expr)) {
     for s in b {
         match &s.kind {
             StmtKind::Let { value, .. } => f(value),

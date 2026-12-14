@@ -26,9 +26,12 @@ struct Frame {
     body_open: bool,
 }
 
-/// Formats BinX source. Errors are lexing errors in the input.
+/// Formats BinX source. Code that doesn't parse is refused (with the
+/// parser's error), so formatting never rearranges a half-written program.
 pub fn format(src: &str) -> Result<String, Diag> {
     let toks = lex(src, 0)?;
+    // Syntax only: the standard library's `extern fn` is allowed too.
+    crate::parser::parse(toks.clone(), 0, "", true)?;
     let out = format_tokens(src, &toks)?;
     // The safety net: same tokens, in the same order.
     let again = lex(&out, 0).map_err(|_| internal())?;
@@ -284,10 +287,10 @@ mod tests {
 
     #[test]
     fn spacing_and_indent() {
-        let src = "fn  add( a:Int,b : Int )->Int\n      a+b*-1\nend\n\n\n\nfn main()\nlet xs=[1,2,3]\nprint( add(xs[0],xs.len()) , 0..10)\nend";
+        let src = "fn  add( a:Int,b : Int )->Int\n      a+b*-1\nend\n\n\n\nfn main()\nlet xs=[1,2,3]\nprint( add(xs[0],xs.len()))\nfor i in 0 .. 10\nprint(i)\nend\nend";
         assert_eq!(
             f(src),
-            "fn add(a: Int, b: Int) -> Int\n  a + b * -1\nend\n\nfn main()\n  let xs = [1, 2, 3]\n  print(add(xs[0], xs.len()), 0..10)\nend\n"
+            "fn add(a: Int, b: Int) -> Int\n  a + b * -1\nend\n\nfn main()\n  let xs = [1, 2, 3]\n  print(add(xs[0], xs.len()))\n  for i in 0..10\n    print(i)\n  end\nend\n"
         );
     }
 

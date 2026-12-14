@@ -1,0 +1,9 @@
+4000 reads of 150 bases, 8 processes
+572000 8-mers counted, 57055 different ones
+expected per 8-mer by chance: about 8
+over-represented:
+  AGATCGGA  826 times
+  GATCGGAA  822 times
+  GGAAGAGC  813 times
+  TCGGAAGA  811 times
+  CGGAAGAG  808 times

@@ -1,0 +1,143 @@
+# Sequencing quality control: find adapter contamination by counting k-mers
+# (every substring of length K) across many reads, split over worker
+# processes that run on all CPU cores, as tools like FastQC do.
+#
+# Each k-mer is packed into a number, 2 bits per base (A=0 C=1 G=2 T=3),
+# so counting is a list update instead of a string lookup. The reads are
+# generated here (BinX can't read files yet); one in five ends with the
+# Illumina sequencing adapter, and the counts find it.
+
+fn base_code(b: String) -> Int
+  match b
+    "A" -> 0
+    "C" -> 1
+    "G" -> 2
+    "T" -> 3
+    _ -> -1
+  end
+end
+
+fn kmer_text(code: Int, k: Int) -> String
+  var text = ""
+  var c = code
+  for _i in 0..k
+    let b = c % 4
+    let letter = if b == 0
+      "A"
+    else if b == 1
+      "C"
+    else if b == 2
+      "G"
+    else
+      "T"
+    end
+    text = letter + text
+    c = c / 4
+  end
+  text
+end
+
+# A pseudo-random read (the same for the same number, on every machine).
+fn make_read(n: Int, length: Int) -> String
+  let adapter = "AGATCGGAAGAGC"
+  var x = n * 7919 + 1
+  var read = ""
+  let random_part = if n % 5 == 0
+    length - adapter.len()
+  else
+    length
+  end
+  for _i in 0..random_part
+    x = (x * 1103515245 + 12345) % 2147483648
+    let b = x / 65536 % 4
+    read += "ACGT".slice(b, b + 1)
+  end
+  if n % 5 == 0
+    read += adapter
+  end
+  read
+end
+
+# Counts the k-mers of reads first..first+count in one process.
+fn count_reads(first: Int, count: Int, k: Int, out: Channel[List[Int]])
+  var size = 1
+  for _i in 0..k
+    size *= 4
+  end
+  var counts: List[Int] = []
+  for _i in 0..size
+    counts.push(0)
+  end
+  for n in first..first + count
+    let read = make_read(n, 150)
+    var code = 0
+    var valid = 0
+    for i in 0..read.len()
+      let b = base_code(read.slice(i, i + 1))
+      if b < 0
+        valid = 0
+        continue
+      end
+      code = (code * 4 + b) % size
+      valid += 1
+      if valid >= k
+        counts[code] += 1
+      end
+    end
+  end
+  out.send(counts)
+end
+
+fn main()
+  let k = 8
+  let reads = 4000
+  let workers = 8
+  let results: Channel[List[Int]] = channel()
+  for w in 0..workers
+    spawn count_reads(w * reads / workers, reads / workers, k, results)
+  end
+
+  var total: List[Int] = []
+  for _w in 0..workers
+    match results.receive()
+      some(counts) ->
+        if total.len() == 0
+          total = counts
+        else
+          for i in 0..counts.len()
+            total[i] += counts[i]
+          end
+        end
+      none -> print("a worker stopped early")
+    end
+  end
+
+  var kmers = 0
+  var distinct = 0
+  for c in total
+    kmers += c
+    if c > 0
+      distinct += 1
+    end
+  end
+  print("{reads} reads of 150 bases, {workers} processes")
+  print("{kmers} {k}-mers counted, {distinct} different ones")
+  print("expected per {k}-mer by chance: about {kmers / total.len()}")
+  print("over-represented:")
+
+  # The five most frequent k-mers.
+  var taken: List[Bool] = []
+  for _i in 0..total.len()
+    taken.push(false)
+  end
+  for _rank in 0..5
+    var best = -1
+    for i in 0..total.len()
+      if not taken[i] and (best < 0 or total[i] > total[best])
+        best = i
+      end
+    end
+    taken[best] = true
+    print("  {kmer_text(best, k)}  {total[best]} times")
+  end
+end
