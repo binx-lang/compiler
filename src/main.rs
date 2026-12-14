@@ -8,9 +8,11 @@ mod ast;
 mod check;
 mod codegen;
 mod diag;
+mod fmt;
 mod lexer;
 mod llvm;
 mod parser;
+mod textdiff;
 
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
@@ -38,6 +40,10 @@ usage:
   binx build <file.bx> [-o <output>] [--emit-asm] [options]   compile to a native executable
   binx run   [options] <file.bx> [args...]                    compile and run
   binx check <file.bx>                                        type-check only
+  binx check --fix [--yes] <file.bx>                          show how to remove unused
+                                                              code, and apply it if you agree
+  binx fmt [--check] <files or folders...>                    format .bx files (--check: only
+                                                              show the changes, exit 1 if any)
 
 options for build and run:
   --unchecked    leave out integer-overflow and list-bounds checks in your
@@ -99,8 +105,64 @@ struct Compiled {
     ir: Option<String>,
 }
 
+/// A program loaded and type-checked, with what it declares but never uses.
+struct Loaded {
+    sm: diag::SourceMap,
+    prog: ast::Program,
+    checked: check::Checked,
+    /// Unused variables and imports in your code (not the standard library),
+    /// in source order.
+    unused: Vec<check::Unused>,
+}
+
+/// Source text of a file: from `edits` (`check --fix` working in memory),
+/// else from disk.
+fn read_source(path: &Path, edits: &HashMap<PathBuf, String>) -> std::io::Result<String> {
+    match edits.get(path) {
+        Some(s) => Ok(s.clone()),
+        None => fs::read_to_string(path),
+    }
+}
+
 fn compile(path: &Path, opts: Opts) -> Compiled {
-    let root = fs::read_to_string(path)
+    let l = load(path, &HashMap::new());
+    if !l.unused.is_empty() {
+        report_unused(&l, path);
+    }
+    let Loaded { sm, prog, checked, .. } = l;
+    let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
+    // BINX_LLVM=0 keeps everything on BinX's own back end (for comparing).
+    let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0");
+    let compute = if use_llvm { llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names) } else { HashSet::new() };
+    let asm = codegen::generate(&prog, &checked, &sm, opts.unchecked, &std_names, &compute, opts.no_preempt);
+    let ir = (!compute.is_empty()).then(|| {
+        let o = llvm::Options { unchecked: opts.unchecked, preempt: !opts.no_preempt, std_modules: &std_names };
+        llvm::generate(&prog, &checked, &sm, &compute, &o)
+    });
+    Compiled { asm, ir }
+}
+
+/// Prints the unused-code errors and exits: as in Go, a program with unused
+/// variables or imports doesn't compile.
+fn report_unused(l: &Loaded, path: &Path) -> ! {
+    let color = std::io::stderr().is_terminal();
+    for u in &l.unused {
+        eprint!("{}", l.sm.render(&u.diag, color));
+    }
+    let n = l.unused.len();
+    let s = if n == 1 { "" } else { "s" };
+    if l.unused.iter().any(|u| !matches!(u.fix, check::Fix::Manual)) {
+        eprintln!("\n{n} unused declaration{s}: run `binx check --fix {}` to see the fix and apply it", path.display());
+    } else {
+        eprintln!("\n{n} unused declaration{s} to fix by hand");
+    }
+    exit(1);
+}
+
+/// Loads `path` and everything it imports, and type-checks the program.
+/// Exits with a diagnostic on any error other than unused code.
+fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
+    let root = read_source(path, edits)
         .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", path.display())));
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut sm = diag::SourceMap::default();
@@ -135,7 +197,7 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
                     ));
                 } else {
                     let file = dir.join(format!("{imp}.bx"));
-                    match fs::read_to_string(&file) {
+                    match read_source(&file, edits) {
                         Ok(src) => {
                             queue.push((imp.clone(), file.display().to_string(), src, false))
                         }
@@ -159,24 +221,205 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
         prog.funcs.extend(module.funcs);
     }
 
-    let checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
-    let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
-    // Warnings about your code (the standard library has none to show).
-    let mut warnings: Vec<&diag::Diag> =
-        checked.warnings.iter().filter(|(m, _)| !std_names.contains(&m.as_str())).map(|(_, d)| d).collect();
-    warnings.sort_by_key(|d| d.span.start);
-    for w in warnings {
-        eprint!("{}", sm.render(w, std::io::stderr().is_terminal()));
+    let mut checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
+    let mut unused: Vec<check::Unused> = std::mem::take(&mut checked.unused)
+        .into_iter()
+        .filter(|u| !STD.iter().any(|(n, _)| *n == u.module))
+        .collect();
+    unused.sort_by_key(|u| u.diag.span.start);
+    Loaded { sm, prog, checked, unused }
+}
+
+// ---------------------------------------------------------------- check --fix
+
+/// The text edits that fix `unused`, per file: (start, end, replacement)
+/// in file offsets. Fixes that can't be applied safely are skipped.
+fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
+    let mut out: HashMap<PathBuf, Vec<(usize, usize, String)>> = HashMap::new();
+    for u in &l.unused {
+        let f = l.sm.file_at(u.diag.span.start);
+        let text = &f.text;
+        let local = |s: diag::Span| (s.start - f.base, s.end - f.base);
+        let edits: Option<Vec<(usize, usize, String)>> = match &u.fix {
+            check::Fix::Delete(spans) => spans.iter().map(|s| whole_lines(text, local(*s), "")).collect(),
+            check::Fix::DeleteImport(s) => whole_lines(text, local(*s), "import").map(|e| vec![e]),
+            check::Fix::Rename { span, to } => {
+                let (a, b) = local(*span);
+                Some(vec![(a, b, to.clone())])
+            }
+            check::Fix::Manual => None,
+        };
+        if let Some(e) = edits {
+            out.entry(PathBuf::from(&f.path)).or_default().extend(e);
+        }
     }
-    // BINX_LLVM=0 keeps everything on BinX's own back end (for comparing).
-    let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0");
-    let compute = if use_llvm { llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names) } else { HashSet::new() };
-    let asm = codegen::generate(&prog, &checked, &sm, opts.unchecked, &std_names, &compute, opts.no_preempt);
-    let ir = (!compute.is_empty()).then(|| {
-        let o = llvm::Options { unchecked: opts.unchecked, preempt: !opts.no_preempt, std_modules: &std_names };
-        llvm::generate(&prog, &checked, &sm, &compute, &o)
-    });
-    Compiled { asm, ir }
+    out
+}
+
+/// The whole lines a statement occupies, if nothing else shares them (a
+/// trailing comment goes with the statement). `lead`: what may come
+/// before the span on its line (`import` before a module name).
+fn whole_lines(text: &str, (a, b): (usize, usize), lead: &str) -> Option<(usize, usize, String)> {
+    let start = text[..a].rfind('\n').map_or(0, |p| p + 1);
+    if text[start..a].trim() != lead {
+        return None;
+    }
+    let end = text[b..].find('\n').map_or(text.len(), |p| b + p + 1);
+    let rest = text[b..end].trim();
+    if !rest.is_empty() && !rest.starts_with('#') {
+        return None;
+    }
+    Some((start, end, String::new()))
+}
+
+fn apply_edits(text: &str, mut edits: Vec<(usize, usize, String)>) -> String {
+    edits.sort_by(|x, y| y.0.cmp(&x.0));
+    let mut s = text.to_string();
+    let mut limit = usize::MAX;
+    for (a, b, r) in edits {
+        if b <= limit {
+            s.replace_range(a..b, &r);
+            limit = a;
+        }
+    }
+    // Removing the first lines (imports) shouldn't leave the file starting blank.
+    if !text.starts_with('\n') {
+        s = s.trim_start_matches('\n').to_string();
+    }
+    s
+}
+
+/// `binx check --fix`: removes unused code, showing the change first.
+fn check_fix(path: &Path, yes: bool) {
+    let mut edited: HashMap<PathBuf, String> = HashMap::new();
+    // Removing one variable can leave another unused: repeat until stable.
+    for _ in 0..20 {
+        let l = load(path, &edited);
+        let edits = fix_edits(&l);
+        if edits.is_empty() {
+            break;
+        }
+        for (file, e) in edits {
+            let text = read_source(&file, &edited)
+                .unwrap_or_else(|err| fail(format!("cannot read {}: {err}", file.display())));
+            edited.insert(file, apply_edits(&text, e));
+        }
+    }
+    let color = std::io::stdout().is_terminal();
+    let mut files: Vec<(&PathBuf, &String)> = edited.iter().collect();
+    files.sort();
+    let mut changed = Vec::new();
+    for (file, new) in files {
+        let old = fs::read_to_string(file).unwrap_or_default();
+        let d = textdiff::render(&file.display().to_string(), &old, new, color);
+        if !d.is_empty() {
+            print!("{d}");
+            changed.push((file.clone(), new.clone()));
+        }
+    }
+    let left = load(path, &edited);
+    if changed.is_empty() {
+        if left.unused.is_empty() {
+            eprintln!("ok: {}: nothing unused", path.display());
+            return;
+        }
+        eprintln!("these can't be fixed automatically:");
+        report_unused(&left, path);
+    }
+    let n = changed.len();
+    let apply = yes || {
+        if !std::io::stdin().is_terminal() {
+            eprintln!("not applied: run with --yes to apply without asking");
+            exit(1);
+        }
+        eprint!("\nApply these changes to {n} file{}? [y/N] ", if n == 1 { "" } else { "s" });
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
+    };
+    if !apply {
+        eprintln!("nothing changed");
+        exit(1);
+    }
+    for (file, new) in &changed {
+        fs::write(file, new).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
+        eprintln!("fixed: {}", file.display());
+    }
+    if !left.unused.is_empty() {
+        eprintln!("these still need a decision from you:");
+        report_unused(&left, path);
+    }
+    eprintln!("ok: {}", path.display());
+}
+
+// ---------------------------------------------------------------- fmt
+
+/// The `.bx` files under `paths` (folders are searched recursively).
+fn bx_files(paths: &[String]) -> Vec<PathBuf> {
+    fn walk(p: &Path, out: &mut Vec<PathBuf>) {
+        if p.is_dir() {
+            let mut entries: Vec<PathBuf> =
+                fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for e in entries {
+                let hidden = e.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.') || n == "target");
+                if !hidden {
+                    walk(&e, out);
+                }
+            }
+        } else if p.extension().is_some_and(|x| x == "bx") {
+            out.push(p.to_path_buf());
+        }
+    }
+    let mut out = Vec::new();
+    for p in paths {
+        let p = Path::new(p);
+        if !p.exists() {
+            fail(format!("{} does not exist", p.display()));
+        }
+        walk(p, &mut out);
+    }
+    out
+}
+
+/// `binx fmt [--check] <files or folders>`.
+fn fmt_cmd(args: &[String]) {
+    let check = args.iter().any(|a| a == "--check");
+    let paths: Vec<String> = args.iter().filter(|a| *a != "--check").cloned().collect();
+    if paths.is_empty() {
+        usage();
+    }
+    let color = std::io::stdout().is_terminal();
+    let mut differ = 0;
+    let mut failed = false;
+    for file in bx_files(&paths) {
+        let src = fs::read_to_string(&file).unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
+        let out = match fmt::format(&src) {
+            Ok(o) => o,
+            Err(d) => {
+                eprint!("{}", diag::render(&d, &file.display().to_string(), &src, std::io::stderr().is_terminal()));
+                failed = true;
+                continue;
+            }
+        };
+        if out == src {
+            continue;
+        }
+        differ += 1;
+        if check {
+            print!("{}", textdiff::render(&file.display().to_string(), &src, &out, color));
+        } else {
+            fs::write(&file, &out).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
+            eprintln!("formatted: {}", file.display());
+        }
+    }
+    if check && differ > 0 {
+        eprintln!("\n{differ} file{} not formatted: run `binx fmt` on {}", if differ == 1 { "" } else { "s" }, if differ == 1 { "it" } else { "them" });
+        exit(1);
+    }
+    if failed {
+        exit(1);
+    }
 }
 
 fn temp_dir() -> PathBuf {
@@ -227,10 +470,29 @@ fn main() {
     match cmd.as_str() {
         "--version" | "-V" => println!("binx {VERSION}"),
         "check" => {
-            let file = args.get(1).unwrap_or_else(|| usage());
-            compile(Path::new(file), Opts::default());
-            eprintln!("ok: {file}");
+            let mut fix = false;
+            let mut yes = false;
+            let mut file = None;
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--fix" => fix = true,
+                    "--yes" | "-y" => yes = true,
+                    _ if file.is_none() => file = Some(PathBuf::from(a)),
+                    _ => usage(),
+                }
+            }
+            let file = file.unwrap_or_else(|| usage());
+            if fix {
+                check_fix(&file, yes);
+            } else {
+                let l = load(&file, &HashMap::new());
+                if !l.unused.is_empty() {
+                    report_unused(&l, &file);
+                }
+                eprintln!("ok: {}", file.display());
+            }
         }
+        "fmt" => fmt_cmd(&args[1..]),
         "build" => {
             let mut file = None;
             let mut out = None;

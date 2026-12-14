@@ -3,7 +3,8 @@
 ```
 binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt]
 binx run   [--unchecked] [--no-preempt] <file.bx> [program arguments...]
-binx check <file.bx>
+binx check [--fix [--yes]] <file.bx>
+binx fmt [--check] <files or folders...>
 binx --version
 ```
 
@@ -48,7 +49,84 @@ Flags must come **before** the file name here, because everything after the file
 
 ## `binx check`
 
-Type-checks a program and everything it imports without producing any code. It prints `ok: <file>`, or the first error. Warnings (unused variables and imports) are printed too. It's quick, so it works well in an editor's save hook.
+Type-checks a program and everything it imports without producing any code. It prints `ok: <file>`, or the errors. It's quick, so it works well in an editor's save hook.
+
+### Unused code is an error
+
+As in Go, a program with an unused `import` or an unused variable doesn't compile (`build`, `run` and `check` all refuse it). Every unused declaration is listed, not just the first:
+
+```
+error: module `json` is imported but never used
+ --> app.bx:1:8
+  |
+1 | import json
+  |        ^^^^
+  = help: remove `import json` (`binx check --fix` can do this)
+error: `total` is declared but never used
+ --> app.bx:6:7
+  |
+6 |   let total = price * 2
+  |       ^^^^^
+  = help: remove it, or name it `_total` to keep it on purpose (`binx check --fix` can do this)
+```
+
+A variable counts as used when its value is read. Assigning to it (`total = 5`) doesn't count. Starting a name with `_` marks a value you ignore on purpose.
+
+### `--fix`: remove unused code automatically
+
+```sh
+binx check --fix app.bx         # show what would change, then ask
+binx check --fix --yes app.bx   # apply without asking (scripts, CI)
+```
+
+`--fix` shows the change as a diff, removed lines in red with `-` and added lines in green with `+`, like GitHub, and only writes the files if you answer `y`:
+
+```
+--- app.bx
++++ app.bx (after)
+@@ line 1 @@
+- import json
+  import helper
+
+@@ line 8 @@
+  fn main()
+-   let a = 5
+-   let b = a + 1
+-   let r = double(4)
++   let _r = double(4)
+    print("result: ", helper.twice(3))
+
+Apply these changes to 1 file? [y/N]
+```
+
+What it does with each kind of unused code:
+
+| Unused | Fix |
+|---|---|
+| `import name` | The line is removed. |
+| A variable whose value is simple (numbers, text, other variables, operators, lists of those) | The declaration is removed, along with plain assignments to it. |
+| A variable whose value calls a function, like `let r = double(4)` | It's renamed `_r`, so the call still runs. Removing it could skip something the function does. |
+| A variable that calls a function and is also reassigned | Left for you to decide. The error explains this. |
+
+Removing one variable can leave another unused (`b` was the only reader of `a` above), so `--fix` repeats until nothing more changes, and it fixes imported modules of your own too. When there's nothing to fix it says `nothing unused`. Without a terminal to ask in, it applies nothing unless `--yes` is given.
+
+## `binx fmt`
+
+Formats BinX source files in place, so all code looks the same:
+
+```sh
+binx fmt app.bx               # one file
+binx fmt .                    # every .bx file in this folder and below
+binx fmt --check src          # change nothing: show the diff, exit 1 if any file needs formatting
+```
+
+What it changes:
+
+- **Indentation:** 2 spaces per block (`fn`, `type`, `if`, `while`, `for`, `match`, and the lines of a match arm). `else` and `end` line up with the line that opened the block. Continuation lines of a long statement get one extra level.
+- **Spacing:** one space around operators (`a + b`, `x -> y`) and after commas and colons (`f(a, b)`, `name: String`). No space inside brackets, before the `(` of a call, around `.` and `..` (`0..10`), after a unary minus (`-x`), or before `?`, `++` and `--`.
+- **Lines:** at most one blank line in a row, none at the start or end of the file, no trailing spaces, and one newline at the end.
+
+What it keeps: your line breaks, your comments (including the gap before a trailing comment, so comments lined up in a column stay lined up), and everything inside strings. The formatter checks its own work: if the result doesn't read as exactly the same program, it changes nothing and reports an error. Folders named `target` and hidden folders are skipped.
 
 ## Exit statuses
 
@@ -92,15 +170,4 @@ error: cannot change `x`: it was declared with `let`
   = help: declare it with `var x = ...` if it needs to change
 ```
 
-Warnings look the same, but say `warning` and don't stop the build:
-
-```
-warning: `total` is never read
- --> app.bx:4:7
-  |
-4 |   var total = 0
-  |       ^^^^^
-  = help: remove the `var total`, or name it `_total` if that is intended
-```
-
-When printing to a terminal, the output is coloured: errors in red, warnings in yellow.
+When printing to a terminal, the output is coloured.

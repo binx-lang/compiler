@@ -9,7 +9,8 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [Standard library](stdlib.md) | `net`, `http`, `json` and `time` |
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |
-| [Command line](cli.md) | `binx build`, `run` and `check`, every flag, and environment variables |
+| [Command line](cli.md) | `binx build`, `run`, `check` (and `--fix`) and `fmt`, every flag, and environment variables |
+| [What BinX is good for](use-cases.md) | The kinds of programs BinX suits best, and the ones it doesn't (yet) |
 | [Developing BinX](development.md) | How the compiler and runtime are built, tests, benchmarks, and how to add a feature |
 
 A first taste:

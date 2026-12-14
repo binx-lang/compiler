@@ -175,8 +175,8 @@ pub struct Checked {
     pub fnrefs: Vec<Option<String>>,
     /// Arguments passed to a `Json` parameter: the type to encode.
     pub json: Vec<Option<Type>>,
-    /// (module, warning): unused variables and imports.
-    pub warnings: Vec<(String, Diag)>,
+    /// Unused variables and imports (errors, reported after checking).
+    pub unused: Vec<Unused>,
 }
 
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
@@ -211,14 +211,52 @@ struct Sig {
 struct Local {
     ty: Type,
     mutable: bool,
-    /// Where a `let`/`var` declared it (others aren't warned about).
+    /// Where a `let`/`var` declared it (others aren't checked for use).
     decl: Option<Span>,
     used: std::cell::Cell<bool>,
+    /// The declaring statement, and whether its value is simple (no calls).
+    stmt: Option<(Span, bool)>,
+    /// Plain assignments `x = value`: (statement, value is simple).
+    assigns: std::cell::RefCell<Vec<(Span, bool)>>,
 }
 
 impl Local {
     fn new(ty: Type, mutable: bool, decl: Option<Span>) -> Self {
-        Local { ty, mutable, decl, used: std::cell::Cell::new(false) }
+        Local { ty, mutable, decl, used: std::cell::Cell::new(false), stmt: None, assigns: Default::default() }
+    }
+}
+
+/// Something declared but never used: an error, as in Go.
+pub struct Unused {
+    pub module: String,
+    pub diag: Diag,
+    pub fix: Fix,
+}
+
+/// How `binx check --fix` can remove an unused declaration.
+pub enum Fix {
+    /// Delete these statements (whole lines).
+    Delete(Vec<Span>),
+    /// Delete the `import` line naming this module.
+    DeleteImport(Span),
+    /// Rename the variable (its value has a call that must still run).
+    Rename { span: Span, to: String },
+    /// Needs a person to decide.
+    Manual,
+}
+
+/// A value with no calls: removing it can't skip anything the program does.
+fn simple(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None | ExprKind::Var(_) => true,
+        ExprKind::Unary(_, x) => simple(x),
+        ExprKind::Binary(_, l, r) => simple(l) && simple(r),
+        ExprKind::List(items) => items.iter().all(simple),
+        ExprKind::Interp(parts) => parts.iter().all(|p| match p {
+            InterpPart::Expr(x) => simple(x),
+            _ => true,
+        }),
+        _ => false,
     }
 }
 
@@ -234,8 +272,8 @@ struct Checker {
     imports: HashMap<String, Vec<String>>,
     /// (module, import) pairs that the module actually uses.
     used_imports: std::cell::RefCell<HashSet<(String, String)>>,
-    /// (module, warning): unused variables.
-    warnings: Vec<(String, Diag)>,
+    /// Unused variables and imports.
+    unused: Vec<Unused>,
     /// Module of the code being checked.
     module: String,
     scopes: Vec<HashMap<String, Local>>,
@@ -261,7 +299,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         json: vec![None; nexprs],
         imports: prog.imports.clone(),
         used_imports: Default::default(),
-        warnings: Vec::new(),
+        unused: Vec::new(),
         module: String::new(),
         scopes: Vec::new(),
         ret: Type::Unit,
@@ -347,15 +385,16 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     for (module, imps) in &prog.import_spans {
         for (m, span) in imps {
             if !used.contains(&(module.clone(), m.clone())) {
-                c.warnings.push((
-                    module.clone(),
-                    Diag::warning(format!("module `{m}` is imported but never used"), *span)
-                        .help(format!("remove `import {m}`")),
-                ));
+                c.unused.push(Unused {
+                    module: module.clone(),
+                    diag: Diag::new(format!("module `{m}` is imported but never used"), *span)
+                        .help(format!("remove `import {m}` (`binx check --fix` can do this)")),
+                    fix: Fix::DeleteImport(*span),
+                });
             }
         }
     }
-    let warnings = std::mem::take(&mut c.warnings);
+    let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
         types: c.types,
         wrap: c.wrap,
@@ -363,7 +402,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         callees: c.callees,
         fnrefs: c.fnrefs,
         json: c.json,
-        warnings,
+        unused,
     })
 }
 
@@ -554,19 +593,37 @@ impl Checker {
         self.scopes.iter().rev().find_map(|s| s.get(name))
     }
 
-    /// Ends a scope, warning about the variables it declared but never used.
+    /// Ends a scope, reporting the variables it declared but never used.
     fn end_scope(&mut self) {
         let scope = self.scopes.pop().expect("a scope");
-        let mut unused: Vec<(&String, Span, bool)> =
-            scope.iter().filter_map(|(n, l)| l.decl.filter(|_| !l.used.get()).map(|s| (n, s, l.mutable))).collect();
-        unused.sort_by_key(|(_, s, _)| s.start);
-        for (name, span, mutable) in unused {
-            let kw = if mutable { "var" } else { "let" };
-            self.warnings.push((
-                self.module.clone(),
-                Diag::warning(format!("`{name}` is never read"), span)
-                    .help(format!("remove the `{kw} {name}`, or name it `_{name}` if that is intended")),
-            ));
+        let mut unused: Vec<(&String, &Local, Span)> =
+            scope.iter().filter_map(|(n, l)| l.decl.filter(|_| !l.used.get()).map(|s| (n, l, s))).collect();
+        unused.sort_by_key(|(_, _, s)| s.start);
+        for (name, l, span) in unused {
+            let assigns = l.assigns.borrow();
+            let (stmt, simple_value) = l.stmt.expect("declared by a statement");
+            let (msg, fix) = if assigns.is_empty() {
+                let fix = if simple_value {
+                    Fix::Delete(vec![stmt])
+                } else {
+                    Fix::Rename { span, to: format!("_{name}") }
+                };
+                (format!("`{name}` is declared but never used"), fix)
+            } else {
+                let fix = if simple_value && assigns.iter().all(|(_, s)| *s) {
+                    Fix::Delete(std::iter::once(stmt).chain(assigns.iter().map(|(s, _)| *s)).collect())
+                } else {
+                    Fix::Manual
+                };
+                (format!("`{name}` is assigned but its value is never used"), fix)
+            };
+            let help = match fix {
+                Fix::Manual => format!(
+                    "its value calls a function, so this needs your decision: remove it, or rename it `_{name}` everywhere to keep it on purpose"
+                ),
+                _ => format!("remove it, or name it `_{name}` to keep it on purpose (`binx check --fix` can do this)"),
+            };
+            self.unused.push(Unused { module: self.module.clone(), diag: Diag::new(msg, span).help(help), fix });
         }
     }
 
@@ -637,6 +694,9 @@ impl Checker {
                 };
                 let diverges = self.types[value.id] == Type::Never;
                 self.declare_as(name, *name_span, declared, *mutable, true)?;
+                if let Some(l) = self.scopes.last_mut().unwrap().get_mut(name) {
+                    l.stmt = Some((s.span, simple(value)));
+                }
                 Ok(if diverges { Type::Never } else { Type::Unit })
             }
             StmtKind::Assign { target, value } => {
@@ -660,9 +720,12 @@ impl Checker {
                 // `x += 1` reads it: the value `x + 1` counts).
                 let was_used = self.lookup_quiet(place.root).is_some_and(|l| l.used.get());
                 let tt = self.expr(target, true)?;
-                if place.steps.is_empty() && !was_used {
+                if place.steps.is_empty() {
                     if let Some(l) = self.lookup_quiet(place.root) {
-                        l.used.set(false);
+                        if !was_used {
+                            l.used.set(false);
+                        }
+                        l.assigns.borrow_mut().push((s.span, simple(value)));
                     }
                 }
                 self.coerce(value, &tt, "the new value")?;

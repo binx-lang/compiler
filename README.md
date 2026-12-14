@@ -21,7 +21,7 @@ fn main()
 end
 ```
 
-**Documentation:** [docs/](docs/README.md): [getting started](docs/getting-started.md), [language reference](docs/language.md), [standard library](docs/stdlib.md), [concurrency](docs/concurrency.md), [safety and security](docs/security.md), [command line](docs/cli.md), [developing BinX](docs/development.md).
+**Documentation:** [docs/](docs/README.md): [getting started](docs/getting-started.md), [language reference](docs/language.md), [standard library](docs/stdlib.md), [concurrency](docs/concurrency.md), [safety and security](docs/security.md), [command line](docs/cli.md), [developing BinX](docs/development.md), [what BinX is good for](docs/use-cases.md).
 
 ## Usage
 
@@ -30,6 +30,8 @@ cargo build --release
 ./target/release/binx run   examples/tour.bx                       # compile and run
 ./target/release/binx build examples/fib.bx -o fib [--emit-asm]    # native executable
 ./target/release/binx check examples/tour.bx                       # type-check only
+./target/release/binx check --fix examples/tour.bx                 # remove unused imports/variables (shows a diff, asks first)
+./target/release/binx fmt examples                                 # format .bx files
 ./target/release/binx build --unchecked bench/compute/sieve.bx     # no overflow/bounds checks
 ./target/release/binx build --no-preempt bench/compute/sieve.bx    # no time slicing (batch jobs)
 ```
@@ -88,7 +90,7 @@ end
 | Feature | Syntax |
 |---|---|
 | Functions | `fn name(a: Int, b: Int) -> Int` ... `end`. The last expression is the result. |
-| Variables | `let x = 1` (immutable), `var y = 2` (mutable), `y += 1`, `y /= 2`, `y++`, `y--`. Unused variables and imports get a warning. |
+| Variables | `let x = 1` (immutable), `var y = 2` (mutable), `y += 1`, `y /= 2`, `y++`, `y--`. Unused variables and imports are compile errors, as in Go; `binx check --fix` removes them. |
 | Types | `Int` (64-bit, overflow-checked), `Bool`, `String`, `List[T]`, optionals `T?`, and your own `type`s |
 | Your own types | `type User` + `name: String` lines + `end`; create with `User(name: "Ana")` or `User("Ana")` |
 | Lists | `[1, 2, 3]`, `xs[0]` (bounds-checked), `xs.len()`, `xs.push(4)` |
@@ -173,6 +175,14 @@ BinX is now ahead of all five on every concurrency measure: the fastest web serv
 8. **Stackless processes**: when the compiler can prove how much memory a process needs, it compiles it into a compact state object instead of giving it a stack, with no `async`/`await` in your code. Goal: match or beat Rust's memory per process.
 9. ~~**Crash isolation**: a panic stops only its own process (as in Erlang), so one bad request can't take a server down~~ ✅
 10. ~~`json.decode`: reading JSON into your own types, for request bodies~~ ✅ (`examples/servers/users_api.bx`: about 120k POST requests/s, 3 MB)
+11. ~~**Tooling**: `binx fmt` (formatter), unused imports and variables as compile errors (as in Go), and `binx check --fix` to remove them with a GitHub-style diff, after asking~~ ✅
+12. **Package manager** (planned, like PHP's Composer): share and reuse BinX libraries. Planned design:
+    - `binx.json` in a project lists its dependencies; `binx.lock` pins exact versions and checksums, so every build gets the same code.
+    - `binx add github.com/someone/money@1.2` adds one, `binx update` moves to newer compatible versions, `binx remove` drops one. Packages come straight from git repositories (as in Go), so there's no central server to run at first.
+    - `import money` works the same as for the standard library or your own files. As now, only the code a program actually calls ends up in its executable.
+    - Safety: packages can't declare `extern` functions (only the standard library can), so a package can't reach the operating system except through the standard library's safe APIs. Checksums in `binx.lock` catch a package whose code changed under the same version.
+13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
+14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data, `Map`, and file and process access in the standard library first.
 
 ### Concurrency design
 

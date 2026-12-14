@@ -110,3 +110,41 @@ fn examples_produce_expected_output() {
     }
     assert!(checked >= 5);
 }
+
+/// Every BinX file in the repository is formatted with `binx fmt`.
+#[test]
+fn everything_is_formatted() {
+    let binx = env!("CARGO_BIN_EXE_binx");
+    let out = std::process::Command::new(binx)
+        .args(["fmt", "--check", "examples", "bench", "std"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run binx fmt");
+    assert!(
+        out.status.success(),
+        "files need `binx fmt`:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Unused variables and imports stop the build, as in Go, and
+/// `binx check --fix --yes` removes them.
+#[test]
+fn unused_code_is_an_error_and_fixable() {
+    let binx = env!("CARGO_BIN_EXE_binx");
+    let dir = std::env::temp_dir().join(format!("binx-unused-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("app.bx");
+    std::fs::write(&file, "import json\n\nfn main()\n  let a = 1\n  let b = a + 1\n  print(\"hi\")\nend\n").unwrap();
+    let run = |args: &[&str]| std::process::Command::new(binx).args(args).arg(&file).output().unwrap();
+    let out = run(&["check"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("module `json` is imported but never used"), "{err}");
+    assert!(err.contains("`b` is declared but never used"), "{err}");
+    let out = run(&["check", "--fix", "--yes"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn main()\n  print(\"hi\")\nend\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

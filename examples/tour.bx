@@ -57,6 +57,6 @@ fn main()
   print("same name? ", name == "BinX")
 
   let total = 1_000_000 * 3 +
-              500
+    500
   print("total = ", total)
 end

@@ -24,17 +24,11 @@ pub struct Diag {
     pub msg: String,
     pub span: Span,
     pub help: Option<String>,
-    /// A warning: shown, but the program still compiles.
-    pub warning: bool,
 }
 
 impl Diag {
     pub fn new(msg: impl Into<String>, span: Span) -> Self {
-        Diag { msg: msg.into(), span, help: None, warning: false }
-    }
-
-    pub fn warning(msg: impl Into<String>, span: Span) -> Self {
-        Diag { msg: msg.into(), span, help: None, warning: true }
+        Diag { msg: msg.into(), span, help: None }
     }
 
     pub fn help(mut self, help: impl Into<String>) -> Self {
@@ -55,11 +49,10 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
 
 pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
     let (red, blue, bold, reset) = if color {
-        (if d.warning { "\x1b[1;33m" } else { "\x1b[1;31m" }, "\x1b[1;34m", "\x1b[1m", "\x1b[0m")
+        ("\x1b[1;31m", "\x1b[1;34m", "\x1b[1m", "\x1b[0m")
     } else {
         ("", "", "", "")
     };
-    let kind = if d.warning { "warning" } else { "error" };
 
     let start = d.span.start.min(src.len());
     let end = d.span.end.min(src.len()).max(start);
@@ -75,7 +68,7 @@ pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
     let g = line.to_string().len();
 
     let mut s = String::new();
-    let _ = writeln!(s, "{red}{kind}{reset}{bold}: {}{reset}", d.msg);
+    let _ = writeln!(s, "{red}error{reset}{bold}: {}{reset}", d.msg);
     let _ = writeln!(s, "{blue}{:g$}-->{reset} {path}:{line}:{col}", "");
     let _ = writeln!(s, "{blue}{:g$} |{reset}", "");
     let _ = writeln!(s, "{blue}{line} |{reset} {line_text}");
@@ -125,7 +118,6 @@ impl SourceMap {
             msg: d.msg.clone(),
             span: Span::new(d.span.start - f.base, d.span.end.saturating_sub(f.base)),
             help: d.help.clone(),
-            warning: d.warning,
         };
         render(&local, &f.path, &f.text, color)
     }

@@ -25,6 +25,8 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `src/codegen.rs` | The code generator: AST plus `Checked` to assembly. Also generates JSON encoders and decoders per type, and the frame tables used for crash cleanup. |
 | `src/llvm.rs` | The LLVM generator for compute-only functions. `compute_functions` decides which functions qualify (the comment at its top lists the rules); `generate` writes their IR, keeping every safety check. |
 | `src/diag.rs` | Error messages with source snippets (`Diag`, `SourceMap`). |
+| `src/fmt.rs` | `binx fmt`: a token-based formatter (indentation and spacing rules are listed at its top). It re-lexes its output and refuses to change anything if the tokens differ. Unit tests at the bottom. |
+| `src/textdiff.rs` | GitHub-style line diffs for `binx check --fix` and `binx fmt --check`. |
 | `runtime/bx.h` | Shared runtime definitions: heap layouts, `BxWorker`, `BxProc`. |
 | `runtime/runtime.c` | Reference counting, copy-on-write, strings, lists, printing, networking primitives and panics. |
 | `runtime/sched.c` | The process scheduler, channels, stack growth, kqueue I/O, timers, preemption, deadlock detection and crash isolation. Also `main()`. |
@@ -44,7 +46,7 @@ cargo build --release          # the compiler: target/release/binx
 cargo test --release           # every example, in four modes
 ```
 
-`cargo test` compiles and runs every `examples/*.bx` that has a `fn main()` and compares its standard output with `examples/<name>.out`. Every program runs in up to **four** modes, and each must print the same output: normally, with `BINX_LLVM=0` (BinX's own back end only), with `--unchecked`, and with `--no-preempt`. Programs expected to panic skip the last two. A program that runs longer than 60 seconds fails.
+`cargo test` compiles and runs every `examples/*.bx` that has a `fn main()` and compares its standard output with `examples/<name>.out`. Every program runs in up to **four** modes, and each must print the same output: normally, with `BINX_LLVM=0` (BinX's own back end only), with `--unchecked`, and with `--no-preempt`. Programs expected to panic skip the last two. A program that runs longer than 60 seconds fails. Two more tests check that every `.bx` file in the repository is formatted (`binx fmt --check examples bench std`) and that unused code is refused and fixed by `check --fix`. Run `binx fmt examples bench std` before committing.
 
 Directives in an example's comments control the test:
 
@@ -96,6 +98,8 @@ The comments at the top of `src/codegen.rs` and `runtime/bx.h` are the detailed 
 - **Traps.** Overflow, bounds and division checks branch to a per-function trap label that calls `bx_panic` with the message and source location. `Gen::checks` is false for user code under `--unchecked`.
 - **LLVM compute functions.** A function qualifies when it only uses `Int`, `Bool`, `List[Int]` and `List[Bool]`, and only calls other such functions (see `src/llvm.rs`). Its BinX-side symbol stays an ordinary function that owns the arguments and calls the LLVM code through `_bx_compute_call` (`runtime/switch.s`), which switches to the process's compute stack. LLVM code reserves `x27`/`x28`, checks the time slice through `_bx_compute_slow`, and panics through `bx_compute_panic`. Lists it creates are registered with the process (`bx_cref_*` in `sched.c`) until the function returns, so crash cleanup releases them. In checked builds, recursive functions without loops stay on the own back end, which is faster for them.
 - **Frame tables.** For every function the compiler emits which frame slots hold references, and which temporaries are live at each call site. When a process panics, the runtime walks its stack with these tables and releases everything, so crashes leak nothing.
+
+- **Unused code.** The checker marks a local as used when it's looked up for reading (`lookup`; assignment targets use `lookup_quiet`). When a scope ends (`end_scope`), every `let`/`var` never read becomes a `check::Unused` with a `Fix`, and so does every import that `imports_module` never saw. `main.rs` reports them as errors, and `check_fix` turns the fixes into text edits, repeating until stable.
 
 ## Adding things
 

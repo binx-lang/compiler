@@ -21,6 +21,14 @@ export PATH="$PWD/target/release:$PATH"
 
 The runtime and the standard library are built into the `binx` binary, so nothing else needs installing.
 
+Three commands you'll use all the time:
+
+```sh
+binx run app.bx            # compile and run
+binx fmt app.bx            # format the code
+binx check --fix app.bx    # find unused imports and variables, and remove them
+```
+
 ## Your first program
 
 Save this as `hello.bx`:
