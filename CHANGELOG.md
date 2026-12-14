@@ -7,6 +7,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Website and tooling
 
 - **Every error says how to fix it:** each build error now has a `help:` line, including "did you mean `total`?" for a misspelled variable or function, the real signature when a call has the wrong number of arguments, and, for a missing `}`, the `{` that was never closed instead of the end of the file. A test fails any error without a help line.
+- **Builds take about 0.1 s instead of 0.7 s:** the runtime is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. Unused runtime code is still left out of each program.
 - **`binx build -o build/app` creates the `build` folder** if it doesn't exist yet.
 - **`binx add` checks the package's code file:** a package without `<name>.bx` is refused when you add it, instead of on your next build.
 - **Unreachable code is an error:** lines after a `return`, `break`, `continue` or `panic` (or after an `if`/`else` that returns in every branch) stop the build, like unused variables, and `binx check --fix` removes them.

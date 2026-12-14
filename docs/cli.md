@@ -23,7 +23,7 @@ binx build app.bx -o bin/server   # chooses the output path
 
 | Flag | Meaning |
 |---|---|
-| `-o <path>` | Where to write the executable. The default is the source file's name without `.bx`, in the current folder. |
+| `-o <path>` | Where to write the executable, creating its folder if needed. The default is the source file's name without `.bx`, in the current folder. |
 | `--emit-asm` | Also writes the generated ARM64 assembly next to the output, as `<output>.s`, and the LLVM IR of compute functions as `<output>.ll`. Useful for seeing what the compiler produces, and for compiler work. |
 | `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but overflow wraps and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes, as with Rust's tokio. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
@@ -38,6 +38,8 @@ The two flags combine:
 | `binx build --unchecked --no-preempt app.bx` | ❌ (your code) | ❌ | Maximum speed, like C |
 
 Flags can come in any order around the file name. The result is a single self-contained executable of about 35–55 KB for small programs, with nothing to install alongside it. Only what the program uses is included: functions nothing calls, in your code, the standard library or the runtime, are removed when linking.
+
+A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again, which takes about half a second. Deleting `~/.binx/cache` is always safe.
 
 ## `binx run`
 
@@ -199,7 +201,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | Variable | Meaning |
 |---|---|
 | `BINX_LLVM=0` | Compiles everything with BinX's own back end, skipping LLVM for compute functions. For comparing the two back ends, and for compiler work. |
-| `BINX_HOME=path` | Where downloaded packages are kept (in `packages/` inside it). The default is `~/.binx`. |
+| `BINX_HOME=path` | Where downloaded packages (`packages/`) and the compiled runtime (`cache/`) are kept. The default is `~/.binx`. |
 | `BINX_CLANG=path` | Compiles the compute functions' LLVM code with this compiler instead of the system's `cc`, for example a newer LLVM from Homebrew (`brew install llvm`, then `BINX_CLANG=/opt/homebrew/opt/llvm/bin/clang`). The runtime and linking still use `cc`. On macOS, LLVM 23 measured no faster than Apple's clang 17 on BinX's benchmarks, because BinX's own range analysis already supplies what the newer optimizer works out, so there it's for experiments. On Linux, BinX looks for `clang` (or a `cc` that is clang), version 15 or newer; set this for one with a version in its name, like `BINX_CLANG=clang-16`. Without any, BinX compiles everything with its own back end. |
 
 ## Environment variables for compiled programs

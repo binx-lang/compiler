@@ -301,7 +301,9 @@ fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String>
 
 // ---------------------------------------------------------------- git and the cache
 
-fn home() -> PathBuf {
+/// BinX's own folder: `$BINX_HOME`, or `~/.binx`. Holds downloaded
+/// packages and the compiled runtime.
+pub fn home() -> PathBuf {
     if let Ok(h) = std::env::var("BINX_HOME") {
         return PathBuf::from(h);
     }
@@ -456,7 +458,6 @@ fn fetch(key: &str, url: &str, commit: &str) -> Result<PathBuf, String> {
 
 /// What resolving chose for one package.
 struct Chosen {
-    src: Source,
     dir: PathBuf,
     manifest: Manifest,
     /// For git packages: the lock entry.
@@ -574,7 +575,6 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
         for (key, (src, req)) in &reqs {
             let c = match src {
                 Source::Path(p) => Chosen {
-                    src: src.clone(),
                     dir: p.clone(),
                     manifest: read_manifest(p)?,
                     lock: None,
@@ -600,7 +600,6 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     let manifest =
                         read_manifest(&dir).map_err(|e| format!("package {key}: {e}"))?;
                     Chosen {
-                        src: src.clone(),
                         dir,
                         manifest,
                         lock: Some(Locked {

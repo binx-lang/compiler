@@ -665,6 +665,103 @@ fn ir_compiler() -> Option<PathBuf> {
 }
 
 /// Assemble and link `asm` with the runtime into the executable `out`.
+/// Flags for compiling the runtime's C: unused functions are dropped per
+/// section on Linux (macOS drops them per symbol with -dead_strip).
+const RUNTIME_CFLAGS: &[&str] = if target::LINUX {
+    &[
+        "-O2",
+        "-D_GNU_SOURCE",
+        "-ffunction-sections",
+        "-fdata-sections",
+    ]
+} else {
+    &["-O2"]
+};
+
+/// The runtime, compiled. It only changes when BinX does, so it is compiled
+/// once and kept in `~/.binx/cache/runtime-<hash>`: every build after the
+/// first only links. The hash covers the runtime's source, the flags and
+/// the C compiler's version, so a change in any of them compiles it again.
+/// If the cache can't be written, it is compiled into `scratch` instead.
+fn runtime_objects(scratch: &Path) -> Vec<PathBuf> {
+    let cc_version = Command::new("cc")
+        .arg("--version")
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    let mut h = sha256::Sha256::new();
+    for (name, text) in RUNTIME {
+        h.update(name.as_bytes());
+        h.update(text.as_bytes());
+    }
+    h.update(RUNTIME_CFLAGS.join(" ").as_bytes());
+    h.update(&cc_version);
+    let key = h.hex();
+    let objects = |dir: &Path| -> Vec<PathBuf> {
+        RUNTIME
+            .iter()
+            .filter(|(n, _)| !n.ends_with(".h"))
+            .map(|(n, _)| dir.join(n).with_extension("o"))
+            .collect()
+    };
+    let cache = pkg::home()
+        .join("cache")
+        .join(format!("runtime-{}", &key[..16]));
+    if objects(&cache).iter().all(|o| o.is_file()) {
+        return objects(&cache);
+    }
+    // Compile into a fresh folder, then move it into place in one step, so
+    // two builds at once never see a half-written cache.
+    let fresh = pkg::home().join("cache").join(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        scratch.file_name().and_then(|n| n.to_str()).unwrap_or("x")
+    ));
+    let dir = if fs::create_dir_all(&fresh).is_ok() {
+        fresh.clone()
+    } else {
+        scratch.to_path_buf()
+    };
+    let mut jobs = Vec::new();
+    for (name, text) in RUNTIME {
+        let p = dir.join(name);
+        let text = if target::LINUX && name.ends_with(".s") {
+            target::elf_asm(text)
+        } else {
+            text.to_string()
+        };
+        fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
+        if !name.ends_with(".h") {
+            let child = Command::new("cc")
+                .args(RUNTIME_CFLAGS)
+                .arg("-c")
+                .arg("-o")
+                .arg(p.with_extension("o"))
+                .arg(&p)
+                .spawn()
+                .unwrap_or_else(|e| fail(format!("cannot run the C compiler `cc`: {e}")));
+            jobs.push(child);
+        }
+    }
+    for mut j in jobs {
+        if !j.wait().is_ok_and(|s| s.success()) {
+            fail("compiling the runtime failed (this is a compiler bug; please report it)");
+        }
+    }
+    if dir == fresh {
+        match fs::rename(&fresh, &cache) {
+            Ok(()) => return objects(&cache),
+            // Another build got there first: theirs is the same.
+            Err(_) if objects(&cache).iter().all(|o| o.is_file()) => {
+                let _ = fs::remove_dir_all(&fresh);
+                return objects(&cache);
+            }
+            Err(_) => {}
+        }
+    }
+    objects(&dir)
+}
+
 fn link(prog: &Compiled, out: &Path) {
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
@@ -677,14 +774,7 @@ fn link(prog: &Compiled, out: &Path) {
     let mut cmd = Command::new("cc");
     cmd.arg("-O2");
     if target::LINUX {
-        // Unused runtime functions are dropped per section on Linux (macOS
-        // drops them per symbol with -dead_strip).
-        cmd.args([
-            "-D_GNU_SOURCE",
-            "-ffunction-sections",
-            "-fdata-sections",
-            "-Wl,--gc-sections",
-        ]);
+        cmd.arg("-Wl,--gc-sections");
     } else {
         cmd.args(["-Wno-override-module", "-Wl,-dead_strip"]);
     }
@@ -713,18 +803,7 @@ fn link(prog: &Compiled, out: &Path) {
             None => fail("compute functions need clang to compile (this is a compiler bug: they should have been left out)"),
         }
     }
-    for (name, text) in RUNTIME {
-        let p = dir.join(name);
-        let text = if target::LINUX && name.ends_with(".s") {
-            target::elf_asm(text)
-        } else {
-            text.to_string()
-        };
-        fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
-        if !name.ends_with(".h") {
-            cmd.arg(&p);
-        }
-    }
+    cmd.args(runtime_objects(&dir));
     if target::LINUX {
         cmd.args(["-lm", "-lpthread"]); // after the files that use them
     }
