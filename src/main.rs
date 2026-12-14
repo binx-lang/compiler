@@ -7,6 +7,7 @@
 mod ast;
 mod check;
 mod codegen;
+mod decimal;
 mod diag;
 mod fmt;
 mod frontend;
@@ -33,6 +34,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("json.c", include_str!("../runtime/json.c")),
     ("http.c", include_str!("../runtime/http.c")),
     ("float.c", include_str!("../runtime/float.c")),
+    ("decimal.c", include_str!("../runtime/decimal.c")),
     ("switch.s", include_str!("../runtime/switch.s")),
 ];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -222,7 +224,9 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
     }
 
     let mut checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
-    check::float_literals(&mut prog, &checked);
+    if let Err(d) = check::literals(&mut prog, &checked, &sm) {
+        report(&sm, d);
+    }
     let mut unused: Vec<check::Unused> = std::mem::take(&mut checked.unused)
         .into_iter()
         .filter(|u| !STD.iter().any(|(n, _)| *n == u.module))

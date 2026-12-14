@@ -4,7 +4,7 @@
 // JSON (see json_desc in src/codegen.rs), so encoding never looks anything up
 // by name at run time: it walks the value and the descriptor together.
 //
-//   kind 0 Int, 1 Bool, 2 String, 7 null, 8 Float
+//   kind 0 Int, 1 Bool, 2 String, 7 null, 8 Float, 9 Decimal
 //   kind 3 type:      { 3, nfields, key0, desc0, key1, desc1, ... }
 //                     key = the String `"name":` (with a leading comma after the first)
 //   kind 4 List:      { 4, item_desc }
@@ -101,6 +101,11 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
         return;
     }
     case 2: put_str(b, (const BxStr *)v); return;
+    case 9: { // exact: 19.90 stays 19.90
+        char buf[48];
+        put(b, buf, bx_dec_fmt(buf, (const void *)v));
+        return;
+    }
     case 3: {
         const int64_t *fields = (const int64_t *)v + 2;
         putc1(b, '{');
@@ -321,12 +326,29 @@ static int skip_value(Rd *r) {
     return 1;
 }
 
+// A JSON number at r->p: its text in *p, *n (stricter than bx_float_syntax:
+// no '+', no ".5" or "5.", no leading zeros). 0 if there is none.
+static int json_number(Rd *r, const char **p, int64_t *n) {
+    const unsigned char *start = r->p;
+    if (r->p < r->end && *r->p == '-') r->p++;
+    while (r->p < r->end && ((*r->p >= '0' && *r->p <= '9') || *r->p == '.' || *r->p == 'e' || *r->p == 'E' || *r->p == '+' || *r->p == '-')) r->p++;
+    *n = r->p - start;
+    *p = (const char *)start;
+    const char *s = *p;
+    if (!*n || s[0] == '+' || !bx_float_syntax(s, *n)) return 0;
+    int64_t i = s[0] == '-';
+    if (i >= *n || s[i] < '0' || s[i] > '9' || (s[i] == '0' && i + 1 < *n && s[i + 1] >= '0' && s[i + 1] <= '9')) return 0;
+    for (int64_t k = i; k < *n; k++)
+        if (s[k] == '.' && (k + 1 >= *n || s[k + 1] < '0' || s[k + 1] > '9')) return 0;
+    return 1;
+}
+
 static int list_kind_of(const int64_t *item) {
     return item[0] == 0 || item[0] == 8 ? LIST_VALS : item[0] == 1 ? LIST_BYTES : LIST_REFS;
 }
 
 static void drop_value(int64_t v, const int64_t *d) {
-    if (d[0] >= 2 && d[0] <= 7 && v) bx_release((void *)v);
+    if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9) && v) bx_release((void *)v);
 }
 
 // One value of shape `d`. 1 on success (owned result in *out).
@@ -337,20 +359,22 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
     case 0: return read_int(r, out);
     case 8: {
         // A JSON number (integers too: 3 is 3.0), correctly rounded.
-        const unsigned char *start = r->p;
-        if (r->p < r->end && *r->p == '-') r->p++;
-        while (r->p < r->end && ((*r->p >= '0' && *r->p <= '9') || *r->p == '.' || *r->p == 'e' || *r->p == 'E' || *r->p == '+' || *r->p == '-')) r->p++;
-        int64_t n = r->p - start;
-        const char *p = (const char *)start;
-        // JSON is stricter than bx_float_syntax: no '+', no ".5" or "5.", no leading zeros.
-        if (!n || p[0] == '+' || !bx_float_syntax(p, n)) return 0;
-        int64_t i = p[0] == '-';
-        if (i >= n || p[i] < '0' || p[i] > '9' || (p[i] == '0' && i + 1 < n && p[i + 1] >= '0' && p[i + 1] <= '9')) return 0;
-        for (int64_t k = i; k < n; k++)
-            if (p[k] == '.' && (k + 1 >= n || p[k + 1] < '0' || p[k + 1] > '9')) return 0;
+        const char *p;
+        int64_t n;
+        if (!json_number(r, &p, &n)) return 0;
         double x;
         if (!bx_float_parse(p, n, &x)) return 0;
         memcpy(out, &x, 8);
+        return 1;
+    }
+    case 9: {
+        // A JSON number, exactly: 19.90 keeps both decimals.
+        const char *p;
+        int64_t n;
+        if (!json_number(r, &p, &n)) return 0;
+        void *dec = bx_dec_parse(p, n);
+        if (!dec) return 0;
+        *out = (int64_t)dec;
         return 1;
     }
     case 1:

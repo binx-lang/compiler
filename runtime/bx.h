@@ -20,8 +20,12 @@
 //   List    { rc, desc, len @16, cap @24, items @32 }
 //   Struct  { rc, desc, fields @16 ... }
 //   Box     { rc, desc, value @16 }          (an Int? or Bool? that is present)
+//   Decimal { rc, desc, scale @16, coefficient @24 (128 bits) }   (runtime/decimal.c)
+//
+// Literals (strings and Decimals in the binary) are immortal and have no
+// descriptor (desc NULL): nothing that reads `desc` ever sees them.
 
-enum { K_STR = 0, K_STRUCT = 1, K_LIST = 2, K_BOX = 3, K_CHAN = 4 };
+enum { K_STR = 0, K_STRUCT = 1, K_LIST = 2, K_BOX = 3, K_CHAN = 4, K_DEC = 5 };
 
 #define RC_IMMORTAL (-1)
 #define RC_SHARED (-2)
@@ -76,6 +80,10 @@ int bx_fmt_float(char *out, double x);
 int bx_float_syntax(const char *p, int64_t n);
 int bx_float_parse(const char *p, int64_t n, double *out);
 void *bx_struct_new(const BxDesc *desc);
+// Decimals (runtime/decimal.c).
+void *bx_dec_copy(const void *d);
+int bx_dec_fmt(char *out, const void *d);         // needs 48 bytes
+void *bx_dec_parse(const char *p, int64_t n);    // NULL if it doesn't fit
 void *bx_deep_copy(void *o);
 void bx_chan_free(void *o);
 // A panic stops the running process (and releases what it held); the rest

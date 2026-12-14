@@ -71,6 +71,8 @@ void *bx_deep_copy(void *o) {
     }
     case K_BOX:
         return bx_box(((BxBox *)o)->v);
+    case K_DEC:
+        return bx_dec_copy(o);
     case K_STRUCT: {
         int64_t n = h->desc->nfields;
         BxStruct *s = o;
@@ -535,6 +537,11 @@ void bx_print_float(int64_t v) {
     memcpy(&x, &v, 8);
     char buf[32];
     line_add(buf, (size_t)bx_fmt_float(buf, x));
+}
+
+void bx_print_dec(const void *d) {
+    char buf[48];
+    line_add(buf, (size_t)bx_dec_fmt(buf, d));
 }
 
 void bx_print_bool(int64_t v) { v ? line_add("true", 4) : line_add("false", 5); }

@@ -230,6 +230,7 @@ fn ends_value(t: &Tok) -> bool {
     matches!(
         t,
         Tok::Int(_)
+            | Tok::BigInt
             | Tok::Float(_)
             | Tok::Str(_)
             | Tok::Interp(_)

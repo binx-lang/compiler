@@ -50,6 +50,8 @@ enum Trap {
     Overflow,
     DivZero,
     Bounds,
+    /// A Decimal result needs more than 38 digits.
+    DecOverflow,
 }
 
 /// `unchecked`: user code (not the standard library) is compiled without
@@ -72,6 +74,7 @@ pub fn generate(
         checks: true,
         sm,
         strings: Vec::new(),
+        decimals: Vec::new(),
         label_n: 0,
         body: String::new(),
         scopes: Vec::new(),
@@ -126,12 +129,24 @@ pub fn generate(
     emit_str("Lmsg_overflow", "integer overflow");
     emit_str("Lmsg_divzero", "division by zero");
     emit_str("Lmsg_bounds", "list index out of bounds");
+    emit_str("Lmsg_decoverflow", "Decimal overflow: the result needs more than 38 digits");
     // JSON descriptors may add strings (field keys), so they go first.
     let json_data = std::mem::take(&mut g.json_data);
     for (i, s) in g.strings.iter().enumerate() {
         emit_str(&format!("Lstr{i}"), s);
     }
     g.json_data = json_data;
+    for (i, d) in g.decimals.iter().enumerate() {
+        // Immortal Decimal: rc = -1, no descriptor, scale, coefficient (low, high).
+        let c = d.coef as u128;
+        let _ = writeln!(
+            data,
+            ".p2align 3\nLdec{i}:\n    .quad -1, 0, {}, {}, {}",
+            d.scale,
+            c as u64,
+            (c >> 64) as u64
+        );
+    }
     for (i, st) in chk.structs.iter().enumerate() {
         let mask: u64 = st
             .fields
@@ -189,6 +204,8 @@ struct Gen<'a> {
     chk: &'a Checked,
     sm: &'a SourceMap,
     strings: Vec<String>,
+    /// Decimal literals: immortal objects in the binary (`Ldec{i}`).
+    decimals: Vec<crate::decimal::Dec>,
     label_n: usize,
     // per function
     body: String,
@@ -1268,6 +1285,7 @@ impl<'a> Gen<'a> {
                 Trap::Overflow => "Lmsg_overflow",
                 Trap::DivZero => "Lmsg_divzero",
                 Trap::Bounds => "Lmsg_bounds",
+                Trap::DecOverflow => "Lmsg_decoverflow",
             };
             let _ = writeln!(
                 out,
@@ -2098,6 +2116,7 @@ impl<'a> Gen<'a> {
         let body = match t {
             Type::Int => ".quad 0".to_string(),
             Type::Float => ".quad 8".to_string(),
+            Type::Decimal => ".quad 9".to_string(),
             Type::Bool => ".quad 1".to_string(),
             Type::Str => ".quad 2".to_string(),
             Type::Never => ".quad 7".to_string(),
@@ -2133,6 +2152,17 @@ impl<'a> Gen<'a> {
         match &e.kind {
             ExprKind::Int(v) => self.load_imm("x0", *v),
             ExprKind::Float(bits) => self.load_imm("x0", *bits as i64),
+            ExprKind::BigInt => unreachable!("checked: became a Decimal"),
+            ExprKind::Decimal(d) => {
+                let i = match self.decimals.iter().position(|x| x == d) {
+                    Some(i) => i,
+                    None => {
+                        self.decimals.push(*d);
+                        self.decimals.len() - 1
+                    }
+                };
+                self.load_addr("x0", &format!("Ldec{i}"));
+            }
             ExprKind::Bool(b) => self.emit(format!("mov x0, #{}", *b as u8)),
             ExprKind::None => self.emit("mov x0, #0"),
             ExprKind::Str(s) => {
@@ -2158,6 +2188,7 @@ impl<'a> Gen<'a> {
                             match self.ty(x) {
                                 Type::Int => self.call("bx_int_to_str"),
                                 Type::Float => self.call("bx_float_to_str"),
+                                Type::Decimal => self.call("bx_dec_into_str"),
                                 Type::Bool => self.call("bx_bool_to_str"),
                                 _ => {}
                             }
@@ -2201,6 +2232,7 @@ impl<'a> Gen<'a> {
                 match op {
                     // Flip the sign bit: exact for every Float, NaN included.
                     UnOp::Neg if *self.ty(e) == Type::Float => self.emit("eor x0, x0, #0x8000000000000000"),
+                    UnOp::Neg if *self.ty(e) == Type::Decimal => self.call("bx_dec_neg_take"),
                     UnOp::Neg if !self.checks => self.emit("neg x0, x0"),
                     UnOp::Neg => {
                         let t = self.trap(Trap::Overflow, e.span.start);
@@ -2328,7 +2360,7 @@ impl<'a> Gen<'a> {
                     let _ = writeln!(p, "    b {done}");
                     self.slow_paths.push(p);
                 }
-                Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) => {
+                Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) | Callee::DecMethod(i) => {
                     let sym = builtin_table(self.ty(recv))[i].sym;
                     let mut all: Vec<&Expr> = vec![recv];
                     all.extend(args.iter().map(|a| &a.value));
@@ -2492,7 +2524,7 @@ impl<'a> Gen<'a> {
                 let mut owned = Vec::new();
                 for a in args {
                     let v = &a.value;
-                    if *self.ty(v) == Type::Str {
+                    if matches!(self.ty(v), Type::Str | Type::Decimal) {
                         owned.push(self.base(v));
                     } else {
                         self.expr(v, true);
@@ -2509,6 +2541,7 @@ impl<'a> Gen<'a> {
                         Type::Str => "bx_print_str",
                         Type::Bool => "bx_print_bool",
                         Type::Float => "bx_print_float",
+                        Type::Decimal => "bx_print_dec",
                         _ => "bx_print_int",
                     });
                 }
@@ -2773,6 +2806,60 @@ impl<'a> Gen<'a> {
             });
             if op == BinOp::Ne {
                 self.emit("eor x0, x0, #1");
+            }
+            self.push();
+            if ro {
+                self.emit("ldr x0, [sp, #16]");
+                self.call("bx_release");
+            }
+            if lo {
+                self.emit("ldr x0, [sp, #32]");
+                self.call("bx_release");
+            }
+            self.pop("x0");
+            self.sp_add(32);
+            return;
+        }
+
+        if *self.ty(l) == Type::Decimal {
+            // Runtime calls on borrowed operands (temporaries released after).
+            // Arithmetic results that don't fit stop the program, in every
+            // build mode: a Decimal is never silently shortened.
+            let lo = self.base(l);
+            self.push_owned(lo);
+            let ro = self.base(r);
+            self.push_owned(ro);
+            self.emit("ldr x0, [sp, #16]");
+            self.emit("ldr x1, [sp]");
+            match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                    self.call(match op {
+                        BinOp::Add => "bx_dec_add",
+                        BinOp::Sub => "bx_dec_sub",
+                        BinOp::Mul => "bx_dec_mul",
+                        _ => "bx_dec_div",
+                    });
+                    if op == BinOp::Div {
+                        let t = self.trap(Trap::DivZero, e.span.start);
+                        self.emit("cmp x0, #1");
+                        self.emit(format!("b.eq {t}"));
+                    }
+                    let t = self.trap(Trap::DecOverflow, e.span.start);
+                    self.emit(format!("cbz x0, {t}"));
+                }
+                _ => {
+                    self.call("bx_dec_cmp");
+                    let cond = match op {
+                        BinOp::Eq => "eq",
+                        BinOp::Ne => "ne",
+                        BinOp::Lt => "lt",
+                        BinOp::Le => "le",
+                        BinOp::Gt => "gt",
+                        _ => "ge",
+                    };
+                    self.emit("cmp x0, #0");
+                    self.emit(format!("cset x0, {cond}"));
+                }
             }
             self.push();
             if ro {
@@ -3067,7 +3154,13 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
     let is_it = |x: &Expr| matches!(&x.kind, ExprKind::Var(n) if n == name);
     let ok = |x: &Expr| only_in_place_expr(chk, name, x);
     match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None => true,
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Decimal(_)
+        | ExprKind::BigInt
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::None => true,
         ExprKind::Var(n) => n != name,
         ExprKind::Interp(parts) => parts.iter().all(|p| match p {
             InterpPart::Lit(_) => true,

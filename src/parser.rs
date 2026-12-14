@@ -513,6 +513,10 @@ impl Parser {
                     return Ok(self.node(ExprKind::Int(value), span));
                 }
             }
+            if matches!(self.peek(), Tok::BigInt) && !matches!(self.peek_at(1), Tok::Dot | Tok::LBracket) {
+                let lit = self.advance().span;
+                return Ok(self.node(ExprKind::BigInt, start.to(lit)));
+            }
             if let Tok::Float(bits) = *self.peek() {
                 if !matches!(self.peek_at(1), Tok::Dot | Tok::LBracket) {
                     let lit = self.advance().span;
@@ -584,6 +588,7 @@ impl Parser {
                 ExprKind::Int(v as i64)
             }
             Tok::Float(bits) => ExprKind::Float(bits),
+            Tok::BigInt => ExprKind::BigInt,
             Tok::Str(s) => ExprKind::Str(s),
             Tok::Interp(parts) => {
                 let mut out = Vec::new();

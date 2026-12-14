@@ -9,7 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::diag::{Diag, Span};
+use crate::decimal::Dec;
+use crate::diag::{Diag, SourceMap, Span};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
@@ -17,6 +18,8 @@ pub enum Type {
     /// A 64-bit IEEE 754 floating-point number. Kept as its bit pattern in
     /// general registers and memory, like an Int.
     Float,
+    /// An exact base-10 number (runtime/decimal.c): a heap value, like a String.
+    Decimal,
     Bool,
     Str,
     /// No value (functions without `-> Type`, loops, assignments).
@@ -39,7 +42,7 @@ pub enum Type {
 
 /// Values of these types live on the heap and are reference counted.
 pub fn is_ref(t: &Type) -> bool {
-    matches!(t, Type::Str | Type::Struct(_) | Type::List(_) | Type::Chan(_) | Type::Opt(_))
+    matches!(t, Type::Str | Type::Decimal | Type::Struct(_) | Type::List(_) | Type::Chan(_) | Type::Opt(_))
 }
 
 /// Optionals of these types are stored as a heap "box" (null = none).
@@ -117,6 +120,8 @@ pub enum Callee {
     IntMethod(usize),
     /// Index into `FLOAT_METHODS`.
     FloatMethod(usize),
+    /// Index into `DEC_METHODS`.
+    DecMethod(usize),
     ChanNew,
     ChanSend,
     ChanRecv,
@@ -136,6 +141,8 @@ pub enum BT {
     Str,
     OptInt,
     OptFloat,
+    Dec,
+    OptDec,
     ListStr,
 }
 
@@ -148,6 +155,8 @@ impl BT {
             BT::Str => Type::Str,
             BT::OptInt => Type::Opt(Box::new(Type::Int)),
             BT::OptFloat => Type::Opt(Box::new(Type::Float)),
+            BT::Dec => Type::Decimal,
+            BT::OptDec => Type::Opt(Box::new(Type::Decimal)),
             BT::ListStr => Type::List(Box::new(Type::Str)),
         }
     }
@@ -174,10 +183,12 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod { name: "replace", sym: "bx_str_replace", params: &[BT::Str, BT::Str], ret: BT::Str },
     BuiltinMethod { name: "to_int", sym: "bx_str_to_int", params: &[], ret: BT::OptInt },
     BuiltinMethod { name: "to_float", sym: "bx_str_to_float", params: &[], ret: BT::OptFloat },
+    BuiltinMethod { name: "to_decimal", sym: "bx_str_to_decimal", params: &[], ret: BT::OptDec },
 ];
 
 pub const INT_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod { name: "to_float", sym: "bx_int_to_float", params: &[], ret: BT::Float },
+    BuiltinMethod { name: "to_decimal", sym: "bx_int_to_decimal", params: &[], ret: BT::Dec },
 ];
 
 pub const FLOAT_METHODS: &[BuiltinMethod] = &[
@@ -192,6 +203,20 @@ pub const FLOAT_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod { name: "to_int", sym: "bx_float_to_int", params: &[], ret: BT::OptInt },
     BuiltinMethod { name: "is_nan", sym: "bx_float_is_nan", params: &[], ret: BT::Bool },
     BuiltinMethod { name: "fixed", sym: "bx_float_fixed", params: &[BT::Int], ret: BT::Str },
+    BuiltinMethod { name: "to_decimal", sym: "bx_float_to_decimal", params: &[], ret: BT::OptDec },
+];
+
+/// Decimal methods. Rounding takes the number of decimal places to keep.
+pub const DEC_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod { name: "round", sym: "bx_dec_round", params: &[BT::Int], ret: BT::Dec },
+    BuiltinMethod { name: "round_even", sym: "bx_dec_round_even", params: &[BT::Int], ret: BT::Dec },
+    BuiltinMethod { name: "trunc", sym: "bx_dec_trunc", params: &[BT::Int], ret: BT::Dec },
+    BuiltinMethod { name: "floor", sym: "bx_dec_floor", params: &[BT::Int], ret: BT::Dec },
+    BuiltinMethod { name: "ceil", sym: "bx_dec_ceil", params: &[BT::Int], ret: BT::Dec },
+    BuiltinMethod { name: "abs", sym: "bx_dec_abs", params: &[], ret: BT::Dec },
+    BuiltinMethod { name: "places", sym: "bx_dec_places", params: &[], ret: BT::Int },
+    BuiltinMethod { name: "to_float", sym: "bx_dec_to_float", params: &[], ret: BT::Float },
+    BuiltinMethod { name: "to_int", sym: "bx_dec_to_int", params: &[], ret: BT::OptInt },
 ];
 
 /// The built-in methods of values of type `t`.
@@ -199,6 +224,7 @@ pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
     match t {
         Type::Int => INT_METHODS,
         Type::Float => FLOAT_METHODS,
+        Type::Decimal => DEC_METHODS,
         Type::Str => STR_METHODS,
         _ => &[],
     }
@@ -220,23 +246,48 @@ pub struct Checked {
     /// Whole-number literals used as Floats (`half(3)`): `float_literals`
     /// turns them into Float literals before code is generated.
     pub float_lits: Vec<usize>,
+    /// Number literals used as Decimals (`price * 1.05`): `literals` turns
+    /// them into Decimal literals, read exactly from their source text.
+    pub dec_lits: Vec<usize>,
 }
 
-/// Rewrites the whole-number literals the checker typed as Float (see
-/// `Checked::float_lits`) into Float literals, so every back end sees an
-/// ordinary Float.
-pub fn float_literals(prog: &mut Program, checked: &Checked) {
-    if checked.float_lits.is_empty() {
-        return;
+/// Rewrites the number literals the checker gave another type: whole
+/// numbers used as Floats (`Checked::float_lits`) and numbers used as
+/// Decimals (`Checked::dec_lits`, read exactly from the source text, so
+/// `0.1` is exactly one tenth). Every back end then sees ordinary literals.
+pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result<(), Diag> {
+    if checked.float_lits.is_empty() && checked.dec_lits.is_empty() {
+        return Ok(());
     }
-    let ids: HashSet<usize> = checked.float_lits.iter().copied().collect();
+    let floats: HashSet<usize> = checked.float_lits.iter().copied().collect();
+    let decs: HashSet<usize> = checked.dec_lits.iter().copied().collect();
+    let mut err = None;
     crate::ast::each_expr_mut(prog, &mut |e| {
-        if let ExprKind::Int(v) = e.kind {
-            if ids.contains(&e.id) {
+        if decs.contains(&e.id) {
+            let f = sm.file_at(e.span.start);
+            let text: String = f.text[e.span.start - f.base..e.span.end - f.base]
+                .chars()
+                .filter(|c| *c != '_' && !c.is_whitespace())
+                .collect();
+            match Dec::parse(&text) {
+                Some(d) => e.kind = ExprKind::Decimal(d),
+                None => {
+                    err.get_or_insert(
+                        Diag::new("this number doesn't fit in a Decimal", e.span)
+                            .help("a Decimal has at most 38 digits, and at most 38 of them after the point"),
+                    );
+                }
+            }
+        } else if let ExprKind::Int(v) = e.kind {
+            if floats.contains(&e.id) {
                 e.kind = ExprKind::Float((v as f64).to_bits());
             }
         }
     });
+    match err {
+        Some(d) => Err(d),
+        None => Ok(()),
+    }
 }
 
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
@@ -322,6 +373,9 @@ fn simple(e: &Expr) -> bool {
 
 struct Checker {
     float_lits: Vec<usize>,
+    dec_lits: Vec<usize>,
+    /// Whole-number literals too large for an Int (they must become Decimals).
+    big_ints: Vec<(usize, Span)>,
     sigs: HashMap<String, Sig>,
     structs: Vec<StructInfo>,
     struct_ids: HashMap<String, usize>,
@@ -356,6 +410,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         types: vec![Type::Unit; nexprs],
         wrap: vec![false; nexprs],
         float_lits: Vec::new(),
+        dec_lits: Vec::new(),
+        big_ints: Vec::new(),
         callees: vec![None; nexprs],
         fnrefs: vec![None; nexprs],
         json: vec![None; nexprs],
@@ -372,7 +428,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
 
     // Types: names first, so fields can refer to any type.
     for (i, t) in prog.types.iter().enumerate() {
-        if matches!(t.name.as_str(), "Int" | "Float" | "Bool" | "String" | "List") {
+        if matches!(t.name.as_str(), "Int" | "Float" | "Decimal" | "Bool" | "String" | "List") {
             return Err(Diag::new(format!("`{}` is a built-in type", t.name), t.name_span));
         }
         let key = qualify(&t.module, &t.name);
@@ -456,6 +512,12 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             }
         }
     }
+    // Whole numbers too large for an Int that didn't become Decimals.
+    if let Some(&(_, span)) = c.big_ints.iter().find(|(id, _)| !c.dec_lits.contains(id)) {
+        return Err(Diag::new("number is too large for Int", span).help(
+            "Int is a 64-bit signed integer: -9223372036854775808 to 9223372036854775807 (a Decimal can have up to 38 digits)",
+        ));
+    }
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
         types: c.types,
@@ -466,6 +528,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         json: c.json,
         unused,
         float_lits: c.float_lits,
+        dec_lits: c.dec_lits,
     })
 }
 
@@ -474,6 +537,7 @@ impl Checker {
         match t {
             Type::Int => "Int".into(),
             Type::Float => "Float".into(),
+            Type::Decimal => "Decimal".into(),
             Type::Bool => "Bool".into(),
             Type::Str => "String".into(),
             Type::Unit => "no value".into(),
@@ -505,7 +569,7 @@ impl Checker {
     /// Can values of type `t` be converted to JSON? Err names the part that can't.
     fn encodable(&self, t: &Type, seen: &mut Vec<usize>) -> Result<(), String> {
         match t {
-            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Never => Ok(()),
+            Type::Int | Type::Float | Type::Decimal | Type::Bool | Type::Str | Type::Never => Ok(()),
             Type::List(x) | Type::Opt(x) => self.encodable(x, seen),
             Type::Struct(sid) => {
                 if seen.contains(sid) {
@@ -548,6 +612,7 @@ impl Checker {
                     .help("a `Json` parameter accepts any value and receives it as JSON text (a String)")),
                 "Int" => Ok(Type::Int),
                 "Float" => Ok(Type::Float),
+                "Decimal" => Ok(Type::Decimal),
                 "Bool" => Ok(Type::Bool),
                 "String" => Ok(Type::Str),
                 "List" => Err(Diag::new("`List` needs an item type", *span).help("e.g. `List[Int]`")),
@@ -877,6 +942,29 @@ impl Checker {
                 t = Type::Float;
             }
         }
+        let dec_wanted = matches!(want, Type::Decimal) || matches!(want, Type::Opt(x) if **x == Type::Decimal);
+        if dec_wanted && self.lit_as_decimal(e) {
+            t = Type::Decimal;
+        }
+        // `let prices: List[Decimal] = [9.99, 100]`: the literals in a list
+        // literal take the wanted item type too.
+        if let (ExprKind::List(items), Type::List(wi)) = (&e.kind, want) {
+            if matches!(**wi, Type::Decimal | Type::Float) && !items.is_empty() {
+                let mut ok = true;
+                for it in items {
+                    if **wi == Type::Decimal {
+                        self.lit_as_decimal(it);
+                    } else if self.types[it.id] == Type::Int {
+                        self.lit_as_float(it);
+                    }
+                    ok &= compat(&self.types[it.id], wi) == Some(false);
+                }
+                if ok {
+                    t = want.clone();
+                    self.types[e.id] = t.clone();
+                }
+            }
+        }
         match compat(&t, want) {
             Some(w) => {
                 if w {
@@ -962,6 +1050,23 @@ impl Checker {
         }
     }
 
+    /// `e` is a number literal where a Decimal is expected (`price * 2`,
+    /// `total + 0.05`): it becomes a Decimal, read exactly from its text.
+    /// Only literals: a variable needs `.to_decimal()`.
+    fn lit_as_decimal(&mut self, e: &Expr) -> bool {
+        match e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::BigInt
+                if matches!(self.types[e.id], Type::Int | Type::Float) =>
+            {
+                self.types[e.id] = Type::Decimal;
+                self.float_lits.retain(|&id| id != e.id);
+                self.dec_lits.push(e.id);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn expr(&mut self, e: &Expr, need_value: bool) -> R<Type> {
         let t = self.expr_inner(e, need_value)?;
         self.types[e.id] = t.clone();
@@ -972,6 +1077,11 @@ impl Checker {
         Ok(match &e.kind {
             ExprKind::Int(_) => Type::Int,
             ExprKind::Float(_) => Type::Float,
+            ExprKind::Decimal(_) => Type::Decimal,
+            ExprKind::BigInt => {
+                self.big_ints.push((e.id, e.span));
+                Type::Int
+            }
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
             ExprKind::None => Type::Opt(Box::new(Type::Never)),
@@ -989,9 +1099,9 @@ impl Checker {
                 for p in parts {
                     if let InterpPart::Expr(x) = p {
                         let t = self.expr(x, true)?;
-                        if !matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Never) {
+                        if !matches!(t, Type::Int | Type::Float | Type::Decimal | Type::Bool | Type::Str | Type::Never) {
                             return Err(Diag::new(format!("cannot put {} into a string", self.tn(&t)), x.span)
-                                .help("only Int, Float, Bool and String values can be interpolated for now"));
+                                .help("only Int, Float, Decimal, Bool and String values can be interpolated for now"));
                         }
                     }
                 }
@@ -1007,7 +1117,13 @@ impl Checker {
                     branches.push((t, Some(it.id)));
                 }
                 // `[1, 2.5]`: whole-number literals next to Floats are Floats.
-                if branches.iter().any(|(t, _)| *t == Type::Float) {
+                if branches.iter().any(|(t, _)| *t == Type::Decimal) {
+                    for (it, b) in items.iter().zip(branches.iter_mut()) {
+                        if self.lit_as_decimal(it) {
+                            b.0 = Type::Decimal;
+                        }
+                    }
+                } else if branches.iter().any(|(t, _)| *t == Type::Float) {
                     for (it, b) in items.iter().zip(branches.iter_mut()) {
                         if b.0 == Type::Int && self.lit_as_float(it) {
                             b.0 = Type::Float;
@@ -1019,8 +1135,9 @@ impl Checker {
             }
             ExprKind::Unary(op, inner) => match op {
                 UnOp::Neg => {
-                    if self.expr(inner, true)? == Type::Float {
-                        Type::Float
+                    let t = self.expr(inner, true)?;
+                    if matches!(t, Type::Float | Type::Decimal) {
+                        t
                     } else {
                         self.coerce(inner, &Type::Int, "the operand of `-`")?;
                         Type::Int
@@ -1034,11 +1151,16 @@ impl Checker {
             ExprKind::Binary(op, l, r) => {
                 let mut lt = self.expr(l, true)?;
                 let mut rt = self.expr(r, true)?;
-                if lt == Type::Float && rt == Type::Int && self.lit_as_float(r) {
+                if lt == Type::Decimal && rt != Type::Decimal && self.lit_as_decimal(r) {
+                    rt = Type::Decimal;
+                } else if rt == Type::Decimal && lt != Type::Decimal && self.lit_as_decimal(l) {
+                    lt = Type::Decimal;
+                } else if lt == Type::Float && rt == Type::Int && self.lit_as_float(r) {
                     rt = Type::Float;
                 } else if rt == Type::Float && lt == Type::Int && self.lit_as_float(l) {
                     lt = Type::Float;
                 }
+                let num = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Decimal);
                 let both = |t: Type| compat(&lt, &t) == Some(false) && compat(&rt, &t) == Some(false);
                 let bad = Diag::new(
                     format!("`{}` cannot be used with {} and {}", op.symbol(), self.tn(&lt), self.tn(&rt)),
@@ -1047,8 +1169,19 @@ impl Checker {
                 match op {
                     BinOp::Add if both(Type::Str) => Type::Str,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if both(Type::Float) => Type::Float,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if both(Type::Decimal) => Type::Decimal,
                     BinOp::Rem if both(Type::Float) => {
                         return Err(bad.help("`%` works on Int values; for Float use `x - (x / y).trunc() * y`"))
+                    }
+                    BinOp::Rem if both(Type::Decimal) => {
+                        return Err(bad.help("`%` works on Int values; for Decimal use `x - (x / y).trunc(0) * y`"))
+                    }
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne
+                        if num(&lt) && num(&rt) && lt != rt && (lt == Type::Decimal || rt == Type::Decimal) =>
+                    {
+                        return Err(bad.help(
+                            "BinX never mixes Decimal with Int or Float silently: convert one side, e.g. `n.to_decimal()` or `price.to_float()`",
+                        ))
                     }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
                         if (lt == Type::Float && rt == Type::Int) || (lt == Type::Int && rt == Type::Float) =>
@@ -1070,16 +1203,16 @@ impl Checker {
                         Type::Int
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        if !both(Type::Int) && !both(Type::Float) {
-                            return Err(bad.help("ordering comparisons work on two Int or two Float values"));
+                        if !both(Type::Int) && !both(Type::Float) && !both(Type::Decimal) {
+                            return Err(bad.help("ordering comparisons work on two numbers of the same type"));
                         }
                         Type::Bool
                     }
                     BinOp::Eq | BinOp::Ne => {
-                        let ok = [Type::Int, Type::Float, Type::Bool, Type::Str].into_iter().any(|t| both(t));
+                        let ok = [Type::Int, Type::Float, Type::Decimal, Type::Bool, Type::Str].into_iter().any(|t| both(t));
                         if !ok {
                             return Err(if lt == rt || (matches!(lt, Type::Opt(_)) && matches!(rt, Type::Opt(_))) {
-                                bad.help("only Int, Float, Bool and String values can be compared with `==` for now; use `match` for optionals")
+                                bad.help("only Int, Float, Decimal, Bool and String values can be compared with `==` for now; use `match` for optionals")
                             } else {
                                 bad.help("only values of the same type can be compared; `\"1\" == 1` is always an error in BinX")
                             });
@@ -1114,9 +1247,9 @@ impl Checker {
                             return Err(Diag::new("`print` does not take named arguments", *s));
                         }
                         let t = self.expr(&a.value, true)?;
-                        if !matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Never) {
+                        if !matches!(t, Type::Int | Type::Float | Type::Decimal | Type::Bool | Type::Str | Type::Never) {
                             return Err(Diag::new(format!("cannot print {}", self.tn(&t)), a.value.span)
-                                .help("print Int, Float, Bool or String values, e.g. print(\"{user.name}\")"));
+                                .help("print Int, Float, Decimal, Bool or String values, e.g. print(\"{user.name}\")"));
                         }
                     }
                     return Ok(Type::Unit);
@@ -1212,7 +1345,7 @@ impl Checker {
                         self.callees[e.id] = Some(callee);
                         ret
                     }
-                    (_, Type::Int | Type::Float | Type::Str)
+                    (_, Type::Int | Type::Float | Type::Decimal | Type::Str)
                         if builtin_table(&rt).iter().any(|m| m.name == name) =>
                     {
                         no_named(args)?;
@@ -1230,6 +1363,7 @@ impl Checker {
                         self.callees[e.id] = Some(match rt {
                             Type::Int => Callee::IntMethod(idx),
                             Type::Float => Callee::FloatMethod(idx),
+                            Type::Decimal => Callee::DecMethod(idx),
                             _ => Callee::StrMethod(idx),
                         });
                         m.ret.ty()
@@ -1254,7 +1388,7 @@ impl Checker {
                                     "String methods: len, {}",
                                     STR_METHODS.iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
                                 ),
-                                Type::Int | Type::Float => format!(
+                                Type::Int | Type::Float | Type::Decimal => format!(
                                     "{} methods: {}",
                                     self.tn(&rt),
                                     builtin_table(&rt).iter().map(|m| m.name).collect::<Vec<_>>().join(", ")

@@ -21,7 +21,8 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::check::{self, Callee, Checked, Type, FLOAT_METHODS, INT_METHODS, STR_METHODS};
+use crate::check::{self, Callee, Checked, Type, DEC_METHODS, FLOAT_METHODS, INT_METHODS, STR_METHODS};
+use crate::decimal::{Dec, DivError};
 use crate::diag::SourceMap;
 
 #[derive(Clone, Debug)]
@@ -30,6 +31,7 @@ pub enum V {
     None,
     Int(i64),
     Float(f64),
+    Dec(Dec),
     Bool(bool),
     Str(Rc<str>),
     List(Rc<Vec<V>>),
@@ -73,6 +75,7 @@ enum Op {
     StrM(u8),
     IntM(u8),
     FloatM(u8),
+    DecM(u8),
     MkList(u32),
     MkStruct(Rc<[u32]>),
     Field(u32),
@@ -396,6 +399,10 @@ impl<'a> Comp<'a> {
             ExprKind::Float(bits) => {
                 self.emit(Op::Push(V::Float(f64::from_bits(*bits))));
             }
+            ExprKind::BigInt => unreachable!("checked: became a Decimal"),
+            ExprKind::Decimal(d) => {
+                self.emit(Op::Push(V::Dec(*d)));
+            }
             ExprKind::Bool(b) => {
                 self.emit(Op::Push(V::Bool(*b)));
             }
@@ -504,7 +511,7 @@ impl<'a> Comp<'a> {
                     self.expr(&args[0].value);
                     self.emit(Op::PushPath(root, steps));
                 }
-                Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) => {
+                Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) | Callee::DecMethod(i) => {
                     self.expr(recv);
                     for a in args {
                         self.expr(&a.value);
@@ -512,6 +519,7 @@ impl<'a> Comp<'a> {
                     self.emit(match self.chk.callees[e.id] {
                         Some(Callee::IntMethod(_)) => Op::IntM(i as u8),
                         Some(Callee::FloatMethod(_)) => Op::FloatM(i as u8),
+                        Some(Callee::DecMethod(_)) => Op::DecM(i as u8),
                         _ => Op::StrM(i as u8),
                     });
                 }
@@ -748,6 +756,7 @@ fn fmt_v(v: &V, out: &mut String) {
     match v {
         V::Int(n) => out.push_str(&n.to_string()),
         V::Float(x) => out.push_str(&fmt_float(*x)),
+        V::Dec(d) => out.push_str(&d.to_string()),
         V::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         V::Str(s) => out.push_str(s),
         _ => out.push_str("?"),
@@ -988,6 +997,7 @@ impl Vm {
             }
             Op::Neg(pos) => match st.pop().unwrap() {
                 V::Float(f) => st.push(V::Float(-f)),
+                V::Dec(d) => st.push(V::Dec(d.neg())),
                 V::Int(x) => match x.checked_neg() {
                     Some(v) => st.push(V::Int(v)),
                     None => return Err(format!("integer overflow{}", self.at(pos))),
@@ -1084,8 +1094,19 @@ impl Vm {
             }
             Op::IntM(i) => {
                 let V::Int(n) = st.pop().unwrap() else { unreachable!() };
-                debug_assert_eq!(INT_METHODS[i as usize].name, "to_float");
-                st.push(V::Float(n as f64));
+                st.push(match INT_METHODS[i as usize].name {
+                    "to_decimal" => V::Dec(Dec::from_int(n)),
+                    _ => V::Float(n as f64),
+                });
+            }
+            Op::DecM(i) => {
+                let m = &DEC_METHODS[i as usize];
+                let args = st.split_off(st.len() - m.params.len());
+                let V::Dec(d) = st.pop().unwrap() else { unreachable!() };
+                match dec_method(m.name, d, &args) {
+                    Some(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
+                    None => return Err(format!("Decimal overflow: the result needs more than 38 digits{}", self.in_fn(pid))),
+                }
             }
             Op::FloatM(i) => {
                 let m = &FLOAT_METHODS[i as usize];
@@ -1250,7 +1271,27 @@ fn write_path(root: &mut V, steps: &[PStep], idx: &[V], f: impl FnOnce(&mut V)) 
 
 fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
     use BinOp::*;
+    const DEC_OVERFLOW: &str = "Decimal overflow: the result needs more than 38 digits";
     Ok(match (l, r) {
+        (V::Dec(a), V::Dec(b)) => {
+            let o = a.cmp(b);
+            match op {
+                Add => V::Dec(a.add(b).ok_or(DEC_OVERFLOW)?),
+                Sub => V::Dec(a.sub(b).ok_or(DEC_OVERFLOW)?),
+                Mul => V::Dec(a.mul(b).ok_or(DEC_OVERFLOW)?),
+                Div => V::Dec(a.div(b).map_err(|e| match e {
+                    DivError::DivZero => "division by zero",
+                    DivError::Overflow => DEC_OVERFLOW,
+                })?),
+                Eq => V::Bool(o.is_eq()),
+                Ne => V::Bool(o.is_ne()),
+                Lt => V::Bool(o.is_lt()),
+                Le => V::Bool(o.is_le()),
+                Gt => V::Bool(o.is_gt()),
+                Ge => V::Bool(o.is_ge()),
+                Rem | And | Or => unreachable!(),
+            }
+        }
         (V::Float(a), V::Float(b)) => match op {
             Add => V::Float(a + b),
             Sub => V::Float(a - b),
@@ -1363,6 +1404,27 @@ fn float_parse(p: &[u8]) -> Option<f64> {
     x.is_finite().then_some(x)
 }
 
+/// The Decimal methods, as runtime/decimal.c implements them. None: the
+/// result doesn't fit (the program stops).
+fn dec_method(name: &str, d: Dec, a: &[V]) -> Option<V> {
+    let places = || match a.first() {
+        Some(V::Int(p)) => *p,
+        _ => 0,
+    };
+    Some(match name {
+        "round" => V::Dec(d.round_to(places(), 0)?),
+        "round_even" => V::Dec(d.round_to(places(), 1)?),
+        "trunc" => V::Dec(d.round_to(places(), 2)?),
+        "floor" => V::Dec(d.round_to(places(), 3)?),
+        "ceil" => V::Dec(d.round_to(places(), 4)?),
+        "abs" => V::Dec(d.abs()),
+        "places" => V::Int(d.scale as i64),
+        "to_float" => V::Float(d.to_f64()),
+        "to_int" => d.to_int().map_or(V::None, V::Int),
+        _ => unreachable!("Decimal method {name}"),
+    })
+}
+
 /// The Float methods, as runtime/float.c implements them.
 fn float_method(name: &str, x: f64, a: &[V]) -> V {
     let arg = |i: usize| match &a[i] {
@@ -1379,6 +1441,9 @@ fn float_method(name: &str, x: f64, a: &[V]) -> V {
         "min" => V::Float(x.min(arg(0))),
         "max" => V::Float(x.max(arg(0))),
         "is_nan" => V::Bool(x.is_nan()),
+        // The shortest text of the Float, read exactly (as runtime/decimal.c).
+        "to_decimal" if x.is_finite() => Dec::parse(&fmt_float(x)).map_or(V::None, V::Dec),
+        "to_decimal" => V::None,
         "to_int" => {
             if x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
                 V::Int(x as i64)
@@ -1458,6 +1523,7 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
                 V::Str(s.replace(&*from, &st(1)).into())
             }
         }
+        "to_decimal" => Dec::parse(s.trim_matches(|c: char| c.is_ascii() && is_space(c as u8))).map_or(V::None, V::Dec),
         "to_float" => {
             let b = s.as_bytes();
             let (mut i, mut n) = (0, b.len());
@@ -1536,6 +1602,7 @@ fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
         (Type::Int, V::Int(n)) => out.push_str(&n.to_string()),
         // JSON has no NaN or infinity.
         (Type::Float, V::Float(x)) if x.is_finite() => out.push_str(&fmt_float(*x)),
+        (Type::Decimal, V::Dec(d)) => out.push_str(&d.to_string()),
         (Type::Bool, V::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
         (Type::Str, V::Str(s)) => json_str(s, out),
         (Type::List(item), V::List(l)) => {
@@ -1760,34 +1827,38 @@ impl Rd<'_> {
     }
 }
 
+/// A JSON number, as runtime/json.c reads it: the longest run of number
+/// characters, then JSON's rules (no '+', no ".5" or "5.", no leading zeros).
+fn json_number<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
+    let s = r.i;
+    if r.peek() == Some(b'-') {
+        r.i += 1;
+    }
+    while r.peek().is_some_and(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-')) {
+        r.i += 1;
+    }
+    let p = &r.b[s..r.i];
+    if p.is_empty() || p[0] == b'+' || !float_syntax(p) {
+        return None;
+    }
+    let d = &p[(p[0] == b'-') as usize..];
+    if !d.first().is_some_and(u8::is_ascii_digit) || (d[0] == b'0' && d.get(1).is_some_and(u8::is_ascii_digit)) {
+        return None;
+    }
+    if p.windows(2).any(|w| w[0] == b'.' && !w[1].is_ascii_digit()) || p.last() == Some(&b'.') {
+        return None;
+    }
+    Some(p)
+}
+
 fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
     r.ws();
     r.peek()?;
     match t {
         Type::Int => r.int().map(V::Int),
-        Type::Float => {
-            // As runtime/json.c: the longest run of number characters, then
-            // JSON's rules (no '+', no ".5" or "5.", no leading zeros).
-            let s = r.i;
-            if r.peek() == Some(b'-') {
-                r.i += 1;
-            }
-            while r.peek().is_some_and(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-')) {
-                r.i += 1;
-            }
-            let p = &r.b[s..r.i];
-            if p.is_empty() || p[0] == b'+' || !float_syntax(p) {
-                return None;
-            }
-            let d = &p[(p[0] == b'-') as usize..];
-            if !d.first().is_some_and(u8::is_ascii_digit) || (d[0] == b'0' && d.get(1).is_some_and(u8::is_ascii_digit)) {
-                return None;
-            }
-            if p.windows(2).any(|w| w[0] == b'.' && !w[1].is_ascii_digit()) || p.last() == Some(&b'.') {
-                return None;
-            }
-            float_parse(p).map(V::Float)
-        }
+        Type::Float => float_parse(json_number(r)?).map(V::Float),
+        // Exactly: 19.90 keeps both decimals.
+        Type::Decimal => Dec::parse(std::str::from_utf8(json_number(r)?).ok()?).map(V::Dec),
         Type::Bool => {
             if r.lit("true") {
                 Some(V::Bool(true))

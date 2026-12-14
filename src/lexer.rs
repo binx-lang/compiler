@@ -10,6 +10,8 @@ use crate::diag::{Diag, Span};
 pub enum Tok {
     /// Integer literal magnitude. Up to 2^63 so that `-9223372036854775808` works.
     Int(u64),
+    /// A whole number too large for an Int: only valid as a Decimal.
+    BigInt,
     /// Float literal (`1.5`, `2e9`, `3.0e-4`): its value as f64 bits.
     Float(u64),
     Str(String),
@@ -93,6 +95,7 @@ impl Tok {
         use Tok::*;
         match self {
             Int(v) => format!("number `{v}`"),
+            BigInt => "number".into(),
             Float(b) => format!("number `{:?}`", f64::from_bits(*b)),
             Str(_) | Interp(_) => "string".into(),
             Ident(n) => format!("`{n}`"),
@@ -271,8 +274,10 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     continue;
                 }
                 if too_big || v > (i64::MAX as u64) + 1 {
-                    return Err(Diag::new("number is too large for Int", Span::new(start, i))
-                        .help("Int is a 64-bit signed integer: -9223372036854775808 to 9223372036854775807"));
+                    // Fine as a Decimal (up to 38 digits); the checker reports
+                    // it if it's used as an Int.
+                    out.push(Token { tok: Tok::BigInt, span: Span::new(start, i) });
+                    continue;
                 }
                 out.push(Token { tok: Tok::Int(v), span: Span::new(start, i) });
             }

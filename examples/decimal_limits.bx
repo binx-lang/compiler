@@ -1,0 +1,32 @@
+# test-panic: Decimal overflow: the result needs more than 38 digits (at decimal_limits.bx:31)
+# Decimal at its limits: 38 digits, 38 decimal places, whole numbers too
+# large for an Int, and a result that doesn't fit (the program stops).
+
+fn d(x: Decimal) -> Decimal
+  x
+end
+
+fn main()
+  let max: Decimal = 99999999999999999999999999999999999999
+  let min: Decimal = -99999999999999999999999999999999999999
+  print("max {max}")
+  print("min {min}")
+  print("max + min = {max + min}")
+  print("max - 1 = {max - 1}")
+  let tiny: Decimal = 0.00000000000000000000000000000000000001
+  print("tiny {tiny}, x10 {tiny * 10}, /7 {tiny / 7}")
+  print("big whole number {d(12345678901234567890123456789) * 2}")
+  print("38 digits: {d(1234567890123456789.0123456789012345678)}")
+  print("compare: {max > min} {d(0.10) == d(0.1)} {d(-0.0) == d(0)}")
+  print("division: {d(1) / d(7)} {d(-22) / d(7)}")
+  print("mul exact: {d(1234567890.123456789) * d(9876543210.987654321)}")
+  print("rounding ties: {d(0.5).round(0)} {d(-0.5).round(0)} {d(0.5).round_even(0)} {d(1.5).round_even(0)} {d(2.5).round_even(0)}")
+  let parsed = "-0.000".to_decimal() ?? 1
+  print("negative zero reads as {parsed}")
+  let e = "1.5e3".to_decimal() ?? 0
+  let e2 = "2E-4".to_decimal() ?? 0
+  let none1 = "1e40".to_decimal() ?? -1
+  print("exponents: {e} {e2} {none1}")
+  print("Int range: {(max / 1_000_000_000_000_000_000_000).to_int() ?? -1} {max.to_int() ?? -1}")
+  print("this overflows: {max + 1}")
+end

@@ -121,6 +121,12 @@ pub enum ExprKind {
     Int(i64),
     /// A Float literal, as f64 bits.
     Float(u64),
+    /// A whole-number literal too large for an Int: an error unless it is
+    /// used as a Decimal (then `check::literals` makes it one).
+    BigInt,
+    /// A Decimal literal: only made by `check::literals`, from a number
+    /// literal used where a Decimal is expected.
+    Decimal(crate::decimal::Dec),
     Bool(bool),
     Str(String),
     None,
@@ -286,6 +292,8 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
         match &mut e.kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
+            | ExprKind::Decimal(_)
+            | ExprKind::BigInt
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
             | ExprKind::None
