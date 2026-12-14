@@ -201,6 +201,12 @@ BinX is now ahead of all five on every concurrency measure: the fastest web serv
 22. **Compact data**: a `Bytes` type and `List[Byte]`, so data like DNA bases (A, C, G, T) is stored one byte or less per item; `Map` (dictionaries) for counting and lookups.
 23. **Data parallelism**: split one big computation across all CPU cores in one line (a parallel `map`/`for` built on processes), and SIMD vector instructions for loops over numbers.
 
+**Memory** (BinX frees memory by reference counting: no garbage collector, no pauses, nothing to free by hand):
+
+24. **Fewer reference-count updates**: the compiler skips counting wherever it can prove it isn't needed (a function that only reads a value doesn't touch its count), as Swift and Lean do. Same code, same safety, less work.
+25. **Per-process "free everything at the end" memory** (an experiment): a short-lived process, like one web request, allocates without counting and drops all its memory at once when it ends, like PHP after each request. Chosen per process (marked by you, or picked by the compiler when it can prove the process ends soon), never for a whole program, because a long-lived process would never give memory back.
+26. **Shared read-only data between processes**: today a value sent to another process is copied, which keeps processes isolated. Large data that never changes (a 3 GB genome index, a big lookup table) should instead be shared by every process without copying, with its count updated safely across threads, as Erlang does for large binaries.
+
 ### Concurrency design
 
 ```
