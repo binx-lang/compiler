@@ -181,6 +181,7 @@ BinX is now ahead of all five on every concurrency measure: the fastest web serv
     - `binx add github.com/someone/money@1.2` adds one, `binx update` moves to newer compatible versions, `binx remove` drops one. Packages come straight from git repositories (as in Go), so there's no central server to run at first.
     - `import money` works the same as for the standard library or your own files. As now, only the code a program actually calls ends up in its executable.
     - Safety: packages can't declare `extern` functions (only the standard library can), so a package can't reach the operating system except through the standard library's safe APIs. Checksums in `binx.lock` catch a package whose code changed under the same version.
+    - **Principle: the language stays small; specialized tools are packages.** The language and standard library provide general building blocks that packages can't build themselves (numbers, `Bytes`, `Map`, files, parallelism, system access). Anything domain-specific (DNA and bioinformatics, database drivers, payment providers, image formats) lives in packages you import only when you need them. Packages compile together with your program, so they run at full native speed, and their unused parts are left out of the binary. Packages maintained by the BinX project (like `binx/dna`) can offer trusted versions of the most-wanted ones, as Go does with `golang.org/x`.
 13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
 14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data, `Map`, and file and process access in the standard library first.
 
@@ -192,7 +193,7 @@ BinX is now ahead of all five on every concurrency measure: the fastest web serv
 18. **Hot code reloading**: deploy new code to a running server without dropping its connections.
 19. **Observability**: inspect a live system: process counts, mailboxes, memory per process, tracing of messages and calls, metrics export.
 
-**Science and data work** (for example DNA sequencing and analysis):
+**Science and data work** (for example DNA sequencing and analysis). These are the general building blocks; the DNA-specific parts (FASTQ/FASTA reading, 2-bit base packing, k-mers, alignment) belong in a `dna` package built on them:
 
 20. **Numbers for science**: `Float` (64-bit floating point, with math functions) and an exact `Decimal` for money.
 21. **Files and streams**: read and write files, including multi-gigabyte ones, line by line or in chunks, plus gzip (sequencing data ships as `.fastq.gz`).
