@@ -26,6 +26,7 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `src/check.rs` | The type checker. It infers types, checks mutability, returns and `match` exhaustiveness, resolves what every call means (`Callee`), and produces `Checked`. `STR_METHODS` lists the built-in string methods. |
 | `src/codegen.rs` | The code generator: AST plus `Checked` to assembly. Also generates JSON encoders and decoders per type, and the frame tables used for crash cleanup. |
 | `src/llvm.rs` | The LLVM generator for compute-only functions. `compute_functions` decides which functions qualify (the comment at its top lists the rules); `generate` writes their IR, keeping every safety check. |
+| `src/peephole.rs` | Small rewrites of the machine code clang produces from that IR, for what LLVM can't be told: comparisons are written in the order Apple's CPUs run fastest. Each rewrite only happens when it provably can't change what the program does; its tests cover both cases. |
 | `src/frontend.rs` | Loads a single-file program from memory (no file system), for the playground and `binx interp`. |
 | `src/interp.rs` | The interpreter the playground runs programs with: the checked AST compiled to a stack bytecode, run by a VM with explicit frames, so processes can stop at any instruction. Same results as native code; `binx interp file.bx` runs a program with it. |
 | `src/stdlib.rs` | The standard library's source, built into the compiler. |

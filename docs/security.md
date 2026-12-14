@@ -92,7 +92,7 @@ A check stays whenever any value could make it fail, for example when one caller
 | | Checked | `--unchecked` | `--unchecked --no-preempt` | C | Rust | Go |
 |---|---|---|---|---|---|---|
 | fib (function calls) | 0.36 s | 0.31 s | 0.31 s | 0.32 s | 0.32 s | 0.35 s |
-| primes | 0.30 s | 0.30 s | 0.29 s | 0.27 s | 0.28 s | 0.23 s |
+| primes | 0.24 s | 0.24 s | 0.23 s | 0.27 s | 0.28 s | 0.23 s |
 | sieve | 0.74 s | **0.70 s** | 0.74 s | 0.75 s | 0.77 s | 0.77 s |
 | matmul | 0.08 s | 0.04 s | 0.04 s | 0.04 s | 0.04 s | 0.09 s |
 

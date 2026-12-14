@@ -18,6 +18,7 @@ mod jsonv;
 mod lexer;
 mod llvm;
 mod parser;
+mod peephole;
 mod pkg;
 mod sha256;
 mod stdlib;
@@ -783,20 +784,32 @@ fn link(prog: &Compiled, out: &Path) {
         let p = dir.join("compute.ll");
         fs::write(&p, ir).unwrap_or_else(|e| fail(format!("cannot write LLVM IR: {e}")));
         match ir_compiler() {
-            // macOS's cc compiles the IR along with everything else.
-            Some(c) if c.as_os_str() == "cc" && !target::LINUX => {
-                cmd.arg(&p);
-            }
             Some(clang) => {
-                let obj = dir.join("compute.o");
+                // To assembly first, for the rewrites in `peephole`.
+                let s_path = dir.join("compute.s");
                 let mut c = Command::new(&clang);
-                c.args(["-O2", "-c", "-Wno-override-module"]);
+                c.args(["-O2", "-S", "-Wno-override-module"]);
                 if !target::LINUX {
                     c.arg("-mmacosx-version-min=11.0");
                 }
-                let ok = c.arg("-o").arg(&obj).arg(&p).status().is_ok_and(|s| s.success());
+                let ok = c.arg("-o").arg(&s_path).arg(&p).status().is_ok_and(|s| s.success());
                 if !ok {
                     fail(format!("compiling the compute functions with {} failed (this is a compiler bug; please report it)", clang.display()));
+                }
+                let text = fs::read_to_string(&s_path).unwrap_or_else(|e| fail(format!("cannot read assembly: {e}")));
+                fs::write(&s_path, peephole::swap_compares(&text))
+                    .unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
+                // Assembled by the same clang: on Linux `cc` is often GCC,
+                // whose assembler doesn't know clang's directives.
+                let obj = dir.join("compute.o");
+                let ok = Command::new(&clang)
+                    .args(["-c", "-o"])
+                    .arg(&obj)
+                    .arg(&s_path)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    fail(format!("assembling the compute functions with {} failed (this is a compiler bug; please report it)", clang.display()));
                 }
                 cmd.arg(&obj);
             }
