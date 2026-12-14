@@ -96,11 +96,28 @@ pub struct Stmt {
 
 #[derive(Clone)]
 pub enum StmtKind {
-    Let { name: String, name_span: Span, mutable: bool, ty: Option<TypeExpr>, value: Expr },
+    Let {
+        name: String,
+        name_span: Span,
+        mutable: bool,
+        ty: Option<TypeExpr>,
+        value: Expr,
+    },
     /// `target` is a place: a variable, optionally followed by `.field` / `[index]` steps.
-    Assign { target: Expr, value: Expr },
-    While { cond: Expr, body: Block },
-    For { var: String, var_span: Span, iter: ForIter, body: Block },
+    Assign {
+        target: Expr,
+        value: Expr,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    For {
+        var: String,
+        var_span: Span,
+        iter: ForIter,
+        body: Block,
+    },
     Break,
     Continue,
     /// `spawn f(args)`: run the call in a new lightweight process.
@@ -148,14 +165,37 @@ pub enum ExprKind {
     /// `a ?? b`: the value inside optional `a`, or `b` if it is none.
     Coalesce(Box<Expr>, Box<Expr>),
     /// A function call or a struct construction.
-    Call { name: String, name_span: Span, args: Vec<Arg> },
+    Call {
+        name: String,
+        name_span: Span,
+        args: Vec<Arg>,
+    },
     /// `recv.name(args)`: a built-in method, a function of the receiver's
     /// module (`conn.write(x)` = `write(conn, x)`), or `module.function(args)`.
-    Method { recv: Box<Expr>, name: String, name_span: Span, args: Vec<Arg> },
-    Field { base: Box<Expr>, name: String, name_span: Span },
-    Index { base: Box<Expr>, index: Box<Expr> },
-    If { cond: Box<Expr>, then: Block, els: Option<Block> },
-    Match { scrut: Box<Expr>, arms: Vec<Arm> },
+    Method {
+        recv: Box<Expr>,
+        name: String,
+        name_span: Span,
+        args: Vec<Arg>,
+    },
+    Field {
+        base: Box<Expr>,
+        name: String,
+        name_span: Span,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    If {
+        cond: Box<Expr>,
+        then: Block,
+        els: Option<Block>,
+    },
+    Match {
+        scrut: Box<Expr>,
+        arms: Vec<Arm>,
+    },
 }
 
 #[derive(Clone)]
@@ -243,21 +283,36 @@ pub enum Step<'a> {
     Field { base_id: usize, name: &'a str },
     /// `id` is the id of the indexing expression (its type is the item's);
     /// `base_id` the id of what is indexed (a List or a Map).
-    Index { id: usize, base_id: usize, index: &'a Expr },
+    Index {
+        id: usize,
+        base_id: usize,
+        index: &'a Expr,
+    },
 }
 
 /// Interprets an expression as a place, if it is one.
 pub fn as_place(e: &Expr) -> Option<Place<'_>> {
     match &e.kind {
-        ExprKind::Var(name) => Some(Place { root: name, root_span: e.span, steps: Vec::new() }),
+        ExprKind::Var(name) => Some(Place {
+            root: name,
+            root_span: e.span,
+            steps: Vec::new(),
+        }),
         ExprKind::Field { base, name, .. } => {
             let mut p = as_place(base)?;
-            p.steps.push(Step::Field { base_id: base.id, name });
+            p.steps.push(Step::Field {
+                base_id: base.id,
+                name,
+            });
             Some(p)
         }
         ExprKind::Index { base, index } => {
             let mut p = as_place(base)?;
-            p.steps.push(Step::Index { id: e.id, base_id: base.id, index });
+            p.steps.push(Step::Index {
+                id: e.id,
+                base_id: base.id,
+                index,
+            });
             Some(p)
         }
         _ => None,
@@ -269,7 +324,9 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
     fn block(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
         for s in b {
             match &mut s.kind {
-                StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => expr(value, f),
+                StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => {
+                    expr(value, f)
+                }
                 StmtKind::Return(v) => {
                     if let Some(v) = v {
                         expr(v, f);

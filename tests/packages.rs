@@ -35,7 +35,16 @@ fn repo(root: &Path, name: &str, versions: &[(&str, &[(&str, &str)])]) -> String
     }
     let bare = root.join("repos").join(format!("{name}.git"));
     fs::create_dir_all(bare.parent().unwrap()).unwrap();
-    git(root, &["clone", "-q", "--bare", src.to_str().unwrap(), bare.to_str().unwrap()]);
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            src.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
     format!("file://{}", bare.display())
 }
 
@@ -55,7 +64,11 @@ impl Env {
     }
     fn run(&self, file: &str) -> String {
         let o = self.binx(&["run", file]);
-        assert!(o.status.success(), "binx run {file}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "binx run {file}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
 }
@@ -68,8 +81,23 @@ fn packages_end_to_end() {
         &root,
         "fmtx",
         &[
-            ("v1.0.0", &[("binx.json", r#"{"name": "fmtx"}"#), ("fmtx.bx", "fn money(c: Int) -> String\n  \"old {c}\"\nend\n")]),
-            ("v1.2.0", &[("fmtx.bx", "fn money(c: Int) -> String\n  \"new {c}\"\nend\n")]),
+            (
+                "v1.0.0",
+                &[
+                    ("binx.json", r#"{"name": "fmtx"}"#),
+                    (
+                        "fmtx.bx",
+                        "fn money(c: Int) -> String\n  \"old {c}\"\nend\n",
+                    ),
+                ],
+            ),
+            (
+                "v1.2.0",
+                &[(
+                    "fmtx.bx",
+                    "fn money(c: Int) -> String\n  \"new {c}\"\nend\n",
+                )],
+            ),
         ],
     );
     let money_json = format!(r#"{{"name": "money", "dependencies": {{"fmtx": "{fmtx}@1.0.0"}}}}"#);
@@ -89,9 +117,16 @@ fn packages_end_to_end() {
     );
     let app = root.join("app");
     fs::create_dir_all(&app).unwrap();
-    fs::write(app.join("util.bx"), "fn hello() -> String\n  \"app util\"\nend\n").unwrap();
+    fs::write(
+        app.join("util.bx"),
+        "fn hello() -> String\n  \"app util\"\nend\n",
+    )
+    .unwrap();
     fs::write(app.join("main.bx"), "import money\nimport util\n\nfn main()\n  print(util.hello())\n  print(money.show(21))\nend\n").unwrap();
-    let env = Env { home: root.join("home"), app: app.clone() };
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
 
     assert!(env.binx(&["init"]).status.success());
     let o = env.binx(&["add", &format!("{money}@1.0.0")]);
@@ -99,14 +134,21 @@ fn packages_end_to_end() {
     assert_eq!(env.run("main.bx"), "app util\nold 42\n");
 
     // The app needs fmtx 1.2.0: money gets it too (the highest minimum).
-    assert!(env.binx(&["add", &format!("{fmtx}@1.2.0")]).status.success());
+    assert!(env
+        .binx(&["add", &format!("{fmtx}@1.2.0")])
+        .status
+        .success());
     assert_eq!(env.run("main.bx"), "app util\nnew 42\n");
     let lock = fs::read_to_string(app.join("binx.lock")).unwrap();
     assert!(lock.contains("\"version\": \"v1.2.0\""), "{lock}");
 
     // A tag moved upstream doesn't change the build, even after the cache is gone.
     let src = root.join("src").join("fmtx");
-    fs::write(src.join("fmtx.bx"), "fn money(c: Int) -> String\n  \"moved\"\nend\n").unwrap();
+    fs::write(
+        src.join("fmtx.bx"),
+        "fn money(c: Int) -> String\n  \"moved\"\nend\n",
+    )
+    .unwrap();
     git(&src, &["commit", "-qam", "moved"]);
     git(&src, &["tag", "-f", "v1.2.0"]);
     let bare = fmtx.trim_start_matches("file://").to_string();
@@ -115,7 +157,10 @@ fn packages_end_to_end() {
     assert_eq!(env.run("main.bx"), "app util\nnew 42\n");
 
     // Changed files in the cache stop the build.
-    let cached = walk(&root.join("home").join("packages")).into_iter().find(|p| p.ends_with("fmtx.bx")).unwrap();
+    let cached = walk(&root.join("home").join("packages"))
+        .into_iter()
+        .find(|p| p.ends_with("fmtx.bx"))
+        .unwrap();
     fs::write(&cached, "fn money(c: Int) -> String\n  \"tampered\"\nend\n").unwrap();
     let o = env.binx(&["run", "main.bx"]);
     assert!(!o.status.success());
@@ -126,7 +171,9 @@ fn packages_end_to_end() {
     assert!(env.binx(&["remove", "money"]).status.success());
     let o = env.binx(&["run", "main.bx"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("module `money` not found"));
-    assert!(!fs::read_to_string(app.join("binx.lock")).unwrap().contains("money"));
+    assert!(!fs::read_to_string(app.join("binx.lock"))
+        .unwrap()
+        .contains("money"));
 
     let _ = fs::remove_dir_all(&root);
 }

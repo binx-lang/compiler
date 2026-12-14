@@ -129,7 +129,10 @@ pub fn generate(
     emit_str("Lmsg_overflow", "integer overflow");
     emit_str("Lmsg_divzero", "division by zero");
     emit_str("Lmsg_bounds", "list index out of bounds");
-    emit_str("Lmsg_decoverflow", "Decimal overflow: the result needs more than 38 digits");
+    emit_str(
+        "Lmsg_decoverflow",
+        "Decimal overflow: the result needs more than 38 digits",
+    );
     // JSON descriptors may add strings (field keys), so they go first.
     let json_data = std::mem::take(&mut g.json_data);
     for (i, s) in g.strings.iter().enumerate() {
@@ -180,7 +183,11 @@ pub fn generate(
     );
     let _ = writeln!(data, ".p2align 3\n{}", g.frame_data);
     // Read by the runtime: `--no-preempt` (no time slices).
-    let _ = writeln!(data, ".p2align 3\n.globl _bx_opt_no_preempt\n_bx_opt_no_preempt:\n    .quad {}", no_preempt as u8);
+    let _ = writeln!(
+        data,
+        ".p2align 3\n.globl _bx_opt_no_preempt\n_bx_opt_no_preempt:\n    .quad {}",
+        no_preempt as u8
+    );
     text + "\n" + &data
 }
 
@@ -868,7 +875,11 @@ impl<'a> Gen<'a> {
         p.steps.len() == 1
             && self.unique.contains(&root)
             && p.steps.iter().all(|st| match st {
-                Step::Index { base_id, .. } if matches!(self.chk.types[*base_id], Type::Map(..)) => false,
+                Step::Index { base_id, .. }
+                    if matches!(self.chk.types[*base_id], Type::Map(..)) =>
+                {
+                    false
+                }
                 Step::Index { index, .. } => self.call_free(index),
                 Step::Field { .. } => true,
             })
@@ -1368,10 +1379,20 @@ impl<'a> Gen<'a> {
         }
         let invert = |c: &str| -> Option<&'static str> {
             Some(match c {
-                "eq" => "ne", "ne" => "eq", "hs" | "cs" => "lo", "lo" | "cc" => "hs",
-                "hi" => "ls", "ls" => "hi", "ge" => "lt", "lt" => "ge",
-                "gt" => "le", "le" => "gt", "mi" => "pl", "pl" => "mi",
-                "vs" => "vc", "vc" => "vs",
+                "eq" => "ne",
+                "ne" => "eq",
+                "hs" | "cs" => "lo",
+                "lo" | "cc" => "hs",
+                "hi" => "ls",
+                "ls" => "hi",
+                "ge" => "lt",
+                "lt" => "ge",
+                "gt" => "le",
+                "le" => "gt",
+                "mi" => "pl",
+                "pl" => "mi",
+                "vs" => "vc",
+                "vc" => "vs",
                 _ => return None,
             })
         };
@@ -1638,7 +1659,9 @@ impl<'a> Gen<'a> {
                             && !assigns(body, var) =>
                     {
                         match &recv.kind {
-                            ExprKind::Var(xs) if !assigns(body, xs) && !pushes(self.chk, body, xs) => {
+                            ExprKind::Var(xs)
+                                if !assigns(body, xs) && !pushes(self.chk, body, xs) =>
+                            {
                                 Some(self.lookup(xs))
                             }
                             _ => None,
@@ -1827,7 +1850,9 @@ impl<'a> Gen<'a> {
                     self.emit(format!("add x0, x0, #{}", 16 + 8 * fi));
                     byte = false;
                 }
-                Step::Index { base_id, index, .. } if matches!(self.chk.types[*base_id], Type::Map(..)) => {
+                Step::Index { base_id, index, .. }
+                    if matches!(self.chk.types[*base_id], Type::Map(..)) =>
+                {
                     // x0 = the (unshared) Map: the cell of the key, added if missing.
                     let kind = map_kind(&self.chk.types[*base_id]);
                     self.push();
@@ -2348,7 +2373,9 @@ impl<'a> Gen<'a> {
                 self.expr(inner, true);
                 match op {
                     // Flip the sign bit: exact for every Float, NaN included.
-                    UnOp::Neg if *self.ty(e) == Type::Float => self.emit("eor x0, x0, #0x8000000000000000"),
+                    UnOp::Neg if *self.ty(e) == Type::Float => {
+                        self.emit("eor x0, x0, #0x8000000000000000")
+                    }
                     UnOp::Neg if *self.ty(e) == Type::Decimal => self.call("bx_dec_neg_take"),
                     UnOp::Neg if !self.checks => self.emit("neg x0, x0"),
                     UnOp::Neg => {
@@ -2366,7 +2393,9 @@ impl<'a> Gen<'a> {
                     && matches!(&l.kind, ExprKind::Index { base, .. } if matches!(self.ty(base), Type::Map(..))) =>
             {
                 // `m[k] ?? 0`: the value itself, or the default; no box.
-                let ExprKind::Index { base, index } = &l.kind else { unreachable!() };
+                let ExprKind::Index { base, index } = &l.kind else {
+                    unreachable!()
+                };
                 let mo = self.base(base);
                 self.push_owned(mo);
                 let ko = self.key_base(index);
@@ -2510,7 +2539,9 @@ impl<'a> Gen<'a> {
                 }
                 Callee::MapHas => self.call_fn("_bx_map_has", true, &[recv, &args[0].value], &[]),
                 Callee::MapKeys | Callee::MapValues => {
-                    let Type::Map(kt, vt) = self.ty(recv).clone() else { unreachable!() };
+                    let Type::Map(kt, vt) = self.ty(recv).clone() else {
+                        unreachable!()
+                    };
                     let (sym, item) = match self.callee(e) {
                         Callee::MapKeys => ("_bx_map_keys", kt),
                         _ => ("_bx_map_values", vt),
@@ -2535,7 +2566,10 @@ impl<'a> Gen<'a> {
                     self.call("bx_map_remove");
                     self.drop_base(ko);
                 }
-                Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) | Callee::DecMethod(i) => {
+                Callee::StrMethod(i)
+                | Callee::IntMethod(i)
+                | Callee::FloatMethod(i)
+                | Callee::DecMethod(i) => {
                     let sym = builtin_table(self.ty(recv))[i].sym;
                     let mut all: Vec<&Expr> = vec![recv];
                     all.extend(args.iter().map(|a| &a.value));
@@ -2620,7 +2654,9 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Index { base, index } if matches!(self.ty(base), Type::Map(..)) => {
                 // m[k]: an optional, none when the key isn't there.
-                let Type::Map(_, vt) = self.ty(base).clone() else { unreachable!() };
+                let Type::Map(_, vt) = self.ty(base).clone() else {
+                    unreachable!()
+                };
                 let mo = self.base(base);
                 self.push_owned(mo);
                 let ko = self.key_base(index);
@@ -3770,16 +3806,22 @@ pub(crate) fn pushed_once(chk: &Checked, body: &Block) -> Vec<(String, u8)> {
     };
     fn count(e: &Expr, chk: &Checked, name: &str, n: &std::cell::Cell<usize>) {
         if let ExprKind::Method { recv, .. } = &e.kind {
-            if matches!(chk.callees[e.id], Some(Callee::Push)) && matches!(&recv.kind, ExprKind::Var(v) if v == name) {
+            if matches!(chk.callees[e.id], Some(Callee::Push))
+                && matches!(&recv.kind, ExprKind::Var(v) if v == name)
+            {
                 n.set(n.get() + 1);
             }
         }
-        each_child(e, &mut |x| count(x, chk, name, n), &mut |b| for_each_expr(b, &mut |x| count(x, chk, name, n)));
+        each_child(e, &mut |x| count(x, chk, name, n), &mut |b| {
+            for_each_expr(b, &mut |x| count(x, chk, name, n))
+        });
     }
     let mut out: Vec<(String, u8)> = Vec::new();
     for s in body {
         let StmtKind::Expr(e) = &s.kind else { continue };
-        let Some((name, kind)) = push_on(e) else { continue };
+        let Some((name, kind)) = push_on(e) else {
+            continue;
+        };
         if out.iter().any(|(n, _)| *n == name) || declares(body, &name) {
             continue;
         }

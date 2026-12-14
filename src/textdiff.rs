@@ -21,7 +21,8 @@ fn ops(a: &[&str], b: &[&str]) -> Vec<Op> {
         pre += 1;
     }
     let mut suf = 0;
-    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] {
+    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf]
+    {
         suf += 1;
     }
     let (am, bm) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
@@ -37,8 +38,11 @@ fn ops(a: &[&str], b: &[&str]) -> Vec<Op> {
         let at = |i: usize, j: usize| i * (m + 1) + j;
         for i in (0..n).rev() {
             for j in (0..m).rev() {
-                lcs[at(i, j)] =
-                    if am[i] == bm[j] { lcs[at(i + 1, j + 1)] + 1 } else { lcs[at(i + 1, j)].max(lcs[at(i, j + 1)]) };
+                lcs[at(i, j)] = if am[i] == bm[j] {
+                    lcs[at(i + 1, j + 1)] + 1
+                } else {
+                    lcs[at(i + 1, j)].max(lcs[at(i, j + 1)])
+                };
             }
         }
         let (mut i, mut j) = (0, 0);
@@ -75,13 +79,21 @@ pub fn render(path: &str, old: &str, new: &str, color: bool) -> String {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
     let ops = ops(&a, &b);
-    let changed: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| !matches!(o, Op::Same(..))).map(|(i, _)| i).collect();
+    let changed: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| !matches!(o, Op::Same(..)))
+        .map(|(i, _)| i)
+        .collect();
     let mut s = String::new();
     let _ = writeln!(s, "{bold}--- {path}{reset}");
     let _ = writeln!(s, "{bold}+++ {path} (after){reset}");
     if changed.is_empty() {
         // Only the final newline or line endings differ.
-        let _ = writeln!(s, "{cyan}@@ end of file @@{reset}\n {green}+ newline at the end of the file{reset}");
+        let _ = writeln!(
+            s,
+            "{cyan}@@ end of file @@{reset}\n {green}+ newline at the end of the file{reset}"
+        );
         return s;
     }
     // Group changes that are close together into hunks.

@@ -22,7 +22,13 @@ pub struct Loaded {
 /// is one file.
 pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
     let mut sm = SourceMap::default();
-    let mut prog = Program { types: Vec::new(), funcs: Vec::new(), imports: HashMap::new(), import_spans: HashMap::new(), aliases: HashMap::new() };
+    let mut prog = Program {
+        types: Vec::new(),
+        funcs: Vec::new(),
+        imports: HashMap::new(),
+        import_spans: HashMap::new(),
+        aliases: HashMap::new(),
+    };
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];
     let mut next_id = 0;
@@ -43,7 +49,9 @@ pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
             spans.push((imp.clone(), span));
             if seen.insert(imp.clone()) {
                 match STD.iter().find(|(n, _)| *n == imp) {
-                    Some((_, s)) => queue.push((imp.clone(), format!("<std>/{imp}.bx"), s.to_string(), true)),
+                    Some((_, s)) => {
+                        queue.push((imp.clone(), format!("<std>/{imp}.bx"), s.to_string(), true))
+                    }
                     None => {
                         let d = Diag::new(format!("module `{imp}` not found"), span).help(format!(
                             "standard modules: {}; a playground program is a single file",
@@ -67,8 +75,15 @@ pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
     if let Err(d) = check::literals(&mut prog, &checked, &sm) {
         return Err((sm, d));
     }
-    let mut unused: Vec<Unused> =
-        std::mem::take(&mut checked.unused).into_iter().filter(|u| !STD.iter().any(|(n, _)| *n == u.module)).collect();
+    let mut unused: Vec<Unused> = std::mem::take(&mut checked.unused)
+        .into_iter()
+        .filter(|u| !STD.iter().any(|(n, _)| *n == u.module))
+        .collect();
     unused.sort_by_key(|u| u.diag.span.start);
-    Ok(Loaded { sm, prog, checked, unused })
+    Ok(Loaded {
+        sm,
+        prog,
+        checked,
+        unused,
+    })
 }

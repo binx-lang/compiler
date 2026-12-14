@@ -27,7 +27,8 @@ fn examples_produce_expected_output() {
         // (no LLVM), which must not change anything. One that must not
         // panic also runs with --unchecked and with --no-preempt (unless it
         // relies on the checks or on preemption), with the same output.
-        let mut modes: Vec<(&str, Option<&str>)> = vec![("", None), (" (BINX_LLVM=0)", Some("BINX_LLVM"))];
+        let mut modes: Vec<(&str, Option<&str>)> =
+            vec![("", None), (" (BINX_LLVM=0)", Some("BINX_LLVM"))];
         if !should_panic && !src.contains("# test-checked-only") {
             modes.push((" (--unchecked)", None));
         }
@@ -132,20 +133,42 @@ fn interpreter_matches_native() {
         let src = fs::read_to_string(&path).unwrap();
         // The playground runs one file: examples importing their own modules are skipped.
         let local_import = src.lines().any(|l| {
-            l.strip_prefix("import ").is_some_and(|m| !["net", "time", "json", "http", "math"].contains(&m.trim()))
+            l.strip_prefix("import ")
+                .is_some_and(|m| !["net", "time", "json", "http", "math"].contains(&m.trim()))
         });
         if local_import {
             continue;
         }
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
-        let out = Command::new(binx).arg("interp").arg(&path).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "interpreter output of {}", path.display());
-        let panic_msg = src.lines().find_map(|l| l.strip_prefix("# test-panic: ")).map(str::trim);
+        let out = Command::new(binx)
+            .arg("interp")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected,
+            "interpreter output of {}",
+            path.display()
+        );
+        let panic_msg = src
+            .lines()
+            .find_map(|l| l.strip_prefix("# test-panic: "))
+            .map(str::trim);
         let should_panic = path.file_stem().unwrap() == "overflow" || panic_msg.is_some();
-        assert_eq!(out.status.code(), Some(if should_panic { 101 } else { 0 }), "interpreter exit code of {}", path.display());
+        assert_eq!(
+            out.status.code(),
+            Some(if should_panic { 101 } else { 0 }),
+            "interpreter exit code of {}",
+            path.display()
+        );
         if let Some(m) = panic_msg {
             let err = String::from_utf8_lossy(&out.stderr);
-            assert!(err.contains(m), "{} should stop with `{m}` in the interpreter, got: {err}", path.display());
+            assert!(
+                err.contains(m),
+                "{} should stop with `{m}` in the interpreter, got: {err}",
+                path.display()
+            );
         }
         checked += 1;
     }
@@ -177,15 +200,35 @@ fn unused_code_is_an_error_and_fixable() {
     let dir = std::env::temp_dir().join(format!("binx-unused-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("app.bx");
-    std::fs::write(&file, "import json\n\nfn main()\n  let a = 1\n  let b = a + 1\n  print(\"hi\")\nend\n").unwrap();
-    let run = |args: &[&str]| std::process::Command::new(binx).args(args).arg(&file).output().unwrap();
+    std::fs::write(
+        &file,
+        "import json\n\nfn main()\n  let a = 1\n  let b = a + 1\n  print(\"hi\")\nend\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(binx)
+            .args(args)
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
     let out = run(&["check"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("module `json` is imported but never used"), "{err}");
+    assert!(
+        err.contains("module `json` is imported but never used"),
+        "{err}"
+    );
     assert!(err.contains("`b` is declared but never used"), "{err}");
     let out = run(&["check", "--fix", "--yes"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn main()\n  print(\"hi\")\nend\n");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "fn main()\n  print(\"hi\")\nend\n"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

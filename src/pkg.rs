@@ -55,7 +55,12 @@ impl Ver {
     fn parse(s: &str) -> Option<Ver> {
         let t = s.strip_prefix('v').unwrap_or(s);
         let parts: Vec<&str> = t.split('.').collect();
-        if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        if parts.is_empty()
+            || parts.len() > 3
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+        {
             return None;
         }
         let n = |i: usize| parts.get(i).map_or(Some(0), |p| p.parse().ok());
@@ -101,18 +106,29 @@ fn parse_spec(s: &str, base: &Path) -> Result<Spec, String> {
     let s = s.trim();
     if s.starts_with('.') || s.starts_with('/') || s.starts_with('~') {
         let p = base.join(s);
-        let p = p.canonicalize().map_err(|_| format!("folder `{s}` not found (from {})", base.display()))?;
-        return Ok(Spec { src: Source::Path(p), req: None });
+        let p = p
+            .canonicalize()
+            .map_err(|_| format!("folder `{s}` not found (from {})", base.display()))?;
+        return Ok(Spec {
+            src: Source::Path(p),
+            req: None,
+        });
     }
     if s.starts_with("git@") || s.contains(' ') {
-        return Err(format!("`{s}`: write a repository as host/path, like github.com/acme/money"));
+        return Err(format!(
+            "`{s}`: write a repository as host/path, like github.com/acme/money"
+        ));
     }
     // The version is after the last `@` of the part after the host.
     let (loc, ver) = match s.rfind('@') {
         Some(i) if i > s.find('/').unwrap_or(0) => (&s[..i], Some(&s[i + 1..])),
         _ => (s, None),
     };
-    let url = if loc.contains("://") { loc.to_string() } else { format!("https://{loc}") };
+    let url = if loc.contains("://") {
+        loc.to_string()
+    } else {
+        format!("https://{loc}")
+    };
     let key = loc
         .split_once("://")
         .map_or(loc, |(_, rest)| rest)
@@ -120,14 +136,19 @@ fn parse_spec(s: &str, base: &Path) -> Result<Spec, String> {
         .trim_end_matches(".git")
         .to_string();
     if key.is_empty() || !key.contains('/') && !loc.starts_with("file://") {
-        return Err(format!("`{s}` isn't a repository: write it as host/path, like github.com/acme/money"));
+        return Err(format!(
+            "`{s}` isn't a repository: write it as host/path, like github.com/acme/money"
+        ));
     }
     let req = match ver {
         None => None,
         Some("") => return Err(format!("`{s}`: nothing after `@`")),
         Some(v) => Some(Ver::parse(v).map_or_else(|| Req::Exact(v.to_string()), Req::Min)),
     };
-    Ok(Spec { src: Source::Git { key, url }, req })
+    Ok(Spec {
+        src: Source::Git { key, url },
+        req,
+    })
 }
 
 fn spec_text(src: &Source, req: &Req, base: &Path) -> String {
@@ -156,7 +177,8 @@ fn relative(p: &Path, base: &Path) -> String {
 
 fn is_ident(s: &str) -> bool {
     let mut b = s.bytes();
-    matches!(b.next(), Some(b'a'..=b'z')) && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    matches!(b.next(), Some(b'a'..=b'z'))
+        && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
 // ---------------------------------------------------------------- manifest and lock
@@ -170,7 +192,8 @@ struct Manifest {
 
 fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let path = dir.join(MANIFEST);
-    let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let json = jsonv::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let name = json.get("name").and_then(J::str).unwrap_or("").to_string();
     if !is_ident(&name) {
@@ -189,15 +212,26 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
                     return Err(format!("{}: dependency `{k}` must be a string like \"github.com/acme/money@1.2.0\"", path.display()));
                 };
                 if !is_ident(k) {
-                    return Err(format!("{}: `{k}` can't be imported: use a lowercase name like \"money\"", path.display()));
+                    return Err(format!(
+                        "{}: `{k}` can't be imported: use a lowercase name like \"money\"",
+                        path.display()
+                    ));
                 }
                 if STD.iter().any(|(n, _)| n == k) {
-                    return Err(format!("{}: `{k}` is a standard module; import this package under another name", path.display()));
+                    return Err(format!(
+                        "{}: `{k}` is a standard module; import this package under another name",
+                        path.display()
+                    ));
                 }
                 deps.push((k.clone(), s.to_string()));
             }
         }
-        Some(_) => return Err(format!("{}: \"dependencies\" must be an object", path.display())),
+        Some(_) => {
+            return Err(format!(
+                "{}: \"dependencies\" must be an object",
+                path.display()
+            ))
+        }
     }
     Ok(Manifest { name, deps, json })
 }
@@ -211,16 +245,30 @@ struct Locked {
 
 fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
     let path = dir.join(LOCK);
-    let Ok(text) = fs::read_to_string(&path) else { return Ok(BTreeMap::new()) };
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(BTreeMap::new());
+    };
     let json = jsonv::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out = BTreeMap::new();
     for (k, v) in json.get("packages").and_then(J::obj).unwrap_or(&[]) {
         let field = |f: &str| v.get(f).and_then(J::str).map(str::to_string);
         match (field("version"), field("commit"), field("sha256")) {
             (Some(version), Some(commit), Some(sha256)) => {
-                out.insert(k.clone(), Locked { version, commit, sha256 });
+                out.insert(
+                    k.clone(),
+                    Locked {
+                        version,
+                        commit,
+                        sha256,
+                    },
+                );
             }
-            _ => return Err(format!("{}: entry `{k}` is incomplete; delete the file and build again", path.display())),
+            _ => {
+                return Err(format!(
+                    "{}: entry `{k}` is incomplete; delete the file and build again",
+                    path.display()
+                ))
+            }
         }
     }
     Ok(out)
@@ -241,7 +289,10 @@ fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String>
         })
         .collect();
     let json = J::Obj(vec![
-        ("comment".into(), J::Str("Written by binx: the exact version of every package. Commit it.".into())),
+        (
+            "comment".into(),
+            J::Str("Written by binx: the exact version of every package. Commit it.".into()),
+        ),
         ("packages".into(), J::Obj(pkgs)),
     ]);
     let path = dir.join(LOCK);
@@ -265,25 +316,36 @@ fn git(args: &[&str]) -> Result<String, String> {
         .map_err(|e| format!("cannot run git ({e}); packages need git installed"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("git {}: {}", args.first().unwrap_or(&""), err.trim()));
+        return Err(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            err.trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Version tags of a repository: (version, tag, commit), oldest first.
 fn tags(url: &str) -> Result<Vec<(Ver, String, String)>, String> {
-    let text = git(&["ls-remote", "--tags", url]).map_err(|e| format!("cannot reach {url}: {e}"))?;
+    let text =
+        git(&["ls-remote", "--tags", url]).map_err(|e| format!("cannot reach {url}: {e}"))?;
     let mut by_tag: BTreeMap<String, String> = BTreeMap::new();
     for line in text.lines() {
-        let Some((sha, r)) = line.split_once('\t') else { continue };
-        let Some(tag) = r.strip_prefix("refs/tags/") else { continue };
+        let Some((sha, r)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(tag) = r.strip_prefix("refs/tags/") else {
+            continue;
+        };
         match tag.strip_suffix("^{}") {
             // An annotated tag: this line has the commit it points to.
             Some(t) => {
                 by_tag.insert(t.to_string(), sha.to_string());
             }
             None => {
-                by_tag.entry(tag.to_string()).or_insert_with(|| sha.to_string());
+                by_tag
+                    .entry(tag.to_string())
+                    .or_insert_with(|| sha.to_string());
             }
         }
     }
@@ -342,31 +404,51 @@ fn fetch(key: &str, url: &str, commit: &str) -> Result<PathBuf, String> {
     let safe: Vec<String> = key
         .split('/')
         .filter(|c| !c.is_empty())
-        .map(|c| if c == "." || c == ".." { "_".to_string() } else { c.replace(':', "_") })
+        .map(|c| {
+            if c == "." || c == ".." {
+                "_".to_string()
+            } else {
+                c.replace(':', "_")
+            }
+        })
         .collect();
     if safe.is_empty() || commit.is_empty() || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("{key}: invalid package or commit `{commit}`"));
     }
-    let dir = home().join("packages").join(format!("{}@{commit}", safe.join("/")));
+    let dir = home()
+        .join("packages")
+        .join(format!("{}@{commit}", safe.join("/")));
     if dir.join(".binx-complete").exists() {
         return Ok(dir);
     }
-    eprintln!("binx: downloading {key} ({})", &commit[..commit.len().min(12)]);
-    let tmp = home().join("tmp").join(format!("{}-{}", std::process::id(), commit));
+    eprintln!(
+        "binx: downloading {key} ({})",
+        &commit[..commit.len().min(12)]
+    );
+    let tmp = home()
+        .join("tmp")
+        .join(format!("{}-{}", std::process::id(), commit));
     let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(tmp.parent().expect("has parent")).map_err(|e| format!("cannot create {}: {e}", home().display()))?;
+    fs::create_dir_all(tmp.parent().expect("has parent"))
+        .map_err(|e| format!("cannot create {}: {e}", home().display()))?;
     let t = tmp.to_string_lossy().into_owned();
-    git(&["clone", "--quiet", "--no-checkout", url, &t]).map_err(|e| format!("cannot download {url}: {e}"))?;
-    git(&["-C", &t, "checkout", "--quiet", "--detach", commit]).map_err(|e| format!("{url} has no commit {commit}: {e}"))?;
+    git(&["clone", "--quiet", "--no-checkout", url, &t])
+        .map_err(|e| format!("cannot download {url}: {e}"))?;
+    git(&["-C", &t, "checkout", "--quiet", "--detach", commit])
+        .map_err(|e| format!("{url} has no commit {commit}: {e}"))?;
     let head = git(&["-C", &t, "rev-parse", "HEAD"])?;
     if head.trim() != commit {
-        return Err(format!("{url}: expected commit {commit}, got {}", head.trim()));
+        return Err(format!(
+            "{url}: expected commit {commit}, got {}",
+            head.trim()
+        ));
     }
     let _ = fs::remove_dir_all(tmp.join(".git"));
     fs::write(tmp.join(".binx-complete"), commit).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir.parent().expect("has parent")).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&dir);
-    fs::rename(&tmp, &dir).map_err(|e| format!("cannot move the download into {}: {e}", dir.display()))?;
+    fs::rename(&tmp, &dir)
+        .map_err(|e| format!("cannot move the download into {}: {e}", dir.display()))?;
     Ok(dir)
 }
 
@@ -404,7 +486,12 @@ fn merge(key: &str, a: &Req, b: &Req) -> Result<Req, String> {
 }
 
 /// Chooses a version of a git package for `req`, using `lock` if it fits.
-fn choose(key: &str, url: &str, req: &Req, lock: Option<&Locked>) -> Result<(String, String), String> {
+fn choose(
+    key: &str,
+    url: &str,
+    req: &Req,
+    lock: Option<&Locked>,
+) -> Result<(String, String), String> {
     if let Some(l) = lock {
         let fits = match req {
             Req::Min(m) => Ver::parse(&l.version).is_some_and(|v| v.0 == m.0 && v >= *m),
@@ -427,7 +514,11 @@ fn choose(key: &str, url: &str, req: &Req, lock: Option<&Locked>) -> Result<(Str
                         "{key} has no version {} or newer with major version {} (it has: {})",
                         m.show(),
                         m.0,
-                        if have.is_empty() { "no version tags".into() } else { have.join(", ") }
+                        if have.is_empty() {
+                            "no version tags".into()
+                        } else {
+                            have.join(", ")
+                        }
                     )
                 })
         }
@@ -439,7 +530,11 @@ fn choose(key: &str, url: &str, req: &Req, lock: Option<&Locked>) -> Result<(Str
 /// missing and rewrites binx.lock if the choice changed.
 fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen>), String> {
     let manifest = read_manifest(root)?;
-    let lock = if mode == Mode::Locked { read_lock(root)? } else { BTreeMap::new() };
+    let lock = if mode == Mode::Locked {
+        read_lock(root)?
+    } else {
+        BTreeMap::new()
+    };
     let mut chosen: BTreeMap<String, Chosen> = BTreeMap::new();
     // Repeat until the choice is stable: each round collects the
     // requirements of the project and of the packages chosen so far.
@@ -469,13 +564,21 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
         }
         for c in chosen.values() {
             for (_, s) in &c.manifest.deps {
-                add(parse_spec(s, &c.dir)?, &format!("package {}", c.manifest.name))?;
+                add(
+                    parse_spec(s, &c.dir)?,
+                    &format!("package {}", c.manifest.name),
+                )?;
             }
         }
         let mut next: BTreeMap<String, Chosen> = BTreeMap::new();
         for (key, (src, req)) in &reqs {
             let c = match src {
-                Source::Path(p) => Chosen { src: src.clone(), dir: p.clone(), manifest: read_manifest(p)?, lock: None },
+                Source::Path(p) => Chosen {
+                    src: src.clone(),
+                    dir: p.clone(),
+                    manifest: read_manifest(p)?,
+                    lock: None,
+                },
                 Source::Git { url, .. } => {
                     let req = req.as_ref().expect("checked above");
                     // What the last round chose, else binx.lock, if it still fits.
@@ -494,14 +597,28 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                             ));
                         }
                     }
-                    let manifest = read_manifest(&dir).map_err(|e| format!("package {key}: {e}"))?;
-                    Chosen { src: src.clone(), dir, manifest, lock: Some(Locked { version, commit, sha256: sum }) }
+                    let manifest =
+                        read_manifest(&dir).map_err(|e| format!("package {key}: {e}"))?;
+                    Chosen {
+                        src: src.clone(),
+                        dir,
+                        manifest,
+                        lock: Some(Locked {
+                            version,
+                            commit,
+                            sha256: sum,
+                        }),
+                    }
                 }
             };
             next.insert(key.clone(), c);
         }
         let same = next.len() == chosen.len()
-            && next.iter().all(|(k, c)| chosen.get(k).is_some_and(|o| o.lock == c.lock && o.dir == c.dir));
+            && next.iter().all(|(k, c)| {
+                chosen
+                    .get(k)
+                    .is_some_and(|o| o.lock == c.lock && o.dir == c.dir)
+            });
         chosen = next;
         if same {
             // Two different packages may not share a name: it is their module name.
@@ -509,14 +626,20 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
             for (k, c) in &chosen {
                 let n = c.manifest.name.as_str();
                 if STD.iter().any(|(s, _)| *s == n) {
-                    return Err(format!("package {k} is named `{n}`, like a standard module"));
+                    return Err(format!(
+                        "package {k} is named `{n}`, like a standard module"
+                    ));
                 }
                 if let Some(other) = names.insert(n, k) {
-                    return Err(format!("two packages are both named `{n}`: {other} and {k}"));
+                    return Err(format!(
+                        "two packages are both named `{n}`: {other} and {k}"
+                    ));
                 }
             }
-            let new_lock: BTreeMap<String, Locked> =
-                chosen.iter().filter_map(|(k, c)| c.lock.clone().map(|l| (k.clone(), l))).collect();
+            let new_lock: BTreeMap<String, Locked> = chosen
+                .iter()
+                .filter_map(|(k, c)| c.lock.clone().map(|l| (k.clone(), l)))
+                .collect();
             if new_lock != read_lock(root).unwrap_or_default() {
                 write_lock(root, &new_lock)?;
             }
@@ -529,8 +652,14 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
 /// The project that `file` belongs to: the nearest folder above it with a
 /// binx.json. None if there is none (a program without packages).
 pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
-    let start = file.canonicalize().map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let Some(root) = start.ancestors().skip(1).find(|d| d.join(MANIFEST).is_file()) else {
+    let start = file
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let Some(root) = start
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join(MANIFEST).is_file())
+    else {
         return Ok(None);
     };
     let (manifest, chosen) = resolve(root, Mode::Locked)?;
@@ -547,9 +676,17 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         }
         let entry = c.dir.join(format!("{}.bx", c.manifest.name));
         if !entry.is_file() {
-            return Err(format!("package {} has no {}.bx", c.src.key(), c.manifest.name));
+            return Err(format!(
+                "package {} has no {}.bx",
+                c.src.key(),
+                c.manifest.name
+            ));
         }
-        pkgs.push(Pkg { name: c.manifest.name.clone(), dir: c.dir.clone(), deps });
+        pkgs.push(Pkg {
+            name: c.manifest.name.clone(),
+            dir: c.dir.clone(),
+            deps,
+        });
     }
     let mut deps = HashMap::new();
     for (alias, s) in &manifest.deps {
@@ -565,7 +702,9 @@ fn project_root() -> Result<PathBuf, String> {
     cwd.ancestors()
         .find(|d| d.join(MANIFEST).is_file())
         .map(Path::to_path_buf)
-        .ok_or_else(|| format!("no {MANIFEST} here or in a folder above; create one with `binx init`"))
+        .ok_or_else(|| {
+            format!("no {MANIFEST} here or in a folder above; create one with `binx init`")
+        })
 }
 
 fn write_manifest(root: &Path, m: &Manifest) -> Result<(), String> {
@@ -597,15 +736,30 @@ pub fn init(args: &[String]) -> Result<(), String> {
     let name = match args.first() {
         Some(n) => n.clone(),
         None => {
-            let base = cwd.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let n: String = base.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-            if n.starts_with(|c: char| c.is_ascii_lowercase()) { n } else { format!("app_{n}") }
+            let base = cwd
+                .file_name()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let n: String = base
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            if n.starts_with(|c: char| c.is_ascii_lowercase()) {
+                n
+            } else {
+                format!("app_{n}")
+            }
         }
     };
     if !is_ident(&name) {
-        return Err(format!("`{name}` can't be a package name: use lowercase letters, digits and _"));
+        return Err(format!(
+            "`{name}` can't be a package name: use lowercase letters, digits and _"
+        ));
     }
-    let json = J::Obj(vec![("name".into(), J::Str(name.clone())), ("dependencies".into(), J::Obj(Vec::new()))]);
+    let json = J::Obj(vec![
+        ("name".into(), J::Str(name.clone())),
+        ("dependencies".into(), J::Obj(Vec::new())),
+    ]);
     fs::write(cwd.join(MANIFEST), json.pretty()).map_err(|e| e.to_string())?;
     println!("created {MANIFEST} for `{name}`");
     Ok(())
@@ -624,7 +778,9 @@ pub fn add(args: &[String]) -> Result<(), String> {
             _ => return Err(format!("unexpected `{a}`")),
         }
     }
-    let text = spec_text_in.ok_or("usage: binx add <repository>[@version] [--as name]   e.g. binx add github.com/acme/money")?;
+    let text = spec_text_in.ok_or(
+        "usage: binx add <repository>[@version] [--as name]   e.g. binx add github.com/acme/money",
+    )?;
     let spec = parse_spec(&text, &std::env::current_dir().map_err(|e| e.to_string())?)?;
     // Without a version: the newest one.
     let req = match (&spec.src, spec.req) {
@@ -646,7 +802,9 @@ pub fn add(args: &[String]) -> Result<(), String> {
         Source::Path(p) => read_manifest(p)?.name,
         Source::Git { key, url } => {
             let (_, commit) = choose(key, url, req.as_ref().expect("set above"), None)?;
-            read_manifest(&fetch(key, url, &commit)?).map_err(|e| format!("package {key}: {e}"))?.name
+            read_manifest(&fetch(key, url, &commit)?)
+                .map_err(|e| format!("package {key}: {e}"))?
+                .name
         }
     };
     let alias = alias.unwrap_or(name.clone());
@@ -666,7 +824,11 @@ pub fn add(args: &[String]) -> Result<(), String> {
     write_manifest(&root, &m)?;
     match resolve(&root, Mode::Locked) {
         Ok(_) => {
-            let how = if alias == name { String::new() } else { format!(" as `{alias}`") };
+            let how = if alias == name {
+                String::new()
+            } else {
+                format!(" as `{alias}`")
+            };
             println!("added {shown}{how}: use it with `import {alias}`");
             Ok(())
         }
@@ -685,7 +847,10 @@ pub fn remove(args: &[String]) -> Result<(), String> {
     let alias = args.first().ok_or("usage: binx remove <name>")?;
     let mut m = read_manifest(&root)?;
     let removed = match &mut m.json {
-        J::Obj(kv) => kv.iter_mut().find(|(k, _)| k == "dependencies").is_some_and(|(_, d)| d.remove(alias)),
+        J::Obj(kv) => kv
+            .iter_mut()
+            .find(|(k, _)| k == "dependencies")
+            .is_some_and(|(_, d)| d.remove(alias)),
         _ => false,
     };
     if !removed {
@@ -715,7 +880,11 @@ pub fn update(args: &[String]) -> Result<(), String> {
         }
         let spec = parse_spec(&text, &root)?;
         if let (Source::Git { url, .. }, Some(Req::Min(min))) = (&spec.src, &spec.req) {
-            if let Some((v, _, _)) = tags(url)?.into_iter().filter(|(v, _, _)| v.0 == min.0).last() {
+            if let Some((v, _, _)) = tags(url)?
+                .into_iter()
+                .filter(|(v, _, _)| v.0 == min.0)
+                .last()
+            {
                 if v > *min {
                     set_dep(&mut m, &alias, &spec_text(&spec.src, &Req::Min(v), &root));
                 }
@@ -723,7 +892,11 @@ pub fn update(args: &[String]) -> Result<(), String> {
         }
     }
     write_manifest(&root, &m)?;
-    let mode = if only.is_some() { Mode::Locked } else { Mode::Fresh };
+    let mode = if only.is_some() {
+        Mode::Locked
+    } else {
+        Mode::Fresh
+    };
     resolve(&root, mode)?;
     let new_lock = read_lock(&root)?;
     let mut changed = 0;
@@ -754,7 +927,13 @@ mod tests {
     fn specs_and_versions() {
         let base = Path::new("/");
         let s = parse_spec("github.com/acme/money@1.2", base).unwrap();
-        assert_eq!(s.src, Source::Git { key: "github.com/acme/money".into(), url: "https://github.com/acme/money".into() });
+        assert_eq!(
+            s.src,
+            Source::Git {
+                key: "github.com/acme/money".into(),
+                url: "https://github.com/acme/money".into()
+            }
+        );
         assert_eq!(s.req, Some(Req::Min(Ver(1, 2, 0))));
         let s = parse_spec("https://gitlab.com/a/b.git@main", base).unwrap();
         assert_eq!(s.src.key(), "gitlab.com/a/b");
@@ -765,6 +944,9 @@ mod tests {
         assert_eq!(Ver::parse("main"), None);
         assert!(Ver(1, 10, 0) > Ver(1, 9, 9));
         assert!(merge("x", &Req::Min(Ver(1, 0, 0)), &Req::Min(Ver(2, 0, 0))).is_err());
-        assert_eq!(merge("x", &Req::Min(Ver(1, 2, 0)), &Req::Min(Ver(1, 4, 1))).unwrap(), Req::Min(Ver(1, 4, 1)));
+        assert_eq!(
+            merge("x", &Req::Min(Ver(1, 2, 0)), &Req::Min(Ver(1, 4, 1))).unwrap(),
+            Req::Min(Ver(1, 4, 1))
+        );
     }
 }

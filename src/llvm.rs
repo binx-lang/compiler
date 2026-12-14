@@ -231,7 +231,9 @@ impl Scan<'_> {
 
     fn stmt(&mut self, s: &Stmt) -> bool {
         match &s.kind {
-            StmtKind::Let { name, value, ty, .. } => {
+            StmtKind::Let {
+                name, value, ty, ..
+            } => {
                 let declared = ty.as_ref().and_then(K::of_te).or_else(|| self.kind(value));
                 let v = match declared {
                     Some(K::Int | K::Bool | K::Float) => {
@@ -270,7 +272,9 @@ impl Scan<'_> {
                 self.loop_depth -= 1;
                 ok
             }
-            StmtKind::For { var, iter, body, .. } => {
+            StmtKind::For {
+                var, iter, body, ..
+            } => {
                 let ok = match iter {
                     ForIter::Range(a, b) => self.expr(a) && self.expr(b),
                     // Reading a list the loop doesn't change.
@@ -286,7 +290,8 @@ impl Scan<'_> {
                 if !ok {
                     return false;
                 }
-                self.scopes.push(HashMap::from([(var.clone(), Var::Scalar)]));
+                self.scopes
+                    .push(HashMap::from([(var.clone(), Var::Scalar)]));
                 self.loop_depth += 1;
                 let ok = self.block(body);
                 self.loop_depth -= 1;
@@ -301,7 +306,9 @@ impl Scan<'_> {
             },
             StmtKind::Expr(e) => match &e.kind {
                 // `xs.push(v)` on a list this function owns.
-                ExprKind::Method { recv, args, .. } if matches!(self.chk.callees[e.id], Some(Callee::Push)) => {
+                ExprKind::Method { recv, args, .. }
+                    if matches!(self.chk.callees[e.id], Some(Callee::Push)) =>
+                {
                     self.local_list(recv).is_some()
                         && args.len() == 1
                         && self.scalar(&args[0].value)
@@ -316,21 +323,34 @@ impl Scan<'_> {
         if self.chk.wrap[e.id] || self.chk.json[e.id].is_some() || self.chk.fnrefs[e.id].is_some() {
             return false;
         }
-        if !matches!(self.chk.types[e.id], Type::Int | Type::Bool | Type::Float | Type::Unit | Type::Never) {
+        if !matches!(
+            self.chk.types[e.id],
+            Type::Int | Type::Bool | Type::Float | Type::Unit | Type::Never
+        ) {
             return false;
         }
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) => true,
             ExprKind::Var(n) => self.var(n) == Some(Var::Scalar),
             ExprKind::Unary(_, x) => self.scalar(x) && self.expr(x),
-            ExprKind::Binary(_, l, r) => self.scalar(l) && self.scalar(r) && self.expr(l) && self.expr(r),
-            ExprKind::Index { base, index } => self.list_var(base) && self.scalar(index) && self.expr(index),
-            ExprKind::Method { recv, args, .. } if matches!(self.chk.callees[e.id], Some(Callee::Len)) => {
+            ExprKind::Binary(_, l, r) => {
+                self.scalar(l) && self.scalar(r) && self.expr(l) && self.expr(r)
+            }
+            ExprKind::Index { base, index } => {
+                self.list_var(base) && self.scalar(index) && self.expr(index)
+            }
+            ExprKind::Method { recv, args, .. }
+                if matches!(self.chk.callees[e.id], Some(Callee::Len)) =>
+            {
                 args.is_empty() && self.list_var(recv)
             }
             // Number methods LLVM has as instructions: `n.to_float()`, `x.sqrt()`, ...
             ExprKind::Method { recv, args, .. } if float_op(self.chk, e).is_some() => {
-                self.scalar(recv) && self.expr(recv) && args.iter().all(|a| self.scalar(&a.value) && self.expr(&a.value))
+                self.scalar(recv)
+                    && self.expr(recv)
+                    && args
+                        .iter()
+                        .all(|a| self.scalar(&a.value) && self.expr(&a.value))
             }
             ExprKind::Call { args, .. } => self.call(e, None, args, false),
             ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args, false),
@@ -341,7 +361,10 @@ impl Scan<'_> {
                 self.scalar(scrut)
                     && self.expr(scrut)
                     && arms.iter().all(|a| {
-                        matches!(a.pat, Pattern::Int(_) | Pattern::Bool(_) | Pattern::Wildcard) && self.block(&a.body)
+                        matches!(
+                            a.pat,
+                            Pattern::Int(_) | Pattern::Bool(_) | Pattern::Wildcard
+                        ) && self.block(&a.body)
                     })
             }
             _ => false,
@@ -355,9 +378,18 @@ impl Scan<'_> {
             // The math module's C functions: plain calls into the C library.
             return !list_result
                 && math_extern(sym).is_some()
-                && args.iter().all(|a| a.name.is_none() && self.scalar(&a.value) && self.expr(&a.value));
+                && args
+                    .iter()
+                    .all(|a| a.name.is_none() && self.scalar(&a.value) && self.expr(&a.value));
         }
-        let Some(Callee::Func { sym, ext: false, ufcs }) = &self.chk.callees[e.id] else { return false };
+        let Some(Callee::Func {
+            sym,
+            ext: false,
+            ufcs,
+        }) = &self.chk.callees[e.id]
+        else {
+            return false;
+        };
         if list_result != self.list_fns.contains(sym) {
             return false;
         }
@@ -368,7 +400,8 @@ impl Scan<'_> {
             }
         }
         self.calls.push(sym.clone());
-        args.iter().all(|a| a.name.is_none() && arg_ok(self, &a.value))
+        args.iter()
+            .all(|a| a.name.is_none() && arg_ok(self, &a.value))
     }
 }
 
@@ -377,13 +410,18 @@ fn mutates(body: &Block, name: &str) -> bool {
     fn in_expr(e: &Expr, name: &str) -> bool {
         match &e.kind {
             ExprKind::Method { recv, args, .. } => {
-                matches!(&recv.kind, ExprKind::Var(n) if n == name) || in_expr(recv, name)
+                matches!(&recv.kind, ExprKind::Var(n) if n == name)
+                    || in_expr(recv, name)
                     || args.iter().any(|a| in_expr(&a.value, name))
             }
             ExprKind::If { then, els, cond } => {
-                in_expr(cond, name) || mutates(then, name) || els.as_ref().is_some_and(|b| mutates(b, name))
+                in_expr(cond, name)
+                    || mutates(then, name)
+                    || els.as_ref().is_some_and(|b| mutates(b, name))
             }
-            ExprKind::Match { scrut, arms } => in_expr(scrut, name) || arms.iter().any(|a| mutates(&a.body, name)),
+            ExprKind::Match { scrut, arms } => {
+                in_expr(scrut, name) || arms.iter().any(|a| mutates(&a.body, name))
+            }
             _ => false,
         }
     }
@@ -405,7 +443,11 @@ fn signature(f: &Func) -> Option<(Vec<K>, Option<K>)> {
     if f.is_extern || (f.module.is_empty() && f.name == "main") {
         return None;
     }
-    let params = f.params.iter().map(|p| K::of_te(&p.ty)).collect::<Option<Vec<_>>>()?;
+    let params = f
+        .params
+        .iter()
+        .map(|p| K::of_te(&p.ty))
+        .collect::<Option<Vec<_>>>()?;
     let ret = match &f.ret {
         None => None,
         Some(t) => Some(K::of_te(t)?),
@@ -417,9 +459,23 @@ fn scan<'a>(f: &Func, chk: &'a Checked, list_fns: &'a HashSet<String>) -> Option
     let (params, ret) = signature(f)?;
     let mut top = HashMap::new();
     for (p, k) in f.params.iter().zip(&params) {
-        top.insert(p.name.clone(), if matches!(k, K::List(_)) { Var::ParamList } else { Var::Scalar });
+        top.insert(
+            p.name.clone(),
+            if matches!(k, K::List(_)) {
+                Var::ParamList
+            } else {
+                Var::Scalar
+            },
+        );
     }
-    let mut s = Scan { chk, calls: Vec::new(), scopes: vec![top], loop_depth: 0, ret, list_fns };
+    let mut s = Scan {
+        chk,
+        calls: Vec::new(),
+        scopes: vec![top],
+        loop_depth: 0,
+        ret,
+        list_fns,
+    };
     s.block(&f.body).then_some(s.calls)
 }
 
@@ -429,7 +485,12 @@ fn scan<'a>(f: &Func, chk: &'a Checked, list_fns: &'a HashSet<String>) -> Option
 /// loops (like fib) stays on BinX's own back end. Its overflow checks stop
 /// LLVM from turning the recursion into a loop, and the own back end's
 /// leaner calls are then about 10% faster.
-pub fn compute_functions(prog: &Program, chk: &Checked, unchecked: bool, std_modules: &[&str]) -> HashSet<String> {
+pub fn compute_functions(
+    prog: &Program,
+    chk: &Checked,
+    unchecked: bool,
+    std_modules: &[&str],
+) -> HashSet<String> {
     let list_fns: HashSet<String> = prog
         .funcs
         .iter()
@@ -460,7 +521,9 @@ pub fn compute_functions(prog: &Program, chk: &Checked, unchecked: bool, std_mod
 fn has_loop(b: &Block) -> bool {
     fn expr(e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::If { then, els, .. } => has_loop(then) || els.as_ref().is_some_and(|b| has_loop(b)),
+            ExprKind::If { then, els, .. } => {
+                has_loop(then) || els.as_ref().is_some_and(|b| has_loop(b))
+            }
             ExprKind::Match { arms, .. } => arms.iter().any(|a| has_loop(&a.body)),
             _ => false,
         }
@@ -476,8 +539,11 @@ fn has_loop(b: &Block) -> bool {
 /// Drops functions that call something LLVM doesn't compile, until stable.
 fn drop_unresolved(cand: &mut HashMap<String, Vec<String>>) {
     loop {
-        let bad: Vec<String> =
-            cand.iter().filter(|(_, calls)| calls.iter().any(|c| !cand.contains_key(c))).map(|(k, _)| k.clone()).collect();
+        let bad: Vec<String> = cand
+            .iter()
+            .filter(|(_, calls)| calls.iter().any(|c| !cand.contains_key(c)))
+            .map(|(k, _)| k.clone())
+            .collect();
         if bad.is_empty() {
             break;
         }
@@ -491,7 +557,11 @@ fn drop_unresolved(cand: &mut HashMap<String, Vec<String>>) {
 fn recursive(prog: &Program, chk: &Checked, set: &HashSet<String>) -> HashSet<String> {
     let list_fns: HashSet<String> = set
         .iter()
-        .filter(|s| prog.funcs.iter().any(|f| &func_sym(f) == *s && matches!(signature(f), Some((_, Some(K::List(_)))))))
+        .filter(|s| {
+            prog.funcs
+                .iter()
+                .any(|f| &func_sym(f) == *s && matches!(signature(f), Some((_, Some(K::List(_))))))
+        })
         .cloned()
         .collect();
     let mut graph: HashMap<String, Vec<String>> = HashMap::new();
@@ -547,20 +617,36 @@ fn constant_params(prog: &Program, chk: &Checked, lists: bool) -> HashMap<(Strin
         }
     }
     type Seen = HashMap<(String, usize), Option<i64>>;
-    fn walk(e: &Expr, chk: &Checked, lets: &Lets, st: &std::cell::RefCell<(Seen, HashSet<String>)>) {
+    fn walk(
+        e: &Expr,
+        chk: &Checked,
+        lets: &Lets,
+        st: &std::cell::RefCell<(Seen, HashSet<String>)>,
+    ) {
         {
             let (seen, opaque) = &mut *st.borrow_mut();
             if let Some(sym) = &chk.fnrefs[e.id] {
                 opaque.insert(sym.clone());
             }
             match (&e.kind, &chk.callees[e.id]) {
-                (ExprKind::Call { args, .. }, Some(Callee::Func { sym, ext: false, .. })) => {
+                (
+                    ExprKind::Call { args, .. },
+                    Some(Callee::Func {
+                        sym, ext: false, ..
+                    }),
+                ) => {
                     if args.iter().any(|a| a.name.is_some()) {
                         opaque.insert(sym.clone());
                     }
                     for (i, a) in args.iter().enumerate() {
                         let v = literal(&a.value, lets);
-                        seen.entry((sym.clone(), i)).and_modify(|old| if *old != v { *old = None }).or_insert(v);
+                        seen.entry((sym.clone(), i))
+                            .and_modify(|old| {
+                                if *old != v {
+                                    *old = None
+                                }
+                            })
+                            .or_insert(v);
                     }
                 }
                 (ExprKind::Method { .. }, Some(Callee::Func { sym, .. })) => {
@@ -582,9 +668,11 @@ fn constant_params(prog: &Program, chk: &Checked, lists: bool) -> HashMap<(Strin
     // Whole numbers are kept as they are; list lengths L as -1 - L, so the
     // two can't be confused. `lists` picks which kind is returned.
     let is_len = |sym: &str, i: usize| {
-        prog.funcs.iter().find(|f| func_sym(f) == sym).and_then(|f| f.params.get(i)).is_some_and(|p| {
-            matches!(p.ty, crate::ast::TypeExpr::List(..))
-        })
+        prog.funcs
+            .iter()
+            .find(|f| func_sym(f) == sym)
+            .and_then(|f| f.params.get(i))
+            .is_some_and(|p| matches!(p.ty, crate::ast::TypeExpr::List(..)))
     };
     seen.into_iter()
         .filter_map(|((sym, i), v)| Some(((sym, i), v?)))
@@ -644,7 +732,12 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
     fn block(b: &Block, chk: &Checked, st: &St) {
         for s in b {
             match &s.kind {
-                StmtKind::Let { name, value, mutable, .. } => {
+                StmtKind::Let {
+                    name,
+                    value,
+                    mutable,
+                    ..
+                } => {
                     expr(value, chk, st);
                     let mut sc = st.borrow_mut();
                     sc.changed.insert(name.clone());
@@ -661,7 +754,9 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
                     expr(value, chk, st);
                 }
                 StmtKind::While { .. } | StmtKind::For { .. } => st.borrow_mut().loops = true,
-                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => expr(e, chk, st),
+                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+                    expr(e, chk, st)
+                }
                 StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             }
         }
@@ -753,24 +848,42 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
             .cloned()
             .collect();
         let mut ops = Vec::new();
-        let Some(moves) = affine(&index, var, &sc.changed, &lets, &mut ops, 0) else { continue };
+        let Some(moves) = affine(&index, var, &sc.changed, &lets, &mut ops, 0) else {
+            continue;
+        };
         let (base, offset) = match &index.kind {
             ExprKind::Binary(BinOp::Add, l, r) if matches!(r.kind, ExprKind::Int(_)) => {
-                let ExprKind::Int(k) = r.kind else { unreachable!() };
+                let ExprKind::Int(k) = r.kind else {
+                    unreachable!()
+                };
                 ((**l).clone(), k)
             }
             ExprKind::Binary(BinOp::Add, l, r) if matches!(l.kind, ExprKind::Int(_)) => {
-                let ExprKind::Int(k) = l.kind else { unreachable!() };
+                let ExprKind::Int(k) = l.kind else {
+                    unreachable!()
+                };
                 ((**r).clone(), k)
             }
-            ExprKind::Binary(BinOp::Sub, l, r) if matches!(r.kind, ExprKind::Int(k) if k != i64::MIN) => {
-                let ExprKind::Int(k) = r.kind else { unreachable!() };
+            ExprKind::Binary(BinOp::Sub, l, r) if matches!(r.kind, ExprKind::Int(k) if k != i64::MIN) =>
+            {
+                let ExprKind::Int(k) = r.kind else {
+                    unreachable!()
+                };
                 ((**l).clone(), -k)
             }
             _ => (index.clone(), 0),
         };
         let key = format!("{list}[{}]", index_key(&base, &lets, 0));
-        out.push(SafeIndex { list, index, lets, ops, moves, base, offset, key });
+        out.push(SafeIndex {
+            list,
+            index,
+            lets,
+            ops,
+            moves,
+            base,
+            offset,
+            key,
+        });
     }
     out
 }
@@ -790,7 +903,11 @@ fn index_key(e: &Expr, lets: &HashMap<String, Expr>, depth: usize) -> String {
                 BinOp::Sub => "-",
                 _ => "*",
             };
-            format!("({} {o} {})", index_key(l, lets, depth + 1), index_key(r, lets, depth + 1))
+            format!(
+                "({} {o} {})",
+                index_key(l, lets, depth + 1),
+                index_key(r, lets, depth + 1)
+            )
         }
         _ => "?".into(),
     }
@@ -830,7 +947,9 @@ fn scalar_multiplies(chk: &Checked, body: &Block) -> bool {
                 found.set((true, found.get().1));
             }
         }
-        crate::codegen::each_child(e, &mut |x| expr(chk, x, found), &mut |b| block(chk, b, found));
+        crate::codegen::each_child(e, &mut |x| expr(chk, x, found), &mut |b| {
+            block(chk, b, found)
+        });
     }
     fn block(chk: &Checked, b: &Block, found: &std::cell::Cell<(bool, bool)>) {
         for s in b {
@@ -870,7 +989,12 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
     fn block(b: &Block, st: &St) {
         for s in b {
             match &s.kind {
-                StmtKind::Let { name, mutable, value, .. } => {
+                StmtKind::Let {
+                    name,
+                    mutable,
+                    value,
+                    ..
+                } => {
                     bind(st, name);
                     let lit = match &value.kind {
                         ExprKind::Int(v) => Some(*v),
@@ -894,7 +1018,9 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
                     expr(cond, st);
                     block(body, st);
                 }
-                StmtKind::For { var, iter, body, .. } => {
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
                     bind(st, var);
                     match iter {
                         ForIter::Range(a, z) => {
@@ -916,7 +1042,9 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
     }
     block(&f.body, &st);
     let (counts, lits) = st.into_inner();
-    lits.into_iter().filter(|(n, _)| counts.get(n) == Some(&1)).collect()
+    lits.into_iter()
+        .filter(|(n, _)| counts.get(n) == Some(&1))
+        .collect()
 }
 
 /// Range analysis for `/` and `%`: for each variable of a function, the
@@ -929,7 +1057,11 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
 /// doesn't. With checks on, overflow stops the program, so adding or
 /// multiplying values that are never negative keeps them so; with
 /// `--unchecked` the bit counts must prove that nothing can wrap.
-fn value_bits(f: &Func, consts: &HashMap<(String, usize), i64>, checked: bool) -> HashMap<String, u32> {
+fn value_bits(
+    f: &Func,
+    consts: &HashMap<(String, usize), i64>,
+    checked: bool,
+) -> HashMap<String, u32> {
     enum Src {
         Expr(Expr),
         Range(Expr, Expr),
@@ -949,13 +1081,17 @@ fn value_bits(f: &Func, consts: &HashMap<(String, usize), i64>, checked: bool) -
     fn collect(b: &Block, out: &Out) {
         for s in b {
             match &s.kind {
-                StmtKind::Let { name, value, .. } => out.borrow_mut().push((name.clone(), Src::Expr(value.clone()))),
+                StmtKind::Let { name, value, .. } => out
+                    .borrow_mut()
+                    .push((name.clone(), Src::Expr(value.clone()))),
                 StmtKind::Assign { target, value } => {
                     if let ExprKind::Var(n) = &target.kind {
                         out.borrow_mut().push((n.clone(), Src::Expr(value.clone())));
                     }
                 }
-                StmtKind::For { var, iter, body, .. } => {
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
                     let src = match iter {
                         ForIter::Range(a, z) => Src::Range(a.clone(), z.clone()),
                         ForIter::List(_) => Src::Bits(64),
@@ -1034,7 +1170,15 @@ fn value_bits(f: &Func, consts: &HashMap<(String, usize), i64>, checked: bool) -
 
 /// The bits an expression's value can need (see `value_bits`).
 fn expr_bits(e: &Expr, env: &HashMap<String, u32>, checked: bool) -> u32 {
-    let fit = |b: u32| if b <= 63 { b } else if checked { 63 } else { 64 };
+    let fit = |b: u32| {
+        if b <= 63 {
+            b
+        } else if checked {
+            63
+        } else {
+            64
+        }
+    };
     match &e.kind {
         ExprKind::Int(v) => {
             if *v < 0 {
@@ -1072,7 +1216,13 @@ fn expr_bits(e: &Expr, env: &HashMap<String, u32>, checked: bool) -> u32 {
     }
 }
 
-pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<String>, opt: &Options) -> String {
+pub fn generate(
+    prog: &Program,
+    chk: &Checked,
+    sm: &SourceMap,
+    set: &HashSet<String>,
+    opt: &Options,
+) -> String {
     let rec = recursive(prog, chk, set);
     let consts = constant_params(prog, chk, false);
     let list_lens = constant_params(prog, chk, true);
@@ -1310,7 +1460,12 @@ impl Fg<'_> {
     }
 
     fn lookup(&self, name: &str) -> (String, K) {
-        self.scopes.iter().rev().find_map(|s| s.get(name)).cloned().expect("checked variable")
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .cloned()
+            .expect("checked variable")
     }
 
     fn load_var(&mut self, name: &str) -> V {
@@ -1326,7 +1481,11 @@ impl Fg<'_> {
     /// Starts keeping header copies for list variable `var` (an alloca)
     /// holding list `ptr`.
     fn shadow_init(&mut self, var: &str, ptr: &str) {
-        let sh = [self.alloca(K::Int), self.alloca(K::Int), self.alloca(K::List(Item::Int))];
+        let sh = [
+            self.alloca(K::Int),
+            self.alloca(K::Int),
+            self.alloca(K::List(Item::Int)),
+        ];
         self.shadows.insert(var.to_string(), sh);
         self.shadow_reload(var, ptr);
     }
@@ -1352,7 +1511,10 @@ impl Fg<'_> {
         let l = self.label("trap");
         let m = self.globals.cstr(msg);
         let loc = self.globals.cstr(&self.sm.location(at));
-        let _ = writeln!(self.traps, "{l}:\n  call void @bx_compute_panic(ptr {m}, ptr {loc})\n  unreachable");
+        let _ = writeln!(
+            self.traps,
+            "{l}:\n  call void @bx_compute_panic(ptr {m}, ptr {loc})\n  unreachable"
+        );
         l
     }
 
@@ -1386,7 +1548,11 @@ impl Fg<'_> {
         self.ret = ret;
         self.bits = value_bits(f, self.consts, self.checks);
         self.scopes.push(HashMap::new());
-        let sig: Vec<String> = params.iter().enumerate().map(|(i, k)| format!("{} %p{i}", k.abi())).collect();
+        let sig: Vec<String> = params
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("{} %p{i}", k.abi()))
+            .collect();
         if recursive {
             self.yield_check();
         }
@@ -1425,7 +1591,12 @@ impl Fg<'_> {
         }
         let mut out = String::new();
         let ret_ty = ret.map_or("i64", K::abi);
-        let _ = writeln!(out, "define {ret_ty} @{}({}) #0 {{", llvm_name(&func_sym(f)), sig.join(", "));
+        let _ = writeln!(
+            out,
+            "define {ret_ty} @{}({}) #0 {{",
+            llvm_name(&func_sym(f)),
+            sig.join(", ")
+        );
         out.push_str("entry:\n");
         out.push_str(&self.allocas);
         out.push_str("  br label %body\nbody:\n");
@@ -1507,15 +1678,23 @@ impl Fg<'_> {
         match (&e.kind, self.kind(e)) {
             (ExprKind::Var(n), Some(K::List(_))) => self.load_var(n),
             // `[]` has no item type of its own: it is the function's result.
-            (ExprKind::List(items), k) => self.list_literal(items, k.or(self.ret).expect("list type")),
+            (ExprKind::List(items), k) => {
+                self.list_literal(items, k.or(self.ret).expect("list type"))
+            }
             _ => self.expr(e),
         }
     }
 
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
-            StmtKind::Let { name, value, ty, .. } => {
-                let k = ty.as_ref().and_then(K::of_te).or_else(|| self.kind(value)).expect("checked by Scan");
+            StmtKind::Let {
+                name, value, ty, ..
+            } => {
+                let k = ty
+                    .as_ref()
+                    .and_then(K::of_te)
+                    .or_else(|| self.kind(value))
+                    .expect("checked by Scan");
                 let v = match (&value.kind, k) {
                     (ExprKind::List(items), K::List(_)) => self.list_literal(items, k),
                     (_, K::List(_)) => {
@@ -1542,7 +1721,9 @@ impl Fg<'_> {
                     self.store_var(&a, k, &v);
                 }
                 ExprKind::Index { base, index } => {
-                    let ExprKind::Var(list) = &base.kind else { unreachable!("checked by Scan") };
+                    let ExprKind::Var(list) = &base.kind else {
+                        unreachable!("checked by Scan")
+                    };
                     let l = self.load_var(list);
                     let i = self.expr(index);
                     let v = self.expr(value);
@@ -1554,7 +1735,9 @@ impl Fg<'_> {
                 _ => unreachable!("checked by Scan"),
             },
             StmtKind::While { cond, body } => self.while_loop(cond, body),
-            StmtKind::For { var, iter, body, .. } => match iter {
+            StmtKind::For {
+                var, iter, body, ..
+            } => match iter {
                 ForIter::Range(a, b) => {
                     let start = self.expr(a);
                     let end = self.expr(b);
@@ -1564,7 +1747,10 @@ impl Fg<'_> {
                             let lv = self.load_var(&list);
                             let n = self.tmp();
                             self.ins(format!("{n} = sub i64 {}, {}", end.0, start.0));
-                            self.ins(format!("call void @bx_list_reserve(ptr {}, i64 {n}, i64 {kind})", lv.0));
+                            self.ins(format!(
+                                "call void @bx_list_reserve(ptr {}, i64 {n}, i64 {kind})",
+                                lv.0
+                            ));
                             if let Some(v) = self.loaded.get(&lv.0).cloned() {
                                 self.shadow_reload(&v, &lv.0);
                             }
@@ -1573,7 +1759,9 @@ impl Fg<'_> {
                     }
                 }
                 ForIter::List(l) => {
-                    let ExprKind::Var(n) = &l.kind else { unreachable!("checked by Scan") };
+                    let ExprKind::Var(n) = &l.kind else {
+                        unreachable!("checked by Scan")
+                    };
                     let lv = self.load_var(n);
                     let len = self.list_len(&lv);
                     self.for_loop(var, "0", &len, Some(lv), body);
@@ -1595,8 +1783,12 @@ impl Fg<'_> {
                 }
             }
             StmtKind::Expr(e) => match &e.kind {
-                ExprKind::Method { recv, args, .. } if matches!(self.chk.callees[e.id], Some(Callee::Push)) => {
-                    let ExprKind::Var(n) = &recv.kind else { unreachable!("checked by Scan") };
+                ExprKind::Method { recv, args, .. }
+                    if matches!(self.chk.callees[e.id], Some(Callee::Push)) =>
+                {
+                    let ExprKind::Var(n) = &recv.kind else {
+                        unreachable!("checked by Scan")
+                    };
                     let l = self.load_var(n);
                     let v = self.expr(&args[0].value);
                     if !self.terminated {
@@ -1639,7 +1831,10 @@ impl Fg<'_> {
 
     fn raw_header(&mut self, l: &V, off: u8, ty: &str) -> String {
         let (p, t) = (self.tmp(), self.tmp());
-        self.ins(format!("{p} = getelementptr inbounds i8, ptr {}, i64 {off}", l.0));
+        self.ins(format!(
+            "{p} = getelementptr inbounds i8, ptr {}, i64 {off}",
+            l.0
+        ));
         self.ins(format!("{t} = load {ty}, ptr {p}, !tbaa !3"));
         t
     }
@@ -1659,7 +1854,9 @@ impl Fg<'_> {
         let items = self.header(l, 32, "ptr");
         let p = self.tmp();
         let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
-        self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"));
+        self.ins(format!(
+            "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"
+        ));
         p
     }
 
@@ -1702,14 +1899,23 @@ impl Fg<'_> {
         }
         let kind = if k == K::List(Item::Bool) { 2 } else { 0 };
         let l = self.tmp();
-        self.ins(format!("{l} = call ptr @bx_cref_list(i64 {kind}, i64 {})", vals.len()));
+        self.ins(format!(
+            "{l} = call ptr @bx_cref_list(i64 {kind}, i64 {})",
+            vals.len()
+        ));
         let lv = V(l, Some(k));
         if !vals.is_empty() {
             let items_p = self.header(&lv, 32, "ptr");
             for (i, v) in vals.iter().enumerate() {
                 let p = self.tmp();
-                let ty = if k == K::List(Item::Bool) { "i8" } else { "i64" };
-                self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items_p}, i64 {i}"));
+                let ty = if k == K::List(Item::Bool) {
+                    "i8"
+                } else {
+                    "i64"
+                };
+                self.ins(format!(
+                    "{p} = getelementptr inbounds {ty}, ptr {items_p}, i64 {i}"
+                ));
                 self.store_item(&lv, &p, v);
             }
         }
@@ -1723,17 +1929,26 @@ impl Fg<'_> {
         let cap = self.header(l, 24, "i64");
         let room = self.tmp();
         self.ins(format!("{room} = icmp slt i64 {len}, {cap}"));
-        let (fast, slow, done) = (self.label("pfast"), self.label("pslow"), self.label("pdone"));
+        let (fast, slow, done) = (
+            self.label("pfast"),
+            self.label("pslow"),
+            self.label("pdone"),
+        );
         self.term(format!("br i1 {room}, label %{fast}, label %{slow}"));
         self.start(&fast);
         let items = self.header(l, 32, "ptr");
         let p = self.tmp();
         let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
-        self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items}, i64 {len}"));
+        self.ins(format!(
+            "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {len}"
+        ));
         self.store_item(l, &p, v);
         let (n1, lp) = (self.tmp(), self.tmp());
         self.ins(format!("{n1} = add nsw i64 {len}, 1"));
-        self.ins(format!("{lp} = getelementptr inbounds i8, ptr {}, i64 16", l.0));
+        self.ins(format!(
+            "{lp} = getelementptr inbounds i8, ptr {}, i64 16",
+            l.0
+        ));
         self.ins(format!("store i64 {n1}, ptr {lp}, !tbaa !3"));
         let var = self.loaded.get(&l.0).cloned();
         if let Some(var) = &var {
@@ -1748,7 +1963,10 @@ impl Fg<'_> {
         };
         let kind = if Self::is_bool_list(l) { 2 } else { 0 };
         let r = self.tmp();
-        self.ins(format!("{r} = call i64 @bx_list_push(ptr {}, i64 {x}, i64 {kind})", l.0));
+        self.ins(format!(
+            "{r} = call i64 @bx_list_push(ptr {}, i64 {x}, i64 {kind})",
+            l.0
+        ));
         if let Some(var) = &var {
             // The list grew: new capacity and items pointer.
             self.shadow_reload(var, &l.0);
@@ -1806,7 +2024,9 @@ impl Fg<'_> {
             let items = self.header(l, 32, "ptr");
             let p = self.tmp();
             let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
-            self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"));
+            self.ins(format!(
+                "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"
+            ));
             p
         } else {
             self.item_ptr(l, i, index.span.start)
@@ -1823,7 +2043,11 @@ impl Fg<'_> {
     /// can prove it; BinX knows a list can't change length behind the
     /// loop's back.
     fn range_loop(&mut self, var: &str, start: &str, end: &str, body: &Block) {
-        let cands = if self.checks { safe_indexes(self.chk, var, body) } else { Vec::new() };
+        let cands = if self.checks {
+            safe_indexes(self.chk, var, body)
+        } else {
+            Vec::new()
+        };
         if cands.is_empty() {
             self.for_loop(var, start, end, None, body);
             return;
@@ -1891,7 +2115,13 @@ impl Fg<'_> {
 
     /// Evaluates an index (see `affine` in `safe_indexes`) as it is on the
     /// pass where `var` is `at`, without trapping: (value, "no overflow").
-    fn quiet_at(&mut self, e: &Expr, var: &str, at: &str, lets: &HashMap<String, Expr>) -> (String, String) {
+    fn quiet_at(
+        &mut self,
+        e: &Expr,
+        var: &str,
+        at: &str,
+        lets: &HashMap<String, Expr>,
+    ) -> (String, String) {
         match &e.kind {
             ExprKind::Var(n) if n == var => (at.to_string(), "true".into()),
             ExprKind::Var(n) if lets.contains_key(n) => self.quiet_at(&lets[n], var, at, lets),
@@ -1934,8 +2164,17 @@ impl Fg<'_> {
     }
 
     fn quiet_op(&mut self, intr: &str, a: &str, b: &str, aok: &str, bok: &str) -> (String, String) {
-        let (r, v, o, no, both, ok) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
-        self.ins(format!("{r} = call {{ i64, i1 }} @llvm.{intr}.with.overflow.i64(i64 {a}, i64 {b})"));
+        let (r, v, o, no, both, ok) = (
+            self.tmp(),
+            self.tmp(),
+            self.tmp(),
+            self.tmp(),
+            self.tmp(),
+            self.tmp(),
+        );
+        self.ins(format!(
+            "{r} = call {{ i64, i1 }} @llvm.{intr}.with.overflow.i64(i64 {a}, i64 {b})"
+        ));
         self.ins(format!("{v} = extractvalue {{ i64, i1 }} {r}, 0"));
         self.ins(format!("{o} = extractvalue {{ i64, i1 }} {r}, 1"));
         self.ins(format!("{no} = xor i1 {o}, true"));
@@ -1977,7 +2216,9 @@ impl Fg<'_> {
             self.start(&setup);
             let (rem, step, e2) = (self.tmp(), self.tmp(), self.tmp());
             self.ins(format!("{rem} = sub i64 {end}, {iv}"));
-            self.ins(format!("{step} = call i64 @llvm.umin.i64(i64 {rem}, i64 {CHUNK})"));
+            self.ins(format!(
+                "{step} = call i64 @llvm.umin.i64(i64 {rem}, i64 {CHUNK})"
+            ));
             self.ins(format!("{e2} = add nsw i64 {iv}, {step}"));
             self.ins(format!("store i64 {e2}, ptr {ce}"));
             Some((outer, after, ce))
@@ -2007,14 +2248,17 @@ impl Fg<'_> {
                 let items = self.header(l, 32, "ptr");
                 let p = self.tmp();
                 let ty = if *k == K::Bool { "i8" } else { "i64" };
-                self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items}, i64 {iv}"));
+                self.ins(format!(
+                    "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {iv}"
+                ));
                 let v = self.load_item(l, &p);
                 self.store_var(a, *k, &v);
                 (a.clone(), *k)
             }
             _ => (i.clone(), K::Int),
         };
-        self.scopes.push(HashMap::from([(var.to_string(), binding)]));
+        self.scopes
+            .push(HashMap::from([(var.to_string(), binding)]));
         self.loops.push((latch.clone(), exit.clone()));
         self.block(body, false);
         self.loops.pop();
@@ -2076,11 +2320,16 @@ impl Fg<'_> {
                     self.ins(format!("{t} = fneg double {}", v.0));
                     return V(t, Some(K::Float));
                 }
-                V(self.arith("sub", "ssub", "0", &v.0, e.span.start), Some(K::Int))
+                V(
+                    self.arith("sub", "ssub", "0", &v.0, e.span.start),
+                    Some(K::Int),
+                )
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e),
             ExprKind::Index { base, index } => {
-                let ExprKind::Var(n) = &base.kind else { unreachable!("checked by Scan") };
+                let ExprKind::Var(n) = &base.kind else {
+                    unreachable!("checked by Scan")
+                };
                 let l = self.load_var(n);
                 let i = self.expr(index);
                 if self.terminated {
@@ -2089,8 +2338,12 @@ impl Fg<'_> {
                 let p = self.index_ptr(&l, &i.0, index);
                 self.load_item(&l, &p)
             }
-            ExprKind::Method { recv, .. } if matches!(self.chk.callees[e.id], Some(Callee::Len)) => {
-                let ExprKind::Var(n) = &recv.kind else { unreachable!("checked by Scan") };
+            ExprKind::Method { recv, .. }
+                if matches!(self.chk.callees[e.id], Some(Callee::Len)) =>
+            {
+                let ExprKind::Var(n) = &recv.kind else {
+                    unreachable!("checked by Scan")
+                };
                 let l = self.load_var(n);
                 V(self.list_len(&l), Some(K::Int))
             }
@@ -2114,7 +2367,10 @@ impl Fg<'_> {
                     }
                     _ => {
                         debug_assert!(intrinsic);
-                        self.ins(format!("{t} = call double @llvm.{op}.f64({})", ops.join(", ")));
+                        self.ins(format!(
+                            "{t} = call double @llvm.{op}.f64({})",
+                            ops.join(", ")
+                        ));
                         V(t, Some(K::Float))
                     }
                 }
@@ -2135,7 +2391,9 @@ impl Fg<'_> {
             return t;
         }
         let r = self.tmp();
-        self.ins(format!("{r} = call {{ i64, i1 }} @llvm.{intr}.with.overflow.i64(i64 {a}, i64 {b})"));
+        self.ins(format!(
+            "{r} = call {{ i64, i1 }} @llvm.{intr}.with.overflow.i64(i64 {a}, i64 {b})"
+        ));
         self.ins(format!("{t} = extractvalue {{ i64, i1 }} {r}, 0"));
         let o = self.tmp();
         self.ins(format!("{o} = extractvalue {{ i64, i1 }} {r}, 1"));
@@ -2207,7 +2465,8 @@ impl Fg<'_> {
             BinOp::Sub => int(self.arith("sub", "ssub", &a, &b, at)),
             BinOp::Mul => int(self.arith("mul", "smul", &a, &b, at)),
             BinOp::Div | BinOp::Rem
-                if expr_bits(l, &self.bits, self.checks) < 64 && expr_bits(r, &self.bits, self.checks) < 64 =>
+                if expr_bits(l, &self.bits, self.checks) < 64
+                    && expr_bits(r, &self.bits, self.checks) < 64 =>
             {
                 int(self.divide_unsigned(op, &a, &b, at))
             }
@@ -2276,12 +2535,20 @@ impl Fg<'_> {
     }
 
     fn call(&mut self, e: &Expr, recv: Option<&Expr>, args: &[Arg]) -> V {
-        let Some(Callee::Func { sym, ufcs, ext }) = &self.chk.callees[e.id] else { unreachable!("checked by Scan") };
+        let Some(Callee::Func { sym, ufcs, ext }) = &self.chk.callees[e.id] else {
+            unreachable!("checked by Scan")
+        };
         if *ext {
             let (_, libm, _) = math_extern(sym).expect("checked by Scan");
-            let vals: Vec<String> = args.iter().map(|a| format!("double {}", self.expr(&a.value).0)).collect();
+            let vals: Vec<String> = args
+                .iter()
+                .map(|a| format!("double {}", self.expr(&a.value).0))
+                .collect();
             let t = self.tmp();
-            self.ins(format!("{t} = call double @{libm}({}) nounwind", vals.join(", ")));
+            self.ins(format!(
+                "{t} = call double @{libm}({}) nounwind",
+                vals.join(", ")
+            ));
             return V(t, Some(K::Float));
         }
         let mut vals = Vec::new();
@@ -2296,7 +2563,11 @@ impl Fg<'_> {
         let ret = self.sigs[sym];
         let t = self.tmp();
         let ty = ret.map_or("i64", K::abi);
-        self.ins(format!("{t} = call {ty} @{}({})", llvm_name(sym), vals.join(", ")));
+        self.ins(format!(
+            "{t} = call {ty} @{}({})",
+            llvm_name(sym),
+            vals.join(", ")
+        ));
         match ret {
             Some(k) => self.from_abi(&t, k),
             None => V::none(),
@@ -2397,17 +2668,25 @@ fn owns_lists(chk: &Checked, b: &Block) -> bool {
             ExprKind::Binary(_, l, r) => expr(chk, l) || expr(chk, r),
             ExprKind::Index { index, .. } => expr(chk, index),
             ExprKind::Call { args, .. } => args.iter().any(|a| expr(chk, &a.value)),
-            ExprKind::Method { recv, args, .. } => expr(chk, recv) || args.iter().any(|a| expr(chk, &a.value)),
-            ExprKind::If { cond, then, els } => {
-                expr(chk, cond) || owns_lists(chk, then) || els.as_ref().is_some_and(|b| owns_lists(chk, b))
+            ExprKind::Method { recv, args, .. } => {
+                expr(chk, recv) || args.iter().any(|a| expr(chk, &a.value))
             }
-            ExprKind::Match { scrut, arms } => expr(chk, scrut) || arms.iter().any(|a| owns_lists(chk, &a.body)),
+            ExprKind::If { cond, then, els } => {
+                expr(chk, cond)
+                    || owns_lists(chk, then)
+                    || els.as_ref().is_some_and(|b| owns_lists(chk, b))
+            }
+            ExprKind::Match { scrut, arms } => {
+                expr(chk, scrut) || arms.iter().any(|a| owns_lists(chk, &a.body))
+            }
             _ => false,
         }
     }
     b.iter().any(|s| match &s.kind {
         StmtKind::Let { value, ty, .. } => {
-            matches!(ty, Some(TypeExpr::List(..))) || matches!(chk.types[value.id], Type::List(_)) || expr(chk, value)
+            matches!(ty, Some(TypeExpr::List(..)))
+                || matches!(chk.types[value.id], Type::List(_))
+                || expr(chk, value)
         }
         StmtKind::Assign { target, value } => expr(chk, target) || expr(chk, value),
         StmtKind::While { cond, body } => expr(chk, cond) || owns_lists(chk, body),

@@ -62,7 +62,9 @@ impl J {
         match self {
             J::Null => out.push_str("null"),
             J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            J::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => out.push_str(&format!("{}", *n as i64)),
+            J::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => {
+                out.push_str(&format!("{}", *n as i64))
+            }
             J::Num(n) => out.push_str(&format!("{n}")),
             J::Str(s) => quote(s, out),
             J::Arr(items) if items.is_empty() => out.push_str("[]"),
@@ -111,7 +113,10 @@ fn quote(s: &str, out: &mut String) {
 
 /// Parses JSON text. Err: a message with the line number.
 pub fn parse(text: &str) -> Result<J, String> {
-    let mut p = P { b: text.as_bytes(), i: 0 };
+    let mut p = P {
+        b: text.as_bytes(),
+        i: 0,
+    };
     p.ws();
     let v = p.value(0)?;
     p.ws();
@@ -128,7 +133,11 @@ struct P<'a> {
 
 impl P<'_> {
     fn err(&self, what: &str) -> String {
-        let line = self.b[..self.i.min(self.b.len())].iter().filter(|&&c| c == b'\n').count() + 1;
+        let line = self.b[..self.i.min(self.b.len())]
+            .iter()
+            .filter(|&&c| c == b'\n')
+            .count()
+            + 1;
         format!("line {line}: {what}")
     }
     fn ws(&mut self) {
@@ -214,11 +223,18 @@ impl P<'_> {
             Some(c) if *c == b'-' || c.is_ascii_digit() => {
                 let start = self.i;
                 self.i += 1;
-                while self.i < self.b.len() && matches!(self.b[self.i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
+                while self.i < self.b.len()
+                    && matches!(
+                        self.b[self.i],
+                        b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
+                    )
+                {
                     self.i += 1;
                 }
                 let t = std::str::from_utf8(&self.b[start..self.i]).expect("ascii");
-                t.parse().map(J::Num).map_err(|_| self.err("invalid number"))
+                t.parse()
+                    .map(J::Num)
+                    .map_err(|_| self.err("invalid number"))
             }
             _ => Err(self.err("expected a value")),
         }
@@ -234,7 +250,10 @@ impl P<'_> {
                     return String::from_utf8(out).map_err(|_| self.err("invalid UTF-8"));
                 }
                 Some(b'\\') => {
-                    let e = *self.b.get(self.i + 1).ok_or_else(|| self.err("unterminated string"))?;
+                    let e = *self
+                        .b
+                        .get(self.i + 1)
+                        .ok_or_else(|| self.err("unterminated string"))?;
                     self.i += 2;
                     match e {
                         b'"' | b'\\' | b'/' => out.push(e),
@@ -244,11 +263,16 @@ impl P<'_> {
                         b'b' => out.push(8),
                         b'f' => out.push(12),
                         b'u' => {
-                            let hex = self.b.get(self.i..self.i + 4).ok_or_else(|| self.err("bad \\u escape"))?;
-                            let n = u32::from_str_radix(std::str::from_utf8(hex).unwrap_or("x"), 16)
-                                .map_err(|_| self.err("bad \\u escape"))?;
+                            let hex = self
+                                .b
+                                .get(self.i..self.i + 4)
+                                .ok_or_else(|| self.err("bad \\u escape"))?;
+                            let n =
+                                u32::from_str_radix(std::str::from_utf8(hex).unwrap_or("x"), 16)
+                                    .map_err(|_| self.err("bad \\u escape"))?;
                             self.i += 4;
-                            let c = char::from_u32(n).ok_or_else(|| self.err("unsupported \\u escape"))?;
+                            let c = char::from_u32(n)
+                                .ok_or_else(|| self.err("unsupported \\u escape"))?;
                             out.extend_from_slice(c.to_string().as_bytes());
                         }
                         _ => return Err(self.err("unknown escape")),

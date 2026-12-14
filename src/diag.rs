@@ -28,7 +28,11 @@ pub struct Diag {
 
 impl Diag {
     pub fn new(msg: impl Into<String>, span: Span) -> Self {
-        Diag { msg: msg.into(), span, help: None }
+        Diag {
+            msg: msg.into(),
+            span,
+            help: None,
+        }
     }
 
     pub fn help(mut self, help: impl Into<String>) -> Self {
@@ -59,7 +63,11 @@ pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
     let (line, col) = line_col(src, start);
     let line_start = src[..start].rfind('\n').map(|p| p + 1).unwrap_or(0);
     let line_text = src[line_start..].lines().next().unwrap_or("");
-    let width = src[start..end].chars().take_while(|c| *c != '\n').count().max(1);
+    let width = src[start..end]
+        .chars()
+        .take_while(|c| *c != '\n')
+        .count()
+        .max(1);
     // Keep tabs so the caret lines up with the source line.
     let pad: String = src[line_start..start]
         .chars()
@@ -72,7 +80,12 @@ pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
     let _ = writeln!(s, "{blue}{:g$}-->{reset} {path}:{line}:{col}", "");
     let _ = writeln!(s, "{blue}{:g$} |{reset}", "");
     let _ = writeln!(s, "{blue}{line} |{reset} {line_text}");
-    let _ = writeln!(s, "{blue}{:g$} |{reset} {pad}{red}{}{reset}", "", "^".repeat(width));
+    let _ = writeln!(
+        s,
+        "{blue}{:g$} |{reset} {pad}{red}{}{reset}",
+        "",
+        "^".repeat(width)
+    );
     if let Some(h) = &d.help {
         let _ = writeln!(s, "{blue}{:g$} ={reset} {bold}help{reset}: {h}", "");
     }
@@ -95,20 +108,31 @@ pub struct SourceMap {
 impl SourceMap {
     /// Adds a file and returns the base offset of its spans.
     pub fn add(&mut self, path: String, text: String) -> usize {
-        let base = self.files.last().map(|f| f.base + f.text.len() + 1).unwrap_or(0);
+        let base = self
+            .files
+            .last()
+            .map(|f| f.base + f.text.len() + 1)
+            .unwrap_or(0);
         self.files.push(SourceFile { path, text, base });
         base
     }
 
     pub fn file_at(&self, offset: usize) -> &SourceFile {
-        self.files.iter().rev().find(|f| f.base <= offset).expect("offset inside the source map")
+        self.files
+            .iter()
+            .rev()
+            .find(|f| f.base <= offset)
+            .expect("offset inside the source map")
     }
 
     /// `file.bx:line` for runtime error messages.
     pub fn location(&self, offset: usize) -> String {
         let f = self.file_at(offset);
         let (line, _) = line_col(&f.text, offset - f.base);
-        let name = std::path::Path::new(&f.path).file_name().and_then(|n| n.to_str()).unwrap_or(&f.path);
+        let name = std::path::Path::new(&f.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&f.path);
         format!("{name}:{line}")
     }
 

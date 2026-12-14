@@ -42,8 +42,11 @@ pub fn format(src: &str) -> Result<String, Diag> {
 }
 
 fn internal() -> Diag {
-    Diag::new("the formatter would have changed what this code means; nothing was changed", Span::new(0, 0))
-        .help("this is a bug in `binx fmt`: please report it with this file")
+    Diag::new(
+        "the formatter would have changed what this code means; nothing was changed",
+        Span::new(0, 0),
+    )
+    .help("this is a bug in `binx fmt`: please report it with this file")
 }
 
 /// Tokens as comparable text: kinds and literal text, without positions.
@@ -62,7 +65,9 @@ fn signature(src: &str, toks: &[Token]) -> Vec<String> {
 }
 
 fn line_starts(src: &str) -> Vec<usize> {
-    std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect()
+    std::iter::once(0)
+        .chain(src.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
 }
 
 fn line_of(starts: &[usize], off: usize) -> usize {
@@ -84,7 +89,10 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
             _ => {
                 let l = line_of(&starts, t.span.start);
                 if line_of(&starts, t.span.end.saturating_sub(1).max(t.span.start)) != l {
-                    return Err(Diag::new("can't format a token that spans several lines", t.span));
+                    return Err(Diag::new(
+                        "can't format a token that spans several lines",
+                        t.span,
+                    ));
                 }
                 if l != last_line {
                     new_stmt[l] = saw_newline;
@@ -107,7 +115,9 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
         let end = starts.get(i + 1).map_or(src.len(), |e| e - 1);
         let text = &src[start..end];
         let code_end = toks.last().map_or(start, |t| t.span.end);
-        let comment = src[code_end..end].find('#').map(|p| (code_end + p, src[code_end + p..end].trim_end()));
+        let comment = src[code_end..end]
+            .find('#')
+            .map(|p| (code_end + p, src[code_end + p..end].trim_end()));
 
         if toks.is_empty() {
             match comment {
@@ -128,7 +138,11 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
         let mut arm_line = false;
         let this_indent = if !new_stmt[i] {
             // A long statement continued on this line.
-            if matches!(first, Tok::RParen | Tok::RBracket | Tok::RBrace) { stmt_level } else { stmt_level + 1 }
+            if matches!(first, Tok::RParen | Tok::RBracket | Tok::RBrace) {
+                stmt_level
+            } else {
+                stmt_level + 1
+            }
         } else {
             if let Some(f) = frames.last_mut() {
                 let inside = level == f.arm || (f.body_open && level == f.arm + 1);
@@ -142,8 +156,9 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
             }
             let ind = match first {
                 Tok::End => {
-                    let closes_match =
-                        frames.last().is_some_and(|f| level == f.arm + i32::from(f.body_open) && !arm_line);
+                    let closes_match = frames
+                        .last()
+                        .is_some_and(|f| level == f.arm + i32::from(f.body_open) && !arm_line);
                     if closes_match {
                         let f = frames.pop().unwrap();
                         level = f.arm - 1;
@@ -164,13 +179,21 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
         for (k, t) in toks.iter().enumerate() {
             let prev = k.checked_sub(1).map(|p| &toks[p].tok);
             match &t.tok {
-                Tok::Fn if !extern_line && matches!(toks.get(k + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => level += 1,
+                Tok::Fn
+                    if !extern_line
+                        && matches!(toks.get(k + 1).map(|t| &t.tok), Some(Tok::Ident(_))) =>
+                {
+                    level += 1
+                }
                 Tok::Type if k == 0 => level += 1,
                 Tok::If if !matches!(prev, Some(Tok::Else)) => level += 1,
                 Tok::While | Tok::For => level += 1,
                 Tok::Match => {
                     level += 1;
-                    frames.push(Frame { arm: level, body_open: false });
+                    frames.push(Frame {
+                        arm: level,
+                        body_open: false,
+                    });
                 }
                 Tok::End if k > 0 => level -= 1,
                 _ => {}
@@ -263,7 +286,19 @@ fn join(src: &str, toks: &[&Token]) -> String {
 
 fn space_between(before: Option<&Tok>, prev: &Tok, cur: &Tok) -> bool {
     use Tok::*;
-    if matches!(cur, RParen | RBracket | RBrace | Comma | Dot | Colon | Question | PlusPlus | MinusMinus | DotDot) {
+    if matches!(
+        cur,
+        RParen
+            | RBracket
+            | RBrace
+            | Comma
+            | Dot
+            | Colon
+            | Question
+            | PlusPlus
+            | MinusMinus
+            | DotDot
+    ) {
         return false;
     }
     if matches!(prev, LParen | LBracket | LBrace | Dot | DotDot) {
@@ -316,7 +351,10 @@ mod tests {
     fn float_literals() {
         // Kept as written; a `-` after a Float is binary.
         let src = "fn main()\nlet x = 1.0-2.5e3*1_000.25\nprint((1.0 -x)*-0.5, 2E-3)\nend\n";
-        assert_eq!(f(src), "fn main()\n  let x = 1.0 - 2.5e3 * 1_000.25\n  print((1.0 - x) * -0.5, 2E-3)\nend\n");
+        assert_eq!(
+            f(src),
+            "fn main()\n  let x = 1.0 - 2.5e3 * 1_000.25\n  print((1.0 - x) * -0.5, 2E-3)\nend\n"
+        );
     }
 
     #[test]

@@ -19,8 +19,8 @@ mod lexer;
 mod llvm;
 mod parser;
 mod pkg;
-mod stdlib;
 mod sha256;
+mod stdlib;
 mod target;
 mod textdiff;
 
@@ -145,15 +145,33 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
     if !l.unused.is_empty() {
         report_unused(&l, path);
     }
-    let Loaded { sm, prog, checked, .. } = l;
+    let Loaded {
+        sm, prog, checked, ..
+    } = l;
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
     // BINX_LLVM=0 keeps everything on BinX's own back end (for comparing).
     // So does a Linux system without clang (gcc can't read LLVM IR).
     let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0") && ir_compiler().is_some();
-    let compute = if use_llvm { llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names) } else { HashSet::new() };
-    let asm = codegen::generate(&prog, &checked, &sm, opts.unchecked, &std_names, &compute, opts.no_preempt);
+    let compute = if use_llvm {
+        llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names)
+    } else {
+        HashSet::new()
+    };
+    let asm = codegen::generate(
+        &prog,
+        &checked,
+        &sm,
+        opts.unchecked,
+        &std_names,
+        &compute,
+        opts.no_preempt,
+    );
     let ir = (!compute.is_empty()).then(|| {
-        let o = llvm::Options { unchecked: opts.unchecked, preempt: !opts.no_preempt, std_modules: &std_names };
+        let o = llvm::Options {
+            unchecked: opts.unchecked,
+            preempt: !opts.no_preempt,
+            std_modules: &std_names,
+        };
         llvm::generate(&prog, &checked, &sm, &compute, &o)
     });
     Compiled { asm, ir }
@@ -168,8 +186,14 @@ fn report_unused(l: &Loaded, path: &Path) -> ! {
     }
     let n = l.unused.len();
     let s = if n == 1 { "" } else { "s" };
-    if l.unused.iter().any(|u| !matches!(u.fix, check::Fix::Manual)) {
-        eprintln!("\n{n} unused declaration{s}: run `binx check --fix {}` to see the fix and apply it", path.display());
+    if l.unused
+        .iter()
+        .any(|u| !matches!(u.fix, check::Fix::Manual))
+    {
+        eprintln!(
+            "\n{n} unused declaration{s}: run `binx check --fix {}` to see the fix and apply it",
+            path.display()
+        );
     } else {
         eprintln!("\n{n} unused declaration{s} to fix by hand");
     }
@@ -198,7 +222,13 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
     let mut pkg_modules: HashSet<String> = HashSet::new();
     // (module name, path to show, source, is standard library, package or
     // None for your own code)
-    let mut queue = vec![(String::new(), path.display().to_string(), root, false, None::<usize>)];
+    let mut queue = vec![(
+        String::new(),
+        path.display().to_string(),
+        root,
+        false,
+        None::<usize>,
+    )];
     let mut next_id = 0;
 
     while let Some((name, shown, text, is_std, ctx)) = queue.pop() {
@@ -228,15 +258,26 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
                             .help(format!("rename {imp}.bx, or import the package under another name: `\"other_name\": ...` in binx.json")),
                     );
                 }
-                Some((p.name.clone(), p.dir.join(format!("{}.bx", p.name)), Some(j)))
+                Some((
+                    p.name.clone(),
+                    p.dir.join(format!("{}.bx", p.name)),
+                    Some(j),
+                ))
             } else {
                 let global = match ctx {
                     Some(i) => {
                         let pname = &project.as_ref().expect("in a package").pkgs[i].name;
-                        if imp == *pname { pname.clone() } else { format!("{pname}${imp}") }
+                        if imp == *pname {
+                            pname.clone()
+                        } else {
+                            format!("{pname}${imp}")
+                        }
                     }
                     None => {
-                        if let Some(p) = project.as_ref().and_then(|p| p.pkgs.iter().find(|p| p.name == imp)) {
+                        if let Some(p) = project
+                            .as_ref()
+                            .and_then(|p| p.pkgs.iter().find(|p| p.name == imp))
+                        {
                             report(
                                 &sm,
                                 diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
@@ -250,13 +291,26 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
             };
             let global = target.as_ref().map_or(imp.clone(), |t| t.0.clone());
             if global != imp {
-                prog.aliases.entry(name.clone()).or_default().insert(imp.clone(), global.clone());
+                prog.aliases
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(imp.clone(), global.clone());
             }
             if seen.insert(global.clone()) {
                 match target {
                     None => {
-                        let src = STD.iter().find(|(n, _)| *n == imp).expect("checked above").1;
-                        queue.push((imp.clone(), format!("<std>/{imp}.bx"), src.to_string(), true, None));
+                        let src = STD
+                            .iter()
+                            .find(|(n, _)| *n == imp)
+                            .expect("checked above")
+                            .1;
+                        queue.push((
+                            imp.clone(),
+                            format!("<std>/{imp}.bx"),
+                            src.to_string(),
+                            true,
+                            None,
+                        ));
                     }
                     Some((global, file, owner)) => match read_source(&file, edits) {
                         Ok(src) => {
@@ -271,7 +325,10 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
                             } else {
                                 let mut d: Vec<&String> = deps.keys().collect();
                                 d.sort();
-                                format!("; packages: {}", d.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+                                format!(
+                                    "; packages: {}",
+                                    d.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+                                )
                             };
                             report(
                                 &sm,
@@ -302,7 +359,12 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         .filter(|u| !STD.iter().any(|(n, _)| *n == u.module) && !pkg_modules.contains(&u.module))
         .collect();
     unused.sort_by_key(|u| u.diag.span.start);
-    Loaded { sm, prog, checked, unused }
+    Loaded {
+        sm,
+        prog,
+        checked,
+        unused,
+    }
 }
 
 // ---------------------------------------------------------------- check --fix
@@ -316,7 +378,10 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
         let text = &f.text;
         let local = |s: diag::Span| (s.start - f.base, s.end - f.base);
         let edits: Option<Vec<(usize, usize, String)>> = match &u.fix {
-            check::Fix::Delete(spans) => spans.iter().map(|s| whole_lines(text, local(*s), "")).collect(),
+            check::Fix::Delete(spans) => spans
+                .iter()
+                .map(|s| whole_lines(text, local(*s), ""))
+                .collect(),
             check::Fix::DeleteImport(s) => whole_lines(text, local(*s), "import").map(|e| vec![e]),
             check::Fix::Rename { span, to } => {
                 let (a, b) = local(*span);
@@ -407,7 +472,10 @@ fn check_fix(path: &Path, yes: bool) {
             eprintln!("not applied: run with --yes to apply without asking");
             exit(1);
         }
-        eprint!("\nApply these changes to {n} file{}? [y/N] ", if n == 1 { "" } else { "s" });
+        eprint!(
+            "\nApply these changes to {n} file{}? [y/N] ",
+            if n == 1 { "" } else { "s" }
+        );
         let mut answer = String::new();
         let _ = std::io::stdin().read_line(&mut answer);
         matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
@@ -417,7 +485,8 @@ fn check_fix(path: &Path, yes: bool) {
         exit(1);
     }
     for (file, new) in &changed {
-        fs::write(file, new).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
+        fs::write(file, new)
+            .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
         eprintln!("fixed: {}", file.display());
     }
     if !left.unused.is_empty() {
@@ -433,11 +502,18 @@ fn check_fix(path: &Path, yes: bool) {
 fn bx_files(paths: &[String]) -> Vec<PathBuf> {
     fn walk(p: &Path, out: &mut Vec<PathBuf>) {
         if p.is_dir() {
-            let mut entries: Vec<PathBuf> =
-                fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            let mut entries: Vec<PathBuf> = fs::read_dir(p)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
             entries.sort();
             for e in entries {
-                let hidden = e.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.') || n == "target");
+                let hidden = e
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.') || n == "target");
                 if !hidden {
                     walk(&e, out);
                 }
@@ -468,11 +544,20 @@ fn fmt_cmd(args: &[String]) {
     let mut differ = 0;
     let mut failed = false;
     for file in bx_files(&paths) {
-        let src = fs::read_to_string(&file).unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
+        let src = fs::read_to_string(&file)
+            .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
         let out = match fmt::format(&src) {
             Ok(o) => o,
             Err(d) => {
-                eprint!("{}", diag::render(&d, &file.display().to_string(), &src, std::io::stderr().is_terminal()));
+                eprint!(
+                    "{}",
+                    diag::render(
+                        &d,
+                        &file.display().to_string(),
+                        &src,
+                        std::io::stderr().is_terminal()
+                    )
+                );
                 failed = true;
                 continue;
             }
@@ -482,14 +567,22 @@ fn fmt_cmd(args: &[String]) {
         }
         differ += 1;
         if check {
-            print!("{}", textdiff::render(&file.display().to_string(), &src, &out, color));
+            print!(
+                "{}",
+                textdiff::render(&file.display().to_string(), &src, &out, color)
+            );
         } else {
-            fs::write(&file, &out).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
+            fs::write(&file, &out)
+                .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
             eprintln!("formatted: {}", file.display());
         }
     }
     if check && differ > 0 {
-        eprintln!("\n{differ} file{} not formatted: run `binx fmt` on {}", if differ == 1 { "" } else { "s" }, if differ == 1 { "it" } else { "them" });
+        eprintln!(
+            "\n{differ} file{} not formatted: run `binx fmt` on {}",
+            if differ == 1 { "" } else { "s" },
+            if differ == 1 { "it" } else { "them" }
+        );
         exit(1);
     }
     if failed {
@@ -527,7 +620,9 @@ fn ir_compiler() -> Option<PathBuf> {
             return Some(PathBuf::from("cc"));
         }
         let new_clang = |cmd: &str| {
-            let Ok(o) = Command::new(cmd).arg("--version").output() else { return false };
+            let Ok(o) = Command::new(cmd).arg("--version").output() else {
+                return false;
+            };
             let text = String::from_utf8_lossy(&o.stdout);
             // "Debian clang version 16.0.6 (...)", "clang version 18.1.3", ...
             let major = text
@@ -537,7 +632,10 @@ fn ir_compiler() -> Option<PathBuf> {
                 .and_then(|m| m.trim().parse::<u32>().ok());
             o.status.success() && major.is_some_and(|m| m >= 15)
         };
-        ["clang", "cc"].into_iter().find(|c| new_clang(c)).map(PathBuf::from)
+        ["clang", "cc"]
+            .into_iter()
+            .find(|c| new_clang(c))
+            .map(PathBuf::from)
     })
     .clone()
 }
@@ -546,14 +644,23 @@ fn ir_compiler() -> Option<PathBuf> {
 fn link(prog: &Compiled, out: &Path) {
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
-    let asm = if target::LINUX { target::elf_asm(&prog.asm) } else { prog.asm.clone() };
+    let asm = if target::LINUX {
+        target::elf_asm(&prog.asm)
+    } else {
+        prog.asm.clone()
+    };
     fs::write(&asm_path, asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
     let mut cmd = Command::new("cc");
     cmd.arg("-O2");
     if target::LINUX {
         // Unused runtime functions are dropped per section on Linux (macOS
         // drops them per symbol with -dead_strip).
-        cmd.args(["-D_GNU_SOURCE", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]);
+        cmd.args([
+            "-D_GNU_SOURCE",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wl,--gc-sections",
+        ]);
     } else {
         cmd.args(["-Wno-override-module", "-Wl,-dead_strip"]);
     }
@@ -584,7 +691,11 @@ fn link(prog: &Compiled, out: &Path) {
     }
     for (name, text) in RUNTIME {
         let p = dir.join(name);
-        let text = if target::LINUX && name.ends_with(".s") { target::elf_asm(text) } else { text.to_string() };
+        let text = if target::LINUX && name.ends_with(".s") {
+            target::elf_asm(text)
+        } else {
+            text.to_string()
+        };
         fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
         if !name.ends_with(".h") {
             cmd.arg(&p);
@@ -672,7 +783,8 @@ fn main() {
                     .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));
                 if let Some(ir) = &prog.ir {
                     let p = out.with_extension("ll");
-                    fs::write(&p, ir).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));
+                    fs::write(&p, ir)
+                        .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));
                 }
             }
             link(&prog, &out);
@@ -707,7 +819,11 @@ fn main() {
 fn interp_cmd(args: &[String]) {
     let Some(path) = args.first() else { usage() };
     let src = fs::read_to_string(path).unwrap_or_else(|e| fail(format!("cannot read {path}: {e}")));
-    let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string();
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
+        .to_string();
     let l = match frontend::load(&name, &src) {
         Ok(l) => l,
         Err((sm, d)) => report(&sm, d),
@@ -718,7 +834,9 @@ fn interp_cmd(args: &[String]) {
         }
         exit(1);
     }
-    let Some(prog) = interp::compile(&l.prog, &l.checked, l.sm) else { fail("the program has no `fn main()`") };
+    let Some(prog) = interp::compile(&l.prog, &l.checked, l.sm) else {
+        fail("the program has no `fn main()`")
+    };
     let start = std::time::Instant::now();
     let mut vm = interp::Vm::new(prog, Box::new(move || start.elapsed().as_millis() as i64));
     loop {
@@ -727,7 +845,9 @@ fn interp_cmd(args: &[String]) {
         eprint!("{}", std::mem::take(&mut vm.err));
         match st {
             interp::Status::Running => {}
-            interp::Status::Idle(ms) => std::thread::sleep(std::time::Duration::from_millis(ms as u64)),
+            interp::Status::Idle(ms) => {
+                std::thread::sleep(std::time::Duration::from_millis(ms as u64))
+            }
             interp::Status::Done(code) => {
                 use std::io::Write;
                 std::io::stdout().flush().ok();

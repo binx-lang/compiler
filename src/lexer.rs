@@ -135,10 +135,31 @@ impl Tok {
         use Tok::*;
         matches!(
             self,
-            Plus | Minus | Star | Slash | Percent | EqEq | NotEq | Lt | Le | Gt | Ge | And | Or
-                | Not | Assign | PlusAssign | MinusAssign | StarAssign | SlashAssign | PercentAssign
-                | Comma | LParen | LBracket | LBrace
-                | Coalesce | DotDot
+            Plus | Minus
+                | Star
+                | Slash
+                | Percent
+                | EqEq
+                | NotEq
+                | Lt
+                | Le
+                | Gt
+                | Ge
+                | And
+                | Or
+                | Not
+                | Assign
+                | PlusAssign
+                | MinusAssign
+                | StarAssign
+                | SlashAssign
+                | PercentAssign
+                | Comma
+                | LParen
+                | LBracket
+                | LBrace
+                | Coalesce
+                | DotDot
         )
     }
 
@@ -276,7 +297,10 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     Some(t) => t.tok == Tok::Newline || t.tok.continues_line(),
                 };
                 if !skip {
-                    out.push(Token { tok: Tok::Newline, span: Span::new(start, start + 1) });
+                    out.push(Token {
+                        tok: Tok::Newline,
+                        span: Span::new(start, start + 1),
+                    });
                 }
             }
             b'0'..=b'9' => {
@@ -284,7 +308,10 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                 let mut too_big = false;
                 while i < n && (b[i].is_ascii_digit() || b[i] == b'_') {
                     if b[i] != b'_' {
-                        match v.checked_mul(10).and_then(|v| v.checked_add((b[i] - b'0') as u64)) {
+                        match v
+                            .checked_mul(10)
+                            .and_then(|v| v.checked_add((b[i] - b'0') as u64))
+                        {
                             Some(nv) => v = nv,
                             None => too_big = true,
                         }
@@ -303,7 +330,9 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                 let exp = i < n
                     && (b[i] == b'e' || b[i] == b'E')
                     && (i + 1 < n && b[i + 1].is_ascii_digit()
-                        || i + 2 < n && (b[i + 1] == b'+' || b[i + 1] == b'-') && b[i + 2].is_ascii_digit());
+                        || i + 2 < n
+                            && (b[i + 1] == b'+' || b[i + 1] == b'-')
+                            && b[i + 2].is_ascii_digit());
                 if exp {
                     i += 2;
                     while i < n && b[i].is_ascii_digit() {
@@ -318,21 +347,35 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                 }
                 if frac || exp {
                     let text: String = src[start..i].chars().filter(|&c| c != '_').collect();
-                    let v: f64 = text.parse().map_err(|_| Diag::new("invalid number", Span::new(start, i)))?;
+                    let v: f64 = text
+                        .parse()
+                        .map_err(|_| Diag::new("invalid number", Span::new(start, i)))?;
                     if !v.is_finite() {
-                        return Err(Diag::new("number is too large for Float", Span::new(start, i))
-                            .help("the largest Float is about 1.8e308"));
+                        return Err(Diag::new(
+                            "number is too large for Float",
+                            Span::new(start, i),
+                        )
+                        .help("the largest Float is about 1.8e308"));
                     }
-                    out.push(Token { tok: Tok::Float(v.to_bits()), span: Span::new(start, i) });
+                    out.push(Token {
+                        tok: Tok::Float(v.to_bits()),
+                        span: Span::new(start, i),
+                    });
                     continue;
                 }
                 if too_big || v > (i64::MAX as u64) + 1 {
                     // Fine as a Decimal (up to 38 digits); the checker reports
                     // it if it's used as an Int.
-                    out.push(Token { tok: Tok::BigInt, span: Span::new(start, i) });
+                    out.push(Token {
+                        tok: Tok::BigInt,
+                        span: Span::new(start, i),
+                    });
                     continue;
                 }
-                out.push(Token { tok: Tok::Int(v), span: Span::new(start, i) });
+                out.push(Token {
+                    tok: Tok::Int(v),
+                    span: Span::new(start, i),
+                });
             }
             b'"' => {
                 i += 1;
@@ -360,8 +403,11 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                                 b'{' => b'{',
                                 b'}' => b'}',
                                 _ => {
-                                    return Err(Diag::new("unknown escape sequence", Span::new(i, i + 2))
-                                        .help("valid escapes: \\n \\t \\r \\0 \\\\ \\\" \\{ \\}"))
+                                    return Err(Diag::new(
+                                        "unknown escape sequence",
+                                        Span::new(i, i + 2),
+                                    )
+                                    .help("valid escapes: \\n \\t \\r \\0 \\\\ \\\" \\{ \\}"))
                                 }
                             };
                             bytes.push(ch);
@@ -372,8 +418,11 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                             // it may hold their own `{...}`: `"{ages["Ana"]}"`).
                             let open = i;
                             let Some(close) = skip_code(b, i + 1, n) else {
-                                return Err(Diag::new("`{` in a string is never closed", Span::new(open, open + 1))
-                                    .help("close it with `}`, or write `\\{` for a literal brace"));
+                                return Err(Diag::new(
+                                    "`{` in a string is never closed",
+                                    Span::new(open, open + 1),
+                                )
+                                .help("close it with `}`, or write `\\{` for a literal brace"));
                             };
                             let j = close - 1;
                             let inner = lex_range(src, open + 1, j, false)?;
@@ -382,7 +431,9 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                                     .help("put a value inside, like {name}, or write `\\{` for a literal brace"));
                             }
                             if !bytes.is_empty() {
-                                parts.push(IPart::Lit(String::from_utf8(std::mem::take(&mut bytes)).expect("utf-8")));
+                                parts.push(IPart::Lit(
+                                    String::from_utf8(std::mem::take(&mut bytes)).expect("utf-8"),
+                                ));
                             }
                             parts.push(IPart::Code(inner));
                             i = j + 1;
@@ -403,7 +454,10 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     }
                     Tok::Interp(parts)
                 };
-                out.push(Token { tok, span: Span::new(start, i) });
+                out.push(Token {
+                    tok,
+                    span: Span::new(start, i),
+                });
             }
             b'\'' => {
                 // A literal string, as in PHP: no interpolation, and the only
@@ -431,7 +485,10 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     }
                 }
                 let lit = String::from_utf8(bytes).expect("source is UTF-8");
-                out.push(Token { tok: Tok::Str(lit), span: Span::new(start, i) });
+                out.push(Token {
+                    tok: Tok::Str(lit),
+                    span: Span::new(start, i),
+                });
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -468,7 +525,10 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     "spawn" => Tok::Spawn,
                     _ => Tok::Ident(word.to_string()),
                 };
-                out.push(Token { tok, span: Span::new(start, i) });
+                out.push(Token {
+                    tok,
+                    span: Span::new(start, i),
+                });
             }
             _ => {
                 let two = if i + 1 < n { &src[i..i + 2] } else { "" };
@@ -508,7 +568,10 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                         b'=' => (Tok::Assign, 1),
                         _ => {
                             let ch = src[i..].chars().next().unwrap();
-                            let mut d = Diag::new(format!("unexpected character `{ch}`"), Span::new(i, i + ch.len_utf8()));
+                            let mut d = Diag::new(
+                                format!("unexpected character `{ch}`"),
+                                Span::new(i, i + ch.len_utf8()),
+                            );
                             if ch == '!' {
                                 d = d.help("use `not` for negation");
                             } else if ch == '$' {
@@ -527,15 +590,32 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
                     _ => {}
                 }
-                out.push(Token { tok, span: Span::new(i, i + len) });
+                out.push(Token {
+                    tok,
+                    span: Span::new(i, i + len),
+                });
                 i += len;
             }
         }
     }
 
-    if top && !matches!(out.last(), None | Some(Token { tok: Tok::Newline, .. })) {
-        out.push(Token { tok: Tok::Newline, span: Span::new(n, n) });
+    if top
+        && !matches!(
+            out.last(),
+            None | Some(Token {
+                tok: Tok::Newline,
+                ..
+            })
+        )
+    {
+        out.push(Token {
+            tok: Tok::Newline,
+            span: Span::new(n, n),
+        });
     }
-    out.push(Token { tok: Tok::Eof, span: Span::new(n, n) });
+    out.push(Token {
+        tok: Tok::Eof,
+        span: Span::new(n, n),
+    });
     Ok(out)
 }

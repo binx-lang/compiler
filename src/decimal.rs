@@ -27,7 +27,10 @@ fn mul128(a: u128, b: u128) -> U256 {
     let (b0, b1) = (b as u64 as u128, b >> 64);
     let (p00, p01, p10, p11) = (a0 * b0, a0 * b1, a1 * b0, a1 * b1);
     let mid = (p00 >> 64) + (p01 as u64 as u128) + (p10 as u64 as u128);
-    U256(p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64), (mid << 64) | (p00 as u64 as u128))
+    U256(
+        p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64),
+        (mid << 64) | (p00 as u64 as u128),
+    )
 }
 
 fn sub256(a: U256, b: U256) -> U256 {
@@ -36,7 +39,12 @@ fn sub256(a: U256, b: U256) -> U256 {
 }
 
 fn divmod10(a: U256) -> (U256, u32) {
-    let limbs = [(a.0 >> 64) as u64, a.0 as u64, (a.1 >> 64) as u64, a.1 as u64];
+    let limbs = [
+        (a.0 >> 64) as u64,
+        a.0 as u64,
+        (a.1 >> 64) as u64,
+        a.1 as u64,
+    ];
     let mut out = [0u64; 4];
     let mut r: u128 = 0;
     for (i, l) in limbs.iter().enumerate() {
@@ -44,7 +52,13 @@ fn divmod10(a: U256) -> (U256, u32) {
         out[i] = (cur / 10) as u64;
         r = cur % 10;
     }
-    (U256(((out[0] as u128) << 64) | out[1] as u128, ((out[2] as u128) << 64) | out[3] as u128), r as u32)
+    (
+        U256(
+            ((out[0] as u128) << 64) | out[1] as u128,
+            ((out[2] as u128) << 64) | out[3] as u128,
+        ),
+        r as u32,
+    )
 }
 
 fn signed(m: u128, neg: bool) -> i128 {
@@ -70,7 +84,10 @@ pub enum DivError {
 
 impl Dec {
     pub fn from_int(v: i64) -> Dec {
-        Dec { coef: v as i128, scale: 0 }
+        Dec {
+            coef: v as i128,
+            scale: 0,
+        }
     }
 
     fn align(a: Dec, b: Dec) -> Option<(i128, i128, u32)> {
@@ -112,7 +129,10 @@ impl Dec {
         if p >= limit || s > 38 {
             return None;
         }
-        Some(Dec { coef: signed(p.1, neg && p.1 != 0), scale: s })
+        Some(Dec {
+            coef: signed(p.1, neg && p.1 != 0),
+            scale: s,
+        })
     }
 
     pub fn div(self, b: Dec) -> Result<Dec, DivError> {
@@ -162,13 +182,20 @@ impl Dec {
         if q == 0 {
             neg = false;
         }
-        Ok(Dec { coef: signed(q, neg), scale: s as u32 })
+        Ok(Dec {
+            coef: signed(q, neg),
+            scale: s as u32,
+        })
     }
 
     pub fn cmp(self, b: Dec) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         if (self.coef < 0) != (b.coef < 0) {
-            return if self.coef < 0 { Ordering::Less } else { Ordering::Greater };
+            return if self.coef < 0 {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
         }
         let s = self.scale.max(b.scale);
         let mx = mul128(self.coef.unsigned_abs(), pow10(s - self.scale));
@@ -182,11 +209,17 @@ impl Dec {
     }
 
     pub fn neg(self) -> Dec {
-        Dec { coef: -self.coef, scale: self.scale }
+        Dec {
+            coef: -self.coef,
+            scale: self.scale,
+        }
     }
 
     pub fn abs(self) -> Dec {
-        Dec { coef: self.coef.abs(), scale: self.scale }
+        Dec {
+            coef: self.coef.abs(),
+            scale: self.scale,
+        }
     }
 
     /// `mode`: 0 half up (away from zero), 1 half even, 2 down (toward
@@ -198,7 +231,10 @@ impl Dec {
             if self.coef.unsigned_abs() > (LIMIT - 1) / f {
                 return None;
             }
-            return Some(Dec { coef: self.coef * f as i128, scale: places });
+            return Some(Dec {
+                coef: self.coef * f as i128,
+                scale: places,
+            });
         }
         let f = pow10(self.scale - places);
         let m = self.coef.unsigned_abs();
@@ -216,7 +252,10 @@ impl Dec {
                 q += 1;
             }
         }
-        Some(Dec { coef: signed(q, neg && q != 0), scale: places })
+        Some(Dec {
+            coef: signed(q, neg && q != 0),
+            scale: places,
+        })
     }
 
     /// Toward zero; `None` outside the Int range.
@@ -297,7 +336,10 @@ impl Dec {
         if scale > 38 || coef >= LIMIT {
             return None;
         }
-        Some(Dec { coef: signed(coef, neg && coef != 0), scale: scale as u32 })
+        Some(Dec {
+            coef: signed(coef, neg && coef != 0),
+            scale: scale as u32,
+        })
     }
 }
 
