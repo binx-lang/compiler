@@ -1,0 +1,30 @@
+# Changelog
+
+What changed in BinX, newest first. BinX hasn't had a numbered release yet: everything so far is part of the first development version, **0.1.0-dev**. Every item links to what it is, in the docs.
+
+## 0.1.0-dev (in development, macOS on Apple Silicon)
+
+### Tooling
+
+- **`binx fmt`**: a code formatter. It normalizes indentation and spacing, keeps your line breaks and comments, and verifies that the formatted file is still the same program. `--check` shows the changes as a diff. See [cli.md](docs/cli.md#binx-fmt).
+- **Unused imports and variables are compile errors**, as in Go. `binx check --fix` shows a red/green diff of what it would remove and asks before changing anything. See [cli.md](docs/cli.md#binx-check).
+- **New operators**: `/=`, `%=`, and `i++` / `i--` as statements.
+- Full documentation in `docs/`, and a website with a playground.
+
+### Performance
+
+- **LLVM back end** for functions that only compute (numbers, true/false and lists of them): the same optimizer as C and Rust, with every safety check kept. With `--unchecked`, BinX ties C on fib, sieve and matrix multiplication.
+- **`--no-preempt`**: turns off time slicing between processes for batch jobs.
+- **`--unchecked`**: builds your code without integer-overflow and list-bounds checks (the standard library keeps them). See [security.md](docs/security.md).
+- Faster scheduler: no false sharing between CPU cores, short work steals, constant-time channel wake-ups. A million processes now take 0.95 s and 323 MB.
+- Smaller, faster code: variables and temporaries in CPU registers, list lengths kept in registers inside loops, copy-on-write checks moved out of loops, bounds checks skipped where they can't fail.
+
+### Language and runtime
+
+- **Crash isolation**: a panic stops only the process it happens in, frees everything it held and closes its sockets; the rest of the program goes on, as in Erlang.
+- **`json.decode`**: read JSON into your own types. PHP-style single-quoted strings (`'...'`) with no interpolation.
+- **`http` and `json` modules**: an HTTP server where each connection is its own process, and JSON encoding generated at compile time for each type. Functions can be passed as values.
+- **Lightweight processes**: `spawn`, channels, an M:N scheduler with work stealing across all cores, stacks that start at 256 bytes and grow, timers, and deadlock detection.
+- **Modules and a standard library**: `import`, the `net` module (TCP), string methods, and method-style calls (`conn.write("hi")`).
+- **Data**: your own types, lists, `for` loops, optionals (`T?`) with `match` and `??`, string interpolation, and automatic memory management by reference counting.
+- **Core**: functions, `Int` / `Bool` / `String`, `let` / `var`, `if` / `while`, type checking, overflow checks, and native ARM64 executables.

@@ -1,0 +1,121 @@
+# Getting started
+
+## Requirements
+
+- A Mac with Apple Silicon (M1 or newer). BinX produces arm64 macOS executables.
+- Rust (to build the compiler): <https://rustup.rs>
+- The Xcode Command Line Tools, for the system `cc` that assembles and links programs: `xcode-select --install`
+
+## Building the compiler
+
+```sh
+cd binx
+cargo build --release
+```
+
+The compiler is now at `./target/release/binx`. To type `binx` from anywhere, add it to your `PATH`:
+
+```sh
+export PATH="$PWD/target/release:$PATH"
+```
+
+The runtime and the standard library are built into the `binx` binary, so nothing else needs installing.
+
+Three commands you'll use all the time:
+
+```sh
+binx run app.bx            # compile and run
+binx fmt app.bx            # format the code
+binx check --fix app.bx    # find unused imports and variables, and remove them
+```
+
+## Your first program
+
+Save this as `hello.bx`:
+
+```
+fn main()
+  let name = "world"
+  print("Hello, {name}!")
+end
+```
+
+Run it:
+
+```sh
+binx run hello.bx              # compile and run in one step
+binx build hello.bx -o hello   # or make a native executable...
+./hello                        # ...and run that (about 35 KB, starts instantly)
+```
+
+Every program starts at `fn main()`. Code only runs inside functions: the top level of a file holds only `fn`, `type` and `import`.
+
+## A slightly bigger example
+
+```
+type User
+  name: String
+  age: Int
+  email: String?          # ? means "might be missing"
+end
+
+fn adults(users: List[User]) -> List[User]
+  var out: List[User] = []
+  for u in users
+    if u.age >= 18
+      out.push(u)
+    end
+  end
+  out                      # the last expression is the result
+end
+
+fn main()
+  let users = [
+    User(name: "Ana", age: 31, email: "ana@mail.com"),
+    User("Rui", 17, none),
+  ]
+  for u in adults(users)
+    print("{u.name} ({u.age}): {u.email ?? "no email"}")
+  end
+end
+```
+
+One limit shows up here: a string inside `{...}` isn't allowed (`{u.email ?? "no email"}` won't compile). Put the value in a variable first:
+
+```
+    let email = u.email ?? "no email"
+    print("{u.name} ({u.age}): {email}")
+```
+
+## Coming from PHP
+
+| PHP | BinX |
+|---|---|
+| `$name = "Ana";` | `let name = "Ana"` (can't change) or `var name = "Ana"` (can change) |
+| `function add(int $a, int $b): int { return $a + $b; }` | `fn add(a: Int, b: Int) -> Int` / `  a + b` / `end` |
+| `"Hello, {$user->name}"` | `"Hello, {user.name}"` |
+| `'single quotes, no interpolation'` | `'single quotes, no interpolation'` (the same) |
+| `null` | `none`, and only for optional types such as `String?` |
+| `$user?->name ?? "anon"` | `match` on the optional, or `user_name ?? "anon"` |
+| `!`, `&&`, `\|\|` | `not`, `and`, `or` |
+| `foreach ($items as $item)` | `for item in items` |
+| `for ($i = 0; $i < 10; $i++)` | `for i in 0..10` |
+| `switch` / `match` | `match` (the compiler checks that every case is handled) |
+| `class User { public string $name; }` | `type User` / `  name: String` / `end` |
+| `$a->method()` | `a.method()`: any function whose first parameter is the value's type |
+| `"1" == 1` is `true` | a compile error: BinX never converts types silently |
+| `json_encode($user)` | `json.encode(user)`: the encoder is generated at compile time |
+| One process per request (PHP-FPM) | One lightweight process per connection, inside one small binary |
+
+The compiler recognises common PHP habits and explains the BinX way. For example, writing `$x = 1;` gives:
+
+```
+error: unexpected character `$`
+  = help: BinX variables have no `$`: write `name`, not `$name`
+```
+
+## Where next
+
+- [Language reference](language.md): everything the language has.
+- [Standard library](stdlib.md): writing a web server and working with JSON.
+- `examples/` in the repository: small programs for each feature, all run by the test suite.

@@ -1,0 +1,86 @@
+# Safety and security
+
+BinX is designed so that whole classes of bugs can't happen, or can't go unnoticed. Some guarantees come from the compiler, before the program runs. Others come from checks while it runs, which stop the faulty process instead of letting it continue with wrong data.
+
+## What the compiler guarantees
+
+| Guarantee | How |
+|---|---|
+| **No null errors** | Only optional types (`T?`) can be `none`, and the compiler won't let you use one before you've checked it with `match` or `??`. "Call to a member function on null" can't happen. |
+| **No type juggling** | Types never convert silently. `"1" == 1`, `"5" + 3` and `if 0` are compile errors. |
+| **No forgotten cases** | A `match` must handle every possible value, and a function must return its value on every path. |
+| **No accidental changes** | Variables are immutable unless declared with `var`. Values are copied, not shared, so changing a copy never changes data someone else holds. |
+| **No ignored failures** | Operations that can fail return an optional or a `Bool`: `net.listen`, `conn.read`, `"x".to_int()`, `json.decode`. You have to deal with the failure case. |
+| **No raw system access** | Your code can't declare `extern` functions, use pointers or make system calls. Only the standard library can, through C functions that are private to it, and you reach the operating system only through its safe wrappers. |
+
+## What is checked while the program runs
+
+| Check | Stops with | Off under `--unchecked`? |
+|---|---|---|
+| Integer overflow (`+`, `-`, `*`, negation) | `integer overflow` | **Yes**, in your code |
+| List index out of bounds | `list index out of bounds` | **Yes**, in your code |
+| Division or remainder by zero | `division by zero` | No |
+| String slice out of range, or cutting a character in half | `string slice out of range` / `string slice would cut a character in half` | No |
+| Runaway recursion | `stack overflow (...)` | No |
+| Sending on a closed channel | `send on a closed channel` | No |
+| Every process stuck forever | `deadlock: ...` | No |
+
+A panic prints where it happened (`panic: integer overflow (at app.bx:7)`) and stops **only the process it happened in**. The runtime frees that process's memory and closes its sockets, and the rest of the program carries on (see [concurrency](concurrency.md)). A panic in `main` ends the program with exit status 101.
+
+The compiler leaves out checks it can prove are unnecessary, so safety costs less than you might expect. In `for i in 0..xs.len()`, for example, `xs[i]` needs no bounds check. A division by a value known to be positive needs no zero check.
+
+## Memory safety
+
+- **Automatic memory, no garbage collector.** Values are reference-counted and freed the moment they're no longer used. You never allocate or free memory yourself, so use-after-free and double-free can't happen.
+- **No leaks from cycles.** Values are copied, never shared by reference, so reference cycles can't form. Every example in the repository passes macOS's `leaks` checker, including programs where processes crash.
+- **No data races.** Processes share no memory. They communicate only through channels, which copy what they carry.
+- **Bounds-checked lists and strings.** Reading past the end stops the process. It doesn't read neighbouring memory. The exception is lists under `--unchecked`.
+
+## Network-facing code
+
+The `http` server protects your handler from malformed or oversized input:
+
+- Malformed request lines, headers and `Content-Length` get `400 Bad Request`.
+- A request head over 64 KB gets `431`, and a body over 16 MB gets `413`.
+- Each connection runs in its own process, so a crash while handling one request never affects the others.
+- `json.decode` refuses anything that doesn't fit the expected type: wrong types, missing fields, numbers too big or with fractions, trailing text, and nesting over 200 levels. Your code then gets `none`, not half-filled data.
+
+## `--unchecked`: speed in exchange for safety
+
+```sh
+binx build --unchecked app.bx -o app
+binx run --unchecked app.bx
+```
+
+`--unchecked` removes two checks from **your own code**, the ones that cost the most in tight loops:
+
+1. **Integer overflow.** Arithmetic wraps around instead: `9223372036854775807 + 1` becomes `-9223372036854775808`, silently.
+2. **List bounds.** `xs[i]` with a bad `i` reads or writes whatever memory is there. That is **memory corruption**, exactly as in C. It can crash the program, give wrong results or, in the worst case, be exploited.
+
+Everything else stays: division by zero, string slicing, stack overflow, the type system, and the null and match checks.
+
+**The standard library is never unchecked.** `http`, `json`, `net` and `time` keep every check even when your program is built with `--unchecked`. A web server built this way still parses requests from the internet with full protection. Only your handler code runs without the overflow and bounds checks.
+
+**When to use it:**
+
+- ✅ Number-heavy code you've tested thoroughly *with* checks: simulations, image processing, algorithms with fixed sizes.
+- ✅ Benchmarks, to measure what the checks cost.
+- ❌ Code that handles untrusted input with indexes or arithmetic computed from that input.
+- ❌ While developing: build normally, so bugs show up as clear panics with line numbers.
+
+**What it buys** (M1 Mac, best of 7):
+
+| | Checked | `--unchecked` | `--unchecked --no-preempt` | C | Rust |
+|---|---|---|---|---|---|
+| fib (function calls) | 0.36 s | 0.31 s | 0.31 s | 0.31 s | 0.31 s |
+| primes | 0.29 s | 0.29 s | 0.28 s | 0.26 s | 0.28 s |
+| sieve | 0.74 s | 0.68 s | **0.61 s** | 0.68 s | 0.70 s |
+| matmul | 0.18 s | 0.05 s | 0.04 s | 0.04 s | 0.04 s |
+
+`--no-preempt` (see [cli.md](cli.md)) doesn't change safety at all: it only turns off time slicing between processes.
+
+A good pattern is to develop and test with checks, then build with `--unchecked` only if profiling shows the checks matter.
+
+## Reporting a security problem
+
+If you find a way to break these guarantees without `--unchecked`, such as reading memory out of bounds, crashing the whole server from a request, or a type confusion, please report it privately: email **security@binx-lang.org**. [SECURITY.md](../SECURITY.md) explains what to include and what counts as a security problem. Please don't open a public issue for it.
