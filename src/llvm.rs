@@ -532,11 +532,12 @@ pub struct Options<'a> {
 /// `count(reads, 8)` turns a `% size` into a bit mask. A function called
 /// with named arguments, as a method or through a function value keeps
 /// all its parameters.
-fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i64> {
+fn constant_params(prog: &Program, chk: &Checked, lists: bool) -> HashMap<(String, usize), i64> {
     type Lets = HashMap<String, i64>;
     fn literal(e: &Expr, lets: &Lets) -> Option<i64> {
         match &e.kind {
             ExprKind::Int(v) => Some(*v),
+            ExprKind::List(items) => Some(-1 - items.len() as i64), // a length, told apart below
             ExprKind::Var(n) => lets.get(n).copied(),
             ExprKind::Unary(UnOp::Neg, x) => match x.kind {
                 ExprKind::Int(v) => v.checked_neg(),
@@ -578,9 +579,24 @@ fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i6
         crate::codegen::for_each_expr(&f.body, &mut |e| walk(e, chk, &lets, &st));
     }
     let (seen, opaque) = st.into_inner();
+    // Whole numbers are kept as they are; list lengths L as -1 - L, so the
+    // two can't be confused. `lists` picks which kind is returned.
+    let is_len = |sym: &str, i: usize| {
+        prog.funcs.iter().find(|f| func_sym(f) == sym).and_then(|f| f.params.get(i)).is_some_and(|p| {
+            matches!(p.ty, crate::ast::TypeExpr::List(..))
+        })
+    };
     seen.into_iter()
         .filter_map(|((sym, i), v)| Some(((sym, i), v?)))
         .filter(|((sym, _), _)| !opaque.contains(sym))
+        .filter_map(|((sym, i), v)| {
+            let len = is_len(&sym, i);
+            match (lists, len) {
+                (false, false) => Some(((sym, i), v)),
+                (true, true) if v < 0 => Some(((sym, i), -1 - v)),
+                _ => None,
+            }
+        })
         .collect()
 }
 
@@ -588,10 +604,20 @@ fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i6
 /// `list[var]`, `list[var + offset]` or `list[offset + var]`.
 struct SafeIndex {
     list: String,
-    /// The index expression's id, and its `+` (when there is one).
-    index: usize,
-    add: Option<usize>,
-    offset: Option<Expr>,
+    /// The index expression, with the loop's own `let`s it may use
+    /// (`let c = 6 * j` ... `s[c + 3]`), and the ids of its `+ - *`.
+    index: Expr,
+    lets: HashMap<String, Expr>,
+    ops: Vec<usize>,
+    /// Whether it changes with the loop variable (else one end is enough).
+    moves: bool,
+    /// The index as `base + offset` (offset a number written in the code),
+    /// and the base written out with the lets substituted: indexes with
+    /// the same base are tested together, at their smallest and largest
+    /// offsets (`s[b]` ... `s[b + 5]`: two comparisons, not twelve).
+    base: Expr,
+    offset: i64,
+    key: String,
 }
 
 /// The indexes of `body` (the body of `for var in a..b`) that `range_loop`
@@ -606,15 +632,26 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
         changed: HashSet<String>,
         pushed: HashSet<String>,
         loops: bool,
-        indexes: Vec<(String, Expr)>,
+        /// (list, index, how many of `lets` come before it)
+        indexes: Vec<(String, Expr, usize)>,
+        /// `let`s directly in the loop body (not in an `if` inside it), in order.
+        lets: Vec<(String, Expr)>,
+        /// How often each name is bound anywhere in the body.
+        bound: HashMap<String, usize>,
+        depth: usize,
     }
     type St = std::cell::RefCell<Scan>;
     fn block(b: &Block, chk: &Checked, st: &St) {
         for s in b {
             match &s.kind {
-                StmtKind::Let { name, value, .. } => {
-                    st.borrow_mut().changed.insert(name.clone());
+                StmtKind::Let { name, value, mutable, .. } => {
                     expr(value, chk, st);
+                    let mut sc = st.borrow_mut();
+                    sc.changed.insert(name.clone());
+                    *sc.bound.entry(name.clone()).or_insert(0) += 1;
+                    if sc.depth == 0 && !*mutable {
+                        sc.lets.push((name.clone(), value.clone()));
+                    }
                 }
                 StmtKind::Assign { target, value } => {
                     if let ExprKind::Var(n) = &target.kind {
@@ -633,7 +670,9 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
         match &e.kind {
             ExprKind::Index { base, index } => {
                 if let ExprKind::Var(n) = &base.kind {
-                    st.borrow_mut().indexes.push((n.clone(), (**index).clone()));
+                    let mut sc = st.borrow_mut();
+                    let seen = sc.lets.len();
+                    sc.indexes.push((n.clone(), (**index).clone(), seen));
                 }
             }
             ExprKind::Method { recv, .. } if matches!(chk.callees[e.id], Some(Callee::Push)) => {
@@ -644,23 +683,56 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
             ExprKind::Match { arms, .. } => {
                 for a in arms {
                     if let Pattern::Some(n) = &a.pat {
-                        st.borrow_mut().changed.insert(n.clone());
+                        let mut sc = st.borrow_mut();
+                        sc.changed.insert(n.clone());
+                        *sc.bound.entry(n.clone()).or_insert(0) += 1;
                     }
                 }
             }
             _ => {}
         }
-        crate::codegen::each_child(e, &mut |x| expr(x, chk, st), &mut |b| block(b, chk, st));
+        crate::codegen::each_child(e, &mut |x| expr(x, chk, st), &mut |b| {
+            st.borrow_mut().depth += 1;
+            block(b, chk, st);
+            st.borrow_mut().depth -= 1;
+        });
     }
-    fn invariant(e: &Expr, var: &str, changed: &HashSet<String>) -> bool {
+    /// Whether `e` is a whole-number expression that changes with `var`
+    /// along a straight line (`6 * j + b + 3`): built from the loop
+    /// variable, numbers, names the loop doesn't change and the loop's own
+    /// `let`s of the same kind, with `+`, `-`, and `*` where at most one
+    /// side depends on `var`. Then every part of it moves steadily with
+    /// `var`, so its smallest and largest values are at the first and last
+    /// pass. Collects the ids of its `+ - *` in `ops`.
+    fn affine(
+        e: &Expr,
+        var: &str,
+        changed: &HashSet<String>,
+        lets: &HashMap<String, Expr>,
+        ops: &mut Vec<usize>,
+        depth: usize,
+    ) -> Option<bool> {
+        if depth > 16 {
+            return None;
+        }
         match &e.kind {
-            ExprKind::Int(_) => true,
-            ExprKind::Var(n) => n != var && !changed.contains(n),
-            ExprKind::Unary(UnOp::Neg, x) => invariant(x, var, changed),
-            ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, l, r) => {
-                invariant(l, var, changed) && invariant(r, var, changed)
+            ExprKind::Int(_) => Some(false),
+            ExprKind::Var(n) if n == var => Some(true),
+            ExprKind::Var(n) => match lets.get(n) {
+                Some(v) => affine(v, var, changed, lets, ops, depth + 1),
+                None if !changed.contains(n) => Some(false),
+                None => None,
+            },
+            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r) => {
+                let a = affine(l, var, changed, lets, ops, depth + 1)?;
+                let b = affine(r, var, changed, lets, ops, depth + 1)?;
+                if *op == BinOp::Mul && a && b {
+                    return None;
+                }
+                ops.push(e.id);
+                Some(a || b)
             }
-            _ => false,
+            _ => None,
         }
     }
     let st: St = Default::default();
@@ -669,25 +741,59 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
     if sc.loops || sc.changed.contains(var) {
         return Vec::new();
     }
-    let is_var = |e: &Expr| matches!(&e.kind, ExprKind::Var(n) if n == var);
     let mut out = Vec::new();
-    for (list, index) in sc.indexes {
+    for (list, index, seen) in sc.indexes {
         if sc.pushed.contains(&list) || sc.changed.contains(&list) || list == var {
             continue;
         }
-        let (add, offset) = match &index.kind {
-            _ if is_var(&index) => (None, None),
-            ExprKind::Binary(BinOp::Add, l, r) if is_var(l) && invariant(r, var, &sc.changed) => {
-                (Some(index.id), Some((**r).clone()))
+        // The loop's own lets this index can see: bound once, with `let`.
+        let lets: HashMap<String, Expr> = sc.lets[..seen]
+            .iter()
+            .filter(|(n, _)| sc.bound.get(n) == Some(&1))
+            .cloned()
+            .collect();
+        let mut ops = Vec::new();
+        let Some(moves) = affine(&index, var, &sc.changed, &lets, &mut ops, 0) else { continue };
+        let (base, offset) = match &index.kind {
+            ExprKind::Binary(BinOp::Add, l, r) if matches!(r.kind, ExprKind::Int(_)) => {
+                let ExprKind::Int(k) = r.kind else { unreachable!() };
+                ((**l).clone(), k)
             }
-            ExprKind::Binary(BinOp::Add, l, r) if is_var(r) && invariant(l, var, &sc.changed) => {
-                (Some(index.id), Some((**l).clone()))
+            ExprKind::Binary(BinOp::Add, l, r) if matches!(l.kind, ExprKind::Int(_)) => {
+                let ExprKind::Int(k) = l.kind else { unreachable!() };
+                ((**r).clone(), k)
             }
-            _ => continue,
+            ExprKind::Binary(BinOp::Sub, l, r) if matches!(r.kind, ExprKind::Int(k) if k != i64::MIN) => {
+                let ExprKind::Int(k) = r.kind else { unreachable!() };
+                ((**l).clone(), -k)
+            }
+            _ => (index.clone(), 0),
         };
-        out.push(SafeIndex { list, index: index.id, add, offset });
+        let key = format!("{list}[{}]", index_key(&base, &lets, 0));
+        out.push(SafeIndex { list, index, lets, ops, moves, base, offset, key });
     }
     out
+}
+
+/// An index expression written out (for `affine` expressions only), with
+/// the loop's lets substituted.
+fn index_key(e: &Expr, lets: &HashMap<String, Expr>, depth: usize) -> String {
+    match &e.kind {
+        ExprKind::Int(v) => v.to_string(),
+        ExprKind::Var(n) => match lets.get(n) {
+            Some(v) if depth < 16 => index_key(v, lets, depth + 1),
+            _ => n.clone(),
+        },
+        ExprKind::Binary(op, l, r) => {
+            let o = match op {
+                BinOp::Add => "+",
+                BinOp::Sub => "-",
+                _ => "*",
+            };
+            format!("({} {o} {})", index_key(l, lets, depth + 1), index_key(r, lets, depth + 1))
+        }
+        _ => "?".into(),
+    }
 }
 
 /// The LLVM operation for a number method call `e`, if it has one:
@@ -768,6 +874,7 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
                     bind(st, name);
                     let lit = match &value.kind {
                         ExprKind::Int(v) => Some(*v),
+                        ExprKind::List(items) => Some(-1 - items.len() as i64),
                         ExprKind::Unary(UnOp::Neg, x) => match x.kind {
                             ExprKind::Int(v) => v.checked_neg(),
                             _ => None,
@@ -967,7 +1074,8 @@ fn expr_bits(e: &Expr, env: &HashMap<String, u32>, checked: bool) -> u32 {
 
 pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<String>, opt: &Options) -> String {
     let rec = recursive(prog, chk, set);
-    let consts = constant_params(prog, chk);
+    let consts = constant_params(prog, chk, false);
+    let list_lens = constant_params(prog, chk, true);
     let mut globals = Globals::default();
     let mut funcs = String::new();
     let mut sigs: HashMap<String, Option<K>> = HashMap::new();
@@ -998,6 +1106,7 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
             safe: HashSet::new(),
             loaded: HashMap::new(),
             consts: &consts,
+            list_lens: &list_lens,
             bits: HashMap::new(),
         };
         funcs.push_str(&g.func(f, rec.contains(&func_sym(f))));
@@ -1113,6 +1222,10 @@ struct Fg<'a> {
     chk: &'a Checked,
     /// Parameters with the same literal at every call (see `constant_params`).
     consts: &'a HashMap<(String, usize), i64>,
+    /// List parameters that get a list of the same length at every call
+    /// (a list literal, or a `let` bound to one): a parameter can't be
+    /// changed, so its length is known throughout the function.
+    list_lens: &'a HashMap<(String, usize), i64>,
     /// The current function's variables: bits their values can need (see `value_bits`).
     bits: HashMap<String, u32>,
     sm: &'a SourceMap,
@@ -1291,6 +1404,15 @@ impl Fg<'_> {
             self.store_var(&a, *k, &v);
             if matches!(k, K::List(_)) {
                 self.shadow_init(&a, &v.0);
+                if let Some(n) = self.list_lens.get(&(func_sym(f), i)).copied() {
+                    // The length is known: every read of it in this
+                    // function is that number, so loops over the list get
+                    // a known number of passes (unrolled, as for Rust's
+                    // [T; N]) and index checks against it fold away. A
+                    // parameter can't change, so its copy is never reloaded.
+                    let slot = self.shadows[&a][0].clone();
+                    self.ins(format!("store i64 {n}, ptr {slot}"));
+                }
             }
             self.scopes[0].insert(p.name.clone(), (a, *k));
         }
@@ -1713,39 +1835,45 @@ impl Fg<'_> {
             me.ins(format!("{t} = and i1 {ok}, {b}"));
             *ok = t;
         };
-        let mut seen: Vec<(String, Option<usize>)> = Vec::new();
+        // The last pass: end - 1 (no overflow when end > start).
+        let last = self.tmp();
+        self.ins(format!("{last} = sub i64 {end}, 1"));
+        let nonempty = self.tmp();
+        self.ins(format!("{nonempty} = icmp slt i64 {start}, {end}"));
+        and(self, &mut ok, &nonempty);
         let mut ids = HashSet::new();
+        // One group per list and base: (first index, smallest and largest offset).
+        let mut groups: Vec<(&SafeIndex, i64, i64)> = Vec::new();
         for c in &cands {
-            ids.insert(c.index);
-            if let Some(a) = c.add {
-                ids.insert(a);
+            ids.insert(c.index.id);
+            ids.extend(c.ops.iter().copied());
+            match groups.iter_mut().find(|g| g.0.key == c.key) {
+                Some(g) => {
+                    g.1 = g.1.min(c.offset);
+                    g.2 = g.2.max(c.offset);
+                }
+                None => groups.push((c, c.offset, c.offset)),
             }
-            let key = (c.list.clone(), c.offset.as_ref().map(|o| o.id));
-            if seen.contains(&key) {
-                continue;
-            }
-            seen.push(key);
-            let (x, xok) = match &c.offset {
-                Some(o) => self.quiet(o),
-                None => ("0".to_string(), "true".to_string()),
-            };
-            and(self, &mut ok, &xok);
+        }
+        for (c, lo, hi) in groups {
             let lv = self.load_var(&c.list);
             let len = self.list_len(&lv);
-            for (bound, lo) in [(start, true), (end, false)] {
-                let r = self.tmp();
-                self.ins(format!("{r} = call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {bound}, i64 {x})"));
-                let (v, o, no, cmp) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
-                self.ins(format!("{v} = extractvalue {{ i64, i1 }} {r}, 0"));
-                self.ins(format!("{o} = extractvalue {{ i64, i1 }} {r}, 1"));
-                self.ins(format!("{no} = xor i1 {o}, true"));
-                and(self, &mut ok, &no);
-                if lo {
-                    self.ins(format!("{cmp} = icmp sge i64 {v}, 0"));
-                } else {
-                    self.ins(format!("{cmp} = icmp sle i64 {v}, {len}"));
-                }
-                and(self, &mut ok, &cmp);
+            // The index changes steadily with the loop variable, so it is
+            // in bounds on every pass if it is on the first and the last,
+            // and no part of it overflows in between if none does at either.
+            let ends: &[&str] = if c.moves { &[start, &last] } else { &[start] };
+            for &at in ends {
+                let (v, vok) = self.quiet_at(&c.base, var, at, &c.lets);
+                and(self, &mut ok, &vok);
+                let (a, aok) = self.quiet_op("sadd", &v, &lo.to_string(), "true", "true");
+                let (b, bok) = self.quiet_op("sadd", &v, &hi.to_string(), "true", "true");
+                and(self, &mut ok, &aok);
+                and(self, &mut ok, &bok);
+                let (ge, lt) = (self.tmp(), self.tmp());
+                self.ins(format!("{ge} = icmp sge i64 {a}, 0"));
+                self.ins(format!("{lt} = icmp slt i64 {b}, {len}"));
+                and(self, &mut ok, &ge);
+                and(self, &mut ok, &lt);
             }
         }
         let (fast, slow, join) = (self.label("fast"), self.label("slow"), self.label("joined"));
@@ -1761,8 +1889,28 @@ impl Fg<'_> {
         self.start(&join);
     }
 
-    /// Evaluates a loop-invariant whole-number expression (see
-    /// `invariant`) without trapping: (value, "no overflow" bit).
+    /// Evaluates an index (see `affine` in `safe_indexes`) as it is on the
+    /// pass where `var` is `at`, without trapping: (value, "no overflow").
+    fn quiet_at(&mut self, e: &Expr, var: &str, at: &str, lets: &HashMap<String, Expr>) -> (String, String) {
+        match &e.kind {
+            ExprKind::Var(n) if n == var => (at.to_string(), "true".into()),
+            ExprKind::Var(n) if lets.contains_key(n) => self.quiet_at(&lets[n], var, at, lets),
+            ExprKind::Binary(op, l, r) => {
+                let (a, aok) = self.quiet_at(l, var, at, lets);
+                let (b, bok) = self.quiet_at(r, var, at, lets);
+                let intr = match op {
+                    BinOp::Add => "sadd",
+                    BinOp::Sub => "ssub",
+                    _ => "smul",
+                };
+                self.quiet_op(intr, &a, &b, &aok, &bok)
+            }
+            _ => self.quiet(e),
+        }
+    }
+
+    /// Evaluates a loop-invariant whole-number expression (numbers, names
+    /// and `+ - *`) without trapping: (value, "no overflow" bit).
     fn quiet(&mut self, e: &Expr) -> (String, String) {
         match &e.kind {
             ExprKind::Int(v) => (v.to_string(), "true".into()),
@@ -2044,10 +2192,15 @@ impl Fg<'_> {
         let at = e.span.start;
         let int = |s: String| V(s, Some(K::Int));
         match op {
-            BinOp::Add if self.safe.contains(&e.id) => {
-                // An index proven in bounds before the loop: can't overflow.
+            BinOp::Add | BinOp::Sub | BinOp::Mul if self.safe.contains(&e.id) => {
+                // Part of an index proven in bounds before the loop: can't overflow.
                 let t = self.tmp();
-                self.ins(format!("{t} = add nsw i64 {a}, {b}"));
+                let ins = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    _ => "mul",
+                };
+                self.ins(format!("{t} = {ins} nsw i64 {a}, {b}"));
                 int(t)
             }
             BinOp::Add => int(self.arith("add", "sadd", &a, &b, at)),

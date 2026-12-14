@@ -383,6 +383,16 @@ impl<'a> Gen<'a> {
         self.body.push_str(&ccall_text_at(&format!("_{f}"), &site));
     }
 
+    /// Releases the reference in x0. `none` (0) and inline Decimals (bit 0
+    /// set) hold nothing, so they skip the call.
+    fn release_x0(&mut self) {
+        let skip = self.label("norel");
+        self.emit(format!("cbz x0, {skip}"));
+        self.emit(format!("tbnz x0, #0, {skip}"));
+        self.call("bx_release");
+        self.place(&skip);
+    }
+
     /// A loop's back edge: yields if the monitor thread says this process's
     /// time slice is over (it moves the stack limit; see runtime/sched.c).
     /// Function calls get the same check from their prologue's stack check.
@@ -472,7 +482,7 @@ impl<'a> Gen<'a> {
         if self.slots[slot] {
             self.push();
             self.load_slot(slot);
-            self.call("bx_release");
+            self.release_x0();
             self.pop("x0");
         }
         self.slot_op("str", "x0", slot);
@@ -482,7 +492,7 @@ impl<'a> Gen<'a> {
     fn clear_slot(&mut self, slot: usize) {
         self.push();
         self.load_slot(slot);
-        self.call("bx_release");
+        self.release_x0();
         self.slot_op("str", "xzr", slot);
         self.pop("x0");
     }
@@ -1065,7 +1075,7 @@ impl<'a> Gen<'a> {
             self.emit("ldr x1, [sp]");
             self.emit("str x0, [sp]");
             self.emit("mov x0, x1");
-            self.call("bx_release");
+            self.release_x0();
             self.pop("x0");
         } else {
             self.sp_add(16);
@@ -1512,7 +1522,7 @@ impl<'a> Gen<'a> {
                     self.emit("str x2, [x1]");
                 }
                 if is_ref(self.ty(target)) {
-                    self.call("bx_release");
+                    self.release_x0();
                 }
             }
             StmtKind::While { cond, body } => {
@@ -1567,7 +1577,7 @@ impl<'a> Gen<'a> {
         } else {
             self.expr(e, true);
             if !keep && self.val_ref(e) && *self.ty(e) != Type::Never {
-                self.call("bx_release");
+                self.release_x0();
             }
         }
     }
@@ -1830,7 +1840,7 @@ impl<'a> Gen<'a> {
                     if ko {
                         self.emit("str x0, [sp, #16]");
                         self.pop("x0");
-                        self.call("bx_release");
+                        self.release_x0();
                         self.pop("x0");
                     } else {
                         self.emit("str x0, [sp, #16]");
@@ -2250,10 +2260,15 @@ impl<'a> Gen<'a> {
                     self.call("bx_map_put");
                     self.pop("x0");
                     if ko {
-                        self.call("bx_release");
+                        self.release_x0();
                     }
                 }
                 self.pop("x0");
+            }
+            ExprKind::Decimal(d) if d.coef.unsigned_abs() < 1 << 56 => {
+                // Fits inline: the value is the word itself (see runtime/decimal.c).
+                let w = ((d.coef as i64 as u64) << 7) | ((d.scale as u64) << 1) | 1;
+                self.load_imm("x0", w as i64);
             }
             ExprKind::Decimal(d) => {
                 let i = match self.decimals.iter().position(|x| x == d) {
@@ -2367,11 +2382,11 @@ impl<'a> Gen<'a> {
                 self.push();
                 if ko {
                     self.emit("ldr x0, [sp, #16]");
-                    self.call("bx_release");
+                    self.release_x0();
                 }
                 if mo {
                     self.emit("ldr x0, [sp, #32]");
-                    self.call("bx_release");
+                    self.release_x0();
                 }
                 self.pop("x0");
                 self.sp_add(32);
@@ -2617,11 +2632,11 @@ impl<'a> Gen<'a> {
                 self.push();
                 if ko {
                     self.emit("ldr x0, [sp, #16]");
-                    self.call("bx_release");
+                    self.release_x0();
                 }
                 if mo {
                     self.emit("ldr x0, [sp, #32]");
-                    self.call("bx_release");
+                    self.release_x0();
                 }
                 self.pop("x0");
                 self.sp_add(32);
@@ -2732,7 +2747,7 @@ impl<'a> Gen<'a> {
                 for (i, &o) in owned.iter().enumerate() {
                     if o {
                         self.emit(format!("ldr x0, [sp, #{}]", 16 * (n - 1 - i)));
-                        self.call("bx_release");
+                        self.release_x0();
                     }
                 }
                 self.sp_add(16 * n);
@@ -2795,7 +2810,7 @@ impl<'a> Gen<'a> {
             for (i, o) in owned.iter().enumerate() {
                 if *o {
                     self.emit(format!("ldr x0, [sp, #{}]", 16 * (n - i)));
-                    self.call("bx_release");
+                    self.release_x0();
                 }
             }
             self.pop("x0");
@@ -2993,11 +3008,11 @@ impl<'a> Gen<'a> {
             self.push();
             if ro {
                 self.emit("ldr x0, [sp, #16]");
-                self.call("bx_release");
+                self.release_x0();
             }
             if lo {
                 self.emit("ldr x0, [sp, #32]");
-                self.call("bx_release");
+                self.release_x0();
             }
             self.pop("x0");
             self.sp_add(32);
@@ -3047,11 +3062,11 @@ impl<'a> Gen<'a> {
             self.push();
             if ro {
                 self.emit("ldr x0, [sp, #16]");
-                self.call("bx_release");
+                self.release_x0();
             }
             if lo {
                 self.emit("ldr x0, [sp, #32]");
-                self.call("bx_release");
+                self.release_x0();
             }
             self.pop("x0");
             self.sp_add(32);

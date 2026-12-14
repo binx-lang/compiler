@@ -173,15 +173,15 @@ static void reserve(BxMap *m) {
     int64_t n = 0;
     for (int64_t i = 0; i < m->used; i++)
         if (!(m->e[i].hash & REMOVED)) e[n++] = m->e[i];
-    free(m->e);
+    bx_free(m->e);
     m->e = e;
     m->used = n;
     m->cap = want;
     if (want > INT32_MAX / 2) bx_fatal("Map too large");
     int64_t ni = 16;
     while (ni * 3 < want * 4) ni *= 2;
-    free(m->index);
-    free(m->tags);
+    bx_free(m->index);
+    bx_free(m->tags);
     m->index = bx_alloc(sizeof(int32_t) * (size_t)ni);
     m->tags = bx_alloc((size_t)ni + 8);
     memset(m->tags, EMPTY, (size_t)ni + 8);
@@ -289,9 +289,9 @@ void bx_map_drop(void *o) {
         if (key_ref(m)) bx_release((void *)m->e[i].key);
         if (val_ref(m)) bx_release((void *)m->e[i].val);
     }
-    free(m->e);
-    free(m->index);
-    free(m->tags);
+    bx_free(m->e);
+    bx_free(m->index);
+    bx_free(m->tags);
 }
 
 // A copy of `o`. `deep`: for another process (nothing shared); else the

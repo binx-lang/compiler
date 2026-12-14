@@ -113,6 +113,8 @@ typedef struct {
 } BxBox;
 
 void *bx_alloc(size_t size);
+void bx_free(void *p);
+void *bx_realloc(void *p, size_t size);
 void *bx_retain(void *o);
 void bx_release(void *o);
 void *bx_box(int64_t v);

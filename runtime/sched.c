@@ -668,7 +668,7 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
         if (saved) rec[0] = saved + (uint64_t)delta;
         f = saved;
     }
-    free(p->stack_lo);
+    bx_free(p->stack_lo);
     p->stack_lo = lo;
     p->stack_hi = hi;
     __atomic_store_n(&w->limit, (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
@@ -847,7 +847,7 @@ static void *worker_loop(void *arg) {
         case ACT_CRASH: // bx_crash already released what it held
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
-            free(p->stack_lo);
+            bx_free(p->stack_lo);
             free(p);
             add_active(-1);
             break;
@@ -858,7 +858,7 @@ static void *worker_loop(void *arg) {
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
             cref_free(p);
-            free(p->stack_lo);
+            bx_free(p->stack_lo);
             free(p);
             add_active(-1);
             break;
@@ -932,7 +932,7 @@ void bx_chan_free(void *o) {
     BxChan *c = o;
     for (int64_t i = 0; i < c->len; i++)
         if (c->item_refs) bx_release((void *)c->buf[(c->head + i) % c->cap]);
-    free(c->buf);
+    bx_free(c->buf);
     free(c->waiters);
     free(c);
 }
@@ -951,7 +951,7 @@ void bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         int64_t ncap = c->cap ? c->cap * 2 : 8;
         int64_t *nb = bx_alloc(8 * (size_t)ncap);
         for (int64_t i = 0; i < c->len; i++) nb[i] = c->buf[(c->head + i) % c->cap];
-        free(c->buf);
+        bx_free(c->buf);
         c->buf = nb;
         c->cap = ncap;
         c->head = 0;

@@ -1,0 +1,60 @@
+# Lists read with a stride inside loops (`let c = 6 * j` ... `s[c + 3]`),
+# fixed indexes (`s[b + 5]`) and parameters whose length is known from
+# every call: the compiler checks the whole range once before a loop and
+# runs it without per-pass checks when it fits.
+
+fn pair_sums(m: List[Int], s: List[Int]) -> List[Int]
+  var out: List[Int] = []
+  let n = m.len()
+  for i in 0..n
+    let b = 3 * i
+    for j in i + 1..n
+      let c = 3 * j
+      out.push(s[b] + s[c + 2] * m[j] - s[b + 2] + m[i])
+    end
+  end
+  out
+end
+
+fn shifted(xs: List[Int], k: Int) -> Int
+  var total = 0
+  for j in 0..xs.len() - k
+    let at = j + k
+    total += xs[at] - xs[at - k]
+  end
+  total
+end
+
+fn backwards(xs: List[Int]) -> Int
+  var total = 0
+  let last = xs.len() - 1
+  for j in 0..xs.len()
+    total = total * 3 + xs[last - j]
+    total = total % 1_000_003
+  end
+  total
+end
+
+fn show(xs: List[Int]) -> String
+  var t = ""
+  for x in xs
+    t = "{t} {x}"
+  end
+  t
+end
+
+fn main()
+  let m = [1, 2, 3, 4]
+  let s = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+  print(show(pair_sums(m, s)))
+  print(show(pair_sums([2, 3], [1, 1, 1, 2, 2, 2])))
+  print(shifted(s, 4))
+  print(shifted(s, 0))
+  print(backwards(s))
+  var w: List[Int] = []
+  for i in 0..10
+    w.push(i * i)
+  end
+  print(shifted(w, 3))
+  print(backwards(w))
+end

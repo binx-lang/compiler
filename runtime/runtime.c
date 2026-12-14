@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -21,10 +23,167 @@ static const BxDesc STR_DESC = {K_STR, 0, 0};
 static const BxDesc BOX_DESC = {K_BOX, 0, 0};
 static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_REFS}, {K_LIST, 0, LIST_BYTES}};
 
-void *bx_alloc(size_t size) {
+// ---------------------------------------------------------------- memory
+//
+// Small blocks (up to 256 bytes: strings, decimals, structs, boxes, list
+// headers, short item buffers, new process stacks) come from 64 KB spans
+// carved out of one reserved address range. Each span holds blocks of one
+// size class (16, 32, ... 256 bytes), and each worker thread keeps a free
+// list per class, so allocating and freeing are a few instructions with no
+// lock. A block freed on another thread joins that thread's list. Bigger
+// blocks use malloc. Freed small blocks are reused, not given back to the
+// operating system.
+//
+// BINX_SYSTEM_MALLOC=1 sends every block to malloc, for tools that watch
+// malloc (macOS's `leaks`).
+
+#define SMALL_MAX 256
+#define NCLASS (SMALL_MAX / 16)
+#define SPAN_SHIFT 16
+#define SPAN ((size_t)1 << SPAN_SHIFT)
+#define ARENA_SIZE ((size_t)64 << 30) // address space only: pages are used as touched
+
+static char *arena_lo, *arena_hi; // NULL, NULL: small blocks use malloc
+static _Atomic size_t arena_used;
+static uint8_t span_class[ARENA_SIZE >> SPAN_SHIFT]; // class + 1 per span
+static _Atomic int arena_state;                      // 0 not set up, 1 on, 2 off
+static pthread_once_t arena_once = PTHREAD_ONCE_INIT;
+
+typedef struct {
+    void *free[NCLASS];
+    char *bump[NCLASS], *end[NCLASS];
+} SmallCache;
+
+// Each thread's cache. On macOS a _Thread_local costs a function call per
+// access, so the cache hangs off a pthread key read straight from the
+// thread's key array (what pthread_getspecific itself does), checked once
+// at start-up. Linux reaches a _Thread_local in one instruction.
+#ifdef __APPLE__
+static pthread_key_t small_key;
+static int small_direct; // the direct read was checked and works
+static inline SmallCache *cache_get(void) {
+    if (__builtin_expect(small_direct, 1)) {
+        uintptr_t tsd;
+        __asm__("mrs %0, TPIDRRO_EL0" : "=r"(tsd));
+        return ((SmallCache **)(tsd & ~(uintptr_t)7))[small_key];
+    }
+    return arena_lo ? pthread_getspecific(small_key) : NULL;
+}
+static SmallCache *cache_new(void) {
+    SmallCache *k = calloc(1, sizeof(SmallCache));
+    if (!k) bx_fatal("out of memory");
+    pthread_setspecific(small_key, k);
+    return k;
+}
+#else
+static _Thread_local SmallCache small_tls;
+static _Thread_local int small_ready;
+static inline SmallCache *cache_get(void) { return small_ready ? &small_tls : NULL; }
+static SmallCache *cache_new(void) {
+    small_ready = 1;
+    return &small_tls;
+}
+#endif
+
+static void arena_init(void) {
+    const char *e = getenv("BINX_SYSTEM_MALLOC");
+    int off = e && *e && strcmp(e, "0") != 0;
+    void *p = MAP_FAILED;
+    if (!off) p = mmap(NULL, ARENA_SIZE + SPAN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) {
+        atomic_store(&arena_state, 2);
+        return;
+    }
+#ifdef __APPLE__
+    if (pthread_key_create(&small_key, NULL) != 0) {
+        atomic_store(&arena_state, 2);
+        return;
+    }
+    static SmallCache probe;
+    pthread_setspecific(small_key, &probe);
+    small_direct = 1;
+    small_direct = cache_get() == &probe;
+    pthread_setspecific(small_key, NULL);
+#endif
+    arena_lo = (char *)(((uintptr_t)p + SPAN - 1) & ~(uintptr_t)(SPAN - 1));
+    arena_hi = arena_lo + ARENA_SIZE;
+    atomic_store(&arena_state, 1);
+}
+
+static void *big_alloc(size_t size) {
     void *p = malloc(size);
     if (!p) bx_fatal("out of memory");
     return p;
+}
+
+// The slow path: set up the arena, or give this thread a new span.
+static __attribute__((noinline)) void *small_refill(size_t size) {
+    if (atomic_load_explicit(&arena_state, memory_order_acquire) == 0) pthread_once(&arena_once, arena_init);
+    if (atomic_load_explicit(&arena_state, memory_order_acquire) != 1) return big_alloc(size);
+    unsigned c = (unsigned)((size - 1) >> 4);
+    size_t sz = ((size_t)c + 1) * 16;
+    SmallCache *k = cache_get();
+    if (!k) k = cache_new();
+    if (k->free[c]) {
+        void *p = k->free[c];
+        k->free[c] = *(void **)p;
+        return p;
+    }
+    if (k->bump[c] && k->bump[c] < k->end[c]) {
+        void *p = k->bump[c];
+        k->bump[c] += sz;
+        return p;
+    }
+    size_t off = atomic_fetch_add(&arena_used, SPAN);
+    if (off + SPAN > ARENA_SIZE) return big_alloc(size); // reserved range used up
+    char *span = arena_lo + off;
+    span_class[off >> SPAN_SHIFT] = (uint8_t)(c + 1);
+    k->bump[c] = span + sz;
+    k->end[c] = span + (SPAN / sz) * sz;
+    return span;
+}
+
+void *bx_alloc(size_t size) {
+    if (__builtin_expect(size - 1 < SMALL_MAX, 1)) {
+        unsigned c = (unsigned)((size - 1) >> 4);
+        SmallCache *k = arena_lo ? cache_get() : NULL;
+        void *p;
+        if (__builtin_expect(k && (p = k->free[c]) != NULL, 1)) {
+            k->free[c] = *(void **)p;
+            return p;
+        }
+        return small_refill(size);
+    }
+    return big_alloc(size);
+}
+
+static inline int is_small(const void *p) { return (const char *)p >= arena_lo && (const char *)p < arena_hi; }
+
+void bx_free(void *p) {
+    if (is_small(p)) {
+        unsigned c = span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] - 1u;
+        SmallCache *k = cache_get();
+        if (__builtin_expect(!k, 0)) k = cache_new();
+        *(void **)p = k->free[c];
+        k->free[c] = p;
+        return;
+    }
+    free(p);
+}
+
+void *bx_realloc(void *p, size_t size) {
+    if (!p) return bx_alloc(size);
+    if (is_small(p)) {
+        size_t have = (size_t)span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] * 16;
+        if (size <= have) return p;
+        void *n = bx_alloc(size);
+        memcpy(n, p, have);
+        bx_free(p);
+        return n;
+    }
+    void *n = realloc(p, size);
+    if (!n) bx_fatal("out of memory");
+    return n;
 }
 
 // ---------------------------------------------------------------- refcounts
@@ -36,7 +195,7 @@ typedef struct {
 
 void *bx_retain(void *o) {
     BxHdr *h = o;
-    if (!h) return o;
+    if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
     if (h->rc > 0) h->rc++;
     else if (h->rc == RC_SHARED) atomic_fetch_add(&((BxShared *)h)->refs, 1);
     return o;
@@ -46,7 +205,7 @@ static void bx_drop(BxHdr *h);
 
 void bx_release(void *o) {
     BxHdr *h = o;
-    if (!h) return;
+    if (!h || ((uintptr_t)o & 1)) return; // none, or an inline Decimal
     if (h->rc > 0) {
         if (--h->rc == 0) bx_drop(h);
     } else if (h->rc == RC_SHARED) {
@@ -58,7 +217,7 @@ void bx_release(void *o) {
 // Literals are immutable and channels are shared on purpose: both are reused.
 void *bx_deep_copy(void *o) {
     BxHdr *h = o;
-    if (!h) return o;
+    if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
     if (h->rc < 0) return bx_retain(o);
     switch (h->desc->kind) {
     case K_STR: {
@@ -113,7 +272,7 @@ static void bx_drop(BxHdr *h) {
         BxList *l = (BxList *)h;
         if (h->desc->refmask == LIST_REFS)
             for (int64_t i = 0; i < l->len; i++) bx_release(l->items[i]);
-        free(l->items);
+        bx_free(l->items);
         break;
     }
     case K_MAP:
@@ -122,7 +281,7 @@ static void bx_drop(BxHdr *h) {
     default:
         break;
     }
-    free(h);
+    bx_free(h);
 }
 
 // Before modifying a struct or list in place: if it is shared, give the
@@ -203,8 +362,7 @@ void bx_list_reserve(BxList *l, int64_t extra, int64_t kind) {
     int64_t want = l->len + extra;
     if (want <= l->cap) return;
     if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
-    l->items = realloc(l->items, bx_item_size(l) * (size_t)want);
-    if (!l->items) bx_fatal("out of memory");
+    l->items = bx_realloc(l->items, bx_item_size(l) * (size_t)want);
     l->cap = want;
 }
 
@@ -217,8 +375,7 @@ int64_t bx_list_push(BxList *l, void *item, int64_t kind) {
     if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
     if (l->len == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 4;
-        l->items = realloc(l->items, bx_item_size(l) * (size_t)l->cap);
-        if (!l->items) bx_fatal("out of memory");
+        l->items = bx_realloc(l->items, bx_item_size(l) * (size_t)l->cap);
     }
     if (kind == LIST_BYTES) ((uint8_t *)l->items)[l->len++] = (uint8_t)(int64_t)item;
     else l->items[l->len++] = item;

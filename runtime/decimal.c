@@ -2,9 +2,18 @@
 //
 // A Decimal is coefficient × 10^-scale: a whole number of at most 38 digits
 // (|c| < 10^38) and a scale (decimal places) from 0 to 38. Values are
-// immutable heap objects, reference counted like strings:
+// immutable. Everyday values live inside the reference word itself, with
+// nothing allocated:
+//
+//   word = c << 7 | scale << 1 | 1      (|c| < 2^56: about 16 digits)
+//
+// Bigger ones are heap objects, reference counted like strings:
 //
 //   Decimal { rc, desc, scale @16, lo @24, hi @32 }   (c = hi:lo, two's complement)
+//
+// Objects are 16-byte aligned, so bit 0 tells the two apart; bx_retain,
+// bx_release and bx_deep_copy leave inline words alone. Every function here
+// takes both forms, and results are inline whenever they fit.
 //
 // + - * are exact. / is exact when the quotient ends within 38 significant
 // digits; otherwise it keeps 38 significant digits, rounded half to even.
@@ -31,20 +40,39 @@ typedef struct {
 
 static const BxDesc DEC_DESC = {K_DEC, 0, 0}; // results; literals have none (see bx.h)
 
-// 10^0 .. 10^38.
-static u128 POW10[39];
+// 10^0 .. 10^38, and FITS[k] = (10^38 - 1) / 10^k: the largest magnitude
+// that can be scaled up by 10^k and still fit (a 128-bit division is slow,
+// so it is done once here).
+static u128 POW10[39], FITS[39];
 
-static void init_pow10(void) {
-    if (POW10[0]) return;
+// Filled before main runs, so no thread ever sees half a table.
+__attribute__((constructor)) static void fill_pow10(void) {
     u128 p = 1;
     for (int i = 0; i <= 38; i++, p *= 10) POW10[i] = p;
+    for (int i = 0; i <= 38; i++) FITS[i] = (POW10[38] - 1) / POW10[i];
 }
+
+static inline void init_pow10(void) {}
 
 #define LIMIT POW10[38] // |coefficient| must stay below 10^38
 
-static inline i128 coef(const BxDec *d) { return (i128)(((u128)(uint64_t)d->hi << 64) | d->lo); }
+#define INLINE_MAX ((int64_t)1 << 56) // inline coefficients: |c| < 2^56
 
-static BxDec *mk(i128 c, int64_t scale) {
+static inline int is_inline(const void *d) { return (int)((uintptr_t)d & 1); }
+static inline int64_t inline_coef(const void *d) { return (int64_t)(uintptr_t)d >> 7; }
+
+static inline i128 coef(const void *p) {
+    if (is_inline(p)) return inline_coef(p);
+    const BxDec *d = p;
+    return (i128)(((u128)(uint64_t)d->hi << 64) | d->lo);
+}
+
+static inline int64_t scale_of(const void *p) {
+    return is_inline(p) ? (int64_t)(((uintptr_t)p >> 1) & 63) : ((const BxDec *)p)->scale;
+}
+
+static void *mk(i128 c, int64_t scale) {
+    if (c > -INLINE_MAX && c < INLINE_MAX) return (void *)(((uint64_t)(int64_t)c << 7) | ((uint64_t)scale << 1) | 1);
     BxDec *d = bx_alloc(sizeof(BxDec));
     d->h.rc = 1;
     d->h.desc = &DEC_DESC;
@@ -105,17 +133,18 @@ static u256 divmod10(u256 a, unsigned *rem) {
 // a and b with a common scale (the larger); 0 if that needs 38+ digits.
 static int align(const BxDec *a, const BxDec *b, i128 *ca, i128 *cb, int64_t *scale) {
     init_pow10();
-    int64_t s = a->scale > b->scale ? a->scale : b->scale;
+    int64_t s = scale_of(a) > scale_of(b) ? scale_of(a) : scale_of(b);
     i128 x = coef(a), y = coef(b);
-    u128 fx = POW10[s - a->scale], fy = POW10[s - b->scale];
-    if (mag(x) > (LIMIT - 1) / fx || mag(y) > (LIMIT - 1) / fy) return 0;
-    *ca = x * (i128)fx;
-    *cb = y * (i128)fy;
+    if (mag(x) > FITS[s - scale_of(a)] || mag(y) > FITS[s - scale_of(b)]) return 0;
+    *ca = x * (i128)POW10[s - scale_of(a)];
+    *cb = y * (i128)POW10[s - scale_of(b)];
     *scale = s;
     return 1;
 }
 
 void *bx_dec_add(const BxDec *a, const BxDec *b) {
+    if (is_inline(a) & is_inline(b) && ((uintptr_t)a & 127) == ((uintptr_t)b & 127)) // same scale
+        return mk((i128)inline_coef(a) + inline_coef(b), scale_of(a));
     i128 x, y;
     int64_t s;
     if (!align(a, b, &x, &y, &s)) return NULL;
@@ -125,6 +154,8 @@ void *bx_dec_add(const BxDec *a, const BxDec *b) {
 }
 
 void *bx_dec_sub(const BxDec *a, const BxDec *b) {
+    if (is_inline(a) & is_inline(b) && ((uintptr_t)a & 127) == ((uintptr_t)b & 127))
+        return mk((i128)inline_coef(a) - inline_coef(b), scale_of(a));
     i128 x, y;
     int64_t s;
     if (!align(a, b, &x, &y, &s)) return NULL;
@@ -134,11 +165,15 @@ void *bx_dec_sub(const BxDec *a, const BxDec *b) {
 }
 
 void *bx_dec_mul(const BxDec *a, const BxDec *b) {
+    if (is_inline(a) & is_inline(b)) {
+        int64_t s = scale_of(a) + scale_of(b);
+        if (s <= 38) return mk((i128)inline_coef(a) * inline_coef(b), s); // |c| < 2^112 < 10^38
+    }
     init_pow10();
     i128 x = coef(a), y = coef(b);
     int neg = (x < 0) != (y < 0);
     u256 p = mul128(mag(x), mag(y));
-    int64_t s = a->scale + b->scale;
+    int64_t s = scale_of(a) + scale_of(b);
     u256 limit = {0, LIMIT};
     // Drop trailing zeros only while the result doesn't fit: exact, no digits lost.
     while ((cmp256(p, limit) >= 0 || s > 38) && s > 0) {
@@ -170,7 +205,7 @@ void *bx_dec_div(const BxDec *a, const BxDec *b) {
     int neg = (x < 0) != (y < 0);
     u128 A = mag(x), B = mag(y);
     u128 q = A / B, r = A % B;
-    int64_t s = a->scale - b->scale;
+    int64_t s = scale_of(a) - scale_of(b);
     if (q >= LIMIT) return NULL;
     // Next digits: while the scale is negative (they are whole-number
     // digits), or there is a remainder and room for more digits.
@@ -209,17 +244,21 @@ void *bx_dec_div(const BxDec *a, const BxDec *b) {
 
 // -1, 0 or 1. Scales may differ: 1.50 == 1.5.
 int64_t bx_dec_cmp(const BxDec *a, const BxDec *b) {
+    if (is_inline(a) & is_inline(b) && ((uintptr_t)a & 127) == ((uintptr_t)b & 127)) {
+        int64_t x = inline_coef(a), y = inline_coef(b);
+        return (x > y) - (x < y);
+    }
     init_pow10();
     i128 x = coef(a), y = coef(b);
     if ((x < 0) != (y < 0)) return x < 0 ? -1 : 1;
-    int64_t s = a->scale > b->scale ? a->scale : b->scale;
-    u256 mx = mul128(mag(x), POW10[s - a->scale]), my = mul128(mag(y), POW10[s - b->scale]);
+    int64_t s = scale_of(a) > scale_of(b) ? scale_of(a) : scale_of(b);
+    u256 mx = mul128(mag(x), POW10[s - scale_of(a)]), my = mul128(mag(y), POW10[s - scale_of(b)]);
     int c = cmp256(mx, my);
     return x < 0 ? -c : c;
 }
 
-void *bx_dec_neg(const BxDec *a) { return mk(-coef(a), a->scale); }
-void *bx_dec_abs(const BxDec *a) { return mk((i128)mag(coef(a)), a->scale); }
+void *bx_dec_neg(const BxDec *a) { return mk(-coef(a), scale_of(a)); }
+void *bx_dec_abs(const BxDec *a) { return mk((i128)mag(coef(a)), scale_of(a)); }
 
 // ---------------------------------------------------------------- rounding
 
@@ -233,12 +272,18 @@ static void *round_to(const BxDec *a, int64_t places, int mode) {
     if (places < 0) places = 0;
     if (places > 38) places = 38;
     i128 x = coef(a);
-    if (places >= a->scale) {
-        u128 f = POW10[places - a->scale];
-        if (mag(x) > (LIMIT - 1) / f) return NULL;
-        return mk(x * (i128)f, places);
+    if (places >= scale_of(a)) {
+        if (mag(x) > FITS[places - scale_of(a)]) return NULL;
+        return mk(x * (i128)POW10[places - scale_of(a)], places);
     }
-    u128 f = POW10[a->scale - places], m = mag(x), q = m / f, r = m % f;
+    u128 f = POW10[scale_of(a) - places], m = mag(x), q, r;
+    if (m >> 64 == 0 && f >> 64 == 0) { // the usual case: 64-bit division
+        q = (uint64_t)m / (uint64_t)f;
+        r = (uint64_t)m % (uint64_t)f;
+    } else {
+        q = m / f;
+        r = m % f;
+    }
     int neg = x < 0;
     if (r) {
         int up;
@@ -267,7 +312,7 @@ void *bx_dec_trunc(const BxDec *a, int64_t p) { return rounded(a, p, R_DOWN); }
 void *bx_dec_floor(const BxDec *a, int64_t p) { return rounded(a, p, R_FLOOR); }
 void *bx_dec_ceil(const BxDec *a, int64_t p) { return rounded(a, p, R_CEIL); }
 
-int64_t bx_dec_places(const BxDec *a) { return a->scale; }
+int64_t bx_dec_places(const BxDec *a) { return scale_of(a); }
 
 // ---------------------------------------------------------------- text
 
@@ -281,12 +326,12 @@ int bx_dec_fmt(char *out, const void *d) {
         digits[n++] = (char)('0' + (int)(m % 10));
         m /= 10;
     } while (m);
-    while (n <= a->scale) digits[n++] = '0'; // at least one digit before the point
+    while (n <= scale_of(a)) digits[n++] = '0'; // at least one digit before the point
     int o = 0;
     if (coef(a) < 0) out[o++] = '-';
     for (int i = n - 1; i >= 0; i--) {
         out[o++] = digits[i];
-        if (i == a->scale && i > 0) out[o++] = '.';
+        if (i == scale_of(a) && i > 0) out[o++] = '.';
     }
     return o;
 }
@@ -374,12 +419,12 @@ int64_t bx_dec_to_float(const BxDec *a) {
 // Toward zero; none if it doesn't fit in an Int.
 void *bx_dec_to_int(const BxDec *a) {
     init_pow10();
-    i128 q = coef(a) / (i128)POW10[a->scale];
+    i128 q = coef(a) / (i128)POW10[scale_of(a)];
     if (q > INT64_MAX || q < INT64_MIN) return NULL;
     return bx_box((int64_t)q);
 }
 
-void *bx_dec_copy(const void *a) { return mk(coef(a), ((const BxDec *)a)->scale); }
+void *bx_dec_copy(const void *a) { return mk(coef(a), scale_of(a)); }
 
 // For string interpolation and `-x`: these take the Decimal over (release it).
 BxStr *bx_dec_into_str(BxDec *a) {
