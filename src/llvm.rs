@@ -64,6 +64,11 @@ fn math_extern(sym: &str) -> Option<&'static (&'static str, &'static str, usize)
 
 /// Loop turns between preemption checks.
 const CHUNK: i64 = 4096;
+/// Loops of at most this many turns (starting at 0 or more) skip the
+/// time-slice check: see `for_loop`.
+const SHORT: i64 = 64;
+/// At most this many nested loops get the short copy (see `for_loop`).
+const MAX_DUPS: usize = 3;
 
 /// What a compute function's parameter, result or variable holds.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1261,6 +1266,10 @@ pub fn generate(
             shadows: HashMap::new(),
             safe: HashSet::new(),
             loaded: HashMap::new(),
+            alias: Vec::new(),
+            alias_domain: None,
+            short_loop: false,
+            dups: 0,
             consts: &consts,
             list_lens: &list_lens,
             bits: HashMap::new(),
@@ -1325,7 +1334,8 @@ pub fn generate(
          !8 = !{!\"llvm.loop.vectorize.width\", i32 1}\n\
          !9 = !{!\"llvm.loop.interleave.count\", i32 4}\n\
          !10 = !{!\"Float item\", !1, i64 0}\n\
-         !11 = !{!10, !10, i64 0}\n",
+         !11 = !{!10, !10, i64 0}\n\
+         !12 = !{!\"llvm.loop.unroll.full\"}\n",
     );
     out.push_str(&globals.meta);
     out
@@ -1415,6 +1425,15 @@ struct Fg<'a> {
     safe: HashSet<usize>,
     /// Loaded list pointers (SSA names) -> the variable they came from.
     loaded: HashMap<String, String>,
+    /// Alias scopes, one per list variable (by its alloca): (alloca, scope
+    /// metadata number, the `!{scope}` list for its reads). See `alias_md`.
+    alias: Vec<(String, usize, usize)>,
+    /// This function's alias domain, once it has a scope.
+    alias_domain: Option<usize>,
+    /// The loop being emitted is the copy for at most SHORT turns.
+    short_loop: bool,
+    /// How many loops around the one being emitted were emitted twice.
+    dups: usize,
 }
 
 impl Fg<'_> {
@@ -1553,7 +1572,10 @@ impl Fg<'_> {
     fn func(&mut self, f: &Func, recursive: bool) -> String {
         let (params, ret) = signature(f).expect("compute function");
         self.ret = ret;
-        self.bits = value_bits(f, self.consts, self.checks);
+        // `--unchecked` promises that the program doesn't overflow, as C
+        // does: so the range proofs hold there too (k-mers: 0.37 s ->
+        // 0.27 s). If it does overflow, results are unspecified.
+        self.bits = value_bits(f, self.consts, true);
         self.scopes.push(HashMap::new());
         let sig: Vec<String> = params
             .iter()
@@ -1598,6 +1620,22 @@ impl Fg<'_> {
         }
         if !self.terminated {
             self.term("unreachable");
+        }
+        // Each list's writes don't touch any other list variable's memory.
+        for (_, s, _) in self.alias.clone() {
+            let others: Vec<String> = self
+                .alias
+                .iter()
+                .filter(|(_, o, _)| *o != s)
+                .map(|(_, o, _)| format!("!{o}"))
+                .collect();
+            let mark = format!(", !noalias !NOALIAS{s}#");
+            if others.is_empty() {
+                self.body = self.body.replace(&mark, "");
+            } else {
+                let n = self.md(|_| format!("!{{{}}}", others.join(", ")));
+                self.body = self.body.replace(&mark, &format!(", !noalias !{n}"));
+            }
         }
         let mut out = String::new();
         let ret_ty = ret.map_or("i64", K::abi);
@@ -1881,34 +1919,82 @@ impl Fg<'_> {
         p
     }
 
+    /// A new module metadata node; returns its number.
+    fn md(&mut self, text: impl FnOnce(usize) -> String) -> usize {
+        let n = 100 + self.globals.next_meta;
+        self.globals.next_meta += 1;
+        let t = text(n);
+        let _ = writeln!(self.globals.meta, "!{n} = {t}");
+        n
+    }
+
+    /// The alias scope of the list variable `l` was loaded from: (scope,
+    /// `!{scope}`). Every list a compute function writes is one it created
+    /// (never a copy of another variable, a parameter or another function's
+    /// argument; see the top of this file), so it is a separate block of
+    /// memory from every other list variable for as long as the function
+    /// runs. Its writes are marked `!noalias` with every other variable's
+    /// scope, and reads with their own scope, so LLVM may keep values read
+    /// from other lists in registers across those writes, as it does for
+    /// Rust's `&mut` and `&` slices. (LLVM gives each inlined copy of a
+    /// function its own copy of these scopes.)
+    fn alias_md(&mut self, l: &V) -> Option<(usize, usize)> {
+        let var = self.loaded.get(&l.0)?.clone();
+        if let Some(&(_, s, set)) = self.alias.iter().find(|(a, _, _)| *a == var) {
+            return Some((s, set));
+        }
+        let d = match self.alias_domain {
+            Some(d) => d,
+            None => {
+                let d = self.md(|n| format!("distinct !{{!{n}, !\"binx lists\"}}"));
+                self.alias_domain = Some(d);
+                d
+            }
+        };
+        let s = self.md(|n| format!("distinct !{{!{n}, !{d}}}"));
+        let set = self.md(|_| format!("!{{!{s}}}"));
+        self.alias.push((var, s, set));
+        Some((s, set))
+    }
+
     fn load_item(&mut self, l: &V, p: &str) -> V {
         let t = self.tmp();
+        let md = match self.alias_md(l) {
+            Some((_, set)) => format!(", !alias.scope !{set}"),
+            None => String::new(),
+        };
         if Self::is_float_list(l) {
-            self.ins(format!("{t} = load double, ptr {p}, !tbaa !11"));
+            self.ins(format!("{t} = load double, ptr {p}, !tbaa !11{md}"));
             return V(t, Some(K::Float));
         }
         if Self::is_bool_list(l) {
             let b = self.tmp();
-            self.ins(format!("{t} = load i8, ptr {p}, !tbaa !7"));
+            self.ins(format!("{t} = load i8, ptr {p}, !tbaa !7{md}"));
             self.ins(format!("{b} = icmp ne i8 {t}, 0"));
             V(b, Some(K::Bool))
         } else {
-            self.ins(format!("{t} = load i64, ptr {p}, !tbaa !5"));
+            self.ins(format!("{t} = load i64, ptr {p}, !tbaa !5{md}"));
             V(t, Some(K::Int))
         }
     }
 
     fn store_item(&mut self, l: &V, p: &str, v: &V) {
+        // Which other scopes this write can't touch is only known once the
+        // whole function is emitted: `func` fills in the placeholder.
+        let md = match self.alias_md(l) {
+            Some((s, set)) => format!(", !alias.scope !{set}, !noalias !NOALIAS{s}#"),
+            None => String::new(),
+        };
         if Self::is_float_list(l) {
-            self.ins(format!("store double {}, ptr {p}, !tbaa !11", v.0));
+            self.ins(format!("store double {}, ptr {p}, !tbaa !11{md}", v.0));
             return;
         }
         if Self::is_bool_list(l) {
             let b = self.tmp();
             self.ins(format!("{b} = zext i1 {} to i8", v.0));
-            self.ins(format!("store i8 {b}, ptr {p}, !tbaa !7"));
+            self.ins(format!("store i8 {b}, ptr {p}, !tbaa !7{md}"));
         } else {
-            self.ins(format!("store i64 {}, ptr {p}, !tbaa !5", v.0));
+            self.ins(format!("store i64 {}, ptr {p}, !tbaa !5{md}", v.0));
         }
     }
 
@@ -2205,6 +2291,58 @@ impl Fg<'_> {
     }
 
     fn for_loop(&mut self, var: &str, start: &str, endv: &str, over: Option<V>, body: &Block) {
+        if !self.preempt {
+            self.for_loop_impl(var, start, endv, over, body, false);
+            return;
+        }
+        if self.dups >= MAX_DUPS {
+            // Each level doubles the copies of the loops inside it: past a
+            // few levels, only the time-sliced copy.
+            self.for_loop_impl(var, start, endv, over, body, true);
+            return;
+        }
+        // A loop of at most SHORT turns starting at 0 or more (the 5
+        // planets, the 3 coordinates) runs a copy without the time-slice
+        // check: it finishes at once, and the check (an instruction LLVM
+        // can't move) wraps the loop in chunks, which hides its number of
+        // turns from LLVM and stops it being unrolled. When that number is
+        // known, LLVM keeps only the copy that runs. Loops inside either
+        // copy keep their own checks, so no process can hold its thread.
+        let (nonneg, span, small, short) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        self.ins(format!("{nonneg} = icmp sge i64 {start}, 0"));
+        // With start >= 0 this can only wrap to a large number (and then
+        // the loop doesn't run at all), which takes the checked copy.
+        self.ins(format!("{span} = sub i64 {endv}, {start}"));
+        self.ins(format!("{small} = icmp sle i64 {span}, {SHORT}"));
+        self.ins(format!("{short} = and i1 {nonneg}, {small}"));
+        let (plain, sliced, done) = (
+            self.label("fshort"),
+            self.label("flong"),
+            self.label("fdone"),
+        );
+        self.term(format!("br i1 {short}, label %{plain}, label %{sliced}"));
+        self.dups += 1;
+        self.start(&plain);
+        self.short_loop = true;
+        self.for_loop_impl(var, start, endv, over.clone(), body, false);
+        self.br(&done);
+        self.start(&sliced);
+        self.for_loop_impl(var, start, endv, over, body, true);
+        self.br(&done);
+        self.dups -= 1;
+        self.start(&done);
+    }
+
+    fn for_loop_impl(
+        &mut self,
+        var: &str,
+        start: &str,
+        endv: &str,
+        over: Option<V>,
+        body: &Block,
+        chunked: bool,
+    ) {
+        let short = std::mem::take(&mut self.short_loop);
         let end = self.tmp();
         self.ins(format!("{end} = add i64 {endv}, 0"));
         let i = self.alloca(K::Int);
@@ -2223,7 +2361,7 @@ impl Fg<'_> {
         let latch = self.label("fnext");
         let head = self.label("for");
         let body_l = self.label("fbody");
-        let chunk_end = if self.preempt {
+        let chunk_end = if chunked {
             // outer: while i < end { ce = i + min(end - i, CHUNK); inner; check }
             let outer = self.label("fouter");
             let after = self.label("fchk");
@@ -2300,6 +2438,16 @@ impl Fg<'_> {
             let m = format!("!{}", 100 + self.globals.next_meta);
             self.globals.next_meta += 1;
             let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !8, !9}}");
+            self.term(format!("br label %{head}, !llvm.loop {m}"));
+        } else if short && !self.terminated {
+            // At most SHORT turns: when LLVM knows how many (the 5 planets),
+            // copy the body that many times, as Rust does for a fixed-size
+            // array. Each copy then has known offsets, so values stay in
+            // registers. If the count isn't known, this changes nothing.
+            // Planets: 1.0 s -> 0.65 s (Rust 0.76 s).
+            let m = format!("!{}", 100 + self.globals.next_meta);
+            self.globals.next_meta += 1;
+            let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !12}}");
             self.term(format!("br label %{head}, !llvm.loop {m}"));
         } else {
             self.br(&head);
@@ -2425,10 +2573,15 @@ impl Fg<'_> {
         self.ins(format!(
             "{r} = call {{ i64, i1 }} @llvm.{intr}.with.overflow.i64(i64 {a}, i64 {b})"
         ));
-        self.ins(format!("{t} = extractvalue {{ i64, i1 }} {r}, 0"));
         let o = self.tmp();
         self.ins(format!("{o} = extractvalue {{ i64, i1 }} {r}, 1"));
         self.check(&o, "integer overflow", at);
+        // The result is only used after the check, where it is known not
+        // to have wrapped: say so (`nsw`), so LLVM can reason about it as
+        // it does for C's signed math. That lets it tell `s[6 * j + 3]`
+        // from `s[6 * i + 3]` and keep values in registers. LLVM folds this
+        // and the intrinsic into one instruction.
+        self.ins(format!("{t} = extractvalue {{ i64, i1 }} {r}, 0"));
         t
     }
 
@@ -2496,8 +2649,7 @@ impl Fg<'_> {
             BinOp::Sub => int(self.arith("sub", "ssub", &a, &b, at)),
             BinOp::Mul => int(self.arith("mul", "smul", &a, &b, at)),
             BinOp::Div | BinOp::Rem
-                if expr_bits(l, &self.bits, self.checks) < 64
-                    && expr_bits(r, &self.bits, self.checks) < 64 =>
+                if expr_bits(l, &self.bits, true) < 64 && expr_bits(r, &self.bits, true) < 64 =>
             {
                 int(self.divide_unsigned(op, &a, &b, at))
             }

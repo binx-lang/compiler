@@ -41,9 +41,9 @@ Measured natively on one M1 Mac, with the same programs in every language. Media
 | Hash map, 1M keys + 10M lookups | **0.24 s** | 0.61 s | 0.46 s | 0.53 s | | |
 | Exact decimals, 5M invoice lines | 0.25 s | | 0.23 s | 1.73 s | | |
 | Matrix multiply 600×600, `--unchecked` | 0.73 s | 0.70 s | 0.72 s | | | |
-| Planet simulation (Float) | 1.12 s | 0.99 s | **0.80 s** | 1.02 s | | |
+| Planet simulation (Float) | **0.65 s** | 0.98 s | 0.76 s | 1.02 s | | |
 
-With 100 connections, hand-written C still serves more requests than BinX (184k against 142k). Rust leads on floating-point code, and that's the next thing being worked on. The [roadmap](docs/roadmap.md) tracks both.
+With 100 connections, hand-written C still serves more requests than BinX (184k against 142k). On floating-point code BinX now leads too, by unrolling short loops the way Rust does for fixed-size arrays. The [roadmap](docs/roadmap.md) tracks what's left.
 
 ## Getting started
 
