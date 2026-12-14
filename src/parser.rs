@@ -513,6 +513,12 @@ impl Parser {
                     return Ok(self.node(ExprKind::Int(value), span));
                 }
             }
+            if let Tok::Float(bits) = *self.peek() {
+                if !matches!(self.peek_at(1), Tok::Dot | Tok::LBracket) {
+                    let lit = self.advance().span;
+                    return Ok(self.node(ExprKind::Float((-f64::from_bits(bits)).to_bits()), start.to(lit)));
+                }
+            }
             let inner = self.unary_expr()?;
             let span = start.to(inner.span);
             return Ok(self.node(ExprKind::Unary(UnOp::Neg, Box::new(inner)), span));
@@ -577,6 +583,7 @@ impl Parser {
                 }
                 ExprKind::Int(v as i64)
             }
+            Tok::Float(bits) => ExprKind::Float(bits),
             Tok::Str(s) => ExprKind::Str(s),
             Tok::Interp(parts) => {
                 let mut out = Vec::new();
@@ -714,7 +721,7 @@ impl Parser {
     /// Is the next line the start of a match arm (`pattern ->`)?
     fn at_arm_start(&self) -> bool {
         let k = match self.peek() {
-            Tok::None | Tok::True | Tok::False | Tok::Str(_) | Tok::Int(_) => 1,
+            Tok::None | Tok::True | Tok::False | Tok::Str(_) | Tok::Int(_) | Tok::Float(_) => 1,
             Tok::Ident(n) if n == "_" => 1,
             Tok::Minus if matches!(self.peek_at(1), Tok::Int(_)) => 2,
             Tok::Ident(n) if n == "some" => {

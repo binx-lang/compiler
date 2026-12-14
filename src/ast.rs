@@ -119,6 +119,8 @@ pub struct Expr {
 #[derive(Clone)]
 pub enum ExprKind {
     Int(i64),
+    /// A Float literal, as f64 bits.
+    Float(u64),
     Bool(bool),
     Str(String),
     None,
@@ -243,5 +245,90 @@ pub fn as_place(e: &Expr) -> Option<Place<'_>> {
             Some(p)
         }
         _ => None,
+    }
+}
+
+/// Calls `f` on every expression of every function, outermost first.
+pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
+    fn block(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
+        for s in b {
+            match &mut s.kind {
+                StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => expr(value, f),
+                StmtKind::Return(v) => {
+                    if let Some(v) = v {
+                        expr(v, f);
+                    }
+                }
+                StmtKind::Assign { target, value } => {
+                    expr(target, f);
+                    expr(value, f);
+                }
+                StmtKind::While { cond, body } => {
+                    expr(cond, f);
+                    block(body, f);
+                }
+                StmtKind::For { iter, body, .. } => {
+                    match iter {
+                        ForIter::List(x) => expr(x, f),
+                        ForIter::Range(a, b) => {
+                            expr(a, f);
+                            expr(b, f);
+                        }
+                    }
+                    block(body, f);
+                }
+                StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+    fn expr(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
+        f(e);
+        match &mut e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::None
+            | ExprKind::Var(_) => {}
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(x) = p {
+                        expr(x, f);
+                    }
+                }
+            }
+            ExprKind::List(items) => items.iter_mut().for_each(|x| expr(x, f)),
+            ExprKind::Unary(_, x) => expr(x, f),
+            ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
+                expr(l, f);
+                expr(r, f);
+            }
+            ExprKind::Call { args, .. } => args.iter_mut().for_each(|a| expr(&mut a.value, f)),
+            ExprKind::Method { recv, args, .. } => {
+                expr(recv, f);
+                args.iter_mut().for_each(|a| expr(&mut a.value, f));
+            }
+            ExprKind::Field { base, .. } => expr(base, f),
+            ExprKind::Index { base, index } => {
+                expr(base, f);
+                expr(index, f);
+            }
+            ExprKind::If { cond, then, els } => {
+                expr(cond, f);
+                block(then, f);
+                if let Some(b) = els {
+                    block(b, f);
+                }
+            }
+            ExprKind::Match { scrut, arms } => {
+                expr(scrut, f);
+                for a in arms {
+                    block(&mut a.body, f);
+                }
+            }
+        }
+    }
+    for func in &mut prog.funcs {
+        block(&mut func.body, f);
     }
 }

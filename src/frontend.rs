@@ -64,6 +64,7 @@ pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
         Ok(c) => c,
         Err(d) => return Err((sm, d)),
     };
+    check::float_literals(&mut prog, &checked);
     let mut unused: Vec<Unused> =
         std::mem::take(&mut checked.unused).into_iter().filter(|u| !STD.iter().any(|(n, _)| *n == u.module)).collect();
     unused.sort_by_key(|u| u.diag.span.start);

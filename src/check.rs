@@ -14,6 +14,9 @@ use crate::diag::{Diag, Span};
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
     Int,
+    /// A 64-bit IEEE 754 floating-point number. Kept as its bit pattern in
+    /// general registers and memory, like an Int.
+    Float,
     Bool,
     Str,
     /// No value (functions without `-> Type`, loops, assignments).
@@ -41,7 +44,7 @@ pub fn is_ref(t: &Type) -> bool {
 
 /// Optionals of these types are stored as a heap "box" (null = none).
 pub fn needs_box(t: &Type) -> bool {
-    matches!(t, Type::Int | Type::Bool)
+    matches!(t, Type::Int | Type::Float | Type::Bool)
 }
 
 fn contains_never(t: &Type) -> bool {
@@ -110,6 +113,10 @@ pub enum Callee {
     Push,
     /// Index into `STR_METHODS`.
     StrMethod(usize),
+    /// Index into `INT_METHODS`.
+    IntMethod(usize),
+    /// Index into `FLOAT_METHODS`.
+    FloatMethod(usize),
     ChanNew,
     ChanSend,
     ChanRecv,
@@ -124,9 +131,11 @@ pub enum Callee {
 #[derive(Clone, Copy)]
 pub enum BT {
     Int,
+    Float,
     Bool,
     Str,
     OptInt,
+    OptFloat,
     ListStr,
 }
 
@@ -134,9 +143,11 @@ impl BT {
     fn ty(self) -> Type {
         match self {
             BT::Int => Type::Int,
+            BT::Float => Type::Float,
             BT::Bool => Type::Bool,
             BT::Str => Type::Str,
             BT::OptInt => Type::Opt(Box::new(Type::Int)),
+            BT::OptFloat => Type::Opt(Box::new(Type::Float)),
             BT::ListStr => Type::List(Box::new(Type::Str)),
         }
     }
@@ -162,7 +173,36 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod { name: "upper", sym: "bx_str_upper", params: &[], ret: BT::Str },
     BuiltinMethod { name: "replace", sym: "bx_str_replace", params: &[BT::Str, BT::Str], ret: BT::Str },
     BuiltinMethod { name: "to_int", sym: "bx_str_to_int", params: &[], ret: BT::OptInt },
+    BuiltinMethod { name: "to_float", sym: "bx_str_to_float", params: &[], ret: BT::OptFloat },
 ];
+
+pub const INT_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod { name: "to_float", sym: "bx_int_to_float", params: &[], ret: BT::Float },
+];
+
+pub const FLOAT_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod { name: "abs", sym: "bx_float_abs", params: &[], ret: BT::Float },
+    BuiltinMethod { name: "sqrt", sym: "bx_float_sqrt", params: &[], ret: BT::Float },
+    BuiltinMethod { name: "floor", sym: "bx_float_floor", params: &[], ret: BT::Float },
+    BuiltinMethod { name: "ceil", sym: "bx_float_ceil", params: &[], ret: BT::Float },
+    BuiltinMethod { name: "round", sym: "bx_float_round", params: &[], ret: BT::Float },
+    BuiltinMethod { name: "trunc", sym: "bx_float_trunc", params: &[], ret: BT::Float },
+    BuiltinMethod { name: "min", sym: "bx_float_min", params: &[BT::Float], ret: BT::Float },
+    BuiltinMethod { name: "max", sym: "bx_float_max", params: &[BT::Float], ret: BT::Float },
+    BuiltinMethod { name: "to_int", sym: "bx_float_to_int", params: &[], ret: BT::OptInt },
+    BuiltinMethod { name: "is_nan", sym: "bx_float_is_nan", params: &[], ret: BT::Bool },
+    BuiltinMethod { name: "fixed", sym: "bx_float_fixed", params: &[BT::Int], ret: BT::Str },
+];
+
+/// The built-in methods of values of type `t`.
+pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
+    match t {
+        Type::Int => INT_METHODS,
+        Type::Float => FLOAT_METHODS,
+        Type::Str => STR_METHODS,
+        _ => &[],
+    }
+}
 
 pub struct Checked {
     pub types: Vec<Type>,
@@ -177,6 +217,26 @@ pub struct Checked {
     pub json: Vec<Option<Type>>,
     /// Unused variables and imports (errors, reported after checking).
     pub unused: Vec<Unused>,
+    /// Whole-number literals used as Floats (`half(3)`): `float_literals`
+    /// turns them into Float literals before code is generated.
+    pub float_lits: Vec<usize>,
+}
+
+/// Rewrites the whole-number literals the checker typed as Float (see
+/// `Checked::float_lits`) into Float literals, so every back end sees an
+/// ordinary Float.
+pub fn float_literals(prog: &mut Program, checked: &Checked) {
+    if checked.float_lits.is_empty() {
+        return;
+    }
+    let ids: HashSet<usize> = checked.float_lits.iter().copied().collect();
+    crate::ast::each_expr_mut(prog, &mut |e| {
+        if let ExprKind::Int(v) = e.kind {
+            if ids.contains(&e.id) {
+                e.kind = ExprKind::Float((v as f64).to_bits());
+            }
+        }
+    });
 }
 
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
@@ -261,6 +321,7 @@ fn simple(e: &Expr) -> bool {
 }
 
 struct Checker {
+    float_lits: Vec<usize>,
     sigs: HashMap<String, Sig>,
     structs: Vec<StructInfo>,
     struct_ids: HashMap<String, usize>,
@@ -294,6 +355,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         struct_ids: HashMap::new(),
         types: vec![Type::Unit; nexprs],
         wrap: vec![false; nexprs],
+        float_lits: Vec::new(),
         callees: vec![None; nexprs],
         fnrefs: vec![None; nexprs],
         json: vec![None; nexprs],
@@ -310,7 +372,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
 
     // Types: names first, so fields can refer to any type.
     for (i, t) in prog.types.iter().enumerate() {
-        if matches!(t.name.as_str(), "Int" | "Bool" | "String" | "List") {
+        if matches!(t.name.as_str(), "Int" | "Float" | "Bool" | "String" | "List") {
             return Err(Diag::new(format!("`{}` is a built-in type", t.name), t.name_span));
         }
         let key = qualify(&t.module, &t.name);
@@ -403,6 +465,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         fnrefs: c.fnrefs,
         json: c.json,
         unused,
+        float_lits: c.float_lits,
     })
 }
 
@@ -410,6 +473,7 @@ impl Checker {
     pub fn tn(&self, t: &Type) -> String {
         match t {
             Type::Int => "Int".into(),
+            Type::Float => "Float".into(),
             Type::Bool => "Bool".into(),
             Type::Str => "String".into(),
             Type::Unit => "no value".into(),
@@ -441,7 +505,7 @@ impl Checker {
     /// Can values of type `t` be converted to JSON? Err names the part that can't.
     fn encodable(&self, t: &Type, seen: &mut Vec<usize>) -> Result<(), String> {
         match t {
-            Type::Int | Type::Bool | Type::Str | Type::Never => Ok(()),
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Never => Ok(()),
             Type::List(x) | Type::Opt(x) => self.encodable(x, seen),
             Type::Struct(sid) => {
                 if seen.contains(sid) {
@@ -483,6 +547,7 @@ impl Checker {
                 "Json" => Err(Diag::new("`Json` can only be the type of a function parameter", *span)
                     .help("a `Json` parameter accepts any value and receives it as JSON text (a String)")),
                 "Int" => Ok(Type::Int),
+                "Float" => Ok(Type::Float),
                 "Bool" => Ok(Type::Bool),
                 "String" => Ok(Type::Str),
                 "List" => Err(Diag::new("`List` needs an item type", *span).help("e.g. `List[Int]`")),
@@ -805,7 +870,13 @@ impl Checker {
         if let Some(args) = self.json_decode_call(e) {
             return self.json_decode(e, args, want, what);
         }
-        let t = self.expr(e, true)?;
+        let mut t = self.expr(e, true)?;
+        let float_wanted = matches!(want, Type::Float) || matches!(want, Type::Opt(x) if **x == Type::Float);
+        if t == Type::Int && float_wanted {
+            if self.lit_as_float(e) {
+                t = Type::Float;
+            }
+        }
         match compat(&t, want) {
             Some(w) => {
                 if w {
@@ -877,6 +948,20 @@ impl Checker {
         Ok(r)
     }
 
+    /// `e` is a whole-number literal that is exactly a Float (up to 2^53):
+    /// it becomes one (`half(3)`, `r * 2`). Only literals: a variable needs
+    /// `.to_float()`, so BinX never converts a value silently.
+    fn lit_as_float(&mut self, e: &Expr) -> bool {
+        match e.kind {
+            ExprKind::Int(v) if v.unsigned_abs() <= 1 << 53 && self.types[e.id] == Type::Int => {
+                self.types[e.id] = Type::Float;
+                self.float_lits.push(e.id);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn expr(&mut self, e: &Expr, need_value: bool) -> R<Type> {
         let t = self.expr_inner(e, need_value)?;
         self.types[e.id] = t.clone();
@@ -886,6 +971,7 @@ impl Checker {
     fn expr_inner(&mut self, e: &Expr, need_value: bool) -> R<Type> {
         Ok(match &e.kind {
             ExprKind::Int(_) => Type::Int,
+            ExprKind::Float(_) => Type::Float,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
             ExprKind::None => Type::Opt(Box::new(Type::Never)),
@@ -903,9 +989,9 @@ impl Checker {
                 for p in parts {
                     if let InterpPart::Expr(x) = p {
                         let t = self.expr(x, true)?;
-                        if !matches!(t, Type::Int | Type::Bool | Type::Str | Type::Never) {
+                        if !matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Never) {
                             return Err(Diag::new(format!("cannot put {} into a string", self.tn(&t)), x.span)
-                                .help("only Int, Bool and String values can be interpolated for now"));
+                                .help("only Int, Float, Bool and String values can be interpolated for now"));
                         }
                     }
                 }
@@ -920,13 +1006,25 @@ impl Checker {
                     }
                     branches.push((t, Some(it.id)));
                 }
+                // `[1, 2.5]`: whole-number literals next to Floats are Floats.
+                if branches.iter().any(|(t, _)| *t == Type::Float) {
+                    for (it, b) in items.iter().zip(branches.iter_mut()) {
+                        if b.0 == Type::Int && self.lit_as_float(it) {
+                            b.0 = Type::Float;
+                        }
+                    }
+                }
                 let elem = self.join(&branches, e.span, "the items of this list")?;
                 Type::List(Box::new(elem))
             }
             ExprKind::Unary(op, inner) => match op {
                 UnOp::Neg => {
-                    self.coerce(inner, &Type::Int, "the operand of `-`")?;
-                    Type::Int
+                    if self.expr(inner, true)? == Type::Float {
+                        Type::Float
+                    } else {
+                        self.coerce(inner, &Type::Int, "the operand of `-`")?;
+                        Type::Int
+                    }
                 }
                 UnOp::Not => {
                     self.coerce(inner, &Type::Bool, "the operand of `not`")?;
@@ -934,8 +1032,13 @@ impl Checker {
                 }
             },
             ExprKind::Binary(op, l, r) => {
-                let lt = self.expr(l, true)?;
-                let rt = self.expr(r, true)?;
+                let mut lt = self.expr(l, true)?;
+                let mut rt = self.expr(r, true)?;
+                if lt == Type::Float && rt == Type::Int && self.lit_as_float(r) {
+                    rt = Type::Float;
+                } else if rt == Type::Float && lt == Type::Int && self.lit_as_float(l) {
+                    lt = Type::Float;
+                }
                 let both = |t: Type| compat(&lt, &t) == Some(false) && compat(&rt, &t) == Some(false);
                 let bad = Diag::new(
                     format!("`{}` cannot be used with {} and {}", op.symbol(), self.tn(&lt), self.tn(&rt)),
@@ -943,6 +1046,17 @@ impl Checker {
                 );
                 match op {
                     BinOp::Add if both(Type::Str) => Type::Str,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if both(Type::Float) => Type::Float,
+                    BinOp::Rem if both(Type::Float) => {
+                        return Err(bad.help("`%` works on Int values; for Float use `x - (x / y).trunc() * y`"))
+                    }
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                        if (lt == Type::Float && rt == Type::Int) || (lt == Type::Int && rt == Type::Float) =>
+                    {
+                        return Err(bad.help(
+                            "BinX never mixes Int and Float silently: convert one side, e.g. `n.to_float()` or `x.round().to_int()`",
+                        ))
+                    }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                         if !both(Type::Int) {
                             return Err(if *op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
@@ -956,16 +1070,16 @@ impl Checker {
                         Type::Int
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        if !both(Type::Int) {
-                            return Err(bad.help("ordering comparisons work on Int values"));
+                        if !both(Type::Int) && !both(Type::Float) {
+                            return Err(bad.help("ordering comparisons work on two Int or two Float values"));
                         }
                         Type::Bool
                     }
                     BinOp::Eq | BinOp::Ne => {
-                        let ok = [Type::Int, Type::Bool, Type::Str].into_iter().any(|t| both(t));
+                        let ok = [Type::Int, Type::Float, Type::Bool, Type::Str].into_iter().any(|t| both(t));
                         if !ok {
                             return Err(if lt == rt || (matches!(lt, Type::Opt(_)) && matches!(rt, Type::Opt(_))) {
-                                bad.help("only Int, Bool and String values can be compared with `==` for now; use `match` for optionals")
+                                bad.help("only Int, Float, Bool and String values can be compared with `==` for now; use `match` for optionals")
                             } else {
                                 bad.help("only values of the same type can be compared; `\"1\" == 1` is always an error in BinX")
                             });
@@ -1000,9 +1114,9 @@ impl Checker {
                             return Err(Diag::new("`print` does not take named arguments", *s));
                         }
                         let t = self.expr(&a.value, true)?;
-                        if !matches!(t, Type::Int | Type::Bool | Type::Str | Type::Never) {
+                        if !matches!(t, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Never) {
                             return Err(Diag::new(format!("cannot print {}", self.tn(&t)), a.value.span)
-                                .help("print Int, Bool or String values, e.g. print(\"{user.name}\")"));
+                                .help("print Int, Float, Bool or String values, e.g. print(\"{user.name}\")"));
                         }
                     }
                     return Ok(Type::Unit);
@@ -1098,9 +1212,12 @@ impl Checker {
                         self.callees[e.id] = Some(callee);
                         ret
                     }
-                    (_, Type::Str) if STR_METHODS.iter().any(|m| m.name == name) => {
+                    (_, Type::Int | Type::Float | Type::Str)
+                        if builtin_table(&rt).iter().any(|m| m.name == name) =>
+                    {
                         no_named(args)?;
-                        let (idx, m) = STR_METHODS.iter().enumerate().find(|(_, m)| m.name == name).unwrap();
+                        let table = builtin_table(&rt);
+                        let (idx, m) = table.iter().enumerate().find(|(_, m)| m.name == name).unwrap();
                         if args.len() != m.params.len() {
                             return Err(Diag::new(
                                 format!("`{name}` takes {} argument(s), but {} were given", m.params.len(), args.len()),
@@ -1110,7 +1227,11 @@ impl Checker {
                         for (i, (a, p)) in args.iter().zip(m.params).enumerate() {
                             self.coerce(&a.value, &p.ty(), &format!("argument {} of `{name}`", i + 1))?;
                         }
-                        self.callees[e.id] = Some(Callee::StrMethod(idx));
+                        self.callees[e.id] = Some(match rt {
+                            Type::Int => Callee::IntMethod(idx),
+                            Type::Float => Callee::FloatMethod(idx),
+                            _ => Callee::StrMethod(idx),
+                        });
                         m.ret.ty()
                     }
                     (_, Type::Opt(_)) => {
@@ -1132,6 +1253,11 @@ impl Checker {
                                 Type::Str => format!(
                                     "String methods: len, {}",
                                     STR_METHODS.iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
+                                ),
+                                Type::Int | Type::Float => format!(
+                                    "{} methods: {}",
+                                    self.tn(&rt),
+                                    builtin_table(&rt).iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
                                 ),
                                 Type::List(_) => "List methods: len, push".to_string(),
                                 Type::Chan(_) => "Channel methods: send, receive, close".to_string(),

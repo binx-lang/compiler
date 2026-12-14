@@ -10,6 +10,8 @@ use crate::diag::{Diag, Span};
 pub enum Tok {
     /// Integer literal magnitude. Up to 2^63 so that `-9223372036854775808` works.
     Int(u64),
+    /// Float literal (`1.5`, `2e9`, `3.0e-4`): its value as f64 bits.
+    Float(u64),
     Str(String),
     /// A string with `{expr}` parts.
     Interp(Vec<IPart>),
@@ -91,6 +93,7 @@ impl Tok {
         use Tok::*;
         match self {
             Int(v) => format!("number `{v}`"),
+            Float(b) => format!("number `{:?}`", f64::from_bits(*b)),
             Str(_) | Interp(_) => "string".into(),
             Ident(n) => format!("`{n}`"),
             Newline => "end of line".into(),
@@ -232,11 +235,40 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     }
                     i += 1;
                 }
+                // A fraction (`1.5`, but not `0..10` or `xs.0`) and/or an
+                // exponent (`2e9`, `1.5E-3`) make it a Float.
+                let frac = i + 1 < n && b[i] == b'.' && b[i + 1].is_ascii_digit();
+                if frac {
+                    i += 1;
+                    while i < n && (b[i].is_ascii_digit() || b[i] == b'_') {
+                        i += 1;
+                    }
+                }
+                let exp = i < n
+                    && (b[i] == b'e' || b[i] == b'E')
+                    && (i + 1 < n && b[i + 1].is_ascii_digit()
+                        || i + 2 < n && (b[i + 1] == b'+' || b[i + 1] == b'-') && b[i + 2].is_ascii_digit());
+                if exp {
+                    i += 2;
+                    while i < n && b[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
                 if i < n && (b[i].is_ascii_alphabetic() || b[i] == b'_') {
                     while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                         i += 1;
                     }
                     return Err(Diag::new("invalid number", Span::new(start, i)));
+                }
+                if frac || exp {
+                    let text: String = src[start..i].chars().filter(|&c| c != '_').collect();
+                    let v: f64 = text.parse().map_err(|_| Diag::new("invalid number", Span::new(start, i)))?;
+                    if !v.is_finite() {
+                        return Err(Diag::new("number is too large for Float", Span::new(start, i))
+                            .help("the largest Float is about 1.8e308"));
+                    }
+                    out.push(Token { tok: Tok::Float(v.to_bits()), span: Span::new(start, i) });
+                    continue;
                 }
                 if too_big || v > (i64::MAX as u64) + 1 {
                     return Err(Diag::new("number is too large for Int", Span::new(start, i))

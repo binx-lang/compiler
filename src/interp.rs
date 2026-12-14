@@ -21,7 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::check::{self, Callee, Checked, Type, STR_METHODS};
+use crate::check::{self, Callee, Checked, Type, FLOAT_METHODS, INT_METHODS, STR_METHODS};
 use crate::diag::SourceMap;
 
 #[derive(Clone, Debug)]
@@ -29,6 +29,7 @@ pub enum V {
     Unit,
     None,
     Int(i64),
+    Float(f64),
     Bool(bool),
     Str(Rc<str>),
     List(Rc<Vec<V>>),
@@ -70,6 +71,8 @@ enum Op {
     Interp(u32),
     Len,
     StrM(u8),
+    IntM(u8),
+    FloatM(u8),
     MkList(u32),
     MkStruct(Rc<[u32]>),
     Field(u32),
@@ -388,6 +391,9 @@ impl<'a> Comp<'a> {
             ExprKind::Int(n) => {
                 self.emit(Op::Push(V::Int(*n)));
             }
+            ExprKind::Float(bits) => {
+                self.emit(Op::Push(V::Float(f64::from_bits(*bits))));
+            }
             ExprKind::Bool(b) => {
                 self.emit(Op::Push(V::Bool(*b)));
             }
@@ -496,12 +502,16 @@ impl<'a> Comp<'a> {
                     self.expr(&args[0].value);
                     self.emit(Op::PushPath(root, steps));
                 }
-                Callee::StrMethod(i) => {
+                Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) => {
                     self.expr(recv);
                     for a in args {
                         self.expr(&a.value);
                     }
-                    self.emit(Op::StrM(i as u8));
+                    self.emit(match self.chk.callees[e.id] {
+                        Some(Callee::IntMethod(_)) => Op::IntM(i as u8),
+                        Some(Callee::FloatMethod(_)) => Op::FloatM(i as u8),
+                        _ => Op::StrM(i as u8),
+                    });
                 }
                 Callee::ChanSend => {
                     self.expr(recv);
@@ -733,6 +743,7 @@ enum Stop {
 fn fmt_v(v: &V, out: &mut String) {
     match v {
         V::Int(n) => out.push_str(&n.to_string()),
+        V::Float(x) => out.push_str(&fmt_float(*x)),
         V::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         V::Str(s) => out.push_str(s),
         _ => out.push_str("?"),
@@ -948,13 +959,14 @@ impl Vm {
                 };
                 self.procs[pid].as_mut().unwrap().stack.push(v);
             }
-            Op::Neg(pos) => {
-                let V::Int(x) = st.pop().unwrap() else { unreachable!() };
-                match x.checked_neg() {
+            Op::Neg(pos) => match st.pop().unwrap() {
+                V::Float(f) => st.push(V::Float(-f)),
+                V::Int(x) => match x.checked_neg() {
                     Some(v) => st.push(V::Int(v)),
                     None => return Err(format!("integer overflow{}", self.at(pos))),
-                }
-            }
+                },
+                _ => unreachable!(),
+            },
             Op::Not => {
                 let V::Bool(b) = st.pop().unwrap() else { unreachable!() };
                 st.push(V::Bool(!b));
@@ -1042,6 +1054,17 @@ impl Vm {
                     Ok(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
                     Err(m) => return Err(format!("{m}{}", self.in_fn(pid))),
                 }
+            }
+            Op::IntM(i) => {
+                let V::Int(n) = st.pop().unwrap() else { unreachable!() };
+                debug_assert_eq!(INT_METHODS[i as usize].name, "to_float");
+                st.push(V::Float(n as f64));
+            }
+            Op::FloatM(i) => {
+                let m = &FLOAT_METHODS[i as usize];
+                let args = st.split_off(st.len() - m.params.len());
+                let V::Float(x) = st.pop().unwrap() else { unreachable!() };
+                st.push(float_method(m.name, x, &args));
             }
             Op::MkList(k) => {
                 let items = st.split_off(st.len() - k as usize);
@@ -1201,6 +1224,19 @@ fn write_path(root: &mut V, steps: &[PStep], idx: &[V], f: impl FnOnce(&mut V)) 
 fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
     use BinOp::*;
     Ok(match (l, r) {
+        (V::Float(a), V::Float(b)) => match op {
+            Add => V::Float(a + b),
+            Sub => V::Float(a - b),
+            Mul => V::Float(a * b),
+            Div => V::Float(a / b),
+            Eq => V::Bool(a == b),
+            Ne => V::Bool(a != b),
+            Lt => V::Bool(a < b),
+            Le => V::Bool(a <= b),
+            Gt => V::Bool(a > b),
+            Ge => V::Bool(a >= b),
+            Rem | And | Or => unreachable!(),
+        },
         (V::Int(a), V::Int(b)) => match op {
             Add => V::Int(a.checked_add(b).ok_or("integer overflow")?),
             Sub => V::Int(a.checked_sub(b).ok_or("integer overflow")?),
@@ -1248,6 +1284,90 @@ fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
         },
         _ => unreachable!(),
     })
+}
+
+/// A Float as BinX writes it (runtime/float.c, bx_fmt_float: the same rule).
+fn fmt_float(x: f64) -> String {
+    format!("{x:?}")
+}
+
+/// runtime/float.c's bx_float_syntax: [+-]digits[.digits][(e|E)[+-]digits].
+fn float_syntax(p: &[u8]) -> bool {
+    let n = p.len();
+    let mut i = 0;
+    if i < n && (p[i] == b'+' || p[i] == b'-') {
+        i += 1;
+    }
+    let s = i;
+    while i < n && p[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut digits = i > s;
+    if i < n && p[i] == b'.' {
+        i += 1;
+        let s = i;
+        while i < n && p[i].is_ascii_digit() {
+            i += 1;
+        }
+        digits |= i > s;
+    }
+    if !digits {
+        return false;
+    }
+    if i < n && (p[i] == b'e' || p[i] == b'E') {
+        i += 1;
+        if i < n && (p[i] == b'+' || p[i] == b'-') {
+            i += 1;
+        }
+        let s = i;
+        while i < n && p[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == s {
+            return false;
+        }
+    }
+    i == n
+}
+
+/// The finite Float `p` spells (already checked by float_syntax).
+fn float_parse(p: &[u8]) -> Option<f64> {
+    let x: f64 = std::str::from_utf8(p).ok()?.parse().ok()?;
+    x.is_finite().then_some(x)
+}
+
+/// The Float methods, as runtime/float.c implements them.
+fn float_method(name: &str, x: f64, a: &[V]) -> V {
+    let arg = |i: usize| match &a[i] {
+        V::Float(y) => *y,
+        _ => unreachable!(),
+    };
+    match name {
+        "abs" => V::Float(x.abs()),
+        "sqrt" => V::Float(x.sqrt()),
+        "floor" => V::Float(x.floor()),
+        "ceil" => V::Float(x.ceil()),
+        "round" => V::Float(x.round()),
+        "trunc" => V::Float(x.trunc()),
+        "min" => V::Float(x.min(arg(0))),
+        "max" => V::Float(x.max(arg(0))),
+        "is_nan" => V::Bool(x.is_nan()),
+        "to_int" => {
+            if x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
+                V::Int(x as i64)
+            } else {
+                V::None
+            }
+        }
+        "fixed" => {
+            let V::Int(d) = a[0] else { unreachable!() };
+            if !x.is_finite() {
+                return V::Str(fmt_float(x).into());
+            }
+            V::Str(format!("{:.*}", d.clamp(0, 30) as usize, x).into())
+        }
+        _ => unreachable!("Float method {name}"),
+    }
 }
 
 fn is_space(c: u8) -> bool {
@@ -1311,6 +1431,21 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
                 V::Str(s.replace(&*from, &st(1)).into())
             }
         }
+        "to_float" => {
+            let b = s.as_bytes();
+            let (mut i, mut n) = (0, b.len());
+            while i < n && is_space(b[i]) {
+                i += 1;
+            }
+            while n > i && is_space(b[n - 1]) {
+                n -= 1;
+            }
+            let p = &b[i..n];
+            match float_syntax(p).then(|| float_parse(p)).flatten() {
+                Some(x) => V::Float(x),
+                None => V::None,
+            }
+        }
         "to_int" => {
             let b = s.as_bytes();
             let (mut i, mut n) = (0, b.len());
@@ -1372,6 +1507,8 @@ fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
         (_, V::None) => out.push_str("null"),
         (Type::Opt(inner), v) => json_encode(v, inner, structs, out),
         (Type::Int, V::Int(n)) => out.push_str(&n.to_string()),
+        // JSON has no NaN or infinity.
+        (Type::Float, V::Float(x)) if x.is_finite() => out.push_str(&fmt_float(*x)),
         (Type::Bool, V::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
         (Type::Str, V::Str(s)) => json_str(s, out),
         (Type::List(item), V::List(l)) => {
@@ -1601,6 +1738,29 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
     r.peek()?;
     match t {
         Type::Int => r.int().map(V::Int),
+        Type::Float => {
+            // As runtime/json.c: the longest run of number characters, then
+            // JSON's rules (no '+', no ".5" or "5.", no leading zeros).
+            let s = r.i;
+            if r.peek() == Some(b'-') {
+                r.i += 1;
+            }
+            while r.peek().is_some_and(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-')) {
+                r.i += 1;
+            }
+            let p = &r.b[s..r.i];
+            if p.is_empty() || p[0] == b'+' || !float_syntax(p) {
+                return None;
+            }
+            let d = &p[(p[0] == b'-') as usize..];
+            if !d.first().is_some_and(u8::is_ascii_digit) || (d[0] == b'0' && d.get(1).is_some_and(u8::is_ascii_digit)) {
+                return None;
+            }
+            if p.windows(2).any(|w| w[0] == b'.' && !w[1].is_ascii_digit()) || p.last() == Some(&b'.') {
+                return None;
+            }
+            float_parse(p).map(V::Float)
+        }
         Type::Bool => {
             if r.lit("true") {
                 Some(V::Bool(true))

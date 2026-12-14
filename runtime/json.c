@@ -4,14 +4,17 @@
 // JSON (see json_desc in src/codegen.rs), so encoding never looks anything up
 // by name at run time: it walks the value and the descriptor together.
 //
-//   kind 0 Int, 1 Bool, 2 String, 7 null
+//   kind 0 Int, 1 Bool, 2 String, 7 null, 8 Float
 //   kind 3 type:      { 3, nfields, key0, desc0, key1, desc1, ... }
 //                     key = the String `"name":` (with a leading comma after the first)
 //   kind 4 List:      { 4, item_desc }
 //   kind 5 optional:  { 5, inner_desc }   (reference inside; NULL = none)
-//   kind 6 optional:  { 6, inner_desc }   (Int/Bool in a box; NULL = none)
+//   kind 6 optional:  { 6, inner_desc }   (Int/Float/Bool in a box; NULL = none)
+//
+// Kinds 2 to 7 hold references; 0, 1 and 8 are plain values.
 
 #include "bx.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -89,6 +92,14 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
     switch (d[0]) {
     case 0: put_int(b, v); return;
     case 1: v ? put(b, "true", 4) : put(b, "false", 5); return;
+    case 8: {
+        double x;
+        memcpy(&x, &v, 8);
+        if (!isfinite(x)) { put(b, "null", 4); return; } // JSON has no NaN or infinity
+        char buf[32];
+        put(b, buf, bx_fmt_float(buf, x));
+        return;
+    }
     case 2: put_str(b, (const BxStr *)v); return;
     case 3: {
         const int64_t *fields = (const int64_t *)v + 2;
@@ -311,11 +322,11 @@ static int skip_value(Rd *r) {
 }
 
 static int list_kind_of(const int64_t *item) {
-    return item[0] == 0 ? LIST_VALS : item[0] == 1 ? LIST_BYTES : LIST_REFS;
+    return item[0] == 0 || item[0] == 8 ? LIST_VALS : item[0] == 1 ? LIST_BYTES : LIST_REFS;
 }
 
 static void drop_value(int64_t v, const int64_t *d) {
-    if (d[0] >= 2 && v) bx_release((void *)v);
+    if (d[0] >= 2 && d[0] <= 7 && v) bx_release((void *)v);
 }
 
 // One value of shape `d`. 1 on success (owned result in *out).
@@ -324,6 +335,24 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
     if (r->p >= r->end) return 0;
     switch (d[0]) {
     case 0: return read_int(r, out);
+    case 8: {
+        // A JSON number (integers too: 3 is 3.0), correctly rounded.
+        const unsigned char *start = r->p;
+        if (r->p < r->end && *r->p == '-') r->p++;
+        while (r->p < r->end && ((*r->p >= '0' && *r->p <= '9') || *r->p == '.' || *r->p == 'e' || *r->p == 'E' || *r->p == '+' || *r->p == '-')) r->p++;
+        int64_t n = r->p - start;
+        const char *p = (const char *)start;
+        // JSON is stricter than bx_float_syntax: no '+', no ".5" or "5.", no leading zeros.
+        if (!n || p[0] == '+' || !bx_float_syntax(p, n)) return 0;
+        int64_t i = p[0] == '-';
+        if (i >= n || p[i] < '0' || p[i] > '9' || (p[i] == '0' && i + 1 < n && p[i + 1] >= '0' && p[i + 1] <= '9')) return 0;
+        for (int64_t k = i; k < n; k++)
+            if (p[k] == '.' && (k + 1 >= n || p[k + 1] < '0' || p[k + 1] > '9')) return 0;
+        double x;
+        if (!bx_float_parse(p, n, &x)) return 0;
+        memcpy(out, &x, 8);
+        return 1;
+    }
     case 1:
         if (lit(r, "true", 4)) { *out = 1; return 1; }
         if (lit(r, "false", 5)) { *out = 0; return 1; }
@@ -449,5 +478,5 @@ void *bx_json_decode(const BxStr *text, const int64_t *d) {
         drop_value(v, d);
         return NULL;
     }
-    return d[0] <= 1 ? bx_box(v) : (void *)v;
+    return d[0] <= 1 || d[0] == 8 ? bx_box(v) : (void *)v;
 }

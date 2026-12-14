@@ -530,6 +530,13 @@ void bx_print_int(int64_t v) {
     line_add(buf, (size_t)bx_fmt_int(buf, v));
 }
 
+void bx_print_float(int64_t v) {
+    double x;
+    memcpy(&x, &v, 8);
+    char buf[32];
+    line_add(buf, (size_t)bx_fmt_float(buf, x));
+}
+
 void bx_print_bool(int64_t v) { v ? line_add("true", 4) : line_add("false", 5); }
 
 void bx_print_str(const BxStr *s) { line_add(s->data, (size_t)s->len); }

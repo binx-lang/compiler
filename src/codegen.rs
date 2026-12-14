@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::check::{is_ref, needs_box, symbol, Callee, Checked, Type, STR_METHODS};
+use crate::check::{builtin_table, is_ref, needs_box, symbol, Callee, Checked, Type};
 use crate::diag::SourceMap;
 
 #[derive(Clone, Copy)]
@@ -2097,6 +2097,7 @@ impl<'a> Gen<'a> {
         self.json_descs.insert(t.clone(), label.clone());
         let body = match t {
             Type::Int => ".quad 0".to_string(),
+            Type::Float => ".quad 8".to_string(),
             Type::Bool => ".quad 1".to_string(),
             Type::Str => ".quad 2".to_string(),
             Type::Never => ".quad 7".to_string(),
@@ -2131,6 +2132,7 @@ impl<'a> Gen<'a> {
     fn expr_inner(&mut self, e: &Expr, want: bool) {
         match &e.kind {
             ExprKind::Int(v) => self.load_imm("x0", *v),
+            ExprKind::Float(bits) => self.load_imm("x0", *bits as i64),
             ExprKind::Bool(b) => self.emit(format!("mov x0, #{}", *b as u8)),
             ExprKind::None => self.emit("mov x0, #0"),
             ExprKind::Str(s) => {
@@ -2155,6 +2157,7 @@ impl<'a> Gen<'a> {
                             self.expr(x, true);
                             match self.ty(x) {
                                 Type::Int => self.call("bx_int_to_str"),
+                                Type::Float => self.call("bx_float_to_str"),
                                 Type::Bool => self.call("bx_bool_to_str"),
                                 _ => {}
                             }
@@ -2196,6 +2199,8 @@ impl<'a> Gen<'a> {
             ExprKind::Unary(op, inner) => {
                 self.expr(inner, true);
                 match op {
+                    // Flip the sign bit: exact for every Float, NaN included.
+                    UnOp::Neg if *self.ty(e) == Type::Float => self.emit("eor x0, x0, #0x8000000000000000"),
                     UnOp::Neg if !self.checks => self.emit("neg x0, x0"),
                     UnOp::Neg => {
                         let t = self.trap(Trap::Overflow, e.span.start);
@@ -2323,10 +2328,11 @@ impl<'a> Gen<'a> {
                     let _ = writeln!(p, "    b {done}");
                     self.slow_paths.push(p);
                 }
-                Callee::StrMethod(i) => {
+                Callee::StrMethod(i) | Callee::IntMethod(i) | Callee::FloatMethod(i) => {
+                    let sym = builtin_table(self.ty(recv))[i].sym;
                     let mut all: Vec<&Expr> = vec![recv];
                     all.extend(args.iter().map(|a| &a.value));
-                    self.call_fn(&format!("_{}", STR_METHODS[i].sym), true, &all, &[]);
+                    self.call_fn(&format!("_{sym}"), true, &all, &[]);
                 }
                 Callee::Ctor(sid) => self.construct(sid, args),
                 Callee::Func { sym, ext, ufcs } => {
@@ -2502,6 +2508,7 @@ impl<'a> Gen<'a> {
                     self.call(match self.ty(&a.value) {
                         Type::Str => "bx_print_str",
                         Type::Bool => "bx_print_bool",
+                        Type::Float => "bx_print_float",
                         _ => "bx_print_int",
                     });
                 }
@@ -2781,6 +2788,39 @@ impl<'a> Gen<'a> {
             return;
         }
 
+        if *self.ty(l) == Type::Float {
+            // IEEE 754 arithmetic: no traps (overflow gives inf, 0/0 NaN).
+            self.expr(l, true);
+            self.push();
+            self.expr(r, true);
+            self.emit("fmov d1, x0");
+            self.pop("x0");
+            self.emit("fmov d0, x0");
+            let arith = match op {
+                BinOp::Add => Some("fadd"),
+                BinOp::Sub => Some("fsub"),
+                BinOp::Mul => Some("fmul"),
+                BinOp::Div => Some("fdiv"),
+                _ => None,
+            };
+            if let Some(ins) = arith {
+                self.emit(format!("{ins} d0, d0, d1"));
+                self.emit("fmov x0, d0");
+            } else {
+                // Conditions that are false when either side is NaN (except `!=`).
+                let cond = match op {
+                    BinOp::Eq => "eq",
+                    BinOp::Ne => "ne",
+                    BinOp::Lt => "mi",
+                    BinOp::Le => "ls",
+                    BinOp::Gt => "gt",
+                    _ => "ge",
+                };
+                self.emit("fcmp d0, d1");
+                self.emit(format!("cset x0, {cond}"));
+            }
+            return;
+        }
         if op == BinOp::Mul {
             if let Some(v) = self.hoisted_product(l, r, e.span.start) {
                 self.emit(format!("mov x0, {v}"));
@@ -2897,7 +2937,7 @@ fn load_item(dst: &str, items: &str, idx: &str, byte: bool) -> String {
 /// Whether a parameter of this declared type is reference counted.
 fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
-        TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Bool"),
+        TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Float" | "Bool"),
         TypeExpr::List(..) | TypeExpr::Chan(..) | TypeExpr::Opt(..) => true,
         TypeExpr::Fn(..) => false,
     }
@@ -3027,7 +3067,7 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
     let is_it = |x: &Expr| matches!(&x.kind, ExprKind::Var(n) if n == name);
     let ok = |x: &Expr| only_in_place_expr(chk, name, x);
     match &e.kind {
-        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None => true,
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None => true,
         ExprKind::Var(n) => n != name,
         ExprKind::Interp(parts) => parts.iter().all(|p| match p {
             InterpPart::Lit(_) => true,
