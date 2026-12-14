@@ -5,11 +5,13 @@ This guide is for working on BinX itself: the compiler, the runtime and the stan
 ## Overview
 
 ```
-app.bx ──► lexer ──► parser ──► type checker ──► code generator ──► app.s ──► cc ──► app
-           tokens     AST        types, calls      ARM64 assembly        + runtime (C, asm)
+app.bx ──► lexer ──► parser ──► type checker ─┬─► code generator ──► app.s  ──┐
+           tokens     AST        types, calls  │   ARM64 assembly               ├─► cc ──► app
+                                               └─► LLVM generator ──► app.ll ──┘   + runtime (C, asm)
+                                                   compute-only functions
 ```
 
-The compiler is written in Rust and has no dependencies beyond the standard library. It produces AArch64 assembly for macOS (Mach-O). The system `cc` assembles it and links it with the runtime, which is embedded in the `binx` binary and written to a temporary folder at link time.
+The compiler is written in Rust and has no dependencies beyond the standard library. It produces AArch64 assembly for macOS (Mach-O). Functions that only compute also go out as LLVM IR. The system `cc` (Apple clang) optimizes the IR, assembles everything and links it with the runtime, which is embedded in the `binx` binary and written to a temporary folder at link time. Linking uses `-dead_strip`, so anything nothing calls is left out of the executable.
 
 ## Repository layout
 
@@ -21,6 +23,7 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `src/ast.rs` | The syntax tree. Every expression has an `id` that indexes the checker's tables. |
 | `src/check.rs` | The type checker. It infers types, checks mutability, returns and `match` exhaustiveness, resolves what every call means (`Callee`), and produces `Checked`. `STR_METHODS` lists the built-in string methods. |
 | `src/codegen.rs` | The code generator: AST plus `Checked` to assembly. Also generates JSON encoders and decoders per type, and the frame tables used for crash cleanup. |
+| `src/llvm.rs` | The LLVM generator for compute-only functions. `compute_functions` decides which functions qualify (the comment at its top lists the rules); `generate` writes their IR, keeping every safety check. |
 | `src/diag.rs` | Error messages with source snippets (`Diag`, `SourceMap`). |
 | `runtime/bx.h` | Shared runtime definitions: heap layouts, `BxWorker`, `BxProc`. |
 | `runtime/runtime.c` | Reference counting, copy-on-write, strings, lists, printing, networking primitives and panics. |
@@ -38,10 +41,10 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 
 ```sh
 cargo build --release          # the compiler: target/release/binx
-cargo test --release           # every example, checked and --unchecked
+cargo test --release           # every example, in four modes
 ```
 
-`cargo test` compiles and runs every `examples/*.bx` that has a `fn main()` and compares its standard output with `examples/<name>.out`. Every program that isn't expected to panic runs **twice**, once normally and once with `--unchecked`, and both runs must print the same output. A program that runs longer than 60 seconds fails.
+`cargo test` compiles and runs every `examples/*.bx` that has a `fn main()` and compares its standard output with `examples/<name>.out`. Every program runs in up to **four** modes, and each must print the same output: normally, with `BINX_LLVM=0` (BinX's own back end only), with `--unchecked`, and with `--no-preempt`. Programs expected to panic skip the last two. A program that runs longer than 60 seconds fails.
 
 Directives in an example's comments control the test:
 
@@ -50,6 +53,7 @@ Directives in an example's comments control the test:
 | `# test-panic: <message>` | The program must exit with status 101, and stderr must contain `<message>`. It runs in checked mode only. |
 | `# test-env: NAME=value` | Sets an environment variable for the run, e.g. `BINX_WORKERS=1`. |
 | `# test-checked-only` | Doesn't run under `--unchecked`, for programs that rely on the checks (like `crash.bx`). |
+| `# test-needs-preempt` | Doesn't run under `--no-preempt`, for programs that rely on time slicing (like `fairness.bx`). |
 
 To add a test, write `examples/thing.bx`, check its output by hand once, and save it:
 
@@ -71,7 +75,7 @@ Do this after any change to reference counting, copy-on-write or crash cleanup.
 ### Benchmarks
 
 ```sh
-zsh bench/compute/run.sh                 # fib, primes, sieve, matmul: binx, binx --unchecked, C, Rust, Go
+zsh bench/compute/run.sh                 # fib, primes, sieve, matmul: every BinX mode, C, Rust, Go
 ROUNDS=7 zsh bench/compute/run.sh sieve  # one program, more rounds
 zsh bench/compare/run.sh                 # concurrency vs Go, Rust, Erlang, Elixir (needs wrk, go, erlang, elixir)
 ```
@@ -90,6 +94,7 @@ The comments at the top of `src/codegen.rs` and `runtime/bx.h` are the detailed 
 - **Stack checks and preemption.** Each function prologue and each loop back-edge compares `sp` with the worker's limit (`ldr x9, [x28]; cmp sp, x9; b.lo ...`). On failure it calls `bx_morestack`, which either grows the stack (by moving it to a block twice the size) or yields if the monitor asked for preemption.
 - **C calls.** Calls into C switch to the worker's own system stack first (`ccall`), so C code never runs on a tiny process stack.
 - **Traps.** Overflow, bounds and division checks branch to a per-function trap label that calls `bx_panic` with the message and source location. `Gen::checks` is false for user code under `--unchecked`.
+- **LLVM compute functions.** A function qualifies when it only uses `Int`, `Bool`, `List[Int]` and `List[Bool]`, and only calls other such functions (see `src/llvm.rs`). Its BinX-side symbol stays an ordinary function that owns the arguments and calls the LLVM code through `_bx_compute_call` (`runtime/switch.s`), which switches to the process's compute stack. LLVM code reserves `x27`/`x28`, checks the time slice through `_bx_compute_slow`, and panics through `bx_compute_panic`. Lists it creates are registered with the process (`bx_cref_*` in `sched.c`) until the function returns, so crash cleanup releases them. In checked builds, recursive functions without loops stay on the own back end, which is faster for them.
 - **Frame tables.** For every function the compiler emits which frame slots hold references, and which temporaries are live at each call site. When a process panics, the runtime walks its stack with these tables and releases everything, so crashes leak nothing.
 
 ## Adding things

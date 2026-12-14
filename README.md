@@ -31,7 +31,10 @@ cargo build --release
 ./target/release/binx build examples/fib.bx -o fib [--emit-asm]    # native executable
 ./target/release/binx check examples/tour.bx                       # type-check only
 ./target/release/binx build --unchecked bench/compute/sieve.bx     # no overflow/bounds checks
+./target/release/binx build --no-preempt bench/compute/sieve.bx    # no time slicing (batch jobs)
 ```
+
+`--no-preempt` turns off time slicing between processes, as in Rust's tokio: slightly faster long computations, but a busy process can delay others on its thread. See [docs/cli.md](docs/cli.md).
 
 `--unchecked` (for `build` and `run`) leaves the integer-overflow and list-bounds checks out of **your** code, for C speed. Overflow then wraps around (`Int.MAX + 1` becomes `Int.MIN`), and a bad index reads or writes outside the list: memory corruption, exactly as in C. Use it only for code you trust and have tested with checks on. The standard library (`http`, `json`, `net`, `time`) keeps every check, so a server built this way still parses untrusted requests safely. Division by zero, string slicing and stack overflow stay checked too, since they cost almost nothing.
 
@@ -85,7 +88,7 @@ end
 | Feature | Syntax |
 |---|---|
 | Functions | `fn name(a: Int, b: Int) -> Int` ... `end`. The last expression is the result. |
-| Variables | `let x = 1` (immutable), `var y = 2` (mutable), `y += 1` |
+| Variables | `let x = 1` (immutable), `var y = 2` (mutable), `y += 1`, `y /= 2`, `y++`, `y--`. Unused variables and imports get a warning. |
 | Types | `Int` (64-bit, overflow-checked), `Bool`, `String`, `List[T]`, optionals `T?`, and your own `type`s |
 | Your own types | `type User` + `name: String` lines + `end`; create with `User(name: "Ana")` or `User("Ana")` |
 | Lists | `[1, 2, 3]`, `xs[0]` (bounds-checked), `xs.len()`, `xs.push(4)` |
@@ -131,10 +134,11 @@ The standard library is written in BinX (`std/`). Only standard-library modules 
 | Rust (release + overflow checks) | 0.40 s | 0.28 s | 0.71 s | 0.07 s |
 | Go | 0.35 s | 0.22 s | 0.71 s | 0.09 s |
 | BinX milestone 1 | 0.90 s | – | – | – |
-| **BinX now** | **0.35 s** | 0.29 s | 0.85 s | 0.22 s |
-| **BinX `--unchecked`** | 0.35 s | **0.27 s** | **0.72 s** | 0.11 s |
+| **BinX now** | **0.36 s** | 0.29 s | 0.74 s | 0.18 s |
+| **BinX `--unchecked`** | **0.31 s** | 0.29 s | **0.68 s** | 0.05 s |
+| **BinX `--unchecked --no-preempt`** | **0.31 s** | 0.28 s | **0.61 s** | **0.04 s** |
 
-BinX matches Go on function calls and is within about 1.1–1.2× of C on loops over numbers and lists, while still checking every addition and multiplication for overflow and every index it can't prove safe for bounds. With `--unchecked` it ties C and Rust on primes and sieve. The exception is heavy array math (matmul), where C, Rust and Go use vector instructions that BinX's code generator doesn't emit yet. Binaries are about 35 KB, and memory use matches C. A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM.
+Functions that only compute go through LLVM, the optimizer behind C's clang and Rust, with every safety check kept. With checks on, BinX beats Rust-with-checks on fib, is within 5% on primes and sieve, and is still 2.5× behind on matmul, where Rust removes more bounds checks. With `--unchecked` it ties C on fib, sieve and matmul, and with `--no-preempt` as well it beats C on sieve. Primes stays 5–10% behind C. Binaries are about 35 KB, and memory use matches C. A stress test that creates and frees 6 million objects peaks at 1.8 MB of RAM.
 
 **Concurrency** (`bench/compare`: the same programs in each language, all run natively on the same M1 Mac, medians of interleaved rounds):
 
@@ -165,7 +169,7 @@ BinX is now ahead of all five on every concurrency measure: the fastest web serv
 4. ~~Processes: `spawn`, channels, an M:N scheduler with work stealing, growable stacks (256 bytes to start), per-thread kqueue I/O and timers, deadlock detection~~ ✅
 5. ~~Standard library: `http` server and `json` encoding (generated at compile time per type), functions as values~~ ✅
 6. ~~JSON web server example built on `http`/`json`, benchmarked against Go, Rust, Erlang and Elixir~~ ✅ (`examples/servers/hello_json.bx`, `bench/compare`)
-7. **Optimizing backend** (in progress): done so far: Int/Bool variables and temporaries in registers (up to 17 in loops that call nothing), Go-style preemption with no counters, inline fast paths for lists and copy-on-write, copy-on-write checks hoisted out of loops, list lengths and items in registers inside loops, loop-invariant products computed once (overflow still reported where it happens), `xs[i] = xs[i] + v` in one step, no bounds check on `xs[i]` in `for i in 0..xs.len()`, no zero check for divisors known to be positive. Next: more checks proven unnecessary from conditions (`if n >= 2` ⇒ `n - 1` can't overflow), then an LLVM back end for functions that only compute (vector instructions, inlining), keeping BinX's own back end for processes.
+7. **Optimizing backend** (in progress): done so far: Int/Bool variables and temporaries in registers (up to 17 in loops that call nothing), Go-style preemption with no counters, inline fast paths for lists and copy-on-write, copy-on-write checks hoisted out of loops, list lengths and items in registers inside loops, loop-invariant products computed once (overflow still reported where it happens), `xs[i] = xs[i] + v` in one step, no bounds check on `xs[i]` in `for i in 0..xs.len()`, no zero check for divisors known to be positive. An LLVM back end for functions that only compute (numbers, true/false and lists of them), keeping BinX's own back end for processes ✅. Next: structs and strings in LLVM functions, and more checks proven unnecessary from conditions.
 8. **Stackless processes**: when the compiler can prove how much memory a process needs, it compiles it into a compact state object instead of giving it a stack, with no `async`/`await` in your code. Goal: match or beat Rust's memory per process.
 9. ~~**Crash isolation**: a panic stops only its own process (as in Erlang), so one bad request can't take a server down~~ ✅
 10. ~~`json.decode`: reading JSON into your own types, for request bodies~~ ✅ (`examples/servers/users_api.bx`: about 120k POST requests/s, 3 MB)

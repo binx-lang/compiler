@@ -118,7 +118,9 @@ var found: User? = none
 
 - Every variable needs a starting value.
 - Assigning to a `let` variable is a compile error. Assigning to a field (`user.age = 3`) or list item (`xs[0] = 3`) needs the root variable to be a `var`.
-- Compound assignment: `+=`, `-=`, `*=`.
+- Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=`. They work on variables, fields and list items: `xs[0] *= 2`, `user.age += 1`.
+- `i++` and `i--` add or subtract 1. They're statements of their own, on their own line, never part of an expression: `let j = i++` is an error, which avoids the classic "was it incremented before or after?" confusion.
+- The compiler warns about a `let` or `var` whose value is never read. A plain assignment (`y = 3`) doesn't count as reading. Remove the variable, or start its name with `_` (`let _reply = conn.read()`) when ignoring a value is intended. Warnings don't stop the build.
 - A name can't be declared twice in the same block. An inner block (inside `if`, `for` and so on) may declare a new variable with the same name; it hides the outer one until that block ends.
 - Function parameters are immutable.
 
@@ -322,6 +324,7 @@ From lowest to highest precedence:
 | `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: `Int`, `Bool`, `String`; ordering: `Int` |
 | `+` `-` | Add, subtract; `+` also joins strings | `Int`, `String` (`+` only) |
 | `*` `/` `%` | Multiply, divide, remainder | `Int` |
+| | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `++` `--` | |
 | `-x` | Negate | `Int` |
 | `.` `[]` `()` | Field or method, index, call | |
 
@@ -354,6 +357,8 @@ end
 - `import name` first looks for a standard-library module (`net`, `http`, `json`, `time`), then for `name.bx` in the same folder as the importing file.
 - Use a module's types and functions through its name: `shapes.Rect` and `shapes.area`.
 - Each module is loaded once, however many files import it.
+- An `import` that's never used gets a warning (`module json is imported but never used`), so unused imports don't pile up.
+- Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 50 KB in all.
 
 ## Methods
 

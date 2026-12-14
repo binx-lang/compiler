@@ -377,7 +377,12 @@ fn scan<'a>(f: &Func, chk: &'a Checked, list_fns: &'a HashSet<String>) -> Option
 }
 
 /// The functions LLVM compiles, by symbol.
-pub fn compute_functions(prog: &Program, chk: &Checked) -> HashSet<String> {
+///
+/// One exception, measured: in checked code, a recursive function without
+/// loops (like fib) stays on BinX's own back end. Its overflow checks stop
+/// LLVM from turning the recursion into a loop, and the own back end's
+/// leaner calls are then about 10% faster.
+pub fn compute_functions(prog: &Program, chk: &Checked, unchecked: bool, std_modules: &[&str]) -> HashSet<String> {
     let list_fns: HashSet<String> = prog
         .funcs
         .iter()
@@ -390,7 +395,39 @@ pub fn compute_functions(prog: &Program, chk: &Checked) -> HashSet<String> {
             cand.insert(func_sym(f), calls);
         }
     }
-    // Drop functions that call something LLVM doesn't compile, until stable.
+    drop_unresolved(&mut cand);
+    let set: HashSet<String> = cand.keys().cloned().collect();
+    let rec = recursive(prog, chk, &set);
+    for f in &prog.funcs {
+        let sym = func_sym(f);
+        let checked = !unchecked || std_modules.contains(&f.module.as_str());
+        if checked && rec.contains(&sym) && !has_loop(&f.body) {
+            cand.remove(&sym);
+        }
+    }
+    drop_unresolved(&mut cand);
+    cand.into_keys().collect()
+}
+
+/// Does a block contain a `while` or `for` loop?
+fn has_loop(b: &Block) -> bool {
+    fn expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::If { then, els, .. } => has_loop(then) || els.as_ref().is_some_and(|b| has_loop(b)),
+            ExprKind::Match { arms, .. } => arms.iter().any(|a| has_loop(&a.body)),
+            _ => false,
+        }
+    }
+    b.iter().any(|s| match &s.kind {
+        StmtKind::While { .. } | StmtKind::For { .. } => true,
+        StmtKind::Let { value: e, .. } | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => expr(e),
+        StmtKind::Assign { value, .. } => expr(value),
+        _ => false,
+    })
+}
+
+/// Drops functions that call something LLVM doesn't compile, until stable.
+fn drop_unresolved(cand: &mut HashMap<String, Vec<String>>) {
     loop {
         let bad: Vec<String> =
             cand.iter().filter(|(_, calls)| calls.iter().any(|c| !cand.contains_key(c))).map(|(k, _)| k.clone()).collect();
@@ -401,7 +438,6 @@ pub fn compute_functions(prog: &Program, chk: &Checked) -> HashSet<String> {
             cand.remove(&b);
         }
     }
-    cand.into_keys().collect()
 }
 
 /// Functions on a call cycle (they need a stack check on entry).

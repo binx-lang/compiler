@@ -1,0 +1,25 @@
+# Compound assignment and ++ / --.
+
+type Counter
+  hits: Int
+end
+
+fn main()
+  var i = 0
+  i++
+  i++
+  i--
+  var n = 100
+  n += 10
+  n -= 5
+  n *= 2
+  n /= 7
+  n %= 8
+  var xs = [1, 2, 3]
+  xs[0]++
+  xs[2] *= 10
+  var c = Counter(hits: 0)
+  c.hits++
+  c.hits += 2
+  print(i, " ", n, " ", xs[0], " ", xs[2], " ", c.hits)
+end

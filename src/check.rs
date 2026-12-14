@@ -6,7 +6,7 @@
 //! checking it, exhaustive `match`, and every path of a function returns a
 //! value of its declared type.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::diag::{Diag, Span};
@@ -175,6 +175,8 @@ pub struct Checked {
     pub fnrefs: Vec<Option<String>>,
     /// Arguments passed to a `Json` parameter: the type to encode.
     pub json: Vec<Option<Type>>,
+    /// (module, warning): unused variables and imports.
+    pub warnings: Vec<(String, Diag)>,
 }
 
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
@@ -209,6 +211,15 @@ struct Sig {
 struct Local {
     ty: Type,
     mutable: bool,
+    /// Where a `let`/`var` declared it (others aren't warned about).
+    decl: Option<Span>,
+    used: std::cell::Cell<bool>,
+}
+
+impl Local {
+    fn new(ty: Type, mutable: bool, decl: Option<Span>) -> Self {
+        Local { ty, mutable, decl, used: std::cell::Cell::new(false) }
+    }
 }
 
 struct Checker {
@@ -221,6 +232,10 @@ struct Checker {
     fnrefs: Vec<Option<String>>,
     json: Vec<Option<Type>>,
     imports: HashMap<String, Vec<String>>,
+    /// (module, import) pairs that the module actually uses.
+    used_imports: std::cell::RefCell<HashSet<(String, String)>>,
+    /// (module, warning): unused variables.
+    warnings: Vec<(String, Diag)>,
     /// Module of the code being checked.
     module: String,
     scopes: Vec<HashMap<String, Local>>,
@@ -245,6 +260,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         fnrefs: vec![None; nexprs],
         json: vec![None; nexprs],
         imports: prog.imports.clone(),
+        used_imports: Default::default(),
+        warnings: Vec::new(),
         module: String::new(),
         scopes: Vec::new(),
         ret: Type::Unit,
@@ -325,7 +342,29 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             c.check_func(f)?;
         }
     }
-    Ok(Checked { types: c.types, wrap: c.wrap, structs: c.structs, callees: c.callees, fnrefs: c.fnrefs, json: c.json })
+    // Imports a module never uses.
+    let used = c.used_imports.borrow().clone();
+    for (module, imps) in &prog.import_spans {
+        for (m, span) in imps {
+            if !used.contains(&(module.clone(), m.clone())) {
+                c.warnings.push((
+                    module.clone(),
+                    Diag::warning(format!("module `{m}` is imported but never used"), *span)
+                        .help(format!("remove `import {m}`")),
+                ));
+            }
+        }
+    }
+    let warnings = std::mem::take(&mut c.warnings);
+    Ok(Checked {
+        types: c.types,
+        wrap: c.wrap,
+        structs: c.structs,
+        callees: c.callees,
+        fnrefs: c.fnrefs,
+        json: c.json,
+        warnings,
+    })
 }
 
 impl Checker {
@@ -379,8 +418,13 @@ impl Checker {
         }
     }
 
+    /// Does the current module import `m`? Counts the import as used.
     fn imports_module(&self, m: &str) -> bool {
-        self.imports.get(&self.module).is_some_and(|v| v.iter().any(|x| x == m))
+        let yes = self.imports.get(&self.module).is_some_and(|v| v.iter().any(|x| x == m));
+        if yes {
+            self.used_imports.borrow_mut().insert((self.module.clone(), m.to_string()));
+        }
+        yes
     }
 
     fn resolve(&self, t: &TypeExpr) -> R<Type> {
@@ -455,7 +499,7 @@ impl Checker {
             }
             // A `Json` parameter holds the JSON text of whatever was passed.
             let ty = if ty == Type::Json { Type::Str } else { ty };
-            scope.insert(p.name.clone(), Local { ty, mutable: false });
+            scope.insert(p.name.clone(), Local::new(ty, false, None));
         }
         self.scopes.push(scope);
         let need_value = self.ret != Type::Unit;
@@ -463,7 +507,7 @@ impl Checker {
             self.tail_want = Some(self.ret.clone());
         }
         let body_ty = self.block(&f.body, need_value)?;
-        self.scopes.pop();
+        self.end_scope();
 
         if need_value {
             let ret = self.ret.clone();
@@ -496,8 +540,34 @@ impl Checker {
         Ok(())
     }
 
+    /// Finds a variable, and counts it as used.
     fn lookup(&self, name: &str) -> Option<&Local> {
+        let l = self.lookup_quiet(name);
+        if let Some(l) = l {
+            l.used.set(true);
+        }
+        l
+    }
+
+    /// Finds a variable without counting it as used (assigning to it).
+    fn lookup_quiet(&self, name: &str) -> Option<&Local> {
         self.scopes.iter().rev().find_map(|s| s.get(name))
+    }
+
+    /// Ends a scope, warning about the variables it declared but never used.
+    fn end_scope(&mut self) {
+        let scope = self.scopes.pop().expect("a scope");
+        let mut unused: Vec<(&String, Span, bool)> =
+            scope.iter().filter_map(|(n, l)| l.decl.filter(|_| !l.used.get()).map(|s| (n, s, l.mutable))).collect();
+        unused.sort_by_key(|(_, s, _)| s.start);
+        for (name, span, mutable) in unused {
+            let kw = if mutable { "var" } else { "let" };
+            self.warnings.push((
+                self.module.clone(),
+                Diag::warning(format!("`{name}` is never read"), span)
+                    .help(format!("remove the `{kw} {name}`, or name it `_{name}` if that is intended")),
+            ));
+        }
     }
 
     /// Checks a block. Its type is `Never` if it always diverges, else the type of
@@ -522,17 +592,24 @@ impl Checker {
             }
             result = if last { t } else { Type::Unit };
         }
-        self.scopes.pop();
+        self.end_scope();
         Ok(if diverged { Type::Never } else { result })
     }
 
     fn declare(&mut self, name: &str, span: Span, ty: Type, mutable: bool) -> R<()> {
+        self.declare_as(name, span, ty, mutable, false)
+    }
+
+    /// `warn`: warn if it is never used (`let` / `var`; names starting
+    /// with `_` are exempt).
+    fn declare_as(&mut self, name: &str, span: Span, ty: Type, mutable: bool, warn: bool) -> R<()> {
         let scope = self.scopes.last_mut().unwrap();
         if scope.contains_key(name) {
             return Err(Diag::new(format!("`{name}` is already declared in this block"), span)
                 .help(format!("to change it, declare it with `var` and assign: `{name} = ...`")));
         }
-        scope.insert(name.to_string(), Local { ty, mutable });
+        let decl = (warn && !name.starts_with('_')).then_some(span);
+        scope.insert(name.to_string(), Local::new(ty, mutable, decl));
         Ok(())
     }
 
@@ -559,12 +636,12 @@ impl Checker {
                     }
                 };
                 let diverges = self.types[value.id] == Type::Never;
-                self.declare(name, *name_span, declared, *mutable)?;
+                self.declare_as(name, *name_span, declared, *mutable, true)?;
                 Ok(if diverges { Type::Never } else { Type::Unit })
             }
             StmtKind::Assign { target, value } => {
                 let place = as_place(target).expect("parser only builds assignments to places");
-                match self.lookup(place.root) {
+                match self.lookup_quiet(place.root) {
                     None => {
                         return Err(Diag::new(format!("`{}` is not declared", place.root), place.root_span)
                             .help(format!("declare it first: `var {} = ...`", place.root)))
@@ -579,7 +656,15 @@ impl Checker {
                     }
                     _ => {}
                 }
+                // Assigning a new value to a variable doesn't use it (but
+                // `x += 1` reads it: the value `x + 1` counts).
+                let was_used = self.lookup_quiet(place.root).is_some_and(|l| l.used.get());
                 let tt = self.expr(target, true)?;
+                if place.steps.is_empty() && !was_used {
+                    if let Some(l) = self.lookup_quiet(place.root) {
+                        l.used.set(false);
+                    }
+                }
                 self.coerce(value, &tt, "the new value")?;
                 Ok(Type::Unit)
             }
@@ -610,7 +695,7 @@ impl Checker {
                 self.loops += 1;
                 self.block(body, false)?;
                 self.loops -= 1;
-                self.scopes.pop();
+                self.end_scope();
                 Ok(Type::Unit)
             }
             StmtKind::Spawn(call) => {
@@ -1189,7 +1274,7 @@ impl Checker {
                 }
             }
             let t = self.block(&arm.body, need_value)?;
-            self.scopes.pop();
+            self.end_scope();
             branches.push((t, tail_id(&arm.body)));
         }
 

@@ -3,8 +3,14 @@
 # overflow instead of corrupting memory.
 # test-checked-only (it crashes on purpose through the checks)
 
+# (The loop keeps it on LLVM: checked recursion without loops stays on
+# BinX's own back end.)
 fn down(n: Int) -> Int
-  down(n + 1) + 1
+  var step = 0
+  for i in 0..2
+    step += i
+  end
+  down(n + step) + 1
 end
 
 fn halve(n: Int) -> Int

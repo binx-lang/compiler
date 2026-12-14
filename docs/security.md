@@ -70,12 +70,14 @@ Everything else stays: division by zero, string slicing, stack overflow, the typ
 
 **What it buys** (M1 Mac, best of 7):
 
-| | Checked | `--unchecked` | C | Rust |
-|---|---|---|---|---|
-| primes | 0.29 s | 0.27 s | 0.26 s | 0.27 s |
-| sieve | 0.85 s | 0.72 s | 0.70 s | 0.71 s |
-| matmul | 0.22 s | 0.11 s | 0.04 s | 0.04 s |
-| fib (function calls) | 0.35 s | 0.35 s | 0.31 s | 0.31 s |
+| | Checked | `--unchecked` | `--unchecked --no-preempt` | C | Rust |
+|---|---|---|---|---|---|
+| fib (function calls) | 0.36 s | 0.31 s | 0.31 s | 0.31 s | 0.31 s |
+| primes | 0.29 s | 0.29 s | 0.28 s | 0.26 s | 0.28 s |
+| sieve | 0.74 s | 0.68 s | **0.61 s** | 0.68 s | 0.70 s |
+| matmul | 0.18 s | 0.05 s | 0.04 s | 0.04 s | 0.04 s |
+
+`--no-preempt` (see [cli.md](cli.md)) doesn't change safety at all: it only turns off time slicing between processes.
 
 A good pattern is to develop and test with checks, then build with `--unchecked` only if profiling shows the checks matter.
 

@@ -1,7 +1,7 @@
 import time
 
 fn waiter(go: Channel[Int], done: Channel[Int], i: Int)
-  let ignored = go.receive()
+  let _ignored = go.receive()
   done.send(i)
 end
 

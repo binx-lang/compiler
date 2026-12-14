@@ -108,6 +108,7 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
         types: Vec::new(),
         funcs: Vec::new(),
         imports: HashMap::new(),
+        import_spans: HashMap::new(),
     };
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     // (module name, path to show, source, is standard library)
@@ -121,7 +122,9 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
             parser::parse(toks, next_id, &name, is_std).unwrap_or_else(|d| report(&sm, d));
         next_id = n;
         let mut imports = Vec::new();
+        let mut spans = Vec::new();
         for (imp, span) in module.imports {
+            spans.push((imp.clone(), span));
             if seen.insert(imp.clone()) {
                 if let Some((_, src)) = STD.iter().find(|(n, _)| *n == imp) {
                     queue.push((
@@ -150,16 +153,24 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
             }
             imports.push(imp);
         }
-        prog.imports.insert(name, imports);
+        prog.imports.insert(name.clone(), imports);
+        prog.import_spans.insert(name, spans);
         prog.types.extend(module.types);
         prog.funcs.extend(module.funcs);
     }
 
     let checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
+    // Warnings about your code (the standard library has none to show).
+    let mut warnings: Vec<&diag::Diag> =
+        checked.warnings.iter().filter(|(m, _)| !std_names.contains(&m.as_str())).map(|(_, d)| d).collect();
+    warnings.sort_by_key(|d| d.span.start);
+    for w in warnings {
+        eprint!("{}", sm.render(w, std::io::stderr().is_terminal()));
+    }
     // BINX_LLVM=0 keeps everything on BinX's own back end (for comparing).
     let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0");
-    let compute = if use_llvm { llvm::compute_functions(&prog, &checked) } else { HashSet::new() };
+    let compute = if use_llvm { llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names) } else { HashSet::new() };
     let asm = codegen::generate(&prog, &checked, &sm, opts.unchecked, &std_names, &compute, opts.no_preempt);
     let ir = (!compute.is_empty()).then(|| {
         let o = llvm::Options { unchecked: opts.unchecked, preempt: !opts.no_preempt, std_modules: &std_names };

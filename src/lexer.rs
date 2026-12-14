@@ -65,6 +65,11 @@ pub enum Tok {
     PlusAssign,
     MinusAssign,
     StarAssign,
+    SlashAssign,
+    PercentAssign,
+    /// `++` / `--`: statements only (`i++`), never inside an expression.
+    PlusPlus,
+    MinusMinus,
     Newline,
     Eof,
 }
@@ -76,7 +81,8 @@ impl Tok {
         matches!(
             self,
             Plus | Minus | Star | Slash | Percent | EqEq | NotEq | Lt | Le | Gt | Ge | And | Or
-                | Not | Assign | PlusAssign | MinusAssign | StarAssign | Comma | LParen | LBracket
+                | Not | Assign | PlusAssign | MinusAssign | StarAssign | SlashAssign | PercentAssign
+                | Comma | LParen | LBracket
                 | Coalesce | DotDot
         )
     }
@@ -138,6 +144,10 @@ impl Tok {
             PlusAssign => "`+=`".into(),
             MinusAssign => "`-=`".into(),
             StarAssign => "`*=`".into(),
+            SlashAssign => "`/=`".into(),
+            PercentAssign => "`%=`".into(),
+            PlusPlus => "`++`".into(),
+            MinusMinus => "`--`".into(),
         }
     }
 }
@@ -398,6 +408,10 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     "+=" => (Tok::PlusAssign, 2),
                     "-=" => (Tok::MinusAssign, 2),
                     "*=" => (Tok::StarAssign, 2),
+                    "/=" => (Tok::SlashAssign, 2),
+                    "%=" => (Tok::PercentAssign, 2),
+                    "++" => (Tok::PlusPlus, 2),
+                    "--" => (Tok::MinusMinus, 2),
                     ".." => (Tok::DotDot, 2),
                     "??" => (Tok::Coalesce, 2),
                     _ => match c {

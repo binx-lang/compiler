@@ -106,6 +106,11 @@ impl Parser {
                 Ok(())
             }
             Tok::End | Tok::Else | Tok::Eof => Ok(()),
+            Tok::PlusPlus | Tok::MinusMinus => Err(Diag::new(
+                format!("`{}` can't be used inside an expression", if self.peek() == &Tok::PlusPlus { "++" } else { "--" }),
+                self.span(),
+            )
+            .help("`i++` is a statement of its own: put it on its own line, then use `i`")),
             other => Err(Diag::new(format!("expected end of line, found {}", other.describe()), self.span())
                 .help("put each statement on its own line")),
         }
@@ -350,6 +355,26 @@ impl Parser {
                     Tok::PlusAssign => Some(Some(BinOp::Add)),
                     Tok::MinusAssign => Some(Some(BinOp::Sub)),
                     Tok::StarAssign => Some(Some(BinOp::Mul)),
+                    Tok::SlashAssign => Some(Some(BinOp::Div)),
+                    Tok::PercentAssign => Some(Some(BinOp::Rem)),
+                    Tok::PlusPlus | Tok::MinusMinus => {
+                        // `i++` is `i += 1`, `i--` is `i -= 1`.
+                        let op = self.advance();
+                        let op_span = op.span;
+                        let (bop, text) =
+                            if op.tok == Tok::PlusPlus { (BinOp::Add, "++") } else { (BinOp::Sub, "--") };
+                        if as_place(&e).is_none() {
+                            return Err(Diag::new(format!("cannot use `{text}` here"), e.span)
+                                .help("`++` and `--` work on a variable, a field or a list item: `i++`, `xs[0]--`"));
+                        }
+                        let one = self.node(ExprKind::Int(1), op_span);
+                        let span = e.span.to(op_span);
+                        let value = self.node(ExprKind::Binary(bop, Box::new(e.clone()), Box::new(one)), span);
+                        let kind = StmtKind::Assign { target: e, value };
+                        let span = start.to(self.prev_span());
+                        self.end_of_statement()?;
+                        return Ok(Stmt { kind, span });
+                    }
                     _ => None,
                 };
                 match op {

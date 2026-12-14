@@ -16,6 +16,8 @@ pub struct Program {
     pub funcs: Vec<Func>,
     /// For each module, the modules it imports.
     pub imports: HashMap<String, Vec<String>>,
+    /// The same, with where each `import` is written (for warnings).
+    pub import_spans: HashMap<String, Vec<(String, Span)>>,
 }
 
 /// One parsed file.
