@@ -79,14 +79,22 @@ Everything else stays: division by zero, string slicing, stack overflow, the typ
 - ❌ Code that handles untrusted input with indexes or arithmetic computed from that input.
 - ❌ While developing: build normally, so bugs show up as clear panics with line numbers.
 
-**What it buys** (M1 Mac, best of 7):
+**Checked builds skip the checks that can't fail.** The compiler leaves out an overflow check when it can prove the result fits, so safe code often costs nothing:
 
-| | Checked | `--unchecked` | `--unchecked --no-preempt` | C | Rust |
-|---|---|---|---|---|---|
-| fib (function calls) | 0.36 s | 0.31 s | 0.31 s | 0.31 s | 0.31 s |
-| primes | 0.29 s | 0.29 s | 0.28 s | 0.26 s | 0.28 s |
-| sieve | 0.74 s | 0.68 s | **0.61 s** | 0.68 s | 0.70 s |
-| matmul | 0.18 s | 0.05 s | 0.04 s | 0.04 s | 0.04 s |
+- **From loop conditions:** in `while d * d <= n { ... d++ }`, `d` stays small enough that `d++` can't overflow; in `while i < limit { ... i++ }`, the same holds for `i`.
+- **From what every caller passes:** a function only ever called with numbers below 3,000,000 knows its parameter is below 3,000,000.
+- **From `if` conditions:** in the `else` of `if n < 2`, `n` is at least 2, so `n - 1` and `n - 2` can't overflow.
+
+A check stays whenever any value could make it fail, for example when one caller passes a number near the top of `Int`.
+
+**What `--unchecked` buys** (M1 Mac, best of 7). Go never checks for overflow: its numbers wrap around silently.
+
+| | Checked | `--unchecked` | `--unchecked --no-preempt` | C | Rust | Go |
+|---|---|---|---|---|---|---|
+| fib (function calls) | 0.36 s | 0.31 s | 0.31 s | 0.32 s | 0.32 s | 0.35 s |
+| primes | 0.30 s | 0.30 s | 0.29 s | 0.27 s | 0.28 s | 0.23 s |
+| sieve | 0.74 s | **0.70 s** | 0.74 s | 0.75 s | 0.77 s | 0.77 s |
+| matmul | 0.08 s | 0.04 s | 0.04 s | 0.04 s | 0.04 s | 0.09 s |
 
 `--no-preempt` (see [cli.md](cli.md)) doesn't change safety at all: it only turns off time slicing between processes.
 

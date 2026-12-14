@@ -1,0 +1,86 @@
+# The compiler drops an overflow check when it can prove the result fits:
+# from loop conditions (`while d * d <= n`, `while i < limit`), from the
+# values every caller passes, and from `if` conditions (`n - 1` in the
+# `else` of `if n < 2`). These programs must still give exact results.
+
+fn is_prime(n: Int) -> Bool {
+  if n < 2 {
+    return false
+  }
+  var d = 2
+  while d * d <= n {
+    if n % d == 0 {
+      return false
+    }
+    d++
+  }
+  true
+}
+
+fn sieve(limit: Int) -> Int {
+  var marks: List[Bool] = []
+  for i in 0..limit {
+    marks.push(true)
+  }
+  var count = 0
+  var i = 2
+  while i < limit {
+    if marks[i] {
+      count++
+      var j = i * i
+      while j < limit {
+        marks[j] = false
+        j += i
+      }
+    }
+    i++
+  }
+  count
+}
+
+fn fib(n: Int) -> Int {
+  if n < 2 {
+    n
+  } else {
+    fib(n - 1) + fib(n - 2)
+  }
+}
+
+# A step that isn't the loop's only change to `i`: no proof, still exact.
+fn wobble(limit: Int) -> Int {
+  var i = 0
+  var steps = 0
+  while i < limit {
+    i += 3
+    if i % 2 == 0 {
+      i -= 1
+    }
+    steps++
+  }
+  steps
+}
+
+# Negative starting values are not bounded by `d * d <= n`.
+fn from_below(n: Int) -> Int {
+  var d = -10
+  var seen = 0
+  while d * d <= n {
+    seen += d
+    d++
+  }
+  seen
+}
+
+fn main() {
+  var count = 0
+  for n in 0..20000 {
+    if is_prime(n) {
+      count++
+    }
+  }
+  print("primes below 20000: ", count)
+  print("sieve 100000: ", sieve(100000))
+  print("fib(20) = ", fib(20))
+  print("wobble: ", wobble(1000))
+  print("from below: ", from_below(50))
+}

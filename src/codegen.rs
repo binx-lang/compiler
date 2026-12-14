@@ -99,6 +99,7 @@ pub fn generate(
         len_regs: Vec::new(),
         positive: HashSet::new(),
         pos_slots: HashSet::new(),
+        at_least: HashMap::new(),
         leaf: false,
         not_leaf: HashSet::new(),
         invariants: Vec::new(),
@@ -277,6 +278,9 @@ struct Gen<'a> {
     /// Variables that are always >= 1 (never a zero divisor).
     positive: HashSet<String>,
     pos_slots: HashSet<usize>,
+    /// Lower bounds known for variables (by slot) in the branch being
+    /// generated: in the `else` of `if n < 2`, `n >= 2`.
+    at_least: HashMap<usize, i64>,
     /// Inside a loop that calls nothing: x11..x15 can hold values too.
     leaf: bool,
     /// Loop-invariant products computed before the loop: operands, value
@@ -1150,6 +1154,7 @@ impl<'a> Gen<'a> {
             HashSet::new()
         };
         self.pos_slots.clear();
+        self.at_least.clear();
 
         let param_types: Vec<bool> = f.params.iter().map(|p| param_is_ref(&p.ty)).collect();
         for (i, p) in f.params.iter().enumerate() {
@@ -1569,7 +1574,7 @@ impl<'a> Gen<'a> {
                     _ => self.operand(rhs, "x1"),
                 };
                 let a = self.unhold_name(hv, "x17");
-                self.int_arith(op, a, b, rhs, value.span.start);
+                self.int_arith(op, a, b, rhs, value.span.start, false);
                 let addr = self.unhold_name(ha, "x1");
                 self.emit(if byte {
                     format!("strb w0, [{addr}]")
@@ -2798,16 +2803,81 @@ impl<'a> Gen<'a> {
                 let else_l = self.label("else");
                 let end_l = self.label("endif");
                 self.branch_false(cond, &else_l);
+                let (in_then, in_else) = self.branch_bounds(cond);
+                let saved = self.at_least.clone();
+                if let Some((n, k)) = in_then.filter(|(n, _)| crate::llvm::changes(then, n) == 0) {
+                    let slot = self.lookup(&n);
+                    self.at_least.insert(slot, k);
+                }
                 self.block(then, want);
+                self.at_least = saved.clone();
                 self.emit(format!("b {end_l}"));
                 self.place(&else_l);
                 if let Some(eb) = els {
+                    if let Some((n, k)) = in_else.filter(|(n, _)| crate::llvm::changes(eb, n) == 0)
+                    {
+                        let slot = self.lookup(&n);
+                        self.at_least.insert(slot, k);
+                    }
                     self.block(eb, want);
+                    self.at_least = saved;
                 }
                 self.place(&end_l);
             }
             ExprKind::Match { scrut, arms } => self.match_expr(scrut, arms, want),
         }
+    }
+
+    /// The lower bound an `if` condition gives a variable in each branch:
+    /// `n < 2` gives `n >= 2` in the `else`, `n > 0` gives `n >= 1` in the
+    /// `then` (also written the other way round, `2 > n`).
+    #[allow(clippy::type_complexity)]
+    fn branch_bounds(&self, cond: &Expr) -> (Option<(String, i64)>, Option<(String, i64)>) {
+        let ExprKind::Binary(op, l, r) = &cond.kind else {
+            return (None, None);
+        };
+        let (op, var, k) = match (&l.kind, &r.kind) {
+            (ExprKind::Var(n), ExprKind::Int(k)) => (*op, n, *k),
+            (ExprKind::Int(k), ExprKind::Var(n)) => match op {
+                BinOp::Lt => (BinOp::Gt, n, *k),
+                BinOp::Le => (BinOp::Ge, n, *k),
+                BinOp::Gt => (BinOp::Lt, n, *k),
+                BinOp::Ge => (BinOp::Le, n, *k),
+                _ => return (None, None),
+            },
+            _ => return (None, None),
+        };
+        if *self.ty(l) != Type::Int && *self.ty(r) != Type::Int {
+            return (None, None);
+        }
+        let v = var.clone();
+        match op {
+            BinOp::Lt => (None, Some((v, k))),
+            BinOp::Le => (None, k.checked_add(1).map(|k| (v, k))),
+            BinOp::Ge => (Some((v, k)), None),
+            BinOp::Gt => (k.checked_add(1).map(|k| (v, k)), None),
+            _ => (None, None),
+        }
+    }
+
+    /// Whether `l - c` (or `l + -c`) can't overflow because of a lower bound
+    /// known for the variable `l` (see `at_least`).
+    fn bounded_step(&self, op: BinOp, l: &Expr, r: &Expr) -> bool {
+        let (ExprKind::Var(n), ExprKind::Int(c)) = (&l.kind, &r.kind) else {
+            return false;
+        };
+        let c = match op {
+            BinOp::Sub => *c,
+            BinOp::Add => match c.checked_neg() {
+                Some(c) => c,
+                None => return false,
+            },
+            _ => return false,
+        };
+        let Some(&low) = self.at_least.get(&self.lookup(n)) else {
+            return false;
+        };
+        c >= 0 && low.checked_sub(c).is_some()
     }
 
     fn callee(&self, e: &Expr) -> Callee {
@@ -3223,12 +3293,14 @@ impl<'a> Gen<'a> {
                 return;
             }
         }
+        let safe = self.bounded_step(op, l, r);
         let (a, b) = self.int_operands(l, r);
-        self.int_arith(op, a, b, r, e.span.start);
+        self.int_arith(op, a, b, r, e.span.start, safe);
     }
 
     /// x0 = `a op b` for Ints, with its checks; `r` is the right operand.
-    fn int_arith(&mut self, op: BinOp, a: String, mut b: String, r: &Expr, at: usize) {
+    /// `safe`: the result is known to fit (`bounded_step`).
+    fn int_arith(&mut self, op: BinOp, a: String, mut b: String, r: &Expr, at: usize, safe: bool) {
         // A divisor known to be >= 1 can't be zero or -1.
         let positive = match &r.kind {
             ExprKind::Int(v) => *v >= 1,
@@ -3248,7 +3320,7 @@ impl<'a> Gen<'a> {
             .filter(|r| *r != a && *r != b);
         let (p, h) = (free.next().unwrap(), free.next().unwrap());
         match op {
-            BinOp::Add | BinOp::Sub if !self.checks => {
+            BinOp::Add | BinOp::Sub if !self.checks || safe => {
                 self.emit(format!(
                     "{} x0, {a}, {b}",
                     if op == BinOp::Add { "add" } else { "sub" }

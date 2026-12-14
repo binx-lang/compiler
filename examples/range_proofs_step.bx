@@ -1,0 +1,17 @@
+# test-panic: integer overflow (at range_proofs_step.bx:9)
+# `while i < limit` bounds `i`, but not `i + step` when the step is huge.
+
+fn walk(limit: Int, step: Int) -> Int {
+  var i = 0
+  var n = 0
+  while i < limit {
+    n++
+    i = i + step
+  }
+  n
+}
+
+fn main() {
+  print(walk(100, 7))
+  print(walk(9223372036854775807, 4611686018427387904))
+}

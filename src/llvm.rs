@@ -699,6 +699,97 @@ fn constant_params(prog: &Program, chk: &Checked, lists: bool) -> HashMap<(Strin
         .collect()
 }
 
+/// The bits each whole-number parameter can need (see `value_bits`), from
+/// every call in the program: `is_prime(n)` called only inside
+/// `for n in 0..3000000` gets `n < 2^22`. Functions that can be called in
+/// ways not written as calls (passed as values, methods, named arguments)
+/// get 64. Bits only grow, from 0, until no call needs more.
+fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
+    fn calls(e: &Expr, chk: &Checked, out: &mut Vec<Expr>, opaque: &mut HashSet<String>) {
+        if let Some(sym) = &chk.fnrefs[e.id] {
+            opaque.insert(sym.clone());
+        }
+        match (&e.kind, &chk.callees[e.id]) {
+            (
+                ExprKind::Call { args, .. },
+                Some(Callee::Func {
+                    sym, ext: false, ..
+                }),
+            ) => {
+                if args.iter().any(|a| a.name.is_some()) {
+                    opaque.insert(sym.clone());
+                } else {
+                    out.push(e.clone());
+                }
+            }
+            (ExprKind::Method { .. }, Some(Callee::Func { sym, .. })) => {
+                opaque.insert(sym.clone());
+            }
+            _ => {}
+        }
+        let (o, op) = (
+            std::cell::RefCell::new(Vec::new()),
+            std::cell::RefCell::new(HashSet::new()),
+        );
+        crate::codegen::each_child(
+            e,
+            &mut |x| calls(x, chk, &mut o.borrow_mut(), &mut op.borrow_mut()),
+            &mut |b| {
+                crate::codegen::for_each_expr(b, &mut |x| {
+                    calls(x, chk, &mut o.borrow_mut(), &mut op.borrow_mut())
+                })
+            },
+        );
+        out.extend(o.into_inner());
+        opaque.extend(op.into_inner());
+    }
+    let mut opaque = HashSet::new();
+    let mut sites: Vec<(&Func, Vec<Expr>)> = Vec::new();
+    for f in &prog.funcs {
+        let mut out = Vec::new();
+        crate::codegen::for_each_expr(&f.body, &mut |e| calls(e, chk, &mut out, &mut opaque));
+        sites.push((f, out));
+    }
+    let mut bits: HashMap<(String, usize), u32> = HashMap::new();
+    for f in &prog.funcs {
+        let sym = func_sym(f);
+        let int_only = !opaque.contains(&sym) && !f.is_extern;
+        for (i, p) in f.params.iter().enumerate() {
+            let int = matches!(&p.ty, crate::ast::TypeExpr::Named(n, _) if n == "Int");
+            bits.insert((sym.clone(), i), if int && int_only { 0 } else { 64 });
+        }
+    }
+    // Each round either grows some parameter's bits or ends; a parameter
+    // grows at most 64 times. The limit only guards against a mistake.
+    for _ in 0..64 * bits.len() + 2 {
+        let mut changed = false;
+        for (f, calls) in &sites {
+            let env = value_bits(f, &bits, true);
+            for c in calls {
+                let (ExprKind::Call { args, .. }, Some(Callee::Func { sym, .. })) =
+                    (&c.kind, &chk.callees[c.id])
+                else {
+                    continue;
+                };
+                for (i, a) in args.iter().enumerate() {
+                    let b = expr_bits(&a.value, &env, true);
+                    if let Some(cur) = bits.get_mut(&(sym.clone(), i)) {
+                        if b > *cur {
+                            *cur = b;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            return bits;
+        }
+    }
+    bits.values_mut().for_each(|b| *b = 64);
+    bits
+}
+
 /// A list index in a loop body that `range_loop` can prove in bounds:
 /// `list[var]`, `list[var + offset]` or `list[offset + var]`.
 struct SafeIndex {
@@ -1070,13 +1161,21 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
 /// `--unchecked` the bit counts must prove that nothing can wrap.
 fn value_bits(
     f: &Func,
-    consts: &HashMap<(String, usize), i64>,
+    params: &HashMap<(String, usize), u32>,
     checked: bool,
 ) -> HashMap<String, u32> {
     enum Src {
         Expr(Expr),
         Range(Expr, Expr),
         Bits(u32),
+        /// `v = v + step` in a `while` whose condition bounds `v` (see
+        /// `loop_bounds`): `v` is below the bound when the step is added.
+        Step {
+            v: String,
+            step: Expr,
+            bound: Expr,
+            square: bool,
+        },
     }
     type Out = std::cell::RefCell<Vec<(String, Src)>>;
     fn walk_e(e: &Expr, out: &Out) {
@@ -1087,9 +1186,11 @@ fn value_bits(
                 }
             }
         }
-        crate::codegen::each_child(e, &mut |x| walk_e(x, out), &mut |b| collect(b, out));
+        crate::codegen::each_child(e, &mut |x| walk_e(x, out), &mut |b| collect(b, out, &[]));
     }
-    fn collect(b: &Block, out: &Out) {
+    /// `bounds`: the variables the enclosing `while`'s condition bounds, if
+    /// `b` is its body.
+    fn collect(b: &Block, out: &Out, bounds: &[(String, Expr, bool)]) {
         for s in b {
             match &s.kind {
                 StmtKind::Let { name, value, .. } => out
@@ -1097,7 +1198,16 @@ fn value_bits(
                     .push((name.clone(), Src::Expr(value.clone()))),
                 StmtKind::Assign { target, value } => {
                     if let ExprKind::Var(n) = &target.kind {
-                        out.borrow_mut().push((n.clone(), Src::Expr(value.clone())));
+                        let src = match loop_step(n, value, b, bounds) {
+                            Some((step, bound, square)) => Src::Step {
+                                v: n.clone(),
+                                step,
+                                bound,
+                                square,
+                            },
+                            None => Src::Expr(value.clone()),
+                        };
+                        out.borrow_mut().push((n.clone(), src));
                     }
                 }
                 StmtKind::For {
@@ -1108,9 +1218,9 @@ fn value_bits(
                         ForIter::List(_) => Src::Bits(64),
                     };
                     out.borrow_mut().push((var.clone(), src));
-                    collect(body, out);
+                    collect(body, out, &[]);
                 }
-                StmtKind::While { body, .. } => collect(body, out),
+                StmtKind::While { cond, body } => collect(body, out, &loop_bounds(cond)),
                 _ => {}
             }
         }
@@ -1142,13 +1252,10 @@ fn value_bits(
     let out: Out = std::cell::RefCell::new(Vec::new());
     let sym = func_sym(f);
     for (i, p) in f.params.iter().enumerate() {
-        let bits = match consts.get(&(sym.clone(), i)) {
-            Some(&c) if c >= 0 => 64 - c.leading_zeros(),
-            _ => 64,
-        };
+        let bits = params.get(&(sym.clone(), i)).copied().unwrap_or(64);
         out.borrow_mut().push((p.name.clone(), Src::Bits(bits)));
     }
-    collect(&f.body, &out);
+    collect(&f.body, &out, &[]);
     let srcs = out.into_inner();
     let mut env: HashMap<String, u32> = srcs.iter().map(|(n, _)| (n.clone(), 0)).collect();
     // Bits only grow and stop at 64, so this ends.
@@ -1166,6 +1273,28 @@ fn value_bits(
                         64
                     }
                 }
+                Src::Step {
+                    v,
+                    step,
+                    bound,
+                    square,
+                } => {
+                    // `v` is never negative (its other values aren't, and
+                    // the step isn't) and below the bound: `v < 2^b`, or
+                    // `v < 2^ceil(b/2)` when `v * v` is. Adding the step
+                    // takes one more bit than the larger of the two.
+                    let (bv, bs, bb) = (
+                        env[v],
+                        expr_bits(step, &env, checked),
+                        expr_bits(bound, &env, checked),
+                    );
+                    if bv < 64 && bs < 64 && bb < 64 {
+                        let below = if *square { bb.div_ceil(2) } else { bb };
+                        below.max(bs) + 1
+                    } else {
+                        64
+                    }
+                }
             };
             let cur = env.get_mut(n).unwrap();
             if b > *cur {
@@ -1177,6 +1306,104 @@ fn value_bits(
             return env;
         }
     }
+}
+
+/// The variables a `while` condition bounds from above, with the bound and
+/// whether it bounds the variable's square: `v < e`, `v <= e`, `e > v`,
+/// `e >= v`, `v * v <= e` (and `<`), and any of these joined by `&&`.
+fn loop_bounds(cond: &Expr) -> Vec<(String, Expr, bool)> {
+    let mut out = Vec::new();
+    let (l, r) = match &cond.kind {
+        ExprKind::Binary(BinOp::And, l, r) => {
+            out.extend(loop_bounds(l));
+            out.extend(loop_bounds(r));
+            return out;
+        }
+        ExprKind::Binary(BinOp::Lt | BinOp::Le, l, r) => (l, r),
+        ExprKind::Binary(BinOp::Gt | BinOp::Ge, l, r) => (r, l),
+        _ => return out,
+    };
+    match &l.kind {
+        ExprKind::Var(v) => out.push((v.clone(), (**r).clone(), false)),
+        ExprKind::Binary(BinOp::Mul, a, b) => {
+            if let (ExprKind::Var(x), ExprKind::Var(y)) = (&a.kind, &b.kind) {
+                if x == y {
+                    out.push((x.clone(), (**r).clone(), true));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `v = v + step` (or `step + v`) as a statement of a `while` body whose
+/// condition bounds `v`, when it is the body's only change to `v` and the
+/// step and bound don't use `v`: `v` then still has the value the condition
+/// tested. Gives the step, the bound and whether it bounds `v * v`.
+fn loop_step(
+    v: &str,
+    value: &Expr,
+    body: &Block,
+    bounds: &[(String, Expr, bool)],
+) -> Option<(Expr, Expr, bool)> {
+    let (bound, square) = bounds
+        .iter()
+        .find(|(n, ..)| n == v)
+        .map(|(_, e, sq)| (e, *sq))?;
+    let ExprKind::Binary(BinOp::Add, l, r) = &value.kind else {
+        return None;
+    };
+    let step = match (&l.kind, &r.kind) {
+        (ExprKind::Var(n), _) if n == v => r,
+        (_, ExprKind::Var(n)) if n == v => l,
+        _ => return None,
+    };
+    if uses(step, v) || uses(bound, v) || changes(body, v) != 1 {
+        return None;
+    }
+    Some(((**step).clone(), bound.clone(), square))
+}
+
+/// Whether an expression reads the variable `v` anywhere inside it.
+fn uses(e: &Expr, v: &str) -> bool {
+    let found = std::cell::Cell::new(matches!(&e.kind, ExprKind::Var(n) if n == v));
+    crate::codegen::each_child(e, &mut |x| found.set(found.get() | uses(x, v)), &mut |b| {
+        crate::codegen::for_each_expr(b, &mut |x| found.set(found.get() | uses(x, v)))
+    });
+    found.get()
+}
+
+/// How many statements in a block, at any depth, assign or declare `v`.
+pub(crate) fn changes(b: &Block, v: &str) -> usize {
+    let mut n = 0;
+    for s in b {
+        n += match &s.kind {
+            StmtKind::Let { name, .. } => (name == v) as usize,
+            StmtKind::Assign { target, .. } => {
+                matches!(&target.kind, ExprKind::Var(x) if x == v) as usize
+            }
+            StmtKind::For { var, body, .. } => (var == v) as usize + changes(body, v),
+            StmtKind::While { body, .. } => changes(body, v),
+            _ => 0,
+        };
+    }
+    // Blocks inside the statements' expressions (`if`, `match`).
+    fn in_expr(e: &Expr, v: &str, n: &std::cell::Cell<usize>) {
+        if let ExprKind::Match { arms, .. } = &e.kind {
+            for a in arms {
+                if matches!(&a.pat, Pattern::Some(x) if x == v) {
+                    n.set(n.get() + 1);
+                }
+            }
+        }
+        crate::codegen::each_child(e, &mut |x| in_expr(x, v, n), &mut |b| {
+            n.set(n.get() + changes(b, v))
+        });
+    }
+    let cell = std::cell::Cell::new(n);
+    crate::codegen::for_each_expr(b, &mut |e| in_expr(e, v, &cell));
+    cell.get()
 }
 
 /// The bits an expression's value can need (see `value_bits`).
@@ -1236,6 +1463,7 @@ pub fn generate(
 ) -> String {
     let rec = recursive(prog, chk, set);
     let consts = constant_params(prog, chk, false);
+    let pbits = param_bits(prog, chk);
     let list_lens = constant_params(prog, chk, true);
     let mut globals = Globals::default();
     let mut funcs = String::new();
@@ -1271,6 +1499,7 @@ pub fn generate(
             short_loop: false,
             dups: 0,
             consts: &consts,
+            pbits: &pbits,
             list_lens: &list_lens,
             bits: HashMap::new(),
         };
@@ -1389,6 +1618,8 @@ struct Fg<'a> {
     chk: &'a Checked,
     /// Parameters with the same literal at every call (see `constant_params`).
     consts: &'a HashMap<(String, usize), i64>,
+    /// The bits each whole-number parameter can need (`param_bits`).
+    pbits: &'a HashMap<(String, usize), u32>,
     /// List parameters that get a list of the same length at every call
     /// (a list literal, or a `let` bound to one): a parameter can't be
     /// changed, so its length is known throughout the function.
@@ -1575,7 +1806,7 @@ impl Fg<'_> {
         // `--unchecked` promises that the program doesn't overflow, as C
         // does: so the range proofs hold there too (k-mers: 0.37 s ->
         // 0.27 s). If it does overflow, results are unspecified.
-        self.bits = value_bits(f, self.consts, true);
+        self.bits = value_bits(f, self.pbits, true);
         self.scopes.push(HashMap::new());
         let sig: Vec<String> = params
             .iter()
@@ -2645,6 +2876,18 @@ impl Fg<'_> {
                 self.ins(format!("{t} = {ins} nsw i64 {a}, {b}"));
                 int(t)
             }
+            BinOp::Add | BinOp::Sub | BinOp::Mul if self.cannot_overflow(op, l, r) => {
+                // Both sides are known small and not negative (`value_bits`),
+                // so the result fits: no check needed.
+                let t = self.tmp();
+                let ins = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    _ => "mul",
+                };
+                self.ins(format!("{t} = {ins} nsw i64 {a}, {b}"));
+                int(t)
+            }
             BinOp::Add => int(self.arith("add", "sadd", &a, &b, at)),
             BinOp::Sub => int(self.arith("sub", "ssub", &a, &b, at)),
             BinOp::Mul => int(self.arith("mul", "smul", &a, &b, at)),
@@ -2670,6 +2913,23 @@ impl Fg<'_> {
             }
             BinOp::And | BinOp::Or => unreachable!(),
         }
+    }
+
+    /// Whether `l op r` can't overflow, by the bits both sides can need:
+    /// a sum needs one more than the larger, a product their total, and a
+    /// difference of two values that aren't negative always fits.
+    fn cannot_overflow(&self, op: BinOp, l: &Expr, r: &Expr) -> bool {
+        let (a, b) = (
+            expr_bits(l, &self.bits, true),
+            expr_bits(r, &self.bits, true),
+        );
+        a < 64
+            && b < 64
+            && match op {
+                BinOp::Add => a.max(b) < 63,
+                BinOp::Mul => a + b <= 63,
+                _ => true,
+            }
     }
 
     /// Division and remainder of two values known never to be negative
