@@ -1086,7 +1086,7 @@ impl Vm {
                 }
                 Stop::Panic(msg) => {
                     let main = self.procs[pid].as_ref().is_some_and(|p| p.main);
-                    self.err.push_str(&format!("panic: {msg}\n"));
+                    self.err.push_str(&format!("panic: {}\n", msg.trim_end()));
                     self.procs[pid] = None;
                     if main {
                         self.done = Some(101);
@@ -1102,8 +1102,8 @@ impl Vm {
         }
     }
 
-    fn at(&self, pos: u32) -> String {
-        format!(" (at {})", self.p.sm.location(pos as usize))
+    fn at(&self, pos: u32, msg: &str) -> String {
+        self.p.sm.runtime_where(pos as usize, msg)
     }
 
     fn in_fn(&self, pid: usize) -> String {
@@ -1157,14 +1157,14 @@ impl Vm {
                     V::Str(m) => m.to_string(),
                     _ => unreachable!("checked: panic takes a String"),
                 };
-                return Err(format!("{msg}{}", self.at(pos)));
+                return Err(format!("{msg}{}", self.at(pos, "")));
             }
             Op::Bin(op, pos) => {
                 let r = st.pop().unwrap();
                 let l = st.pop().unwrap();
                 let v = match binop(op, l, r) {
                     Ok(v) => v,
-                    Err(m) => return Err(format!("{m}{}", self.at(pos))),
+                    Err(m) => return Err(format!("{m}{}", self.at(pos, &m))),
                 };
                 self.procs[pid].as_mut().unwrap().stack.push(v);
             }
@@ -1173,7 +1173,12 @@ impl Vm {
                 V::Dec(d) => st.push(V::Dec(d.neg())),
                 V::Int(x) => match x.checked_neg() {
                     Some(v) => st.push(V::Int(v)),
-                    None => return Err(format!("integer overflow{}", self.at(pos))),
+                    None => {
+                        return Err(format!(
+                            "integer overflow{}",
+                            self.at(pos, "integer overflow")
+                        ))
+                    }
                 },
                 _ => unreachable!(),
             },
@@ -1372,7 +1377,10 @@ impl Vm {
                     }
                 });
                 if let Err(pos) = r {
-                    return Err(format!("list index out of bounds{}", self.at(pos)));
+                    return Err(format!(
+                        "list index out of bounds{}",
+                        self.at(pos, "list index out of bounds")
+                    ));
                 }
                 self.procs[pid]
                     .as_mut()
@@ -1388,7 +1396,10 @@ impl Vm {
                     unreachable!()
                 };
                 if i < 0 || i as usize >= l.len() {
-                    return Err(format!("list index out of bounds{}", self.at(pos)));
+                    return Err(format!(
+                        "list index out of bounds{}",
+                        self.at(pos, "list index out of bounds")
+                    ));
                 }
                 st.push(l[i as usize].clone());
             }
@@ -1401,7 +1412,10 @@ impl Vm {
                 let idx = st.split_off(st.len() - nidx);
                 let root = &mut st[base + slot as usize];
                 if let Err(pos) = write_path(root, &steps, &idx, |t| *t = v) {
-                    return Err(format!("list index out of bounds{}", self.at(pos)));
+                    return Err(format!(
+                        "list index out of bounds{}",
+                        self.at(pos, "list index out of bounds")
+                    ));
                 }
             }
             Op::PushPath(slot, steps) => {
@@ -1418,7 +1432,10 @@ impl Vm {
                     }
                 });
                 if let Err(pos) = r {
-                    return Err(format!("list index out of bounds{}", self.at(pos)));
+                    return Err(format!(
+                        "list index out of bounds{}",
+                        self.at(pos, "list index out of bounds")
+                    ));
                 }
                 self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
             }

@@ -25,7 +25,18 @@ BinX is designed so that whole classes of bugs can't happen, or can't go unnotic
 | Sending on a closed channel | `send on a closed channel` | No |
 | Every process stuck forever | `deadlock: ...` | No |
 
-A panic prints where it happened (`panic: integer overflow (at app.bx:7)`) and stops **only the process it happened in**. The runtime frees that process's memory and closes its sockets, and the rest of the program carries on (see [concurrency](concurrency.md)). A panic in `main` ends the program with exit status 101.
+A panic prints what went wrong, the line of code with the failing part underlined, and, for the built-in checks, how to fix it:
+
+```
+panic: list index out of bounds (at app.bx:9)
+ --> app.bx:9:16
+  |
+9 |   print(cities[i])
+  |                ^
+  = help: a list's indexes go from 0 to `len() - 1`: check `i < xs.len()` first, or loop with `for x in xs`
+```
+
+The code shown is stored in the program when it's built, so this costs nothing while it runs, and it looks the same in a native build, with `--unchecked` and in the playground. A panic stops **only the process it happened in**. The runtime frees that process's memory and closes its sockets, and the rest of the program carries on (see [concurrency](concurrency.md)). A panic in `main` ends the program with exit status 101.
 
 The compiler leaves out checks it can prove are unnecessary, so safety costs less than you might expect. In `for i in 0..xs.len()`, for example, `xs[i]` needs no bounds check. A division by a value known to be positive needs no zero check. In a loop such as `for j in 0..n` that reads `xs[base + j]`, the compiler checks once, before the loop, that every pass stays inside the list, then runs the loop without per-item checks. If that check fails, the ordinary checked loop runs instead, so a bad index still stops the program at the same pass and line as before.
 

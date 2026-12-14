@@ -22,6 +22,8 @@ pub struct Parser {
     no_map: bool,
     /// Parsing a one-line match arm: a `,` may end it.
     in_arm: bool,
+    /// The span of every expression, for runtime error messages.
+    spans: Vec<Span>,
 }
 
 /// Parses one file of `module`. Expression ids start at `first_id`; returns
@@ -41,6 +43,7 @@ pub fn parse(
         twins: Vec::new(),
         no_map: false,
         in_arm: false,
+        spans: Vec::new(),
     };
     let m = p.module()?;
     Ok((m, p.next_id))
@@ -286,6 +289,7 @@ impl Parser {
     fn node(&mut self, kind: ExprKind, span: Span) -> Expr {
         let id = self.next_id;
         self.next_id += 1;
+        self.spans.push(span);
         Expr { id, kind, span }
     }
 
@@ -419,6 +423,7 @@ impl Parser {
             types,
             funcs,
             twins: std::mem::take(&mut self.twins),
+            spans: std::mem::take(&mut self.spans),
         })
     }
 
@@ -977,6 +982,7 @@ impl Parser {
                                 twins: Vec::new(),
                                 no_map: false,
                                 in_arm: false,
+                                spans: Vec::new(),
                             };
                             let e = sub.expr().map_err(|mut d| {
                                 d.msg = d.msg.replace("found end of file", "found `}`");
@@ -993,6 +999,7 @@ impl Parser {
                             }
                             self.next_id = sub.next_id;
                             self.twins.append(&mut sub.twins);
+                            self.spans.append(&mut sub.spans);
                             out.push(InterpPart::Expr(e));
                         }
                     }

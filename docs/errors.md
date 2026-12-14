@@ -2,7 +2,7 @@
 
 Every error BinX reports when it checks your code, with a small program that causes it and exactly what BinX prints. Each message says where the problem is and, on the `help:` line, how to fix it.
 
-This page is generated from the compiler's tests (`tests/errors/`), so it always matches what BinX prints. Errors that happen while a program runs (like a list index out of range) are described in [the language guide](language.md).
+This page is generated from the compiler's tests (`tests/errors/`), so it always matches what BinX prints. Errors that happen while a program runs (like a list index out of range) are described in [Safety and security](security.md).
 
 ## Types and functions
 

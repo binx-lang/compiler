@@ -1516,7 +1516,7 @@ impl Fg<'_> {
     fn trap(&mut self, msg: &str, at: usize) -> String {
         let l = self.label("trap");
         let m = self.globals.cstr(msg);
-        let loc = self.globals.cstr(&self.sm.location(at));
+        let loc = self.globals.cstr(&self.sm.runtime_loc(at, msg));
         let _ = writeln!(
             self.traps,
             "{l}:\n  call void @bx_compute_panic(ptr {m}, ptr {loc})\n  unreachable"

@@ -1080,9 +1080,16 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
             top = frame_info((uintptr_t)pg);
     fflush(stdout);
     fprintf(stderr, "panic: %.*s", (int)len, msg);
-    if (where) fprintf(stderr, " (at %.*s)", (int)where->len, where->data);
-    else if (top) fprintf(stderr, " (in `%s`)", top->name);
-    fputc('\n', stderr);
+    if (where) {
+        // "file.bx:line", then (after a newline) the code and how to fix it.
+        const char *nl = memchr(where->data, '\n', (size_t)where->len);
+        int first = nl ? (int)(nl - where->data) : (int)where->len;
+        fprintf(stderr, " (at %.*s)\n", first, where->data);
+        if (nl) fprintf(stderr, "%.*s", (int)(where->len - first - 1), nl + 1);
+    } else {
+        if (top) fprintf(stderr, " (in `%s`)", top->name);
+        fputc('\n', stderr);
+    }
     if (!p || p->is_main) exit(101);
     fprintf(stderr, "       this process stopped; the rest of the program goes on\n");
     for (; f && on_stack(p, f); pc = (uintptr_t)f[1], f = (uint64_t *)f[0]) {

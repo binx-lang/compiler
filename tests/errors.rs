@@ -98,7 +98,7 @@ fn errors_doc_is_current() {
          `help:` line, how to fix it.\n\n\
          This page is generated from the compiler's tests (`tests/errors/`), so it always \
          matches what BinX prints. Errors that happen while a program runs (like a list index \
-         out of range) are described in [the language guide](language.md).\n",
+         out of range) are described in [Safety and security](security.md).\n",
     );
     let mut section = String::new();
     for case in cases() {
@@ -149,4 +149,60 @@ fn errors_doc_is_current() {
         current == doc,
         "docs/errors.md is out of date: run `BINX_UPDATE_DOCS=1 cargo test --release --test errors`"
     );
+}
+
+/// A runtime error shows the line of code with the failing part underlined
+/// and, for the built-in checks, how to fix it: the same natively, with
+/// `--unchecked` (division is still checked), and in the playground's
+/// interpreter.
+#[test]
+fn runtime_errors_show_the_code_and_a_fix() {
+    let binx = env!("CARGO_BIN_EXE_binx");
+    let dir = std::env::temp_dir().join(format!("binx-runtime-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        (
+            "fn main() {\n  let cities = [\"Montreal\", \"Laval\"]\n  let i = 2\n  print(cities[i])\n}\n",
+            "panic: list index out of bounds (at app.bx:4)\n --> app.bx:4:16\n  |\n4 |   print(cities[i])\n  |                ^\n  = help: a list's indexes go from 0",
+            false,
+        ),
+        (
+            "fn split(total: Int, people: Int) -> Int {\n  total / people\n}\n\nfn main() {\n  print(split(100, 0))\n}\n",
+            "panic: division by zero (at app.bx:2)\n --> app.bx:2:3\n  |\n2 |   total / people\n  |   ^^^^^^^^^^^^^^\n  = help: the number after `/` or `%` is 0 here",
+            true,
+        ),
+        (
+            "fn main() {\n  var big = 9_000_000_000_000_000_000\n  big = big * 2\n  print(big)\n}\n",
+            "panic: integer overflow (at app.bx:3)\n --> app.bx:3:9\n  |\n3 |   big = big * 2\n  |         ^^^^^^^\n  = help: the result is beyond what an Int holds",
+            false,
+        ),
+        (
+            "fn main() {\n  let id = 23\n  panic(\"user {id} not found\")\n}\n",
+            "panic: user 23 not found (at app.bx:3)\n --> app.bx:3:3\n  |\n3 |   panic(\"user {id} not found\")\n  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+            true,
+        ),
+    ];
+    let file = dir.join("app.bx");
+    for (src, want, also_unchecked) in cases {
+        fs::write(&file, src).unwrap();
+        let mut runs = vec![vec!["run", "app.bx"], vec!["interp", "app.bx"]];
+        if also_unchecked {
+            runs.push(vec!["run", "--unchecked", "app.bx"]);
+        }
+        for args in runs {
+            let out = Command::new(binx)
+                .args(&args)
+                .current_dir(&dir)
+                .env("NO_COLOR", "1")
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "binx {args:?}: {err}");
+            assert!(
+                err.contains(want),
+                "binx {args:?} should print\n{want}\ngot:\n{err}"
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }

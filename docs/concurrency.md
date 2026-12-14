@@ -65,6 +65,11 @@ When a process panics (overflow, a bad index, division by zero, a bad string sli
 
 ```
 panic: list index out of bounds (at server.bx:42)
+  --> server.bx:42:21
+   |
+42 |   let user = users[id]
+   |                    ^^
+   = help: a list's indexes go from 0 to `len() - 1`: check `i < xs.len()` first, or loop with `for x in xs`
        this process stopped; the rest of the program goes on
 ```
 

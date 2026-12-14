@@ -103,6 +103,9 @@ pub struct SourceFile {
 #[derive(Default)]
 pub struct SourceMap {
     pub files: Vec<SourceFile>,
+    /// For each offset where an expression starts, where the longest one
+    /// starting there ends: what a runtime error underlines.
+    ends: std::collections::HashMap<usize, usize>,
 }
 
 impl SourceMap {
@@ -141,6 +144,73 @@ impl SourceMap {
             .and_then(|n| n.to_str())
             .unwrap_or(&f.path);
         format!("{name}:{line}")
+    }
+
+    /// Where a runtime error happened, for its message: the file, line and
+    /// column, the line of code with the spot underlined, and a help line.
+    /// Built when the program is compiled, so it costs nothing at run time.
+    pub fn snippet(&self, offset: usize, help: Option<&str>) -> String {
+        let f = self.file_at(offset);
+        let local = offset - f.base;
+        let word = match self.ends.get(&offset) {
+            Some(&end) => end - offset,
+            None => f.text[local..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .map(char::len_utf8)
+                .sum::<usize>(),
+        }
+        .max(1);
+        let d = Diag {
+            msg: String::new(),
+            span: Span::new(local, local + word),
+            help: help.map(str::to_string),
+        };
+        let name = std::path::Path::new(&f.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&f.path);
+        let text = render(&d, name, &f.text, false);
+        // Without the "error: ..." line: the runtime prints its own.
+        text.split_once('\n')
+            .map_or(text.clone(), |(_, rest)| rest.to_string())
+    }
+
+    pub fn add_spans(&mut self, spans: &[Span]) {
+        for s in spans {
+            let end = self.ends.entry(s.start).or_insert(s.end);
+            *end = (*end).max(s.end);
+        }
+    }
+
+    /// The text after "panic: <message>" for a runtime error at `offset`:
+    /// " (at file.bx:line)", then the code with the spot underlined and, for
+    /// the built-in checks, how to fix it.
+    pub fn runtime_where(&self, offset: usize, msg: &str) -> String {
+        let help = if msg.starts_with("integer overflow") {
+            Some("the result is beyond what an Int holds (about ±9.2 quintillion): check the values that go in, or use a Decimal (38 digits) for bigger exact numbers")
+        } else if msg.starts_with("division by zero") {
+            Some("the number after `/` or `%` is 0 here: check it first, like `if count != 0 { ... }`")
+        } else if msg.contains("index out of bounds") {
+            Some("a list's indexes go from 0 to `len() - 1`: check `i < xs.len()` first, or loop with `for x in xs`")
+        } else if msg.starts_with("Decimal overflow") {
+            Some("a Decimal holds at most 38 digits: round the values first with `round(2)`")
+        } else {
+            None
+        };
+        format!(
+            " (at {})\n{}",
+            self.location(offset),
+            self.snippet(offset, help)
+        )
+    }
+
+    /// The same, as the runtime receives it: "file.bx:line" on the first line,
+    /// the code and help after it.
+    pub fn runtime_loc(&self, offset: usize, msg: &str) -> String {
+        self.runtime_where(offset, msg)
+            .trim_start_matches(" (at ")
+            .replacen(")\n", "\n", 1)
     }
 
     pub fn render(&self, d: &Diag, color: bool) -> String {

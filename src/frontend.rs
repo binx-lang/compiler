@@ -69,6 +69,7 @@ pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
         prog.types.extend(m.types);
         prog.funcs.extend(m.funcs);
         prog.twins.extend(m.twins);
+        sm.add_spans(&m.spans);
     }
     let mut checked = match check::check(&prog, next_id) {
         Ok(c) => c,

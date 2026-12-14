@@ -34,6 +34,8 @@ pub struct Module {
     /// (copy, original): literals the parser copied (for `assert_eq`'s message),
     /// which must take the type their original gets (`100.00` as a Decimal).
     pub twins: Vec<(usize, usize)>,
+    /// The span of every expression, for runtime error messages.
+    pub spans: Vec<Span>,
 }
 
 pub struct TypeDecl {

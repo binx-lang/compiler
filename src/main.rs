@@ -259,6 +259,7 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         let (module, n) =
             parser::parse(toks, next_id, &name, is_std).unwrap_or_else(|d| report(&sm, d));
         next_id = n;
+        sm.add_spans(&module.spans);
         let mut imports = Vec::new();
         let mut spans = Vec::new();
         let (deps, here) = match (ctx, &project) {

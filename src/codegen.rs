@@ -623,7 +623,13 @@ impl<'a> Gen<'a> {
     /// Branch target that aborts with a runtime error at the line of `span_start`.
     fn trap(&mut self, kind: Trap, span_start: usize) -> String {
         let l = self.label("trap");
-        let loc = self.sm.location(span_start);
+        let msg = match kind {
+            Trap::Overflow => "integer overflow",
+            Trap::DivZero => "division by zero",
+            Trap::Bounds => "list index out of bounds",
+            Trap::DecOverflow => "Decimal overflow",
+        };
+        let loc = self.sm.runtime_loc(span_start, msg);
         let loc_label = self.string_label(&loc);
         let offs = self.owned_temps();
         self.traps.push((l.clone(), kind, loc_label, offs));
@@ -2835,7 +2841,7 @@ impl<'a> Gen<'a> {
                 // The message in x0 (the process stops, so it is never released),
                 // and where `panic` was called in x1, as for a built-in check.
                 self.expr(&args[0].value, true);
-                let loc = self.sm.location(e.span.start);
+                let loc = self.sm.runtime_loc(e.span.start, "");
                 let loc_label = self.string_label(&loc);
                 self.load_addr("x1", &loc_label);
                 self.call("bx_panic");
