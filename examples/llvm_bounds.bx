@@ -2,12 +2,12 @@
 # right line, as in BinX's own back end.
 # test-panic: list index out of bounds (at llvm_bounds.bx:7)
 
-fn last_plus_one(xs: List[Int]) -> Int
+fn last_plus_one(xs: List[Int]) -> Int {
   let n = xs.len()
   xs[n]
-end
+}
 
-fn main()
+fn main() {
   print("before")
   print(last_plus_one([1, 2, 3]))
-end
+}

@@ -202,7 +202,7 @@ fn unused_code_is_an_error_and_fixable() {
     let file = dir.join("app.bx");
     std::fs::write(
         &file,
-        "import json\n\nfn main()\n  let a = 1\n  let b = a + 1\n  print(\"hi\")\nend\n",
+        "import json\n\nfn main() {\n  let a = 1\n  let b = a + 1\n  print(\"hi\")\n}\n",
     )
     .unwrap();
     let run = |args: &[&str]| {
@@ -228,7 +228,7 @@ fn unused_code_is_an_error_and_fixable() {
     );
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
-        "fn main()\n  print(\"hi\")\nend\n"
+        "fn main() {\n  print(\"hi\")\n}\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

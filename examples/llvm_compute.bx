@@ -2,108 +2,108 @@
 # LLVM (src/llvm.rs). This exercises every construct it handles; the test
 # suite also runs it on BinX's own back end and both must print the same.
 
-fn collatz(n: Int) -> Int
+fn collatz(n: Int) -> Int {
   var steps = 0
   var x = n
-  while x != 1
-    if x % 2 == 0
+  while x != 1 {
+    if x % 2 == 0 {
       x = x / 2
-    else
+    } else {
       x = 3 * x + 1
-    end
+    }
     steps += 1
-  end
+  }
   steps
-end
+}
 
 # More turns than one preemption chunk (4096), with break and continue.
-fn sum_skip(n: Int) -> Int
+fn sum_skip(n: Int) -> Int {
   var s = 0
-  for i in 0..n
-    if i % 3 == 0
+  for i in 0..n {
+    if i % 3 == 0 {
       continue
-    end
-    if i > 100_000
+    }
+    if i > 100_000 {
       break
-    end
+    }
     s += i
-  end
+  }
   s
-end
+}
 
-fn grid(n: Int) -> Int
+fn grid(n: Int) -> Int {
   var t = 0
-  for i in 0..n
-    for j in i..n
+  for i in 0..n {
+    for j in i..n {
       t += i * j - j
-    end
-  end
+    }
+  }
   t
-end
+}
 
-fn classify(n: Int) -> Int
-  match n % 4
+fn classify(n: Int) -> Int {
+  match n % 4 {
     0 -> 10
     1 -> 20
     -1 -> 30
     _ -> 40
-  end
-end
+  }
+}
 
-fn both(a: Bool, b: Bool) -> Bool
-  match a
+fn both(a: Bool, b: Bool) -> Bool {
+  match a {
     true -> b
     false -> false
-  end
-end
+  }
+}
 
-fn is_even(n: Int) -> Bool
-  if n == 0
+fn is_even(n: Int) -> Bool {
+  if n == 0 {
     true
-  else
+  } else {
     is_odd(n - 1)
-  end
-end
+  }
+}
 
-fn is_odd(n: Int) -> Bool
-  if n == 0
+fn is_odd(n: Int) -> Bool {
+  if n == 0 {
     false
-  else
+  } else {
     is_even(n - 1)
-  end
-end
+  }
+}
 
-fn double(n: Int) -> Int
+fn double(n: Int) -> Int {
   n * 2
-end
+}
 
-fn early(n: Int)
-  if n > 0
+fn early(n: Int) {
+  if n > 0 {
     return
-  end
+  }
   let _ = n
-end
+}
 
-fn divs(a: Int, b: Int) -> Int
+fn divs(a: Int, b: Int) -> Int {
   a / b * 1000 + a % b
-end
+}
 
-fn quot(a: Int, b: Int) -> Int
+fn quot(a: Int, b: Int) -> Int {
   a / b
-end
+}
 
-fn sign(n: Int) -> Int
-  let s = if n > 0
+fn sign(n: Int) -> Int {
+  let s = if n > 0 {
     1
-  else if n < 0
+  } else if n < 0 {
     -1
-  else
+  } else {
     0
-  end
+  }
   s
-end
+}
 
-fn main()
+fn main() {
   print(collatz(27), " ", collatz(97))
   print(sum_skip(10), " ", sum_skip(1_000_000))
   print(grid(300))
@@ -118,4 +118,4 @@ fn main()
   print((-9223372036854775807 - 1) % -1)
   print(sign(5), sign(-5), sign(0))
   print(not both(true, false) and (1 < 2 or 1 / 0 == 1))
-end
+}

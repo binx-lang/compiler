@@ -6,14 +6,14 @@
 extern fn bx_test_selected() -> Int
 
 # Which test function this run is for, counted from 0, or -1.
-fn selected() -> Int
+fn selected() -> Int {
   bx_test_selected()
-end
+}
 
 # The program was run with no test chosen (binx test warms each test
 # program up once that way): do nothing. Any other number is a bug.
-fn no_test()
-  if selected() >= 0
+fn no_test() {
+  if selected() >= 0 {
     panic("binx test: no such test")
-  end
-end
+  }
+}

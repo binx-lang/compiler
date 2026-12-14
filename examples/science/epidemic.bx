@@ -6,24 +6,24 @@
 # to whole people would make small outbreaks die out by rounding alone.)
 # Overflow can't go unnoticed: BinX stops instead of wrapping around.
 
-type City
+type City {
   name: String
   people: Int
   # New infections per infected person per day, in thousandths.
   contact: Int
   # Share of the infected who recover each day, in thousandths.
   recovery: Int
-end
+}
 
-type Outcome
+type Outcome {
   index: Int
   peak_day: Int
   peak_infected: Int
   ever_infected: Int
   curve: String
-end
+}
 
-fn simulate(index: Int, c: City, days: Int, out: Channel[Outcome])
+fn simulate(index: Int, c: City, days: Int, out: Channel[Outcome]) {
   let total = c.people * 1000
   var s = total - 10000
   var i = 10000
@@ -31,34 +31,34 @@ fn simulate(index: Int, c: City, days: Int, out: Channel[Outcome])
   var peak_day = 0
   var peak = i
   var curve = ""
-  for day in 1..days + 1
+  for day in 1..days + 1 {
     let new_infected = s * c.contact / 1000 * i / total
     let new_recovered = i * c.recovery / 1000
     s -= new_infected
     i += new_infected - new_recovered
     r += new_recovered
-    if i > peak
+    if i > peak {
       peak = i
       peak_day = day
-    end
+    }
     # One character every 10 days: how many are sick, on a scale of 0-8.
-    if day % 10 == 0
+    if day % 10 == 0 {
       curve += " .:-=+*#%@".slice(i * 9 / total, i * 9 / total + 1)
-    end
-  end
+    }
+  }
   out.send(Outcome(index, peak_day, peak / 1000, (total - s) / 1000, curve))
-end
+}
 
 # Text padded with spaces to `width` characters, for table columns.
-fn pad(text: String, width: Int) -> String
+fn pad(text: String, width: Int) -> String {
   var out = text
-  while out.len() < width
+  while out.len() < width {
     out += " "
-  end
+  }
   out
-end
+}
 
-fn main()
+fn main() {
   let cities = [
     City("Montreal", 1762000, 300, 100),
     City("Quebec City", 549000, 250, 100),
@@ -66,28 +66,28 @@ fn main()
     City("Sherbrooke", 172000, 180, 100),
   ]
   let results: Channel[Outcome] = channel()
-  for n in 0..cities.len()
+  for n in 0..cities.len() {
     spawn simulate(n, cities[n], 200, results)
-  end
+  }
 
   # Results arrive in any order; keep them in the cities' order.
   var outcomes: List[Outcome] = []
-  for _n in 0..cities.len()
+  for _n in 0..cities.len() {
     outcomes.push(Outcome(-1, 0, 0, 0, ""))
-  end
-  for _n in 0..cities.len()
-    match results.receive()
+  }
+  for _n in 0..cities.len() {
+    match results.receive() {
       some(o) -> outcomes[o.index] = o
       none -> print("a city stopped early")
-    end
-  end
+    }
+  }
 
   print("city        peak day  peak sick  infected in total  sick people, every 10 days")
-  for n in 0..cities.len()
+  for n in 0..cities.len() {
     let c = cities[n]
     let o = outcomes[n]
     let share = o.ever_infected * 100 / c.people
     let total = "{o.ever_infected} ({share}%)"
     print(pad(c.name, 12) + pad("{o.peak_day}", 10) + pad("{o.peak_infected}", 11) + pad(total, 19) + "[{o.curve}]")
-  end
-end
+  }
+}

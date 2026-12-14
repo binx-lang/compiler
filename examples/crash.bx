@@ -5,51 +5,51 @@
 
 import time
 
-type Box
+type Box {
   name: String
   items: List[String]
-end
+}
 
-fn overflow(out: Channel[String])
+fn overflow(out: Channel[String]) {
   let b = Box(name: "overflow holder", items: ["a", "b", "c"])
   var x = 9223372036854775000
-  while true
+  while true {
     x = x + 1
-  end
+  }
   out.send(b.name)
-end
+}
 
-fn bad_index(out: Channel[String])
+fn bad_index(out: Channel[String]) {
   let xs = ["one", "two"]
   let s = "held {xs[0]}"
   out.send(xs[5] + s)
-end
+}
 
-fn bad_slice(out: Channel[String])
+fn bad_slice(out: Channel[String]) {
   let s = "hello world"
   out.send(s.slice(3, 99))
-end
+}
 
-fn divide(n: Int, out: Channel[String])
+fn divide(n: Int, out: Channel[String]) {
   let words = "a b c".split(" ")
   out.send("{words.len() / n}")
-end
+}
 
-fn deep(n: Int) -> Int
+fn deep(n: Int) -> Int {
   let s = "frame {n}"
   deep(n + 1) + s.len()
-end
+}
 
-fn forever(out: Channel[String])
+fn forever(out: Channel[String]) {
   out.send("{deep(0)}")
-end
+}
 
-fn closed_send(c: Channel[Int])
+fn closed_send(c: Channel[Int]) {
   c.close()
   c.send(1)
-end
+}
 
-fn main()
+fn main() {
   let out: Channel[String] = channel()
   spawn overflow(out)
   spawn bad_index(out)
@@ -60,4 +60,4 @@ fn main()
   time.sleep(300)
   spawn divide(1, out)
   print("still running: ", out.receive() ?? "nothing")
-end
+}

@@ -2,42 +2,42 @@
 # are, the twin primes (pairs like 11 and 13), the largest gap between
 # neighbours, and how closely Gauss's estimate n / ln(n) predicts the count.
 
-fn main()
+fn main() {
   let limit = 3000000
   var composite: List[Bool] = []
-  for _i in 0..limit
+  for _i in 0..limit {
     composite.push(false)
-  end
+  }
   var p = 2
-  while p * p < limit
-    if not composite[p]
+  while p * p < limit {
+    if not composite[p] {
       var m = p * p
-      while m < limit
+      while m < limit {
         composite[m] = true
         m += p
-      end
-    end
+      }
+    }
     p += 1
-  end
+  }
 
   var count = 0
   var twins = 0
   var last = 2
   var gap = 0
   var gap_after = 0
-  for n in 2..limit
-    if not composite[n]
+  for n in 2..limit {
+    if not composite[n] {
       count += 1
-      if n - last == 2
+      if n - last == 2 {
         twins += 1
-      end
-      if n - last > gap
+      }
+      if n - last > gap {
         gap = n - last
         gap_after = last
-      end
+      }
       last = n
-    end
-  end
+    }
+  }
   print("{count} primes below {limit}")
   print("{twins} twin prime pairs")
   print("largest prime: {last}")
@@ -45,4 +45,4 @@ fn main()
   # ln(3,000,000) is about 14.914; n / ln(n) undercounts primes.
   let estimate = limit * 1000 / 14914
   print("Gauss's estimate n / ln(n): {estimate}, {(count - estimate) * 1000 / count / 10}.{(count - estimate) * 1000 / count % 10}% too low")
-end
+}

@@ -2,11 +2,11 @@
 # Decimal at its limits: 38 digits, 38 decimal places, whole numbers too
 # large for an Int, and a result that doesn't fit (the program stops).
 
-fn d(x: Decimal) -> Decimal
+fn d(x: Decimal) -> Decimal {
   x
-end
+}
 
-fn main()
+fn main() {
   let max: Decimal = 99999999999999999999999999999999999999
   let min: Decimal = -99999999999999999999999999999999999999
   print("max {max}")
@@ -29,4 +29,4 @@ fn main()
   print("exponents: {e} {e2} {none1}")
   print("Int range: {(max / 1_000_000_000_000_000_000_000).to_int() ?? -1} {max.to_int() ?? -1}")
   print("this overflows: {max + 1}")
-end
+}

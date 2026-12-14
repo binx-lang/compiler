@@ -1,63 +1,64 @@
 # Milestone 2: types, lists, optionals, match, string interpolation.
 
-type User
+type User {
   name: String
   email: String
   age: Int
   tags: List[String]
-end
+}
 
-fn find(users: List[User], email: String) -> User?
-  for u in users
-    if u.email == email
+fn find(users: List[User], email: String) -> User? {
+  for u in users {
+    if u.email == email {
       return u
-    end
-  end
+    }
+  }
   none
-end
+}
 
-fn describe(u: User) -> String
-  let kind = if u.age >= 18
+fn describe(u: User) -> String {
+  let kind = if u.age >= 18 {
     "adult"
-  else
+  } else {
     "minor"
-  end
+  }
   "{u.name} <{u.email}>, {u.age} ({kind}), {u.tags.len()} tag(s)"
-end
+}
 
-fn first_even(xs: List[Int]) -> Int?
-  for x in xs
-    if x % 2 == 0
+fn first_even(xs: List[Int]) -> Int? {
+  for x in xs {
+    if x % 2 == 0 {
       return x
-    end
-  end
+    }
+  }
   none
-end
+}
 
-fn main()
+fn main() {
   var users = [
     User(name: "Ana", email: "ana@mail.com", age: 31, tags: ["admin", "dev"]),
     User(name: "Rui", email: "rui@mail.com", age: 17, tags: []),
   ]
   users.push(User("Bia", "bia@mail.com", 25, ["design"]))
 
-  for u in users
+  for u in users {
     print(describe(u))
-  end
+  }
 
   # Optionals must be checked before use.
-  match find(users, "rui@mail.com")
+  match find(users, "rui@mail.com") {
     some(u) -> print("found: {u.name}")
     none -> print("not found")
-  end
+  }
 
   let missing = find(users, "zé@mail.com")
-  match missing
+  match missing {
     some(u) -> print("found: {u.name}")
-    none ->
+    none -> {
       print("nobody with that email")
       print("(and that's handled safely)")
-  end
+    }
+  }
 
   # `??` gives a default.
   print("first even: {first_even([3, 5, 8, 9]) ?? -1}")
@@ -75,27 +76,27 @@ fn main()
 
   # Ranges, break and continue.
   var total = 0
-  for i in 0..100
-    if i % 3 == 0
+  for i in 0..100 {
+    if i % 3 == 0 {
       continue
-    end
-    if i > 10
+    }
+    if i > 10 {
       break
-    end
+    }
     total += i
-  end
+  }
   print("total = {total}")
 
   # match on values.
-  for code in [200, 404, 500]
-    let text = match code
+  for code in [200, 404, 500] {
+    let text = match code {
       200 -> "OK"
       404 -> "Not Found"
       _ -> "Error"
-    end
+    }
     print("{code} {text}")
-  end
+  }
 
   let greeting = "Hello" + ", " + "world"
   print(greeting, "! length = ", greeting.len())
-end
+}

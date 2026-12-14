@@ -43,10 +43,10 @@ binx check --fix app.bx    # find unused imports and variables, and remove them
 Save this as `hello.bx`:
 
 ```
-fn main()
+fn main() {
   let name = "world"
   print("Hello, {name}!")
-end
+}
 ```
 
 Run it:
@@ -62,31 +62,31 @@ Every program starts at `fn main()`. Code only runs inside functions: the top le
 ## A slightly bigger example
 
 ```
-type User
+type User {
   name: String
   age: Int
   email: String?          # ? means "might be missing"
-end
+}
 
-fn adults(users: List[User]) -> List[User]
+fn adults(users: List[User]) -> List[User] {
   var out: List[User] = []
-  for u in users
-    if u.age >= 18
+  for u in users {
+    if u.age >= 18 {
       out.push(u)
-    end
-  end
+    }
+  }
   out                      # the last expression is the result
-end
+}
 
-fn main()
+fn main() {
   let users = [
     User(name: "Ana", age: 31, email: "ana@mail.com"),
     User("Rui", 17, none),
   ]
-  for u in adults(users)
+  for u in adults(users) {
     print("{u.name} ({u.age}): {u.email ?? "no email"}")
-  end
-end
+  }
+}
 ```
 
 One limit shows up here: a string inside `{...}` isn't allowed (`{u.email ?? "no email"}` won't compile). Put the value in a variable first:
@@ -101,7 +101,7 @@ One limit shows up here: a string inside `{...}` isn't allowed (`{u.email ?? "no
 | PHP | BinX |
 |---|---|
 | `$name = "Ana";` | `let name = "Ana"` (can't change) or `var name = "Ana"` (can change) |
-| `function add(int $a, int $b): int { return $a + $b; }` | `fn add(a: Int, b: Int) -> Int` / `  a + b` / `end` |
+| `function add(int $a, int $b): int { return $a + $b; }` | `fn add(a: Int, b: Int) -> Int { a + b }` |
 | `"Hello, {$user->name}"` | `"Hello, {user.name}"` |
 | `'single quotes, no interpolation'` | `'single quotes, no interpolation'` (the same) |
 | `null` | `none`, and only for optional types such as `String?` |
@@ -110,7 +110,7 @@ One limit shows up here: a string inside `{...}` isn't allowed (`{u.email ?? "no
 | `foreach ($items as $item)` | `for item in items` |
 | `for ($i = 0; $i < 10; $i++)` | `for i in 0..10` |
 | `switch` / `match` | `match` (the compiler checks that every case is handled) |
-| `class User { public string $name; }` | `type User` / `  name: String` / `end` |
+| `class User { public string $name; }` | `type User { name: String }` |
 | `$a->method()` | `a.method()`: any function whose first parameter is the value's type |
 | `"1" == 1` is `true` | a compile error: BinX never converts types silently |
 | `json_encode($user)` | `json.encode(user)`: the encoder is generated at compile time |

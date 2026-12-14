@@ -2,27 +2,27 @@
 # After the loop the list can be replaced or copied, and the length must be
 # read again.
 
-fn main()
+fn main() {
   var xs: List[Int] = []
-  for i in 0..5
+  for i in 0..5 {
     xs.push(i)
-  end
+  }
   xs = [7]
   xs.push(8)
   print(xs.len(), " ", xs[1])
   var ys = xs
-  for i in 0..3
+  for i in 0..3 {
     ys.push(i)
-  end
+  }
   ys = [1, 2]
   print(ys.len(), " ", xs.len())
   var zs: List[Int] = []
-  for k in 0..2
-    for i in 0..4
+  for k in 0..2 {
+    for i in 0..4 {
       zs.push(i)
-    end
+    }
     zs = [k]
-  end
+  }
   zs.push(9)
   print(zs.len(), " ", zs[0], " ", zs[1])
-end
+}

@@ -2,7 +2,7 @@
 # `binx run --unchecked` wraps around instead and prints
 # -9223372036854775808. The test suite checks the normal behaviour.
 # test-panic: integer overflow
-fn main()
+fn main() {
   let big = 9223372036854775807
   print(big + 1)
-end
+}

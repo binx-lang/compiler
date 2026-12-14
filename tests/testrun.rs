@@ -28,52 +28,52 @@ fn binx_test() {
     fs::create_dir_all(root.join("more")).unwrap();
     fs::write(
         root.join("money.bx"),
-        "fn with_taxes(amount: Decimal) -> Decimal\n  (amount * 1.14975).round(2)\nend\n",
+        "fn with_taxes(amount: Decimal) -> Decimal {\n  (amount * 1.14975).round(2)\n}\n",
     )
     .unwrap();
     fs::write(
         root.join("money_test.bx"),
         "import money
 
-fn test_taxes_are_rounded_to_the_cent()
+fn test_taxes_are_rounded_to_the_cent() {
   assert_eq(money.with_taxes(10.00), 11.50)
-end
+}
 
-fn test_cheaper_with_taxes()
+fn test_cheaper_with_taxes() {
   let bill = money.with_taxes(100.00)
   print(\"the bill is {bill}\")
   assert(bill < 100.00, \"taxes can't make a bill cheaper\")
-end
+}
 
-fn test_out_of_bounds()
+fn test_out_of_bounds() {
   let xs = [1, 2, 3]
   print(xs[5])
-end
+}
 
-fn test_never_ends()
+fn test_never_ends() {
   var i = 0
-  while true
+  while true {
     i += 1
-  end
-end
+  }
+}
 
-fn helper() -> Int
+fn helper() -> Int {
   42
-end
+}
 
-fn test_uses_a_helper()
+fn test_uses_a_helper() {
   assert_eq(helper(), 42)
-end
+}
 ",
     )
     .unwrap();
     fs::write(
         root.join("more/strings_test.bx"),
-        "fn test_join()\n  assert_eq(\"Mont\" + \"real\", \"Montreal\")\nend\n",
+        "fn test_join() {\n  assert_eq(\"Mont\" + \"real\", \"Montreal\")\n}\n",
     )
     .unwrap();
     // Not a test file: never run.
-    fs::write(root.join("app.bx"), "fn main()\n  print(1)\nend\n").unwrap();
+    fs::write(root.join("app.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
 
     let o = binx(&root, &["test", "--timeout", "2"]);
     let t = text(&o);
@@ -116,12 +116,12 @@ end
     // --coverage: which lines of your code the tests ran; --min fails below it.
     fs::write(
         root.join("more/shapes.bx"),
-        "fn area(w: Int, h: Int) -> Int\n  if w < 0 or h < 0\n    panic(\"negative\")\n  end\n  w * h\nend\n\nfn kind(w: Int, h: Int) -> String\n  if w == h\n    \"square\"\n  else\n    \"rectangle\"\n  end\nend\n",
+        "fn area(w: Int, h: Int) -> Int {\n  if w < 0 or h < 0 {\n    panic(\"negative\")\n  }\n  w * h\n}\n\nfn kind(w: Int, h: Int) -> String {\n  if w == h {\n    \"square\"\n  } else {\n    \"rectangle\"\n  }\n}\n",
     )
     .unwrap();
     fs::write(
         root.join("more/shapes_test.bx"),
-        "import shapes\n\nfn test_area()\n  assert_eq(shapes.area(3, 4), 12)\nend\n\nfn test_square()\n  assert_eq(shapes.kind(2, 2), \"square\")\nend\n",
+        "import shapes\n\nfn test_area() {\n  assert_eq(shapes.area(3, 4), 12)\n}\n\nfn test_square() {\n  assert_eq(shapes.kind(2, 2), \"square\")\n}\n",
     )
     .unwrap();
     let o = binx(&root.join("more"), &["test", "--coverage"]);
@@ -144,7 +144,7 @@ end
     // A test file can't have its own main, and tests take nothing.
     fs::write(
         root.join("more/bad_test.bx"),
-        "fn test_add(a: Int)\n  assert(a > 0)\nend\n",
+        "fn test_add(a: Int) {\n  assert(a > 0)\n}\n",
     )
     .unwrap();
     let o = binx(&root, &["test", "more"]);
@@ -155,7 +155,7 @@ end
     );
     fs::write(
         root.join("more/bad_test.bx"),
-        "fn main()\n  print(1)\nend\n",
+        "fn main() {\n  print(1)\n}\n",
     )
     .unwrap();
     let o = binx(&root, &["test", "more"]);

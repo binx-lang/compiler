@@ -1,13 +1,13 @@
 # Recursive Fibonacci of 40: function calls.
 
-fn fib(n: Int) -> Int
-  if n < 2
+fn fib(n: Int) -> Int {
+  if n < 2 {
     n
-  else
+  } else {
     fib(n - 1) + fib(n - 2)
-  end
-end
+  }
+}
 
-fn main()
+fn main() {
   print("fib(40) = ", fib(40))
-end
+}

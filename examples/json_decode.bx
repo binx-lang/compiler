@@ -2,12 +2,12 @@
 
 import json
 
-type Address
+type Address {
   city: String
   zip: String?
-end
+}
 
-type User
+type User {
   name: String
   age: Int
   admin: Bool
@@ -17,20 +17,20 @@ type User
   address: Address?
   nick: String?
   lucky: Int?
-end
+}
 
-fn parse_user(text: String) -> User?
+fn parse_user(text: String) -> User? {
   json.decode(text)
-end
+}
 
-fn show(label: String, u: User?)
-  match u
+fn show(label: String, u: User?) {
+  match u {
     some(u) -> print(label, ": ", json.encode(u))
     none -> print(label, ": none")
-  end
-end
+  }
+}
 
-fn main()
+fn main() {
   show("full", parse_user('{"name":"Ana \"A\" \u00e9\ud83d\ude00","age":-31,"admin":true,"tags":["a","b"],"scores":[1,2,9223372036854775807],"flags":[true,false],"address":{"city":"Porto","zip":null},"nick":"an","lucky":7,"extra":{"x":[1,2.5e3,null,{"y":"z"}]}}'))
   show("missing optionals", parse_user('{"name":"Bo","age":5,"admin":false,"tags":[],"scores":[],"flags":[]}'))
   show("missing required", parse_user('{"name":"Bo","age":5}'))
@@ -43,13 +43,13 @@ fn main()
   let n: Int? = json.decode(" 42 ")
   print("int: ", n ?? -1)
   let xs: List[Int]? = json.decode("[1, 2, 3]")
-  match xs
+  match xs {
     some(xs) -> print("list len: ", xs.len())
     none -> print("list: none")
-  end
+  }
   let bad: List[Int]? = json.decode("[1, 2,]")
-  match bad
+  match bad {
     some(b) -> print("bad: ", b.len())
     none -> print("trailing comma: none")
-  end
-end
+  }
+}

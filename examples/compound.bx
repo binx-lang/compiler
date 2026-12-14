@@ -2,34 +2,34 @@
 # `place = place + v` finds the cell once; stores of Int values into lists
 # and fields keep the value in a register. Copies must stay independent.
 
-type Counter
+type Counter {
   hits: Int
   name: String
-end
+}
 
-fn bump(xs: List[Int], i: Int) -> List[Int]
+fn bump(xs: List[Int], i: Int) -> List[Int] {
   var ys = xs
   ys[i] = ys[i] + 10
   ys
-end
+}
 
-fn idx(n: Int) -> Int
+fn idx(n: Int) -> Int {
   n - 1
-end
+}
 
-fn main()
+fn main() {
   var xs = [1, 2, 3, 4]
   let ys = bump(xs, 2)
   print(xs[2], " ", ys[2])
-  for i in 0..4
+  for i in 0..4 {
     xs[i] = xs[i] * 3 - 1
-  end
+  }
   print(xs[0], " ", xs[1], " ", xs[2], " ", xs[3])
   var c = Counter(hits: 1, name: "a")
   let d = c
-  for i in 0..5
+  for i in 0..5 {
     c.hits = c.hits + i
-  end
+  }
   print(c.hits, " ", d.hits)
   var zs = [5, 6, 7]
   zs[idx(2)] = zs[idx(2)] + zs[0] * 2
@@ -37,9 +37,9 @@ fn main()
   print(zs[0], " ", zs[1], " ", zs[2])
   var hist: List[Int] = [0, 0, 0]
   let data = [0, 2, 2, 1, 2, 0]
-  for v in data
+  for v in data {
     hist[v] = hist[v] + 1
-  end
+  }
   print(hist[0], " ", hist[1], " ", hist[2])
   var flags = [true, false]
   flags[1] = hist[2] > hist[0]
@@ -49,4 +49,4 @@ fn main()
   print(big[0])
   big[0] = big[0] + 1
   print("unreachable")
-end
+}

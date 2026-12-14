@@ -1,45 +1,45 @@
 # Map speed: 1M Int keys (insert, 10M lookups, remove half), then 200k String keys.
-fn ints() -> Int
+fn ints() -> Int {
   var m: Map[Int, Int] = {}
   var x = 1
-  for i in 0..1_000_000
+  for i in 0..1_000_000 {
     x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
     m[x] = i
-  end
+  }
   var hits = 0
   var y = 1
-  for i in 0..10_000_000
+  for i in 0..10_000_000 {
     y = (y * 1_103_515_245 + 12_345) % 2_147_483_648
-    if i % 2 == 0
+    if i % 2 == 0 {
       hits += m[y] ?? 0
-    else
+    } else {
       hits += m[i] ?? 1
-    end
+    }
     hits = hits % 1_000_000_007
-  end
+  }
   var z = 1
-  for i in 0..500_000
+  for i in 0..500_000 {
     z = (z * 1_103_515_245 + 12_345) % 2_147_483_648
     m.remove(z)
-  end
+  }
   hits + m.len()
-end
+}
 
-fn strings() -> Int
+fn strings() -> Int {
   var m: Map[String, Int] = {}
-  for i in 0..200_000
+  for i in 0..200_000 {
     m["key-{i}"] = i
-  end
+  }
   var total = 0
-  for round in 0..5
-    for i in 0..200_000
+  for round in 0..5 {
+    for i in 0..200_000 {
       total += m["key-{i + round}"] ?? 0
-    end
-  end
+    }
+  }
   total + m.len()
-end
+}
 
-fn main()
+fn main() {
   print(ints())
   print(strings())
-end
+}

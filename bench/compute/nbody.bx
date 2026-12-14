@@ -2,33 +2,33 @@
 # 20 million steps. Prints the energy before and after, to 9 decimal places.
 # A body's state is 6 numbers in one list: x, y, z, vx, vy, vz.
 
-fn energy(m: List[Float], s: List[Float]) -> Float
+fn energy(m: List[Float], s: List[Float]) -> Float {
   var e = 0.0
   let n = m.len()
-  for i in 0..n
+  for i in 0..n {
     let b = 6 * i
     e = e + 0.5 * m[i] * (s[b + 3] * s[b + 3] + s[b + 4] * s[b + 4] + s[b + 5] * s[b + 5])
-    for j in i + 1..n
+    for j in i + 1..n {
       let c = 6 * j
       let dx = s[b] - s[c]
       let dy = s[b + 1] - s[c + 1]
       let dz = s[b + 2] - s[c + 2]
       e = e - m[i] * m[j] / (dx * dx + dy * dy + dz * dz).sqrt()
-    end
-  end
+    }
+  }
   e
-end
+}
 
-fn advance(steps: Int, dt: Float, m: List[Float], start: List[Float]) -> List[Float]
+fn advance(steps: Int, dt: Float, m: List[Float], start: List[Float]) -> List[Float] {
   var s: List[Float] = []
-  for v in start
+  for v in start {
     s.push(v)
-  end
+  }
   let n = m.len()
-  for _ in 0..steps
-    for i in 0..n
+  for _ in 0..steps {
+    for i in 0..n {
       let b = 6 * i
-      for j in i + 1..n
+      for j in i + 1..n {
         let c = 6 * j
         let dx = s[b] - s[c]
         let dy = s[b + 1] - s[c + 1]
@@ -41,24 +41,24 @@ fn advance(steps: Int, dt: Float, m: List[Float], start: List[Float]) -> List[Fl
         s[c + 3] = s[c + 3] + dx * m[i] * mag
         s[c + 4] = s[c + 4] + dy * m[i] * mag
         s[c + 5] = s[c + 5] + dz * m[i] * mag
-      end
-    end
-    for i in 0..n
+      }
+    }
+    for i in 0..n {
       let b = 6 * i
       s[b] = s[b] + dt * s[b + 3]
       s[b + 1] = s[b + 1] + dt * s[b + 4]
       s[b + 2] = s[b + 2] + dt * s[b + 5]
-    end
-  end
+    }
+  }
   s
-end
+}
 
 # Rounded to 9 decimal places, so every language prints the same text.
-fn show(x: Float) -> Int
+fn show(x: Float) -> Int {
   (x * 1_000_000_000.0).round().to_int() ?? 0
-end
+}
 
-fn main()
+fn main() {
   let pi = 3.141592653589793
   let days = 365.24
   let solar = 4.0 * pi * pi
@@ -77,4 +77,4 @@ fn main()
   print(show(energy(m, st)))
   let after = advance(20_000_000, 0.01, m, st)
   print(show(energy(m, after)))
-end
+}

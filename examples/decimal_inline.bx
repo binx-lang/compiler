@@ -2,7 +2,7 @@
 # (2^56 in the last digit) and move to memory: every result must be the
 # same either way.
 
-fn main()
+fn main() {
   let big: Decimal = 72057594037927935
   let one: Decimal = 1
   let edge = big + one
@@ -17,16 +17,16 @@ fn main()
   print((cents + 0.01) * 10)
   print((cents * 3).round(1))
   var x: Decimal = 0.5
-  for _ in 0..60
+  for _ in 0..60 {
     x = x * 2
-  end
+  }
   print(x)
   print(x / 2)
   print(x > big)
   let parts: List[Decimal] = [edge, -edge, 0.001, edge - one]
   var sum: Decimal = 0
-  for p in parts
+  for p in parts {
     sum = sum + p
-  end
+  }
   print(sum)
-end
+}

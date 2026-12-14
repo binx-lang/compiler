@@ -767,7 +767,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         None => {
             return Err(
                 Diag::new("this program has no `main` function", Span::new(0, 0))
-                    .help("add `fn main()` ... `end`: it is where the program starts"),
+                    .help("add `fn main() { ... }`: it is where the program starts"),
             )
         }
         Some(m) => {

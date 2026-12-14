@@ -365,7 +365,7 @@ fn test_names(file: &Path) -> Vec<String> {
                     f.name_span,
                 )
                 .help(format!(
-                    "fn {}() ... end; rename it if it's a helper, not a test",
+                    "fn {}() {{ ... }}; rename it if it's a helper, not a test",
                     f.name
                 )),
             );
@@ -382,11 +382,11 @@ fn with_main(src: &str, names: &[String]) -> String {
     if !s.ends_with('\n') {
         s.push('\n');
     }
-    s.push_str("\nimport testing\n\nfn main()\n  match testing.selected()\n");
+    s.push_str("\nimport testing\n\nfn main() {\n  match testing.selected() {\n");
     for (i, n) in names.iter().enumerate() {
         s.push_str(&format!("    {i} -> {n}()\n"));
     }
-    s.push_str("    _ -> testing.no_test()\n  end\nend\n");
+    s.push_str("    _ -> testing.no_test()\n  }\n}\n");
     s
 }
 

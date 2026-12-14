@@ -1,26 +1,26 @@
 import time
 
-fn waiter(go: Channel[Int], done: Channel[Int], i: Int)
+fn waiter(go: Channel[Int], done: Channel[Int], i: Int) {
   let _ignored = go.receive()
   done.send(i)
-end
+}
 
-fn main()
+fn main() {
   let n = 1_000_000
   let go: Channel[Int] = channel()
   let done: Channel[Int] = channel()
   let t0 = time.now_ms()
-  for i in 0..n
+  for i in 0..n {
     spawn waiter(go, done, i)
-  end
+  }
   let t1 = time.now_ms()
   # Let every process reach its receive(), so all are alive and waiting.
   time.sleep(500)
   go.close()
   var sum = 0
-  for i in 0..n
+  for i in 0..n {
     sum += done.receive() ?? 0
-  end
+  }
   let t2 = time.now_ms()
   print("spawned {n} in {t1 - t0} ms, all finished {t2 - t1 - 500} ms later, sum = {sum}")
-end
+}

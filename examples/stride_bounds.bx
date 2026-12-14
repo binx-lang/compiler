@@ -3,13 +3,13 @@
 # passes before it still run, and the program stops at the same line it
 # would without the up-front range check.
 
-fn main()
+fn main() {
   let s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
   var total = 0
-  for j in 0..4
+  for j in 0..4 {
     let c = 3 * j
     total += s[c]
     total += s[c + 1]
     print(total)
-  end
-end
+  }
+}

@@ -3,53 +3,53 @@
 # grows while in use), and after close every receive gets none.
 import time
 
-fn taker(jobs: Channel[Int], results: Channel[Int])
-  match jobs.receive()
+fn taker(jobs: Channel[Int], results: Channel[Int]) {
+  match jobs.receive() {
     some(v) -> results.send(v * 2)
     none -> results.send(-1)
-  end
-end
+  }
+}
 
-fn main()
+fn main() {
   let jobs: Channel[Int] = channel()
   let results: Channel[Int] = channel()
   var sent = 0
-  for round in 0..20
+  for round in 0..20 {
     # More takers start waiting, then some (not all) of them get a value.
-    for i in 0..(round * 7 + 5)
+    for i in 0..(round * 7 + 5) {
       spawn taker(jobs, results)
-    end
+    }
     time.sleep(2)
-    for i in 0..(round * 5 + 3)
+    for i in 0..(round * 5 + 3) {
       jobs.send(sent)
       sent += 1
-    end
-  end
+    }
+  }
   var waiting = 0
-  for round in 0..20
+  for round in 0..20 {
     waiting += round * 7 + 5 - (round * 5 + 3)
-  end
+  }
   jobs.close()
   var sum = 0
   var nones = 0
   var count = 0
-  while count < sent + waiting
+  while count < sent + waiting {
     let r = results.receive() ?? 0
-    if r == -1
+    if r == -1 {
       nones += 1
-    else
+    } else {
       sum += r
-    end
+    }
     count += 1
-  end
+  }
   # Receiving from a closed, empty channel never waits.
-  for i in 0..3
+  for i in 0..3 {
     spawn taker(jobs, results)
-  end
-  for i in 0..3
-    if (results.receive() ?? 0) == -1
+  }
+  for i in 0..3 {
+    if (results.receive() ?? 0) == -1 {
       nones += 1
-    end
-  end
+    }
+  }
   print("sent ", sent, ", doubled sum ", sum, ", expected ", sent * (sent - 1), ", none: ", nones, " of ", waiting + 3)
-end
+}

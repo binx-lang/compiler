@@ -87,7 +87,7 @@ fn packages_end_to_end() {
                     ("binx.json", r#"{"name": "fmtx"}"#),
                     (
                         "fmtx.bx",
-                        "fn money(c: Int) -> String\n  \"old {c}\"\nend\n",
+                        "fn money(c: Int) -> String {\n  \"old {c}\"\n}\n",
                     ),
                 ],
             ),
@@ -95,7 +95,7 @@ fn packages_end_to_end() {
                 "v1.2.0",
                 &[(
                     "fmtx.bx",
-                    "fn money(c: Int) -> String\n  \"new {c}\"\nend\n",
+                    "fn money(c: Int) -> String {\n  \"new {c}\"\n}\n",
                 )],
             ),
         ],
@@ -110,8 +110,8 @@ fn packages_end_to_end() {
                 ("binx.json", money_json.as_str()),
                 // An internal module named like one of the app's own, and an
                 // unused variable: neither may break the app's build.
-                ("util.bx", "fn twice(c: Int) -> Int\n  c * 2\nend\n"),
-                ("money.bx", "import util\nimport fmtx\n\nfn show(c: Int) -> String\n  let unused = 1\n  fmtx.money(util.twice(c))\nend\n"),
+                ("util.bx", "fn twice(c: Int) -> Int {\n  c * 2\n}\n"),
+                ("money.bx", "import util\nimport fmtx\n\nfn show(c: Int) -> String {\n  let unused = 1\n  fmtx.money(util.twice(c))\n}\n"),
             ],
         )],
     );
@@ -119,10 +119,10 @@ fn packages_end_to_end() {
     fs::create_dir_all(&app).unwrap();
     fs::write(
         app.join("util.bx"),
-        "fn hello() -> String\n  \"app util\"\nend\n",
+        "fn hello() -> String {\n  \"app util\"\n}\n",
     )
     .unwrap();
-    fs::write(app.join("main.bx"), "import money\nimport util\n\nfn main()\n  print(util.hello())\n  print(money.show(21))\nend\n").unwrap();
+    fs::write(app.join("main.bx"), "import money\nimport util\n\nfn main() {\n  print(util.hello())\n  print(money.show(21))\n}\n").unwrap();
     let env = Env {
         home: root.join("home"),
         app: app.clone(),
@@ -146,7 +146,7 @@ fn packages_end_to_end() {
     let src = root.join("src").join("fmtx");
     fs::write(
         src.join("fmtx.bx"),
-        "fn money(c: Int) -> String\n  \"moved\"\nend\n",
+        "fn money(c: Int) -> String {\n  \"moved\"\n}\n",
     )
     .unwrap();
     git(&src, &["commit", "-qam", "moved"]);
@@ -161,7 +161,7 @@ fn packages_end_to_end() {
         .into_iter()
         .find(|p| p.ends_with("fmtx.bx"))
         .unwrap();
-    fs::write(&cached, "fn money(c: Int) -> String\n  \"tampered\"\nend\n").unwrap();
+    fs::write(&cached, "fn money(c: Int) -> String {\n  \"tampered\"\n}\n").unwrap();
     let o = env.binx(&["run", "main.bx"]);
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("don't match binx.lock"));

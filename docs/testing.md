@@ -4,31 +4,31 @@ BinX has a test runner built in: `binx test`. There's nothing to install, no tes
 
 ```
 # money.bx
-fn with_taxes(amount: Decimal) -> Decimal
+fn with_taxes(amount: Decimal) -> Decimal {
   (amount * 1.14975).round(2)     # Quebec: GST 5% + QST 9.975%
-end
+}
 
-fn split(total: Decimal, people: Int) -> Decimal
+fn split(total: Decimal, people: Int) -> Decimal {
   (total / people.to_decimal()).round(2)
-end
+}
 ```
 
 ```
 # money_test.bx
 import money
 
-fn test_taxes_are_rounded_to_the_cent()
+fn test_taxes_are_rounded_to_the_cent() {
   assert_eq(money.with_taxes(10.00), 11.50)
-end
+}
 
-fn test_poutine_for_three()
+fn test_poutine_for_three() {
   assert_eq(money.split(36.00, 3), 12.00)
-end
+}
 
-fn test_taxes_never_make_a_bill_cheaper()
+fn test_taxes_never_make_a_bill_cheaper() {
   let bill = money.with_taxes(100.00)
   assert(bill >= 100.00, "a bill of 100.00 came to {bill} with taxes")
-end
+}
 ```
 
 ```

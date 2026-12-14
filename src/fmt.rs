@@ -2,9 +2,9 @@
 //!
 //! It works on tokens, line by line, so it keeps your line breaks, comments
 //! and (single) blank lines, and only normalizes:
-//! - indentation: 2 spaces per block (`fn`, `type`, `if`, `while`, `for`,
-//!   `match` and match arms), `else` and `end` lined up with their opener,
-//!   and continuation lines of a long statement one level deeper;
+//! - indentation: 2 spaces per open `{` (blocks, and Maps written over
+//!   several lines), a closing `}` lined up with the line that opened it, and
+//!   continuation lines of a long statement one level deeper;
 //! - spacing: one space around operators and after commas and colons; none
 //!   inside brackets, before `(` of a call, around `.` and `..`, after a
 //!   unary `-`, or before `?`, `++` and `--`;
@@ -19,12 +19,6 @@ use crate::lexer::{lex, Tok, Token};
 
 const INDENT: &str = "  ";
 
-struct Frame {
-    /// Indentation level of the match arms.
-    arm: i32,
-    /// The current arm's body is on its own lines (`pattern ->` then lines).
-    body_open: bool,
-}
 
 /// Formats BinX source. Code that doesn't parse is refused (with the
 /// parser's error), so formatting never rearranges a half-written program.
@@ -32,7 +26,14 @@ pub fn format(src: &str) -> Result<String, Diag> {
     let toks = lex(src, 0)?;
     // Syntax only: the standard library's `extern fn` is allowed too.
     crate::parser::parse(toks.clone(), 0, "", true)?;
-    let out = format_tokens(src, &toks)?;
+    // A `{` or `else` on a line of its own moves up to the line before:
+    // `if x > 3 {` and `} else {`, the one BinX style.
+    let joined = join_braces(src, &toks);
+    let (from, from_toks) = match lex(&joined, 0) {
+        Ok(t) if crate::parser::parse(t.clone(), 0, "", true).is_ok() => (joined.as_str(), t),
+        _ => (src, toks.clone()),
+    };
+    let out = format_tokens(from, &from_toks)?;
     // The safety net: same tokens, in the same order.
     let again = lex(&out, 0).map_err(|_| internal())?;
     if signature(src, &toks) != signature(&out, &again) {
@@ -49,14 +50,53 @@ fn internal() -> Diag {
     .help("this is a bug in `binx fmt`: please report it with this file")
 }
 
+/// `src` with each block's `{`, and each `else`, that starts a line moved up
+/// to the end of the line before (when nothing but blank space is between).
+fn join_braces(src: &str, toks: &[Token]) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut from = 0;
+    let mut prev: Option<&Tok> = None;
+    for (k, t) in toks.iter().enumerate() {
+        if t.tok == Tok::Newline {
+            continue;
+        }
+        let starts_line = k > 0 && toks[k - 1].tok == Tok::Newline;
+        let moves = starts_line
+            && match &t.tok {
+                Tok::LBrace => opens_block(prev),
+                Tok::Else => prev == Some(&Tok::RBrace),
+                _ => false,
+            };
+        if moves {
+            // The previous real token ends where the gap starts.
+            let end = toks[..k]
+                .iter()
+                .rev()
+                .find(|p| p.tok != Tok::Newline)
+                .map_or(0, |p| p.span.end);
+            if src[end..t.span.start].trim().is_empty() {
+                out.push_str(&src[from..end]);
+                out.push(' ');
+                from = t.span.start;
+            }
+        }
+        prev = Some(&t.tok);
+    }
+    out.push_str(&src[from..]);
+    out
+}
+
 /// Tokens as comparable text: kinds and literal text, without positions.
-/// A run of line ends counts as one (blank lines don't change meaning).
+/// A run of line ends counts as one (blank lines don't change meaning), and
+/// so does a line end before `{` or `else` (`binx fmt` moves those up).
 fn signature(src: &str, toks: &[Token]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for t in toks {
+    for (k, t) in toks.iter().enumerate() {
+        let next = toks.get(k + 1).map(|n| &n.tok);
         let s = match &t.tok {
             Tok::Interp(_) => format!("interp {}", &src[t.span.start..t.span.end]),
             Tok::Newline if out.last().is_none_or(|l| l == "Newline") => continue,
+            Tok::Newline if matches!(next, Some(Tok::LBrace | Tok::Else)) => continue,
             other => format!("{other:?}"),
         };
         out.push(s);
@@ -105,9 +145,10 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
     }
 
     let mut out: Vec<String> = Vec::new();
-    let mut level: i32 = 0;
+    // Brackets open at the start of the current line, innermost last.
+    let mut open: Vec<&Tok> = Vec::new();
     let mut stmt_level: i32 = 0;
-    let mut frames: Vec<Frame> = Vec::new();
+    let mut prev_comma = false;
     let mut pending_blank = false;
 
     for (i, toks) in lines.iter().enumerate() {
@@ -118,6 +159,8 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
         let comment = src[code_end..end]
             .find('#')
             .map(|p| (code_end + p, src[code_end + p..end].trim_end()));
+        // One level per open `{`: blocks, and Maps written over several lines.
+        let depth = open.iter().filter(|t| ***t == Tok::LBrace).count() as i32;
 
         if toks.is_empty() {
             match comment {
@@ -128,84 +171,46 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
                 }
                 Some((_, c)) => {
                     flush_blank(&mut out, &mut pending_blank);
-                    out.push(format!("{}{c}", indent(level)));
+                    out.push(format!("{}{c}", indent(depth)));
                 }
             }
             continue;
         }
 
         let first = &toks[0].tok;
-        let mut arm_line = false;
-        let this_indent = if !new_stmt[i] {
-            // A long statement continued on this line.
-            if matches!(first, Tok::RParen | Tok::RBracket | Tok::RBrace) {
+        let in_parens = matches!(open.last(), Some(Tok::LParen | Tok::LBracket));
+        let this_indent = if *first == Tok::RBrace {
+            // `}` and `} else {` line up with the line that opened the block.
+            stmt_level = depth - 1;
+            depth - 1
+        } else if in_parens {
+            // Inside `( )` or `[ ]` over several lines: one level deeper than
+            // the statement, and the closing bracket back at its level.
+            if matches!(first, Tok::RParen | Tok::RBracket) {
                 stmt_level
             } else {
                 stmt_level + 1
             }
+        } else if new_stmt[i] || prev_comma {
+            // A new statement, or the next entry of a Map.
+            stmt_level = depth;
+            depth
         } else {
-            if let Some(f) = frames.last_mut() {
-                let inside = level == f.arm || (f.body_open && level == f.arm + 1);
-                if inside && is_arm(toks) {
-                    if f.body_open {
-                        level -= 1;
-                        f.body_open = false;
-                    }
-                    arm_line = true;
-                }
-            }
-            let ind = match first {
-                Tok::End => {
-                    let closes_match = frames
-                        .last()
-                        .is_some_and(|f| level == f.arm + i32::from(f.body_open) && !arm_line);
-                    if closes_match {
-                        let f = frames.pop().unwrap();
-                        level = f.arm - 1;
-                    } else {
-                        level -= 1;
-                    }
-                    level
-                }
-                Tok::Else => level - 1,
-                _ => level,
-            };
-            stmt_level = ind;
-            ind
+            // A long statement continued after an operator.
+            stmt_level + 1
         };
 
-        // Blocks opened (and closed) on this line.
-        let extern_line = matches!(first, Tok::Extern);
-        for (k, t) in toks.iter().enumerate() {
-            let prev = k.checked_sub(1).map(|p| &toks[p].tok);
+        for t in toks.iter() {
             match &t.tok {
-                Tok::Fn
-                    if !extern_line
-                        && matches!(toks.get(k + 1).map(|t| &t.tok), Some(Tok::Ident(_))) =>
-                {
-                    level += 1
+                Tok::LParen | Tok::LBracket | Tok::LBrace => open.push(&t.tok),
+                Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                    open.pop();
                 }
-                Tok::Type if k == 0 => level += 1,
-                Tok::If if !matches!(prev, Some(Tok::Else)) => level += 1,
-                Tok::While | Tok::For => level += 1,
-                Tok::Match => {
-                    level += 1;
-                    frames.push(Frame {
-                        arm: level,
-                        body_open: false,
-                    });
-                }
-                Tok::End if k > 0 => level -= 1,
                 _ => {}
             }
         }
-        if arm_line && matches!(toks.last().map(|t| &t.tok), Some(Tok::Arrow)) {
-            level += 1;
-            if let Some(f) = frames.last_mut() {
-                f.body_open = true;
-            }
-        }
-        level = level.max(0);
+        prev_comma = matches!(toks.last().map(|t| &t.tok), Some(Tok::Comma))
+            && matches!(open.last(), Some(Tok::LBrace));
 
         let mut line = indent(this_indent.max(0));
         line.push_str(&join(src, toks));
@@ -235,19 +240,6 @@ fn indent(level: i32) -> String {
     INDENT.repeat(level.max(0) as usize)
 }
 
-/// Is this line a `match` arm: a pattern, then `->`?
-fn is_arm(toks: &[&Token]) -> bool {
-    let t: Vec<&Tok> = toks.iter().map(|t| &t.tok).collect();
-    let after = match t.as_slice() {
-        [Tok::Int(_) | Tok::Str(_) | Tok::Interp(_) | Tok::True | Tok::False | Tok::None, ..] => 1,
-        [Tok::Minus, Tok::Int(_), ..] => 2,
-        [Tok::Ident(n), Tok::LParen, Tok::Ident(_), Tok::RParen, ..] if n == "some" => 4,
-        [Tok::Ident(n), ..] if n == "_" => 1,
-        _ => return false,
-    };
-    matches!(t.get(after), Some(Tok::Arrow))
-}
-
 /// Ends a value: a following `-` is binary, and `(`/`[` is a call/index.
 fn ends_value(t: &Tok) -> bool {
     matches!(
@@ -268,16 +260,43 @@ fn ends_value(t: &Tok) -> bool {
     )
 }
 
-/// The tokens of one line, spaced the standard way.
+/// Does a `{` after `prev` open a block (rather than a Map)? A block follows
+/// a condition, a signature, `else` or a match arm's `->`; a Map follows an
+/// operator, `=`, `(`, `,` and the like.
+fn opens_block(prev: Option<&Tok>) -> bool {
+    match prev {
+        None => true,
+        Some(t) => ends_value(t) || matches!(t, Tok::Else | Tok::Arrow),
+    }
+}
+
+/// The tokens of one line, spaced the standard way. A block written on one
+/// line gets spaces inside its braces (`if ok { "yes" } else { "no" }`); a
+/// Map doesn't (`{"a": 1}`).
 fn join(src: &str, toks: &[&Token]) -> String {
     let mut s = String::new();
+    // For each `{` open on this line: does it open a block?
+    let mut braces: Vec<bool> = Vec::new();
     for (k, t) in toks.iter().enumerate() {
-        if k > 0 {
-            let prev = &toks[k - 1].tok;
+        let prev = k.checked_sub(1).map(|p| &toks[p].tok);
+        if let Some(prev) = prev {
             let before = k.checked_sub(2).map(|p| &toks[p].tok);
-            if space_between(before, prev, &t.tok) {
+            let block_edge = match (prev, &t.tok) {
+                (Tok::LBrace, Tok::RBrace) => false,
+                (Tok::LBrace, _) => braces.last() == Some(&true),
+                (_, Tok::RBrace) => braces.last() == Some(&true),
+                _ => false,
+            };
+            if block_edge || space_between(before, prev, &t.tok) {
                 s.push(' ');
             }
+        }
+        match &t.tok {
+            Tok::LBrace => braces.push(opens_block(prev)),
+            Tok::RBrace => {
+                braces.pop();
+            }
+            _ => {}
         }
         s.push_str(&src[t.span.start..t.span.end]);
     }
@@ -325,41 +344,71 @@ mod tests {
 
     #[test]
     fn spacing_and_indent() {
-        let src = "fn  add( a:Int,b : Int )->Int\n      a+b*-1\nend\n\n\n\nfn main()\nlet xs=[1,2,3]\nprint( add(xs[0],xs.len()))\nfor i in 0 .. 10\nprint(i)\nend\nend";
+        let src = "fn  add( a:Int,b : Int )->Int{\n      a+b*-1\n}\n\n\n\nfn main() {\nlet xs=[1,2,3]\nprint( add(xs[0],xs.len()))\nfor i in 0 .. 10 {\nprint(i)\n}\n}";
         assert_eq!(
             f(src),
-            "fn add(a: Int, b: Int) -> Int\n  a + b * -1\nend\n\nfn main()\n  let xs = [1, 2, 3]\n  print(add(xs[0], xs.len()))\n  for i in 0..10\n    print(i)\n  end\nend\n"
+            "fn add(a: Int, b: Int) -> Int {\n  a + b * -1\n}\n\nfn main() {\n  let xs = [1, 2, 3]\n  print(add(xs[0], xs.len()))\n  for i in 0..10 {\n    print(i)\n  }\n}\n"
         );
     }
 
     #[test]
     fn match_arms_and_else() {
-        let src = "fn g(x: Int?) -> Int\nmatch x\nsome(v) ->\nif v > 0\nreturn v\nelse if v < 0\nreturn -v\nelse\nreturn 0\nend\nnone -> 0\nend\nend\n";
+        let src = "fn g(x: Int?) -> Int {\nmatch x {\nsome(v) -> {\nif v > 0 {\nreturn v\n} else if v < 0 {\nreturn -v\n} else {\nreturn 0\n}\n}\nnone -> 0\n}\n}\n";
         assert_eq!(
             f(src),
-            "fn g(x: Int?) -> Int\n  match x\n    some(v) ->\n      if v > 0\n        return v\n      else if v < 0\n        return -v\n      else\n        return 0\n      end\n    none -> 0\n  end\nend\n"
+            "fn g(x: Int?) -> Int {\n  match x {\n    some(v) -> {\n      if v > 0 {\n        return v\n      } else if v < 0 {\n        return -v\n      } else {\n        return 0\n      }\n    }\n    none -> 0\n  }\n}\n"
         );
     }
 
     #[test]
     fn comments_and_continuations() {
-        let src = "# top\nfn main()   # entry\n    # inside\n  let t = 1 +\n  2\n  var i = 0\n  i ++\nend\n";
-        assert_eq!(f(src), "# top\nfn main()   # entry\n  # inside\n  let t = 1 +\n    2\n  var i = 0\n  i++\nend\n");
+        let src = "# top\nfn main() {   # entry\n    # inside\n  let t = 1 +\n  2\n  var i = 0\n  i ++\n  print(t,\n  i)\n}\n";
+        assert_eq!(
+            f(src),
+            "# top\nfn main() {   # entry\n  # inside\n  let t = 1 +\n    2\n  var i = 0\n  i++\n  print(t,\n    i)\n}\n"
+        );
+    }
+
+    #[test]
+    fn braces_move_to_the_same_line() {
+        let src = "fn sign(n: Int) -> Int\n{\n  if n < 0\n  {\n    return -1\n  }\n  else\n  {\n    return 1\n  }\n}\n";
+        assert_eq!(
+            f(src),
+            "fn sign(n: Int) -> Int {\n  if n < 0 {\n    return -1\n  } else {\n    return 1\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn one_line_blocks_and_maps() {
+        let src = "fn main() {\nlet label = if n > 1 {\"many\"} else {  \"few\" }\nlet m = { \"a\": 1 }\nlet e: Map[String, Int] = {}\nprint(label, m, e)\n}\n";
+        assert_eq!(
+            f(src),
+            "fn main() {\n  let label = if n > 1 { \"many\" } else { \"few\" }\n  let m = {\"a\": 1}\n  let e: Map[String, Int] = {}\n  print(label, m, e)\n}\n"
+        );
+    }
+
+    #[test]
+    fn maps_over_several_lines() {
+        let src = "fn main() {\nlet m = {\n\"a\": 1,\n\"b\": 2,\n}\nprint(m.len())\n}\n";
+        assert_eq!(
+            f(src),
+            "fn main() {\n  let m = {\n    \"a\": 1,\n    \"b\": 2,\n  }\n  print(m.len())\n}\n"
+        );
     }
 
     #[test]
     fn float_literals() {
         // Kept as written; a `-` after a Float is binary.
-        let src = "fn main()\nlet x = 1.0-2.5e3*1_000.25\nprint((1.0 -x)*-0.5, 2E-3)\nend\n";
+        let src = "fn main() {\nlet x = 1.0-2.5e3*1_000.25\nprint((1.0 -x)*-0.5, 2E-3)\n}\n";
         assert_eq!(
             f(src),
-            "fn main()\n  let x = 1.0 - 2.5e3 * 1_000.25\n  print((1.0 - x) * -0.5, 2E-3)\nend\n"
+            "fn main() {\n  let x = 1.0 - 2.5e3 * 1_000.25\n  print((1.0 - x) * -0.5, 2E-3)\n}\n"
         );
     }
 
     #[test]
     fn idempotent() {
-        let src = "type User\nname: String\nend\nfn main()\nlet u = User(name: \"a {1 + 2}\")\nlet f: fn(Int) -> Int = h\nend\n";
+        let src = "type User {\nname: String\n}\nfn main() {\nlet u = User(name: \"a {1 + 2}\")\nlet f: fn(Int) -> Int = h\n}\n";
         let once = f(src);
         assert_eq!(f(&once), once);
     }

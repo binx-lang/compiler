@@ -17,6 +17,11 @@ pub struct Parser {
     is_std: bool,
     /// (copy, original) literals: see `Module::twins`.
     twins: Vec<(usize, usize)>,
+    /// In a condition (`if`, `while`, `for`, `match`): a `{` there opens the
+    /// block, so it can't start a Map (write the Map in parentheses).
+    no_map: bool,
+    /// Parsing a one-line match arm: a `,` may end it.
+    in_arm: bool,
 }
 
 /// Parses one file of `module`. Expression ids start at `first_id`; returns
@@ -34,6 +39,8 @@ pub fn parse(
         module: module.to_string(),
         is_std,
         twins: Vec::new(),
+        no_map: false,
+        in_arm: false,
     };
     let m = p.module()?;
     Ok((m, p.next_id))
@@ -264,14 +271,16 @@ impl Parser {
         Expr { id, kind, span }
     }
 
-    /// After a statement: a newline, or a following `end` / `else` / EOF.
+    /// After a statement: a newline, or a following `}` / EOF (or `,` after
+    /// a one-line match arm).
     fn end_of_statement(&mut self) -> R<()> {
         match self.peek() {
             Tok::Newline => {
                 self.advance();
                 Ok(())
             }
-            Tok::End | Tok::Else | Tok::Eof => Ok(()),
+            Tok::RBrace | Tok::Eof => Ok(()),
+            Tok::Comma if self.in_arm => Ok(()),
             Tok::PlusPlus | Tok::MinusMinus => Err(Diag::new(
                 format!(
                     "`{}` can't be used inside an expression",
@@ -292,19 +301,62 @@ impl Parser {
         }
     }
 
-    fn expect_line_break(&mut self, after: &str) -> R<()> {
-        if self.eat(&Tok::Newline) {
-            Ok(())
-        } else {
-            Err(Diag::new(
-                format!(
-                    "expected a new line after {after}, found {}",
-                    self.peek().describe()
-                ),
-                self.span(),
-            )
-            .help("the body of a block starts on the next line and finishes with `end`"))
+    /// The `{` that opens the body of `what`: on the same line, or the next.
+    fn open_block(&mut self, what: &str) -> R<()> {
+        if self.at(&Tok::Newline) && self.peek_past_newlines() == &Tok::LBrace {
+            self.skip_newlines();
         }
+        if self.eat(&Tok::LBrace) {
+            return Ok(());
+        }
+        Err(Diag::new(
+            format!(
+                "expected `{{` to start {what}, found {}",
+                self.peek().describe()
+            ),
+            self.span(),
+        )
+        .help("a block is written in braces: `if total > 0 {` ... `}`"))
+    }
+
+    /// `{ statements }`: the body of `what`.
+    fn braced_block(&mut self, what: &str) -> R<Block> {
+        self.open_block(what)?;
+        let saved = (self.no_map, self.in_arm);
+        (self.no_map, self.in_arm) = (false, false);
+        let b = self.block();
+        (self.no_map, self.in_arm) = saved;
+        let b = b?;
+        self.expect(Tok::RBrace, &format!("to close {what}"))?;
+        Ok(b)
+    }
+
+    /// The first token after any line breaks.
+    fn peek_past_newlines(&self) -> &Tok {
+        let mut k = 0;
+        while self.peek_at(k) == &Tok::Newline {
+            k += 1;
+        }
+        self.peek_at(k)
+    }
+
+    /// An expression where a `{` opens a block: a condition, a `for` range
+    /// or list, a `match` value.
+    fn cond_expr(&mut self) -> R<Expr> {
+        let saved = self.no_map;
+        self.no_map = true;
+        let e = self.expr();
+        self.no_map = saved;
+        e
+    }
+
+    /// Runs `f` where a `{` is a Map again (inside `( )`, `[ ]` or `{ }`).
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let saved = (self.no_map, self.in_arm);
+        (self.no_map, self.in_arm) = (false, false);
+        let r = f(self);
+        (self.no_map, self.in_arm) = saved;
+        r
     }
 
     fn module(&mut self) -> R<Module> {
@@ -340,7 +392,7 @@ impl Parser {
                         ),
                         self.span(),
                     )
-                    .help("code runs inside functions: put it in `fn main()` ... `end`"))
+                    .help("code runs inside functions: put it in `fn main() {` ... `}`"))
                 }
             }
         }
@@ -422,14 +474,14 @@ impl Parser {
     fn type_decl(&mut self) -> R<TypeDecl> {
         self.expect(Tok::Type, "")?;
         let (name, name_span) = self.ident("for the type")?;
-        self.expect_line_break("the type name")?;
+        self.open_block(&format!("the fields of `{name}`"))?;
         let mut fields = Vec::new();
         loop {
             self.skip_newlines();
-            if self.eat(&Tok::End) {
+            if self.eat(&Tok::RBrace) {
                 break;
             }
-            let (fname, fspan) = self.ident("for the field (or `end` to finish the type)")?;
+            let (fname, fspan) = self.ident("for the field (or `}` to finish the type)")?;
             self.expect(
                 Tok::Colon,
                 "after the field name (fields need a type, like `age: Int`)",
@@ -453,9 +505,7 @@ impl Parser {
 
     fn func(&mut self) -> R<Func> {
         let mut f = self.func_sig(false)?;
-        self.expect_line_break("the function signature")?;
-        f.body = self.block()?;
-        self.expect(Tok::End, &format!("to close function `{}`", f.name))?;
+        f.body = self.braced_block(&format!("function `{}`", f.name))?;
         self.end_of_statement()?;
         Ok(f)
     }
@@ -499,25 +549,29 @@ impl Parser {
         })
     }
 
-    /// Statements up to (not including) `end` or `else`.
+    /// Statements up to (not including) the `}` that closes the block.
     fn block(&mut self) -> R<Block> {
         let mut stmts = Vec::new();
         loop {
             self.skip_newlines();
             match self.peek() {
-                Tok::End | Tok::Else => break,
+                Tok::RBrace => break,
                 Tok::Eof => {
                     return Err(Diag::new(
-                        "unexpected end of file: a block is missing its `end`",
+                        "unexpected end of file: a block is missing its closing `}`",
                         self.span(),
                     ))
+                }
+                Tok::Else => {
+                    return Err(Diag::new("`else` without `if`", self.span())
+                        .help("`else` follows the `}` of an `if`: `} else {`"))
                 }
                 Tok::Fn | Tok::Type | Tok::Import | Tok::Extern => {
                     return Err(Diag::new(
                         "functions and types are declared at the top level",
                         self.span(),
                     )
-                    .help("is an `end` missing above this line?"))
+                    .help("is a `}` missing above this line?"))
                 }
                 _ => stmts.push(self.stmt()?),
             }
@@ -548,25 +602,21 @@ impl Parser {
             }
             Tok::While => {
                 self.advance();
-                let cond = self.expr()?;
-                self.expect_line_break("the `while` condition")?;
-                let body = self.block()?;
-                self.expect(Tok::End, "to close `while`")?;
+                let cond = self.cond_expr()?;
+                let body = self.braced_block("`while`")?;
                 StmtKind::While { cond, body }
             }
             Tok::For => {
                 self.advance();
                 let (var, var_span) = self.ident("for the loop variable")?;
                 self.expect(Tok::In, "after the loop variable")?;
-                let first = self.expr()?;
+                let first = self.cond_expr()?;
                 let iter = if self.eat(&Tok::DotDot) {
-                    ForIter::Range(first, self.expr()?)
+                    ForIter::Range(first, self.cond_expr()?)
                 } else {
                     ForIter::List(first)
                 };
-                self.expect_line_break("the `for` header")?;
-                let body = self.block()?;
-                self.expect(Tok::End, "to close `for`")?;
+                let body = self.braced_block("`for`")?;
                 StmtKind::For {
                     var,
                     var_span,
@@ -594,7 +644,8 @@ impl Parser {
             Tok::Return => {
                 self.advance();
                 let value = match self.peek() {
-                    Tok::Newline | Tok::End | Tok::Else | Tok::Eof => None,
+                    Tok::Newline | Tok::RBrace | Tok::Eof => None,
+                    Tok::Comma if self.in_arm => None,
                     _ => Some(self.expr()?),
                 };
                 StmtKind::Return(value)
@@ -851,6 +902,10 @@ impl Parser {
 
     /// Arguments after `(`, through `)`. Each may be named: `name: value`.
     fn call_args(&mut self) -> R<Vec<Arg>> {
+        self.nested(|p| p.call_args_inner())
+    }
+
+    fn call_args_inner(&mut self) -> R<Vec<Arg>> {
         let mut args = Vec::new();
         while !self.at(&Tok::RParen) {
             let name = match (self.peek().clone(), self.peek_at(1)) {
@@ -897,6 +952,8 @@ impl Parser {
                                 module: self.module.clone(),
                                 is_std: self.is_std,
                                 twins: Vec::new(),
+                                no_map: false,
+                                in_arm: false,
                             };
                             let e = sub.expr().map_err(|mut d| {
                                 d.msg = d.msg.replace("found end of file", "found `}`");
@@ -941,34 +998,50 @@ impl Parser {
                 ExprKind::Var(name)
             }
             Tok::LParen => {
-                let inner = self.expr()?;
+                let inner = self.nested(|p| p.expr())?;
                 self.expect(Tok::RParen, "to close `(`")?;
                 return Ok(inner);
             }
             Tok::LBracket => {
-                let mut items = Vec::new();
-                while !self.at(&Tok::RBracket) {
-                    items.push(self.expr()?);
-                    if !self.eat(&Tok::Comma) {
-                        break;
+                let items = self.nested(|p| {
+                    let mut items = Vec::new();
+                    p.skip_newlines();
+                    while !p.at(&Tok::RBracket) {
+                        items.push(p.expr()?);
+                        if !p.eat(&Tok::Comma) {
+                            break;
+                        }
                     }
-                }
+                    Ok(items)
+                })?;
                 self.expect(Tok::RBracket, "to close the list")?;
                 let span = t.span.to(self.prev_span());
                 return Ok(self.node(ExprKind::List(items), span));
             }
+            Tok::LBrace if self.no_map => {
+                return Err(Diag::new("a Map here needs parentheses", t.span).help(
+                    "after `if`, `while`, `for` and `match`, a `{` starts the block: write `({...})` for a Map",
+                ));
+            }
             Tok::LBrace => {
-                // A Map: `{"Montreal": 1_762_949, "Laval": 438_366}`.
-                let mut entries = Vec::new();
-                while !self.at(&Tok::RBrace) {
-                    let key = self.expr()?;
-                    self.expect(Tok::Colon, "between a key and its value in a Map")?;
-                    let value = self.expr()?;
-                    entries.push((key, value));
-                    if !self.eat(&Tok::Comma) {
-                        break;
+                // A Map: `{"Montreal": 1_762_949, "Laval": 438_366}`, on one
+                // line or several (newlines inside braces count as tokens).
+                let entries = self.nested(|p| {
+                    let mut entries = Vec::new();
+                    p.skip_newlines();
+                    while !p.at(&Tok::RBrace) {
+                        let key = p.expr()?;
+                        p.expect(Tok::Colon, "between a key and its value in a Map")?;
+                        let value = p.expr()?;
+                        entries.push((key, value));
+                        p.skip_newlines();
+                        if !p.eat(&Tok::Comma) {
+                            break;
+                        }
+                        p.skip_newlines();
                     }
-                }
+                    Ok(entries)
+                })?;
                 self.expect(Tok::RBrace, "to close the Map")?;
                 let span = t.span.to(self.prev_span());
                 return Ok(self.node(ExprKind::Map(entries), span));
@@ -985,13 +1058,16 @@ impl Parser {
         Ok(self.node(kind, t.span))
     }
 
-    /// Parses the rest of an `if` after the keyword. `else if` chains share one `end`.
+    /// Parses the rest of an `if` after the keyword:
+    /// `if cond { ... } else if cond { ... } else { ... }`.
     fn if_rest(&mut self, start: Span) -> R<Expr> {
-        let cond = self.expr()?;
-        self.expect_line_break("the `if` condition")?;
-        let then = self.block()?;
-        let els = if self.at(&Tok::Else) {
-            self.advance();
+        let cond = self.cond_expr()?;
+        let then = self.braced_block("the `if`")?;
+        // `else` may follow the `}` on the same line or on the next.
+        if self.at(&Tok::Newline) && self.peek_past_newlines() == &Tok::Else {
+            self.skip_newlines();
+        }
+        let els = if self.eat(&Tok::Else) {
             if self.at(&Tok::If) {
                 let if_span = self.advance().span;
                 let nested = self.if_rest(if_span)?;
@@ -1001,13 +1077,9 @@ impl Parser {
                     span,
                 }])
             } else {
-                self.expect_line_break("`else`")?;
-                let b = self.block()?;
-                self.expect(Tok::End, "to close `if`")?;
-                Some(b)
+                Some(self.braced_block("the `else`")?)
             }
         } else {
-            self.expect(Tok::End, "to close `if`")?;
             None
         };
         let span = start.to(self.prev_span());
@@ -1021,43 +1093,16 @@ impl Parser {
         ))
     }
 
-    /// `match value`, then arms, then `end`. An arm is `pattern -> statement`,
-    /// or `pattern ->` followed by lines up to the next arm or the `end`.
+    /// `match value { pattern -> statement ... }`. An arm's body is one
+    /// statement, or a block in braces: `some(u) -> { ... }`. Arms are on
+    /// separate lines, or separated by commas.
     fn match_rest(&mut self, start: Span) -> R<Expr> {
-        let scrut = self.expr()?;
-        self.expect_line_break("the `match` value")?;
-        let mut arms = Vec::new();
-        loop {
-            self.skip_newlines();
-            if self.eat(&Tok::End) {
-                break;
-            }
-            let pat_start = self.span();
-            let pat = self.pattern()?;
-            let pat_span = pat_start.to(self.prev_span());
-            self.expect(Tok::Arrow, "after the pattern")?;
-            let body = if self.eat(&Tok::Newline) {
-                let mut b = Vec::new();
-                loop {
-                    self.skip_newlines();
-                    if matches!(self.peek(), Tok::End | Tok::Eof) || self.at_arm_start() {
-                        break;
-                    }
-                    if self.at(&Tok::Else) {
-                        return Err(Diag::new("`else` without `if`", self.span()));
-                    }
-                    b.push(self.stmt()?);
-                }
-                b
-            } else {
-                vec![self.stmt()?]
-            };
-            arms.push(Arm {
-                pat,
-                pat_span,
-                body,
-            });
-        }
+        let scrut = self.cond_expr()?;
+        self.open_block("the arms of `match`")?;
+        let saved = (self.no_map, self.in_arm);
+        let arms = self.arms();
+        (self.no_map, self.in_arm) = saved;
+        let arms = arms?;
         if arms.is_empty() {
             return Err(Diag::new("`match` needs at least one arm", start));
         }
@@ -1071,25 +1116,54 @@ impl Parser {
         ))
     }
 
-    /// Is the next line the start of a match arm (`pattern ->`)?
-    fn at_arm_start(&self) -> bool {
-        let k = match self.peek() {
-            Tok::None | Tok::True | Tok::False | Tok::Str(_) | Tok::Int(_) | Tok::Float(_) => 1,
-            Tok::Ident(n) if n == "_" => 1,
-            Tok::Minus if matches!(self.peek_at(1), Tok::Int(_)) => 2,
-            Tok::Ident(n) if n == "some" => {
-                if matches!(self.peek_at(1), Tok::LParen)
-                    && matches!(self.peek_at(2), Tok::Ident(_))
-                    && matches!(self.peek_at(3), Tok::RParen)
-                {
-                    4
-                } else {
-                    return false;
-                }
+    /// The arms of a `match`, through its closing `}`.
+    fn arms(&mut self) -> R<Vec<Arm>> {
+        let mut arms = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::RBrace) {
+                break;
             }
-            _ => return false,
-        };
-        matches!(self.peek_at(k), Tok::Arrow)
+            if self.at(&Tok::Eof) {
+                return Err(Diag::new(
+                    "unexpected end of file: a `match` is missing its closing `}`",
+                    self.span(),
+                ));
+            }
+            let pat_start = self.span();
+            let pat = self.pattern()?;
+            let pat_span = pat_start.to(self.prev_span());
+            self.expect(Tok::Arrow, "after the pattern")?;
+            let body = if self.at(&Tok::LBrace) {
+                let b = self.braced_block("this arm")?;
+                self.end_of_arm()?;
+                b
+            } else {
+                (self.no_map, self.in_arm) = (false, true);
+                let s = self.stmt();
+                self.in_arm = false;
+                vec![s?]
+            };
+            self.eat(&Tok::Comma);
+            arms.push(Arm {
+                pat,
+                pat_span,
+                body,
+            });
+        }
+        Ok(arms)
+    }
+
+    /// After an arm's `}`: a new line, a `,`, or the match's `}`.
+    fn end_of_arm(&mut self) -> R<()> {
+        match self.peek() {
+            Tok::Newline | Tok::Comma | Tok::RBrace => Ok(()),
+            other => Err(Diag::new(
+                format!("expected the next arm, found {}", other.describe()),
+                self.span(),
+            )
+            .help("put each arm on its own line, or separate arms with `,`")),
+        }
     }
 
     fn pattern(&mut self) -> R<Pattern> {

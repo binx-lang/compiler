@@ -126,7 +126,8 @@ binx fmt --check src          # change nothing: show the diff, exit 1 if any fil
 
 What it changes:
 
-- **Indentation:** 2 spaces per block (`fn`, `type`, `if`, `while`, `for`, `match`, and the lines of a match arm). `else` and `end` line up with the line that opened the block. Continuation lines of a long statement get one extra level.
+- **Indentation:** 2 spaces per open `{` (blocks, and Maps written over several lines). A closing `}`, and `} else {`, line up with the line that opened the block.
+- **Braces:** a block's `{` goes at the end of the line that opens it, and `else` right after the `}`. A `{` or `else` on a line of its own is moved up. A block on one line gets spaces inside its braces (`if ok { 1 } else { 2 }`); a Map doesn't (`{"a": 1}`). Continuation lines of a long statement get one extra level.
 - **Spacing:** one space around operators (`a + b`, `x -> y`) and after commas and colons (`f(a, b)`, `name: String`). No space inside brackets, before the `(` of a call, around `.` and `..` (`0..10`), after a unary minus (`-x`), or before `?`, `++` and `--`.
 - **Lines:** at most one blank line in a row, none at the start or end of the file, no trailing spaces, and one newline at the end.
 

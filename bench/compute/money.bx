@@ -1,18 +1,18 @@
 # Decimal speed: 5 million invoice lines. Each line multiplies a price by a
 # quantity, adds Quebec sales tax (14.975%) rounded to the cent, and adds both
 # to the total. Exact to the cent, with no Float drift.
-fn main()
+fn main() {
   var price: Decimal = 0.01
   var total: Decimal = 0
-  for i in 0..5_000_000
+  for i in 0..5_000_000 {
     let qty = (i % 5 + 1).to_decimal()
     let line = price * qty
     let tax = (line * 0.14975).round(2)
     total = total + line + tax
     price = price + 0.01
-    if price > 100
+    if price > 100 {
       price = 0.01
-    end
-  end
+    }
+  }
   print(total)
-end
+}

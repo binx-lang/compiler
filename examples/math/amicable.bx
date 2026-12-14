@@ -3,33 +3,33 @@
 # amicable when each one's divisors add up to the other (220 and 284).
 # Divisor sums for every number at once, like a sieve.
 
-fn main()
+fn main() {
   let limit = 100000
   var sums: List[Int] = []
-  for _i in 0..limit
+  for _i in 0..limit {
     sums.push(1)
-  end
+  }
   sums[0] = 0
   sums[1] = 0
-  for d in 2..limit / 2 + 1
+  for d in 2..limit / 2 + 1 {
     var m = 2 * d
-    while m < limit
+    while m < limit {
       sums[m] += d
       m += d
-    end
-  end
+    }
+  }
   var perfect = ""
-  for n in 2..limit
-    if sums[n] == n
+  for n in 2..limit {
+    if sums[n] == n {
       perfect += " {n}"
-    end
-  end
+    }
+  }
   print("perfect:{perfect}")
   print("amicable pairs:")
-  for a in 2..limit
+  for a in 2..limit {
     let b = sums[a]
-    if b > a and b < limit and sums[b] == a
+    if b > a and b < limit and sums[b] == a {
       print("  {a} and {b}")
-    end
-  end
-end
+    }
+  }
+}

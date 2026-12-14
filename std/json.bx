@@ -2,11 +2,11 @@
 #
 #   import json
 #
-#   type User
+#   type User {
 #     name: String
 #     age: Int
 #     email: String?
-#   end
+#   }
 #
 #   print(json.encode(User("Ana", 31, none)))
 #   # {"name":"Ana","age":31,"email":null}
@@ -23,14 +23,14 @@
 #
 #   let user: User? = json.decode('{"name": "Ana", "age": 31}')
 #
-#   fn read_user(body: String) -> User?
+#   fn read_user(body: String) -> User? {
 #     json.decode(body)
-#   end
+#   }
 #
 # Missing optional fields become none; keys the type doesn't have are
 # ignored. Ints must be whole numbers that fit; nesting is limited to 200.
 # (decode is built into the compiler, so it has no definition here.)
 
-fn encode(value: Json) -> String
+fn encode(value: Json) -> String {
   value
-end
+}

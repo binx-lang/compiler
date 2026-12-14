@@ -1,18 +1,18 @@
 # A module: imported by modules.bx with `import shapes`.
 
-type Rect
+type Rect {
   width: Int
   height: Int
-end
+}
 
-fn area(r: Rect) -> Int
+fn area(r: Rect) -> Int {
   r.width * r.height
-end
+}
 
-fn describe(r: Rect) -> String
+fn describe(r: Rect) -> String {
   "{r.width}x{r.height}"
-end
+}
 
-fn square(side: Int) -> Rect
+fn square(side: Int) -> Rect {
   Rect(side, side)
-end
+}

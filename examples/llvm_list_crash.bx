@@ -5,48 +5,48 @@
 
 import time
 
-fn build(n: Int) -> List[Int]
+fn build(n: Int) -> List[Int] {
   var xs: List[Int] = []
-  for i in 0..n
+  for i in 0..n {
     xs.push(i)
-  end
+  }
   xs
-end
+}
 
-fn explode(xs: List[Int]) -> Int
+fn explode(xs: List[Int]) -> Int {
   xs[xs.len()]
-end
+}
 
-fn crash_with_lists(n: Int) -> Int
+fn crash_with_lists(n: Int) -> Int {
   let a = build(n)
   let b = build(n * 2)
   a[0] + b[0] + explode(b)
-end
+}
 
-fn safe(n: Int) -> Int
+fn safe(n: Int) -> Int {
   let a = build(n)
   a[n - 1]
-end
+}
 
-fn bad(out: Channel[Int])
+fn bad(out: Channel[Int]) {
   out.send(crash_with_lists(50_000))
-end
+}
 
-fn good(out: Channel[Int])
+fn good(out: Channel[Int]) {
   out.send(safe(50_000))
-end
+}
 
-fn main()
+fn main() {
   let out: Channel[Int] = channel()
-  for i in 0..5
+  for i in 0..5 {
     spawn bad(out)
     spawn good(out)
-  end
+  }
   var t = 0
-  for i in 0..5
+  for i in 0..5 {
     t += out.receive() ?? 0
-  end
+  }
   # Time for every crashing process to crash before the program ends.
   time.sleep(300)
   print("good results: ", t)
-end
+}

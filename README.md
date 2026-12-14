@@ -5,26 +5,26 @@
 ```
 import http
 
-type Hello
+type Hello {
   message: String
   version: Int
-end
+}
 
-fn route(req: http.Request) -> http.Response
-  match req.path
+fn route(req: http.Request) -> http.Response {
+  match req.path {
     "/" -> http.json(Hello(message: "Hello from Montreal!", version: 1))
     _ -> http.text("not found").status(404)
-  end
-end
+  }
+}
 
-fn main()
+fn main() {
   http.serve(8080, route)    # one lightweight process per connection
-end
+}
 ```
 
 `binx build server.bx` turns that into a single native program of a few hundred KB. It serves about 140,000 JSON requests per second on a laptop, using 3 to 5 MB of memory.
 
-- **Simple**: reads almost like English. Blocks close with `end`, types are inferred, and there's no `$` and no semicolons.
+- **Simple**: reads almost like English. Blocks use curly braces as in PHP, C, Rust and Go, types are inferred, and there's no `$` and no semicolons.
 - **Safe**: no null (only `T?` can be `none`, and the compiler makes you handle it), no implicit conversions, values that never change behind your back, and overflow, division by zero and bad indexes caught. Your code can't touch raw memory.
 - **Fast and lean**: native machine code, with no garbage collector and no virtual machine. Code that only computes goes through LLVM, the optimizer behind C's clang and Rust.
 - **Massively concurrent**: millions of lightweight processes, as in Erlang and Go. A crash stops only its own process, so one bad request can't take a server down.

@@ -16,21 +16,21 @@ The modules keep their safety checks even when your program is built with `--unc
 ```
 import http
 
-type Hello
+type Hello {
   message: String
-end
+}
 
-fn route(req: http.Request) -> http.Response
-  match req.path
+fn route(req: http.Request) -> http.Response {
+  match req.path {
     "/" -> http.json(Hello("Hello!"))
     "/health" -> http.text("ok")
     _ -> http.text("not found").status(404)
-  end
-end
+  }
+}
 
-fn main()
+fn main() {
   http.serve(8080, route)
-end
+}
 ```
 
 ### Serving
@@ -92,11 +92,11 @@ If your handler crashes (a panic), only that connection's process stops. Its mem
 ```
 import json
 
-type User
+type User {
   name: String
   age: Int
   email: String?
-end
+}
 
 let text = json.encode(User("Ana", 31, none))
 # {"name":"Ana","age":31,"email":null}
@@ -162,26 +162,27 @@ The results come from the system's math library, which is correct to within one 
 ```
 import net
 
-fn handle(conn: net.Conn)
-  match conn.read()
+fn handle(conn: net.Conn) {
+  match conn.read() {
     some(data) -> conn.write("you said: {data}")
     none -> print("client left")
-  end
+  }
   conn.close()
-end
+}
 
-fn main()
-  match net.listen(9000)
+fn main() {
+  match net.listen(9000) {
     none -> print("port 9000 is not available")
-    some(server) ->
-      while true
-        match server.accept()
+    some(server) -> {
+      while true {
+        match server.accept() {
           some(conn) -> spawn handle(conn)
           none -> continue
-        end
-      end
-  end
-end
+        }
+      }
+    }
+  }
+}
 ```
 
 | Function | Meaning |

@@ -36,11 +36,10 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 | Keyword | Meaning |
 |---|---|
 | `fn` | Declares a function: `fn name(a: Int) -> Int`. Also used to write a function type: `fn(Int) -> Bool`. |
-| `end` | Closes a block: `fn`, `type`, `if`, `while`, `for` and `match`. |
 | `let` | Declares a variable that can't change. |
 | `var` | Declares a variable that can change. |
 | `type` | Declares your own type, a record with named fields. |
-| `if` / `else` | Conditionals. `else if` chains share one `end`. `if` is also an expression. |
+| `if` / `else` | Conditionals: `if x > 3 { ... } else if ... { ... } else { ... }`. `if` is also an expression. |
 | `while` | Repeats while a condition is `true`. |
 | `for` / `in` | Loops over a list, a range (`0..10`) or a channel. |
 | `break` / `continue` | Leave the loop, or go to its next turn. |
@@ -75,7 +74,7 @@ let users = [
 ]
 ```
 
-Indentation is only for readers: blocks end with `end`, not with a change of indentation. The convention is two spaces.
+Blocks are written in curly braces, as in PHP, C, Rust and Go: `fn main() {` ... `}`. The `{` goes at the end of the line that opens the block, and `else` goes right after the `}`: `} else {`. A `{` or `else` on a line of its own still compiles, and `binx fmt` moves it up, so all BinX code looks the same. Parentheses around a condition are optional: `if x > 3 {` and `if (x > 3) {` are the same. Indentation is only for readers; the convention is two spaces, and `binx fmt` applies it.
 
 ## Values and types
 
@@ -128,24 +127,24 @@ var found: User? = none
 ## Functions
 
 ```
-fn add(a: Int, b: Int) -> Int
+fn add(a: Int, b: Int) -> Int {
   a + b                       # the last expression is the result
-end
+}
 
-fn greet(name: String)        # no `->`: returns nothing
+fn greet(name: String) {        # no `->`: returns nothing
   print("Hello, {name}")
-end
+}
 
-fn sign(n: Int) -> Int
-  if n < 0
+fn sign(n: Int) -> Int {
+  if n < 0 {
     return -1                 # `return` leaves early
-  end
-  if n == 0
+  }
+  if n == 0 {
     0
-  else
+  } else {
     1
-  end
-end
+  }
+}
 ```
 
 - Parameters always have types; the return type follows `->`.
@@ -157,12 +156,12 @@ end
 ## Your own types
 
 ```
-type User
+type User {
   name: String
   age: Int
   email: String?
   tags: List[String]
-end
+}
 
 let a = User(name: "Ana", age: 31, email: none, tags: ["admin"])   # named
 let b = User("Rui", 17, "rui@mail.com", [])                       # positional
@@ -183,12 +182,12 @@ xs.push(4)                 # only on a `var`
 print(xs.len())            # 4
 print(xs[0])               # 3; indexes start at 0
 xs[1] = 10
-for x in xs
+for x in xs {
   print(x)
-end
-for i in 0..xs.len()
+}
+for i in 0..xs.len() {
   print("{i}: {xs[i]}")
-end
+}
 ```
 
 - `xs[i]` outside `0 .. xs.len() - 1` stops the program with `list index out of bounds`. That doesn't apply under `--unchecked`; see [security](security.md).
@@ -207,9 +206,9 @@ print(population.len())                   # 3
 print(population["Montreal"] ?? 0)        # 1762949
 print(population["Toronto"] ?? 0)         # 0: reading gives an optional
 population.remove("Laval")                # true if it was there
-for city in population.keys()
+for city in population.keys() {
   print("{city}: {population[city] ?? 0}")
-end
+}
 ```
 
 - **Reading** `m[key]` gives `V?`: `none` when the key isn't there, so a missing key can never be used by mistake. Unwrap it with `??` or `match`.
@@ -217,6 +216,7 @@ end
 - **An empty Map** needs its type from somewhere: `var counts: Map[String, Int] = {}`.
 - **Maps are values**, like lists: `var b = a` copies (cheaply, sharing memory until one side changes).
 - **Nested Maps:** `m["a"]["b"] = 1` isn't allowed, because `m["a"]` might be missing. Take the inner Map out, change it and put it back: `var inner = m["a"] ?? {}`, `inner["b"] = 1`, `m["a"] = inner`.
+- **A Map right after `if`, `while`, `for` or `match`** needs parentheses, because a `{` there starts the block: `for k in ({"a": 1}).keys() {`.
 - **A `for` loop** goes over `m.keys()` or `m.values()`, not the Map itself.
 - **Security:** keys are hashed with a random seed chosen when the program starts, so input from a client (JSON keys, form fields) can't be chosen to make lookups slow.
 
@@ -231,13 +231,13 @@ end
 A classic use, counting words:
 
 ```
-fn word_count(text: String) -> Map[String, Int]
+fn word_count(text: String) -> Map[String, Int] {
   var counts: Map[String, Int] = {}
-  for word in text.split(" ")
+  for word in text.split(" ") {
     counts[word] = (counts[word] ?? 0) + 1
-  end
+  }
   counts
-end
+}
 ```
 
 ## Numbers
@@ -356,19 +356,19 @@ Strings compare with `==` and `!=`. `<`, `>` and the other ordering comparisons 
 Only an optional type (`T?`) can be `none`. The compiler won't let you use the value inside until you've checked it:
 
 ```
-fn find(users: List[User], name: String) -> User?
-  for u in users
-    if u.name == name
+fn find(users: List[User], name: String) -> User? {
+  for u in users {
+    if u.name == name {
       return u              # a User becomes User? automatically
-    end
-  end
+    }
+  }
   none
-end
+}
 
-match find(users, "Ana")
+match find(users, "Ana") {
   some(u) -> print("found {u.name}")
   none -> print("not found")
-end
+}
 
 let age = "42".to_int() ?? 0      # ?? gives a default when the left side is none
 ```
@@ -378,27 +378,23 @@ let age = "42".to_int() ?? 0      # ?? gives a default when the left side is non
 ## Control flow
 
 ```
-if score >= 90
+if score >= 90 {
   print("excellent")
-else if score >= 50
+} else if score >= 50 {
   print("pass")
-else
+} else {
   print("try again")
-end
+}
 
-let label = if n > 0
-  "positive"
-else
-  "not positive"
-end
+let label = if n > 0 { "positive" } else { "not positive" }
 
-while i < 10
+while i < 10 {
   i += 1
-end
+}
 
-for x in [1, 2, 3]       # each item of a list
-for i in 0..10           # 0, 1, ..., 9: the end is excluded
-for msg in ch            # each message until the channel is closed and empty
+for x in [1, 2, 3] { ... }     # each item of a list
+for i in 0..10 { ... }         # 0, 1, ..., 9: the end is excluded
+for msg in ch { ... }          # each message until the channel is closed and empty
 ```
 
 `break` leaves the innermost loop, and `continue` goes to its next turn. A condition must be a `Bool`: there's no "truthy" `0` or `""`.
@@ -406,18 +402,19 @@ for msg in ch            # each message until the channel is closed and empty
 ## `match`
 
 ```
-match req.path
+match req.path {
   "/" -> http.text("home")
   "/health" -> http.text("ok")
   _ -> http.text("not found").status(404)
-end
+}
 
-match user
-  some(u) ->
+match user {
+  some(u) -> {
     print("hello {u.name}")      # an arm can have several lines,
     count += 1                   # up to the next pattern
+  }
   none -> print("nobody")
-end
+}
 ```
 
 **Patterns:**
@@ -431,7 +428,7 @@ end
 | `true` / `false` | A Bool |
 | `_` | Anything |
 
-A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an Int or String, finish with `_`. Like `if`, `match` can produce a value, and one `end` closes the whole `match`.
+A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an Int or String, finish with `_`. Like `if`, `match` can produce a value. Its arms go between braces, one per line: `pattern -> statement`, or `pattern -> { ... }` for several lines.
 
 ## Operators
 
@@ -458,24 +455,24 @@ Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. D
 
 ```
 # shapes.bx
-type Rect
+type Rect {
   w: Int
   h: Int
-end
+}
 
-fn area(r: Rect) -> Int
+fn area(r: Rect) -> Int {
   r.w * r.h
-end
+}
 ```
 
 ```
 # main.bx
 import shapes
 
-fn main()
+fn main() {
   let r = shapes.Rect(3, 4)
   print(shapes.area(r))   # or r.area()
-end
+}
 ```
 
 - `import name` first looks for a standard-library module (`net`, `http`, `json`, `time`), then for `name.bx` in the same folder as the importing file.
@@ -489,9 +486,9 @@ end
 BinX has no classes. Any function can be called as a method of its first parameter: `x.f(a, b)` means `f(x, a, b)`. The compiler looks for `f` first in the module that defines `x`'s type, then in the current module:
 
 ```
-fn full_name(u: User) -> String
+fn full_name(u: User) -> String {
   "{u.first} {u.last}"
-end
+}
 
 print(user.full_name())       # the same as full_name(user)
 ```
@@ -503,13 +500,13 @@ This is how the standard library reads: `conn.write("hi")`, `req.header("host")`
 A function's name can be passed as a value. Its type is written `fn(ParamTypes) -> Result`:
 
 ```
-fn twice(f: fn(Int) -> Int, x: Int) -> Int
+fn twice(f: fn(Int) -> Int, x: Int) -> Int {
   f(f(x))
-end
+}
 
-fn inc(n: Int) -> Int
+fn inc(n: Int) -> Int {
   n + 1
-end
+}
 
 print(twice(inc, 5))          # 7
 http.serve(8080, route)       # the web server takes your handler this way
@@ -520,26 +517,26 @@ There are no anonymous functions (lambdas) or closures yet.
 ## Processes and channels
 
 ```
-fn worker(id: Int, jobs: Channel[String], done: Channel[Int])
-  for job in jobs
+fn worker(id: Int, jobs: Channel[String], done: Channel[Int]) {
+  for job in jobs {
     print("worker {id}: {job}")
-  end
+  }
   done.send(id)
-end
+}
 
-fn main()
+fn main() {
   let jobs: Channel[String] = channel()
   let done: Channel[Int] = channel()
-  for w in 0..4
+  for w in 0..4 {
     spawn worker(w, jobs, done)
-  end
+  }
   jobs.send("a")
   jobs.send("b")
   jobs.close()
-  for i in 0..4
+  for i in 0..4 {
     let _ = done.receive()
-  end
-end
+  }
+}
 ```
 
 - `spawn f(args)` starts `f` as a new lightweight process and continues at once. Only your own functions can be spawned.
@@ -583,7 +580,7 @@ Before your program runs, the compiler rejects:
 - **Functions:** a function that can finish without its result, `return` with a value in a function that has none, and calls with the wrong number of arguments.
 - **Variables:** changing a `let`, and `push` or `remove` on a list or Map that isn't stored in a `var`.
 - **Maps:** a key of the wrong type (`Float` keys aren't allowed), optional values, and a `for` loop over a Map itself.
-- **Structure:** code outside functions, a missing `end`, and statements sharing a line.
+- **Structure:** code outside functions, a missing `}`, and statements sharing a line.
 - **Familiar slips:** `null`, `$var`, `;`, `!`, `&&`, `||`, and `int` instead of `Int`.
 
 Every error points at the exact spot and usually suggests the fix:

@@ -66,7 +66,7 @@ As with DNA, the COBOL-specific parts belong in an importable package. Only `Dec
 
 ## A good fit for a PHP team
 
-A PHP developer can read BinX on day one: `fn`, `if` ... `end`, `"Hello {name}"`, `'single-quoted'` strings. What changes is what happens underneath. Instead of one PHP-FPM worker per request with a framework booting each time, one small BinX process serves everything from memory, keeps state between requests when you want it to, and uses a fraction of the RAM. A common first step is to move one hot endpoint or a background job to BinX and leave the rest in PHP.
+A PHP developer can read BinX on day one: `fn`, `if (...) { ... }`, `"Hello {name}"`, `'single-quoted'` strings. What changes is what happens underneath. Instead of one PHP-FPM worker per request with a framework booting each time, one small BinX process serves everything from memory, keeps state between requests when you want it to, and uses a fraction of the RAM. A common first step is to move one hot endpoint or a background job to BinX and leave the rest in PHP.
 
 ## Not a good fit yet
 

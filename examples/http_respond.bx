@@ -3,27 +3,27 @@
 # keep-alive) against malformed input.
 import http
 
-type Echo
+type Echo {
   method: String
   path: String
   query: String
   body: String
   host: String?
-end
+}
 
-fn route(req: http.Request) -> http.Response
-  match req.path
+fn route(req: http.Request) -> http.Response {
+  match req.path {
     "/missing" -> http.text("not here").status(404)
     _ -> http.json(Echo(req.method, req.path, req.query, req.body, req.header("HOST")))
-  end
-end
+  }
+}
 
-fn show(raw: String)
+fn show(raw: String) {
   let res = http.respond_to(raw, route)
   print(res.replace("\r\n", " | "))
-end
+}
 
-fn main()
+fn main() {
   show("GET / HTTP/1.1\r\nHost: example\r\n\r\n")
   show("GET /search?q=binx&page=2 HTTP/1.1\r\n\r\n")
   show("POST /items HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")
@@ -37,4 +37,4 @@ fn main()
   show("GET / HTTP/1.1\r\nHost:\t spaced \t\r\n\r\n")
   show("GE(T / HTTP/1.1\r\n\r\n")
   show("GET / HTTP/1.1\r\nHost: unfinished")
-end
+}

@@ -1,22 +1,22 @@
 # money.bx written the way money.c is: whole cents in an Int, the tax rounded
 # by hand. Shows what exact Decimal costs over plain integers in BinX itself.
-fn main()
+fn main() {
   var price = 1
   var total = 0
-  for i in 0..5_000_000
+  for i in 0..5_000_000 {
     let qty = i % 5 + 1
     let line = price * qty
     let tax = (line * 14_975 + 50_000) / 100_000
     total = total + line + tax
     price += 1
-    if price > 10_000
+    if price > 10_000 {
       price = 1
-    end
-  end
+    }
+  }
   let cents = total % 100
   var pad = ""
-  if cents < 10
+  if cents < 10 {
     pad = "0"
-  end
+  }
   print("{total / 100}.{pad}{cents}")
-end
+}

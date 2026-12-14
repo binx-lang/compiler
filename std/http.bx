@@ -2,20 +2,20 @@
 #
 #   import http
 #
-#   type Hello
+#   type Hello {
 #     message: String
-#   end
+#   }
 #
-#   fn route(req: http.Request) -> http.Response
-#     match req.path
+#   fn route(req: http.Request) -> http.Response {
+#     match req.path {
 #       "/" -> http.json(Hello("Hello!"))
 #       _ -> http.text("not found").status(404)
-#     end
-#   end
+#     }
+#   }
 #
-#   fn main()
+#   fn main() {
 #     http.serve(8080, route)
-#   end
+#   }
 #
 # Every connection runs in its own lightweight process, so a slow client
 # never holds up the others. Connections are kept alive between requests.
@@ -30,12 +30,12 @@ extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
 extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
 
-type Header
+type Header {
   name: String
   value: String
-end
+}
 
-type Request
+type Request {
   method: String
   path: String
   # The part of the URL after `?`, or "".
@@ -44,67 +44,67 @@ type Request
   # The raw request line and headers; read them with `header` or `headers`.
   head: String
   body: String
-end
+}
 
-type Response
+type Response {
   code: Int
   content_type: String
   body: String
   headers: List[Header]
-end
+}
 
 # ---------------------------------------------------------------- requests
 
 # The value of header `name` (any case), or none.
-fn header(req: Request, name: String) -> String?
+fn header(req: Request, name: String) -> String? {
   bx_http_header(req.head, name)
-end
+}
 
 # Every header, names lowercased.
-fn headers(req: Request) -> List[Header]
+fn headers(req: Request) -> List[Header] {
   let pairs = bx_http_header_pairs(req.head)
   var out: List[Header] = []
   var i = 0
-  while i + 1 < pairs.len()
+  while i + 1 < pairs.len() {
     out.push(Header(pairs[i], pairs[i + 1]))
     i += 2
-  end
+  }
   out
-end
+}
 
 # ---------------------------------------------------------------- responses
 
 # 200 with `value` as JSON: any Int, Bool, String, list, optional or your own type.
-fn json(value: Json) -> Response
+fn json(value: Json) -> Response {
   Response(200, "application/json", value, [])
-end
+}
 
 # 200 with plain text.
-fn text(body: String) -> Response
+fn text(body: String) -> Response {
   Response(200, "text/plain; charset=utf-8", body, [])
-end
+}
 
 # 200 with HTML.
-fn html(body: String) -> Response
+fn html(body: String) -> Response {
   Response(200, "text/html; charset=utf-8", body, [])
-end
+}
 
 # The same response with another status code: `http.text("gone").status(410)`.
-fn status(res: Response, code: Int) -> Response
+fn status(res: Response, code: Int) -> Response {
   var r = res
   r.code = code
   r
-end
+}
 
 # The same response with an extra header.
-fn with_header(res: Response, name: String, value: String) -> Response
+fn with_header(res: Response, name: String, value: String) -> Response {
   var r = res
   r.headers.push(Header(name, value))
   r
-end
+}
 
-fn reason(code: Int) -> String
-  match code
+fn reason(code: Int) -> String {
+  match code {
     200 -> "OK"
     201 -> "Created"
     204 -> "No Content"
@@ -121,20 +121,20 @@ fn reason(code: Int) -> String
     500 -> "Internal Server Error"
     503 -> "Service Unavailable"
     _ -> "Unknown"
-  end
-end
+  }
+}
 
-fn encode_response(res: Response, keep_alive: Bool) -> String
+fn encode_response(res: Response, keep_alive: Bool) -> String {
   var extra = ""
-  for h in res.headers
+  for h in res.headers {
     extra = extra + "{h.name}: {h.value}\r\n"
-  end
+  }
   bx_http_response(res.code, reason(res.code), res.content_type, res.body, extra, keep_alive)
-end
+}
 
-fn error_response(code: Int) -> String
+fn error_response(code: Int) -> String {
   encode_response(text(reason(code)).status(code), false)
-end
+}
 
 # ---------------------------------------------------------------- testing
 
@@ -142,99 +142,103 @@ end
 # headers, blank line, body), as it would be sent: handy for testing a
 # handler without a network. A malformed request gets the error response
 # the server would send.
-fn respond_to(raw: String, handler: fn(Request) -> Response) -> String
+fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
   let head_end = bx_http_head_end(raw)
-  if head_end < 0
+  if head_end < 0 {
     return error_response(400)
-  end
-  match bx_http_parse_head(raw, head_end)
+  }
+  match bx_http_parse_head(raw, head_end) {
     none -> error_response(400)
-    some(parts) ->
+    some(parts) -> {
       let meta = bx_http_meta(raw, head_end, parts[3])
       let length = meta / 2
-      if meta < 0 or raw.len() < head_end + length
+      if meta < 0 or raw.len() < head_end + length {
         return error_response(400)
-      end
+      }
       let req = Request(parts[0], parts[1], parts[2], parts[3], raw, bx_http_bytes(raw, head_end, head_end + length))
       encode_response(handler(req), meta % 2 == 1)
-  end
-end
+    }
+  }
+}
 
 # ---------------------------------------------------------------- server
 
 # Serves HTTP on `port`, calling `handler` for every request. Runs forever.
-fn serve(port: Int, handler: fn(Request) -> Response)
-  match net.listen(port)
+fn serve(port: Int, handler: fn(Request) -> Response) {
+  match net.listen(port) {
     none -> print("http: cannot listen on port {port}")
-    some(server) ->
-      while true
-        match server.accept()
+    some(server) -> {
+      while true {
+        match server.accept() {
           some(conn) -> spawn serve_conn(conn, handler)
           none -> continue
-        end
-      end
-  end
-end
+        }
+      }
+    }
+  }
+}
 
 # One connection: reads requests and answers them until either side closes.
-fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
+fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   var buf = ""
-  while true
+  while true {
     let head_end = bx_http_head_end(buf)
-    if head_end < 0
+    if head_end < 0 {
       # Need more of the request head.
-      if buf.len() > 65536
+      if buf.len() > 65536 {
         conn.write(error_response(431))
         break
-      end
-      match conn.read()
+      }
+      match conn.read() {
         none -> break
         some(chunk) -> buf = buf + chunk
-      end
+      }
       continue
-    end
+    }
 
-    match bx_http_parse_head(buf, head_end)
-      none ->
+    match bx_http_parse_head(buf, head_end) {
+      none -> {
         conn.write(error_response(400))
         break
-      some(parts) ->
+      }
+      some(parts) -> {
         # Header lines checked, and the body length and keep-alive found,
         # in one pass: length * 2 + (1 to keep the connection open).
         let meta = bx_http_meta(buf, head_end, parts[3])
-        if meta < 0
+        if meta < 0 {
           conn.write(error_response(400))
           break
-        end
+        }
         let length = meta / 2
-        if length > 16_777_216
+        if length > 16_777_216 {
           conn.write(error_response(413))
           break
-        end
+        }
         var closed = false
-        while buf.len() < head_end + length
-          match conn.read()
+        while buf.len() < head_end + length {
+          match conn.read() {
             none -> closed = true
             some(chunk) -> buf = buf + chunk
-          end
-          if closed
+          }
+          if closed {
             break
-          end
-        end
-        if closed
+          }
+        }
+        if closed {
           break
-        end
+        }
         let req = Request(parts[0], parts[1], parts[2], parts[3], buf, bx_http_bytes(buf, head_end, head_end + length))
         let keep_alive = meta % 2 == 1
         buf = bx_http_bytes(buf, head_end + length, buf.len())
 
-        if not conn.write(encode_response(handler(req), keep_alive))
+        if not conn.write(encode_response(handler(req), keep_alive)) {
           break
-        end
-        if not keep_alive
+        }
+        if not keep_alive {
           break
-        end
-    end
-  end
+        }
+      }
+    }
+  }
   conn.close()
-end
+}

@@ -6,33 +6,33 @@
 
 import time
 
-fn spin_loop()
+fn spin_loop() {
   var x = 0
-  while true
+  while true {
     x = (x + 1) % 1000
-  end
-end
+  }
+}
 
-fn fib(n: Int) -> Int
-  if n < 2
+fn fib(n: Int) -> Int {
+  if n < 2 {
     return n
-  end
+  }
   fib(n - 1) + fib(n - 2)
-end
+}
 
-fn spin_calls(n: Int)
+fn spin_calls(n: Int) {
   print("fib done: ", fib(n))
-end
+}
 
-fn main()
+fn main() {
   spawn spin_loop()
   spawn spin_calls(50)
   time.sleep(50)
   print("main still runs")
   var i = 0
-  while i < 3
+  while i < 3 {
     time.sleep(10)
     i = i + 1
-  end
+  }
   print("done")
-end
+}

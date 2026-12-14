@@ -1,8 +1,10 @@
 //! Lexer: turns source text into tokens.
 //!
-//! Newlines end statements. A newline is ignored inside parentheses and
+//! Newlines end statements. A newline is ignored inside `( )` and `[ ]`, and
 //! after a token that cannot end a line (an operator, `,`, `=`, ...), so long
-//! expressions can be split naturally across lines.
+//! expressions can be split naturally across lines. Inside `{ }` (a block, or
+//! a Map written over several lines) newlines count again: the parser skips
+//! the ones it doesn't need.
 
 use crate::diag::{Diag, Span};
 
@@ -22,7 +24,6 @@ pub enum Tok {
     Fn,
     Extern,
     Import,
-    End,
     Let,
     Var,
     If,
@@ -157,7 +158,6 @@ impl Tok {
                 | Comma
                 | LParen
                 | LBracket
-                | LBrace
                 | Coalesce
                 | DotDot
         )
@@ -176,7 +176,6 @@ impl Tok {
             Fn => "`fn`".into(),
             Extern => "`extern`".into(),
             Import => "`import`".into(),
-            End => "`end`".into(),
             Let => "`let`".into(),
             Var => "`var`".into(),
             If => "`if`".into(),
@@ -275,7 +274,9 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
     let n = to;
     let mut i = from;
     let mut out: Vec<Token> = Vec::new();
-    let mut depth: i32 = 0;
+    // The brackets open here, innermost last: newlines are ignored when it
+    // is `(` or `[`.
+    let mut open: Vec<u8> = Vec::new();
 
     while i < n {
         let c = b[i];
@@ -289,7 +290,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
             }
             b'\n' => {
                 i += 1;
-                if depth > 0 {
+                if matches!(open.last(), Some(b'(' | b'[')) {
                     continue;
                 }
                 let skip = match out.last() {
@@ -499,7 +500,6 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     "fn" => Tok::Fn,
                     "extern" => Tok::Extern,
                     "import" => Tok::Import,
-                    "end" => Tok::End,
                     "let" => Tok::Let,
                     "var" => Tok::Var,
                     "if" => Tok::If,
@@ -586,8 +586,12 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     },
                 };
                 match tok {
-                    Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
-                    Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+                    Tok::LParen => open.push(b'('),
+                    Tok::LBracket => open.push(b'['),
+                    Tok::LBrace => open.push(b'{'),
+                    Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                        open.pop();
+                    }
                     _ => {}
                 }
                 out.push(Token {

@@ -5,14 +5,14 @@ BinX runs code in **lightweight processes**, in the spirit of Erlang and Go. A p
 ## Starting processes
 
 ```
-fn greet(name: String)
+fn greet(name: String) {
   print("hello, {name}")
-end
+}
 
-fn main()
+fn main() {
   spawn greet("Ana")
   spawn greet("Rui")
-end
+}
 ```
 
 - `spawn f(args)` starts `f(args)` as a new process and continues at once.
@@ -24,25 +24,25 @@ end
 Processes share nothing. They communicate by sending values through channels:
 
 ```
-fn square_all(input: Channel[Int], output: Channel[Int])
-  for n in input              # until input is closed and empty
+fn square_all(input: Channel[Int], output: Channel[Int]) {
+  for n in input {              # until input is closed and empty
     output.send(n * n)
-  end
+  }
   output.close()
-end
+}
 
-fn main()
+fn main() {
   let input: Channel[Int] = channel()
   let output: Channel[Int] = channel()
   spawn square_all(input, output)
-  for n in 1..4
+  for n in 1..4 {
     input.send(n)
-  end
+  }
   input.close()
-  for sq in output
+  for sq in output {
     print(sq)                 # 1, 4, 9
-  end
-end
+  }
+}
 ```
 
 | Operation | Meaning |

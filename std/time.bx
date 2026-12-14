@@ -9,17 +9,17 @@ extern fn bx_time_sleep_register(ms: Int)
 extern fn bx_park()
 
 # Milliseconds from a fixed point in the past (for measuring durations).
-fn now_ms() -> Int
+fn now_ms() -> Int {
   bx_time_now_ms()
-end
+}
 
 # Pauses the calling process for `ms` milliseconds.
-fn sleep(ms: Int)
+fn sleep(ms: Int) {
   let deadline = bx_time_now_ms() + ms
   var left = ms
-  while left > 0
+  while left > 0 {
     bx_time_sleep_register(left)
     bx_park()
     left = deadline - bx_time_now_ms()
-  end
-end
+  }
+}

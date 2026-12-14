@@ -1,10 +1,10 @@
 # Compound assignment and ++ / --.
 
-type Counter
+type Counter {
   hits: Int
-end
+}
 
-fn main()
+fn main() {
   var i = 0
   i++
   i++
@@ -22,4 +22,4 @@ fn main()
   c.hits++
   c.hits += 2
   print(i, " ", n, " ", xs[0], " ", xs[2], " ", c.hits)
-end
+}

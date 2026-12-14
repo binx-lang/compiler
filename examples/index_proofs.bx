@@ -3,65 +3,65 @@
 # same results, and a bad index still stops at the same pass.
 # test-panic: list index out of bounds
 
-fn window(xs: List[Int], from: Int, n: Int) -> Int
+fn window(xs: List[Int], from: Int, n: Int) -> Int {
   var t = 0
-  for j in 0..n
+  for j in 0..n {
     t += xs[from + j]
-  end
+  }
   t
-end
+}
 
-fn back(xs: List[Int], d: Int, a: Int, b: Int) -> Int
+fn back(xs: List[Int], d: Int, a: Int, b: Int) -> Int {
   var t = 0
-  for j in a..b
+  for j in a..b {
     t = t * 3 + xs[j + d]
-  end
+  }
   t
-end
+}
 
-fn huge_offset(xs: List[Int], m: Int, n: Int) -> Int
+fn huge_offset(xs: List[Int], m: Int, n: Int) -> Int {
   var t = 0
-  for j in 0..n
+  for j in 0..n {
     t += xs[m * m + j]
-  end
+  }
   t
-end
+}
 
-fn shifted(xs: List[Int], k: Int) -> List[Int]
+fn shifted(xs: List[Int], k: Int) -> List[Int] {
   var c: List[Int] = []
-  for i in 0..xs.len() + k
+  for i in 0..xs.len() + k {
     c.push(0)
-  end
-  for j in 0..xs.len()
+  }
+  for j in 0..xs.len() {
     c[j + k] = xs[j] * 2
-  end
+  }
   c
-end
+}
 
-fn first_big(xs: List[Int], from: Int, limit: Int) -> Int
+fn first_big(xs: List[Int], from: Int, limit: Int) -> Int {
   var found = -1
-  for j in 0..xs.len() - from
-    if xs[from + j] > limit
+  for j in 0..xs.len() - from {
+    if xs[from + j] > limit {
       found = from + j
       break
-    end
-  end
+    }
+  }
   found
-end
+}
 
-fn total(xs: List[Int]) -> Int
+fn total(xs: List[Int]) -> Int {
   var t = 0
-  for x in xs
+  for x in xs {
     t += x
-  end
+  }
   t
-end
+}
 
-fn main()
+fn main() {
   var xs: List[Int] = []
-  for i in 0..10
+  for i in 0..10 {
     xs.push(i * i)
-  end
+  }
   print(window(xs, 2, 5))
   print(window(xs, 0, 10))
   print(window(xs, 7, 0))
@@ -72,4 +72,4 @@ fn main()
   print(first_big(xs, 4, 40))
   print(first_big(xs, 4, 1000))
   print(window(xs, 5, 10))
-end
+}

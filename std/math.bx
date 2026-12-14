@@ -21,76 +21,76 @@ extern fn bx_math_log2(x: Float) -> Float
 extern fn bx_math_pow(x: Float, y: Float) -> Float
 
 # π, the ratio of a circle's circumference to its diameter.
-fn pi() -> Float
+fn pi() -> Float {
   3.141592653589793
-end
+}
 
 # τ = 2π, a full turn in radians.
-fn tau() -> Float
+fn tau() -> Float {
   6.283185307179586
-end
+}
 
 # e, the base of natural logarithms.
-fn e() -> Float
+fn e() -> Float {
   2.718281828459045
-end
+}
 
 # Sine of `x` radians.
-fn sin(x: Float) -> Float
+fn sin(x: Float) -> Float {
   bx_math_sin(x)
-end
+}
 
 # Cosine of `x` radians.
-fn cos(x: Float) -> Float
+fn cos(x: Float) -> Float {
   bx_math_cos(x)
-end
+}
 
 # Tangent of `x` radians.
-fn tan(x: Float) -> Float
+fn tan(x: Float) -> Float {
   bx_math_tan(x)
-end
+}
 
 # The angle (radians, -π/2 to π/2) whose sine is `x`; NaN outside -1..1.
-fn asin(x: Float) -> Float
+fn asin(x: Float) -> Float {
   bx_math_asin(x)
-end
+}
 
 # The angle (radians, 0 to π) whose cosine is `x`; NaN outside -1..1.
-fn acos(x: Float) -> Float
+fn acos(x: Float) -> Float {
   bx_math_acos(x)
-end
+}
 
 # The angle (radians, -π/2 to π/2) whose tangent is `x`.
-fn atan(x: Float) -> Float
+fn atan(x: Float) -> Float {
   bx_math_atan(x)
-end
+}
 
 # The angle (radians, -π to π) of the point (x, y): its direction from the origin.
-fn atan2(y: Float, x: Float) -> Float
+fn atan2(y: Float, x: Float) -> Float {
   bx_math_atan2(y, x)
-end
+}
 
 # e raised to `x`.
-fn exp(x: Float) -> Float
+fn exp(x: Float) -> Float {
   bx_math_exp(x)
-end
+}
 
 # Natural logarithm; NaN for negative numbers, -inf for 0.
-fn ln(x: Float) -> Float
+fn ln(x: Float) -> Float {
   bx_math_ln(x)
-end
+}
 
 # Base-10 logarithm.
-fn log10(x: Float) -> Float
+fn log10(x: Float) -> Float {
   bx_math_log10(x)
-end
+}
 
 # Base-2 logarithm.
-fn log2(x: Float) -> Float
+fn log2(x: Float) -> Float {
   bx_math_log2(x)
-end
+}
 
 # `x` raised to `y`.
-fn pow(x: Float, y: Float) -> Float
+fn pow(x: Float, y: Float) -> Float {
   bx_math_pow(x, y)
-end
+}

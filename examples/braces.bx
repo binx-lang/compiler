@@ -1,0 +1,61 @@
+# The brace syntax: every way a block can be written.
+
+type City {
+  name: String
+  people: Int
+}
+
+fn size(c: City) -> String {
+  if (c.people > 1_000_000) {
+    return "big"
+  } else if c.people > 100_000 {
+    return "medium"
+  }
+  "small"
+}
+
+# A one-line `if` gives a value; `return` from every branch ends the function.
+fn sign(n: Int) -> Int {
+  if n < 0 {
+    return -1
+  } else {
+    return if n == 0 { 0 } else { 1 }
+  }
+}
+
+fn name_of(n: Int) -> String {
+  match n {
+    1 -> "one", 2 -> "two"
+    _ -> {
+      let s = "many ({n})"
+      s
+    }
+  }
+}
+
+fn or_zero(n: Int?) -> Int {
+  match n {
+    some(v) -> v
+    none -> 0
+  }
+}
+
+fn main() {
+  let cities = [City("Montreal", 1_762_949), City("Laval", 438_366), City("Sherbrooke", 172_950)]
+  for c in cities {
+    print("{c.name}: {size(c)}")
+  }
+  let population = {
+    "Montreal": 1_762_949,
+    "Quebec City": 549_459,
+  }
+  for k in ({"a": 1}).keys() {
+    print("key {k}")
+  }
+  print("{population.len()} cities, signs {sign(-5)} {sign(0)} {sign(9)}")
+  print("{name_of(1)}, {name_of(2)}, {name_of(7)}")
+  print("Laval {or_zero(population["Laval"])}, Quebec City {or_zero(population["Quebec City"])}")
+  var i = 0
+  while (i < 3) { i++ }
+  print("i = {i}")
+}

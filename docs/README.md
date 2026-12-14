@@ -20,21 +20,21 @@ A first taste:
 ```
 import http
 
-type Hello
+type Hello {
   message: String
   version: Int
-end
+}
 
-fn route(req: http.Request) -> http.Response
-  match req.path
+fn route(req: http.Request) -> http.Response {
+  match req.path {
     "/" -> http.json(Hello(message: "Hello from BinX!", version: 1))
     _ -> http.text("not found").status(404)
-  end
-end
+  }
+}
 
-fn main()
+fn main() {
   http.serve(8080, route)
-end
+}
 ```
 
 ```sh

@@ -4,38 +4,38 @@
 #
 # A body's state is 6 numbers in one list: x, y, z, vx, vy, vz.
 
-fn energy(m: List[Float], st: List[Float]) -> Float
+fn energy(m: List[Float], st: List[Float]) -> Float {
   var e = 0.0
   let n = m.len()
-  for i in 0..n
+  for i in 0..n {
     let b = 6 * i
     e = e + 0.5 * m[i] * (st[b + 3] * st[b + 3] + st[b + 4] * st[b + 4] + st[b + 5] * st[b + 5])
-    for j in i + 1..n
+    for j in i + 1..n {
       let c = 6 * j
       let dx = st[b] - st[c]
       let dy = st[b + 1] - st[c + 1]
       let dz = st[b + 2] - st[c + 2]
       e = e - m[i] * m[j] / (dx * dx + dy * dy + dz * dz).sqrt()
-    end
-  end
+    }
+  }
   e
-end
+}
 
-fn advance(steps: Int, dt: Float, m: List[Float], start: List[Float]) -> List[Float]
+fn advance(steps: Int, dt: Float, m: List[Float], start: List[Float]) -> List[Float] {
   # A list parameter is read-only here: work on a copy.
   var s = [0.0]
-  for i in 0..start.len()
-    if i == 0
+  for i in 0..start.len() {
+    if i == 0 {
       s[0] = start[0]
-    else
+    } else {
       s.push(start[i])
-    end
-  end
+    }
+  }
   let n = m.len()
-  for _ in 0..steps
-    for i in 0..n
+  for _ in 0..steps {
+    for i in 0..n {
       let b = 6 * i
-      for j in i + 1..n
+      for j in i + 1..n {
         let c = 6 * j
         let dx = s[b] - s[c]
         let dy = s[b + 1] - s[c + 1]
@@ -48,47 +48,47 @@ fn advance(steps: Int, dt: Float, m: List[Float], start: List[Float]) -> List[Fl
         s[c + 3] = s[c + 3] + dx * m[i] * mag
         s[c + 4] = s[c + 4] + dy * m[i] * mag
         s[c + 5] = s[c + 5] + dz * m[i] * mag
-      end
-    end
-    for i in 0..n
+      }
+    }
+    for i in 0..n {
       let b = 6 * i
       s[b] = s[b] + dt * s[b + 3]
       s[b + 1] = s[b + 1] + dt * s[b + 4]
       s[b + 2] = s[b + 2] + dt * s[b + 5]
-    end
-  end
+    }
+  }
   s
-end
+}
 
-fn newton_sqrt(a: Float) -> Float
+fn newton_sqrt(a: Float) -> Float {
   var x = a
-  for _ in 0..30
+  for _ in 0..30 {
     x = 0.5 * (x + a / x)
-  end
+  }
   x
-end
+}
 
-fn simpson(n: Int) -> Float
+fn simpson(n: Int) -> Float {
   # The integral of 4 / (1 + x^2) from 0 to 1 is pi.
   let h = 1.0 / n.to_float()
   var s = 4.0 + 2.0
-  for i in 1..n
+  for i in 1..n {
     let x = i.to_float() * h
     let f = 4.0 / (1.0 + x * x)
-    if i % 2 == 1
+    if i % 2 == 1 {
       s = s + 4.0 * f
-    else
+    } else {
       s = s + 2.0 * f
-    end
-  end
+    }
+  }
   s * h / 3.0
-end
+}
 
-fn methods(x: Float) -> Float
+fn methods(x: Float) -> Float {
   x.abs() + x.floor() + x.ceil() + x.round() + x.trunc() + x.min(0.5) + x.max(-0.5)
-end
+}
 
-fn main()
+fn main() {
   let pi = 3.141592653589793
   let days = 365.24
   let solar = 4.0 * pi * pi
@@ -111,4 +111,4 @@ fn main()
   print("sqrt(2):       {newton_sqrt(2.0)} vs {2.0.sqrt()}")
   print("pi (Simpson):  {simpson(1_000_000)}")
   print("methods:       {methods(-2.5)} {methods(2.5)} {methods(0.49999999999999994)}")
-end
+}

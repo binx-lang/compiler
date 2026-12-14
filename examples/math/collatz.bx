@@ -2,36 +2,36 @@
 # every start seems to reach 1. Which start below a million takes the most
 # steps? Remembering the lengths already found makes it fast.
 
-fn main()
+fn main() {
   let limit = 1000000
   var known: List[Int] = [0, 1]
-  for _i in 2..limit
+  for _i in 2..limit {
     known.push(0)
-  end
+  }
   var best = 1
   var best_len = 1
   var highest = 0
-  for start in 2..limit
+  for start in 2..limit {
     var n = start
     var steps = 0
-    while n >= limit or known[n] == 0
-      if n % 2 == 0
+    while n >= limit or known[n] == 0 {
+      if n % 2 == 0 {
         n = n / 2
-      else
+      } else {
         n = 3 * n + 1
-        if n > highest
+        if n > highest {
           highest = n
-        end
-      end
+        }
+      }
       steps += 1
-    end
+    }
     let length = steps + known[n]
     known[start] = length
-    if length > best_len
+    if length > best_len {
       best = start
       best_len = length
-    end
-  end
+    }
+  }
   print("longest chain below {limit}: {best}, {best_len} numbers long")
   print("highest value reached on the way: {highest}")
-end
+}

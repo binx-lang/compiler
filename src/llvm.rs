@@ -1589,7 +1589,10 @@ impl Fg<'_> {
             self.scopes[0].insert(p.name.clone(), (a, *k));
         }
         let v = self.block(&f.body, ret.is_some());
-        if !self.terminated {
+        // A body whose last statement never finishes (an `if` whose branches
+        // all `return`) leaves an empty block with no value: it can't be
+        // reached, and the `unreachable` below closes it.
+        if !self.terminated && (ret.is_none() || v.1.is_some()) {
             self.ret_value(if ret.is_some() { Some(v) } else { None });
         }
         if !self.terminated {

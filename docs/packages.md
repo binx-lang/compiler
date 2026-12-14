@@ -20,9 +20,9 @@ Then import it like any module:
 ```
 import money
 
-fn main()
+fn main() {
   print(money.with_tax(1250))
-end
+}
 ```
 
 `binx build` and `binx run` download whatever is missing. Downloads are kept in `~/.binx/packages` (or `$BINX_HOME/packages`) and shared by all your projects.

@@ -1,23 +1,23 @@
 # The benchmark server: the same JSON as the other languages, via std http.
 import http
 
-type Hello
+type Hello {
   message: String
   version: Int
-end
+}
 
-type Status
+type Status {
   status: String
-end
+}
 
-fn route(req: http.Request) -> http.Response
-  match req.path
+fn route(req: http.Request) -> http.Response {
+  match req.path {
     "/" -> http.json(Hello(message: "Hello from BinX!", version: 1))
     "/health" -> http.json(Status("ok"))
     _ -> http.json(Status("not found")).status(404)
-  end
-end
+  }
+}
 
-fn main()
+fn main() {
   http.serve(8090, route)
-end
+}

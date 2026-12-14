@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **Curly braces instead of `end`**, as in PHP, C, Rust and Go: `fn main() {` ... `}`, `if x > 3 {` ... `} else {` ... `}`, `match v {` ... `}`, `type User {` ... `}`. Parentheses around conditions are optional, and there are still no semicolons. Every example, the standard library, the docs, the formatter and the playground use the new syntax; `end` is no longer a keyword. `binx fmt` keeps a block's `{` on the line that opens it and writes `} else {`, moving a `{` or `else` written on its own line up.
+- **Fixed:** a function whose last statement was an `if`/`else` with a `return` in every branch crashed the compiler when it went through LLVM.
 - **`binx test --coverage`**, as in PestPHP: which lines of your code the tests ran, file by file, with the lines that never ran; `--min 80` fails the run below 80%. See [Testing](docs/testing.md#coverage).
 - **`binx test`**: a built-in test runner. Tests are functions named `test_...` in files ending in `_test.bx`. Each runs as its own program, in parallel, with a time limit, so a crash or an endless loop fails only its own test. `--filter` picks tests by name. See [Testing](docs/testing.md).
 - **Contributing rules and CI**: every change comes with a test and must keep the whole suite passing; GitHub runs it on macOS and Linux for every pull request ([CONTRIBUTING.md](CONTRIBUTING.md)).

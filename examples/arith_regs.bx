@@ -2,7 +2,7 @@
 # Results of one operation fed straight into the next: products, quotients
 # and remainders must use their operands before overwriting anything.
 
-fn f(a: Int, b: Int, c: Int) -> Int
+fn f(a: Int, b: Int, c: Int) -> Int {
   let p = (a * b) % c
   let q = (a * b) / c
   let r = (a * b) * (b * c)
@@ -10,16 +10,16 @@ fn f(a: Int, b: Int, c: Int) -> Int
   let t = (a % b) * (c % b)
   let u = (a * b) - (b * c) * 2
   p + q + r + s + t + u
-end
+}
 
-fn main()
+fn main() {
   print(f(7, 5, 3), " ", f(-9, 4, 11), " ", f(123456, 789, 1000))
   var xs = [3, 4, 5]
-  for i in 0..3
+  for i in 0..3 {
     xs[i] = xs[i] * (xs[i] * 2)
-  end
+  }
   print(xs[0], " ", xs[1], " ", xs[2])
   var big = [3037000500]
   big[0] = big[0] * big[0]
   print("unreachable")
-end
+}

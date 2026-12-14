@@ -2,53 +2,53 @@
 # `for i in 0..xs.len()` skips the bounds check on `xs[i]` only when the
 # loop can't change xs's length or i. Every other case keeps its check.
 
-fn sum(xs: List[Int]) -> Int
+fn sum(xs: List[Int]) -> Int {
   var t = 0
-  for i in 0..xs.len()
+  for i in 0..xs.len() {
     t = t + xs[i]
-  end
+  }
   t
-end
+}
 
-fn double_in_place(xs: List[Int]) -> List[Int]
+fn double_in_place(xs: List[Int]) -> List[Int] {
   var ys = xs
-  for i in 0..ys.len()
+  for i in 0..ys.len() {
     ys[i] = ys[i] * 2
-  end
+  }
   ys
-end
+}
 
-fn grows(n: Int) -> Int
+fn grows(n: Int) -> Int {
   # Pushes inside the loop: the length changes, checks stay.
   var xs = [1, 2, 3]
   var t = 0
-  for i in 0..xs.len()
+  for i in 0..xs.len() {
     xs.push(i)
     t = t + xs[i] + xs[xs.len() - 1]
-  end
+  }
   t + xs.len()
-end
+}
 
-fn shadowed() -> Int
+fn shadowed() -> Int {
   let xs = [10, 20, 30]
   var t = 0
-  for i in 0..xs.len()
+  for i in 0..xs.len() {
     let xs = [1]
     let i = 0
     t = t + xs[i]
-  end
+  }
   t
-end
+}
 
-fn main()
+fn main() {
   let xs = [4, 5, 6, 7]
   print(sum(xs), " ", sum([]), " ", grows(0), " ", shadowed())
   let ys = double_in_place(xs)
   print(xs[0], " ", ys[0], " ", ys[3])
   var zs = [1, 2, 3]
   var t = 0
-  for i in 0..zs.len()
+  for i in 0..zs.len() {
     t = t + zs[i + 1]
-  end
+  }
   print(t)
-end
+}

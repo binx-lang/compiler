@@ -2,25 +2,25 @@
 # and see whether z escapes. BinX has no decimal numbers yet, so this uses
 # fixed point: every value is a whole number of 1/65536ths.
 
-fn escape_time(cx: Int, cy: Int, limit: Int) -> Int
+fn escape_time(cx: Int, cy: Int, limit: Int) -> Int {
   let one = 65536
   var x = 0
   var y = 0
   var n = 0
-  while n < limit
+  while n < limit {
     let x2 = x * x / one
     let y2 = y * y / one
-    if x2 + y2 > 4 * one
+    if x2 + y2 > 4 * one {
       return n
-    end
+    }
     y = 2 * x * y / one + cy
     x = x2 - y2 + cx
     n += 1
-  end
+  }
   limit
-end
+}
 
-fn main()
+fn main() {
   let one = 65536
   let width = 72
   let height = 28
@@ -28,28 +28,28 @@ fn main()
   let shades = " .,:;-=+*#%@"
   var total = 0
   var inside = 0
-  for row in 0..height
+  for row in 0..height {
     var line = ""
-    for col in 0..width
+    for col in 0..width {
       # x from -2.2 to 0.8, y from -1.2 to 1.2
       let cx = -2 * one - one / 5 + col * 3 * one / width
       let cy = -one - one / 5 + (2 * row + 1) * 6 * one / 5 / height
       let n = escape_time(cx, cy, limit)
       total += n
-      if n == limit
+      if n == limit {
         inside += 1
         line += "@"
-      else
+      } else {
         let s = n * (shades.len() - 1) / 40
-        let shade = if s > shades.len() - 2
+        let shade = if s > shades.len() - 2 {
           shades.len() - 2
-        else
+        } else {
           s
-        end
+        }
         line += shades.slice(shade, shade + 1)
-      end
-    end
+      }
+    }
     print(line)
-  end
+  }
   print("{width * height} points, {inside} inside the set, {total} iterations")
-end
+}

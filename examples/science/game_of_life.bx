@@ -2,58 +2,58 @@
 # how many of its 8 neighbours are alive. A "glider" travels across the
 # grid, which wraps around at the edges.
 
-fn index(row: Int, col: Int, rows: Int, cols: Int) -> Int
+fn index(row: Int, col: Int, rows: Int, cols: Int) -> Int {
   ((row + rows) % rows) * cols + (col + cols) % cols
-end
+}
 
-fn step(cells: List[Bool], rows: Int, cols: Int) -> List[Bool]
+fn step(cells: List[Bool], rows: Int, cols: Int) -> List[Bool] {
   var next: List[Bool] = []
-  for row in 0..rows
-    for col in 0..cols
+  for row in 0..rows {
+    for col in 0..cols {
       var alive = 0
-      for dr in -1..2
-        for dc in -1..2
-          if (dr != 0 or dc != 0) and cells[index(row + dr, col + dc, rows, cols)]
+      for dr in -1..2 {
+        for dc in -1..2 {
+          if (dr != 0 or dc != 0) and cells[index(row + dr, col + dc, rows, cols)] {
             alive += 1
-          end
-        end
-      end
+          }
+        }
+      }
       let now = cells[index(row, col, rows, cols)]
       next.push(alive == 3 or (now and alive == 2))
-    end
-  end
+    }
+  }
   next
-end
+}
 
-fn show(cells: List[Bool], rows: Int, cols: Int, title: String)
+fn show(cells: List[Bool], rows: Int, cols: Int, title: String) {
   print(title)
-  for row in 0..rows
+  for row in 0..rows {
     var line = ""
-    for col in 0..cols
-      if cells[row * cols + col]
+    for col in 0..cols {
+      if cells[row * cols + col] {
         line += "#"
-      else
+      } else {
         line += "."
-      end
-    end
+      }
+    }
     print(line)
-  end
-end
+  }
+}
 
-fn main()
+fn main() {
   let rows = 8
   let cols = 12
   var cells: List[Bool] = []
-  for _i in 0..rows * cols
+  for _i in 0..rows * cols {
     cells.push(false)
-  end
+  }
   # The glider.
-  for p in [[0, 1], [1, 2], [2, 0], [2, 1], [2, 2]]
+  for p in [[0, 1], [1, 2], [2, 0], [2, 1], [2, 2]] {
     cells[p[0] * cols + p[1]] = true
-  end
+  }
   show(cells, rows, cols, "generation 0")
-  for _g in 0..8
+  for _g in 0..8 {
     cells = step(cells, rows, cols)
-  end
+  }
   show(cells, rows, cols, "generation 8: the glider moved 2 down and 2 right")
-end
+}
