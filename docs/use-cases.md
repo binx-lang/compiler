@@ -48,6 +48,7 @@ As with DNA, the COBOL-specific parts belong in an importable package. Only `Dec
 - **Ad tech and real-time bidding:** huge request rates with tight deadlines and small servers.
 - **Game servers:** one process per player or per match, with crash isolation.
 - **IoT gateways and telecom:** many slow connections, low memory, long uptime (Erlang was created for telephone switches). Needs Linux on ARM.
+- **Hardware and microcontrollers** (planned, roadmap items 27–31): BinX's design suits small devices better than most high-level languages: no garbage collector, so memory use is predictable; tiny processes, so each sensor or task can be its own isolated process; and hardware interrupts could arrive as ordinary messages. Direct memory access to hardware registers would be allowed only inside `unsafe` blocks, mostly in small driver packages that offer safe functions like `led.on()`, so application code stays safe.
 - **Log and event processing, search indexing:** fast text handling across all cores.
 
 ## A good fit for a PHP team
@@ -62,6 +63,6 @@ Being honest about the current limits:
 - **Missing pieces of the language:** no floating-point numbers yet (money and science code needs them), no `Map`/dictionary type, no enums with data, no generics, and no closures (functions can be passed by name).
 - **Missing standard library:** no files, databases, HTTPS/TLS, or calling other programs yet. Today a BinX server would sit behind a proxy for TLS.
 - **No package ecosystem yet:** the package manager is on the roadmap.
-- **Not for:** graphical desktop or mobile apps, browser front-ends, hard real-time or kernel work, or quick throwaway scripts where an interpreter is more convenient.
+- **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.
 
 As these fill in, the sweet spot stays the same: services that must be fast, cheap to run, safe with untrusted input, and simple for a team to maintain.

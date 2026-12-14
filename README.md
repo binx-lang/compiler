@@ -205,7 +205,19 @@ BinX is now ahead of all five on every concurrency measure: the fastest web serv
 
 24. **Fewer reference-count updates**: the compiler skips counting wherever it can prove it isn't needed (a function that only reads a value doesn't touch its count), as Swift and Lean do. Same code, same safety, less work.
 25. **Per-process "free everything at the end" memory** (an experiment): a short-lived process, like one web request, allocates without counting and drops all its memory at once when it ends, like PHP after each request. Chosen per process (marked by you, or picked by the compiler when it can prove the process ends soon), never for a whole program, because a long-lived process would never give memory back.
-26. **Shared read-only data between processes**: today a value sent to another process is copied, which keeps processes isolated. Large data that never changes (a 3 GB genome index, a big lookup table) should instead be shared by every process without copying, with its count updated safely across threads, as Erlang does for large binaries.
+26. **Shared read-only data between processes** (see below): today a value sent to another process is copied, which keeps processes isolated. Large data that never changes (a 3 GB genome index, a big lookup table) should instead be shared by every process without copying, with its count updated safely across threads, as Erlang does for large binaries.
+
+**Hardware and IoT** (devices, sensors, microcontrollers):
+
+27. **Bits and fixed-size numbers**: bit operators (`&`, `|`, `^`, `~`, `<<`, `>>`), `UInt8`/`UInt16`/`UInt32`/`UInt64` and `Int8`/`Int16`/`Int32`, and hex and binary literals (`0x4002_0014`, `0b1010`). Hardware registers are made of bits; these are needed before anything else.
+28. **`unsafe` blocks for direct memory access**, as in Rust, but kept rare and visible:
+    - Reading and writing memory addresses (`mem.read32(addr)`, `mem.write32(addr, value)`, always "volatile" so the compiler never skips or reorders them, plus memory barriers) is only allowed inside `unsafe` ... `end`.
+    - Your own code may use `unsafe`; a package may only if your `binx.json` allows that package by name. `binx check` lists every `unsafe` block in the program, so you always know where the risky code is.
+    - There's no "address of this variable" operator, even in `unsafe`: process stacks move as they grow, so an address of a BinX value would go stale. `mem` works on hardware addresses, and on buffers from `mem.pinned(size)`, which never move (for hardware that reads memory directly, like DMA).
+    - The intended use is small driver packages that wrap the raw access in safe functions, so application code never needs `unsafe` at all.
+29. **Linux devices first**: BinX on Linux for ARM (Raspberry Pi, IoT gateways, industrial PCs), with standard-library access to GPIO pins, I2C, SPI and serial ports. This needs no `unsafe` (Linux exposes the hardware safely) and arrives with Linux support (item 15).
+30. **Microcontrollers without an operating system** (ARM Cortex-M, RISC-V, ESP32), compiled through LLVM: a small runtime with a single-core scheduler driven by hardware timers; hardware interrupts delivered as messages to processes (a button press arrives like any other message); process stack sizes worked out at compile time instead of growing (see item 8); and an optional no-heap mode for the smallest chips. Each sensor or task is its own process, with crash isolation.
+31. **Hardware packages**: safe APIs over the raw registers (`board.led.on()`, `sensor.temperature()`), generated from the chip makers' description files (SVD), so most hardware code is ordinary, safe BinX.
 
 ### Concurrency design
 
