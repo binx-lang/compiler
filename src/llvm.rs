@@ -537,6 +537,112 @@ fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i6
         .collect()
 }
 
+/// A list index in a loop body that `range_loop` can prove in bounds:
+/// `list[var]`, `list[var + offset]` or `list[offset + var]`.
+struct SafeIndex {
+    list: String,
+    /// The index expression's id, and its `+` (when there is one).
+    index: usize,
+    add: Option<usize>,
+    offset: Option<Expr>,
+}
+
+/// The indexes of `body` (the body of `for var in a..b`) that `range_loop`
+/// can check once before the loop. None when the body has a loop inside
+/// (keeping the copy small). The list must not be pushed to or assigned in
+/// the body, so its length can't change, and the offset must use only
+/// literals and variables the body doesn't declare or assign, with `+`,
+/// `-` and `*`.
+fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
+    #[derive(Default)]
+    struct Scan {
+        changed: HashSet<String>,
+        pushed: HashSet<String>,
+        loops: bool,
+        indexes: Vec<(String, Expr)>,
+    }
+    type St = std::cell::RefCell<Scan>;
+    fn block(b: &Block, chk: &Checked, st: &St) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Let { name, value, .. } => {
+                    st.borrow_mut().changed.insert(name.clone());
+                    expr(value, chk, st);
+                }
+                StmtKind::Assign { target, value } => {
+                    if let ExprKind::Var(n) = &target.kind {
+                        st.borrow_mut().changed.insert(n.clone());
+                    }
+                    expr(target, chk, st);
+                    expr(value, chk, st);
+                }
+                StmtKind::While { .. } | StmtKind::For { .. } => st.borrow_mut().loops = true,
+                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => expr(e, chk, st),
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+    fn expr(e: &Expr, chk: &Checked, st: &St) {
+        match &e.kind {
+            ExprKind::Index { base, index } => {
+                if let ExprKind::Var(n) = &base.kind {
+                    st.borrow_mut().indexes.push((n.clone(), (**index).clone()));
+                }
+            }
+            ExprKind::Method { recv, .. } if matches!(chk.callees[e.id], Some(Callee::Push)) => {
+                if let ExprKind::Var(n) = &recv.kind {
+                    st.borrow_mut().pushed.insert(n.clone());
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                for a in arms {
+                    if let Pattern::Some(n) = &a.pat {
+                        st.borrow_mut().changed.insert(n.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+        crate::codegen::each_child(e, &mut |x| expr(x, chk, st), &mut |b| block(b, chk, st));
+    }
+    fn invariant(e: &Expr, var: &str, changed: &HashSet<String>) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) => true,
+            ExprKind::Var(n) => n != var && !changed.contains(n),
+            ExprKind::Unary(UnOp::Neg, x) => invariant(x, var, changed),
+            ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, l, r) => {
+                invariant(l, var, changed) && invariant(r, var, changed)
+            }
+            _ => false,
+        }
+    }
+    let st: St = Default::default();
+    block(body, chk, &st);
+    let sc = st.into_inner();
+    if sc.loops || sc.changed.contains(var) {
+        return Vec::new();
+    }
+    let is_var = |e: &Expr| matches!(&e.kind, ExprKind::Var(n) if n == var);
+    let mut out = Vec::new();
+    for (list, index) in sc.indexes {
+        if sc.pushed.contains(&list) || sc.changed.contains(&list) || list == var {
+            continue;
+        }
+        let (add, offset) = match &index.kind {
+            _ if is_var(&index) => (None, None),
+            ExprKind::Binary(BinOp::Add, l, r) if is_var(l) && invariant(r, var, &sc.changed) => {
+                (Some(index.id), Some((**r).clone()))
+            }
+            ExprKind::Binary(BinOp::Add, l, r) if is_var(r) && invariant(l, var, &sc.changed) => {
+                (Some(index.id), Some((**l).clone()))
+            }
+            _ => continue,
+        };
+        out.push(SafeIndex { list, index: index.id, add, offset });
+    }
+    out
+}
+
 /// An innermost loop body (no loop inside it) that multiplies whole
 /// numbers, other than by a power of two (a shift): see `for_loop`.
 fn scalar_multiplies(body: &Block) -> bool {
@@ -818,6 +924,7 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
             ret: None,
             mark: None,
             shadows: HashMap::new(),
+            safe: HashSet::new(),
             loaded: HashMap::new(),
             consts: &consts,
             bits: HashMap::new(),
@@ -939,6 +1046,10 @@ struct Fg<'a> {
     /// parameters are read-only, and a list it owns is never shared), so the
     /// copies stay right; a push updates them.
     shadows: HashMap<String, [String; 3]>,
+    /// Index expressions (by id) proven in bounds for the loop being
+    /// emitted: no bounds check, and no overflow check on their `+`. See
+    /// `range_loop`.
+    safe: HashSet<usize>,
     /// Loaded list pointers (SSA names) -> the variable they came from.
     loaded: HashMap<String, String>,
 }
@@ -1209,7 +1320,7 @@ impl Fg<'_> {
                     let i = self.expr(index);
                     let v = self.expr(value);
                     if !self.terminated {
-                        let p = self.item_ptr(&l, &i.0, index.span.start);
+                        let p = self.index_ptr(&l, &i.0, index);
                         self.store_item(&l, &p, &v);
                     }
                 }
@@ -1231,7 +1342,7 @@ impl Fg<'_> {
                                 self.shadow_reload(&v, &lv.0);
                             }
                         }
-                        self.for_loop(var, &start.0, &end.0, None, body);
+                        self.range_loop(var, &start.0, &end.0, body);
                     }
                 }
                 ForIter::List(l) => {
@@ -1453,6 +1564,125 @@ impl Fg<'_> {
     /// list `over` (indexes 0..end). With preemption, it runs in chunks of
     /// at most CHUNK turns with a check between them, so the inner loop
     /// stays free of anything that would stop LLVM optimizing it.
+    /// The address of `list[index]`: no bounds check when `index` was
+    /// proven in bounds before the loop (`range_loop`).
+    fn index_ptr(&mut self, l: &V, i: &str, index: &Expr) -> String {
+        if self.safe.contains(&index.id) {
+            let items = self.header(l, 32, "ptr");
+            let p = self.tmp();
+            let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+            self.ins(format!("{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"));
+            p
+        } else {
+            self.item_ptr(l, i, index.span.start)
+        }
+    }
+
+    /// `for var in start..end`. When the body reads or writes lists at
+    /// `var + x` (`x` unchanged by the loop, the list never resized in it),
+    /// one test before the loop checks that every pass stays in bounds:
+    /// `start + x >= 0` and `end + x <= len`. If it holds, the loop runs a
+    /// copy without those bounds checks (and without the overflow check on
+    /// `var + x`); if not, the normal loop runs, so a bad index still stops
+    /// the program at the same pass and line. Rust gets this only when LLVM
+    /// can prove it; BinX knows a list can't change length behind the
+    /// loop's back.
+    fn range_loop(&mut self, var: &str, start: &str, end: &str, body: &Block) {
+        let cands = if self.checks { safe_indexes(self.chk, var, body) } else { Vec::new() };
+        if cands.is_empty() {
+            self.for_loop(var, start, end, None, body);
+            return;
+        }
+        // The test, with no trap of its own: overflow anywhere means "no".
+        let mut ok = "true".to_string();
+        let and = |me: &mut Self, ok: &mut String, b: &str| {
+            let t = me.tmp();
+            me.ins(format!("{t} = and i1 {ok}, {b}"));
+            *ok = t;
+        };
+        let mut seen: Vec<(String, Option<usize>)> = Vec::new();
+        let mut ids = HashSet::new();
+        for c in &cands {
+            ids.insert(c.index);
+            if let Some(a) = c.add {
+                ids.insert(a);
+            }
+            let key = (c.list.clone(), c.offset.as_ref().map(|o| o.id));
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            let (x, xok) = match &c.offset {
+                Some(o) => self.quiet(o),
+                None => ("0".to_string(), "true".to_string()),
+            };
+            and(self, &mut ok, &xok);
+            let lv = self.load_var(&c.list);
+            let len = self.list_len(&lv);
+            for (bound, lo) in [(start, true), (end, false)] {
+                let r = self.tmp();
+                self.ins(format!("{r} = call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {bound}, i64 {x})"));
+                let (v, o, no, cmp) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.ins(format!("{v} = extractvalue {{ i64, i1 }} {r}, 0"));
+                self.ins(format!("{o} = extractvalue {{ i64, i1 }} {r}, 1"));
+                self.ins(format!("{no} = xor i1 {o}, true"));
+                and(self, &mut ok, &no);
+                if lo {
+                    self.ins(format!("{cmp} = icmp sge i64 {v}, 0"));
+                } else {
+                    self.ins(format!("{cmp} = icmp sle i64 {v}, {len}"));
+                }
+                and(self, &mut ok, &cmp);
+            }
+        }
+        let (fast, slow, join) = (self.label("fast"), self.label("slow"), self.label("joined"));
+        self.term(format!("br i1 {ok}, label %{fast}, label %{slow}"));
+        self.start(&fast);
+        let outer = std::mem::replace(&mut self.safe, ids);
+        self.for_loop(var, start, end, None, body);
+        self.safe = outer;
+        self.br(&join);
+        self.start(&slow);
+        self.for_loop(var, start, end, None, body);
+        self.br(&join);
+        self.start(&join);
+    }
+
+    /// Evaluates a loop-invariant whole-number expression (see
+    /// `invariant`) without trapping: (value, "no overflow" bit).
+    fn quiet(&mut self, e: &Expr) -> (String, String) {
+        match &e.kind {
+            ExprKind::Int(v) => (v.to_string(), "true".into()),
+            ExprKind::Var(n) => (self.load_var(n).0, "true".into()),
+            ExprKind::Unary(UnOp::Neg, x) => {
+                let (a, aok) = self.quiet(x);
+                self.quiet_op("ssub", "0", &a, &aok, "true")
+            }
+            ExprKind::Binary(op, l, r) => {
+                let (a, aok) = self.quiet(l);
+                let (b, bok) = self.quiet(r);
+                let intr = match op {
+                    BinOp::Add => "sadd",
+                    BinOp::Sub => "ssub",
+                    _ => "smul",
+                };
+                self.quiet_op(intr, &a, &b, &aok, &bok)
+            }
+            _ => unreachable!("checked by invariant"),
+        }
+    }
+
+    fn quiet_op(&mut self, intr: &str, a: &str, b: &str, aok: &str, bok: &str) -> (String, String) {
+        let (r, v, o, no, both, ok) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        self.ins(format!("{r} = call {{ i64, i1 }} @llvm.{intr}.with.overflow.i64(i64 {a}, i64 {b})"));
+        self.ins(format!("{v} = extractvalue {{ i64, i1 }} {r}, 0"));
+        self.ins(format!("{o} = extractvalue {{ i64, i1 }} {r}, 1"));
+        self.ins(format!("{no} = xor i1 {o}, true"));
+        self.ins(format!("{both} = and i1 {aok}, {bok}"));
+        self.ins(format!("{ok} = and i1 {both}, {no}"));
+        (v, ok)
+    }
+
     fn for_loop(&mut self, var: &str, start: &str, endv: &str, over: Option<V>, body: &Block) {
         let end = self.tmp();
         self.ins(format!("{end} = add i64 {endv}, 0"));
@@ -1582,7 +1812,7 @@ impl Fg<'_> {
                 if self.terminated {
                     return V("0".into(), self.kind(e));
                 }
-                let p = self.item_ptr(&l, &i.0, index.span.start);
+                let p = self.index_ptr(&l, &i.0, index);
                 self.load_item(&l, &p)
             }
             ExprKind::Method { recv, .. } if matches!(self.chk.callees[e.id], Some(Callee::Len)) => {
@@ -1643,6 +1873,12 @@ impl Fg<'_> {
         let at = e.span.start;
         let int = |s: String| V(s, Some(K::Int));
         match op {
+            BinOp::Add if self.safe.contains(&e.id) => {
+                // An index proven in bounds before the loop: can't overflow.
+                let t = self.tmp();
+                self.ins(format!("{t} = add nsw i64 {a}, {b}"));
+                int(t)
+            }
             BinOp::Add => int(self.arith("add", "sadd", &a, &b, at)),
             BinOp::Sub => int(self.arith("sub", "ssub", &a, &b, at)),
             BinOp::Mul => int(self.arith("mul", "smul", &a, &b, at)),
