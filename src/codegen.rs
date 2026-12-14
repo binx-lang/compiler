@@ -2613,7 +2613,9 @@ impl<'a> Gen<'a> {
                     self.drop_base(owned);
                 }
                 Callee::ChanClose => self.call_fn("_bx_chan_close", true, &[recv], &[]),
-                Callee::Print | Callee::ChanNew | Callee::Indirect => unreachable!(),
+                Callee::Print | Callee::Panic | Callee::ChanNew | Callee::Indirect => {
+                    unreachable!()
+                }
             },
             ExprKind::Field { base, name, .. } => {
                 let (fi, fref) = self.field_index(self.ty(base), name);
@@ -2787,6 +2789,15 @@ impl<'a> Gen<'a> {
                     }
                 }
                 self.sp_add(16 * n);
+            }
+            Callee::Panic => {
+                // The message in x0 (the process stops, so it is never released),
+                // and where `panic` was called in x1, as for a built-in check.
+                self.expr(&args[0].value, true);
+                let loc = self.sm.location(e.span.start);
+                let loc_label = self.string_label(&loc);
+                self.load_addr("x1", &loc_label);
+                self.call("bx_panic");
             }
             Callee::Ctor(sid) => self.construct(sid, args),
             Callee::Func { sym, ext, .. } => {

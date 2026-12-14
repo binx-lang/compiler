@@ -1,0 +1,45 @@
+# test-panic: assert_eq failed: got 114.98, expected 100.00 (at asserts.bx:43)
+# assert, assert_eq and panic: stop with a message saying what went wrong.
+
+fn total(xs: List[Int]) -> Int
+  var t = 0
+  for x in xs
+    t += x
+  end
+  t
+end
+
+fn with_taxes(amount: Decimal) -> Decimal
+  (amount * 1.14975).round(2)
+end
+
+# A fast compute function with a check inside: it stays on LLVM.
+fn half(x: Int) -> Int
+  assert(x % 2 == 0, "only even numbers can be halved")
+  x / 2
+end
+
+fn first_word(s: String) -> String
+  let words = s.split(" ")
+  if words.len() == 0
+    panic("no words in '{s}'")
+  end
+  words[0]
+end
+
+fn main()
+  assert(total([1, 2, 3]) == 6)
+  assert_eq(total([4, 5]), 9)
+  assert_eq(with_taxes(10.00), 11.50)
+  assert_eq(-2.5, 0.5 - 3.0)
+  assert_eq("Mont" + "real", "Montreal")
+  assert_eq(first_word("Quebec City"), "Quebec")
+  var h = 0
+  for i in 0..1000
+    h += half(i * 2)
+  end
+  assert_eq(h, 999_000 / 2)
+  print("all checks passed")
+  assert_eq(with_taxes(100.00), 100.00)
+  print("not reached")
+end

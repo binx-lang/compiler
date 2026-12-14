@@ -127,6 +127,8 @@ pub struct StructInfo {
 #[derive(Clone, Debug)]
 pub enum Callee {
     Print,
+    /// `panic(message)`: stops the process with the message and where it was called.
+    Panic,
     /// Creating a value of a `type`.
     Ctor(usize),
     /// A function. `ext` = implemented in C: arguments are borrowed, not handed over.
@@ -594,6 +596,8 @@ fn simple(e: &Expr) -> bool {
 }
 
 struct Checker {
+    /// Copied literal -> its original (`Program::twins`).
+    twins: HashMap<usize, usize>,
     float_lits: Vec<usize>,
     dec_lits: Vec<usize>,
     /// Whole-number literals too large for an Int (they must become Decimals).
@@ -627,6 +631,7 @@ type R<T> = Result<T, Diag>;
 
 pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let mut c = Checker {
+        twins: prog.twins.clone(),
         sigs: HashMap::new(),
         structs: Vec::new(),
         struct_ids: HashMap::new(),
@@ -1588,7 +1593,21 @@ impl Checker {
             ExprKind::Interp(parts) => {
                 for p in parts {
                     if let InterpPart::Expr(x) = p {
-                        let t = self.expr(x, true)?;
+                        let mut t = self.expr(x, true)?;
+                        // A copied literal reads as its original did:
+                        // `assert_eq(price, 100.00)` says "expected 100.00".
+                        if let Some(&orig) = self.twins.get(&x.id) {
+                            match self.types[orig] {
+                                Type::Decimal => {
+                                    self.lit_as_decimal(x);
+                                }
+                                Type::Float if t == Type::Int => {
+                                    self.lit_as_float(x);
+                                }
+                                _ => {}
+                            }
+                            t = self.types[x.id].clone();
+                        }
                         if !matches!(
                             t,
                             Type::Int
@@ -1796,6 +1815,15 @@ impl Checker {
                 name_span,
                 args,
             } => {
+                if name == "panic" {
+                    self.callees[e.id] = Some(Callee::Panic);
+                    if args.len() != 1 || args[0].name.is_some() {
+                        return Err(Diag::new("`panic` takes one message", *name_span)
+                            .help("panic(\"the total can't be negative\")"));
+                    }
+                    self.coerce(&args[0].value, &Type::Str, "the message of `panic`")?;
+                    return Ok(Type::Never);
+                }
                 if name == "print" {
                     self.callees[e.id] = Some(Callee::Print);
                     for a in args {

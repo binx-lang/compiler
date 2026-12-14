@@ -1,0 +1,31 @@
+# Contributing to BinX
+
+Thank you for helping. The rules are short, and they're the same ones PHP, Rust and Go use:
+
+1. **Every change comes with a test.** A new feature gets tests that show it working, including its error cases. A bug fix gets a test that fails without the fix.
+2. **Every existing test must still pass.** Run the whole suite before you open a pull request:
+
+   ```sh
+   cargo test --release          # every example in four build modes, plus the integration tests
+   ci/linux/test.sh              # the same on Linux, in Docker (optional locally; CI runs it)
+   ```
+
+3. **The code is formatted.** `binx fmt examples bench std` for BinX code; `cargo fmt` for the compiler.
+4. **The docs say what changed.** Update the guide in `docs/` that describes the feature, and add a line to `CHANGELOG.md`.
+
+GitHub runs the whole suite on macOS and Linux for every pull request (`.github/workflows/test.yml`). A pull request is merged only when it's green.
+
+## Where tests go
+
+| What you changed | Add a test as |
+|---|---|
+| The language, the compiler or the runtime | An example program `examples/<name>.bx` with its expected output in `examples/<name>.out`. It runs in four modes (normal, BinX's own back end, `--unchecked`, `--no-preempt`), and every mode must print the same thing. For an expected error, start the file with `# test-panic: <message>`. |
+| The standard library (`std/`) | The same: an example that uses the module, with its expected output. |
+| A command (`binx test`, `binx add`, ...) | An integration test in `tests/`, like `tests/testrun.rs` and `tests/packages.rs`. |
+| Something speed-related | Also a benchmark in `bench/`, with numbers before and after in the pull request. |
+
+[Developing BinX](docs/development.md) explains how the compiler is put together, the test directives, and how to check for memory leaks.
+
+## Security problems
+
+Please don't open a public issue or pull request for a vulnerability: email **security@binx-lang.org**. See [SECURITY.md](SECURITY.md).

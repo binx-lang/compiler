@@ -6,6 +6,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **`binx test`**: a built-in test runner. Tests are functions named `test_...` in files ending in `_test.bx`. Each runs as its own program, in parallel, with a time limit, so a crash or an endless loop fails only its own test. `--filter` picks tests by name. See [Testing](docs/testing.md).
+- **Contributing rules and CI**: every change comes with a test and must keep the whole suite passing; GitHub runs it on macOS and Linux for every pull request ([CONTRIBUTING.md](CONTRIBUTING.md)).
+- **One main repository**: the compiler, standard library and documentation now live together in `binx`, with a new README.
+
 - **Math examples in the playground**: 500 digits of pi, the Mandelbrot set, a year on each planet from Newton's law of gravity, primes below 3 million, the longest Collatz chain, and perfect and amicable numbers. After a run, the playground shows how long the browser's interpreter took next to the time the native build takes (20 to 130 times faster).
 - `BINX_CLANG` chooses the compiler for the LLVM code, for trying newer LLVM versions.
 - **Science examples and page**: DNA basics, k-mer quality control, sequence alignment, an epidemic model, Monte Carlo and the Game of Life, each checked by the test suite, shown with its real output on the website's Science page and runnable in the playground.
@@ -45,6 +49,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language and runtime
 
+- **`panic`, `assert` and `assert_eq`**: stop with a message saying what went wrong and where. `assert_eq` shows both values (`got 114.98, expected 100.00`). They work anywhere, not just in tests, and a plain-message `assert` in a fast compute function keeps its full speed. See [built-in functions](docs/language.md#built-in-functions).
 - **Linux** on 64-bit ARM (Raspberry Pi, AWS Graviton and other ARM servers): the runtime uses epoll where macOS uses kqueue, and the compiler writes ELF assembly. The whole test suite passes on Linux, with clang (compute functions through LLVM) and without it (BinX's own back end). In Docker on a MacBook, the JSON server handled about 390,000 requests per second with 2,000 connections, and a million processes peaked at 353 MB. [Getting started](docs/getting-started.md)
 - **Fixed**: `json.decode` left a missing optional field uninitialized instead of `none`. macOS happened to hand out zeroed memory; on Linux the previous decode's values showed through.
 - **Packages**: `binx init`, `binx add github.com/acme/money@1.2.0`, `binx remove`, `binx update`, with `binx.json` and `binx.lock`, like Composer. Packages come from any git repository (or a local folder), versions are git tags, shared dependencies get the highest minimum version asked for, and the lock pins each package's commit with a SHA-256 checksum, so builds are reproducible and a moved tag or changed cache is caught. Packages can't declare `extern` functions, their own modules can't clash with yours, and their unused code never fails your build. [Packages](docs/packages.md)

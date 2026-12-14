@@ -132,6 +132,20 @@ What it changes:
 
 What it keeps: your line breaks, your comments (including the gap before a trailing comment, so comments lined up in a column stay lined up), and everything inside strings. The formatter checks its own work: if the result doesn't read as exactly the same program, it changes nothing and reports an error. Folders named `target` and hidden folders are skipped.
 
+## `binx test`
+
+Runs the tests: every function named `test_...` in every file ending in `_test.bx`. See [Testing](testing.md) for how to write them.
+
+```sh
+binx test                      # every *_test.bx in this folder and below
+binx test money_test.bx src    # these files and folders
+binx test --filter taxes       # only tests or files whose name contains "taxes"
+binx test --timeout 30         # stop a test after 30 s instead of 10
+binx test --unchecked          # also --no-preempt: build the tests as those builds do
+```
+
+Each test runs as its own program, in parallel with the others. A failed test shows what it printed and the error with its line. The exit status is 0 if every test passed and 1 otherwise.
+
 ## Packages: `binx init`, `add`, `remove`, `update`
 
 These work on the `binx.json` and `binx.lock` of the project you're in (the nearest folder at or above the current one with a `binx.json`). See [Packages](packages.md) for the whole story.

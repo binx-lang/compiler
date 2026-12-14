@@ -28,6 +28,7 @@ pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
         imports: HashMap::new(),
         import_spans: HashMap::new(),
         aliases: HashMap::new(),
+        twins: HashMap::new(),
     };
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];
@@ -67,6 +68,7 @@ pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
         prog.import_spans.insert(module, spans);
         prog.types.extend(m.types);
         prog.funcs.extend(m.funcs);
+        prog.twins.extend(m.twins);
     }
     let mut checked = match check::check(&prog, next_id) {
         Ok(c) => c,

@@ -738,6 +738,12 @@ void bx_panic(const BxStr *msg, const BxStr *where) { bx_crash(msg->data, (size_
 
 void bx_panic_msg(const char *msg) { bx_crash(msg, strlen(msg), NULL); }
 
+/* `binx test`: which test function this run is for (BINX_TEST), or -1. */
+int64_t bx_test_selected(void) {
+    const char *e = getenv("BINX_TEST");
+    return e && *e ? strtoll(e, NULL, 10) : -1;
+}
+
 void bx_fatal(const char *msg) {
     fflush(stdout);
     fprintf(stderr, "panic: %s\n", msg);

@@ -1,0 +1,151 @@
+//! `binx test` end to end: a small project with passing and failing tests,
+//! a crash, an endless loop, --filter, and the errors for bad test files.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn binx(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("binx runs")
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+#[test]
+fn binx_test() {
+    let root = std::env::temp_dir().join(format!("binx-testrun-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("more")).unwrap();
+    fs::write(
+        root.join("money.bx"),
+        "fn with_taxes(amount: Decimal) -> Decimal\n  (amount * 1.14975).round(2)\nend\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("money_test.bx"),
+        "import money
+
+fn test_taxes_are_rounded_to_the_cent()
+  assert_eq(money.with_taxes(10.00), 11.50)
+end
+
+fn test_cheaper_with_taxes()
+  let bill = money.with_taxes(100.00)
+  print(\"the bill is {bill}\")
+  assert(bill < 100.00, \"taxes can't make a bill cheaper\")
+end
+
+fn test_out_of_bounds()
+  let xs = [1, 2, 3]
+  print(xs[5])
+end
+
+fn test_never_ends()
+  var i = 0
+  while true
+    i += 1
+  end
+end
+
+fn helper() -> Int
+  42
+end
+
+fn test_uses_a_helper()
+  assert_eq(helper(), 42)
+end
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("more/strings_test.bx"),
+        "fn test_join()\n  assert_eq(\"Mont\" + \"real\", \"Montreal\")\nend\n",
+    )
+    .unwrap();
+    // Not a test file: never run.
+    fs::write(root.join("app.bx"), "fn main()\n  print(1)\nend\n").unwrap();
+
+    let o = binx(&root, &["test", "--timeout", "2"]);
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{t}");
+    for want in [
+        "money_test.bx\n",
+        "  ✓ taxes are rounded to the cent",
+        "  ✗ cheaper with taxes\n      the bill is 114.98\n      panic: taxes can't make a bill cheaper (at money_test.bx:10)\n",
+        "  ✗ out of bounds\n      panic: list index out of bounds (at money_test.bx:15)\n",
+        "  ✗ never ends\n      still running after 2 s",
+        "  ✓ uses a helper",
+        "more/strings_test.bx\n  ✓ join",
+        "3 passed, 3 failed",
+    ] {
+        assert!(t.contains(want), "missing {want:?} in:\n{t}");
+    }
+    // Files in order, tests in source order.
+    let m = t.find("money_test.bx").unwrap();
+    let s = t.find("more/strings_test.bx").unwrap();
+    assert!(
+        m < s && t.find("taxes are").unwrap() < t.find("cheaper").unwrap(),
+        "{t}"
+    );
+
+    // --filter, by test name or by file; all passing exits 0.
+    let o = binx(&root, &["test", "--filter", "taxes_are"]);
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{t}");
+    assert!(
+        t.contains("✓ taxes are rounded") && t.contains("1 passed") && !t.contains("join"),
+        "{t}"
+    );
+    let o = binx(&root, &["test", "more"]);
+    let t = text(&o);
+    assert!(
+        o.status.success() && t.contains("✓ join") && !t.contains("money"),
+        "{t}"
+    );
+
+    // A test file can't have its own main, and tests take nothing.
+    fs::write(
+        root.join("more/bad_test.bx"),
+        "fn test_add(a: Int)\n  assert(a > 0)\nend\n",
+    )
+    .unwrap();
+    let o = binx(&root, &["test", "more"]);
+    let t = text(&o);
+    assert!(
+        !o.status.success() && t.contains("test `test_add` must take nothing and return nothing"),
+        "{t}"
+    );
+    fs::write(
+        root.join("more/bad_test.bx"),
+        "fn main()\n  print(1)\nend\n",
+    )
+    .unwrap();
+    let o = binx(&root, &["test", "more"]);
+    let t = text(&o);
+    assert!(
+        !o.status.success() && t.contains("a test file can't have its own `fn main()`"),
+        "{t}"
+    );
+
+    // No test files.
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let o = binx(&empty, &["test"]);
+    assert!(
+        o.status.success() && text(&o).contains("no test files"),
+        "{}",
+        text(&o)
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -131,6 +131,8 @@ enum Op {
     CallInd(u32),
     Ret,
     Print(u32),
+    /// `panic(message)`: the message is on the stack; the operand is where.
+    Panic(u32),
     Interp(u32),
     Len,
     StrM(u8),
@@ -573,6 +575,10 @@ impl<'a> Comp<'a> {
                             self.expr(&a.value);
                         }
                         self.emit(Op::Print(args.len() as u32));
+                    }
+                    Callee::Panic => {
+                        self.expr(&args[0].value);
+                        self.emit(Op::Panic(e.span.start as u32));
                     }
                     Callee::ChanNew => {
                         self.emit(Op::ChanNew);
@@ -1145,6 +1151,13 @@ impl Vm {
                 if let V::Int(x) = &mut st[base + s as usize] {
                     *x += 1;
                 }
+            }
+            Op::Panic(pos) => {
+                let msg = match st.pop().unwrap() {
+                    V::Str(m) => m.to_string(),
+                    _ => unreachable!("checked: panic takes a String"),
+                };
+                return Err(format!("{msg}{}", self.at(pos)));
             }
             Op::Bin(op, pos) => {
                 let r = st.pop().unwrap();

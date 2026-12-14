@@ -32,6 +32,7 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `wasm/` | The playground's WebAssembly module: the files above compiled for `wasm32-unknown-unknown` through `#[path]` modules. `wasm/build.sh` builds it and copies it to `site/public/playground/binx.wasm`. |
 | `src/diag.rs` | Error messages with source snippets (`Diag`, `SourceMap`). |
 | `src/fmt.rs` | `binx fmt`: a token-based formatter (indentation and spacing rules are listed at its top). It re-lexes its output and refuses to change anything if the tokens differ. Unit tests at the bottom. |
+| `src/testrun.rs` | `binx test`: finds the `*_test.bx` files, compiles each once with a `main` that runs one chosen test, and runs every test as its own program, in parallel, with a time limit. |
 | `src/textdiff.rs` | GitHub-style line diffs for `binx check --fix` and `binx fmt --check`. |
 | `runtime/bx.h` | Shared runtime definitions: heap layouts, `BxWorker`, `BxProc`. |
 | `runtime/runtime.c` | Reference counting, copy-on-write, strings, lists, printing, networking primitives and panics. |
@@ -41,6 +42,8 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `std/*.bx` | The standard library, in BinX. |
 | `examples/` | Example programs, each with its expected output (`.out`). They're the test suite. |
 | `tests/examples.rs` | Runs every example and compares the output. |
+| `tests/packages.rs`, `tests/testrun.rs` | End-to-end tests of the package manager and of `binx test`. |
+| `.github/workflows/test.yml` | Runs the whole suite on macOS and Linux for every push and pull request. |
 | `bench/compute/` | Number-crunching benchmarks in BinX, C, Rust and Go. |
 | `bench/compare/` | Concurrency benchmarks (a million processes, and the JSON server) against Go, Rust, Erlang and Elixir. |
 | `docs/` | This documentation. The website renders it. |
@@ -64,7 +67,7 @@ Directives in an example's comments control the test:
 | `# test-checked-only` | Doesn't run under `--unchecked`, for programs that rely on the checks (like `crash.bx`). |
 | `# test-needs-preempt` | Doesn't run under `--no-preempt`, for programs that rely on time slicing (like `fairness.bx`). |
 
-To add a test, write `examples/thing.bx`, check its output by hand once, and save it:
+Every change comes with a test, and every existing test must still pass: see [CONTRIBUTING.md](../CONTRIBUTING.md). To add a test, write `examples/thing.bx`, check its output by hand once, and save it:
 
 ```sh
 ./target/release/binx run examples/thing.bx > examples/thing.out

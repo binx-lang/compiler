@@ -15,6 +15,8 @@ pub struct Parser {
     module: String,
     /// Standard-library modules may declare `extern fn`.
     is_std: bool,
+    /// (copy, original) literals: see `Module::twins`.
+    twins: Vec<(usize, usize)>,
 }
 
 /// Parses one file of `module`. Expression ids start at `first_id`; returns
@@ -31,6 +33,7 @@ pub fn parse(
         next_id: first_id,
         module: module.to_string(),
         is_std,
+        twins: Vec::new(),
     };
     let m = p.module()?;
     Ok((m, p.next_id))
@@ -108,6 +111,151 @@ impl Parser {
         while self.at(&Tok::Newline) {
             self.advance();
         }
+    }
+
+    /// `assert(cond)`, `assert(cond, "message")` and `assert_eq(actual, expected)`
+    /// become plain BinX: an `if` that calls `panic` with a message saying what
+    /// failed. assert_eq evaluates each side once, into variables named with a
+    /// `$`, which no BinX program can write.
+    fn assertion(&mut self, name: &str, name_span: Span, args: Vec<Arg>, span: Span) -> R<Expr> {
+        if let Some(a) = args.iter().find(|a| a.name.is_some()) {
+            return Err(Diag::new(
+                format!("`{name}` does not take named arguments"),
+                a.name.as_ref().unwrap().1,
+            ));
+        }
+        let mut vals: Vec<Expr> = args.into_iter().map(|a| a.value).collect();
+        let lit = |p: &mut Self, s: &str| p.node(ExprKind::Str(s.to_string()), span);
+        let (pre, cond, msg): (Vec<Stmt>, Expr, Expr) = if name == "assert" {
+            if vals.is_empty() || vals.len() > 2 {
+                return Err(Diag::new(
+                    "`assert` takes a condition and, optionally, a message",
+                    name_span,
+                )
+                .help("assert(total > 0) or assert(total > 0, \"the total must be positive\")"));
+            }
+            let msg = if vals.len() == 2 {
+                vals.pop().unwrap()
+            } else {
+                lit(self, "assertion failed")
+            };
+            let c = vals.pop().unwrap();
+            let not = self.node(ExprKind::Unary(UnOp::Not, Box::new(c)), span);
+            (Vec::new(), not, msg)
+        } else {
+            if vals.len() != 2 {
+                return Err(Diag::new(
+                    "`assert_eq` takes two values: what you got, then what you expected",
+                    name_span,
+                )
+                .help("assert_eq(total(prices), 42)"));
+            }
+            let expected = vals.pop().unwrap();
+            let actual = vals.pop().unwrap();
+            // A literal or a variable is used as it is (twice, as fresh nodes),
+            // so `assert_eq(price, 1.50)` still reads 1.50 as a Decimal when
+            // `price` is one. Anything else is evaluated once, into a variable.
+            let mut pre = Vec::new();
+            let mut sides = Vec::new();
+            for (var, v) in [("$actual", actual), ("$expected", expected)] {
+                if let Some(copy) = self.fresh(&v) {
+                    sides.push((v, copy));
+                    continue;
+                }
+                let vs = v.span;
+                pre.push(Stmt {
+                    kind: StmtKind::Let {
+                        name: var.into(),
+                        name_span: vs,
+                        mutable: false,
+                        ty: None,
+                        value: v,
+                    },
+                    span: vs,
+                });
+                let a = self.node(ExprKind::Var(var.into()), vs);
+                let b = self.node(ExprKind::Var(var.into()), vs);
+                sides.push((a, b));
+            }
+            let (r, r2) = sides.pop().unwrap();
+            let (l, l2) = sides.pop().unwrap();
+            let ne = self.node(ExprKind::Binary(BinOp::Ne, Box::new(l), Box::new(r)), span);
+            let (l, r) = (l2, r2);
+            let msg = self.node(
+                ExprKind::Interp(vec![
+                    InterpPart::Lit("assert_eq failed: got ".into()),
+                    InterpPart::Expr(l),
+                    InterpPart::Lit(", expected ".into()),
+                    InterpPart::Expr(r),
+                ]),
+                span,
+            );
+            (pre, ne, msg)
+        };
+        let panic = self.node(
+            ExprKind::Call {
+                name: "panic".into(),
+                name_span,
+                args: vec![Arg {
+                    name: None,
+                    value: msg,
+                }],
+            },
+            span,
+        );
+        let check = self.node(
+            ExprKind::If {
+                cond: Box::new(cond),
+                then: vec![Stmt {
+                    kind: StmtKind::Expr(panic),
+                    span,
+                }],
+                els: None,
+            },
+            span,
+        );
+        if pre.is_empty() {
+            return Ok(check);
+        }
+        let mut body = pre;
+        body.push(Stmt {
+            kind: StmtKind::Expr(check),
+            span,
+        });
+        let yes = self.node(ExprKind::Bool(true), span);
+        Ok(self.node(
+            ExprKind::If {
+                cond: Box::new(yes),
+                then: body,
+                els: None,
+            },
+            span,
+        ))
+    }
+
+    /// A copy, with new ids, of a literal or a variable (`-2.5` included); `None`
+    /// for anything that does work when evaluated.
+    fn fresh(&mut self, e: &Expr) -> Option<Expr> {
+        let kind = match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::BigInt
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Var(_) => e.kind.clone(),
+            ExprKind::Unary(UnOp::Neg, x)
+                if matches!(
+                    x.kind,
+                    ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::BigInt
+                ) =>
+            {
+                ExprKind::Unary(UnOp::Neg, Box::new(self.fresh(x)?))
+            }
+            _ => return None,
+        };
+        let copy = self.node(kind, e.span);
+        self.twins.push((copy.id, e.id));
+        Some(copy)
     }
 
     fn node(&mut self, kind: ExprKind, span: Span) -> Expr {
@@ -200,6 +348,7 @@ impl Parser {
             imports,
             types,
             funcs,
+            twins: std::mem::take(&mut self.twins),
         })
     }
 
@@ -747,6 +896,7 @@ impl Parser {
                                 next_id: self.next_id,
                                 module: self.module.clone(),
                                 is_std: self.is_std,
+                                twins: Vec::new(),
                             };
                             let e = sub.expr().map_err(|mut d| {
                                 d.msg = d.msg.replace("found end of file", "found `}`");
@@ -762,6 +912,7 @@ impl Parser {
                                 ));
                             }
                             self.next_id = sub.next_id;
+                            self.twins.append(&mut sub.twins);
                             out.push(InterpPart::Expr(e));
                         }
                     }
@@ -775,6 +926,9 @@ impl Parser {
                 if self.eat(&Tok::LParen) {
                     let args = self.call_args()?;
                     let span = t.span.to(self.prev_span());
+                    if name == "assert" || name == "assert_eq" {
+                        return self.assertion(&name, t.span, args, span);
+                    }
                     return Ok(self.node(
                         ExprKind::Call {
                             name,

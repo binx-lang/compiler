@@ -69,6 +69,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 | [Standard library](docs/stdlib.md) | `http`, `json`, `net`, `time`, `math` |
 | [Concurrency](docs/concurrency.md) | Processes, channels, crash isolation |
 | [Safety and security](docs/security.md) | What BinX guarantees, and what `--unchecked` gives up |
+| [Testing](docs/testing.md) | `binx test`, `assert`, `assert_eq` and `panic` |
 | [Packages](docs/packages.md) | `binx add`, `binx.json`, `binx.lock` |
 | [Command line](docs/cli.md) | Every command, flag and environment variable |
 | [What BinX is good for](docs/use-cases.md) | Web services, real-time systems, science, tools, hardware |
@@ -87,6 +88,10 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 ## Status
 
 BinX is young: version **0.1.0-dev**. It runs on 64-bit ARM (Apple Silicon Macs, Linux on ARM servers and Raspberry Pi); Intel and AMD processors, HTTPS, files and databases are next on the [roadmap](docs/roadmap.md).
+
+## Contributing
+
+Every change comes with a test, and the whole existing suite must still pass; GitHub checks both on every pull request. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 

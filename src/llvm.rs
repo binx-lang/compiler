@@ -352,6 +352,12 @@ impl Scan<'_> {
                         .iter()
                         .all(|a| self.scalar(&a.value) && self.expr(&a.value))
             }
+            // `panic("a fixed message")`, and so `assert(cond, "message")`.
+            ExprKind::Call { args, .. }
+                if matches!(self.chk.callees[e.id], Some(Callee::Panic)) =>
+            {
+                matches!(args[0].value.kind, ExprKind::Str(_))
+            }
             ExprKind::Call { args, .. } => self.call(e, None, args, false),
             ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args, false),
             ExprKind::If { cond, then, els } => {
@@ -2374,6 +2380,16 @@ impl Fg<'_> {
                         V(t, Some(K::Float))
                     }
                 }
+            }
+            ExprKind::Call { args, .. }
+                if matches!(self.chk.callees[e.id], Some(Callee::Panic)) =>
+            {
+                let ExprKind::Str(msg) = &args[0].value.kind else {
+                    unreachable!("checked by Scan")
+                };
+                let t = self.trap(msg, e.span.start);
+                self.br(&t);
+                V(String::new(), None)
             }
             ExprKind::Call { args, .. } => self.call(e, None, args),
             ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args),

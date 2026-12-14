@@ -22,6 +22,7 @@ mod pkg;
 mod sha256;
 mod stdlib;
 mod target;
+mod testrun;
 mod textdiff;
 
 use std::collections::{HashMap, HashSet};
@@ -57,6 +58,9 @@ usage:
                                                               code, and apply it if you agree
   binx fmt [--check] <files or folders...>                    format .bx files (--check: only
                                                               show the changes, exit 1 if any)
+  binx test [files or folders...] [--filter text] [options]  run the tests: every `fn test_...()`
+                                                              in every *_test.bx file (default:
+                                                              this folder and below)
 
 packages (binx.json and binx.lock, in your project's folder):
   binx init [name]                                            start a project: create binx.json
@@ -66,7 +70,7 @@ packages (binx.json and binx.lock, in your project's folder):
   binx update [name]                                          newest versions with the same
                                                               major version
 
-options for build and run:
+options for build, run and test:
   --unchecked    leave out integer-overflow and list-bounds checks in your
                  code, for C speed. Overflow wraps around and a bad index
                  reads or writes outside the list (memory corruption), so
@@ -141,7 +145,12 @@ fn read_source(path: &Path, edits: &HashMap<PathBuf, String>) -> std::io::Result
 }
 
 fn compile(path: &Path, opts: Opts) -> Compiled {
-    let l = load(path, &HashMap::new());
+    compile_with(path, opts, &HashMap::new())
+}
+
+/// `compile`, with some files' text given in `edits` instead of read from disk.
+fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Compiled {
+    let l = load(path, edits);
     if !l.unused.is_empty() {
         report_unused(&l, path);
     }
@@ -213,6 +222,7 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         imports: HashMap::new(),
         import_spans: HashMap::new(),
         aliases: HashMap::new(),
+        twins: HashMap::new(),
     };
     // Packages from binx.json (src/pkg.rs), if the file is in a project.
     let project = pkg::project_for(path).unwrap_or_else(|e| fail(e));
@@ -348,6 +358,7 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         prog.import_spans.insert(name, spans);
         prog.types.extend(module.types);
         prog.funcs.extend(module.funcs);
+        prog.twins.extend(module.twins);
     }
 
     let mut checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
@@ -744,6 +755,7 @@ fn main() {
             }
         }
         "fmt" => fmt_cmd(&args[1..]),
+        "test" => testrun::test_cmd(&args[1..]),
         "init" | "add" | "remove" | "update" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {

@@ -53,7 +53,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 | `spawn` | Runs a function call as a new lightweight process. |
 | `extern` | Declares a function implemented in C. Allowed only in the standard library. |
 
-Not keywords, but special names: `some` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print` and `channel`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel` and `Json`.
+Not keywords, but special names: `some` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `panic`, `assert` and `assert_eq`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel` and `Json`.
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch`, and the symbols `$`, `;`, `!`, `&&` and `||`.
 
@@ -568,6 +568,9 @@ A parameter of type `Json` accepts any encodable value and receives its JSON tex
 |---|---|
 | `print(a, b, ...)` | Prints the values (`Int`, `Float`, `Decimal`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
 | `channel()` | Makes a new channel; its type comes from the variable: `let ch: Channel[Int] = channel()`. |
+| `panic("message")` | Stops the process with the message and the line it was called on: `panic: user 23 not found (at app.bx:12)`. It has no value, so it fits anywhere one is expected: `let user = find(23) ?? panic("user 23 not found")`. |
+| `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |
+| `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with the types `==` compares (`Int`, `Float`, `Decimal`, `Bool`, `String`). |
 
 Their names can't be reused for your own functions.
 

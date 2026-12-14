@@ -22,6 +22,8 @@ pub struct Program {
     /// `money`, `import util` is module `money$util` (src/pkg.rs). Per
     /// module: name as written -> module name.
     pub aliases: HashMap<String, HashMap<String, String>>,
+    /// Copied literal -> its original (see `Module::twins`).
+    pub twins: HashMap<usize, usize>,
 }
 
 /// One parsed file.
@@ -29,6 +31,9 @@ pub struct Module {
     pub imports: Vec<(String, Span)>,
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
+    /// (copy, original): literals the parser copied (for `assert_eq`'s message),
+    /// which must take the type their original gets (`100.00` as a Decimal).
+    pub twins: Vec<(usize, usize)>,
 }
 
 pub struct TypeDecl {

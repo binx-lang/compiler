@@ -1,0 +1,29 @@
+# Every push and pull request runs BinX's whole test suite on both systems
+# it supports. A pull request can be merged only when both pass
+# (see CONTRIBUTING.md).
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - run: cargo test --release
+
+  linux:
+    name: Linux (ARM64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo fmt --check
+      - run: sudo apt-get update && sudo apt-get install -y clang
+      - run: ulimit -n "$(ulimit -Hn)" && cargo test --release

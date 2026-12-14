@@ -1,0 +1,85 @@
+# Testing
+
+BinX has a test runner built in: `binx test`. There's nothing to install, no test classes and nothing to register. Write functions whose names start with `test_` in files ending in `_test.bx`, and run them.
+
+```
+# money.bx
+fn with_taxes(amount: Decimal) -> Decimal
+  (amount * 1.14975).round(2)     # Quebec: GST 5% + QST 9.975%
+end
+
+fn split(total: Decimal, people: Int) -> Decimal
+  (total / people.to_decimal()).round(2)
+end
+```
+
+```
+# money_test.bx
+import money
+
+fn test_taxes_are_rounded_to_the_cent()
+  assert_eq(money.with_taxes(10.00), 11.50)
+end
+
+fn test_poutine_for_three()
+  assert_eq(money.split(36.00, 3), 12.00)
+end
+
+fn test_taxes_never_make_a_bill_cheaper()
+  let bill = money.with_taxes(100.00)
+  assert(bill >= 100.00, "a bill of 100.00 came to {bill} with taxes")
+end
+```
+
+```
+$ binx test
+money_test.bx
+  ✓ taxes are rounded to the cent  4.2 ms
+  ✓ poutine for three  4.4 ms
+  ✓ taxes never make a bill cheaper  4.1 ms
+3 passed (612 ms)
+```
+
+## Writing tests
+
+- **Test files** end in `_test.bx`, usually next to the file they test (`money_test.bx` beside `money.bx`). They import what they test like any other file.
+- **Tests** are functions named `test_...` that take nothing and return nothing. The name is the label: `test_poutine_for_three` shows as "poutine for three".
+- **Other functions** in a test file are ordinary helpers you can call from tests.
+- **A test passes** if it finishes. It fails if an `assert` or `assert_eq` fails, if it panics for any other reason (a bad list index, an overflow, a division by zero), or if it runs longer than the time limit.
+- **Test files are never part of your program.** `binx build` only reads the files your program imports, so test code never ends up in the executable.
+- **A test file has no `fn main()`.** `binx test` adds one that runs the tests.
+
+## Checking results
+
+| | Fails with |
+|---|---|
+| `assert(condition)` | `assertion failed (at money_test.bx:12)` |
+| `assert(condition, "message")` | Your message. It can use `{...}` like any string: `"a bill of 100.00 came to {bill}"` |
+| `assert_eq(actual, expected)` | `assert_eq failed: got 114.98, expected 100.00 (at money_test.bx:4)` |
+| `panic("message")` | Your message. Use it in your own code too, for situations that should never happen. |
+
+`assert_eq` compares with `==`, so it works with `Int`, `Float`, `Decimal`, `Bool` and `String` values, and it evaluates each side once. Write the value you got first and the value you expected second, so the message reads the right way round.
+
+`assert`, `assert_eq` and `panic` aren't only for tests. They work in any BinX program, and a failure stops only the process it happens in, like any other panic. An `assert` with a plain message inside a fast number-crunching function costs one comparison: the function keeps its full speed.
+
+## Running tests
+
+```sh
+binx test                      # every *_test.bx in this folder and below
+binx test money_test.bx        # one file
+binx test src/billing          # one folder
+binx test --filter taxes       # tests (or files) whose name contains "taxes"
+binx test --timeout 30         # allow 30 s per test instead of 10
+binx test --unchecked          # run the tests the way --unchecked builds run
+```
+
+The output lists each file, then each test with a ✓ or ✗ and how long it took. A failed test shows what it printed and the error, with the line it happened on. The exit status is 0 when every test passes and 1 otherwise, so `binx test` works as a CI step as it is.
+
+## How it works
+
+- **Each test runs as its own program, in its own process.** A test that crashes, panics or never ends fails on its own; it can't stop or slow down the others, or leave anything behind for the next test.
+- **Tests run in parallel**, one per CPU core, so the whole suite takes about as long as the slowest few tests.
+- **Each test file is compiled once,** with a `fn main()` added at its end that runs the test it's asked for. Line numbers in messages are the ones in your file.
+- **Time limit:** a test still running after 10 seconds is stopped and reported as failed. Change it with `--timeout`.
+
+Folders named `target` and `node_modules`, and hidden folders, are skipped when looking for test files.
