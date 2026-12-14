@@ -61,6 +61,8 @@ usage:
   binx test [files or folders...] [--filter text] [options]  run the tests: every `fn test_...()`
                                                               in every *_test.bx file (default:
                                                               this folder and below)
+      --coverage / --min <percent>                            show which lines of your code the
+                                                              tests ran / fail below a minimum
 
 packages (binx.json and binx.lock, in your project's folder):
   binx init [name]                                            start a project: create binx.json
@@ -104,6 +106,8 @@ fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
 struct Opts {
     unchecked: bool,
     no_preempt: bool,
+    /// `binx test --coverage`: count which statements of your code run.
+    coverage: bool,
 }
 
 impl Opts {
@@ -123,6 +127,8 @@ impl Opts {
 struct Compiled {
     asm: String,
     ir: Option<String>,
+    /// With `coverage`: the file and line of each counted statement.
+    cov_lines: Vec<(String, usize)>,
 }
 
 /// A program loaded and type-checked, with what it declares but never uses.
@@ -160,12 +166,16 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
     // BINX_LLVM=0 keeps everything on BinX's own back end (for comparing).
     // So does a Linux system without clang (gcc can't read LLVM IR).
-    let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0") && ir_compiler().is_some();
+    // Coverage counts statements in BinX's own back end, so it takes them all.
+    let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0")
+        && ir_compiler().is_some()
+        && !opts.coverage;
     let compute = if use_llvm {
         llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names)
     } else {
         HashSet::new()
     };
+    let mut cov = Vec::new();
     let asm = codegen::generate(
         &prog,
         &checked,
@@ -174,7 +184,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         &std_names,
         &compute,
         opts.no_preempt,
+        opts.coverage.then_some(&mut cov),
     );
+    let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
     let ir = (!compute.is_empty()).then(|| {
         let o = llvm::Options {
             unchecked: opts.unchecked,
@@ -183,7 +195,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         };
         llvm::generate(&prog, &checked, &sm, &compute, &o)
     });
-    Compiled { asm, ir }
+    Compiled { asm, ir, cov_lines }
 }
 
 /// Prints the unused-code errors and exits: as in Go, a program with unused

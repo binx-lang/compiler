@@ -1148,6 +1148,7 @@ int main(void) {
     // Line-buffered: each printed line appears at once, even in a log file
     // of a long-running server.
     setvbuf(stdout, NULL, _IOLBF, 1 << 16);
+    bx_cov_init();
 
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     const char *env = getenv("BINX_WORKERS");

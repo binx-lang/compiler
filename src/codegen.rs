@@ -64,8 +64,12 @@ pub fn generate(
     std_modules: &[&str],
     compute: &HashSet<String>,
     no_preempt: bool,
+    coverage: Option<&mut Vec<usize>>,
 ) -> String {
+    let want_cov = coverage.is_some();
     let mut g = Gen {
+        cov: want_cov.then(Vec::new),
+        cov_here: false,
         chk,
         no_preempt,
         compute: compute.clone(),
@@ -188,6 +192,18 @@ pub fn generate(
         ".p2align 3\n.globl _bx_opt_no_preempt\n_bx_opt_no_preempt:\n    .quad {}",
         no_preempt as u8
     );
+    // `binx test --coverage`: one byte per counted statement, written out by
+    // the runtime at exit (runtime/runtime.c, bx_cov_init).
+    let cov = g.cov.take().unwrap_or_default();
+    let _ = writeln!(
+        data,
+        ".p2align 3\n.globl _bx_cov_len\n_bx_cov_len:\n    .quad {}\n.section __DATA,__data\n.globl _bx_cov\n_bx_cov:\n    .space {}",
+        cov.len(),
+        cov.len().max(1)
+    );
+    if let Some(out) = coverage {
+        *out = cov;
+    }
     text + "\n" + &data
 }
 
@@ -208,6 +224,12 @@ fn escape(s: &str) -> String {
 }
 
 struct Gen<'a> {
+    /// `binx test --coverage`: where each counted statement starts (source
+    /// offsets); statement k sets byte k of `_bx_cov` when it runs.
+    cov: Option<Vec<usize>>,
+    /// The function being generated is your code (not the standard library),
+    /// so its statements are counted.
+    cov_here: bool,
     chk: &'a Checked,
     sm: &'a SourceMap,
     strings: Vec<String>,
@@ -1097,6 +1119,7 @@ impl<'a> Gen<'a> {
 
     fn func(&mut self, f: &Func) -> String {
         self.checks = !self.unchecked || self.std_modules.iter().any(|m| *m == f.module);
+        self.cov_here = self.cov.is_some() && !self.std_modules.iter().any(|m| *m == f.module);
         self.body.clear();
         self.scopes = vec![HashMap::new()];
         self.slots.clear();
@@ -1443,6 +1466,24 @@ impl<'a> Gen<'a> {
     // ------------------------------------------------------------ statements
 
     fn stmt(&mut self, s: &Stmt, keep: bool) {
+        if self.cov_here {
+            let cov = self.cov.as_mut().expect("cov_here");
+            let k = cov.len();
+            cov.push(s.span.start);
+            // x16/x17 hold nothing between statements.
+            // Only x16/x17 (free between statements), and nothing that
+            // changes the condition flags.
+            self.emit("adrp x16, _bx_cov@PAGE");
+            self.emit("add x16, x16, _bx_cov@PAGEOFF");
+            if k < 4096 {
+                self.emit(format!("add x16, x16, #{k}"));
+            } else {
+                self.load_imm("x17", k as i64);
+                self.emit("add x16, x16, x17");
+            }
+            self.emit("mov w17, #1");
+            self.emit("strb w17, [x16]");
+        }
         match &s.kind {
             StmtKind::Let { name, value, .. } => {
                 self.expr(value, true);

@@ -7,7 +7,7 @@
 //! program, several at a time, with a time limit: a test that crashes, panics
 //! or never ends fails on its own and can't affect the others.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,6 +41,7 @@ pub fn test_cmd(args: &[String]) {
     let mut opts = Opts::default();
     let mut filter: Option<String> = None;
     let mut timeout = Duration::from_secs(10);
+    let mut min_cov: Option<f64> = None;
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -60,6 +61,18 @@ pub fn test_cmd(args: &[String]) {
                     fail(format!("--timeout {s}: expected a whole number of seconds"))
                 });
                 timeout = Duration::from_secs(secs.max(1));
+            }
+            "--coverage" => opts.coverage = true,
+            "--min" => {
+                let s = it
+                    .next()
+                    .unwrap_or_else(|| fail("--min needs a percentage, like --min 80"));
+                let v: f64 = s
+                    .trim_end_matches('%')
+                    .parse()
+                    .unwrap_or_else(|_| fail(format!("--min {s}: expected a percentage")));
+                min_cov = Some(v);
+                opts.coverage = true;
             }
             _ if opts.take(a) => {}
             _ if a.starts_with('-') => fail(format!("unknown option {a}; see `binx` for usage")),
@@ -93,6 +106,8 @@ pub fn test_cmd(args: &[String]) {
     let dir = temp_dir();
     let mut cases = Vec::new();
     let mut exes = Vec::new();
+    // Per test program: the file and line of each counted statement.
+    let mut cov_maps: Vec<Vec<(String, usize)>> = Vec::new();
     for (fi, file) in files.iter().enumerate() {
         let names = test_names(file);
         let exe = dir.join(format!("test{fi}"));
@@ -103,6 +118,9 @@ pub fn test_cmd(args: &[String]) {
             edits.insert(file.clone(), with_main(&src, &names));
             let prog = compile_with(file, opts, &edits);
             link(&prog, &exe);
+            cov_maps.push(prog.cov_lines.clone());
+        } else {
+            cov_maps.push(Vec::new());
         }
         for (index, name) in names.into_iter().enumerate() {
             let shown = shown(file);
@@ -146,10 +164,29 @@ pub fn test_cmd(args: &[String]) {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(c) = cases.get(i) else { break };
-                let ran = run_one(&exes[c.file], c.index, timeout);
+                let cov_file = opts.coverage.then(|| dir.join(format!("cov{i}")));
+                let ran = run_one(&exes[c.file], c.index, timeout, cov_file.as_deref());
                 *results[i].lock().unwrap() = Some(ran);
             });
         }
+    });
+    // Coverage: which counted statements ran in any test.
+    let coverage = opts.coverage.then(|| {
+        let mut lines: BTreeMap<String, (BTreeSet<usize>, BTreeSet<usize>)> = BTreeMap::new();
+        for (i, c) in cases.iter().enumerate() {
+            let hits = fs::read(dir.join(format!("cov{i}"))).unwrap_or_default();
+            for (k, (path, line)) in cov_maps[c.file].iter().enumerate() {
+                if !counts(path) {
+                    continue;
+                }
+                let e = lines.entry(shown(Path::new(path))).or_default();
+                e.0.insert(*line);
+                if hits.get(k).is_some_and(|&b| b != 0) {
+                    e.1.insert(*line);
+                }
+            }
+        }
+        lines
     });
     let _ = fs::remove_dir_all(&dir);
 
@@ -189,14 +226,91 @@ pub fn test_cmd(args: &[String]) {
         }
     }
     let total = started.elapsed().as_secs_f64() * 1000.0;
+    let mut below_min = false;
+    if let Some(cov) = &coverage {
+        println!();
+        if cov.is_empty() {
+            println!("Coverage: no code outside the test files ran");
+        } else {
+            println!("Coverage");
+            let width = cov.keys().map(|k| k.len()).max().unwrap_or(0);
+            let (mut all, mut hit) = (0, 0);
+            for (file, (lines, ran)) in cov {
+                all += lines.len();
+                hit += ran.len();
+                let pct = 100.0 * ran.len() as f64 / lines.len().max(1) as f64;
+                let missed: Vec<usize> = lines.difference(ran).copied().collect();
+                let col = if pct >= 100.0 {
+                    green
+                } else if pct >= 80.0 {
+                    ""
+                } else {
+                    red
+                };
+                let gaps = ranges(&missed);
+                println!(
+                    "  {file:<width$}  {col}{pct:>5.1}%{reset}{}",
+                    if gaps.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  {dim}not run: {gaps}{reset}")
+                    }
+                );
+            }
+            let pct = 100.0 * hit as f64 / all.max(1) as f64;
+            println!("  {:<width$}  {pct:>5.1}%", "Total");
+            if let Some(min) = min_cov {
+                if pct + 1e-9 < min {
+                    below_min = true;
+                    println!("{red}Coverage {pct:.1}% is below the minimum of {min}%{reset}");
+                }
+            }
+        }
+        println!();
+    }
     if cases.is_empty() {
         println!("no tests matched");
     } else if failed == 0 {
         println!("{green}{passed} passed{reset} {dim}({total:.0} ms){reset}");
+        if below_min {
+            std::process::exit(1);
+        }
     } else {
         println!("{passed} passed, {red}{failed} failed{reset} {dim}({total:.0} ms){reset}");
         std::process::exit(1);
     }
+}
+
+/// Counted for coverage: your own code, not the tests, the standard library
+/// or packages downloaded into the cache (anything outside this folder).
+fn counts(path: &str) -> bool {
+    if path.starts_with("<std>") || path.ends_with("_test.bx") {
+        return false;
+    }
+    let p = Path::new(path);
+    if p.is_relative() {
+        return true;
+    }
+    std::env::current_dir().is_ok_and(|d| p.starts_with(d))
+}
+
+/// `3, 7..9, 12`: line numbers as ranges.
+fn ranges(lines: &[usize]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let mut j = i;
+        while j + 1 < lines.len() && lines[j + 1] == lines[j] + 1 {
+            j += 1;
+        }
+        out.push(if i == j {
+            lines[i].to_string()
+        } else {
+            format!("{}..{}", lines[i], lines[j])
+        });
+        i = j + 1;
+    }
+    out.join(", ")
 }
 
 /// A path as the user would write it: `money_test.bx`, not `./money_test.bx`.
@@ -277,9 +391,13 @@ fn with_main(src: &str, names: &[String]) -> String {
 }
 
 /// Runs test `index` of a compiled test file, with a time limit.
-fn run_one(exe: &Path, index: usize, timeout: Duration) -> Ran {
+fn run_one(exe: &Path, index: usize, timeout: Duration, cov_file: Option<&Path>) -> Ran {
     let start = Instant::now();
-    let child = Command::new(exe)
+    let mut cmd = Command::new(exe);
+    if let Some(f) = cov_file {
+        cmd.env("BINX_COVERAGE", f);
+    }
+    let child = cmd
         .env("BINX_TEST", index.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **`binx test --coverage`**, as in PestPHP: which lines of your code the tests ran, file by file, with the lines that never ran; `--min 80` fails the run below 80%. See [Testing](docs/testing.md#coverage).
 - **`binx test`**: a built-in test runner. Tests are functions named `test_...` in files ending in `_test.bx`. Each runs as its own program, in parallel, with a time limit, so a crash or an endless loop fails only its own test. `--filter` picks tests by name. See [Testing](docs/testing.md).
 - **Contributing rules and CI**: every change comes with a test and must keep the whole suite passing; GitHub runs it on macOS and Linux for every pull request ([CONTRIBUTING.md](CONTRIBUTING.md)).
 - **One main repository**: the compiler, standard library and documentation now live together in `binx`, with a new README.

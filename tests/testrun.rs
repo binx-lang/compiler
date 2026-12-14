@@ -113,6 +113,34 @@ end
         "{t}"
     );
 
+    // --coverage: which lines of your code the tests ran; --min fails below it.
+    fs::write(
+        root.join("more/shapes.bx"),
+        "fn area(w: Int, h: Int) -> Int\n  if w < 0 or h < 0\n    panic(\"negative\")\n  end\n  w * h\nend\n\nfn kind(w: Int, h: Int) -> String\n  if w == h\n    \"square\"\n  else\n    \"rectangle\"\n  end\nend\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("more/shapes_test.bx"),
+        "import shapes\n\nfn test_area()\n  assert_eq(shapes.area(3, 4), 12)\nend\n\nfn test_square()\n  assert_eq(shapes.kind(2, 2), \"square\")\nend\n",
+    )
+    .unwrap();
+    let o = binx(&root.join("more"), &["test", "--coverage"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("shapes.bx   66.7%  not run: 3, 12"), "{t}");
+    assert!(
+        !t.contains("strings_test.bx  "),
+        "test files aren't counted: {t}"
+    );
+    let o = binx(&root.join("more"), &["test", "--min", "90"]);
+    let t = text(&o);
+    assert!(
+        !o.status.success() && t.contains("below the minimum of 90%"),
+        "{t}"
+    );
+    let o = binx(&root.join("more"), &["test", "--min", "60"]);
+    assert!(o.status.success(), "{}", text(&o));
+
     // A test file can't have its own main, and tests take nothing.
     fs::write(
         root.join("more/bad_test.bx"),

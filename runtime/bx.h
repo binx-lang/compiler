@@ -140,6 +140,7 @@ void bx_chan_free(void *o);
 // program with status 101, as does bx_fatal (for failures of the system
 // itself, such as running out of memory).
 void bx_panic_msg(const char *msg);
+void bx_cov_init(void);
 _Noreturn void bx_fatal(const char *msg);
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where);
 BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1

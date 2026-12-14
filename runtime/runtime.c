@@ -738,6 +738,25 @@ void bx_panic(const BxStr *msg, const BxStr *where) { bx_crash(msg->data, (size_
 
 void bx_panic_msg(const char *msg) { bx_crash(msg, strlen(msg), NULL); }
 
+/* `binx test --coverage`: byte k is set when counted statement k runs
+   (src/codegen.rs). With BINX_COVERAGE set, the bytes are written to that
+   file when the program exits, however it exits. */
+extern unsigned char bx_cov[];
+extern const int64_t bx_cov_len;
+static const char *cov_path;
+
+static void cov_dump(void) {
+    FILE *f = fopen(cov_path, "wb");
+    if (!f) return;
+    fwrite(bx_cov, 1, (size_t)bx_cov_len, f);
+    fclose(f);
+}
+
+void bx_cov_init(void) {
+    cov_path = getenv("BINX_COVERAGE");
+    if (cov_path && *cov_path && bx_cov_len > 0) atexit(cov_dump);
+}
+
 /* `binx test`: which test function this run is for (BINX_TEST), or -1. */
 int64_t bx_test_selected(void) {
     const char *e = getenv("BINX_TEST");

@@ -26,6 +26,7 @@ pub fn elf_asm(src: &str) -> String {
             ".section __TEXT,__text,regular,pure_instructions" => ".text",
             ".section __TEXT,__const" => ".section .rodata",
             ".section __DATA,__const" => ".section .data.rel.ro,\"aw\"",
+            ".section __DATA,__data" => ".data",
             _ => line,
         };
         out.push_str(&rewrite_line(line));

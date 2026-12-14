@@ -142,6 +142,8 @@ binx test money_test.bx src    # these files and folders
 binx test --filter taxes       # only tests or files whose name contains "taxes"
 binx test --timeout 30         # stop a test after 30 s instead of 10
 binx test --unchecked          # also --no-preempt: build the tests as those builds do
+binx test --coverage           # report which lines of your code ran, file by file
+binx test --min 80             # fail when coverage is below 80%
 ```
 
 Each test runs as its own program, in parallel with the others. A failed test shows what it printed and the error with its line. The exit status is 0 if every test passed and 1 otherwise.

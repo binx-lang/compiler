@@ -31,6 +31,8 @@ What's done, what's being worked on, and what's planned. Struck-through items wi
     - A command-line flag wins over `binx.json`, and the summary says so. `--strict` turns every check back on, ignoring every `@unchecked` (for tests and security audits).
     - An `@unchecked` inside an installed package is ignored unless your `binx.json` allows that package by name.
 33. **Say when `main` ends with processes still running**: today they stop silently, so a program that spawns 100 processes and returns can print nothing (in the playground, always nothing). `binx run` and the playground will print a notice ("main returned while 100 processes were still running; see Waiting for processes"); compiled programs stay quiet.
+34. **Curly braces instead of `end`** (in progress): `fn main() {` ... `}`, `if x > 3 {` ... `} else {` ... `}`, as in PHP, C, Rust and Go, so their developers feel at home. No semicolons; parentheses around conditions optional (`if (x > 3) {` also works). Every example, the standard library, the docs, the formatter, the playground and the syntax highlighting move together.
+35. **Regular expressions**: a `regex` standard-library module: `regex.matches`, `find`, `find_all`, `replace`, `split` and named captures. Linear-time matching (the RE2 approach, as in Go and Rust), so a hostile pattern or input can't freeze a server, which PHP's PCRE can't promise. A pattern written as a literal is checked when the program compiles, so a typo in it is a compile error, not a crash in production.
 
 
 ## Production readiness

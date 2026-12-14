@@ -71,9 +71,31 @@ binx test src/billing          # one folder
 binx test --filter taxes       # tests (or files) whose name contains "taxes"
 binx test --timeout 30         # allow 30 s per test instead of 10
 binx test --unchecked          # run the tests the way --unchecked builds run
+binx test --coverage           # also show which lines of your code the tests ran
+binx test --min 80             # fail if the tests run less than 80% of your code
 ```
 
 The output lists each file, then each test with a ✓ or ✗ and how long it took. A failed test shows what it printed and the error, with the line it happened on. The exit status is 0 when every test passes and 1 otherwise, so `binx test` works as a CI step as it is.
+
+## Coverage
+
+`--coverage` shows how much of your code the tests ran, file by file, with the lines that never ran:
+
+```
+$ binx test --coverage
+shapes_test.bx
+  ✓ area  4.6 ms
+  ✓ square  4.5 ms
+
+Coverage
+  money.bx    100.0%
+  shapes.bx    66.7%  not run: 3, 12
+  Total        75.0%
+```
+
+- **What counts:** every statement of your own code, by line. Test files, the standard library and downloaded packages don't count.
+- **`--min 80`** fails the run (exit status 1) when the total is below 80%, even if every test passed. Put it in CI to keep coverage from slipping. It turns `--coverage` on by itself.
+- **Speed:** a coverage build marks each statement as it runs and takes every function through BinX's own back end, so tests run a little slower than usual. Normal builds don't change at all.
 
 ## How it works
 

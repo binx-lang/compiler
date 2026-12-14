@@ -126,6 +126,13 @@ impl SourceMap {
     }
 
     /// `file.bx:line` for runtime error messages.
+    /// The full path of the file holding `offset`, and the line (from 1).
+    pub fn file_line(&self, offset: usize) -> (String, usize) {
+        let f = self.file_at(offset);
+        let (line, _) = line_col(&f.text, offset - f.base);
+        (f.path.clone(), line)
+    }
+
     pub fn location(&self, offset: usize) -> String {
         let f = self.file_at(offset);
         let (line, _) = line_col(&f.text, offset - f.base);
