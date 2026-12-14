@@ -184,6 +184,21 @@ BinX is now ahead of all five on every concurrency measure: the fastest web serv
 13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
 14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data, `Map`, and file and process access in the standard library first.
 
+**Production readiness: the path to running systems at Erlang's scale** (as at WhatsApp or Discord):
+
+15. **Linux** (epoll instead of kqueue, x86-64 and arm64) and **TLS/HTTPS**. Most servers run Linux, so this comes first.
+16. **Supervisors, links and monitors**, as in Erlang/OTP: a process can watch another and learn when it dies, and supervisors restart crashed processes automatically, in trees with restart strategies ("let it crash, and heal"). Builds on the crash isolation that already exists.
+17. **Distribution**: processes on different machines send each other messages as if they were local, with node discovery and failure detection.
+18. **Hot code reloading**: deploy new code to a running server without dropping its connections.
+19. **Observability**: inspect a live system: process counts, mailboxes, memory per process, tracing of messages and calls, metrics export.
+
+**Science and data work** (for example DNA sequencing and analysis):
+
+20. **Numbers for science**: `Float` (64-bit floating point, with math functions) and an exact `Decimal` for money.
+21. **Files and streams**: read and write files, including multi-gigabyte ones, line by line or in chunks, plus gzip (sequencing data ships as `.fastq.gz`).
+22. **Compact data**: a `Bytes` type and `List[Byte]`, so data like DNA bases (A, C, G, T) is stored one byte or less per item; `Map` (dictionaries) for counting and lookups.
+23. **Data parallelism**: split one big computation across all CPU cores in one line (a parallel `map`/`for` built on processes), and SIMD vector instructions for loops over numbers.
+
 ### Concurrency design
 
 ```

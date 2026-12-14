@@ -20,6 +20,25 @@ BinX combines three things that rarely come together: code as simple to read as 
 
 **Teaching and readable codebases.** Little syntax, no null, no hidden type juggling, unused code refused, and one formatter for everyone. Code reads the same regardless of who wrote it.
 
+## Science, for example DNA sequencing
+
+Much of bioinformatics is a good match for BinX's design, once the pieces on the roadmap are in:
+
+- **DNA is integers.** A base (A, C, G, T) fits in 2 bits, and the core work (counting k-mers, hashing, building indexes, and aligning reads with dynamic programming such as Smith-Waterman) is integer arithmetic in tight loops over large arrays. That is exactly what BinX's LLVM-compiled compute functions run at C speed, with overflow and bounds checks on unless you turn them off.
+- **Lots of independent work.** A sequencing run produces millions of reads that can be processed separately. With processes, spreading them across every core is natural, and one malformed record crashes only its own process instead of a run that's been going for hours.
+- **Safety matters in science.** A silent overflow or out-of-bounds read in C code gives wrong results that look right. BinX stops with an error and the line number instead.
+- **Readable by scientists.** Researchers usually write Python and call fast libraries written in C, C++ or Rust by specialists. BinX aims to be simple enough to write the fast part yourself.
+
+What's missing today (all on the roadmap): floating-point numbers for statistics and probabilities, reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, `Map` for counting, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
+
+## Other areas
+
+- **Finance and trading:** low, predictable latency (no garbage-collector pauses) and safety. Needs `Decimal` first.
+- **Ad tech and real-time bidding:** huge request rates with tight deadlines and small servers.
+- **Game servers:** one process per player or per match, with crash isolation.
+- **IoT gateways and telecom:** many slow connections, low memory, long uptime (Erlang was created for telephone switches). Needs Linux on ARM.
+- **Log and event processing, search indexing:** fast text handling across all cores.
+
 ## A good fit for a PHP team
 
 A PHP developer can read BinX on day one: `fn`, `if` ... `end`, `"Hello {name}"`, `'single-quoted'` strings. What changes is what happens underneath. Instead of one PHP-FPM worker per request with a framework booting each time, one small BinX process serves everything from memory, keeps state between requests when you want it to, and uses a fraction of the RAM. A common first step is to move one hot endpoint or a background job to BinX and leave the rest in PHP.
