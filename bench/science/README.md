@@ -10,17 +10,22 @@ bench/science/run.sh        # 5 rounds, natively; needs cc, rustc, go and python
 
 ## Results
 
-MacBook (Apple Silicon), native builds, median of 3 rounds, other services paused:
+MacBook (Apple Silicon), native builds, median of 5 rounds, other services paused:
 
 | | Time | Memory |
 |---|---|---|
+| **BinX** (all checks on) | **0.26 s** | 2 MB |
 | Rust (`rustc -O`) | 0.26 s | 2 MB |
-| C (`cc -O2`) | 0.36 s | 2 MB |
-| **BinX `--unchecked`** | **0.36 s** | 2 MB |
-| **BinX** (all checks on) | **0.41 s** | 2 MB |
-| Go | 0.93 s | 5 MB |
+| BinX `--unchecked` | 0.35 s | 2 MB |
+| C (`cc -O2`) | 0.35 s | 2 MB |
+| Go | 0.90 s | 5 MB |
 | Python (plain) | 48.7 s | 1 MB |
 
-BinX ties C, is about 2.3× faster than Go and about 120× faster than plain Python. Rust is still ahead on this loop.
+BinX with its safety checks on ties Rust, beats C by about 25%, Go by 3.5× and plain Python by about 190×.
 
-What made the difference: `count(200_000_000, 8)` is always called with `k = 8`, so BinX's LLVM back end now uses the constant inside the function (constant-parameter propagation). `% size` becomes a bit mask instead of a division, as it does in C and Rust once they inline the function. Before this, BinX took 0.84 s here.
+How BinX got here (it took 0.84 s at first):
+
+1. **Constant parameters.** `count(200_000_000, 8)` is always called with `k = 8`, so the LLVM back end builds `count` with 8 in it, as C and Rust do once they inline it.
+2. **Range analysis.** The compiler works out the most bits each whole-number variable can need. Here `x` stays under 2³¹ and `code` is never negative, so `% size` can be an unsigned remainder, which LLVM turns into a bit mask. Rust's newer LLVM (23) works this out alone; the Apple clang 17 that BinX and C use doesn't, which is why C stays at 0.35 s.
+
+Why the checked build beats `--unchecked`: with checks on, an overflow stops the program, so a value that starts non-negative and is only added to or multiplied stays non-negative: the compiler can rely on that. With `--unchecked`, overflow wraps around and could make `size` negative, so the compiler can't prove it here. The safety checks give the optimizer facts it can use.

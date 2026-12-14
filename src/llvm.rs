@@ -534,6 +534,159 @@ fn constant_params(prog: &Program, chk: &Checked) -> HashMap<(String, usize), i6
         .collect()
 }
 
+/// Range analysis for `/` and `%`: for each variable of a function, the
+/// most bits its whole-number value can need. 0 to 63 means it is never
+/// negative (63: never negative, size unknown); 64 means it may be negative.
+/// It is the union over everything assigned to the variable, so it holds
+/// everywhere in the function. When both sides of `/` or `%` are never
+/// negative, the division can be unsigned, and LLVM turns `% 65536` into a
+/// mask: the fact newer LLVMs (Rust's) work out alone, which Apple's
+/// doesn't. With checks on, overflow stops the program, so adding or
+/// multiplying values that are never negative keeps them so; with
+/// `--unchecked` the bit counts must prove that nothing can wrap.
+fn value_bits(f: &Func, consts: &HashMap<(String, usize), i64>, checked: bool) -> HashMap<String, u32> {
+    enum Src {
+        Expr(Expr),
+        Range(Expr, Expr),
+        Bits(u32),
+    }
+    type Out = std::cell::RefCell<Vec<(String, Src)>>;
+    fn walk_e(e: &Expr, out: &Out) {
+        if let ExprKind::Match { arms, .. } = &e.kind {
+            for a in arms {
+                if let Pattern::Some(n) = &a.pat {
+                    out.borrow_mut().push((n.clone(), Src::Bits(64)));
+                }
+            }
+        }
+        crate::codegen::each_child(e, &mut |x| walk_e(x, out), &mut |b| collect(b, out));
+    }
+    fn collect(b: &Block, out: &Out) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Let { name, value, .. } => out.borrow_mut().push((name.clone(), Src::Expr(value.clone()))),
+                StmtKind::Assign { target, value } => {
+                    if let ExprKind::Var(n) = &target.kind {
+                        out.borrow_mut().push((n.clone(), Src::Expr(value.clone())));
+                    }
+                }
+                StmtKind::For { var, iter, body, .. } => {
+                    let src = match iter {
+                        ForIter::Range(a, z) => Src::Range(a.clone(), z.clone()),
+                        ForIter::List(_) => Src::Bits(64),
+                    };
+                    out.borrow_mut().push((var.clone(), src));
+                    collect(body, out);
+                }
+                StmtKind::While { body, .. } => collect(body, out),
+                _ => {}
+            }
+        }
+        // The expressions of these statements (blocks inside them included).
+        let mut exprs: Vec<&Expr> = Vec::new();
+        for s in b {
+            match &s.kind {
+                StmtKind::Let { value, .. } => exprs.push(value),
+                StmtKind::Assign { target, value } => {
+                    exprs.push(target);
+                    exprs.push(value);
+                }
+                StmtKind::While { cond, .. } => exprs.push(cond),
+                StmtKind::For { iter, .. } => match iter {
+                    ForIter::Range(a, z) => {
+                        exprs.push(a);
+                        exprs.push(z);
+                    }
+                    ForIter::List(x) => exprs.push(x),
+                },
+                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => exprs.push(e),
+                _ => {}
+            }
+        }
+        for e in exprs {
+            walk_e(e, out);
+        }
+    }
+    let out: Out = std::cell::RefCell::new(Vec::new());
+    let sym = func_sym(f);
+    for (i, p) in f.params.iter().enumerate() {
+        let bits = match consts.get(&(sym.clone(), i)) {
+            Some(&c) if c >= 0 => 64 - c.leading_zeros(),
+            _ => 64,
+        };
+        out.borrow_mut().push((p.name.clone(), Src::Bits(bits)));
+    }
+    collect(&f.body, &out);
+    let srcs = out.into_inner();
+    let mut env: HashMap<String, u32> = srcs.iter().map(|(n, _)| (n.clone(), 0)).collect();
+    // Bits only grow and stop at 64, so this ends.
+    loop {
+        let mut changed = false;
+        for (n, s) in &srcs {
+            let b = match s {
+                Src::Bits(b) => *b,
+                Src::Expr(e) => expr_bits(e, &env, checked),
+                Src::Range(a, z) => {
+                    let ba = expr_bits(a, &env, checked);
+                    if ba < 64 {
+                        ba.max(expr_bits(z, &env, checked).min(63))
+                    } else {
+                        64
+                    }
+                }
+            };
+            let cur = env.get_mut(n).unwrap();
+            if b > *cur {
+                *cur = b;
+                changed = true;
+            }
+        }
+        if !changed {
+            return env;
+        }
+    }
+}
+
+/// The bits an expression's value can need (see `value_bits`).
+fn expr_bits(e: &Expr, env: &HashMap<String, u32>, checked: bool) -> u32 {
+    let fit = |b: u32| if b <= 63 { b } else if checked { 63 } else { 64 };
+    match &e.kind {
+        ExprKind::Int(v) => {
+            if *v < 0 {
+                64
+            } else {
+                64 - v.leading_zeros()
+            }
+        }
+        ExprKind::Var(n) => env.get(n).copied().unwrap_or(64),
+        ExprKind::Binary(op, l, r) => {
+            let (a, b) = (expr_bits(l, env, checked), expr_bits(r, env, checked));
+            if a >= 64 {
+                return 64;
+            }
+            // A remainder takes the dividend's sign and is smaller than both
+            // sides: below c for a literal c, so `% 2147483648` fits 31 bits.
+            if *op == BinOp::Rem {
+                return match r.kind {
+                    ExprKind::Int(c) if c > 0 => a.min(64 - (c - 1).leading_zeros()),
+                    _ if b < 64 => a.min(b),
+                    _ => a,
+                };
+            }
+            if b >= 64 {
+                return 64;
+            }
+            match op {
+                BinOp::Add => fit(a.max(b) + 1),
+                BinOp::Mul => fit(a + b),
+                BinOp::Div => a,
+                _ => 64,
+            }
+        }
+        _ => 64,
+    }
+}
+
 pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<String>, opt: &Options) -> String {
     let rec = recursive(prog, chk, set);
     let consts = constant_params(prog, chk);
@@ -566,6 +719,7 @@ pub fn generate(prog: &Program, chk: &Checked, sm: &SourceMap, set: &HashSet<Str
             shadows: HashMap::new(),
             loaded: HashMap::new(),
             consts: &consts,
+            bits: HashMap::new(),
         };
         funcs.push_str(&g.func(f, rec.contains(&func_sym(f))));
     }
@@ -651,6 +805,8 @@ struct Fg<'a> {
     chk: &'a Checked,
     /// Parameters with the same literal at every call (see `constant_params`).
     consts: &'a HashMap<(String, usize), i64>,
+    /// The current function's variables: bits their values can need (see `value_bits`).
+    bits: HashMap<String, u32>,
     sm: &'a SourceMap,
     sigs: &'a HashMap<String, Option<K>>,
     globals: &'a mut Globals,
@@ -803,6 +959,7 @@ impl Fg<'_> {
     fn func(&mut self, f: &Func, recursive: bool) -> String {
         let (params, ret) = signature(f).expect("compute function");
         self.ret = ret;
+        self.bits = value_bits(f, self.consts, self.checks);
         self.scopes.push(HashMap::new());
         let sig: Vec<String> = params.iter().enumerate().map(|(i, k)| format!("{} %p{i}", k.abi())).collect();
         if recursive {
@@ -1358,6 +1515,11 @@ impl Fg<'_> {
             BinOp::Add => int(self.arith("add", "sadd", &a, &b, at)),
             BinOp::Sub => int(self.arith("sub", "ssub", &a, &b, at)),
             BinOp::Mul => int(self.arith("mul", "smul", &a, &b, at)),
+            BinOp::Div | BinOp::Rem
+                if expr_bits(l, &self.bits, self.checks) < 64 && expr_bits(r, &self.bits, self.checks) < 64 =>
+            {
+                int(self.divide_unsigned(op, &a, &b, at))
+            }
             BinOp::Div | BinOp::Rem => int(self.divide(op, &a, &b, at)),
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let cc = match op {
@@ -1375,6 +1537,19 @@ impl Fg<'_> {
             }
             BinOp::And | BinOp::Or => unreachable!(),
         }
+    }
+
+    /// Division and remainder of two values known never to be negative
+    /// (see `value_bits`): unsigned, which LLVM turns into shifts and masks
+    /// for powers of two. Only a zero divisor needs checking.
+    fn divide_unsigned(&mut self, op: BinOp, a: &str, b: &str, at: usize) -> String {
+        let z = self.tmp();
+        self.ins(format!("{z} = icmp eq i64 {b}, 0"));
+        self.check(&z, "division by zero", at);
+        let q = self.tmp();
+        let ins = if op == BinOp::Rem { "urem" } else { "udiv" };
+        self.ins(format!("{q} = {ins} i64 {a}, {b}"));
+        q
     }
 
     /// Division and remainder, never undefined in LLVM: a zero divisor

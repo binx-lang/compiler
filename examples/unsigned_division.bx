@@ -1,0 +1,59 @@
+# Division and remainder where the compiler proves both sides are never
+# negative (it then divides unsigned, which is faster), next to cases
+# where it must not: a value that turns negative, a negative range, a
+# parameter that is sometimes negative. All results must follow BinX's
+# rules: the remainder takes the sign of the left side.
+
+fn step(n: Int) -> Int
+  var size = 1
+  for _i in 0..n
+    size *= 4
+  end
+  var x = 42
+  var code = 0
+  var total = 0
+  for _i in 0..1000
+    x = (x * 1103515245 + 12345) % 2147483648
+    code = (code * 4 + x / 65536 % 4) % size
+    total += code / 7 + code % 7
+  end
+  total
+end
+
+fn turns_negative() -> Int
+  var v = 10
+  var sum = 0
+  for _i in 0..5
+    v = v - 7
+    sum += v % 4 + v / 3
+  end
+  sum
+end
+
+fn ranges() -> Int
+  var sum = 0
+  for i in -9..10
+    sum += i % 4 * 100 + i / 4
+  end
+  sum
+end
+
+fn mod(a: Int, b: Int) -> Int
+  a % b + a / b * 1000
+end
+
+fn by_zero(d: Int) -> Int
+  var n = 5
+  n += d
+  n % d
+end
+
+fn main()
+  print(step(8))
+  print(step(3))
+  print(turns_negative())
+  print(ranges())
+  print(mod(17, 5), " ", mod(-17, 5), " ", mod(17, -5), " ", mod(-17, -5))
+  print(by_zero(0))
+end
+# test-panic: division by zero
