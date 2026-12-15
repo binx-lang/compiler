@@ -341,3 +341,30 @@ fn big_whole_numbers() {
         "for bigger whole numbers use a Decimal",
     );
 }
+
+/// `--no-compare` skips the default build: the wrapped overflow passes, and
+/// a warning says what wasn't checked.
+#[test]
+fn test_no_compare() {
+    let d = temp("nocmp");
+    fs::write(
+        d.join("money_test.bx"),
+        "fn add(a: Int, b: Int) -> Int {\n  a + b\n}\n\nfn test_huge() {\n  assert(add(9223372036854775807, 1) != 0)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["test", "--unchecked", "--no-compare"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(
+        out.matches("WARNING: --no-compare: these results can be wrong")
+            .count(),
+        2,
+        "{out}"
+    );
+    assert!(!out.contains("ran twice"), "{out}");
+    fails_with(
+        &binx(&d, &["test", "--no-compare"]),
+        1,
+        "--no-compare only makes sense with",
+    );
+}

@@ -38,7 +38,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Added
 
-- **`binx test` with a speed flag runs every test twice**, in the default build and with the flag (`--unchecked`, `--no-preempt`, `--bare-metal`), and fails a test when the two disagree, saying why: for example a test that only passes because an overflow wrapped around instead of stopping. See [`binx test`](docs/cli.md#binx-test).
+- **`binx test` with a speed flag runs every test twice**, in the default build and with the flag (`--unchecked`, `--no-preempt`, `--bare-metal`), and fails a test when the two disagree, saying why: for example a test that only passes because an overflow wrapped around instead of stopping. See [`binx test`](docs/cli.md#binx-test). `--no-compare` skips the default build for slow test suites, with a warning.
 - **Whole numbers just past Int's limit** (like `9223372036854775808`) can now be Decimals, as bigger ones already could. The "number is too large for Int" error suggests a Decimal, with an example.
 - **`List.filled(count, value)`:** a list of `count` copies of `value`, allocated and filled in one step (like Rust's `vec![value; count]`), instead of growing it with `push`. Works in compute functions too. See [Lists](docs/language.md#lists).
 - **`--bare-metal` (experimental):** everything `--unchecked` and `--no-preempt` do, plus C's rule that signed overflow never happens and one fixed 8 MB stack per process with no stack checks. A crash says what probably happened. On our benchmarks it measures the same as `--unchecked --no-preempt` (both tie C), so it's kept as an experiment to build on. See [the CLI docs](docs/cli.md).

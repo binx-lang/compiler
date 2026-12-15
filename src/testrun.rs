@@ -58,6 +58,7 @@ pub fn test_cmd(args: &[String]) {
     let mut filter: Option<String> = None;
     let mut timeout = Duration::from_secs(10);
     let mut min_cov: Option<f64> = None;
+    let mut no_compare = false;
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -79,6 +80,7 @@ pub fn test_cmd(args: &[String]) {
                 timeout = Duration::from_secs(secs.max(1));
             }
             "--coverage" => opts.coverage = true,
+            "--no-compare" => no_compare = true,
             "--min" => {
                 let s = it
                     .next()
@@ -120,7 +122,10 @@ pub fn test_cmd(args: &[String]) {
     // With a speed flag, every test also runs in a default build, and the
     // two are compared: a test that only passes because a check is off (an
     // overflow that wraps around instead of stopping) shows up here.
-    let compare = opts.unchecked || opts.no_preempt;
+    let compare = (opts.unchecked || opts.no_preempt) && !no_compare;
+    if no_compare && !(opts.unchecked || opts.no_preempt) {
+        fail("--no-compare only makes sense with --unchecked, --no-preempt or --bare-metal");
+    }
     let plain = Opts {
         unchecked: false,
         no_preempt: false,
@@ -132,6 +137,14 @@ pub fn test_cmd(args: &[String]) {
         ..opts
     };
     let color = std::io::stdout().is_terminal();
+    if no_compare {
+        let (r, z) = if color {
+            ("\x1b[1;31m", "\x1b[0m")
+        } else {
+            ("", "")
+        };
+        risk_box(&flag_names(&opts), r, z);
+    }
     let started = Instant::now();
     let dir = temp_dir();
     let mut cases = Vec::new();
@@ -355,6 +368,9 @@ pub fn test_cmd(args: &[String]) {
     if compare && !cases.is_empty() {
         println!("{dim}each test ran twice: in the default build and with {flags}{reset}");
     }
+    if no_compare && !cases.is_empty() {
+        risk_box(&flags, red, reset);
+    }
     if cases.is_empty() {
         println!("no tests matched");
     } else if failed == 0 {
@@ -366,6 +382,28 @@ pub fn test_cmd(args: &[String]) {
         println!("{passed} passed, {red}{failed} failed{reset} {dim}({total:.0} ms){reset}");
         std::process::exit(1);
     }
+}
+
+/// The `--no-compare` warning, shown before and after the tests so it
+/// can't scroll out of sight.
+fn risk_box(flags: &str, red: &str, reset: &str) {
+    let lines = [
+        "WARNING: --no-compare: these results can be wrong".to_string(),
+        String::new(),
+        format!("The tests run only with {flags}, not in the default build."),
+        format!("{flags} turns off safety checks, so a test can pass"),
+        "even though the code is wrong (an integer overflow wraps".to_string(),
+        "around to a wrong number instead of stopping the program).".to_string(),
+        "Nothing here will catch that.".to_string(),
+        String::new(),
+        "Run the tests without --no-compare before you release.".to_string(),
+    ];
+    let w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    println!("{red}┌{}┐", "─".repeat(w + 2));
+    for l in &lines {
+        println!("│ {l:<w$} │");
+    }
+    println!("└{}┘{reset}", "─".repeat(w + 2));
 }
 
 /// Output shown under a message, indented, or `(nothing)`.

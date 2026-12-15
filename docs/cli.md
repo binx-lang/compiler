@@ -197,6 +197,7 @@ binx test money_test.bx src    # these files and folders
 binx test --filter taxes       # only tests or files whose name contains "taxes"
 binx test --timeout 30         # stop a test after 30 s instead of 10
 binx test --unchecked          # also --no-preempt, --bare-metal: test that build too
+binx test --unchecked --no-compare   # only that build, skipping the default one
 binx test --coverage           # report which lines of your code ran, file by file
 binx test --min 80             # fail when coverage is below 80%
 ```
@@ -213,6 +214,8 @@ Each test runs as its own program, in parallel with the others. A failed test sh
 ```
 
 A test also fails if it prints something different in the two builds. Running twice takes about twice as long. If you ship with a speed flag, run your tests with the same flag.
+
+**`--no-compare` skips the default build**, for a test suite too slow to run twice. That's a deliberate risk: a test that only passes because a check is off goes unnoticed, so a boxed warning is printed before the tests start and again at the end. A good middle ground is `--no-compare` while you work and the full comparison before a release, for example in CI.
 
 ## Packages: `binx init`, `add`, `remove`, `update`
 
