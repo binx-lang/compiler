@@ -893,7 +893,18 @@ fn main() {
             }
             let file = file.unwrap_or_else(|| usage());
             let out = out.unwrap_or_else(|| PathBuf::from(file.file_stem().unwrap_or_default()));
+            // Settings that weaken safety are always shown, so a production
+            // build made with them never goes unnoticed.
+            let (unchecked, no_preempt) = (opts.unchecked, opts.no_preempt);
             let prog = compile(&file, opts);
+            if unchecked {
+                eprintln!("note: built with --unchecked: integer overflow and list bounds are not checked in your code");
+            }
+            if no_preempt {
+                eprintln!(
+                    "note: built with --no-preempt: a busy process is not paused to let others run"
+                );
+            }
             // `-o build/app` creates `build/` if needed.
             if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
                 fs::create_dir_all(dir)

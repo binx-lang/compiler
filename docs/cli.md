@@ -37,6 +37,19 @@ The two flags combine:
 | `binx build --unchecked app.bx` | ❌ (your code) | ✅ | Trusted number crunching inside a server |
 | `binx build --unchecked --no-preempt app.bx` | ❌ (your code) | ❌ | Maximum speed, like C |
 
+### Which mode to use
+
+Start with the default and change it only when a measurement says so. Each mode trades something away; none is faster at everything.
+
+- **The default** (`binx build app.bx`): for anything that faces the outside world or runs for a long time: web servers, APIs, workers, command-line tools. Every overflow and bad index stops the program with a clear message instead of corrupting data, and no process can freeze the others. Most checks the compiler can prove unnecessary are already left out, so the cost is small: within a few percent of C on most of our benchmarks.
+- **`--no-preempt`**: for batch jobs that run, compute and exit: a report, a data conversion, a simulation. Still fully checked. Long loops save the time-slice test on each pass. Don't use it for servers: one slow request could hold up every other connection on its thread.
+- **`--unchecked`**: for trusted number crunching where you have tested the code well and the input can't be chosen by an attacker: matrix math, physics, image or DNA processing on your own data. It makes tight loops faster (up to about 2× on matrix multiplication), but an overflow gives a wrong number silently and a bad index can corrupt memory. Never use it on code that parses input from the network.
+- **`--unchecked --no-preempt`**: the closest to C: offline calculations on trusted data, benchmarks. You accept both risks above.
+
+For servers, these flags matter much less than you might expect. A web server spends most of its time in the operating system's networking, so a fully unchecked BinX server measured only a few percent faster than the default one on Linux, within the noise. Keep servers on the default.
+
+When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` never goes unnoticed. A `--bare-metal` mode, which would also remove stack-growth checks and reference counting for run-and-exit programs, is planned ([roadmap](roadmap.md), item 41).
+
 Flags can come in any order around the file name. The result is a single self-contained executable of about 35–55 KB for small programs, with nothing to install alongside it. Only what the program uses is included: functions nothing calls, in your code, the standard library or the runtime, are removed when linking.
 
 A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again, which takes about half a second. Deleting `~/.binx/cache` is always safe.

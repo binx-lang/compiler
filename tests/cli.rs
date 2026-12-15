@@ -81,6 +81,12 @@ fn build_writes_a_program_and_its_assembly() {
         ],
     );
     assert!(o.status.success(), "{}", err(&o));
+    // A setting that weakens safety is always shown.
+    assert!(
+        err(&o).contains("note: built with --unchecked"),
+        "{}",
+        err(&o)
+    );
     let run = Command::new(d.join("out/app")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), "Montreal 6765\n");
     assert!(
@@ -92,6 +98,11 @@ fn build_writes_a_program_and_its_assembly() {
     // Without -o, the program is named after the file.
     let o = binx(&d, &["build", "app.bx"]);
     assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        !err(&o).contains("note:"),
+        "a default build prints no note: {}",
+        err(&o)
+    );
     assert!(d.join("app").is_file());
     let o = binx(&d, &["check", "app.bx"]);
     assert!(

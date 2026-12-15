@@ -36,6 +36,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **New operators**: `/=`, `%=`, and `i++` / `i--` as statements.
 - Full documentation in `docs/`.
 
+### Changed
+
+- **Safety-weakening builds say so.** `binx build --unchecked` or `--no-preempt` now prints a note naming what is turned off, so such a production build never goes unnoticed. The command-line guide has a new section, "Which mode to use", explaining when to use the default build, `--no-preempt`, `--unchecked`, or both.
+
 ### Performance
 
 - **Sockets use `recv` and `send`.** Reads and writes on network connections now skip Linux's generic file layer, as Rust's Tokio does. On Linux at 2,000 connections the JSON server went from about 447,000 to 488,000 requests per second, tying Rust (487,000). At 20,000 connections it peaks at 43 MB of memory, against about 1 GB for Rust and 2.7 GB for minimal Go.
