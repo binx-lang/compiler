@@ -27,6 +27,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--emit-asm` | Also writes the generated ARM64 assembly next to the output, as `<output>.s`, and the LLVM IR of compute functions as `<output>.ll`. Useful for seeing what the compiler produces, and for compiler work. |
 | `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
 | `--bare-metal` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
+| `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes, as with Rust's tokio. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
 
 The two flags combine:
@@ -78,7 +79,23 @@ When a flag weakens safety, the compiler prints it with the build, so a producti
 
 A build refuses any leftover `dd` or `dump` call (they're for debugging with `binx run` and `binx test`; see [language.md](language.md#debugging-with-dump-and-dd)).
 
-Flags can come in any order around the file name. The result is a single self-contained executable of about 35–55 KB for small programs, with nothing to install alongside it. Only what the program uses is included: functions nothing calls, in your code, the standard library or the runtime, are removed when linking.
+Flags can come in any order around the file name.
+
+### One file, nothing to install
+
+`binx build` makes **one executable file** containing your code, the packages you use, the parts of the standard library you call and the runtime (scheduler, memory, networking). Copy it to the server and run it: no BinX, no packages and no `.bx` files are needed there, and nothing is downloaded. Functions nothing calls are left out.
+
+| | What it needs on the computer that runs it | Size (the web server example) |
+|---|---|---|
+| **Linux** (default) | Nothing: the C library is built in, so it runs on any Linux, including Alpine and empty `scratch` containers | about 820 KB |
+| **Linux** with `--system-libc` | The system's C library (`libc`), which standard Linux systems (Ubuntu, Debian, Fedora, Amazon Linux) have, but Alpine and `scratch` don't | about 170 KB |
+| **macOS** | `libSystem`, which every Mac has (Apple requires every program to use it) | about 110 KB |
+
+This is what Go does by default. C and Rust need the system's C library unless you ask for a static build (`-static` in C, the musl target in Rust).
+
+**Want a smaller file, and the C library's security patches from the system's updates?** Use `--system-libc`, on servers you know have glibc. [Deploying](deploying.md) explains when it fits, and what each error means if a program won't start. BinX doesn't use the parts of the C library that matter most there (it doesn't look up host names through it), so the built-in copy is a safe default.
+
+**The processor still has to match.** BinX builds for ARM64 only so far (Apple Silicon, AWS Graviton, Raspberry Pi 4 and 5). Intel and AMD (x86-64) servers come later ([roadmap](roadmap.md), item 47).
 
 A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again, which takes about half a second. Deleting `~/.binx/cache` is always safe.
 

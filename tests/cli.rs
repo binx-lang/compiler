@@ -368,3 +368,25 @@ fn test_no_compare() {
         "--no-compare only makes sense with",
     );
 }
+
+/// On Linux a build is one self-contained file by default (no C library
+/// needed where it runs); `--system-libc` uses the system's.
+#[cfg(target_os = "linux")]
+#[test]
+fn static_by_default_on_linux() {
+    let d = temp("static");
+    fs::write(d.join("app.bx"), "fn main() {\n  print(\"hi\")\n}\n").unwrap();
+    for (flags, want_static) in [(vec![], true), (vec!["--system-libc"], false)] {
+        let mut args = vec!["build"];
+        args.extend(flags);
+        args.extend(["app.bx", "-o", "app"]);
+        let o = binx(&d, &args);
+        assert!(o.status.success(), "{}", err(&o));
+        let run = Command::new(d.join("app")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "hi\n");
+        // A dynamically linked ELF names its loader in a PT_INTERP header.
+        let elf = fs::read(d.join("app")).unwrap();
+        let has_interp = elf.windows(15).any(|w| w == b"/lib/ld-linux-a");
+        assert_eq!(!has_interp, want_static, "args {args:?}");
+    }
+}

@@ -97,7 +97,12 @@ options for build, run and test:
                  assume it, so an overflow can do anything), and one fixed
                  8 MB stack per process with no growth checks (running out
                  crashes the program; a million processes no longer fit).
-                 For trusted, run-and-exit number crunching and benchmarks."
+                 For trusted, run-and-exit number crunching and benchmarks.
+  --system-libc  Linux only: use the system's C library (libc) instead of
+                 building a copy into the program. A smaller file (about
+                 170 KB instead of 820 KB), but it no longer runs on Alpine
+                 or in empty (`scratch`) containers. Without it, the
+                 program runs on any Linux, with no C library installed."
     );
     exit(2);
 }
@@ -128,6 +133,9 @@ struct Opts {
     coverage: bool,
     /// `binx build`: a program to ship, so `dd` and `dump` are refused.
     release: bool,
+    /// `--system-libc`: on Linux, use the system's C library instead of
+    /// building it in (the default makes a file that runs on any Linux).
+    system_libc: bool,
 }
 
 impl Opts {
@@ -136,6 +144,7 @@ impl Opts {
         match a {
             "--unchecked" => self.unchecked = true,
             "--no-preempt" => self.no_preempt = true,
+            "--system-libc" => self.system_libc = true,
             "--bare-metal" => {
                 self.bare_metal = true;
                 self.unchecked = true;
@@ -154,6 +163,8 @@ struct Compiled {
     ir: Option<String>,
     /// With `coverage`: the file and line of each counted statement.
     cov_lines: Vec<(String, usize)>,
+    /// Link the C library in (Linux, unless `--system-libc`).
+    static_link: bool,
 }
 
 /// A program loaded and type-checked, with what it declares but never uses.
@@ -234,7 +245,12 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         };
         llvm::generate(&prog, &checked, &sm, &compute, &o)
     });
-    Compiled { asm, ir, cov_lines }
+    Compiled {
+        asm,
+        ir,
+        cov_lines,
+        static_link: target::LINUX && !opts.system_libc,
+    }
 }
 
 /// Prints the unused-code errors and exits: as in Go, a program with unused
@@ -857,6 +873,11 @@ fn link(prog: &Compiled, out: &Path) {
     cmd.args(runtime_objects(&dir));
     if target::LINUX {
         cmd.args(["-lm", "-lpthread"]); // after the files that use them
+        if prog.static_link {
+            // One self-contained file: no C library needed where it runs
+            // (Alpine, `scratch` containers, any Linux version).
+            cmd.arg("-static");
+        }
     }
     let status = cmd
         .status()
@@ -948,6 +969,9 @@ fn main() {
             // build made with them never goes unnoticed.
             let (unchecked, no_preempt) = (opts.unchecked, opts.no_preempt);
             let prog = compile(&file, opts);
+            if opts.system_libc && !target::LINUX {
+                eprintln!("note: --system-libc changes only Linux builds: on macOS every program uses the system's C library (libSystem), which every Mac has");
+            }
             if opts.bare_metal {
                 eprintln!("note: built with --bare-metal: no overflow or bounds checks (overflow is undefined, as in C), no time slices, and fixed 8 MB stacks");
             } else if unchecked {

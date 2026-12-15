@@ -68,6 +68,10 @@ A BinX process starts with a 256-byte stack and grows only if it needs to, so a 
 
 Speed and simplicity of deployment: a BinX program is one small executable with no runtime to install. Number-heavy functions also go through LLVM, the optimizer behind Clang and Rust.
 
+### Does a BinX program need anything installed where it runs?
+
+No. `binx build` makes one file with everything in it. On Linux the C library is built in too, so it runs on any Linux, even an empty `scratch` container. `--system-libc` makes a smaller file that uses the system's C library and gets its security updates, but then needs a Linux that has it (not Alpine). On macOS every program uses the system's `libSystem`, which every Mac has. The processor must match: ARM64 for now. See [Deploying](deploying.md), which also explains the errors you can see when a program won't start.
+
 ## The project
 
 ### Is BinX ready for production?

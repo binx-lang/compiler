@@ -1,0 +1,80 @@
+# Deploying a BinX program
+
+`binx build` makes **one file**. Copy it to the server and run it: no BinX, no packages and no `.bx` files are needed there, and nothing is downloaded.
+
+```sh
+binx build server.bx -o server
+scp server me@my-server:/opt/app/
+ssh me@my-server /opt/app/server
+```
+
+## What the server needs
+
+| Built on | Default build | With `--system-libc` |
+|---|---|---|
+| **Linux** | **Nothing.** The C library is built in, so it runs on any Linux: Ubuntu, Debian, Fedora, Amazon Linux, Alpine, old versions and empty `scratch` containers. | The system's C library (glibc), at least as new as the one it was built with. Ubuntu, Debian, Fedora and Amazon Linux have it; Alpine and `scratch` don't. |
+| **macOS** | `libSystem`, which every Mac has. | No difference (see below). |
+
+**The processor has to match.** BinX builds for ARM64 only so far: Apple Silicon Macs, AWS Graviton, Raspberry Pi 4 and 5, and other ARM servers. Intel and AMD (x86-64) servers come later ([roadmap](roadmap.md), item 47).
+
+## `--system-libc`: a smaller file and the system's security updates
+
+The default Linux build carries its own copy of the C library, which makes it run anywhere. `--system-libc` uses the server's copy instead:
+
+```sh
+binx build --system-libc server.bx -o server
+```
+
+**Use it when you want:**
+
+- **A smaller file.** About 80 KB instead of 730 KB for a "hello" program, and 170 KB instead of 820 KB for the web server example.
+- **The C library's security patches from the system.** When Ubuntu or Debian fixes a flaw in the C library, `apt upgrade` fixes your program too, without rebuilding it. With the default build, you rebuild with a newer BinX instead. BinX doesn't use the parts of the C library where most such flaws are (it doesn't look up host names through it), so this matters less than for C programs, but it's a real benefit on servers you keep for years.
+
+**Don't use it when** the program runs on Alpine, in a `scratch` or "distroless" container, or on a Linux older than the one you build on: it won't start there, with one of the errors below.
+
+**On macOS it changes nothing.** Apple doesn't allow building the C library into a program: every Mac program uses the system's `libSystem`, and every Mac has it. `--system-libc` on a Mac prints a note saying so.
+
+## Errors when starting a program
+
+These messages come from the operating system, not from BinX, so they don't say what's wrong. Each one below is what you see, why, and the fix.
+
+### `exec /app: no such file or directory`
+
+From Docker, when the file plainly exists. The program was built with `--system-libc`, and the container has no glibc: Alpine, `scratch` or "distroless". The "file" it can't find is the C library's loader, not your program. **Fix:** build without `--system-libc`; the default build runs in any container.
+
+### `sh: ./app: not found`
+
+The same problem, on Alpine or BusyBox: the program was built with `--system-libc` and the system has no glibc (Alpine uses musl). **Fix:** build without `--system-libc`.
+
+### `version GLIBC_2.34 not found (required by ./app)`
+
+In full: `/lib/aarch64-linux-gnu/libc.so.6: version GLIBC_2.34 not found (required by ./app)`, with whatever version your build needs. The program was built with `--system-libc` on a newer Linux than the server's, and the server's C library is too old (for example, built on Debian 12, run on Debian 11). **Fix:** build without `--system-libc`, or build on the same (or an older) Linux version as the server.
+
+### `error while loading shared libraries: libc.so.6: cannot open shared object file`
+
+The program was built with `--system-libc` and the system has no glibc at all. **Fix:** build without `--system-libc`.
+
+### `cannot execute binary file: Exec format error`
+
+Also `exec format error` from Docker. The processor doesn't match: BinX programs are ARM64, and the server is Intel or AMD (x86-64). Run `uname -m` on the server: it says `aarch64` (or `arm64`) for ARM, `x86_64` for Intel/AMD. **Fix:** use an ARM server (AWS Graviton, Hetzner and Oracle ARM instances, a Raspberry Pi). x86-64 support is on the [roadmap](roadmap.md) (item 47).
+
+### `permission denied`
+
+The file lost its "executable" permission on the way (some upload tools and zip files drop it). **Fix:** `chmod +x ./app`.
+
+### macOS: the program is blocked as coming from an unidentified developer
+
+macOS blocks programs downloaded through a browser that aren't signed by a registered Apple developer ("cannot be opened", "developer cannot be verified", or "Apple could not verify", depending on the version). Copying with `scp` or `rsync` doesn't trigger it; downloading through a browser does. **Fix:** `xattr -d com.apple.quarantine ./app`, or build it on that Mac.
+
+## In a container
+
+The default build needs nothing, so the smallest possible image works:
+
+```dockerfile
+FROM scratch
+COPY server /server
+EXPOSE 8090
+CMD ["/server"]
+```
+
+The image is the size of your program, under 1 MB for the web server example. Build the program for Linux first (on a Linux machine, or in a Linux container), since a macOS build doesn't run on Linux.
