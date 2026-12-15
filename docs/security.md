@@ -72,6 +72,8 @@ Everything else stays: division by zero, string slicing, stack overflow, the typ
 
 **The standard library is never unchecked.** `http`, `json`, `net` and `time` keep every check even when your program is built with `--unchecked`. A web server built this way still parses requests from the internet with full protection. Only your handler code runs without the overflow and bounds checks.
 
+**Test with the same flag.** `binx test --unchecked` runs every test both ways, in the default build and with `--unchecked`, and fails any test where the two disagree, for example one that only passes because an overflow wrapped around (see [`binx test`](cli.md#binx-test)).
+
 **When to use it:**
 
 - ✅ Number-heavy code you've tested thoroughly *with* checks: simulations, image processing, algorithms with fixed sizes.

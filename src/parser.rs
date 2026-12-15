@@ -1030,13 +1030,9 @@ impl Parser {
     fn primary(&mut self) -> R<Expr> {
         let t = self.advance();
         let kind = match t.tok {
-            Tok::Int(v) => {
-                if v > i64::MAX as u64 {
-                    return Err(Diag::new("number is too large for Int", t.span)
-                        .help("the largest Int is 9223372036854775807"));
-                }
-                ExprKind::Int(v as i64)
-            }
+            // Past Int's range it can still be a Decimal: the checker decides.
+            Tok::Int(v) if v > i64::MAX as u64 => ExprKind::BigInt,
+            Tok::Int(v) => ExprKind::Int(v as i64),
             Tok::Float(bits) => ExprKind::Float(bits),
             Tok::BigInt => ExprKind::BigInt,
             Tok::Str(s) => ExprKind::Str(s),

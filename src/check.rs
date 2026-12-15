@@ -980,7 +980,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     // Whole numbers too large for an Int that didn't become Decimals.
     if let Some(&(_, span)) = c.big_ints.iter().find(|(id, _)| !c.dec_lits.contains(id)) {
         return Err(Diag::new("number is too large for Int", span).help(
-            "Int is a 64-bit signed integer: -9223372036854775808 to 9223372036854775807 (a Decimal can have up to 38 digits)",
+            "an Int goes up to 9223372036854775807; for bigger whole numbers use a Decimal (up to 38 digits): `let n: Decimal = 9223372036854775808`",
         ));
     }
     let unused = std::mem::take(&mut c.unused);

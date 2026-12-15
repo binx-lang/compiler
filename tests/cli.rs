@@ -285,3 +285,59 @@ fn bare_metal() {
         .unwrap();
     fails_with(&o, 1, "ran out of its fixed 8 MB stack");
 }
+
+/// `binx test --unchecked` also runs every test in a default build, so a
+/// test that only passes because a check is off still fails, and says why.
+#[test]
+fn test_compares_flagged_builds() {
+    let d = temp("cmpflags");
+    fs::write(
+        d.join("money.bx"),
+        "fn add_cents(a: Int, b: Int) -> Int {\n  a + b\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("money_test.bx"),
+        "import money\n\nfn test_small() {\n  assert_eq(money.add_cents(150, 250), 400)\n}\n\nfn test_huge() {\n  let total = money.add_cents(9223372036854775807, 1)\n  assert(total != 0)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["test", "--unchecked"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("✓ small"), "{out}");
+    assert!(out.contains("integer overflow"), "{out}");
+    assert!(
+        out.contains("It passes with --unchecked only because --unchecked turns off the check"),
+        "{out}"
+    );
+    assert!(out.contains("each test ran twice"), "{out}");
+    assert!(out.contains("1 passed, 1 failed"), "{out}");
+}
+
+/// A whole number just past Int's range is fine as a Decimal, and the error
+/// for an Int says to use one.
+#[test]
+fn big_whole_numbers() {
+    let d = temp("bignum");
+    fs::write(
+        d.join("ok.bx"),
+        "fn main() {\n  let a: Decimal = 9223372036854775808\n  let b = -9223372036854775808\n  print(\"{a} {b}\")\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["run", "ok.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "9223372036854775808 -9223372036854775808\n"
+    );
+    fs::write(
+        d.join("bad.bx"),
+        "fn main() {\n  let n = 9223372036854775808\n  print(n)\n}\n",
+    )
+    .unwrap();
+    fails_with(
+        &binx(&d, &["run", "bad.bx"]),
+        1,
+        "for bigger whole numbers use a Decimal",
+    );
+}

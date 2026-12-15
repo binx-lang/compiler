@@ -26,7 +26,8 @@ struct Case {
 }
 
 enum Outcome {
-    Pass,
+    /// What the test printed (compared between builds under a speed flag).
+    Pass(Vec<u8>),
     /// The program's output (stdout, then stderr), for a failed test.
     Fail(String),
     Timeout,
@@ -35,6 +36,21 @@ enum Outcome {
 struct Ran {
     outcome: Outcome,
     time: Duration,
+}
+
+/// The flags given, as typed, for messages: `--unchecked --no-preempt`.
+fn flag_names(o: &Opts) -> String {
+    if o.bare_metal {
+        return "--bare-metal".into();
+    }
+    let mut v = Vec::new();
+    if o.unchecked {
+        v.push("--unchecked");
+    }
+    if o.no_preempt {
+        v.push("--no-preempt");
+    }
+    v.join(" ")
 }
 
 pub fn test_cmd(args: &[String]) {
@@ -101,11 +117,26 @@ pub fn test_cmd(args: &[String]) {
         return;
     }
 
+    // With a speed flag, every test also runs in a default build, and the
+    // two are compared: a test that only passes because a check is off (an
+    // overflow that wraps around instead of stopping) shows up here.
+    let compare = opts.unchecked || opts.no_preempt;
+    let plain = Opts {
+        unchecked: false,
+        no_preempt: false,
+        bare_metal: false,
+        ..opts
+    };
+    let fast = Opts {
+        coverage: false,
+        ..opts
+    };
     let color = std::io::stdout().is_terminal();
     let started = Instant::now();
     let dir = temp_dir();
     let mut cases = Vec::new();
     let mut exes = Vec::new();
+    let mut fast_exes = Vec::new();
     // Per test program: the file and line of each counted statement.
     let mut cov_maps: Vec<Vec<(String, usize)>> = Vec::new();
     for (fi, file) in files.iter().enumerate() {
@@ -116,11 +147,19 @@ pub fn test_cmd(args: &[String]) {
                 .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
             let mut edits = HashMap::new();
             edits.insert(file.clone(), with_main(&src, &names));
-            let prog = compile_with(file, opts, &edits);
+            let prog = compile_with(file, if compare { plain } else { opts }, &edits);
             link(&prog, &exe);
             cov_maps.push(prog.cov_lines.clone());
+            if compare {
+                let fexe = dir.join(format!("fast{fi}"));
+                link(&compile_with(file, fast, &edits), &fexe);
+                fast_exes.push(fexe);
+            }
         } else {
             cov_maps.push(Vec::new());
+            if compare {
+                fast_exes.push(dir.join(format!("fast{fi}")));
+            }
         }
         for (index, name) in names.into_iter().enumerate() {
             let shown = shown(file);
@@ -143,7 +182,7 @@ pub fn test_cmd(args: &[String]) {
     // executable the first time it runs (about 75 ms), and the tests
     // shouldn't each wait for that, or have it counted in their time.
     thread::scope(|s| {
-        for exe in exes.iter().filter(|e| e.is_file()) {
+        for exe in exes.iter().chain(&fast_exes).filter(|e| e.is_file()) {
             s.spawn(move || {
                 let _ = Command::new(exe)
                     .stdout(Stdio::null())
@@ -155,6 +194,7 @@ pub fn test_cmd(args: &[String]) {
 
     // Run every test, a few at a time.
     let results: Vec<Mutex<Option<Ran>>> = cases.iter().map(|_| Mutex::new(None)).collect();
+    let fast_results: Vec<Mutex<Option<Ran>>> = cases.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     let workers = thread::available_parallelism()
         .map_or(4, |n| n.get())
@@ -167,6 +207,10 @@ pub fn test_cmd(args: &[String]) {
                 let cov_file = opts.coverage.then(|| dir.join(format!("cov{i}")));
                 let ran = run_one(&exes[c.file], c.index, timeout, cov_file.as_deref());
                 *results[i].lock().unwrap() = Some(ran);
+                if compare {
+                    let ran = run_one(&fast_exes[c.file], c.index, timeout, None);
+                    *fast_results[i].lock().unwrap() = Some(ran);
+                }
             });
         }
     });
@@ -198,8 +242,48 @@ pub fn test_cmd(args: &[String]) {
     };
     let (mut passed, mut failed) = (0, 0);
     let mut last_file = usize::MAX;
-    for (c, r) in cases.iter().zip(&results) {
+    let flags = flag_names(&opts);
+    for (i, (c, r)) in cases.iter().zip(&results).enumerate() {
         let r = r.lock().unwrap().take().expect("every test ran");
+        let f = fast_results[i].lock().unwrap().take();
+        // Under a speed flag: the default build's result, unless the two differ.
+        let r = match (r, f) {
+            (r, None) => r,
+            (r, Some(f)) => match (&r.outcome, f.outcome) {
+                (Outcome::Pass(a), Outcome::Pass(b)) if *a == b => r,
+                (Outcome::Pass(a), Outcome::Pass(b)) => Ran {
+                    outcome: Outcome::Fail(format!(
+                        "prints something different with {flags} than in the default build\n\
+                         default build:\n{}\nwith {flags}:\n{}\n\
+                         help: something in it probably depends on a check that {flags} removes (an integer overflow wraps around instead of stopping)",
+                        indent(&a),
+                        indent(&b)
+                    )),
+                    time: r.time,
+                },
+                (Outcome::Pass(_), Outcome::Fail(out)) => Ran {
+                    outcome: Outcome::Fail(format!(
+                        "passes in the default build, but fails with {flags}:\n{out}"
+                    )),
+                    time: r.time,
+                },
+                (Outcome::Pass(_), Outcome::Timeout) => Ran {
+                    outcome: Outcome::Fail(format!(
+                        "passes in the default build, but was still running with {flags} after {} s",
+                        timeout.as_secs()
+                    )),
+                    time: r.time,
+                },
+                (Outcome::Fail(out), Outcome::Pass(_)) => Ran {
+                    outcome: Outcome::Fail(format!(
+                        "{}\nIt passes with {flags} only because {flags} turns off the check that caught this, so the result there is wrong.",
+                        out.trim_end()
+                    )),
+                    time: r.time,
+                },
+                _ => r,
+            },
+        };
         if c.file != last_file {
             last_file = c.file;
             println!("{}", shown(&files[c.file]));
@@ -207,7 +291,7 @@ pub fn test_cmd(args: &[String]) {
         let label = c.name.trim_start_matches("test_").replace('_', " ");
         let ms = r.time.as_secs_f64() * 1000.0;
         match r.outcome {
-            Outcome::Pass => {
+            Outcome::Pass(_) => {
                 passed += 1;
                 println!("  {green}✓{reset} {label}  {dim}{ms:.1} ms{reset}");
             }
@@ -268,6 +352,9 @@ pub fn test_cmd(args: &[String]) {
         }
         println!();
     }
+    if compare && !cases.is_empty() {
+        println!("{dim}each test ran twice: in the default build and with {flags}{reset}");
+    }
     if cases.is_empty() {
         println!("no tests matched");
     } else if failed == 0 {
@@ -279,6 +366,19 @@ pub fn test_cmd(args: &[String]) {
         println!("{passed} passed, {red}{failed} failed{reset} {dim}({total:.0} ms){reset}");
         std::process::exit(1);
     }
+}
+
+/// Output shown under a message, indented, or `(nothing)`.
+fn indent(b: &[u8]) -> String {
+    let t = String::from_utf8_lossy(b);
+    if t.trim().is_empty() {
+        return "  (nothing)".into();
+    }
+    t.trim_end()
+        .lines()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Counted for coverage: your own code, not the tests, the standard library
@@ -442,7 +542,7 @@ fn run_one(exe: &Path, index: usize, timeout: Duration, cov_file: Option<&Path>)
     let err = err_t.join().unwrap_or_default();
     let outcome = match status {
         None => Outcome::Timeout,
-        Some(st) if st.success() => Outcome::Pass,
+        Some(st) if st.success() => Outcome::Pass(out),
         Some(st) => {
             let mut text = String::from_utf8_lossy(&out).to_string();
             text.push_str(&String::from_utf8_lossy(&err));

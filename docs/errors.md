@@ -281,7 +281,7 @@ error: number is too large for Int
   |
 2 |   let x = -9223372036854775809
   |           ^^^^^^^^^^^^^^^^^^^^
-  = help: Int is a 64-bit signed integer: -9223372036854775808 to 9223372036854775807 (a Decimal can have up to 38 digits)
+  = help: an Int goes up to 9223372036854775807; for bigger whole numbers use a Decimal (up to 38 digits): `let n: Decimal = 9223372036854775808`
 ```
 
 ### a Map key can't be Bool
@@ -3017,7 +3017,7 @@ error: number is too large for Int
   |
 2 |   let x = 9223372036854775808
   |           ^^^^^^^^^^^^^^^^^^^
-  = help: the largest Int is 9223372036854775807
+  = help: an Int goes up to 9223372036854775807; for bigger whole numbers use a Decimal (up to 38 digits): `let n: Decimal = 9223372036854775808`
 ```
 
 ### expected `}` after the value, found number `2`

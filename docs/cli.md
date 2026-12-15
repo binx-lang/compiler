@@ -196,12 +196,23 @@ binx test                      # every *_test.bx in this folder and below
 binx test money_test.bx src    # these files and folders
 binx test --filter taxes       # only tests or files whose name contains "taxes"
 binx test --timeout 30         # stop a test after 30 s instead of 10
-binx test --unchecked          # also --no-preempt: build the tests as those builds do
+binx test --unchecked          # also --no-preempt, --bare-metal: test that build too
 binx test --coverage           # report which lines of your code ran, file by file
 binx test --min 80             # fail when coverage is below 80%
 ```
 
 Each test runs as its own program, in parallel with the others. A failed test shows what it printed and the error with its line. The exit status is 0 if every test passed and 1 otherwise.
+
+**With a speed flag, every test runs twice:** once in the default build and once with the flag, and the two must agree. This catches the risk those flags bring: a test that passes with `--unchecked` only because an overflow wrapped around instead of stopping the program.
+
+```
+  ✗ huge balance
+      panic: integer overflow (at money.bx:2)
+      ...
+      It passes with --unchecked only because --unchecked turns off the check that caught this, so the result there is wrong.
+```
+
+A test also fails if it prints something different in the two builds. Running twice takes about twice as long. If you ship with a speed flag, run your tests with the same flag.
 
 ## Packages: `binx init`, `add`, `remove`, `update`
 
