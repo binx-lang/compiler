@@ -639,7 +639,8 @@ void *bx_net_read(int64_t fd, int64_t max) {
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
     for (;;) {
         if (bx_fd_before_read(fd)) return NULL; // known empty: wait for data
-        ssize_t n = read((int)fd, read_buf, (size_t)max);
+        // recv/send, not read/write: Linux's socket calls skip the generic file layer.
+        ssize_t n = recv((int)fd, read_buf, (size_t)max, 0);
         if (n > 0) {
             bx_fd_after_read(fd, n < max);
             return bx_str_from(read_buf, n); // exactly the bytes received
@@ -656,7 +657,7 @@ int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
     bx_fd_own(fd);
     int64_t done = from;
     while (done < data->len) {
-        ssize_t n = write((int)fd, data->data + done, (size_t)(data->len - done));
+        ssize_t n = send((int)fd, data->data + done, (size_t)(data->len - done), 0);
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN) {
