@@ -6,6 +6,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 |---|---|
 | [Getting started](getting-started.md) | Installing, your first program, and a quick comparison with PHP |
 | [BinX for PHP developers](from-php.md) | PHP on the left, BinX on the right: variables, strings, arrays, classes, `null`, errors, debugging and a web endpoint |
+| [FAQ](faq.md) | Why BinX has no classes, no `null`, no `try`/`catch` and no garbage collector, how fast it really is, and other questions |
 | [Language reference](language.md) | Every keyword, type, operator and statement, with examples |
 | [Standard library](stdlib.md) | `net`, `http`, `json` and `time` |
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
