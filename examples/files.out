@@ -1,0 +1,12 @@
+folder created: true
+total minutes: 45
+size: 57 bytes
+lines after append: 5, last: Atwater,15
+notes: 19 bytes, 2 lines
+listing: 2026 notes.txt trips.csv
+expected error: could not open "<dir>/missing.txt": no such file or folder
+expected error: could not remove "<dir>/2026": the folder is not empty
+expected error: could not open "<dir>": it is a folder, not a file
+exists after all: true, false
+cleaned up: true
+done

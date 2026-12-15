@@ -2328,6 +2328,167 @@ error: this produces no value to fill the list with
   = help: give the value every item starts with, like `List.filled(10, 0)`
 ```
 
+## files
+
+### this can fail, and its error is ignored
+
+```binx
+import fs
+
+fn main() {
+  fs.write("notes.txt", "Montreal")
+}
+```
+
+```text
+error: this can fail, and its error is ignored
+ --> app.bx:4:3
+  |
+4 |   fs.write("notes.txt", "Montreal")
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: handle it with `match ... { ok -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+```
+
+### this gives String!, a value or an error, and both are ignored
+
+```binx
+import fs
+
+fn main() {
+  fs.read("notes.txt")
+}
+```
+
+```text
+error: this gives String!, a value or an error, and both are ignored
+ --> app.bx:4:3
+  |
+4 |   fs.read("notes.txt")
+  |   ^^^^^^^^^^^^^^^^^^^^
+  = help: handle it with `match ... { ok(value) -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+```
+
+### `?` passes the error on to the caller, but `main` doesn't return a result
+
+```binx
+import fs
+
+fn main() {
+  let text = fs.read("notes.txt")?
+  print(text)
+}
+```
+
+```text
+error: `?` passes the error on to the caller, but `main` doesn't return a result
+ --> app.bx:4:14
+  |
+4 |   let text = fs.read("notes.txt")?
+  |              ^^^^^^^^^^^^^^^^^^^^^
+  = help: handle the error here: `match ... { ok(v) -> ...  err(e) -> panic(e.message) }`
+```
+
+### the value of `text` must be String, but this is String!, which can be an error
+
+```binx
+import fs
+
+fn main() {
+  let text: String = fs.read("notes.txt")
+  print(text)
+}
+```
+
+```text
+error: the value of `text` must be String, but this is String!, which can be an error
+ --> app.bx:4:22
+  |
+4 |   let text: String = fs.read("notes.txt")
+  |                      ^^^^^^^^^^^^^^^^^^^^
+  = help: give a default with `??` (`load(id) ?? guest`), or handle the error with `match ... { ok(v) -> ...  err(e) -> ... }`
+```
+
+### function `fs.read_file` is not defined
+
+```binx
+import fs
+
+fn main() {
+  print(fs.read_file("notes.txt") ?? "")
+}
+```
+
+```text
+error: function `fs.read_file` is not defined
+ --> app.bx:4:12
+  |
+4 |   print(fs.read_file("notes.txt") ?? "")
+  |            ^^^^^^^^^
+  = help: did you mean `read_line`?
+```
+
+### the value of `url` must be String, but this is String?
+
+```binx
+import env
+
+fn main() {
+  let url: String = env.get("DATABASE_URL")
+  print(url)
+}
+```
+
+```text
+error: the value of `url` must be String, but this is String?
+ --> app.bx:4:21
+  |
+4 |   let url: String = env.get("DATABASE_URL")
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: this value might be none: unwrap it with `match` or give a default with `??`
+```
+
+### `?` needs a result (`T!`) on its left, but this is String?
+
+```binx
+import env
+
+fn load() -> String! {
+  env.get("CITY")?
+}
+
+fn main() {
+  print(load() ?? "Laval")
+}
+```
+
+```text
+error: `?` needs a result (`T!`) on its left, but this is String?
+ --> app.bx:4:3
+  |
+4 |   env.get("CITY")?
+  |   ^^^^^^^^^^^^^^^^
+  = help: this is an optional: give a default with `??`, or handle none with `match`
+```
+
+### this can fail, and its error is ignored
+
+```binx
+import env
+
+fn main() {
+  env.load()
+}
+```
+
+```text
+error: this can fail, and its error is ignored
+ --> app.bx:4:3
+  |
+4 |   env.load()
+  |   ^^^^^^^^^^
+  = help: handle it with `match ... { ok -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+```
+
 ## Characters, numbers and strings
 
 ### invalid number

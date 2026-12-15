@@ -187,6 +187,8 @@ typedef struct BxProc {
     // Lists created by compute functions that haven't returned yet: a crash
     // releases them (bx_cref_* in sched.c). NULL until first used.
     struct BxCRefs *crefs;
+    // Why the last file or system call failed (runtime/fs.c), or NULL.
+    void *err; // a BxStr
 } BxProc;
 
 // One per OS thread running processes. Compiled code keeps a pointer to the

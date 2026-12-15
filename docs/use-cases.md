@@ -40,7 +40,7 @@ Much of bioinformatics is a good match for BinX's design, once the pieces on the
 | `monte_carlo_pi.bx` | Monte Carlo estimation over 8 processes, reproducible on every machine |
 | `game_of_life.bx` | A cellular automaton on a wrapping grid |
 
-They generate their data instead of reading it, because BinX can't read files yet: that's next, with gzip. `Float`, exact `Decimal` and `Map` are already built in, so new examples can use them.
+They generate their data so they run anywhere without downloads, but BinX reads files too, including gzip (`.fastq.gz`), with the `fs` module. `Float`, exact `Decimal` and `Map` are built in as well.
 
 The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting, alignment algorithms) wouldn't be part of the language: they'd be a `dna` package you `import`, written in plain BinX and compiled with your program at full speed. The language only supplies the general building blocks such a package needs. What's missing today (all on the roadmap): reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
 
@@ -74,7 +74,7 @@ Being honest about the current limits:
 
 - **Platforms.** BinX runs on 64-bit ARM: macOS on Apple Silicon and Linux (Raspberry Pi, AWS Graviton and other ARM servers). Intel and AMD processors (x86-64), which most cloud servers use, aren't supported yet.
 - **Missing pieces of the language:** no enums with data, no generics, and no closures (functions can be passed by name).
-- **Missing standard library:** no files, databases, HTTPS/TLS, or calling other programs yet. Today a BinX server would sit behind a proxy for TLS.
+- **Missing standard library:** no databases, HTTPS/TLS, or calling other programs yet (files, gzip and `.env` work). Today a BinX server would sit behind a proxy for TLS.
 - **No package ecosystem yet:** the package manager works (`binx add`), but there are no community packages yet.
 - **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.
 

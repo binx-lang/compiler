@@ -7,4 +7,7 @@ pub const STD: &[(&str, &str)] = &[
     ("http", include_str!("../std/http.bx")),
     ("math", include_str!("../std/math.bx")),
     ("testing", include_str!("../std/testing.bx")),
+    ("fs", include_str!("../std/fs.bx")),
+    ("env", include_str!("../std/env.bx")),
+    ("os", include_str!("../std/os.bx")),
 ];

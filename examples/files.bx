@@ -1,0 +1,101 @@
+# Files: write, read, stream line by line, list folders, and handle
+# every failure with a result (`T!`), whose error says what went wrong.
+
+import fs
+import env
+
+type Trip {
+  station: String
+  minutes: Int
+}
+
+fn work_dir() -> String {
+  let base = env.get("TMPDIR") ?? "/tmp"
+  "{base}/binx-files-example"
+}
+
+# Writes a CSV of Bixi trips, one line at a time.
+fn save_trips(path: String, trips: List[Trip]) -> ! {
+  let f = fs.create(path)?
+  f.write_line("station,minutes")?
+  for t in trips {
+    f.write_line("{t.station},{t.minutes}")?
+  }
+  f.close()?
+}
+
+# Reads it back, streaming: only one line is in memory at a time.
+fn total_minutes(path: String) -> Int! {
+  let f = fs.open(path)?
+  var total = 0
+  var header = true
+  while true {
+    match f.read_line()? {
+      some(line) -> {
+        if header {
+          header = false
+          continue
+        }
+        let parts = line.split(",")
+        total += parts[1].to_int() ?? 0
+      }
+      none -> break
+    }
+  }
+  f.close()?
+  total
+}
+
+fn run() -> ! {
+  let dir = work_dir()
+  fs.remove_all(dir)?
+  fs.make_dir("{dir}/2026/december")?
+  print("folder created: {fs.is_dir("{dir}/2026/december")}")
+
+  let trips = [
+    Trip("Berri-UQAM", 12),
+    Trip("Mont-Royal", 25),
+    Trip("Jean-Talon", 8),
+  ]
+  let csv = "{dir}/trips.csv"
+  save_trips(csv, trips)?
+  print("total minutes: {total_minutes(csv)?}")
+  print("size: {fs.size(csv)?} bytes")
+
+  fs.append(csv, "Atwater,15\n")?
+  let lines = fs.lines(csv)?
+  print("lines after append: {lines.len()}, last: {lines[lines.len() - 1]}")
+
+  fs.write("{dir}/notes.txt", "Quebec City\r\nLaval\n")?
+  let notes = fs.read("{dir}/notes.txt")?
+  print("notes: {notes.len()} bytes, {fs.lines("{dir}/notes.txt")?.len()} lines")
+  var listing = ""
+  for name in fs.list(dir)? {
+    listing += " {name}"
+  }
+  print("listing:{listing}")
+
+  # Failures are values: match them, or pass them up with `?`.
+  match fs.read("{dir}/missing.txt") {
+    ok(text) -> print(text)
+    err(e) -> print("expected error: {e.message.replace(dir, "<dir>")}")
+  }
+  match fs.remove("{dir}/2026") {
+    ok -> print("removed?")
+    err(e) -> print("expected error: {e.message.replace(dir, "<dir>")}")
+  }
+  match fs.open(dir) {
+    ok(f) -> print("opened a folder?")
+    err(e) -> print("expected error: {e.message.replace(dir, "<dir>")}")
+  }
+  print("exists after all: {fs.exists(csv)}, {fs.exists("{dir}/nope")}")
+  fs.remove_all(dir)?
+  print("cleaned up: {not fs.exists(dir)}")
+}
+
+fn main() {
+  match run() {
+    ok -> print("done")
+    err(e) -> print("failed: {e.message}")
+  }
+}

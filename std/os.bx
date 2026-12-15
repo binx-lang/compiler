@@ -1,0 +1,19 @@
+# os: the running program.
+#
+#   import os
+#
+#   let args = os.args()       # ["input.txt", "--verbose"] for `app input.txt --verbose`
+#   os.exit(2)                 # stop now, with an exit status
+
+extern fn bx_os_args() -> List[String]
+extern fn bx_os_exit(code: Int)
+
+# The arguments the program was started with, without its own name.
+fn args() -> List[String] {
+  bx_os_args()
+}
+
+# Stops the whole program at once with exit status `code` (0 means success).
+fn exit(code: Int) {
+  bx_os_exit(code)
+}

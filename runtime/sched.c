@@ -913,6 +913,7 @@ static void *worker_loop(void *arg) {
         case ACT_CRASH: // bx_crash already released what it held
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
+            if (p->err) bx_release(p->err);
             stack_free(p);
             free(p);
             add_active(-1);
@@ -924,6 +925,7 @@ static void *worker_loop(void *arg) {
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
             cref_free(p);
+            if (p->err) bx_release(p->err);
             stack_free(p);
             free(p);
             add_active(-1);
@@ -1217,7 +1219,10 @@ static void *monitor(void *arg) {
 
 // ---------------------------------------------------------------- startup
 
-int main(void) {
+void bx_os_set_args(int argc, char **argv);
+
+int main(int argc, char **argv) {
+    bx_os_set_args(argc, argv);
     // Line-buffered: each printed line appears at once, even in a log file
     // of a long-running server.
     setvbuf(stdout, NULL, _IOLBF, 1 << 16);

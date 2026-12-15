@@ -258,6 +258,15 @@ Unlike an exception, a BinX error can't be forgotten: calling a function that re
 | `json_encode($user)` | `json.encode(user)` (after `import json`) |
 | `json_decode($text)` | `let a: Address? = json.decode(text)`: gives `none` if the text doesn't match the type |
 | `composer require vendor/package` | `binx add package` (see [packages](packages.md)) |
+| `file_get_contents('notes.txt')` | `fs.read("notes.txt")?`, a `String!` (after `import fs`) |
+| `file_put_contents('out.txt', $text)` | `fs.write("out.txt", text)?` |
+| `fopen` + `fgets` in a loop | `let f = fs.open(path)?`, then `f.read_line()?` gives each line, `none` at the end |
+| `gzopen('reads.fq.gz', 'r')` | `fs.open("reads.fq.gz")?`: gzip is read transparently |
+| `file_exists`, `is_dir`, `mkdir($p, 0755, true)`, `unlink` | `fs.exists`, `fs.is_dir`, `fs.make_dir`, `fs.remove` |
+| `getenv('DB_HOST')`, `.env` with `vlucas/phpdotenv` | `env.get("DB_HOST")` gives a `String?`; `env.load()?` reads `.env` (after `import env`) |
+| `$argv`, `exit(2)` | `os.args()` (without the program's name) and `os.exit(2)` |
+
+Where PHP returns `false` and you check it (or don't), a BinX file function returns a result: the compiler won't let you forget the failure, and the error says what happened, like `could not open "notes.txt": no such file or folder`.
 
 ## A small web endpoint
 
@@ -299,7 +308,6 @@ These are planned (see the [roadmap](roadmap.md)); until then, here's what to us
 | `try`/`catch` with exception types | `T!` results carry a message (`e.message`); custom error types with more fields are planned |
 | `&&`, `\|\|`, `!` | `and`, `or`, `not` |
 | `preg_match` | String methods (`contains`, `find`, `split`); regex is planned |
-| `file_get_contents`, `.env` files | Planned |
 | A database driver (PDO) | Planned |
 | Laravel itself | A Laravel-like framework is planned |
 

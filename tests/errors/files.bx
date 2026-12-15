@@ -1,0 +1,64 @@
+# Mistakes with files, folders and the environment (`fs`, `env`, `os`).
+
+# case: this can fail, and its error is ignored
+import fs
+
+fn main() {
+  fs.write("notes.txt", "Montreal")
+}
+
+# case: this gives String!, a value or an error, and both are ignored
+import fs
+
+fn main() {
+  fs.read("notes.txt")
+}
+
+# case: `?` passes the error on to the caller, but `main` doesn't return a result
+import fs
+
+fn main() {
+  let text = fs.read("notes.txt")?
+  print(text)
+}
+
+# case: the value of `text` must be String, but this is String!, which can be an error
+import fs
+
+fn main() {
+  let text: String = fs.read("notes.txt")
+  print(text)
+}
+
+# case: function `fs.read_file` is not defined
+import fs
+
+fn main() {
+  print(fs.read_file("notes.txt") ?? "")
+}
+
+# case: the value of `url` must be String, but this is String?
+import env
+
+fn main() {
+  let url: String = env.get("DATABASE_URL")
+  print(url)
+}
+
+# case: `?` needs a result (`T!`) on its left, but this is String?
+import env
+
+fn load() -> String! {
+  env.get("CITY")?
+}
+
+fn main() {
+  print(load() ?? "Laval")
+}
+
+# case: this can fail, and its error is ignored
+import env
+
+fn main() {
+  env.load()
+}

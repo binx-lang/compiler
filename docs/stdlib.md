@@ -11,6 +11,105 @@ Only standard-library modules may declare `extern fn` (functions implemented in 
 
 The modules keep their safety checks even when your program is built with `--unchecked`.
 
+## `env`: environment variables and `.env` files
+
+```
+import env
+
+fn main() {
+  match env.load() {                      # reads .env, if there is one
+    ok -> print("settings loaded")
+    err(e) -> print(e.message)            # e.g. ".env line 4: expected NAME=value"
+  }
+  let url = env.get("DATABASE_URL") ?? "postgres://localhost/montreal"
+}
+```
+
+| Function | Meaning |
+|---|---|
+| `env.get(name) -> String?` | The variable's value, or `none` if it isn't set |
+| `env.set(name, value) -> !` | Sets a variable, for this program and the programs it starts |
+| `env.load() -> !` | Reads `.env` in the current folder if it exists (no file is not an error) |
+| `env.load_file(path) -> !` | Reads a `.env`-style file that must exist |
+
+The `.env` format is the usual one, as in Laravel:
+
+```
+# comments start with #
+APP_NAME=Bixi Tracker
+export DB_HOST=localhost          # "export " is allowed; " #" starts a comment
+GREETING="bonjour\nmonde"         # double quotes: \n becomes a line break
+PASSWORD='p#ss word'              # single quotes: taken exactly as written
+```
+
+A variable that is already set in the real environment keeps its value: the file only fills in what's missing. That way a server's settings always win over a `.env` committed by mistake.
+
+## `fs`: files and folders
+
+```
+import fs
+
+fn total_minutes(path: String) -> Int! {
+  let f = fs.open(path)?                  # gzip files are decompressed as they're read
+  var total = 0
+  while true {
+    match f.read_line()? {                # one line at a time: any file size works
+      some(line) -> total += line.to_int() ?? 0
+      none -> break                       # the end of the file
+    }
+  }
+  f.close()?
+  total
+}
+
+fn main() {
+  match total_minutes("trips.txt.gz") {
+    ok(n) -> print("{n} minutes")
+    err(e) -> print(e.message)            # could not open "trips.txt.gz": no such file or folder
+  }
+}
+```
+
+**Whole files**
+
+| Function | Meaning |
+|---|---|
+| `fs.read(path) -> String!` | The whole file (decompressed if it is gzip) |
+| `fs.lines(path) -> List[String]!` | Every line, without the line endings |
+| `fs.write(path, text) -> !` | Creates the file, or replaces what it holds |
+| `fs.append(path, text) -> !` | Adds to the end, creating the file if needed |
+
+**Streaming** (for files of any size: only one line or chunk is in memory at a time)
+
+| Function | Meaning |
+|---|---|
+| `fs.open(path) -> fs.File!` | Opens a file to read |
+| `fs.create(path) -> fs.File!` | Creates a file to write, or empties an existing one |
+| `fs.open_append(path) -> fs.File!` | Opens a file to add to its end, creating it if needed |
+| `file.read_line() -> String?!` | The next line without its `\n` or `\r\n`; `none` at the end |
+| `file.read_chunk(max) -> String?!` | Up to `max` bytes; `none` at the end |
+| `file.write_text(text) -> !` | Writes `text` (buffered) |
+| `file.write_line(line) -> !` | Writes `line` and `\n` |
+| `file.close() -> !` | Writes what's left and closes. A written file is only complete after `close`. |
+
+**Folders and information**
+
+| Function | Meaning |
+|---|---|
+| `fs.exists(path) -> Bool` | Whether a file or folder is there |
+| `fs.is_dir(path) -> Bool` | Whether it is a folder |
+| `fs.size(path) -> Int!` | The size in bytes |
+| `fs.list(path) -> List[String]!` | The names in a folder, sorted |
+| `fs.make_dir(path) -> !` | Creates a folder and any missing folders above it |
+| `fs.remove(path) -> !` | Removes a file or an empty folder |
+| `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched. `/`, `.` and `..` are refused. |
+
+**Errors say what happened**, in the error's `message`: `could not open "data.csv": no such file or folder`, `could not remove "out": the folder is not empty`, `could not create "/etc/app.log": permission denied`. Each is a result (`T!`), so the compiler won't let you ignore one.
+
+**gzip is built in.** `fs.open` and `fs.read` recognise gzip by its first bytes (not by the name), including files of several gzip parts such as the `bgzip` files used for sequencing data (`.fastq.gz`, `.vcf.gz`). The data's checksum is verified: a damaged file gives `its checksum doesn't match: the data is damaged`, and a cut-off one `the file ends too early (it is truncated)`, never silently wrong data. Writing gzip, and other formats (zstd, bzip2, xz, zip), are on the [roadmap](roadmap.md).
+
+**Speed.** Reading is buffered (64 KB at a time) and line splitting uses the C library's fastest search. Counting the lines of a 204 MB FASTQ file takes 0.20 s plain and 0.47 s gzipped (36 MB) on an M-series Mac. A file operation keeps its thread busy while the disk answers (as in Go); other threads keep running the other processes.
+
 ## `http`: an HTTP/1.1 server
 
 ```
@@ -195,6 +294,27 @@ fn main() {
 | `listener.close_listener()` | Stops listening |
 
 Every operation that can fail returns an optional or a `Bool`, so a failure can't go unnoticed. Calls that would block park only the calling process; its thread meanwhile runs other processes.
+
+## `os`: the running program
+
+```
+import os
+
+fn main() {
+  let args = os.args()                    # `./report input.csv --verbose` gives ["input.csv", "--verbose"]
+  if args.len() == 0 {
+    print("usage: report <file>")
+    os.exit(2)
+  }
+}
+```
+
+| Function | Meaning |
+|---|---|
+| `os.args() -> List[String]` | The arguments the program was started with, without its own name |
+| `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
+
+With `binx run`, everything after the file name goes to the program: `binx run report.bx input.csv --verbose`.
 
 ## `time`
 

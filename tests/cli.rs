@@ -393,3 +393,161 @@ fn static_by_default_on_linux() {
         assert_eq!(note, !want_static, "args {args:?}: {}", err(&o));
     }
 }
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xedb8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+
+/// A gzip member holding `data` in one stored (uncompressed) block.
+fn stored_member(data: &[u8]) -> Vec<u8> {
+    let mut g = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1];
+    let n = data.len() as u16;
+    g.extend(n.to_le_bytes());
+    g.extend((!n).to_le_bytes());
+    g.extend(data);
+    g.extend(crc32(data).to_le_bytes());
+    g.extend((data.len() as u32).to_le_bytes());
+    g
+}
+
+/// `fs` reads gzip as it streams (several members, compressed and stored
+/// blocks), reports damaged data and missing files clearly, `env.load()`
+/// reads `.env` without overriding the real environment, and `os` gives
+/// the arguments and the exit status.
+#[test]
+fn files_env_and_args() {
+    let d = temp("files");
+    let text: String = (0..300)
+        .map(|i| {
+            format!(
+                "@read{i} Montreal\nACGT{}\n+\nIIII{}\n",
+                "GATC".repeat(i % 9),
+                "IIII".repeat(i % 9)
+            )
+        })
+        .collect();
+    let (a, b) = text.as_bytes().split_at(text.len() / 2);
+    fs::write(d.join("a.txt"), a).unwrap();
+    // The first half compressed by the system's gzip, the second stored.
+    let gz = Command::new("gzip")
+        .args(["-9", "-c", "a.txt"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert!(gz.status.success());
+    let mut whole = gz.stdout.clone();
+    whole.extend(stored_member(b));
+    fs::write(d.join("reads.fq.gz"), &whole).unwrap();
+    let mut damaged = whole.clone();
+    // The first member's checksum (the 8 bytes before its end: CRC, size).
+    damaged[gz.stdout.len() - 8] ^= 0x10;
+    fs::write(d.join("damaged.gz"), &damaged).unwrap();
+    fs::write(d.join("cut.gz"), &whole[..whole.len() - 10]).unwrap();
+    fs::write(
+        d.join(".env"),
+        "# settings\nCITY=Montreal\nexport GREETING=\"bonjour\\nmonde\"   # a comment\nQUOTED='a # b'\nTRAIL=value # a comment\nKEPT=from-file\n",
+    )
+    .unwrap();
+    fs::write(d.join("bad.env"), "CITY=Laval\nthis line is wrong\n").unwrap();
+    fs::write(
+        d.join("app.bx"),
+        r#"import fs
+import env
+import os
+
+fn count(path: String) -> Int! {
+  let f = fs.open(path)?
+  var n = 0
+  while true {
+    match f.read_line()? {
+      some(_) -> n += 1
+      none -> break
+    }
+  }
+  f.close()?
+  n
+}
+
+fn show(label: String, r: Int!) {
+  match r {
+    ok(n) -> print("{label}: {n}")
+    err(e) -> print("{label}: {e.message}")
+  }
+}
+
+fn main() {
+  let args = os.args()
+  print("args: {args.len()} {args[0]} {args[1]}")
+  show("lines", count("reads.fq.gz"))
+  match fs.read("reads.fq.gz") {
+    ok(t) -> print("bytes: {t.len()}")
+    err(e) -> print(e.message)
+  }
+  show("damaged", count("damaged.gz"))
+  show("cut", count("cut.gz"))
+  show("missing", count("nope.gz"))
+  match env.load() {
+    ok -> print("loaded")
+    err(e) -> print(e.message)
+  }
+  print(env.get("CITY") ?? "-")
+  print(env.get("GREETING") ?? "-")
+  print(env.get("QUOTED") ?? "-")
+  print(env.get("TRAIL") ?? "-")
+  print(env.get("KEPT") ?? "-")
+  print(env.get("NOT_SET_ANYWHERE") ?? "unset")
+  match env.load_file("bad.env") {
+    ok -> print("loaded bad?")
+    err(e) -> print(e.message)
+  }
+  match fs.remove_all(".") {
+    ok -> print("removed .?")
+    err(e) -> print(e.message)
+  }
+  os.exit(3)
+  print("not reached")
+}
+"#,
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "app.bx", "first arg", "--two"])
+        .current_dir(&d)
+        .env("KEPT", "from-environment")
+        .env_remove("CITY")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    let lines = text.lines().count();
+    let want = format!(
+        "args: 2 first arg --two\n\
+         lines: {lines}\n\
+         bytes: {}\n\
+         damaged: could not read \"damaged.gz\": its checksum doesn't match: the data is damaged\n\
+         cut: could not read \"cut.gz\": the file ends too early (it is truncated)\n\
+         missing: could not open \"nope.gz\": no such file or folder\n\
+         loaded\n\
+         Montreal\n\
+         bonjour\nmonde\n\
+         a # b\n\
+         value\n\
+         from-environment\n\
+         unset\n\
+         bad.env line 2: expected NAME=value\n\
+         could not remove \".\": refusing to remove this path\n",
+        text.len()
+    );
+    assert_eq!(String::from_utf8_lossy(&o.stdout), want);
+    assert!(d.join("app.bx").exists());
+}

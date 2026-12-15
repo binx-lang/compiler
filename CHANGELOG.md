@@ -8,6 +8,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **Error results:** `fn find(id: Int) -> User!` returns a user or an error, and `-> !` means nothing or an error. Write `return error("user {id} not found")` to fail, `find(id)?` to pass an error on to the caller, `find(id) ?? guest` for a default, and `match` with `ok(u)` / `err(e)` (`e.message`) to handle both. Calling something that can fail and ignoring the result is a compile error. Results work in both back ends and the playground, travel between processes, and cost one comparison on success. See [Errors](docs/language.md#errors-t--and-error).
 
+- **Files, `.env` and arguments:** the new `fs` module reads and writes files whole or a line or chunk at a time (any size), reads gzip transparently, including the multi-part bgzip files of sequencing data, with the checksum verified, and lists, creates and removes folders. Every failure is a result whose message says what happened: `could not open "data.csv": no such file or folder`. `env.get` and `env.load()` read environment variables and `.env` files (the real environment wins over the file), and `os.args()` and `os.exit(code)` cover the command line. See [the standard library](docs/stdlib.md#fs-files-and-folders).
+
 ### Website and tooling
 
 - **`binx build --system-libc` says which glibc the program needs** (for example "glibc 2.34 or newer: RHEL 9, Ubuntu 22.04, Debian 12 or later") and that it won't run on Alpine, so a server mismatch shows up before deploying. The [Deploying guide](docs/deploying.md) also explains what libc does and how to build for an older glibc.

@@ -1,0 +1,196 @@
+# fs: files and folders.
+#
+#   import fs
+#
+#   let text = fs.read("notes.txt")?           # the whole file
+#   fs.write("report.txt", "total: 42\n")?     # create or replace a file
+#
+#   let f = fs.open("reads.fastq.gz")?         # gzip is read transparently
+#   while true {
+#     match f.read_line()? {
+#       some(line) -> count += 1
+#       none -> break                          # the end of the file
+#     }
+#   }
+#   f.close()?
+#
+# Everything that can fail returns a result (`T!` or `!`) whose error says
+# what went wrong: `could not open "notes.txt": no such file or folder`.
+
+extern fn bx_fs_read(path: String) -> String?
+extern fn bx_fs_write(path: String, data: String, append: Bool) -> Bool
+extern fn bx_fs_exists(path: String) -> Bool
+extern fn bx_fs_is_dir(path: String) -> Bool
+extern fn bx_fs_size(path: String) -> Int
+extern fn bx_fs_remove(path: String) -> Bool
+extern fn bx_fs_remove_all(path: String) -> Bool
+extern fn bx_fs_make_dir(path: String) -> Bool
+extern fn bx_fs_list(path: String) -> List[String]?
+extern fn bx_fs_open(path: String, mode: Int) -> Int
+extern fn bx_fs_read_line(fd: Int) -> String?
+extern fn bx_fs_read_chunk(fd: Int, max: Int) -> String?
+extern fn bx_fs_write_to(fd: Int, data: String) -> Bool
+extern fn bx_fs_close(fd: Int) -> Bool
+extern fn bx_os_failed() -> Bool
+extern fn bx_os_take_error() -> String
+
+# An open file: from `open` (to read), `create` or `open_append` (to write).
+# Close it when you're done; a file being written is only complete then.
+type File {
+  fd: Int
+  path: String
+}
+
+# The whole file as text, decompressed if it is gzip.
+fn read(path: String) -> String! {
+  match bx_fs_read(path) {
+    some(text) -> text
+    none -> error(bx_os_take_error())
+  }
+}
+
+# Every line of the file, without the line endings.
+fn lines(path: String) -> List[String]! {
+  let f = open(path)?
+  var all: List[String] = []
+  while true {
+    match read_line(f)? {
+      some(line) -> all.push(line)
+      none -> break
+    }
+  }
+  close(f)?
+  all
+}
+
+# Creates the file, or replaces what it holds, with `text`.
+fn write(path: String, text: String) -> ! {
+  if not bx_fs_write(path, text, false) {
+    return error(bx_os_take_error())
+  }
+}
+
+# Adds `text` at the end of the file, creating it if needed.
+fn append(path: String, text: String) -> ! {
+  if not bx_fs_write(path, text, true) {
+    return error(bx_os_take_error())
+  }
+}
+
+# Whether a file or folder exists at `path`.
+fn exists(path: String) -> Bool {
+  bx_fs_exists(path)
+}
+
+# Whether `path` is a folder.
+fn is_dir(path: String) -> Bool {
+  bx_fs_is_dir(path)
+}
+
+# The file's size in bytes.
+fn size(path: String) -> Int! {
+  let n = bx_fs_size(path)
+  if n < 0 {
+    return error(bx_os_take_error())
+  }
+  n
+}
+
+# Removes a file, or an empty folder.
+fn remove(path: String) -> ! {
+  if not bx_fs_remove(path) {
+    return error(bx_os_take_error())
+  }
+}
+
+# Removes a file, or a folder and everything in it (like `rm -rf`).
+# Nothing at `path` is fine. Symbolic links are removed, not followed.
+fn remove_all(path: String) -> ! {
+  if not bx_fs_remove_all(path) {
+    return error(bx_os_take_error())
+  }
+}
+
+# Creates a folder, and any missing folders above it.
+fn make_dir(path: String) -> ! {
+  if not bx_fs_make_dir(path) {
+    return error(bx_os_take_error())
+  }
+}
+
+# The names of the files and folders in a folder, sorted.
+fn list(path: String) -> List[String]! {
+  match bx_fs_list(path) {
+    some(names) -> names
+    none -> error(bx_os_take_error())
+  }
+}
+
+fn opened(path: String, mode: Int) -> File! {
+  let fd = bx_fs_open(path, mode)
+  if fd < 0 {
+    return error(bx_os_take_error())
+  }
+  File(fd, path)
+}
+
+# Opens a file to read it, a line or a chunk at a time. A gzip file
+# (`.gz`, including bgzip) is decompressed as it is read.
+fn open(path: String) -> File! {
+  opened(path, 0)
+}
+
+# Creates a file to write, or empties an existing one.
+fn create(path: String) -> File! {
+  opened(path, 1)
+}
+
+# Opens a file to add to its end, creating it if needed.
+fn open_append(path: String) -> File! {
+  opened(path, 2)
+}
+
+# The next line, without its line ending; none at the end of the file.
+fn read_line(f: File) -> String?! {
+  match bx_fs_read_line(f.fd) {
+    some(line) -> line
+    none -> {
+      if bx_os_failed() {
+        return error(bx_os_take_error())
+      }
+      none
+    }
+  }
+}
+
+# Up to `max` bytes; none at the end of the file.
+fn read_chunk(f: File, max: Int) -> String?! {
+  match bx_fs_read_chunk(f.fd, max) {
+    some(chunk) -> chunk
+    none -> {
+      if bx_os_failed() {
+        return error(bx_os_take_error())
+      }
+      none
+    }
+  }
+}
+
+# Writes `text` (buffered: it reaches the disk by `close` at the latest).
+fn write_text(f: File, text: String) -> ! {
+  if not bx_fs_write_to(f.fd, text) {
+    return error(bx_os_take_error())
+  }
+}
+
+# Writes `line` and a line ending.
+fn write_line(f: File, line: String) -> ! {
+  write_text(f, line + "\n")
+}
+
+# Writes what is left and closes the file.
+fn close(f: File) -> ! {
+  if not bx_fs_close(f.fd) {
+    return error(bx_os_take_error())
+  }
+}
