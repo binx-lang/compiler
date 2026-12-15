@@ -2,16 +2,17 @@
 
 ## Requirements
 
-BinX runs on, and produces programs for, 64-bit ARM computers:
+BinX runs on, and produces programs for, 64-bit ARM and 64-bit Intel/AMD (x86-64) computers:
 
 | System | Examples | You need |
 |---|---|---|
 | **macOS** | Any Mac with Apple Silicon (M1 or newer) | Rust, and the Xcode Command Line Tools for the system `cc`: `xcode-select --install` |
-| **Linux** | Raspberry Pi 4 and 5 (64-bit OS), AWS Graviton, Ampere and other ARM servers, Linux on an Apple Silicon Mac (in Docker or a VM) | Rust, a C compiler (`sudo apt install build-essential`), and ideally clang 15 or newer (`sudo apt install clang`) |
+| **Linux, ARM** | Raspberry Pi 4 and 5 (64-bit OS), AWS Graviton, Ampere and other ARM servers, Linux on an Apple Silicon Mac (in Docker or a VM) | Rust, a C compiler (`sudo apt install build-essential`), and ideally clang 15 or newer (`sudo apt install clang`) |
+| **Linux, Intel/AMD (x86-64)** | Most cloud servers (AWS, Google Cloud, Azure, DigitalOcean, Hetzner), PCs and laptops running Linux | Rust, a C compiler (`sudo apt install build-essential`), and ideally clang 15 or newer (`sudo apt install clang`) |
 
 - Rust (to build the compiler): <https://rustup.rs>
 - On Linux, clang makes number-heavy code much faster: BinX compiles its compute functions through LLVM. Without clang 15 or newer, BinX still works, using its own back end for everything. If your clang has a version in its name (`clang-16`), point BinX at it: `export BINX_CLANG=clang-16`.
-- **Intel and AMD (x86-64) processors aren't supported yet**: BinX generates ARM machine code. That's next on the [roadmap](roadmap.md).
+- **Not yet:** Macs with Intel processors, Windows, phones and microcontrollers. See [where BinX runs, and where it will](roadmap.md#where-binx-runs-and-where-it-will).
 
 A program is built for the system the compiler runs on: build on Linux for Linux, on a Mac for macOS.
 

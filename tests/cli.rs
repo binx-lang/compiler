@@ -384,9 +384,17 @@ fn static_by_default_on_linux() {
         assert!(o.status.success(), "{}", err(&o));
         let run = Command::new(d.join("app")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&run.stdout), "hi\n");
-        // A dynamically linked ELF names its loader in a PT_INTERP header.
+        // A dynamically linked ELF names its loader in a PT_INTERP (type 3)
+        // program header; a static one has none. Any processor.
         let elf = fs::read(d.join("app")).unwrap();
-        let has_interp = elf.windows(15).any(|w| w == b"/lib/ld-linux-a");
+        let u = |at: usize, n: usize| {
+            elf[at..at + n]
+                .iter()
+                .rev()
+                .fold(0u64, |v, b| v << 8 | *b as u64) as usize
+        };
+        let (phoff, phsize, phnum) = (u(0x20, 8), u(0x36, 2), u(0x38, 2));
+        let has_interp = (0..phnum).any(|i| u(phoff + i * phsize, 4) == 3);
         assert_eq!(!has_interp, want_static, "args {args:?}");
         // A --system-libc build says which glibc it needs; a static one is silent.
         let note = err(&o).contains("this program needs glibc 2.");

@@ -16,6 +16,9 @@
 /// system it runs on.
 pub const LINUX: bool = cfg!(target_os = "linux");
 
+/// Intel or AMD (x86-64)? Then the ARM64 assembly is translated (`x86`).
+pub const X86_64: bool = cfg!(target_arch = "x86_64");
+
 /// Rewrites macOS assembly (as `codegen` and `runtime/switch.s` write it)
 /// for Linux.
 pub fn elf_asm(src: &str) -> String {
@@ -33,6 +36,11 @@ pub fn elf_asm(src: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// A directive line with Mach-O symbol names made ELF ones (for `x86`).
+pub fn rename_symbols(line: &str) -> String {
+    rewrite_line(line)
 }
 
 /// One line: symbols and `@PAGE` forms outside strings and comments.

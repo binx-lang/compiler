@@ -47,7 +47,7 @@ Hand-written C (one event loop per core, no safety checks) serves more requests 
 
 ## Getting started
 
-Requirements: 64-bit ARM, on macOS (Apple Silicon, with the Xcode Command Line Tools) or Linux (a C compiler, and clang 15 or newer for the best speed), plus Rust to build the compiler.
+Requirements: macOS on Apple Silicon (with the Xcode Command Line Tools), or Linux on ARM64 or Intel/AMD x86-64 (a C compiler, and clang 15 or newer for the best speed), plus Rust to build the compiler.
 
 ```sh
 cargo build --release

@@ -15,7 +15,7 @@ ssh me@my-server /opt/app/server
 | **Linux** | **Nothing.** The C library is built in, so it runs on any Linux: Ubuntu, Debian, Fedora, Amazon Linux, Alpine, old versions and empty `scratch` containers. | The system's C library (glibc), at least as new as the one it was built with. Ubuntu, Debian, Fedora and Amazon Linux have it; Alpine and `scratch` don't. |
 | **macOS** | `libSystem`, which every Mac has. | No difference (see below). |
 
-**The processor has to match.** BinX builds for ARM64 only so far: Apple Silicon Macs, AWS Graviton, Raspberry Pi 4 and 5, and other ARM servers. Intel and AMD (x86-64) servers come later ([roadmap](roadmap.md), item 47).
+**The processor has to match.** BinX builds for the processor it runs on: ARM64 (Apple Silicon Macs, AWS Graviton, Raspberry Pi 4 and 5, other ARM servers) or, on Linux, Intel/AMD (x86-64, most cloud servers). A program built on one kind doesn't run on the other. To build for an x86-64 server from an Apple Silicon Mac, build in an x86-64 Linux container (Docker Desktop and OrbStack run them): `docker run --platform linux/amd64 -v "$PWD":/app -w /app <an image with BinX> binx build server.bx -o server`.
 
 ## What the C library (libc) does
 
@@ -81,7 +81,7 @@ The program was built with `--system-libc` and the system has no glibc at all. *
 
 ### `cannot execute binary file: Exec format error`
 
-Also `exec format error` from Docker. The processor doesn't match: BinX programs are ARM64, and the server is Intel or AMD (x86-64). Run `uname -m` on the server: it says `aarch64` (or `arm64`) for ARM, `x86_64` for Intel/AMD. **Fix:** use an ARM server (AWS Graviton, Hetzner and Oracle ARM instances, a Raspberry Pi). x86-64 support is on the [roadmap](roadmap.md) (item 47).
+Also `exec format error` from Docker. The processor doesn't match: the program was built for ARM64 and the server is Intel or AMD (x86-64), or the other way around. Run `uname -m` on both machines: `aarch64` (or `arm64`) means ARM, `x86_64` means Intel/AMD. **Fix:** build on the same kind of processor as the server; from an Apple Silicon Mac, build in an x86-64 Linux container (`docker run --platform linux/amd64 ...`) for an Intel/AMD server.
 
 ### `permission denied`
 

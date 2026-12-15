@@ -1,0 +1,23 @@
+# Thousands of processes sleeping at once, on every worker: each timer must
+# wake its process exactly once (on Linux all workers share one epoll set).
+
+import time
+
+fn nap(id: Int, done: Channel[Int]) {
+  time.sleep(id % 3)
+  time.sleep(1)
+  done.send(id)
+}
+
+fn main() {
+  let done: Channel[Int] = channel()
+  let n = 3000
+  for i in 0..n {
+    spawn nap(i, done)
+  }
+  var sum = 0
+  for _i in 0..n {
+    sum += done.receive() ?? 0
+  }
+  print("woke {n} sleepers, ids add up to {sum}")
+}

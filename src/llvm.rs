@@ -1557,13 +1557,13 @@ pub fn generate(
          declare double @pow(double, double) nounwind\n\n",
     );
     out.push_str(&funcs);
-    // x27/x28 reserved (see the top of this file); frame records kept, so
+    // On ARM x27/x28 reserved (see the top of this file); frame records kept, so
     // a panic can walk back into the process's stack. TBAA: a list's
     // header (length, capacity, items pointer) never aliases its items, so
     // LLVM may keep the length and items pointer in registers in a loop
     // that writes items.
     out.push_str(
-        "attributes #0 = { nounwind \"frame-pointer\"=\"non-leaf\" \"target-features\"=\"+reserve-x27,+reserve-x28\" }\n\
+        &"attributes #0 = { nounwind \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
          !0 = !{!\"branch_weights\", i32 1, i32 1048576}\n\
          !1 = !{!\"binx\"}\n\
          !2 = !{!\"list header\", !1, i64 0}\n\
@@ -1576,7 +1576,16 @@ pub fn generate(
          !9 = !{!\"llvm.loop.interleave.count\", i32 4}\n\
          !10 = !{!\"Float item\", !1, i64 0}\n\
          !11 = !{!10, !10, i64 0}\n\
-         !12 = !{!\"llvm.loop.unroll.full\"}\n",
+         !12 = !{!\"llvm.loop.unroll.full\"}\n"
+            .replace(
+                "#FEATURES",
+                // ARM: x27 (sp during C calls) and x28 (the worker) stay ours.
+                if crate::target::X86_64 {
+                    ""
+                } else {
+                    "\"target-features\"=\"+reserve-x27,+reserve-x28\""
+                },
+            ),
     );
     out.push_str(&globals.meta);
     out
@@ -1801,7 +1810,14 @@ impl Fg<'_> {
     fn yield_check(&mut self) {
         let f = self.tmp();
         self.ins(format!(
-            "{f} = call i64 asm sideeffect \"ldr $0, [x28]\\0A\\09cmp sp, $0\\0A\\09cset $0, lo\", \"=r,~{{cc}}\"()"
+            "{f} = call i64 asm sideeffect \"{}\", \"=r,~{{cc}}\"()",
+            if crate::target::X86_64 {
+                // The worker from the thread (x86 has no register to spare
+                // for it); sbb gives -1 when sp is below its limit.
+                "movq %fs:bx_tls_worker@tpoff, $0\\0A\\09cmpq ($0), %rsp\\0A\\09sbbq $0, $0"
+            } else {
+                "ldr $0, [x28]\\0A\\09cmp sp, $0\\0A\\09cset $0, lo"
+            }
         ));
         let c = self.tmp();
         self.ins(format!("{c} = icmp ne i64 {f}, 0"));

@@ -1,4 +1,4 @@
-# A Linux (64-bit ARM) environment for building and testing BinX:
+# A Linux environment (64-bit ARM or x86-64) for building and testing BinX:
 # Rust, gcc, clang 16 (for the LLVM-compiled compute functions; Debian's
 # default clang 14 is too old) and wrk (for load tests).
 FROM rust:1.99-bookworm

@@ -26,6 +26,7 @@ mod stdlib;
 mod target;
 mod testrun;
 mod textdiff;
+mod x86;
 
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
@@ -47,8 +48,18 @@ const RUNTIME: &[(&str, &str)] = &[
     ("map.c", include_str!("../runtime/map.c")),
     ("fs.c", include_str!("../runtime/fs.c")),
     ("signal.c", include_str!("../runtime/signal.c")),
-    ("switch.s", include_str!("../runtime/switch.s")),
+    SWITCH,
 ];
+
+/// Switching between processes: assembly, one file per processor.
+const SWITCH: (&str, &str) = if target::X86_64 {
+    (
+        "switch_x86_64.s",
+        include_str!("../runtime/switch_x86_64.s"),
+    )
+} else {
+    ("switch.s", include_str!("../runtime/switch.s"))
+};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage() -> ! {
@@ -731,7 +742,17 @@ fn ir_compiler() -> Option<PathBuf> {
 /// Assemble and link `asm` with the runtime into the executable `out`.
 /// Flags for compiling the runtime's C: unused functions are dropped per
 /// section on Linux (macOS drops them per symbol with -dead_strip).
-const RUNTIME_CFLAGS: &[&str] = if target::LINUX {
+const RUNTIME_CFLAGS: &[&str] = if target::X86_64 {
+    // Frame pointers kept: a panic walks the frames from C back into the
+    // process (bx_crash), and on x86-64 GCC otherwise uses rbp freely.
+    &[
+        "-O2",
+        "-D_GNU_SOURCE",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-fno-omit-frame-pointer",
+    ]
+} else if target::LINUX {
     &[
         "-O2",
         "-D_GNU_SOURCE",
@@ -789,7 +810,7 @@ fn runtime_objects(scratch: &Path) -> Vec<PathBuf> {
     let mut jobs = Vec::new();
     for (name, text) in RUNTIME {
         let p = dir.join(name);
-        let text = if target::LINUX && name.ends_with(".s") {
+        let text = if target::LINUX && *name == "switch.s" {
             target::elf_asm(text)
         } else {
             text.to_string()
@@ -889,9 +910,14 @@ fn system_libc_note(bytes: &[u8]) -> String {
 }
 
 fn link(prog: &Compiled, out: &Path) {
+    if target::X86_64 && !target::LINUX {
+        fail("BinX builds for Intel and AMD processors on Linux only, so far (macOS on Intel is on the roadmap)");
+    }
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
-    let asm = if target::LINUX {
+    let asm = if target::X86_64 {
+        x86::translate(&prog.asm)
+    } else if target::LINUX {
         target::elf_asm(&prog.asm)
     } else {
         prog.asm.clone()
@@ -922,7 +948,8 @@ fn link(prog: &Compiled, out: &Path) {
                     fail(format!("compiling the compute functions with {} failed (this is a compiler bug; please report it)", clang.display()));
                 }
                 let text = fs::read_to_string(&s_path).unwrap_or_else(|e| fail(format!("cannot read assembly: {e}")));
-                fs::write(&s_path, peephole::swap_compares(&text))
+                let text = if target::X86_64 { text } else { peephole::swap_compares(&text) };
+                fs::write(&s_path, text)
                     .unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
                 // Assembled by the same clang: on Linux `cc` is often GCC,
                 // whose assembler doesn't know clang's directives.
@@ -1060,7 +1087,12 @@ fn main() {
             }
             if emit_asm {
                 let p = out.with_extension("s");
-                fs::write(&p, &prog.asm)
+                let asm = if target::X86_64 {
+                    x86::translate(&prog.asm)
+                } else {
+                    prog.asm.clone()
+                };
+                fs::write(&p, asm)
                     .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));
                 if let Some(ir) = &prog.ir {
                     let p = out.with_extension("ll");

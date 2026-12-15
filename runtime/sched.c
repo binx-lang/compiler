@@ -227,7 +227,10 @@ static void q_timer(int q, int64_t ms, BxProc *p) {
     OneShot *o = malloc(sizeof *o);
     if (!o) bx_fatal("out of memory");
     *o = (OneShot){t, 1, p};
-    struct epoll_event ev = {.events = EPOLLIN, .data.ptr = o};
+    // One-shot: several workers wait on this epoll set, and a level-triggered
+    // event could reach two of them before the first closes the timerfd;
+    // both would then free `o` and wake the process.
+    struct epoll_event ev = {.events = EPOLLIN | EPOLLONESHOT, .data.ptr = o};
     if (epoll_ctl(q, EPOLL_CTL_ADD, t, &ev) < 0) bx_fatal("cannot start a timer (epoll_ctl failed)");
 }
 
@@ -587,7 +590,7 @@ static BxProc *find_work(BxWorker *w) {
         for (int i = 1; i < nworkers && !p; i++) p = steal(w, &workers[(w->id + i) % nworkers]);
         if (p) return found(p);
         if (spins < spin_rounds) {
-            for (int k = 0; k < 64; k++) __asm__ volatile("yield");
+            for (int k = 0; k < 64; k++) bx_cpu_relax();
             continue;
         }
         spins = 0;
@@ -866,13 +869,24 @@ static BxProc *new_proc(void *fn) {
     BxProc *p = calloc(1, sizeof(BxProc));
     if (!p) bx_fatal("out of memory");
     stack_new(p);
-    // Top of the new stack: 64 bytes of arguments, and below them the
-    // x19..x26 that resuming pops: x19 = the arguments, x20 = the function.
+    // Top of the new stack: 64 bytes of arguments, and below them what
+    // resuming pops (see switch.s / switch_x86_64.s).
     uint64_t *args = (uint64_t *)(p->stack_hi - 64);
+#if defined(__x86_64__)
+    // x26..x22, r13, r12 (= the function), rbx (= the arguments), then the
+    // address `ret` jumps to.
+    uint64_t *regs = args - 9;
+    memset(regs, 0, 72);
+    regs[7] = (uint64_t)args;
+    regs[6] = (uint64_t)fn;
+    regs[8] = (uint64_t)bx_proc_entry;
+#else
+    // x19..x26: x19 = the arguments, x20 = the function.
     uint64_t *regs = args - 8;
     memset(regs, 0, 64);
     regs[0] = (uint64_t)args;
     regs[1] = (uint64_t)fn;
+#endif
     p->sp = (uint64_t)regs;
     p->lr = (uint64_t)bx_proc_entry;
     atomic_store(&p->state, ST_RUNNING);

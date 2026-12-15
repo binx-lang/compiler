@@ -14,6 +14,12 @@
 // macOS: the system's os_unfair_lock. Linux: the classic futex lock
 // (Drepper, "Futexes Are Tricky"): 0 free, 1 held, 2 held with waiters;
 // it spins briefly, then sleeps in the kernel.
+// A hint to the processor inside a spin loop.
+#if defined(__x86_64__)
+#define bx_cpu_relax() __asm__ volatile("pause")
+#else
+#define bx_cpu_relax() __asm__ volatile("yield")
+#endif
 #if defined(__APPLE__)
 #include <os/lock.h>
 typedef os_unfair_lock bx_lock_t;
@@ -30,7 +36,7 @@ static inline void bx_lock(bx_lock_t *l) {
     uint32_t c = 0;
     if (atomic_compare_exchange_strong_explicit(l, &c, 1, memory_order_acquire, memory_order_relaxed)) return;
     for (int i = 0; i < 100; i++) { // held briefly, usually: spin a little first
-        __asm__ volatile("yield");
+        bx_cpu_relax();
         c = 0;
         if (atomic_load_explicit(l, memory_order_relaxed) == 0 &&
             atomic_compare_exchange_weak_explicit(l, &c, 1, memory_order_acquire, memory_order_relaxed))
@@ -204,6 +210,8 @@ typedef struct BxWorker {
                          //      scratch[11] (@128): bx_morestack must yield
     BxCtx sched;         // @136 the scheduler loop's registers
     char *cstack_spare;  // @304 a free compute stack kept for this worker
+    int64_t xregs[16];   // @312 x86-64 only: the ARM registers compiled code
+                         //      keeps in memory (src/x86.rs, switch_x86_64.s)
     int id;
     int kq;                  // this worker's own kqueue/epoll: only its wake-up event
     int wakefd;              // Linux: the eventfd that wakes it (kqueue has a user event)
@@ -225,6 +233,7 @@ _Static_assert(offsetof(BxProc, sp) == 16, "switch.s offsets");
 _Static_assert(offsetof(BxProc, stack_lo) == 32, "switch.s offsets");
 _Static_assert(offsetof(BxProc, cstack) == 56, "switch.s offsets");
 _Static_assert(offsetof(BxWorker, cstack_spare) == 304, "switch.s offsets");
+_Static_assert(offsetof(BxWorker, xregs) == 312, "switch_x86_64.s offsets");
 
 // Compute stacks: fixed, never moved (LLVM code keeps pointers into its
 // stack). Address space is reserved; memory is used only where touched.

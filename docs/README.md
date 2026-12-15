@@ -46,4 +46,4 @@ binx build server.bx -o server
 ./server            # a native web server: each connection gets its own process
 ```
 
-> **Status:** BinX is young. It runs on 64-bit ARM: macOS on Apple Silicon and Linux (Raspberry Pi, ARM servers), and its syntax may still change: the syntax review is still open.
+> **Status:** BinX is young. It runs on macOS (Apple Silicon) and on Linux, both on ARM (Raspberry Pi, ARM servers) and on Intel/AMD (x86-64, most cloud servers), and its syntax may still change: the syntax review is still open.
