@@ -49,8 +49,12 @@ enum Simple {
 enum Trap {
     Overflow,
     DivZero,
+    /// `<<` or `>>` by less than 0 or more than 63.
+    Shift,
     /// The registers holding the index and the list's length, for the message.
     Bounds(String, String),
+    /// The same for `s.byte(i)`: the index and the string's length.
+    ByteBounds(String, String),
     /// A Decimal result needs more than 38 digits.
     DecOverflow,
 }
@@ -64,6 +68,7 @@ pub fn generate(
     unchecked: bool,
     std_modules: &[&str],
     compute: &HashSet<String>,
+    outlined: &crate::outline::Outlines,
     no_preempt: bool,
     bare_metal: bool,
     coverage: Option<&mut Vec<usize>>,
@@ -76,6 +81,12 @@ pub fn generate(
         no_preempt,
         bare_metal,
         compute: compute.clone(),
+        outlined: outlined
+            .loops
+            .iter()
+            .map(|(k, o)| (k.clone(), o.clone()))
+            .collect(),
+        cur_sym: String::new(),
         unchecked,
         std_modules: std_modules.iter().map(|s| s.to_string()).collect(),
         checks: true,
@@ -88,6 +99,7 @@ pub fn generate(
         slots: Vec::new(),
         regs: Vec::new(),
         slot_regs: 0,
+        reserve: HashMap::new(),
         temp_regs: 0,
         used_regs: 0,
         ctemps: 0,
@@ -138,6 +150,7 @@ pub fn generate(
     };
     emit_str("Lmsg_overflow", "integer overflow");
     emit_str("Lmsg_divzero", "division by zero");
+    emit_str("Lmsg_shift", "shift out of range");
     emit_str("Lmsg_bounds", "list index out of bounds");
     emit_str(
         "Lmsg_decoverflow",
@@ -259,6 +272,8 @@ struct Gen<'a> {
     /// Callee-saved registers (bit n = xn) taken by slots / held temporaries,
     /// and every one used in this function (saved in the prologue).
     slot_regs: u32,
+    /// For each `let`/`for` variable: how many hotter ones come later in its scope.
+    reserve: HashMap<usize, usize>,
     temp_regs: u32,
     used_regs: u32,
     /// Temporaries held in caller-saved x9..x15 (only across code with no calls).
@@ -310,6 +325,10 @@ struct Gen<'a> {
     bare_metal: bool,
     /// Functions compiled by LLVM (src/llvm.rs), by symbol.
     compute: HashSet<String>,
+    /// The loops LLVM compiles (src/outline.rs), by (function, where).
+    outlined: HashMap<(String, usize), crate::outline::Outline>,
+    /// The function being generated, by symbol.
+    cur_sym: String,
     /// `--unchecked` was given.
     unchecked: bool,
     std_modules: Vec<String>,
@@ -675,6 +694,44 @@ impl<'a> Gen<'a> {
         gen(self);
     }
 
+    /// `declare` for a `let` or `for` variable whose name starts at `key`:
+    /// it gets a register only if enough are left for the hotter variables
+    /// declared later in its scope (src/regprio.rs).
+    fn declare_at(&mut self, key: usize, name: &str, is_ref: bool) -> usize {
+        let hotter = self.reserve.get(&key).copied().unwrap_or(0);
+        if hotter > 0 && !is_ref {
+            let busy = self.slot_regs | self.temp_regs;
+            let leaf: &[u8] = if self.leaf {
+                &[11, 12, 13, 14, 15, 4, 5, 6, 7]
+            } else {
+                &[]
+            };
+            let free = (19..=26u8)
+                .chain(leaf.iter().copied())
+                .filter(|r| busy & (1 << r) == 0)
+                .count();
+            if free <= hotter {
+                return self.declare_in_memory(name);
+            }
+        }
+        self.declare(name, is_ref)
+    }
+
+    /// A variable kept on the stack even if a register is free.
+    fn declare_in_memory(&mut self, name: &str) -> usize {
+        self.slots.push(false);
+        self.regs.push(None);
+        let slot = self.slots.len() - 1;
+        if self.positive.contains(name) {
+            self.pos_slots.insert(slot);
+        }
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(name.to_string(), slot);
+        slot
+    }
+
     fn declare(&mut self, name: &str, is_ref: bool) -> usize {
         let slot = self.new_slot(is_ref);
         if self.positive.contains(name) {
@@ -702,7 +759,9 @@ impl<'a> Gen<'a> {
         let msg = match kind {
             Trap::Overflow => "integer overflow",
             Trap::DivZero => "division by zero",
+            Trap::Shift => "shift out of range",
             Trap::Bounds(..) => "list index out of bounds",
+            Trap::ByteBounds(..) => "string index out of bounds",
             Trap::DecOverflow => "Decimal overflow",
         };
         let loc = self.sm.runtime_loc(span_start, msg);
@@ -1200,6 +1259,7 @@ impl<'a> Gen<'a> {
     // ------------------------------------------------------------ functions
 
     fn func(&mut self, f: &Func) -> String {
+        self.reserve = crate::regprio::reserve(&f.body);
         self.checks = !self.unchecked || self.std_modules.iter().any(|m| *m == f.module);
         self.cov_here = self.cov.is_some() && !self.std_modules.iter().any(|m| *m == f.module);
         self.body.clear();
@@ -1234,6 +1294,7 @@ impl<'a> Gen<'a> {
         }
         let want = f.ret.is_some();
         let sym = symbol(&f.module, &f.name, false);
+        self.cur_sym = sym.clone();
         if self.compute.contains(&sym) {
             // Compiled by LLVM: this function only owns the arguments (so a
             // crash releases them as usual) and runs the LLVM code on a
@@ -1442,11 +1503,12 @@ impl<'a> Gen<'a> {
             let msg = match kind {
                 Trap::Overflow => "Lmsg_overflow",
                 Trap::DivZero => "Lmsg_divzero",
-                Trap::Bounds(..) => "Lmsg_bounds",
+                Trap::Shift => "Lmsg_shift",
+                Trap::Bounds(..) | Trap::ByteBounds(..) => "Lmsg_bounds",
                 Trap::DecOverflow => "Lmsg_decoverflow",
             };
             let _ = writeln!(out, "{label}:");
-            if let Trap::Bounds(idx, len) = kind {
+            if let Trap::Bounds(idx, len) | Trap::ByteBounds(idx, len) = kind {
                 // Index in x2 and length in x3 for the message (through x16
                 // and x17, in case they are each other's registers).
                 let _ = writeln!(
@@ -1467,6 +1529,8 @@ impl<'a> Gen<'a> {
             };
             let f = if matches!(kind, Trap::Bounds(..)) {
                 "_bx_panic_bounds"
+            } else if matches!(kind, Trap::ByteBounds(..)) {
+                "_bx_panic_byte_bounds"
             } else {
                 "_bx_panic"
             };
@@ -1605,11 +1669,16 @@ impl<'a> Gen<'a> {
             self.emit("strb w17, [x16]");
         }
         match &s.kind {
-            StmtKind::Let { name, value, .. } => {
+            StmtKind::Let {
+                name,
+                name_span,
+                value,
+                ..
+            } => {
                 self.expr(value, true);
                 // Declared after evaluating, so `let x = x + 1` reads the outer `x`.
                 let r = self.val_ref(value);
-                let slot = self.declare(name, r);
+                let slot = self.declare_at(name_span.start, name, r);
                 self.store_slot_dead(slot);
             }
             StmtKind::Assign { target, value }
@@ -1707,13 +1776,17 @@ impl<'a> Gen<'a> {
                     self.release_x0();
                 }
             }
+            StmtKind::While { .. } | StmtKind::For { .. } if self.outline_call(s.span.start) => {}
             StmtKind::While { cond, body } => {
                 self.leaf_loop(body, &mut |g| g.while_loop(cond, body))
             }
             StmtKind::Spawn(call) => self.spawn(call),
             StmtKind::For {
-                var, iter, body, ..
-            } => self.leaf_loop(body, &mut |g| g.for_loop(var, iter, body)),
+                var,
+                var_span,
+                iter,
+                body,
+            } => self.leaf_loop(body, &mut |g| g.for_loop(var, var_span.start, iter, body)),
             StmtKind::Break => {
                 let l = self.loops.last().expect("checked").1.clone();
                 self.emit(format!("b {l}"));
@@ -1733,6 +1806,58 @@ impl<'a> Gen<'a> {
             }
             StmtKind::Expr(e) => self.expr_stmt(e, keep),
         }
+    }
+
+    /// A loop LLVM compiled on its own (src/outline.rs): passes it the
+    /// variables it uses in an environment on the stack, one 16-byte cell
+    /// each, and loads back the ones it changed. False if the loop at
+    /// `at` isn't one.
+    fn outline_call(&mut self, at: usize) -> bool {
+        let Some(o) = self.outlined.get(&(self.cur_sym.clone(), at)).cloned() else {
+            return false;
+        };
+        use crate::outline::CapKind;
+        for c in &o.caps {
+            let slot = self.lookup(&c.name);
+            if c.kind == CapKind::ListMut && !self.unique.contains(&slot) {
+                // Unshared first, so the loop writes into it in place.
+                if self.regs[slot].is_some() {
+                    self.load_slot(slot);
+                    self.push();
+                    self.emit("mov x0, sp");
+                    self.make_unique_at();
+                    self.pop("x0");
+                    self.slot_op("str", "x0", slot);
+                } else {
+                    self.slot_addr(slot);
+                    self.make_unique_at();
+                }
+            }
+        }
+        for c in &o.caps {
+            let slot = self.lookup(&c.name);
+            self.load_slot(slot);
+            self.push();
+        }
+        self.emit("mov x0, sp");
+        let l = crate::llvm::llvm_name(&o.sym);
+        self.emit(format!("adrp x16, _{l}@PAGE"));
+        self.emit(format!("add x16, x16, _{l}@PAGEOFF"));
+        self.emit("bl _bx_compute_call");
+        let site = self.call_site();
+        self.body.push_str(&site);
+        let n = o.caps.len();
+        for (i, c) in o.caps.iter().enumerate() {
+            if c.written {
+                let slot = self.lookup(&c.name);
+                self.emit(format!("ldr x0, [sp, #{}]", 16 * (n - 1 - i)));
+                self.slot_op("str", "x0", slot);
+            }
+        }
+        for _ in 0..n {
+            self.pop("x1");
+        }
+        true
     }
 
     fn while_loop(&mut self, cond: &Expr, body: &Block) {
@@ -1766,7 +1891,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn for_loop(&mut self, var: &str, iter: &ForIter, body: &Block) {
+    fn for_loop(&mut self, var: &str, key: usize, iter: &ForIter, body: &Block) {
         let top = self.label("for");
         let cont = self.label("fnext");
         let done = self.label("fend");
@@ -1796,7 +1921,7 @@ impl<'a> Gen<'a> {
                     self.pop("x0");
                     end
                 };
-                let i = self.declare(var, false);
+                let i = self.declare_at(key, var, false);
                 self.store_slot_dead(i);
                 // Room for every item the loop pushes, in one allocation.
                 for (list, kind) in pushed_once(self.chk, body) {
@@ -1869,7 +1994,7 @@ impl<'a> Gen<'a> {
                 self.expr(list, true);
                 let ch = self.new_slot(true);
                 self.store_slot(ch);
-                let x = self.declare(var, item_ref);
+                let x = self.declare_at(key, var, item_ref);
                 self.place(&top);
                 self.load_slot(ch);
                 self.emit("mov x1, #0");
@@ -1903,7 +2028,7 @@ impl<'a> Gen<'a> {
                 self.store_slot(l);
                 let idx = self.new_slot(false);
                 self.slot_op("str", "xzr", idx);
-                let x = self.declare(var, item_ref);
+                let x = self.declare_at(key, var, item_ref);
                 // The loop holds its own reference to the list, which nothing
                 // can change: its length and items can stay in registers.
                 let cache = match (self.grab_reg(), self.grab_reg()) {
@@ -2120,6 +2245,10 @@ impl<'a> Gen<'a> {
         }
         read_lists_block(self.chk, body, &mut reads);
         for name in reads {
+            let (name, string) = match name.strip_prefix('"') {
+                Some(n) => (n.to_string(), true),
+                None => (name, false),
+            };
             if names.iter().any(|(n, _)| *n == name) {
                 continue;
             }
@@ -2141,7 +2270,12 @@ impl<'a> Gen<'a> {
             };
             self.load_slot(slot);
             self.emit(format!("ldr x{l}, [x0, #16]"));
-            self.emit(format!("ldr x{d}, [x0, #32]"));
+            if string {
+                // A String's bytes follow its header: their address.
+                self.emit(format!("add x{d}, x0, #24"));
+            } else {
+                self.emit(format!("ldr x{d}, [x0, #32]"));
+            }
             self.len_regs.push((slot, l, Some(d)));
         }
         for (name, flags) in names {
@@ -2609,6 +2743,7 @@ impl<'a> Gen<'a> {
                         self.emit(format!("b.vs {t}"));
                     }
                     UnOp::Not => self.emit("eor x0, x0, #1"),
+                    UnOp::BitNot => self.emit("mvn x0, x0"),
                 }
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e),
@@ -2724,6 +2859,14 @@ impl<'a> Gen<'a> {
                 self.pop("x0");
                 self.emit(format!("mov x2, #{kind}"));
                 self.call("bx_list_filled");
+            }
+            ExprKind::Method { args, .. }
+                if matches!(self.chk.callees[e.id], Some(Callee::StrFromBytes)) =>
+            {
+                let owned = self.base(&args[0].value);
+                self.push_owned(owned);
+                self.call("bx_str_from_bytes");
+                self.drop_base(owned);
             }
             ExprKind::Method { recv, args, .. } => match self.callee(e) {
                 Callee::JsonDecode => {
@@ -2854,6 +2997,48 @@ impl<'a> Gen<'a> {
                     self.call("bx_map_remove");
                     self.drop_base(ko);
                 }
+                // s.byte(i): read inline; out of range, the runtime stops with the message.
+                Callee::StrMethod(i)
+                    if crate::check::STR_METHODS[i].name == "byte"
+                        && self.items_regs_expr(recv).is_some() =>
+                {
+                    // The loop keeps the String's length and bytes in registers.
+                    let (l, d) = self.items_regs_expr(recv).unwrap();
+                    let idx = match self.simple(&args[0].value) {
+                        Some(si) => self.simple_reg(si, "x0"),
+                        None => {
+                            self.expr(&args[0].value, true);
+                            "x0".to_string()
+                        }
+                    };
+                    if self.checks {
+                        let t = self.trap(
+                            Trap::ByteBounds(idx.clone(), format!("x{l}")),
+                            args[0].value.span.start,
+                        );
+                        self.emit(format!("cmp {idx}, x{l}"));
+                        self.emit(format!("b.hs {t}"));
+                    }
+                    self.emit(format!("ldrb w0, [x{d}, {idx}]"));
+                }
+                Callee::StrMethod(i) if crate::check::STR_METHODS[i].name == "byte" => {
+                    let owned = self.base(recv);
+                    self.push_owned(owned);
+                    self.expr(&args[0].value, true);
+                    self.emit("ldr x1, [sp]");
+                    if self.checks {
+                        let t = self.trap(
+                            Trap::ByteBounds("x0".into(), "x2".into()),
+                            args[0].value.span.start,
+                        );
+                        self.emit("ldr x2, [x1, #16]");
+                        self.emit("cmp x0, x2");
+                        self.emit(format!("b.hs {t}"));
+                    }
+                    self.emit("add x1, x1, #24");
+                    self.emit("ldrb w0, [x1, x0]");
+                    self.drop_base(owned);
+                }
                 Callee::StrMethod(i)
                 | Callee::IntMethod(i)
                 | Callee::FloatMethod(i)
@@ -2901,11 +3086,23 @@ impl<'a> Gen<'a> {
                     self.drop_base(owned);
                 }
                 Callee::ChanClose => self.call_fn("_bx_chan_close", true, &[recv], &[]),
+                Callee::ListJoin => {
+                    let owned_list = self.base(recv);
+                    self.push_owned(owned_list);
+                    let owned_sep = self.base(&args[0].value);
+                    self.push_owned(owned_sep);
+                    self.emit("mov x1, x0");
+                    self.emit("ldr x0, [sp, #16]");
+                    self.call("bx_list_join");
+                    self.drop_base(owned_sep);
+                    self.drop_base(owned_list);
+                }
                 Callee::Print
                 | Callee::Dump { .. }
                 | Callee::Panic
                 | Callee::ChanNew
                 | Callee::ListFilled
+                | Callee::StrFromBytes
                 | Callee::MakeError
                 | Callee::Indirect => {
                     unreachable!()
@@ -3625,6 +3822,35 @@ impl<'a> Gen<'a> {
             .filter(|r| *r != a && *r != b);
         let (p, h) = (free.next().unwrap(), free.next().unwrap());
         match op {
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                let b = if b.starts_with('#') {
+                    // ARM takes only some bit patterns as immediates.
+                    self.load_imm("x1", b[1..].parse().unwrap());
+                    "x1".to_string()
+                } else {
+                    b
+                };
+                let m = match op {
+                    BinOp::BitAnd => "and",
+                    BinOp::BitOr => "orr",
+                    _ => "eor",
+                };
+                self.emit(format!("{m} x0, {a}, {b}"));
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let m = if op == BinOp::Shl { "lsl" } else { "asr" };
+                if let Some(k) = b.strip_prefix('#') {
+                    // A constant: the checker made sure it's 0 to 63.
+                    self.emit(format!("{m} x0, {a}, #{k}"));
+                } else {
+                    if self.checks {
+                        let t = self.trap(Trap::Shift, at);
+                        self.emit(format!("cmp {b}, #63"));
+                        self.emit(format!("b.hi {t}"));
+                    }
+                    self.emit(format!("{m} x0, {a}, {b}"));
+                }
+            }
             BinOp::Add | BinOp::Sub if !self.checks || safe => {
                 self.emit(format!(
                     "{} x0, {a}, {b}",
@@ -3877,7 +4103,8 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
             args,
             ..
         } => {
-            let builtin = matches!(chk.callees[e.id], Some(Callee::Len | Callee::Push));
+            let builtin = matches!(chk.callees[e.id], Some(Callee::Len | Callee::Push))
+                || string_reader(chk, e);
             let _ = m;
             (if is_it(recv) { builtin } else { ok(recv) }) && args.iter().all(|a| ok(&a.value))
         }
@@ -3901,6 +4128,17 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
 }
 
 /// List variables the expression reads by index or `.len()`.
+/// `s.byte(i)` or `s.len()` on a String: reads it without changing or sharing it.
+fn string_reader(chk: &Checked, e: &Expr) -> bool {
+    match chk.callees[e.id] {
+        Some(Callee::Len) => true,
+        Some(Callee::StrMethod(i)) => crate::check::STR_METHODS[i].name == "byte",
+        _ => false,
+    }
+}
+
+/// The list variables `e` only reads (`xs[i]`, `xs.len()`), and the String
+/// variables it reads with `byte`/`len` (with a leading `"`).
 fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
     let add = |n: &String, out: &mut Vec<String>| {
         if !out.contains(n) {
@@ -3921,6 +4159,12 @@ fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
                 (&recv.kind, &chk.callees[e.id], &chk.types[recv.id])
             {
                 add(n, out);
+            } else if let (ExprKind::Var(n), Type::Str) = (&recv.kind, &chk.types[recv.id]) {
+                // A String read with `s.byte(i)` or `s.len()`: marked with a
+                // leading `"` (no name has one).
+                if string_reader(chk, e) {
+                    add(&format!("\"{n}"), out);
+                }
             } else {
                 read_lists(chk, recv, out);
             }

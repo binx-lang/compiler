@@ -184,6 +184,11 @@ pub enum Callee {
     JsonDecode,
     /// `List.filled(count, value)`: a new list of `count` copies of `value`.
     ListFilled,
+    /// `String.from_bytes(list)`: `none` unless every item is 0 to 255 and
+    /// together they are valid UTF-8.
+    StrFromBytes,
+    /// `xs.join(sep)` on a `List[String]`.
+    ListJoin,
     /// `error(message)`: the `err` case of a result, holding an `Error`.
     MakeError,
 }
@@ -250,6 +255,12 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
         sym: "bx_str_find",
         params: &[BT::Str],
         ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "byte",
+        sym: "bx_str_byte",
+        params: &[BT::Int],
+        ret: BT::Int,
     },
     BuiltinMethod {
         name: "slice",
@@ -2218,11 +2229,26 @@ impl Checker {
                     self.coerce(inner, &Type::Bool, "the operand of `not`")?;
                     Type::Bool
                 }
+                UnOp::BitNot => {
+                    let t = self.expr(inner, true)?;
+                    if t == Type::Bool {
+                        return Err(Diag::new("`~` flips the bits of an Int", e.span)
+                            .help("to negate a Bool, write `not`: `not done`"));
+                    }
+                    self.coerce(inner, &Type::Int, "the operand of `~`")?;
+                    Type::Int
+                }
             },
             ExprKind::Binary(op, l, r) => {
                 let mut lt = self.expr(l, true)?;
                 let mut rt = self.expr(r, true)?;
-                if lt == Type::Decimal && rt != Type::Decimal && self.lit_as_decimal(r) {
+                let bits = matches!(
+                    op,
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+                );
+                if bits {
+                    // Bit operators take Ints only: no literal turns into a Float.
+                } else if lt == Type::Decimal && rt != Type::Decimal && self.lit_as_decimal(r) {
                     rt = Type::Decimal;
                 } else if rt == Type::Decimal && lt != Type::Decimal && self.lit_as_decimal(l) {
                     lt = Type::Decimal;
@@ -2244,6 +2270,26 @@ impl Checker {
                     e.span,
                 );
                 match op {
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                        if !both(Type::Int) {
+                            return Err(if both(Type::Bool) && matches!(op, BinOp::BitAnd | BinOp::BitOr) {
+                                let w = if *op == BinOp::BitAnd { "and" } else { "or" };
+                                bad.help(format!("for Bool values, write `{w}`: `a {w} b`"))
+                            } else {
+                                bad.help("bit operators work on Int values")
+                            });
+                        }
+                        if let (BinOp::Shl | BinOp::Shr, ExprKind::Int(k)) = (op, &r.kind) {
+                            if !(0..=63).contains(k) {
+                                return Err(Diag::new(
+                                    format!("shifting by {k} is out of range"),
+                                    r.span,
+                                )
+                                .help("an Int has 64 bits: shift by 0 to 63"));
+                            }
+                        }
+                        Type::Int
+                    }
                     BinOp::Add if both(Type::Str) => Type::Str,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if both(Type::Float) => Type::Float,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if both(Type::Decimal) => Type::Decimal,
@@ -2480,6 +2526,9 @@ impl Checker {
                     if m == "List" && self.lookup(m).is_none() {
                         return self.list_filled(e, name, *name_span, args);
                     }
+                    if m == "String" && self.lookup(m).is_none() {
+                        return self.string_fn(e, name, *name_span, args);
+                    }
                 }
                 // `module.function(...)` / `module.Type(...)`
                 if let ExprKind::Var(m) = &recv.kind {
@@ -2554,6 +2603,19 @@ impl Checker {
                         };
                         self.callees[e.id] = Some(callee);
                         t
+                    }
+                    ("join", Type::List(item)) if **item == Type::Str => {
+                        no_named(args)?;
+                        if args.len() != 1 {
+                            return Err(Diag::new(
+                                format!("`join` takes 1 argument, but {} were given", args.len()),
+                                e.span,
+                            )
+                            .help("give the text to put between the items: `names.join(\", \")`, or `\"\"` for none"));
+                        }
+                        self.coerce(&args[0].value, &Type::Str, "the separator")?;
+                        self.callees[e.id] = Some(Callee::ListJoin);
+                        Type::Str
                     }
                     ("push", Type::List(item)) => {
                         no_named(args)?;
@@ -3082,6 +3144,33 @@ impl Checker {
         }
         self.callees[e.id] = Some(Callee::ListFilled);
         Ok(Type::List(Box::new(t)))
+    }
+
+    /// `String.from_bytes(bytes)`: the string made of these bytes, or
+    /// `none` if one isn't 0 to 255 or they aren't valid UTF-8 text.
+    fn string_fn(&mut self, e: &Expr, name: &str, name_span: Span, args: &[Arg]) -> R<Type> {
+        if name != "from_bytes" {
+            return Err(Diag::new(format!("`String` has no function `{name}`"), name_span)
+                .help("`String.from_bytes(bytes)` makes a string from a list of bytes; other string functions are methods, like `name.len()`"));
+        }
+        no_named(args)?;
+        if args.len() != 1 {
+            return Err(Diag::new(
+                format!(
+                    "`String.from_bytes` takes 1 argument, but {} were given",
+                    args.len()
+                ),
+                e.span,
+            )
+            .help("give a list of bytes, each from 0 to 255: `String.from_bytes([72, 105])` is `\"Hi\"`"));
+        }
+        self.coerce(
+            &args[0].value,
+            &Type::List(Box::new(Type::Int)),
+            "the bytes",
+        )?;
+        self.callees[e.id] = Some(Callee::StrFromBytes);
+        Ok(Type::Opt(Box::new(Type::Str)))
     }
 
     /// The case `name` of enum `eid`.

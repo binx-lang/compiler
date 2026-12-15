@@ -22,7 +22,7 @@ BinX combines three things that rarely come together: code as simple to read as 
 
 ## Science, for example DNA sequencing
 
-Much of bioinformatics is a good match for BinX's design, once the pieces on the roadmap are in:
+Much of bioinformatics is a good match for BinX's design:
 
 - **DNA is integers.** A base (A, C, G, T) fits in 2 bits, and the core work (counting k-mers, hashing, building indexes, and aligning reads with dynamic programming such as Smith-Waterman) is integer arithmetic in tight loops over large arrays. That is exactly what BinX's LLVM-compiled compute functions run at C speed, with overflow and bounds checks on unless you turn them off.
 - **Lots of independent work.** A sequencing run produces millions of reads that can be processed separately. With processes, spreading them across every core is natural, and one malformed record crashes only its own process instead of a run that's been going for hours.
@@ -42,7 +42,11 @@ Much of bioinformatics is a good match for BinX's design, once the pieces on the
 
 They generate their data so they run anywhere without downloads, but BinX reads files too, including gzip (`.fastq.gz`), with the `fs` module. `Float`, exact `Decimal` and `Map` are built in as well.
 
-The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting, alignment algorithms) wouldn't be part of the language: they'd be a `dna` package you `import`, written in plain BinX and compiled with your program at full speed. The language only supplies the general building blocks such a package needs. What's missing today (all on the roadmap): reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
+**The `bio` package** ([github.com/binx-lang/bio](https://github.com/binx-lang/bio)) has the DNA-specific tools, outside the language, as a package you `import`: FASTQ and FASTA readers (plain or gzip, one read at a time so memory stays flat), reverse complement, GC content, Phred qualities and 2-bit k-mer codes. It's plain BinX, tested to 100% coverage, and only the functions you call end up in your program.
+
+How fast: statistics over one million FASTQ reads (318 MB: GC content, mean quality and every 11-base k-mer) take 1.15 s in a normal, checked BinX build, against 1.08 s for Rust's standard library, 1.00 s for Rust's noodles library and 0.97 s for C, with the same 35 MB of memory. With `--unchecked` BinX ties Rust. See [bench/bio](../bench/bio/README.md).
+
+Still missing (on the roadmap): one-line parallel loops, vector (SIMD) instructions, and alignment and BAM/VCF formats in `bio`. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"); BinX differs by having no garbage collector, smaller memory use, single-file executables and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, Rust's rust-bio and noodles, and decades of established tools.
 
 ## A modern replacement for COBOL
 

@@ -1,0 +1,12 @@
+NTGCAACGT
+hi: "Hi" (2 bytes)
+empty: "" (0 bytes)
+café: "café" (5 bytes)
+emoji: "🐱" (4 bytes)
+256: none
+negative: none
+half a character: none
+overlong: none
+surrogate: none
+too high: none
+round trip: "Montréal" (9 bytes)

@@ -1560,7 +1560,7 @@ error: String has no method `shout`
   |
 2 |   print("abc".shout())
   |               ^^^^^
-  = help: String methods: len, starts_with, ends_with, contains, find, slice, split, trim, lower, upper, replace, to_int, to_float, to_decimal
+  = help: String methods: len, starts_with, ends_with, contains, find, byte, slice, split, trim, lower, upper, replace, to_int, to_float, to_decimal
 ```
 
 ### Int has no method `shout`
@@ -2328,6 +2328,162 @@ error: this produces no value to fill the list with
   = help: give the value every item starts with, like `List.filled(10, 0)`
 ```
 
+### `join` takes 1 argument, but 0 were given
+
+```binx
+fn main() {
+  print(["a", "b"].join())
+}
+```
+
+```text
+error: `join` takes 1 argument, but 0 were given
+ --> app.bx:2:9
+  |
+2 |   print(["a", "b"].join())
+  |         ^^^^^^^^^^^^^^^^^
+  = help: give the text to put between the items: `names.join(", ")`, or `""` for none
+```
+
+### the separator must be String, but this is Int
+
+```binx
+fn main() {
+  print(["a", "b"].join(1))
+}
+```
+
+```text
+error: the separator must be String, but this is Int
+ --> app.bx:2:25
+  |
+2 |   print(["a", "b"].join(1))
+  |                         ^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### `String` has no function `from_list`
+
+```binx
+fn main() {
+  let s = String.from_list([72])
+  print(s ?? "")
+}
+```
+
+```text
+error: `String` has no function `from_list`
+ --> app.bx:2:18
+  |
+2 |   let s = String.from_list([72])
+  |                  ^^^^^^^^^
+  = help: `String.from_bytes(bytes)` makes a string from a list of bytes; other string functions are methods, like `name.len()`
+```
+
+### `String.from_bytes` takes 1 argument, but 2 were given
+
+```binx
+fn main() {
+  let s = String.from_bytes([72], [105])
+  print(s ?? "")
+}
+```
+
+```text
+error: `String.from_bytes` takes 1 argument, but 2 were given
+ --> app.bx:2:11
+  |
+2 |   let s = String.from_bytes([72], [105])
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: give a list of bytes, each from 0 to 255: `String.from_bytes([72, 105])` is `"Hi"`
+```
+
+### the bytes must be List[Int], but this is String
+
+```binx
+fn main() {
+  let s = String.from_bytes("Hi")
+  print(s ?? "")
+}
+```
+
+```text
+error: the bytes must be List[Int], but this is String
+ --> app.bx:2:29
+  |
+2 |   let s = String.from_bytes("Hi")
+  |                             ^^^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### `&` cannot be used with Bool and Bool
+
+```binx
+fn main() {
+  let ok = true & false
+}
+```
+
+```text
+error: `&` cannot be used with Bool and Bool
+ --> app.bx:2:12
+  |
+2 |   let ok = true & false
+  |            ^^^^^^^^^^^^
+  = help: for Bool values, write `and`: `a and b`
+```
+
+### `<<` cannot be used with Float and Int
+
+```binx
+fn main() {
+  let x = 1.5 << 2
+}
+```
+
+```text
+error: `<<` cannot be used with Float and Int
+ --> app.bx:2:11
+  |
+2 |   let x = 1.5 << 2
+  |           ^^^^^^^^
+  = help: bit operators work on Int values
+```
+
+### shifting by 64 is out of range
+
+```binx
+fn main() {
+  let x = 1 << 64
+}
+```
+
+```text
+error: shifting by 64 is out of range
+ --> app.bx:2:16
+  |
+2 |   let x = 1 << 64
+  |                ^^
+  = help: an Int has 64 bits: shift by 0 to 63
+```
+
+### `~` flips the bits of an Int
+
+```binx
+fn main() {
+  let x = ~true
+}
+```
+
+```text
+error: `~` flips the bits of an Int
+ --> app.bx:2:11
+  |
+2 |   let x = ~true
+  |           ^^^^^
+  = help: to negate a Bool, write `not`: `not done`
+```
+
 ## files
 
 ### this can fail, and its error is ignored
@@ -2729,7 +2885,7 @@ error: unexpected character `;`
   = help: BinX needs no semicolons: each statement ends at the end of the line
 ```
 
-### unexpected character `&`
+### unexpected `&&`
 
 ```binx
 fn main() {
@@ -2738,12 +2894,97 @@ fn main() {
 ```
 
 ```text
-error: unexpected character `&`
+error: unexpected `&&`
  --> app.bx:2:16
   |
 2 |   let x = true && false
-  |                ^
-  = help: use `and` / `or`
+  |                ^^
+  = help: BinX writes `and`: `if a and b {`. A single `&` is the bit operator.
+```
+
+### unexpected `||`
+
+```binx
+fn main() {
+  let x = true || false
+}
+```
+
+```text
+error: unexpected `||`
+ --> app.bx:2:16
+  |
+2 |   let x = true || false
+  |                ^^
+  = help: BinX writes `or`: `if a or b {`. A single `|` is the bit operator.
+```
+
+### `G` is not a hexadecimal digit
+
+```binx
+fn main() {
+  let x = 0xFG
+}
+```
+
+```text
+error: `G` is not a hexadecimal digit
+ --> app.bx:2:14
+  |
+2 |   let x = 0xFG
+  |              ^
+  = help: hexadecimal numbers use 0-9 and A-F, like 0xFF or 0x4002_0014
+```
+
+### `2` is not a binary digit
+
+```binx
+fn main() {
+  let x = 0b102
+}
+```
+
+```text
+error: `2` is not a binary digit
+ --> app.bx:2:15
+  |
+2 |   let x = 0b102
+  |               ^
+  = help: binary numbers use only 0 and 1, like 0b1010
+```
+
+### a hexadecimal number needs at least one digit
+
+```binx
+fn main() {
+  let x = 0x
+}
+```
+
+```text
+error: a hexadecimal number needs at least one digit
+ --> app.bx:2:11
+  |
+2 |   let x = 0x
+  |           ^^
+  = help: for example 0xFF
+```
+
+### number is too large for Int
+
+```binx
+fn main() {
+  let x = 0xFFFF_FFFF_FFFF_FFFF
+}
+```
+
+```text
+error: number is too large for Int
+ --> app.bx:2:11
+  |
+2 |   let x = 0xFFFF_FFFF_FFFF_FFFF
+  |           ^^^^^^^^^^^^^^^^^^^^^
+  = help: the largest Int is 0x7FFF_FFFF_FFFF_FFFF; for the top bit alone, write `1 << 63`
 ```
 
 ### unexpected character `@`

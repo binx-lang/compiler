@@ -1,0 +1,23 @@
+# Reading a string byte by byte: s.byte(i) is the byte's value, 0 to 255.
+
+fn gc_count(dna: String) -> Int {
+  var n = 0
+  for i in 0..dna.len() {
+    let b = dna.byte(i)
+    if b == 71 or b == 67 {
+      n++
+    }
+  }
+  n
+}
+
+fn main() {
+  let dna = "ACGTTGCAGGCC"
+  print(gc_count(dna), " of ", dna.len())
+  print("é".len(), " bytes: ", "é".byte(0), " ", "é".byte(1))
+  var sum = 0
+  for i in 0..dna.len() {
+    sum += dna.byte(i)
+  }
+  print(sum)
+}

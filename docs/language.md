@@ -238,6 +238,16 @@ var grid = List.filled(9, ".")               # [".", ".", ".", ...]
 
 `List.filled(count, value)` allocates the whole list at once and fills it, like Rust's `vec![value; count]`, instead of growing it one `push` at a time. For a big list that's noticeably faster: building a sieve's 20 million marks this way takes the BinX sieve from 0.75 s to 0.72 s, against 0.69 s for C filled the same way (`bench/compute`). A count below 0 stops the program with an error.
 
+**Joining strings.** `xs.join(sep)` puts the strings of a `List[String]` together, with `sep` between them:
+
+```
+let cities = ["Montreal", "Quebec", "Laval"]
+print(cities.join(", "))        # Montreal, Quebec, Laval
+print(cities.join(""))          # MontrealQuebecLaval
+```
+
+It measures the result first and makes it in one step. Building a long text with `+` in a loop copies everything built so far on every pass, so collect the pieces in a list and join them once.
+
 ## Maps
 
 A `Map[K, V]` maps keys to values, like a PHP array with keys, a Python `dict` or a Go `map`. Keys are `Int` or `String`; values can be any type except an optional.
@@ -296,6 +306,8 @@ print("total: {total.fixed(2)}")        # total: 59.97
 ```
 
 **`Int` and `Float` never mix silently.** `qty * price` is a compile error: convert one side, with `qty.to_float()` or `price.round().to_int()`. The exception is a whole number written directly in the code where a `Float` is expected (`half(3)`, `radius * 2`, `[1, 2.5]`). That conversion is exact, so the compiler does it for you.
+
+**Int literals** are written in decimal (`1_000_000`), hexadecimal (`0xFF`, `0x7FFF_FFFF`) or binary (`0b1010`, `0b1111_0000`). Underscores group digits anywhere. A literal larger than the biggest `Int` (`0x7FFF_FFFF_FFFF_FFFF`) is a compile error; for the top bit alone, write `1 << 63`.
 
 **Float literals** have a point with digits on both sides, an exponent, or both: `1.0`, `0.5`, `2e9`, `6.02e23`, `1.5e-7`, `1_000.25`. `1.` and `.5` aren't numbers. `x.5` would be a method call.
 
@@ -380,6 +392,7 @@ A string must start and end on the same line.
 | Method | Result | Example |
 |---|---|---|
 | `s.len()` | `Int`: length in bytes (UTF-8) | `"héllo".len()` is 6 |
+| `s.byte(i)` | `Int` from 0 to 255: the byte at index `i`; stops the program if `i` is outside the string | `"ACGT".byte(1)` is 67 (`C`) |
 | `s.starts_with(t)` | `Bool` | |
 | `s.ends_with(t)` | `Bool` | |
 | `s.contains(t)` | `Bool` | |
@@ -392,6 +405,37 @@ A string must start and end on the same line.
 | `s.to_int()` | `Int?`: `none` if it isn't a whole number that fits | `"42".to_int() ?? 0` |
 
 `slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
+
+**Making a string from bytes.** `String.from_bytes(list)` turns a `List[Int]` of bytes into a `String?`. The result is `none` if an item isn't from 0 to 255, or if the bytes aren't valid UTF-8 text (a cut-off `é`, say): every `String` is valid text. With `s.byte(i)`, it's how text is transformed byte by byte:
+
+```
+fn reverse_complement(dna: String) -> String {
+  let n = dna.len()
+  var out = List.filled(n, 0)
+  for i in 0..n {
+    out[i] = match dna.byte(n - 1 - i) {
+      65 -> 84      # A -> T
+      84 -> 65      # T -> A
+      67 -> 71      # C -> G
+      71 -> 67      # G -> C
+      _ -> 78       # anything else -> N
+    }
+  }
+  String.from_bytes(out) ?? ""
+}
+```
+
+**Reading bytes.** `s.byte(i)` is the fast way through text whose characters are plain ASCII: DNA bases, CSV fields, protocol headers. It makes no new string, and in a loop it compiles to a single load:
+
+```
+var gc = 0
+for i in 0..dna.len() {
+  let b = dna.byte(i)
+  if b == 71 or b == 67 {     # 'G' or 'C'
+    gc++
+  }
+}
+```
 
 Strings compare with `==` and `!=`. `<`, `>` and the other ordering comparisons work only on numbers.
 
@@ -538,13 +582,28 @@ From lowest to highest precedence:
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |
 | `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: `Int`, `Float`, `Decimal`, `Bool`, `String`; ordering: the three number types |
+| `\|` | Bitwise or | `Int` |
+| `^` | Bitwise exclusive or | `Int` |
+| `&` | Bitwise and | `Int` |
+| `<<` `>>` | Shift left; shift right (keeps the sign) | `Int`, by 0 to 63 |
 | `+` `-` | Add, subtract; `+` also joins strings | `Int`, `Float`, `Decimal`, `String` (`+` only) |
 | `*` `/` `%` | Multiply, divide, remainder | `Int`, `Float`, `Decimal` (`%` is `Int` only) |
-| | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `++` `--` | |
-| `-x` | Negate | `Int`, `Float`, `Decimal` |
+| | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` `++` `--` | |
+| `-x` `~x` | Negate; flip every bit (`~x` is `-x - 1`) | `-`: `Int`, `Float`, `Decimal`; `~`: `Int` |
 | `.` `[]` `()` `?` | Field or method, index, call; `?` passes on an error | `?`: `T!` |
 
 Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`, `Decimal` with `Decimal`.
+
+**Bit operators** work on the 64 bits of an `Int` (two's complement, as in C, Rust and Go), and bind as in Rust: `a & mask == 0` compares `a & mask` with 0. `&&` and `||` aren't BinX: the compiler says to write `and` and `or`, and `&` on two `Bool`s points there too.
+
+```
+let flags = 0b0101
+let has_read = flags & 0b0001 != 0       # true
+let packed = (r << 16) | (g << 8) | b    # three bytes in one Int
+let low = value & 0xFF                   # the lowest byte
+```
+
+**Shifts** take a count from 0 to 63. A count outside that range stops the program ("shift out of range"), and a fixed one (`x << 64`) is a compile error. `--unchecked` takes the count modulo 64 instead, as the processor does. `<<` doesn't check whether bits are shifted out of the top: `1 << 63` is the smallest `Int`. `>>` copies the sign bit, so `-16 >> 2` is `-4`.
 
 Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. Dividing an `Int` by zero stops the program, in every build mode. `Float` division follows IEEE 754 instead (`1.0 / 0.0` is `inf`).
 

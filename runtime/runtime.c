@@ -514,6 +514,28 @@ void *bx_str_find(const BxStr *s, const BxStr *p) {
 
 // Bytes [start, end). Panics if out of range or if it would cut a UTF-8
 // character in half (a String is always valid UTF-8).
+// A bad `s.byte(i)` (the same text as the interpreter, src/interp.rs).
+static int byte_message(char *buf, size_t cap, int64_t i, int64_t len) {
+    if (len == 0)
+        return snprintf(buf, cap, "string index out of bounds: the index is %lld, but the string is empty", (long long)i);
+    if (len == 1)
+        return snprintf(buf, cap, "string index out of bounds: the index is %lld, but the string has 1 byte (index 0)",
+                        (long long)i);
+    return snprintf(buf, cap,
+                    "string index out of bounds: the index is %lld, but the string has %lld bytes (indexes 0 to %lld)",
+                    (long long)i, (long long)len, (long long)len - 1);
+}
+
+// s.byte(i): the byte at `i`, 0 to 255. (Compiled code reads it inline;
+// this is for code that calls it.)
+int64_t bx_str_byte(const BxStr *s, int64_t i) {
+    if ((uint64_t)i < (uint64_t)s->len) return (uint8_t)s->data[i];
+    char buf[160];
+    byte_message(buf, sizeof buf, i, s->len);
+    bx_panic_msg(buf);
+    return 0;
+}
+
 BxStr *bx_str_slice(const BxStr *s, int64_t start, int64_t end) {
     if (start < 0 || end < start || end > s->len) bx_panic_msg("string slice out of range");
     if ((start < s->len && (s->data[start] & 0xC0) == 0x80) || (end < s->len && (s->data[end] & 0xC0) == 0x80))
@@ -785,6 +807,91 @@ void bx_panic_bounds(const BxStr *msg, const BxStr *where, int64_t idx, int64_t 
     char buf[160];
     int n = bounds_message(buf, sizeof buf, idx, len);
     bx_crash(buf, (size_t)n, where);
+}
+
+void bx_panic_byte_bounds(const BxStr *msg, const BxStr *where, int64_t idx, int64_t len) {
+    (void)msg;
+    char buf[160];
+    int n = byte_message(buf, sizeof buf, idx, len);
+    bx_crash(buf, (size_t)n, where);
+}
+
+/* `xs.join(sep)`: the strings of `xs` with `sep` between them. Both are
+ * borrowed; one allocation for the result. */
+BxStr *bx_list_join(const BxList *xs, const BxStr *sep) {
+    int64_t n = xs->len, total = 0;
+    BxStr **items = (BxStr **)xs->items;
+    for (int64_t i = 0; i < n; i++) total += items[i]->len;
+    if (n > 1) total += sep->len * (n - 1);
+    BxStr *s = bx_str_alloc(total);
+    char *p = s->data;
+    for (int64_t i = 0; i < n; i++) {
+        if (i > 0) {
+            memcpy(p, sep->data, (size_t)sep->len);
+            p += sep->len;
+        }
+        memcpy(p, items[i]->data, (size_t)items[i]->len);
+        p += items[i]->len;
+    }
+    return s;
+}
+
+/* Whether p[0..n) is valid UTF-8: no overlong forms, no surrogates
+ * (U+D800..U+DFFF), nothing above U+10FFFF. */
+static int bx_utf8_valid(const unsigned char *p, int64_t n) {
+    int64_t i = 0;
+    while (i < n) {
+        unsigned c = p[i];
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        int len;
+        unsigned lo = 0x80, hi = 0xBF;
+        if (c >= 0xC2 && c <= 0xDF) len = 2;
+        else if (c >= 0xE0 && c <= 0xEF) {
+            len = 3;
+            if (c == 0xE0) lo = 0xA0;      /* overlong */
+            if (c == 0xED) hi = 0x9F;      /* surrogates */
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            len = 4;
+            if (c == 0xF0) lo = 0x90;      /* overlong */
+            if (c == 0xF4) hi = 0x8F;      /* above U+10FFFF */
+        } else return 0;
+        if (i + len > n) return 0;
+        if (p[i + 1] < lo || p[i + 1] > hi) return 0;
+        for (int k = 2; k < len; k++)
+            if (p[i + k] < 0x80 || p[i + k] > 0xBF) return 0;
+        i += len;
+    }
+    return 1;
+}
+
+/* `String.from_bytes(xs)`: a new string, or NULL (`none`) if an item
+ * isn't 0 to 255 or the bytes aren't valid UTF-8. `xs` is borrowed. */
+BxStr *bx_str_from_bytes(const BxList *xs) {
+    int64_t n = xs->len;
+    const int64_t *v = (const int64_t *)xs->items;
+    BxStr *s = bx_str_alloc(n);
+    for (int64_t i = 0; i < n; i++) {
+        if ((uint64_t)v[i] > 255) {
+            bx_release(s);
+            return NULL;
+        }
+        s->data[i] = (char)v[i];
+    }
+    if (!bx_utf8_valid((const unsigned char *)s->data, n)) {
+        bx_release(s);
+        return NULL;
+    }
+    return s;
+}
+
+void bx_compute_panic_byte_bounds(const char *where, int64_t idx, int64_t len) {
+    char buf[160];
+    int n = byte_message(buf, sizeof buf, idx, len);
+    BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash(buf, (size_t)n, w);
 }
 
 void bx_compute_panic_bounds(const char *where, int64_t idx, int64_t len) {

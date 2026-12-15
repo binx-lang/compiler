@@ -671,3 +671,46 @@ fn signals_and_graceful_shutdown() {
     assert_eq!(out, "ready\ngot HUP\ngot INT, cleaning up\n");
     assert!(errs.contains("second stop signal: stopping now"), "{errs}");
 }
+
+/// Loops in functions that also print are compiled by LLVM on their own
+/// (src/outline.rs), and the checks that can be tested once before a loop
+/// are (`range_loop`): the outputs alone wouldn't show if either stopped
+/// happening, so this looks at the LLVM code itself.
+#[test]
+fn loops_outlined_and_guarded() {
+    let d = temp("outline");
+    fs::copy("examples/outlined_loops.bx", d.join("app.bx")).unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app", "--emit-asm"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
+        // No clang here (some Linux systems): everything stays on BinX's
+        // own back end, which tests/examples.rs covers.
+        assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        let _ = fs::remove_dir_all(&d);
+        return;
+    };
+    for f in [
+        "bases$loop0",
+        "histogram$loop0",
+        "kmers$loop0",
+        "kmers$loop1",
+        "scan$loop0",
+        "scan$loop1",
+        "table$loop0",
+    ] {
+        assert!(
+            ir.contains(&format!("@bxl_{f}(ptr %env)")),
+            "{f} not outlined"
+        );
+    }
+    // A quick copy, behind its test, for each loop with checks to move:
+    // bases, histogram, kmers (2), scan's byte sum, and table's rows.
+    let fast = ir.lines().filter(|l| l.starts_with("fast")).count();
+    assert!(fast >= 6, "only {fast} guarded loops");
+    let run = Command::new(d.join("app")).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        fs::read_to_string("examples/outlined_loops.out").unwrap()
+    );
+    let _ = fs::remove_dir_all(&d);
+}

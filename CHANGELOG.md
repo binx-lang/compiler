@@ -8,11 +8,25 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **Intel and AMD processors (x86-64) on Linux:** most cloud servers and PCs. The code generator's ARM64 assembly is translated into x86-64 instruction by instruction, so both processors share one code generator; compute functions are compiled by LLVM for x86-64 directly. Processes, preemption, growable stacks, crash cleanup and graceful shutdown work as on ARM, and the whole test suite passes on x86-64 Linux (`ci/linux/test.sh --amd64`).
 
+### Performance
+
+- **Hot loops are compiled by LLVM even in functions that print or read files.** The compiler lifts a loop that only computes (numbers, list items, bytes of strings) out of such a function and compiles it like a compute function, with every check kept. Nothing changes in your code.
+- **Checks tested once before a loop, not on every pass.** Bytes read at `i + 1`, a table read with a byte (`codes[s.byte(i)]`), an index kept small with `& mask`, and counters like `gc++` are checked once before a `for` loop. If the test passes, the loop runs without those checks. If not, it runs with them and stops at the same pass and line as always.
+- **No branch for a counter behind an `if`:** `if c == 1 { n++ }` adds 0 or 1 instead of jumping, which matters on data the processor can't guess, like DNA.
+- **Hot variables get the registers:** variables used inside the deepest loops are placed in registers first.
+- Together, on statistics for a 318 MB FASTQ file (one million reads: GC content, mean quality and every 11-base k-mer), a normal checked build went from 3.6 s to 1.15 s: within about 7% of Rust (1.08 s) and 15% of C (0.97 s), while still checking overflow and bounds, which they don't. `--unchecked` ties Rust. See [bench/bio](bench/bio/README.md).
+- **Fixed: some builds took seconds in LLVM.** Loops nested four deep (the Game of Life example) took 7 s to build with `--no-preempt`, because an unrolling hint made LLVM copy the outer loops' bodies dozens of times. The hint now goes only where it pays off; that build takes 0.14 s, and no benchmark got slower.
+
 ### Fixes
 
 - **Linux: a rare crash with many sleeping processes.** A timer could wake its process twice when two workers saw it at the same moment, crashing the program (`time.sleep` in many processes at once). Timers are now one-shot events. Found while testing on x86-64, where it happened more often; the new `examples/many_timers.bx` failed every time without the fix.
 
 ### Language
+
+- **Bit operators and hex/binary numbers:** `&`, `|`, `^`, `~`, `<<` and `>>` (with `&=`, `|=`, `^=`, `<<=` and `>>=`), and literals like `0xFF` and `0b1010`. They bind as in Rust, so `a & mask == 0` means `(a & mask) == 0`. A shift by a count outside 0 to 63 stops the program, and a fixed one is a compile error. `&&` and `||` get an error that says to write `and` and `or`. See [Operators](docs/language.md#operators).
+- **`xs.join(sep)`:** the strings of a `List[String]` with `sep` between them, made in one step. See [Lists](docs/language.md#lists).
+- **`String.from_bytes(list)`:** the string made of a list of bytes, or `none` if an item isn't 0 to 255 or the bytes aren't valid UTF-8. With `s.byte(i)`, it transforms text byte by byte (a DNA reverse complement, say). See [Strings](docs/language.md#strings).
+- **`s.byte(i)`:** the byte at index `i` of a string, from 0 to 255, for fast work on ASCII text such as DNA bases or CSV. An index outside the string stops the program with the index, the string's length and the line. See [Strings](docs/language.md#strings).
 
 - **Error results:** `fn find(id: Int) -> User!` returns a user or an error, and `-> !` means nothing or an error. Write `return error("user {id} not found")` to fail, `find(id)?` to pass an error on to the caller, `find(id) ?? guest` for a default, and `match` with `ok(u)` / `err(e)` (`e.message`) to handle both. Calling something that can fail and ignoring the result is a compile error. Results work in both back ends and the playground, travel between processes, and cost one comparison on success. See [Errors](docs/language.md#errors-t--and-error).
 

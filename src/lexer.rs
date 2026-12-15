@@ -77,6 +77,18 @@ pub enum Tok {
     StarAssign,
     SlashAssign,
     PercentAssign,
+    /// Bit operators: `&`, `|`, `^`, `~`, `<<`, `>>` and their `op=` forms.
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
+    AmpAssign,
+    PipeAssign,
+    CaretAssign,
+    ShlAssign,
+    ShrAssign,
     /// `++` / `--`: statements only (`i++`), never inside an expression.
     PlusPlus,
     MinusMinus,
@@ -158,6 +170,17 @@ impl Tok {
                 | StarAssign
                 | SlashAssign
                 | PercentAssign
+                | Amp
+                | Pipe
+                | Caret
+                | Tilde
+                | Shl
+                | Shr
+                | AmpAssign
+                | PipeAssign
+                | CaretAssign
+                | ShlAssign
+                | ShrAssign
                 | Comma
                 | LParen
                 | LBracket
@@ -230,6 +253,17 @@ impl Tok {
             StarAssign => "`*=`".into(),
             SlashAssign => "`/=`".into(),
             PercentAssign => "`%=`".into(),
+            Amp => "`&`".into(),
+            Pipe => "`|`".into(),
+            Caret => "`^`".into(),
+            Tilde => "`~`".into(),
+            Shl => "`<<`".into(),
+            Shr => "`>>`".into(),
+            AmpAssign => "`&=`".into(),
+            PipeAssign => "`|=`".into(),
+            CaretAssign => "`^=`".into(),
+            ShlAssign => "`<<=`".into(),
+            ShrAssign => "`>>=`".into(),
             PlusPlus => "`++`".into(),
             MinusMinus => "`--`".into(),
         }
@@ -308,6 +342,61 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                         span: Span::new(start, start + 1),
                     });
                 }
+            }
+            // Hexadecimal and binary: 0xFF, 0b1010, with `_` allowed between digits.
+            b'0' if i + 1 < n && matches!(b[i + 1], b'x' | b'X' | b'b' | b'B') => {
+                let hex = matches!(b[i + 1], b'x' | b'X');
+                let (base, name) = if hex {
+                    (16u64, "hexadecimal")
+                } else {
+                    (2, "binary")
+                };
+                i += 2;
+                let mut v: u64 = 0;
+                let mut digits = 0;
+                let mut too_big = false;
+                while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    if b[i] != b'_' {
+                        let d = (b[i] as char).to_digit(base as u32);
+                        let Some(d) = d else {
+                            let ch = b[i] as char;
+                            return Err(Diag::new(
+                                format!("`{ch}` is not a {name} digit"),
+                                Span::new(i, i + 1),
+                            )
+                            .help(if hex {
+                                "hexadecimal numbers use 0-9 and A-F, like 0xFF or 0x4002_0014"
+                            } else {
+                                "binary numbers use only 0 and 1, like 0b1010"
+                            }));
+                        };
+                        match v.checked_mul(base).and_then(|v| v.checked_add(d as u64)) {
+                            Some(nv) => v = nv,
+                            None => too_big = true,
+                        }
+                        digits += 1;
+                    }
+                    i += 1;
+                }
+                if digits == 0 {
+                    return Err(Diag::new(
+                        format!("a {name} number needs at least one digit"),
+                        Span::new(start, i),
+                    )
+                    .help(if hex {
+                        "for example 0xFF"
+                    } else {
+                        "for example 0b1010"
+                    }));
+                }
+                if too_big || v > i64::MAX as u64 {
+                    return Err(Diag::new("number is too large for Int", Span::new(start, i))
+                        .help("the largest Int is 0x7FFF_FFFF_FFFF_FFFF; for the top bit alone, write `1 << 63`"));
+                }
+                out.push(Token {
+                    tok: Tok::Int(v),
+                    span: Span::new(start, i),
+                });
             }
             b'0'..=b'9' => {
                 let mut v: u64 = 0;
@@ -537,59 +626,86 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                 });
             }
             _ => {
-                let two = if i + 1 < n { &src[i..i + 2] } else { "" };
-                let (tok, len) = match two {
-                    "->" => (Tok::Arrow, 2),
-                    "==" => (Tok::EqEq, 2),
-                    "!=" => (Tok::NotEq, 2),
-                    "<=" => (Tok::Le, 2),
-                    ">=" => (Tok::Ge, 2),
-                    "+=" => (Tok::PlusAssign, 2),
-                    "-=" => (Tok::MinusAssign, 2),
-                    "*=" => (Tok::StarAssign, 2),
-                    "/=" => (Tok::SlashAssign, 2),
-                    "%=" => (Tok::PercentAssign, 2),
-                    "++" => (Tok::PlusPlus, 2),
-                    "--" => (Tok::MinusMinus, 2),
-                    ".." => (Tok::DotDot, 2),
-                    "??" => (Tok::Coalesce, 2),
-                    _ => match c {
-                        b'(' => (Tok::LParen, 1),
-                        b'[' => (Tok::LBracket, 1),
-                        b']' => (Tok::RBracket, 1),
-                        b'{' => (Tok::LBrace, 1),
-                        b'}' => (Tok::RBrace, 1),
-                        b'.' => (Tok::Dot, 1),
-                        b'?' => (Tok::Question, 1),
-                        b'!' => (Tok::Bang, 1),
-                        b')' => (Tok::RParen, 1),
-                        b',' => (Tok::Comma, 1),
-                        b':' => (Tok::Colon, 1),
-                        b'+' => (Tok::Plus, 1),
-                        b'-' => (Tok::Minus, 1),
-                        b'*' => (Tok::Star, 1),
-                        b'/' => (Tok::Slash, 1),
-                        b'%' => (Tok::Percent, 1),
-                        b'<' => (Tok::Lt, 1),
-                        b'>' => (Tok::Gt, 1),
-                        b'=' => (Tok::Assign, 1),
-                        _ => {
-                            let ch = src[i..].chars().next().unwrap();
-                            let mut d = Diag::new(
-                                format!("unexpected character `{ch}`"),
-                                Span::new(i, i + ch.len_utf8()),
-                            );
-                            if ch == '$' {
-                                d = d.help("BinX variables have no `$`: write `name`, not `$name`");
-                            } else if ch == ';' {
-                                d = d.help("BinX needs no semicolons: each statement ends at the end of the line");
-                            } else if ch == '&' || ch == '|' {
-                                d = d.help("use `and` / `or`");
-                            } else {
-                                d = d.help("this character isn't part of BinX code: it can only appear inside a string or a comment");
+                // Operators are ASCII: compare bytes, so a following `é`
+                // (two bytes) is never cut in half.
+                let ascii = |len: usize| {
+                    if i + len <= n && b[i..i + len].is_ascii() {
+                        &src[i..i + len]
+                    } else {
+                        ""
+                    }
+                };
+                let (two, three) = (ascii(2), ascii(3));
+                if two == "&&" || two == "||" {
+                    let word = if two == "&&" { "and" } else { "or" };
+                    return Err(Diag::new(format!("unexpected `{two}`"), Span::new(i, i + 2))
+                        .help(format!("BinX writes `{word}`: `if a {word} b {{`. A single `{}` is the bit operator.", &two[..1])));
+                }
+                let (tok, len) = match three {
+                    "<<=" => (Tok::ShlAssign, 3),
+                    ">>=" => (Tok::ShrAssign, 3),
+                    _ => match two {
+                        "<<" => (Tok::Shl, 2),
+                        ">>" => (Tok::Shr, 2),
+                        "&=" => (Tok::AmpAssign, 2),
+                        "|=" => (Tok::PipeAssign, 2),
+                        "^=" => (Tok::CaretAssign, 2),
+                        "->" => (Tok::Arrow, 2),
+                        "==" => (Tok::EqEq, 2),
+                        "!=" => (Tok::NotEq, 2),
+                        "<=" => (Tok::Le, 2),
+                        ">=" => (Tok::Ge, 2),
+                        "+=" => (Tok::PlusAssign, 2),
+                        "-=" => (Tok::MinusAssign, 2),
+                        "*=" => (Tok::StarAssign, 2),
+                        "/=" => (Tok::SlashAssign, 2),
+                        "%=" => (Tok::PercentAssign, 2),
+                        "++" => (Tok::PlusPlus, 2),
+                        "--" => (Tok::MinusMinus, 2),
+                        ".." => (Tok::DotDot, 2),
+                        "??" => (Tok::Coalesce, 2),
+                        _ => match c {
+                            b'(' => (Tok::LParen, 1),
+                            b'[' => (Tok::LBracket, 1),
+                            b']' => (Tok::RBracket, 1),
+                            b'{' => (Tok::LBrace, 1),
+                            b'}' => (Tok::RBrace, 1),
+                            b'.' => (Tok::Dot, 1),
+                            b'?' => (Tok::Question, 1),
+                            b'!' => (Tok::Bang, 1),
+                            b')' => (Tok::RParen, 1),
+                            b',' => (Tok::Comma, 1),
+                            b':' => (Tok::Colon, 1),
+                            b'+' => (Tok::Plus, 1),
+                            b'-' => (Tok::Minus, 1),
+                            b'*' => (Tok::Star, 1),
+                            b'/' => (Tok::Slash, 1),
+                            b'%' => (Tok::Percent, 1),
+                            b'<' => (Tok::Lt, 1),
+                            b'>' => (Tok::Gt, 1),
+                            b'=' => (Tok::Assign, 1),
+                            b'&' => (Tok::Amp, 1),
+                            b'|' => (Tok::Pipe, 1),
+                            b'^' => (Tok::Caret, 1),
+                            b'~' => (Tok::Tilde, 1),
+                            _ => {
+                                let ch = src[i..].chars().next().unwrap();
+                                let mut d = Diag::new(
+                                    format!("unexpected character `{ch}`"),
+                                    Span::new(i, i + ch.len_utf8()),
+                                );
+                                if ch == '$' {
+                                    d = d.help(
+                                        "BinX variables have no `$`: write `name`, not `$name`",
+                                    );
+                                } else if ch == ';' {
+                                    d = d.help("BinX needs no semicolons: each statement ends at the end of the line");
+                                } else {
+                                    d = d.help("this character isn't part of BinX code: it can only appear inside a string or a comment");
+                                }
+                                return Err(d);
                             }
-                            return Err(d);
-                        }
+                        },
                     },
                 };
                 match tok {
@@ -638,7 +754,7 @@ mod tests {
     /// Every token names itself in error messages ("expected `)`, found ...").
     #[test]
     fn every_token_describes_itself() {
-        let src = "fn extern import let var if else while return true false and or not type for in match none break continue spawn [ ] { } . .. ? ?? ( ) , : -> + - * / % == != < <= > >= = += -= *= /= %= ++ -- name 42 99999999999999999999 1.5 \"s\" \"a{1}\"";
+        let src = "fn extern import let var if else while return true false and or not type for in match none break continue spawn [ ] { } . .. ? ?? ( ) , : -> + - * / % == != < <= > >= = += -= *= /= %= & | ^ ~ << >> &= |= ^= <<= >>= ++ -- name 42 99999999999999999999 1.5 \"s\" \"a{1}\"";
         let names: Vec<String> = lex(src, 0)
             .unwrap()
             .iter()
@@ -646,7 +762,31 @@ mod tests {
             .collect();
         assert_eq!(
             names.join(" "),
-            "`fn` `extern` `import` `let` `var` `if` `else` `while` `return` `true` `false` `and` `or` `not` `type` `for` `in` `match` `none` `break` `continue` `spawn` `[` `]` `{` `}` `.` `..` `?` `??` `(` `)` `,` `:` `->` `+` `-` `*` `/` `%` `==` `!=` `<` `<=` `>` `>=` `=` `+=` `-=` `*=` `/=` `%=` `++` `--` `name` number `42` number number `1.5` string string end of line end of file"
+            "`fn` `extern` `import` `let` `var` `if` `else` `while` `return` `true` `false` `and` `or` `not` `type` `for` `in` `match` `none` `break` `continue` `spawn` `[` `]` `{` `}` `.` `..` `?` `??` `(` `)` `,` `:` `->` `+` `-` `*` `/` `%` `==` `!=` `<` `<=` `>` `>=` `=` `+=` `-=` `*=` `/=` `%=` `&` `|` `^` `~` `<<` `>>` `&=` `|=` `^=` `<<=` `>>=` `++` `--` `name` number `42` number number `1.5` string string end of line end of file"
         );
+    }
+
+    /// Hex and binary numbers become plain Ints.
+    #[test]
+    fn hex_and_binary_numbers() {
+        let toks = lex("0xFF 0b1010 0x4002_0014 0B11", 0).unwrap();
+        let v: Vec<String> = toks.iter().map(|t| t.tok.describe()).collect();
+        assert_eq!(
+            v[..4],
+            [
+                "number `255`",
+                "number `10`",
+                "number `1073872916`",
+                "number `3`"
+            ]
+        );
+    }
+
+    /// An operator next to a character of several bytes doesn't cut it.
+    #[test]
+    fn operators_next_to_multibyte_characters() {
+        for src in ["(é", "x <é", "a <<é", "\"é\".len()", "~é"] {
+            let _ = lex(src, 0);
+        }
     }
 }

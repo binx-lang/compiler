@@ -70,9 +70,34 @@ fn main() {
   let x = 1;
 }
 
-# case: use `and` / `or`
+# case: unexpected `&&`
 fn main() {
   let x = true && false
+}
+
+# case: unexpected `||`
+fn main() {
+  let x = true || false
+}
+
+# case: `G` is not a hexadecimal digit
+fn main() {
+  let x = 0xFG
+}
+
+# case: `2` is not a binary digit
+fn main() {
+  let x = 0b102
+}
+
+# case: a hexadecimal number needs at least one digit
+fn main() {
+  let x = 0x
+}
+
+# case: number is too large for Int
+fn main() {
+  let x = 0xFFFF_FFFF_FFFF_FFFF
 }
 
 # case: unexpected character `@`

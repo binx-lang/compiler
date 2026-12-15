@@ -257,6 +257,8 @@ pub enum Pattern {
 pub enum UnOp {
     Neg,
     Not,
+    /// `~x`: every bit flipped.
+    BitNot,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -274,6 +276,12 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    /// Bit operators, on Ints only.
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl BinOp {
@@ -284,6 +292,11 @@ impl BinOp {
             BinOp::Mul => "*",
             BinOp::Div => "/",
             BinOp::Rem => "%",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
             BinOp::Eq => "==",
             BinOp::Ne => "!=",
             BinOp::Lt => "<",

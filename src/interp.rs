@@ -112,6 +112,10 @@ enum PStep {
 enum Op {
     /// `List.filled(count, value)`: pops the value, then the count.
     Filled,
+    /// `String.from_bytes(list)`.
+    FromBytes,
+    /// `xs.join(sep)`.
+    Join,
     Push(V),
     Load(u32),
     Store(u32),
@@ -119,6 +123,7 @@ enum Op {
     Bin(BinOp, u32),
     Neg(u32),
     Not,
+    BitNot,
     Jmp(u32),
     /// Pops a Bool; jumps if false.
     Jz(u32),
@@ -142,7 +147,8 @@ enum Op {
     Panic(u32),
     Interp(u32),
     Len,
-    StrM(u8),
+    /// A String method, and where its first argument starts (for `byte`'s error).
+    StrM(u8, u32),
     IntM(u8),
     FloatM(u8),
     DecM(u8),
@@ -585,6 +591,7 @@ impl<'a> Comp<'a> {
                 match op {
                     UnOp::Neg => self.emit(Op::Neg(e.span.start as u32)),
                     UnOp::Not => self.emit(Op::Not),
+                    UnOp::BitNot => self.emit(Op::BitNot),
                 };
             }
             ExprKind::Binary(op, l, r) => {
@@ -734,7 +741,10 @@ impl<'a> Comp<'a> {
                             Some(Callee::IntMethod(_)) => Op::IntM(i as u8),
                             Some(Callee::FloatMethod(_)) => Op::FloatM(i as u8),
                             Some(Callee::DecMethod(_)) => Op::DecM(i as u8),
-                            _ => Op::StrM(i as u8),
+                            _ => Op::StrM(
+                                i as u8,
+                                args.first().map_or(e.span.start, |a| a.value.span.start) as u32,
+                            ),
                         });
                     }
                     Callee::ChanSend => {
@@ -749,6 +759,15 @@ impl<'a> Comp<'a> {
                     Callee::ChanClose => {
                         self.expr(recv);
                         self.emit(Op::Close);
+                    }
+                    Callee::ListJoin => {
+                        self.expr(recv);
+                        self.expr(&args[0].value);
+                        self.emit(Op::Join);
+                    }
+                    Callee::StrFromBytes => {
+                        self.expr(&args[0].value);
+                        self.emit(Op::FromBytes);
                     }
                     Callee::ListFilled => {
                         self.expr(&args[0].value);
@@ -1355,6 +1374,12 @@ impl Vm {
                 };
                 st.push(V::Bool(!b));
             }
+            Op::BitNot => {
+                let V::Int(n) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                st.push(V::Int(!n));
+            }
             Op::Jmp(t) => p.frames.last_mut().unwrap().pc = t,
             Op::Jz(t) => {
                 if let V::Bool(false) = st.pop().unwrap() {
@@ -1461,6 +1486,40 @@ impl Vm {
                 }
                 st.push(V::Str(s.into()));
             }
+            Op::Join => {
+                let V::Str(sep) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                let V::List(l) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                let mut out = String::new();
+                for (i, v) in l.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(&sep);
+                    }
+                    if let V::Str(s) = v {
+                        out.push_str(s);
+                    }
+                }
+                st.push(V::Str(out.as_str().into()));
+            }
+            Op::FromBytes => {
+                let V::List(l) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                let bytes: Option<Vec<u8>> = l
+                    .iter()
+                    .map(|v| match v {
+                        V::Int(b) => u8::try_from(*b).ok(),
+                        _ => None,
+                    })
+                    .collect();
+                st.push(match bytes.and_then(|b| String::from_utf8(b).ok()) {
+                    Some(t) => V::Str(t.as_str().into()),
+                    None => V::None,
+                });
+            }
             Op::Filled => {
                 let v = st.pop().unwrap();
                 let V::Int(n) = st.pop().unwrap() else {
@@ -1482,14 +1541,20 @@ impl Vm {
                 };
                 st.push(V::Int(n as i64));
             }
-            Op::StrM(i) => {
+            Op::StrM(i, pos) => {
                 let np = STR_METHODS[i as usize].params.len();
                 let args = st.split_off(st.len() - np);
                 let V::Str(s) = st.pop().unwrap() else {
                     unreachable!()
                 };
-                match str_method(STR_METHODS[i as usize].name, &s, &args) {
+                let name = STR_METHODS[i as usize].name;
+                match str_method(name, &s, &args) {
                     Ok(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
+                    // As the native code: a bad `s.byte(i)` points at `i`.
+                    Err(m) if name == "byte" => {
+                        let w = self.at(pos, &m);
+                        return Err(format!("{m}{w}"));
+                    }
                     Err(m) => return Err(format!("{m}{}", self.in_fn(pid))),
                 }
             }
@@ -1803,7 +1868,7 @@ fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
                 Le => V::Bool(o.is_le()),
                 Gt => V::Bool(o.is_gt()),
                 Ge => V::Bool(o.is_ge()),
-                Rem | And | Or => unreachable!(),
+                _ => unreachable!(),
             }
         }
         (V::Float(a), V::Float(b)) => match op {
@@ -1817,7 +1882,7 @@ fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
             Le => V::Bool(a <= b),
             Gt => V::Bool(a > b),
             Ge => V::Bool(a >= b),
-            Rem | And | Or => unreachable!(),
+            _ => unreachable!(),
         },
         (V::Int(a), V::Int(b)) => match op {
             Add => V::Int(a.checked_add(b).ok_or("integer overflow")?),
@@ -1842,6 +1907,13 @@ fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
             Le => V::Bool(a <= b),
             Gt => V::Bool(a > b),
             Ge => V::Bool(a >= b),
+            BitAnd => V::Int(a & b),
+            BitOr => V::Int(a | b),
+            BitXor => V::Int(a ^ b),
+            // As the native code: 0 to 63, or the program stops.
+            Shl | Shr if !(0..=63).contains(&b) => return Err("shift out of range"),
+            Shl => V::Int(a << b),
+            Shr => V::Int(a >> b),
             And | Or => unreachable!(),
         },
         (V::Str(a), V::Str(b)) => match op {
@@ -1981,6 +2053,18 @@ fn is_space(c: u8) -> bool {
 }
 
 /// The string methods, as the C runtime implements them (byte positions).
+/// The message for a bad `s.byte(i)` (the same text as the runtime's).
+fn byte_message(i: i64, len: usize) -> String {
+    match len {
+        0 => format!("string index out of bounds: the index is {i}, but the string is empty"),
+        1 => format!("string index out of bounds: the index is {i}, but the string has 1 byte (index 0)"),
+        n => format!(
+            "string index out of bounds: the index is {i}, but the string has {n} bytes (indexes 0 to {})",
+            n - 1
+        ),
+    }
+}
+
 fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
     let st = |i: usize| match &a[i] {
         V::Str(x) => x.clone(),
@@ -1998,6 +2082,14 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             Some(i) => V::Int(i as i64),
             None => V::None,
         },
+        "byte" => {
+            let i = int(0);
+            let b = s.as_bytes();
+            if i < 0 || i as usize >= b.len() {
+                return Err(byte_message(i, b.len()));
+            }
+            V::Int(b[i as usize] as i64)
+        }
         "slice" => {
             let (start, end) = (int(0), int(1));
             let b = s.as_bytes();

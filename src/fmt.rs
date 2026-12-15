@@ -327,6 +327,10 @@ fn space_between(before: Option<&Tok>, prev: &Tok, cur: &Tok) -> bool {
     if matches!(prev, LParen | LBracket | LBrace | Dot | DotDot) {
         return false;
     }
+    // `~` always sticks to its operand: `~mask`.
+    if *prev == Tilde {
+        return false;
+    }
     // A unary minus sticks to its operand: `-1`, `f(-x)`, `a * -b`.
     if *prev == Minus && !before.is_some_and(ends_value) {
         return false;
@@ -352,6 +356,14 @@ mod tests {
         assert_eq!(
             f(src),
             "fn add(a: Int, b: Int) -> Int {\n  a + b * -1\n}\n\nfn main() {\n  let xs = [1, 2, 3]\n  print(add(xs[0], xs.len()))\n  for i in 0..10 {\n    print(i)\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn bit_operators() {
+        assert_eq!(
+            f("fn main() {\nlet m=(x&0xFF)|~y<<2^0b1010>>1\nm|=1\nm<<=3\n}\n"),
+            "fn main() {\n  let m = (x & 0xFF) | ~y << 2 ^ 0b1010 >> 1\n  m |= 1\n  m <<= 3\n}\n"
         );
     }
 

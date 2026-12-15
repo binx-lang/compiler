@@ -4,8 +4,10 @@
 #
 # Each k-mer is packed into a number, 2 bits per base (A=0 C=1 G=2 T=3),
 # so counting is a list update instead of a string lookup. The reads are
-# generated here (BinX can't read files yet); one in five ends with the
-# Illumina sequencing adapter, and the counts find it.
+# generated here, so the example runs anywhere; one in five ends with the
+# Illumina sequencing adapter, and the counts find it. To count the reads
+# of a real FASTQ or FASTA file, use the `bio` package
+# (github.com/binx-lang/bio): `bio.next_fastq` and `bio.kmer_codes`.
 
 fn base_code(b: String) -> Int {
   match b {

@@ -1,0 +1,21 @@
+# An index kept small with a mask (`& mask`) into a list shorter than the
+# mask allows: the test before the loop fails, and the checked loop stops
+# at the pass that goes past the end.
+# test-checked-only
+# test-panic: list index out of bounds: the index is 13, but the list has 8 items (indexes 0 to 7) (at guard_mask.bx:13)
+
+fn fill(passes: Int, size: Int) {
+  let mask = 15
+  var table = List.filled(size, 0)
+  var h = 0
+  for _i in 0..passes {
+    h = (h * 5 + 3) & mask
+    table[h] += 1
+  }
+  print("{passes} passes into {size}: {table[3]} {table[2]}")
+}
+
+fn main() {
+  fill(100, 16)
+  fill(20, 8)
+}

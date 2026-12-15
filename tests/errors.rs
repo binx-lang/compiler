@@ -177,6 +177,16 @@ fn runtime_errors_show_the_code_and_a_fix() {
             false,
         ),
         (
+            "fn mask(bits: Int) -> Int {\n  let top = 1 << bits\n  top - 1\n}\n\nfn main() {\n  print(mask(8))\n  print(mask(64))\n}\n",
+            "panic: shift out of range (at app.bx:2)\n --> app.bx:2:13\n  |\n2 |   let top = 1 << bits\n  |             ^^^^^^^^^\n  = help: an Int has 64 bits",
+            false,
+        ),
+        (
+            "fn main() {\n  let dna = \"ACGT\"\n  print(dna.byte(4))\n}\n",
+            "panic: string index out of bounds: the index is 4, but the string has 4 bytes (indexes 0 to 3) (at app.bx:3)",
+            false,
+        ),
+        (
             "fn main() {\n  let id = 23\n  panic(\"user {id} not found\")\n}\n",
             "panic: user 23 not found (at app.bx:3)\n --> app.bx:3:3\n  |\n3 |   panic(\"user {id} not found\")\n  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
             true,

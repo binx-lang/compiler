@@ -774,6 +774,11 @@ impl Parser {
                     Tok::StarAssign => Some(Some(BinOp::Mul)),
                     Tok::SlashAssign => Some(Some(BinOp::Div)),
                     Tok::PercentAssign => Some(Some(BinOp::Rem)),
+                    Tok::AmpAssign => Some(Some(BinOp::BitAnd)),
+                    Tok::PipeAssign => Some(Some(BinOp::BitOr)),
+                    Tok::CaretAssign => Some(Some(BinOp::BitXor)),
+                    Tok::ShlAssign => Some(Some(BinOp::Shl)),
+                    Tok::ShrAssign => Some(Some(BinOp::Shr)),
                     Tok::PlusPlus | Tok::MinusMinus => {
                         // `i++` is `i += 1`, `i--` is `i -= 1`.
                         let op = self.advance();
@@ -888,18 +893,60 @@ impl Parser {
     }
 
     fn cmp_expr(&mut self) -> R<Expr> {
-        let lhs = self.add_expr()?;
+        let lhs = self.bitor_expr()?;
         let Some(op) = self.cmp_op() else {
             return Ok(lhs);
         };
         self.advance();
-        let rhs = self.add_expr()?;
+        let rhs = self.bitor_expr()?;
         if self.cmp_op().is_some() {
             return Err(Diag::new("comparisons cannot be chained", self.span())
                 .help("combine them with `and`, e.g. `a < b and b < c`"));
         }
         let span = lhs.span.to(rhs.span);
         Ok(self.node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span))
+    }
+
+    /// One level of left-associative operators: `next` parses its operands.
+    fn level(
+        &mut self,
+        next: fn(&mut Self) -> R<Expr>,
+        op_of: fn(&Tok) -> Option<BinOp>,
+    ) -> R<Expr> {
+        let mut lhs = next(self)?;
+        while let Some(op) = op_of(self.peek()) {
+            self.advance();
+            let rhs = next(self)?;
+            let span = lhs.span.to(rhs.span);
+            lhs = self.node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
+        }
+        Ok(lhs)
+    }
+
+    fn bitor_expr(&mut self) -> R<Expr> {
+        self.level(Self::bitxor_expr, |t| {
+            (*t == Tok::Pipe).then_some(BinOp::BitOr)
+        })
+    }
+
+    fn bitxor_expr(&mut self) -> R<Expr> {
+        self.level(Self::bitand_expr, |t| {
+            (*t == Tok::Caret).then_some(BinOp::BitXor)
+        })
+    }
+
+    fn bitand_expr(&mut self) -> R<Expr> {
+        self.level(Self::shift_expr, |t| {
+            (*t == Tok::Amp).then_some(BinOp::BitAnd)
+        })
+    }
+
+    fn shift_expr(&mut self) -> R<Expr> {
+        self.level(Self::add_expr, |t| match t {
+            Tok::Shl => Some(BinOp::Shl),
+            Tok::Shr => Some(BinOp::Shr),
+            _ => None,
+        })
     }
 
     fn add_expr(&mut self) -> R<Expr> {
@@ -939,6 +986,12 @@ impl Parser {
         if self.at(&Tok::Bang) {
             return Err(Diag::new("unexpected character `!`", self.span())
                 .help("use `not` for negation: `if not done {`"));
+        }
+        if self.at(&Tok::Tilde) {
+            let start = self.advance().span;
+            let inner = self.unary_expr()?;
+            let span = start.to(inner.span);
+            return Ok(self.node(ExprKind::Unary(UnOp::BitNot, Box::new(inner)), span));
         }
         if self.at(&Tok::Minus) {
             let start = self.advance().span;

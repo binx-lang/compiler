@@ -1,0 +1,13 @@
+[package]
+name = "fastq-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+noodles-fastq = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

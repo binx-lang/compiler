@@ -1,0 +1,121 @@
+# Loops inside functions that also print are compiled by LLVM on their
+# own (src/outline.rs). This uses every kind of variable such a loop can
+# take from around it: numbers it changes (read back after), lists it
+# reads or writes in place, strings it reads byte by byte.
+
+fn bases(dna: String) {
+  var gc = 0
+  var at = 0
+  var longest = 0
+  var run = 0
+  var has_n = false
+  var weight = 0.0
+  for i in 0..dna.len() {
+    let b = dna.byte(i)
+    if b == 71 or b == 67 {
+      gc++
+      run++
+      if run > longest {
+        longest = run
+      }
+    } else {
+      at++
+      run = 0
+    }
+    if b == 78 {
+      has_n = true
+    }
+    weight += 0.5
+  }
+  print("gc {gc}, other {at}, longest GC run {longest}, has N {has_n}, weight {weight}")
+}
+
+# A list shared with another variable: the loop writes into its own copy.
+fn histogram(text: String) {
+  var counts = List.filled(256, 0)
+  let before = counts
+  for i in 0..text.len() {
+    counts[text.byte(i)] += 1
+  }
+  print("e {counts[101]}, space {counts[32]}, before {before[101]}")
+}
+
+# Counting k-mers: a lookup table, a mask, a counter that restarts.
+fn kmers(dna: String, k: Int) {
+  let mask = (1 << (2 * k)) - 1
+  var codes = List.filled(256, -1)
+  codes[65] = 0
+  codes[67] = 1
+  codes[71] = 2
+  codes[84] = 3
+  var counts = List.filled(1 << (2 * k), 0)
+  var kmer = 0
+  var have = 0
+  for i in 0..dna.len() {
+    let c = codes[dna.byte(i)]
+    if c < 0 {
+      have = 0
+    } else {
+      kmer = ((kmer << 2) | c) & mask
+      have++
+      if have >= k {
+        counts[kmer] += 1
+      }
+    }
+  }
+  var distinct = 0
+  var top = 0
+  for c in counts {
+    if c > 0 {
+      distinct++
+    }
+    if c > top {
+      top = c
+    }
+  }
+  print("{k}-mers: {distinct} distinct, the most common {top} times")
+}
+
+# A while loop with break and continue; a sum of bytes that can go down.
+fn scan(text: String) {
+  var i = 0
+  var seen = 0
+  while i < text.len() {
+    if text.byte(i) == 32 {
+      i++
+      continue
+    }
+    seen++
+    if seen == 7 {
+      break
+    }
+    i++
+  }
+  var score = 0
+  for j in 0..text.len() {
+    score += text.byte(j) - 100
+  }
+  print("the 7th letter is at {i}, score {score}")
+}
+
+# Loops inside a loop, all outlined as one.
+fn table(n: Int) {
+  var grid = List.filled(n * n, 0)
+  for r in 0..n {
+    for c in 0..n {
+      grid[r * n + c] = (r + 1) * (c + 1)
+    }
+  }
+  print("{n}x{n} table: corner {grid[n * n - 1]}, middle {grid[(n / 2) * n + n / 2]}")
+}
+
+fn main() {
+  let dna = "ACGTTGCCGGCATNNACGGGCCCTTAGCACGTACGT"
+  bases(dna)
+  bases("")
+  histogram("the quick brown fox jumps over the lazy dog, then sleeps")
+  kmers(dna, 3)
+  kmers("GATTACAGATTACANGATTACA", 4)
+  scan("montreal quebec canada")
+  table(9)
+}

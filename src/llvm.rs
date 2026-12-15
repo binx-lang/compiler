@@ -79,6 +79,8 @@ enum K {
     /// A Float: a `double` in the code, its bit pattern (i64) across calls.
     Float,
     List(Item),
+    /// A String: borrowed and only read (`s.len()`, `s.byte(i)`).
+    Str,
 }
 
 /// What a list holds. Float items are 8 bytes, like Int items.
@@ -98,6 +100,7 @@ impl K {
             Type::List(i) if **i == Type::Int => Some(K::List(Item::Int)),
             Type::List(i) if **i == Type::Bool => Some(K::List(Item::Bool)),
             Type::List(i) if **i == Type::Float => Some(K::List(Item::Float)),
+            Type::Str => Some(K::Str),
             _ => None,
         }
     }
@@ -107,11 +110,12 @@ impl K {
             TypeExpr::Named(n, _) if n == "Int" => Some(K::Int),
             TypeExpr::Named(n, _) if n == "Bool" => Some(K::Bool),
             TypeExpr::Named(n, _) if n == "Float" => Some(K::Float),
+            TypeExpr::Named(n, _) if n == "String" => Some(K::Str),
             TypeExpr::List(i, _) => match K::of_te(i)? {
                 K::Int => Some(K::List(Item::Int)),
                 K::Bool => Some(K::List(Item::Bool)),
                 K::Float => Some(K::List(Item::Float)),
-                K::List(_) => None,
+                K::List(_) | K::Str => None,
             },
             _ => None,
         }
@@ -122,7 +126,7 @@ impl K {
     /// general registers).
     fn abi(self) -> &'static str {
         match self {
-            K::List(_) => "ptr",
+            K::List(_) | K::Str => "ptr",
             _ => "i64",
         }
     }
@@ -133,7 +137,7 @@ impl K {
             K::Int => "i64",
             K::Bool => "i1",
             K::Float => "double",
-            K::List(_) => "ptr",
+            K::List(_) | K::Str => "ptr",
         }
     }
 }
@@ -157,6 +161,11 @@ enum Var {
     ParamList,
     /// A list this function created and owns.
     LocalList,
+    /// A list it borrows and may write items of (not push to): an outlined
+    /// loop's list, made unique by the code that calls it.
+    ParamListMut,
+    /// A String parameter: borrowed, read only.
+    ParamStr,
 }
 
 /// Can a function body be compiled by LLVM? Collects the functions it calls.
@@ -186,9 +195,17 @@ impl Scan<'_> {
     /// A list variable that can be read: `xs` in `xs[i]`, `xs.len()`.
     fn list_var(&self, e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::Var(n) => matches!(self.var(n), Some(Var::ParamList | Var::LocalList)),
+            ExprKind::Var(n) => matches!(
+                self.var(n),
+                Some(Var::ParamList | Var::LocalList | Var::ParamListMut)
+            ),
             _ => false,
         }
+    }
+
+    /// A String parameter, which can be read: `s.len()`, `s.byte(i)`.
+    fn str_var(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Var(n) if self.var(n) == Some(Var::ParamStr))
     }
 
     fn local_list(&self, e: &Expr) -> Option<String> {
@@ -260,7 +277,7 @@ impl Scan<'_> {
                         }
                         Var::LocalList
                     }
-                    None => return false,
+                    Some(K::Str) | None => return false,
                 };
                 self.scopes.last_mut().unwrap().insert(name.clone(), v);
                 true
@@ -269,7 +286,10 @@ impl Scan<'_> {
                 let ok_target = match &target.kind {
                     ExprKind::Var(n) => self.var(n) == Some(Var::Scalar),
                     ExprKind::Index { base, index } => {
-                        self.local_list(base).is_some() && self.scalar(index) && self.expr(index)
+                        (self.local_list(base).is_some()
+                            || matches!(&base.kind, ExprKind::Var(n) if self.var(n) == Some(Var::ParamListMut)))
+                            && self.scalar(index)
+                            && self.expr(index)
                     }
                     _ => false,
                 };
@@ -354,7 +374,11 @@ impl Scan<'_> {
             ExprKind::Method { recv, args, .. }
                 if matches!(self.chk.callees[e.id], Some(Callee::Len)) =>
             {
-                args.is_empty() && self.list_var(recv)
+                args.is_empty() && (self.list_var(recv) || self.str_var(recv))
+            }
+            // `s.byte(i)` on a String parameter.
+            ExprKind::Method { recv, args, .. } if is_byte(self.chk, e) => {
+                self.str_var(recv) && self.scalar(&args[0].value) && self.expr(&args[0].value)
             }
             // Number methods LLVM has as instructions: `n.to_float()`, `x.sqrt()`, ...
             ExprKind::Method { recv, args, .. } if float_op(self.chk, e).is_some() => {
@@ -423,6 +447,11 @@ impl Scan<'_> {
     }
 }
 
+/// Is `e` a call of `s.byte(i)`?
+fn is_byte(chk: &Checked, e: &Expr) -> bool {
+    matches!(chk.callees[e.id], Some(Callee::StrMethod(i)) if crate::check::STR_METHODS[i].name == "byte")
+}
+
 /// Does `body` change list `name` (push, or assign to an item)?
 fn mutates(body: &Block, name: &str) -> bool {
     fn in_expr(e: &Expr, name: &str) -> bool {
@@ -474,15 +503,26 @@ fn signature(f: &Func) -> Option<(Vec<K>, Option<K>)> {
 }
 
 fn scan<'a>(f: &Func, chk: &'a Checked, list_fns: &'a HashSet<String>) -> Option<Vec<String>> {
+    scan_with(f, chk, list_fns, &HashSet::new())
+}
+
+/// `scan`, where the list parameters named in `muts` may have items written.
+fn scan_with<'a>(
+    f: &Func,
+    chk: &'a Checked,
+    list_fns: &'a HashSet<String>,
+    muts: &HashSet<String>,
+) -> Option<Vec<String>> {
     let (params, ret) = signature(f)?;
     let mut top = HashMap::new();
     for (p, k) in f.params.iter().zip(&params) {
         top.insert(
             p.name.clone(),
-            if matches!(k, K::List(_)) {
-                Var::ParamList
-            } else {
-                Var::Scalar
+            match k {
+                K::List(_) if muts.contains(&p.name) => Var::ParamListMut,
+                K::List(_) => Var::ParamList,
+                K::Str => Var::ParamStr,
+                _ => Var::Scalar,
             },
         );
     }
@@ -535,6 +575,25 @@ pub fn compute_functions(
     cand.into_keys().collect()
 }
 
+/// The loops LLVM compiles on their own, in functions it doesn't compile
+/// whole (src/outline.rs).
+pub fn outlines(
+    prog: &Program,
+    chk: &Checked,
+    compute: &HashSet<String>,
+) -> crate::outline::Outlines {
+    let list_fns: HashSet<String> = prog
+        .funcs
+        .iter()
+        .filter(|f| matches!(signature(f), Some((_, Some(K::List(_))))))
+        .map(func_sym)
+        .collect();
+    crate::outline::find(prog, chk, compute, &|f, muts| {
+        scan_with(f, chk, &list_fns, muts)
+            .is_some_and(|calls| calls.iter().all(|c| compute.contains(c)))
+    })
+}
+
 /// Does a block contain a `while` or `for` loop?
 fn has_loop(b: &Block) -> bool {
     fn expr(e: &Expr) -> bool {
@@ -552,6 +611,33 @@ fn has_loop(b: &Block) -> bool {
         StmtKind::Assign { value, .. } => expr(value),
         _ => false,
     })
+}
+
+/// How deeply loops nest inside a block: 0 with no loop, 1 with loops that
+/// have no loop inside, and so on.
+fn loop_depth(b: &Block) -> usize {
+    fn expr(e: &Expr) -> usize {
+        match &e.kind {
+            ExprKind::If { then, els, .. } => {
+                loop_depth(then).max(els.as_ref().map_or(0, |b| loop_depth(b)))
+            }
+            ExprKind::Match { arms, .. } => {
+                arms.iter().map(|a| loop_depth(&a.body)).max().unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+    b.iter()
+        .map(|s| match &s.kind {
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } => 1 + loop_depth(body),
+            StmtKind::Let { value: e, .. } | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+                expr(e)
+            }
+            StmtKind::Assign { value, .. } => expr(value),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// Drops functions that call something LLVM doesn't compile, until stable.
@@ -804,6 +890,8 @@ fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
 /// `list[var]`, `list[var + offset]` or `list[offset + var]`.
 struct SafeIndex {
     list: String,
+    /// `list` is a String and the index is that of `list.byte(index)`.
+    string: bool,
     /// The index expression, with the loop's own `let`s it may use
     /// (`let c = 6 * j` ... `s[c + 3]`), and the ids of its `+ - *`.
     index: Expr,
@@ -832,8 +920,8 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
         changed: HashSet<String>,
         pushed: HashSet<String>,
         loops: bool,
-        /// (list, index, how many of `lets` come before it)
-        indexes: Vec<(String, Expr, usize)>,
+        /// (list, index, how many of `lets` come before it, a String's byte)
+        indexes: Vec<(String, Expr, usize, bool)>,
         /// `let`s directly in the loop body (not in an `if` inside it), in order.
         lets: Vec<(String, Expr)>,
         /// How often each name is bound anywhere in the body.
@@ -879,7 +967,15 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
                 if let ExprKind::Var(n) = &base.kind {
                     let mut sc = st.borrow_mut();
                     let seen = sc.lets.len();
-                    sc.indexes.push((n.clone(), (**index).clone(), seen));
+                    sc.indexes.push((n.clone(), (**index).clone(), seen, false));
+                }
+            }
+            ExprKind::Method { recv, args, .. } if is_byte(chk, e) => {
+                if let ExprKind::Var(n) = &recv.kind {
+                    let mut sc = st.borrow_mut();
+                    let seen = sc.lets.len();
+                    sc.indexes
+                        .push((n.clone(), args[0].value.clone(), seen, true));
                 }
             }
             ExprKind::Method { recv, .. } if matches!(chk.callees[e.id], Some(Callee::Push)) => {
@@ -949,7 +1045,7 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (list, index, seen) in sc.indexes {
+    for (list, index, seen, string) in sc.indexes {
         if sc.pushed.contains(&list) || sc.changed.contains(&list) || list == var {
             continue;
         }
@@ -985,9 +1081,11 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
             }
             _ => (index.clone(), 0),
         };
-        let key = format!("{list}[{}]", index_key(&base, &lets, 0));
+        let dot = if string { ".byte" } else { "" };
+        let key = format!("{list}{dot}[{}]", index_key(&base, &lets, 0));
         out.push(SafeIndex {
             list,
+            string,
             index,
             lets,
             ops,
@@ -1000,6 +1098,248 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
     out
 }
 
+/// A list index in a loop body whose largest value is known from its
+/// shape: `xs[s.byte(i)]` (at most 255), `xs[v & 1023]`. If the list is
+/// at least that long (tested once before the loop), the index is always
+/// in bounds. Only lists the body doesn't push to or assign.
+struct BoundedIndex {
+    list: String,
+    /// Values the index is at most (each 0 or more), all tested.
+    max: Vec<Bound>,
+    /// The index expression's id.
+    id: usize,
+}
+
+/// A value an index can't exceed: a number, or a variable's value when the
+/// loop starts (a `mask` set before it, or the index variable itself).
+#[derive(Clone)]
+enum Bound {
+    Num(i64),
+    Name(String),
+}
+
+/// A variable the body changes only by a step of known range, at most once
+/// per pass in each place (`n++`, `t += s.byte(i) - 33`), or sets to a
+/// number (`n = 0`). Over P passes it stays within its first value (or a
+/// number it is set to) plus P times the steps' total range: tested once
+/// before the loop, then its additions need no overflow check.
+struct Counter {
+    name: String,
+    /// The smallest and largest total change in one pass.
+    lo: i64,
+    hi: i64,
+    /// The numbers it is set to.
+    resets: Vec<i64>,
+    /// Ids of the additions that no longer need a check.
+    ids: Vec<usize>,
+}
+
+/// The smallest and largest value of a step, if known from its shape.
+fn step_range(chk: &Checked, e: &Expr, ids: &mut Vec<usize>) -> Option<(i64, i64)> {
+    const LIM: i64 = 1 << 32;
+    match &e.kind {
+        ExprKind::Int(k) if k.abs() <= LIM => Some((*k, *k)),
+        ExprKind::Method { .. } if is_byte(chk, e) => Some((0, 255)),
+        ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) => {
+            let (a, b) = step_range(chk, l, ids)?;
+            let (c, d) = step_range(chk, r, ids)?;
+            ids.push(e.id);
+            if *op == BinOp::Add {
+                Some((a + c, b + d))
+            } else {
+                Some((a - d, b - c))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The bounded indexes and the counters of the body of a range loop over
+/// `var` (none when the body has a loop inside, or changes `var`).
+fn loop_facts(chk: &Checked, var: &str, body: &Block) -> (Vec<BoundedIndex>, Vec<Counter>) {
+    #[derive(Default)]
+    struct Scan {
+        /// Names declared in the body.
+        declared: HashSet<String>,
+        /// Lists pushed to or assigned.
+        resized: HashSet<String>,
+        loops: bool,
+        indexes: Vec<(String, Vec<Bound>, usize)>,
+        /// (list, index variable, index id): resolved with `masked`.
+        var_indexes: Vec<(String, String, usize)>,
+        /// Variables the body only sets to `x & m`: the bounds `m`.
+        masked: HashMap<String, Vec<Bound>>,
+        unmasked: HashSet<String>,
+        counters: Vec<Counter>,
+        /// Variables assigned in any other way.
+        other: HashSet<String>,
+    }
+    type St = std::cell::RefCell<Scan>;
+    fn max_of(chk: &Checked, e: &Expr) -> Option<Bound> {
+        match &e.kind {
+            ExprKind::Method { .. } if is_byte(chk, e) => Some(Bound::Num(255)),
+            ExprKind::Binary(BinOp::BitAnd, l, r) => match (&l.kind, &r.kind) {
+                (_, ExprKind::Int(k)) | (ExprKind::Int(k), _) if *k >= 0 => Some(Bound::Num(*k)),
+                (_, ExprKind::Var(m)) => Some(Bound::Name(m.clone())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn block(b: &Block, chk: &Checked, st: &St) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Let { name, value, .. } => {
+                    expr(value, chk, st);
+                    st.borrow_mut().declared.insert(name.clone());
+                }
+                StmtKind::Assign { target, value } => {
+                    expr(target, chk, st);
+                    expr(value, chk, st);
+                    let ExprKind::Var(n) = &target.kind else {
+                        continue;
+                    };
+                    let mut sc = st.borrow_mut();
+                    sc.resized.insert(n.clone());
+                    if chk.types[target.id] != Type::Int {
+                        continue;
+                    }
+                    match &value.kind {
+                        ExprKind::Binary(BinOp::BitAnd, ..) => match max_of(chk, value) {
+                            Some(b) => sc.masked.entry(n.clone()).or_default().push(b),
+                            None => {
+                                sc.unmasked.insert(n.clone());
+                            }
+                        },
+                        _ => {
+                            sc.unmasked.insert(n.clone());
+                        }
+                    }
+                    let step = match &value.kind {
+                        ExprKind::Int(r) => Some((None, Some(*r), Vec::new())),
+                        ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) if matches!(&l.kind, ExprKind::Var(m) if m == n) =>
+                        {
+                            let mut ids = Vec::new();
+                            step_range(chk, r, &mut ids).map(|(a, b)| {
+                                ids.push(value.id);
+                                let range = if *op == BinOp::Add { (a, b) } else { (-b, -a) };
+                                (Some(range), None, ids)
+                            })
+                        }
+                        _ => None,
+                    };
+                    match step {
+                        None => {
+                            sc.other.insert(n.clone());
+                        }
+                        Some((range, reset, ids)) => {
+                            let c = match sc.counters.iter().position(|c| &c.name == n) {
+                                Some(i) => &mut sc.counters[i],
+                                None => {
+                                    sc.counters.push(Counter {
+                                        name: n.clone(),
+                                        lo: 0,
+                                        hi: 0,
+                                        resets: Vec::new(),
+                                        ids: Vec::new(),
+                                    });
+                                    sc.counters.last_mut().unwrap()
+                                }
+                            };
+                            if let Some((a, b)) = range {
+                                c.lo += a.min(0);
+                                c.hi += b.max(0);
+                            }
+                            c.resets.extend(reset);
+                            c.ids.extend(ids);
+                        }
+                    }
+                }
+                StmtKind::While { .. } | StmtKind::For { .. } => st.borrow_mut().loops = true,
+                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+                    expr(e, chk, st)
+                }
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+    fn expr(e: &Expr, chk: &Checked, st: &St) {
+        match &e.kind {
+            ExprKind::Index { base, index } => {
+                if let ExprKind::Var(n) = &base.kind {
+                    match (max_of(chk, index), &index.kind) {
+                        (Some(m), _) => {
+                            st.borrow_mut().indexes.push((n.clone(), vec![m], index.id))
+                        }
+                        (None, ExprKind::Var(x)) => {
+                            st.borrow_mut()
+                                .var_indexes
+                                .push((n.clone(), x.clone(), index.id))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ExprKind::Method { recv, .. } if matches!(chk.callees[e.id], Some(Callee::Push)) => {
+                if let ExprKind::Var(n) = &recv.kind {
+                    st.borrow_mut().resized.insert(n.clone());
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                for a in arms {
+                    if let Pattern::Some(n) = &a.pat {
+                        st.borrow_mut().declared.insert(n.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+        crate::codegen::each_child(e, &mut |x| expr(x, chk, st), &mut |b| block(b, chk, st));
+    }
+    let st: St = Default::default();
+    block(body, chk, &st);
+    let sc = st.into_inner();
+    if sc.loops || sc.resized.contains(var) {
+        return (Vec::new(), Vec::new());
+    }
+    // A bound must be a number, or a name the loop doesn't change.
+    let fixed = |b: &Bound| match b {
+        Bound::Num(_) => true,
+        Bound::Name(m) => !sc.resized.contains(m) && !sc.declared.contains(m) && m != var,
+    };
+    let mut all = sc.indexes;
+    for (list, x, id) in sc.var_indexes {
+        // `xs[k]`, where the loop only sets `k = ... & mask`: k is at most
+        // its first value or `mask`.
+        if let (Some(ms), false) = (sc.masked.get(&x), sc.unmasked.contains(&x)) {
+            if !sc.declared.contains(&x) && x != var {
+                let mut max = ms.clone();
+                max.push(Bound::Name(x.clone()));
+                all.push((list, max, id));
+            }
+        }
+    }
+    let indexes = all
+        .into_iter()
+        .filter(|(l, _, _)| !sc.resized.contains(l) && !sc.declared.contains(l) && l != var)
+        .map(|(list, max, id)| BoundedIndex { list, max, id })
+        .filter(|b| {
+            b.max.iter().enumerate().all(|(i, x)| {
+                // The last bound of a masked index is the variable itself:
+                // the loop changes it, but its first value is what counts.
+                fixed(x) || (i + 1 == b.max.len() && matches!(x, Bound::Name(_)))
+            })
+        })
+        .collect();
+    let counters = sc
+        .counters
+        .into_iter()
+        .filter(|c| !sc.other.contains(&c.name) && !sc.declared.contains(&c.name) && c.name != var)
+        .filter(|c| !c.ids.is_empty())
+        .collect();
+    (indexes, counters)
+}
+
 /// An index expression written out (for `affine` expressions only), with
 /// the loop's lets substituted.
 fn index_key(e: &Expr, lets: &HashMap<String, Expr>, depth: usize) -> String {
@@ -1010,11 +1350,7 @@ fn index_key(e: &Expr, lets: &HashMap<String, Expr>, depth: usize) -> String {
             _ => n.clone(),
         },
         ExprKind::Binary(op, l, r) => {
-            let o = match op {
-                BinOp::Add => "+",
-                BinOp::Sub => "-",
-                _ => "*",
-            };
+            let o = op.symbol();
             format!(
                 "({} {o} {})",
                 index_key(l, lets, depth + 1),
@@ -1438,6 +1774,21 @@ fn expr_bits(e: &Expr, env: &HashMap<String, u32>, checked: bool) -> u32 {
         ExprKind::Var(n) => env.get(n).copied().unwrap_or(64),
         ExprKind::Binary(op, l, r) => {
             let (a, b) = (expr_bits(l, env, checked), expr_bits(r, env, checked));
+            // `x & mask`: never negative and never above the mask, whatever x
+            // is (so `counts[kmer & 0xFFFF]` needs a smaller range check).
+            if *op == BinOp::BitAnd && (a < 64 || b < 64) {
+                return a.min(b);
+            }
+            // Shifts don't check overflow: only a known-small result fits.
+            if let (BinOp::Shl | BinOp::Shr, ExprKind::Int(c)) = (op, &r.kind) {
+                let c = *c as u32;
+                return match op {
+                    _ if a >= 64 => 64,
+                    BinOp::Shr => a.saturating_sub(c),
+                    _ if a + c <= 63 => a + c,
+                    _ => 64,
+                };
+            }
             if a >= 64 {
                 return 64;
             }
@@ -1457,6 +1808,8 @@ fn expr_bits(e: &Expr, env: &HashMap<String, u32>, checked: bool) -> u32 {
                 BinOp::Add => fit(a.max(b) + 1),
                 BinOp::Mul => fit(a + b),
                 BinOp::Div => a,
+                // Neither side has bits above its own: nor does the result.
+                BinOp::BitOr | BinOp::BitXor => a.max(b),
                 _ => 64,
             }
         }
@@ -1469,6 +1822,7 @@ pub fn generate(
     chk: &Checked,
     sm: &SourceMap,
     set: &HashSet<String>,
+    outl: &crate::outline::Outlines,
     opt: &Options,
 ) -> String {
     let rec = recursive(prog, chk, set);
@@ -1483,7 +1837,12 @@ pub fn generate(
             sigs.insert(func_sym(f), r);
         }
     }
-    for f in prog.funcs.iter().filter(|f| set.contains(&func_sym(f))) {
+    let whole = prog.funcs.iter().filter(|f| set.contains(&func_sym(f)));
+    for f in whole.chain(outl.funcs.iter()) {
+        // An outlined loop takes its variables through an environment.
+        let env = outl
+            .env_of(&func_sym(f))
+            .map(|o| o.caps.iter().map(|c| c.written).collect());
         let checks = !opt.unchecked || opt.std_modules.contains(&f.module.as_str());
         let mut g = Fg {
             chk,
@@ -1508,11 +1867,13 @@ pub fn generate(
             alias: Vec::new(),
             alias_domain: None,
             short_loop: false,
+            str_lens: HashMap::new(),
             dups: 0,
             consts: &consts,
             pbits: &pbits,
             list_lens: &list_lens,
             bits: HashMap::new(),
+            env,
         };
         funcs.push_str(&g.func(f, rec.contains(&func_sym(f))));
     }
@@ -1524,6 +1885,7 @@ pub fn generate(
         "declare void @bx_compute_slow()\n\
          declare void @bx_compute_panic(ptr, ptr) noreturn cold nounwind\n\
          declare void @bx_compute_panic_bounds(ptr, i64, i64) noreturn cold nounwind\n\
+         declare void @bx_compute_panic_byte_bounds(ptr, i64, i64) noreturn cold nounwind\n\
          declare i64 @bx_cref_mark() nounwind\n\
          declare ptr @bx_cref_list(i64, i64) nounwind\n\
          declare ptr @bx_cref_filled(i64, i64, i64) nounwind\n\
@@ -1576,7 +1938,9 @@ pub fn generate(
          !9 = !{!\"llvm.loop.interleave.count\", i32 4}\n\
          !10 = !{!\"Float item\", !1, i64 0}\n\
          !11 = !{!10, !10, i64 0}\n\
-         !12 = !{!\"llvm.loop.unroll.full\"}\n"
+         !12 = !{!\"llvm.loop.unroll.full\"}\n\
+         !13 = !{!\"String byte\", !1, i64 0}\n\
+         !14 = !{!13, !13, i64 0}\n"
             .replace(
                 "#FEATURES",
                 // ARM: x27 (sp during C calls) and x28 (the worker) stay ours.
@@ -1683,6 +2047,12 @@ struct Fg<'a> {
     alias: Vec<(String, usize, usize)>,
     /// This function's alias domain, once it has a scope.
     alias_domain: Option<usize>,
+    /// For each String variable (by its alloca): an alloca with its length,
+    /// read once (a String never changes).
+    str_lens: HashMap<String, String>,
+    /// An outlined loop's function (src/outline.rs): for each parameter,
+    /// whether to store it back into the environment at the end.
+    env: Option<Vec<bool>>,
     /// The loop being emitted is the copy for at most SHORT turns.
     short_loop: bool,
     /// How many loops around the one being emitted were emitted twice.
@@ -1837,11 +2207,19 @@ impl Fg<'_> {
         // 0.27 s). If it does overflow, results are unspecified.
         self.bits = value_bits(f, self.pbits, true);
         self.scopes.push(HashMap::new());
-        let sig: Vec<String> = params
-            .iter()
-            .enumerate()
-            .map(|(i, k)| format!("{} %p{i}", k.abi()))
-            .collect();
+        let sig: Vec<String> = if self.env.is_some() {
+            vec!["ptr %env".to_string()]
+        } else {
+            params
+                .iter()
+                .enumerate()
+                .map(|(i, k)| format!("{} %p{i}", k.abi()))
+                .collect()
+        };
+        // The environment: one 16-byte cell per parameter, the first
+        // parameter's last (src/codegen.rs pushes them in order).
+        let n = params.len();
+        let cell = |i: usize| 2 * (n - 1 - i);
         if recursive {
             self.yield_check();
         }
@@ -1854,9 +2232,24 @@ impl Fg<'_> {
             let a = self.alloca(*k);
             let v = match self.consts.get(&(func_sym(f), i)) {
                 Some(c) if *k == K::Int => V(c.to_string(), Some(K::Int)),
+                _ if self.env.is_some() => {
+                    let (p, x) = (self.tmp(), self.tmp());
+                    self.ins(format!(
+                        "{p} = getelementptr i64, ptr %env, i64 {}",
+                        cell(i)
+                    ));
+                    self.ins(format!("{x} = load {}, ptr {p}", k.abi()));
+                    self.from_abi(&x, *k)
+                }
                 _ => self.from_abi(&format!("%p{i}"), *k),
             };
             self.store_var(&a, *k, &v);
+            if *k == K::Str {
+                let la = self.alloca(K::Int);
+                let len = self.raw_header(&v, 16, "i64");
+                self.ins(format!("store i64 {len}, ptr {la}"));
+                self.str_lens.insert(a.clone(), la);
+            }
             if matches!(k, K::List(_)) {
                 self.shadow_init(&a, &v.0);
                 if let Some(n) = self.list_lens.get(&(func_sym(f), i)).copied() {
@@ -1872,6 +2265,21 @@ impl Fg<'_> {
             self.scopes[0].insert(p.name.clone(), (a, *k));
         }
         let v = self.block(&f.body, ret.is_some());
+        if let (Some(env), false) = (self.env.clone(), self.terminated) {
+            // The variables the loop changed go back to the code around it.
+            for (i, (p, k)) in f.params.iter().zip(&params).enumerate() {
+                if env[i] {
+                    let v = self.load_var(&p.name);
+                    let x = self.to_abi(&v, *k);
+                    let c = self.tmp();
+                    self.ins(format!(
+                        "{c} = getelementptr i64, ptr %env, i64 {}",
+                        cell(i)
+                    ));
+                    self.ins(format!("store {} {x}, ptr {c}", k.abi()));
+                }
+            }
+        }
         // A body whose last statement never finishes (an `if` whose branches
         // all `return`) leaves an empty block with no value: it can't be
         // reached, and the `unreachable` below closes it.
@@ -2162,6 +2570,15 @@ impl Fg<'_> {
     }
 
     /// The address of item `i` of list `l`, after the bounds check.
+    /// The length of String variable `n` (read once, on entry).
+    fn str_len(&mut self, n: &str) -> String {
+        let (a, _) = self.lookup(n);
+        let la = self.str_lens[&a].clone();
+        let t = self.tmp();
+        self.ins(format!("{t} = load i64, ptr {la}"));
+        t
+    }
+
     fn item_ptr(&mut self, l: &V, i: &str, at: usize) -> String {
         if self.checks {
             let len = self.list_len(l);
@@ -2449,12 +2866,15 @@ impl Fg<'_> {
     /// can prove it; BinX knows a list can't change length behind the
     /// loop's back.
     fn range_loop(&mut self, var: &str, start: &str, end: &str, body: &Block) {
-        let cands = if self.checks {
-            safe_indexes(self.chk, var, body)
+        let (cands, (bounded, counters)) = if self.checks {
+            (
+                safe_indexes(self.chk, var, body),
+                loop_facts(self.chk, var, body),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), (Vec::new(), Vec::new()))
         };
-        if cands.is_empty() {
+        if cands.is_empty() && bounded.is_empty() && counters.is_empty() {
             self.for_loop(var, start, end, None, body);
             return;
         }
@@ -2486,8 +2906,12 @@ impl Fg<'_> {
             }
         }
         for (c, lo, hi) in groups {
-            let lv = self.load_var(&c.list);
-            let len = self.list_len(&lv);
+            let len = if c.string {
+                self.str_len(&c.list)
+            } else {
+                let lv = self.load_var(&c.list);
+                self.list_len(&lv)
+            };
             // The index changes steadily with the loop variable, so it is
             // in bounds on every pass if it is on the first and the last,
             // and no part of it overflows in between if none does at either.
@@ -2504,6 +2928,47 @@ impl Fg<'_> {
                 self.ins(format!("{lt} = icmp slt i64 {b}, {len}"));
                 and(self, &mut ok, &ge);
                 and(self, &mut ok, &lt);
+            }
+        }
+        // Indexes with a known largest value: the list is long enough.
+        for b in &bounded {
+            let lv = self.load_var(&b.list);
+            let len = self.list_len(&lv);
+            for m in &b.max {
+                let v = match m {
+                    Bound::Num(k) => k.to_string(),
+                    Bound::Name(n) => self.load_var(n).0,
+                };
+                let (ge, lt) = (self.tmp(), self.tmp());
+                self.ins(format!("{ge} = icmp sge i64 {v}, 0"));
+                self.ins(format!("{lt} = icmp slt i64 {v}, {len}"));
+                and(self, &mut ok, &ge);
+                and(self, &mut ok, &lt);
+            }
+            ids.insert(b.id);
+        }
+        // Counters: after any number of passes up to end - start, each stays
+        // between its first value (or a number it is set to) plus that many
+        // times its smallest and largest change per pass.
+        if !counters.is_empty() {
+            let passes = self.tmp();
+            self.ins(format!("{passes} = sub i64 {end}, {start}"));
+            for c in &counters {
+                let (lo, lok) = self.quiet_op("smul", &passes, &c.lo.to_string(), "true", "true");
+                let (hi, hok) = self.quiet_op("smul", &passes, &c.hi.to_string(), "true", "true");
+                and(self, &mut ok, &lok);
+                and(self, &mut ok, &hok);
+                let first = self.load_var(&c.name).0;
+                let starts: Vec<String> = std::iter::once(first)
+                    .chain(c.resets.iter().map(|r| r.to_string()))
+                    .collect();
+                for x in starts {
+                    let (_, a) = self.quiet_op("sadd", &x, &lo, "true", "true");
+                    let (_, b) = self.quiet_op("sadd", &x, &hi, "true", "true");
+                    and(self, &mut ok, &a);
+                    and(self, &mut ok, &b);
+                }
+                ids.extend(c.ids.iter().copied());
             }
         }
         let (fast, slow, join) = (self.label("fast"), self.label("slow"), self.label("joined"));
@@ -2736,12 +3201,16 @@ impl Fg<'_> {
             self.globals.next_meta += 1;
             let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !8, !9}}");
             self.term(format!("br label %{head}, !llvm.loop {m}"));
-        } else if short && !self.terminated {
+        } else if short && !self.terminated && loop_depth(body) <= 1 {
             // At most SHORT turns: when LLVM knows how many (the 5 planets),
             // copy the body that many times, as Rust does for a fixed-size
             // array. Each copy then has known offsets, so values stay in
             // registers. If the count isn't known, this changes nothing.
-            // Planets: 1.0 s -> 0.65 s (Rust 0.76 s).
+            // Planets: 1.0 s -> 0.65 s (Rust 0.76 s), from the hint on both
+            // the `i` loop and the `j` loop inside it. Not for a loop with
+            // loops two levels deep inside: LLVM also unrolls when it only
+            // knows the bound (SHORT), and over four nested loops that took
+            // its GVN pass 20 s for the Game of Life's `step`.
             let m = format!("!{}", 100 + self.globals.next_meta);
             self.globals.next_meta += 1;
             let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !12}}");
@@ -2779,6 +3248,12 @@ impl Fg<'_> {
                 self.ins(format!("{t} = xor i1 {}, true", v.0));
                 V(t, Some(K::Bool))
             }
+            ExprKind::Unary(UnOp::BitNot, x) => {
+                let v = self.expr(x);
+                let t = self.tmp();
+                self.ins(format!("{t} = xor i64 {}, -1", v.0));
+                V(t, Some(K::Int))
+            }
             ExprKind::Unary(UnOp::Neg, x) => {
                 let v = self.expr(x);
                 if v.1 == Some(K::Float) {
@@ -2810,8 +3285,52 @@ impl Fg<'_> {
                 let ExprKind::Var(n) = &recv.kind else {
                     unreachable!("checked by Scan")
                 };
+                if self.lookup(n).1 == K::Str {
+                    return V(self.str_len(n), Some(K::Int));
+                }
                 let l = self.load_var(n);
                 V(self.list_len(&l), Some(K::Int))
+            }
+            ExprKind::Method { recv, args, .. } if is_byte(self.chk, e) => {
+                let ExprKind::Var(n) = &recv.kind else {
+                    unreachable!("checked by Scan")
+                };
+                let i = self.expr(&args[0].value);
+                if self.terminated {
+                    return V::none();
+                }
+                if self.checks && !self.safe.contains(&args[0].value.id) {
+                    let len = self.str_len(n);
+                    let bad = self.tmp();
+                    self.ins(format!("{bad} = icmp uge i64 {}, {len}", i.0));
+                    let t = self.label("trap");
+                    let loc = self.globals.cstr(
+                        &self
+                            .sm
+                            .runtime_loc(args[0].value.span.start, "string index out of bounds"),
+                    );
+                    let _ = writeln!(
+                        self.traps,
+                        "{t}:\n  call void @bx_compute_panic_byte_bounds(ptr {loc}, i64 {}, i64 {len})\n  unreachable",
+                        i.0
+                    );
+                    let ok = self.label("ok");
+                    self.term(format!("br i1 {bad}, label %{t}, label %{ok}, !prof !0"));
+                    self.start(&ok);
+                }
+                let sp = self.load_var(n);
+                let (p, b, x) = (self.tmp(), self.tmp(), self.tmp());
+                // The bytes start after the header (reference count,
+                // descriptor, length): 24 bytes in.
+                self.ins(format!(
+                    "{p} = getelementptr inbounds i8, ptr {}, i64 {}",
+                    sp.0, i.0
+                ));
+                self.ins(format!("{b} = getelementptr inbounds i8, ptr {p}, i64 24"));
+                self.ins(format!("{x} = load i8, ptr {b}, !tbaa !14"));
+                let r = self.tmp();
+                self.ins(format!("{r} = zext i8 {x} to i64"));
+                V(r, Some(K::Int))
             }
             ExprKind::Method { recv, args, .. } if float_op(self.chk, e).is_some() => {
                 let (op, intrinsic) = float_op(self.chk, e).unwrap();
@@ -2860,6 +3379,54 @@ impl Fg<'_> {
     }
 
     /// `a op b` with an overflow check (or plain wrapping when unchecked).
+    /// `if cond { n += k }` (or `n++`, `n -= k`), with no `else`: done as
+    /// `n += cond ? k : 0`, without a branch. On data the processor can't
+    /// guess (bases of DNA, say) a branch here costs more than the add.
+    /// Adding 0 never overflows, so the overflow check is the same.
+    fn counted_if(&mut self, cond: &Expr, then: &Block, els: Option<&Block>) -> Option<V> {
+        if els.is_some() || then.len() != 1 {
+            return None;
+        }
+        let StmtKind::Assign { target, value } = &then[0].kind else {
+            return None;
+        };
+        let ExprKind::Var(n) = &target.kind else {
+            return None;
+        };
+        let ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) = &value.kind else {
+            return None;
+        };
+        let (ExprKind::Var(m), ExprKind::Int(k)) = (&l.kind, &r.kind) else {
+            return None;
+        };
+        if m != n || self.lookup(n).1 != K::Int {
+            return None;
+        }
+        let c = self.expr(cond);
+        if self.terminated {
+            return Some(V::none());
+        }
+        let (a, _) = self.lookup(n);
+        let old = self.load_var(n);
+        let d = self.tmp();
+        self.ins(format!("{d} = select i1 {}, i64 {k}, i64 0", c.0));
+        let (plain, intr) = if *op == BinOp::Add {
+            ("add", "sadd")
+        } else {
+            ("sub", "ssub")
+        };
+        let t = if self.safe.contains(&value.id) {
+            // A counter proven not to overflow (`range_loop`).
+            let t = self.tmp();
+            self.ins(format!("{t} = {plain} nsw i64 {}, {d}", old.0));
+            t
+        } else {
+            self.arith(plain, intr, &old.0, &d, value.span.start)
+        };
+        self.store_var(&a, K::Int, &V(t, Some(K::Int)));
+        Some(V::none())
+    }
+
     fn arith(&mut self, plain: &str, intr: &str, a: &str, b: &str, at: usize) -> String {
         let t = self.tmp();
         if !self.checks {
@@ -2979,6 +3546,37 @@ impl Fg<'_> {
                 let t = self.tmp();
                 self.ins(format!("{t} = icmp {cc} {ty} {a}, {b}"));
                 V(t, Some(K::Bool))
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                let ins = match op {
+                    BinOp::BitAnd => "and",
+                    BinOp::BitOr => "or",
+                    _ => "xor",
+                };
+                let t = self.tmp();
+                self.ins(format!("{t} = {ins} i64 {a}, {b}"));
+                int(t)
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let ins = if op == BinOp::Shl { "shl" } else { "ashr" };
+                // A shift by 64 or more is undefined in LLVM: a constant was
+                // checked to be 0 to 63; otherwise it's checked here, or
+                // masked as the processor does when unchecked.
+                let n = if matches!(r.kind, ExprKind::Int(_)) {
+                    b
+                } else if self.checks {
+                    let bad = self.tmp();
+                    self.ins(format!("{bad} = icmp ugt i64 {b}, 63"));
+                    self.check(&bad, "shift out of range", at);
+                    b
+                } else {
+                    let m = self.tmp();
+                    self.ins(format!("{m} = and i64 {b}, 63"));
+                    m
+                };
+                let t = self.tmp();
+                self.ins(format!("{t} = {ins} i64 {a}, {n}"));
+                int(t)
             }
             BinOp::And | BinOp::Or => unreachable!(),
         }
@@ -3114,6 +3712,9 @@ impl Fg<'_> {
     }
 
     fn if_expr(&mut self, e: &Expr, cond: &Expr, then: &Block, els: Option<&Block>) -> V {
+        if let Some(v) = self.counted_if(cond, then, els) {
+            return v;
+        }
         let slot = self.result_slot(e);
         let c = self.expr(cond);
         let (tl, el, end) = (self.label("then"), self.label("else"), self.label("endif"));

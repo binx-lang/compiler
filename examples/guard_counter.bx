@@ -1,0 +1,20 @@
+# A counter that starts near the largest Int: the test before the loop
+# fails, so the loop runs with its checks and stops at the same pass and
+# line as it would without the quick copy.
+# test-checked-only
+# test-panic: integer overflow (at guard_counter.bx:11)
+
+fn count(text: String, from: Int) {
+  var n = from
+  for i in 0..text.len() {
+    if text.byte(i) == 65 {
+      n++
+    }
+  }
+  print(n)
+}
+
+fn main() {
+  count("CAGT", 0)
+  count("AAAA", 9223372036854775805)
+}

@@ -1,0 +1,424 @@
+//! Loop outlining: a loop of a function that stays on BinX's own back end
+//! (it reads files, prints, builds strings...) is compiled by LLVM on its
+//! own when the loop itself only computes: numbers, items of lists, bytes
+//! of strings. Such a loop is usually where the time goes (parsing the
+//! lines a function reads, say), and LLVM's code for it is what C's or
+//! Rust's would be.
+//!
+//! The loop becomes a function of its own whose parameters are the
+//! variables it uses from around it (src/llvm.rs compiles it, taking them
+//! through an "environment" on the stack). The code calling it
+//! (src/codegen.rs) stores them there, calls it, and loads back the
+//! variables it changed. The lists it writes into are made unshared first,
+//! so it can write in place; it can't push to them, so they can't move.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::*;
+use crate::check::{symbol, Checked, Type};
+
+/// How a variable from around the loop is passed to it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CapKind {
+    /// An Int, Float or Bool: its value, and back if the loop changes it.
+    Scalar,
+    /// A list the loop only reads.
+    List,
+    /// A list the loop writes items of: made unshared before the call.
+    ListMut,
+    /// A String the loop reads (`s.len()`, `s.byte(i)`).
+    Str,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cap {
+    pub name: String,
+    pub kind: CapKind,
+    /// The loop assigns it (scalars only).
+    pub written: bool,
+}
+
+/// One outlined loop.
+#[derive(Clone, Debug)]
+pub struct Outline {
+    /// The symbol of the function made of it.
+    pub sym: String,
+    pub caps: Vec<Cap>,
+}
+
+#[derive(Default)]
+pub struct Outlines {
+    /// By (the function's symbol, where the loop statement starts).
+    pub loops: HashMap<(String, usize), Outline>,
+    /// The functions made of them, for LLVM.
+    pub funcs: Vec<Func>,
+}
+
+impl Outlines {
+    /// The written flags of an outlined function's parameters, by its symbol.
+    pub fn env_of(&self, sym: &str) -> Option<&Outline> {
+        self.loops.values().find(|o| o.sym == sym)
+    }
+}
+
+/// Finds the loops to outline in the functions LLVM doesn't compile.
+/// `eligible(f, muts)` says whether LLVM can compile function `f`, whose
+/// list parameters named in `muts` it may write into.
+pub fn find(
+    prog: &Program,
+    chk: &Checked,
+    compute: &HashSet<String>,
+    eligible: &dyn Fn(&Func, &HashSet<String>) -> bool,
+) -> Outlines {
+    let mut out = Outlines::default();
+    for f in &prog.funcs {
+        let sym = symbol(&f.module, &f.name, f.is_extern);
+        if f.is_extern || compute.contains(&sym) {
+            continue;
+        }
+        let mut n = 0;
+        walk_block(&f.body, f, &sym, chk, eligible, &mut n, &mut out);
+    }
+    out
+}
+
+/// Tries the loops of `b`, outermost first: a loop that can't be outlined
+/// may still hold one that can.
+fn walk_block(
+    b: &Block,
+    f: &Func,
+    sym: &str,
+    chk: &Checked,
+    eligible: &dyn Fn(&Func, &HashSet<String>) -> bool,
+    n: &mut usize,
+    out: &mut Outlines,
+) {
+    for s in b {
+        let inner: Vec<&Block> = match &s.kind {
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                if let Some((func, caps)) = try_loop(s, f, chk, *n) {
+                    let muts: HashSet<String> = caps
+                        .iter()
+                        .filter(|c| c.kind == CapKind::ListMut)
+                        .map(|c| c.name.clone())
+                        .collect();
+                    if eligible(&func, &muts) {
+                        let fsym = symbol(&func.module, &func.name, false);
+                        out.loops
+                            .insert((sym.to_string(), s.span.start), Outline { sym: fsym, caps });
+                        out.funcs.push(func);
+                        *n += 1;
+                        continue;
+                    }
+                }
+                vec![body]
+            }
+            _ => Vec::new(),
+        };
+        for body in inner {
+            walk_block(body, f, sym, chk, eligible, n, out);
+        }
+        // Loops inside `if` and `match` blocks.
+        let mut blocks: Vec<&Block> = Vec::new();
+        match &s.kind {
+            StmtKind::Let { value, .. } => expr_blocks(value, &mut blocks),
+            StmtKind::Assign { target, value } => {
+                expr_blocks(target, &mut blocks);
+                expr_blocks(value, &mut blocks);
+            }
+            StmtKind::Expr(e) | StmtKind::Spawn(e) | StmtKind::Return(Some(e)) => {
+                expr_blocks(e, &mut blocks)
+            }
+            _ => {}
+        }
+        for b in blocks {
+            walk_block(b, f, sym, chk, eligible, n, out);
+        }
+    }
+}
+
+/// The blocks of the `if`s and `match`es in an expression.
+fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a Block>) {
+    match &e.kind {
+        ExprKind::If { cond, then, els } => {
+            expr_blocks(cond, out);
+            out.push(then);
+            if let Some(b) = els {
+                out.push(b);
+            }
+        }
+        ExprKind::Match { scrut, arms } => {
+            expr_blocks(scrut, out);
+            out.extend(arms.iter().map(|a| &a.body));
+        }
+        ExprKind::Interp(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(x) = p {
+                    expr_blocks(x, out);
+                }
+            }
+        }
+        ExprKind::List(items) => items.iter().for_each(|x| expr_blocks(x, out)),
+        ExprKind::Map(entries) => entries.iter().for_each(|(k, v)| {
+            expr_blocks(k, out);
+            expr_blocks(v, out);
+        }),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) => expr_blocks(x, out),
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
+            expr_blocks(l, out);
+            expr_blocks(r, out);
+        }
+        ExprKind::Call { args, .. } => args.iter().for_each(|a| expr_blocks(&a.value, out)),
+        ExprKind::Method { recv, args, .. } => {
+            expr_blocks(recv, out);
+            args.iter().for_each(|a| expr_blocks(&a.value, out));
+        }
+        ExprKind::Field { base, .. } => expr_blocks(base, out),
+        ExprKind::Index { base, index } => {
+            expr_blocks(base, out);
+            expr_blocks(index, out);
+        }
+        _ => {}
+    }
+}
+
+/// The function a loop statement would become, and what it takes, if the
+/// loop's shape allows it (LLVM's own check comes after).
+fn try_loop(s: &Stmt, f: &Func, chk: &Checked, n: usize) -> Option<(Func, Vec<Cap>)> {
+    let mut fv = Free::default();
+    fv.stmt(s, chk);
+    if fv.bad {
+        return None;
+    }
+    let mut caps = Vec::new();
+    let mut params = Vec::new();
+    for (name, ty) in &fv.order {
+        let assigned = fv.assigned.contains(name);
+        let (kind, te) = match ty {
+            Type::Int | Type::Float | Type::Bool => {
+                let t = match ty {
+                    Type::Int => "Int",
+                    Type::Float => "Float",
+                    _ => "Bool",
+                };
+                (CapKind::Scalar, TypeExpr::Named(t.into(), s.span))
+            }
+            Type::List(item) if matches!(**item, Type::Int | Type::Float | Type::Bool) => {
+                if assigned {
+                    return None;
+                }
+                let t = match **item {
+                    Type::Int => "Int",
+                    Type::Float => "Float",
+                    _ => "Bool",
+                };
+                let kind = if fv.items_written.contains(name) {
+                    CapKind::ListMut
+                } else {
+                    CapKind::List
+                };
+                (
+                    kind,
+                    TypeExpr::List(Box::new(TypeExpr::Named(t.into(), s.span)), s.span),
+                )
+            }
+            Type::Str if !assigned => (CapKind::Str, TypeExpr::Named("String".into(), s.span)),
+            _ => return None,
+        };
+        caps.push(Cap {
+            name: name.clone(),
+            kind,
+            written: assigned && kind == CapKind::Scalar,
+        });
+        params.push(Param {
+            name: name.clone(),
+            span: s.span,
+            ty: te,
+        });
+    }
+    let func = Func {
+        module: f.module.clone(),
+        is_extern: false,
+        // `$` can't appear in a BinX name: no clash with the program's own.
+        name: format!("{}$loop{n}", f.name),
+        name_span: s.span,
+        params,
+        ret: None,
+        body: vec![s.clone()],
+    };
+    Some((func, caps))
+}
+
+/// The variables a loop uses from outside it, in the order it first uses them.
+#[derive(Default)]
+struct Free {
+    order: Vec<(String, Type)>,
+    assigned: HashSet<String>,
+    items_written: HashSet<String>,
+    /// Names declared inside the loop, by scope.
+    inner: Vec<HashSet<String>>,
+    /// Something rules the loop out (`return`, a `spawn`...).
+    bad: bool,
+}
+
+impl Free {
+    fn declared(&self, n: &str) -> bool {
+        self.inner.iter().any(|s| s.contains(n))
+    }
+
+    fn used(&mut self, n: &str, ty: &Type) {
+        if !self.declared(n) && !self.order.iter().any(|(m, _)| m == n) {
+            self.order.push((n.to_string(), ty.clone()));
+        }
+    }
+
+    fn block(&mut self, b: &Block, chk: &Checked) {
+        self.inner.push(HashSet::new());
+        for s in b {
+            self.stmt(s, chk);
+        }
+        self.inner.pop();
+    }
+
+    fn stmt(&mut self, s: &Stmt, chk: &Checked) {
+        match &s.kind {
+            StmtKind::Let { name, value, .. } => {
+                self.expr(value, chk);
+                // Always inside the loop's body, so inside a block's scope.
+                if let Some(sc) = self.inner.last_mut() {
+                    sc.insert(name.clone());
+                }
+            }
+            StmtKind::Assign { target, value } => {
+                self.expr(value, chk);
+                match &target.kind {
+                    ExprKind::Var(n) => {
+                        self.used(n, &chk.types[target.id]);
+                        if !self.declared(n) {
+                            self.assigned.insert(n.clone());
+                        }
+                    }
+                    ExprKind::Index { base, index } => {
+                        self.expr(index, chk);
+                        match &base.kind {
+                            ExprKind::Var(n) => {
+                                self.used(n, &chk.types[base.id]);
+                                if !self.declared(n) {
+                                    self.items_written.insert(n.clone());
+                                }
+                            }
+                            _ => self.bad = true,
+                        }
+                    }
+                    _ => self.bad = true,
+                }
+            }
+            StmtKind::While { cond, body } => {
+                self.expr(cond, chk);
+                self.block(body, chk);
+            }
+            StmtKind::For {
+                var, iter, body, ..
+            } => {
+                match iter {
+                    ForIter::Range(a, b) => {
+                        self.expr(a, chk);
+                        self.expr(b, chk);
+                    }
+                    ForIter::List(l) => self.expr(l, chk),
+                }
+                self.inner.push(HashSet::from([var.clone()]));
+                self.block(body, chk);
+                self.inner.pop();
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Expr(e) => self.expr(e, chk),
+            // The loop's function would return, not the function around it.
+            StmtKind::Return(_) | StmtKind::Spawn(_) => self.bad = true,
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, chk: &Checked) {
+        if let ExprKind::Var(n) = &e.kind {
+            self.used(n, &chk.types[e.id]);
+            return;
+        }
+        let me = std::cell::RefCell::new(self);
+        crate::codegen::each_child(e, &mut |x| me.borrow_mut().expr(x, chk), &mut |b| {
+            me.borrow_mut().block(b, chk)
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The loops of `src` LLVM takes, as (function, its variables).
+    fn outlined(src: &str) -> Vec<(String, Vec<Cap>)> {
+        let l = crate::frontend::load("t.bx", src).unwrap_or_else(|(_, d)| panic!("{}", d.msg));
+        let compute = crate::llvm::compute_functions(&l.prog, &l.checked, false, &[]);
+        let o = crate::llvm::outlines(&l.prog, &l.checked, &compute);
+        let mut v: Vec<(String, Vec<Cap>)> = o
+            .funcs
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    o.env_of(&format!("_bx_{}", f.name)).unwrap().caps.clone(),
+                )
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    fn kinds(caps: &[Cap]) -> Vec<(&str, CapKind, bool)> {
+        caps.iter()
+            .map(|c| (c.name.as_str(), c.kind, c.written))
+            .collect()
+    }
+
+    /// Each kind of variable: changed numbers come back, lists the loop
+    /// writes into are made unshared, strings and other lists are read.
+    #[test]
+    fn variables_and_how_they_are_passed() {
+        let src = "fn f(s: String, xs: List[Int]) {\n  var n = 0\n  var ys = List.filled(4, 0)\n  let k = 3\n  for i in 0..s.len() {\n    let b = s.byte(i)\n    ys[b % 4] += xs[0] + k\n    n++\n  }\n  print(\"{n} {ys[0]}\")\n}\n\nfn main() {\n  f(\"abc\", [1])\n}\n";
+        let o = outlined(src);
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert_eq!(o[0].0, "f$loop0");
+        assert_eq!(
+            kinds(&o[0].1),
+            vec![
+                ("s", CapKind::Str, false),
+                ("ys", CapKind::ListMut, false),
+                ("xs", CapKind::List, false),
+                ("k", CapKind::Scalar, false),
+                ("n", CapKind::Scalar, true),
+            ]
+        );
+    }
+
+    /// What keeps a loop on BinX's own back end: a `return` (it would leave
+    /// the loop's function, not the one around it), a push (the list could
+    /// move), a print, and a loop in a function LLVM compiles whole.
+    #[test]
+    fn loops_that_stay() {
+        let src = "fn ret(xs: List[Int]) -> Int {\n  for x in xs {\n    if x > 2 {\n      return x\n    }\n  }\n  print(\"none\")\n  0\n}\n\nfn grow(n: Int) {\n  var xs = [0]\n  for i in 0..n {\n    xs.push(i)\n  }\n  print(xs.len())\n}\n\nfn talk(n: Int) {\n  for i in 0..n {\n    print(i)\n  }\n}\n\nfn whole(n: Int) -> Int {\n  var t = 0\n  for i in 0..n {\n    t += i\n  }\n  t\n}\n\nfn main() {\n  print(ret([1, 5]))\n  grow(3)\n  talk(2)\n  print(whole(4))\n}\n";
+        assert!(outlined(src).is_empty(), "{:?}", outlined(src));
+    }
+
+    /// A loop that can't go may hold one that can; a loop inside an `if`
+    /// is found too.
+    #[test]
+    fn inner_loops_and_loops_in_ifs() {
+        let src = "fn f(n: Int) {\n  var t = 0\n  for i in 0..n {\n    print(i)\n    for j in 0..n {\n      t += j\n    }\n  }\n  if n > 1 {\n    while t > 100 {\n      t = t / 2\n    }\n  }\n  print(t)\n}\n\nfn main() {\n  f(3)\n}\n";
+        let o = outlined(src);
+        let names: Vec<&str> = o.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["f$loop0", "f$loop1"]);
+        assert_eq!(
+            kinds(&o[0].1),
+            vec![("n", CapKind::Scalar, false), ("t", CapKind::Scalar, true)]
+        );
+    }
+}

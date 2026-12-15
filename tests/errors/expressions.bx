@@ -559,3 +559,51 @@ fn main() {
   let xs = List.filled(3, nothing())
   print(xs.len())
 }
+
+# case: `join` takes 1 argument, but 0 were given
+fn main() {
+  print(["a", "b"].join())
+}
+
+# case: the separator must be String, but this is Int
+fn main() {
+  print(["a", "b"].join(1))
+}
+
+# case: `String` has no function `from_list`
+fn main() {
+  let s = String.from_list([72])
+  print(s ?? "")
+}
+
+# case: `String.from_bytes` takes 1 argument, but 2 were given
+fn main() {
+  let s = String.from_bytes([72], [105])
+  print(s ?? "")
+}
+
+# case: the bytes must be List[Int], but this is String
+fn main() {
+  let s = String.from_bytes("Hi")
+  print(s ?? "")
+}
+
+# case: `&` cannot be used with Bool and Bool
+fn main() {
+  let ok = true & false
+}
+
+# case: `<<` cannot be used with Float and Int
+fn main() {
+  let x = 1.5 << 2
+}
+
+# case: shifting by 64 is out of range
+fn main() {
+  let x = 1 << 64
+}
+
+# case: `~` flips the bits of an Int
+fn main() {
+  let x = ~true
+}

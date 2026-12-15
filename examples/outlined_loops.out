@@ -1,0 +1,7 @@
+gc 21, other 15, longest GC run 7, has N true, weight 18.0
+gc 0, other 0, longest GC run 0, has N false, weight 0.0
+e 6, space 10, before 0
+3-mers: 21 distinct, the most common 4 times
+4-mers: 7 distinct, the most common 3 times
+the 7th letter is at 6, score -41
+9x9 table: corner 81, middle 25

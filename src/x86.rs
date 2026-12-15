@@ -1036,6 +1036,45 @@ impl Tx {
                     t.set(d, "rax");
                 });
             }
+            "lsl" | "asr" | "lsr" => {
+                // ARM uses the count modulo 64, as x86 does; x86 takes a
+                // register count only in cl (rcx, which is x3).
+                let d = reg(&o[0]);
+                let x = match m {
+                    "lsl" => "shl",
+                    "asr" => "sar",
+                    _ => "shr",
+                };
+                self.keeping(keep, |t| {
+                    let a = t.src(&o[1], "rax");
+                    if a != "rax" {
+                        t.emit(format!("mov rax, {a}"));
+                    }
+                    match &o[2] {
+                        Op::Imm(k) => t.emit(format!("{x} rax, {}", k & 63)),
+                        Op::Reg(Reg::X(3)) => t.emit(format!("{x} rax, cl")),
+                        n => {
+                            t.emit("mov r11, rcx");
+                            let c = t.src(n, "rcx");
+                            if c != "rcx" {
+                                t.emit(format!("mov rcx, {c}"));
+                            }
+                            t.emit(format!("{x} rax, cl"));
+                            t.emit("mov rcx, r11");
+                        }
+                    }
+                    t.set(d, "rax");
+                });
+            }
+            "mvn" => {
+                let d = reg(&o[0]);
+                let a = self.src(&o[1], "rax");
+                if a != "rax" {
+                    self.emit(format!("mov rax, {a}"));
+                }
+                self.emit("not rax");
+                self.set(d, "rax");
+            }
             "bfi" => {
                 // bfi d, s, #lsb, #width: copy s's low bits into d at lsb.
                 let d = reg(&o[0]);
@@ -1604,6 +1643,18 @@ mod tests {
                 "mov rdi, qword ptr [rdi + 8]",
             ],
         );
+    }
+
+    #[test]
+    fn shifts_take_their_count_in_cl() {
+        let out = translate("_f:\n    lsl x0, x0, x1\n    asr x2, x19, #3\n    lsl x0, x0, x3\n    mvn x1, x1\n    ret\n");
+        assert!(
+            out.contains("mov r11, rcx\n    mov rcx, rsi\n    shl rax, cl\n    mov rcx, r11"),
+            "{out}"
+        );
+        assert!(out.contains("sar rax, 3"), "{out}");
+        assert!(out.contains("shl rax, cl\n    mov rdi, rax"), "{out}");
+        assert!(out.contains("not rax"), "{out}");
     }
 
     #[test]

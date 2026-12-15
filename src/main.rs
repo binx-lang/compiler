@@ -18,9 +18,11 @@ mod interp_http;
 mod jsonv;
 mod lexer;
 mod llvm;
+mod outline;
 mod parser;
 mod peephole;
 mod pkg;
+mod regprio;
 mod sha256;
 mod stdlib;
 mod target;
@@ -243,6 +245,12 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     } else {
         HashSet::new()
     };
+    // Loops that only compute, in the other functions: LLVM compiles them too.
+    let outlined = if use_llvm {
+        llvm::outlines(&prog, &checked, &compute)
+    } else {
+        outline::Outlines::default()
+    };
     let mut cov = Vec::new();
     let asm = codegen::generate(
         &prog,
@@ -251,19 +259,20 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         opts.unchecked,
         &std_names,
         &compute,
+        &outlined,
         opts.no_preempt,
         opts.bare_metal,
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
-    let ir = (!compute.is_empty()).then(|| {
+    let ir = (!compute.is_empty() || !outlined.funcs.is_empty()).then(|| {
         let o = llvm::Options {
             unchecked: opts.unchecked,
             preempt: !opts.no_preempt,
             c_overflow: opts.bare_metal,
             std_modules: &std_names,
         };
-        llvm::generate(&prog, &checked, &sm, &compute, &o)
+        llvm::generate(&prog, &checked, &sm, &compute, &outlined, &o)
     });
     Compiled {
         asm,
@@ -939,7 +948,9 @@ fn link(prog: &Compiled, out: &Path) {
                 // To assembly first, for the rewrites in `peephole`.
                 let s_path = dir.join("compute.s");
                 let mut c = Command::new(&clang);
-                c.args(["-O2", "-S", "-Wno-override-module"]);
+                // A loop the optimizer was asked to unroll but couldn't is
+                // still correct: no warning for it.
+                c.args(["-O2", "-S", "-Wno-override-module", "-Wno-pass-failed"]);
                 if !target::LINUX {
                     c.arg("-mmacosx-version-min=11.0");
                 }

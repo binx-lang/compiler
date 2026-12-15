@@ -209,8 +209,12 @@ impl SourceMap {
     pub fn runtime_where(&self, offset: usize, msg: &str) -> String {
         let help = if msg.starts_with("integer overflow") {
             Some("the result is beyond what an Int holds (about ±9.2 quintillion): check the values that go in, or use a Decimal (38 digits) for bigger exact numbers")
+        } else if msg.starts_with("shift out of range") {
+            Some("an Int has 64 bits, so the number after `<<` or `>>` must be 0 to 63: check it first, like `if n >= 0 and n < 64 { ... }`")
         } else if msg.starts_with("division by zero") {
             Some("the number after `/` or `%` is 0 here: check it first, like `if count != 0 { ... }`")
+        } else if msg.starts_with("string index out of bounds") {
+            Some("a string's bytes go from 0 to `len() - 1`: check `i < s.len()` first")
         } else if msg.contains("index out of bounds") {
             Some("a list's indexes go from 0 to `len() - 1`: check `i < xs.len()` first, or loop with `for x in xs`")
         } else if msg.starts_with("Decimal overflow") {
