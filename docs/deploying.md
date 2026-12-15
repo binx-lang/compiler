@@ -17,6 +17,12 @@ ssh me@my-server /opt/app/server
 
 **The processor has to match.** BinX builds for ARM64 only so far: Apple Silicon Macs, AWS Graviton, Raspberry Pi 4 and 5, and other ARM servers. Intel and AMD (x86-64) servers come later ([roadmap](roadmap.md), item 47).
 
+## What the C library (libc) does
+
+Almost every program on Linux talks to the operating system through the C library, `libc`. It's the go-between for the basics: opening files, reading the network, getting memory, reading the clock, starting threads. Linux's usual C library is called glibc; Alpine uses another one, musl.
+
+A program either carries its own copy of it inside the file (BinX's default on Linux), or borrows the one the server has (`--system-libc`).
+
 ## `--system-libc`: a smaller file and the system's security updates
 
 The default Linux build carries its own copy of the C library, which makes it run anywhere. `--system-libc` uses the server's copy instead:
@@ -31,6 +37,25 @@ binx build --system-libc server.bx -o server
 - **The C library's security patches from the system.** When Ubuntu or Debian fixes a flaw in the C library, `apt upgrade` fixes your program too, without rebuilding it. With the default build, you rebuild with a newer BinX instead. BinX doesn't use the parts of the C library where most such flaws are (it doesn't look up host names through it), so this matters less than for C programs, but it's a real benefit on servers you keep for years.
 
 **Don't use it when** the program runs on Alpine, in a `scratch` or "distroless" container, or on a Linux older than the one you build on: it won't start there, with one of the errors below.
+
+**The build tells you what the server needs.** `binx build --system-libc` reads the finished program and prints the oldest glibc it will run with, with examples:
+
+```
+note: built with --system-libc: this program needs glibc 2.34 or newer
+         (for example RHEL 9, Ubuntu 22.04, Debian 12 or later).
+         It will not run on Alpine or in scratch/distroless containers.
+         Leave out --system-libc for a program that runs on any Linux.
+```
+
+Check that against your server before deploying. The errors below come from Linux itself, before any of your program runs, so BinX can't replace them with friendlier ones: this note is the warning you get instead.
+
+**Choosing the glibc version.** The program needs the glibc of the Linux it was built on (or less). To run on an older server, build on that older Linux, for example in a Docker container of the server's distribution:
+
+```sh
+docker run --rm -v "$PWD":/app -w /app debian:11 ./binx build --system-libc server.bx -o server
+```
+
+A `--glibc=2.28`-style option, to pick the version from any build machine, is on the [roadmap](roadmap.md).
 
 **On macOS it changes nothing.** Apple doesn't allow building the C library into a program: every Mac program uses the system's `libSystem`, and every Mac has it. `--system-libc` on a Mac prints a note saying so.
 

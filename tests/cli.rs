@@ -388,5 +388,8 @@ fn static_by_default_on_linux() {
         let elf = fs::read(d.join("app")).unwrap();
         let has_interp = elf.windows(15).any(|w| w == b"/lib/ld-linux-a");
         assert_eq!(!has_interp, want_static, "args {args:?}");
+        // A --system-libc build says which glibc it needs; a static one is silent.
+        let note = err(&o).contains("this program needs glibc 2.");
+        assert_eq!(note, !want_static, "args {args:?}: {}", err(&o));
     }
 }

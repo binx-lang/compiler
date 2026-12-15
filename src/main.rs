@@ -167,6 +167,13 @@ struct Compiled {
     static_link: bool,
 }
 
+impl Compiled {
+    /// A Linux build that loads the system's C library (`--system-libc`).
+    fn uses_system_libc(&self) -> bool {
+        target::LINUX && !self.static_link
+    }
+}
+
 /// A program loaded and type-checked, with what it declares but never uses.
 struct Loaded {
     sm: diag::SourceMap,
@@ -817,6 +824,68 @@ fn runtime_objects(scratch: &Path) -> Vec<PathBuf> {
     objects(&dir)
 }
 
+/// The newest glibc version an executable asks for, from the `GLIBC_2.xx`
+/// version names its dynamic section lists (the loader checks these).
+fn glibc_needed(bytes: &[u8]) -> Option<(u32, u32)> {
+    let pat = b"GLIBC_";
+    let mut best = None;
+    let mut i = 0;
+    while let Some(off) = bytes[i..].windows(pat.len()).position(|w| w == pat) {
+        let start = i + off + pat.len();
+        let end = bytes[start..]
+            .iter()
+            .position(|&c| !(c.is_ascii_digit() || c == b'.'))
+            .map_or(bytes.len(), |n| start + n);
+        let text = std::str::from_utf8(&bytes[start..end]).unwrap_or("");
+        let mut parts = text.split('.').map(|p| p.parse::<u32>());
+        if let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) {
+            best = best.max(Some((major, minor)));
+        }
+        i = start;
+    }
+    best
+}
+
+/// The note `binx build --system-libc` prints on Linux: which glibc the
+/// program needs and where it won't run, so a server mismatch is found
+/// before deploying (the loader's own error can't be changed).
+fn system_libc_note(bytes: &[u8]) -> String {
+    // The first release of common distributions that ships each glibc.
+    const DISTROS: &[((u32, u32), &str)] = &[
+        ((2, 17), "RHEL 7"),
+        ((2, 28), "Debian 10"),
+        ((2, 28), "RHEL 8"),
+        ((2, 31), "Ubuntu 20.04"),
+        ((2, 31), "Debian 11"),
+        ((2, 34), "RHEL 9"),
+        ((2, 35), "Ubuntu 22.04"),
+        ((2, 36), "Debian 12"),
+        ((2, 39), "Ubuntu 24.04"),
+    ];
+    let tail = "         It will not run on Alpine or in scratch/distroless containers.\n         Leave out --system-libc for a program that runs on any Linux.";
+    match glibc_needed(bytes) {
+        Some((major, minor)) => {
+            let ok: Vec<&str> = DISTROS
+                .iter()
+                .filter(|(v, _)| *v >= (major, minor))
+                .map(|(_, name)| *name)
+                .take(3)
+                .collect();
+            let examples = if ok.is_empty() {
+                "a recent Linux".to_string()
+            } else {
+                format!("{} or later", ok.join(", "))
+            };
+            format!(
+                "note: built with --system-libc: this program needs glibc {major}.{minor} or newer\n         (for example {examples}).\n{tail}"
+            )
+        }
+        None => format!(
+            "note: built with --system-libc: this program needs the system's glibc.\n{tail}"
+        ),
+    }
+}
+
 fn link(prog: &Compiled, out: &Path) {
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
@@ -998,6 +1067,11 @@ fn main() {
                 }
             }
             link(&prog, &out);
+            if prog.uses_system_libc() {
+                if let Ok(bytes) = fs::read(&out) {
+                    eprintln!("{}", system_libc_note(&bytes));
+                }
+            }
         }
         "run" => {
             // `binx run [options] <file.bx> [program args...]`: options go

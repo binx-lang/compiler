@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **`binx build --system-libc` says which glibc the program needs** (for example "glibc 2.34 or newer: RHEL 9, Ubuntu 22.04, Debian 12 or later") and that it won't run on Alpine, so a server mismatch shows up before deploying. The [Deploying guide](docs/deploying.md) also explains what libc does and how to build for an older glibc.
 - **Every error says how to fix it:** each build error now has a `help:` line, including "did you mean `total`?" for a misspelled variable or function, the real signature when a call has the wrong number of arguments, and, for a missing `}`, the `{` that was never closed instead of the end of the file. A test fails any error without a help line.
 - **Builds take about 0.1 s instead of 0.7 s:** the runtime is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. Unused runtime code is still left out of each program.
 - **`binx build -o build/app` creates the `build` folder** if it doesn't exist yet.
