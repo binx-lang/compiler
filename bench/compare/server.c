@@ -1,6 +1,7 @@
-// Same minimal HTTP as the BinX and Go raw servers, in plain C: one kqueue
-// event loop per CPU core (SO_REUSEPORT), non-blocking sockets. This is how
-// fast C servers are written; C has no lightweight processes.
+// Same minimal HTTP as the BinX and Go raw servers, in plain C: one event
+// loop per CPU core (SO_REUSEPORT), non-blocking sockets; kqueue on macOS,
+// epoll on Linux. This is how fast C servers are written; C has no
+// lightweight processes.
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -9,7 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#else
 #include <sys/event.h>
+#endif
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -36,23 +41,35 @@ static void *worker(void *arg) {
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(PORT), .sin_addr.s_addr = htonl(INADDR_ANY)};
     if (bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 4096)) { perror("listen"); exit(1); }
     fcntl(ls, F_SETFL, O_NONBLOCK);
+#ifdef __linux__
+    int ep = epoll_create1(0);
+    struct epoll_event ev = {.events = EPOLLIN, .data.fd = ls};
+    epoll_ctl(ep, EPOLL_CTL_ADD, ls, &ev);
+    struct epoll_event evs[256];
+#define WAIT() epoll_wait(ep, evs, 256, -1)
+#define FD(i) evs[i].data.fd
+#define WATCH(c) do { struct epoll_event e = {.events = EPOLLIN, .data.fd = (c)}; epoll_ctl(ep, EPOLL_CTL_ADD, (c), &e); } while (0)
+#else
     int kq = kqueue();
     struct kevent ev;
     EV_SET(&ev, ls, EVFILT_READ, EV_ADD, 0, 0, NULL);
     kevent(kq, &ev, 1, NULL, 0, NULL);
     struct kevent evs[256];
+#define WAIT() kevent(kq, NULL, 0, evs, 256, NULL)
+#define FD(i) (int)evs[i].ident
+#define WATCH(c) do { EV_SET(&ev, (c), EVFILT_READ, EV_ADD, 0, 0, NULL); kevent(kq, &ev, 1, NULL, 0, NULL); } while (0)
+#endif
     static __thread char buf[65536];
     for (;;) {
-        int n = kevent(kq, NULL, 0, evs, 256, NULL);
+        int n = WAIT();
         for (int i = 0; i < n; i++) {
-            int fd = (int)evs[i].ident;
+            int fd = FD(i);
             if (fd == ls) {
                 int c;
                 while ((c = accept(ls, NULL, NULL)) >= 0) {
                     fcntl(c, F_SETFL, O_NONBLOCK);
                     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-                    EV_SET(&ev, c, EVFILT_READ, EV_ADD, 0, 0, NULL);
-                    kevent(kq, &ev, 1, NULL, 0, NULL);
+                    WATCH(c);
                 }
                 continue;
             }
