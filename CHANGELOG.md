@@ -36,6 +36,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **New operators**: `/=`, `%=`, and `i++` / `i--` as statements.
 - Full documentation in `docs/`.
 
+### Added
+
+- **`dump` and `dd`, from Laravel:** `dump(user, cities)` prints any values readably (your types with their field names, lists, maps, optionals, quoted strings), with the line it was called on and each expression as written; `dd(...)` prints and then stops the program. Output goes to standard error, all at once. `binx run`, `binx test`, `binx check` and the playground accept them; `binx build` refuses any leftover one, so debug dumps never reach a shipped program.
+
 ### Changed
 
 - **Safety-weakening builds say so.** `binx build --unchecked` or `--no-preempt` now prints a note naming what is turned off, so such a production build never goes unnoticed. The command-line guide has a new section, "Which mode to use", explaining when to use the default build, `--no-preempt`, `--unchecked`, or both.

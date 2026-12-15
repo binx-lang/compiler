@@ -39,6 +39,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("runtime.c", include_str!("../runtime/runtime.c")),
     ("sched.c", include_str!("../runtime/sched.c")),
     ("json.c", include_str!("../runtime/json.c")),
+    ("dump.c", include_str!("../runtime/dump.c")),
     ("http.c", include_str!("../runtime/http.c")),
     ("float.c", include_str!("../runtime/float.c")),
     ("decimal.c", include_str!("../runtime/decimal.c")),
@@ -109,6 +110,8 @@ struct Opts {
     no_preempt: bool,
     /// `binx test --coverage`: count which statements of your code run.
     coverage: bool,
+    /// `binx build`: a program to ship, so `dd` and `dump` are refused.
+    release: bool,
 }
 
 impl Opts {
@@ -160,6 +163,18 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     let l = load(path, edits);
     if !l.unused.is_empty() {
         report_unused(&l, path);
+    }
+    if opts.release && !l.checked.debug_calls.is_empty() {
+        // Debug dumps never reach a shipped program; there is no flag to allow them.
+        let color = std::io::stderr().is_terminal();
+        for &span in &l.checked.debug_calls {
+            let name = l.sm.text(span).to_string();
+            let d = diag::Diag::new(format!("`{name}` is for debugging and can't be in a build"), span).help(
+                "remove it before `binx build` (`binx run`, `binx test` and the playground allow `dd` and `dump`)",
+            );
+            eprint!("{}", l.sm.render(&d, color));
+        }
+        exit(1);
     }
     let Loaded {
         sm, prog, checked, ..
@@ -880,7 +895,10 @@ fn main() {
             let mut file = None;
             let mut out = None;
             let mut emit_asm = false;
-            let mut opts = Opts::default();
+            let mut opts = Opts {
+                release: true,
+                ..Opts::default()
+            };
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {

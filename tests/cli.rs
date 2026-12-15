@@ -174,3 +174,71 @@ fn check_fix_outcomes() {
         .contains("let _x = make()"));
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn dd_and_dump() {
+    let d = temp("dump");
+    fs::write(
+        d.join("app.bx"),
+        r#"type Address {
+  street: String
+  city: String
+}
+
+type User {
+  name: String
+  email: String?
+  balance: Decimal
+  address: Address
+  tags: List[String]
+}
+
+fn main() {
+  let u = User(name: "Ana \"Nana\"", email: none, balance: 1234.50, address: Address("123 Rue Sainte-Catherine", "Montreal"), tags: ["admin"])
+  let ages = {"Ana": 31, "Bruno": 45}
+  let maybe: Int? = 7
+  print("before")
+  dump(ages, maybe, 2.5, 40 + 2)
+  dump(u)
+  dd(u.address)
+  print("never printed")
+}
+"#,
+    )
+    .unwrap();
+    let want = r#"dump at app.bx:19
+  ages = {"Ana": 31, "Bruno": 45}
+  maybe = 7
+  2.5 = 2.5
+  40 + 2 = 42
+dump at app.bx:20
+  u = User {
+    name: "Ana \"Nana\"",
+    email: none,
+    balance: 1234.50,
+    address: Address { street: "123 Rue Sainte-Catherine", city: "Montreal" },
+    tags: ["admin"],
+  }
+dd at app.bx:21
+  u.address = Address { street: "123 Rue Sainte-Catherine", city: "Montreal" }
+"#;
+    // Native and the interpreter (the playground's path) print the same.
+    for cmd in ["run", "interp"] {
+        let o = binx(&d, &[cmd, "app.bx"]);
+        assert_eq!(
+            o.status.code(),
+            Some(1),
+            "binx {cmd}: dd stops with status 1"
+        );
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "before\n", "binx {cmd}");
+        assert_eq!(err(&o), want, "binx {cmd}");
+    }
+    // Allowed while checking; never in a build.
+    let o = binx(&d, &["check", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = binx(&d, &["build", "app.bx"]);
+    fails_with(&o, 1, "`dd` is for debugging and can't be in a build");
+    assert!(err(&o).contains("`dump` is for debugging"), "{}", err(&o));
+    assert!(!d.join("app").exists(), "a refused build writes no program");
+    let _ = fs::remove_dir_all(&d);
+}

@@ -108,6 +108,7 @@ pub fn generate(
         depth: 0,
         max_depth: 0,
         json_descs: HashMap::new(),
+        dump_descs: HashMap::new(),
         json_data: String::new(),
         frames: String::new(),
         frame_data: String::new(),
@@ -312,6 +313,8 @@ struct Gen<'a> {
     nframes: usize,
     /// JSON shape descriptor label of each encoded type (see runtime/json.c).
     json_descs: HashMap<Type, String>,
+    /// `dd`/`dump` shape descriptors, one per type (see `dump_desc`).
+    dump_descs: HashMap<Type, String>,
     json_data: String,
 }
 
@@ -2333,6 +2336,53 @@ impl<'a> Gen<'a> {
         label
     }
 
+    /// The `dd`/`dump` shape descriptor of `t` (runtime/dump.c), once per type:
+    ///   .quad kind [, ...]   kind 0 Int, 1 Bool, 2 String, 3 type, 4 List,
+    ///   5 optional (reference inside), 6 optional Int/Bool/Float (boxed),
+    ///   7 always none, 8 Float, 9 Decimal, 10 Map, 11 anything else (shown
+    ///   by name only: channels, functions)
+    ///   type: .quad 3, name, nfields, then per field .quad name, field_desc
+    ///   (names are String literals); 11: .quad 11, name.
+    fn dump_desc(&mut self, t: &Type) -> String {
+        if let Some(l) = self.dump_descs.get(t) {
+            return l.clone();
+        }
+        let label = format!("Ldump{}", self.dump_descs.len());
+        self.dump_descs.insert(t.clone(), label.clone());
+        let body = match t {
+            Type::Int => ".quad 0".to_string(),
+            Type::Bool => ".quad 1".to_string(),
+            Type::Str => ".quad 2".to_string(),
+            Type::Float => ".quad 8".to_string(),
+            Type::Decimal => ".quad 9".to_string(),
+            Type::Never => ".quad 7".to_string(),
+            Type::List(x) => format!(".quad 4, {}", self.dump_desc(x)),
+            Type::Map(k, v) => format!(".quad 10, {}, {}", self.dump_desc(k), self.dump_desc(v)),
+            Type::Opt(x) => {
+                let kind = if needs_box(x) { 6 } else { 5 };
+                format!(".quad {kind}, {}", self.dump_desc(x))
+            }
+            Type::Struct(sid) => {
+                let name = self.chk.structs[*sid].name.clone();
+                let fields = self.chk.structs[*sid].fields.clone();
+                let nl = self.string_label(&name);
+                let mut b = format!(".quad 3, {nl}, {}", fields.len());
+                for (name, ft) in &fields {
+                    let kl = self.string_label(name);
+                    let fl = self.dump_desc(ft);
+                    let _ = write!(b, "\n    .quad {kl}, {fl}");
+                }
+                b
+            }
+            other => {
+                let nl = self.string_label(dump_opaque_name(other));
+                format!(".quad 11, {nl}")
+            }
+        };
+        let _ = writeln!(self.json_data, ".p2align 3\n{label}:\n    {body}");
+        label
+    }
+
     fn expr_inner(&mut self, e: &Expr, want: bool) {
         match &e.kind {
             ExprKind::Int(v) => self.load_imm("x0", *v),
@@ -2681,7 +2731,11 @@ impl<'a> Gen<'a> {
                     self.drop_base(owned);
                 }
                 Callee::ChanClose => self.call_fn("_bx_chan_close", true, &[recv], &[]),
-                Callee::Print | Callee::Panic | Callee::ChanNew | Callee::Indirect => {
+                Callee::Print
+                | Callee::Dump { .. }
+                | Callee::Panic
+                | Callee::ChanNew
+                | Callee::Indirect => {
                     unreachable!()
                 }
             },
@@ -2916,6 +2970,52 @@ impl<'a> Gen<'a> {
                     });
                 }
                 self.call("bx_print_newline");
+                for (i, &o) in owned.iter().enumerate() {
+                    if o {
+                        self.emit(format!("ldr x0, [sp, #{}]", 16 * (n - 1 - i)));
+                        self.release_x0();
+                    }
+                }
+                self.sp_add(16 * n);
+            }
+            Callee::Dump { stop } => {
+                // As for print: evaluate everything first, then build the
+                // text with runtime calls only and write it at once.
+                let mut owned = Vec::new();
+                for a in args {
+                    let v = &a.value;
+                    let o = if is_ref(self.ty(v)) || self.chk.wrap[v.id] {
+                        self.base(v)
+                    } else {
+                        self.expr(v, true);
+                        false
+                    };
+                    owned.push(o);
+                    self.push_owned(o);
+                }
+                let what = if stop { "dd" } else { "dump" };
+                let head = format!("{what} at {}", self.sm.location(e.span.start));
+                let head = self.string_label(&head);
+                self.load_addr("x0", &head);
+                self.call("bx_dump_begin");
+                let n = args.len();
+                for (i, a) in args.iter().enumerate() {
+                    let v = &a.value;
+                    let t = if self.chk.wrap[v.id] {
+                        Type::Opt(Box::new(self.ty(v).clone()))
+                    } else {
+                        self.ty(v).clone()
+                    };
+                    let desc = self.dump_desc(&t);
+                    let text = self.sm.text(v.span).to_string();
+                    let text = self.string_label(&text);
+                    self.emit(format!("ldr x0, [sp, #{}]", 16 * (n - 1 - i)));
+                    self.load_addr("x1", &desc);
+                    self.load_addr("x2", &text);
+                    self.call("bx_dump_value");
+                }
+                self.emit(format!("mov x0, #{}", stop as u8));
+                self.call("bx_dump_end");
                 for (i, &o) in owned.iter().enumerate() {
                     if o {
                         self.emit(format!("ldr x0, [sp, #{}]", 16 * (n - 1 - i)));
@@ -4020,4 +4120,13 @@ fn pushes(chk: &Checked, b: &Block, name: &str) -> bool {
     let mut names = Vec::new();
     written_roots(chk, b, &mut names);
     names.iter().any(|(n, f)| n == name && f & 2 != 0)
+}
+
+/// How `dd`/`dump` show a value they can't look into.
+fn dump_opaque_name(t: &Type) -> &'static str {
+    match t {
+        Type::Chan(_) => "<channel>",
+        Type::Func(..) => "<function>",
+        _ => "<value>",
+    }
 }

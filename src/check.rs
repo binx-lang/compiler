@@ -127,6 +127,11 @@ pub struct StructInfo {
 #[derive(Clone, Debug)]
 pub enum Callee {
     Print,
+    /// `dump(values...)` (`stop` false) or `dd(values...)` (`stop` true): prints
+    /// any values readably for debugging; `dd` then stops the program.
+    Dump {
+        stop: bool,
+    },
     /// `panic(message)`: stops the process with the message and where it was called.
     Panic,
     /// Creating a value of a `type`.
@@ -460,6 +465,9 @@ pub struct Checked {
     /// Number literals used as Decimals (`price * 1.05`): `literals` turns
     /// them into Decimal literals, read exactly from their source text.
     pub dec_lits: Vec<usize>,
+    /// Where `dd` and `dump` are called: allowed by `binx run`, `binx test`
+    /// and the playground, refused by `binx build`.
+    pub debug_calls: Vec<Span>,
 }
 
 /// Rewrites the number literals the checker gave another type: whole
@@ -642,6 +650,7 @@ struct Checker {
     twins: HashMap<usize, usize>,
     float_lits: Vec<usize>,
     dec_lits: Vec<usize>,
+    debug_calls: Vec<Span>,
     /// Whole-number literals too large for an Int (they must become Decimals).
     big_ints: Vec<(usize, Span)>,
     sigs: HashMap<String, Sig>,
@@ -681,6 +690,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         wrap: vec![false; nexprs],
         float_lits: Vec::new(),
         dec_lits: Vec::new(),
+        debug_calls: Vec::new(),
         big_ints: Vec::new(),
         callees: vec![None; nexprs],
         fnrefs: vec![None; nexprs],
@@ -762,7 +772,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     for f in &prog.funcs {
         c.module = f.module.clone();
         let key = qualify(&f.module, &f.name);
-        if f.name == "print" || f.name == "channel" {
+        if matches!(f.name.as_str(), "print" | "channel" | "dump" | "dd") {
             return Err(Diag::new(
                 format!(
                     "`{}` is a built-in function and cannot be redefined",
@@ -866,6 +876,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         unused,
         float_lits: c.float_lits,
         dec_lits: c.dec_lits,
+        debug_calls: c.debug_calls,
     })
 }
 
@@ -1918,6 +1929,24 @@ impl Checker {
                                 .help("print Int, Float, Decimal, Bool or String values, e.g. print(\"{user.name}\")"));
                         }
                     }
+                    return Ok(Type::Unit);
+                }
+                if name == "dump" || name == "dd" {
+                    self.callees[e.id] = Some(Callee::Dump { stop: name == "dd" });
+                    self.debug_calls.push(*name_span);
+                    for a in args {
+                        if let Some((_, s)) = &a.name {
+                            return Err(Diag::new(
+                                format!("`{name}` does not take named arguments"),
+                                *s,
+                            )
+                            .help(format!("pass the values in order: {name}(user, cities)")));
+                        }
+                        // Any value can be dumped.
+                        self.expr(&a.value, true)?;
+                    }
+                    // Unit even for `dd`, which stops the program: code below
+                    // a temporary `dd` must not become "unreachable".
                     return Ok(Type::Unit);
                 }
                 if name == "channel" {

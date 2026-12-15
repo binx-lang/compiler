@@ -133,6 +133,27 @@ error: type `A` contains itself, so it could never be created
   = help: make the field optional (like `next: Node?`) or a list
 ```
 
+### `dd` is a built-in function and cannot be redefined
+
+```binx
+fn dd(s: String) {
+  print(s)
+}
+
+fn main() {
+  dd("Montreal")
+}
+```
+
+```text
+error: `dd` is a built-in function and cannot be redefined
+ --> app.bx:1:4
+  |
+1 | fn dd(s: String) {
+  |    ^^
+  = help: pick another name, like `my_dd`
+```
+
 ### `print` is a built-in function and cannot be redefined
 
 ```binx
@@ -982,6 +1003,24 @@ error: `print` does not take named arguments
 2 |   print(x: 1)
   |         ^
   = help: pass the values in order: print("total: {n}")
+```
+
+### `dump` does not take named arguments
+
+```binx
+fn main() {
+  let total = 42
+  dump(value: total)
+}
+```
+
+```text
+error: `dump` does not take named arguments
+ --> app.bx:3:8
+  |
+3 |   dump(value: total)
+  |        ^^^^^
+  = help: pass the values in order: dump(user, cities)
 ```
 
 ### cannot print List[Int]

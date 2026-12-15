@@ -55,6 +55,15 @@ type B {
 fn main() {
 }
 
+# case: `dd` is a built-in function and cannot be redefined
+fn dd(s: String) {
+  print(s)
+}
+
+fn main() {
+  dd("Montreal")
+}
+
 # case: `print` is a built-in function and cannot be redefined
 fn print(s: String) {
 }

@@ -52,7 +52,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 | `spawn` | Runs a function call as a new lightweight process. |
 | `extern` | Declares a function implemented in C. Allowed only in the standard library. |
 
-Not keywords, but special names: `some` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `panic`, `assert` and `assert_eq`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel` and `Json`.
+Not keywords, but special names: `some` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `panic`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel` and `Json`.
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch`, and the symbols `$`, `;`, `!`, `&&` and `||`.
 
@@ -568,8 +568,45 @@ A parameter of type `Json` accepts any encodable value and receives its JSON tex
 | `panic("message")` | Stops the process with the message and the line it was called on: `panic: user 23 not found (at app.bx:12)`. It has no value, so it fits anywhere one is expected: `let user = find(23) ?? panic("user 23 not found")`. |
 | `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |
 | `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with the types `==` compares (`Int`, `Float`, `Decimal`, `Bool`, `String`). |
+| `dump(a, b, ...)` | Debugging: prints any values readably, then the program goes on. See below. |
+| `dd(a, b, ...)` | Debugging: prints like `dump`, then stops the whole program ("dump and die", from Laravel). |
 
 Their names can't be reused for your own functions.
+
+### Debugging with `dump` and `dd`
+
+`dump` shows any values, of any type, with the line it was called on and each expression as you wrote it. `dd` does the same and then stops the program, with exit status 1:
+
+```
+fn main() {
+  let user = find_user(23)
+  let cities = ["Montreal", "Quebec City"]
+  dump(user, cities)
+  dd(user.address, cities.len())
+}
+```
+
+```
+dump at app.bx:4
+  user = User {
+    name: "Ana Silva",
+    email: none,
+    balance: 1234.50,
+    address: Address { street: "123 Rue Sainte-Catherine", city: "Montreal" },
+    tags: ["admin", "beta"],
+  }
+  cities = ["Montreal", "Quebec City"]
+dd at app.bx:5
+  user.address = Address { street: "123 Rue Sainte-Catherine", city: "Montreal" }
+  cities.len() = 2
+```
+
+- Your own types show their field names; lists, maps and optionals show their contents (`none` when empty); strings are quoted, so spaces and special characters are visible. A value that fits in 80 columns stays on one line; a longer one gets one line per field or item.
+- Channels and functions show only what they are (`<channel>`, `<function>`).
+- The output goes to standard error, so it doesn't mix with what your program prints for its users. A dump is written all at once, so dumps from different processes never interleave.
+- `dd` isn't treated as the end of the function, so you can put one in the middle of working code without the "unreachable code" error for the lines below it.
+
+They're for development only: `binx run`, `binx test`, `binx check` and the playground accept them, and **`binx build` refuses any leftover `dd` or `dump`**, pointing at each one, so a debug dump can never reach a program you ship. There is no flag to allow them in a build.
 
 ## Errors the compiler catches
 

@@ -149,6 +149,13 @@ impl SourceMap {
         (f.path.clone(), line)
     }
 
+    /// The source text of `span` (for `dd`/`dump`, which show each expression).
+    pub fn text(&self, span: Span) -> &str {
+        let f = self.file_at(span.start);
+        let (a, b) = (span.start - f.base, span.end.saturating_sub(f.base));
+        f.text.get(a..b.min(f.text.len())).unwrap_or("")
+    }
+
     pub fn location(&self, offset: usize) -> String {
         let f = self.file_at(offset);
         let (line, _) = line_col(&f.text, offset - f.base);

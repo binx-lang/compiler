@@ -1,0 +1,212 @@
+// dd and dump: any value as readable text, for debugging.
+//
+//   dump at app.bx:12
+//     user = User { name: "Ana", city: "Montreal", age: 30 }
+//     cities = ["Montreal", "Quebec City"]
+//
+// Values are shaped by descriptors the compiler writes once per type (see
+// dump_desc in src/codegen.rs). A struct, list or map that fits in 80
+// columns stays on one line; a longer one gets one line per item, indented.
+// The interpreter (src/interp.rs, dump_fmt) gives exactly the same text.
+// The whole dump is built first and written to stderr at once, so dumps
+// from different processes never mix.
+
+#include "bx.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { WIDTH = 80 };
+
+typedef struct {
+    char *p;
+    size_t len, cap;
+} DBuf;
+
+static _Thread_local DBuf out; // the dump being built
+
+static void dput(DBuf *b, const char *s, size_t n) {
+    if (b->len + n > b->cap) {
+        size_t cap = b->cap ? b->cap : 256;
+        while (cap < b->len + n) cap *= 2;
+        char *p = realloc(b->p, cap);
+        if (!p) bx_fatal("out of memory");
+        b->p = p;
+        b->cap = cap;
+    }
+    memcpy(b->p + b->len, s, n);
+    b->len += n;
+}
+
+static void dputs(DBuf *b, const char *s) { dput(b, s, strlen(s)); }
+
+static void dpad(DBuf *b, int n) {
+    for (int i = 0; i < n; i++) dput(b, " ", 1);
+}
+
+static void dint(DBuf *b, int64_t v) {
+    char buf[24];
+    dput(b, buf, (size_t)bx_fmt_int(buf, v));
+}
+
+static void dquote(DBuf *b, const char *s, int64_t n) {
+    dput(b, "\"", 1);
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case '"': dputs(b, "\\\""); break;
+        case '\\': dputs(b, "\\\\"); break;
+        case '\n': dputs(b, "\\n"); break;
+        case '\t': dputs(b, "\\t"); break;
+        case '\r': dputs(b, "\\r"); break;
+        default:
+            if (c < 0x20 || c == 0x7f) {
+                char e[12];
+                int k = snprintf(e, sizeof e, "\\u{%x}", c);
+                dput(b, e, (size_t)k);
+            } else {
+                dput(b, (const char *)&c, 1);
+            }
+        }
+    }
+    dput(b, "\"", 1);
+}
+
+static void dstr(DBuf *b, const BxStr *s) { dput(b, s->data, (size_t)s->len); }
+
+static int composite(const int64_t *d) { return d[0] == 3 || d[0] == 4 || d[0] == 10; }
+
+static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact);
+
+static void key(DBuf *b, int64_t k, const int64_t *kd) {
+    if (kd[0] == 2) dquote(b, ((const BxStr *)k)->data, ((const BxStr *)k)->len);
+    else dint(b, k);
+}
+
+// A struct, list or map on one line (compact) or one item per line.
+static void fmt_composite(DBuf *b, int64_t v, const int64_t *d, int indent, int multi) {
+    const char *sep = multi ? ",\n" : ", ";
+    if (d[0] == 3) {
+        int64_t n = d[2];
+        const int64_t *fields = (const int64_t *)v + 2;
+        dstr(b, (const BxStr *)d[1]);
+        if (n == 0) {
+            dputs(b, " {}");
+            return;
+        }
+        dputs(b, multi ? " {\n" : " { ");
+        for (int64_t i = 0; i < n; i++) {
+            if (multi) dpad(b, indent + 2);
+            dstr(b, (const BxStr *)d[3 + 2 * i]);
+            dputs(b, ": ");
+            fmt(b, fields[i], (const int64_t *)d[4 + 2 * i], indent + 2, !multi);
+            if (multi || i + 1 < n) dputs(b, sep);
+        }
+        if (multi) dpad(b, indent);
+        dputs(b, multi ? "}" : " }");
+        return;
+    }
+    if (d[0] == 4) {
+        const BxList *l = (const BxList *)v;
+        if (l->len == 0) {
+            dputs(b, "[]");
+            return;
+        }
+        dputs(b, multi ? "[\n" : "[");
+        for (int64_t i = 0; i < l->len; i++) {
+            if (multi) dpad(b, indent + 2);
+            fmt(b, bx_list_get(l, i), (const int64_t *)d[1], indent + 2, !multi);
+            if (multi || i + 1 < l->len) dputs(b, sep);
+        }
+        if (multi) dpad(b, indent);
+        dputs(b, "]");
+        return;
+    }
+    // a Map
+    const int64_t *kd = (const int64_t *)d[1], *vd = (const int64_t *)d[2];
+    int64_t pos = 0, k, val, count = 0;
+    while (bx_map_next((const void *)v, &pos, &k, &val)) count++;
+    if (count == 0) {
+        dputs(b, "{}");
+        return;
+    }
+    dputs(b, multi ? "{\n" : "{");
+    pos = 0;
+    for (int64_t i = 0; bx_map_next((const void *)v, &pos, &k, &val); i++) {
+        if (multi) dpad(b, indent + 2);
+        key(b, k, kd);
+        dputs(b, ": ");
+        fmt(b, val, vd, indent + 2, !multi);
+        if (multi || i + 1 < count) dputs(b, sep);
+    }
+    if (multi) dpad(b, indent);
+    dputs(b, "}");
+}
+
+static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
+    switch (d[0]) {
+    case 0: dint(b, v); return;
+    case 1: dputs(b, v ? "true" : "false"); return;
+    case 2: dquote(b, ((const BxStr *)v)->data, ((const BxStr *)v)->len); return;
+    case 8: {
+        double x;
+        memcpy(&x, &v, 8);
+        char buf[32];
+        dput(b, buf, (size_t)bx_fmt_float(buf, x));
+        return;
+    }
+    case 9: {
+        char buf[48];
+        dput(b, buf, (size_t)bx_dec_fmt(buf, (const void *)v));
+        return;
+    }
+    case 7: dputs(b, "none"); return;
+    case 5:
+        if (!v) dputs(b, "none");
+        else fmt(b, v, (const int64_t *)d[1], indent, compact);
+        return;
+    case 6:
+        if (!v) dputs(b, "none");
+        else fmt(b, ((const BxBox *)v)->v, (const int64_t *)d[1], indent, compact);
+        return;
+    case 11: dstr(b, (const BxStr *)d[1]); return;
+    default: break;
+    }
+    if (!composite(d)) return;
+    if (compact) {
+        fmt_composite(b, v, d, indent, 0);
+        return;
+    }
+    // One line if it fits from this indentation, else one item per line.
+    DBuf one = {0};
+    fmt_composite(&one, v, d, indent, 0);
+    if ((size_t)indent + one.len <= WIDTH) dput(b, one.p, one.len);
+    else fmt_composite(b, v, d, indent, 1);
+    free(one.p);
+}
+
+// `head`: "dump at app.bx:12" or "dd at app.bx:12".
+void bx_dump_begin(const BxStr *head) {
+    out.len = 0;
+    dstr(&out, head);
+    dput(&out, "\n", 1);
+}
+
+// One value (borrowed), with `text`, the expression as written.
+void bx_dump_value(int64_t v, const int64_t *d, const BxStr *text) {
+    dputs(&out, "  ");
+    dstr(&out, text);
+    dputs(&out, " = ");
+    fmt(&out, v, d, 2, 0);
+    dput(&out, "\n", 1);
+}
+
+// Writes the dump. `stop` (dd): then ends the program with exit status 1.
+void bx_dump_end(int64_t stop) {
+    fflush(stdout); // what the program printed before comes first
+    fwrite(out.p, 1, out.len, stderr);
+    fflush(stderr);
+    out.len = 0;
+    if (stop) exit(1);
+}

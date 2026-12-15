@@ -131,6 +131,8 @@ enum Op {
     CallInd(u32),
     Ret,
     Print(u32),
+    /// `dump`/`dd`: index into `Program::dumps`; its values are on the stack.
+    Dump(u32),
     /// `panic(message)`: the message is on the stack; the operand is where.
     Panic(u32),
     Interp(u32),
@@ -189,6 +191,8 @@ struct Loop {
 
 struct Comp<'a> {
     chk: &'a Checked,
+    sm: &'a SourceMap,
+    dumps: &'a mut Vec<DumpSite>,
     syms: &'a HashMap<String, u32>,
     code: Vec<Op>,
     scopes: Vec<HashMap<String, u32>>,
@@ -580,6 +584,25 @@ impl<'a> Comp<'a> {
                         self.expr(&args[0].value);
                         self.emit(Op::Panic(e.span.start as u32));
                     }
+                    Callee::Dump { stop } => {
+                        for a in args {
+                            self.expr(&a.value);
+                        }
+                        let what = if stop { "dd" } else { "dump" };
+                        let site = DumpSite {
+                            head: format!("{what} at {}", self.sm.location(e.span.start)),
+                            items: args
+                                .iter()
+                                .map(|a| {
+                                    let t = self.chk.types[a.value.id].clone();
+                                    (self.sm.text(a.value.span).to_string(), t)
+                                })
+                                .collect(),
+                            stop,
+                        };
+                        self.dumps.push(site);
+                        self.emit(Op::Dump(self.dumps.len() as u32 - 1));
+                    }
                     Callee::ChanNew => {
                         self.emit(Op::ChanNew);
                     }
@@ -786,8 +809,18 @@ impl<'a> Comp<'a> {
 
 // ---------------------------------------------------------------- program
 
+/// A `dump(...)` or `dd(...)` call: what it prints besides the values.
+struct DumpSite {
+    /// "dump at app.bx:12" or "dd at app.bx:12".
+    head: String,
+    /// Each argument as written, and its type.
+    items: Vec<(String, Type)>,
+    stop: bool,
+}
+
 pub struct Program {
     funcs: Vec<FnCode>,
+    dumps: Vec<DumpSite>,
     structs: Vec<(String, Vec<(String, Type)>)>,
     main: u32,
     /// For `(at file.bx:line)` in error messages.
@@ -802,6 +835,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
     }
     let main = *syms.get(&check::symbol("", "main", false))?;
     let mut funcs = Vec::new();
+    let mut dumps = Vec::new();
     for f in &prog.funcs {
         let native = if f.is_extern && f.module == "http" {
             Some(Native::Http(f.name.clone()))
@@ -818,6 +852,8 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         };
         let mut c = Comp {
             chk,
+            sm: &sm,
+            dumps: &mut dumps,
             syms: &syms,
             code: Vec::new(),
             scopes: vec![HashMap::new()],
@@ -845,6 +881,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         .collect();
     Some(Program {
         funcs,
+        dumps,
         structs,
         main,
         sm,
@@ -907,6 +944,8 @@ enum Stop {
     /// It finished.
     Exit,
     Panic(String),
+    /// `dd`: the whole program ends with this exit code.
+    Halt(i32),
 }
 
 fn fmt_v(v: &V, out: &mut String) {
@@ -1084,6 +1123,10 @@ impl Vm {
                         return Status::Done(0);
                     }
                 }
+                Stop::Halt(code) => {
+                    self.done = Some(code);
+                    return Status::Done(code);
+                }
                 Stop::Panic(msg) => {
                     let main = self.procs[pid].as_ref().is_some_and(|p| p.main);
                     self.err.push_str(&format!("panic: {}\n", msg.trim_end()));
@@ -1254,6 +1297,23 @@ impl Vm {
                 st.push(V::Unit);
                 line.push('\n');
                 self.out.push_str(&line);
+            }
+            Op::Dump(i) => {
+                let site = &self.p.dumps[i as usize];
+                let vals = st.split_off(st.len() - site.items.len());
+                let mut text = format!("{}\n", site.head);
+                for ((src, t), v) in site.items.iter().zip(&vals) {
+                    text.push_str("  ");
+                    text.push_str(src);
+                    text.push_str(" = ");
+                    dump_fmt(v, t, &self.p.structs, 2, false, &mut text);
+                    text.push('\n');
+                }
+                self.err.push_str(&text);
+                if site.stop {
+                    return Ok(Stop::Halt(1));
+                }
+                st.push(V::Unit);
             }
             Op::Interp(k) => {
                 let vals = st.split_off(st.len() - k as usize);
@@ -1909,6 +1969,139 @@ fn json_str(s: &str, out: &mut String) {
 }
 
 type Structs = [(String, Vec<(String, Type)>)];
+
+/// `dd`/`dump` text of a value: the same as runtime/dump.c. A struct, list
+/// or map that fits in 80 columns from `indent` stays on one line
+/// (`compact`: always), else gets one indented line per item.
+fn dump_fmt(v: &V, t: &Type, structs: &Structs, indent: usize, compact: bool, out: &mut String) {
+    match (t, v) {
+        (Type::Chan(_), _) => out.push_str("<channel>"),
+        (Type::Func(..), _) => out.push_str("<function>"),
+        (_, V::None) | (Type::Never, _) => out.push_str("none"),
+        (Type::Opt(inner), v) => dump_fmt(v, inner, structs, indent, compact, out),
+        (Type::Int, V::Int(n)) => out.push_str(&n.to_string()),
+        (Type::Bool, V::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+        (Type::Float, V::Float(x)) => out.push_str(&fmt_float(*x)),
+        (Type::Decimal, V::Dec(d)) => out.push_str(&d.to_string()),
+        (Type::Str, V::Str(s)) => dump_quote(s, out),
+        (Type::Struct(_) | Type::List(_) | Type::Map(..), _) => {
+            if compact {
+                dump_composite(v, t, structs, indent, false, out);
+                return;
+            }
+            let mut one = String::new();
+            dump_composite(v, t, structs, indent, false, &mut one);
+            if indent + one.len() <= 80 {
+                out.push_str(&one);
+            } else {
+                dump_composite(v, t, structs, indent, true, out);
+            }
+        }
+        _ => out.push_str("<value>"),
+    }
+}
+
+fn dump_quote(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn dump_composite(
+    v: &V,
+    t: &Type,
+    structs: &Structs,
+    indent: usize,
+    multi: bool,
+    out: &mut String,
+) {
+    let sep = if multi { ",\n" } else { ", " };
+    let pad = |out: &mut String, n: usize| out.extend(std::iter::repeat_n(' ', n));
+    match (t, v) {
+        (Type::Struct(sid), V::Struct(vals)) => {
+            let (name, fields) = &structs[*sid];
+            out.push_str(name);
+            if fields.is_empty() {
+                out.push_str(" {}");
+                return;
+            }
+            out.push_str(if multi { " {\n" } else { " { " });
+            for (i, ((fname, ft), x)) in fields.iter().zip(vals.iter()).enumerate() {
+                if multi {
+                    pad(out, indent + 2);
+                }
+                out.push_str(fname);
+                out.push_str(": ");
+                dump_fmt(x, ft, structs, indent + 2, !multi, out);
+                if multi || i + 1 < fields.len() {
+                    out.push_str(sep);
+                }
+            }
+            if multi {
+                pad(out, indent);
+            }
+            out.push_str(if multi { "}" } else { " }" });
+        }
+        (Type::List(item), V::List(l)) => {
+            if l.is_empty() {
+                out.push_str("[]");
+                return;
+            }
+            out.push_str(if multi { "[\n" } else { "[" });
+            for (i, x) in l.iter().enumerate() {
+                if multi {
+                    pad(out, indent + 2);
+                }
+                dump_fmt(x, item, structs, indent + 2, !multi, out);
+                if multi || i + 1 < l.len() {
+                    out.push_str(sep);
+                }
+            }
+            if multi {
+                pad(out, indent);
+            }
+            out.push(']');
+        }
+        (Type::Map(_, vt), V::Map(m)) => {
+            if m.pairs.is_empty() {
+                out.push_str("{}");
+                return;
+            }
+            out.push_str(if multi { "{\n" } else { "{" });
+            for (i, (k, x)) in m.pairs.iter().enumerate() {
+                if multi {
+                    pad(out, indent + 2);
+                }
+                match k {
+                    MKey::S(s) => dump_quote(s, out),
+                    MKey::I(n) => out.push_str(&n.to_string()),
+                }
+                out.push_str(": ");
+                dump_fmt(x, vt, structs, indent + 2, !multi, out);
+                if multi || i + 1 < m.pairs.len() {
+                    out.push_str(sep);
+                }
+            }
+            if multi {
+                pad(out, indent);
+            }
+            out.push('}');
+        }
+        _ => out.push_str("<value>"),
+    }
+}
 
 fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
     match (t, v) {

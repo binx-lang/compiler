@@ -50,6 +50,8 @@ For servers, these flags matter much less than you might expect. A web server sp
 
 When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` never goes unnoticed. A `--bare-metal` mode, which would also remove stack-growth checks and reference counting for run-and-exit programs, is planned ([roadmap](roadmap.md), item 41).
 
+A build refuses any leftover `dd` or `dump` call (they're for debugging with `binx run` and `binx test`; see [language.md](language.md#debugging-with-dump-and-dd)).
+
 Flags can come in any order around the file name. The result is a single self-contained executable of about 35–55 KB for small programs, with nothing to install alongside it. Only what the program uses is included: functions nothing calls, in your code, the standard library or the runtime, are removed when linking.
 
 A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again, which takes about half a second. Deleting `~/.binx/cache` is always safe.

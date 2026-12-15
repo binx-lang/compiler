@@ -167,6 +167,12 @@ fn main() {
   print(x: 1)
 }
 
+# case: `dump` does not take named arguments
+fn main() {
+  let total = 42
+  dump(value: total)
+}
+
 # case: cannot print List[Int]
 fn main() {
   print([1, 2])
