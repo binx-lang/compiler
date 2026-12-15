@@ -520,8 +520,8 @@ static int poll_io(BxWorker *w, const struct timespec *timeout) {
     if (!atomic_compare_exchange_strong(&poll_role, &expect, 1)) return -1;
     int blocking = timeout == NULL || timeout->tv_sec || timeout->tv_nsec;
     if (blocking) atomic_store(&w->sleeping, POLLING);
-    QEvent evs[128];
-    int n = q_wait(gkq, evs, 128, timeout);
+    QEvent evs[1024];
+    int n = q_wait(gkq, evs, 1024, timeout);
     if (blocking) atomic_store(&w->sleeping, AWAKE);
     atomic_store(&poll_role, 0); // another worker can poll while these are handled
     return q_handle(gkq, evs, n);
