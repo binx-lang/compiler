@@ -315,6 +315,10 @@ impl Parser {
                 self.span(),
             )
             .help("`i++` is a statement of its own: put it on its own line, then use `i`")),
+            Tok::Ident(w) if matches!(w.as_str(), "elseif" | "elif" | "elsif") => {
+                Err(Diag::new(format!("BinX has no `{w}`"), self.span())
+                    .help("write `} else if condition {`, with a space between `else` and `if`"))
+            }
             other => Err(Diag::new(
                 format!("expected end of line, found {}", other.describe()),
                 self.span(),

@@ -65,6 +65,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 | | |
 |---|---|
 | [Getting started](docs/getting-started.md) | Install, first program, first web server |
+| [BinX for PHP developers](docs/from-php.md) | PHP and BinX side by side |
 | [The language](docs/language.md) | Every feature, with examples |
 | [Standard library](docs/stdlib.md) | `http`, `json`, `net`, `time`, `math` |
 | [Concurrency](docs/concurrency.md) | Processes, channels, crash isolation |

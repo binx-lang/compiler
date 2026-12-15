@@ -184,3 +184,45 @@ fn sign(n: Int) -> Int {
 fn main() {
   print(sign(2))
 }
+
+# case: BinX has no `elseif`
+fn main() {
+  let x = 1
+  if x > 0 {
+    print(x)
+  } elseif x < 0 {
+    print(0)
+  }
+}
+
+# case: BinX has no "truthy" numbers
+fn main() {
+  let count = 3
+  if count {
+    print(count)
+  }
+}
+
+# case: BinX has no "truthy" strings
+fn main() {
+  let name = "Ana"
+  while name {
+    print(name)
+  }
+}
+
+# case: compare the length instead
+fn main() {
+  let items = [1, 2]
+  if items {
+    print(items.len())
+  }
+}
+
+# case: to check for a value, use `match
+fn main() {
+  let n: Int? = 3
+  if n {
+    print(1)
+  }
+}

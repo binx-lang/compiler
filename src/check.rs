@@ -1351,7 +1351,7 @@ impl Checker {
                 Ok(Type::Unit)
             }
             StmtKind::While { cond, body } => {
-                self.coerce(cond, &Type::Bool, "a `while` condition")?;
+                self.condition(cond, "a `while` condition")?;
                 self.loops += 1;
                 self.block(body, false)?;
                 self.loops -= 1;
@@ -1443,6 +1443,29 @@ impl Checker {
     }
 
     /// Checks `e` and requires it to fit `want`, marking an optional-wrap if needed.
+    /// An `if` or `while` condition. PHP and JavaScript treat `0`, `""` and
+    /// `null` as false; BinX doesn't, so say what to write instead.
+    fn condition(&mut self, cond: &Expr, what: &str) -> R<()> {
+        self.coerce(cond, &Type::Bool, what).map_err(|d| {
+            let help = match self.types.get(cond.id) {
+                Some(Type::Int | Type::Float | Type::Decimal) => {
+                    "BinX has no \"truthy\" numbers: compare instead, like `if count > 0 {` or `if count != 0 {`"
+                }
+                Some(Type::Str) => {
+                    "BinX has no \"truthy\" strings: compare instead, like `if name != \"\" {` or `if name.len() > 0 {`"
+                }
+                Some(Type::List(_) | Type::Map(..)) => {
+                    "compare the length instead, like `if items.len() > 0 {`"
+                }
+                Some(Type::Opt(_)) => {
+                    "to check for a value, use `match x { some(v) -> ...  none -> ... }`, or give a default with `??`"
+                }
+                _ => return d,
+            };
+            d.help(help)
+        })
+    }
+
     fn coerce(&mut self, e: &Expr, want: &Type, what: &str) -> R<()> {
         if let Some(args) = self.json_decode_call(e) {
             return self.json_decode(e, args, want, what);
@@ -2317,7 +2340,7 @@ impl Checker {
                 item
             }
             ExprKind::If { cond, then, els } => {
-                self.coerce(cond, &Type::Bool, "an `if` condition")?;
+                self.condition(cond, "an `if` condition")?;
                 let tt = self.block(then, need_value)?;
                 match els {
                     None => Type::Unit,

@@ -38,6 +38,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Added
 
+- **"BinX for PHP developers"** (`docs/from-php.md`): PHP and BinX side by side, from variables to a web endpoint. Every example runs, as `examples/from_php.bx` in the test suite.
+- **Clearer errors for PHP habits:** `elseif` now says to write `else if`, and `if count {` / `while name {` explain that BinX has no "truthy" numbers, strings, lists or optionals, with the comparison to write instead.
 - **`dump` and `dd`, from Laravel:** `dump(user, cities)` prints any values readably (your types with their field names, lists, maps, optionals, quoted strings), with the line it was called on and each expression as written; `dd(...)` prints and then stops the program. Output goes to standard error, all at once. `binx run`, `binx test`, `binx check` and the playground accept them; `binx build` refuses any leftover one, so debug dumps never reach a shipped program.
 
 ### Changed

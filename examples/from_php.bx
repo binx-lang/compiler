@@ -1,0 +1,130 @@
+# The BinX examples from docs/from-php.md ("BinX for PHP developers"),
+# in one program the test suite runs.
+import json
+
+type Address {
+  street: String
+  city: String
+}
+
+type User {
+  name: String
+  age: Int
+  email: String?
+}
+
+fn full_name(first: String, last: String) -> String {
+  "{first} {last}"
+}
+
+fn is_adult(u: User) -> Bool {
+  u.age >= 18
+}
+
+fn birthday(u: User) -> User {
+  var older = u
+  older.age += 1
+  older
+}
+
+fn find_user(users: List[User], name: String) -> User? {
+  for u in users {
+    if u.name == name {
+      return u
+    }
+  }
+  none
+}
+
+fn stock_label(stock: Int) -> String {
+  if stock == 0 {
+    return "sold out"
+  }
+  "{stock} left"
+}
+
+fn grade(score: Int) -> String {
+  if score >= 90 {
+    "excellent"
+  } else if score >= 50 {
+    "pass"
+  } else {
+    "try again"
+  }
+}
+
+fn main() {
+  # Variables
+  let city = "Montreal"
+  var visits = 0
+  visits++
+  visits += 10
+  print("{city}: {visits} visits")
+
+  # Strings
+  let name = "Ana"
+  print("Hello, {name}!")
+  print('No {interpolation} here')
+  print("Total: " + "42")
+  print(name.len(), " ", name.upper(), " ", "  hi  ".trim())
+  print("a,b,c".split(",").len())
+  print("Montreal".contains("real"), " ", "Montreal".replace("Mont", "Belle"))
+  print("42".to_int() ?? 0)
+
+  # Lists
+  var cities = ["Montreal", "Quebec City"]
+  cities.push("Laval")
+  print(cities.len(), " ", cities[0])
+  for c in cities {
+    print("- {c}")
+  }
+  for i in 0..cities.len() {
+    print("{i}: {cities[i]}")
+  }
+
+  # Maps
+  var ages = {"Ana": 31, "Bruno": 45}
+  ages["Carla"] = 28
+  print(ages["Ana"] ?? 0, " ", ages["Zoe"] ?? 0, " ", ages.has("Bruno"))
+  for person in ages.keys() {
+    print("{person} is {ages[person] ?? 0}")
+  }
+
+  # Types and methods
+  let ana = User(name: "Ana", age: 31, email: none)
+  print(ana.name)
+  print(ana.is_adult())
+  let older = ana.birthday()
+  print(ana.age, " -> ", older.age)
+  print(full_name("Ana", "Silva"))
+
+  # Optionals instead of null
+  let users = [ana, User("Bruno", 45, "bruno@mail.com")]
+  match find_user(users, "Bruno") {
+    some(u) -> print("found {u.name}, email {u.email ?? "none"}")
+    none -> print("not found")
+  }
+  let email = ana.email ?? "no email"
+  print(email)
+
+  # Control flow
+  print(grade(95), " ", grade(60), " ", grade(10))
+  print(stock_label(0), ", ", stock_label(12))
+  let label = if visits > 5 { "busy" } else { "quiet" }
+  print(label)
+  match city {
+    "Montreal" -> print("Bonjour!")
+    "Toronto" -> print("Hello!")
+    _ -> print("Hi!")
+  }
+  var n = 0
+  while n < 3 {
+    n++
+  }
+  print(n)
+
+  # JSON
+  print(json.encode(ana))
+  let parsed: Address? = json.decode('{"street": "1 Rue Saint-Jean", "city": "Quebec City"}')
+  print((parsed ?? Address("", "")).city)
+}

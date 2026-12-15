@@ -3321,3 +3321,105 @@ error: this code never runs
 
 1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
 ```
+
+### BinX has no `elseif`
+
+```binx
+fn main() {
+  let x = 1
+  if x > 0 {
+    print(x)
+  } elseif x < 0 {
+    print(0)
+  }
+}
+```
+
+```text
+error: BinX has no `elseif`
+ --> app.bx:5:5
+  |
+5 |   } elseif x < 0 {
+  |     ^^^^^^
+  = help: write `} else if condition {`, with a space between `else` and `if`
+```
+
+### an `if` condition must be Bool, but this is Int
+
+```binx
+fn main() {
+  let count = 3
+  if count {
+    print(count)
+  }
+}
+```
+
+```text
+error: an `if` condition must be Bool, but this is Int
+ --> app.bx:3:6
+  |
+3 |   if count {
+  |      ^^^^^
+  = help: BinX has no "truthy" numbers: compare instead, like `if count > 0 {` or `if count != 0 {`
+```
+
+### a `while` condition must be Bool, but this is String
+
+```binx
+fn main() {
+  let name = "Ana"
+  while name {
+    print(name)
+  }
+}
+```
+
+```text
+error: a `while` condition must be Bool, but this is String
+ --> app.bx:3:9
+  |
+3 |   while name {
+  |         ^^^^
+  = help: BinX has no "truthy" strings: compare instead, like `if name != "" {` or `if name.len() > 0 {`
+```
+
+### an `if` condition must be Bool, but this is List[Int]
+
+```binx
+fn main() {
+  let items = [1, 2]
+  if items {
+    print(items.len())
+  }
+}
+```
+
+```text
+error: an `if` condition must be Bool, but this is List[Int]
+ --> app.bx:3:6
+  |
+3 |   if items {
+  |      ^^^^^
+  = help: compare the length instead, like `if items.len() > 0 {`
+```
+
+### an `if` condition must be Bool, but this is Int?
+
+```binx
+fn main() {
+  let n: Int? = 3
+  if n {
+    print(1)
+  }
+}
+```
+
+```text
+error: an `if` condition must be Bool, but this is Int?
+ --> app.bx:3:6
+  |
+3 |   if n {
+  |      ^
+  = help: to check for a value, use `match x { some(v) -> ...  none -> ... }`, or give a default with `??`
+```

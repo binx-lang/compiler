@@ -98,6 +98,8 @@ One limit shows up here: a string inside `{...}` isn't allowed (`{u.email ?? "no
 
 ## Coming from PHP
 
+For the full side-by-side guide, see [BinX for PHP developers](from-php.md). The short version:
+
 | PHP | BinX |
 |---|---|
 | `$name = "Ana";` | `let name = "Ana"` (can't change) or `var name = "Ana"` (can change) |
