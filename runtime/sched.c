@@ -1,7 +1,7 @@
 // BinX runtime: lightweight processes, the M:N scheduler, channels and the
 // I/O poller.
 //
-// - Each process has its own small stack (2 KB to start) that grows by being
+// - Each process has its own small stack (256 bytes to start) that grows by being
 //   copied (bx_morestack_c), so millions of processes fit in memory.
 // - One worker thread per CPU core runs processes from its run queue and
 //   steals from the others when it runs out.
