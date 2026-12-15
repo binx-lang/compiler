@@ -1,6 +1,6 @@
 # BinX for PHP developers
 
-If you write PHP, you already know most of BinX. This page shows the PHP you'd write and the BinX for the same thing, side by side. Every BinX example on this page runs: they're all in [`examples/from_php.bx`](../examples/from_php.bx), which the test suite checks.
+If you write PHP, you already know most of BinX. This page shows the PHP you'd write and the BinX for the same thing, side by side. Every BinX example on this page runs: they're all in `examples/from_php.bx` in the compiler's repository, which the test suite checks.
 
 ## The ten differences that matter
 
