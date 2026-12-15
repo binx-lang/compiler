@@ -40,7 +40,7 @@ Much of bioinformatics is a good match for BinX's design, once the pieces on the
 | `monte_carlo_pi.bx` | Monte Carlo estimation over 8 processes, reproducible on every machine |
 | `game_of_life.bx` | A cellular automaton on a wrapping grid |
 
-They use whole numbers (and fixed point where a fraction is needed) and generate their data, because BinX has no decimal numbers or file reading yet.
+They generate their data instead of reading it, because BinX can't read files yet: that's next, with gzip. `Float`, exact `Decimal` and `Map` are already built in, so new examples can use them.
 
 The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting, alignment algorithms) wouldn't be part of the language: they'd be a `dna` package you `import`, written in plain BinX and compiled with your program at full speed. The language only supplies the general building blocks such a package needs. What's missing today (all on the roadmap): reading large (and gzip-compressed) files such as FASTQ, a compact `Bytes` type, one-line parallel loops, and vector (SIMD) instructions. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"). BinX would differ by having no garbage collector, smaller memory use, single-file executables, and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, and decades of established tools.
 
@@ -48,16 +48,16 @@ The DNA-specific tools (FASTQ/FASTA readers, 2-bit base packing, k-mer counting,
 
 Banks, insurers and governments still run billions of lines of COBOL, mostly batch jobs doing exact decimal arithmetic on fixed-width records. BinX suits this work:
 
-- **Exact money math** with the planned `Decimal` type: base-10, up to 38 digits, with explicit rounding.
+- **Exact money math** with the built-in [`Decimal`](language.md#decimal) type, which works today: base-10, up to 38 digits, with explicit rounding. On 5 million invoice lines it runs in 0.25 s, against 0.23 s for Rust and 1.73 s for Go (see the [README](../README.md#how-it-compares)).
 - **No silent truncation.** COBOL's classic bug is a result too big for its field losing its leading digits unless every statement has an `ON SIZE ERROR` clause. In BinX, overflow always stops with an error and the line number.
 - **Fast batch runs** at native speed across all cores, with `--no-preempt` for long jobs.
 - **Gradual migration.** A `cobol` package (record layouts like copybooks, packed decimal and EBCDIC conversion, `PIC`-style formatting) would let BinX read the mainframe's own data files, so batch jobs can move one at a time.
 
-As with DNA, the COBOL-specific parts belong in an importable package. Only `Decimal` itself needs to be in the language, so that `price * quantity` simply works.
+As with DNA, the COBOL-specific parts belong in an importable package. Only `Decimal` itself needs to be in the language, so that `price * quantity` simply works, and it already is.
 
 ## Other areas
 
-- **Finance and trading:** low, predictable latency (no garbage-collector pauses) and safety. Needs `Decimal` first.
+- **Finance and trading:** low, predictable latency (no garbage-collector pauses), safety, and exact `Decimal` math.
 - **Ad tech and real-time bidding:** huge request rates with tight deadlines and small servers.
 - **Game servers:** one process per player or per match, with crash isolation.
 - **IoT gateways and telecom:** many slow connections, low memory, long uptime (Erlang was created for telephone switches). Linux on ARM is supported.
