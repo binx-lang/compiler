@@ -54,6 +54,8 @@ pub enum Tok {
     Dot,
     DotDot,
     Question,
+    /// `!` after a type: `Int!` (a value or an error).
+    Bang,
     Coalesce,
     Comma,
     Colon,
@@ -204,6 +206,7 @@ impl Tok {
             Dot => "`.`".into(),
             DotDot => "`..`".into(),
             Question => "`?`".into(),
+            Bang => "`!`".into(),
             Coalesce => "`??`".into(),
             LParen => "`(`".into(),
             RParen => "`)`".into(),
@@ -558,6 +561,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                         b'}' => (Tok::RBrace, 1),
                         b'.' => (Tok::Dot, 1),
                         b'?' => (Tok::Question, 1),
+                        b'!' => (Tok::Bang, 1),
                         b')' => (Tok::RParen, 1),
                         b',' => (Tok::Comma, 1),
                         b':' => (Tok::Colon, 1),
@@ -575,9 +579,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                                 format!("unexpected character `{ch}`"),
                                 Span::new(i, i + ch.len_utf8()),
                             );
-                            if ch == '!' {
-                                d = d.help("use `not` for negation");
-                            } else if ch == '$' {
+                            if ch == '$' {
                                 d = d.help("BinX variables have no `$`: write `name`, not `$name`");
                             } else if ch == ';' {
                                 d = d.help("BinX needs no semicolons: each statement ends at the end of the line");

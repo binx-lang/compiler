@@ -1,0 +1,179 @@
+# Mistakes with error results (`T!`, `!`, `?`, `??`, `error(...)`).
+
+# case: `?` passes the error on to the caller, but `main` doesn't return a result
+fn f() -> Int! {
+  5
+}
+
+fn main() {
+  let x = f()?
+  print(x)
+}
+
+# case: `?` passes the error on to the caller, but `g` doesn't return a result
+fn f() -> Int! {
+  5
+}
+
+fn g() -> Int {
+  f()?
+}
+
+fn main() {
+  print(g())
+}
+
+# case: `?` needs a result (`T!`) on its left, but this is Int?
+fn main() {
+  let x: Int? = 5
+  print(x?)
+}
+
+# case: this can fail, and its error is ignored
+fn save() -> ! {
+  print("x")
+}
+
+fn main() {
+  save()
+}
+
+# case: this gives Int!, a value or an error, and both are ignored
+fn f() -> Int! {
+  5
+}
+
+fn g() -> ! {
+  f()
+  print("x")
+}
+
+fn main() {
+  match g() {
+    ok -> print(1)
+    err(e) -> print(e.message)
+  }
+}
+
+# case: the value of `n` must be Int, but this is Int!, which can be an error
+fn f() -> Int! {
+  5
+}
+
+fn main() {
+  let n: Int = f()
+  print(n)
+}
+
+# case: `error(...)` makes the error of a result, so it can't be stored on its own
+fn main() {
+  let e = error("x")
+  print("x")
+}
+
+# case: `error` takes one message
+fn f() -> Int! {
+  error("a", "b")
+}
+
+fn main() {
+  print(f() ?? 0)
+}
+
+# case: the message of `error` must be String, but this is Int
+fn f() -> Int! {
+  error(404)
+}
+
+fn main() {
+  print(f() ?? 0)
+}
+
+# case: add the missing case(s): err(error)
+fn f() -> Int! {
+  5
+}
+
+fn main() {
+  match f() {
+    ok(v) -> print(v)
+  }
+}
+
+# case: `!` must come last in a type
+fn f() -> Int!? {
+  5
+}
+
+# case: unexpected character `!`
+fn main() {
+  let a = true
+  if !a {
+    print(1)
+  }
+}
+
+# case: `f` returns `!` (nothing, or an error), but its body ends with Int
+fn f() -> ! {
+  5
+}
+
+fn main() {
+  match f() {
+    ok -> print(1)
+    err(e) -> print(e.message)
+  }
+}
+
+# case: `??` needs an optional on its left, but this is !
+fn f() -> ! {
+  print(1)
+}
+
+fn main() {
+  let x = f() ?? 0
+  print(x)
+}
+
+# case: the return value must be Int!, but this is String
+fn f() -> Int! {
+  return "five"
+}
+
+fn main() {
+  print(f() ?? 0)
+}
+
+# case: `Error` is a built-in type
+type Error {
+  code: Int
+}
+
+# case: the arms of this `match` have different types: Int! and String!
+fn a() -> Int! {
+  1
+}
+
+fn b() -> String! {
+  "x"
+}
+
+fn pick(x: Bool) -> Int! {
+  match x {
+    true -> a()
+    false -> b()
+  }
+}
+
+fn main() {
+  print(pick(true) ?? 0)
+}
+
+# case: `error` is a built-in function and cannot be redefined
+fn error(msg: String) -> String {
+  msg
+}
+
+fn main() {
+  print(error("x"))
+}

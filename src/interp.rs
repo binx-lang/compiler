@@ -128,6 +128,9 @@ enum Op {
     JnzKeep(u32),
     /// `??`: if the top is a value, jump keeping it; else pop it.
     JSome(u32),
+    /// `?` and `??` on a result: if the top is an `ok`, replace it with its
+    /// value (Unit for `!`) and jump; an `err` stays on top.
+    JOk(u32),
     IsNone,
     Call(u32, u32),
     CallInd(u32),
@@ -200,6 +203,8 @@ struct Comp<'a> {
     scopes: Vec<HashMap<String, u32>>,
     nlocals: u32,
     loops: Vec<Loop>,
+    /// In a `-> !` function: the `ok` case for finishing without a result.
+    unit_ok: Option<usize>,
 }
 
 impl<'a> Comp<'a> {
@@ -213,7 +218,9 @@ impl<'a> Comp<'a> {
     fn patch(&mut self, at: usize) {
         let t = self.here();
         match &mut self.code[at] {
-            Op::Jmp(x) | Op::Jz(x) | Op::JzKeep(x) | Op::JnzKeep(x) | Op::JSome(x) => *x = t,
+            Op::Jmp(x) | Op::Jz(x) | Op::JzKeep(x) | Op::JnzKeep(x) | Op::JSome(x) | Op::JOk(x) => {
+                *x = t
+            }
             _ => unreachable!(),
         }
     }
@@ -443,6 +450,9 @@ impl<'a> Comp<'a> {
                     Some(e) => self.expr(e),
                     None => {
                         self.emit(Op::Push(V::Unit));
+                        if let Some(ok) = self.unit_ok {
+                            self.wrap_in(ok);
+                        }
                     }
                 }
                 self.emit(Op::Ret);
@@ -489,6 +499,33 @@ impl<'a> Comp<'a> {
     }
 
     fn expr(&mut self, e: &Expr) {
+        self.expr_inner(e);
+        if let Some(sid) = self.chk.okwrap[e.id] {
+            self.wrap_in(sid);
+        }
+    }
+
+    /// The value on top becomes the only field of a new struct `sid` (an
+    /// `ok` case, an `Error`, or an `err` case); none for `ok` of `!`.
+    fn wrap_in(&mut self, sid: usize) {
+        let st = &self.chk.structs[sid];
+        match (st.case_of, st.fields.is_empty()) {
+            (Some((_, tag)), true) => {
+                self.emit(Op::Pop);
+                self.emit(Op::Push(V::Int(tag as i64)));
+                self.emit(Op::MkStruct([0u32][..].into()));
+            }
+            (Some((_, tag)), false) => {
+                self.emit(Op::Push(V::Int(tag as i64)));
+                self.emit(Op::MkStruct([1u32, 0][..].into()));
+            }
+            (None, _) => {
+                self.emit(Op::MkStruct([0u32][..].into()));
+            }
+        }
+    }
+
+    fn expr_inner(&mut self, e: &Expr) {
         match &e.kind {
             ExprKind::Int(n) => {
                 self.emit(Op::Push(V::Int(*n)));
@@ -568,10 +605,25 @@ impl<'a> Comp<'a> {
                     }
                 }
             }
+            ExprKind::Coalesce(l, r) if !matches!(self.chk.types[l.id], Type::Opt(_)) => {
+                // On a result: the `ok` value, or the default.
+                self.expr(l);
+                let j = self.emit(Op::JOk(0));
+                self.emit(Op::Pop);
+                self.expr(r);
+                self.patch(j);
+            }
             ExprKind::Coalesce(l, r) => {
                 self.expr(l);
                 let j = self.emit(Op::JSome(0));
                 self.expr(r);
+                self.patch(j);
+            }
+            ExprKind::Try(x) => {
+                // The `ok` value, or return the `err` as it is.
+                self.expr(x);
+                let j = self.emit(Op::JOk(0));
+                self.emit(Op::Ret);
                 self.patch(j);
             }
             ExprKind::Call { name, args, .. } => {
@@ -585,6 +637,11 @@ impl<'a> Comp<'a> {
                     Callee::Panic => {
                         self.expr(&args[0].value);
                         self.emit(Op::Panic(e.span.start as u32));
+                    }
+                    Callee::MakeError => {
+                        self.expr(&args[0].value);
+                        self.wrap_in(self.chk.error_sid);
+                        self.wrap_in(self.chk.err_sid);
                     }
                     Callee::Dump { stop } => {
                         for a in args {
@@ -902,12 +959,28 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             scopes: vec![HashMap::new()],
             nlocals: 0,
             loops: Vec::new(),
+            unit_ok: match f.ret {
+                Some(TypeExpr::Res(None, _)) => chk.unit_ok,
+                _ => None,
+            },
         };
         for p in &f.params {
             c.new_local(&p.name);
         }
         if native.is_none() {
             c.block(&f.body);
+            if let Some(ok) = c.unit_ok {
+                let gives_result = match f.body.last().map(|s| &s.kind) {
+                    Some(StmtKind::Expr(e)) => {
+                        matches!(chk.types[e.id], Type::Enum(_) | Type::Never)
+                    }
+                    Some(StmtKind::Return(_)) => true,
+                    _ => false,
+                };
+                if !gives_result {
+                    c.wrap_in(ok);
+                }
+            }
             c.emit(Op::Ret);
         }
         funcs.push(FnCode {
@@ -1306,6 +1379,16 @@ impl Vm {
                 if matches!(st.last(), Some(V::None)) {
                     st.pop();
                 } else {
+                    p.frames.last_mut().unwrap().pc = t;
+                }
+            }
+            Op::JOk(t) => {
+                let V::Struct(s) = st.last().unwrap() else {
+                    unreachable!("checked: a result")
+                };
+                if matches!(s[0], V::Int(0)) {
+                    let v = s.get(1).cloned().unwrap_or(V::Unit);
+                    *st.last_mut().unwrap() = v;
                     p.frames.last_mut().unwrap().pc = t;
                 }
             }

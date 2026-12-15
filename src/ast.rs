@@ -85,6 +85,8 @@ pub enum TypeExpr {
     Map(Box<TypeExpr>, Box<TypeExpr>, Span),
     Chan(Box<TypeExpr>, Span),
     Opt(Box<TypeExpr>, Span),
+    /// `T!`: a T, or an error. `!` alone (`-> !`): nothing, or an error.
+    Res(Option<Box<TypeExpr>>, Span),
     /// A function type: `fn(Int, String) -> Bool`.
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
 }
@@ -97,6 +99,7 @@ impl TypeExpr {
             | TypeExpr::Map(_, _, s)
             | TypeExpr::Chan(_, s)
             | TypeExpr::Opt(_, s)
+            | TypeExpr::Res(_, s)
             | TypeExpr::Fn(_, _, s) => *s,
         }
     }
@@ -212,6 +215,9 @@ pub enum ExprKind {
         scrut: Box<Expr>,
         arms: Vec<Arm>,
     },
+    /// `call()?`: the value of a `T!`, or return its error from the
+    /// function at once.
+    Try(Box<Expr>),
 }
 
 #[derive(Clone)]
@@ -398,7 +404,7 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
                     expr(v, f);
                 }
             }
-            ExprKind::Unary(_, x) => expr(x, f),
+            ExprKind::Unary(_, x) | ExprKind::Try(x) => expr(x, f),
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
                 expr(l, f);
                 expr(r, f);

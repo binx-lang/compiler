@@ -256,6 +256,7 @@ fn ends_value(t: &Tok) -> bool {
             | Tok::False
             | Tok::None
             | Tok::Question
+            | Tok::Bang
     )
 }
 
@@ -304,6 +305,10 @@ fn join(src: &str, toks: &[&Token]) -> String {
 
 fn space_between(before: Option<&Tok>, prev: &Tok, cur: &Tok) -> bool {
     use Tok::*;
+    // `Int!` sticks to its type; `-> !` (nothing, or an error) doesn't.
+    if *cur == Bang {
+        return matches!(prev, Arrow | Colon | Comma);
+    }
     if matches!(
         cur,
         RParen

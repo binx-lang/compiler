@@ -1,0 +1,115 @@
+# Error results: `T!` is a T or an error, `!` is nothing or an error.
+# `?` passes an error on to the caller; `??` gives a default instead;
+# `match` handles both cases. A result can't be ignored by accident.
+
+type User {
+  name: String
+  city: String
+}
+
+fn find(id: Int) -> User! {
+  if id == 23 {
+    return User("Ana", "Montreal")
+  }
+  if id < 0 {
+    return error("ids are never negative, got {id}")
+  }
+  error("user {id} not found")
+}
+
+# `?`: the user, or return find's error from here at once.
+fn city_of(id: Int) -> String! {
+  let u = find(id)?
+  u.city
+}
+
+fn parse_port(text: String) -> Int! {
+  match text.to_int() {
+    some(n) -> if n > 0 and n < 65536 { n } else { error("port {n} is out of range") }
+    none -> error("`{text}` is not a number")
+  }
+}
+
+# `-> !`: nothing to return, but it can fail.
+fn save(name: String) -> ! {
+  if name == "" {
+    return error("a name is required")
+  }
+  print("saved {name}")
+}
+
+fn save_all(names: List[String]) -> ! {
+  for n in names {
+    save(n)?
+  }
+}
+
+# A result can also hold an optional: a user, none, or an error.
+fn lookup(id: Int) -> Int?! {
+  if id == 0 {
+    return none
+  }
+  if id < 0 {
+    return error("negative id")
+  }
+  id * 100
+}
+
+fn worker(id: Int, out: Channel[Int!]) {
+  if id == 3 {
+    out.send(error("worker 3 failed"))
+  } else {
+    out.send(id * 10)
+  }
+}
+
+fn main() {
+  for id in [23, 7, -1] {
+    match find(id) {
+      ok(u) -> print("hello {u.name} from {u.city}")
+      err(e) -> print("error: {e.message}")
+    }
+  }
+
+  print(city_of(23) ?? "unknown")
+  print(city_of(5) ?? "unknown")
+
+  for t in ["8080", "99999", "abc"] {
+    match parse_port(t) {
+      ok(p) -> print("port {p}")
+      err(e) -> print("bad port: {e.message}")
+    }
+  }
+
+  for names in [["Laval", "Quebec City"], ["Ana", "", "Bruno"]] {
+    match save_all(names) {
+      ok -> print("all saved")
+      err(e) -> print("stopped: {e.message}")
+    }
+  }
+
+  for id in [5, 0, -1] {
+    match lookup(id) {
+      ok(v) -> print(v ?? -1)
+      err(e) -> print(e.message)
+    }
+  }
+
+  # Results travel between processes like any other value.
+  let ch: Channel[Int!] = channel()
+  for i in 1..5 {
+    spawn worker(i, ch)
+  }
+  var total = 0
+  var failed = 0
+  for _ in 1..5 {
+    match ch.receive() {
+      some(r) -> match r {
+        ok(v) -> total += v
+        err(_) -> failed += 1
+      }
+      none -> print("closed")
+    }
+  }
+  print("total {total}, {failed} failed")
+}

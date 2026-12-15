@@ -184,6 +184,8 @@ pub enum Callee {
     JsonDecode,
     /// `List.filled(count, value)`: a new list of `count` copies of `value`.
     ListFilled,
+    /// `error(message)`: the `err` case of a result, holding an `Error`.
+    MakeError,
 }
 
 /// Parameter/result types of built-in methods.
@@ -468,6 +470,17 @@ pub struct Checked {
     pub types: Vec<Type>,
     /// Expressions whose Int/Bool value must be boxed into an optional.
     pub wrap: Vec<bool>,
+    /// Expressions whose value becomes the `ok` case of a `T!` result: the
+    /// case's struct (applied after `wrap`).
+    pub okwrap: Vec<Option<usize>>,
+    /// `T!` results: the struct of the built-in `Error` type, and of the
+    /// `err` case that every result type shares (so an error passes from
+    /// one result type to another unchanged, as `?` does).
+    pub error_sid: usize,
+    pub err_sid: usize,
+    /// The `ok` case of `!` (nothing, or an error), if a program uses it:
+    /// a `-> !` function that finishes, or `return`s, gives this.
+    pub unit_ok: Option<usize>,
     pub structs: Vec<StructInfo>,
     /// What each Call / Method expression calls.
     pub callees: Vec<Option<Callee>>,
@@ -695,6 +708,15 @@ struct Checker {
     case_values: Vec<usize>,
     types: Vec<Type>,
     wrap: Vec<bool>,
+    okwrap: Vec<Option<usize>>,
+    error_sid: usize,
+    err_sid: usize,
+    /// The pseudo-enum `error(...)` has before it meets a result type.
+    err_any: usize,
+    /// `T!` result types already made: T -> enum.
+    results: HashMap<Type, usize>,
+    /// Enum -> T, for the enums that are `T!` results.
+    result_inner: HashMap<usize, Type>,
     callees: Vec<Option<Callee>>,
     fnrefs: Vec<Option<String>>,
     json: Vec<Option<Type>>,
@@ -729,6 +751,12 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         case_values: Vec::new(),
         types: vec![Type::Unit; nexprs],
         wrap: vec![false; nexprs],
+        okwrap: vec![None; nexprs],
+        error_sid: 0,
+        err_sid: 0,
+        err_any: 0,
+        results: HashMap::new(),
+        result_inner: HashMap::new(),
         float_lits: Vec::new(),
         dec_lits: Vec::new(),
         debug_calls: Vec::new(),
@@ -752,12 +780,12 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     for (i, t) in prog.types.iter().enumerate() {
         if matches!(
             t.name.as_str(),
-            "Int" | "Float" | "Decimal" | "Bool" | "String" | "List"
+            "Int" | "Float" | "Decimal" | "Bool" | "String" | "List" | "Error"
         ) {
             return Err(Diag::new(
                 format!("`{}` is a built-in type", t.name),
                 t.name_span,
-            ).help("built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json) keep their names: pick another name for your type"));
+            ).help("built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json, Error) keep their names: pick another name for your type"));
         }
         let key = qualify(&t.module, &t.name);
         if t.cases.is_some() {
@@ -826,6 +854,28 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             });
         }
     }
+    // `T!` results: the built-in `Error` type, the `err` case all result
+    // types share, and the pseudo-enum `error(...)` has on its own.
+    c.error_sid = c.structs.len();
+    c.structs.push(StructInfo {
+        name: "Error".into(),
+        module: String::new(),
+        fields: vec![("message".into(), Type::Str)],
+        case_of: None,
+    });
+    c.err_any = c.enums.len();
+    c.err_sid = c.structs.len();
+    c.structs.push(StructInfo {
+        name: "err".into(),
+        module: String::new(),
+        fields: vec![("error".into(), Type::Struct(c.error_sid))],
+        case_of: Some((c.err_any, 1)),
+    });
+    c.enums.push(EnumInfo {
+        name: "an error".into(),
+        module: String::new(),
+        cases: vec![c.err_sid],
+    });
     for t in &prog.types {
         let Some(cases) = &t.cases else { continue };
         c.module = t.module.clone();
@@ -887,7 +937,10 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     for f in &prog.funcs {
         c.module = f.module.clone();
         let key = qualify(&f.module, &f.name);
-        if matches!(f.name.as_str(), "print" | "channel" | "dump" | "dd") {
+        if matches!(
+            f.name.as_str(),
+            "print" | "channel" | "dump" | "dd" | "error"
+        ) {
             return Err(Diag::new(
                 format!(
                     "`{}` is a built-in function and cannot be redefined",
@@ -987,6 +1040,10 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     Ok(Checked {
         types: c.types,
         wrap: c.wrap,
+        okwrap: c.okwrap,
+        error_sid: c.error_sid,
+        err_sid: c.err_sid,
+        unit_ok: c.results.get(&Type::Unit).map(|&eid| c.enums[eid].cases[0]),
         structs: c.structs,
         callees: c.callees,
         fnrefs: c.fnrefs,
@@ -1028,8 +1085,80 @@ impl Checker {
         }
     }
 
+    /// The enum for `t!` (`!` alone when `t` is Unit), made on first use:
+    /// cases `ok` (with `value: t`, none for `!`) and the shared `err`.
+    fn result_type(&mut self, t: Type) -> Type {
+        if let Some(&eid) = self.results.get(&t) {
+            return Type::Enum(eid);
+        }
+        let eid = self.enums.len();
+        let ok_sid = self.structs.len();
+        let fields = if t == Type::Unit {
+            Vec::new()
+        } else {
+            vec![("value".into(), t.clone())]
+        };
+        self.structs.push(StructInfo {
+            name: "ok".into(),
+            module: String::new(),
+            fields,
+            case_of: Some((eid, 0)),
+        });
+        let name = if t == Type::Unit {
+            "!".to_string()
+        } else {
+            format!("{}!", self.tn(&t))
+        };
+        self.enums.push(EnumInfo {
+            name,
+            module: String::new(),
+            cases: vec![ok_sid, self.err_sid],
+        });
+        self.results.insert(t.clone(), eid);
+        self.result_inner.insert(eid, t);
+        Type::Enum(eid)
+    }
+
+    /// For a `T!` result type: T (Unit for `!`).
+    fn result_of(&self, t: &Type) -> Option<&Type> {
+        match t {
+            Type::Enum(eid) => self.result_inner.get(eid),
+            _ => None,
+        }
+    }
+
+    /// Does a value of type `t` fit where the result type `want` is
+    /// expected? An error does, as does a value of the result's type (it
+    /// becomes the `ok` case: marked on expression `id`).
+    fn fit_result(&mut self, t: &Type, want: &Type, id: Option<usize>) -> bool {
+        let Some(inner) = self.result_of(want).cloned() else {
+            return false;
+        };
+        let Type::Enum(eid) = want else {
+            unreachable!()
+        };
+        if t == want || *t == Type::Enum(self.err_any) || *t == Type::Never {
+            return true;
+        }
+        if self.result_of(t).is_some() {
+            return false;
+        }
+        match compat(t, &inner) {
+            Some(w) => {
+                if let Some(id) = id {
+                    if w {
+                        self.wrap[id] = true;
+                    }
+                    self.okwrap[id] = Some(self.enums[*eid].cases[0]);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A parameter's type: like `resolve`, but `Json` is allowed.
-    fn resolve_param(&self, t: &TypeExpr) -> R<Type> {
+    fn resolve_param(&mut self, t: &TypeExpr) -> R<Type> {
         match t {
             TypeExpr::Named(n, _) if n == "Json" => Ok(Type::Json),
             _ => self.resolve(t),
@@ -1089,7 +1218,7 @@ impl Checker {
         yes
     }
 
-    fn resolve(&self, t: &TypeExpr) -> R<Type> {
+    fn resolve(&mut self, t: &TypeExpr) -> R<Type> {
         match t {
             TypeExpr::List(inner, _) => Ok(Type::List(Box::new(self.resolve(inner)?))),
             TypeExpr::Map(k, v, _) => {
@@ -1113,6 +1242,13 @@ impl Checker {
             }
             TypeExpr::Chan(inner, _) => Ok(Type::Chan(Box::new(self.resolve(inner)?))),
             TypeExpr::Opt(inner, _) => Ok(Type::Opt(Box::new(self.resolve(inner)?))),
+            TypeExpr::Res(inner, _) => {
+                let t = match inner {
+                    Some(i) => self.resolve(i)?,
+                    None => Type::Unit,
+                };
+                Ok(self.result_type(t))
+            }
             TypeExpr::Fn(params, ret, _) => {
                 let ps = params
                     .iter()
@@ -1161,6 +1297,9 @@ impl Checker {
                     }
                     if let Some(&id) = self.enum_ids.get(&key) {
                         return Ok(Type::Enum(id));
+                    }
+                    if other == "Error" {
+                        return Ok(Type::Struct(self.error_sid));
                     }
                     if let Some(&sid) = self.case_ids.get(&key) {
                         let (eid, _) = self.structs[sid].case_of.unwrap();
@@ -1223,7 +1362,31 @@ impl Checker {
         let body_ty = self.block(&f.body, need_value)?;
         self.end_scope();
 
-        if need_value {
+        if self.result_of(&self.ret) == Some(&Type::Unit) {
+            // `-> !`: the body may end with nothing (success), or with a
+            // result of this type, which is returned.
+            let ok = matches!(body_ty, Type::Unit | Type::Never)
+                || body_ty == self.ret
+                || body_ty == Type::Enum(self.err_any);
+            if !ok {
+                let span = f.body.last().map(|s| s.span).unwrap_or(f.name_span);
+                return Err(Diag::new(
+                    format!(
+                        "`{}` returns `!` (nothing, or an error), but its body ends with {}",
+                        f.name,
+                        self.tn(&body_ty)
+                    ),
+                    span,
+                )
+                .help(if self.result_of(&body_ty).is_some() {
+                    "add `?` to pass this result's error on, then the function ends with nothing"
+                } else {
+                    "a `-> !` function gives no value: remove the last expression, or declare `-> T!` to return it"
+                }));
+            }
+        } else if need_value && self.fit_result(&body_ty, &self.ret.clone(), tail_id(&f.body)) {
+            // A value, or an error, for a `T!` result.
+        } else if need_value {
             let ret = self.ret.clone();
             match compat(&body_ty, &ret) {
                 Some(w) => {
@@ -1408,6 +1571,12 @@ impl Checker {
                     }
                     None => {
                         let vt = self.expr(value, true)?;
+                        if vt == Type::Enum(self.err_any) {
+                            return Err(Diag::new(
+                                "`error(...)` makes the error of a result, so it can't be stored on its own",
+                                value.span,
+                            ).help("return it from a function that returns a result: `return error(\"not found\")` in `fn find(id: Int) -> User!`"));
+                        }
                         if vt == Type::Unit {
                             return Err(Diag::new(
                                 "this expression produces no value to store",
@@ -1546,7 +1715,8 @@ impl Checker {
             StmtKind::Return(value) => {
                 match value {
                     None => {
-                        if self.ret != Type::Unit {
+                        let unit_result = self.result_of(&self.ret) == Some(&Type::Unit);
+                        if self.ret != Type::Unit && !unit_result {
                             return Err(Diag::new(
                                 format!(
                                     "`{}` must return {}, but this `return` has no value",
@@ -1574,7 +1744,38 @@ impl Checker {
                 }
                 Ok(Type::Never)
             }
-            StmtKind::Expr(e) => self.expr(e, need_value),
+            StmtKind::Expr(e) => {
+                let t = self.expr(e, need_value)?;
+                if !need_value && self.result_of(&t).is_some() {
+                    return Err(self.ignored_result(e, &t));
+                }
+                Ok(t)
+            }
+        }
+    }
+
+    /// A `T!` result used as a statement: its error would be lost.
+    fn ignored_result(&self, e: &Expr, t: &Type) -> Diag {
+        let in_result = self.result_of(&self.ret).is_some();
+        let d = Diag::new(
+            if self.result_of(t) == Some(&Type::Unit) {
+                "this can fail, and its error is ignored".to_string()
+            } else {
+                format!(
+                    "this gives {}, a value or an error, and both are ignored",
+                    self.tn(t)
+                )
+            },
+            e.span,
+        );
+        if in_result {
+            d.help("add `?` to pass the error on to the caller (`save(order)?`), or handle it: `match save(order) { ok -> ...  err(e) -> ... }`")
+        } else {
+            d.help(format!(
+                "handle it with `match ... {{ ok{} -> ...  err(e) -> print(e.message) }}`, or make `{}` return a result (`-> !`) and add `?`",
+                if self.result_of(t) == Some(&Type::Unit) { "" } else { "(value)" },
+                self.fn_name
+            ))
         }
     }
 
@@ -1657,12 +1858,30 @@ impl Checker {
                 }
             }
         }
+        if self.fit_result(&t, want, Some(e.id)) {
+            return Ok(());
+        }
         match compat(&t, want) {
             Some(w) => {
                 if w {
                     self.wrap[e.id] = true;
                 }
                 Ok(())
+            }
+            None if self.result_of(&t).is_some() && t != *want => {
+                let d = Diag::new(
+                    format!(
+                        "{what} must be {}, but this is {}, which can be an error",
+                        self.tn(want),
+                        self.tn(&t)
+                    ),
+                    e.span,
+                );
+                Err(if self.result_of(&self.ret).is_some() {
+                    d.help("add `?` to get the value and pass any error on (`load(id)?`), give a default with `??`, or handle the error with `match`")
+                } else {
+                    d.help("give a default with `??` (`load(id) ?? guest`), or handle the error with `match ... { ok(v) -> ...  err(e) -> ... }`")
+                })
             }
             None => {
                 let d = Diag::new(
@@ -1732,6 +1951,52 @@ impl Checker {
 
     /// Joins the result types of branches; marks wraps on branch tails that need boxing.
     fn join(&mut self, branches: &[(Type, Option<usize>)], span: Span, what: &str) -> R<Type> {
+        // Results: branches giving `error(...)`, a `T!`, or a plain T join
+        // into `T!`; the plain values become its `ok` case.
+        let err_any = Type::Enum(self.err_any);
+        let has_err = branches.iter().any(|(t, _)| *t == err_any);
+        let res = branches
+            .iter()
+            .find(|(t, _)| self.result_of(t).is_some())
+            .map(|(t, _)| t.clone());
+        if has_err || res.is_some() {
+            let r = match res {
+                Some(r) => r,
+                None => {
+                    let plain: Vec<(Type, Option<usize>)> = branches
+                        .iter()
+                        .filter(|(t, _)| *t != err_any)
+                        .cloned()
+                        .collect();
+                    let j = self.join(&plain, span, what)?;
+                    if j == Type::Never {
+                        return Ok(err_any);
+                    }
+                    if j == Type::Unit {
+                        return Err(Diag::new(
+                            format!("{what} give an error in one branch and nothing in another"),
+                            span,
+                        )
+                        .help("to fail from a function, write `return error(\"...\")`"));
+                    }
+                    self.result_type(j)
+                }
+            };
+            for (t, tail) in branches {
+                if !self.fit_result(t, &r, *tail) {
+                    return Err(Diag::new(
+                        format!(
+                            "{what} have different types: {} and {}",
+                            self.tn(&r),
+                            self.tn(t)
+                        ),
+                        span,
+                    )
+                    .help("every branch must give a value of the same type"));
+                }
+            }
+            return Ok(r);
+        }
         let mut r = Type::Never;
         for (t, _) in branches {
             r = match join2(&r, t) {
@@ -2041,10 +2306,43 @@ impl Checker {
                     }
                 }
             }
+            ExprKind::Try(x) => {
+                let xt = self.expr(x, true)?;
+                let Some(inner) = self.result_of(&xt).cloned() else {
+                    let d = Diag::new(
+                        format!(
+                            "`?` needs a result (`T!`) on its left, but this is {}",
+                            self.tn(&xt)
+                        ),
+                        e.span,
+                    );
+                    return Err(match xt {
+                        Type::Opt(_) => d.help("this is an optional: give a default with `??`, or handle none with `match`"),
+                        _ => d.help("`?` goes after something that can fail, like `fs.read(path)?`"),
+                    });
+                };
+                if self.result_of(&self.ret).is_none() {
+                    let d = Diag::new(
+                        format!("`?` passes the error on to the caller, but `{}` doesn't return a result", self.fn_name),
+                        e.span,
+                    );
+                    return Err(if self.fn_name == "main" {
+                        d.help("handle the error here: `match ... { ok(v) -> ...  err(e) -> panic(e.message) }`")
+                    } else if self.ret == Type::Unit {
+                        d.help(format!("make it return one: `fn {}(...) -> !` (nothing, or an error), or handle the error here with `match`", self.fn_name))
+                    } else {
+                        d.help(format!("make it return one: `-> {}!`, or handle the error here with `match` or `??`", self.tn(&self.ret)))
+                    });
+                }
+                inner
+            }
             ExprKind::Coalesce(l, r) => {
                 let lt = self.expr(l, true)?;
                 let inner = match &lt {
                     Type::Opt(x) if **x != Type::Never => (**x).clone(),
+                    t if self.result_of(t).is_some_and(|i| *i != Type::Unit) => {
+                        self.result_of(t).unwrap().clone()
+                    }
                     _ => {
                         return Err(Diag::new(
                             format!(
@@ -2053,7 +2351,7 @@ impl Checker {
                             ),
                             l.span,
                         )
-                        .help("`a ?? b` gives the value inside `a`, or `b` when `a` is none"))
+                        .help("`a ?? b` gives the value inside `a`, or `b` when `a` is none (or an error)"))
                     }
                 };
                 self.coerce(r, &inner, "the default after `??`")?;
@@ -2064,6 +2362,15 @@ impl Checker {
                 name_span,
                 args,
             } => {
+                if name == "error" && self.lookup(name).is_none() {
+                    self.callees[e.id] = Some(Callee::MakeError);
+                    if args.len() != 1 || args[0].name.is_some() {
+                        return Err(Diag::new("`error` takes one message", *name_span)
+                            .help("return error(\"user {id} not found\")"));
+                    }
+                    self.coerce(&args[0].value, &Type::Str, "the message of `error`")?;
+                    return Ok(Type::Enum(self.err_any));
+                }
                 if name == "panic" {
                     self.callees[e.id] = Some(Callee::Panic);
                     if args.len() != 1 || args[0].name.is_some() {

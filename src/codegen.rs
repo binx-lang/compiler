@@ -95,6 +95,7 @@ pub fn generate(
         push_tags: Vec::new(),
         call_sites: Vec::new(),
         ret_label: String::new(),
+        unit_ok: None,
         traps: Vec::new(),
         loops: Vec::new(),
         unique: Vec::new(),
@@ -272,6 +273,9 @@ struct Gen<'a> {
     /// process crashes below such a call, the runtime releases them.
     call_sites: Vec<(String, Vec<i64>)>,
     ret_label: String,
+    /// In a `-> !` function: the `ok` case to give when it finishes, or
+    /// `return`s, without a result of its own.
+    unit_ok: Option<usize>,
     /// (label, kind, location string label)
     traps: Vec<(String, Trap, String, Vec<i64>)>,
     /// (continue label, break label) of enclosing loops.
@@ -348,7 +352,61 @@ impl<'a> Gen<'a> {
 
     /// Does the value of `e` (after any optional-wrap) need reference counting?
     fn val_ref(&self, e: &Expr) -> bool {
-        self.chk.wrap[e.id] || is_ref(self.ty(e))
+        self.chk.wrap[e.id] || self.chk.okwrap[e.id].is_some() || is_ref(self.ty(e))
+    }
+
+    /// x0 (owned) becomes the only field of a new value of struct `sid`:
+    /// the `ok` case of a result, or an `Error` and its `err` case. A
+    /// struct with no fields (`ok` of `!`) ignores x0.
+    fn wrap_in(&mut self, sid: usize) {
+        let fields = &self.chk.structs[sid].fields;
+        if fields.is_empty() {
+            self.load_addr("x0", &format!("Ldesc{sid}"));
+            self.call("bx_struct_new");
+            return;
+        }
+        let r = is_ref(&fields[0].1);
+        self.push_owned(r);
+        self.load_addr("x0", &format!("Ldesc{sid}"));
+        self.call("bx_struct_new");
+        self.pop("x1");
+        self.emit("str x1, [x0, #16]");
+    }
+
+    /// The value type inside result `e` (`Int` for `Int!`, Unit for `!`).
+    fn ok_type(&self, e: &Expr) -> Type {
+        let Type::Enum(eid) = self.ty(e) else {
+            unreachable!("checked: a result")
+        };
+        let ok = self.chk.enums[*eid].cases[0];
+        self.chk.structs[ok]
+            .fields
+            .first()
+            .map_or(Type::Unit, |(_, t)| t.clone())
+    }
+
+    /// Branches to `label` if the result in x0 is an error (`err`).
+    fn if_err(&mut self, label: &str) {
+        let err = self.chk.err_sid;
+        self.emit("ldr x1, [x0, #8]");
+        self.load_addr("x2", &format!("Ldesc{err}"));
+        self.emit("cmp x1, x2");
+        self.emit(format!("b.eq {label}"));
+    }
+
+    /// x0 (owned) is the `ok` case of a result: replaces it with its value
+    /// (owned), or nothing for `!`.
+    fn unwrap_ok(&mut self, inner: &Type) {
+        if *inner == Type::Unit {
+            self.release_x0();
+            return;
+        }
+        self.push_owned(true);
+        self.emit("ldr x0, [x0, #16]");
+        if is_ref(inner) {
+            self.call("bx_retain");
+        }
+        self.drop_base(true);
     }
 
     fn emit(&mut self, s: impl AsRef<str>) {
@@ -1191,7 +1249,22 @@ impl<'a> Gen<'a> {
             let site = self.call_site();
             self.body.push_str(&site);
         } else {
+            self.unit_ok = match f.ret {
+                Some(TypeExpr::Res(None, _)) => self.chk.unit_ok,
+                _ => None,
+            };
             self.block(&f.body, want);
+            if let Some(ok) = self.unit_ok {
+                // Finishing without a result of its own: success.
+                let gives_result = match f.body.last().map(|s| &s.kind) {
+                    Some(StmtKind::Expr(e)) => matches!(self.ty(e), Type::Enum(_) | Type::Never),
+                    Some(StmtKind::Return(_)) => true,
+                    _ => false,
+                };
+                if !gives_result {
+                    self.wrap_in(ok);
+                }
+            }
         }
 
         // Callee-saved registers used for slots are saved after the slots.
@@ -1652,6 +1725,8 @@ impl<'a> Gen<'a> {
             StmtKind::Return(value) => {
                 if let Some(v) = value {
                     self.expr(v, true);
+                } else if let Some(ok) = self.unit_ok {
+                    self.wrap_in(ok);
                 }
                 let l = self.ret_label.clone();
                 self.emit(format!("b {l}"));
@@ -2296,6 +2371,9 @@ impl<'a> Gen<'a> {
         if self.chk.wrap[e.id] {
             self.call("bx_box");
         }
+        if let Some(sid) = self.chk.okwrap[e.id] {
+            self.wrap_in(sid);
+        }
         if let Some(t) = &self.chk.json[e.id] {
             // Passed to a `Json` parameter: convert to JSON text.
             let t = t.clone();
@@ -2567,6 +2645,54 @@ impl<'a> Gen<'a> {
                 self.pop("x0");
                 self.sp_add(32);
             }
+            ExprKind::Try(x) => {
+                // The value of an `ok`, or the `err` returned as it is
+                // (every result type shares the `err` case).
+                let fail = self.label("tryerr");
+                let end = self.label("tryok");
+                self.expr(x, true);
+                self.if_err(&fail);
+                let inner = self.ok_type(x);
+                self.unwrap_ok(&inner);
+                let mut path = std::mem::take(&mut self.slow_paths);
+                let saved = std::mem::take(&mut self.body);
+                // The error path, placed out of line: release the owned
+                // temporaries pushed so far, then return the error.
+                self.place(&fail);
+                let offs = self.owned_temps();
+                if !offs.is_empty() {
+                    self.emit("str x0, [sp, #-16]!");
+                    for off in offs {
+                        self.emit(format!("sub x16, x29, #{}", -off));
+                        self.emit("ldr x0, [x16]");
+                        self.release_x0();
+                    }
+                    self.emit("ldr x0, [sp], #16");
+                }
+                let l = self.ret_label.clone();
+                self.emit(format!("b {l}"));
+                let out_of_line = std::mem::replace(&mut self.body, saved);
+                path.push(out_of_line);
+                path.extend(std::mem::take(&mut self.slow_paths));
+                self.slow_paths = path;
+                self.place(&end);
+            }
+            ExprKind::Coalesce(l, r)
+                if self.chk.types[l.id] != Type::Never && !matches!(self.ty(l), Type::Opt(_)) =>
+            {
+                // `load(id) ?? default`: the `ok` value, or the default.
+                let fail = self.label("cerr");
+                let end = self.label("coal");
+                self.expr(l, true);
+                self.if_err(&fail);
+                let inner = self.ok_type(l);
+                self.unwrap_ok(&inner);
+                self.emit(format!("b {end}"));
+                self.place(&fail);
+                self.release_x0();
+                self.expr(r, true);
+                self.place(&end);
+            }
             ExprKind::Coalesce(l, r) => {
                 let none = self.label("none");
                 let end = self.label("coal");
@@ -2780,6 +2906,7 @@ impl<'a> Gen<'a> {
                 | Callee::Panic
                 | Callee::ChanNew
                 | Callee::ListFilled
+                | Callee::MakeError
                 | Callee::Indirect => {
                     unreachable!()
                 }
@@ -3079,6 +3206,11 @@ impl<'a> Gen<'a> {
                 self.call("bx_panic");
             }
             Callee::Ctor(sid) => self.construct(sid, args),
+            Callee::MakeError => {
+                self.expr(&args[0].value, true);
+                self.wrap_in(self.chk.error_sid);
+                self.wrap_in(self.chk.err_sid);
+            }
             Callee::Func { sym, ext, .. } => {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.call_fn(&sym, ext, &all, &[]);
@@ -3587,7 +3719,11 @@ fn load_item(dst: &str, items: &str, idx: &str, byte: bool) -> String {
 fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
         TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Float" | "Bool"),
-        TypeExpr::List(..) | TypeExpr::Map(..) | TypeExpr::Chan(..) | TypeExpr::Opt(..) => true,
+        TypeExpr::List(..)
+        | TypeExpr::Map(..)
+        | TypeExpr::Chan(..)
+        | TypeExpr::Opt(..)
+        | TypeExpr::Res(..) => true,
         TypeExpr::Fn(..) => false,
     }
 }
@@ -3732,7 +3868,7 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         }),
         ExprKind::List(items) => items.iter().all(ok),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| ok(k) && ok(v)),
-        ExprKind::Unary(_, x) => ok(x),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) => ok(x),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => ok(l) && ok(r),
         ExprKind::Call { args, .. } => args.iter().all(|a| ok(&a.value)),
         ExprKind::Method {
@@ -3800,7 +3936,7 @@ fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
             read_lists(chk, k, out);
             read_lists(chk, v, out);
         }),
-        ExprKind::Unary(_, x) => read_lists(chk, x, out),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) => read_lists(chk, x, out),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
             read_lists(chk, l, out);
             read_lists(chk, r, out);
@@ -3965,7 +4101,7 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&
             f(k);
             f(v);
         }),
-        ExprKind::Unary(_, x) => f(x),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) => f(x),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
             f(l);
             f(r);

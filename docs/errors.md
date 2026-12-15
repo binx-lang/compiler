@@ -41,7 +41,7 @@ error: `Int` is a built-in type
   |
 1 | type Int {
   |      ^^^
-  = help: built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json) keep their names: pick another name for your type
+  = help: built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json, Error) keep their names: pick another name for your type
 ```
 
 ### type `User` is defined twice
@@ -1250,7 +1250,7 @@ error: `??` needs an optional on its left, but this is Int
   |
 2 |   print(1 ?? 2)
   |         ^
-  = help: `a ?? b` gives the value inside `a`, or `b` when `a` is none
+  = help: `a ?? b` gives the value inside `a`, or `b` when `a` is none (or an error)
 ```
 
 ### `panic` takes one message
@@ -2531,7 +2531,7 @@ error: unexpected character `!`
   |
 2 |   let x = !true
   |           ^
-  = help: use `not` for negation
+  = help: use `not` for negation: `if not done {`
 ```
 
 ### unexpected character `$`
@@ -3178,6 +3178,402 @@ error: this `{` is never closed
 1 | type User {
   |           ^
   = help: add a `}` to close the fields of `User`; if it looks closed, a `{` inside it is the one missing its `}`
+```
+
+## results
+
+### `?` passes the error on to the caller, but `main` doesn't return a result
+
+```binx
+fn f() -> Int! {
+  5
+}
+
+fn main() {
+  let x = f()?
+  print(x)
+}
+```
+
+```text
+error: `?` passes the error on to the caller, but `main` doesn't return a result
+ --> app.bx:6:11
+  |
+6 |   let x = f()?
+  |           ^^^^
+  = help: handle the error here: `match ... { ok(v) -> ...  err(e) -> panic(e.message) }`
+```
+
+### `?` passes the error on to the caller, but `g` doesn't return a result
+
+```binx
+fn f() -> Int! {
+  5
+}
+
+fn g() -> Int {
+  f()?
+}
+
+fn main() {
+  print(g())
+}
+```
+
+```text
+error: `?` passes the error on to the caller, but `g` doesn't return a result
+ --> app.bx:6:3
+  |
+6 |   f()?
+  |   ^^^^
+  = help: make it return one: `-> Int!`, or handle the error here with `match` or `??`
+```
+
+### `?` needs a result (`T!`) on its left, but this is Int?
+
+```binx
+fn main() {
+  let x: Int? = 5
+  print(x?)
+}
+```
+
+```text
+error: `?` needs a result (`T!`) on its left, but this is Int?
+ --> app.bx:3:9
+  |
+3 |   print(x?)
+  |         ^^
+  = help: this is an optional: give a default with `??`, or handle none with `match`
+```
+
+### this can fail, and its error is ignored
+
+```binx
+fn save() -> ! {
+  print("x")
+}
+
+fn main() {
+  save()
+}
+```
+
+```text
+error: this can fail, and its error is ignored
+ --> app.bx:6:3
+  |
+6 |   save()
+  |   ^^^^^^
+  = help: handle it with `match ... { ok -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+```
+
+### this gives Int!, a value or an error, and both are ignored
+
+```binx
+fn f() -> Int! {
+  5
+}
+
+fn g() -> ! {
+  f()
+  print("x")
+}
+
+fn main() {
+  match g() {
+    ok -> print(1)
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: this gives Int!, a value or an error, and both are ignored
+ --> app.bx:6:3
+  |
+6 |   f()
+  |   ^^^
+  = help: add `?` to pass the error on to the caller (`save(order)?`), or handle it: `match save(order) { ok -> ...  err(e) -> ... }`
+```
+
+### the value of `n` must be Int, but this is Int!, which can be an error
+
+```binx
+fn f() -> Int! {
+  5
+}
+
+fn main() {
+  let n: Int = f()
+  print(n)
+}
+```
+
+```text
+error: the value of `n` must be Int, but this is Int!, which can be an error
+ --> app.bx:6:16
+  |
+6 |   let n: Int = f()
+  |                ^^^
+  = help: give a default with `??` (`load(id) ?? guest`), or handle the error with `match ... { ok(v) -> ...  err(e) -> ... }`
+```
+
+### `error(...)` makes the error of a result, so it can't be stored on its own
+
+```binx
+fn main() {
+  let e = error("x")
+  print("x")
+}
+```
+
+```text
+error: `error(...)` makes the error of a result, so it can't be stored on its own
+ --> app.bx:2:11
+  |
+2 |   let e = error("x")
+  |           ^^^^^^^^^^
+  = help: return it from a function that returns a result: `return error("not found")` in `fn find(id: Int) -> User!`
+```
+
+### `error` takes one message
+
+```binx
+fn f() -> Int! {
+  error("a", "b")
+}
+
+fn main() {
+  print(f() ?? 0)
+}
+```
+
+```text
+error: `error` takes one message
+ --> app.bx:2:3
+  |
+2 |   error("a", "b")
+  |   ^^^^^
+  = help: return error("user {id} not found")
+```
+
+### the message of `error` must be String, but this is Int
+
+```binx
+fn f() -> Int! {
+  error(404)
+}
+
+fn main() {
+  print(f() ?? 0)
+}
+```
+
+```text
+error: the message of `error` must be String, but this is Int
+ --> app.bx:2:9
+  |
+2 |   error(404)
+  |         ^^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### this `match` does not handle every possible value
+
+```binx
+fn f() -> Int! {
+  5
+}
+
+fn main() {
+  match f() {
+    ok(v) -> print(v)
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:6:3
+  |
+6 |   match f() {
+  |   ^^^^^^^^^^^
+  = help: add the missing case(s): err(error), or `_ -> ...` for every other case
+```
+
+### `!` must come last in a type
+
+```binx
+fn f() -> Int!? {
+  5
+}
+```
+
+```text
+error: `!` must come last in a type
+ --> app.bx:1:15
+  |
+1 | fn f() -> Int!? {
+  |               ^
+  = help: `User?!` is a user, none, or an error; `User!?` isn't a type: write the `?` before the `!`
+```
+
+### unexpected character `!`
+
+```binx
+fn main() {
+  let a = true
+  if !a {
+    print(1)
+  }
+}
+```
+
+```text
+error: unexpected character `!`
+ --> app.bx:3:6
+  |
+3 |   if !a {
+  |      ^
+  = help: use `not` for negation: `if not done {`
+```
+
+### `f` returns `!` (nothing, or an error), but its body ends with Int
+
+```binx
+fn f() -> ! {
+  5
+}
+
+fn main() {
+  match f() {
+    ok -> print(1)
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: `f` returns `!` (nothing, or an error), but its body ends with Int
+ --> app.bx:2:3
+  |
+2 |   5
+  |   ^
+  = help: a `-> !` function gives no value: remove the last expression, or declare `-> T!` to return it
+```
+
+### `??` needs an optional on its left, but this is !
+
+```binx
+fn f() -> ! {
+  print(1)
+}
+
+fn main() {
+  let x = f() ?? 0
+  print(x)
+}
+```
+
+```text
+error: `??` needs an optional on its left, but this is !
+ --> app.bx:6:11
+  |
+6 |   let x = f() ?? 0
+  |           ^^^
+  = help: `a ?? b` gives the value inside `a`, or `b` when `a` is none (or an error)
+```
+
+### the return value must be Int!, but this is String
+
+```binx
+fn f() -> Int! {
+  return "five"
+}
+
+fn main() {
+  print(f() ?? 0)
+}
+```
+
+```text
+error: the return value must be Int!, but this is String
+ --> app.bx:2:10
+  |
+2 |   return "five"
+  |          ^^^^^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### `Error` is a built-in type
+
+```binx
+type Error {
+  code: Int
+}
+```
+
+```text
+error: `Error` is a built-in type
+ --> app.bx:1:6
+  |
+1 | type Error {
+  |      ^^^^^
+  = help: built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json, Error) keep their names: pick another name for your type
+```
+
+### the arms of this `match` have different types: Int! and String!
+
+```binx
+fn a() -> Int! {
+  1
+}
+
+fn b() -> String! {
+  "x"
+}
+
+fn pick(x: Bool) -> Int! {
+  match x {
+    true -> a()
+    false -> b()
+  }
+}
+
+fn main() {
+  print(pick(true) ?? 0)
+}
+```
+
+```text
+error: the arms of this `match` have different types: Int! and String!
+  --> app.bx:10:3
+   |
+10 |   match x {
+   |   ^^^^^^^^^
+   = help: every branch must give a value of the same type
+```
+
+### `error` is a built-in function and cannot be redefined
+
+```binx
+fn error(msg: String) -> String {
+  msg
+}
+
+fn main() {
+  print(error("x"))
+}
+```
+
+```text
+error: `error` is a built-in function and cannot be redefined
+ --> app.bx:1:4
+  |
+1 | fn error(msg: String) -> String {
+  |    ^^^^^
+  = help: pick another name, like `my_error`
 ```
 
 ## Variables, loops and returns

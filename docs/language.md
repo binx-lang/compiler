@@ -53,9 +53,9 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 | `spawn` | Runs a function call as a new lightweight process. |
 | `extern` | Declares a function implemented in C. Allowed only in the standard library. |
 
-Not keywords, but special names: `some` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `panic`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel` and `Json`.
+Not keywords, but special names: `some`, `ok` and `err` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel`, `Json` and `Error`.
 
-Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch`, and the symbols `$`, `;`, `!`, `&&` and `||`.
+Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch` (see [Errors](#errors-t--and-error)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
 ## Comments and lines
 
@@ -419,6 +419,57 @@ let age = "42".to_int() ?? 0      # ?? gives a default when the left side is non
 
 `find(users, "Ana").name` is a compile error: "this value might be none". `??` can be chained: `a ?? b ?? 0`.
 
+## Errors: `T!`, `?` and `error(...)`
+
+An optional says *that* something is missing; an error result also says *why*. `User!` is a `User` or an error, and `!` alone is nothing or an error (for work that returns no value, like saving). BinX has no exceptions: a function that can fail says so in its type, and the compiler makes every caller deal with it.
+
+```
+fn find(id: Int) -> User! {
+  if id < 0 {
+    return error("ids are never negative, got {id}")
+  }
+  match db_lookup(id) {
+    some(u) -> u                     # a User becomes User! automatically
+    none -> error("user {id} not found")
+  }
+}
+
+fn save(u: User) -> ! {              # nothing, or an error
+  if u.name == "" {
+    return error("a name is required")
+  }
+  write(u)?                          # stops here if write fails
+}                                    # reaching the end means success
+```
+
+There are three ways to use a result:
+
+| Write | Meaning |
+|---|---|
+| `find(23)?` | The user, or stop and return find's error from this function. The function must return a result itself (`-> T!` or `-> !`). |
+| `find(23) ?? guest` | The user, or `guest` if there was an error. |
+| `match find(23) { ok(u) -> ...  err(e) -> ... }` | Handle both. `e.message` is the error's text. For `!`, the success case is `ok` with nothing to bind. |
+
+```
+match find(23) {
+  ok(u) -> print("hello {u.name}")
+  err(e) -> print("could not load the user: {e.message}")
+}
+```
+
+**The rules the compiler enforces:**
+
+- **An error can't be ignored.** Calling `save(u)` on its own line is an error: "this can fail, and its error is ignored". Add `?`, or handle it with `match`.
+- **A result isn't its value.** `let u: User = find(23)` is an error: use `?`, `??` or `match` to get the user out.
+- **`?` only works where an error can go.** In `main` (which returns nothing), or in a function that doesn't return a result, `?` is an error, with a hint to use `match` or change the function's type.
+- **`error("message")` only makes sense as a result.** Return it, or make it the last expression of a function (or of an `if` or `match` arm) that returns a result.
+
+**Types.** `Error` is a built-in type with one field, `message: String`. `User?!` is a user, none, or an error (`User!?` isn't a type: the `!` comes last). Results are ordinary values: they can be stored, put in lists, sent between processes on a `Channel[Int!]`, and shown by `dump`.
+
+**When to use what.** Use an optional (`T?`) when "not there" is a normal answer that needs no explanation (`"42".to_int()`, a key missing from a Map). Use a result (`T!`) when the caller needs to know why (a file that can't be read, a validation that fails, a lookup with several ways to fail). Use `panic` for bugs and impossible states: it stops only the current process.
+
+**Cost.** A result is one small value on the heap, like an enum. `?` is a single comparison on success, and on failure it returns the same error object, without copying it. Every result type shares the same `err` case, which is what makes that possible.
+
 ## Control flow
 
 ```
@@ -482,7 +533,7 @@ From lowest to highest precedence:
 
 | Operators | Meaning | Works on |
 |---|---|---|
-| `??` | Value or default (right-associative) | `T?` and `T` |
+| `??` | Value or default (right-associative) | `T?` or `T!` on the left, `T` on the right |
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |
@@ -491,7 +542,7 @@ From lowest to highest precedence:
 | `*` `/` `%` | Multiply, divide, remainder | `Int`, `Float`, `Decimal` (`%` is `Int` only) |
 | | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `++` `--` | |
 | `-x` | Negate | `Int`, `Float`, `Decimal` |
-| `.` `[]` `()` | Field or method, index, call | |
+| `.` `[]` `()` `?` | Field or method, index, call; `?` passes on an error | `?`: `T!` |
 
 Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`, `Decimal` with `Decimal`.
 
@@ -611,6 +662,7 @@ A parameter of type `Json` accepts any encodable value and receives its JSON tex
 |---|---|
 | `print(a, b, ...)` | Prints the values (`Int`, `Float`, `Decimal`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
 | `channel()` | Makes a new channel; its type comes from the variable: `let ch: Channel[Int] = channel()`. |
+| `error("message")` | The error of a result: `return error("user {id} not found")` in a function returning `User!` or `!`. See [Errors](#errors-t--and-error). |
 | `panic("message")` | Stops the process with the message and the line it was called on: `panic: user 23 not found (at app.bx:12)`. It has no value, so it fits anywhere one is expected: `let user = find(23) ?? panic("user 23 not found")`. |
 | `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |
 | `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with the types `==` compares (`Int`, `Float`, `Decimal`, `Bool`, `String`). |

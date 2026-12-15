@@ -4,6 +4,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development, macOS and Linux on 64-bit ARM)
 
+### Language
+
+- **Error results:** `fn find(id: Int) -> User!` returns a user or an error, and `-> !` means nothing or an error. Write `return error("user {id} not found")` to fail, `find(id)?` to pass an error on to the caller, `find(id) ?? guest` for a default, and `match` with `ok(u)` / `err(e)` (`e.message`) to handle both. Calling something that can fail and ignoring the result is a compile error. Results work in both back ends and the playground, travel between processes, and cost one comparison on success. See [Errors](docs/language.md#errors-t--and-error).
+
 ### Website and tooling
 
 - **`binx build --system-libc` says which glibc the program needs** (for example "glibc 2.34 or newer: RHEL 9, Ubuntu 22.04, Debian 12 or later") and that it won't run on Alpine, so a server mismatch shows up before deploying. The [Deploying guide](docs/deploying.md) also explains what libc does and how to build for an older glibc.

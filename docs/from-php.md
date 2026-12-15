@@ -231,11 +231,14 @@ PHP throws exceptions; BinX makes failure part of the result's type, so it can't
 
 | PHP | BinX |
 |---|---|
-| A function that returns `null` or throws when something isn't found | It returns `User?`, and the caller must handle `none` |
+| A function that returns `null` when something isn't found | It returns `User?`, and the caller must handle `none` |
+| A function that throws `new Exception("user 23 not found")` | It returns `User!` and ends with `error("user 23 not found")`; the caller handles it with `match`, `??`, or passes it on with `?` |
+| `try { $u = find(23); } catch (Exception $e) { echo $e->getMessage(); }` | `match find(23) { ok(u) -> ...  err(e) -> print(e.message) }` |
+| Letting an exception bubble up to the caller | `find(23)?`, and the function's type says it can fail: `-> User!` |
 | `throw new Exception("user 23 not found");` for a bug or impossible state | `panic("user 23 not found")`: stops only the current process (one request), with the file and line |
 | `try { ... } catch (...) { ... }` at the top of a framework | Not needed: a crash in one process never takes down the others |
 
-Errors that carry a reason (a database error, a validation message) are coming as `T!` results; see the [roadmap](roadmap.md).
+Unlike an exception, a BinX error can't be forgotten: calling a function that returns `User!` or `!` without handling the result is a compile error. See [Errors](language.md#errors-t--and-error).
 
 ## Debugging
 
@@ -293,7 +296,7 @@ These are planned (see the [roadmap](roadmap.md)); until then, here's what to us
 |---|---|
 | Closures, `fn ($x) => $x * 2` | A named function, passed by name: `twice(inc, 5)` |
 | Classes, interfaces, inheritance | `type` plus functions called as methods |
-| `try`/`catch` with exception types | Optionals (`T?`) and `panic`; `T!` results are planned |
+| `try`/`catch` with exception types | `T!` results carry a message (`e.message`); custom error types with more fields are planned |
 | `&&`, `\|\|`, `!` | `and`, `or`, `not` |
 | `preg_match` | String methods (`contains`, `find`, `split`); regex is planned |
 | `file_get_contents`, `.env` files | Planned |

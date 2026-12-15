@@ -2,11 +2,26 @@
 
 What's done, what's being worked on, and what's planned. Struck-through items with ✅ are finished; the rest are planned, roughly in order within each group. Ideas that aren't on the roadmap yet live in [IDEAS.md](../IDEAS.md).
 
-## Next up
+## Next up: four phases
 
-In this order. Adoption matters more now than another few percent of speed.
+BinX's plan for the next stretch, in this order. Each phase is pushed when it's done, and everything in it has tests.
 
-45. ~~**Enums with data**~~ ✅ (see [the language guide](language.md#enums)): `enum Shape { ... }` with one case per line, like `Circle(radius: Float)`, and `match` over the cases, with the compiler checking that every case is handled. The safe, fast kind of polymorphism Rust uses. It's the base for error results (`T!`, with `ok`/`err`), for parsers and state machines, and for a self-hosted compiler.
+**Phase 1: the foundations everything else needs**
+
+53. ~~**Error results**~~ ✅ (see [the language guide](language.md#errors-t--and-error)): `User!` is a user or an error, `!` is nothing or an error, `?` passes an error on, `??` gives a default, and `match` handles `ok(v)` and `err(e)`. A result can't be ignored.
+54. **Files and streams**: item 21 below, with gzip and `.env` files.
+55. **x86-64 on Linux**: item 47 below, for most servers and HPC clusters.
+56. **Signals and graceful shutdown**: `os.signals()` delivers `SIGTERM`, `SIGINT` and `SIGHUP` as messages on a channel, so a program can finish its work before exiting (like Laravel's queue workers), and `http.serve` stops accepting connections and lets requests in progress finish on its own. Today a signal ends the program at once, as in C.
+
+**Phase 2: DNA and sequencing**: a `bio` package (FASTA/FASTQ readers, k-mers, reverse complement), and a published benchmark against Rust's bioinformatics libraries on a real FASTQ file.
+
+**Phase 3: COBOL replacement**: a `cobol` package (copybook record layouts, COMP-3 packed decimals, EBCDIC) and the 2 GB benchmark against GnuCOBOL (item 20).
+
+**Phase 4: what makes people stay**: the language server (item 46), HTTPS, a PostgreSQL driver and a package registry.
+
+### Also next
+
+45. ~~**Enums with data**~~ ✅ (see [the language guide](language.md#enums)): `enum Shape { ... }` with one case per line, like `Circle(radius: Float)`, and `match` over the cases, with the compiler checking that every case is handled. The safe, fast kind of polymorphism Rust uses. It's the base for [error results](language.md#errors-t--and-error), for parsers and state machines, and for a self-hosted compiler.
 46. **A language server**: errors as you type, go to definition, hover for types and autocompletion, in VS Code and any editor that speaks the Language Server Protocol. It reuses the compiler's own parser and type checker, so the editor and `binx check` always agree.
 47. **x86-64**: Intel and AMD processors, on Linux first (most servers), then macOS and Windows.
 48. **Closures, captured by value**: functions without a name, like PHP's `fn($u) => $u->name`. A closure takes a copy of the variables it uses when it's created, exactly like passing them to a function, and can't change the variables outside it (`count += 1` inside one is an error that suggests returning the new value). This is what keeps BinX free of reference cycles: a closure can't hold itself, since it doesn't exist yet when its copies are taken. PHP's `fn() =>` captures by value too.
@@ -55,6 +70,8 @@ In this order. Adoption matters more now than another few percent of speed.
 43. **A Redis-style server in the showcase**: an in-memory key-value server speaking Redis's protocol (RESP), with GET, SET, DEL, INCR and key expiry. One process owns the map and connection processes send it commands over channels, as Redis runs every command on one thread; a sharded version spreads keys over one store process per CPU core. Benchmarked with `redis-benchmark` against Redis and Dragonfly on Linux. Saving to disk waits for file support (item 21).
 44. **Cryptography**: a `crypto` module for hashing (SHA-256, BLAKE3), authenticated encryption (AES-GCM, ChaCha20-Poly1305), signatures and key exchange (Ed25519, X25519), password hashing (Argon2), and secure random numbers from the operating system. Production algorithms come from an audited library (such as libsodium or BoringSSL) behind a safe BinX API, never written from scratch: crypto code must also run in constant time and resist side channels, which takes years of expert review. BinX's part is what surrounds it: memory freed the moment it's unused, so secrets can be wiped at once (no garbage collector keeping copies); processes that share nothing, so one connection can't read another's keys; and crash isolation. Needs item 27 (bit operators, fixed-size and wrapping integers) and the ARM and x86 crypto instructions, which make AES and SHA several times faster.
 50. **`--glibc=2.28`**: build a `--system-libc` program for an older glibc from any build machine, so it runs on older servers without building on an old Linux (Zig's `cc` does this with glibc stubs).
+51. **Compression formats**, as importable packages: gzip first (with Files), then zstd, bzip2, xz and zip, for reading and writing.
+52. **Data-format packages**: `protobuf` (messages from `.proto` files) and `xml` (reading and writing), imported only by programs that use them, like `json` today.
 
 
 ## Production readiness

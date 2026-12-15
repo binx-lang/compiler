@@ -433,6 +433,11 @@ impl Parser {
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {
+        if self.at(&Tok::Bang) {
+            // `-> !`: returns nothing, but can fail.
+            let span = self.advance().span;
+            return Ok(TypeExpr::Res(None, span));
+        }
         if self.at(&Tok::Fn) {
             // A function type: `fn(Int, String) -> Bool`.
             let start = self.advance().span;
@@ -495,6 +500,15 @@ impl Parser {
             if self.at(&Tok::Question) {
                 return Err(Diag::new("a type can only be optional once", self.span())
                     .help("`Int?` can already be none: write the `?` once"));
+            }
+        }
+        if self.at(&Tok::Bang) {
+            let b = self.advance().span;
+            let span = t.span().to(b);
+            t = TypeExpr::Res(Some(Box::new(t)), span);
+            if self.at(&Tok::Question) || self.at(&Tok::Bang) {
+                return Err(Diag::new("`!` must come last in a type", self.span())
+                    .help("`User?!` is a user, none, or an error; `User!?` isn't a type: write the `?` before the `!`"));
             }
         }
         Ok(t)
@@ -922,6 +936,10 @@ impl Parser {
     }
 
     fn unary_expr(&mut self) -> R<Expr> {
+        if self.at(&Tok::Bang) {
+            return Err(Diag::new("unexpected character `!`", self.span())
+                .help("use `not` for negation: `if not done {`"));
+        }
         if self.at(&Tok::Minus) {
             let start = self.advance().span;
             // Fold `-literal` so the most negative Int can be written.
@@ -983,6 +1001,11 @@ impl Parser {
                         span,
                     );
                 }
+            } else if self.at(&Tok::Question) {
+                // `load(path)?`: the value, or return the error at once.
+                let q = self.advance().span;
+                let span = e.span.to(q);
+                e = self.node(ExprKind::Try(Box::new(e)), span);
             } else if self.at(&Tok::LBracket) {
                 self.advance();
                 let index = self.expr()?;

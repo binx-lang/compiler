@@ -22,9 +22,9 @@ In PHP, almost anything can be `null`, and you find out at run time with "Call t
 
 Exceptions are invisible: nothing in a function's signature tells you it can throw, so errors are easy to forget. In BinX:
 
-- **Expected failures are values.** Something that can fail (reading JSON, a network call) returns an optional, and the compiler makes you handle the missing case.
+- **Failures are values, in the function's type.** A function that can fail returns `User!` (a user, or an error saying why) or `!` (nothing, or an error). The compiler won't let a caller ignore it: they add `?` to pass the error on (one character instead of a `try` block), give a default with `??`, or handle it with `match`. See [Errors](language.md#errors-t--and-error).
 - **Bugs stop only their own process.** A `panic` (a bad index, an overflow, your own `panic(...)`) stops the process it happens in; the rest of the program keeps running, as in Erlang. One bad web request can't take the server down.
-- **Planned:** error results that say *why* something failed, written `User!`, with `?` to pass an error on to the caller in one character. They're built on [enums](language.md#enums), which exist now. See the [roadmap](roadmap.md).
+- **Simple "not there" answers are optionals** (`T?`), like a missing Map key, when no reason is needed.
 
 ### Why are unused variables and imports errors, not warnings?
 
