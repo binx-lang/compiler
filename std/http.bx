@@ -179,15 +179,25 @@ fn serve(port: Int, handler: fn(Request) -> Response) {
 }
 
 # One connection: reads requests and answers them until either side closes.
+# Requests that arrived together (pipelining: a client may send many before
+# reading any answer) get their answers in one write; whatever is waiting
+# is always sent before the server stops to read more.
 fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   var buf = ""
+  var out = ""
   while true {
     let head_end = bx_http_head_end(buf)
     if head_end < 0 {
       # Need more of the request head.
       if buf.len() > 65536 {
-        conn.write(error_response(431))
+        conn.write(out + error_response(431))
         break
+      }
+      if out.len() > 0 {
+        if not conn.write(out) {
+          break
+        }
+        out = ""
       }
       match conn.read() {
         none -> break
@@ -198,7 +208,7 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
 
     match bx_http_parse_head(buf, head_end) {
       none -> {
-        conn.write(error_response(400))
+        conn.write(out + error_response(400))
         break
       }
       some(parts) -> {
@@ -206,13 +216,19 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
         # in one pass: length * 2 + (1 to keep the connection open).
         let meta = bx_http_meta(buf, head_end, parts[3])
         if meta < 0 {
-          conn.write(error_response(400))
+          conn.write(out + error_response(400))
           break
         }
         let length = meta / 2
         if length > 16_777_216 {
-          conn.write(error_response(413))
+          conn.write(out + error_response(413))
           break
+        }
+        if out.len() > 0 and buf.len() < head_end + length {
+          if not conn.write(out) {
+            break
+          }
+          out = ""
         }
         var closed = false
         while buf.len() < head_end + length {
@@ -225,17 +241,24 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
           }
         }
         if closed {
+          conn.write(out)
           break
         }
         let req = Request(parts[0], parts[1], parts[2], parts[3], buf, bx_http_bytes(buf, head_end, head_end + length))
         let keep_alive = meta % 2 == 1
         buf = bx_http_bytes(buf, head_end + length, buf.len())
 
-        if not conn.write(encode_response(handler(req), keep_alive)) {
+        out = out + encode_response(handler(req), keep_alive)
+        if not keep_alive {
+          conn.write(out)
           break
         }
-        if not keep_alive {
-          break
+        # Another whole request already here: answer it too before writing.
+        if bx_http_head_end(buf) < 0 or out.len() > 65536 {
+          if not conn.write(out) {
+            break
+          }
+          out = ""
         }
       }
     }
