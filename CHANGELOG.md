@@ -10,6 +10,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **Files, `.env` and arguments:** the new `fs` module reads and writes files whole or a line or chunk at a time (any size), reads gzip transparently, including the multi-part bgzip files of sequencing data, with the checksum verified, and lists, creates and removes folders. Every failure is a result whose message says what happened: `could not open "data.csv": no such file or folder`. `env.get` and `env.load()` read environment variables and `.env` files (the real environment wins over the file), and `os.args()` and `os.exit(code)` cover the command line. See [the standard library](docs/stdlib.md#fs-files-and-folders).
 
+- **Signals and graceful shutdown:** `http.serve` now shuts down like Go's servers on `SIGTERM` or Ctrl+C: it stops accepting, lets requests in progress finish (30 seconds at most) and returns. `http.serve_with(port, route, http.Immediate)` stops at once instead, and `http.Graceful(5)` picks another limit. `os.signals()` gives any program the stop signals as channel messages. A second Ctrl+C always stops at once. See [graceful shutdown](docs/stdlib.md#stopping-graceful-shutdown).
+- **Fixed:** an HTTP handler that called `time.sleep` could leave its keep-alive connection stuck after answering.
+
 ### Website and tooling
 
 - **`binx build --system-libc` says which glibc the program needs** (for example "glibc 2.34 or newer: RHEL 9, Ubuntu 22.04, Debian 12 or later") and that it won't run on Alpine, so a server mismatch shows up before deploying. The [Deploying guide](docs/deploying.md) also explains what libc does and how to build for an older glibc.

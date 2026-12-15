@@ -551,3 +551,115 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), want);
     assert!(d.join("app.bx").exists());
 }
+
+/// Builds `src` as `name` in `d` and starts it, with its output in a pipe.
+fn start(d: &Path, name: &str, src: &str) -> std::process::Child {
+    fs::write(d.join(format!("{name}.bx")), src).unwrap();
+    let o = binx(d, &["build", &format!("{name}.bx"), "-o", name]);
+    assert!(o.status.success(), "{}", err(&o));
+    Command::new(d.join(name))
+        .current_dir(d)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn signal(child: &std::process::Child, sig: &str) {
+    let ok = Command::new("kill")
+        .args([&format!("-{sig}"), &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(ok.success());
+}
+
+/// Connects to `port`, retrying while the server starts.
+fn connect(port: u16) -> std::net::TcpStream {
+    for _ in 0..200 {
+        if let Ok(s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            return s;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the server on port {port} didn't start");
+}
+
+fn finish(child: std::process::Child) -> (Option<i32>, String, String) {
+    let o = child.wait_with_output().unwrap();
+    (
+        o.status.code(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+/// `http.serve` shuts down gracefully on SIGTERM (the request in progress
+/// is answered, new connections are refused, `serve` returns), `Immediate`
+/// stops at once, `os.signals()` delivers signals as messages, and a second
+/// Ctrl+C always stops the program.
+#[test]
+fn signals_and_graceful_shutdown() {
+    use std::io::{Read, Write};
+    let d = temp("signals");
+    let slow = "import http\nimport time\n\nfn route(req: http.Request) -> http.Response {\n  time.sleep(800)\n  http.text(\"done {req.path}\")\n}\n\n";
+
+    // Graceful (the default).
+    let port = 18000 + (std::process::id() % 1000) as u16 * 2;
+    let srv = start(
+        &d,
+        "graceful",
+        &format!("{slow}fn main() {{\n  http.serve({port}, route)\n  print(\"server stopped cleanly\")\n}}\n"),
+    );
+    let mut c = connect(port);
+    c.write_all(b"GET /montreal HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    signal(&srv, "TERM");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "a new connection was accepted while shutting down"
+    );
+    let mut answer = String::new();
+    c.read_to_string(&mut answer).unwrap();
+    assert!(answer.ends_with("done /montreal"), "{answer}");
+    assert!(answer.contains("Connection: close"), "{answer}");
+    let (code, out, errs) = finish(srv);
+    assert_eq!(code, Some(0), "{errs}");
+    assert_eq!(out, "server stopped cleanly\n");
+
+    // Immediate.
+    let port = port + 1;
+    let srv = start(
+        &d,
+        "immediate",
+        &format!("{slow}fn main() {{\n  http.serve_with({port}, route, http.Immediate)\n  print(\"not reached\")\n}}\n"),
+    );
+    let mut c = connect(port);
+    c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    signal(&srv, "TERM");
+    let (code, out, _) = finish(srv);
+    assert_eq!(code, Some(143));
+    assert_eq!(out, "");
+    let mut answer = String::new();
+    let _ = c.read_to_string(&mut answer);
+    assert!(!answer.contains("done"), "{answer}");
+
+    // os.signals(), then a second Ctrl+C during a slow cleanup.
+    let p = start(
+        &d,
+        "listen",
+        "import os\nimport time\n\nfn main() {\n  let stop = os.signals()\n  print(\"ready\")\n  match stop.receive() {\n    some(sig) -> print(\"got {sig}\")\n    none -> {}\n  }\n  match stop.receive() {\n    some(sig) -> print(\"got {sig}, cleaning up\")\n    none -> {}\n  }\n  time.sleep(10000)\n  print(\"not reached\")\n}\n",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    signal(&p, "HUP");
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    signal(&p, "INT");
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    signal(&p, "INT");
+    let (code, out, errs) = finish(p);
+    assert_eq!(code, Some(130), "{out}{errs}");
+    assert_eq!(out, "ready\ngot HUP\ngot INT, cleaning up\n");
+    assert!(errs.contains("second stop signal: stopping now"), "{errs}");
+}

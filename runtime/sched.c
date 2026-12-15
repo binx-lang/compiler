@@ -414,6 +414,7 @@ typedef struct {
     _Atomic int reg; // directions registered with gkq: bit 0 read, bit 1 write
     int drained; // the last read emptied it (only its owner reads this)
     BxProc *owner; // the process that last read or wrote it (closed if that one crashes)
+    _Atomic int stopped; // a listener told to stop accepting (bx_fd_stop)
 } FdSlot;
 
 static FdSlot *fds;
@@ -435,6 +436,7 @@ int64_t bx_fd_register(int64_t fd) {
     atomic_store(&s->ready[0], 0);
     atomic_store(&s->ready[1], 0);
     atomic_store(&s->reg, 0);
+    atomic_store(&s->stopped, 0);
     s->drained = 0;
     s->owner = bx_tls_worker ? bx_tls_worker->current : NULL;
     int64_t hi = atomic_load(&fd_hi);
@@ -511,6 +513,18 @@ static int socket_ready(int64_t fd, int dir) {
     add_io(-1);
     bx_wake(q);
     return 1;
+}
+
+// Tells a listening socket to stop: accept() now gives -1, and a process
+// waiting in it wakes up to see that.
+void bx_fd_stop(int64_t fd) {
+    if (fd < 0 || fd >= nfds) return;
+    atomic_store(&fds[fd].stopped, 1);
+    socket_ready(fd, 0);
+}
+
+int64_t bx_fd_stopped(int64_t fd) {
+    return fd >= 0 && fd < nfds && atomic_load(&fds[fd].stopped);
 }
 
 // Collects ready I/O and timer events from the shared kqueue and wakes
@@ -946,10 +960,12 @@ void bx_io_register(int fd, int dir) {
     q_once(gkq, fd, dir, p);
 }
 
+// The caller (time.sleep) always parks right after. It doesn't set io_wait:
+// nothing reads that flag after a sleep, and a stale flag would make the
+// next socket write park forever after sending.
 void bx_timer_register(int64_t ms) {
     BxProc *p = bx_current();
     add_io(1);
-    p->io_wait = 1;
     q_timer(gkq, ms, p);
 }
 

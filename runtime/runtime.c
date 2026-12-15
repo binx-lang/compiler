@@ -628,8 +628,11 @@ int64_t bx_net_listen(int64_t port) {
 }
 
 // A connected socket, -1 on error, or -2 if the caller must park and retry.
+int64_t bx_fd_stopped(int64_t fd);
+
 int64_t bx_net_accept(int64_t fd) {
     for (;;) {
+        if (bx_fd_stopped(fd)) return -1;
 #if defined(__linux__)
         int c = accept4((int)fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC); // one call instead of three
 #else

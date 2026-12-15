@@ -136,9 +136,30 @@ fn main() {
 
 | Function | Meaning |
 |---|---|
-| `http.serve(port: Int, handler: fn(http.Request) -> http.Response)` | Listens on `port` (all interfaces) and calls `handler` for every request. Runs forever. If the port can't be opened, it prints `http: cannot listen on port N` and returns. |
+| `http.serve(port: Int, handler: fn(http.Request) -> http.Response)` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). If the port can't be opened, it prints `http: cannot listen on port N` and returns. |
+| `http.serve_with(port, handler, shutdown)` | The same, choosing what a stop request does: `http.Graceful(seconds)` or `http.Immediate`. |
 
 Each connection runs in its own lightweight process, so a slow client never holds up the others. Connections are kept alive between requests (HTTP/1.1 keep-alive), and pipelined requests are answered in order.
+
+### Stopping: graceful shutdown
+
+When the server gets `SIGTERM` (from `kill`, Docker, Kubernetes or a system shutdown) or Ctrl+C, it shuts down the way Go's servers do:
+
+1. It stops accepting connections at once, so a load balancer sends new clients elsewhere.
+2. Requests already in progress run to the end, and their answers say `Connection: close`. Idle keep-alive connections are simply closed.
+3. When none are left, or after 30 seconds at most, `serve` returns, so code after it runs (close files, flush logs), and the program exits with status 0.
+
+```
+fn main() {
+  http.serve(8080, route)                              # graceful, 30 seconds at most
+  print("bye")                                         # runs after the shutdown
+}
+
+http.serve_with(8080, route, http.Graceful(5))         # wait 5 seconds at most
+http.serve_with(8080, route, http.Immediate)           # stop everything at once (exit status 143, or 130 for Ctrl+C)
+```
+
+A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second stop signal: stopping now`), so a shutdown that hangs never traps you. `SIGHUP` keeps its usual effect on a server. Docker and Kubernetes send `SIGTERM` and wait (10 and 30 seconds by default) before forcing a stop: keep your limit below theirs.
 
 ### `http.Request`
 
@@ -313,6 +334,25 @@ fn main() {
 |---|---|
 | `os.args() -> List[String]` | The arguments the program was started with, without its own name |
 | `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
+| `os.signals() -> Channel[String]` | From now on, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGHUP` no longer stop the program: each arrives as a message, `"TERM"`, `"INT"` or `"HUP"`. |
+
+**Signals.** By default a `SIGTERM` or Ctrl+C ends a BinX program at once, as in C, Rust and Go. To finish your work first, like Laravel's queue workers do, listen for them:
+
+```
+import os
+
+fn main() {
+  let stop = os.signals()
+  spawn worker()                       # does the real work
+  match stop.receive() {
+    some(sig) -> print("got {sig}: finishing the current job")
+    none -> {}
+  }
+  finish_current_job()
+}
+```
+
+A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal.
 
 With `binx run`, everything after the file name goes to the program: `binx run report.bx input.csv --verbose`.
 

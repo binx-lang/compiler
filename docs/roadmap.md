@@ -11,7 +11,7 @@ BinX's plan for the next stretch, in this order. Each phase is pushed when it's 
 53. ~~**Error results**~~ ✅ (see [the language guide](language.md#errors-t--and-error)): `User!` is a user or an error, `!` is nothing or an error, `?` passes an error on, `??` gives a default, and `match` handles `ok(v)` and `err(e)`. A result can't be ignored.
 54. ~~**Files and streams**~~ ✅ (see [the standard library](stdlib.md#fs-files-and-folders)): `fs` reads and writes files of any size, whole or a line or chunk at a time, reads gzip transparently (including bgzip), and lists, creates and removes folders. `env` reads environment variables and `.env` files, and `os` gives the program's arguments and exit status.
 55. **x86-64 on Linux**: item 47 below, for most servers and HPC clusters.
-56. **Signals and graceful shutdown**: `os.signals()` delivers `SIGTERM`, `SIGINT` and `SIGHUP` as messages on a channel, so a program can finish its work before exiting (like Laravel's queue workers). Today a signal ends the program at once, as in C.
+56. ~~**Signals and graceful shutdown**~~ ✅ (see [the standard library](stdlib.md#stopping-graceful-shutdown)): `os.signals()` delivers `SIGTERM`, `SIGINT` and `SIGHUP` as messages on a channel, so a program can finish its work before exiting (like Laravel's queue workers). Today a signal ends the program at once, as in C.
     - **Servers shut down gracefully by default, like Go:** on `SIGTERM` or Ctrl+C, `http.serve` stops accepting new connections, lets the requests in progress finish (up to a time limit, 30 seconds by default), then exits.
     - **Your choice:** an option on `http.serve` picks the behavior: graceful with a different time limit, or `immediate` to stop everything at once. A second Ctrl+C always stops at once, so a stuck shutdown never traps you.
     - Programs that don't use servers or `os.signals()` keep today's behavior: a signal stops them at once.
@@ -75,6 +75,10 @@ BinX's plan for the next stretch, in this order. Each phase is pushed when it's 
 50. **`--glibc=2.28`**: build a `--system-libc` program for an older glibc from any build machine, so it runs on older servers without building on an old Linux (Zig's `cc` does this with glibc stubs).
 51. **Compression formats**, as importable packages: gzip first (with Files), then zstd, bzip2, xz and zip, for reading and writing.
 52. **Data-format packages**: `protobuf` (messages from `.proto` files) and `xml` (reading and writing), imported only by programs that use them, like `json` today.
+57. **Native code in packages (C and assembly)**: a package can ship `.c` and `.s` files next to its `.bx` files and declare their functions with `extern fn`, exactly as the standard library does today (BinX's HTTP parser, JSON, gzip and scheduler are C and assembly underneath, which is a large part of why they're fast). `binx build` compiles them with the system's C compiler and links them into the same single executable.
+    - **Safety stays visible:** native code is outside BinX's checks, so `binx add` says when a package contains it, `binx.toml` must allow it per package (`native = ["fastparse"]`), and `binx check --native` lists every native function a program can reach.
+    - **A narrow, safe boundary:** only plain values cross it (`Int`, `Float`, `Bool`, read-only `String`, and `Bytes` once it exists), through the same calling convention the runtime uses, with no BinX objects to corrupt.
+    - **When it pays off:** hand-written assembly rarely beats C compiled by LLVM (in our benchmarks LLVM beat it on fib and primes). It wins for SIMD kernels, special instructions (CRC, AES, popcount), or reusing a proven C library such as zstd or SQLite.
 
 
 ## Production readiness

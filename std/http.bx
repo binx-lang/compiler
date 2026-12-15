@@ -19,8 +19,15 @@
 #
 # Every connection runs in its own lightweight process, so a slow client
 # never holds up the others. Connections are kept alive between requests.
+#
+# On SIGTERM or Ctrl+C the server shuts down gracefully, like Go's: it stops
+# accepting connections, lets the requests in progress finish (30 seconds
+# at most), and `serve` returns. `serve_with` picks another limit, or
+# `http.Immediate` to stop at once. A second Ctrl+C always stops at once.
 
 import net
+import os
+import time
 
 extern fn bx_http_head_end(data: String) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
@@ -29,6 +36,19 @@ extern fn bx_http_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
 extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
+extern fn bx_http_busy(delta: Int)
+extern fn bx_http_busy_count() -> Int
+extern fn bx_http_draining() -> Bool
+extern fn bx_http_drain(listener: Int)
+
+# What `serve_with` does on SIGTERM or Ctrl+C.
+enum Shutdown {
+  # Stop accepting, let requests in progress finish for up to `seconds`,
+  # then return from `serve_with`.
+  Graceful(seconds: Int)
+  # Stop the whole program at once (exit status 128 + the signal number).
+  Immediate
+}
 
 type Header {
   name: String
@@ -163,18 +183,52 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
 
 # ---------------------------------------------------------------- server
 
-# Serves HTTP on `port`, calling `handler` for every request. Runs forever.
+# Serves HTTP on `port`, calling `handler` for every request, until a
+# SIGTERM or Ctrl+C: then it shuts down gracefully (30 seconds at most).
 fn serve(port: Int, handler: fn(Request) -> Response) {
+  serve_with(port, handler, Graceful(30))
+}
+
+# `serve`, with your choice of shutdown: `http.Graceful(seconds)` or
+# `http.Immediate`.
+fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) {
   match net.listen(port) {
     none -> print("http: cannot listen on port {port}")
     some(server) -> {
+      # Listen for TERM (2) and INT (4); HUP keeps its usual meaning.
+      spawn watch_stop(os.listen_signals(6), server.fd, shutdown)
       while true {
         match server.accept() {
           some(conn) -> spawn serve_conn(conn, handler)
-          none -> continue
+          none -> {
+            if bx_http_draining() {
+              break
+            }
+          }
         }
       }
+      server.close_listener()
+      let seconds = match shutdown {
+        Graceful(s) -> s
+        Immediate -> 0
+      }
+      let deadline = time.now_ms() + seconds * 1000
+      while bx_http_busy_count() > 0 and time.now_ms() < deadline {
+        time.sleep(10)
+      }
     }
+  }
+}
+
+fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
+  match stops.receive() {
+    some(sig) -> {
+      match shutdown {
+        Immediate -> os.exit(if sig == "INT" { 130 } else { 143 })
+        Graceful(_) -> bx_http_drain(listener)
+      }
+    }
+    none -> {}
   }
 }
 
@@ -185,6 +239,8 @@ fn serve(port: Int, handler: fn(Request) -> Response) {
 fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   var buf = ""
   var out = ""
+  # Working on a request (counted, so a graceful shutdown waits for it).
+  var busy = false
   while true {
     let head_end = bx_http_head_end(buf)
     if head_end < 0 {
@@ -199,11 +255,20 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
         }
         out = ""
       }
+      if busy {
+        # Everything answered: idle until the next request.
+        busy = false
+        bx_http_busy(-1)
+      }
       match conn.read() {
         none -> break
         some(chunk) -> buf = buf + chunk
       }
       continue
+    }
+    if not busy {
+      busy = true
+      bx_http_busy(1)
     }
 
     match bx_http_parse_head(buf, head_end) {
@@ -245,10 +310,13 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
           break
         }
         let req = Request(parts[0], parts[1], parts[2], parts[3], buf, bx_http_bytes(buf, head_end, head_end + length))
-        let keep_alive = meta % 2 == 1
         buf = bx_http_bytes(buf, head_end + length, buf.len())
 
-        out = out + encode_response(handler(req), keep_alive)
+        let res = handler(req)
+        # Decided after the handler: if a shutdown began meanwhile, this
+        # answer closes the connection.
+        let keep_alive = meta % 2 == 1 and not bx_http_draining()
+        out = out + encode_response(res, keep_alive)
         if not keep_alive {
           conn.write(out)
           break
@@ -262,6 +330,9 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
         }
       }
     }
+  }
+  if busy {
+    bx_http_busy(-1)
   }
   conn.close()
 }
