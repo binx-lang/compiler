@@ -350,6 +350,32 @@ void *bx_list_new(int64_t kind, int64_t n) {
     return l;
 }
 
+// `List.filled(n, v)`: `n` copies of `v` in one allocation, filled in one
+// go (memset for Bools). Takes the caller's reference to `v`; a list of
+// references holds one per item.
+void *bx_list_filled(int64_t n, int64_t v, int64_t kind) {
+    if (n < 0) {
+        if (kind == LIST_REFS) bx_release((void *)v);
+        char msg[160];
+        snprintf(msg, sizeof msg, "List.filled needs 0 or more items, but the count is %lld", (long long)n);
+        bx_panic_msg(msg);
+    }
+    BxList *l = bx_list_new(kind, n);
+    if (kind == LIST_BYTES) {
+        memset(l->items, (int)(v & 1), (size_t)n);
+    } else if (kind == LIST_REFS) {
+        BxHdr *h = (BxHdr *)v;
+        if (n == 0) bx_release((void *)v);
+        else if (h && !((uintptr_t)v & 1) && h->rc > 0) h->rc += n - 1; // owned by this process
+        else
+            for (int64_t i = 1; i < n; i++) bx_retain((void *)v);
+        for (int64_t i = 0; i < n; i++) l->items[i] = (void *)v;
+    } else {
+        for (int64_t i = 0; i < n; i++) l->items[i] = (void *)v;
+    }
+    return l;
+}
+
 // Makes room for `extra` more items in one allocation, before a loop that
 // will push them one by one: one block of the right size instead of a
 // buffer that doubles (and moves) as it grows, which also lands better in

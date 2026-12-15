@@ -34,6 +34,7 @@
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
 
 #define INITIAL_STACK 256
 #define RED_ZONE 128 // below every frame: room for the registers a parking process saves
@@ -757,6 +758,13 @@ void *bx_cref_list(int64_t kind, int64_t n) {
     return l;
 }
 
+// `List.filled(n, v)` in a compute function: registered like a literal.
+void *bx_cref_filled(int64_t n, int64_t v, int64_t kind) {
+    void *l = bx_list_filled(n, v, kind);
+    bx_cref_keep(l);
+    return l;
+}
+
 void bx_cref_drop(int64_t mark, void *keep) {
     BxCRefs *c = bx_current()->crefs;
     if (!c) return;
@@ -782,11 +790,68 @@ _Noreturn void bx_compute_panic(const char *msg, const char *where) {
 
 // ---------------------------------------------------------------- processes
 
+// `--bare-metal`: every process gets one fixed stack, like a C thread, so
+// compiled code doesn't check it. Pages are only used as they're touched,
+// and a guard page below it turns running out into a crash, never into
+// silently overwriting other memory.
+extern const int64_t bx_opt_bare_metal;
+#define BARE_STACK ((size_t)8 << 20)
+#define GUARD ((size_t)16 << 10)
+
+static void stack_new(BxProc *p) {
+    if (bx_opt_bare_metal) {
+        char *base = mmap(NULL, GUARD + BARE_STACK, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (base == MAP_FAILED) bx_fatal("out of memory for a process stack");
+        mprotect(base, GUARD, PROT_NONE);
+        p->stack_lo = base + GUARD;
+        p->stack_hi = p->stack_lo + BARE_STACK;
+        return;
+    }
+    p->stack_lo = bx_alloc(INITIAL_STACK);
+    p->stack_hi = p->stack_lo + INITIAL_STACK;
+}
+
+// A crash in a `--bare-metal` build (no checks are left to catch it first):
+// say what probably happened instead of dying silently. Runs on a small
+// stack of its own, since the process stack may be the thing that ran out.
+static void bare_crash(int sig) {
+    (void)sig;
+    static const char msg[] =
+        "crash: the program touched memory it doesn't own (built with --bare-metal)\n"
+        "  likely: a process ran out of its fixed 8 MB stack (very deep recursion),\n"
+        "  or a list index outside the list (--bare-metal doesn't check indexes)\n"
+        "  help: run it without --bare-metal to get the exact line\n";
+    ssize_t n = write(2, msg, sizeof msg - 1);
+    (void)n;
+    _exit(1);
+}
+
+static void bare_signal_stack(void) {
+    if (!bx_opt_bare_metal) return;
+    stack_t ss = {.ss_sp = malloc(64 << 10), .ss_size = 64 << 10, .ss_flags = 0};
+    if (ss.ss_sp) sigaltstack(&ss, NULL);
+}
+
+static void bare_signals(void) {
+    if (!bx_opt_bare_metal) return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = bare_crash;
+    sa.sa_flags = SA_ONSTACK;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+
+static void stack_free(BxProc *p) {
+    if (bx_opt_bare_metal) munmap(p->stack_lo - GUARD, GUARD + BARE_STACK);
+    else bx_free(p->stack_lo);
+}
+
 static BxProc *new_proc(void *fn) {
     BxProc *p = calloc(1, sizeof(BxProc));
     if (!p) bx_fatal("out of memory");
-    p->stack_lo = bx_alloc(INITIAL_STACK);
-    p->stack_hi = p->stack_lo + INITIAL_STACK;
+    stack_new(p);
     // Top of the new stack: 64 bytes of arguments, and below them the
     // x19..x26 that resuming pops: x19 = the arguments, x20 = the function.
     uint64_t *args = (uint64_t *)(p->stack_hi - 64);
@@ -826,6 +891,7 @@ void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_
 static void *worker_loop(void *arg) {
     BxWorker *w = arg;
     bx_tls_worker = w;
+    bare_signal_stack();
     for (;;) {
         // A busy worker still collects I/O and timer events now and then, so
         // a full run queue can't starve the processes waiting on them.
@@ -847,7 +913,7 @@ static void *worker_loop(void *arg) {
         case ACT_CRASH: // bx_crash already released what it held
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
-            bx_free(p->stack_lo);
+            stack_free(p);
             free(p);
             add_active(-1);
             break;
@@ -858,7 +924,7 @@ static void *worker_loop(void *arg) {
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
             cref_free(p);
-            bx_free(p->stack_lo);
+            stack_free(p);
             free(p);
             add_active(-1);
             break;
@@ -1156,6 +1222,7 @@ int main(void) {
     // of a long-running server.
     setvbuf(stdout, NULL, _IOLBF, 1 << 16);
     bx_cov_init();
+    bare_signals();
 
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     const char *env = getenv("BINX_WORKERS");

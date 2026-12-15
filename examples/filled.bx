@@ -1,0 +1,38 @@
+# List.filled(count, value): a list of many copies of one value, made in one
+# step instead of growing it with push. Here: a sieve of Eratosthenes, and a
+# small seating plan for a Montreal metro car.
+
+fn primes_below(limit: Int) -> Int {
+  var marks = List.filled(limit, true)
+  var count = 0
+  for i in 2..limit {
+    if marks[i] {
+      count += 1
+      var j = i * i
+      while j < limit {
+        marks[j] = false
+        j += i
+      }
+    }
+  }
+  count
+}
+
+fn main() {
+  print("primes below 1,000,000: {primes_below(1_000_000)}")
+
+  var seats = List.filled(8, "free")
+  seats[2] = "Ana"
+  seats[5] = "Bruno"
+  var taken = 0
+  for s in seats {
+    if s != "free" {
+      taken += 1
+    }
+  }
+  print("seats taken: {taken} of {seats.len()}")
+
+  let zeros = List.filled(4, 0.0)
+  let none_at_all = List.filled(0, 42)
+  print("{zeros.len()} zeros, {none_at_all.len()} items in an empty list")
+}

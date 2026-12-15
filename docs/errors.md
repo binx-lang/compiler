@@ -2253,6 +2253,81 @@ error: `replace` takes 2 argument(s), but 1 were given
   = help: call it as `.replace(String, String)`
 ```
 
+### `List` has no function `fill`
+
+```binx
+fn main() {
+  let xs = List.fill(3, 0)
+  print(xs.len())
+}
+```
+
+```text
+error: `List` has no function `fill`
+ --> app.bx:2:17
+  |
+2 |   let xs = List.fill(3, 0)
+  |                 ^^^^
+  = help: `List.filled(count, value)` makes a list of `count` copies of `value`; other list functions are methods, like `items.len()`
+```
+
+### `List.filled` takes 2 arguments, but 1 were given
+
+```binx
+fn main() {
+  let xs = List.filled(3)
+  print(xs.len())
+}
+```
+
+```text
+error: `List.filled` takes 2 arguments, but 1 were given
+ --> app.bx:2:12
+  |
+2 |   let xs = List.filled(3)
+  |            ^^^^^^^^^^^^^^
+  = help: give the number of items and the value of each: `List.filled(10, 0)`
+```
+
+### cannot tell the item type from none
+
+```binx
+fn main() {
+  let xs = List.filled(3, none)
+  print(xs.len())
+}
+```
+
+```text
+error: cannot tell the item type from none
+ --> app.bx:2:27
+  |
+2 |   let xs = List.filled(3, none)
+  |                           ^^^^
+  = help: fill it with a value of a known type, or a variable declared with one: `let empty: List[Int] = []`
+```
+
+### this produces no value to fill the list with
+
+```binx
+fn nothing() {
+}
+
+fn main() {
+  let xs = List.filled(3, nothing())
+  print(xs.len())
+}
+```
+
+```text
+error: this produces no value to fill the list with
+ --> app.bx:5:27
+  |
+5 |   let xs = List.filled(3, nothing())
+  |                           ^^^^^^^^^
+  = help: give the value every item starts with, like `List.filled(10, 0)`
+```
+
 ## Characters, numbers and strings
 
 ### invalid number

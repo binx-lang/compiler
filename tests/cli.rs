@@ -242,3 +242,46 @@ dd at app.bx:21
     assert!(!d.join("app").exists(), "a refused build writes no program");
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `--bare-metal` (experimental): same results as a normal build, the
+/// note on stderr, and a clear message when a process runs out of its
+/// fixed stack (built without LLVM, which would turn the recursion into a loop).
+#[test]
+fn bare_metal() {
+    let d = temp("bare");
+    fs::write(
+        d.join("app.bx"),
+        "fn fib(n: Int) -> Int {\n  if n < 2 {\n    return n\n  }\n  fib(n - 1) + fib(n - 2)\n}\n\nfn main() {\n  let marks = List.filled(10, true)\n  print(fib(25), marks.len())\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["run", "--bare-metal", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "7502510\n");
+    assert!(
+        err(&o).is_empty() || !err(&o).contains("panic"),
+        "{}",
+        err(&o)
+    );
+    let o = binx(&d, &["build", "--bare-metal", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains("note: built with --bare-metal"),
+        "{}",
+        err(&o)
+    );
+    let run = Command::new(d.join("app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "7502510\n");
+
+    fs::write(
+        d.join("deep.bx"),
+        "fn down(n: Int) -> Int {\n  if n == 0 {\n    return 0\n  }\n  down(n - 1) + 1\n}\n\nfn main() {\n  print(down(100_000_000))\n}\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "--bare-metal", "deep.bx"])
+        .current_dir(&d)
+        .env("BINX_LLVM", "0")
+        .output()
+        .unwrap();
+    fails_with(&o, 1, "ran out of its fixed 8 MB stack");
+}

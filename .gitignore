@@ -4,3 +4,6 @@
 *.s
 !runtime/*.s
 /wasm/target
+
+# Hand-written assembly benchmarks (the rest of *.s is generated)
+!bench/compute/*.s

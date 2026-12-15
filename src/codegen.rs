@@ -65,6 +65,7 @@ pub fn generate(
     std_modules: &[&str],
     compute: &HashSet<String>,
     no_preempt: bool,
+    bare_metal: bool,
     coverage: Option<&mut Vec<usize>>,
 ) -> String {
     let want_cov = coverage.is_some();
@@ -73,6 +74,7 @@ pub fn generate(
         cov_here: false,
         chk,
         no_preempt,
+        bare_metal,
         compute: compute.clone(),
         unchecked,
         std_modules: std_modules.iter().map(|s| s.to_string()).collect(),
@@ -195,6 +197,12 @@ pub fn generate(
         ".p2align 3\n.globl _bx_opt_no_preempt\n_bx_opt_no_preempt:\n    .quad {}",
         no_preempt as u8
     );
+    // `--bare-metal`: one fixed stack per process (runtime/sched.c).
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_bare_metal\n_bx_opt_bare_metal:\n    .quad {}",
+        bare_metal as u8
+    );
     // `binx test --coverage`: one byte per counted statement, written out by
     // the runtime at exit (runtime/runtime.c, bx_cov_init).
     let cov = g.cov.take().unwrap_or_default();
@@ -294,6 +302,8 @@ struct Gen<'a> {
     in_bounds: Vec<(usize, usize)>,
     /// `--no-preempt`: loops don't check for the end of the time slice.
     no_preempt: bool,
+    /// `--bare-metal`: fixed stacks, so functions don't check theirs.
+    bare_metal: bool,
     /// Functions compiled by LLVM (src/llvm.rs), by symbol.
     compute: HashSet<String>,
     /// `--unchecked` was given.
@@ -1232,22 +1242,28 @@ impl<'a> Gen<'a> {
         }
         let _ = writeln!(out, ".p2align 2\n{sym}:");
         // Stack check: frame + temporaries (+ the exit sequence's one push).
+        // `--bare-metal` stacks are fixed, so there is nothing to check.
         let need = frame + 16 * (self.max_depth + 2);
         let ok = self.label("stk");
-        out.push_str("    ldr x9, [x28]\n");
-        if need <= 4095 {
-            let _ = writeln!(out, "    sub x10, sp, #{need}");
-        } else {
-            let _ = writeln!(
-                out,
-                "    mov x10, #{}\n    movk x10, #{}, lsl #16\n    sub x10, sp, x10",
-                need & 0xffff,
-                need >> 16
-            );
-        }
-        // The common case falls through; growing the stack is out of line.
         let more = self.label("more");
-        let _ = writeln!(out, "    cmp x10, x9\n    b.lo {more}\n{ok}:");
+        let check = !self.bare_metal;
+        if check {
+            out.push_str("    ldr x9, [x28]\n");
+            if need <= 4095 {
+                let _ = writeln!(out, "    sub x10, sp, #{need}");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    mov x10, #{}\n    movk x10, #{}, lsl #16\n    sub x10, sp, x10",
+                    need & 0xffff,
+                    need >> 16
+                );
+            }
+            // The common case falls through; growing the stack is out of line.
+            let _ = writeln!(out, "    cmp x10, x9\n    b.lo {more}\n{ok}:");
+        } else {
+            let _ = writeln!(out, "{ok}:");
+        }
         if frame <= 504 {
             let _ = writeln!(out, "    stp x29, x30, [sp, #-{frame}]!");
         } else {
@@ -1329,17 +1345,19 @@ impl<'a> Gen<'a> {
         out.push_str(&body);
         let _ = writeln!(out, "{}:", self.ret_label);
         out.push_str(&epi);
-        let _ = writeln!(out, "{more}:");
-        let _ = writeln!(
-            out,
-            "    mov x9, #{}\n    movk x9, #{}, lsl #16",
-            need & 0xffff,
-            need >> 16
-        );
-        let _ = writeln!(
-            out,
-            "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n    b {ok}"
-        );
+        if check {
+            let _ = writeln!(out, "{more}:");
+            let _ = writeln!(
+                out,
+                "    mov x9, #{}\n    movk x9, #{}, lsl #16",
+                need & 0xffff,
+                need >> 16
+            );
+            let _ = writeln!(
+                out,
+                "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n    b {ok}"
+            );
+        }
         for p in &self.slow_paths {
             out.push_str(p);
         }
@@ -2566,6 +2584,21 @@ impl<'a> Gen<'a> {
                 self.place(&end);
             }
             ExprKind::Call { args, .. } => self.call_expr(args, e),
+            ExprKind::Method { args, .. }
+                if matches!(self.chk.callees[e.id], Some(Callee::ListFilled)) =>
+            {
+                let Type::List(item) = self.ty(e) else {
+                    unreachable!()
+                };
+                let kind = list_kind(item);
+                self.expr(&args[0].value, true);
+                self.push();
+                self.expr(&args[1].value, true);
+                self.emit("mov x1, x0");
+                self.pop("x0");
+                self.emit(format!("mov x2, #{kind}"));
+                self.call("bx_list_filled");
+            }
             ExprKind::Method { recv, args, .. } => match self.callee(e) {
                 Callee::JsonDecode => {
                     let Type::Opt(inner) = self.ty(e).clone() else {
@@ -2746,6 +2779,7 @@ impl<'a> Gen<'a> {
                 | Callee::Dump { .. }
                 | Callee::Panic
                 | Callee::ChanNew
+                | Callee::ListFilled
                 | Callee::Indirect => {
                     unreachable!()
                 }

@@ -110,6 +110,8 @@ enum PStep {
 
 #[derive(Clone)]
 enum Op {
+    /// `List.filled(count, value)`: pops the value, then the count.
+    Filled,
     Push(V),
     Load(u32),
     Store(u32),
@@ -690,6 +692,11 @@ impl<'a> Comp<'a> {
                     Callee::ChanClose => {
                         self.expr(recv);
                         self.emit(Op::Close);
+                    }
+                    Callee::ListFilled => {
+                        self.expr(&args[0].value);
+                        self.expr(&args[1].value);
+                        self.emit(Op::Filled);
                     }
                     Callee::JsonDecode => {
                         self.expr(&args[0].value);
@@ -1370,6 +1377,18 @@ impl Vm {
                     fmt_v(v, &mut s);
                 }
                 st.push(V::Str(s.into()));
+            }
+            Op::Filled => {
+                let v = st.pop().unwrap();
+                let V::Int(n) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                if n < 0 {
+                    return Err(format!(
+                        "List.filled needs 0 or more items, but the count is {n}"
+                    ));
+                }
+                st.push(V::List(Rc::new(vec![v; n as usize])));
             }
             Op::Len => {
                 let n = match st.pop().unwrap() {

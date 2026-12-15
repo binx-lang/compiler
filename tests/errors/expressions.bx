@@ -532,3 +532,30 @@ fn main() {
 fn main() {
   print("abc".replace("a"))
 }
+
+# case: `List` has no function `fill`
+fn main() {
+  let xs = List.fill(3, 0)
+  print(xs.len())
+}
+
+# case: `List.filled` takes 2 arguments, but 1 were given
+fn main() {
+  let xs = List.filled(3)
+  print(xs.len())
+}
+
+# case: cannot tell the item type from none
+fn main() {
+  let xs = List.filled(3, none)
+  print(xs.len())
+}
+
+# case: this produces no value to fill the list with
+fn nothing() {
+}
+
+fn main() {
+  let xs = List.filled(3, nothing())
+  print(xs.len())
+}

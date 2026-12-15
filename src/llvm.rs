@@ -11,7 +11,8 @@
 //! Safety is kept exactly: overflow, division by zero, Int.MIN / -1 and
 //! list bounds are checked with explicit branches to a panic, and nothing is
 //! left to LLVM's undefined behaviour. Unchecked builds (`--unchecked`, user
-//! code only) use plain wrapping arithmetic and unchecked indexes, but
+//! code only) use plain wrapping arithmetic and unchecked indexes (with
+//! `--bare-metal`, C's no-overflow rule instead of wrapping), but
 //! division stays checked and is written so that it can never be undefined.
 //!
 //! Lists: list parameters are borrowed (the BinX function that calls the
@@ -205,6 +206,12 @@ impl Scan<'_> {
         }
         match &e.kind {
             ExprKind::List(items) => items.iter().all(|i| self.scalar(i) && self.expr(i)),
+            ExprKind::Method { args, .. }
+                if matches!(self.chk.callees[e.id], Some(Callee::ListFilled)) =>
+            {
+                args.iter()
+                    .all(|a| self.scalar(&a.value) && self.expr(&a.value))
+            }
             ExprKind::Call { args, .. } => self.call(e, None, args, true),
             ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args, true),
             _ => false,
@@ -603,6 +610,9 @@ fn recursive(prog: &Program, chk: &Checked, set: &HashSet<String>) -> HashSet<St
 pub struct Options<'a> {
     pub unchecked: bool,
     pub preempt: bool,
+    /// `--bare-metal`: unchecked arithmetic follows C's rule that signed
+    /// overflow never happens (`nsw`), instead of wrapping.
+    pub c_overflow: bool,
     pub std_modules: &'a [&'a str],
 }
 
@@ -1482,6 +1492,7 @@ pub fn generate(
             globals: &mut globals,
             checks,
             preempt: opt.preempt,
+            c_overflow: opt.c_overflow,
             body: String::new(),
             allocas: String::new(),
             traps: String::new(),
@@ -1515,6 +1526,7 @@ pub fn generate(
          declare void @bx_compute_panic_bounds(ptr, i64, i64) noreturn cold nounwind\n\
          declare i64 @bx_cref_mark() nounwind\n\
          declare ptr @bx_cref_list(i64, i64) nounwind\n\
+         declare ptr @bx_cref_filled(i64, i64, i64) nounwind\n\
          declare void @bx_cref_keep(ptr) nounwind\n\
          declare void @bx_cref_drop(i64, ptr) nounwind\n\
          declare i64 @bx_list_push(ptr, i64, i64) nounwind\n\
@@ -1631,6 +1643,7 @@ struct Fg<'a> {
     globals: &'a mut Globals,
     checks: bool,
     preempt: bool,
+    c_overflow: bool,
     body: String,
     allocas: String,
     traps: String,
@@ -1960,6 +1973,11 @@ impl Fg<'_> {
             (ExprKind::List(items), k) => {
                 self.list_literal(items, k.or(self.ret).expect("list type"))
             }
+            (ExprKind::Method { args, .. }, Some(k @ K::List(_)))
+                if matches!(self.chk.callees[e.id], Some(Callee::ListFilled)) =>
+            {
+                self.list_filled(args, k)
+            }
             _ => self.expr(e),
         }
     }
@@ -1976,6 +1994,11 @@ impl Fg<'_> {
                     .expect("checked by Scan");
                 let v = match (&value.kind, k) {
                     (ExprKind::List(items), K::List(_)) => self.list_literal(items, k),
+                    (ExprKind::Method { args, .. }, K::List(_))
+                        if matches!(self.chk.callees[value.id], Some(Callee::ListFilled)) =>
+                    {
+                        self.list_filled(args, k)
+                    }
                     (_, K::List(_)) => {
                         // A list made by another compute function: ours now.
                         let v = self.expr(value);
@@ -2227,6 +2250,35 @@ impl Fg<'_> {
         } else {
             self.ins(format!("store i64 {}, ptr {p}, !tbaa !5{md}", v.0));
         }
+    }
+
+    /// `List.filled(count, value)`: made and filled by the runtime in one
+    /// go, and registered with the process like a literal.
+    fn list_filled(&mut self, args: &[Arg], k: K) -> V {
+        let n = self.expr(&args[0].value);
+        let v = self.expr(&args[1].value);
+        if self.terminated {
+            return V("null".into(), Some(k));
+        }
+        let (bits, kind) = match k {
+            K::List(Item::Bool) => {
+                let t = self.tmp();
+                self.ins(format!("{t} = zext i1 {} to i64", v.0));
+                (t, 2)
+            }
+            K::List(Item::Float) => {
+                let t = self.tmp();
+                self.ins(format!("{t} = bitcast double {} to i64", v.0));
+                (t, 0)
+            }
+            _ => (v.0, 0),
+        };
+        let l = self.tmp();
+        self.ins(format!(
+            "{l} = call ptr @bx_cref_filled(i64 {}, i64 {bits}, i64 {kind})",
+            n.0
+        ));
+        V(l, Some(k))
     }
 
     /// A new list from `[a, b, ...]`, registered with the process.
@@ -2522,14 +2574,10 @@ impl Fg<'_> {
     }
 
     fn for_loop(&mut self, var: &str, start: &str, endv: &str, over: Option<V>, body: &Block) {
-        if !self.preempt {
-            self.for_loop_impl(var, start, endv, over, body, false);
-            return;
-        }
         if self.dups >= MAX_DUPS {
             // Each level doubles the copies of the loops inside it: past a
             // few levels, only the time-sliced copy.
-            self.for_loop_impl(var, start, endv, over, body, true);
+            self.for_loop_impl(var, start, endv, over, body, self.preempt);
             return;
         }
         // A loop of at most SHORT turns starting at 0 or more (the 5
@@ -2558,7 +2606,9 @@ impl Fg<'_> {
         self.for_loop_impl(var, start, endv, over.clone(), body, false);
         self.br(&done);
         self.start(&sliced);
-        self.for_loop_impl(var, start, endv, over, body, true);
+        // Without preemption (`--no-preempt`) the long copy has no checks
+        // either, but the short copy still helps: it lets LLVM unroll.
+        self.for_loop_impl(var, start, endv, over, body, self.preempt);
         self.br(&done);
         self.dups -= 1;
         self.start(&done);
@@ -2797,7 +2847,10 @@ impl Fg<'_> {
     fn arith(&mut self, plain: &str, intr: &str, a: &str, b: &str, at: usize) -> String {
         let t = self.tmp();
         if !self.checks {
-            self.ins(format!("{t} = {plain} i64 {a}, {b}"));
+            // `--bare-metal`: as in C, the optimizer may assume no overflow
+            // (better addressing and loop analysis); else it wraps.
+            let nsw = if self.c_overflow { " nsw" } else { "" };
+            self.ins(format!("{t} = {plain}{nsw} i64 {a}, {b}"));
             return t;
         }
         let r = self.tmp();
@@ -3112,7 +3165,9 @@ fn owns_lists(chk: &Checked, b: &Block) -> bool {
             ExprKind::Index { index, .. } => expr(chk, index),
             ExprKind::Call { args, .. } => args.iter().any(|a| expr(chk, &a.value)),
             ExprKind::Method { recv, args, .. } => {
-                expr(chk, recv) || args.iter().any(|a| expr(chk, &a.value))
+                matches!(chk.callees[e.id], Some(Callee::ListFilled))
+                    || expr(chk, recv)
+                    || args.iter().any(|a| expr(chk, &a.value))
             }
             ExprKind::If { cond, then, els } => {
                 expr(chk, cond)

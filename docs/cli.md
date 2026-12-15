@@ -25,7 +25,8 @@ binx build app.bx -o bin/server   # chooses the output path
 |---|---|
 | `-o <path>` | Where to write the executable, creating its folder if needed. The default is the source file's name without `.bx`, in the current folder. |
 | `--emit-asm` | Also writes the generated ARM64 assembly next to the output, as `<output>.s`, and the LLVM IR of compute functions as `<output>.ll`. Useful for seeing what the compiler produces, and for compiler work. |
-| `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but an overflow gives an unspecified result (as in C) and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
+| `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
+| `--bare-metal` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes, as with Rust's tokio. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
 
 The two flags combine:
@@ -36,6 +37,7 @@ The two flags combine:
 | `binx build --no-preempt app.bx` | ✅ | ❌ | Batch jobs that should be safe and as fast as possible |
 | `binx build --unchecked app.bx` | ❌ (your code) | ✅ | Trusted number crunching inside a server |
 | `binx build --unchecked --no-preempt app.bx` | ❌ (your code) | ❌ | Maximum speed, like C |
+| `binx build --bare-metal app.bx` | ❌ (your code, and overflow is undefined) | ❌ | Experiments: as close to the hardware as possible |
 
 ### Which mode to use
 
@@ -45,10 +47,34 @@ Start with the default and change it only when a measurement says so. Each mode 
 - **`--no-preempt`**: for batch jobs that run, compute and exit: a report, a data conversion, a simulation. Still fully checked. Long loops save the time-slice test on each pass. Don't use it for servers: one slow request could hold up every other connection on its thread.
 - **`--unchecked`**: for trusted number crunching where you have tested the code well and the input can't be chosen by an attacker: matrix math, physics, image or DNA processing on your own data. It makes tight loops faster (up to about 2× on matrix multiplication), but an overflow gives a wrong number silently and a bad index can corrupt memory. Never use it on code that parses input from the network.
 - **`--unchecked --no-preempt`**: the closest to C: offline calculations on trusted data, benchmarks. You accept both risks above.
+- **`--bare-metal`** (experimental): the same, minus two more safety nets: an overflow may do anything (as in C, not just give a wrong number), and each process has one fixed 8 MB stack. On our benchmarks it measures the same as `--unchecked --no-preempt`, which already ties C (`bench/compute/run.sh` compares both with C, Rust, Go and hand-written assembly). It's there to build on: if a future workload shows a real gap, this is where the fix goes. Use `--unchecked --no-preempt` instead unless you're measuring.
+
+### What the flags gain, measured
+
+Seconds, best of 7 runs, on an Apple Silicon Mac with nothing else running (`bench/compute/run.sh` runs them all, so you can check on your machine). Lower is better.
+
+| Benchmark | What it does | Default | `--unchecked --no-preempt` | `--bare-metal` | C (`-O2`) |
+|---|---|---|---|---|---|
+| matmul 600×600 | multiplications on list items in a triple loop | 1.20 | **0.70** | 0.71 | 0.70 |
+| fib(40) | millions of small recursive calls | 0.36 | **0.32** | 0.31 | 0.31 |
+| sieve | marks in a 20-million-item list | 0.66 | 0.65 | 0.66 | 0.66 |
+| primes | division in nested loops | 0.23 | 0.23 | 0.23 | 0.26 |
+| maps | a million inserts, 10 million lookups | 0.20 | 0.20 | 0.21 | 0.50 |
+| n-body | Float math on a few list items | **0.65** | 0.68 | 0.69 | 0.97 |
+
+What this shows:
+
+- **Big win: arithmetic on list items in tight loops.** Matrix multiplication goes from 1.20 s to 0.70 s, because each multiplication in the checked build also tests for overflow, and the indexes are checked too. Image processing, matrix math and simulations on integer grids are in this group.
+- **Small win: many tiny function calls.** fib saves about 10%: each call does less work, so a check is a bigger share of it.
+- **No difference: most other code.** When the checks can be proven unnecessary (the compiler already leaves those out), or the time goes to memory, division or the operating system, the default build is as fast as the flags. That's the sieve, primes, maps, and web servers.
+- **Sometimes slower: Float math with list indexes.** n-body is a few percent *faster* in the default build. With checks on, the compiler proves before the loop that every index stays in range and that nothing overflows, and the optimizer uses that. With `--unchecked`, Int math wraps around, which it can't reason about as well.
+- **`--bare-metal` adds nothing measurable yet** over `--unchecked --no-preempt`; it's experimental.
+
+So: start with the default, measure, and add `--unchecked --no-preempt` only to a program that does heavy integer arithmetic on lists, and only if the measurement shows a gain.
 
 For servers, these flags matter much less than you might expect. A web server spends most of its time in the operating system's networking, so a fully unchecked BinX server measured only a few percent faster than the default one on Linux, within the noise. Keep servers on the default.
 
-When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` never goes unnoticed. A `--bare-metal` mode, which would also remove stack-growth checks and reference counting for run-and-exit programs, is planned ([roadmap](roadmap.md), item 41).
+When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` or `--bare-metal` never goes unnoticed.
 
 A build refuses any leftover `dd` or `dump` call (they're for debugging with `binx run` and `binx test`; see [language.md](language.md#debugging-with-dump-and-dd)).
 

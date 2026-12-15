@@ -1,7 +1,7 @@
 //! `binx`: the BinX compiler.
 //!
-//!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt]
-//!   binx run   [--unchecked] [--no-preempt] <file.bx> [args...]
+//!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt] [--bare-metal]
+//!   binx run   [--unchecked] [--no-preempt] [--bare-metal] <file.bx> [args...]
 //!   binx check <file.bx>
 //!   binx init | add | remove | update          packages (src/pkg.rs)
 
@@ -83,7 +83,14 @@ options for build, run and test:
   --no-preempt   no time slices: a process runs until it waits (I/O,
                  channel, sleep) or finishes, so loops need no checks.
                  Slightly faster number crunching; a long computation then
-                 holds its thread until it's done."
+                 holds its thread until it's done.
+  --bare-metal   as close to the hardware as possible, at your own risk:
+                 everything --unchecked and --no-preempt do, plus C's rule
+                 that signed overflow never happens (the optimizer may
+                 assume it, so an overflow can do anything), and one fixed
+                 8 MB stack per process with no growth checks (running out
+                 crashes the program; a million processes no longer fit).
+                 For trusted, run-and-exit number crunching and benchmarks."
     );
     exit(2);
 }
@@ -108,6 +115,8 @@ fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
 struct Opts {
     unchecked: bool,
     no_preempt: bool,
+    /// `--bare-metal`: also C's overflow rules and fixed stacks.
+    bare_metal: bool,
     /// `binx test --coverage`: count which statements of your code run.
     coverage: bool,
     /// `binx build`: a program to ship, so `dd` and `dump` are refused.
@@ -115,11 +124,16 @@ struct Opts {
 }
 
 impl Opts {
-    /// Takes `--unchecked` / `--no-preempt`; false for anything else.
+    /// Takes `--unchecked` / `--no-preempt` / `--bare-metal`; false for anything else.
     fn take(&mut self, a: &str) -> bool {
         match a {
             "--unchecked" => self.unchecked = true,
             "--no-preempt" => self.no_preempt = true,
+            "--bare-metal" => {
+                self.bare_metal = true;
+                self.unchecked = true;
+                self.no_preempt = true;
+            }
             _ => return false,
         }
         true
@@ -200,6 +214,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         &std_names,
         &compute,
         opts.no_preempt,
+        opts.bare_metal,
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -207,6 +222,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         let o = llvm::Options {
             unchecked: opts.unchecked,
             preempt: !opts.no_preempt,
+            c_overflow: opts.bare_metal,
             std_modules: &std_names,
         };
         llvm::generate(&prog, &checked, &sm, &compute, &o)
@@ -915,10 +931,12 @@ fn main() {
             // build made with them never goes unnoticed.
             let (unchecked, no_preempt) = (opts.unchecked, opts.no_preempt);
             let prog = compile(&file, opts);
-            if unchecked {
+            if opts.bare_metal {
+                eprintln!("note: built with --bare-metal: no overflow or bounds checks (overflow is undefined, as in C), no time slices, and fixed 8 MB stacks");
+            } else if unchecked {
                 eprintln!("note: built with --unchecked: integer overflow and list bounds are not checked in your code");
             }
-            if no_preempt {
+            if no_preempt && !opts.bare_metal {
                 eprintln!(
                     "note: built with --no-preempt: a busy process is not paused to let others run"
                 );

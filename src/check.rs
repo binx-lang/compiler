@@ -182,6 +182,8 @@ pub enum Callee {
     Indirect,
     /// `json.decode(text)`: the result type (`T?`) is the expression's type.
     JsonDecode,
+    /// `List.filled(count, value)`: a new list of `count` copies of `value`.
+    ListFilled,
 }
 
 /// Parameter/result types of built-in methods.
@@ -2166,6 +2168,12 @@ impl Checker {
                         "say it where the value goes: `let user: User? = json.decode(text)`, or return it from a function that returns `User?`",
                     ));
                 }
+                // `List.filled(count, value)`
+                if let ExprKind::Var(m) = &recv.kind {
+                    if m == "List" && self.lookup(m).is_none() {
+                        return self.list_filled(e, name, *name_span, args);
+                    }
+                }
                 // `module.function(...)` / `module.Type(...)`
                 if let ExprKind::Var(m) = &recv.kind {
                     if let Some(target) = self
@@ -2729,6 +2737,44 @@ impl Checker {
             Some((eid, _)) => Type::Enum(eid),
             None => Type::Struct(sid),
         })
+    }
+
+    /// `List.filled(count, value)`: `count` copies of `value`, made in one
+    /// go (one allocation, one fill) instead of growing a list with `push`.
+    fn list_filled(&mut self, e: &Expr, name: &str, name_span: Span, args: &[Arg]) -> R<Type> {
+        if name != "filled" {
+            return Err(Diag::new(format!("`List` has no function `{name}`"), name_span)
+                .help("`List.filled(count, value)` makes a list of `count` copies of `value`; other list functions are methods, like `items.len()`"));
+        }
+        no_named(args)?;
+        if args.len() != 2 {
+            return Err(Diag::new(
+                format!(
+                    "`List.filled` takes 2 arguments, but {} were given",
+                    args.len()
+                ),
+                e.span,
+            )
+            .help("give the number of items and the value of each: `List.filled(10, 0)`"));
+        }
+        self.coerce(&args[0].value, &Type::Int, "the number of items")?;
+        let t = self.expr(&args[1].value, true)?;
+        if t == Type::Unit {
+            return Err(Diag::new(
+                "this produces no value to fill the list with",
+                args[1].value.span,
+            )
+            .help("give the value every item starts with, like `List.filled(10, 0)`"));
+        }
+        if contains_never(&t) {
+            return Err(Diag::new(
+                format!("cannot tell the item type from {}", self.tn(&t)),
+                args[1].value.span,
+            )
+            .help("fill it with a value of a known type, or a variable declared with one: `let empty: List[Int] = []`"));
+        }
+        self.callees[e.id] = Some(Callee::ListFilled);
+        Ok(Type::List(Box::new(t)))
     }
 
     /// The case `name` of enum `eid`.

@@ -38,6 +38,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Added
 
+- **`List.filled(count, value)`:** a list of `count` copies of `value`, allocated and filled in one step (like Rust's `vec![value; count]`), instead of growing it with `push`. Works in compute functions too. See [Lists](docs/language.md#lists).
+- **`--bare-metal` (experimental):** everything `--unchecked` and `--no-preempt` do, plus C's rule that signed overflow never happens and one fixed 8 MB stack per process with no stack checks. A crash says what probably happened. On our benchmarks it measures the same as `--unchecked --no-preempt` (both tie C), so it's kept as an experiment to build on. See [the CLI docs](docs/cli.md).
+- **Hand-written ARM64 assembly** versions of fib, primes, sieve and matmul in `bench/compute`, next to C, Rust and Go; `bench/compute/run.sh` includes them. LLVM beats the plain hand-written loops on fib and primes; the assembly wins the sieve only because it fills its list in one step, which `List.filled` now gives BinX.
 - **[Enums with data](docs/language.md#enums):** `enum Payment { Cash  Card(last4: String, cents: Int) }`, with one case per line. Create a value by naming its case (`Card("4242", 1250)`, `Cash`); `match` reads a case's fields (`Card(last4, cents) -> ...`) and must handle every case, and a missing one is listed by name. Enums can contain themselves (expression trees), work across modules, in channels and in `dump`/`dd`. A value is one pointer, with no extra tag: `match` tells the cases apart by the value's own type descriptor. Same results in native code and the playground.
 - **"BinX for PHP developers"** (`docs/from-php.md`): PHP and BinX side by side, from variables to a web endpoint. Every example runs, as `examples/from_php.bx` in the test suite.
 - **Clearer errors for PHP habits:** `elseif` now says to write `else if`, and `if count {` / `while name {` explain that BinX has no "truthy" numbers, strings, lists or optionals, with the comparison to write instead.
@@ -45,6 +48,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Changed
 
+- **Fixed:** `--no-preempt` made the n-body benchmark 50% slower (1.0 s instead of 0.65 s): an optimization for short loops (like the 5 planets) only ran when preemption was on. Both modes now get it.
 - **Safety-weakening builds say so.** `binx build --unchecked` or `--no-preempt` now prints a note naming what is turned off, so such a production build never goes unnoticed. The command-line guide has a new section, "Which mode to use", explaining when to use the default build, `--no-preempt`, `--unchecked`, or both.
 
 ### Performance
