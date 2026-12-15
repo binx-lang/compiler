@@ -1,0 +1,98 @@
+# Enums with data: a value that is one of several cases, each with its own fields.
+# `match` must handle every case, so adding a case later points at every
+# place that needs updating.
+
+enum Payment {
+  Cash
+  Card(last4: String, cents: Int)
+  Transfer(bank: String, reference: String, cents: Int)
+}
+
+enum Trip {
+  Metro(stations: Int)
+  Bixi(minutes: Int)
+  Walk
+}
+
+# A recursive enum: an expression tree.
+enum Expr {
+  Num(value: Int)
+  Add(left: Expr, right: Expr)
+  Mul(left: Expr, right: Expr)
+}
+
+type Order {
+  city: String
+  payment: Payment
+}
+
+fn describe(p: Payment) -> String {
+  match p {
+    Cash -> "cash"
+    Card(last4, cents) -> "card ending {last4}: {cents} cents"
+    Transfer(bank, _, cents) -> "transfer from {bank}: {cents} cents"
+  }
+}
+
+fn minutes(t: Trip) -> Int {
+  match t {
+    Metro(stations) -> stations * 2 + 5
+    Bixi(m) -> m
+    Walk -> 20
+  }
+}
+
+fn eval(e: Expr) -> Int {
+  match e {
+    Num(v) -> v
+    Add(l, r) -> eval(l) + eval(r)
+    Mul(l, r) -> eval(l) * eval(r)
+  }
+}
+
+fn show(e: Expr) -> String {
+  match e {
+    Num(v) -> "{v}"
+    Add(l, r) -> "({show(l)} + {show(r)})"
+    Mul(l, r) -> "{show(l)} * {show(r)}"
+  }
+}
+
+fn is_card(p: Payment) -> Bool {
+  match p {
+    Card -> true
+    _ -> false
+  }
+}
+
+fn main() {
+  let orders = [
+    Order("Montreal", Card("4242", 1250)),
+    Order("Quebec City", Cash),
+    Order("Laval", Transfer(bank: "Desjardins", reference: "QC-17", cents: 9900)),
+  ]
+  for o in orders {
+    print("{o.city}: {describe(o.payment)}")
+  }
+  var cards = 0
+  for o in orders {
+    if o.payment.is_card() {
+      cards += 1
+    }
+  }
+  print("paid by card: {cards}")
+
+  # Fields can be given by name, like any type.
+  let trips = [Metro(stations: 6), Bixi(minutes: 14), Walk]
+  var total = 0
+  for t in trips {
+    total += minutes(t)
+  }
+  print("door to door: {total} minutes")
+
+  let e = Add(Num(2), Mul(Num(3), Num(4)))
+  print("{show(e)} = {eval(e)}")
+
+  # dump shows the case and its fields.
+  dump(orders[1].payment, trips[0])
+}

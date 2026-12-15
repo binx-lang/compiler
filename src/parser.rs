@@ -395,6 +395,7 @@ impl Parser {
                 Tok::Eof => break,
                 Tok::Fn => funcs.push(self.func()?),
                 Tok::Type => types.push(self.type_decl()?),
+                Tok::Enum => types.push(self.enum_decl()?),
                 Tok::Import => {
                     self.advance();
                     imports.push(self.ident("of the module to import")?);
@@ -532,6 +533,74 @@ impl Parser {
             name,
             name_span,
             fields,
+            cases: None,
+        })
+    }
+
+    /// `enum Shape { Circle(radius: Float)  Square(side: Float)  Empty }`,
+    /// one case per line.
+    fn enum_decl(&mut self) -> R<TypeDecl> {
+        self.expect(Tok::Enum, "")?;
+        let (name, name_span) = self.ident("for the enum")?;
+        let what = format!("the cases of `{name}`");
+        let open = self.open_block(&what)?;
+        let mut cases = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            if self.at(&Tok::Eof) {
+                let d = Diag::new("unexpected end of file", self.span());
+                return Err(unclosed(d, open, &what));
+            }
+            let (cname, cspan) = self.ident("for the case (or `}` to finish the enum)")?;
+            let mut fields = Vec::new();
+            if self.eat(&Tok::LParen) {
+                while !self.at(&Tok::RParen) {
+                    let (fname, fspan) = self.ident("for the case's field")?;
+                    self.expect(
+                        Tok::Colon,
+                        "after the field name (fields need a type, like `Circle(radius: Float)`)",
+                    )?;
+                    let ty = self.type_expr()?;
+                    fields.push(FieldDecl {
+                        name: fname,
+                        span: fspan,
+                        ty,
+                    });
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen, "to close the case's fields")?;
+            }
+            if self.at(&Tok::Comma) {
+                return Err(Diag::new(
+                    "cases are written one per line, without commas",
+                    self.span(),
+                )
+                .help("put each case on its own line and remove the `,`"));
+            }
+            cases.push(CaseDecl {
+                name: cname,
+                span: cspan,
+                fields,
+            });
+            self.end_of_statement()?;
+        }
+        self.end_of_statement()?;
+        if cases.is_empty() {
+            return Err(Diag::new(format!("`{name}` has no cases"), name_span).help(
+                "list its cases between the braces, one per line, like `Circle(radius: Float)`",
+            ));
+        }
+        Ok(TypeDecl {
+            module: self.module.clone(),
+            name,
+            name_span,
+            fields: Vec::new(),
+            cases: Some(cases),
         })
     }
 
@@ -598,7 +667,7 @@ impl Parser {
                     return Err(Diag::new("`else` without `if`", self.span())
                         .help("`else` follows the `}` of an `if`: `} else {`"))
                 }
-                Tok::Fn | Tok::Type | Tok::Import | Tok::Extern => {
+                Tok::Fn | Tok::Type | Tok::Enum | Tok::Import | Tok::Extern => {
                     return Err(Diag::new(
                         "functions and types are declared at the top level",
                         self.span(),
@@ -1220,9 +1289,23 @@ impl Parser {
                 self.expect(Tok::RParen, "to close `some(...)`")?;
                 Pattern::Some(name)
             }
+            Tok::Ident(n) => {
+                let mut binds = Vec::new();
+                if self.eat(&Tok::LParen) {
+                    while !self.at(&Tok::RParen) {
+                        let (b, _) = self.ident("to bind the case's field (or `_` to skip it)")?;
+                        binds.push(b);
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(Tok::RParen, "to close the case's fields")?;
+                }
+                Pattern::Case(n, binds)
+            }
             other => {
                 return Err(Diag::new(format!("expected a pattern, found {}", other.describe()), t.span)
-                    .help("patterns are: some(name), none, a number, a string, true, false, or _ for anything else"))
+                    .help("patterns are: some(name), none, a number, a string, true, false, an enum case like Circle(r), or _ for anything else"))
             }
         })
     }

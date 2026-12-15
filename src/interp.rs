@@ -767,6 +767,31 @@ impl<'a> Comp<'a> {
                         Pattern::Int(n) => Some(self.test_eq(s, V::Int(*n))),
                         Pattern::Bool(b) => Some(self.test_eq(s, V::Bool(*b))),
                         Pattern::Str(t) => Some(self.test_eq(s, V::Str(t.as_str().into()))),
+                        Pattern::Case(name, binds) => {
+                            // A case value holds its position in the enum first.
+                            let Type::Enum(eid) = self.ty(scrut).clone() else {
+                                unreachable!()
+                            };
+                            let tag = self.chk.enums[eid]
+                                .cases
+                                .iter()
+                                .position(|&c| self.chk.structs[c].name == *name)
+                                .expect("checked case");
+                            self.emit(Op::Load(s));
+                            self.emit(Op::Field(0));
+                            self.emit(Op::Push(V::Int(tag as i64)));
+                            self.emit(Op::Bin(BinOp::Eq, 0));
+                            let j = self.emit(Op::Jz(0));
+                            for (i, b) in binds.iter().enumerate() {
+                                if b != "_" {
+                                    let v = self.new_local(b);
+                                    self.emit(Op::Load(s));
+                                    self.emit(Op::Field(i as u32 + 1));
+                                    self.emit(Op::Store(v));
+                                }
+                            }
+                            Some(j)
+                        }
                     };
                     self.block(&arm.body);
                     self.scopes.pop();
@@ -792,14 +817,23 @@ impl<'a> Comp<'a> {
 
     fn construct(&mut self, sid: usize, args: &[Arg]) {
         let fields = &self.chk.structs[sid].fields;
-        let perm: Vec<u32> = args
+        // The case of an enum holds its position in the enum first.
+        let case = self.chk.structs[sid].case_of;
+        let skip = case.is_some() as u32;
+        let mut perm: Vec<u32> = args
             .iter()
             .enumerate()
-            .map(|(i, a)| match &a.name {
-                None => i as u32,
-                Some((n, _)) => fields.iter().position(|(f, _)| f == n).unwrap() as u32,
+            .map(|(i, a)| {
+                skip + match &a.name {
+                    None => i as u32,
+                    Some((n, _)) => fields.iter().position(|(f, _)| f == n).unwrap() as u32,
+                }
             })
             .collect();
+        if let Some((_, tag)) = case {
+            self.emit(Op::Push(V::Int(tag as i64)));
+            perm.insert(0, 0);
+        }
         for a in args {
             self.expr(&a.value);
         }
@@ -822,6 +856,8 @@ pub struct Program {
     funcs: Vec<FnCode>,
     dumps: Vec<DumpSite>,
     structs: Vec<(String, Vec<(String, Type)>)>,
+    /// Each enum's cases, as indexes into `structs`.
+    enums: Vec<Vec<usize>>,
     main: u32,
     /// For `(at file.bx:line)` in error messages.
     sm: SourceMap,
@@ -879,10 +915,12 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         .iter()
         .map(|s| (s.name.clone(), s.fields.clone()))
         .collect();
+    let enums = chk.enums.iter().map(|e| e.cases.clone()).collect();
     Some(Program {
         funcs,
         dumps,
         structs,
+        enums,
         main,
         sm,
     })
@@ -1306,7 +1344,17 @@ impl Vm {
                     text.push_str("  ");
                     text.push_str(src);
                     text.push_str(" = ");
-                    dump_fmt(v, t, &self.p.structs, 2, false, &mut text);
+                    dump_fmt(
+                        v,
+                        t,
+                        &Tables {
+                            structs: &self.p.structs,
+                            enums: &self.p.enums,
+                        },
+                        2,
+                        false,
+                        &mut text,
+                    );
                     text.push('\n');
                 }
                 self.err.push_str(&text);
@@ -1970,31 +2018,49 @@ fn json_str(s: &str, out: &mut String) {
 
 type Structs = [(String, Vec<(String, Type)>)];
 
+/// What `dd`/`dump` needs to show your own types.
+struct Tables<'a> {
+    structs: &'a Structs,
+    enums: &'a [Vec<usize>],
+}
+
 /// `dd`/`dump` text of a value: the same as runtime/dump.c. A struct, list
 /// or map that fits in 80 columns from `indent` stays on one line
 /// (`compact`: always), else gets one indented line per item.
-fn dump_fmt(v: &V, t: &Type, structs: &Structs, indent: usize, compact: bool, out: &mut String) {
+fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mut String) {
     match (t, v) {
         (Type::Chan(_), _) => out.push_str("<channel>"),
         (Type::Func(..), _) => out.push_str("<function>"),
         (_, V::None) | (Type::Never, _) => out.push_str("none"),
-        (Type::Opt(inner), v) => dump_fmt(v, inner, structs, indent, compact, out),
+        (Type::Opt(inner), v) => dump_fmt(v, inner, tb, indent, compact, out),
         (Type::Int, V::Int(n)) => out.push_str(&n.to_string()),
         (Type::Bool, V::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
         (Type::Float, V::Float(x)) => out.push_str(&fmt_float(*x)),
         (Type::Decimal, V::Dec(d)) => out.push_str(&d.to_string()),
         (Type::Str, V::Str(s)) => dump_quote(s, out),
+        (Type::Enum(eid), V::Struct(vals)) => {
+            // A case value holds its position in the enum first.
+            let V::Int(tag) = vals[0] else { unreachable!() };
+            let sid = tb.enums[*eid][tag as usize];
+            let (name, fields) = &tb.structs[sid];
+            if fields.is_empty() {
+                out.push_str(name);
+                return;
+            }
+            let payload = V::Struct(Rc::new(vals[1..].to_vec()));
+            dump_fmt(&payload, &Type::Struct(sid), tb, indent, compact, out);
+        }
         (Type::Struct(_) | Type::List(_) | Type::Map(..), _) => {
             if compact {
-                dump_composite(v, t, structs, indent, false, out);
+                dump_composite(v, t, tb, indent, false, out);
                 return;
             }
             let mut one = String::new();
-            dump_composite(v, t, structs, indent, false, &mut one);
+            dump_composite(v, t, tb, indent, false, &mut one);
             if indent + one.len() <= 80 {
                 out.push_str(&one);
             } else {
-                dump_composite(v, t, structs, indent, true, out);
+                dump_composite(v, t, tb, indent, true, out);
             }
         }
         _ => out.push_str("<value>"),
@@ -2019,19 +2085,12 @@ fn dump_quote(s: &str, out: &mut String) {
     out.push('"');
 }
 
-fn dump_composite(
-    v: &V,
-    t: &Type,
-    structs: &Structs,
-    indent: usize,
-    multi: bool,
-    out: &mut String,
-) {
+fn dump_composite(v: &V, t: &Type, tb: &Tables, indent: usize, multi: bool, out: &mut String) {
     let sep = if multi { ",\n" } else { ", " };
     let pad = |out: &mut String, n: usize| out.extend(std::iter::repeat_n(' ', n));
     match (t, v) {
         (Type::Struct(sid), V::Struct(vals)) => {
-            let (name, fields) = &structs[*sid];
+            let (name, fields) = &tb.structs[*sid];
             out.push_str(name);
             if fields.is_empty() {
                 out.push_str(" {}");
@@ -2044,7 +2103,7 @@ fn dump_composite(
                 }
                 out.push_str(fname);
                 out.push_str(": ");
-                dump_fmt(x, ft, structs, indent + 2, !multi, out);
+                dump_fmt(x, ft, tb, indent + 2, !multi, out);
                 if multi || i + 1 < fields.len() {
                     out.push_str(sep);
                 }
@@ -2064,7 +2123,7 @@ fn dump_composite(
                 if multi {
                     pad(out, indent + 2);
                 }
-                dump_fmt(x, item, structs, indent + 2, !multi, out);
+                dump_fmt(x, item, tb, indent + 2, !multi, out);
                 if multi || i + 1 < l.len() {
                     out.push_str(sep);
                 }
@@ -2089,7 +2148,7 @@ fn dump_composite(
                     MKey::I(n) => out.push_str(&n.to_string()),
                 }
                 out.push_str(": ");
-                dump_fmt(x, vt, structs, indent + 2, !multi, out);
+                dump_fmt(x, vt, tb, indent + 2, !multi, out);
                 if multi || i + 1 < m.pairs.len() {
                     out.push_str(sep);
                 }

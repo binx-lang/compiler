@@ -2,6 +2,18 @@
 
 What's done, what's being worked on, and what's planned. Struck-through items with ✅ are finished; the rest are planned, roughly in order within each group. Ideas that aren't on the roadmap yet live in [IDEAS.md](../IDEAS.md).
 
+## Next up
+
+In this order. Adoption matters more now than another few percent of speed.
+
+45. ~~**Enums with data**~~ ✅ (see [the language guide](language.md#enums)): `enum Shape { ... }` with one case per line, like `Circle(radius: Float)`, and `match` over the cases, with the compiler checking that every case is handled. The safe, fast kind of polymorphism Rust uses. It's the base for error results (`T!`, with `ok`/`err`), for parsers and state machines, and for a self-hosted compiler.
+46. **A language server**: errors as you type, go to definition, hover for types and autocompletion, in VS Code and any editor that speaks the Language Server Protocol. It reuses the compiler's own parser and type checker, so the editor and `binx check` always agree.
+47. **x86-64**: Intel and AMD processors, on Linux first (most servers), then macOS and Windows.
+48. **Closures, captured by value**: functions without a name, like PHP's `fn($u) => $u->name`. A closure takes a copy of the variables it uses when it's created, exactly like passing them to a function, and can't change the variables outside it (`count += 1` inside one is an error that suggests returning the new value). This is what keeps BinX free of reference cycles: a closure can't hold itself, since it doesn't exist yet when its copies are taken. PHP's `fn() =>` captures by value too.
+49. **A warning for copies inside loops**: `binx check` warns when a loop changes a list or Map while an older copy of it is still alive, so every pass copies the whole thing. It warns only when it's sure, never on a guess: a warning that's often wrong is worse than none.
+
+**A design rule for what comes later:** everything stays a value. Future classes (methods inside a `type`, with `self`) change your copy, never a shared object, unlike PHP's objects. That keeps memory free of cycles, with no garbage collector needed.
+
 ## Language and compiler
 
 1. ~~Core: functions, Int/Bool/String, let/var, if/while, type checking, native ARM64 binaries~~ ✅
@@ -23,7 +35,7 @@ What's done, what's being worked on, and what's planned. Struck-through items wi
     - Still to come: a package index to search by name (the `packages/` repository), and permission by name for packages that need C code.
     - **Principle: the language stays small; specialized tools are packages.** The language and standard library provide general building blocks that packages can't build themselves (numbers, `Bytes`, `Map`, files, parallelism, system access). Anything domain-specific (DNA and bioinformatics, database drivers, payment providers, image formats) lives in packages you import only when you need them. Packages compile together with your program, so they run at full native speed, and their unused parts are left out of the binary. Packages maintained by the BinX project (like `binx/dna`) can offer trusted versions of the most-wanted ones, as Go does with `golang.org/x`.
 13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
-14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data, and file and process access in the standard library first (`Map` is done).
+14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data (item 45), and file and process access in the standard library first (`Map` is done).
 32. **Build settings in the code, always visible**: so a program doesn't depend on someone remembering the right flags.
     - Program-wide settings (worker threads, preemption) go in `binx.json`: `"build": {"workers": "all", "preempt": true}`.
     - Safety trade-offs go on one function, never a whole file: `@unchecked` before `fn matmul(...)` runs only that function without checks, as Zig's `@setRuntimeSafety` does. More precise than the global `--unchecked`.

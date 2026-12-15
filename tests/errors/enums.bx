@@ -1,0 +1,137 @@
+# Mistakes with enums.
+
+# case: this `match` does not handle every possible value
+enum Shape {
+  Circle(radius: Float)
+  Square(side: Float)
+  Empty
+}
+
+fn main() {
+  match Circle(1.0) {
+    Circle(r) -> print("{r}")
+  }
+}
+
+# case: `Circel` is not a case of `Shape`
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  match Empty {
+    Circel(r) -> print("{r}")
+    _ -> {}
+  }
+}
+
+# case: `Circle` has 1 field(s), but the pattern names 2
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  match Empty {
+    Circle(r, x) -> print("{r} {x}")
+    _ -> {}
+  }
+}
+
+# case: `Circle` needs a value for its fields
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  let s = Circle
+  dump(s)
+}
+
+# case: `Shape` is an enum: create one of its cases
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  let s = Shape(1.0)
+  dump(s)
+}
+
+# case: `Circle` cannot match a value of type Int
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  match 3 {
+    Circle(r) -> print("{r}")
+    _ -> {}
+  }
+}
+
+# case: `Circle` is a case of `Shape`, not a type
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn area(s: Circle) -> Float {
+  0.0
+}
+
+fn main() {
+  print(area(Empty))
+}
+
+# case: enums can't be converted to JSON yet
+import json
+
+enum Shape {
+  Empty
+}
+
+fn main() {
+  print(json.encode(Empty))
+}
+
+# case: cases are written one per line, without commas
+enum Light {
+  Red, Green
+}
+
+fn main() {
+}
+
+# case: `Light` has no cases
+enum Light {
+}
+
+fn main() {
+}
+
+# case: `Circle` is already the name of a type or a case
+enum Shape {
+  Circle(radius: Float)
+}
+
+type Circle {
+  x: Int
+}
+
+fn main() {
+}
+
+# case: to check which case a value is, use `match`
+enum Light {
+  Red
+  Green
+}
+
+fn main() {
+  print(Red == Green)
+}

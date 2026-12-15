@@ -53,6 +53,18 @@ fn grade(score: Int) -> String {
   }
 }
 
+enum Status {
+  Active
+  Banned(reason: String)
+}
+
+fn status_label(s: Status) -> String {
+  match s {
+    Active -> "active"
+    Banned(reason) -> "banned: {reason}"
+  }
+}
+
 fn main() {
   # Variables
   let city = "Montreal"
@@ -127,4 +139,8 @@ fn main() {
   print(json.encode(ana))
   let parsed: Address? = json.decode('{"street": "1 Rue Saint-Jean", "city": "Quebec City"}')
   print((parsed ?? Address("", "")).city)
+
+  # Enums
+  print(status_label(Banned("spam")))
+  print(status_label(Active))
 }

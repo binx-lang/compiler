@@ -38,6 +38,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Added
 
+- **[Enums with data](docs/language.md#enums):** `enum Payment { Cash  Card(last4: String, cents: Int) }`, with one case per line. Create a value by naming its case (`Card("4242", 1250)`, `Cash`); `match` reads a case's fields (`Card(last4, cents) -> ...`) and must handle every case, and a missing one is listed by name. Enums can contain themselves (expression trees), work across modules, in channels and in `dump`/`dd`. A value is one pointer, with no extra tag: `match` tells the cases apart by the value's own type descriptor. Same results in native code and the playground.
 - **"BinX for PHP developers"** (`docs/from-php.md`): PHP and BinX side by side, from variables to a web endpoint. Every example runs, as `examples/from_php.bx` in the test suite.
 - **Clearer errors for PHP habits:** `elseif` now says to write `else if`, and `if count {` / `while name {` explain that BinX has no "truthy" numbers, strings, lists or optionals, with the comparison to write instead.
 - **`dump` and `dd`, from Laravel:** `dump(user, cities)` prints any values readably (your types with their field names, lists, maps, optionals, quoted strings), with the line it was called on and each expression as written; `dd(...)` prints and then stops the program. Output goes to standard error, all at once. `binx run`, `binx test`, `binx check` and the playground accept them; `binx build` refuses any leftover one, so debug dumps never reach a shipped program.

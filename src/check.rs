@@ -28,6 +28,9 @@ pub enum Type {
     /// Inside List/Opt it stands for "unknown yet": `[]` is List(Never), `none` is Opt(Never).
     Never,
     Struct(usize),
+    /// An `enum`: index into `Checked::enums`. At run time a value is one of
+    /// its cases, each a struct of its own (`StructInfo::case_of`).
+    Enum(usize),
     List(Box<Type>),
     /// Keys (Int or String) to values, in insertion order (runtime/map.c).
     Map(Box<Type>, Box<Type>),
@@ -49,6 +52,7 @@ pub fn is_ref(t: &Type) -> bool {
         Type::Str
             | Type::Decimal
             | Type::Struct(_)
+            | Type::Enum(_)
             | Type::List(_)
             | Type::Map(..)
             | Type::Chan(_)
@@ -121,6 +125,18 @@ pub struct StructInfo {
     pub name: String,
     pub module: String,
     pub fields: Vec<(String, Type)>,
+    /// For the case of an enum: (enum index, the case's position in it).
+    pub case_of: Option<(usize, usize)>,
+}
+
+/// An `enum`: its name and its cases, as indexes into `Checked::structs`
+/// (each case is stored like a struct of its own, so native code tells the
+/// cases apart by their descriptor, with no extra tag field).
+#[derive(Clone, Debug)]
+pub struct EnumInfo {
+    pub name: String,
+    pub module: String,
+    pub cases: Vec<usize>,
 }
 
 /// What a call or method call refers to, resolved by the checker for the code generator.
@@ -468,6 +484,10 @@ pub struct Checked {
     /// Where `dd` and `dump` are called: allowed by `binx run`, `binx test`
     /// and the playground, refused by `binx build`.
     pub debug_calls: Vec<Span>,
+    pub enums: Vec<EnumInfo>,
+    /// Cases with no fields written without parentheses (`Empty`,
+    /// `shapes.Empty`): `literals` turns them into calls (`Empty()`).
+    pub case_values: Vec<usize>,
 }
 
 /// Rewrites the number literals the checker gave another type: whole
@@ -475,14 +495,24 @@ pub struct Checked {
 /// Decimals (`Checked::dec_lits`, read exactly from the source text, so
 /// `0.1` is exactly one tenth). Every back end then sees ordinary literals.
 pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result<(), Diag> {
-    if checked.float_lits.is_empty() && checked.dec_lits.is_empty() {
+    if checked.float_lits.is_empty()
+        && checked.dec_lits.is_empty()
+        && checked.case_values.is_empty()
+    {
         return Ok(());
     }
+    let cases: HashSet<usize> = checked.case_values.iter().copied().collect();
     let floats: HashSet<usize> = checked.float_lits.iter().copied().collect();
     let decs: HashSet<usize> = checked.dec_lits.iter().copied().collect();
     let mut err = None;
     crate::ast::each_expr_mut(prog, &mut |e| {
-        if decs.contains(&e.id) {
+        if cases.contains(&e.id) {
+            e.kind = ExprKind::Call {
+                name: String::new(),
+                name_span: e.span,
+                args: Vec::new(),
+            };
+        } else if decs.contains(&e.id) {
             let f = sm.file_at(e.span.start);
             let text: String = f.text[e.span.start - f.base..e.span.end - f.base]
                 .chars()
@@ -656,6 +686,11 @@ struct Checker {
     sigs: HashMap<String, Sig>,
     structs: Vec<StructInfo>,
     struct_ids: HashMap<String, usize>,
+    enums: Vec<EnumInfo>,
+    enum_ids: HashMap<String, usize>,
+    /// Program-wide case name (`shapes.Circle`) -> its struct.
+    case_ids: HashMap<String, usize>,
+    case_values: Vec<usize>,
     types: Vec<Type>,
     wrap: Vec<bool>,
     callees: Vec<Option<Callee>>,
@@ -686,6 +721,10 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         sigs: HashMap::new(),
         structs: Vec::new(),
         struct_ids: HashMap::new(),
+        enums: Vec::new(),
+        enum_ids: HashMap::new(),
+        case_ids: HashMap::new(),
+        case_values: Vec::new(),
         types: vec![Type::Unit; nexprs],
         wrap: vec![false; nexprs],
         float_lits: Vec::new(),
@@ -719,7 +758,29 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             ).help("built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json) keep their names: pick another name for your type"));
         }
         let key = qualify(&t.module, &t.name);
-        if c.struct_ids.insert(key.clone(), i).is_some() {
+        if t.cases.is_some() {
+            if c.struct_ids.contains_key(&key) || c.enum_ids.contains_key(&key) {
+                return Err(
+                    Diag::new(format!("type `{}` is defined twice", t.name), t.name_span)
+                        .help("rename one of them"),
+                );
+            }
+            c.enum_ids.insert(key.clone(), c.enums.len());
+            c.enums.push(EnumInfo {
+                name: key.clone(),
+                module: t.module.clone(),
+                cases: Vec::new(),
+            });
+            // A placeholder keeps `structs[i]` lined up with `prog.types[i]`.
+            c.structs.push(StructInfo {
+                name: key,
+                module: t.module.clone(),
+                fields: Vec::new(),
+                case_of: None,
+            });
+            continue;
+        }
+        if c.enum_ids.contains_key(&key) || c.struct_ids.insert(key.clone(), i).is_some() {
             return Err(
                 Diag::new(format!("type `{}` is defined twice", t.name), t.name_span).help(
                     format!(
@@ -733,7 +794,59 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             name: key,
             module: t.module.clone(),
             fields: Vec::new(),
+            case_of: None,
         });
+    }
+    // Enum cases: each becomes a struct of its own, after all the types.
+    for t in &prog.types {
+        let Some(cases) = &t.cases else { continue };
+        let eid = c.enum_ids[&qualify(&t.module, &t.name)];
+        for (tag, case) in cases.iter().enumerate() {
+            let key = qualify(&t.module, &case.name);
+            if c.case_ids.contains_key(&key)
+                || c.struct_ids.contains_key(&key)
+                || c.enum_ids.contains_key(&key)
+            {
+                return Err(Diag::new(
+                    format!("`{}` is already the name of a type or a case", case.name),
+                    case.span,
+                )
+                .help("cases share one set of names with types in a file: rename this case"));
+            }
+            let sid = c.structs.len();
+            c.case_ids.insert(key, sid);
+            c.enums[eid].cases.push(sid);
+            c.structs.push(StructInfo {
+                name: case.name.clone(),
+                module: t.module.clone(),
+                fields: Vec::new(),
+                case_of: Some((eid, tag)),
+            });
+        }
+    }
+    for t in &prog.types {
+        let Some(cases) = &t.cases else { continue };
+        c.module = t.module.clone();
+        for case in cases {
+            let sid = c.case_ids[&qualify(&t.module, &case.name)];
+            if case.fields.len() > 64 {
+                return Err(Diag::new(
+                    "cases with more than 64 fields are not supported",
+                    case.span,
+                ));
+            }
+            let mut fields: Vec<(String, Type)> = Vec::new();
+            for f in &case.fields {
+                if fields.iter().any(|(n, _)| *n == f.name) {
+                    return Err(
+                        Diag::new(format!("field `{}` is declared twice", f.name), f.span)
+                            .help("remove one of them, or give it another name"),
+                    );
+                }
+                fields.push((f.name.clone(), c.resolve(&f.ty)?));
+            }
+            c.structs[sid].fields = fields;
+        }
     }
     for (i, t) in prog.types.iter().enumerate() {
         c.module = t.module.clone();
@@ -782,7 +895,10 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             )
             .help(format!("pick another name, like `my_{}`", f.name)));
         }
-        if c.struct_ids.contains_key(&key) {
+        if c.struct_ids.contains_key(&key)
+            || c.enum_ids.contains_key(&key)
+            || c.case_ids.contains_key(&key)
+        {
             return Err(Diag::new(
                 format!("`{}` is already the name of a type", f.name),
                 f.name_span,
@@ -877,6 +993,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         float_lits: c.float_lits,
         dec_lits: c.dec_lits,
         debug_calls: c.debug_calls,
+        enums: c.enums,
+        case_values: c.case_values,
     })
 }
 
@@ -891,6 +1009,7 @@ impl Checker {
             Type::Unit => "no value".into(),
             Type::Never => "unknown".into(),
             Type::Struct(i) => self.structs[*i].name.clone(),
+            Type::Enum(i) => self.enums[*i].name.clone(),
             Type::List(x) => format!("List[{}]", self.tn(x)),
             Type::Map(k, v) => format!("Map[{}, {}]", self.tn(k), self.tn(v)),
             Type::Chan(x) => format!("Channel[{}]", self.tn(x)),
@@ -924,6 +1043,7 @@ impl Checker {
             Type::List(x) | Type::Opt(x) => self.encodable(x, seen),
             // A JSON object; Int keys are written as strings ("1").
             Type::Map(_, v) => self.encodable(v, seen),
+            Type::Enum(eid) => Err(format!("enum {}", self.enums[*eid].name)),
             Type::Struct(sid) => {
                 if seen.contains(sid) {
                     return Ok(());
@@ -1036,6 +1156,20 @@ impl Checker {
                     };
                     if let Some(&id) = self.struct_ids.get(&key) {
                         return Ok(Type::Struct(id));
+                    }
+                    if let Some(&id) = self.enum_ids.get(&key) {
+                        return Ok(Type::Enum(id));
+                    }
+                    if let Some(&sid) = self.case_ids.get(&key) {
+                        let (eid, _) = self.structs[sid].case_of.unwrap();
+                        return Err(Diag::new(
+                            format!(
+                                "`{other}` is a case of `{}`, not a type",
+                                self.enums[eid].name
+                            ),
+                            *span,
+                        )
+                        .help(format!("use the enum's name, `{}`", self.enums[eid].name)));
                     }
                     let d = Diag::new(format!("unknown type `{other}`"), *span);
                     Err(match other {
@@ -1579,8 +1713,9 @@ impl Checker {
             }
         };
         if let Err(bad) = self.encodable(&inner, &mut Vec::new()) {
-            return Err(Diag::new(format!("{bad} cannot be read from JSON"), e.span)
-                .help("JSON works with Int, Bool, String, lists, optionals and your own types made of those"));
+            return Err(
+                Diag::new(format!("{bad} cannot be read from JSON"), e.span).help(json_help(&bad))
+            );
         }
         if contains_never(&inner) {
             return Err(Diag::new(
@@ -1687,6 +1822,9 @@ impl Checker {
                     let key = qualify(&self.module, name);
                     if self.sigs.contains_key(&key) {
                         return self.fn_value(e, &key, name);
+                    }
+                    if let Some(&sid) = self.case_ids.get(&key) {
+                        return self.case_value(e, sid, name);
                     }
                     let locals: Vec<String> =
                         self.scopes.iter().flat_map(|s| s.keys().cloned()).collect();
@@ -1883,7 +2021,9 @@ impl Checker {
                     BinOp::Eq | BinOp::Ne => {
                         let ok = [Type::Int, Type::Float, Type::Decimal, Type::Bool, Type::Str].into_iter().any(|t| both(t));
                         if !ok {
-                            return Err(if lt == rt || (matches!(lt, Type::Opt(_)) && matches!(rt, Type::Opt(_))) {
+                            return Err(if lt == rt && matches!(lt, Type::Enum(_)) {
+                                bad.help("to check which case a value is, use `match`, like `match shape { Circle(_) -> ...  _ -> ... }`")
+                            } else if lt == rt || (matches!(lt, Type::Opt(_)) && matches!(rt, Type::Opt(_))) {
                                 bad.help("only Int, Float, Decimal, Bool and String values can be compared with `==` for now; use `match` for optionals")
                             } else {
                                 bad.help("only values of the same type can be compared; `\"1\" == 1` is always an error in BinX")
@@ -2211,8 +2351,14 @@ impl Checker {
                     _ => {
                         // `x.f(args)` = `f(x, args)`, looking in the module of x's type, then here.
                         let mut candidates = Vec::new();
-                        if let Type::Struct(sid) = &rt {
-                            candidates.push(qualify(&self.structs[*sid].module, name));
+                        match &rt {
+                            Type::Struct(sid) => {
+                                candidates.push(qualify(&self.structs[*sid].module, name))
+                            }
+                            Type::Enum(eid) => {
+                                candidates.push(qualify(&self.enums[*eid].module, name))
+                            }
+                            _ => {}
                         }
                         candidates.push(qualify(&self.module, name));
                         let found = candidates.into_iter().find(|k| {
@@ -2277,6 +2423,9 @@ impl Checker {
                         let key = qualify(&target, name);
                         if self.sigs.contains_key(&key) {
                             return self.fn_value(e, &key, &qualify(m, name));
+                        }
+                        if let Some(&sid) = self.case_ids.get(&key) {
+                            return self.case_value(e, sid, &qualify(m, name));
                         }
                         return Err(Diag::new(
                             format!("module `{m}` has no function `{name}`"),
@@ -2377,9 +2526,21 @@ impl Checker {
         args: &[Arg],
     ) -> R<Type> {
         if recv.is_none() {
-            if let Some(&sid) = self.struct_ids.get(key) {
+            if let Some(&sid) = self.struct_ids.get(key).or_else(|| self.case_ids.get(key)) {
                 self.callees[e.id] = Some(Callee::Ctor(sid));
                 return self.construct(sid, args, e.span);
+            }
+            if let Some(&eid) = self.enum_ids.get(key) {
+                let cases: Vec<String> = self.enums[eid]
+                    .cases
+                    .iter()
+                    .map(|&s| self.structs[s].name.clone())
+                    .collect();
+                return Err(Diag::new(
+                    format!("`{shown}` is an enum: create one of its cases"),
+                    name_span,
+                )
+                .help(format!("its cases are: {}", cases.join(", "))));
             }
         }
         let Some(sig) = self.sigs.get(key) else {
@@ -2389,6 +2550,7 @@ impl Checker {
                 .sigs
                 .keys()
                 .chain(self.struct_ids.keys())
+                .chain(self.case_ids.keys())
                 .filter_map(|k| match k.rsplit_once('.') {
                     Some((m, n)) if m == module => Some(n),
                     None if module.is_empty() => Some(k.as_str()),
@@ -2468,7 +2630,7 @@ impl Checker {
                     } else {
                         Diag::new(format!("{bad} cannot be converted to JSON"), a.value.span)
                     };
-                    return Err(d.help("JSON works with Int, Bool, String, lists, optionals and your own types made of those"));
+                    return Err(d.help(json_help(&bad)));
                 }
                 self.json[a.value.id] = Some(t);
                 continue;
@@ -2563,7 +2725,69 @@ impl Checker {
                 &format!("field `{}`", fields[fi].0),
             )?;
         }
-        Ok(Type::Struct(sid))
+        Ok(match self.structs[sid].case_of {
+            Some((eid, _)) => Type::Enum(eid),
+            None => Type::Struct(sid),
+        })
+    }
+
+    /// The case `name` of enum `eid`.
+    fn case_of(&self, eid: usize, name: &str, span: Span) -> R<usize> {
+        let cases = &self.enums[eid].cases;
+        if let Some(&sid) = cases.iter().find(|&&s| self.structs[s].name == name) {
+            return Ok(sid);
+        }
+        let names: Vec<&str> = cases
+            .iter()
+            .map(|&s| self.structs[s].name.as_str())
+            .collect();
+        let d = Diag::new(
+            format!("`{name}` is not a case of `{}`", self.enums[eid].name),
+            span,
+        );
+        Err(match did_you_mean(name, names.iter().copied()) {
+            Some(close) => d.help(format!("did you mean `{close}`?")),
+            None => d.help(format!("its cases are: {}", names.join(", "))),
+        })
+    }
+
+    /// The cases of enum `eid` that no arm names, as patterns to add.
+    fn missing_cases(&self, eid: usize, arms: &[Arm]) -> Vec<String> {
+        self.enums[eid]
+            .cases
+            .iter()
+            .filter(|&&s| {
+                let n = &self.structs[s].name;
+                !arms
+                    .iter()
+                    .any(|a| matches!(&a.pat, Pattern::Case(p, _) if p == n))
+            })
+            .map(|&s| {
+                let st = &self.structs[s];
+                if st.fields.is_empty() {
+                    st.name.clone()
+                } else {
+                    let fs: Vec<&str> = st.fields.iter().map(|(n, _)| n.as_str()).collect();
+                    format!("{}({})", st.name, fs.join(", "))
+                }
+            })
+            .collect()
+    }
+
+    /// A case written without parentheses: `Empty`, or `shapes.Empty`.
+    fn case_value(&mut self, e: &Expr, sid: usize, shown: &str) -> R<Type> {
+        let fields = &self.structs[sid].fields;
+        if !fields.is_empty() {
+            let list: Vec<String> = fields.iter().map(|(n, _)| format!("{n}: ...")).collect();
+            return Err(
+                Diag::new(format!("`{shown}` needs a value for its fields"), e.span)
+                    .help(format!("write {shown}({})", list.join(", "))),
+            );
+        }
+        self.callees[e.id] = Some(Callee::Ctor(sid));
+        self.case_values.push(e.id);
+        let (eid, _) = self.structs[sid].case_of.unwrap();
+        Ok(Type::Enum(eid))
     }
 
     fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm], need_value: bool) -> R<Type> {
@@ -2580,10 +2804,18 @@ impl Checker {
                 (Pattern::None | Pattern::Some(_), Type::Opt(_)) => true,
                 (Pattern::Int(_), Type::Int)
                 | (Pattern::Str(_), Type::Str)
-                | (Pattern::Bool(_), Type::Bool) => true,
+                | (Pattern::Bool(_), Type::Bool)
+                | (Pattern::Case(..), Type::Enum(_)) => true,
                 _ => false,
             };
             if !ok {
+                if let Pattern::Case(name, _) = &arm.pat {
+                    return Err(Diag::new(
+                        format!("`{name}` cannot match a value of type {}", self.tn(&st)),
+                        arm.pat_span,
+                    )
+                    .help("a name followed by its fields, like `Circle(r)`, matches a case of an enum; for other values use a number, a string, true, false, some(x), none or _"));
+                }
                 let d = Diag::new(
                     format!("this pattern cannot match a value of type {}", self.tn(&st)),
                     arm.pat_span,
@@ -2598,6 +2830,27 @@ impl Checker {
             if let (Pattern::Some(name), Type::Opt(inner)) = (&arm.pat, &st) {
                 if name != "_" {
                     self.declare(name, arm.pat_span, (**inner).clone(), false)?;
+                }
+            }
+            if let (Pattern::Case(name, binds), Type::Enum(eid)) = (&arm.pat, &st) {
+                let sid = self.case_of(*eid, name, arm.pat_span)?;
+                let fields = self.structs[sid].fields.clone();
+                if !binds.is_empty() && binds.len() != fields.len() {
+                    let list: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                    return Err(Diag::new(
+                        format!("`{name}` has {} field(s), but the pattern names {}", fields.len(), binds.len()),
+                        arm.pat_span,
+                    )
+                    .help(if fields.is_empty() {
+                        format!("write just `{name}`")
+                    } else {
+                        format!("name each field in order, like `{name}({})`, using `_` for ones you don't need, or write just `{name}` to match without them", list.join(", "))
+                    }));
+                }
+                for (b, (_, ft)) in binds.iter().zip(&fields) {
+                    if b != "_" {
+                        self.declare(b, arm.pat_span, ft.clone(), false)?;
+                    }
                 }
             }
             let t = self.block(&arm.body, need_value)?;
@@ -2615,12 +2868,21 @@ impl Checker {
                 Type::Bool => {
                     has(&|p| *p == Pattern::Bool(true)) && has(&|p| *p == Pattern::Bool(false))
                 }
+                Type::Enum(eid) => self.missing_cases(eid, arms).is_empty(),
                 _ => false,
             };
         if !exhaustive {
+            let missing;
             let help = match st {
                 Type::Opt(_) => "handle both `some(value) -> ...` and `none -> ...`",
                 Type::Bool => "handle both `true` and `false`",
+                Type::Enum(eid) => {
+                    missing = format!(
+                        "add the missing case(s): {}, or `_ -> ...` for every other case",
+                        self.missing_cases(eid, arms).join(", ")
+                    );
+                    &missing
+                }
                 _ => "add `_ -> ...` to handle every other value",
             };
             return Err(
@@ -2636,6 +2898,17 @@ impl Checker {
             });
         }
         self.join(&branches, e.span, "the arms of this `match`")
+    }
+}
+
+/// The help line when a type can't be converted to or from JSON (`bad`
+/// names the part that can't).
+fn json_help(bad: &str) -> String {
+    if bad.starts_with("enum ") {
+        "enums can't be converted to JSON yet: convert it to a type with fields first, using `match`".into()
+    } else {
+        "JSON works with Int, Bool, String, lists, optionals and your own types made of those"
+            .into()
     }
 }
 

@@ -171,6 +171,15 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
         else fmt(b, ((const BxBox *)v)->v, (const int64_t *)d[1], indent, compact);
         return;
     case 11: dstr(b, (const BxStr *)d[1]); return;
+    case 12: // an enum: find the case by the value's own descriptor
+        for (int64_t i = 0; i < d[1]; i++) {
+            if (((const int64_t *)v)[1] != d[2 + 2 * i]) continue;
+            const int64_t *cd = (const int64_t *)d[3 + 2 * i];
+            if (cd[2] == 0) dstr(b, (const BxStr *)cd[1]); // a case with no fields
+            else fmt(b, v, cd, indent, compact);
+            return;
+        }
+        return;
     default: break;
     }
     if (!composite(d)) return;

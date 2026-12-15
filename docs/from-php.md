@@ -145,6 +145,36 @@ fn birthday(u: User) -> User {
 let older = ana.birthday()   # ana.age is still 31; older.age is 32
 ```
 
+## Enums
+
+PHP 8.1's enums list fixed values. BinX's enums go further: each case can carry its own data, and `match` must handle every case, so a new case can't be forgotten anywhere.
+
+```php
+enum Status: string {
+    case Active = 'active';
+    case Banned = 'banned';
+}
+
+// A case with data needs a class per case in PHP:
+final class Card { public function __construct(public string $last4) {} }
+```
+
+```
+enum Status {
+  Active
+  Banned(reason: String)
+}
+
+fn status_label(s: Status) -> String {
+  match s {
+    Active -> "active"
+    Banned(reason) -> "banned: {reason}"
+  }
+}
+
+print(status_label(Banned("spam")))
+```
+
 ## `null` → optionals
 
 In PHP, almost anything can be `null`, and you find out at runtime. In BinX only a type with `?` can be missing, and the compiler won't let you use it until you've said what happens when it's missing:

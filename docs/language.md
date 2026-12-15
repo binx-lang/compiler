@@ -39,6 +39,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 | `let` | Declares a variable that can't change. |
 | `var` | Declares a variable that can change. |
 | `type` | Declares your own type, a record with named fields. |
+| `enum` | Declares a type whose value is one of several cases, each with its own fields: `enum Shape { ... }`. |
 | `if` / `else` | Conditionals: `if x > 3 { ... } else if ... { ... } else { ... }`. `if` is also an expression. |
 | `while` | Repeats while a condition is `true`. |
 | `for` / `in` | Loops over a list, a range (`0..10`) or a channel. |
@@ -173,6 +174,40 @@ print(a.name)
 - A type can't contain itself directly (it could never be created), but `next: Node?` and `children: List[Node]` are fine.
 - Up to 64 fields.
 - Behaviour comes from functions, not classes: see [Methods](#methods).
+
+## Enums
+
+An enum is a value that is one of several cases. Each case can carry its own fields:
+
+```
+enum Payment {
+  Cash
+  Card(last4: String, cents: Int)
+  Transfer(bank: String, reference: String, cents: Int)
+}
+
+let a = Card("4242", 1250)                                      # fields in order
+let b = Transfer(bank: "Desjardins", reference: "QC-17", cents: 9900)   # or by name
+let c = Cash                                                    # a case without fields
+
+fn describe(p: Payment) -> String {
+  match p {
+    Cash -> "cash"
+    Card(last4, cents) -> "card ending {last4}: {cents} cents"
+    Transfer(bank, _, cents) -> "transfer from {bank}: {cents} cents"
+  }
+}
+```
+
+- **One case per line**, without commas. A case is a name, followed by its fields in parentheses if it has any.
+- **Create a value by naming its case**, like a type: `Card("4242", 1250)`, or `Cash` for a case without fields. From another module, write the module first: `shapes.Circle(2.0)`.
+- **`match` reads the fields**, in order: `Card(last4, cents)`. Use `_` for a field you don't need, or write just `Card` to match the case without reading its fields.
+- **`match` must handle every case** (or end with `_ -> ...`). Add a case to an enum later, and the compiler lists every `match` that doesn't handle it yet, with the cases it's missing.
+- **An enum can contain itself**, like an expression tree: `Add(left: Expr, right: Expr)`. One of its cases must not, or no value could ever be created.
+- **Methods work as for any type:** `fn is_card(p: Payment) -> Bool` can be called as `p.is_card()`.
+- **Not yet:** `==` between enums (use `match`), putting an enum in a string with `{...}`, and converting enums to or from JSON.
+
+Enums cost little: a value is one pointer, the case is told apart by the value's own type descriptor (no extra tag field), and `match` checks the case with a single comparison. A full example is `examples/enums.bx`.
 
 ## Lists
 
@@ -426,9 +461,11 @@ match user {
 | `42`, `-1` | An Int |
 | `"text"` | A String |
 | `true` / `false` | A Bool |
+| `Card(last4, cents)` | A case of an enum, reading its fields in order (`_` skips one) |
+| `Cash`, `Card` | A case of an enum, without reading its fields |
 | `_` | Anything |
 
-A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an Int or String, finish with `_`. Like `if`, `match` can produce a value. Its arms go between braces, one per line: `pattern -> statement`, or `pattern -> { ... }` for several lines.
+A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an enum, every case. For an Int or String, finish with `_`. Like `if`, `match` can produce a value. Its arms go between braces, one per line: `pattern -> statement`, or `pattern -> { ... }` for several lines.
 
 ## Operators
 

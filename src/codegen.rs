@@ -2343,6 +2343,8 @@ impl<'a> Gen<'a> {
     ///   by name only: channels, functions)
     ///   type: .quad 3, name, nfields, then per field .quad name, field_desc
     ///   (names are String literals); 11: .quad 11, name.
+    ///   12, an enum: .quad 12, ncases, then per case .quad its type
+    ///   descriptor (Ldesc), its shape (a type, kind 3).
     fn dump_desc(&mut self, t: &Type) -> String {
         if let Some(l) = self.dump_descs.get(t) {
             return l.clone();
@@ -2371,6 +2373,15 @@ impl<'a> Gen<'a> {
                     let kl = self.string_label(name);
                     let fl = self.dump_desc(ft);
                     let _ = write!(b, "\n    .quad {kl}, {fl}");
+                }
+                b
+            }
+            Type::Enum(eid) => {
+                let cases = self.chk.enums[*eid].cases.clone();
+                let mut b = format!(".quad 12, {}", cases.len());
+                for sid in cases {
+                    let cl = self.dump_desc(&Type::Struct(sid));
+                    let _ = write!(b, "\n    .quad Ldesc{sid}, {cl}");
                 }
                 b
             }
@@ -3244,6 +3255,34 @@ impl<'a> Gen<'a> {
                     self.load_addr("x1", &l);
                     self.call("bx_str_eq");
                     self.emit(format!("cbz x0, {next}"));
+                }
+                Pattern::Case(name, binds) => {
+                    // Each case has its own descriptor: compare the value's.
+                    let Type::Enum(eid) = st else { unreachable!() };
+                    let sid = *self.chk.enums[*eid]
+                        .cases
+                        .iter()
+                        .find(|&&s| self.chk.structs[s].name == *name)
+                        .expect("checked case");
+                    self.load_slot(h);
+                    self.emit("ldr x1, [x0, #8]");
+                    self.load_addr("x2", &format!("Ldesc{sid}"));
+                    self.emit("cmp x1, x2");
+                    self.emit(format!("b.ne {next}"));
+                    let fields = self.chk.structs[sid].fields.clone();
+                    for (i, (b, (_, ft))) in binds.iter().zip(&fields).enumerate() {
+                        if b == "_" {
+                            continue;
+                        }
+                        self.load_slot(h);
+                        self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * i));
+                        let r = is_ref(ft);
+                        if r {
+                            self.call("bx_retain");
+                        }
+                        let s = self.declare(b, r);
+                        self.store_slot(s);
+                    }
                 }
             }
             self.block(&arm.body, want);

@@ -43,6 +43,15 @@ pub struct TypeDecl {
     pub name: String,
     pub name_span: Span,
     pub fields: Vec<FieldDecl>,
+    /// For an `enum`: its cases, each with its own fields (`fields` is then empty).
+    pub cases: Option<Vec<CaseDecl>>,
+}
+
+/// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.
+pub struct CaseDecl {
+    pub name: String,
+    pub span: Span,
+    pub fields: Vec<FieldDecl>,
 }
 
 pub struct FieldDecl {
@@ -233,6 +242,9 @@ pub enum Pattern {
     Int(i64),
     Str(String),
     Bool(bool),
+    /// A case of an `enum`: `Circle(r)` binds the case's fields in order
+    /// (`_` skips one); `Empty` is a case with no fields.
+    Case(String, Vec<String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

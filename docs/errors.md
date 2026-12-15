@@ -536,6 +536,288 @@ error: `f` must return Int, but its body can finish without a value
   = help: the last expression of a function is its result; every `if` used as a result needs an `else`
 ```
 
+## enums
+
+### this `match` does not handle every possible value
+
+```binx
+enum Shape {
+  Circle(radius: Float)
+  Square(side: Float)
+  Empty
+}
+
+fn main() {
+  match Circle(1.0) {
+    Circle(r) -> print("{r}")
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:8:3
+  |
+8 |   match Circle(1.0) {
+  |   ^^^^^^^^^^^^^^^^^^^
+  = help: add the missing case(s): Square(side), Empty, or `_ -> ...` for every other case
+```
+
+### `Circel` is not a case of `Shape`
+
+```binx
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  match Empty {
+    Circel(r) -> print("{r}")
+    _ -> {}
+  }
+}
+```
+
+```text
+error: `Circel` is not a case of `Shape`
+ --> app.bx:8:5
+  |
+8 |     Circel(r) -> print("{r}")
+  |     ^^^^^^^^^
+  = help: did you mean `Circle`?
+```
+
+### `Circle` has 1 field(s), but the pattern names 2
+
+```binx
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  match Empty {
+    Circle(r, x) -> print("{r} {x}")
+    _ -> {}
+  }
+}
+```
+
+```text
+error: `Circle` has 1 field(s), but the pattern names 2
+ --> app.bx:8:5
+  |
+8 |     Circle(r, x) -> print("{r} {x}")
+  |     ^^^^^^^^^^^^
+  = help: name each field in order, like `Circle(radius)`, using `_` for ones you don't need, or write just `Circle` to match without them
+```
+
+### `Circle` needs a value for its fields
+
+```binx
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  let s = Circle
+  dump(s)
+}
+```
+
+```text
+error: `Circle` needs a value for its fields
+ --> app.bx:7:11
+  |
+7 |   let s = Circle
+  |           ^^^^^^
+  = help: write Circle(radius: ...)
+```
+
+### `Shape` is an enum: create one of its cases
+
+```binx
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  let s = Shape(1.0)
+  dump(s)
+}
+```
+
+```text
+error: `Shape` is an enum: create one of its cases
+ --> app.bx:7:11
+  |
+7 |   let s = Shape(1.0)
+  |           ^^^^^
+  = help: its cases are: Circle, Empty
+```
+
+### `Circle` cannot match a value of type Int
+
+```binx
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn main() {
+  match 3 {
+    Circle(r) -> print("{r}")
+    _ -> {}
+  }
+}
+```
+
+```text
+error: `Circle` cannot match a value of type Int
+ --> app.bx:8:5
+  |
+8 |     Circle(r) -> print("{r}")
+  |     ^^^^^^^^^
+  = help: a name followed by its fields, like `Circle(r)`, matches a case of an enum; for other values use a number, a string, true, false, some(x), none or _
+```
+
+### `Circle` is a case of `Shape`, not a type
+
+```binx
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+fn area(s: Circle) -> Float {
+  0.0
+}
+
+fn main() {
+  print(area(Empty))
+}
+```
+
+```text
+error: `Circle` is a case of `Shape`, not a type
+ --> app.bx:6:12
+  |
+6 | fn area(s: Circle) -> Float {
+  |            ^^^^^^
+  = help: use the enum's name, `Shape`
+```
+
+### enum Shape cannot be converted to JSON
+
+```binx
+import json
+
+enum Shape {
+  Empty
+}
+
+fn main() {
+  print(json.encode(Empty))
+}
+```
+
+```text
+error: enum Shape cannot be converted to JSON
+ --> app.bx:8:21
+  |
+8 |   print(json.encode(Empty))
+  |                     ^^^^^
+  = help: enums can't be converted to JSON yet: convert it to a type with fields first, using `match`
+```
+
+### cases are written one per line, without commas
+
+```binx
+enum Light {
+  Red, Green
+}
+
+fn main() {
+}
+```
+
+```text
+error: cases are written one per line, without commas
+ --> app.bx:2:6
+  |
+2 |   Red, Green
+  |      ^
+  = help: put each case on its own line and remove the `,`
+```
+
+### `Light` has no cases
+
+```binx
+enum Light {
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Light` has no cases
+ --> app.bx:1:6
+  |
+1 | enum Light {
+  |      ^^^^^
+  = help: list its cases between the braces, one per line, like `Circle(radius: Float)`
+```
+
+### `Circle` is already the name of a type or a case
+
+```binx
+enum Shape {
+  Circle(radius: Float)
+}
+
+type Circle {
+  x: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Circle` is already the name of a type or a case
+ --> app.bx:2:3
+  |
+2 |   Circle(radius: Float)
+  |   ^^^^^^
+  = help: cases share one set of names with types in a file: rename this case
+```
+
+### `==` cannot be used with Light and Light
+
+```binx
+enum Light {
+  Red
+  Green
+}
+
+fn main() {
+  print(Red == Green)
+}
+```
+
+```text
+error: `==` cannot be used with Light and Light
+ --> app.bx:7:9
+  |
+7 |   print(Red == Green)
+  |         ^^^^^^^^^^^^
+  = help: to check which case a value is, use `match`, like `match shape { Circle(_) -> ...  _ -> ... }`
+```
+
 ## Values, operators and calls
 
 ### `json.decode` takes one argument: the JSON text
@@ -2804,7 +3086,7 @@ error: expected a pattern, found `(`
   |
 3 |     (1) -> print(1)
   |     ^
-  = help: patterns are: some(name), none, a number, a string, true, false, or _ for anything else
+  = help: patterns are: some(name), none, a number, a string, true, false, an enum case like Circle(r), or _ for anything else
 ```
 
 ### this `{` is never closed
