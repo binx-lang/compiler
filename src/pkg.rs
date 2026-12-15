@@ -400,9 +400,10 @@ fn checksum(dir: &Path) -> Result<String, String> {
     Ok(h.hex())
 }
 
-/// The package's files at `commit`, from the cache or downloaded into it.
-fn fetch(key: &str, url: &str, commit: &str) -> Result<PathBuf, String> {
-    // The key as a relative path inside the cache: no leading `/`, no `..`.
+/// Where package `key` at `commit` lives, relative to the shared store
+/// (or to a project's `vendor/`): `github.com/acme/money@<commit>`.
+fn store_path(key: &str, commit: &str) -> Result<PathBuf, String> {
+    // The key as a relative path: no leading `/`, no `..`.
     let safe: Vec<String> = key
         .split('/')
         .filter(|c| !c.is_empty())
@@ -417,9 +418,27 @@ fn fetch(key: &str, url: &str, commit: &str) -> Result<PathBuf, String> {
     if safe.is_empty() || commit.is_empty() || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("{key}: invalid package or commit `{commit}`"));
     }
-    let dir = home()
-        .join("packages")
-        .join(format!("{}@{commit}", safe.join("/")));
+    Ok(PathBuf::from(format!("{}@{commit}", safe.join("/"))))
+}
+
+/// The package's files at `commit`: from the project's `vendor/` if
+/// `binx vendor` put them there, else from the shared store, downloading
+/// them into it if needed. `version` is recorded for `binx packages`.
+fn fetch(
+    root: Option<&Path>,
+    key: &str,
+    url: &str,
+    version: &str,
+    commit: &str,
+) -> Result<PathBuf, String> {
+    let rel = store_path(key, commit)?;
+    if let Some(r) = root {
+        let v = r.join("vendor").join(&rel);
+        if v.join(MANIFEST).is_file() {
+            return Ok(v);
+        }
+    }
+    let dir = home().join("packages").join(&rel);
     if dir.join(".binx-complete").exists() {
         return Ok(dir);
     }
@@ -446,6 +465,8 @@ fn fetch(key: &str, url: &str, commit: &str) -> Result<PathBuf, String> {
         ));
     }
     let _ = fs::remove_dir_all(tmp.join(".git"));
+    let info = format!("{key}\n{version}\n{commit}\n");
+    fs::write(tmp.join(".binx-info"), info).map_err(|e| e.to_string())?;
     fs::write(tmp.join(".binx-complete"), commit).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir.parent().expect("has parent")).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&dir);
@@ -584,16 +605,19 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     // What the last round chose, else binx.lock, if it still fits.
                     let old = chosen.get(key).and_then(|c| c.lock.clone());
                     let (version, commit) = choose(key, url, req, old.as_ref().or(lock.get(key)))?;
-                    let dir = fetch(key, url, &commit)?;
+                    let dir = fetch(Some(root), key, url, &version, &commit)?;
                     let sum = checksum(&dir)?;
                     if let Some(l) = lock.get(key) {
                         if l.commit == commit && l.sha256 != sum {
+                            let fix = if dir.starts_with(root.join("vendor")) {
+                                "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
+                            } else {
+                                format!("the download cache in {} was changed. Delete that folder to download it again", dir.display())
+                            };
                             return Err(format!(
-                                "the files of {key} {version} don't match binx.lock (checksum {} instead of {}): \
-                                 the download cache in {} was changed. Delete that folder to download it again.",
+                                "the files of {key} {version} don't match binx.lock (checksum {} instead of {}): {fix}.",
                                 &sum[..12],
                                 &l.sha256[..12],
-                                dir.display()
                             ));
                         }
                     }
@@ -799,8 +823,8 @@ pub fn add(args: &[String]) -> Result<(), String> {
     let name = match &spec.src {
         Source::Path(p) => read_manifest(p)?.name,
         Source::Git { key, url } => {
-            let (_, commit) = choose(key, url, req.as_ref().expect("set above"), None)?;
-            read_manifest(&fetch(key, url, &commit)?)
+            let (version, commit) = choose(key, url, req.as_ref().expect("set above"), None)?;
+            read_manifest(&fetch(None, key, url, &version, &commit)?)
                 .map_err(|e| format!("package {key}: {e}"))?
                 .name
         }
@@ -947,4 +971,288 @@ mod tests {
             Req::Min(Ver(1, 4, 1))
         );
     }
+}
+
+// ---------------------------------------------------------- the shared store
+
+/// One package version in the shared store.
+struct Stored {
+    key: String,
+    version: String,
+    commit: String,
+    dir: PathBuf,
+    bytes: u64,
+    modified: std::time::SystemTime,
+}
+
+fn dir_size(d: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(d) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(_) => e.metadata().map_or(0, |m| m.len()),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Every complete package folder under `dir` (the store's layout: the
+/// key as folders, then `name@commit`).
+fn find_stored(base: &Path, dir: &Path, out: &mut Vec<Stored>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        if p.join(".binx-complete").is_file() {
+            let rel = p
+                .strip_prefix(base)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .into_owned();
+            let (key, commit) = rel.rsplit_once('@').unwrap_or((&rel, ""));
+            let info = fs::read_to_string(p.join(".binx-info")).unwrap_or_default();
+            let version = info.lines().nth(1).unwrap_or("").to_string();
+            out.push(Stored {
+                key: key.to_string(),
+                version,
+                commit: commit.to_string(),
+                bytes: dir_size(&p),
+                modified: e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH),
+                dir: p,
+            });
+        } else {
+            find_stored(base, &p, out);
+        }
+    }
+}
+
+fn stored() -> Vec<Stored> {
+    let base = home().join("packages");
+    let mut v = Vec::new();
+    find_stored(&base, &base, &mut v);
+    v.sort_by(|a, b| (&a.key, &a.version, &a.commit).cmp(&(&b.key, &b.version, &b.commit)));
+    v
+}
+
+fn human(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
+        b => format!("{b} B"),
+    }
+}
+
+/// `2026-12-15`: a date from a file time, in UTC.
+fn day(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = secs.div_euclid(86400) + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `binx packages [list | remove <name>[@<version>] | clean]`: the shared
+/// store of downloaded packages, used by every project on this computer.
+pub fn packages(args: &[String]) -> Result<(), String> {
+    let store = home().join("packages");
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            let all = stored();
+            if all.is_empty() {
+                println!("no packages downloaded yet ({})", store.display());
+                return Ok(());
+            }
+            let kw = all.iter().map(|s| s.key.len()).max().unwrap_or(0).max(7);
+            let vw = all.iter().map(|s| s.version.len()).max().unwrap_or(0).max(7);
+            println!("{:<kw$}  {:<vw$}  {:<12}  {:>8}  {}", "PACKAGE", "VERSION", "COMMIT", "SIZE", "DOWNLOADED");
+            let mut total = 0;
+            for s in &all {
+                total += s.bytes;
+                let v = if s.version.is_empty() { "?" } else { &s.version };
+                println!(
+                    "{:<kw$}  {:<vw$}  {:<12}  {:>8}  {}",
+                    s.key,
+                    v,
+                    &s.commit[..s.commit.len().min(12)],
+                    human(s.bytes),
+                    day(s.modified)
+                );
+            }
+            println!(
+                "\n{} package version{}, {} in {}",
+                all.len(),
+                if all.len() == 1 { "" } else { "s" },
+                human(total),
+                store.display()
+            );
+            Ok(())
+        }
+        Some("remove") => {
+            let Some(target) = args.get(1) else {
+                return Err("binx packages remove needs a package: `binx packages remove money` or `money@1.2.0`".into());
+            };
+            if args.len() > 2 {
+                return Err(format!("unexpected `{}`: remove one package at a time", args[2]));
+            }
+            let (name, ver) = match target.rsplit_once('@') {
+                Some((n, v)) => (n, Some(v.trim_start_matches('v'))),
+                None => (target.as_str(), None),
+            };
+            let all = stored();
+            let matches: Vec<&Stored> = all
+                .iter()
+                .filter(|s| s.key == name || s.key.ends_with(&format!("/{name}")))
+                .filter(|s| {
+                    ver.is_none_or(|v| s.version.trim_start_matches('v') == v || (v.len() >= 7 && s.commit.starts_with(v)))
+                })
+                .collect();
+            if matches.is_empty() {
+                return Err(format!(
+                    "no downloaded package matches `{target}`; `binx packages` lists them"
+                ));
+            }
+            let keys: std::collections::BTreeSet<&str> = matches.iter().map(|s| s.key.as_str()).collect();
+            if keys.len() > 1 {
+                return Err(format!(
+                    "`{name}` matches several packages: {}; give the full name",
+                    keys.into_iter().collect::<Vec<_>>().join(", ")
+                ));
+            }
+            for s in &matches {
+                fs::remove_dir_all(&s.dir).map_err(|e| format!("cannot remove {}: {e}", s.dir.display()))?;
+                let v = if s.version.is_empty() { &s.commit[..s.commit.len().min(12)] } else { &s.version };
+                println!("removed {} {v}", s.key);
+            }
+            prune_empty(&store);
+            println!("Projects that use it download it again on their next build, at the exact version in their binx.lock.");
+            Ok(())
+        }
+        Some("clean") => {
+            if args.len() > 1 {
+                return Err(format!("unexpected `{}`: `binx packages clean` removes everything", args[1]));
+            }
+            let all = stored();
+            let total: u64 = all.iter().map(|s| s.bytes).sum();
+            if store.exists() {
+                fs::remove_dir_all(&store).map_err(|e| format!("cannot remove {}: {e}", store.display()))?;
+            }
+            println!(
+                "removed {} package version{} ({})",
+                all.len(),
+                if all.len() == 1 { "" } else { "s" },
+                human(total)
+            );
+            println!("Projects download what they need again on their next build, at the exact versions in their binx.lock.");
+            Ok(())
+        }
+        Some(other) => Err(format!(
+            "unknown `binx packages {other}`: use `binx packages` to list, `binx packages remove <name>[@<version>]`, or `binx packages clean`"
+        )),
+    }
+}
+
+/// Removes folders left empty under the store after a removal.
+fn prune_empty(dir: &Path) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && !p.join(".binx-complete").exists() {
+                prune_empty(&p);
+                let _ = fs::remove_dir(&p); // only succeeds when empty
+            }
+        }
+    }
+}
+
+/// `binx vendor`: copies the project's packages into `vendor/`, so it builds
+/// with no download and no shared store (offline, or on a build server that
+/// can't reach the repositories). Builds use `vendor/` when it has the
+/// locked version; the checksums in binx.lock still apply.
+pub fn vendor(args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.first() {
+        return Err(format!(
+            "unexpected `{a}`: `binx vendor` takes no arguments"
+        ));
+    }
+    let root = project_root()?;
+    let (_, chosen) = resolve(&root, Mode::Locked)?;
+    let vdir = root.join("vendor");
+    let mut keep = std::collections::BTreeSet::new();
+    let mut n = 0;
+    for (key, c) in &chosen {
+        let Some(l) = &c.lock else { continue }; // local folders aren't copied
+        let rel = store_path(key, &l.commit)?;
+        let dest = vdir.join(&rel);
+        keep.insert(dest.clone());
+        if dest != c.dir {
+            let _ = fs::remove_dir_all(&dest);
+            copy_package(&c.dir, &dest)?;
+        }
+        println!("vendor/{}  ({key} {})", rel.display(), l.version);
+        n += 1;
+    }
+    // Versions no longer used.
+    let mut old = Vec::new();
+    find_vendored(&vdir, &mut old);
+    for d in old.into_iter().filter(|d| !keep.contains(d)) {
+        let _ = fs::remove_dir_all(&d);
+    }
+    prune_empty(&vdir);
+    if n == 0 {
+        println!("no packages from repositories to vendor");
+        let _ = fs::remove_dir(&vdir);
+    } else {
+        println!("\n{n} package{} in vendor/. Commit the folder to build without downloading; delete it to go back to the shared store.", if n == 1 { "" } else { "s" });
+    }
+    Ok(())
+}
+
+fn find_vendored(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        if p.file_name()
+            .is_some_and(|n| n.to_string_lossy().contains('@'))
+        {
+            out.push(p);
+        } else {
+            find_vendored(&p, out);
+        }
+    }
+}
+
+/// A package's files (binx.json, its .bx files, and the rest, but not the
+/// store's own markers).
+fn copy_package(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    for e in fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".binx-") || name == ".git" {
+            continue;
+        }
+        let (src, dst) = (e.path(), to.join(&name));
+        if src.is_dir() {
+            copy_package(&src, &dst)?;
+        } else {
+            fs::copy(&src, &dst).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+        }
+    }
+    Ok(())
 }

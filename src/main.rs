@@ -4,6 +4,7 @@
 //!   binx run   [--unchecked] [--no-preempt] [--bare-metal] <file.bx> [args...]
 //!   binx check <file.bx>
 //!   binx init | add | remove | update          packages (src/pkg.rs)
+//!   binx packages | vendor                     the shared store, and vendoring
 
 mod ast;
 mod check;
@@ -73,6 +74,12 @@ packages (binx.json and binx.lock, in your project's folder):
   binx remove <name>                                          remove a package
   binx update [name]                                          newest versions with the same
                                                               major version
+  binx vendor                                                 copy the project's packages into
+                                                              vendor/, to build without downloading
+  binx packages                                               list the downloaded packages, shared
+                                                              by all projects on this computer
+  binx packages remove <name>[@version]                       remove one package or version
+  binx packages clean                                         remove every downloaded package
 
 options for build, run and test:
   --unchecked    leave out integer-overflow and list-bounds checks in your
@@ -892,6 +899,16 @@ fn main() {
         }
         "fmt" => fmt_cmd(&args[1..]),
         "test" => testrun::test_cmd(&args[1..]),
+        "packages" => {
+            if let Err(e) = pkg::packages(&args[1..]) {
+                fail(e);
+            }
+        }
+        "vendor" => {
+            if let Err(e) = pkg::vendor(&args[1..]) {
+                fail(e);
+            }
+        }
         "init" | "add" | "remove" | "update" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {

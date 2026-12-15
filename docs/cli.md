@@ -231,6 +231,10 @@ These work on the `binx.json` and `binx.lock` of the project you're in (the near
 | `binx remove money` | Removes a dependency (and, from the lock, what only it needed). |
 | `binx update` | Moves every dependency to its newest version with the same major version. |
 | `binx update money` | The same, for one dependency. |
+| `binx vendor` | Copies the project's packages into `vendor/`, so it builds without the shared store or the network. |
+| `binx packages` | Lists the packages downloaded on this computer (shared by all projects): name, version, commit, size, date. |
+| `binx packages remove tax[@1.0.0]` | Removes every version of a package, or one version. Projects download it again when needed. |
+| `binx packages clean` | Removes every downloaded package. |
 
 If `binx add` fails (a repository it can't reach, a version that doesn't exist), `binx.json` is left as it was. `build`, `run` and `check` download any package that's missing from the cache, and otherwise never touch the network.
 

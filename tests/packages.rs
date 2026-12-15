@@ -428,3 +428,99 @@ fn package_commands_and_errors() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The shared store: two projects using two versions of one package side by
+/// side, `binx packages` to list and remove them, and `binx vendor` to build
+/// with no store and no repository.
+#[test]
+fn shared_store_and_vendor() {
+    let root = std::env::temp_dir().join(format!("binx-store-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let tax = repo(
+        &root,
+        "tax",
+        &[
+            (
+                "v1.0.0",
+                &[
+                    ("binx.json", r#"{"name": "tax"}"#),
+                    ("tax.bx", "fn rate() -> Int {\n  5\n}\n"),
+                ],
+            ),
+            ("v2.0.0", &[("tax.bx", "fn rate() -> Int {\n  15\n}\n")]),
+        ],
+    );
+    let home = root.join("home");
+    let mut envs = Vec::new();
+    for (name, ver) in [("shop", "1.0.0"), ("payroll", "2.0.0")] {
+        let app = root.join(name);
+        fs::create_dir_all(&app).unwrap();
+        fs::write(
+            app.join("binx.json"),
+            format!(r#"{{"name": "{name}", "dependencies": {{"tax": "{tax}@{ver}"}}}}"#),
+        )
+        .unwrap();
+        fs::write(
+            app.join("main.bx"),
+            "import tax\n\nfn main() {\n  print(tax.rate())\n}\n",
+        )
+        .unwrap();
+        envs.push(Env {
+            home: home.clone(),
+            app,
+        });
+    }
+    let (shop, payroll) = (&envs[0], &envs[1]);
+    assert_eq!(shop.run("main.bx"), "5\n");
+    assert_eq!(payroll.run("main.bx"), "15\n");
+
+    // Both versions are in the store, side by side.
+    let o = shop.binx(&["packages"]);
+    assert!(o.status.success());
+    let list = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(list.contains("v1.0.0") && list.contains("v2.0.0"), "{list}");
+    assert!(list.contains("2 package versions"), "{list}");
+
+    // Remove one version: the other stays, and the project that used the
+    // removed one downloads it again on its next build.
+    let o = shop.binx(&["packages", "remove", "tax@1.0.0"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let list = String::from_utf8_lossy(&shop.binx(&["packages"]).stdout).into_owned();
+    assert!(
+        !list.contains("v1.0.0") && list.contains("v2.0.0"),
+        "{list}"
+    );
+    assert_eq!(shop.run("main.bx"), "5\n");
+
+    // Errors say what to do.
+    let o = shop.binx(&["packages", "remove", "nothing"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`binx packages` lists them"));
+    let o = shop.binx(&["packages", "frobnicate"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("unknown `binx packages frobnicate`"));
+
+    // Vendor, then lose both the store and the repository: it still builds.
+    let o = shop.binx(&["vendor"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = shop.binx(&["packages", "clean"]);
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stdout).contains("removed 2 package versions"));
+    fs::remove_dir_all(root.join("repos")).unwrap();
+    assert_eq!(shop.run("main.bx"), "5\n");
+    assert!(!home.join("packages").exists(), "nothing was downloaded");
+
+    // A changed vendored file stops the build, as in the store.
+    let vendored = walk(&shop.app.join("vendor"))
+        .into_iter()
+        .find(|p| p.ends_with("tax.bx"))
+        .expect("vendored tax.bx");
+    fs::write(&vendored, "fn rate() -> Int {\n  0\n}\n").unwrap();
+    let o = shop.binx(&["run", "main.bx"]);
+    assert!(!o.status.success());
+    let e = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(
+        e.contains("don't match binx.lock") && e.contains("Run `binx vendor`"),
+        "{e}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

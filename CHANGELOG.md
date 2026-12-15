@@ -38,6 +38,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Added
 
+- **`binx packages`** lists the packages downloaded on this computer (one shared store for all projects, with several versions side by side), and **`binx packages remove` / `clean`** remove them. **`binx vendor`** copies a project's packages into `vendor/` so it builds offline. See [Packages](docs/packages.md#the-shared-store).
 - **`binx test` with a speed flag runs every test twice**, in the default build and with the flag (`--unchecked`, `--no-preempt`, `--bare-metal`), and fails a test when the two disagree, saying why: for example a test that only passes because an overflow wrapped around instead of stopping. See [`binx test`](docs/cli.md#binx-test). `--no-compare` skips the default build for slow test suites, with a warning.
 - **Whole numbers just past Int's limit** (like `9223372036854775808`) can now be Decimals, as bigger ones already could. The "number is too large for Int" error suggests a Decimal, with an example.
 - **`List.filled(count, value)`:** a list of `count` copies of `value`, allocated and filled in one step (like Rust's `vec![value; count]`), instead of growing it with `push`. Works in compute functions too. See [Lists](docs/language.md#lists).

@@ -27,6 +27,39 @@ fn main() {
 
 `binx build` and `binx run` download whatever is missing. Downloads are kept in `~/.binx/packages` (or `$BINX_HOME/packages`) and shared by all your projects.
 
+## The shared store
+
+Like Go, and unlike Composer's `vendor/` folder in every project, BinX downloads each package version **once per computer**, into `~/.binx/packages`, and every project uses it from there.
+
+- **Several versions live side by side.** Each version has its own folder, named after its git commit. One project can use `tax` 1.0 while another uses `tax` 2.0, with no conflict.
+- **Each project still chooses its own versions.** `binx.json` and `binx.lock` decide what a project gets; sharing the download never changes that. If a file in the store is changed, the build stops (see [`binx.lock`](#binxlock)).
+- **Only the build needs it.** The program `binx build` makes contains the packages' code, so the computer that runs it needs neither the store nor the packages.
+
+```sh
+binx packages                       # list what's downloaded: name, version, commit, size, date
+binx packages remove tax            # remove every version of tax
+binx packages remove tax@1.0.0      # remove one version
+binx packages clean                 # remove everything
+```
+
+```
+PACKAGE               VERSION  COMMIT        SIZE  DOWNLOADED
+github.com/acme/tax   v1.0.0   3f9a1c2d4e5b  2 KB  2026-12-15
+github.com/acme/tax   v2.0.0   8b7e6d5c4a3f  2 KB  2026-12-15
+
+2 package versions, 4 KB in /Users/you/.binx/packages
+```
+
+Removing is always safe: a project that needs a removed package downloads it again on its next build, at the exact version and checksum in its `binx.lock`.
+
+## Vendoring: a project with its own copy
+
+```sh
+binx vendor
+```
+
+copies the project's packages into a `vendor/` folder inside it. When `vendor/` has the version in `binx.lock`, builds use it, and never the store or the network. Use it when a project must build on its own: offline, on a build server that can't reach GitHub, or to review the exact code you ship. Commit `vendor/` to keep it with the project, and run `binx vendor` again after `binx add`, `remove` or `update`. The lock's checksums still apply: a changed file in `vendor/` stops the build. Delete the folder to go back to the shared store.
+
 ## `binx.json`
 
 ```json
