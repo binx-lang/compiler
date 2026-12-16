@@ -164,7 +164,7 @@ fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a Block>) {
             expr_blocks(v, out);
         }),
         ExprKind::Unary(_, x) | ExprKind::Try(x) => expr_blocks(x, out),
-        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
             expr_blocks(l, out);
             expr_blocks(r, out);
         }

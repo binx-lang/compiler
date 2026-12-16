@@ -183,6 +183,8 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// `a ?? b`: the value inside optional `a`, or `b` if it is none.
     Coalesce(Box<Expr>, Box<Expr>),
+    /// `a ?: b`: text, a List or a Map `a`, or `b` when `a` is empty.
+    Elvis(Box<Expr>, Box<Expr>),
     /// A function call or a struct construction.
     Call {
         name: String,
@@ -418,7 +420,7 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
                 }
             }
             ExprKind::Unary(_, x) | ExprKind::Try(x) => expr(x, f),
-            ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
+            ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
                 expr(l, f);
                 expr(r, f);
             }

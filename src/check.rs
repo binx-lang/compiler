@@ -2382,6 +2382,37 @@ impl Checker {
                 }
                 inner
             }
+            ExprKind::Elvis(l, r) => {
+                // `name ?: "Anonymous"`: only text, Lists and Maps can be
+                // empty. Numbers and Bools can't: 0 and false are values.
+                let lt = self.expr(l, true)?;
+                match &lt {
+                    Type::Str | Type::List(_) | Type::Map(..) => {}
+                    Type::Opt(_) => {
+                        return Err(Diag::new(
+                            format!("`?:` gives a default for empty text, Lists and Maps, but this is {}", self.tn(&lt)),
+                            l.span,
+                        )
+                        .help("for a value that might be none, use `??`: `a ?? b` gives the value, or `b` when it is none"))
+                    }
+                    Type::Int | Type::Float | Type::Decimal | Type::Bool => {
+                        return Err(Diag::new(
+                            format!("`?:` gives a default for empty text, Lists and Maps, but this is {}", self.tn(&lt)),
+                            l.span,
+                        )
+                        .help("in BinX 0 and false are real values, never \"empty\": say when to use the default, like `qty > 0 ? qty : 1`"))
+                    }
+                    _ => {
+                        return Err(Diag::new(
+                            format!("`?:` gives a default for empty text, Lists and Maps, but this is {}", self.tn(&lt)),
+                            l.span,
+                        )
+                        .help("`a ?: b` is `a`, or `b` when `a` is \"\", [] or {}; for a value that might be none (or an error), use `??`"))
+                    }
+                }
+                self.coerce(r, &lt, "the default after `?:`")?;
+                lt
+            }
             ExprKind::Coalesce(l, r) => {
                 let lt = self.expr(l, true)?;
                 let inner = match &lt {

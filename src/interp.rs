@@ -133,6 +133,9 @@ enum Op {
     JnzKeep(u32),
     /// `??`: if the top is a value, jump keeping it; else pop it.
     JSome(u32),
+    /// `?:`: if the top is non-empty text, List or Map, jump keeping it;
+    /// else pop it.
+    JNotEmpty(u32),
     /// `?` and `??` on a result: if the top is an `ok`, replace it with its
     /// value (Unit for `!`) and jump; an `err` stays on top.
     JOk(u32),
@@ -224,9 +227,13 @@ impl<'a> Comp<'a> {
     fn patch(&mut self, at: usize) {
         let t = self.here();
         match &mut self.code[at] {
-            Op::Jmp(x) | Op::Jz(x) | Op::JzKeep(x) | Op::JnzKeep(x) | Op::JSome(x) | Op::JOk(x) => {
-                *x = t
-            }
+            Op::Jmp(x)
+            | Op::Jz(x)
+            | Op::JzKeep(x)
+            | Op::JnzKeep(x)
+            | Op::JSome(x)
+            | Op::JNotEmpty(x)
+            | Op::JOk(x) => *x = t,
             _ => unreachable!(),
         }
     }
@@ -617,6 +624,12 @@ impl<'a> Comp<'a> {
                 self.expr(l);
                 let j = self.emit(Op::JOk(0));
                 self.emit(Op::Pop);
+                self.expr(r);
+                self.patch(j);
+            }
+            ExprKind::Elvis(l, r) => {
+                self.expr(l);
+                let j = self.emit(Op::JNotEmpty(0));
                 self.expr(r);
                 self.patch(j);
             }
@@ -1402,6 +1415,19 @@ impl Vm {
             }
             Op::JSome(t) => {
                 if matches!(st.last(), Some(V::None)) {
+                    st.pop();
+                } else {
+                    p.frames.last_mut().unwrap().pc = t;
+                }
+            }
+            Op::JNotEmpty(t) => {
+                let empty = match st.last().unwrap() {
+                    V::Str(s) => s.is_empty(),
+                    V::List(l) => l.is_empty(),
+                    V::Map(m) => m.pairs.is_empty(),
+                    _ => unreachable!("checked: text, a List or a Map"),
+                };
+                if empty {
                     st.pop();
                 } else {
                     p.frames.last_mut().unwrap().pc = t;

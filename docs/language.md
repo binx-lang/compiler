@@ -558,6 +558,21 @@ let shipping = total >= 5000     # a long one can be split over lines
 - **Chains read right to left.** `a ? x : b ? y : z` is `a ? x : (b ? y : z)`, the same as `if a { x } else if b { y } else { z }`. (PHP once read it the other way round, which is why it now refuses chains without parentheses; BinX follows C, JavaScript and Swift.)
 - **For more than a value, use `if`.** Both sides of a short `if` are single expressions. When a branch needs statements, write the long form.
 
+### A default for empty values: `?:`
+
+`a ?: b` is `a`, or `b` when `a` is empty: `""`, `[]` or `{}`. It is PHP's `?:` for text, Lists and Maps.
+
+```
+let display = name ?: "Anonymous"
+let shown = tags ?: ["general"]
+let first = nickname ?: username ?: "guest"   # the first one that isn't empty
+let city = (form_city ?? "") ?: "Montreal"    # none or empty: `??` first
+```
+
+- **Only text, Lists and Maps can be empty.** In PHP, `0`, `"0"` and `false` count as empty too, so `$qty ?: 1` silently turns a real quantity of 0 into 1. In BinX, `qty ?: 1` is a compile error that says to write the rule out: `qty > 0 ? qty : 1`.
+- **`??` is for missing values, `?:` for empty ones.** `?:` on an optional (`String?`) is an error that points to `??`. For "missing or empty", use both: `(city ?? "") ?: "Montreal"`.
+- Both sides have the same type, `b` is only computed when `a` is empty, and like `??` it takes everything after it.
+
 ## `match`
 
 ```
@@ -599,6 +614,7 @@ From lowest to highest precedence:
 |---|---|---|
 | `c ? a : b` | The short `if`: `a` when `c` is true, else `b` (right-associative; a space before `?`) | `Bool` condition; `a` and `b` of one type |
 | `??` | Value or default (right-associative) | `T?` or `T!` on the left, `T` on the right |
+| `?:` | Value, or default when empty (right-associative) | `String`, `List`, `Map`; both sides one type |
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |

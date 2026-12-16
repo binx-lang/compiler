@@ -167,3 +167,9 @@ fn main() {
 # case: add a `}` to close the fields of `User`
 type User {
   name: String
+
+# case: a type can only be optional once
+fn main() {
+  let x: Int?? = none
+  print(x ?? 0)
+}

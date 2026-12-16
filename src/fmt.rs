@@ -467,6 +467,15 @@ mod tests {
         );
     }
 
+    /// `?:` is spaced like `??`.
+    #[test]
+    fn elvis() {
+        assert_eq!(
+            f("fn main() {\nlet n = \"\"\nprint(n?:\"x\")\nprint(n   ?:  \"y\" ?:\"z\")\n}\n"),
+            "fn main() {\n  let n = \"\"\n  print(n ?: \"x\")\n  print(n ?: \"y\" ?: \"z\")\n}\n"
+        );
+    }
+
     #[test]
     fn idempotent() {
         let src = "type User {\nname: String\n}\nfn main() {\nlet u = User(name: \"a {1 + 2}\")\nlet f: fn(Int) -> Int = h\n}\n";

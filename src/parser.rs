@@ -496,6 +496,11 @@ impl Parser {
         // In a type, a `?` with a space before it (`Int ?`) is still the
         // optional mark: a type never holds a short `if`.
         let question = |p: &Self| p.at(&Tok::Question) || p.at(&Tok::Ternary);
+        // `Int??` reads as the `??` operator: say what it means as a type.
+        if self.at(&Tok::Coalesce) {
+            return Err(Diag::new("a type can only be optional once", self.span())
+                .help("`Int?` can already be none: write the `?` once"));
+        }
         if question(self) {
             let q = self.advance().span;
             let span = t.span().to(q);
@@ -877,6 +882,11 @@ impl Parser {
             let rhs = self.coalesce_expr()?; // right-associative: a ?? b ?? c
             let span = lhs.span.to(rhs.span);
             return Ok(self.node(ExprKind::Coalesce(Box::new(lhs), Box::new(rhs)), span));
+        }
+        if self.eat(&Tok::Elvis) {
+            let rhs = self.coalesce_expr()?; // right-associative, like `??`
+            let span = lhs.span.to(rhs.span);
+            return Ok(self.node(ExprKind::Elvis(Box::new(lhs), Box::new(rhs)), span));
         }
         Ok(lhs)
     }

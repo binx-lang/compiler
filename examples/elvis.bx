@@ -1,0 +1,32 @@
+# `?:`: a value, or a default when it is empty. Like PHP's `?:`, but only
+# text, Lists and Maps can be empty: 0 and false are real values in BinX.
+# For a value that might be none, use `??`.
+
+fn label(name: String) -> String {
+  return name ?: "Anonymous"
+}
+
+fn main() {
+  print(label(""))
+  print(label("Israel"))
+  let tags: List[String] = []
+  print((tags ?: ["general"]).join(", "))
+  var m: Map[String, Int] = {}
+  print((m ?: {"default": 1}).len())
+  m["a"] = 5
+  print((m ?: {"default": 1}).len())
+  let nick = ""
+  # Chained: the first one that isn't empty.
+  print(nick ?: "" ?: "last")
+  # An optional that may also be empty: `??` first, in parentheses.
+  let city: String? = none
+  print((city ?? "") ?: "Montreal")
+  print("Hi {label("") ?: "never"}")
+  var count = 0
+  for s in ["", "x", "", "y"] {
+    let v = s ?: "-"
+    count += v.len()
+    print(v)
+  }
+  print(count)
+}

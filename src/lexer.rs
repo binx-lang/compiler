@@ -60,6 +60,8 @@ pub enum Tok {
     /// `!` after a type: `Int!` (a value or an error).
     Bang,
     Coalesce,
+    /// `?:`: a value, or a default when it is empty (`name ?: "Anonymous"`).
+    Elvis,
     Comma,
     Colon,
     Arrow,
@@ -188,6 +190,7 @@ impl Tok {
                 | LParen
                 | LBracket
                 | Coalesce
+                | Elvis
                 | DotDot
                 | Ternary
         )
@@ -236,6 +239,7 @@ impl Tok {
             Ternary => "`?`".into(),
             Bang => "`!`".into(),
             Coalesce => "`??`".into(),
+            Elvis => "`?:`".into(),
             LParen => "`(`".into(),
             RParen => "`)`".into(),
             Comma => "`,`".into(),
@@ -669,6 +673,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                         "--" => (Tok::MinusMinus, 2),
                         ".." => (Tok::DotDot, 2),
                         "??" => (Tok::Coalesce, 2),
+                        "?:" => (Tok::Elvis, 2),
                         _ => match c {
                             b'(' => (Tok::LParen, 1),
                             b'[' => (Tok::LBracket, 1),
@@ -806,6 +811,25 @@ mod tests {
         // A line that ends with the short `if`'s `?` continues too.
         let toks = lex("x ?\n y : z", 0).unwrap();
         assert!(!toks[..4].iter().any(|t| t.tok == Tok::Newline));
+    }
+
+    /// `?:` is one token, written with or without spaces, and a line that
+    /// ends with it continues on the next.
+    #[test]
+    fn elvis_token() {
+        for src in ["a ?: b", "a?:b", "a ?:\n b"] {
+            let toks = lex(src, 0).unwrap();
+            let v: Vec<&Tok> = toks.iter().map(|t| &t.tok).collect();
+            assert_eq!(
+                v[..3],
+                [
+                    &Tok::Ident("a".into()),
+                    &Tok::Elvis,
+                    &Tok::Ident("b".into())
+                ],
+                "{src}"
+            );
+        }
     }
 
     /// Hex and binary numbers become plain Ints.

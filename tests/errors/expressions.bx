@@ -635,3 +635,31 @@ fn main() {
   let label = n ? "positive" : "not positive"
   print(label)
 }
+
+# case: `?:` gives a default for empty text, Lists and Maps, but this is Int
+fn main() {
+  let qty = 0
+  print(qty ?: 1)
+}
+
+# case: `?:` gives a default for empty text, Lists and Maps, but this is String?
+fn main() {
+  let city: String? = none
+  print(city ?: "Montreal")
+}
+
+# case: `?:` gives a default for empty text, Lists and Maps, but this is User
+type User {
+  name: String
+}
+
+fn main() {
+  let u = User(name: "")
+  print((u ?: User(name: "Anonymous")).name)
+}
+
+# case: the default after `?:` must be String, but this is Int
+fn main() {
+  let name = ""
+  print(name ?: 3)
+}

@@ -2856,6 +2856,17 @@ impl<'a> Gen<'a> {
                 self.expr(r, true);
                 self.place(&end);
             }
+            ExprKind::Elvis(l, r) => {
+                // `a ?: b`: Strings, Lists and Maps keep their length at
+                // offset 16. Empty: drop `a` and compute `b`.
+                let end = self.label("elvis");
+                self.expr(l, true);
+                self.emit("ldr x16, [x0, #16]");
+                self.emit(format!("cbnz x16, {end}"));
+                self.release_x0();
+                self.expr(r, true);
+                self.place(&end);
+            }
             ExprKind::Coalesce(l, r) => {
                 let none = self.label("none");
                 let end = self.label("coal");
@@ -4146,7 +4157,9 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         ExprKind::List(items) => items.iter().all(ok),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| ok(k) && ok(v)),
         ExprKind::Unary(_, x) | ExprKind::Try(x) => ok(x),
-        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => ok(l) && ok(r),
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
+            ok(l) && ok(r)
+        }
         ExprKind::Call { args, .. } => args.iter().all(|a| ok(&a.value)),
         ExprKind::Method {
             recv,
@@ -4232,7 +4245,7 @@ fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
             read_lists(chk, v, out);
         }),
         ExprKind::Unary(_, x) | ExprKind::Try(x) => read_lists(chk, x, out),
-        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
             read_lists(chk, l, out);
             read_lists(chk, r, out);
         }
@@ -4397,7 +4410,7 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&
             f(v);
         }),
         ExprKind::Unary(_, x) | ExprKind::Try(x) => f(x),
-        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => {
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
             f(l);
             f(r);
         }
