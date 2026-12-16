@@ -595,6 +595,14 @@ typedef struct {
     unsigned char *buf;
     size_t pos, len, cap;
     int eof;
+    // The last block `read_block` returned, kept (one reference) so the
+    // next call can refill it in place when the program has let go of it:
+    // no new allocation and no extra copy, as with C's reused buffer.
+    // Only the process that read it touches it (reference counts aren't
+    // atomic).
+    BxStr *block;
+    size_t block_cap;
+    void *block_owner;
     char path[1024];
 } File;
 
@@ -648,7 +656,12 @@ static int fill(File *f) {
     return 1;
 }
 
+static void *proc_now(void) { return bx_tls_worker ? (void *)bx_tls_worker->current : NULL; }
+
 static void file_free(File *f) {
+    // Another process may still be reading the last block: only its own
+    // process lets go of it (else it stays allocated, one block at most).
+    if (f->block && f->block_owner == proc_now()) bx_release(f->block);
     free(f->gz);
     free(f->buf);
     free(f);
@@ -855,16 +868,50 @@ BxStr *bx_fs_read_bytes(int64_t fd, int64_t max) {
         set_err_text("the number of bytes must be at least 1", 38);
         return NULL;
     }
-    while (f->len - f->pos < (size_t)max) {
-        int r = fill(f);
-        if (r < 0) return NULL;
-        if (r == 0) break;
+    size_t want = (size_t)max;
+    void *me = proc_now();
+    // The block to fill: the last one again if nothing but this file holds
+    // it any more (nobody can see it change), else a new one.
+    BxStr *s = NULL;
+    size_t cap = want;
+    int keep = f->block_owner == me || !f->block;
+    if (f->block && f->block_owner == me) {
+        if (f->block->h.rc == 1 && f->block_cap >= want) {
+            s = f->block;
+            cap = f->block_cap;
+        } else {
+            bx_release(f->block);
+        }
+        f->block = NULL;
     }
-    size_t n = f->len - f->pos;
-    if (n == 0) return NULL;
-    if ((size_t)max < n) n = (size_t)max;
-    BxStr *s = bx_str_from((char *)f->buf + f->pos, (int64_t)n);
-    f->pos += n;
+    if (!s) s = bx_str_alloc(max);
+    // First what is already buffered, then straight from the file into the
+    // block: no copy through the buffer.
+    size_t got = f->len - f->pos;
+    if (got > want) got = want;
+    memcpy(s->data, f->buf + f->pos, got);
+    f->pos += got;
+    while (got < want && !f->eof) {
+        ssize_t n = fill_raw(f, (unsigned char *)s->data + got, want - got);
+        if (n < 0) {
+            read_failed(f);
+            bx_release(s);
+            return NULL;
+        }
+        if (n == 0) f->eof = 1;
+        got += (size_t)n;
+    }
+    if (got == 0) {
+        bx_release(s);
+        return NULL;
+    }
+    s->len = (int64_t)got;
+    if (keep) {
+        // One reference for the file, one for the caller.
+        f->block = bx_retain(s);
+        f->block_cap = cap;
+        f->block_owner = me;
+    }
     return s;
 }
 

@@ -39,14 +39,20 @@ Apple M1, macOS, the file in the disk cache, best of 3 runs. All four print the 
 
 | Program | Time | CPU: user + system | Peak memory |
 |---|---|---|---|
-| GnuCOBOL 3.2 (`-O2`) | 11.41 s | 3.13 + 8.07 s | 2.6 MB |
-| **BinX + `cobol` package** | **0.52 s** | 0.38 + 0.14 s | 4.8 MB |
-| BinX `--unchecked` | 0.34 s | 0.20 + 0.14 s | 4.8 MB |
+| GnuCOBOL 3.2 (`-O2`) | 10.84 s | 3.12 + 7.71 s | 2.7 MB |
+| **BinX + `cobol` package** | **0.37 s** | 0.24 + 0.13 s | 2.9 MB |
+| BinX `--unchecked` | 0.28 s | 0.15 + 0.13 s | 2.9 MB |
 | C, by hand | 0.26 s | 0.13 + 0.13 s | 2.3 MB |
 
-**BinX is 22 times faster than GnuCOBOL** on this job, with every safety check on, and a program that reads like the COBOL one: fields by name, from the copybook. GnuCOBOL spends most of its time in the operating system (8 of its 11 seconds), reading one record at a time; BinX and C read 1 MB at a time.
+**BinX is 29 times faster than GnuCOBOL** on this job, with every safety check on, and a program that reads like the COBOL one: fields by name, from the copybook. GnuCOBOL spends most of its time in the operating system (8 of its 11 seconds), reading one record at a time; BinX and C read 1 MB at a time.
 
-**Against C**, BinX takes twice as long with its checks (each digit of each balance is checked for overflow), and 30% longer with `--unchecked`, mostly copying each 1 MB block out of the file's buffer.
+**Against C**, BinX takes 42% longer with its checks (each byte read is checked against the record's bounds, and the totals for overflow), and ties it with `--unchecked`: the same CPU time within 0.02 s, and 0.6 MB more memory (BinX's runtime: its scheduler and worker threads).
+
+How it got there (it took 0.52 s and 4.8 MB at first). Each change came from comparing with what C does:
+
+- **C reuses one buffer.** `file.read_block` now refills the block it handed out last time when the program no longer holds it, and reads straight into it: no 1 MB allocation and copy per block.
+- **C knows the field is 8 bytes, so its compiler sees the number can't overflow.** `cobol.packed` now loops a fixed 9 times at most (skipping the pairs past the field's size), which lets LLVM prove the same thing for any size read from the copybook: the overflow checks on the digits are gone, and every other check stays.
+- **A loop's values were kept until the next pass overwrote them**, so two 1 MB blocks were alive at once. BinX now lets go of a block's variables when the block ends.
 
 What this doesn't measure: IBM's own Enterprise COBOL on a mainframe is much faster than GnuCOBOL. This benchmark compares what runs on the same machine. BinX's point is to read the mainframe's files as they are, on any Linux or macOS server, with modern code.
 

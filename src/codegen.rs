@@ -642,6 +642,21 @@ impl<'a> Gen<'a> {
         self.slot_op("str", "x0", slot);
     }
 
+    /// Lets go of the strings, lists and other values a block's variables
+    /// hold when the block ends, instead of when the slot is next written
+    /// or the function returns: a loop body's big values don't live on into
+    /// the next pass (so a file's `read_block` can refill the same block).
+    /// The block's own value, in x0, is kept: reading a variable takes its
+    /// own reference. `break`, `continue` and `return` skip this; the slot
+    /// is then released as before.
+    fn release_scope(&mut self, scope: &HashMap<String, usize>) {
+        let mut refs: Vec<usize> = scope.values().copied().filter(|&s| self.slots[s]).collect();
+        refs.sort_unstable();
+        for slot in refs {
+            self.clear_slot(slot);
+        }
+    }
+
     /// Release the slot's value now and clear it.
     fn clear_slot(&mut self, slot: usize) {
         self.push();
@@ -1672,7 +1687,8 @@ impl<'a> Gen<'a> {
         for (i, s) in b.iter().enumerate() {
             self.stmt(s, want && i + 1 == b.len());
         }
-        self.scopes.pop();
+        let scope = self.scopes.pop().unwrap();
+        self.release_scope(&scope);
         // Variables of the block are gone: their registers are free again.
         self.slot_regs = saved;
     }
@@ -3701,7 +3717,8 @@ impl<'a> Gen<'a> {
                 }
             }
             self.block(&arm.body, want);
-            self.scopes.pop();
+            let binds = self.scopes.pop().unwrap();
+            self.release_scope(&binds);
             self.slot_regs = saved_regs;
             self.emit(format!("b {end}"));
             self.place(&next);

@@ -36,6 +36,35 @@ fn total(path: String) -> Int! {
   sum
 }
 
+# Every record kept: a block the program still holds is never refilled
+# (the file reuses a block only once nothing else holds it).
+fn kept(path: String) -> List[Bytes]! {
+  let f = fs.open(path)?
+  var all: List[Bytes] = []
+  while true {
+    match f.read_block(4)? {
+      some(r) -> all.push(r)
+      none -> break
+    }
+  }
+  f.close()?
+  all
+}
+
+# One block held across the next read, as `let` and as a match binding.
+fn held(path: String) -> ! {
+  let f = fs.open(path)?
+  let first = f.read_block(4)? ?? "".to_bytes()
+  match f.read_block(4)? {
+    some(second) -> {
+      let third = f.read_block(4)? ?? "".to_bytes()
+      print("held: {first.hex()} {second.hex()} {third.hex()}")
+    }
+    none -> print("missing")
+  }
+  f.close()?
+}
+
 fn run() -> ! {
   let dir = work_dir()
   if fs.exists(dir) {
@@ -45,6 +74,10 @@ fn run() -> ! {
   let path = "{dir}/records.bin"
   write_records(path)?
   print("total: {total(path)?}")
+  for r in kept(path)? {
+    print("kept: {r.hex()}")
+  }
+  held(path)?
 
   let all = fs.read_bytes(path)?
   print("{all.len()} bytes: {all.hex()}")

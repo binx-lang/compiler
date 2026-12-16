@@ -10,8 +10,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **A block's strings, lists and Bytes are let go of when the block ends**, including what a `match` arm binds, instead of when the variable is next written or the function returns. A loop's big values no longer live on into the next pass: the COBOL benchmark went from 4.8 MB to 2.9 MB.
+- **`file.read_block` refills the block it returned last time** when the program no longer holds it, reading straight into it: no allocation and no copy per block, as with C's reused buffer. A block the program keeps is never touched.
 - **Small helper functions are inlined in LLVM code**, wherever they're called: up to 24 statements, not calling themselves. A loop calling a decoder like `cobol.packed(b, at, 8)` runs as one piece of code, and LLVM can then fold away checks it proves can't fail there. No benchmark got slower; the sieve went from 0.72 s to 0.65 s.
-- **Loops that read Bytes, or call a module's function (`cobol.packed(...)`, `math.sin(...)`), are now lifted out to LLVM too.** Before, the module's name stopped it. On the COBOL benchmark (2 GB of mainframe records) this took BinX from 1.37 s to 0.57 s.
+- **Loops that read Bytes, or call a module's function (`cobol.packed(...)`, `math.sin(...)`), are now lifted out to LLVM too.** Before, the module's name stopped it. On the COBOL benchmark (2 GB of mainframe records) this, with the two changes above and a faster `cobol.packed`, took BinX from 1.37 s to 0.37 s, against 0.26 s for C and 10.84 s for GnuCOBOL.
 - **Hot loops are compiled by LLVM even in functions that print or read files.** The compiler lifts a loop that only computes (numbers, list items, bytes of strings) out of such a function and compiles it like a compute function, with every check kept. Nothing changes in your code.
 - **Checks tested once before a loop, not on every pass.** Bytes read at `i + 1`, a table read with a byte (`codes[s.byte(i)]`), an index kept small with `& mask`, and counters like `gc++` are checked once before a `for` loop. If the test passes, the loop runs without those checks. If not, it runs with them and stops at the same pass and line as always.
 - **No branch for a counter behind an `if`:** `if c == 1 { n++ }` adds 0 or 1 instead of jumping, which matters on data the processor can't guess, like DNA.
