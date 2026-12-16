@@ -1,0 +1,269 @@
+//! `binx self-update` and the "newer version" note, against a fake release
+//! made of local files (`file://` URLs), with a copy of binx. The tests' binx
+//! is a build from source, which refuses to replace itself: they let it with
+//! BINX_SELF_UPDATE_ANY=1, except where they check that refusal.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-up-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d.canonicalize().unwrap()
+}
+
+fn asset() -> String {
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    format!("binx-{os}-{arch}")
+}
+
+fn sha256(f: &Path) -> String {
+    let p = f.display();
+    let o = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "shasum -a 256 '{p}' 2>/dev/null || sha256sum '{p}'"
+        ))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+struct Fake {
+    dir: PathBuf,
+    bin: PathBuf,
+}
+
+impl Fake {
+    /// A release of version `version`, whose binx is a script that says so.
+    fn new(name: &str, version: &str) -> Fake {
+        let dir = temp(name);
+        let rel = dir.join("rel");
+        fs::create_dir_all(&rel).unwrap();
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        let bin = dir.join("bin").join("binx");
+        fs::copy(env!("CARGO_BIN_EXE_binx"), &bin).unwrap();
+        let a = asset();
+        let file = rel.join(&a);
+        fs::write(
+            &file,
+            format!("#!/bin/sh\necho \"binx {version} (editions 2026, 2027)\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            rel.join(format!("{a}.sha256")),
+            format!("{}  {a}\n", sha256(&file)),
+        )
+        .unwrap();
+        let url = |f: &str| format!("file://{}", rel.join(f).display());
+        fs::write(
+            rel.join("latest.json"),
+            format!(
+                "{{\"tag_name\": \"v{version}\", \"assets\": [{{\"name\": \"{a}\", \"browser_download_url\": \"{}\"}}, {{\"name\": \"{a}.sha256\", \"browser_download_url\": \"{}\"}}]}}",
+                url(&a),
+                url(&format!("{a}.sha256"))
+            ),
+        )
+        .unwrap();
+        Fake { dir, bin }
+    }
+
+    fn run(&self, exe: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+        let mut c = Command::new(exe);
+        c.args(args)
+            .current_dir(&self.dir)
+            .env("BINX_HOME", self.dir.join("home"))
+            .env(
+                "BINX_RELEASES_URL",
+                format!("file://{}", self.dir.join("rel/latest.json").display()),
+            )
+            .env_remove("CI")
+            .env_remove("BINX_NO_UPDATE_CHECK")
+            .env("BINX_SELF_UPDATE_ANY", "1")
+            .stdin(Stdio::null());
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        c.output().unwrap()
+    }
+
+    fn binx(&self, args: &[&str]) -> Output {
+        self.run(&self.bin, args, &[])
+    }
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn self_update_replaces_binx_after_checking_it() {
+    let f = Fake::new("swap", "99.0.0");
+    let current = env!("CARGO_PKG_VERSION");
+    let o = f.binx(&["self-update", "--check"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains(&format!("binx 99.0.0 is out (you have {current})")),
+        "{}",
+        err(&o)
+    );
+
+    // A binx built from source updates with git, not from a release.
+    // (Anything not built by ci/release.sh, wherever it is.)
+    let o = f.run(&f.bin, &["self-update"], &[("BINX_SELF_UPDATE_ANY", "0")]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("was built from source"), "{}", err(&o));
+
+    // A download that doesn't match its checksum changes nothing.
+    let sum = f.dir.join("rel").join(format!("{}.sha256", asset()));
+    let good = fs::read_to_string(&sum).unwrap();
+    fs::write(&sum, "00ff  x\n").unwrap();
+    let o = f.binx(&["self-update"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err(&o).contains("checksum doesn't match (expected 00ff"),
+        "{}",
+        err(&o)
+    );
+    assert!(
+        !f.dir.join("bin/.binx-update").exists(),
+        "the download is removed"
+    );
+    let v = f.binx(&["--version"]);
+    assert!(String::from_utf8_lossy(&v.stdout).starts_with(&format!("binx {current} ")));
+
+    // A download that doesn't run (or isn't the version it should be).
+    fs::write(&sum, &good).unwrap();
+    let file = f.dir.join("rel").join(asset());
+    let real = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "#!/bin/sh\necho \"binx 1.0.0\"\n").unwrap();
+    fs::write(&sum, format!("{}  x\n", sha256(&file))).unwrap();
+    let o = f.binx(&["self-update"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err(&o).contains("the downloaded binx doesn't run here"),
+        "{}",
+        err(&o)
+    );
+
+    // The real thing.
+    fs::write(&file, real).unwrap();
+    fs::write(&sum, good).unwrap();
+    let o = f.binx(&["self-update"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains(&format!("updated binx {current} → 99.0.0")),
+        "{}",
+        err(&o)
+    );
+    let v = f.run(&f.bin, &["--version"], &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&v.stdout),
+        "binx 99.0.0 (editions 2026, 2027)\n"
+    );
+    let _ = fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn newest_and_missing_platforms() {
+    let current = env!("CARGO_PKG_VERSION");
+    let f = Fake::new("same", current);
+    let o = f.binx(&["self-update"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains(&format!("ok: binx {current} is the newest")),
+        "{}",
+        err(&o)
+    );
+
+    let f = Fake::new("noasset", "99.0.0");
+    fs::write(
+        f.dir.join("rel/latest.json"),
+        "{\"tag_name\": \"v99.0.0\", \"assets\": []}",
+    )
+    .unwrap();
+    let o = f.binx(&["self-update"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err(&o).contains("release 99.0.0 has no binx for this computer"),
+        "{}",
+        err(&o)
+    );
+
+    fs::write(f.dir.join("rel/latest.json"), "{\"tag_name\": \"nightly\"}").unwrap();
+    let o = f.binx(&["self-update"]);
+    assert!(err(&o).contains("isn't like 1.2.3"), "{}", err(&o));
+    fs::remove_file(f.dir.join("rel/latest.json")).unwrap();
+    let o = f.binx(&["self-update", "--check"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("cannot download file://"), "{}", err(&o));
+    let o = f.binx(&["self-update", "--nonsense"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    let _ = fs::remove_dir_all(&f.dir);
+    let _ = fs::remove_dir_all(Fake::new("same", current).dir);
+}
+
+#[test]
+fn commands_mention_a_newer_version() {
+    let f = Fake::new("note", "99.0.0");
+    fs::write(f.dir.join("a.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let force = [("BINX_UPDATE_CHECK", "1")];
+    let cache = f.dir.join("home/update-check");
+    // Nothing known yet: no note, but a check starts in the background.
+    let o = f.run(&f.bin, &["check", "a.bx"], &force);
+    assert!(!err(&o).contains("note:"), "{}", err(&o));
+    let mut known = String::new();
+    for _ in 0..100 {
+        known = fs::read_to_string(&cache).unwrap_or_default();
+        if known.contains("99.0.0") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        known.ends_with("\n99.0.0\n"),
+        "the background check wrote {known:?}"
+    );
+    let o = f.run(&f.bin, &["check", "a.bx"], &force);
+    assert!(
+        err(&o).contains("note: binx 99.0.0 is out (you have"),
+        "{}",
+        err(&o)
+    );
+    assert!(err(&o).contains("run `binx self-update`"), "{}", err(&o));
+    // Quiet in CI, when asked, and when stderr isn't a terminal.
+    for envs in [
+        &[("BINX_UPDATE_CHECK", "1"), ("CI", "true")][..],
+        &[("BINX_UPDATE_CHECK", "1"), ("BINX_NO_UPDATE_CHECK", "1")],
+        &[],
+    ] {
+        let o = f.run(&f.bin, &["check", "a.bx"], envs);
+        assert!(!err(&o).contains("note:"), "{envs:?}: {}", err(&o));
+    }
+    // A failed check keeps what was known, and waits a day to try again.
+    fs::write(&cache, "0\n99.0.0\n").unwrap();
+    fs::remove_file(f.dir.join("rel/latest.json")).unwrap();
+    let o = f.binx(&["__update-check"]);
+    assert!(o.status.success());
+    let known = fs::read_to_string(&cache).unwrap();
+    assert!(
+        known.ends_with("\n99.0.0\n") && !known.starts_with("0\n"),
+        "{known:?}"
+    );
+    let _ = fs::remove_dir_all(&f.dir);
+}

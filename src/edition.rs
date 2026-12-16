@@ -1,0 +1,207 @@
+//! Editions: which rules of the language a module is written in.
+//!
+//! A project names its edition in binx.json (`"edition": "2027"`). A change
+//! that would break existing code goes into a new edition only, so a project
+//! keeps compiling unchanged with every newer compiler until it moves up,
+//! and `binx upgrade` shows (and `--fix` makes) the changes moving up needs.
+//! Modules of different editions work together in one program: each package
+//! is read with its own binx.json's edition. A file outside any project, the
+//! standard library and the playground use the newest edition.
+//!
+//! What changed in each edition:
+//! - 2026: the first.
+//! - 2027: the words in `RESERVED` can't name what you declare (variables,
+//!   parameters, functions, types, enum cases), so features to come can use
+//!   them as keywords without breaking anyone. They stay allowed after a dot
+//!   (`p.select`, `queue.select()`, a 2026 package's `pkg.select()`) and as
+//!   field names (`select: Int` in a type, `User(select: 1)`), as JavaScript
+//!   allows `obj.class`: there they can't be confused with a keyword.
+
+use crate::diag::Span;
+use crate::lexer::{IPart, Tok, Token};
+
+pub const EDITIONS: &[&str] = &["2026", "2027"];
+pub const LATEST: &str = "2027";
+/// A binx.json without `"edition"` predates editions.
+pub const FIRST: &str = "2026";
+
+/// Words edition 2027 keeps for features to come: (word, what it's for,
+/// the languages it's taken from).
+pub const RESERVED: &[(&str, &str, &str)] = &[
+    ("as", "type conversions", "Rust, Kotlin and Swift"),
+    (
+        "const",
+        "values fixed when the program compiles",
+        "C, Rust, Go and Zig",
+    ),
+    ("defer", "cleanup when a block ends", "Go, Zig and Swift"),
+    ("impl", "implementing shared behavior for a type", "Rust"),
+    (
+        "interface",
+        "shared behavior across types",
+        "Go, PHP and Java",
+    ),
+    ("is", "testing which case a value is", "Kotlin and Swift"),
+    ("macro", "code that writes code when compiling", "Rust"),
+    ("pub", "the public part of a package", "Rust and Zig"),
+    ("select", "waiting on several channels at once", "Go"),
+    ("trait", "shared behavior across types", "Rust and PHP"),
+    ("unsafe", "direct memory access for hardware", "Rust and Go"),
+    ("where", "conditions on shared behavior", "Rust and Swift"),
+    ("yield", "generators", "Rust, PHP, Python and JavaScript"),
+];
+
+/// Whether `edition` reserves the words in `RESERVED`.
+pub fn reserves(edition: &str) -> bool {
+    edition >= "2027"
+}
+
+/// A reserved word used as a name. `manual`: it can't be renamed in the
+/// code alone (a module name: its file has to be renamed too).
+pub struct Use {
+    pub span: Span,
+    pub word: &'static str,
+    pub manual: bool,
+}
+
+pub fn reserved(word: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    RESERVED.iter().find(|(w, _, _)| *w == word).copied()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ctx {
+    /// The parameters of `fn name(...)`: names declared there count.
+    Params,
+    /// The fields of `type Name { ... }`: field names are allowed.
+    Fields,
+    Other,
+}
+
+/// Every place in `toks` where a reserved word names something the module
+/// declares or uses bare: what edition 2027 refuses.
+pub fn reserved_uses(toks: &[Token]) -> Vec<Use> {
+    let mut out = Vec::new();
+    scan(toks, &mut out);
+    out
+}
+
+fn scan(toks: &[Token], out: &mut Vec<Use>) {
+    let mut stack: Vec<Ctx> = Vec::new();
+    let kind =
+        |i: usize, back: usize| -> Option<&Tok> { i.checked_sub(back).map(|j| &toks[j].tok) };
+    for (i, t) in toks.iter().enumerate() {
+        match &t.tok {
+            Tok::Interp(parts) => {
+                for p in parts {
+                    if let IPart::Code(inner) = p {
+                        scan(inner, out);
+                    }
+                }
+            }
+            Tok::LParen => {
+                // `fn name(` or `fn Type.name(`: a parameter list.
+                let params = matches!(kind(i, 1), Some(Tok::Ident(_)))
+                    && (matches!(kind(i, 2), Some(Tok::Fn))
+                        || (matches!(kind(i, 2), Some(Tok::Dot))
+                            && matches!(kind(i, 3), Some(Tok::Ident(_)))
+                            && matches!(kind(i, 4), Some(Tok::Fn))));
+                stack.push(if params { Ctx::Params } else { Ctx::Other });
+            }
+            Tok::LBrace => {
+                let fields = matches!(kind(i, 1), Some(Tok::Ident(_)))
+                    && matches!(kind(i, 2), Some(Tok::Type));
+                stack.push(if fields { Ctx::Fields } else { Ctx::Other });
+            }
+            Tok::LBracket => stack.push(Ctx::Other),
+            Tok::RParen | Tok::RBrace | Tok::RBracket => {
+                stack.pop();
+            }
+            Tok::Ident(name) => {
+                let Some((word, _, _)) = reserved(name) else {
+                    continue;
+                };
+                // After a dot: a field, a method or another module's name.
+                if matches!(kind(i, 1), Some(Tok::Dot)) {
+                    continue;
+                }
+                let ctx = stack.last().copied().unwrap_or(Ctx::Other);
+                let next_colon = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Colon));
+                // A field's name: declared in a type, or given when creating
+                // a value (`User(select: 1)`). A parameter's isn't one.
+                let label_spot = matches!(
+                    kind(i, 1),
+                    Some(Tok::LParen | Tok::Comma | Tok::LBrace | Tok::Newline)
+                );
+                if next_colon && label_spot && ctx != Ctx::Params {
+                    continue;
+                }
+                out.push(Use {
+                    span: t.span,
+                    word,
+                    manual: matches!(kind(i, 1), Some(Tok::Import)),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The help for a reserved word used as a name.
+pub fn help(word: &str, to: &str) -> String {
+    let (_, what, from) = reserved(word).expect("reserved");
+    format!(
+        "edition 2027 keeps `{word}` for a feature to come ({what}, as in {from}); rename it, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(src: &str) -> Vec<String> {
+        let toks = crate::lexer::lex(src, 0).unwrap();
+        reserved_uses(&toks)
+            .iter()
+            .map(|u| {
+                format!(
+                    "{}@{}",
+                    u.word,
+                    &src[..u.span.start].matches('\n').count() + 1
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn names_are_found_fields_and_members_are_not() {
+        let src = "import helper\n\
+            type Job {\n  select: Int\n  where: String\n}\n\
+            fn run(unsafe: Int, n: Int) -> Int {\n  unsafe + n\n}\n\
+            fn main() {\n\
+              let where = \"here\"\n\
+              let j = Job(select: 1, where: \"x\")\n\
+              print(j.select, helper.yield(2), \"{where}\")\n\
+              let k = n > 0 ? where : \"no\"\n\
+              for is in 0..3 {\n    print(is)\n  }\n\
+            }\n";
+        assert_eq!(
+            words(src),
+            ["unsafe@6", "unsafe@7", "where@10", "where@12", "where@13", "is@14", "is@15"]
+        );
+    }
+
+    #[test]
+    fn module_names_are_manual() {
+        let toks = crate::lexer::lex("import select\n", 0).unwrap();
+        let u = reserved_uses(&toks);
+        assert_eq!(u.len(), 1);
+        assert!(u[0].manual);
+    }
+
+    #[test]
+    fn editions_reserve_from_2027() {
+        assert!(!reserves("2026"));
+        assert!(reserves("2027"));
+        assert_eq!(LATEST, *EDITIONS.last().unwrap());
+    }
+}

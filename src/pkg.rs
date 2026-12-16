@@ -19,6 +19,7 @@
 //! Builds use it as is: they are reproducible, a moved tag can't change them,
 //! and changed files in the download cache stop the build.
 
+use crate::edition;
 use crate::jsonv::{self, J};
 use crate::sha256::Sha256;
 use crate::stdlib::STD;
@@ -32,6 +33,8 @@ pub const LOCK: &str = "binx.lock";
 
 /// A resolved project: what the compiler needs to find every module.
 pub struct Project {
+    /// The project's own edition (its binx.json's).
+    pub edition: &'static str,
     /// The project's dependencies: import name -> index in `pkgs`.
     pub deps: HashMap<String, usize>,
     pub pkgs: Vec<Pkg>,
@@ -46,6 +49,8 @@ pub struct Pkg {
     pub dir: PathBuf,
     /// Its own dependencies: import name -> index in `Project::pkgs`.
     pub deps: HashMap<String, usize>,
+    /// The edition its code is read in: its own binx.json's.
+    pub edition: &'static str,
 }
 
 // ---------------------------------------------------------------- sources and versions
@@ -190,7 +195,28 @@ struct Manifest {
     name: String,
     /// Import name -> source text, in file order.
     deps: Vec<(String, String)>,
+    /// The rules its code is written in (src/edition.rs).
+    edition: &'static str,
     json: J,
+}
+
+/// binx.json's `"edition"`: none means the first edition, which every
+/// project written before editions existed is in.
+fn edition_of(json: &J, path: &Path) -> Result<&'static str, String> {
+    match json.get("edition") {
+        None => Ok(edition::FIRST),
+        Some(v) => {
+            let known = edition::EDITIONS.iter().find(|e| Some(**e) == v.str());
+            known.copied().ok_or_else(|| {
+                format!(
+                    "{}: \"edition\" must be one of {} (this binx knows up to {}; a newer edition needs a newer binx)",
+                    path.display(),
+                    edition::EDITIONS.iter().map(|e| format!("\"{e}\"")).collect::<Vec<_>>().join(", "),
+                    edition::LATEST
+                )
+            })
+        }
+    }
 }
 
 fn read_manifest(dir: &Path) -> Result<Manifest, String> {
@@ -236,7 +262,13 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
             ))
         }
     }
-    Ok(Manifest { name, deps, json })
+    let edition = edition_of(&json, &path)?;
+    Ok(Manifest {
+        name,
+        deps,
+        edition,
+        json,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -711,6 +743,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
             name: c.manifest.name.clone(),
             dir: c.dir.clone(),
             deps,
+            edition: c.manifest.edition,
         });
     }
     let mut deps = HashMap::new();
@@ -743,6 +776,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         }
     }
     Ok(Some(Project {
+        edition: manifest.edition,
         deps,
         pkgs,
         allow_unchecked,
@@ -812,6 +846,7 @@ pub fn init(args: &[String]) -> Result<(), String> {
     }
     let json = J::Obj(vec![
         ("name".into(), J::Str(name.clone())),
+        ("edition".into(), J::Str(edition::LATEST.into())),
         ("dependencies".into(), J::Obj(Vec::new())),
     ]);
     fs::write(cwd.join(MANIFEST), json.pretty()).map_err(|e| e.to_string())?;

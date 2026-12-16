@@ -52,6 +52,8 @@ BinX's plan for the next stretch, in this order. Each phase is pushed when it's 
     - Safety: packages can't declare `extern` functions (only the standard library can), so a package can't reach the operating system except through the standard library's safe APIs. Checksums in `binx.lock` catch a package whose code changed under the same version.
     - Still to come: a package index to search by name (the `packages/` repository), and permission by name for packages that need C code.
     - **Principle: the language stays small; specialized tools are packages.** The language and standard library provide general building blocks that packages can't build themselves (numbers, `Bytes`, `Map`, files, parallelism, system access). Anything domain-specific (DNA and bioinformatics, database drivers, payment providers, image formats) lives in packages you import only when you need them. Packages compile together with your program, so they run at full native speed, and their unused parts are left out of the binary. Packages maintained by the BinX project (like `binx/dna`) can offer trusted versions of the most-wanted ones, as Go does with `golang.org/x`.
+62. ~~**Editions**: the language can change without breaking anyone's code. A project names its edition in `binx.json`, each package keeps its own, and `binx upgrade --fix` moves a project up. Edition 2027 reserves 13 words for features to come.~~ ✅ See [Editions](language.md#editions).
+63. **Updates**: `binx self-update` downloads the newest compiler from the project's GitHub releases (checksum verified, the old one kept until the new one runs), and commands mention a newer version at most once a day (never in CI, and off with `BINX_NO_UPDATE_CHECK=1`).
 13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
     - ✅ Strings read with `len()` and `byte(i)`; hot loops lifted out of functions that print or read files (loop outlining); bounds and overflow checks tested once before a loop where possible.
     - Next: structs, `Float` lists in outlined loops, loops that push.
@@ -172,12 +174,20 @@ Devices, sensors and microcontrollers.
     - **An MCP server** wrapping the `binx` command, so an agent can check, format, test and benchmark the code it writes, and read the exact error messages, instead of guessing.
 61. **A tuning advisor**: you describe what the program does and where it runs (a web API on 2 cores, a nightly batch job over 50 GB of mainframe files, a sensor on a Raspberry Pi), and BinX suggests the settings for that case, showing every option with what it gains and what it costs in safety, from measured numbers. First as a section of the agent skill above, then as `binx advise`, which also reads the code (where the hot loops are, what touches the network) and runs a short profile.
 
+## Databases, in three layers
+
+Each layer is useful alone, and the next is built on it:
+
+1. **Drivers**: PostgreSQL first (Phase 4), then MySQL and SQLite. Plain SQL with parameters (never string-built queries, so no SQL injection), connection pools shared by processes, transactions.
+2. **Typed rows, checked by the compiler**: `db.query[User]("select id, name from users where city = $1", "Montreal")` gives a `List[User]!`, with the columns checked against `User`'s fields, as Rust's sqlx and Go's sqlc do. A typo in a column name is a compile error, not a crash in production.
+3. **A query builder, migrations and models**: in the Laravel-like framework package below, on the first two.
+
 ## A Laravel-like framework
 
 BinX's biggest inspiration is Laravel: its simplicity, and how good it feels to write. The goal is to bring that joy to BinX with a full web framework, as a package (the language stays small) built on the standard library:
 
 - Routing with expressive route definitions, middleware, controllers and request validation.
-- An ORM in the spirit of Eloquent, with models, relationships, query building and migrations, on the database drivers.
+- An ORM in the spirit of Eloquent, with models, relationships, query building and migrations, on the database drivers. It's value-based, like the rest of BinX: `db.save(user)` returns the saved user (with its new id), instead of changing an object in place.
 - Templates for HTML (in the spirit of Blade), sessions, authentication, mail, queues and jobs (each job a BinX process), scheduling, events, and a command-line tool in the spirit of Artisan.
 - Every request runs as its own process, so the framework gets crash isolation and BinX's speed and memory use for free.
 

@@ -57,6 +57,52 @@ Not keywords, but special names: `some`, `ok` and `err` in `match` patterns; `_`
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch` (see [Errors](#errors-t--and-error)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
+### Reserved words
+
+From edition 2027 (see [Editions](#editions)), these words can't name your variables, parameters, functions, types or enum cases. BinX keeps them for features to come, so adding those features later breaks nobody. Each was picked from the keywords of other languages, for a feature BinX might add:
+
+| Word | Kept for | As in |
+|---|---|---|
+| `as` | type conversions | Rust, Kotlin and Swift |
+| `const` | values fixed when the program compiles | C, Rust, Go and Zig |
+| `defer` | cleanup when a block ends | Go, Zig and Swift |
+| `impl` | implementing shared behavior for a type | Rust |
+| `interface` | shared behavior across types | Go, PHP and Java |
+| `is` | testing which case a value is | Kotlin and Swift |
+| `macro` | code that writes code when compiling | Rust |
+| `pub` | the public part of a package | Rust and Zig |
+| `select` | waiting on several channels at once | Go |
+| `trait` | shared behavior across types | Rust and PHP |
+| `unsafe` | direct memory access for hardware | Rust and Go |
+| `where` | conditions on shared behavior | Rust and Swift |
+| `yield` | generators | Rust, PHP, Python and JavaScript |
+
+They stay allowed where they can't be mistaken for a keyword: as field names (`select: Int` in a type, `Job(select: 2)`) and after a dot (`job.select`, or `lib.select()` from a package still on edition 2026), as JavaScript allows `obj.class`. Not reserved, on purpose: the words of features BinX doesn't want (`class`, `try`, `null`, `async`, `goto`), and common names that would break a lot of code for little gain (`test`, `default`, `case`, `loop`).
+
+## Editions
+
+An edition is the set of rules your code is written in. It's not the compiler's version: the compiler (`binx 1.4.2`) changes often and never breaks your code; an edition (`2027`) changes rarely, and only when something has to change in a way that would break existing code. One compiler knows every edition so far, and reads each module in its own: your project in 2027 can use a package still on 2026, in one program.
+
+Your project names its edition in [`binx.json`](packages.md#binxjson):
+
+```json
+{ "name": "shop", "edition": "2027" }
+```
+
+- `binx init` starts new projects on the newest edition.
+- A `binx.json` without `"edition"` is on 2026, the first: every project from before editions keeps compiling unchanged.
+- A file outside any project, the standard library and the playground use the newest edition.
+- `binx --version` lists the editions the compiler knows: `binx 0.1.0 (editions 2026, 2027)`.
+
+To move a project up, [`binx upgrade`](cli.md#binx-upgrade) lists what would change and why, and `binx upgrade --fix` makes the changes and sets the new edition, showing them first. This is how Rust has changed since 2015 without breaking old code.
+
+What each edition changed:
+
+| Edition | Changes |
+|---|---|
+| 2026 | The first. |
+| 2027 | The [reserved words](#reserved-words) can't name what you declare. |
+
 ## Comments and lines
 
 ```

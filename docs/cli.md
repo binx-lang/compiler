@@ -215,6 +215,83 @@ What it does with each kind of unused code:
 
 Removing one variable can leave another unused (`b` was the only reader of `a` above), so `--fix` repeats until nothing more changes, and it fixes imported modules of your own too. When there's nothing to fix it says `nothing unused`. Without a terminal to ask in, it applies nothing unless `--yes` is given.
 
+## `binx upgrade`
+
+Shows what moving your project to the newest [edition](language.md#editions) changes in your code, and why, without changing anything. Run it in your project's folder (or give a file of it); it reads every `.bx` file of the project:
+
+```
+$ binx upgrade
+`shop` is on edition 2026; the newest is 2027.
+
+Moving to 2027 changes 7 places in 2 files:
+
+error: `where` is a reserved word in edition 2027
+ --> helper.bx:2:4
+  |
+2 | fn where(text: String, word: String) -> Int {
+  |    ^^^^^
+  = help: edition 2027 keeps `where` for a feature to come (conditions on shared behavior, as in Rust and Swift); rename it, for example to `where_` (`binx upgrade --fix` renames it everywhere)
+...
+and 1 call from other files to what's renamed (like `helper.where(...)`), renamed with it
+
+Run `binx upgrade --fix` to see these changes as a diff and apply them, with "edition": "2027" in binx.json.
+```
+
+### `--fix`: make the changes
+
+```sh
+binx upgrade --fix         # show the changes as a diff, then ask
+binx upgrade --fix --yes   # apply without asking (scripts, CI)
+```
+
+`--fix` makes every change the report lists, everywhere it's needed (a renamed function is renamed where other files call it, and inside strings' `{...}`), and sets `"edition"` in `binx.json`. Before showing you anything, it checks that every program of the project (each file with a `fn main()`) still compiles under the new rules. It then shows the changes as a diff, like `binx check --fix`, and writes them only if you answer `y`:
+
+```
+--- binx.json
++++ binx.json (after)
+@@ line 1 @@
+  {
+    "name": "shop",
++   "edition": "2027",
+    "dependencies": {}
+  }
+--- main.bx
++++ main.bx (after)
+@@ line 13 @@
+- let where = helper.where("Montreal, Quebec", "Quebec")
++ let where_ = helper.where_("Montreal, Quebec", "Quebec")
+...
+upgraded `shop` to edition 2027: 7 changes in your code, and binx.json
+```
+
+A new name never takes one already used in the project: if `where_` exists, it becomes `where_2`. Fields and names after a dot keep their names (see [reserved words](language.md#reserved-words)). On a project already on the newest edition it says `ok: ... the newest`. A file outside any project is always read in the newest edition, so `binx upgrade --fix app.bx` renames what it refuses (`binx run` points there too). Packages your project uses aren't changed: each package moves up on its own, and works with your project in either edition.
+
+## `binx self-update`
+
+Installs the newest BinX in place of the one you have:
+
+```
+$ binx self-update
+binx 0.2.0 is out (you have 0.1.0)
+downloading https://github.com/binx-lang/compiler/releases/download/v0.2.0/binx-macos-arm64
+updated binx 0.1.0 → 0.2.0 (/usr/local/bin/binx)
+what's new: https://github.com/binx-lang/compiler/blob/master/CHANGELOG.md
+```
+
+`binx self-update --check` only says whether there's a newer one. BinX is one file (the runtime and the standard library are inside), so updating replaces one file. Before replacing it, the download must match the release's SHA-256 checksum and must run and say the version it's released as; if anything fails, the binx you have stays as it was. A new version never breaks your code: changes that would are kept for a new [edition](language.md#editions), which you move to when you choose, with [`binx upgrade`](#binx-upgrade).
+
+Releases come for macOS on Apple Silicon and Linux on ARM64 and x86-64 (glibc 2.36 or newer). A binx you built from source updates with `git pull` and `cargo build --release` instead: `self-update` says so rather than overwriting your build. If binx is in a folder you can't write to, run `sudo binx self-update`.
+
+### The "newer version" note
+
+When a newer BinX is out, `build`, `run`, `check`, `test`, `fmt` and `upgrade` start with one line:
+
+```
+note: binx 0.2.0 is out (you have 0.1.0): run `binx self-update`
+```
+
+It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`.
+
 ## `binx fmt`
 
 Formats BinX source files in place, so all code looks the same:
@@ -308,7 +385,10 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 |---|---|
 | `BINX_LLVM=0` | Compiles everything with BinX's own back end, skipping LLVM for compute functions. For comparing the two back ends, and for compiler work. |
 | `BINX_IR_FILE=<path>` | For compiler work: `binx build` links this LLVM IR file instead of the one it generated (start from the `.ll` that `--emit-asm` writes, edit it by hand). A quick way to try an optimization before teaching it to the compiler. |
-| `BINX_HOME=path` | Where downloaded packages (`packages/`) and the compiled runtime (`cache/`) are kept. The default is `~/.binx`. |
+| `BINX_HOME=path` | Where downloaded packages (`packages/`), the compiled runtime (`cache/`) and the last update check (`update-check`) are kept. The default is `~/.binx`. |
+| `BINX_NO_UPDATE_CHECK=1` | No "binx X is out" note, and no check for one. It's also off when `CI` is set and when the output isn't a terminal. |
+| `BINX_UPDATE_CHECK=1` | Checks and shows the note even when the output isn't a terminal (not in CI). |
+| `BINX_RELEASES_URL=url` | Where `binx self-update` and the note look for releases, instead of GitHub: a mirror inside a company network, for example. It answers like GitHub's "latest release" API. A release from there is trusted as GitHub's would be, so point it only at a server you control. |
 | `BINX_CLANG=path` | Compiles the compute functions' LLVM code with this compiler instead of the system's `cc`, for example a newer LLVM from Homebrew (`brew install llvm`, then `BINX_CLANG=/opt/homebrew/opt/llvm/bin/clang`). The runtime and linking still use `cc`. On macOS, LLVM 23 measured no faster than Apple's clang 17 on BinX's benchmarks, because BinX's own range analysis already supplies what the newer optimizer works out, so there it's for experiments. On Linux, BinX looks for `clang` (or a `cc` that is clang), version 15 or newer; set this for one with a version in its name, like `BINX_CLANG=clang-16`. Without any, BinX compiles everything with its own back end. |
 
 ## Environment variables for compiled programs

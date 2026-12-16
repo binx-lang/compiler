@@ -104,3 +104,19 @@ fn main() {
 fn main() {
   let x = §1
 }
+
+# case: BinX has no `=>`
+fn main() {
+  let age = 18
+  if age => 18 {
+    print("adult")
+  }
+}
+
+# case: BinX has no `=<`
+fn main() {
+  let age = 18
+  if age =< 18 {
+    print("not over 18")
+  }
+}

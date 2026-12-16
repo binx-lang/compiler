@@ -39,12 +39,14 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Fixes
 
+- **`=>` and `=<` explained**: `if age => 18` used to give a confusing "expected `{`" error. It now says BinX has no `=>`, and that comparing puts the `>` first (`>=`), as in every major language, with what `=>` means in PHP (maps are `{"a": 1}`, `match` cases use `->`).
 - **A `round()` that overflows says where.** `x.round(10)` past 38 digits used to stop with "Decimal overflow ... (in `main`)"; now it shows the line and the code, like an overflow in `+` or `*`, in every back end.
 
 - **Linux: a rare crash with many sleeping processes.** A timer could wake its process twice when two workers saw it at the same moment, crashing the program (`time.sleep` in many processes at once). Timers are now one-shot events. Found while testing on x86-64, where it happened more often; the new `examples/many_timers.bx` failed every time without the fix.
 
 ### Language
 
+- **Editions, reserved words and `binx upgrade`.** Your project names the rules its code is written in with `"edition"` in `binx.json`; a project without it is on 2026, so all existing code compiles unchanged. Edition 2027 reserves 13 words for features to come (`as`, `const`, `defer`, `impl`, `interface`, `is`, `macro`, `pub`, `select`, `trait`, `unsafe`, `where`, `yield`), picked from the keywords of C, Rust, Go, Zig, Swift, Kotlin, PHP and Java, so adding those features later breaks nobody. `binx upgrade` lists what moving up changes and why; `binx upgrade --fix` renames (everywhere, never onto a name in use), sets the edition, checks the program still compiles, and shows the diff before writing. Packages keep their own edition, so a 2027 app uses a 2026 package in one program. `binx init` starts on 2027, and `binx --version` lists the editions it knows.
 - **`for rec in b.records(size)`: fixed-size records, read in place.** Each `rec` is one record's bytes, so fields are read at their position in the record (`rec.int32_be(18)`, `cobol.packed(rec, 10, 8)`) and a read past the end of a record stops there. Nothing is copied: the compiler reads the buffer directly, including in the functions `rec` is passed to, and checks each read against the record's size (or proves it once before the loop). It behaves exactly like a copy, errors included, in every back end. `b.records(size)` on its own gives the records as a `List[Bytes]`. The COBOL benchmark with it: 0.28 s with every check on (was 0.32 s), and 0.24 s tuned, tying Rust. See [Bytes](docs/language.md#fixed-size-records-for-rec-in-brecordssize).
 - **`binx test`: `# test-panic: message`** above a test makes it pass only if it stops with a panic containing that message, so code that refuses bad data can be tested (and covered) like everything else. See [Testing that code stops](docs/testing.md#testing-that-code-stops-test-panic).
 
@@ -67,6 +69,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **`binx self-update`, and a note when a newer BinX is out.** `binx self-update` downloads the newest release for your computer, checks its SHA-256 and that it runs, and only then replaces the binx you have (`--check` only says whether there's one). Commands mention a newer version in one line, from a check made in the background at most once a day, so it never slows them; never in CI, in scripts, or with `BINX_NO_UPDATE_CHECK=1`. `ci/release.sh` builds the release files for macOS and Linux (ARM64 and x86-64).
 - **`binx build --system-libc` says which glibc the program needs** (for example "glibc 2.34 or newer: RHEL 9, Ubuntu 22.04, Debian 12 or later") and that it won't run on Alpine, so a server mismatch shows up before deploying. The [Deploying guide](docs/deploying.md) also explains what libc does and how to build for an older glibc.
 - **Every error says how to fix it:** each build error now has a `help:` line, including "did you mean `total`?" for a misspelled variable or function, the real signature when a call has the wrong number of arguments, and, for a missing `}`, the `{` that was never closed instead of the end of the file. A test fails any error without a help line.
 - **Builds take about 0.1 s instead of 0.7 s:** the runtime is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. Unused runtime code is still left out of each program.

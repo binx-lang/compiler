@@ -1,0 +1,466 @@
+//! `binx upgrade`: what moving a project to the newest edition changes in
+//! its code, and `--fix` to make those changes (shown as a diff first).
+//!
+//! It reads every .bx file of the project (the folder with binx.json and
+//! the folders below it), finds what the newest edition's rules refuse,
+//! and explains each place. `--fix` renames, sets binx.json's "edition",
+//! checks that the program still compiles under the new rules, and only
+//! then writes, if you agree. A file outside any project is always read in
+//! the newest edition: `--fix` renames what it refuses.
+//!
+//! Each edition's changes are listed in src/edition.rs. Today that's one:
+//! 2027 reserves words for features to come (a name using one gets `_`).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::exit;
+
+use crate::diag::{self, Span};
+use crate::lexer::{self, IPart, Tok, Token};
+use crate::{edition, fail, load, pkg, reserved_diag, textdiff, usage, OWN_EDITION};
+
+/// What a file needs to move up: its renames, and what can't be renamed.
+struct FileChanges {
+    text: String,
+    edits: Vec<(Span, String)>,
+    /// (use, what it would be renamed to), for the report.
+    uses: Vec<(edition::Use, String)>,
+}
+
+pub fn upgrade_cmd(args: &[String]) {
+    let (mut fix, mut yes, mut file) = (false, false, None);
+    for a in args {
+        match a.as_str() {
+            "--fix" => fix = true,
+            "--yes" | "-y" => yes = true,
+            _ if file.is_none() && !a.starts_with('-') => file = Some(PathBuf::from(a)),
+            _ => usage(),
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|e| fail(e.to_string()));
+    let start = file.clone().unwrap_or_else(|| cwd.clone());
+    let root = start
+        .canonicalize()
+        .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", start.display())))
+        .ancestors()
+        .find(|d| d.join("binx.json").is_file())
+        .map(Path::to_path_buf);
+    let (files, from) = match &root {
+        Some(r) => {
+            // Its edition, through the usual reader (which also checks it).
+            let probe = file.clone().unwrap_or_else(|| r.join("binx.json"));
+            let ed = pkg::project_for(&probe)
+                .unwrap_or_else(|e| fail(e))
+                .map_or(edition::FIRST, |p| p.edition);
+            (bx_files(r), Some(ed))
+        }
+        None => {
+            let Some(f) = &file else {
+                fail("no binx.json here or in a folder above: give the file to upgrade, like `binx upgrade app.bx`")
+            };
+            (with_imports(f), None)
+        }
+    };
+    let to = edition::LATEST;
+    // The project's name, from its binx.json.
+    let name = root
+        .as_ref()
+        .and_then(|r| fs::read_to_string(r.join("binx.json")).ok())
+        .and_then(|t| crate::jsonv::parse(&t).ok())
+        .and_then(|j| {
+            j.get("name")
+                .and_then(|n| n.str())
+                .map(|n| format!("`{n}`"))
+        })
+        .unwrap_or_else(|| "this project".to_string());
+    match from {
+        Some(ed) if ed == to => {
+            eprintln!("ok: {name} is on edition {to}, the newest");
+            return;
+        }
+        Some(ed) => eprintln!("{name} is on edition {ed}; the newest is {to}."),
+        None => eprintln!(
+            "{} isn't in a project (no binx.json), so it's read in the newest edition, {to}.",
+            file.as_ref()
+                .map_or(String::new(), |f| f.display().to_string())
+        ),
+    }
+
+    let changes = changes(&files);
+    let n: usize = changes.values().map(|c| c.uses.len()).sum();
+    // Calls from other files to a function being renamed (`helper.where`).
+    let calls: usize = changes
+        .values()
+        .map(|c| c.edits.len() - c.uses.iter().filter(|(u, _)| !u.manual).count())
+        .sum();
+    let manual: usize = changes
+        .values()
+        .map(|c| c.uses.iter().filter(|(u, _)| u.manual).count())
+        .sum();
+    let color = std::io::stderr().is_terminal();
+    if n > 0 {
+        let nf = changes.values().filter(|c| !c.uses.is_empty()).count();
+        eprintln!(
+            "\nMoving to {to} changes {} place{} in {nf} file{}{}",
+            n + calls,
+            if n + calls == 1 { "" } else { "s" },
+            if nf == 1 { "" } else { "s" },
+            if fix { "." } else { ":\n" }
+        );
+        // With --fix, the diff below shows every change instead.
+        for (path, c) in changes.iter().filter(|_| !fix) {
+            let mut sm = diag::SourceMap::default();
+            sm.add(show(path, &cwd), c.text.clone());
+            for (u, new) in &c.uses {
+                eprint!("{}", sm.render(&reserved_diag(u, to, new), color));
+            }
+        }
+        if calls > 0 && !fix {
+            eprintln!(
+                "\nand {calls} call{} from other files to what's renamed (like `helper.where(...)`), renamed with it",
+                if calls == 1 { "" } else { "s" }
+            );
+        }
+    } else if from.is_some() {
+        eprintln!("\nNothing in your code changes: only binx.json's \"edition\".");
+    } else {
+        eprintln!("ok: nothing in it needs to change");
+        return;
+    }
+    if !fix {
+        eprintln!(
+            "\nRun `binx upgrade --fix` to see these changes as a diff and apply them{}.",
+            if from.is_some() {
+                format!(", with \"edition\": \"{to}\" in binx.json")
+            } else {
+                String::new()
+            }
+        );
+        return;
+    }
+    if manual > 0 {
+        fail(format!(
+            "{manual} module file{} named with a reserved word: rename {} first (see above); nothing was changed",
+            if manual == 1 { " is" } else { "s are" },
+            if manual == 1 { "it" } else { "them" }
+        ));
+    }
+
+    // The new texts, binx.json's included.
+    let mut edited: HashMap<PathBuf, String> = HashMap::new();
+    for (path, c) in &changes {
+        if !c.edits.is_empty() {
+            edited.insert(path.clone(), apply(&c.text, &c.edits));
+        }
+    }
+    if let Some(r) = &root {
+        let mpath = r.join("binx.json");
+        let old = fs::read_to_string(&mpath).unwrap_or_else(|e| fail(e.to_string()));
+        edited.insert(mpath, set_edition(&old, to));
+    }
+
+    // Check before writing: every program of the project still compiles
+    // under the new rules. (A failure reports the error and stops here.)
+    let entries: Vec<PathBuf> = match &file {
+        // As `changes` names files, so `load` finds the edited texts.
+        Some(f) if root.is_some() => vec![f.canonicalize().unwrap_or_else(|_| f.clone())],
+        Some(f) => vec![f.clone()],
+        None => files
+            .iter()
+            .filter(|f| has_main(f, &edited))
+            .cloned()
+            .collect(),
+    };
+    OWN_EDITION.with(|e| e.set(Some(to)));
+    for entry in &entries {
+        let _ = load(entry, &edited);
+    }
+    OWN_EDITION.with(|e| e.set(None));
+
+    let color = std::io::stdout().is_terminal();
+    let mut shown: Vec<(&PathBuf, &String)> = edited.iter().collect();
+    shown.sort();
+    println!();
+    for (path, new) in &shown {
+        let old = fs::read_to_string(path).unwrap_or_default();
+        print!("{}", textdiff::render(&show(path, &cwd), &old, new, color));
+    }
+    let k = shown.len();
+    let apply = yes || {
+        if !std::io::stdin().is_terminal() {
+            eprintln!("not applied: run with --yes to apply without asking");
+            exit(1);
+        }
+        eprint!(
+            "\nApply these changes to {k} file{}? [y/N] ",
+            if k == 1 { "" } else { "s" }
+        );
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        matches!(answer.trim(), "y" | "Y" | "yes")
+    };
+    if !apply {
+        eprintln!("nothing changed");
+        exit(1);
+    }
+    for (path, new) in &shown {
+        fs::write(path, new)
+            .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
+    }
+    if from.is_some() {
+        eprintln!(
+            "upgraded {name} to edition {to}: {} change{} in your code, and binx.json",
+            n + calls,
+            if n + calls == 1 { "" } else { "s" }
+        );
+    } else {
+        eprintln!(
+            "renamed {} name{}",
+            n + calls,
+            if n + calls == 1 { "" } else { "s" }
+        );
+    }
+}
+
+/// The renames each file needs, by path.
+fn changes(files: &[PathBuf]) -> BTreeMap<PathBuf, FileChanges> {
+    let mut lexed = Vec::new();
+    for f in files {
+        let text = fs::read_to_string(f)
+            .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", f.display())));
+        let toks = lexer::lex(&text, 0).unwrap_or_else(|d| {
+            let mut sm = diag::SourceMap::default();
+            sm.add(f.display().to_string(), text.clone());
+            eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));
+            fail(format!("{}: fix this error first", f.display()))
+        });
+        lexed.push((f.clone(), text, toks));
+    }
+    // Every name in the project: a new name must not take one.
+    let mut taken = HashSet::new();
+    for (_, _, toks) in &lexed {
+        idents(toks, &mut |_, n| {
+            taken.insert(n.to_string());
+        });
+    }
+    let mut new_name: HashMap<&str, String> = HashMap::new();
+    let mut rename = |w: &'static str| -> String {
+        new_name
+            .entry(w)
+            .or_insert_with(|| {
+                let mut c = format!("{w}_");
+                let mut k = 2;
+                while taken.contains(&c) {
+                    c = format!("{w}_{k}");
+                    k += 1;
+                }
+                c
+            })
+            .clone()
+    };
+    // The reserved words each module (by file name) names things with: its
+    // functions and types are reached from other files as `module.name`.
+    let mut by_module: HashMap<String, HashSet<&'static str>> = HashMap::new();
+    let mut found = Vec::new();
+    for (f, _, toks) in &lexed {
+        let uses = edition::reserved_uses(toks);
+        let stem = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        by_module
+            .entry(stem)
+            .or_default()
+            .extend(uses.iter().filter(|u| !u.manual).map(|u| u.word));
+        found.push(uses);
+    }
+    let mut out = BTreeMap::new();
+    for ((f, text, toks), uses) in lexed.into_iter().zip(found) {
+        let mut edits = Vec::new();
+        let mut listed = Vec::new();
+        for u in uses {
+            let new = rename(u.word);
+            if !u.manual {
+                edits.push((u.span, new.clone()));
+            }
+            listed.push((u, new));
+        }
+        // `helper.where(...)` where helper is one of the project's modules
+        // that declares `where`: it's renamed there, so here too.
+        let imported: HashSet<String> = toks
+            .windows(2)
+            .filter_map(|w| match (&w[0].tok, &w[1].tok) {
+                (Tok::Import, Tok::Ident(m)) => Some(m.clone()),
+                _ => None,
+            })
+            .collect();
+        member_uses(&toks, &mut |module, word, span| {
+            if imported.contains(module)
+                && by_module.get(module).is_some_and(|ws| ws.contains(word))
+            {
+                if let Some((w, _, _)) = edition::reserved(word) {
+                    edits.push((span, rename(w)));
+                }
+            }
+        });
+        out.insert(
+            f,
+            FileChanges {
+                text,
+                edits,
+                uses: listed,
+            },
+        );
+    }
+    out
+}
+
+/// Every identifier, inside strings' `{...}` too.
+fn idents(toks: &[Token], f: &mut dyn FnMut(Span, &str)) {
+    for t in toks {
+        match &t.tok {
+            Tok::Ident(n) => f(t.span, n),
+            Tok::Interp(parts) => {
+                for p in parts {
+                    if let IPart::Code(inner) = p {
+                        idents(inner, f);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every `a.b`: (a, b, b's span), inside strings' `{...}` too.
+fn member_uses(toks: &[Token], f: &mut dyn FnMut(&str, &str, Span)) {
+    for (i, t) in toks.iter().enumerate() {
+        if let Tok::Interp(parts) = &t.tok {
+            for p in parts {
+                if let IPart::Code(inner) = p {
+                    member_uses(inner, f);
+                }
+            }
+        }
+        if let (Some(Tok::Ident(a)), Tok::Dot, Some(Tok::Ident(b))) = (
+            i.checked_sub(1).map(|j| &toks[j].tok),
+            &t.tok,
+            toks.get(i + 1).map(|t| &t.tok),
+        ) {
+            // `x.y.where` is a field of a field, not a module's name.
+            if !matches!(i.checked_sub(2).map(|j| &toks[j].tok), Some(Tok::Dot)) {
+                f(a, b, toks[i + 1].span);
+            }
+        }
+    }
+}
+
+fn apply(text: &str, edits: &[(Span, String)]) -> String {
+    let mut e: Vec<&(Span, String)> = edits.iter().collect();
+    e.sort_by_key(|(s, _)| std::cmp::Reverse(s.start));
+    e.dedup_by_key(|(s, _)| s.start);
+    let mut s = text.to_string();
+    for (span, new) in e {
+        s.replace_range(span.start..span.end, new);
+    }
+    s
+}
+
+/// binx.json with `"edition": "<to>"`: the value replaced, or the line
+/// added after `"name"`.
+fn set_edition(json: &str, to: &str) -> String {
+    if let Some(k) = json.find("\"edition\"") {
+        let after = &json[k + 9..];
+        let open = after.find('"').map(|p| k + 9 + p);
+        let close = open.and_then(|o| json[o + 1..].find('"').map(|p| o + 1 + p));
+        if let (Some(o), Some(c)) = (open, close) {
+            return format!("{}{to}{}", &json[..o + 1], &json[c..]);
+        }
+    }
+    let line_end = json
+        .find("\"name\"")
+        .and_then(|k| json[k..].find('\n').map(|p| k + p + 1));
+    match line_end {
+        Some(e) => {
+            let indent: String = json[..e]
+                .lines()
+                .last()
+                .unwrap_or("")
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .collect();
+            format!(
+                "{}{indent}\"edition\": \"{to}\",\n{}",
+                &json[..e],
+                &json[e..]
+            )
+        }
+        // A one-line binx.json: after the opening brace.
+        None => json.replacen('{', &format!("{{\"edition\": \"{to}\", "), 1),
+    }
+}
+
+/// The .bx files of a project: its folder and those below, except hidden
+/// ones and vendored packages (they upgrade on their own).
+fn bx_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let n = e.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if !n.starts_with('.') && n != "vendor" && n != "target" && n != "node_modules" {
+                    dirs.push(p);
+                }
+            } else if n.ends_with(".bx") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A file outside a project, and the files next to it that it imports.
+fn with_imports(f: &Path) -> Vec<PathBuf> {
+    let dir = f.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut out = vec![f.to_path_buf()];
+    let mut i = 0;
+    while i < out.len() {
+        let text = fs::read_to_string(&out[i]).unwrap_or_default();
+        if let Ok(toks) = lexer::lex(&text, 0) {
+            for w in toks.windows(2) {
+                if let (Tok::Import, Tok::Ident(m)) = (&w[0].tok, &w[1].tok) {
+                    let p = dir.join(format!("{m}.bx"));
+                    if p.is_file() && !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whether a file (as it will be) has a `fn main()`: a program to check.
+fn has_main(f: &Path, edited: &HashMap<PathBuf, String>) -> bool {
+    let text = edited
+        .get(f)
+        .cloned()
+        .unwrap_or_else(|| fs::read_to_string(f).unwrap_or_default());
+    lexer::lex(&text, 0).is_ok_and(|t| {
+        t.windows(2)
+            .any(|w| w[0].tok == Tok::Fn && w[1].tok == Tok::Ident("main".into()))
+    })
+}
+
+/// A path as the user would write it: relative to where they are.
+fn show(p: &Path, cwd: &Path) -> String {
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    p.strip_prefix(&cwd).unwrap_or(p).display().to_string()
+}

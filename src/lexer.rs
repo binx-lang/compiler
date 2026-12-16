@@ -655,6 +655,17 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     }
                 };
                 let (two, three) = (ascii(2), ascii(3));
+                // `=>` and `=<`: `>=` and `<=` with the signs swapped, or PHP's
+                // `=>` for arrays and `match`.
+                if two == "=>" {
+                    return Err(Diag::new("BinX has no `=>`", Span::new(i, i + 2)).help(
+                        "to compare, the `>` comes first: `if age >= 18 {`. A map is written `{\"a\": 1}` and a `match` case `18 -> ...`",
+                    ));
+                }
+                if two == "=<" {
+                    return Err(Diag::new("BinX has no `=<`", Span::new(i, i + 2))
+                        .help("to compare, the `<` comes first: `if age <= 18 {`"));
+                }
                 if two == "&&" || two == "||" {
                     let word = if two == "&&" { "and" } else { "or" };
                     return Err(Diag::new(format!("unexpected `{two}`"), Span::new(i, i + 2))

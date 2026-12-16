@@ -87,9 +87,9 @@ fn main() {
   let rna = gene.replace("T", "U")
   print("RNA:        {rna}")
   print("protein:    {translate(gene)}")
-  var where = ""
+  var found = ""
   for p in positions(gene, "GCC") {
-    where += " {p}"
+    found += " {p}"
   }
-  print("motif GCC at:{where}")
+  print("motif GCC at:{found}")
 }

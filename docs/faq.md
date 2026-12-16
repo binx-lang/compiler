@@ -86,6 +86,12 @@ Each is excellent, and each made a trade-off BinX avoids: Go has a garbage colle
 
 Mostly it has, in pieces: Erlang had cheap processes, Go small growable stacks, Swift reference counting. The research that makes counting fast (Perceus, 2021) is recent, and LLVM matured only in the 2010s. Older languages can't change their basic choices without breaking millions of lines of code; BinX can only because it's new. The hard part of any language is the years of packages, tools and community that follow.
 
+### Will updating BinX break my code?
+
+No. A new BinX version never breaks code that compiled before. Some day a change will need to break something (a new keyword, say): it goes into a new [edition](language.md#editions), and your project stays on its edition until you choose to move. Then `binx upgrade` lists what changes and why, and `binx upgrade --fix` makes the changes for you, showing them first. Packages keep their own edition, so you never wait for a library to catch up. This is how BinX stays open to new ideas without becoming a trap, as Rust has done since 2015.
+
+That's also why edition 2027 already reserves words like `select`, `defer` and `trait`, taken from Go, Rust, PHP and others: features BinX may add later can use them without breaking anyone.
+
 ### What is BinX good for?
 
 Web services and APIs, real-time servers (chat, games, live dashboards), data and science work (DNA, simulations), and exact money calculations with `Decimal`. See [Use cases](use-cases.md), including what it isn't a good fit for yet.

@@ -31,6 +31,8 @@ export PATH="$PWD/target/release:$PATH"
 
 The runtime and the standard library are built into the `binx` binary, so nothing else needs installing.
 
+To stay up to date, run `git pull` and `cargo build --release` again. Once BinX publishes releases, a downloaded binx updates itself with [`binx self-update`](cli.md#binx-self-update), and commands mention when a newer version is out.
+
 Three commands you'll use all the time:
 
 ```sh

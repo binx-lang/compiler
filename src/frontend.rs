@@ -7,7 +7,7 @@ use crate::ast::Program;
 use crate::check::{self, Checked, Unused};
 use crate::diag::{Diag, SourceMap};
 use crate::stdlib::STD;
-use crate::{lexer, parser};
+use crate::{edition, lexer, parser};
 
 pub struct Loaded {
     pub sm: SourceMap,
@@ -20,7 +20,16 @@ pub struct Loaded {
 /// Loads `src` (shown as `name`) and the standard modules it imports, and
 /// type-checks the program. Other imports are an error: a playground program
 /// is one file.
+// The playground (wasm/src/lib.rs) and the compiler's own tests call it.
+#[allow(dead_code)]
 pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
+    load_in(name, src, edition::LATEST)
+}
+
+/// `load` with the root file read in `ed`ition's rules (`binx interp` on a
+/// file of a project in an older edition). Standard modules use the newest.
+#[allow(clippy::result_large_err)] // as `load`: one error, once per compile
+pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Diag)> {
     let mut sm = SourceMap::default();
     let mut prog = Program {
         types: Vec::new(),
@@ -39,6 +48,20 @@ pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
             Ok(t) => t,
             Err(d) => return Err((sm, d)),
         };
+        let rules = if is_std { edition::LATEST } else { ed };
+        let reserved = if edition::reserves(rules) {
+            edition::reserved_uses(&toks)
+        } else {
+            Vec::new()
+        };
+        if let Some(u) = reserved.first() {
+            let d = Diag::new(
+                format!("`{}` is a reserved word in edition {rules}", u.word),
+                u.span,
+            )
+            .help(edition::help(u.word, &format!("{}_", u.word)));
+            return Err((sm, d));
+        }
         let (m, n) = match parser::parse(toks, next_id, &module, is_std) {
             Ok(r) => r,
             Err(d) => return Err((sm, d)),

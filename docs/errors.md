@@ -691,6 +691,83 @@ error: a setting like `@inline` goes right before a function, but this is `type`
   = help: write it on the line above `fn`, like `@inline` then `fn add(a: Int, b: Int) -> Int {`
 ```
 
+### `select` is a reserved word in edition 2027
+
+```binx
+fn main() {
+  let select = 1
+  print(select)
+}
+```
+
+```text
+error: `select` is a reserved word in edition 2027
+ --> app.bx:2:7
+  |
+2 |   let select = 1
+  |       ^^^^^^
+  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once, as in Go); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
+error: `select` is a reserved word in edition 2027
+ --> app.bx:3:9
+  |
+3 |   print(select)
+  |         ^^^^^^
+  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once, as in Go); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
+
+2 names use a word reserved in edition 2027: `binx upgrade --fix` renames them
+```
+
+### `unsafe` is a reserved word in edition 2027
+
+```binx
+fn copy(unsafe: Int) -> Int {
+  unsafe
+}
+
+fn main() {
+  print(copy(1))
+}
+```
+
+```text
+error: `unsafe` is a reserved word in edition 2027
+ --> app.bx:1:9
+  |
+1 | fn copy(unsafe: Int) -> Int {
+  |         ^^^^^^
+  = help: edition 2027 keeps `unsafe` for a feature to come (direct memory access for hardware, as in Rust and Go); rename it, for example to `unsafe_` (`binx upgrade --fix` renames it everywhere)
+error: `unsafe` is a reserved word in edition 2027
+ --> app.bx:2:3
+  |
+2 |   unsafe
+  |   ^^^^^^
+  = help: edition 2027 keeps `unsafe` for a feature to come (direct memory access for hardware, as in Rust and Go); rename it, for example to `unsafe_` (`binx upgrade --fix` renames it everywhere)
+
+2 names use a word reserved in edition 2027: `binx upgrade --fix` renames them
+```
+
+### `trait` is a reserved word in edition 2027
+
+```binx
+type trait {
+  name: String
+}
+
+fn main() {
+}
+```
+
+```text
+error: `trait` is a reserved word in edition 2027
+ --> app.bx:1:6
+  |
+1 | type trait {
+  |      ^^^^^
+  = help: edition 2027 keeps `trait` for a feature to come (shared behavior across types, as in Rust and PHP); rename it, for example to `trait_` (`binx upgrade --fix` renames it everywhere)
+
+1 name uses a word reserved in edition 2027: `binx upgrade --fix` renames it
+```
+
 ## enums
 
 ### this `match` does not handle every possible value
@@ -3435,6 +3512,46 @@ error: unexpected character `§`
 2 |   let x = §1
   |           ^
   = help: this character isn't part of BinX code: it can only appear inside a string or a comment
+```
+
+### BinX has no `=>`
+
+```binx
+fn main() {
+  let age = 18
+  if age => 18 {
+    print("adult")
+  }
+}
+```
+
+```text
+error: BinX has no `=>`
+ --> app.bx:3:10
+  |
+3 |   if age => 18 {
+  |          ^^
+  = help: to compare, the `>` comes first: `if age >= 18 {`. A map is written `{"a": 1}` and a `match` case `18 -> ...`
+```
+
+### BinX has no `=<`
+
+```binx
+fn main() {
+  let age = 18
+  if age =< 18 {
+    print("not over 18")
+  }
+}
+```
+
+```text
+error: BinX has no `=<`
+ --> app.bx:3:10
+  |
+3 |   if age =< 18 {
+  |          ^^
+  = help: to compare, the `<` comes first: `if age <= 18 {`
 ```
 
 ## Code structure

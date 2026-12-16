@@ -11,6 +11,7 @@ mod check;
 mod codegen;
 mod decimal;
 mod diag;
+mod edition;
 mod fmt;
 mod frontend;
 mod interp;
@@ -29,6 +30,8 @@ mod stdlib;
 mod target;
 mod testrun;
 mod textdiff;
+mod update;
+mod upgrade;
 mod x86;
 
 use std::collections::{HashMap, HashSet};
@@ -75,6 +78,11 @@ usage:
   binx check <file.bx>                                        type-check only
   binx check --fix [--yes] <file.bx>                          show how to remove unused
                                                               code, and apply it if you agree
+  binx upgrade [file.bx]                                      what moving to the newest edition
+                                                              changes in your project, and why
+  binx upgrade --fix [--yes] [file.bx]                        make those changes (shown first)
+  binx self-update [--check]                                  install the newest binx (--check:
+                                                              only say whether there's one)
   binx fmt [--check] <files or folders...>                    format .bx files (--check: only
                                                               show the changes, exit 1 if any)
   binx test [files or folders...] [--filter text] [options]  run the tests: every `fn test_...()`
@@ -133,6 +141,47 @@ fn fail(msg: impl AsRef<str>) -> ! {
 
 /// Standard-library modules, built into the compiler.
 use stdlib::STD;
+
+thread_local! {
+    /// `binx upgrade --fix` checks your code in the edition it moves to,
+    /// before writing anything.
+    static OWN_EDITION: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// A module of edition 2027 or later naming something with a reserved word.
+fn report_reserved(sm: &diag::SourceMap, uses: &[edition::Use], ed: &str) -> ! {
+    let color = std::io::stderr().is_terminal();
+    for u in uses {
+        eprint!(
+            "{}",
+            sm.render(&reserved_diag(u, ed, &format!("{}_", u.word)), color)
+        );
+    }
+    let n = uses.len();
+    eprintln!(
+        "\n{n} name{} use{} a word reserved in edition {ed}: `binx upgrade --fix` renames {}",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "s" } else { "" },
+        if n == 1 { "it" } else { "them" }
+    );
+    exit(1);
+}
+
+fn reserved_diag(u: &edition::Use, ed: &str, to: &str) -> diag::Diag {
+    let d = diag::Diag::new(
+        format!("`{}` is a reserved word in edition {ed}", u.word),
+        u.span,
+    );
+    if u.manual {
+        let (_, what, from) = edition::reserved(u.word).expect("reserved");
+        d.help(format!(
+            "edition {ed} keeps `{}` for a feature to come ({what}, as in {from}); this module's file is named after it: rename the file (for example to `{to}.bx`) and its imports",
+            u.word
+        ))
+    } else {
+        d.help(edition::help(u.word, to))
+    }
+}
 
 fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
     eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));
@@ -426,6 +475,21 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
     while let Some((name, shown, text, is_std, ctx)) = queue.pop() {
         let base = sm.add(shown, text.clone());
         let toks = lexer::lex(&text, base).unwrap_or_else(|d| report(&sm, d));
+        let rules = if is_std {
+            edition::LATEST
+        } else {
+            match (ctx, &project) {
+                (Some(i), Some(p)) => p.pkgs[i].edition,
+                (None, Some(p)) => OWN_EDITION.with(|e| e.get()).unwrap_or(p.edition),
+                _ => edition::LATEST,
+            }
+        };
+        if edition::reserves(rules) {
+            let uses = edition::reserved_uses(&toks);
+            if !uses.is_empty() {
+                report_reserved(&sm, &uses, rules);
+            }
+        }
         let (mut module, n) =
             parser::parse(toks, next_id, &name, is_std).unwrap_or_else(|d| report(&sm, d));
         next_id = n;
@@ -1121,8 +1185,19 @@ fn link(prog: &Compiled, out: &Path) {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else { usage() };
+    if matches!(
+        cmd.as_str(),
+        "build" | "run" | "check" | "test" | "fmt" | "upgrade" | "init" | "add" | "update"
+    ) {
+        update::notice();
+    }
     match cmd.as_str() {
-        "--version" | "-V" => println!("binx {VERSION}"),
+        "self-update" => update::self_update(&args[1..]),
+        "__update-check" => update::background_check(),
+        "--version" | "-V" => {
+            println!("binx {VERSION} (editions {})", edition::EDITIONS.join(", "))
+        }
+        "upgrade" => upgrade::upgrade_cmd(&args[1..]),
         "check" => {
             let mut fix = false;
             let mut yes = false;
@@ -1273,7 +1348,10 @@ fn interp_cmd(args: &[String]) {
         .and_then(|n| n.to_str())
         .unwrap_or(path)
         .to_string();
-    let l = match frontend::load(&name, &src) {
+    let ed = pkg::project_for(Path::new(path))
+        .unwrap_or_else(|e| fail(e))
+        .map_or(edition::LATEST, |p| p.edition);
+    let l = match frontend::load_in(&name, &src, ed) {
         Ok(l) => l,
         Err((sm, d)) => report(&sm, d),
     };

@@ -276,3 +276,26 @@ type Point {
 fn main() {
   print("hi")
 }
+
+# case: `select` is a reserved word in edition 2027
+fn main() {
+  let select = 1
+  print(select)
+}
+
+# case: `unsafe` is a reserved word in edition 2027
+fn copy(unsafe: Int) -> Int {
+  unsafe
+}
+
+fn main() {
+  print(copy(1))
+}
+
+# case: `trait` is a reserved word in edition 2027
+type trait {
+  name: String
+}
+
+fn main() {
+}
