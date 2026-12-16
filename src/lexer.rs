@@ -99,6 +99,12 @@ pub enum Tok {
     MinusMinus,
     Newline,
     Eof,
+    /// `@` before a function: a setting, like `@inline` or `@unchecked(overflow)`.
+    At,
+    /// `+%`, `-%`, `*%`: arithmetic that wraps around on purpose.
+    PlusWrap,
+    MinusWrap,
+    StarWrap,
 }
 
 /// After the `{` of an interpolation at `k`: the position after its
@@ -236,6 +242,10 @@ impl Tok {
             Dot => "`.`".into(),
             DotDot => "`..`".into(),
             Question => "`?`".into(),
+            At => "`@`".into(),
+            PlusWrap => "`+%`".into(),
+            MinusWrap => "`-%`".into(),
+            StarWrap => "`*%`".into(),
             Ternary => "`?`".into(),
             Bang => "`!`".into(),
             Coalesce => "`??`".into(),
@@ -673,6 +683,9 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                         "--" => (Tok::MinusMinus, 2),
                         ".." => (Tok::DotDot, 2),
                         "??" => (Tok::Coalesce, 2),
+                        "+%" => (Tok::PlusWrap, 2),
+                        "-%" => (Tok::MinusWrap, 2),
+                        "*%" => (Tok::StarWrap, 2),
                         "?:" => (Tok::Elvis, 2),
                         _ => match c {
                             b'(' => (Tok::LParen, 1),
@@ -701,6 +714,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                             b'|' => (Tok::Pipe, 1),
                             b'^' => (Tok::Caret, 1),
                             b'~' => (Tok::Tilde, 1),
+                            b'@' => (Tok::At, 1),
                             _ => {
                                 let ch = src[i..].chars().next().unwrap();
                                 let mut d = Diag::new(

@@ -219,6 +219,9 @@ struct Comp<'a> {
     loops: Vec<Loop>,
     /// In a `-> !` function: the `ok` case for finishing without a result.
     unit_ok: Option<usize>,
+    /// `@unchecked(overflow)`: Int `+ - *` wrap around, as compiled code
+    /// does (bounds checks stay: the interpreter never reads outside).
+    wrap: bool,
 }
 
 impl<'a> Comp<'a> {
@@ -620,7 +623,14 @@ impl<'a> Comp<'a> {
                     }
                     _ => {
                         self.expr(r);
-                        self.emit(Op::Bin(*op, e.span.start as u32));
+                        let int = self.chk.types[l.id] == Type::Int;
+                        let op = match op {
+                            BinOp::Add if self.wrap && int => BinOp::WrapAdd,
+                            BinOp::Sub if self.wrap && int => BinOp::WrapSub,
+                            BinOp::Mul if self.wrap && int => BinOp::WrapMul,
+                            other => *other,
+                        };
+                        self.emit(Op::Bin(op, e.span.start as u32));
                     }
                 }
             }
@@ -1009,6 +1019,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
                 Some(TypeExpr::Res(None, _)) => chk.unit_ok,
                 _ => None,
             },
+            wrap: f.unchecked("overflow"),
         };
         for p in &f.params {
             c.new_local(&p.name);
@@ -1625,7 +1636,7 @@ impl Vm {
                 let name = BYTES_METHODS[i as usize].name;
                 match bytes_method(name, &b, &args) {
                     Ok(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
-                    Err(m) if name == "byte" => {
+                    Err(m) if name == "byte" || fixed_read(name).is_some() => {
                         let w = self.at(pos, &m);
                         return Err(format!("{m}{w}"));
                     }
@@ -1960,6 +1971,9 @@ fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
         },
         (V::Int(a), V::Int(b)) => match op {
             Add => V::Int(a.checked_add(b).ok_or("integer overflow")?),
+            WrapAdd => V::Int(a.wrapping_add(b)),
+            WrapSub => V::Int(a.wrapping_sub(b)),
+            WrapMul => V::Int(a.wrapping_mul(b)),
             Sub => V::Int(a.checked_sub(b).ok_or("integer overflow")?),
             Mul => V::Int(a.checked_mul(b).ok_or("integer overflow")?),
             Div => {
@@ -2369,11 +2383,61 @@ fn dump_bytes(b: &[u8], out: &mut String) {
 }
 
 /// The methods of `Bytes`: `BYTES_METHODS`.
+/// `int32_be` and the others: (width in bytes, big-endian, signed).
+pub fn fixed_read(name: &str) -> Option<(usize, bool, bool)> {
+    let (signed, rest) = match name.strip_prefix('u') {
+        Some(r) => (false, r),
+        None => (true, name),
+    };
+    let (bits, end) = rest.strip_prefix("int")?.split_once('_')?;
+    let width = match bits {
+        "16" => 2,
+        "32" => 4,
+        "64" if signed => 8,
+        _ => return None,
+    };
+    let big = match end {
+        "be" => true,
+        "le" => false,
+        _ => return None,
+    };
+    Some((width, big, signed))
+}
+
+/// Reading `width` bytes from `at` when they aren't all inside: the same
+/// message as the compiled runtime's.
+fn read_message(at: i64, width: usize, len: usize) -> String {
+    let have = match len {
+        0 => "there are no bytes".to_string(),
+        1 => "there is 1 byte (index 0)".to_string(),
+        n => format!("there are {n} bytes (indexes 0 to {})", n - 1),
+    };
+    format!("byte index out of bounds: reading {width} bytes from index {at}, but {have}")
+}
+
 fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
     let int = |i: usize| match &a[i] {
         V::Int(x) => *x,
         _ => unreachable!(),
     };
+    if let Some((width, big, signed)) = fixed_read(name) {
+        let at = int(0);
+        if at < 0 || at > b.len() as i64 - width as i64 {
+            return Err(read_message(at, width, b.len()));
+        }
+        let mut v: u64 = 0;
+        for k in 0..width {
+            let byte = b[at as usize + if big { k } else { width - 1 - k }];
+            v = (v << 8) | byte as u64;
+        }
+        let bits = 64 - 8 * width as u32;
+        let n = if signed && bits > 0 {
+            ((v << bits) as i64) >> bits
+        } else {
+            v as i64
+        };
+        return Ok(V::Int(n));
+    }
     Ok(match name {
         "byte" => {
             let i = int(0);

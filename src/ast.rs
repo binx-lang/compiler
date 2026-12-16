@@ -69,6 +69,30 @@ pub struct Func {
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
+    /// Settings written before it: `@inline`, `@unchecked(overflow)`, ...
+    pub attrs: Vec<Attr>,
+}
+
+/// A setting on a function: `@name` or `@name(arg, arg)`.
+#[derive(Clone, Debug)]
+pub struct Attr {
+    pub name: String,
+    pub args: Vec<String>,
+    pub span: Span,
+}
+
+impl Func {
+    /// Is setting `name` written on this function?
+    pub fn attr(&self, name: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|a| a.name == name)
+    }
+
+    /// Does `@unchecked` turn off this kind of check (`overflow` or
+    /// `bounds`)? A bare `@unchecked` turns off both.
+    pub fn unchecked(&self, what: &str) -> bool {
+        self.attr("unchecked")
+            .is_some_and(|a| a.args.is_empty() || a.args.iter().any(|x| x == what))
+    }
 }
 
 pub struct Param {
@@ -284,6 +308,11 @@ pub enum BinOp {
     BitXor,
     Shl,
     Shr,
+    /// `+%`, `-%`, `*%`: Int arithmetic that wraps around instead of
+    /// stopping on overflow, on purpose (hashes, checksums, random numbers).
+    WrapAdd,
+    WrapSub,
+    WrapMul,
 }
 
 impl BinOp {
@@ -292,6 +321,9 @@ impl BinOp {
             BinOp::Add => "+",
             BinOp::Sub => "-",
             BinOp::Mul => "*",
+            BinOp::WrapAdd => "+%",
+            BinOp::WrapSub => "-%",
+            BinOp::WrapMul => "*%",
             BinOp::Div => "/",
             BinOp::Rem => "%",
             BinOp::BitAnd => "&",

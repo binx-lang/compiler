@@ -28,6 +28,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
 | `--bare-metal` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
 | `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
+| `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes, as with Rust's tokio. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
 
 The two flags combine:
@@ -74,6 +75,34 @@ What this shows:
 So: start with the default, measure, and add `--unchecked --no-preempt` only to a program that does heavy integer arithmetic on lists, and only if the measurement shows a gain.
 
 For servers, these flags matter much less than you might expect. A web server spends most of its time in the operating system's networking, so a fully unchecked BinX server measured only a few percent faster than the default one on Linux, within the noise. Keep servers on the default.
+
+### Fine-tuning: what other languages offer, and BinX's equivalents
+
+Every language that compiles to machine code lets you trade something for speed. BinX's rule: **change one thing, in one place, visibly.** A setting on one function beats a flag on the whole program, and every setting is printed with the build.
+
+| What you want | C / C++ | Rust | Zig | Go | BinX |
+|---|---|---|---|---|---|
+| Optimize | `-O2`, `-O3` | `--release` | `ReleaseFast` | always | always (LLVM `-O2` for number-crunching code) |
+| No overflow checks | never checked | release builds (`overflow-checks = false`) | `ReleaseFast` | never checked | `@unchecked(overflow)` on a function, or `--unchecked` |
+| Wrap around on purpose, one operation | `unsigned` math | `wrapping_add` | `+%` | default | `+%` `-%` `*%` |
+| No bounds checks | never checked | `unsafe { get_unchecked(i) }` | `ReleaseFast` | `-gcflags=-B` | `@unchecked(bounds)` on a function, or `--unchecked` |
+| Everything off, one block | — | `unsafe` | `@setRuntimeSafety(false)` | — | `@unchecked` on a function |
+| Inline / don't / rarely runs | `inline`, `__attribute__((noinline, cold))` | `#[inline]`, `#[inline(never)]`, `#[cold]` | `inline fn`, `@branchHint(.cold)` | `//go:noinline` | `@inline`, `@noinline`, `@cold` |
+| Read a fixed-width number from bytes | `memcpy` + `ntohl` | `i32::from_be_bytes` | `std.mem.readInt` | `binary.BigEndian.Uint32` | `b.int32_be(at)` |
+| Turn every check back on for an audit | sanitizers | debug build | `Debug` | — | `--strict` (and `binx test` compares automatically) |
+| Use this exact processor's newest instructions | `-march=native` | `-C target-cpu=native` | `-mcpu=native` | `GOAMD64=v3` | planned ([roadmap](roadmap.md), item 32) |
+| Optimize from a real run | PGO (`-fprofile-use`) | PGO | — | PGO (`default.pgo`) | planned (item 32) |
+| Whole-program optimization | LTO | LTO | always | always | always: the whole program, packages included, is one unit |
+
+**When each pays off**, from what we measured:
+
+- **`@unchecked(overflow)`**: loops that do a lot of integer arithmetic: decoding records, hashing, matrix math. On the COBOL benchmark it took the job from 0.33 s to 0.26 s. Nothing for code that waits on the network or the disk.
+- **`@unchecked(bounds)`**: only when the compiler can't prove an index safe and the loop is hot. Usually worth less than you'd think: most checks in simple loops are already proven away. On the COBOL job it added nothing measurable on top of `@unchecked(overflow)`.
+- **`+%`**: whenever wrapping is what you mean (hashes, checksums). It's correct there, not only faster.
+- **`@inline`**: small functions called in a hot loop, when the compiler didn't inline them itself (it already does for helpers up to 24 statements).
+- **`@cold`**: error-reporting functions called from hot code.
+
+Before shipping a setting that turns off a check: run `binx test` (it runs your tests with and without it and compares), and keep the setting on the one function that needs it.
 
 When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` or `--bare-metal` never goes unnoticed.
 
@@ -221,7 +250,7 @@ binx test --min 80             # fail when coverage is below 80%
 
 Each test runs as its own program, in parallel with the others. A failed test shows what it printed and the error with its line. The exit status is 0 if every test passed and 1 otherwise.
 
-**With a speed flag, every test runs twice:** once in the default build and once with the flag, and the two must agree. This catches the risk those flags bring: a test that passes with `--unchecked` only because an overflow wrapped around instead of stopping the program.
+**With a speed flag, or code with an [`@unchecked` setting](language.md#settings-on-a-function-inline-unchecked-), every test runs twice:** once with every check on (`--strict`) and once as asked, and the two must agree. This catches the risk those flags bring: a test that passes with `--unchecked` only because an overflow wrapped around instead of stopping the program.
 
 ```
   ✗ huge balance

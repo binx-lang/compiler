@@ -155,6 +155,47 @@ fn sign(n: Int) -> Int {
 - Function names must be unique in a module: there's no overloading.
 - Calls can name their arguments only when creating a value of your own type: `User(name: "Ana", age: 31)`.
 
+### Settings on a function: `@inline`, `@unchecked`, ...
+
+A line starting with `@` right before `fn` changes how that one function is compiled, and nothing else. They're written in the code so a program doesn't depend on someone remembering a command-line flag.
+
+```
+@inline
+fn packed_digit(x: Int) -> Int {
+  (x >> 4) * 10 + (x & 15)
+}
+
+@unchecked(overflow)            # overflow wraps around here; indexes are still checked
+fn checksum(data: Bytes) -> Int {
+  var sum = 0
+  for i in 0..data.len() {
+    sum = sum * 31 + data.byte(i)
+  }
+  sum
+}
+```
+
+| Setting | What it does | Safety |
+|---|---|---|
+| `@inline` | Asks to copy the function into every place that calls it (no call cost; checks often fold away there) | none lost |
+| `@noinline` | Asks never to do that (keeps a rarely used function out of a hot loop) | none lost |
+| `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none lost |
+| `@unchecked(overflow)` | Integer `+ - *` aren't checked in this function: an overflow wraps around instead of stopping the program. As in Rust's release builds and C | a wrong number instead of a stop |
+| `@unchecked(bounds)` | List indexes and byte positions aren't checked in this function. As in C | a bad index reads or writes outside the list |
+| `@unchecked` | Both | both |
+
+- **Every setting is printed** by `binx build`, `run`, `test` and `check`, with where it's written, and that can't be turned off:
+  ```
+  settings:
+    @unchecked(overflow) on `checksum` (src/hash.bx:12)
+  ```
+- **`--strict`** turns every `@unchecked` back on (for tests and security audits), and **`binx test` runs code with `@unchecked` twice**, once with every check on, and fails a test whose result differs: a test that only passes because a check is off. See [`binx test`](cli.md#binx-test).
+- **A package's `@unchecked` is ignored** unless your project's `binx.json` allows that package by name, so a dependency can't quietly turn off your program's checks: `"build": {"allow_unchecked": ["cobol"]}`.
+- The speed hints (`@inline`, `@noinline`, `@cold`) apply where the function is compiled by LLVM (number-crunching code and hot loops); elsewhere they change nothing.
+- There is no setting for a whole file or program in the code: that's what `--unchecked` is for, on the command line, for experiments. Prefer `@unchecked(...)` on the one function that needs it, and only after a measurement says so.
+
+How these compare with other languages' tuning, and when each pays off: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binx-equivalents).
+
 ## Your own types
 
 ```
@@ -457,6 +498,9 @@ print(raw.to_string() ?? "not text")                           # not text
 |---|---|---|
 | `b.len()` | `Int`: the number of bytes | |
 | `b.byte(i)` | `Int` from 0 to 255; stops the program if `i` is outside | `raw.byte(0)` is 195 |
+| `b.int16_be(at)`, `b.int32_be(at)`, `b.int64_be(at)` | `Int`: a signed whole number stored in 2, 4 or 8 bytes from `at`, **big-endian** (most significant byte first, as on mainframes and in network protocols) | `raw.int16_be(2)` is 300 |
+| `b.int16_le(at)`, `b.int32_le(at)`, `b.int64_le(at)` | The same, **little-endian** (least significant byte first, as Intel, AMD and ARM processors store numbers) | |
+| `b.uint16_be(at)`, `b.uint32_be(at)`, `b.uint16_le(at)`, `b.uint32_le(at)` | The same, unsigned (never negative) | `raw.uint16_be(0)` is 50148 |
 | `b.slice(a, b)` | `Bytes` from `a` up to (not including) `b`; any position, no character to cut | `raw.slice(2, 4)` |
 | `b.find(x)` | `Int?`: where the Bytes `x` first appear, or `none` | |
 | `b.to_string()` | `String?`: the bytes as text, or `none` if they aren't valid UTF-8 | |
@@ -465,7 +509,9 @@ print(raw.to_string() ?? "not text")                           # not text
 
 `+` joins two Bytes, `==` and `!=` compare them, and `?:` gives a default for empty Bytes. Bytes can't be put into a string with `{...}` (they may not be text): use `{b.hex()}`, or `{b.to_string() ?? "?"}`. `dump(b)` shows them as `<4 bytes: c3 e4 01 2c>`.
 
-**Speed.** Bytes are the same object as a String inside, so `b.byte(i)` compiles to a single load in a loop, and `s.to_bytes()` and slicing all of it copy nothing. A file of fixed-size records is read with `file.read_block(size)` (see [`fs`](stdlib.md#fs-files-and-folders)).
+**Big-endian and little-endian** are the two orders in which a number's bytes can be stored: 300 in two bytes is `01 2C` big-endian and `2C 01` little-endian. A file says which one it uses; reading with the wrong one gives a wrong number. The fixed-width reads stop the program if fewer bytes than they need are left after `at`, with how many they wanted. There's no `uint64` read yet, because an unsigned 64-bit number can be too big for an `Int`; it and 128-bit reads will come with `Int128`/`UInt128` ([roadmap](roadmap.md)).
+
+**Speed.** A fixed-width read is one load and, for big-endian, one byte swap: what C and Rust compile to. Bytes are the same object as a String inside, so `b.byte(i)` compiles to a single load in a loop, and `s.to_bytes()` and slicing all of it copy nothing. A file of fixed-size records is read with `file.read_block(size)` (see [`fs`](stdlib.md#fs-files-and-folders)).
 
 ## Optionals and `none`
 
@@ -651,8 +697,8 @@ From lowest to highest precedence:
 | `^` | Bitwise exclusive or | `Int` |
 | `&` | Bitwise and | `Int` |
 | `<<` `>>` | Shift left; shift right (keeps the sign) | `Int`, by 0 to 63 |
-| `+` `-` | Add, subtract; `+` also joins strings | `Int`, `Float`, `Decimal`, `String` (`+` only) |
-| `*` `/` `%` | Multiply, divide, remainder | `Int`, `Float`, `Decimal` (`%` is `Int` only) |
+| `+` `-` `+%` `-%` | Add, subtract; `+` also joins strings. `+%` and `-%` wrap around instead of stopping on overflow | `Int`, `Float`, `Decimal`, `String` (`+` only); `+%` `-%`: `Int` |
+| `*` `/` `%` `*%` | Multiply, divide, remainder; `*%` wraps around | `Int`, `Float`, `Decimal` (`%` and `*%` are `Int` only) |
 | | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` `++` `--` | |
 | `-x` `~x` | Negate; flip every bit (`~x` is `-x - 1`) | `-`: `Int`, `Float`, `Decimal`; `~`: `Int` |
 | `.` `[]` `()` `?` | Field or method, index, call; `?` stuck to a value passes on an error | `?`: `T!` |
@@ -669,6 +715,19 @@ let low = value & 0xFF                   # the lowest byte
 ```
 
 **Shifts** take a count from 0 to 63. A count outside that range stops the program ("shift out of range"), and a fixed one (`x << 64`) is a compile error. `--unchecked` takes the count modulo 64 instead, as the processor does. `<<` doesn't check whether bits are shifted out of the top: `1 << 63` is the smallest `Int`. `>>` copies the sign bit, so `-16 >> 2` is `-4`.
+
+**Wrap-around arithmetic: `+%`, `-%`, `*%`.** `Int` holds whole numbers up to 9,223,372,036,854,775,807. A plain `+`, `-` or `*` whose result doesn't fit stops the program ("integer overflow"): a total that silently rolls over is a wrong total. `+%`, `-%` and `*%` roll over instead, on purpose, like a car's odometer: the largest `Int` `+% 1` is the smallest one. Use them where wrapping is the point, never for money or counts: hashes, checksums, random number generators.
+
+```
+let big = 9223372036854775807
+print(big +% 1)                      # -9223372036854775808
+var h = 1469598103934665603          # an FNV-1a hash of some text
+for i in 0..text.len() {
+  h = (h ^ text.byte(i)) *% 1099511628211
+}
+```
+
+They're the processor's plain arithmetic, with no check, so they're as fast as C's. Other languages have the same thing: Zig `+%`, Rust `wrapping_add`, Swift `&+`. To make every `+ - *` of one function wrap, use [`@unchecked(overflow)`](#settings-on-a-function-inline-unchecked-) instead.
 
 Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. Dividing an `Int` by zero stops the program, in every build mode. `Float` division follows IEEE 754 instead (`1.0 / 0.0` is `inf`).
 

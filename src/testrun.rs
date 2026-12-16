@@ -125,22 +125,27 @@ pub fn test_cmd(args: &[String]) {
     // With a speed flag, every test also runs in a default build, and the
     // two are compared: a test that only passes because a check is off (an
     // overflow that wraps around instead of stopping) shows up here.
-    let compare = (opts.unchecked || opts.no_preempt) && !no_compare;
-    if no_compare && !(opts.unchecked || opts.no_preempt) {
-        fail("--no-compare only makes sense with --unchecked, --no-preempt or --bare-metal");
-    }
+    // The same for `@unchecked` settings in the code: the default build is
+    // then `--strict`, every check on.
+    let flagged = opts.unchecked || opts.no_preempt;
     let plain = Opts {
         unchecked: false,
         no_preempt: false,
         bare_metal: false,
+        strict: true,
+        quiet: true,
         ..opts
     };
     let fast = Opts {
         coverage: false,
         ..opts
     };
+    // Per test file: does it run twice?
+    let mut compare_file: Vec<bool> = Vec::new();
+    // Some program has `@unchecked`, and `--no-compare` skipped the check.
+    let mut skipped_attrs = false;
     let color = std::io::stdout().is_terminal();
-    if no_compare {
+    if no_compare && flagged {
         let (r, z) = if color {
             ("\x1b[1;31m", "\x1b[0m")
         } else {
@@ -163,19 +168,41 @@ pub fn test_cmd(args: &[String]) {
                 .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
             let mut edits = HashMap::new();
             edits.insert(file.clone(), with_main(&src, &names));
-            let prog = compile_with(file, if compare { plain } else { opts }, &edits);
-            link(&prog, &exe);
-            cov_maps.push(prog.cov_lines.clone());
-            if compare {
-                let fexe = dir.join(format!("fast{fi}"));
-                link(&compile_with(file, fast, &edits), &fexe);
-                fast_exes.push(fexe);
+            // The build as asked (settings printed once), then, if it
+            // turns off any check, a `--strict` build to compare with.
+            let asked = compile_with(file, opts, &edits);
+            let twice = (flagged || asked.has_unchecked) && !no_compare;
+            skipped_attrs |= asked.has_unchecked && no_compare;
+            let fexe = dir.join(format!("fast{fi}"));
+            if twice {
+                let prog = compile_with(file, plain, &edits);
+                link(&prog, &exe);
+                cov_maps.push(prog.cov_lines.clone());
+                if opts.coverage {
+                    link(
+                        &compile_with(
+                            file,
+                            Opts {
+                                quiet: true,
+                                ..fast
+                            },
+                            &edits,
+                        ),
+                        &fexe,
+                    );
+                } else {
+                    link(&asked, &fexe);
+                }
+            } else {
+                link(&asked, &exe);
+                cov_maps.push(asked.cov_lines.clone());
             }
+            fast_exes.push(fexe);
+            compare_file.push(twice);
         } else {
             cov_maps.push(Vec::new());
-            if compare {
-                fast_exes.push(dir.join(format!("fast{fi}")));
-            }
+            fast_exes.push(dir.join(format!("fast{fi}")));
+            compare_file.push(false);
         }
         for (index, (name, panics)) in names.into_iter().enumerate() {
             let shown = shown(file);
@@ -193,6 +220,11 @@ pub fn test_cmd(args: &[String]) {
             });
         }
         exes.push(exe);
+    }
+    // `--no-compare` with nothing to compare is a mistake worth saying:
+    // the tests would run once either way.
+    if no_compare && !flagged && !skipped_attrs {
+        fail("--no-compare only makes sense with --unchecked, --no-preempt or --bare-metal, or with code that has an @unchecked setting");
     }
 
     // Start each program once with no test chosen: macOS checks a new
@@ -224,7 +256,7 @@ pub fn test_cmd(args: &[String]) {
                 let cov_file = opts.coverage.then(|| dir.join(format!("cov{i}")));
                 let ran = run_one(&exes[c.file], c.index, timeout, cov_file.as_deref());
                 *results[i].lock().unwrap() = Some(ran);
-                if compare {
+                if compare_file[c.file] {
                     let ran = run_one(&fast_exes[c.file], c.index, timeout, None);
                     *fast_results[i].lock().unwrap() = Some(ran);
                 }
@@ -259,7 +291,13 @@ pub fn test_cmd(args: &[String]) {
     };
     let (mut passed, mut failed) = (0, 0);
     let mut last_file = usize::MAX;
-    let flags = flag_names(&opts);
+    // What the second run turned off: the flags, and/or your `@unchecked`.
+    let attrs = compare_file.iter().any(|&c| c) && !flagged || skipped_attrs;
+    let flags = match (flag_names(&opts), attrs) {
+        (f, false) => f,
+        (f, true) if f.is_empty() => "your @unchecked settings".to_string(),
+        (f, true) => format!("{f} and your @unchecked settings"),
+    };
     for (i, (c, r)) in cases.iter().zip(&results).enumerate() {
         let r = expect_panic(r.lock().unwrap().take().expect("every test ran"), &c.panics);
         let f = fast_results[i]
@@ -274,9 +312,9 @@ pub fn test_cmd(args: &[String]) {
                 (Outcome::Pass(a), Outcome::Pass(b)) if *a == b => r,
                 (Outcome::Pass(a), Outcome::Pass(b)) => Ran {
                     outcome: Outcome::Fail(format!(
-                        "prints something different with {flags} than in the default build\n\
-                         default build:\n{}\nwith {flags}:\n{}\n\
-                         help: something in it probably depends on a check that {flags} removes (an integer overflow wraps around instead of stopping)",
+                        "prints something different with {flags} than with every check on\n\
+                         with every check on:\n{}\nwith {flags}:\n{}\n\
+                         help: something in it probably depends on a check that this removes (an integer overflow wraps around instead of stopping)",
                         indent(&a),
                         indent(&b)
                     )),
@@ -284,20 +322,20 @@ pub fn test_cmd(args: &[String]) {
                 },
                 (Outcome::Pass(_), Outcome::Fail(out)) => Ran {
                     outcome: Outcome::Fail(format!(
-                        "passes in the default build, but fails with {flags}:\n{out}"
+                        "passes with every check on, but fails with {flags}:\n{out}"
                     )),
                     time: r.time,
                 },
                 (Outcome::Pass(_), Outcome::Timeout) => Ran {
                     outcome: Outcome::Fail(format!(
-                        "passes in the default build, but was still running with {flags} after {} s",
+                        "passes with every check on, but was still running with {flags} after {} s",
                         timeout.as_secs()
                     )),
                     time: r.time,
                 },
                 (Outcome::Fail(out), Outcome::Pass(_)) => Ran {
                     outcome: Outcome::Fail(format!(
-                        "{}\nIt passes with {flags} only because {flags} turns off the check that caught this, so the result there is wrong.",
+                        "{}\nIt passes with {flags} only because that turns off the check that caught this, so the result there is wrong.",
                         out.trim_end()
                     )),
                     time: r.time,
@@ -373,10 +411,12 @@ pub fn test_cmd(args: &[String]) {
         }
         println!();
     }
-    if compare && !cases.is_empty() {
-        println!("{dim}each test ran twice: in the default build and with {flags}{reset}");
+    if cases.iter().any(|c| compare_file[c.file]) {
+        println!(
+            "{dim}each test ran twice: with every check on (--strict) and with {flags}{reset}"
+        );
     }
-    if no_compare && !cases.is_empty() {
+    if no_compare && (flagged || skipped_attrs) && !cases.is_empty() {
         risk_box(&flags, red, reset);
     }
     if cases.is_empty() {
@@ -398,8 +438,9 @@ fn risk_box(flags: &str, red: &str, reset: &str) {
     let lines = [
         "WARNING: --no-compare: these results can be wrong".to_string(),
         String::new(),
-        format!("The tests run only with {flags}, not in the default build."),
-        format!("{flags} turns off safety checks, so a test can pass"),
+        format!("The tests run only with {flags},"),
+        "not with every check on.".to_string(),
+        "That turns off safety checks, so a test can pass".to_string(),
         "even though the code is wrong (an integer overflow wraps".to_string(),
         "around to a wrong number instead of stopping the program).".to_string(),
         "Nothing here will catch that.".to_string(),

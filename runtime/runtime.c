@@ -938,6 +938,60 @@ BxStr *bx_bytes_slice(const BxStr *s, int64_t start, int64_t end) {
     return bx_str_from(s->data + start, end - start);
 }
 
+// Reading `width` bytes from `at` when they aren't all inside: the
+// message, as for one byte, with how many were being read.
+static int read_message(char *buf, size_t cap, int64_t at, int64_t width, int64_t len) {
+    if (len == 0)
+        return snprintf(buf, cap, "byte index out of bounds: reading %lld bytes from index %lld, but there are no bytes",
+                        (long long)width, (long long)at);
+    if (len == 1)
+        return snprintf(buf, cap,
+                        "byte index out of bounds: reading %lld bytes from index %lld, but there is 1 byte (index 0)",
+                        (long long)width, (long long)at);
+    return snprintf(buf, cap,
+                    "byte index out of bounds: reading %lld bytes from index %lld, but there are %lld bytes (indexes 0 to %lld)",
+                    (long long)width, (long long)at, (long long)len, (long long)len - 1);
+}
+
+void bx_panic_read_bounds(const BxStr *msg, const BxStr *where, int64_t at, int64_t len, int64_t width) {
+    (void)msg;
+    char buf[200];
+    int n = read_message(buf, sizeof buf, at, width, len);
+    bx_crash(buf, (size_t)n, where);
+}
+
+void bx_compute_panic_read_bounds(const char *where, int64_t at, int64_t width, int64_t len) {
+    char buf[200];
+    int n = read_message(buf, sizeof buf, at, width, len);
+    BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash(buf, (size_t)n, w);
+}
+
+// b.int32_be(at) and the others: a fixed-width number stored in `width`
+// bytes from `at`, big-endian (most significant byte first, as on
+// mainframes and in network protocols) or little-endian, signed or not.
+static uint64_t read_raw(const BxStr *s, int64_t at, int width, int big) {
+    if (at < 0 || at > s->len - width) {
+        char buf[200];
+        read_message(buf, sizeof buf, at, width, s->len);
+        bx_panic_msg(buf);
+    }
+    const unsigned char *p = (const unsigned char *)s->data + at;
+    uint64_t v = 0;
+    for (int i = 0; i < width; i++) v |= (uint64_t)p[big ? i : width - 1 - i] << (8 * (width - 1 - i));
+    return v;
+}
+int64_t bx_bytes_int16_be(const BxStr *s, int64_t at) { return (int16_t)read_raw(s, at, 2, 1); }
+int64_t bx_bytes_int32_be(const BxStr *s, int64_t at) { return (int32_t)read_raw(s, at, 4, 1); }
+int64_t bx_bytes_int64_be(const BxStr *s, int64_t at) { return (int64_t)read_raw(s, at, 8, 1); }
+int64_t bx_bytes_uint16_be(const BxStr *s, int64_t at) { return (uint16_t)read_raw(s, at, 2, 1); }
+int64_t bx_bytes_uint32_be(const BxStr *s, int64_t at) { return (uint32_t)read_raw(s, at, 4, 1); }
+int64_t bx_bytes_int16_le(const BxStr *s, int64_t at) { return (int16_t)read_raw(s, at, 2, 0); }
+int64_t bx_bytes_int32_le(const BxStr *s, int64_t at) { return (int32_t)read_raw(s, at, 4, 0); }
+int64_t bx_bytes_int64_le(const BxStr *s, int64_t at) { return (int64_t)read_raw(s, at, 8, 0); }
+int64_t bx_bytes_uint16_le(const BxStr *s, int64_t at) { return (uint16_t)read_raw(s, at, 2, 0); }
+int64_t bx_bytes_uint32_le(const BxStr *s, int64_t at) { return (uint32_t)read_raw(s, at, 4, 0); }
+
 // b.to_string(): NULL (none) unless the bytes are valid UTF-8 text.
 BxStr *bx_bytes_to_string(const BxStr *s) {
     if (!bx_utf8_valid((const unsigned char *)s->data, s->len)) return NULL;

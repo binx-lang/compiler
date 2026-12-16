@@ -370,6 +370,66 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
         params: &[],
         ret: BT::Str,
     },
+    BuiltinMethod {
+        name: "int16_be",
+        sym: "bx_bytes_int16_be",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "int32_be",
+        sym: "bx_bytes_int32_be",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "int64_be",
+        sym: "bx_bytes_int64_be",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "uint16_be",
+        sym: "bx_bytes_uint16_be",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "uint32_be",
+        sym: "bx_bytes_uint32_be",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "int16_le",
+        sym: "bx_bytes_int16_le",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "int32_le",
+        sym: "bx_bytes_int32_le",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "int64_le",
+        sym: "bx_bytes_int64_le",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "uint16_le",
+        sym: "bx_bytes_uint16_le",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "uint32_le",
+        sym: "bx_bytes_uint32_le",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
 ];
 
 pub const INT_METHODS: &[BuiltinMethod] = &[
@@ -2344,6 +2404,16 @@ impl Checker {
                     e.span,
                 );
                 match op {
+                    BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul => {
+                        if !both(Type::Int) {
+                            let plain = &op.symbol()[..1];
+                            return Err(bad.help(format!(
+                                "`{}` wraps around on overflow, which only Int values do: for other numbers write `{plain}`",
+                                op.symbol()
+                            )));
+                        }
+                        Type::Int
+                    }
                     BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                         if !both(Type::Int) {
                             return Err(if both(Type::Bool) && matches!(op, BinOp::BitAnd | BinOp::BitOr) {

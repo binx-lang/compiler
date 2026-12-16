@@ -35,6 +35,9 @@ pub struct Project {
     /// The project's dependencies: import name -> index in `pkgs`.
     pub deps: HashMap<String, usize>,
     pub pkgs: Vec<Pkg>,
+    /// Packages whose `@unchecked` settings apply: `"build": {"allow_unchecked":
+    /// ["cobol"]}` in binx.json. Any other package's are ignored.
+    pub allow_unchecked: Vec<String>,
 }
 
 pub struct Pkg {
@@ -714,7 +717,36 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
     for (alias, s) in &manifest.deps {
         deps.insert(alias.clone(), index(root, s)?);
     }
-    Ok(Some(Project { deps, pkgs }))
+    let mut allow_unchecked = Vec::new();
+    if let Some(b) = manifest.json.get("build") {
+        let bad = || {
+            format!(
+                "{}: \"build\" must look like {{\"allow_unchecked\": [\"cobol\"]}}",
+                root.join(MANIFEST).display()
+            )
+        };
+        let J::Obj(kv) = b else { return Err(bad()) };
+        for (k, v) in kv {
+            match (k.as_str(), v) {
+                ("allow_unchecked", J::Arr(xs)) => {
+                    for x in xs {
+                        allow_unchecked.push(x.str().ok_or_else(bad)?.to_string());
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: \"build\" doesn't know \"{k}\" (it has \"allow_unchecked\": a list of package names)",
+                        root.join(MANIFEST).display()
+                    ))
+                }
+            }
+        }
+    }
+    Ok(Some(Project {
+        deps,
+        pkgs,
+        allow_unchecked,
+    }))
 }
 
 // ---------------------------------------------------------------- commands

@@ -438,6 +438,10 @@ impl Scan<'_> {
             {
                 args.is_empty() && (self.list_var(recv) || self.str_var(recv))
             }
+            // `b.int32_be(at)` and the others, on a Bytes variable.
+            ExprKind::Method { recv, args, .. } if fixed(self.chk, e).is_some() => {
+                self.str_var(recv) && self.scalar(&args[0].value) && self.expr(&args[0].value)
+            }
             // `s.byte(i)` on a String parameter.
             ExprKind::Method { recv, args, .. } if is_byte(self.chk, e) => {
                 self.str_var(recv) && self.scalar(&args[0].value) && self.expr(&args[0].value)
@@ -508,6 +512,29 @@ impl Scan<'_> {
         args.iter()
             .all(|a| a.name.is_none() && arg_ok(self, &a.value))
     }
+}
+
+/// Is `e` a call of `b.int32_be(at)` or another fixed-width read? Its
+/// (width in bytes, big-endian, signed).
+fn fixed(chk: &Checked, e: &Expr) -> Option<(usize, bool, bool)> {
+    match chk.callees[e.id].as_ref()? {
+        Callee::BytesMethod(i) => crate::interp::fixed_read(crate::check::BYTES_METHODS[*i].name),
+        _ => None,
+    }
+}
+
+/// The smallest and largest value a fixed-width read can give.
+fn fixed_range(chk: &Checked, e: &Expr) -> Option<(i64, i64)> {
+    let (w, _, signed) = fixed(chk, e)?;
+    if w == 8 {
+        return None;
+    }
+    let bits = 8 * w as u32;
+    Some(if signed {
+        (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1)
+    } else {
+        (0, (1i64 << bits) - 1)
+    })
 }
 
 /// Is `e` a call of `s.byte(i)`?
@@ -1351,6 +1378,7 @@ fn step_range(chk: &Checked, e: &Expr, ids: &mut Vec<usize>) -> Option<(i64, i64
     match &e.kind {
         ExprKind::Int(k) if k.abs() <= LIM => Some((*k, *k)),
         ExprKind::Method { .. } if is_byte(chk, e) => Some((0, 255)),
+        ExprKind::Method { .. } if fixed_range(chk, e).is_some() => fixed_range(chk, e),
         ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) => {
             let (a, b) = step_range(chk, l, ids)?;
             let (c, d) = step_range(chk, r, ids)?;
@@ -2057,13 +2085,18 @@ pub fn generate(
         let env = outl
             .env_of(&func_sym(f))
             .map(|o| o.caps.iter().map(|c| c.written).collect());
-        let checks = !opt.unchecked || opt.std_modules.contains(&f.module.as_str());
+        let std = opt.std_modules.contains(&f.module.as_str());
+        // `@unchecked(overflow)` / `@unchecked(bounds)` turn off one kind
+        // of check in this function only.
+        let checks = std || !(opt.unchecked || f.unchecked("overflow"));
+        let bounds = std || !(opt.unchecked || f.unchecked("bounds"));
         let mut g = Fg {
             chk,
             sm,
             sigs: &sigs,
             globals: &mut globals,
             checks,
+            bounds,
             preempt: opt.preempt,
             c_overflow: opt.c_overflow,
             body: String::new(),
@@ -2101,6 +2134,10 @@ pub fn generate(
          declare void @bx_compute_panic(ptr, ptr) noreturn cold nounwind\n\
          declare void @bx_compute_panic_bounds(ptr, i64, i64) noreturn cold nounwind\n\
          declare void @bx_compute_panic_byte_bounds(ptr, i64, i64) noreturn cold nounwind\n\
+         declare void @bx_compute_panic_read_bounds(ptr, i64, i64, i64) noreturn cold nounwind\n\
+         declare i16 @llvm.bswap.i16(i16)\n\
+         declare i32 @llvm.bswap.i32(i32)\n\
+         declare i64 @llvm.bswap.i64(i64)\n\
          declare i64 @bx_cref_mark() nounwind\n\
          declare ptr @bx_cref_list(i64, i64) nounwind\n\
          declare ptr @bx_cref_filled(i64, i64, i64) nounwind\n\
@@ -2142,6 +2179,8 @@ pub fn generate(
     out.push_str(
         &"attributes #0 = { nounwind \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
          attributes #1 = { nounwind alwaysinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
+         attributes #2 = { nounwind noinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
+         attributes #3 = { nounwind cold noinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
          !0 = !{!\"branch_weights\", i32 1, i32 1048576}\n\
          !1 = !{!\"binx\"}\n\
          !2 = !{!\"list header\", !1, i64 0}\n\
@@ -2230,6 +2269,8 @@ struct Fg<'a> {
     sm: &'a SourceMap,
     sigs: &'a HashMap<String, Option<K>>,
     globals: &'a mut Globals,
+    /// Index and byte-position checks (`@unchecked(bounds)` turns them off).
+    bounds: bool,
     checks: bool,
     preempt: bool,
     c_overflow: bool,
@@ -2530,7 +2571,16 @@ impl Fg<'_> {
         // they're called, so a loop calling one runs as one piece of code;
         // their checks often fold away there, since the caller's values are
         // known. LLVM wouldn't on its own: with their checks they look too big.
-        let attrs = if small_helper(f, self.chk) { 1 } else { 0 };
+        // Your settings win: `@inline`, `@noinline`, `@cold`.
+        let attrs = if f.attr("noinline").is_some() {
+            2
+        } else if f.attr("cold").is_some() {
+            3
+        } else if f.attr("inline").is_some() || small_helper(f, self.chk) {
+            1
+        } else {
+            0
+        };
         let _ = writeln!(
             out,
             "define {ret_ty} @{}({}) #{attrs} {{",
@@ -2804,7 +2854,7 @@ impl Fg<'_> {
     }
 
     fn item_ptr(&mut self, l: &V, i: &str, at: usize) -> String {
-        if self.checks {
+        if self.bounds {
             let len = self.list_len(l);
             let bad = self.tmp();
             self.ins(format!("{bad} = icmp uge i64 {i}, {len}"));
@@ -3090,13 +3140,17 @@ impl Fg<'_> {
     /// can prove it; BinX knows a list can't change length behind the
     /// loop's back.
     fn range_loop(&mut self, var: &str, start: &str, end: &str, body: &Block) {
-        let (cands, (bounded, counters)) = if self.checks {
-            (
-                safe_indexes(self.chk, var, body),
-                loop_facts(self.chk, var, body),
-            )
+        // Index proofs remove bounds checks; loop facts remove overflow
+        // checks. Each is only worth it while that kind of check is on.
+        let cands = if self.bounds {
+            safe_indexes(self.chk, var, body)
         } else {
-            (Vec::new(), (Vec::new(), Vec::new()))
+            Vec::new()
+        };
+        let (bounded, counters) = if self.checks {
+            loop_facts(self.chk, var, body)
+        } else {
+            (Vec::new(), Vec::new())
         };
         if cands.is_empty() && bounded.is_empty() && counters.is_empty() {
             self.for_loop(var, start, end, None, body);
@@ -3515,6 +3569,64 @@ impl Fg<'_> {
                 let l = self.load_var(n);
                 V(self.list_len(&l), Some(K::Int))
             }
+            ExprKind::Method { recv, args, .. } if fixed(self.chk, e).is_some() => {
+                let (w, big, signed) = fixed(self.chk, e).unwrap();
+                let ExprKind::Var(n) = &recv.kind else {
+                    unreachable!("checked by Scan")
+                };
+                let i = self.expr(&args[0].value);
+                if self.terminated {
+                    return V::none();
+                }
+                if self.bounds && !self.safe.contains(&args[0].value.id) {
+                    // Bad when `at` is past the end, or fewer than `w` bytes
+                    // are left after it (no overflow either way).
+                    let len = self.str_len(n);
+                    let (past, left, short, bad) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                    self.ins(format!("{past} = icmp ugt i64 {}, {len}", i.0));
+                    self.ins(format!("{left} = sub i64 {len}, {}", i.0));
+                    self.ins(format!("{short} = icmp ult i64 {left}, {w}"));
+                    self.ins(format!("{bad} = or i1 {past}, {short}"));
+                    let t = self.label("trap");
+                    let loc = self.globals.cstr(&self.sm.runtime_loc(
+                        args[0].value.span.start,
+                        "byte index out of bounds: reading",
+                    ));
+                    let _ = writeln!(
+                        self.traps,
+                        "{t}:\n  call void @bx_compute_panic_read_bounds(ptr {loc}, i64 {}, i64 {w}, i64 {len})\n  unreachable",
+                        i.0
+                    );
+                    let ok = self.label("ok");
+                    self.term(format!("br i1 {bad}, label %{t}, label %{ok}, !prof !0"));
+                    self.start(&ok);
+                }
+                let sp = self.load_var(n);
+                let ty = format!("i{}", 8 * w);
+                let (p, b, x) = (self.tmp(), self.tmp(), self.tmp());
+                self.ins(format!(
+                    "{p} = getelementptr inbounds i8, ptr {}, i64 {}",
+                    sp.0, i.0
+                ));
+                self.ins(format!("{b} = getelementptr inbounds i8, ptr {p}, i64 24"));
+                self.ins(format!("{x} = load {ty}, ptr {b}, align 1, !tbaa !14"));
+                // The processor is little-endian: a big-endian number has its
+                // bytes swapped (one instruction).
+                let v = if big {
+                    let y = self.tmp();
+                    self.ins(format!("{y} = call {ty} @llvm.bswap.{ty}({ty} {x})"));
+                    y
+                } else {
+                    x
+                };
+                if w == 8 {
+                    return V(v, Some(K::Int));
+                }
+                let r = self.tmp();
+                let ext = if signed { "sext" } else { "zext" };
+                self.ins(format!("{r} = {ext} {ty} {v} to i64"));
+                V(r, Some(K::Int))
+            }
             ExprKind::Method { recv, args, .. } if is_byte(self.chk, e) => {
                 let ExprKind::Var(n) = &recv.kind else {
                     unreachable!("checked by Scan")
@@ -3523,7 +3635,7 @@ impl Fg<'_> {
                 if self.terminated {
                     return V::none();
                 }
-                if self.checks && !self.safe.contains(&args[0].value.id) {
+                if self.bounds && !self.safe.contains(&args[0].value.id) {
                     let len = self.str_len(n);
                     let bad = self.tmp();
                     self.ins(format!("{bad} = icmp uge i64 {}, {len}", i.0));
@@ -3725,6 +3837,17 @@ impl Fg<'_> {
         let at = e.span.start;
         let int = |s: String| V(s, Some(K::Int));
         match op {
+            // `+%`, `-%`, `*%`: wrap around, so no check and no `nsw`.
+            BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul => {
+                let t = self.tmp();
+                let ins = match op {
+                    BinOp::WrapAdd => "add",
+                    BinOp::WrapSub => "sub",
+                    _ => "mul",
+                };
+                self.ins(format!("{t} = {ins} i64 {a}, {b}"));
+                int(t)
+            }
             BinOp::Add if self.tally.contains(&e.id) => {
                 // A tally list's `+ 1`: see `tally_ids`.
                 let t = self.tmp();

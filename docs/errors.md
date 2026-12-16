@@ -557,6 +557,140 @@ error: `Bytes` is a built-in type
   = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type
 ```
 
+### there is no setting `@fast`
+
+```binx
+@fast
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+```
+
+```text
+error: there is no setting `@fast`
+ --> app.bx:1:2
+  |
+1 | @fast
+  |  ^^^^
+  = help: the settings are `@inline`, `@noinline`, `@cold`, and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)
+```
+
+### `@unchecked` doesn't know `speed`
+
+```binx
+@unchecked(speed)
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+```
+
+```text
+error: `@unchecked` doesn't know `speed`
+ --> app.bx:1:12
+  |
+1 | @unchecked(speed)
+  |            ^^^^^
+  = help: `@unchecked` can turn off `overflow` (integer overflow checks) or `bounds` (index checks): `@unchecked(overflow)`
+```
+
+### `@inline` doesn't know `always`
+
+```binx
+@inline(always)
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+```
+
+```text
+error: `@inline` doesn't know `always`
+ --> app.bx:1:9
+  |
+1 | @inline(always)
+  |         ^^^^^^
+  = help: `@inline` takes nothing in parentheses: write just `@inline`
+```
+
+### `@unchecked` is written twice
+
+```binx
+@unchecked(overflow)
+@unchecked(bounds)
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+```
+
+```text
+error: `@unchecked` is written twice
+ --> app.bx:2:2
+  |
+2 | @unchecked(bounds)
+  |  ^^^^^^^^^
+  = help: write each setting once; `@unchecked(overflow, bounds)` turns off both checks
+```
+
+### `@inline` and `@noinline` contradict each other
+
+```binx
+@noinline
+@inline
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+```
+
+```text
+error: `@inline` and `@noinline` contradict each other
+ --> app.bx:2:2
+  |
+2 | @inline
+  |  ^^^^^^
+  = help: keep one of them
+```
+
+### a setting like `@inline` goes right before a function, but this is `type`
+
+```binx
+@inline
+type Point {
+  x: Int
+}
+
+fn main() {
+  print("hi")
+}
+```
+
+```text
+error: a setting like `@inline` goes right before a function, but this is `type`
+ --> app.bx:2:1
+  |
+2 | type Point {
+  | ^^^^
+  = help: write it on the line above `fn`, like `@inline` then `fn add(a: Int, b: Int) -> Int {`
+```
+
 ## enums
 
 ### this `match` does not handle every possible value
@@ -2744,7 +2878,7 @@ error: Bytes has no method `upper`
   |
 3 |   print(b.upper())
   |           ^^^^^
-  = help: Bytes methods: len, byte, slice, find, to_string, hex
+  = help: Bytes methods: len, byte, slice, find, to_string, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
 ```
 
 ### the value of `s` must be String, but this is Bytes
@@ -2763,6 +2897,24 @@ error: the value of `s` must be String, but this is Bytes
 2 |   let s: String = "hi".to_bytes()
   |                   ^^^^^^^^^^^^^^^
   = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### `+%` cannot be used with Float and Float
+
+```binx
+fn main() {
+  let x = 1.5 +% 2.0
+  print(x)
+}
+```
+
+```text
+error: `+%` cannot be used with Float and Float
+ --> app.bx:2:11
+  |
+2 |   let x = 1.5 +% 2.0
+  |           ^^^^^^^^^^
+  = help: `+%` wraps around on overflow, which only Int values do: for other numbers write `+`
 ```
 
 ## files
@@ -3268,19 +3420,19 @@ error: number is too large for Int
   = help: the largest Int is 0x7FFF_FFFF_FFFF_FFFF; for the top bit alone, write `1 << 63`
 ```
 
-### unexpected character `@`
+### unexpected character `§`
 
 ```binx
 fn main() {
-  let x = @1
+  let x = §1
 }
 ```
 
 ```text
-error: unexpected character `@`
+error: unexpected character `§`
  --> app.bx:2:11
   |
-2 |   let x = @1
+2 |   let x = §1
   |           ^
   = help: this character isn't part of BinX code: it can only appear inside a string or a comment
 ```

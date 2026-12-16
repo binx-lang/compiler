@@ -307,7 +307,7 @@ fn test_compares_flagged_builds() {
     assert!(out.contains("✓ small"), "{out}");
     assert!(out.contains("integer overflow"), "{out}");
     assert!(
-        out.contains("It passes with --unchecked only because --unchecked turns off the check"),
+        out.contains("It passes with --unchecked only because that turns off the check"),
         "{out}"
     );
     assert!(out.contains("each test ran twice"), "{out}");

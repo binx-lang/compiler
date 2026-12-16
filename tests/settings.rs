@@ -1,0 +1,156 @@
+//! Settings on functions end to end: `binx build`, `run`, `check` and
+//! `test` print them; `--strict` turns `@unchecked` back off; `binx test`
+//! compares code with `@unchecked` against a build with every check on; a
+//! package's `@unchecked` applies only when binx.json allows it.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn binx(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(args)
+        .current_dir(dir)
+        .env("BINX_HOME", dir.join(".home"))
+        .output()
+        .expect("binx runs")
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+const WRAP: &str = "@unchecked(overflow)\nfn double(n: Int) -> Int {\n  n * 2\n}\n\nfn main() {\n  print(double(9223372036854775807))\n}\n";
+
+#[test]
+fn settings_end_to_end() {
+    let root = std::env::temp_dir().join(format!("binx-settings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("wrap.bx"), WRAP).unwrap();
+
+    // `run` and `check` print the setting and where it is; the overflow wraps.
+    let o = binx(&root, &["run", "wrap.bx"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(
+        t.contains("settings:\n  @unchecked(overflow) on `double` (wrap.bx:1)"),
+        "{t}"
+    );
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "-2\n");
+    let t = text(&binx(&root, &["check", "wrap.bx"]));
+    assert!(t.contains("@unchecked(overflow) on `double`"), "{t}");
+
+    // `--strict`: every check on, and the summary says so.
+    let o = binx(&root, &["run", "--strict", "wrap.bx"]);
+    let t = text(&o);
+    assert!(!o.status.success(), "{t}");
+    assert!(
+        t.contains("off, --strict checks everything")
+            && t.contains("panic: integer overflow (at wrap.bx:3)"),
+        "{t}"
+    );
+    let t = text(&binx(&root, &["run", "--strict", "--unchecked", "wrap.bx"]));
+    assert!(t.contains("use one of them"), "{t}");
+
+    // `binx build` prints them too.
+    let o = binx(&root, &["build", "wrap.bx", "-o", "wrap"]);
+    assert!(
+        text(&o).contains("@unchecked(overflow) on `double`"),
+        "{}",
+        text(&o)
+    );
+
+    // `binx test` runs code with `@unchecked` twice, and a test that only
+    // passes because the check is off fails.
+    fs::write(
+        root.join("wrap_test.bx"),
+        "import wrap\n\nfn test_small() {\n  assert_eq(wrap.double(4), 8)\n}\n\nfn test_huge() {\n  print(wrap.double(9223372036854775807))\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("wrap.bx"),
+        WRAP.replace(
+            "\n\nfn main() {\n  print(double(9223372036854775807))\n}\n",
+            "\n",
+        ),
+    )
+    .unwrap();
+    fs::remove_file(root.join("wrap")).ok();
+    let o = binx(&root, &["test"]);
+    let t = text(&o);
+    assert!(!o.status.success(), "{t}");
+    for want in [
+        "  ✓ small",
+        "  ✗ huge",
+        "It passes with your @unchecked settings only because that turns off the check that caught this",
+        "each test ran twice: with every check on (--strict) and with your @unchecked settings",
+        "1 passed, 1 failed",
+    ] {
+        assert!(t.contains(want), "missing {want:?} in:\n{t}");
+    }
+    // `--no-compare` skips that, with the warning box.
+    let o = binx(&root, &["test", "--no-compare"]);
+    let t = text(&o);
+    assert!(
+        o.status.success() && t.contains("WARNING: --no-compare"),
+        "{t}"
+    );
+
+    // A package's `@unchecked` is ignored unless binx.json allows it.
+    let pkg = root.join("fast");
+    let app = root.join("app");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(&app).unwrap();
+    fs::write(pkg.join("binx.json"), r#"{"name": "fast"}"#).unwrap();
+    fs::write(
+        pkg.join("fast.bx"),
+        "@unchecked(overflow)\nfn double(n: Int) -> Int {\n  n * 2\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("main.bx"),
+        "import fast\n\nfn main() {\n  print(fast.double(9223372036854775807))\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("binx.json"),
+        r#"{"name": "app", "dependencies": {"fast": "../fast"}}"#,
+    )
+    .unwrap();
+    let o = binx(&app, &["run", "main.bx"]);
+    let t = text(&o);
+    assert!(!o.status.success(), "{t}");
+    assert!(
+        t.contains("@unchecked in package `fast` ignored")
+            && t.contains("\"allow_unchecked\": [\"fast\"]")
+            && t.contains("panic: integer overflow"),
+        "{t}"
+    );
+    fs::write(
+        app.join("binx.json"),
+        r#"{"name": "app", "dependencies": {"fast": "../fast"}, "build": {"allow_unchecked": ["fast"]}}"#,
+    )
+    .unwrap();
+    let o = binx(&app, &["run", "main.bx"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "-2\n", "{t}");
+    assert!(
+        t.contains("@unchecked(overflow) on `fast.double`") && !t.contains("ignored"),
+        "{t}"
+    );
+    fs::write(
+        app.join("binx.json"),
+        r#"{"name": "app", "dependencies": {"fast": "../fast"}, "build": {"fast": true}}"#,
+    )
+    .unwrap();
+    let t = text(&binx(&app, &["run", "main.bx"]));
+    assert!(t.contains("\"build\" doesn't know \"fast\""), "{t}");
+
+    let _ = fs::remove_dir_all(&root);
+}

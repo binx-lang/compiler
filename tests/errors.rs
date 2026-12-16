@@ -167,6 +167,11 @@ fn runtime_errors_show_the_code_and_a_fix() {
             false,
         ),
         (
+            "fn main() {\n  let b = \"Montreal\".to_bytes()\n  print(b.int32_be(6))\n}\n",
+            "panic: byte index out of bounds: reading 4 bytes from index 6, but there are 8 bytes (indexes 0 to 7) (at app.bx:3)\n --> app.bx:3:20\n  |\n3 |   print(b.int32_be(6))\n  |                    ^\n  = help: a read of several bytes from `at` needs them all inside",
+            false,
+        ),
+        (
             "fn split(total: Int, people: Int) -> Int {\n  total / people\n}\n\nfn main() {\n  print(split(100, 0))\n}\n",
             "panic: division by zero (at app.bx:2)\n --> app.bx:2:3\n  |\n2 |   total / people\n  |   ^^^^^^^^^^^^^^\n  = help: the number after `/` or `%` is 0 here",
             true,

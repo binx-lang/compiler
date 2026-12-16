@@ -102,6 +102,18 @@ A check stays whenever any value could make it fail, for example when one caller
 
 A good pattern is to develop and test with checks, then build with `--unchecked` only if profiling shows the checks matter.
 
+## `@unchecked`: one check, one function
+
+Instead of `--unchecked` on the whole program, a [setting](language.md#settings-on-a-function-inline-unchecked-) turns off one kind of check in one function: `@unchecked(overflow)` (a wrong number instead of a stop) or `@unchecked(bounds)` (memory corruption on a bad index, as in C). Everything else in the program keeps every check. The guard rails:
+
+- **It's always visible.** `binx build`, `run`, `test` and `check` print every setting and where it's written, and there's no way to hide that list.
+- **Tests run with and without it.** `binx test` runs code that has an `@unchecked` twice, once with every check on, and fails a test whose result differs.
+- **`--strict` turns every check back on**, for a security audit or a suspicious bug.
+- **A package can't turn off your checks.** An `@unchecked` inside an installed package is ignored, and the build says so, unless your project's `binx.json` names that package: `"build": {"allow_unchecked": ["cobol"]}`. Read the package's code before allowing it.
+- **There's no file-wide or program-wide setting in the code.** Only functions, so the risky part stays small and easy to review.
+
+`+%`, `-%` and `*%` aren't unsafe: wrapping around is their defined result, written where it's wanted (hashes, checksums).
+
 ## Reporting a security problem
 
 If you find a way to break these guarantees without `--unchecked`, such as reading memory out of bounds, crashing the whole server from a request, or a type confusion, please report it privately: email **security@binx-lang.org**. [SECURITY.md](../SECURITY.md) explains what to include and what counts as a security problem. Please don't open a public issue for it.

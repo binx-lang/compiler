@@ -96,10 +96,11 @@ fn walk_block(
     n: &mut usize,
     out: &mut Outlines,
 ) {
-    for s in b {
+    for (i, s) in b.iter().enumerate() {
         let inner: Vec<&Block> = match &s.kind {
             StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
-                if let Some((func, caps)) = try_loop(s, f, chk, consts, *n) {
+                let owned = owned_counter(b, i, chk);
+                if let Some((func, caps)) = try_loop(s, f, chk, consts, owned, *n) {
                     let muts: HashSet<String> = caps
                         .iter()
                         .filter(|c| c.kind == CapKind::ListMut)
@@ -192,6 +193,7 @@ fn try_loop(
     f: &Func,
     chk: &Checked,
     consts: &HashMap<String, Expr>,
+    owned: Option<(&str, &Expr)>,
     n: usize,
 ) -> Option<(Func, Vec<Cap>)> {
     let mut fv = Free::default();
@@ -207,6 +209,24 @@ fn try_loop(
     let mut body = Vec::new();
     for (name, ty) in &fv.order {
         let assigned = fv.assigned.contains(name);
+        // A counter set just before the loop and not used after it: the
+        // lifted loop starts it itself, so LLVM sees where it begins (`at`
+        // from 0, never negative) instead of a number passed in.
+        if let (Type::Int, Some((o, v))) = (ty, owned) {
+            if o == name {
+                body.push(Stmt {
+                    kind: StmtKind::Let {
+                        name: name.clone(),
+                        name_span: s.span,
+                        mutable: true,
+                        ty: None,
+                        value: v.clone(),
+                    },
+                    span: s.span,
+                });
+                continue;
+            }
+        }
         if let (Type::Int, false, Some(v)) = (ty, assigned, consts.get(name)) {
             body.push(Stmt {
                 kind: StmtKind::Let {
@@ -266,6 +286,7 @@ fn try_loop(
         });
     }
     let func = Func {
+        attrs: f.attrs.clone(),
         module: f.module.clone(),
         is_extern: false,
         // `$` can't appear in a BinX name: no clash with the program's own.
@@ -279,6 +300,32 @@ fn try_loop(
         },
     };
     Some((func, caps))
+}
+
+/// `var name = <number>` right before the loop at `b[i]`, when nothing
+/// after the loop in `b` uses `name`: (name, the number).
+fn owned_counter<'b>(b: &'b Block, i: usize, chk: &Checked) -> Option<(&'b str, &'b Expr)> {
+    let prev = b.get(i.checked_sub(1)?)?;
+    let StmtKind::Let {
+        name,
+        mutable: true,
+        value,
+        ..
+    } = &prev.kind
+    else {
+        return None;
+    };
+    if !matches!(value.kind, ExprKind::Int(_)) {
+        return None;
+    }
+    for later in &b[i + 1..] {
+        let mut fv = Free::default();
+        fv.stmt(later, chk);
+        if fv.order.iter().any(|(n, _)| n == name) || fv.bad {
+            return None;
+        }
+    }
+    Some((name.as_str(), value))
 }
 
 /// The `let` names of `f` set to a plain number (`let size = 100`) and
@@ -555,11 +602,29 @@ mod tests {
         assert_eq!(o.len(), 1, "{o:?}");
         assert_eq!(
             kinds(&o[0].1),
+            // `at` starts at 0 just before the loop and isn't used after
+            // it: the loop owns it.
+            vec![
+                ("b", CapKind::Str, false),
+                ("t", CapKind::Scalar, true),
+                ("r", CapKind::Scalar, true),
+            ]
+        );
+    }
+
+    /// A counter used after its loop stays the program's: it's passed in
+    /// and written back.
+    #[test]
+    fn counter_used_after_the_loop() {
+        let src = "fn f(b: Bytes) {\n  var t = 0\n  var at = 0\n  while at + 2 <= b.len() {\n    t += b.byte(at)\n    at += 2\n  }\n  print(\"{t} {at}\")\n}\n\nfn main() {\n  f(\"abcd\".to_bytes())\n}\n";
+        let o = outlined(src);
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert_eq!(
+            kinds(&o[0].1),
             vec![
                 ("at", CapKind::Scalar, true),
                 ("b", CapKind::Str, false),
                 ("t", CapKind::Scalar, true),
-                ("r", CapKind::Scalar, true),
             ]
         );
     }

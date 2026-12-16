@@ -1,7 +1,7 @@
 //! `binx`: the BinX compiler.
 //!
-//!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt] [--bare-metal]
-//!   binx run   [--unchecked] [--no-preempt] [--bare-metal] <file.bx> [args...]
+//!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt] [--bare-metal] [--strict]
+//!   binx run   [--unchecked] [--no-preempt] [--bare-metal] [--strict] <file.bx> [args...]
 //!   binx check <file.bx>
 //!   binx init | add | remove | update          packages (src/pkg.rs)
 //!   binx packages | vendor                     the shared store, and vendoring
@@ -113,6 +113,9 @@ options for build, run and test:
                  8 MB stack per process with no growth checks (running out
                  crashes the program; a million processes no longer fit).
                  For trusted, run-and-exit number crunching and benchmarks.
+  --strict       every check on, ignoring the `@unchecked` settings in the
+                 code (for tests and security audits). `binx test` also
+                 runs code with `@unchecked` this way, and compares.
   --system-libc  Linux only: use the system's C library (libc) instead of
                  building a copy into the program. A smaller file (about
                  170 KB instead of 820 KB), but it no longer runs on Alpine
@@ -151,6 +154,12 @@ struct Opts {
     /// `--system-libc`: on Linux, use the system's C library instead of
     /// building it in (the default makes a file that runs on any Linux).
     system_libc: bool,
+    /// `--strict`: every check on, whatever `@unchecked` says (for tests
+    /// and security audits).
+    strict: bool,
+    /// Don't print the settings (`binx test` builds a program twice and
+    /// shows them once).
+    quiet: bool,
 }
 
 impl Opts {
@@ -160,6 +169,7 @@ impl Opts {
             "--unchecked" => self.unchecked = true,
             "--no-preempt" => self.no_preempt = true,
             "--system-libc" => self.system_libc = true,
+            "--strict" => self.strict = true,
             "--bare-metal" => {
                 self.bare_metal = true;
                 self.unchecked = true;
@@ -180,6 +190,8 @@ struct Compiled {
     cov_lines: Vec<(String, usize)>,
     /// Link the C library in (Linux, unless `--system-libc`).
     static_link: bool,
+    /// Your code (or an allowed package) has an `@unchecked` setting.
+    has_unchecked: bool,
 }
 
 impl Compiled {
@@ -197,6 +209,61 @@ struct Loaded {
     /// Unused variables and imports in your code (not the standard library),
     /// in source order.
     unused: Vec<check::Unused>,
+    /// `@unchecked` settings in packages binx.json doesn't allow, ignored:
+    /// (where it's written, the package).
+    ignored: Vec<(diag::Span, String)>,
+}
+
+/// The settings written in your code and its packages, as `build`, `run`,
+/// `test` and `check` print them: always, so nothing changes how a program
+/// is compiled without it showing. `strict`: `--strict` turned every
+/// `@unchecked` back on.
+fn settings_lines(l: &Loaded, strict: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    for f in &l.prog.funcs {
+        if f.attrs.is_empty() || STD.iter().any(|(n, _)| *n == f.module) {
+            continue;
+        }
+        let name = if f.module.is_empty() {
+            f.name.clone()
+        } else {
+            format!("{}.{}", f.module.replace('$', "."), f.name)
+        };
+        for a in &f.attrs {
+            let args = if a.args.is_empty() {
+                String::new()
+            } else {
+                format!("({})", a.args.join(", "))
+            };
+            let (file, line) = l.sm.file_line(a.span.start);
+            let off = if strict && a.name == "unchecked" {
+                ": off, --strict checks everything"
+            } else {
+                ""
+            };
+            lines.push(format!(
+                "  @{}{args} on `{name}` ({file}:{line}){off}",
+                a.name
+            ));
+        }
+    }
+    for (span, pkg) in &l.ignored {
+        let (file, line) = l.sm.file_line(span.start);
+        lines.push(format!(
+            "  @unchecked in package `{pkg}` ignored ({file}:{line}): to allow it, add \"build\": {{\"allow_unchecked\": [\"{pkg}\"]}} to binx.json"
+        ));
+    }
+    lines
+}
+
+fn print_settings(l: &Loaded, strict: bool) {
+    let lines = settings_lines(l, strict);
+    if !lines.is_empty() {
+        eprintln!("settings:");
+        for x in lines {
+            eprintln!("{x}");
+        }
+    }
 }
 
 /// Source text of a file: from `edits` (`check --fix` working in memory),
@@ -214,7 +281,23 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
 
 /// `compile`, with some files' text given in `edits` instead of read from disk.
 fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Compiled {
-    let l = load(path, edits);
+    if opts.strict && opts.unchecked {
+        fail("`--strict` turns every check on and `--unchecked` turns them off: use one of them");
+    }
+    let mut l = load(path, edits);
+    if !opts.quiet {
+        print_settings(&l, opts.strict);
+    }
+    let has_unchecked = l
+        .prog
+        .funcs
+        .iter()
+        .any(|f| f.attr("unchecked").is_some() && !STD.iter().any(|(n, _)| *n == f.module));
+    if opts.strict {
+        for f in &mut l.prog.funcs {
+            f.attrs.retain(|a| a.name != "unchecked");
+        }
+    }
     if !l.unused.is_empty() {
         report_unused(&l, path);
     }
@@ -279,6 +362,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         ir,
         cov_lines,
         static_link: target::LINUX && !opts.system_libc,
+        has_unchecked,
     }
 }
 
@@ -326,6 +410,7 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     // Modules of packages: their unused code isn't your build's problem.
     let mut pkg_modules: HashSet<String> = HashSet::new();
+    let mut ignored: Vec<(diag::Span, String)> = Vec::new();
     // (module name, path to show, source, is standard library, package or
     // None for your own code)
     let mut queue = vec![(
@@ -340,10 +425,23 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
     while let Some((name, shown, text, is_std, ctx)) = queue.pop() {
         let base = sm.add(shown, text.clone());
         let toks = lexer::lex(&text, base).unwrap_or_else(|d| report(&sm, d));
-        let (module, n) =
+        let (mut module, n) =
             parser::parse(toks, next_id, &name, is_std).unwrap_or_else(|d| report(&sm, d));
         next_id = n;
         sm.add_spans(&module.spans);
+        // A package's `@unchecked` applies only if binx.json allows it: a
+        // dependency can't quietly turn off your program's checks.
+        if let (Some(i), Some(p)) = (ctx, &project) {
+            let pkg = &p.pkgs[i].name;
+            if !p.allow_unchecked.contains(pkg) {
+                for f in &mut module.funcs {
+                    if let Some(a) = f.attr("unchecked") {
+                        ignored.push((a.span, pkg.clone()));
+                        f.attrs.retain(|a| a.name != "unchecked");
+                    }
+                }
+            }
+        }
         let mut imports = Vec::new();
         let mut spans = Vec::new();
         let (deps, here) = match (ctx, &project) {
@@ -472,6 +570,7 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         prog,
         checked,
         unused,
+        ignored,
     }
 }
 
@@ -1021,6 +1120,7 @@ fn main() {
                 check_fix(&file, yes);
             } else {
                 let l = load(&file, &HashMap::new());
+                print_settings(&l, false);
                 if !l.unused.is_empty() {
                     report_unused(&l, &file);
                 }

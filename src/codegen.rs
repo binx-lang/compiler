@@ -55,6 +55,9 @@ enum Trap {
     Bounds(String, String),
     /// The same for `s.byte(i)`: the index and the string's length.
     ByteBounds(String, String),
+    /// `b.int32_be(at)` and the others: the start, the length, and how many
+    /// bytes are read.
+    ReadBounds(String, String, u8),
     /// A Decimal result needs more than 38 digits.
     DecOverflow,
 }
@@ -90,6 +93,7 @@ pub fn generate(
         unchecked,
         std_modules: std_modules.iter().map(|s| s.to_string()).collect(),
         checks: true,
+        bounds: true,
         sm,
         strings: Vec::new(),
         decimals: Vec::new(),
@@ -334,6 +338,8 @@ struct Gen<'a> {
     std_modules: Vec<String>,
     /// Emit overflow and bounds checks in the current function
     /// (always on for the standard library).
+    /// Index and byte-position checks (`@unchecked(bounds)` turns them off).
+    bounds: bool,
     checks: bool,
     /// Loop bodies found to call something (keyed by address).
     not_leaf: HashSet<usize>,
@@ -807,6 +813,7 @@ impl<'a> Gen<'a> {
             Trap::Shift => "shift out of range",
             Trap::Bounds(..) => "list index out of bounds",
             Trap::ByteBounds(..) => "byte index out of bounds",
+            Trap::ReadBounds(..) => "byte index out of bounds: reading",
             Trap::DecOverflow => "Decimal overflow",
         };
         let loc = self.sm.runtime_loc(span_start, msg);
@@ -1305,7 +1312,11 @@ impl<'a> Gen<'a> {
 
     fn func(&mut self, f: &Func) -> String {
         self.reserve = crate::regprio::reserve(&f.body);
-        self.checks = !self.unchecked || self.std_modules.iter().any(|m| *m == f.module);
+        let std = self.std_modules.iter().any(|m| *m == f.module);
+        // `@unchecked(overflow)` / `@unchecked(bounds)`: one kind of check
+        // off, in this function only.
+        self.checks = std || !(self.unchecked || f.unchecked("overflow"));
+        self.bounds = std || !(self.unchecked || f.unchecked("bounds"));
         self.cov_here = self.cov.is_some() && !self.std_modules.iter().any(|m| *m == f.module);
         self.body.clear();
         self.scopes = vec![HashMap::new()];
@@ -1549,10 +1560,16 @@ impl<'a> Gen<'a> {
                 Trap::Overflow => "Lmsg_overflow",
                 Trap::DivZero => "Lmsg_divzero",
                 Trap::Shift => "Lmsg_shift",
-                Trap::Bounds(..) | Trap::ByteBounds(..) => "Lmsg_bounds",
+                Trap::Bounds(..) | Trap::ByteBounds(..) | Trap::ReadBounds(..) => "Lmsg_bounds",
                 Trap::DecOverflow => "Lmsg_decoverflow",
             };
             let _ = writeln!(out, "{label}:");
+            if let Trap::ReadBounds(at, len, w) = kind {
+                let _ = writeln!(
+                    out,
+                    "    mov x16, {at}\n    mov x17, {len}\n    mov x2, x16\n    mov x3, x17\n    mov x4, #{w}"
+                );
+            }
             if let Trap::Bounds(idx, len) | Trap::ByteBounds(idx, len) = kind {
                 // Index in x2 and length in x3 for the message (through x16
                 // and x17, in case they are each other's registers).
@@ -1576,6 +1593,8 @@ impl<'a> Gen<'a> {
                 "_bx_panic_bounds"
             } else if matches!(kind, Trap::ByteBounds(..)) {
                 "_bx_panic_byte_bounds"
+            } else if matches!(kind, Trap::ReadBounds(..)) {
+                "_bx_panic_read_bounds"
             } else {
                 "_bx_panic"
             };
@@ -2500,7 +2519,7 @@ impl<'a> Gen<'a> {
 
     /// Is `list[index]` known to be in bounds, for list variable `list`?
     fn known_in_bounds_of(&self, list: &str, index: &Expr) -> bool {
-        if !self.checks {
+        if !self.bounds {
             return true;
         }
         if self.in_bounds.is_empty() {
@@ -3075,7 +3094,7 @@ impl<'a> Gen<'a> {
                             "x0".to_string()
                         }
                     };
-                    if self.checks {
+                    if self.bounds {
                         let t = self.trap(
                             Trap::ByteBounds(idx.clone(), format!("x{l}")),
                             args[0].value.span.start,
@@ -3092,7 +3111,7 @@ impl<'a> Gen<'a> {
                     self.push_owned(owned);
                     self.expr(&args[0].value, true);
                     self.emit("ldr x1, [sp]");
-                    if self.checks {
+                    if self.bounds {
                         let t = self.trap(
                             Trap::ByteBounds("x0".into(), "x2".into()),
                             args[0].value.span.start,
@@ -3103,6 +3122,35 @@ impl<'a> Gen<'a> {
                     }
                     self.emit("add x1, x1, #24");
                     self.emit("ldrb w0, [x1, x0]");
+                    self.drop_base(owned);
+                }
+                // b.int32_be(at) and the others: the range is checked here, so
+                // a mistake stops with its line; the runtime does the read.
+                Callee::BytesMethod(i)
+                    if crate::interp::fixed_read(crate::check::BYTES_METHODS[i].name).is_some() =>
+                {
+                    let (w, ..) =
+                        crate::interp::fixed_read(crate::check::BYTES_METHODS[i].name).unwrap();
+                    let owned = self.base(recv);
+                    self.push_owned(owned);
+                    self.expr(&args[0].value, true);
+                    self.emit("ldr x1, [sp]");
+                    if self.bounds {
+                        let t = self.trap(
+                            Trap::ReadBounds("x0".into(), "x2".into(), w as u8),
+                            args[0].value.span.start,
+                        );
+                        self.emit("ldr x2, [x1, #16]");
+                        self.emit("cmp x0, #0");
+                        self.emit(format!("b.lt {t}"));
+                        self.emit(format!("add x3, x0, #{w}"));
+                        self.emit("cmp x3, x2");
+                        self.emit(format!("b.gt {t}"));
+                    }
+                    self.emit("mov x2, x0");
+                    self.emit("mov x0, x1");
+                    self.emit("mov x1, x2");
+                    self.call(crate::check::BYTES_METHODS[i].sym);
                     self.drop_base(owned);
                 }
                 Callee::StrMethod(i)
@@ -3277,7 +3325,7 @@ impl<'a> Gen<'a> {
                 self.push_owned(owned);
                 self.expr(index, true);
                 self.emit("ldr x1, [sp]");
-                if self.checks {
+                if self.bounds {
                     let t = self.trap(Trap::Bounds("x0".into(), "x2".into()), index.span.start);
                     self.emit("ldr x2, [x1, #16]");
                     self.emit("cmp x0, x2");
@@ -3901,7 +3949,8 @@ impl<'a> Gen<'a> {
                 return;
             }
         }
-        if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Rem) && b.starts_with('#') {
+        if matches!(op, BinOp::Mul | BinOp::WrapMul | BinOp::Div | BinOp::Rem) && b.starts_with('#')
+        {
             // These take registers only.
             self.load_imm("x1", b[1..].parse().unwrap());
             b = "x1".to_string();
@@ -3943,6 +3992,10 @@ impl<'a> Gen<'a> {
                     self.emit(format!("{m} x0, {a}, {b}"));
                 }
             }
+            // `+%`, `-%`, `*%`: the processor's own arithmetic wraps around.
+            BinOp::WrapAdd => self.emit(format!("add x0, {a}, {b}")),
+            BinOp::WrapSub => self.emit(format!("sub x0, {a}, {b}")),
+            BinOp::WrapMul => self.emit(format!("mul x0, {a}, {b}")),
             BinOp::Add | BinOp::Sub if !self.checks || safe => {
                 self.emit(format!(
                     "{} x0, {a}, {b}",

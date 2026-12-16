@@ -394,6 +394,19 @@ impl Parser {
             match self.peek() {
                 Tok::Eof => break,
                 Tok::Fn => funcs.push(self.func()?),
+                Tok::At => {
+                    let attrs = self.attrs()?;
+                    if !self.at(&Tok::Fn) {
+                        return Err(Diag::new(
+                            format!("a setting like `@{}` goes right before a function, but this is {}", attrs[0].name, self.peek().describe()),
+                            self.span(),
+                        )
+                        .help("write it on the line above `fn`, like `@inline` then `fn add(a: Int, b: Int) -> Int {`"));
+                    }
+                    let mut f = self.func()?;
+                    f.attrs = attrs;
+                    funcs.push(f);
+                }
                 Tok::Type => types.push(self.type_decl()?),
                 Tok::Enum => types.push(self.enum_decl()?),
                 Tok::Import => {
@@ -626,6 +639,63 @@ impl Parser {
         })
     }
 
+    /// The settings before a function: `@name` or `@name(arg, arg)`, one
+    /// per line. Each is checked here, so a typo is an error, not ignored.
+    fn attrs(&mut self) -> R<Vec<Attr>> {
+        let mut attrs: Vec<Attr> = Vec::new();
+        while self.eat(&Tok::At) {
+            let (name, span) = self.ident("after `@` (a setting, like `@inline`)")?;
+            let mut args = Vec::new();
+            let mut arg_spans = Vec::new();
+            if self.eat(&Tok::LParen) {
+                while !self.at(&Tok::RParen) {
+                    let (a, sp) = self.ident("in the setting's parentheses")?;
+                    args.push(a);
+                    arg_spans.push(sp);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen, "to close the setting's parentheses")?;
+            }
+            let allowed: &[&str] = match name.as_str() {
+                "unchecked" => &["overflow", "bounds"],
+                "inline" | "noinline" | "cold" => &[],
+                _ => {
+                    return Err(Diag::new(format!("there is no setting `@{name}`"), span).help(
+                        "the settings are `@inline`, `@noinline`, `@cold`, and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)",
+                    ))
+                }
+            };
+            for (a, sp) in args.iter().zip(&arg_spans) {
+                if !allowed.contains(&a.as_str()) {
+                    let help = if allowed.is_empty() {
+                        format!("`@{name}` takes nothing in parentheses: write just `@{name}`")
+                    } else {
+                        "`@unchecked` can turn off `overflow` (integer overflow checks) or `bounds` (index checks): `@unchecked(overflow)`".to_string()
+                    };
+                    return Err(Diag::new(format!("`@{name}` doesn't know `{a}`"), *sp).help(help));
+                }
+            }
+            if attrs.iter().any(|x| x.name == name) {
+                return Err(Diag::new(format!("`@{name}` is written twice"), span).help(
+                    "write each setting once; `@unchecked(overflow, bounds)` turns off both checks",
+                ));
+            }
+            let clash = |a: &str, b: &str| name == a && attrs.iter().any(|x| x.name == b);
+            if clash("inline", "noinline") || clash("noinline", "inline") {
+                return Err(
+                    Diag::new("`@inline` and `@noinline` contradict each other", span)
+                        .help("keep one of them"),
+                );
+            }
+            attrs.push(Attr { name, args, span });
+            self.end_of_statement()?;
+            self.skip_newlines();
+        }
+        Ok(attrs)
+    }
+
     fn func(&mut self) -> R<Func> {
         let mut f = self.func_sig(false)?;
         f.body = self.braced_block(&format!("function `{}`", f.name))?;
@@ -668,6 +738,7 @@ impl Parser {
             name_span,
             params,
             ret,
+            attrs: Vec::new(),
             body: Vec::new(),
         })
     }
@@ -1002,6 +1073,8 @@ impl Parser {
             let op = match self.peek() {
                 Tok::Plus => BinOp::Add,
                 Tok::Minus => BinOp::Sub,
+                Tok::PlusWrap => BinOp::WrapAdd,
+                Tok::MinusWrap => BinOp::WrapSub,
                 _ => break,
             };
             self.advance();
@@ -1017,6 +1090,7 @@ impl Parser {
         loop {
             let op = match self.peek() {
                 Tok::Star => BinOp::Mul,
+                Tok::StarWrap => BinOp::WrapMul,
                 Tok::Slash => BinOp::Div,
                 Tok::Percent => BinOp::Rem,
                 _ => break,

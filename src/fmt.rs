@@ -361,8 +361,8 @@ fn space_between(before: Option<&Tok>, prev: &Tok, cur: &Tok) -> bool {
     if matches!(prev, LParen | LBracket | LBrace | Dot | DotDot) {
         return false;
     }
-    // `~` always sticks to its operand: `~mask`.
-    if *prev == Tilde {
+    // `~` always sticks to its operand: `~mask`; `@` to its setting: `@inline`.
+    if matches!(prev, Tilde | At) {
         return false;
     }
     // A unary minus sticks to its operand: `-1`, `f(-x)`, `a * -b`.
@@ -390,6 +390,14 @@ mod tests {
         assert_eq!(
             f(src),
             "fn add(a: Int, b: Int) -> Int {\n  a + b * -1\n}\n\nfn main() {\n  let xs = [1, 2, 3]\n  print(add(xs[0], xs.len()))\n  for i in 0..10 {\n    print(i)\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn settings_and_wrapping() {
+        assert_eq!(
+            f("@ inline\n@unchecked( overflow,bounds )\nfn h(x:Int)->Int{\nx*%31+%7-%1\n}\n"),
+            "@inline\n@unchecked(overflow, bounds)\nfn h(x: Int) -> Int {\n  x *% 31 +% 7 -% 1\n}\n"
         );
     }
 

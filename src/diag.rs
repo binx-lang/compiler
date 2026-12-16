@@ -213,6 +213,8 @@ impl SourceMap {
             Some("an Int has 64 bits, so the number after `<<` or `>>` must be 0 to 63: check it first, like `if n >= 0 and n < 64 { ... }`")
         } else if msg.starts_with("division by zero") {
             Some("the number after `/` or `%` is 0 here: check it first, like `if count != 0 { ... }`")
+        } else if msg.starts_with("byte index out of bounds: reading") {
+            Some("a read of several bytes from `at` needs them all inside: check `at + 4 <= b.len()` first (2 for int16, 8 for int64)")
         } else if msg.starts_with("byte index out of bounds") {
             Some("the bytes of a String or Bytes go from 0 to `len() - 1`: check `i < s.len()` first")
         } else if msg.contains("index out of bounds") {

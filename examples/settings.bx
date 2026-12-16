@@ -1,0 +1,77 @@
+# Settings on functions, wrap-around arithmetic, and fixed-width reads.
+#
+# `@unchecked(overflow)` turns off one kind of check in one function; the
+# rest of the program keeps every check. `binx build` prints each setting,
+# and `binx run --strict` turns them all back off.
+
+# A hash: wrapping around is the point, so `*%` and `^` say so.
+fn fnv(text: String) -> Int {
+  var h = 1469598103934665603
+  for i in 0..text.len() {
+    h = (h ^ text.byte(i)) *% 1099511628211
+  }
+  h
+}
+
+# The same with a setting: `*` wraps in this function only.
+@unchecked(overflow)
+fn fnv_setting(text: String) -> Int {
+  var h = 1469598103934665603
+  for i in 0..text.len() {
+    h = (h ^ text.byte(i)) * 1099511628211
+  }
+  h
+}
+
+# Speed hints for LLVM-compiled code; they change nothing else.
+@inline
+fn twice(n: Int) -> Int {
+  n * 2
+}
+
+@noinline
+fn thrice(n: Int) -> Int {
+  n * 3
+}
+
+@cold
+fn report(n: Int) {
+  print("unusual: {n}")
+}
+
+# Indexes are still checked here: only overflow is off.
+@unchecked(bounds)
+fn first_plus_one(xs: List[Int]) -> Int {
+  xs[0] + 1
+}
+
+# Numbers stored in bytes: 16, 32 or 64 bits, big-endian (most significant
+# byte first, as on mainframes and networks) or little-endian.
+fn reads() {
+  let b = Bytes.from_list([0xFF, 0xFE, 0x00, 0x01, 0x80, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) ?? "".to_bytes()
+  print("int16: {b.int16_be(0)} {b.int16_le(0)}")
+  print("uint16: {b.uint16_be(0)} {b.uint16_le(0)}")
+  print("int32: {b.int32_be(4)} {b.int32_le(4)}")
+  print("uint32: {b.uint32_be(4)} {b.uint32_le(4)}")
+  print("int64: {b.int64_be(8)} {b.int64_le(8)}")
+  var sum = 0
+  var at = 0
+  while at + 4 <= b.len() {
+    sum += b.int32_be(at)
+    at += 4
+  }
+  print("sum: {sum}")
+}
+
+fn main() {
+  print(fnv("Montreal"))
+  print(fnv_setting("Montreal"))
+  let big = 9223372036854775807
+  print("{big +% 1} {(-big) -% 2} {big *% 2}")
+  print(twice(4) + thrice(5))
+  if twice(1) > 100 {
+    report(twice(1))
+  }
+  print(first_plus_one([41]))
+  reads()
+}

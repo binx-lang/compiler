@@ -214,3 +214,65 @@ type Bytes {
 fn main() {
   print("hi")
 }
+
+# case: there is no setting `@fast`
+@fast
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+
+# case: `@unchecked` doesn't know `speed`
+@unchecked(speed)
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+
+# case: `@inline` doesn't know `always`
+@inline(always)
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+
+# case: `@unchecked` is written twice
+@unchecked(overflow)
+@unchecked(bounds)
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+
+# case: `@inline` and `@noinline` contradict each other
+@noinline
+@inline
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+
+# case: a setting like `@inline` goes right before a function
+@inline
+type Point {
+  x: Int
+}
+
+fn main() {
+  print("hi")
+}

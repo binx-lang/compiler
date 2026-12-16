@@ -100,7 +100,7 @@ fn main() {
   let x = 0xFFFF_FFFF_FFFF_FFFF
 }
 
-# case: unexpected character `@`
+# case: unexpected character `§`
 fn main() {
-  let x = @1
+  let x = §1
 }
