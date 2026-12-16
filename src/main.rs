@@ -14,11 +14,13 @@ mod diag;
 mod edition;
 mod fmt;
 mod frontend;
+mod ide;
 mod interp;
 mod interp_http;
 mod jsonv;
 mod lexer;
 mod llvm;
+mod lsp;
 mod outline;
 mod parser;
 mod peephole;
@@ -83,6 +85,9 @@ usage:
   binx upgrade --fix [--yes] [file.bx]                        make those changes (shown first)
   binx self-update [--check]                                  install the newest binx (--check:
                                                               only say whether there's one)
+  binx lsp                                                    the language server, for editors
+                                                              (errors as you type, hover, go to
+                                                              definition, completion, formatting)
   binx fmt [--check] <files or folders...>                    format .bx files (--check: only
                                                               show the changes, exit 1 if any)
   binx test [files or folders...] [--filter text] [options]  run the tests: every `fn test_...()`
@@ -442,8 +447,28 @@ fn report_unused(l: &Loaded, path: &Path) -> ! {
 /// Loads `path` and everything it imports, and type-checks the program.
 /// Exits with a diagnostic on any error other than unused code.
 fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
+    match try_load(path, edits) {
+        Ok(l) => l,
+        Err(LoadError::Message(m)) => fail(m),
+        Err(LoadError::Reserved(sm, uses, ed)) => report_reserved(&sm, &uses, ed),
+        Err(LoadError::Diag(sm, d)) => report(&sm, d),
+    }
+}
+
+/// Why a program didn't load: a message (no file, a bad binx.json), the
+/// first error in the code, or names using reserved words (all of them).
+enum LoadError {
+    Message(String),
+    Diag(diag::SourceMap, diag::Diag),
+    Reserved(diag::SourceMap, Vec<edition::Use>, &'static str),
+}
+
+/// `load`, returning what went wrong instead of reporting it and exiting:
+/// for the language server, which shows errors in the editor and goes on.
+#[allow(clippy::result_large_err)]
+fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, LoadError> {
     let root = read_source(path, edits)
-        .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", path.display())));
+        .map_err(|e| LoadError::Message(format!("cannot read {}: {e}", path.display())))?;
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut sm = diag::SourceMap::default();
     let mut prog = ast::Program {
@@ -455,7 +480,7 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         twins: HashMap::new(),
     };
     // Packages from binx.json (src/pkg.rs), if the file is in a project.
-    let project = pkg::project_for(path).unwrap_or_else(|e| fail(e));
+    let project = pkg::project_for(path).map_err(LoadError::Message)?;
     let no_deps = HashMap::new();
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     // Modules of packages: their unused code isn't your build's problem.
@@ -474,7 +499,10 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
 
     while let Some((name, shown, text, is_std, ctx)) = queue.pop() {
         let base = sm.add(shown, text.clone());
-        let toks = lexer::lex(&text, base).unwrap_or_else(|d| report(&sm, d));
+        let toks = match lexer::lex(&text, base) {
+            Ok(t) => t,
+            Err(d) => return Err(LoadError::Diag(sm, d)),
+        };
         let rules = if is_std {
             edition::LATEST
         } else {
@@ -487,11 +515,13 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         if edition::reserves(rules) {
             let uses = edition::reserved_uses(&toks);
             if !uses.is_empty() {
-                report_reserved(&sm, &uses, rules);
+                return Err(LoadError::Reserved(sm, uses, rules));
             }
         }
-        let (mut module, n) =
-            parser::parse(toks, next_id, &name, is_std).unwrap_or_else(|d| report(&sm, d));
+        let (mut module, n) = match parser::parse(toks, next_id, &name, is_std) {
+            Ok(m) => m,
+            Err(d) => return Err(LoadError::Diag(sm, d)),
+        };
         next_id = n;
         sm.add_spans(&module.spans);
         // A package's `@unchecked` applies only if binx.json allows it: a
@@ -522,11 +552,8 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
             } else if let Some(&j) = deps.get(&imp) {
                 let p = &project.as_ref().expect("deps come from a project").pkgs[j];
                 if here.join(format!("{imp}.bx")).is_file() {
-                    report(
-                        &sm,
-                        diag::Diag::new(format!("`{imp}` is both a package in binx.json and the file {imp}.bx here"), span)
-                            .help(format!("rename {imp}.bx, or import the package under another name: `\"other_name\": ...` in binx.json")),
-                    );
+                    return Err(LoadError::Diag(sm, diag::Diag::new(format!("`{imp}` is both a package in binx.json and the file {imp}.bx here"), span)
+                            .help(format!("rename {imp}.bx, or import the package under another name: `\"other_name\": ...` in binx.json"))));
                 }
                 Some((
                     p.name.clone(),
@@ -548,10 +575,8 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
                             .as_ref()
                             .and_then(|p| p.pkgs.iter().find(|p| p.name == imp))
                         {
-                            report(
-                                &sm,
-                                diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
-                                    .help(format!("rename {imp}.bx, or add the package to binx.json to use it (it is in {})", p.dir.display())),
+                            return Err(LoadError::Diag(sm, diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
+                                    .help(format!("rename {imp}.bx, or add the package to binx.json to use it (it is in {})", p.dir.display()))),
                             );
                         }
                         imp.clone()
@@ -600,14 +625,11 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
                                     d.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
                                 )
                             };
-                            report(
-                                &sm,
-                                diag::Diag::new(format!("module `{imp}` not found"), span).help(format!(
+                            return Err(LoadError::Diag(sm, diag::Diag::new(format!("module `{imp}` not found"), span).help(format!(
                                     "standard modules: {}{pkgs}; or create `{imp}.bx` next to this file{}",
                                     STD.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "),
                                     if ctx.is_none() { ", or add a package with `binx add`" } else { "" }
-                                )),
-                            )
+                                ))));
                         }
                     },
                 }
@@ -621,17 +643,23 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         prog.twins.extend(module.twins);
     }
 
-    let mut checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
+    let mut checked = match check::check(&prog, next_id) {
+        Ok(c) => c,
+        Err(d) => return Err(LoadError::Diag(sm, d)),
+    };
     if let Err(d) = check::literals(&mut prog, &checked, &sm) {
-        report(&sm, d);
+        return Err(LoadError::Diag(sm, d));
     }
     // `for rec in b.records(n)` loops, rewritten to read in place: check
     // the result again (it is ordinary BinX), keeping the first warnings.
     if let Some((proven, guards)) = records::lower(&mut prog, &checked, &mut next_id) {
         let unused = std::mem::take(&mut checked.unused);
-        checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
+        checked = match check::check(&prog, next_id) {
+            Ok(c) => c,
+            Err(d) => return Err(LoadError::Diag(sm, d)),
+        };
         if let Err(d) = check::literals(&mut prog, &checked, &sm) {
-            report(&sm, d);
+            return Err(LoadError::Diag(sm, d));
         }
         checked.unused = unused;
         checked.proven = proven;
@@ -642,13 +670,13 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         .filter(|u| !STD.iter().any(|(n, _)| *n == u.module) && !pkg_modules.contains(&u.module))
         .collect();
     unused.sort_by_key(|u| u.diag.span.start);
-    Loaded {
+    Ok(Loaded {
         sm,
         prog,
         checked,
         unused,
         ignored,
-    }
+    })
 }
 
 // ---------------------------------------------------------------- check --fix
@@ -1198,6 +1226,7 @@ fn main() {
             println!("binx {VERSION} (editions {})", edition::EDITIONS.join(", "))
         }
         "upgrade" => upgrade::upgrade_cmd(&args[1..]),
+        "lsp" => lsp::serve(&args[1..]),
         "check" => {
             let mut fix = false;
             let mut yes = false;

@@ -83,7 +83,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 |---|---|
 | **binx** (this one) | The compiler, runtime, standard library, examples, tests, benchmarks and documentation |
 | [site](https://github.com/binx-lang/site) | The website and the in-browser playground |
-| [editors](https://github.com/binx-lang/editors) | Syntax highlighting, and later editor plugins and a language server |
+| [editors](https://github.com/binx-lang/editors) | Syntax highlighting, the VS Code extension, and setup for other editors (all through `binx lsp`) |
 | [packages](https://github.com/binx-lang/packages) | The package index |
 
 ## Status

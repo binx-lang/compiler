@@ -717,9 +717,23 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
 /// The project that `file` belongs to: the nearest folder above it with a
 /// binx.json. None if there is none (a program without packages).
 pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
-    let start = file
-        .canonicalize()
-        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    // A file an editor has open but not saved yet: its folder decides.
+    let start = file.canonicalize().or_else(|e| {
+        match (
+            file.parent().map(|d| {
+                if d.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    d
+                }
+            }),
+            file.file_name(),
+        ) {
+            (Some(d), Some(n)) => d.canonicalize().map(|d| d.join(n)),
+            _ => Err(e),
+        }
+    });
+    let start = start.map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let Some(root) = start
         .ancestors()
         .skip(1)

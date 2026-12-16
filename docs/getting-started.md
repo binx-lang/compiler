@@ -128,6 +128,10 @@ error: unexpected character `$`
   = help: BinX variables have no `$`: write `name`, not `$name`
 ```
 
+## Your editor
+
+Install the [BinX extension for VS Code](https://github.com/binx-lang/editors/tree/master/vscode): highlighting, errors as you type, the type of anything you hover, go to definition, completion and formatting. Other editors (Neovim, Helix, Zed, Sublime Text, JetBrains) use the same language server, `binx lsp`: [setup for each](https://github.com/binx-lang/editors#other-editors).
+
 ## Where next
 
 - [Language reference](language.md): everything the language has.

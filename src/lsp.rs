@@ -1,0 +1,628 @@
+//! `binx lsp`: a language server, for VS Code and every editor that speaks
+//! the Language Server Protocol (Neovim, Zed, Helix, Sublime, JetBrains).
+//!
+//! It answers over stdin and stdout, and uses the compiler itself: errors
+//! as you type (the same ones `binx check` gives, unused names included),
+//! the type under the cursor, go to definition, completion, and formatting
+//! (`binx fmt`). Unsaved text in open files is what gets checked, so an
+//! error shows up before you save. Each answer comes from the last version
+//! of the program that compiled, so they keep working while you type.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use crate::diag::{self, SourceMap, Span};
+use crate::jsonv::{self, J};
+use crate::{fmt, ide, pkg, stdlib::STD, try_load, LoadError, Loaded, VERSION};
+
+fn obj(kv: Vec<(&str, J)>) -> J {
+    J::Obj(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn s(x: impl Into<String>) -> J {
+    J::Str(x.into())
+}
+
+fn n(x: usize) -> J {
+    J::Num(x as f64)
+}
+
+/// `file:///Users/me/app%20x/main.bx` → its path.
+pub fn uri_to_path(uri: &str) -> PathBuf {
+    let p = uri.strip_prefix("file://").unwrap_or(uri);
+    let b = p.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&p[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+}
+
+pub fn path_to_uri(p: &Path) -> String {
+    let mut out = String::from("file://");
+    for c in p.display().to_string().bytes() {
+        if c.is_ascii_alphanumeric() || b"/-_.~".contains(&c) {
+            out.push(c as char);
+        } else {
+            out.push_str(&format!("%{c:02X}"));
+        }
+    }
+    out
+}
+
+/// An LSP position (line, UTF-16 character) → a byte offset in `text`.
+fn offset_of(text: &str, line: usize, ch: usize) -> usize {
+    let mut start = 0;
+    for _ in 0..line {
+        match text[start..].find('\n') {
+            Some(p) => start += p + 1,
+            None => return text.len(),
+        }
+    }
+    let end = text[start..].find('\n').map_or(text.len(), |p| start + p);
+    let mut units = 0;
+    for (i, c) in text[start..end].char_indices() {
+        if units >= ch {
+            return start + i;
+        }
+        units += c.len_utf16();
+    }
+    end
+}
+
+/// A byte offset in `text` → an LSP position.
+fn position(text: &str, offset: usize) -> J {
+    let offset = offset.min(text.len());
+    let before = &text[..offset];
+    let line = before.matches('\n').count();
+    let start = before.rfind('\n').map_or(0, |p| p + 1);
+    let ch: usize = text[start..offset].chars().map(char::len_utf16).sum();
+    obj(vec![("line", n(line)), ("character", n(ch))])
+}
+
+/// The file a source-map path is, on disk: standard modules are written
+/// to ~/.binx/std/<version>/ so an editor can open them.
+fn real_path(shown: &str) -> Option<PathBuf> {
+    if let Some(m) = shown.strip_prefix("<std>/") {
+        let name = m.strip_suffix(".bx")?;
+        let src = STD.iter().find(|(n, _)| *n == name)?.1;
+        let dir = pkg::home().join("std").join(VERSION);
+        let file = dir.join(m);
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(src) {
+            std::fs::create_dir_all(&dir).ok()?;
+            std::fs::write(&file, src).ok()?;
+        }
+        return Some(file);
+    }
+    Some(PathBuf::from(shown))
+}
+
+/// A span → an LSP location.
+fn location(sm: &SourceMap, span: Span) -> Option<J> {
+    let f = sm.file_at(span.start);
+    let path = real_path(&f.path)?;
+    let range = obj(vec![
+        ("start", position(&f.text, span.start - f.base)),
+        ("end", position(&f.text, span.end.max(span.start) - f.base)),
+    ]);
+    Some(obj(vec![("uri", s(path_to_uri(&path))), ("range", range)]))
+}
+
+struct Server {
+    /// Open files: uri → their text as typed (saved or not).
+    docs: HashMap<String, String>,
+    /// The last version of each open file that compiled (as part of its
+    /// program), with the file's text then.
+    good: HashMap<String, (Rc<Loaded>, String)>,
+    /// The files each program's last check (by its entry file) put errors on.
+    published: HashMap<String, HashSet<String>>,
+    out: Box<dyn Write>,
+}
+
+impl Server {
+    fn send(&mut self, msg: J) {
+        let body = msg.pretty();
+        let _ = write!(self.out, "Content-Length: {}\r\n\r\n{body}", body.len());
+        let _ = self.out.flush();
+    }
+
+    fn reply(&mut self, id: &J, result: J) {
+        self.send(obj(vec![
+            ("jsonrpc", s("2.0")),
+            ("id", id.clone()),
+            ("result", result),
+        ]));
+    }
+
+    fn notify(&mut self, method: &str, params: J) {
+        self.send(obj(vec![
+            ("jsonrpc", s("2.0")),
+            ("method", s(method)),
+            ("params", params),
+        ]));
+    }
+
+    /// The unsaved text of every open file, for the compiler to read
+    /// instead of the files on disk.
+    fn edits(&self) -> HashMap<PathBuf, String> {
+        self.docs
+            .iter()
+            .map(|(u, t)| (uri_to_path(u), t.clone()))
+            .collect()
+    }
+
+    /// The program a file is part of: itself if it has a `main`, else an
+    /// open file that does, else main.bx at the top of its project.
+    fn entry_for(&self, path: &Path) -> PathBuf {
+        let has_main = |t: &str| t.lines().any(|l| l.starts_with("fn main("));
+        let text = self
+            .docs
+            .get(&path_to_uri(path))
+            .cloned()
+            .or_else(|| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        if has_main(&text) {
+            return path.to_path_buf();
+        }
+        let root = path
+            .ancestors()
+            .skip(1)
+            .find(|d| d.join("binx.json").is_file())
+            .or(path.parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let mut open: Vec<(&String, &String)> = self.docs.iter().collect();
+        open.sort();
+        for (u, t) in open {
+            let p = uri_to_path(u);
+            if p != path && p.starts_with(&root) && has_main(t) {
+                return p;
+            }
+        }
+        let main = root.join("main.bx");
+        if main.is_file() {
+            return main;
+        }
+        path.to_path_buf()
+    }
+
+    /// Checks the program `uri` is part of, and shows its errors.
+    #[allow(clippy::result_large_err)]
+    fn check(&mut self, uri: &str) {
+        let path = self.entry_for(&uri_to_path(uri));
+        let edits = self.edits();
+        let text = self
+            .docs
+            .get(&path_to_uri(&path))
+            .cloned()
+            .unwrap_or_default();
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_load(&path, &edits)));
+        // (file uri → diagnostics)
+        let mut by_file: HashMap<String, Vec<J>> = HashMap::new();
+        let mut add = |sm: &SourceMap, d: &diag::Diag, unused: bool| {
+            let f = sm.file_at(d.span.start);
+            if f.path.starts_with("<std>/") {
+                return;
+            }
+            let file_uri = path_to_uri(Path::new(&f.path));
+            let mut msg = d.msg.clone();
+            if let Some(h) = &d.help {
+                msg = format!("{msg}\n{h}");
+            }
+            let mut kv = vec![
+                (
+                    "range",
+                    obj(vec![
+                        ("start", position(&f.text, d.span.start - f.base)),
+                        (
+                            "end",
+                            position(&f.text, d.span.end.max(d.span.start) - f.base),
+                        ),
+                    ]),
+                ),
+                ("severity", n(1)),
+                ("source", s("binx")),
+                ("message", s(msg)),
+            ];
+            if unused {
+                kv.push(("tags", J::Arr(vec![n(1)])));
+            }
+            by_file.entry(file_uri).or_default().push(obj(kv));
+        };
+        match result {
+            Ok(Ok(l)) => {
+                for u in &l.unused {
+                    add(&l.sm, &u.diag, true);
+                }
+                // Every open file of the program can now answer questions.
+                let l = Rc::new(l);
+                for f in &l.sm.files {
+                    let u = path_to_uri(Path::new(&f.path));
+                    if let Some(t) = self.docs.get(&u) {
+                        self.good.insert(u, (l.clone(), t.clone()));
+                    }
+                }
+            }
+            Ok(Err(LoadError::Diag(sm, d))) => add(&sm, &d, false),
+            Ok(Err(LoadError::Reserved(sm, uses, ed))) => {
+                for u in &uses {
+                    let d = crate::reserved_diag(u, ed, &format!("{}_", u.word));
+                    add(&sm, &d, false);
+                }
+            }
+            Ok(Err(LoadError::Message(m))) => {
+                let mut sm = SourceMap::default();
+                sm.add(path.display().to_string(), text.clone());
+                add(&sm, &diag::Diag::new(m, Span::new(0, 0)), false);
+            }
+            Err(_) => {
+                let mut sm = SourceMap::default();
+                sm.add(path.display().to_string(), text.clone());
+                let d = diag::Diag::new("the compiler stopped unexpectedly on this file (a bug in BinX: please report it)", Span::new(0, 0));
+                add(&sm, &d, false);
+            }
+        }
+        let now: HashSet<String> = by_file.keys().cloned().collect();
+        let entry = path_to_uri(&path);
+        let before = self
+            .published
+            .insert(entry, now.clone())
+            .unwrap_or_default();
+        for gone in before.difference(&now) {
+            self.notify(
+                "textDocument/publishDiagnostics",
+                obj(vec![
+                    ("uri", s(gone.clone())),
+                    ("diagnostics", J::Arr(vec![])),
+                ]),
+            );
+        }
+        if !by_file.contains_key(uri) {
+            by_file.insert(uri.to_string(), Vec::new());
+        }
+        for (file, ds) in by_file {
+            self.notify(
+                "textDocument/publishDiagnostics",
+                obj(vec![("uri", s(file)), ("diagnostics", J::Arr(ds))]),
+            );
+        }
+    }
+
+    /// The last analysis of `uri` that compiled, and the source-map offset
+    /// of an LSP position in it.
+    fn at(&self, params: &J) -> Option<(&Loaded, usize, String)> {
+        let uri = params.get("textDocument")?.get("uri")?.str()?.to_string();
+        let pos = params.get("position")?;
+        let line = num(pos.get("line")?)?;
+        let ch = num(pos.get("character")?)?;
+        let (l, text) = self.good.get(&uri)?;
+        let path = uri_to_path(&uri).display().to_string();
+        let file = l.sm.files.iter().find(|f| f.path == path)?;
+        let local = offset_of(text, line, ch);
+        Some((l.as_ref(), file.base + local, uri))
+    }
+
+    fn handle(&mut self, msg: J) -> bool {
+        let method = msg.get("method").and_then(J::str).unwrap_or("").to_string();
+        let id = msg.get("id").cloned();
+        let params = msg.get("params").cloned().unwrap_or(J::Null);
+        match method.as_str() {
+            "initialize" => {
+                let caps = obj(vec![
+                    (
+                        "textDocumentSync",
+                        obj(vec![
+                            ("openClose", J::Bool(true)),
+                            ("change", n(1)),
+                            ("save", J::Bool(true)),
+                        ]),
+                    ),
+                    ("hoverProvider", J::Bool(true)),
+                    ("definitionProvider", J::Bool(true)),
+                    ("documentFormattingProvider", J::Bool(true)),
+                    (
+                        "completionProvider",
+                        obj(vec![("triggerCharacters", J::Arr(vec![s(".")]))]),
+                    ),
+                ]);
+                let info = obj(vec![("name", s("binx")), ("version", s(VERSION))]);
+                if let Some(id) = id {
+                    self.reply(&id, obj(vec![("capabilities", caps), ("serverInfo", info)]));
+                }
+            }
+            "textDocument/didOpen" => {
+                let Some(d) = params.get("textDocument") else {
+                    return true;
+                };
+                if let (Some(uri), Some(text)) = (
+                    d.get("uri").and_then(J::str),
+                    d.get("text").and_then(J::str),
+                ) {
+                    self.docs.insert(uri.to_string(), text.to_string());
+                    self.check(uri);
+                }
+            }
+            "textDocument/didChange" => {
+                let uri = params
+                    .get("textDocument")
+                    .and_then(|d| d.get("uri"))
+                    .and_then(J::str)
+                    .map(str::to_string);
+                let text = match params.get("contentChanges") {
+                    Some(J::Arr(cs)) => cs
+                        .last()
+                        .and_then(|c| c.get("text"))
+                        .and_then(J::str)
+                        .map(str::to_string),
+                    _ => None,
+                };
+                if let (Some(uri), Some(text)) = (uri, text) {
+                    self.docs.insert(uri.clone(), text);
+                    // A module that others import: check them too.
+                    let all: Vec<String> = self.docs.keys().cloned().collect();
+                    for u in all {
+                        self.check(&u);
+                    }
+                }
+            }
+            "textDocument/didSave" => {
+                if let Some(uri) = params
+                    .get("textDocument")
+                    .and_then(|d| d.get("uri"))
+                    .and_then(J::str)
+                {
+                    self.check(uri);
+                }
+            }
+            "textDocument/didClose" => {
+                if let Some(uri) = params
+                    .get("textDocument")
+                    .and_then(|d| d.get("uri"))
+                    .and_then(J::str)
+                {
+                    // Its unsaved text is gone: what's on disk counts again.
+                    let uri = uri.to_string();
+                    self.docs.remove(&uri);
+                    self.good.remove(&uri);
+                    for files in self.published.values_mut() {
+                        files.remove(&uri);
+                    }
+                    self.published.remove(&uri);
+                    self.notify(
+                        "textDocument/publishDiagnostics",
+                        obj(vec![
+                            ("uri", s(uri.clone())),
+                            ("diagnostics", J::Arr(vec![])),
+                        ]),
+                    );
+                    let open: Vec<String> = self.docs.keys().cloned().collect();
+                    for u in open {
+                        self.check(&u);
+                    }
+                }
+            }
+            "textDocument/hover" => {
+                let r = self.at(&params).and_then(|(l, at, _)| {
+                    let (span, md) = ide::hover(l, at)?;
+                    let range = location(&l.sm, span)?.get("range")?.clone();
+                    Some(obj(vec![
+                        (
+                            "contents",
+                            obj(vec![("kind", s("markdown")), ("value", s(md))]),
+                        ),
+                        ("range", range),
+                    ]))
+                });
+                if let Some(id) = id {
+                    self.reply(&id, r.unwrap_or(J::Null));
+                }
+            }
+            "textDocument/definition" => {
+                let r = self
+                    .at(&params)
+                    .and_then(|(l, at, _)| location(&l.sm, ide::definition(l, at)?));
+                if let Some(id) = id {
+                    self.reply(&id, r.unwrap_or(J::Null));
+                }
+            }
+            "textDocument/completion" => {
+                let items = self.complete(&params);
+                if let Some(id) = id {
+                    self.reply(&id, J::Arr(items));
+                }
+            }
+            "textDocument/formatting" => {
+                let uri = params
+                    .get("textDocument")
+                    .and_then(|d| d.get("uri"))
+                    .and_then(J::str)
+                    .unwrap_or("");
+                let r = self.docs.get(uri).and_then(|text| {
+                    let new = fmt::format(text).ok()?;
+                    let end = position(text, text.len());
+                    Some(J::Arr(vec![obj(vec![
+                        (
+                            "range",
+                            obj(vec![
+                                ("start", obj(vec![("line", n(0)), ("character", n(0))])),
+                                ("end", end),
+                            ]),
+                        ),
+                        ("newText", s(new)),
+                    ])]))
+                });
+                if let Some(id) = id {
+                    self.reply(&id, r.unwrap_or(J::Null));
+                }
+            }
+            "shutdown" => {
+                if let Some(id) = id {
+                    self.reply(&id, J::Null);
+                }
+            }
+            "exit" => return false,
+            _ => {
+                // A request we don't answer: say so, as the protocol asks.
+                if let Some(id) = id {
+                    self.send(obj(vec![
+                        ("jsonrpc", s("2.0")),
+                        ("id", id),
+                        (
+                            "error",
+                            obj(vec![
+                                ("code", J::Num(-32601.0)),
+                                ("message", s(format!("binx doesn't handle {method}"))),
+                            ]),
+                        ),
+                    ]));
+                }
+            }
+        }
+        true
+    }
+
+    fn complete(&self, params: &J) -> Vec<J> {
+        let Some(uri) = params
+            .get("textDocument")
+            .and_then(|d| d.get("uri"))
+            .and_then(J::str)
+        else {
+            return Vec::new();
+        };
+        let (Some(pos), Some(text)) = (params.get("position"), self.docs.get(uri)) else {
+            return Vec::new();
+        };
+        let (Some(line), Some(ch)) = (
+            pos.get("line").and_then(num),
+            pos.get("character").and_then(num),
+        ) else {
+            return Vec::new();
+        };
+        // What's being typed, from the current text: `use` or `user.na`.
+        let here = offset_of(text, line, ch);
+        let before = &text[..here];
+        let word_start = before
+            .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .map_or(0, |p| p + 1);
+        let recv = before[..word_start].strip_suffix('.').map(|b| {
+            let start = b
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .map_or(0, |p| p + 1);
+            b[start..].to_string()
+        });
+        let Some((l, old)) = self.good.get(uri) else {
+            // Nothing has compiled yet: keywords only.
+            return ide::KEYWORDS
+                .iter()
+                .map(|k| obj(vec![("label", s(*k)), ("kind", n(14))]))
+                .collect();
+        };
+        // The same line in the last text that compiled.
+        let path = uri_to_path(uri).display().to_string();
+        let Some(file) = l.sm.files.iter().find(|f| f.path == path) else {
+            return Vec::new();
+        };
+        let at = file.base
+            + offset_of(
+                old,
+                line,
+                word_start - text[..word_start].rfind('\n').map_or(0, |p| p + 1),
+            );
+        ide::completions(l, at, recv.as_deref().filter(|r| !r.is_empty()))
+            .into_iter()
+            .map(|i| {
+                obj(vec![
+                    ("label", s(i.label)),
+                    ("kind", n(i.kind as usize)),
+                    ("detail", s(i.detail)),
+                ])
+            })
+            .collect()
+    }
+}
+
+fn num(j: &J) -> Option<usize> {
+    match j {
+        J::Num(x) if *x >= 0.0 => Some(*x as usize),
+        _ => None,
+    }
+}
+
+/// Reads one message: `Content-Length: n`, a blank line, then n bytes.
+fn read_message(r: &mut impl BufRead) -> Option<J> {
+    let mut len = None;
+    loop {
+        let mut line = String::new();
+        if r.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(v) = line.strip_prefix("Content-Length:") {
+            len = v.trim().parse::<usize>().ok();
+        }
+    }
+    let mut body = vec![0; len?];
+    r.read_exact(&mut body).ok()?;
+    jsonv::parse(&String::from_utf8_lossy(&body)).ok()
+}
+
+pub fn serve(args: &[String]) {
+    if args.iter().any(|a| a != "--stdio") {
+        crate::usage();
+    }
+    let mut server = Server {
+        docs: HashMap::new(),
+        good: HashMap::new(),
+        published: HashMap::new(),
+        out: Box::new(std::io::stdout()),
+    };
+    let stdin = std::io::stdin();
+    let mut r = BufReader::new(stdin.lock());
+    while let Some(msg) = read_message(&mut r) {
+        if !server.handle(msg) {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_count_utf16_units() {
+        let t = "let a = 1\nlet é = \"😀x\"\n";
+        assert_eq!(offset_of(t, 1, 4), t.find('é').unwrap());
+        // 😀 is two UTF-16 units.
+        let x = t.find('x').unwrap();
+        assert_eq!(offset_of(t, 1, 11), x);
+        assert_eq!(
+            position(t, x).pretty(),
+            obj(vec![("line", n(1)), ("character", n(11))]).pretty()
+        );
+        assert_eq!(offset_of(t, 9, 0), t.len());
+    }
+
+    #[test]
+    fn uris_round_trip() {
+        let p = Path::new("/Users/me/my app/é.bx");
+        let u = path_to_uri(p);
+        assert_eq!(u, "file:///Users/me/my%20app/%C3%A9.bx");
+        assert_eq!(uri_to_path(&u), p);
+    }
+}

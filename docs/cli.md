@@ -292,6 +292,26 @@ note: binx 0.2.0 is out (you have 0.1.0): run `binx self-update`
 
 It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`.
 
+## `binx lsp`
+
+```
+binx lsp
+```
+
+The language server: what an editor talks to for BinX. It speaks the Language Server Protocol over stdin and stdout, so it works in VS Code (the [BinX extension](https://github.com/binx-lang/editors/tree/master/vscode)), Neovim, Helix, Zed, Sublime Text and JetBrains IDEs ([setup for each](https://github.com/binx-lang/editors#other-editors)). You don't run it yourself: the editor starts it.
+
+What it gives the editor:
+
+| | |
+|---|---|
+| **Errors as you type** | The same errors `binx check` gives, on the unsaved text, before you save. Unused variables and imports show faded. An error in another file of the program shows on that file. |
+| **Hover** | The type of any expression or variable (`ana: User`), and a function's signature with the comment above it. |
+| **Go to definition** | Functions, types, enum cases, fields, variables and parameters, in your files, your packages and the standard library (copied to `~/.binx/std/<version>/` so the editor can open it). |
+| **Completion** | The names in scope, a value's fields and methods after a `.`, and a module's functions and types after `http.`. |
+| **Format document** | `binx fmt`. |
+
+It uses the compiler itself, so the editor and `binx check` always agree. A module (a file without `fn main`) is checked as part of the program that imports it: an open file with a `main` in the same project, or the project's `main.bx`. While a file has an error, hover, definitions and completion answer from the last version that compiled, so they keep working as you type.
+
 ## `binx fmt`
 
 Formats BinX source files in place, so all code looks the same:
