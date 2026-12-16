@@ -278,7 +278,7 @@ var marks = List.filled(20_000_000, true)    # 20 million `true`s
 var grid = List.filled(9, ".")               # [".", ".", ".", ...]
 ```
 
-`List.filled(count, value)` allocates the whole list at once and fills it, like Rust's `vec![value; count]`, instead of growing it one `push` at a time. For a big list that's noticeably faster: building a sieve's 20 million marks this way takes the BinX sieve from 0.75 s to 0.72 s, against 0.69 s for C filled the same way (`bench/compute`). A count below 0 stops the program with an error.
+`List.filled(count, value)` allocates the whole list at once and fills it, like Rust's `vec![value; count]`, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/compute/sieve_tuned.bx`). A count below 0 stops the program with an error.
 
 **Joining strings.** `xs.join(sep)` puts the strings of a `List[String]` together, with `sep` between them:
 

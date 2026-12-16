@@ -9,7 +9,7 @@ cd "${0:A:h}"
 BINX=$PWD/../../target/release/binx
 OUT=${TMPDIR:-/tmp}/binx-compute
 ROUNDS=${ROUNDS:-5}
-progs=($@); (( $#progs )) || progs=(fib primes sieve matmul maps nbody money)
+progs=($@); (( $#progs )) || progs=(fib primes sieve sieve_tuned matmul maps nbody money)
 mkdir -p $OUT
 langs=(binx-own binx binx-nopreempt binx-unchecked binx-fast binx-bare asm c rust rust+checks go)
 for p in $progs; do

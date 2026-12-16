@@ -31,17 +31,17 @@ All four print the same numbers.
 
 ## Results
 
-Apple M-series Mac, 1 million reads (318 MB), the file in the disk cache. CPU cycles are the steadiest measure on a laptop (best of 5 runs; time is the best of 7):
+Apple M1, 1 million reads (318 MB), the file in the disk cache. CPU cycles are the steadiest measure on a laptop (best of 9 runs):
 
-| Program | CPU cycles | vs C | Time | Memory |
+| Program | CPU cycles | vs C | Instructions | Memory |
 |---|---|---|---|---|
-| C (`getline`, `-O2`) | 3.40 billion | | 1.08 s | 35 MB |
-| BinX `--unchecked` | 3.50 billion | +3% | 1.15 s | 35 MB |
-| **BinX** (default: overflow and bounds checked) | **3.57 billion** | **+5%** | 1.15 s | 35 MB |
-| Rust (noodles) | 3.57 billion | +5% | 1.18 s | 35 MB |
-| Rust (standard library) | 3.78 billion | +11% | 1.24 s | 35 MB |
+| C (`getline`, `-O2`) | 3.15 billion | | 5.08 billion | 33 MB |
+| **BinX, tuned** (`--unchecked`) | **3.18 billion** | **+1%** | 5.17 billion | 34 MB |
+| **BinX** (default: overflow and bounds checked) | **3.22 billion** | **+2%** | 5.26 billion | 34 MB |
+| Rust (noodles) | 3.27 billion | +4% | 4.58 billion | 34 MB |
+| Rust (standard library) | 3.45 billion | +10% | | 34 MB |
 
-BinX's default build is level with Rust's noodles library and 6% faster than Rust's standard library, while checking every addition for overflow and every index for bounds, which Rust's release builds and C don't. All five print the same results.
+BinX's default build is faster than Rust with its noodles library and 7% faster than Rust's standard library, while checking every addition for overflow and every index for bounds, which Rust's release builds and C don't. All five print the same results.
 
 What gets it there, all automatic:
 
@@ -50,5 +50,6 @@ What gets it there, all automatic:
 3. **A tally list.** `counts` starts at 0 and only ever gets `+= 1`, so it can't overflow (2^63 additions would take centuries): its check is dropped, the only one left in the loop.
 4. **No branch for `gc++`.** `if c == 1 or c == 2 { gc++ }` adds 0 or 1 instead of jumping: on random DNA the processor guesses that jump wrong half the time.
 5. **Cheaper lines.** Reference counts change inline, and `?` moves the line out of `read_line`'s result instead of copying it.
+6. **Eight bases per pass.** A loop longer than 64 turns runs in chunks of 4096 (between chunks, other processes get their turn), which hides its length from LLVM, so it didn't unroll the k-mer loop the way C's compiler does. Small innermost loops now ask for it: 8 bases per pass, 5.82 G instructions down to 5.26 G, and 3.34 G cycles down to 3.22 G.
 
-The rest of the difference with C is per line, mostly reference counting in BinX's own back end (roadmap item 24). Before these changes, the same BinX program took 3.6 s.
+The 1% left with C is per line: `read_line` makes a new string for each line and `?` unwraps a result, where C's `getline` refills one buffer. Before these changes, the same BinX program took 3.6 s.

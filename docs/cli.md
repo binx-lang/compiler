@@ -70,6 +70,7 @@ What this shows:
 - **Small win: many tiny function calls.** fib saves about 10%: each call does less work, so a check is a bigger share of it.
 - **No difference: most other code.** When the checks can be proven unnecessary (the compiler already leaves those out), or the time goes to memory, division or the operating system, the default build is as fast as the flags. That's the sieve, primes, maps, and web servers.
 - **Sometimes slower: Float math with list indexes.** n-body is a few percent *faster* in the default build. With checks on, the compiler proves before the loop that every index stays in range and that nothing overflows, and the optimizer uses that. With `--unchecked`, Int math wraps around, which it can't reason about as well.
+- **`--no-preempt` isn't always faster.** A loop with time slices is cut into chunks, and BinX asks LLVM to unroll small loops either way, so the pauses cost almost nothing. On the tuned sieve (`sieve_tuned.bx`), `--unchecked` alone (0.57 s, tying hand-written assembly) beats `--unchecked --no-preempt` (0.62 s). Measure before turning time slices off.
 - **`--bare-metal` adds nothing measurable yet** over `--unchecked --no-preempt`; it's experimental.
 
 So: start with the default, measure, and add `--unchecked --no-preempt` only to a program that does heavy integer arithmetic on lists, and only if the measurement shows a gain.

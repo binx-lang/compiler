@@ -740,9 +740,9 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
 }
 
 // The next line, without its "\n" (or "\r\n"). NULL at the end (no error
-// set) or on an error (set).
+// set) or on an error (set). The error is cleared only on the way out with
+// NULL: a line read touches no thread-local state (a call on macOS).
 BxStr *bx_fs_read_line(int64_t fd) {
-    clear_err();
     File *f = file_of(fd, 0);
     if (!f) return NULL;
     size_t scanned = f->pos;
@@ -759,7 +759,10 @@ BxStr *bx_fs_read_line(int64_t fd) {
         if (r < 0) return NULL;
         scanned = f->pos + seen;
         if (r == 0) {
-            if (f->pos == f->len) return NULL;
+            if (f->pos == f->len) {
+                clear_err();
+                return NULL;
+            }
             size_t start = f->pos, end = f->len;
             f->pos = f->len;
             if (end > start && f->buf[end - 1] == '\r') end--;

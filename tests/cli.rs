@@ -807,3 +807,89 @@ fn decimal_loops_compile_inline() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), want);
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A small innermost loop's time-sliced copy (the one that runs past 64
+/// turns) is unrolled 8 times; a big body isn't. Results stay the same at
+/// every length: under a chunk, around its 4096 turns, past it.
+#[test]
+fn time_sliced_loops_unroll_small_bodies() {
+    let d = temp("unroll");
+    fs::write(
+        d.join("app.bx"),
+        r#"# Time-sliced loops with small bodies are unrolled; results must not change
+# at any length: shorter than a chunk, around a chunk's 4096, past it.
+fn main() {
+  var xs = List.filled(10003, 0)
+  for i in 0..xs.len() {
+    xs[i] = i % 5
+  }
+  for n in [5, 64, 65, 4095, 4096, 4097, 10003] {
+    var t = 0
+    for i in 0..n {
+      if xs[i] == 3 {
+        t += i
+      } else {
+        t += 1
+      }
+    }
+    var u = 0
+    for i in 0..n {
+      u += xs[i]
+      u += xs[i] + 1
+      u += xs[i] + 2
+      u += xs[i] + 3
+      u += xs[i] + 4
+      u += xs[i] + 5
+      u += xs[i] + 6
+      u += xs[i] + 7
+      u += xs[i] + 8
+      u += xs[i] + 9
+      u += xs[i] + 10
+      u += xs[i] + 11
+      u += xs[i] + 12
+      u += xs[i] + 13
+      u += xs[i] + 14
+      u += xs[i] + 15
+      u += xs[i] + 16
+    }
+    print("{n}: {t} {u}")
+  }
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app", "--emit-asm"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let want = "5: 7 850\n64: 480 10846\n65: 481 11050\n4095: 1680588 696150\n4096: 1680589 696286\n4097: 1680590 696439\n10003: 10009003 1700459\n";
+    let run = Command::new(d.join("app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
+        assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        let _ = fs::remove_dir_all(&d);
+        return;
+    };
+    // Each loop's hint, by the function it's in.
+    let hinted: Vec<String> = ir
+        .lines()
+        .filter(|l| l.ends_with(", !15}") && l.contains("= distinct !{"))
+        .map(|l| l.split(' ').next().unwrap().to_string())
+        .collect();
+    let funcs: Vec<&str> = ir.split("\ndefine ").skip(1).collect();
+    let uses = |f: &str| {
+        hinted
+            .iter()
+            .any(|m| f.contains(&format!("!llvm.loop {m}\n")))
+    };
+    let small: Vec<bool> = funcs.iter().map(|f| uses(f)).collect();
+    // loop0 fills the list, loop1 is the small loop, loop2 the big one.
+    assert_eq!(small, [true, true, false], "unroll hints: {small:?}");
+    // The program is the same with the native back end.
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "app.bx"])
+        .env("BINX_LLVM", "0")
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), want);
+    let _ = fs::remove_dir_all(&d);
+}

@@ -900,6 +900,34 @@ fn has_loop(b: &Block) -> bool {
 
 /// How deeply loops nest inside a block: 0 with no loop, 1 with loops that
 /// have no loop inside, and so on.
+/// Above this many statements (counted inside `if` and `match` too), a
+/// time-sliced loop isn't asked to unroll: the copies would cost more in
+/// code size than they save.
+const UNROLL_STMTS: usize = 16;
+
+/// Statements in a block, counting those inside `if` and `match` arms.
+fn stmt_count(b: &Block) -> usize {
+    fn expr(e: &Expr) -> usize {
+        match &e.kind {
+            ExprKind::If { then, els, .. } => stmt_count(then) + els.as_ref().map_or(0, stmt_count),
+            ExprKind::Match { arms, .. } => arms.iter().map(|a| stmt_count(&a.body)).sum(),
+            _ => 0,
+        }
+    }
+    b.iter()
+        .map(|s| {
+            1 + match &s.kind {
+                StmtKind::While { body, .. } | StmtKind::For { body, .. } => stmt_count(body),
+                StmtKind::Let { value: e, .. } | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+                    expr(e)
+                }
+                StmtKind::Assign { value, .. } => expr(value),
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
 fn loop_depth(b: &Block) -> usize {
     fn expr(e: &Expr) -> usize {
         match &e.kind {
@@ -2477,7 +2505,8 @@ pub fn generate(
          !11 = !{!10, !10, i64 0}\n\
          !12 = !{!\"llvm.loop.unroll.full\"}\n\
          !13 = !{!\"String byte\", !1, i64 0}\n\
-         !14 = !{!13, !13, i64 0}\n"
+         !14 = !{!13, !13, i64 0}\n\
+         !15 = !{!\"llvm.loop.unroll.count\", i32 8}\n"
             .replace(
                 "#FEATURES",
                 // ARM: x27 (sp during C calls) and x28 (the worker) stay ours.
@@ -3892,6 +3921,24 @@ impl Fg<'_> {
             let m = format!("!{}", 100 + self.globals.next_meta);
             self.globals.next_meta += 1;
             let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !12}}");
+            self.term(format!("br label %{head}, !llvm.loop {m}"));
+        } else if !short
+            && !self.terminated
+            && loop_depth(body) == 0
+            && stmt_count(body) <= UNROLL_STMTS
+        {
+            // The copy for more than SHORT turns. Time-sliced, it's cut
+            // into chunks of CHUNK turns, which hides the number of turns
+            // from LLVM's own choice to unroll; with `--no-preempt` LLVM
+            // sees the count but still leaves a branchy body alone. So ask:
+            // a small innermost body runs 8 turns per pass, as C's compiler
+            // does for the same loop. FASTQ k-mers (150-letter reads, always
+            // this copy): 5.75 G -> 5.28 G instructions, 3.51 G -> 3.45 G
+            // cycles, tying C. The check between chunks stays: a long loop
+            // still lets other processes run.
+            let m = format!("!{}", 100 + self.globals.next_meta);
+            self.globals.next_meta += 1;
+            let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !15}}");
             self.term(format!("br label %{head}, !llvm.loop {m}"));
         } else {
             self.br(&head);
