@@ -22,6 +22,10 @@ pub enum Type {
     Decimal,
     Bool,
     Str,
+    /// Raw bytes (0 to 255 each), not necessarily text. At run time the
+    /// same object as a String (runtime/bx.h BxStr), so `byte(i)`, `+` and
+    /// `==` share its code; only text-only operations are kept away.
+    Bytes,
     /// No value (functions without `-> Type`, loops, assignments).
     Unit,
     /// Something that never finishes normally (`return`, `break`, ...).
@@ -50,6 +54,7 @@ pub fn is_ref(t: &Type) -> bool {
     matches!(
         t,
         Type::Str
+            | Type::Bytes
             | Type::Decimal
             | Type::Struct(_)
             | Type::Enum(_)
@@ -170,6 +175,8 @@ pub enum Callee {
     FloatMethod(usize),
     /// Index into `DEC_METHODS`.
     DecMethod(usize),
+    /// Index into `BYTES_METHODS`.
+    BytesMethod(usize),
     MapHas,
     MapRemove,
     MapKeys,
@@ -187,6 +194,8 @@ pub enum Callee {
     /// `String.from_bytes(list)`: `none` unless every item is 0 to 255 and
     /// together they are valid UTF-8.
     StrFromBytes,
+    /// `Bytes.from_list(list)`: `none` unless every item is 0 to 255.
+    BytesFromList,
     /// `xs.join(sep)` on a `List[String]`.
     ListJoin,
     /// `error(message)`: the `err` case of a result, holding an `Error`.
@@ -205,6 +214,8 @@ pub enum BT {
     Dec,
     OptDec,
     ListStr,
+    Bytes,
+    OptStr,
 }
 
 impl BT {
@@ -219,6 +230,8 @@ impl BT {
             BT::Dec => Type::Decimal,
             BT::OptDec => Type::Opt(Box::new(Type::Decimal)),
             BT::ListStr => Type::List(Box::new(Type::Str)),
+            BT::Bytes => Type::Bytes,
+            BT::OptStr => Type::Opt(Box::new(Type::Str)),
         }
     }
 }
@@ -315,6 +328,47 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
         sym: "bx_str_to_decimal",
         params: &[],
         ret: BT::OptDec,
+    },
+    BuiltinMethod {
+        name: "to_bytes",
+        sym: "bx_str_to_bytes",
+        params: &[],
+        ret: BT::Bytes,
+    },
+];
+
+/// Methods of `Bytes` (besides `len`). `byte` must keep the name: the back
+/// ends read it inline, as for a String.
+pub const BYTES_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod {
+        name: "byte",
+        sym: "bx_str_byte",
+        params: &[BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "slice",
+        sym: "bx_bytes_slice",
+        params: &[BT::Int, BT::Int],
+        ret: BT::Bytes,
+    },
+    BuiltinMethod {
+        name: "find",
+        sym: "bx_str_find",
+        params: &[BT::Bytes],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "to_string",
+        sym: "bx_bytes_to_string",
+        params: &[],
+        ret: BT::OptStr,
+    },
+    BuiltinMethod {
+        name: "hex",
+        sym: "bx_bytes_hex",
+        params: &[],
+        ret: BT::Str,
     },
 ];
 
@@ -466,6 +520,15 @@ pub const DEC_METHODS: &[BuiltinMethod] = &[
     },
 ];
 
+/// `s.byte(i)` on a String or Bytes: read inline by the back ends.
+pub fn is_byte_method(c: &Callee) -> bool {
+    match c {
+        Callee::StrMethod(i) => STR_METHODS[*i].name == "byte",
+        Callee::BytesMethod(i) => BYTES_METHODS[*i].name == "byte",
+        _ => false,
+    }
+}
+
 /// The built-in methods of values of type `t`.
 pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
     match t {
@@ -473,6 +536,7 @@ pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
         Type::Float => FLOAT_METHODS,
         Type::Decimal => DEC_METHODS,
         Type::Str => STR_METHODS,
+        Type::Bytes => BYTES_METHODS,
         _ => &[],
     }
 }
@@ -791,12 +855,12 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     for (i, t) in prog.types.iter().enumerate() {
         if matches!(
             t.name.as_str(),
-            "Int" | "Float" | "Decimal" | "Bool" | "String" | "List" | "Error"
+            "Int" | "Float" | "Decimal" | "Bool" | "String" | "Bytes" | "List" | "Error"
         ) {
             return Err(Diag::new(
                 format!("`{}` is a built-in type", t.name),
                 t.name_span,
-            ).help("built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json, Error) keep their names: pick another name for your type"));
+            ).help("built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type"));
         }
         let key = qualify(&t.module, &t.name);
         if t.cases.is_some() {
@@ -1076,6 +1140,7 @@ impl Checker {
             Type::Decimal => "Decimal".into(),
             Type::Bool => "Bool".into(),
             Type::Str => "String".into(),
+            Type::Bytes => "Bytes".into(),
             Type::Unit => "no value".into(),
             Type::Never => "unknown".into(),
             Type::Struct(i) => self.structs[*i].name.clone(),
@@ -1284,6 +1349,7 @@ impl Checker {
                 "Decimal" => Ok(Type::Decimal),
                 "Bool" => Ok(Type::Bool),
                 "String" => Ok(Type::Str),
+                "Bytes" => Ok(Type::Bytes),
                 "List" => {
                     Err(Diag::new("`List` needs an item type", *span).help("e.g. `List[Int]`"))
                 }
@@ -2140,8 +2206,16 @@ impl Checker {
                                 | Type::Str
                                 | Type::Never
                         ) {
-                            return Err(Diag::new(format!("cannot put {} into a string", self.tn(&t)), x.span)
-                                .help("only Int, Float, Decimal, Bool and String values can be interpolated for now"));
+                            let help = if t == Type::Bytes {
+                                "Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? \"?\"}`"
+                            } else {
+                                "only Int, Float, Decimal, Bool and String values can be interpolated for now"
+                            };
+                            return Err(Diag::new(
+                                format!("cannot put {} into a string", self.tn(&t)),
+                                x.span,
+                            )
+                            .help(help));
                         }
                     }
                 }
@@ -2291,6 +2365,7 @@ impl Checker {
                         Type::Int
                     }
                     BinOp::Add if both(Type::Str) => Type::Str,
+                    BinOp::Add if both(Type::Bytes) => Type::Bytes,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if both(Type::Float) => Type::Float,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if both(Type::Decimal) => Type::Decimal,
                     BinOp::Rem if both(Type::Float) => {
@@ -2315,7 +2390,9 @@ impl Checker {
                     }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                         if !both(Type::Int) {
-                            return Err(if *op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
+                            return Err(if *op == BinOp::Add && (lt == Type::Bytes || rt == Type::Bytes) {
+                                bad.help("Bytes join only with Bytes: turn text into Bytes with `s.to_bytes()`, or Bytes into text with `b.to_string()`")
+                            } else if *op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
                                 bad.help("to combine text with other values, use interpolation: \"total: {n}\"")
                             } else if matches!(lt, Type::Opt(_)) || matches!(rt, Type::Opt(_)) {
                                 bad.help("an optional might be none: unwrap it with `match` or `??` first")
@@ -2332,7 +2409,7 @@ impl Checker {
                         Type::Bool
                     }
                     BinOp::Eq | BinOp::Ne => {
-                        let ok = [Type::Int, Type::Float, Type::Decimal, Type::Bool, Type::Str].into_iter().any(|t| both(t));
+                        let ok = [Type::Int, Type::Float, Type::Decimal, Type::Bool, Type::Str, Type::Bytes].into_iter().any(|t| both(t));
                         if !ok {
                             return Err(if lt == rt && matches!(lt, Type::Enum(_)) {
                                 bad.help("to check which case a value is, use `match`, like `match shape { Circle(_) -> ...  _ -> ... }`")
@@ -2387,7 +2464,7 @@ impl Checker {
                 // empty. Numbers and Bools can't: 0 and false are values.
                 let lt = self.expr(l, true)?;
                 match &lt {
-                    Type::Str | Type::List(_) | Type::Map(..) => {}
+                    Type::Str | Type::Bytes | Type::List(_) | Type::Map(..) => {}
                     Type::Opt(_) => {
                         return Err(Diag::new(
                             format!("`?:` gives a default for empty text, Lists and Maps, but this is {}", self.tn(&lt)),
@@ -2560,6 +2637,9 @@ impl Checker {
                     if m == "String" && self.lookup(m).is_none() {
                         return self.string_fn(e, name, *name_span, args);
                     }
+                    if m == "Bytes" && self.lookup(m).is_none() {
+                        return self.bytes_fn(e, name, *name_span, args);
+                    }
                 }
                 // `module.function(...)` / `module.Type(...)`
                 if let ExprKind::Var(m) = &recv.kind {
@@ -2576,7 +2656,7 @@ impl Checker {
                 }
                 let rt = self.expr(recv, true)?;
                 match (name.as_str(), &rt) {
-                    ("len", Type::Str | Type::List(_) | Type::Map(..)) => {
+                    ("len", Type::Str | Type::Bytes | Type::List(_) | Type::Map(..)) => {
                         if !args.is_empty() {
                             return Err(Diag::new("`len()` takes no arguments", e.span)
                                 .help("write `.len()` with nothing between the parentheses"));
@@ -2703,7 +2783,7 @@ impl Checker {
                         self.callees[e.id] = Some(callee);
                         ret
                     }
-                    (_, Type::Int | Type::Float | Type::Decimal | Type::Str)
+                    (_, Type::Int | Type::Float | Type::Decimal | Type::Str | Type::Bytes)
                         if builtin_table(&rt).iter().any(|m| m.name == name) =>
                     {
                         no_named(args)?;
@@ -2742,6 +2822,7 @@ impl Checker {
                             Type::Int => Callee::IntMethod(idx),
                             Type::Float => Callee::FloatMethod(idx),
                             Type::Decimal => Callee::DecMethod(idx),
+                            Type::Bytes => Callee::BytesMethod(idx),
                             _ => Callee::StrMethod(idx),
                         });
                         m.ret.ty()
@@ -2784,9 +2865,10 @@ impl Checker {
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 ),
-                                Type::Int | Type::Float | Type::Decimal => format!(
-                                    "{} methods: {}",
+                                Type::Int | Type::Float | Type::Decimal | Type::Bytes => format!(
+                                    "{} methods: {}{}",
                                     self.tn(&rt),
+                                    if rt == Type::Bytes { "len, " } else { "" },
                                     builtin_table(&rt)
                                         .iter()
                                         .map(|m| m.name)
@@ -3175,6 +3257,31 @@ impl Checker {
         }
         self.callees[e.id] = Some(Callee::ListFilled);
         Ok(Type::List(Box::new(t)))
+    }
+
+    /// `Bytes.from_list(list)`: these bytes, or `none` if one isn't 0 to 255.
+    fn bytes_fn(&mut self, e: &Expr, name: &str, name_span: Span, args: &[Arg]) -> R<Type> {
+        if name != "from_list" {
+            return Err(Diag::new(format!("`Bytes` has no function `{name}`"), name_span)
+                .help("`Bytes.from_list([0x48, 0x69])` makes Bytes from a list of numbers; text becomes Bytes with `\"Hi\".to_bytes()`"));
+        }
+        if args.len() != 1 {
+            return Err(Diag::new(
+                format!(
+                    "`Bytes.from_list` takes 1 argument, but {} were given",
+                    args.len()
+                ),
+                e.span,
+            )
+            .help("give a list of numbers, each from 0 to 255: `Bytes.from_list([72, 105])`"));
+        }
+        self.coerce(
+            &args[0].value,
+            &Type::List(Box::new(Type::Int)),
+            "the bytes",
+        )?;
+        self.callees[e.id] = Some(Callee::BytesFromList);
+        Ok(Type::Opt(Box::new(Type::Bytes)))
     }
 
     /// `String.from_bytes(bytes)`: the string made of these bytes, or

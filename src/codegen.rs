@@ -791,7 +791,7 @@ impl<'a> Gen<'a> {
             Trap::DivZero => "division by zero",
             Trap::Shift => "shift out of range",
             Trap::Bounds(..) => "list index out of bounds",
-            Trap::ByteBounds(..) => "string index out of bounds",
+            Trap::ByteBounds(..) => "byte index out of bounds",
             Trap::DecOverflow => "Decimal overflow",
         };
         let loc = self.sm.runtime_loc(span_start, msg);
@@ -2600,7 +2600,7 @@ impl<'a> Gen<'a> {
     ///   7 always none, 8 Float, 9 Decimal, 10 Map, 11 anything else (shown
     ///   by name only: channels, functions)
     ///   type: .quad 3, name, nfields, then per field .quad name, field_desc
-    ///   (names are String literals); 11: .quad 11, name.
+    ///   (names are String literals); 11: .quad 11, name. 13: Bytes.
     ///   12, an enum: .quad 12, ncases, then per case .quad its type
     ///   descriptor (Ldesc), its shape (a type, kind 3).
     fn dump_desc(&mut self, t: &Type) -> String {
@@ -2613,6 +2613,7 @@ impl<'a> Gen<'a> {
             Type::Int => ".quad 0".to_string(),
             Type::Bool => ".quad 1".to_string(),
             Type::Str => ".quad 2".to_string(),
+            Type::Bytes => ".quad 13".to_string(),
             Type::Float => ".quad 8".to_string(),
             Type::Decimal => ".quad 9".to_string(),
             Type::Never => ".quad 7".to_string(),
@@ -2900,11 +2901,19 @@ impl<'a> Gen<'a> {
                 self.call("bx_list_filled");
             }
             ExprKind::Method { args, .. }
-                if matches!(self.chk.callees[e.id], Some(Callee::StrFromBytes)) =>
+                if matches!(
+                    self.chk.callees[e.id],
+                    Some(Callee::StrFromBytes | Callee::BytesFromList)
+                ) =>
             {
+                let from_list = matches!(self.chk.callees[e.id], Some(Callee::BytesFromList));
                 let owned = self.base(&args[0].value);
                 self.push_owned(owned);
-                self.call("bx_str_from_bytes");
+                self.call(if from_list {
+                    "bx_bytes_from_list"
+                } else {
+                    "bx_str_from_bytes"
+                });
                 self.drop_base(owned);
             }
             ExprKind::Method { recv, args, .. } => match self.callee(e) {
@@ -3037,8 +3046,8 @@ impl<'a> Gen<'a> {
                     self.drop_base(ko);
                 }
                 // s.byte(i): read inline; out of range, the runtime stops with the message.
-                Callee::StrMethod(i)
-                    if crate::check::STR_METHODS[i].name == "byte"
+                Callee::StrMethod(_) | Callee::BytesMethod(_)
+                    if crate::check::is_byte_method(&self.callee(e))
                         && self.items_regs_expr(recv).is_some() =>
                 {
                     // The loop keeps the String's length and bytes in registers.
@@ -3060,7 +3069,9 @@ impl<'a> Gen<'a> {
                     }
                     self.emit(format!("ldrb w0, [x{d}, {idx}]"));
                 }
-                Callee::StrMethod(i) if crate::check::STR_METHODS[i].name == "byte" => {
+                Callee::StrMethod(_) | Callee::BytesMethod(_)
+                    if crate::check::is_byte_method(&self.callee(e)) =>
+                {
                     let owned = self.base(recv);
                     self.push_owned(owned);
                     self.expr(&args[0].value, true);
@@ -3079,6 +3090,7 @@ impl<'a> Gen<'a> {
                     self.drop_base(owned);
                 }
                 Callee::StrMethod(i)
+                | Callee::BytesMethod(i)
                 | Callee::IntMethod(i)
                 | Callee::FloatMethod(i)
                 | Callee::DecMethod(i) => {
@@ -3142,6 +3154,7 @@ impl<'a> Gen<'a> {
                 | Callee::ChanNew
                 | Callee::ListFilled
                 | Callee::StrFromBytes
+                | Callee::BytesFromList
                 | Callee::MakeError
                 | Callee::Indirect => {
                     unreachable!()
@@ -3711,8 +3724,8 @@ impl<'a> Gen<'a> {
             return;
         }
 
-        if *self.ty(l) == Type::Str {
-            // String + and ==/!=: borrow variables, release temporaries.
+        if matches!(self.ty(l), Type::Str | Type::Bytes) {
+            // String (and Bytes) + and ==/!=: borrow variables, release temporaries.
             let lo = self.base(l);
             self.push_owned(lo);
             let ro = self.base(r);
@@ -4194,9 +4207,9 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
 /// List variables the expression reads by index or `.len()`.
 /// `s.byte(i)` or `s.len()` on a String: reads it without changing or sharing it.
 fn string_reader(chk: &Checked, e: &Expr) -> bool {
-    match chk.callees[e.id] {
+    match &chk.callees[e.id] {
         Some(Callee::Len) => true,
-        Some(Callee::StrMethod(i)) => crate::check::STR_METHODS[i].name == "byte",
+        Some(c) => crate::check::is_byte_method(c),
         _ => false,
     }
 }
@@ -4223,7 +4236,9 @@ fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
                 (&recv.kind, &chk.callees[e.id], &chk.types[recv.id])
             {
                 add(n, out);
-            } else if let (ExprKind::Var(n), Type::Str) = (&recv.kind, &chk.types[recv.id]) {
+            } else if let (ExprKind::Var(n), Type::Str | Type::Bytes) =
+                (&recv.kind, &chk.types[recv.id])
+            {
                 // A String read with `s.byte(i)` or `s.len()`: marked with a
                 // leading `"` (no name has one).
                 if string_reader(chk, e) {

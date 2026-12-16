@@ -25,7 +25,7 @@ mkdir -p bin
 
 build() {
   case $1 in
-    binx)   $BINX build million.bx -o bin/million_bx && $BINX build server.bx -o bin/server_bx ;;
+    binx)   $BINX build million.bx -o bin/million_bx && $BINX build server.bx -o bin/server_bx && $BINX build server_text.bx -o bin/server_text_bx && $BINX build server_raw.bx -o bin/server_raw_bx ;;
     c)      cc -O2 server.c -o bin/server_c ;;
     go)     go build -o bin/million_go million.go && go build -o bin/server_nethttp_go server_nethttp.go && go build -o bin/server_raw_go server_raw.go ;;
     rust)   (cd rust && cargo build --release -q) && cp rust/target/release/million bin/million_rust && cp rust/target/release/server bin/server_rust ;;
@@ -47,7 +47,7 @@ million_cmd() {
 # name port command...
 servers() {
   case $1 in
-    binx)   echo "binx 8090 bin/server_bx" ;;
+    binx)   echo "binx 8090 bin/server_bx"; echo "binx-text 8092 bin/server_text_bx"; echo "binx-raw 8093 bin/server_raw_bx" ;;
     c)      echo "c 8086 bin/server_c" ;;
     go)     echo "go-nethttp 8081 bin/server_nethttp_go"; echo "go-raw 8085 bin/server_raw_go" ;;
     rust)   echo "rust 8082 bin/server_rust" ;;

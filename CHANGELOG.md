@@ -10,6 +10,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **Small helper functions are inlined in LLVM code**, wherever they're called: up to 24 statements, not calling themselves. A loop calling a decoder like `cobol.packed(b, at, 8)` runs as one piece of code, and LLVM can then fold away checks it proves can't fail there. No benchmark got slower; the sieve went from 0.72 s to 0.65 s.
+- **Loops that read Bytes, or call a module's function (`cobol.packed(...)`, `math.sin(...)`), are now lifted out to LLVM too.** Before, the module's name stopped it. On the COBOL benchmark (2 GB of mainframe records) this took BinX from 1.37 s to 0.57 s.
 - **Hot loops are compiled by LLVM even in functions that print or read files.** The compiler lifts a loop that only computes (numbers, list items, bytes of strings) out of such a function and compiles it like a compute function, with every check kept. Nothing changes in your code.
 - **Checks tested once before a loop, not on every pass.** Bytes read at `i + 1`, a table read with a byte (`codes[s.byte(i)]`), an index kept small with `& mask`, and counters like `gc++` are checked once before a `for` loop. If the test passes, the loop runs without those checks. If not, it runs with them and stops at the same pass and line as always.
 - **No branch for a counter behind an `if`:** `if c == 1 { n++ }` adds 0 or 1 instead of jumping, which matters on data the processor can't guess, like DNA.
@@ -26,6 +28,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Linux: a rare crash with many sleeping processes.** A timer could wake its process twice when two workers saw it at the same moment, crashing the program (`time.sleep` in many processes at once). Timers are now one-shot events. Found while testing on x86-64, where it happened more often; the new `examples/many_timers.bx` failed every time without the fix.
 
 ### Language
+
+- **`binx test`: `# test-panic: message`** above a test makes it pass only if it stops with a panic containing that message, so code that refuses bad data can be tested (and covered) like everything else. See [Testing that code stops](docs/testing.md#testing-that-code-stops-test-panic).
+
+- **`Bytes`, for data that isn't text:** binary files, network protocols and mainframe records (EBCDIC text, packed numbers). `s.to_bytes()`, `Bytes.from_list(list)`, `b.byte(i)`, `b.slice(a, b)`, `b.find(x)`, `b.to_string()` (`none` unless it's valid UTF-8), `b.hex()`, `+`, `==` and `?:`. Bytes are the same object as a String inside, so `b.byte(i)` is a single load in a loop and converting text copies nothing. Files: `fs.read_bytes`, `fs.write_bytes`, and `file.read_block(n)` / `file.write_block(b)` for fixed-size records. See [Bytes](docs/language.md#bytes).
+- Reading past the end of a String or Bytes now says `byte index out of bounds: the index is 6, but there are 6 bytes (indexes 0 to 5)`.
 
 - **`?:`, a default for empty values:** `name ?: "Anonymous"` is `name`, or `"Anonymous"` when `name` is `""`. It works on text, Lists and Maps, like PHP's `?:`, but `0` and `false` aren't "empty": `qty ?: 1` is a compile error that says to write `qty > 0 ? qty : 1`, and on an optional it points to `??`. See [A default for empty values](docs/language.md#a-default-for-empty-values-).
 - **The short `if`:** `let label = n > 0 ? "positive" : "not positive"`, as in PHP, C and JavaScript. It is the same as `if n > 0 { "positive" } else { "not positive" }`: a `Bool` condition, one type for both values, and only the chosen value is computed. Chains read as if / else if / else, and a long one can be split over lines that start with `?` and `:`. A `?` needs a space before it to start a short `if`; stuck to a value, it is still the error operator (`read_line(f)?`), and `n > 0? "yes" : "no"` is a compile error that says so. `binx fmt` spaces it. See [the short `if`](docs/language.md#the-short-if).

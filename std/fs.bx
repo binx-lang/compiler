@@ -31,6 +31,10 @@ extern fn bx_fs_read_line(fd: Int) -> String?
 extern fn bx_fs_read_chunk(fd: Int, max: Int) -> String?
 extern fn bx_fs_write_to(fd: Int, data: String) -> Bool
 extern fn bx_fs_close(fd: Int) -> Bool
+extern fn bx_fs_read_bytes_all(path: String) -> Bytes?
+extern fn bx_fs_read_bytes(fd: Int, max: Int) -> Bytes?
+extern fn bx_fs_write_bytes(path: String, data: Bytes) -> Bool
+extern fn bx_fs_write_bytes_to(fd: Int, data: Bytes) -> Bool
 extern fn bx_os_failed() -> Bool
 extern fn bx_os_take_error() -> String
 
@@ -46,6 +50,22 @@ fn read(path: String) -> String! {
   match bx_fs_read(path) {
     some(text) -> text
     none -> error(bx_os_take_error())
+  }
+}
+
+# The whole file as Bytes (decompressed if it is gzip): for data that
+# isn't text, like images or mainframe records.
+fn read_bytes(path: String) -> Bytes! {
+  match bx_fs_read_bytes_all(path) {
+    some(data) -> data
+    none -> error(bx_os_take_error())
+  }
+}
+
+# Creates the file, or replaces what it holds, with these bytes.
+fn write_bytes(path: String, data: Bytes) -> ! {
+  if not bx_fs_write_bytes(path, data) {
+    return error(bx_os_take_error())
   }
 }
 
@@ -173,6 +193,29 @@ fn read_chunk(f: File, max: Int) -> String?! {
       }
       none
     }
+  }
+}
+
+# The next `count` bytes: exactly `count`, fewer only at the end of the
+# file; none at the end. Records of a fixed size are read one at a time
+# (or many at once) this way.
+fn read_block(f: File, count: Int) -> Bytes?! {
+  match bx_fs_read_bytes(f.fd, count) {
+    some(data) -> data
+    none -> {
+      if bx_os_failed() {
+        return error(bx_os_take_error())
+      }
+      none
+    }
+  }
+}
+
+# Writes these bytes (buffered, like `write_text`): records of a fixed
+# size, or any data that isn't text.
+fn write_block(f: File, data: Bytes) -> ! {
+  if not bx_fs_write_bytes_to(f.fd, data) {
+    return error(bx_os_take_error())
   }
 }
 

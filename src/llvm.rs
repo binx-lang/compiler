@@ -100,7 +100,7 @@ impl K {
             Type::List(i) if **i == Type::Int => Some(K::List(Item::Int)),
             Type::List(i) if **i == Type::Bool => Some(K::List(Item::Bool)),
             Type::List(i) if **i == Type::Float => Some(K::List(Item::Float)),
-            Type::Str => Some(K::Str),
+            Type::Str | Type::Bytes => Some(K::Str),
             _ => None,
         }
     }
@@ -110,7 +110,7 @@ impl K {
             TypeExpr::Named(n, _) if n == "Int" => Some(K::Int),
             TypeExpr::Named(n, _) if n == "Bool" => Some(K::Bool),
             TypeExpr::Named(n, _) if n == "Float" => Some(K::Float),
-            TypeExpr::Named(n, _) if n == "String" => Some(K::Str),
+            TypeExpr::Named(n, _) if n == "String" || n == "Bytes" => Some(K::Str),
             TypeExpr::List(i, _) => match K::of_te(i)? {
                 K::Int => Some(K::List(Item::Int)),
                 K::Bool => Some(K::List(Item::Bool)),
@@ -140,6 +140,68 @@ impl K {
             K::List(_) | K::Str => "ptr",
         }
     }
+}
+
+/// A function small enough to inline wherever it's called: at most 24
+/// statements, and not calling itself.
+fn small_helper(f: &Func, chk: &Checked) -> bool {
+    fn count(b: &Block, chk: &Checked, me: &str, n: &mut usize, recursive: &mut bool) {
+        for st in b {
+            *n += 1;
+            let mut exprs: Vec<&Expr> = Vec::new();
+            match &st.kind {
+                StmtKind::Let { value, .. } => exprs.push(value),
+                StmtKind::Assign { target, value } => {
+                    exprs.push(target);
+                    exprs.push(value);
+                }
+                StmtKind::Expr(e) | StmtKind::Spawn(e) | StmtKind::Return(Some(e)) => exprs.push(e),
+                StmtKind::While { cond, body } => {
+                    exprs.push(cond);
+                    count(body, chk, me, n, recursive);
+                }
+                StmtKind::For { iter, body, .. } => {
+                    match iter {
+                        ForIter::Range(a, b) => {
+                            exprs.push(a);
+                            exprs.push(b);
+                        }
+                        ForIter::List(l) => exprs.push(l),
+                    }
+                    count(body, chk, me, n, recursive);
+                }
+                _ => {}
+            }
+            for e in exprs {
+                walk(e, chk, me, n, recursive);
+            }
+        }
+    }
+    fn walk(e: &Expr, chk: &Checked, me: &str, n: &mut usize, recursive: &mut bool) {
+        if let Some(Callee::Func { sym, .. }) = &chk.callees[e.id] {
+            if sym == me {
+                *recursive = true;
+            }
+        }
+        let cell = std::cell::RefCell::new((n, recursive));
+        crate::codegen::each_child(
+            e,
+            &mut |x| {
+                let mut c = cell.borrow_mut();
+                let (n, r) = &mut *c;
+                walk(x, chk, me, n, r)
+            },
+            &mut |b| {
+                let mut c = cell.borrow_mut();
+                let (n, r) = &mut *c;
+                count(b, chk, me, n, r)
+            },
+        );
+    }
+    let me = func_sym(f);
+    let (mut n, mut recursive) = (0, false);
+    count(&f.body, chk, &me, &mut n, &mut recursive);
+    n <= 24 && !recursive
 }
 
 fn func_sym(f: &Func) -> String {
@@ -435,7 +497,8 @@ impl Scan<'_> {
         if list_result != self.list_fns.contains(sym) {
             return false;
         }
-        let arg_ok = |s: &mut Self, a: &Expr| (s.scalar(a) && s.expr(a)) || s.list_var(a);
+        let arg_ok =
+            |s: &mut Self, a: &Expr| (s.scalar(a) && s.expr(a)) || s.list_var(a) || s.str_var(a);
         if let (Some(r), true) = (recv, *ufcs) {
             if !arg_ok(self, r) {
                 return false;
@@ -449,7 +512,9 @@ impl Scan<'_> {
 
 /// Is `e` a call of `s.byte(i)`?
 fn is_byte(chk: &Checked, e: &Expr) -> bool {
-    matches!(chk.callees[e.id], Some(Callee::StrMethod(i)) if crate::check::STR_METHODS[i].name == "byte")
+    chk.callees[e.id]
+        .as_ref()
+        .is_some_and(crate::check::is_byte_method)
 }
 
 /// Does `body` change list `name` (push, or assign to an item)?
@@ -2076,6 +2141,7 @@ pub fn generate(
     // that writes items.
     out.push_str(
         &"attributes #0 = { nounwind \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
+         attributes #1 = { nounwind alwaysinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
          !0 = !{!\"branch_weights\", i32 1, i32 1048576}\n\
          !1 = !{!\"binx\"}\n\
          !2 = !{!\"list header\", !1, i64 0}\n\
@@ -2460,9 +2526,14 @@ impl Fg<'_> {
         }
         let mut out = String::new();
         let ret_ty = ret.map_or("i64", K::abi);
+        // Small helpers (a packed-decimal decoder, say) are inlined where
+        // they're called, so a loop calling one runs as one piece of code;
+        // their checks often fold away there, since the caller's values are
+        // known. LLVM wouldn't on its own: with their checks they look too big.
+        let attrs = if small_helper(f, self.chk) { 1 } else { 0 };
         let _ = writeln!(
             out,
-            "define {ret_ty} @{}({}) #0 {{",
+            "define {ret_ty} @{}({}) #{attrs} {{",
             llvm_name(&func_sym(f)),
             sig.join(", ")
         );
@@ -3460,7 +3531,7 @@ impl Fg<'_> {
                     let loc = self.globals.cstr(
                         &self
                             .sm
-                            .runtime_loc(args[0].value.span.start, "string index out of bounds"),
+                            .runtime_loc(args[0].value.span.start, "byte index out of bounds"),
                     );
                     let _ = writeln!(
                         self.traps,

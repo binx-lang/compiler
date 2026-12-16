@@ -171,6 +171,16 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
         else fmt(b, ((const BxBox *)v)->v, (const int64_t *)d[1], indent, compact);
         return;
     case 11: dstr(b, (const BxStr *)d[1]); return;
+    case 13: { // Bytes: <3 bytes: 48 69 21>, the first 32 (as src/interp.rs)
+        const BxStr *s = (const BxStr *)v;
+        char buf[64];
+        dput(b, buf, (size_t)snprintf(buf, sizeof buf, "<%lld byte%s", (long long)s->len, s->len == 1 ? "" : "s"));
+        for (int64_t i = 0; i < s->len && i < 32; i++)
+            dput(b, buf, (size_t)snprintf(buf, sizeof buf, "%s%02x", i ? " " : ": ", (unsigned char)s->data[i]));
+        if (s->len > 32) dput(b, buf, (size_t)snprintf(buf, sizeof buf, " \u2026 %lld more", (long long)(s->len - 32)));
+        dputs(b, ">");
+        return;
+    }
     case 12: // an enum: find the case by the value's own descriptor
         for (int64_t i = 0; i < d[1]; i++) {
             if (((const int64_t *)v)[1] != d[2 + 2 * i]) continue;

@@ -183,7 +183,7 @@ fn runtime_errors_show_the_code_and_a_fix() {
         ),
         (
             "fn main() {\n  let dna = \"ACGT\"\n  print(dna.byte(4))\n}\n",
-            "panic: string index out of bounds: the index is 4, but the string has 4 bytes (indexes 0 to 3) (at app.bx:3)",
+            "panic: byte index out of bounds: the index is 4, but there are 4 bytes (indexes 0 to 3) (at app.bx:3)",
             false,
         ),
         (

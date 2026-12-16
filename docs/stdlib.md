@@ -78,6 +78,8 @@ fn main() {
 | `fs.lines(path) -> List[String]!` | Every line, without the line endings |
 | `fs.write(path, text) -> !` | Creates the file, or replaces what it holds |
 | `fs.append(path, text) -> !` | Adds to the end, creating the file if needed |
+| `fs.read_bytes(path) -> Bytes!` | The whole file as [Bytes](language.md#bytes) (decompressed if it is gzip): for data that isn't text |
+| `fs.write_bytes(path, data) -> !` | Creates the file, or replaces what it holds, with these Bytes |
 
 **Streaming** (for files of any size: only one line or chunk is in memory at a time)
 
@@ -88,7 +90,9 @@ fn main() {
 | `fs.open_append(path) -> fs.File!` | Opens a file to add to its end, creating it if needed |
 | `file.read_line() -> String?!` | The next line without its `\n` or `\r\n`; `none` at the end |
 | `file.read_chunk(max) -> String?!` | Up to `max` bytes; `none` at the end |
+| `file.read_block(count) -> Bytes?!` | The next `count` bytes: exactly `count`, fewer only at the end of the file; `none` at the end. For files of fixed-size records |
 | `file.write_text(text) -> !` | Writes `text` (buffered) |
+| `file.write_block(data) -> !` | Writes Bytes (buffered) |
 | `file.write_line(line) -> !` | Writes `line` and `\n` |
 | `file.close() -> !` | Writes what's left and closes. A written file is only complete after `close`. |
 

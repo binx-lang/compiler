@@ -836,6 +836,38 @@ BxStr *bx_fs_read(const BxStr *path) {
     return s;
 }
 
+// fs.write_bytes(path, b) and file.write_bytes(b): Bytes are Strings inside.
+int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append);
+int64_t bx_fs_write_to(int64_t fd, const BxStr *data);
+int64_t bx_fs_write_bytes(const BxStr *path, const BxStr *data) { return bx_fs_write(path, data, 0); }
+int64_t bx_fs_write_bytes_to(int64_t fd, const BxStr *data) { return bx_fs_write_to(fd, data); }
+
+// fs.read_bytes(path): the whole file as Bytes (gzip decompressed, as fs.read).
+BxStr *bx_fs_read_bytes_all(const BxStr *path) { return bx_fs_read(path); }
+
+// file.read_bytes(max): exactly `max` bytes, fewer only at the end of the
+// file; NULL at the end (no error) or on an error.
+BxStr *bx_fs_read_bytes(int64_t fd, int64_t max) {
+    clear_err();
+    File *f = file_of(fd, 0);
+    if (!f) return NULL;
+    if (max <= 0) {
+        set_err_text("the number of bytes must be at least 1", 38);
+        return NULL;
+    }
+    while (f->len - f->pos < (size_t)max) {
+        int r = fill(f);
+        if (r < 0) return NULL;
+        if (r == 0) break;
+    }
+    size_t n = f->len - f->pos;
+    if (n == 0) return NULL;
+    if ((size_t)max < n) n = (size_t)max;
+    BxStr *s = bx_str_from((char *)f->buf + f->pos, (int64_t)n);
+    f->pos += n;
+    return s;
+}
+
 int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append) {
     clear_err();
     char p[1024];

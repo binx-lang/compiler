@@ -1,0 +1,8 @@
+# A slice outside the Bytes stops the program and says why.
+# test-panic: bytes slice out of range: 2 to 9, but there are 6 bytes
+
+fn main() {
+  let b = "abcdef".to_bytes()
+  print(b.slice(2, 4).hex())
+  print(b.slice(2, 9).hex())
+}

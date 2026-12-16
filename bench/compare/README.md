@@ -19,6 +19,8 @@ kqueue event loop per CPU core, non-blocking sockets, no lightweight processes, 
 C appears in the server benchmark only. `go-nethttp` is idiomatic Go with the standard library's full
 HTTP server, which does more work per request.
 
+BinX runs three versions. `binx` (`server.bx`) is the normal way: the `http` module, with the JSON encoded from a value on each request. `binx-text` (`server_text.bx`) is the same with the JSON written by hand as text. `binx-raw` (`server_raw.bx`) copies the C server's shortcuts: whole responses written in advance and only the path read from the request, so it isn't a real HTTP server. On an Apple M1 they land within about 5% of each other (about 150k requests per second at 100 connections, against 189k for C), so the normal version is the one to use.
+
 ```sh
 ./run.sh                    # all languages
 ./run.sh binx go rust       # some

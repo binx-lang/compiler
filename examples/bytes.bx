@@ -1,0 +1,54 @@
+# Bytes: raw data that isn't necessarily text, like the records of a
+# mainframe file. `s.to_bytes()` and `b.to_string()` cross between text
+# and Bytes; nothing is ever converted silently.
+
+fn show(label: String, b: Bytes?) {
+  match b {
+    some(x) -> print("{label}: {x.len()} bytes, {x.hex()}")
+    none -> print("{label}: none")
+  }
+}
+
+# A big-endian number from `count` bytes starting at `at`.
+fn big_endian(b: Bytes, at: Int, count: Int) -> Int {
+  var n = 0
+  for i in at..at + count {
+    n = (n << 8) | b.byte(i)
+  }
+  n
+}
+
+fn main() {
+  let hi = "Hi é".to_bytes()
+  print("{hi.len()} bytes: {hi.hex()}")
+  print("first byte: {hi.byte(0)}, last byte: {hi.byte(hi.len() - 1)}")
+  print(hi.to_string() ?? "not text")
+
+  # "CUST" in EBCDIC, then the number 300 as two big-endian bytes.
+  let record = Bytes.from_list([0xC3, 0xE4, 0xE2, 0xE3, 0x01, 0x2C]) ?? "".to_bytes()
+  show("record", record)
+  show("out of range", Bytes.from_list([1, 256]))
+  show("empty", Bytes.from_list([]))
+  print(record.to_string() ?? "EBCDIC is not UTF-8 text")
+  print("number: {big_endian(record, 4, 2)}")
+
+  let id = record.slice(0, 4)
+  show("id", id)
+  show("whole", record.slice(0, record.len()))
+  show("nothing", record.slice(2, 2))
+  print("joined: {(id + id).hex()}")
+  print("same: {id == record.slice(0, 4)}, different: {id != record.slice(1, 5)}")
+
+  match record.find(Bytes.from_list([0x01, 0x2C]) ?? id) {
+    some(at) -> print("the number starts at byte {at}")
+    none -> print("not found")
+  }
+  print(record.find("x".to_bytes()) ?? -1)
+  print(record.find("".to_bytes()) ?? -1)
+
+  let none_yet = "".to_bytes()
+  print((none_yet ?: id).hex())
+  print((record ?: id).len())
+  dump(id)
+  dump(Bytes.from_list(List.filled(40, 7)) ?? id)
+}

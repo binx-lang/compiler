@@ -165,6 +165,48 @@ fn test_uses_a_helper() {
         "{t}"
     );
 
+    // `# test-panic: text`: passes only on a panic with that text, and
+    // the panicking lines count for coverage.
+    let _ = fs::remove_file(root.join("more/bad_test.bx"));
+    fs::write(
+        root.join("more/shapes_test.bx"),
+        "import shapes
+
+# test-panic: negative
+fn test_negative_sides_stop() {
+  print(shapes.area(-1, 4))
+}
+
+# test-panic: something else
+fn test_wrong_message() {
+  print(shapes.area(-1, 4))
+}
+
+# test-panic: negative
+fn test_no_panic_at_all() {
+  print(shapes.area(1, 4))
+}
+
+fn test_square() {
+  assert_eq(shapes.kind(2, 2), \"square\")
+}
+",
+    )
+    .unwrap();
+    let o = binx(&root.join("more"), &["test", "--coverage"]);
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{t}");
+    for want in [
+        "  ✓ negative sides stop",
+        "  ✗ wrong message\n      panic: negative",
+        "The test is marked `# test-panic: something else`, but it stopped with another message.",
+        "  ✗ no panic at all\n      the test is marked `# test-panic: negative`, but it finished without a panic",
+        "3 passed, 2 failed",
+        "shapes.bx   83.3%  not run: 12",
+    ] {
+        assert!(t.contains(want), "missing {want:?} in:\n{t}");
+    }
+
     // No test files.
     let empty = root.join("empty");
     fs::create_dir_all(&empty).unwrap();

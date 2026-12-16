@@ -663,3 +663,39 @@ fn main() {
   let name = ""
   print(name ?: 3)
 }
+
+# case: cannot put Bytes into a string
+fn main() {
+  let b = "hi".to_bytes()
+  print("data: {b}")
+}
+
+# case: `+` cannot be used with Bytes and String
+fn main() {
+  let b = "hi".to_bytes()
+  print((b + "!").len())
+}
+
+# case: `Bytes` has no function `new`
+fn main() {
+  let b = Bytes.new(4)
+  print(b.len())
+}
+
+# case: `Bytes.from_list` takes 1 argument, but 2 were given
+fn main() {
+  let b = Bytes.from_list([1], [2]) ?? "".to_bytes()
+  print(b.len())
+}
+
+# case: Bytes has no method `upper`
+fn main() {
+  let b = "hi".to_bytes()
+  print(b.upper())
+}
+
+# case: the value of `s` must be String, but this is Bytes
+fn main() {
+  let s: String = "hi".to_bytes()
+  print(s)
+}

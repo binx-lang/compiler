@@ -2,7 +2,7 @@
 # sees the last pass would read past the end, so the checked loop runs
 # and stops there.
 # test-checked-only
-# test-panic: string index out of bounds: the index is 6, but the string has 6 bytes (indexes 0 to 5) (at guard_bytes.bx:10)
+# test-panic: byte index out of bounds: the index is 6, but there are 6 bytes (indexes 0 to 5) (at guard_bytes.bx:10)
 
 fn doubles(s: String, upto: Int) {
   var same = 0

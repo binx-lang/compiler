@@ -1,0 +1,62 @@
+# COBOL vs BinX: mainframe records
+
+The job COBOL is still used for every night: read a large file of fixed-size mainframe records and total them. The same job is written in GnuCOBOL, in BinX with the [`cobol` package](https://github.com/binx-lang/cobol), and in C as a floor, and run on the same machine and the same file.
+
+## The data
+
+`make_data.py` writes the file as an IBM mainframe would: 100-byte records with no line breaks, text in EBCDIC (code page 037), balances as packed decimals, counts as big-endian binary numbers. The copybook:
+
+```
+       01  CUSTOMER-RECORD.
+           05  CUST-ID        PIC X(10).                  EBCDIC, "CUST123456"
+           05  BALANCE        PIC S9(13)V99 COMP-3.       8 bytes, packed, in cents
+           05  TX-COUNT       PIC S9(9)   COMP.           4 bytes, big-endian
+           05  REC-TYPE       PIC X.                      "A" or "B" (EBCDIC C1, C2)
+           05  PAYLOAD        PIC X(77).                  space-padded text
+```
+
+The records come from a 10 MB pool of random records written again and again, rotated each time, so the right totals are known without reading the file back. They're written next to it, in `<file>.expected.json`, for checking every program.
+
+```sh
+python3 make_data.py                   # 2 GiB, 21,495,685 records: cobol_benchmark.dat
+```
+
+## The programs
+
+Each one prints the number of records, the sum of the balances in cents, how many are negative, the sum of the transaction counts, and how many records are of type A and of type B.
+
+| Program | File | Build |
+|---|---|---|
+| GnuCOBOL 3.2 | `totals.cbl` | `cobc -x -O2 totals.cbl -o totals_cobol` |
+| BinX with the `cobol` package | `bench/totals.bx` in [binx-lang/cobol](https://github.com/binx-lang/cobol) | `binx build totals.bx -o totals_binx` (add `--unchecked` for the second BinX row) |
+| C | `totals.c` | `cc -O2 totals.c -o totals_c` |
+
+The BinX program reads the record layout from the copybook (`cobol.copybook`), finds its fields by name, reads the file 10,000 records at a time (`file.read_block`) and decodes each record with `cobol.packed` and `cobol.binary`. Bad packed data would stop it with a message, as it stops a mainframe, and integer overflow and bounds are checked as usual.
+
+## Results
+
+Apple M1, macOS, the file in the disk cache, best of 3 runs. All four print the same totals, equal to the expected ones.
+
+| Program | Time | CPU: user + system | Peak memory |
+|---|---|---|---|
+| GnuCOBOL 3.2 (`-O2`) | 11.41 s | 3.13 + 8.07 s | 2.6 MB |
+| **BinX + `cobol` package** | **0.52 s** | 0.38 + 0.14 s | 4.8 MB |
+| BinX `--unchecked` | 0.34 s | 0.20 + 0.14 s | 4.8 MB |
+| C, by hand | 0.26 s | 0.13 + 0.13 s | 2.3 MB |
+
+**BinX is 22 times faster than GnuCOBOL** on this job, with every safety check on, and a program that reads like the COBOL one: fields by name, from the copybook. GnuCOBOL spends most of its time in the operating system (8 of its 11 seconds), reading one record at a time; BinX and C read 1 MB at a time.
+
+**Against C**, BinX takes twice as long with its checks (each digit of each balance is checked for overflow), and 30% longer with `--unchecked`, mostly copying each 1 MB block out of the file's buffer.
+
+What this doesn't measure: IBM's own Enterprise COBOL on a mainframe is much faster than GnuCOBOL. This benchmark compares what runs on the same machine. BinX's point is to read the mainframe's files as they are, on any Linux or macOS server, with modern code.
+
+## Running it
+
+```sh
+python3 make_data.py --out /tmp/cobol_benchmark.dat
+cobc -x -O2 totals.cbl -o /tmp/totals_cobol
+cc -O2 totals.c -o /tmp/totals_c
+(cd path/to/binx-lang/cobol/bench && binx build totals.bx -o /tmp/totals_binx)
+for p in totals_cobol totals_binx totals_c; do /usr/bin/time -l /tmp/$p /tmp/cobol_benchmark.dat; done
+cat /tmp/cobol_benchmark.dat.expected.json
+```

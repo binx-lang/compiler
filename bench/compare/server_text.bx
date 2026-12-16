@@ -1,0 +1,16 @@
+# The benchmark server with the JSON written by hand: still the std http
+# module (real HTTP parsing, keep-alive, pipelining, size limits), but the
+# body is fixed text instead of being encoded from a value on each request.
+import http
+
+fn route(req: http.Request) -> http.Response {
+  match req.path {
+    "/" -> http.Response(200, "application/json", '{"message":"Hello from BinX!","version":1}', [])
+    "/health" -> http.Response(200, "application/json", '{"status":"ok"}', [])
+    _ -> http.Response(404, "application/json", '{"status":"not found"}', [])
+  }
+}
+
+fn main() {
+  http.serve(8092, route)
+}

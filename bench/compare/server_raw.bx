@@ -1,0 +1,60 @@
+# The C server's shortcuts, in BinX (see server.c): whole responses,
+# headers and JSON, written in advance as text, and only the path read
+# from the request. It is not a real HTTP server: it never reads the
+# headers, assumes each request arrives in one read, and has no limits or
+# timeouts. It measures how fast BinX can go with nothing else to do.
+import net
+
+# Whether the bytes of `data` from `at` are `want`.
+fn has_at(data: String, at: Int, want: String) -> Bool {
+  if at + want.len() > data.len() {
+    return false
+  }
+  for i in 0..want.len() {
+    if data.byte(at + i) != want.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+# The answer to one request: "GET /path HTTP/1.1", the path after the
+# first space. Each answer is a constant: nothing is built or allocated.
+fn answer(data: String) -> String {
+  let at = (data.find(" ") ?? -2) + 1
+  if has_at(data, at, "/ ") {
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 42\r\n\r\n\{\"message\":\"Hello from BinX!\",\"version\":1\}"
+  } else if has_at(data, at, "/health ") {
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n\{\"status\":\"ok\"\}"
+  } else {
+    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 22\r\n\r\n\{\"status\":\"not found\"\}"
+  }
+}
+
+fn serve(conn: net.Conn) {
+  while true {
+    match conn.read() {
+      some(data) -> {
+        if not conn.write(answer(data)) {
+          break
+        }
+      }
+      none -> break
+    }
+  }
+  conn.close()
+}
+
+fn main() {
+  match net.listen(8093) {
+    none -> print("cannot listen on port 8093")
+    some(server) -> {
+      while true {
+        match server.accept() {
+          some(conn) -> spawn serve(conn)
+          none -> continue
+        }
+      }
+    }
+  }
+}

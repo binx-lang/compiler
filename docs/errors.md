@@ -41,7 +41,7 @@ error: `Int` is a built-in type
   |
 1 | type Int {
   |      ^^^
-  = help: built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json, Error) keep their names: pick another name for your type
+  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type
 ```
 
 ### type `User` is defined twice
@@ -534,6 +534,27 @@ error: `f` must return Int, but its body can finish without a value
 2 |   if n > 0 {
   |   ^^^^^^^^^^
   = help: the last expression of a function is its result; every `if` used as a result needs an `else`
+```
+
+### `Bytes` is a built-in type
+
+```binx
+type Bytes {
+  n: Int
+}
+
+fn main() {
+  print("hi")
+}
+```
+
+```text
+error: `Bytes` is a built-in type
+ --> app.bx:1:6
+  |
+1 | type Bytes {
+  |      ^^^^^
+  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type
 ```
 
 ## enums
@@ -1560,7 +1581,7 @@ error: String has no method `shout`
   |
 2 |   print("abc".shout())
   |               ^^^^^
-  = help: String methods: len, starts_with, ends_with, contains, find, byte, slice, split, trim, lower, upper, replace, to_int, to_float, to_decimal
+  = help: String methods: len, starts_with, ends_with, contains, find, byte, slice, split, trim, lower, upper, replace, to_int, to_float, to_decimal, to_bytes
 ```
 
 ### Int has no method `shout`
@@ -2633,6 +2654,114 @@ error: the default after `?:` must be String, but this is Int
   |
 3 |   print(name ?: 3)
   |                 ^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### cannot put Bytes into a string
+
+```binx
+fn main() {
+  let b = "hi".to_bytes()
+  print("data: {b}")
+}
+```
+
+```text
+error: cannot put Bytes into a string
+ --> app.bx:3:17
+  |
+3 |   print("data: {b}")
+  |                 ^
+  = help: Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? "?"}`
+```
+
+### `+` cannot be used with Bytes and String
+
+```binx
+fn main() {
+  let b = "hi".to_bytes()
+  print((b + "!").len())
+}
+```
+
+```text
+error: `+` cannot be used with Bytes and String
+ --> app.bx:3:10
+  |
+3 |   print((b + "!").len())
+  |          ^^^^^^^
+  = help: Bytes join only with Bytes: turn text into Bytes with `s.to_bytes()`, or Bytes into text with `b.to_string()`
+```
+
+### `Bytes` has no function `new`
+
+```binx
+fn main() {
+  let b = Bytes.new(4)
+  print(b.len())
+}
+```
+
+```text
+error: `Bytes` has no function `new`
+ --> app.bx:2:17
+  |
+2 |   let b = Bytes.new(4)
+  |                 ^^^
+  = help: `Bytes.from_list([0x48, 0x69])` makes Bytes from a list of numbers; text becomes Bytes with `"Hi".to_bytes()`
+```
+
+### `Bytes.from_list` takes 1 argument, but 2 were given
+
+```binx
+fn main() {
+  let b = Bytes.from_list([1], [2]) ?? "".to_bytes()
+  print(b.len())
+}
+```
+
+```text
+error: `Bytes.from_list` takes 1 argument, but 2 were given
+ --> app.bx:2:11
+  |
+2 |   let b = Bytes.from_list([1], [2]) ?? "".to_bytes()
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: give a list of numbers, each from 0 to 255: `Bytes.from_list([72, 105])`
+```
+
+### Bytes has no method `upper`
+
+```binx
+fn main() {
+  let b = "hi".to_bytes()
+  print(b.upper())
+}
+```
+
+```text
+error: Bytes has no method `upper`
+ --> app.bx:3:11
+  |
+3 |   print(b.upper())
+  |           ^^^^^
+  = help: Bytes methods: len, byte, slice, find, to_string, hex
+```
+
+### the value of `s` must be String, but this is Bytes
+
+```binx
+fn main() {
+  let s: String = "hi".to_bytes()
+  print(s)
+}
+```
+
+```text
+error: the value of `s` must be String, but this is Bytes
+ --> app.bx:2:19
+  |
+2 |   let s: String = "hi".to_bytes()
+  |                   ^^^^^^^^^^^^^^^
   = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
 ```
 
@@ -4092,7 +4221,7 @@ error: `Error` is a built-in type
   |
 1 | type Error {
   |      ^^^^^
-  = help: built-in types (Int, Float, Decimal, Bool, String, List, Map, Channel, Json, Error) keep their names: pick another name for your type
+  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type
 ```
 
 ### the arms of this `match` have different types: Int! and String!

@@ -26,7 +26,7 @@ pub enum CapKind {
     List,
     /// A list the loop writes items of: made unshared before the call.
     ListMut,
-    /// A String the loop reads (`s.len()`, `s.byte(i)`).
+    /// A String or Bytes the loop reads (`s.len()`, `s.byte(i)`).
     Str,
 }
 
@@ -223,6 +223,8 @@ fn try_loop(s: &Stmt, f: &Func, chk: &Checked, n: usize) -> Option<(Func, Vec<Ca
                 )
             }
             Type::Str if !assigned => (CapKind::Str, TypeExpr::Named("String".into(), s.span)),
+            // Bytes are a String inside: passed the same way.
+            Type::Bytes if !assigned => (CapKind::Str, TypeExpr::Named("Bytes".into(), s.span)),
             _ => return None,
         };
         caps.push(Cap {
@@ -343,6 +345,17 @@ impl Free {
             self.used(n, &chk.types[e.id]);
             return;
         }
+        // `module.f(args)`: the module's name isn't a variable.
+        if let (
+            ExprKind::Method { args, .. },
+            Some(crate::check::Callee::Func { ufcs: false, .. }),
+        ) = (&e.kind, &chk.callees[e.id])
+        {
+            for a in args {
+                self.expr(&a.value, chk);
+            }
+            return;
+        }
         let me = std::cell::RefCell::new(self);
         crate::codegen::each_child(e, &mut |x| me.borrow_mut().expr(x, chk), &mut |b| {
             me.borrow_mut().block(b, chk)
@@ -406,6 +419,24 @@ mod tests {
     fn loops_that_stay() {
         let src = "fn ret(xs: List[Int]) -> Int {\n  for x in xs {\n    if x > 2 {\n      return x\n    }\n  }\n  print(\"none\")\n  0\n}\n\nfn grow(n: Int) {\n  var xs = [0]\n  for i in 0..n {\n    xs.push(i)\n  }\n  print(xs.len())\n}\n\nfn talk(n: Int) {\n  for i in 0..n {\n    print(i)\n  }\n}\n\nfn whole(n: Int) -> Int {\n  var t = 0\n  for i in 0..n {\n    t += i\n  }\n  t\n}\n\nfn main() {\n  print(ret([1, 5]))\n  grow(3)\n  talk(2)\n  print(whole(4))\n}\n";
         assert!(outlined(src).is_empty(), "{:?}", outlined(src));
+    }
+
+    /// Bytes are read like a String, and may be handed to another compute
+    /// function; a module's name (`math.sin`) isn't a variable.
+    #[test]
+    fn bytes_and_module_calls() {
+        let src = "import math\n\nfn word(b: Bytes, at: Int) -> Int {\n  (b.byte(at) << 8) | b.byte(at + 1)\n}\n\nfn f(b: Bytes) {\n  var t = 0\n  var r = 0.0\n  var at = 0\n  while at + 2 <= b.len() {\n    t += word(b, at)\n    r += math.sin(t.to_float())\n    at += 2\n  }\n  print(\"{t} {r}\")\n}\n\nfn main() {\n  f(\"abcd\".to_bytes())\n}\n";
+        let o = outlined(src);
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert_eq!(
+            kinds(&o[0].1),
+            vec![
+                ("at", CapKind::Scalar, true),
+                ("b", CapKind::Str, false),
+                ("t", CapKind::Scalar, true),
+                ("r", CapKind::Scalar, true),
+            ]
+        );
     }
 
     /// A loop that can't go may hold one that can; a loop inside an `if`

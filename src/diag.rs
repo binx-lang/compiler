@@ -213,8 +213,8 @@ impl SourceMap {
             Some("an Int has 64 bits, so the number after `<<` or `>>` must be 0 to 63: check it first, like `if n >= 0 and n < 64 { ... }`")
         } else if msg.starts_with("division by zero") {
             Some("the number after `/` or `%` is 0 here: check it first, like `if count != 0 { ... }`")
-        } else if msg.starts_with("string index out of bounds") {
-            Some("a string's bytes go from 0 to `len() - 1`: check `i < s.len()` first")
+        } else if msg.starts_with("byte index out of bounds") {
+            Some("the bytes of a String or Bytes go from 0 to `len() - 1`: check `i < s.len()` first")
         } else if msg.contains("index out of bounds") {
             Some("a list's indexes go from 0 to `len() - 1`: check `i < xs.len()` first, or loop with `for x in xs`")
         } else if msg.starts_with("Decimal overflow") {

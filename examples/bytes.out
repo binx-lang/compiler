@@ -1,0 +1,18 @@
+5 bytes: 486920c3a9
+first byte: 72, last byte: 169
+Hi é
+record: 6 bytes, c3e4e2e3012c
+out of range: none
+empty: 0 bytes, 
+EBCDIC is not UTF-8 text
+number: 300
+id: 4 bytes, c3e4e2e3
+whole: 6 bytes, c3e4e2e3012c
+nothing: 0 bytes, 
+joined: c3e4e2e3c3e4e2e3
+same: true, different: true
+the number starts at byte 4
+-1
+0
+c3e4e2e3
+6

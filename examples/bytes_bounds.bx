@@ -1,0 +1,19 @@
+# Reading past the end of Bytes stops the program with the index and the
+# size, as it does for a String.
+# test-panic: byte index out of bounds: the index is 4, but there are 4 bytes (indexes 0 to 3) (at bytes_bounds.bx:9)
+
+fn checksum(b: Bytes, count: Int) -> Int {
+  var sum = 0
+  var i = 0
+  while i < count {
+    sum += b.byte(i)
+    i++
+  }
+  sum
+}
+
+fn main() {
+  let b = Bytes.from_list([1, 2, 3, 4]) ?? "".to_bytes()
+  print(checksum(b, 4))
+  print(checksum(b, 5))
+}

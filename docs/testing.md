@@ -62,6 +62,19 @@ money_test.bx
 
 `assert`, `assert_eq` and `panic` aren't only for tests. They work in any BinX program, and a failure stops only the process it happens in, like any other panic. An `assert` with a plain message inside a fast number-crunching function costs one comparison: the function keeps its full speed.
 
+### Testing that code stops: `# test-panic:`
+
+Code that must refuse bad input with a panic (a packed decimal with a digit that isn't 0-9, a negative size) needs tests too. Put `# test-panic:` and part of the expected message on the line just above the test:
+
+```
+# test-panic: bad packed decimal: a digit isn't 0-9
+fn test_packed_stops_on_a_bad_digit() {
+  print(cobol.packed(bytes([0x1A, 0x3C]), 0, 2))
+}
+```
+
+The test passes only if it stops with a panic whose message contains that text. If it finishes normally, or stops with another message, it fails and says so. The lines it ran count for `--coverage`, including the `panic` itself, so a package can reach 100%.
+
 ## Running tests
 
 ```sh

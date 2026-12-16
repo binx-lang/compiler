@@ -530,15 +530,15 @@ void *bx_str_find(const BxStr *s, const BxStr *p) {
 
 // Bytes [start, end). Panics if out of range or if it would cut a UTF-8
 // character in half (a String is always valid UTF-8).
-// A bad `s.byte(i)` (the same text as the interpreter, src/interp.rs).
+// A bad `s.byte(i)` on a String or Bytes (the same text as the interpreter, src/interp.rs).
 static int byte_message(char *buf, size_t cap, int64_t i, int64_t len) {
     if (len == 0)
-        return snprintf(buf, cap, "string index out of bounds: the index is %lld, but the string is empty", (long long)i);
+        return snprintf(buf, cap, "byte index out of bounds: the index is %lld, but there are no bytes", (long long)i);
     if (len == 1)
-        return snprintf(buf, cap, "string index out of bounds: the index is %lld, but the string has 1 byte (index 0)",
+        return snprintf(buf, cap, "byte index out of bounds: the index is %lld, but there is 1 byte (index 0)",
                         (long long)i);
     return snprintf(buf, cap,
-                    "string index out of bounds: the index is %lld, but the string has %lld bytes (indexes 0 to %lld)",
+                    "byte index out of bounds: the index is %lld, but there are %lld bytes (indexes 0 to %lld)",
                     (long long)i, (long long)len, (long long)len - 1);
 }
 
@@ -901,6 +901,59 @@ BxStr *bx_str_from_bytes(const BxList *xs) {
         return NULL;
     }
     return s;
+}
+
+// ---------------------------------------------------------------- Bytes
+// Bytes are the same object as a String (BxStr); only the checker keeps
+// them apart, so these never require valid UTF-8.
+
+// s.to_bytes(): the same bytes. Neither ever changes, so it is shared.
+BxStr *bx_str_to_bytes(const BxStr *s) { return bx_retain((void *)s); }
+
+// Bytes.from_list(list): NULL (none) if an item isn't 0 to 255.
+BxStr *bx_bytes_from_list(const BxList *xs) {
+    int64_t n = xs->len;
+    const int64_t *v = (const int64_t *)xs->items;
+    BxStr *s = bx_str_alloc(n);
+    for (int64_t i = 0; i < n; i++) {
+        if ((uint64_t)v[i] > 255) {
+            bx_release(s);
+            return NULL;
+        }
+        s->data[i] = (char)v[i];
+    }
+    return s;
+}
+
+// b.slice(start, end): bytes [start, end), any position.
+BxStr *bx_bytes_slice(const BxStr *s, int64_t start, int64_t end) {
+    if (start < 0 || end < start || end > s->len) {
+        char buf[160];
+        int n = snprintf(buf, sizeof buf, "bytes slice out of range: %lld to %lld, but there are %lld bytes",
+                         (long long)start, (long long)end, (long long)s->len);
+        (void)n;
+        bx_panic_msg(buf);
+    }
+    if (start == 0 && end == s->len) return bx_retain((void *)s);
+    return bx_str_from(s->data + start, end - start);
+}
+
+// b.to_string(): NULL (none) unless the bytes are valid UTF-8 text.
+BxStr *bx_bytes_to_string(const BxStr *s) {
+    if (!bx_utf8_valid((const unsigned char *)s->data, s->len)) return NULL;
+    return bx_retain((void *)s);
+}
+
+// b.hex(): two lowercase hex digits per byte.
+BxStr *bx_bytes_hex(const BxStr *s) {
+    static const char digits[] = "0123456789abcdef";
+    BxStr *r = bx_str_alloc(s->len * 2);
+    for (int64_t i = 0; i < s->len; i++) {
+        unsigned char c = (unsigned char)s->data[i];
+        r->data[2 * i] = digits[c >> 4];
+        r->data[2 * i + 1] = digits[c & 15];
+    }
+    return r;
 }
 
 void bx_compute_panic_byte_bounds(const char *where, int64_t idx, int64_t len) {

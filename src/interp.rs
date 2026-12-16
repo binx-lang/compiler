@@ -22,7 +22,8 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::check::{
-    self, Callee, Checked, Type, DEC_METHODS, FLOAT_METHODS, INT_METHODS, STR_METHODS,
+    self, Callee, Checked, Type, BYTES_METHODS, DEC_METHODS, FLOAT_METHODS, INT_METHODS,
+    STR_METHODS,
 };
 use crate::decimal::{Dec, DivError};
 use crate::diag::SourceMap;
@@ -36,6 +37,7 @@ pub enum V {
     Dec(Dec),
     Bool(bool),
     Str(Rc<str>),
+    Bytes(Rc<[u8]>),
     List(Rc<Vec<V>>),
     Map(Rc<MapV>),
     Struct(Rc<Vec<V>>),
@@ -114,6 +116,7 @@ enum Op {
     Filled,
     /// `String.from_bytes(list)`.
     FromBytes,
+    BytesFromList,
     /// `xs.join(sep)`.
     Join,
     Push(V),
@@ -152,6 +155,8 @@ enum Op {
     Len,
     /// A String method, and where its first argument starts (for `byte`'s error).
     StrM(u8, u32),
+    /// A `BYTES_METHODS` method; the position is the first argument's.
+    BytesM(u8, u32),
     IntM(u8),
     FloatM(u8),
     DecM(u8),
@@ -743,6 +748,7 @@ impl<'a> Comp<'a> {
                         });
                     }
                     Callee::StrMethod(i)
+                    | Callee::BytesMethod(i)
                     | Callee::IntMethod(i)
                     | Callee::FloatMethod(i)
                     | Callee::DecMethod(i) => {
@@ -754,6 +760,10 @@ impl<'a> Comp<'a> {
                             Some(Callee::IntMethod(_)) => Op::IntM(i as u8),
                             Some(Callee::FloatMethod(_)) => Op::FloatM(i as u8),
                             Some(Callee::DecMethod(_)) => Op::DecM(i as u8),
+                            Some(Callee::BytesMethod(_)) => Op::BytesM(
+                                i as u8,
+                                args.first().map_or(e.span.start, |a| a.value.span.start) as u32,
+                            ),
                             _ => Op::StrM(
                                 i as u8,
                                 args.first().map_or(e.span.start, |a| a.value.span.start) as u32,
@@ -781,6 +791,10 @@ impl<'a> Comp<'a> {
                     Callee::StrFromBytes => {
                         self.expr(&args[0].value);
                         self.emit(Op::FromBytes);
+                    }
+                    Callee::BytesFromList => {
+                        self.expr(&args[0].value);
+                        self.emit(Op::BytesFromList);
                     }
                     Callee::ListFilled => {
                         self.expr(&args[0].value);
@@ -1423,6 +1437,7 @@ impl Vm {
             Op::JNotEmpty(t) => {
                 let empty = match st.last().unwrap() {
                     V::Str(s) => s.is_empty(),
+                    V::Bytes(b) => b.is_empty(),
                     V::List(l) => l.is_empty(),
                     V::Map(m) => m.pairs.is_empty(),
                     _ => unreachable!("checked: text, a List or a Map"),
@@ -1530,6 +1545,22 @@ impl Vm {
                 }
                 st.push(V::Str(out.as_str().into()));
             }
+            Op::BytesFromList => {
+                let V::List(l) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                let bytes: Option<Vec<u8>> = l
+                    .iter()
+                    .map(|v| match v {
+                        V::Int(b) => u8::try_from(*b).ok(),
+                        _ => None,
+                    })
+                    .collect();
+                st.push(match bytes {
+                    Some(b) => V::Bytes(b.into()),
+                    None => V::None,
+                });
+            }
             Op::FromBytes => {
                 let V::List(l) = st.pop().unwrap() else {
                     unreachable!()
@@ -1561,6 +1592,7 @@ impl Vm {
             Op::Len => {
                 let n = match st.pop().unwrap() {
                     V::Str(s) => s.len(),
+                    V::Bytes(b) => b.len(),
                     V::List(l) => l.len(),
                     V::Map(m) => m.pairs.len(),
                     _ => unreachable!(),
@@ -1577,6 +1609,22 @@ impl Vm {
                 match str_method(name, &s, &args) {
                     Ok(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
                     // As the native code: a bad `s.byte(i)` points at `i`.
+                    Err(m) if name == "byte" => {
+                        let w = self.at(pos, &m);
+                        return Err(format!("{m}{w}"));
+                    }
+                    Err(m) => return Err(format!("{m}{}", self.in_fn(pid))),
+                }
+            }
+            Op::BytesM(i, pos) => {
+                let np = BYTES_METHODS[i as usize].params.len();
+                let args = st.split_off(st.len() - np);
+                let V::Bytes(b) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                let name = BYTES_METHODS[i as usize].name;
+                match bytes_method(name, &b, &args) {
+                    Ok(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
                     Err(m) if name == "byte" => {
                         let w = self.at(pos, &m);
                         return Err(format!("{m}{w}"));
@@ -1957,6 +2005,17 @@ fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
             Ge => V::Bool(a >= b),
             _ => unreachable!(),
         },
+        (V::Bytes(a), V::Bytes(b)) => match op {
+            Add => {
+                let mut v = Vec::with_capacity(a.len() + b.len());
+                v.extend_from_slice(&a);
+                v.extend_from_slice(&b);
+                V::Bytes(v.into())
+            }
+            Eq => V::Bool(a == b),
+            Ne => V::Bool(a != b),
+            _ => unreachable!(),
+        },
         (V::Bool(a), V::Bool(b)) => match op {
             Eq => V::Bool(a == b),
             Ne => V::Bool(a != b),
@@ -2082,10 +2141,10 @@ fn is_space(c: u8) -> bool {
 /// The message for a bad `s.byte(i)` (the same text as the runtime's).
 fn byte_message(i: i64, len: usize) -> String {
     match len {
-        0 => format!("string index out of bounds: the index is {i}, but the string is empty"),
-        1 => format!("string index out of bounds: the index is {i}, but the string has 1 byte (index 0)"),
+        0 => format!("byte index out of bounds: the index is {i}, but there are no bytes"),
+        1 => format!("byte index out of bounds: the index is {i}, but there is 1 byte (index 0)"),
         n => format!(
-            "string index out of bounds: the index is {i}, but the string has {n} bytes (indexes 0 to {})",
+            "byte index out of bounds: the index is {i}, but there are {n} bytes (indexes 0 to {})",
             n - 1
         ),
     }
@@ -2148,6 +2207,7 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             }
             V::Str(s[i..j].into())
         }
+        "to_bytes" => V::Bytes(s.as_bytes().into()),
         "lower" => V::Str(s.to_ascii_lowercase().into()),
         "upper" => V::Str(s.to_ascii_uppercase().into()),
         "replace" => {
@@ -2258,6 +2318,7 @@ fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mu
         (Type::Float, V::Float(x)) => out.push_str(&fmt_float(*x)),
         (Type::Decimal, V::Dec(d)) => out.push_str(&d.to_string()),
         (Type::Str, V::Str(s)) => dump_quote(s, out),
+        (Type::Bytes, V::Bytes(b)) => dump_bytes(b, out),
         (Type::Enum(eid), V::Struct(vals)) => {
             // A case value holds its position in the enum first.
             let V::Int(tag) = vals[0] else { unreachable!() };
@@ -2285,6 +2346,75 @@ fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mu
         }
         _ => out.push_str("<value>"),
     }
+}
+
+/// `<3 bytes: 48 69 21>`; after 32 bytes, how many more there are.
+/// As runtime/dump.c.
+fn dump_bytes(b: &[u8], out: &mut String) {
+    use std::fmt::Write;
+    let _ = write!(
+        out,
+        "<{} byte{}",
+        b.len(),
+        if b.len() == 1 { "" } else { "s" }
+    );
+    for (i, x) in b.iter().take(32).enumerate() {
+        out.push_str(if i == 0 { ": " } else { " " });
+        let _ = write!(out, "{x:02x}");
+    }
+    if b.len() > 32 {
+        let _ = write!(out, " … {} more", b.len() - 32);
+    }
+    out.push('>');
+}
+
+/// The methods of `Bytes`: `BYTES_METHODS`.
+fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
+    let int = |i: usize| match &a[i] {
+        V::Int(x) => *x,
+        _ => unreachable!(),
+    };
+    Ok(match name {
+        "byte" => {
+            let i = int(0);
+            if i < 0 || i as usize >= b.len() {
+                return Err(byte_message(i, b.len()));
+            }
+            V::Int(b[i as usize] as i64)
+        }
+        "slice" => {
+            let (x, y) = (int(0), int(1));
+            if x < 0 || y < x || y as usize > b.len() {
+                return Err(format!(
+                    "bytes slice out of range: {x} to {y}, but there are {} bytes",
+                    b.len()
+                ));
+            }
+            V::Bytes(b[x as usize..y as usize].into())
+        }
+        "find" => {
+            let V::Bytes(n) = &a[0] else { unreachable!() };
+            let at = if n.is_empty() {
+                Some(0)
+            } else {
+                b.windows(n.len()).position(|w| w == &n[..])
+            };
+            at.map_or(V::None, |i| V::Int(i as i64))
+        }
+        "to_string" => match std::str::from_utf8(b) {
+            Ok(t) => V::Str(t.into()),
+            Err(_) => V::None,
+        },
+        "hex" => {
+            use std::fmt::Write;
+            let mut t = String::with_capacity(b.len() * 2);
+            for x in b {
+                let _ = write!(t, "{x:02x}");
+            }
+            V::Str(t.into())
+        }
+        _ => unreachable!("checked: a Bytes method"),
+    })
 }
 
 fn dump_quote(s: &str, out: &mut String) {

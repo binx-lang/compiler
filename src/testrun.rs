@@ -23,6 +23,9 @@ struct Case {
     file: usize,
     index: usize,
     name: String,
+    /// `# test-panic: text` above the test: it passes only if it stops
+    /// with a panic whose message contains `text`.
+    panics: Option<String>,
 }
 
 enum Outcome {
@@ -174,7 +177,7 @@ pub fn test_cmd(args: &[String]) {
                 fast_exes.push(dir.join(format!("fast{fi}")));
             }
         }
-        for (index, name) in names.into_iter().enumerate() {
+        for (index, (name, panics)) in names.into_iter().enumerate() {
             let shown = shown(file);
             if filter
                 .as_ref()
@@ -186,6 +189,7 @@ pub fn test_cmd(args: &[String]) {
                 file: fi,
                 index,
                 name,
+                panics,
             });
         }
         exes.push(exe);
@@ -257,8 +261,12 @@ pub fn test_cmd(args: &[String]) {
     let mut last_file = usize::MAX;
     let flags = flag_names(&opts);
     for (i, (c, r)) in cases.iter().zip(&results).enumerate() {
-        let r = r.lock().unwrap().take().expect("every test ran");
-        let f = fast_results[i].lock().unwrap().take();
+        let r = expect_panic(r.lock().unwrap().take().expect("every test ran"), &c.panics);
+        let f = fast_results[i]
+            .lock()
+            .unwrap()
+            .take()
+            .map(|f| expect_panic(f, &c.panics));
         // Under a speed flag: the default build's result, unless the two differ.
         let r = match (r, f) {
             (r, None) => r,
@@ -476,7 +484,32 @@ fn find_tests(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The test functions of `file`, in source order. Exits with a diagnostic if
 /// one takes arguments or returns something, or if the file has its own main.
-fn test_names(file: &Path) -> Vec<String> {
+/// For a test marked `# test-panic: text`: a panic with `text` is a pass,
+/// finishing (or another failure) is a failure that says what was expected.
+fn expect_panic(r: Ran, want: &Option<String>) -> Ran {
+    let Some(m) = want else { return r };
+    let outcome = match r.outcome {
+        Outcome::Fail(out) if out.contains("panic: ") && out.contains(m.as_str()) => {
+            Outcome::Pass(Vec::new())
+        }
+        Outcome::Fail(out) => Outcome::Fail(format!(
+            "{}\nThe test is marked `# test-panic: {m}`, but it stopped with another message.",
+            out.trim_end()
+        )),
+        Outcome::Pass(_) => Outcome::Fail(format!(
+            "the test is marked `# test-panic: {m}`, but it finished without a panic"
+        )),
+        Outcome::Timeout => Outcome::Timeout,
+    };
+    Ran {
+        outcome,
+        time: r.time,
+    }
+}
+
+/// The tests of a file, with the panic each one expects (`# test-panic:
+/// text` on the line above the `fn`), if any.
+fn test_names(file: &Path) -> Vec<(String, Option<String>)> {
     let src = fs::read_to_string(file)
         .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
     let mut sm = diag::SourceMap::default();
@@ -508,20 +541,32 @@ fn test_names(file: &Path) -> Vec<String> {
                 )),
             );
         }
-        names.push(f.name.clone());
+        // The comment line just above the `fn` line.
+        let start = f.name_span.start - base;
+        let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+        let above = src[..line_start.saturating_sub(1)]
+            .rsplit('\n')
+            .next()
+            .unwrap_or("");
+        let panics = above
+            .trim()
+            .strip_prefix("# test-panic:")
+            .map(|m| m.trim().to_string())
+            .filter(|_| line_start > 0);
+        names.push((f.name.clone(), panics));
     }
     names
 }
 
 /// The file's source with a `fn main()` at its end (so line numbers in
 /// messages stay the same) that runs the test chosen by BINX_TEST.
-fn with_main(src: &str, names: &[String]) -> String {
+fn with_main(src: &str, names: &[(String, Option<String>)]) -> String {
     let mut s = src.to_string();
     if !s.ends_with('\n') {
         s.push('\n');
     }
     s.push_str("\nimport testing\n\nfn main() {\n  match testing.selected() {\n");
-    for (i, n) in names.iter().enumerate() {
+    for (i, (n, _)) in names.iter().enumerate() {
         s.push_str(&format!("    {i} -> {n}()\n"));
     }
     s.push_str("    _ -> testing.no_test()\n  }\n}\n");

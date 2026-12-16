@@ -1,0 +1,84 @@
+# Files of Bytes: fixed-size records written and read back without ever
+# being treated as text.
+
+import fs
+import env
+
+fn work_dir() -> String {
+  let base = env.get("TMPDIR") ?? "/tmp"
+  "{base}/binx-bytes-example"
+}
+
+# Three 4-byte records: a type byte, then a 3-byte big-endian amount.
+fn record(kind: Int, amount: Int) -> Bytes {
+  Bytes.from_list([kind, (amount >> 16) & 255, (amount >> 8) & 255, amount & 255]) ?? "".to_bytes()
+}
+
+fn write_records(path: String) -> ! {
+  let f = fs.create(path)?
+  f.write_block(record(0xC1, 1500))?
+  f.write_block(record(0xC2, 70000))?
+  f.write_block(record(0xC1, 25))?
+  f.close()?
+}
+
+# Reads 4 bytes at a time: exactly one record per block.
+fn total(path: String) -> Int! {
+  let f = fs.open(path)?
+  var sum = 0
+  while true {
+    match f.read_block(4)? {
+      some(r) -> sum += (r.byte(1) << 16) | (r.byte(2) << 8) | r.byte(3)
+      none -> break
+    }
+  }
+  f.close()?
+  sum
+}
+
+fn run() -> ! {
+  let dir = work_dir()
+  if fs.exists(dir) {
+    fs.remove_all(dir)?
+  }
+  fs.make_dir(dir)?
+  let path = "{dir}/records.bin"
+  write_records(path)?
+  print("total: {total(path)?}")
+
+  let all = fs.read_bytes(path)?
+  print("{all.len()} bytes: {all.hex()}")
+
+  # Blocks bigger than what's left give the rest, then none.
+  let f = fs.open(path)?
+  print((f.read_block(10)? ?? "".to_bytes()).len())
+  print((f.read_block(10)? ?? "".to_bytes()).len())
+  match f.read_block(10)? {
+    some(_) -> print("more")
+    none -> print("the end")
+  }
+  match f.read_block(0) {
+    ok(_) -> print("no error")
+    err(e) -> print(e.message)
+  }
+  f.close()?
+
+  fs.write_bytes("{dir}/copy.bin", all.slice(4, 8))?
+  print(fs.read_bytes("{dir}/copy.bin")?.hex())
+  match fs.read_bytes("{dir}/missing.bin") {
+    ok(_) -> print("no error")
+    err(e) -> print(e.message.replace(dir, "<dir>"))
+  }
+  match fs.write_bytes("{dir}/no/such/folder.bin", all) {
+    ok -> print("no error")
+    err(e) -> print(e.message.replace(dir, "<dir>"))
+  }
+  fs.remove_all(dir)?
+}
+
+fn main() {
+  match run() {
+    ok -> print("done")
+    err(e) -> print("error: {e.message}")
+  }
+}

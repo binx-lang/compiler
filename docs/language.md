@@ -86,6 +86,7 @@ Blocks are written in curly braces, as in PHP, C, Rust and Go: `fn main() {` ...
 | `Decimal` | Exact base-10 numbers: `19.99`, `0.05` | For money. Up to 38 digits. See [Decimal](#decimal). |
 | `Bool` | `true`, `false` | |
 | `String` | Immutable UTF-8 text: `"hello"`, `'hello'` | See [Strings](#strings). |
+| `Bytes` | Raw bytes, 0 to 255 each, not necessarily text | For binary files and mainframe records. See [Bytes](#bytes). |
 | `List[T]` | `[1, 2, 3]` | Items all have type `T`. |
 | `Map[K, V]` | `{"Ana": 31, "Rui": 25}` | Keys (`Int` or `String`) to values, in insertion order. See [Maps](#maps). |
 | `T?` | A `T`, or `none` | See [Optionals](#optionals-and-none). |
@@ -402,6 +403,7 @@ A string must start and end on the same line.
 | `s.trim()` | `String` without surrounding whitespace | |
 | `s.lower()` / `s.upper()` | `String` (ASCII letters) | |
 | `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
+| `s.to_bytes()` | `Bytes`: the same bytes, as [Bytes](#bytes) (no copy) | `"Hi".to_bytes().hex()` is `"4869"` |
 | `s.to_int()` | `Int?`: `none` if it isn't a whole number that fits | `"42".to_int() ?? 0` |
 
 `slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
@@ -438,6 +440,32 @@ for i in 0..dna.len() {
 ```
 
 Strings compare with `==` and `!=`. `<`, `>` and the other ordering comparisons work only on numbers.
+
+## Bytes
+
+`Bytes` holds raw data: any byte from 0 to 255, not necessarily text. Images, compressed data, network protocols and mainframe records (EBCDIC text, packed numbers) are Bytes. A `String` is always valid UTF-8 text, so BinX keeps the two apart: nothing turns one into the other without you asking.
+
+```
+let hi = "Hi".to_bytes()                                       # text to Bytes: no copy
+let raw = Bytes.from_list([0xC3, 0xE4, 0x01, 0x2C]) ?? hi      # none if an item isn't 0 to 255
+print(raw.hex())                                               # c3e4012c
+print(raw.byte(2) << 8 | raw.byte(3))                          # 300
+print(raw.to_string() ?? "not text")                           # not text
+```
+
+| Method | Gives | Example |
+|---|---|---|
+| `b.len()` | `Int`: the number of bytes | |
+| `b.byte(i)` | `Int` from 0 to 255; stops the program if `i` is outside | `raw.byte(0)` is 195 |
+| `b.slice(a, b)` | `Bytes` from `a` up to (not including) `b`; any position, no character to cut | `raw.slice(2, 4)` |
+| `b.find(x)` | `Int?`: where the Bytes `x` first appear, or `none` | |
+| `b.to_string()` | `String?`: the bytes as text, or `none` if they aren't valid UTF-8 | |
+| `b.hex()` | `String`: two hex digits per byte, for logs and debugging | `"4869"` |
+| `Bytes.from_list(list)` | `Bytes?` from a `List[Int]`; `none` if an item isn't 0 to 255 | |
+
+`+` joins two Bytes, `==` and `!=` compare them, and `?:` gives a default for empty Bytes. Bytes can't be put into a string with `{...}` (they may not be text): use `{b.hex()}`, or `{b.to_string() ?? "?"}`. `dump(b)` shows them as `<4 bytes: c3 e4 01 2c>`.
+
+**Speed.** Bytes are the same object as a String inside, so `b.byte(i)` compiles to a single load in a loop, and `s.to_bytes()` and slicing all of it copy nothing. A file of fixed-size records is read with `file.read_block(size)` (see [`fs`](stdlib.md#fs-files-and-folders)).
 
 ## Optionals and `none`
 
