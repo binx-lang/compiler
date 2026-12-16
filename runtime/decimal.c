@@ -300,12 +300,9 @@ static void *round_to(const BxDec *a, int64_t places, int mode) {
     return mk(with_sign(q, neg), places);
 }
 
-// Methods: a result that doesn't fit stops the program (like `+`).
-static void *rounded(const BxDec *a, int64_t p, int mode) {
-    void *r = round_to(a, p, mode);
-    if (!r) bx_panic_msg("Decimal overflow: the result needs more than 38 digits");
-    return r;
-}
+// Methods: NULL when the result doesn't fit; the compiled code stops the
+// program at the line that called it, as for `+`.
+static void *rounded(const BxDec *a, int64_t p, int mode) { return round_to(a, p, mode); }
 void *bx_dec_round(const BxDec *a, int64_t p) { return rounded(a, p, R_HALF_UP); }
 void *bx_dec_round_even(const BxDec *a, int64_t p) { return rounded(a, p, R_HALF_EVEN); }
 void *bx_dec_trunc(const BxDec *a, int64_t p) { return rounded(a, p, R_DOWN); }
@@ -438,3 +435,67 @@ void *bx_dec_neg_take(BxDec *a) {
     bx_release(a);
     return r;
 }
+
+// ---------------------------------------------------------------- for LLVM code
+//
+// LLVM-compiled loops (src/llvm.rs) keep a Decimal as its coefficient and
+// scale, in registers, and do the usual cases inline. These are the rest:
+// each takes the values themselves, runs the function above on them, and
+// writes the result to `out`. 1: done; 0: overflow (the caller stops the
+// program at its line); 2: division by zero.
+
+typedef struct {
+    i128 c;
+    int64_t s;
+} BxDecV;
+
+// A Decimal in heap form on the stack, so the functions above can read it.
+typedef struct {
+    BxDec d;
+} __attribute__((aligned(16))) BxDecTmp;
+
+static const BxDec *tmp(BxDecTmp *t, i128 c, int64_t s) {
+    t->d.h.rc = -1;
+    t->d.h.desc = &DEC_DESC;
+    t->d.scale = s;
+    t->d.lo = (uint64_t)(u128)c;
+    t->d.hi = (int64_t)((u128)c >> 64);
+    return &t->d;
+}
+
+static int64_t out_of(void *r, BxDecV *out) {
+    if (!r) return 0;
+    out->c = coef(r);
+    out->s = scale_of(r);
+    if (!is_inline(r)) bx_free(r);
+    return 1;
+}
+
+int64_t bx_dec_mul_v(i128 a, int64_t sa, i128 b, int64_t sb, BxDecV *out) {
+    BxDecTmp x, y;
+    return out_of(bx_dec_mul(tmp(&x, a, sa), tmp(&y, b, sb)), out);
+}
+
+int64_t bx_dec_div_v(i128 a, int64_t sa, i128 b, int64_t sb, BxDecV *out) {
+    BxDecTmp x, y;
+    void *r = bx_dec_div(tmp(&x, a, sa), tmp(&y, b, sb));
+    if (r == (void *)1) return 2;
+    return out_of(r, out);
+}
+
+int64_t bx_dec_cmp_v(i128 a, int64_t sa, i128 b, int64_t sb) {
+    BxDecTmp x, y;
+    return bx_dec_cmp(tmp(&x, a, sa), tmp(&y, b, sb));
+}
+
+// mode: 0 half up, 1 half even, 2 down (trunc), 3 floor, 4 ceil.
+int64_t bx_dec_round_v(i128 a, int64_t sa, int64_t places, int64_t mode, BxDecV *out) {
+    BxDecTmp x;
+    return out_of(round_to(tmp(&x, a, sa), places, (int)mode), out);
+}
+
+// The values to and from BinX's own form: an inline word or a heap object
+// (owned by the caller).
+void *bx_dec_pack(i128 c, int64_t s) { return mk(c, s); }
+i128 bx_dec_coef_of(const void *d) { return coef(d); }
+int64_t bx_dec_scale_of(const void *d) { return scale_of(d); }

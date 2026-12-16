@@ -1926,6 +1926,11 @@ impl<'a> Gen<'a> {
         for (i, c) in o.caps.iter().enumerate() {
             if c.written {
                 let slot = self.lookup(&c.name);
+                if c.kind == CapKind::Dec {
+                    // The loop made a new Decimal (owned): the old one goes.
+                    self.load_slot(slot);
+                    self.release_x0();
+                }
                 self.emit(format!("ldr x0, [sp, #{}]", 16 * (n - 1 - i)));
                 self.slot_op("str", "x0", slot);
             }
@@ -3208,10 +3213,17 @@ impl<'a> Gen<'a> {
                 | Callee::IntMethod(i)
                 | Callee::FloatMethod(i)
                 | Callee::DecMethod(i) => {
-                    let sym = builtin_table(self.ty(recv))[i].sym;
+                    let m = &builtin_table(self.ty(recv))[i];
                     let mut all: Vec<&Expr> = vec![recv];
                     all.extend(args.iter().map(|a| &a.value));
-                    self.call_fn(&format!("_{sym}"), true, &all, &[]);
+                    self.call_fn(&format!("_{}", m.sym), true, &all, &[]);
+                    if matches!(self.chk.callees[e.id], Some(Callee::DecMethod(_)))
+                        && matches!(m.ret, crate::check::BT::Dec)
+                    {
+                        // Rounding that needs more than 38 digits: NULL.
+                        let t = self.trap(Trap::DecOverflow, e.span.start);
+                        self.emit(format!("cbz x0, {t}"));
+                    }
                 }
                 Callee::Ctor(sid) => self.construct(sid, args),
                 Callee::Func { sym, ext, ufcs } => {

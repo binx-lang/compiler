@@ -81,6 +81,10 @@ enum K {
     List(Item),
     /// A String: borrowed and only read (`s.len()`, `s.byte(i)`).
     Str,
+    /// A Decimal: its coefficient and scale (`{ i128, i64 }`), nothing
+    /// allocated; BinX's own form (an inline word or a heap object) only
+    /// at the edges. Only in outlined loops (see `signature`).
+    Dec,
 }
 
 /// What a list holds. Float items are 8 bytes, like Int items.
@@ -97,6 +101,7 @@ impl K {
             Type::Int => Some(K::Int),
             Type::Bool => Some(K::Bool),
             Type::Float => Some(K::Float),
+            Type::Decimal => Some(K::Dec),
             Type::List(i) if **i == Type::Int => Some(K::List(Item::Int)),
             Type::List(i) if **i == Type::Bool => Some(K::List(Item::Bool)),
             Type::List(i) if **i == Type::Float => Some(K::List(Item::Float)),
@@ -110,12 +115,13 @@ impl K {
             TypeExpr::Named(n, _) if n == "Int" => Some(K::Int),
             TypeExpr::Named(n, _) if n == "Bool" => Some(K::Bool),
             TypeExpr::Named(n, _) if n == "Float" => Some(K::Float),
+            TypeExpr::Named(n, _) if n == "Decimal" => Some(K::Dec),
             TypeExpr::Named(n, _) if n == "String" || n == "Bytes" => Some(K::Str),
             TypeExpr::List(i, _) => match K::of_te(i)? {
                 K::Int => Some(K::List(Item::Int)),
                 K::Bool => Some(K::List(Item::Bool)),
                 K::Float => Some(K::List(Item::Float)),
-                K::List(_) | K::Str => None,
+                K::List(_) | K::Str | K::Dec => None,
             },
             _ => None,
         }
@@ -137,6 +143,7 @@ impl K {
             K::Int => "i64",
             K::Bool => "i1",
             K::Float => "double",
+            K::Dec => "{ i128, i64 }",
             K::List(_) | K::Str => "ptr",
         }
     }
@@ -251,7 +258,7 @@ impl Scan<'_> {
     }
 
     fn scalar(&self, e: &Expr) -> bool {
-        matches!(self.kind(e), Some(K::Int | K::Bool | K::Float))
+        matches!(self.kind(e), Some(K::Int | K::Bool | K::Float | K::Dec))
     }
 
     /// A list variable that can be read: `xs` in `xs[i]`, `xs.len()`.
@@ -327,7 +334,7 @@ impl Scan<'_> {
             } => {
                 let declared = ty.as_ref().and_then(K::of_te).or_else(|| self.kind(value));
                 let v = match declared {
-                    Some(K::Int | K::Bool | K::Float) => {
+                    Some(K::Int | K::Bool | K::Float | K::Dec) => {
                         if !(self.scalar(value) && self.expr(value)) {
                             return false;
                         }
@@ -419,12 +426,14 @@ impl Scan<'_> {
         }
         if !matches!(
             self.chk.types[e.id],
-            Type::Int | Type::Bool | Type::Float | Type::Unit | Type::Never
+            Type::Int | Type::Bool | Type::Float | Type::Decimal | Type::Unit | Type::Never
         ) {
             return false;
         }
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) => true,
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Decimal(_) => {
+                true
+            }
             ExprKind::Var(n) => self.var(n) == Some(Var::Scalar),
             ExprKind::Unary(_, x) => self.scalar(x) && self.expr(x),
             ExprKind::Binary(_, l, r) => {
@@ -453,6 +462,14 @@ impl Scan<'_> {
             ExprKind::Method { recv, args, .. } if is_byte(self.chk, e) => {
                 self.str_var(recv) && self.scalar(&args[0].value) && self.expr(&args[0].value)
             }
+            // Decimal arithmetic: `x.round(2)`, `n.to_decimal()`, ...
+            ExprKind::Method { recv, args, .. } if dec_op(self.chk, e).is_some() => {
+                self.scalar(recv)
+                    && self.expr(recv)
+                    && args
+                        .iter()
+                        .all(|a| self.kind(&a.value) == Some(K::Int) && self.expr(&a.value))
+            }
             // Number methods LLVM has as instructions: `n.to_float()`, `x.sqrt()`, ...
             ExprKind::Method { recv, args, .. } if float_op(self.chk, e).is_some() => {
                 self.scalar(recv)
@@ -474,6 +491,7 @@ impl Scan<'_> {
             }
             ExprKind::Match { scrut, arms } => {
                 self.scalar(scrut)
+                    && self.kind(scrut) != Some(K::Dec)
                     && self.expr(scrut)
                     && arms.iter().all(|a| {
                         matches!(
@@ -508,8 +526,11 @@ impl Scan<'_> {
         if list_result != self.list_fns.contains(sym) {
             return false;
         }
-        let arg_ok =
-            |s: &mut Self, a: &Expr| (s.scalar(a) && s.expr(a)) || s.list_var(a) || s.str_var(a);
+        // A Decimal isn't passed to another function: it would need BinX's
+        // own form, which may allocate.
+        let arg_ok = |s: &mut Self, a: &Expr| {
+            (s.scalar(a) && s.kind(a) != Some(K::Dec) && s.expr(a)) || s.list_var(a) || s.str_var(a)
+        };
         if let (Some(r), true) = (recv, *ufcs) {
             if !arg_ok(self, r) {
                 return false;
@@ -758,6 +779,11 @@ fn signature(f: &Func) -> Option<(Vec<K>, Option<K>)> {
         None => None,
         Some(t) => Some(K::of_te(t)?),
     };
+    // Decimals cross only an outlined loop's environment (src/codegen.rs
+    // releases what they replace); a function's result is never one.
+    if ret == Some(K::Dec) || (params.contains(&K::Dec) && !f.name.contains("$loop")) {
+        return None;
+    }
     Some((params, ret))
 }
 
@@ -1799,6 +1825,34 @@ fn index_key(e: &Expr, lets: &HashMap<String, Expr>, depth: usize) -> String {
 
 /// The LLVM operation for a number method call `e`, if it has one:
 /// (name, is an intrinsic `@llvm.NAME.f64`).
+/// A Decimal method compiled inline (`x.round(2)`, `n.to_decimal()`):
+/// its name, and for rounding the mode runtime/decimal.c uses (0 half up,
+/// 1 half even, 2 down, 3 floor, 4 ceil).
+fn dec_op(chk: &Checked, e: &Expr) -> Option<(&'static str, i64)> {
+    match chk.callees[e.id].as_ref()? {
+        Callee::DecMethod(i) => Some(match crate::check::DEC_METHODS[*i].name {
+            "round" => ("round", 0),
+            "round_even" => ("round", 1),
+            "trunc" => ("round", 2),
+            "floor" => ("round", 3),
+            "ceil" => ("round", 4),
+            "abs" => ("abs", 0),
+            "places" => ("places", 0),
+            _ => return None,
+        }),
+        Callee::IntMethod(i) if crate::check::INT_METHODS[*i].name == "to_decimal" => {
+            Some(("to_decimal", 0))
+        }
+        _ => None,
+    }
+}
+
+/// The message of a Decimal result that needs more than 38 digits.
+const DEC_OVERFLOW: &str = "Decimal overflow: the result needs more than 38 digits";
+/// 10^38 - 1, the largest Decimal coefficient, and twice it.
+const DEC_MAX: &str = "99999999999999999999999999999999999999";
+const DEC_MAX2: &str = "199999999999999999999999999999999999998";
+
 fn float_op(chk: &Checked, e: &Expr) -> Option<(&'static str, bool)> {
     let m = match chk.callees[e.id] {
         Some(Callee::IntMethod(i)) => crate::check::INT_METHODS[i].name,
@@ -2327,8 +2381,36 @@ pub fn generate(
     let mut out = String::new();
     out.push_str("; Generated by the BinX compiler: compute-only functions, for LLVM.\n\n");
     out.push_str(&globals.text);
+    // Decimal: 10^k, and the largest coefficient that can take k more
+    // decimal places and still have at most 38 digits (runtime/decimal.c).
+    let pow10: Vec<u128> = (0..39).map(|k| 10u128.pow(k)).collect();
+    let fits: Vec<String> = pow10
+        .iter()
+        .map(|p| format!("i128 {}", (pow10[38] - 1) / p))
+        .collect();
+    let _ = writeln!(
+        out,
+        "@bx_pow10 = internal unnamed_addr constant [39 x i128] [{}], align 16\n\
+         @bx_dec_fits = internal unnamed_addr constant [39 x i128] [{}], align 16\n",
+        pow10
+            .iter()
+            .map(|p| format!("i128 {p}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        fits.join(", ")
+    );
     out.push_str(
         "declare void @bx_compute_slow() #4\n\
+         declare i64 @bx_dec_pack(i128, i64) nounwind\n\
+         declare i128 @bx_dec_coef_of(i64) nounwind readonly\n\
+         declare i64 @bx_dec_scale_of(i64) nounwind readonly\n\
+         declare i64 @bx_dec_mul_v(i128, i64, i128, i64, ptr) nounwind\n\
+         declare i64 @bx_dec_div_v(i128, i64, i128, i64, ptr) nounwind\n\
+         declare i64 @bx_dec_cmp_v(i128, i64, i128, i64) nounwind readnone\n\
+         declare i64 @bx_dec_round_v(i128, i64, i64, i64, ptr) nounwind\n\
+         declare i128 @llvm.abs.i128(i128, i1)\n\
+         declare i64 @llvm.smax.i64(i64, i64)\n\
+         declare i64 @llvm.smin.i64(i64, i64)\n\
          declare void @bx_compute_panic(ptr, ptr) noreturn cold nounwind\n\
          declare void @bx_compute_panic_bounds(ptr, i64, i64) noreturn cold nounwind\n\
          declare void @bx_compute_panic_byte_bounds(ptr, i64, i64) noreturn cold nounwind\n\
@@ -2839,6 +2921,15 @@ impl Fg<'_> {
                 self.ins(format!("{t} = bitcast double {} to i64", v.0));
                 t
             }
+            K::Dec => {
+                // BinX's own form, owned (src/codegen.rs releases the old one).
+                let (c, sc) = self.dec_parts(v);
+                let t = self.tmp();
+                self.ins(format!(
+                    "{t} = call i64 @bx_dec_pack(i128 {c}, i64 {sc}) nounwind"
+                ));
+                t
+            }
             _ => v.0.clone(),
         }
     }
@@ -2854,6 +2945,16 @@ impl Fg<'_> {
                 let t = self.tmp();
                 self.ins(format!("{t} = bitcast i64 {x} to double"));
                 V(t, Some(k))
+            }
+            K::Dec => {
+                let (c, sc) = (self.tmp(), self.tmp());
+                self.ins(format!(
+                    "{c} = call i128 @bx_dec_coef_of(i64 {x}) nounwind readonly"
+                ));
+                self.ins(format!(
+                    "{sc} = call i64 @bx_dec_scale_of(i64 {x}) nounwind readonly"
+                ));
+                self.dec_make(&c, &sc)
             }
             _ => V(x.to_string(), Some(k)),
         }
@@ -3817,6 +3918,10 @@ impl Fg<'_> {
             ExprKind::Int(v) => V(v.to_string(), Some(K::Int)),
             // The exact bits, in LLVM's hexadecimal double notation.
             ExprKind::Float(bits) => V(format!("0x{bits:016X}"), Some(K::Float)),
+            ExprKind::Decimal(d) => {
+                let (c, sc) = (d.coef.to_string(), d.scale.to_string());
+                self.dec_make(&c, &sc)
+            }
             ExprKind::Bool(b) => V(b.to_string(), Some(K::Bool)),
             ExprKind::Var(n) => self.load_var(n),
             ExprKind::Unary(UnOp::Not, x) => {
@@ -3833,6 +3938,13 @@ impl Fg<'_> {
             }
             ExprKind::Unary(UnOp::Neg, x) => {
                 let v = self.expr(x);
+                if v.1 == Some(K::Dec) {
+                    // |c| < 10^38: its negation fits.
+                    let (c, sc) = self.dec_parts(&v);
+                    let t = self.tmp();
+                    self.ins(format!("{t} = sub nsw i128 0, {c}"));
+                    return self.dec_make(&t, &sc);
+                }
                 if v.1 == Some(K::Float) {
                     let t = self.tmp();
                     self.ins(format!("{t} = fneg double {}", v.0));
@@ -3966,6 +4078,12 @@ impl Fg<'_> {
                 let r = self.tmp();
                 self.ins(format!("{r} = zext i8 {x} to i64"));
                 V(r, Some(K::Int))
+            }
+            ExprKind::Method { recv, args, .. } if dec_op(self.chk, e).is_some() => {
+                let (name, mode) = dec_op(self.chk, e).unwrap();
+                let x = self.expr(recv);
+                let arg = args.first().map(|a| self.expr(&a.value));
+                self.dec_method(name, mode, &x, arg.as_ref(), e.span.start)
             }
             ExprKind::Method { recv, args, .. } if float_op(self.chk, e).is_some() => {
                 let (op, intrinsic) = float_op(self.chk, e).unwrap();
@@ -4114,6 +4232,340 @@ impl Fg<'_> {
         Some(V::none())
     }
 
+    // ------------------------------------------------------------ Decimal
+
+    fn dec_make(&mut self, c: &str, sc: &str) -> V {
+        let (a, b) = (self.tmp(), self.tmp());
+        self.ins(format!(
+            "{a} = insertvalue {{ i128, i64 }} undef, i128 {c}, 0"
+        ));
+        self.ins(format!(
+            "{b} = insertvalue {{ i128, i64 }} {a}, i64 {sc}, 1"
+        ));
+        V(b, Some(K::Dec))
+    }
+
+    fn dec_parts(&mut self, v: &V) -> (String, String) {
+        let (c, sc) = (self.tmp(), self.tmp());
+        self.ins(format!("{c} = extractvalue {{ i128, i64 }} {}, 0", v.0));
+        self.ins(format!("{sc} = extractvalue {{ i128, i64 }} {}, 1", v.0));
+        (c, sc)
+    }
+
+    /// `table[k]`: a 10^k or "fits" constant (see `generate`).
+    fn dec_table(&mut self, table: &str, k: &str) -> String {
+        let (p, x) = (self.tmp(), self.tmp());
+        self.ins(format!(
+            "{p} = getelementptr inbounds [39 x i128], ptr @{table}, i64 0, i64 {k}"
+        ));
+        self.ins(format!("{x} = load i128, ptr {p}, align 16"));
+        x
+    }
+
+    /// `|c| < 10^38`.
+    fn dec_in_range(&mut self, c: &str) -> String {
+        let (t, ok) = (self.tmp(), self.tmp());
+        self.ins(format!("{t} = add i128 {c}, {DEC_MAX}"));
+        self.ins(format!("{ok} = icmp ule i128 {t}, {DEC_MAX2}"));
+        ok
+    }
+
+    /// Both coefficients at the larger scale, as runtime/decimal.c's
+    /// `align`: (a, b, scale, whether they fit in 38 digits). When they
+    /// don't, a and b are meaningless.
+    fn dec_align(
+        &mut self,
+        c1: &str,
+        s1: &str,
+        c2: &str,
+        s2: &str,
+    ) -> (String, String, String, String) {
+        let sc = self.tmp();
+        self.ins(format!(
+            "{sc} = call i64 @llvm.smax.i64(i64 {s1}, i64 {s2})"
+        ));
+        let mut out = Vec::new();
+        let mut oks = Vec::new();
+        for (c, s0) in [(c1, s1), (c2, s2)] {
+            let k = self.tmp();
+            self.ins(format!("{k} = sub i64 {sc}, {s0}"));
+            let f = self.dec_table("bx_pow10", &k);
+            let lim = self.dec_table("bx_dec_fits", &k);
+            let (m, ok, a) = (self.tmp(), self.tmp(), self.tmp());
+            self.ins(format!(
+                "{m} = call i128 @llvm.abs.i128(i128 {c}, i1 false)"
+            ));
+            self.ins(format!("{ok} = icmp ule i128 {m}, {lim}"));
+            self.ins(format!("{a} = mul i128 {c}, {f}"));
+            out.push(a);
+            oks.push(ok);
+        }
+        let fits = self.tmp();
+        self.ins(format!("{fits} = and i1 {}, {}", oks[0], oks[1]));
+        (out[0].clone(), out[1].clone(), sc, fits)
+    }
+
+    /// Calls `f` (bx_dec_mul_v, bx_dec_div_v, ...) with a result cell;
+    /// returns (its status, the cell).
+    fn dec_call(&mut self, f: &str, args: &str) -> (String, String) {
+        let cell = self.alloca(K::Dec);
+        let rc = self.tmp();
+        self.ins(format!("{rc} = call i64 @{f}({args}, ptr {cell}) nounwind"));
+        (rc, cell)
+    }
+
+    fn dec_binary(&mut self, op: BinOp, lv: &V, rv: &V, at: usize) -> V {
+        let (c1, s1) = self.dec_parts(lv);
+        let (c2, s2) = self.dec_parts(rv);
+        match op {
+            BinOp::Add | BinOp::Sub => {
+                // As the runtime: no common scale within 38 digits, or a
+                // result of 38+ digits, is an overflow.
+                let (a, b, sc, fits) = self.dec_align(&c1, &s1, &c2, &s2);
+                let r = self.tmp();
+                let ins = if op == BinOp::Add { "add" } else { "sub" };
+                self.ins(format!("{r} = {ins} i128 {a}, {b}"));
+                let inr = self.dec_in_range(&r);
+                let (ok, bad) = (self.tmp(), self.tmp());
+                self.ins(format!("{ok} = and i1 {fits}, {inr}"));
+                self.ins(format!("{bad} = xor i1 {ok}, true"));
+                self.check(&bad, DEC_OVERFLOW, at);
+                self.dec_make(&r, &sc)
+            }
+            BinOp::Mul => {
+                // Both under 2^63: the product is exact in 128 bits. Else,
+                // or past 38 digits, the runtime (which drops trailing zeros
+                // while that makes it fit).
+                let sc = self.tmp();
+                self.ins(format!("{sc} = add i64 {s1}, {s2}"));
+                let mut small = Vec::new();
+                for c in [&c1, &c2] {
+                    let (t, x, ok) = (self.tmp(), self.tmp(), self.tmp());
+                    self.ins(format!("{t} = trunc i128 {c} to i64"));
+                    self.ins(format!("{x} = sext i64 {t} to i128"));
+                    self.ins(format!("{ok} = icmp eq i128 {x}, {c}"));
+                    small.push(ok);
+                }
+                let p = self.tmp();
+                self.ins(format!("{p} = mul i128 {c1}, {c2}"));
+                let inr = self.dec_in_range(&p);
+                let (sok, f1, f2, fast) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.ins(format!("{sok} = icmp sle i64 {sc}, 38"));
+                self.ins(format!("{f1} = and i1 {}, {}", small[0], small[1]));
+                self.ins(format!("{f2} = and i1 {f1}, {sok}"));
+                self.ins(format!("{fast} = and i1 {f2}, {inr}"));
+                let res = self.alloca(K::Dec);
+                let (fl, sl, done) = (
+                    self.label("dmul"),
+                    self.label("dmulslow"),
+                    self.label("dmuldone"),
+                );
+                self.term(format!("br i1 {fast}, label %{fl}, label %{sl}"));
+                self.start(&fl);
+                let v = self.dec_make(&p, &sc);
+                self.ins(format!("store {{ i128, i64 }} {}, ptr {res}", v.0));
+                self.br(&done);
+                self.start(&sl);
+                let (rc, cell) = self.dec_call(
+                    "bx_dec_mul_v",
+                    &format!("i128 {c1}, i64 {s1}, i128 {c2}, i64 {s2}"),
+                );
+                let bad = self.tmp();
+                self.ins(format!("{bad} = icmp eq i64 {rc}, 0"));
+                self.check(&bad, DEC_OVERFLOW, at);
+                let x = self.tmp();
+                self.ins(format!("{x} = load {{ i128, i64 }}, ptr {cell}"));
+                self.ins(format!("store {{ i128, i64 }} {x}, ptr {res}"));
+                self.br(&done);
+                self.start(&done);
+                let t = self.tmp();
+                self.ins(format!("{t} = load {{ i128, i64 }}, ptr {res}"));
+                V(t, Some(K::Dec))
+            }
+            BinOp::Div => {
+                let (rc, cell) = self.dec_call(
+                    "bx_dec_div_v",
+                    &format!("i128 {c1}, i64 {s1}, i128 {c2}, i64 {s2}"),
+                );
+                let (z, bad) = (self.tmp(), self.tmp());
+                self.ins(format!("{z} = icmp eq i64 {rc}, 2"));
+                self.check(&z, "division by zero", at);
+                self.ins(format!("{bad} = icmp eq i64 {rc}, 0"));
+                self.check(&bad, DEC_OVERFLOW, at);
+                let x = self.tmp();
+                self.ins(format!("{x} = load {{ i128, i64 }}, ptr {cell}"));
+                V(x, Some(K::Dec))
+            }
+            _ => {
+                // Compared at a common scale; when that needs more than 38
+                // digits, by the runtime (in 256 bits).
+                let pred = match op {
+                    BinOp::Eq => "eq",
+                    BinOp::Ne => "ne",
+                    BinOp::Lt => "slt",
+                    BinOp::Le => "sle",
+                    BinOp::Gt => "sgt",
+                    _ => "sge",
+                };
+                let (a, b, _, fits) = self.dec_align(&c1, &s1, &c2, &s2);
+                let res = self.alloca(K::Bool);
+                let (fl, sl, done) = (
+                    self.label("dcmp"),
+                    self.label("dcmpslow"),
+                    self.label("dcmpdone"),
+                );
+                self.term(format!("br i1 {fits}, label %{fl}, label %{sl}"));
+                self.start(&fl);
+                let t = self.tmp();
+                self.ins(format!("{t} = icmp {pred} i128 {a}, {b}"));
+                self.ins(format!("store i1 {t}, ptr {res}"));
+                self.br(&done);
+                self.start(&sl);
+                let (c, t2) = (self.tmp(), self.tmp());
+                self.ins(format!(
+                    "{c} = call i64 @bx_dec_cmp_v(i128 {c1}, i64 {s1}, i128 {c2}, i64 {s2}) nounwind"
+                ));
+                self.ins(format!("{t2} = icmp {pred} i64 {c}, 0"));
+                self.ins(format!("store i1 {t2}, ptr {res}"));
+                self.br(&done);
+                self.start(&done);
+                let r = self.tmp();
+                self.ins(format!("{r} = load i1, ptr {res}"));
+                V(r, Some(K::Bool))
+            }
+        }
+    }
+
+    fn dec_method(&mut self, name: &str, mode: i64, x: &V, arg: Option<&V>, at: usize) -> V {
+        if name == "to_decimal" {
+            let c = self.tmp();
+            self.ins(format!("{c} = sext i64 {} to i128", x.0));
+            return self.dec_make(&c, "0");
+        }
+        let (c, sc) = self.dec_parts(x);
+        match name {
+            "places" => V(sc, Some(K::Int)),
+            "abs" => {
+                let m = self.tmp();
+                self.ins(format!(
+                    "{m} = call i128 @llvm.abs.i128(i128 {c}, i1 false)"
+                ));
+                self.dec_make(&m, &sc)
+            }
+            _ => {
+                // Rounding to `places` decimals, 0 to 38 (runtime/decimal.c's
+                // `round_to`, inline when the numbers fit in 64 bits).
+                let p = arg.expect("places").0.clone();
+                let (p0, pc) = (self.tmp(), self.tmp());
+                self.ins(format!("{p0} = call i64 @llvm.smax.i64(i64 {p}, i64 0)"));
+                self.ins(format!("{pc} = call i64 @llvm.smin.i64(i64 {p0}, i64 38)"));
+                let res = self.alloca(K::Dec);
+                let (pad, cut, fast, slow, done) = (
+                    self.label("dpad"),
+                    self.label("dcut"),
+                    self.label("dround"),
+                    self.label("droundslow"),
+                    self.label("droundone"),
+                );
+                let ge = self.tmp();
+                self.ins(format!("{ge} = icmp sge i64 {pc}, {sc}"));
+                self.term(format!("br i1 {ge}, label %{pad}, label %{cut}"));
+                // More places: padded with zeros.
+                self.start(&pad);
+                let k = self.tmp();
+                self.ins(format!("{k} = sub i64 {pc}, {sc}"));
+                let lim = self.dec_table("bx_dec_fits", &k);
+                let f = self.dec_table("bx_pow10", &k);
+                let (m, bad, r) = (self.tmp(), self.tmp(), self.tmp());
+                self.ins(format!(
+                    "{m} = call i128 @llvm.abs.i128(i128 {c}, i1 false)"
+                ));
+                self.ins(format!("{bad} = icmp ugt i128 {m}, {lim}"));
+                self.check(&bad, DEC_OVERFLOW, at);
+                self.ins(format!("{r} = mul nsw i128 {c}, {f}"));
+                let v = self.dec_make(&r, &pc);
+                self.ins(format!("store {{ i128, i64 }} {}, ptr {res}", v.0));
+                self.br(&done);
+                // Fewer: divided by 10^k, then rounded by the mode.
+                self.start(&cut);
+                let k = self.tmp();
+                self.ins(format!("{k} = sub i64 {sc}, {pc}"));
+                let f = self.dec_table("bx_pow10", &k);
+                let (m, s1, s2, small) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.ins(format!(
+                    "{m} = call i128 @llvm.abs.i128(i128 {c}, i1 false)"
+                ));
+                self.ins(format!("{s1} = icmp ult i128 {m}, 18446744073709551616"));
+                self.ins(format!("{s2} = icmp ult i128 {f}, 18446744073709551616"));
+                self.ins(format!("{small} = and i1 {s1}, {s2}"));
+                self.term(format!("br i1 {small}, label %{fast}, label %{slow}"));
+                self.start(&fast);
+                let (m64, f64, q, r, half, neg, nz) = (
+                    self.tmp(),
+                    self.tmp(),
+                    self.tmp(),
+                    self.tmp(),
+                    self.tmp(),
+                    self.tmp(),
+                    self.tmp(),
+                );
+                self.ins(format!("{m64} = trunc i128 {m} to i64"));
+                self.ins(format!("{f64} = trunc i128 {f} to i64"));
+                self.ins(format!("{q} = udiv i64 {m64}, {f64}"));
+                self.ins(format!("{r} = urem i64 {m64}, {f64}"));
+                self.ins(format!("{half} = sub i64 {f64}, {r}"));
+                self.ins(format!("{neg} = icmp slt i128 {c}, 0"));
+                self.ins(format!("{nz} = icmp ne i64 {r}, 0"));
+                let up = self.tmp();
+                match mode {
+                    // r >= f - r: r * 2 >= f without overflowing.
+                    0 => self.ins(format!("{up} = icmp uge i64 {r}, {half}")),
+                    1 => {
+                        let (gt, eq, odd, tie) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                        self.ins(format!("{gt} = icmp ugt i64 {r}, {half}"));
+                        self.ins(format!("{eq} = icmp eq i64 {r}, {half}"));
+                        self.ins(format!("{odd} = trunc i64 {q} to i1"));
+                        self.ins(format!("{tie} = and i1 {eq}, {odd}"));
+                        self.ins(format!("{up} = or i1 {gt}, {tie}"));
+                    }
+                    2 => self.ins(format!("{up} = and i1 false, false")),
+                    3 => self.ins(format!("{up} = and i1 {neg}, {nz}")),
+                    _ => {
+                        let pos = self.tmp();
+                        self.ins(format!("{pos} = xor i1 {neg}, true"));
+                        self.ins(format!("{up} = and i1 {pos}, {nz}"));
+                    }
+                }
+                let (u, q2, qw, mq, out) =
+                    (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.ins(format!("{u} = zext i1 {up} to i64"));
+                self.ins(format!("{q2} = add nuw i64 {q}, {u}"));
+                self.ins(format!("{qw} = zext i64 {q2} to i128"));
+                self.ins(format!("{mq} = sub nsw i128 0, {qw}"));
+                self.ins(format!("{out} = select i1 {neg}, i128 {mq}, i128 {qw}"));
+                let v = self.dec_make(&out, &pc);
+                self.ins(format!("store {{ i128, i64 }} {}, ptr {res}", v.0));
+                self.br(&done);
+                self.start(&slow);
+                let (rc, cell) = self.dec_call(
+                    "bx_dec_round_v",
+                    &format!("i128 {c}, i64 {sc}, i64 {pc}, i64 {mode}"),
+                );
+                let bad = self.tmp();
+                self.ins(format!("{bad} = icmp eq i64 {rc}, 0"));
+                self.check(&bad, DEC_OVERFLOW, at);
+                let x = self.tmp();
+                self.ins(format!("{x} = load {{ i128, i64 }}, ptr {cell}"));
+                self.ins(format!("store {{ i128, i64 }} {x}, ptr {res}"));
+                self.br(&done);
+                self.start(&done);
+                let t = self.tmp();
+                self.ins(format!("{t} = load {{ i128, i64 }}, ptr {res}"));
+                V(t, Some(K::Dec))
+            }
+        }
+    }
+
     fn arith(&mut self, plain: &str, intr: &str, a: &str, b: &str, at: usize) -> String {
         let t = self.tmp();
         if !self.checks {
@@ -4165,6 +4617,9 @@ impl Fg<'_> {
         let lv = self.expr(l);
         let rv = self.expr(r);
         let (a, b) = (lv.0.clone(), rv.0.clone());
+        if lv.1 == Some(K::Dec) {
+            return self.dec_binary(op, &lv, &rv, e.span.start);
+        }
         if lv.1 == Some(K::Float) {
             // IEEE 754, no fast-math flags: the same results, bit for bit,
             // as the native back end and the interpreter.
@@ -4391,7 +4846,7 @@ impl Fg<'_> {
     /// Where an `if` or `match` stores its value, if it has one.
     fn result_slot(&mut self, e: &Expr) -> Option<(String, K)> {
         match self.kind(e) {
-            Some(k @ (K::Int | K::Bool | K::Float)) => Some((self.alloca(k), k)),
+            Some(k @ (K::Int | K::Bool | K::Float | K::Dec)) => Some((self.alloca(k), k)),
             _ => None,
         }
     }

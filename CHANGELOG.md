@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **Decimal arithmetic in loops is compiled inline, 2.8 times faster.** A loop computing with Decimals now goes to LLVM, which keeps each one in registers as a 128-bit number and its scale, and does `+`, `-`, `*`, comparisons and rounding in a few instructions, every overflow check kept. The money benchmark (5 million invoice lines with Quebec tax) went from 0.23 s to 0.08 s (741 M to 260 M processor cycles): 2.6 times faster than Rust with `rust_decimal`, 18 times faster than Go with `shopspring/decimal`. See [Decimal](docs/language.md#decimal).
 - **Loops over fixed-size records run without per-read checks.** In `while at + size <= b.len() { ... at += size }`, the compiler tests once before the loop that every read at `at + c` stays inside its record, as Rust's `chunks_exact` lets its compiler prove. Reads that could reach past their record keep their check, and if the test fails the normal loop runs, so a bad read still stops the program at the same line. The tuned COBOL benchmark went from 0.14 s to 0.12 s of CPU, with bounds checks on: less than C (0.13 s), 0.01 s more than Rust.
 - **Pausing for other processes no longer makes LLVM forget what it knows.** The time-slice check in a loop is declared as touching only the scheduler's memory (true, since processes share nothing), so values like a Bytes' length stay in registers across it. Every loop compiled by LLVM benefits.
 - **Settings on a function:** `@unchecked(overflow)`, `@unchecked(bounds)` or `@unchecked` turn off one kind of check in one function only; `@inline`, `@noinline` and `@cold` are speed hints. Every setting is printed by `build`, `run`, `test` and `check`; `--strict` turns every `@unchecked` back on; `binx test` runs code with `@unchecked` with and without it and compares; and a package's `@unchecked` is ignored unless `binx.json` allows it (`"build": {"allow_unchecked": [...]}`). See [settings](docs/language.md#settings-on-a-function-inline-unchecked-) and [fine-tuning](docs/cli.md#fine-tuning-what-other-languages-offer-and-binx-equivalents).
@@ -35,6 +36,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: some builds took seconds in LLVM.** Loops nested four deep (the Game of Life example) took 7 s to build with `--no-preempt`, because an unrolling hint made LLVM copy the outer loops' bodies dozens of times. The hint now goes only where it pays off; that build takes 0.14 s, and no benchmark got slower.
 
 ### Fixes
+
+- **A `round()` that overflows says where.** `x.round(10)` past 38 digits used to stop with "Decimal overflow ... (in `main`)"; now it shows the line and the code, like an overflow in `+` or `*`, in every back end.
 
 - **Linux: a rare crash with many sleeping processes.** A timer could wake its process twice when two workers saw it at the same moment, crashing the program (`time.sleep` in many processes at once). Timers are now one-shot events. Found while testing on x86-64, where it happened more often; the new `examples/many_timers.bx` failed every time without the fix.
 

@@ -1,0 +1,56 @@
+# Decimals in loops: LLVM compiles these loops, keeping each Decimal as a
+# 128-bit number and its scale. Every result here must match the other
+# back ends exactly (tests/examples.rs runs each mode).
+
+fn main() {
+  # Invoices in Montreal: price × quantity, plus QST (9.975%) and GST (5%),
+  # each rounded to the cent.
+  var price: Decimal = 0.01
+  var total: Decimal = 0
+  var taxes: Decimal = 0
+  for i in 0..10_000 {
+    let qty = (i % 5 + 1).to_decimal()
+    let line = price * qty
+    let tax = (line * 0.09975).round(2) + (line * 0.05).round(2)
+    total = total + line + tax
+    taxes += tax
+    price = price + 0.01
+    if price > 25 {
+      price = 0.01
+    }
+  }
+  print("total {total}, taxes {taxes}")
+
+  # Every rounding mode, on ties and on negative numbers.
+  var x: Decimal = -2.5
+  var sums: Decimal = 0
+  for i in 0..11 {
+    sums = sums + x.round(0) + x.round_even(0) + x.trunc(0) + x.floor(0) + x.ceil(0)
+    x = x + 0.5
+  }
+  print("rounding sums {sums}")
+
+  # Mixed scales, comparisons at a common scale, abs and places.
+  var a: Decimal = 1.50
+  var b: Decimal = 1.5
+  var equal = 0
+  var places = 0
+  for i in 0..5 {
+    if a == b {
+      equal++
+    }
+    places += (a - b * 2).abs().places()
+    a = a * 1.1
+    b = (b * 1.1).round(3)
+  }
+  print("equal {equal}, places {places}, a {a}, b {b}")
+
+  # Big numbers: products past 64 bits, padding, division.
+  var big: Decimal = 123456789012345678.9
+  var q: Decimal = 0
+  for i in 1..6 {
+    big = big * 10
+    q = q + big / i.to_decimal()
+  }
+  print("big {big}, q {q.round(4)}, padded {big.round(3)}")
+}

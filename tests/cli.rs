@@ -769,3 +769,41 @@ fn tally_lists_skip_only_their_overflow_check() {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A loop of Decimal arithmetic is compiled by LLVM, with the values in
+/// registers: no call to the runtime's `bx_dec_add`, `bx_dec_mul`, ...
+/// (only to the rare-case `_v` helpers), and the same output.
+#[test]
+fn decimal_loops_compile_inline() {
+    let d = temp("decloops");
+    fs::copy("examples/decimal_loops.bx", d.join("app.bx")).unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app", "--emit-asm"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
+        assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        let _ = fs::remove_dir_all(&d);
+        return;
+    };
+    assert!(
+        ir.contains("main$loop0"),
+        "the invoice loop isn't compiled by LLVM"
+    );
+    let asm = fs::read_to_string(d.join("app.s")).unwrap();
+    // (`round` is still called by the last `print`, outside any loop.)
+    for f in [
+        "bx_dec_add",
+        "bx_dec_sub",
+        "bx_dec_mul",
+        "bx_dec_div",
+        "bx_dec_cmp",
+    ] {
+        assert!(
+            !asm.contains(&format!("_{f}\n")) && !asm.contains(&format!("{f}@PLT")),
+            "the loops still call {f}"
+        );
+    }
+    let run = Command::new(d.join("app")).output().unwrap();
+    let want = fs::read_to_string("examples/decimal_loops.out").unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    let _ = fs::remove_dir_all(&d);
+}

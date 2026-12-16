@@ -209,7 +209,31 @@ fn runtime_errors_show_the_code_and_a_fix() {
             "panic: user 23 not found (at app.bx:3)\n --> app.bx:3:3\n  |\n3 |   panic(\"user {id} not found\")\n  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
             true,
         ),
-    ];
+            // Decimals in a loop LLVM compiles: an addition past 38 digits,
+        (
+            "fn main() {\n  var x: Decimal = 9999999999999999999999999999999999999.9\n  for i in 0..5 {\n    x = x + 1000\n  }\n  print(x)\n}\n",
+            "panic: Decimal overflow: the result needs more than 38 digits (at app.bx:4)\n --> app.bx:4:9",
+            true,
+        ),
+        // a product too big for 64-bit operands (the runtime's path),
+        (
+            "fn main() {\n  var x: Decimal = 12345678901234567890.5\n  for i in 0..5 {\n    x = x * 12345678901.25\n  }\n  print(x)\n}\n",
+            "panic: Decimal overflow: the result needs more than 38 digits (at app.bx:4)\n --> app.bx:4:9",
+            true,
+        ),
+        // rounding that pads past 38 digits,
+        (
+            "fn main() {\n  var x: Decimal = 1234567890123456789012345678901234567.5\n  var y: Decimal = 0\n  for i in 0..5 {\n    y = x.round(i)\n  }\n  print(y)\n}\n",
+            "panic: Decimal overflow: the result needs more than 38 digits (at app.bx:5)\n --> app.bx:5:9",
+            true,
+        ),
+        // and a division by zero: the same error and line as natively.
+        (
+            "fn main() {\n  var x: Decimal = 10\n  for i in 0..5 {\n    x = x / (2 - i).to_decimal()\n  }\n  print(x)\n}\n",
+            "panic: division by zero (at app.bx:4)\n --> app.bx:4:9",
+            true,
+        ),
+];
     let file = dir.join("app.bx");
     for (src, want, also_unchecked) in cases {
         fs::write(&file, src).unwrap();

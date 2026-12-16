@@ -414,6 +414,8 @@ print("total: {subtotal + gst + qst}")         # total: 68.65
 
 `%` doesn't work on Decimals: use `x - (x / y).trunc(0) * y`.
 
+**Speed.** A loop that computes with Decimals is compiled by LLVM like any number-crunching loop: each Decimal stays in registers as a 128-bit whole number and its scale, and `+`, `-`, `*`, comparisons and rounding are a few instructions each, with every overflow check kept. Only rare cases call into the runtime (a division, a product too big for 64-bit operands). On 5 million invoice lines (`bench/compute/money.bx`), that's 2.6 times faster than Rust with its most popular decimal library and 18 times faster than Go with its own: see [money_lib](../bench/compute/money_lib/README.md).
+
 ## Strings
 
 ```

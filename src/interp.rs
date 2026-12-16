@@ -159,7 +159,8 @@ enum Op {
     BytesM(u8, u32),
     IntM(u8),
     FloatM(u8),
-    DecM(u8),
+    /// A Decimal method, and where it is (for an overflow).
+    DecM(u8, u32),
     MkList(u32),
     /// Pops n keys and values (key, value, key, value, ...).
     MkMap(u32),
@@ -769,7 +770,7 @@ impl<'a> Comp<'a> {
                         self.emit(match self.chk.callees[e.id] {
                             Some(Callee::IntMethod(_)) => Op::IntM(i as u8),
                             Some(Callee::FloatMethod(_)) => Op::FloatM(i as u8),
-                            Some(Callee::DecMethod(_)) => Op::DecM(i as u8),
+                            Some(Callee::DecMethod(_)) => Op::DecM(i as u8, e.span.start as u32),
                             Some(Callee::BytesMethod(_)) => Op::BytesM(
                                 i as u8,
                                 args.first().map_or(e.span.start, |a| a.value.span.start) as u32,
@@ -1660,7 +1661,7 @@ impl Vm {
                     _ => V::Float(n as f64),
                 });
             }
-            Op::DecM(i) => {
+            Op::DecM(i, pos) => {
                 let m = &DEC_METHODS[i as usize];
                 let args = st.split_off(st.len() - m.params.len());
                 let V::Dec(d) = st.pop().unwrap() else {
@@ -1669,10 +1670,8 @@ impl Vm {
                 match dec_method(m.name, d, &args) {
                     Some(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
                     None => {
-                        return Err(format!(
-                            "Decimal overflow: the result needs more than 38 digits{}",
-                            self.in_fn(pid)
-                        ))
+                        let m = "Decimal overflow: the result needs more than 38 digits";
+                        return Err(format!("{m}{}", self.at(pos, m)));
                     }
                 }
             }

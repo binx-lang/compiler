@@ -22,6 +22,9 @@ use crate::check::{symbol, Checked, Type};
 pub enum CapKind {
     /// An Int, Float or Bool: its value, and back if the loop changes it.
     Scalar,
+    /// A Decimal: the same; the value that comes back is a new one, so the
+    /// one it replaces is released.
+    Dec,
     /// A list the loop only reads.
     List,
     /// A list the loop writes items of: made unshared before the call.
@@ -250,6 +253,7 @@ fn try_loop(
                 };
                 (CapKind::Scalar, TypeExpr::Named(t.into(), s.span))
             }
+            Type::Decimal => (CapKind::Dec, TypeExpr::Named("Decimal".into(), s.span)),
             Type::List(item) if matches!(**item, Type::Int | Type::Float | Type::Bool) => {
                 if assigned {
                     return None;
@@ -277,7 +281,7 @@ fn try_loop(
         caps.push(Cap {
             name: name.clone(),
             kind,
-            written: assigned && kind == CapKind::Scalar,
+            written: assigned && matches!(kind, CapKind::Scalar | CapKind::Dec),
         });
         params.push(Param {
             name: name.clone(),
