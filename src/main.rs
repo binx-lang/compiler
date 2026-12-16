@@ -1039,7 +1039,14 @@ fn link(prog: &Compiled, out: &Path) {
         cmd.args(["-Wno-override-module", "-Wl,-dead_strip"]);
     }
     cmd.arg("-o").arg(out).arg(&asm_path);
-    if let Some(ir) = &prog.ir {
+    // For compiler work: link a hand-edited copy of the IR (from
+    // `--emit-asm`) instead, to try an idea before teaching it to the
+    // compiler. See docs/development.md.
+    let edited = env::var("BINX_IR_FILE").ok().map(|f| {
+        fs::read_to_string(&f)
+            .unwrap_or_else(|e| fail(format!("BINX_IR_FILE: cannot read {f}: {e}")))
+    });
+    if let Some(ir) = edited.as_ref().or(prog.ir.as_ref()) {
         let p = dir.join("compute.ll");
         fs::write(&p, ir).unwrap_or_else(|e| fail(format!("cannot write LLVM IR: {e}")));
         match ir_compiler() {

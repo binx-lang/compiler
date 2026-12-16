@@ -1,0 +1,43 @@
+# Fixed-size records in Bytes, read the way mainframe and binary files are:
+# `while at + size <= b.len()` and reads at `at + c`. The compiler proves
+# once, before the loop, that every read stays inside its record, so the
+# loop runs without per-read checks (as Rust's `chunks_exact` does).
+
+# Three 8-byte records: a 2-byte city code, a 4-byte population (big-endian)
+# and a 2-byte count (little-endian).
+fn sample() -> Bytes {
+  let rows = [
+    0x51, 0x43, 0x00, 0x1A, 0x2F, 0x72, 0x05, 0x00,
+    0x4D, 0x54, 0x00, 0x1F, 0x0E, 0x0B, 0x03, 0x01,
+    0x4C, 0x56, 0x00, 0x06, 0x7D, 0x2C, 0xFF, 0x00,
+  ]
+  Bytes.from_list(rows) ?? "".to_bytes()
+}
+
+fn totals(b: Bytes, size: Int) -> Int {
+  var at = 0
+  var people = 0
+  while at + size <= b.len() {
+    people += b.int32_be(at + 2)
+    at += size
+  }
+  people
+}
+
+fn main() {
+  let b = sample()
+  let size = 8
+  var at = 0
+  var counts = 0
+  var codes = 0
+  while at + size <= b.len() {
+    codes = codes * 256 +% b.byte(at)
+    counts += b.uint16_le(at + 6)
+    at += size
+  }
+  print("population: {totals(b, size)}")
+  print("counts: {counts}")
+  print("codes: {codes}")
+  # One 16-byte record: only the first population.
+  print("partial: {totals(b.slice(0, 16), 16)}")
+}

@@ -96,7 +96,7 @@ Every language that compiles to machine code lets you trade something for speed.
 
 **When each pays off**, from what we measured:
 
-- **`@unchecked(overflow)`**: loops that do a lot of integer arithmetic: decoding records, hashing, matrix math. On the COBOL benchmark it took the job from 0.33 s to 0.26 s. Nothing for code that waits on the network or the disk.
+- **`@unchecked(overflow)`**: loops that do a lot of integer arithmetic: decoding records, hashing, matrix math. On the COBOL benchmark, the tuned version (this setting, plus the field positions written in the code) takes 0.25 s against 0.32 s for the default. Nothing for code that waits on the network or the disk.
 - **`@unchecked(bounds)`**: only when the compiler can't prove an index safe and the loop is hot. Usually worth less than you'd think: most checks in simple loops are already proven away. On the COBOL job it added nothing measurable on top of `@unchecked(overflow)`.
 - **`+%`**: whenever wrapping is what you mean (hashes, checksums). It's correct there, not only faster.
 - **`@inline`**: small functions called in a hot loop, when the compiler didn't inline them itself (it already does for helpers up to 24 statements).
@@ -306,6 +306,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | Variable | Meaning |
 |---|---|
 | `BINX_LLVM=0` | Compiles everything with BinX's own back end, skipping LLVM for compute functions. For comparing the two back ends, and for compiler work. |
+| `BINX_IR_FILE=<path>` | For compiler work: `binx build` links this LLVM IR file instead of the one it generated (start from the `.ll` that `--emit-asm` writes, edit it by hand). A quick way to try an optimization before teaching it to the compiler. |
 | `BINX_HOME=path` | Where downloaded packages (`packages/`) and the compiled runtime (`cache/`) are kept. The default is `~/.binx`. |
 | `BINX_CLANG=path` | Compiles the compute functions' LLVM code with this compiler instead of the system's `cc`, for example a newer LLVM from Homebrew (`brew install llvm`, then `BINX_CLANG=/opt/homebrew/opt/llvm/bin/clang`). The runtime and linking still use `cc`. On macOS, LLVM 23 measured no faster than Apple's clang 17 on BinX's benchmarks, because BinX's own range analysis already supplies what the newer optimizer works out, so there it's for experiments. On Linux, BinX looks for `clang` (or a `cc` that is clang), version 15 or newer; set this for one with a version in its name, like `BINX_CLANG=clang-16`. Without any, BinX compiles everything with its own back end. |
 

@@ -544,6 +544,153 @@ fn is_byte(chk: &Checked, e: &Expr) -> bool {
         .is_some_and(crate::check::is_byte_method)
 }
 
+/// A loop over fixed-size records in a Bytes or String, the way Rust's
+/// `chunks_exact` walks them:
+///
+/// ```text
+/// while at + size <= b.len() {    # b isn't changed in the loop
+///   ... b.byte(at + 22), b.int32_be(at + 18), f(b, at + 10) ...
+///   at += size                     # the last statement, at's only change
+/// }
+/// ```
+///
+/// While `0 <= at` and `at + size <= b.len()`, a read at `at + c` of `w`
+/// bytes is inside the record when `c + w <= size`, and no `at + c` with
+/// `c <= size` can overflow. `while_stmt` tests that once before the loop.
+struct Record {
+    at: String,
+    buf: String,
+    size: Expr,
+    /// Index expressions of reads, with the record bytes they need (c + w).
+    reads: Vec<(usize, i64)>,
+    /// `at + c` additions (`c >= 0`), with their `c`: no overflow check.
+    adds: Vec<(usize, i64)>,
+}
+
+fn record_loop(chk: &Checked, cond: &Expr, body: &Block) -> Option<Record> {
+    let ExprKind::Binary(BinOp::Le, sum, len) = &cond.kind else {
+        return None;
+    };
+    let ExprKind::Binary(BinOp::Add, at_e, size) = &sum.kind else {
+        return None;
+    };
+    let ExprKind::Var(at) = &at_e.kind else {
+        return None;
+    };
+    let ExprKind::Method { recv, .. } = &len.kind else {
+        return None;
+    };
+    if !matches!(chk.callees[len.id], Some(Callee::Len)) {
+        return None;
+    }
+    let ExprKind::Var(buf) = &recv.kind else {
+        return None;
+    };
+    let same_size = |e: &Expr| match (&e.kind, &size.kind) {
+        (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
+        (ExprKind::Var(a), ExprKind::Var(b)) => a == b,
+        _ => false,
+    };
+    match &size.kind {
+        ExprKind::Int(k) if *k > 0 => {}
+        ExprKind::Var(n) if changes(body, n) == 0 && n != at && n != buf => {}
+        _ => return None,
+    }
+    if buf == at || changes(body, buf) != 0 || changes(body, at) != 1 {
+        return None;
+    }
+    // The last statement: `at += size`.
+    let (last, rest) = body.split_last()?;
+    let StmtKind::Assign { target, value } = &last.kind else {
+        return None;
+    };
+    if !matches!(&target.kind, ExprKind::Var(n) if n == at) {
+        return None;
+    }
+    let ExprKind::Binary(BinOp::Add, l, r) = &value.kind else {
+        return None;
+    };
+    if !matches!(&l.kind, ExprKind::Var(n) if n == at) || !same_size(r) {
+        return None;
+    }
+    let mut rec = Record {
+        at: at.clone(),
+        buf: buf.clone(),
+        size: (**size).clone(),
+        reads: Vec::new(),
+        adds: vec![(sum.id, 0), (value.id, 0)],
+    };
+    // `at` or `at + c`, with c.
+    let offset = |e: &Expr| -> Option<(Option<usize>, i64)> {
+        match &e.kind {
+            ExprKind::Var(n) if n == at => Some((None, 0)),
+            ExprKind::Binary(BinOp::Add, l, r) => match (&l.kind, &r.kind) {
+                (ExprKind::Var(n), ExprKind::Int(c)) if n == at && *c >= 0 => {
+                    Some((Some(e.id), *c))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    // Every expression in the body before `at += size`, at any depth.
+    type Visit<'v> = std::cell::RefCell<&'v mut dyn FnMut(&Expr)>;
+    fn walk(e: &Expr, f: &Visit) {
+        (f.borrow_mut())(e);
+        crate::codegen::each_child(e, &mut |x| walk(x, f), &mut |b| walk_block(b, f));
+    }
+    fn walk_block(b: &[Stmt], f: &Visit) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Expr(e) | StmtKind::Let { value: e, .. } | StmtKind::Return(Some(e)) => {
+                    walk(e, f)
+                }
+                StmtKind::Assign { target, value } => {
+                    walk(target, f);
+                    walk(value, f)
+                }
+                StmtKind::While { cond, body } => {
+                    walk(cond, f);
+                    walk_block(body, f)
+                }
+                StmtKind::For { iter, body, .. } => {
+                    match iter {
+                        crate::ast::ForIter::Range(a, b) => {
+                            walk(a, f);
+                            walk(b, f)
+                        }
+                        crate::ast::ForIter::List(x) => walk(x, f),
+                    }
+                    walk_block(body, f)
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut visit = |e: &Expr| {
+        if let Some((Some(id), c)) = offset(e) {
+            rec.adds.push((id, c));
+        }
+        if let ExprKind::Method { recv, args, .. } = &e.kind {
+            if !matches!(&recv.kind, ExprKind::Var(n) if n == buf) || args.len() != 1 {
+                return;
+            }
+            let w = if is_byte(chk, e) {
+                1
+            } else if let Some((w, _, _)) = fixed(chk, e) {
+                w as i64
+            } else {
+                return;
+            };
+            if let Some((_, c)) = offset(&args[0].value) {
+                rec.reads.push((args[0].value.id, c + w));
+            }
+        }
+    };
+    walk_block(rest, &std::cell::RefCell::new(&mut visit));
+    Some(rec)
+}
+
 /// Does `body` change list `name` (push, or assign to an item)?
 fn mutates(body: &Block, name: &str) -> bool {
     fn in_expr(e: &Expr, name: &str) -> bool {
@@ -2110,6 +2257,7 @@ pub fn generate(
             mark: None,
             shadows: HashMap::new(),
             safe: HashSet::new(),
+            record_facts: None,
             tally: &tally,
             loaded: HashMap::new(),
             alias: Vec::new(),
@@ -2130,10 +2278,11 @@ pub fn generate(
     out.push_str("; Generated by the BinX compiler: compute-only functions, for LLVM.\n\n");
     out.push_str(&globals.text);
     out.push_str(
-        "declare void @bx_compute_slow()\n\
+        "declare void @bx_compute_slow() #4\n\
          declare void @bx_compute_panic(ptr, ptr) noreturn cold nounwind\n\
          declare void @bx_compute_panic_bounds(ptr, i64, i64) noreturn cold nounwind\n\
          declare void @bx_compute_panic_byte_bounds(ptr, i64, i64) noreturn cold nounwind\n\
+         declare void @llvm.assume(i1)\n\
          declare void @bx_compute_panic_read_bounds(ptr, i64, i64, i64) noreturn cold nounwind\n\
          declare i16 @llvm.bswap.i16(i16)\n\
          declare i32 @llvm.bswap.i32(i32)\n\
@@ -2181,6 +2330,7 @@ pub fn generate(
          attributes #1 = { nounwind alwaysinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
          attributes #2 = { nounwind noinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
          attributes #3 = { nounwind cold noinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
+         attributes #4 = { nounwind memory(inaccessiblemem: readwrite) }\n\
          !0 = !{!\"branch_weights\", i32 1, i32 1048576}\n\
          !1 = !{!\"binx\"}\n\
          !2 = !{!\"list header\", !1, i64 0}\n\
@@ -2297,6 +2447,8 @@ struct Fg<'a> {
     /// emitted: no bounds check, and no overflow check on their `+`. See
     /// `range_loop`.
     safe: HashSet<usize>,
+    /// Set by `while_stmt` for the next `while_loop`: (at, buffer, size).
+    record_facts: Option<(String, String, String)>,
     /// The `+ 1` of tally lists' `xs[i] += 1`: no overflow check. See
     /// `tally_ids`.
     tally: &'a HashSet<usize>,
@@ -2440,7 +2592,7 @@ impl Fg<'_> {
     fn yield_check(&mut self) {
         let f = self.tmp();
         self.ins(format!(
-            "{f} = call i64 asm sideeffect \"{}\", \"=r,~{{cc}}\"()",
+            "{f} = call i64 asm sideeffect \"{}\", \"=r,~{{cc}}\"() #4",
             if crate::target::X86_64 {
                 // The worker from the thread (x86 has no register to spare
                 // for it); sbb gives -1 when sp is below its limit.
@@ -2455,7 +2607,11 @@ impl Fg<'_> {
         let go = self.label("go");
         self.term(format!("br i1 {c}, label %{slow}, label %{go}, !prof !0"));
         self.start(&slow);
-        self.ins("call void @bx_compute_slow()");
+        // Pausing for other processes can't change this function's data:
+        // processes share nothing, so no other one writes it meanwhile
+        // (`#4`: only the scheduler's own memory). LLVM can then keep
+        // values loaded before the check, like a Bytes' length, across it.
+        self.ins("call void @bx_compute_slow() #4");
         self.start(&go);
     }
 
@@ -2734,7 +2890,7 @@ impl Fg<'_> {
                 }
                 _ => unreachable!("checked by Scan"),
             },
-            StmtKind::While { cond, body } => self.while_loop(cond, body),
+            StmtKind::While { cond, body } => self.while_stmt(cond, body),
             StmtKind::For {
                 var, iter, body, ..
             } => match iter {
@@ -3073,7 +3229,66 @@ impl Fg<'_> {
 
     // ------------------------------------------------------------ loops
 
+    /// A `while` loop; over fixed-size records (`record_loop`), one test
+    /// before it (`0 <= at <= b.len()`, and the size covers every read)
+    /// picks a copy with no bounds checks on the record's reads and no
+    /// overflow checks on `at + c`. If the test fails, the normal loop runs,
+    /// so a bad read stops the program at the same pass and line as always.
+    fn while_stmt(&mut self, cond: &Expr, body: &Block) {
+        let Some(rec) = record_loop(self.chk, cond, body).filter(|_| self.bounds || self.checks)
+        else {
+            return self.while_loop(cond, body);
+        };
+        if self.lookup(&rec.buf).1 != K::Str || self.lookup(&rec.at).1 != K::Int {
+            return self.while_loop(cond, body);
+        }
+        let need = rec
+            .reads
+            .iter()
+            .map(|r| r.1)
+            .chain(rec.adds.iter().map(|a| a.1))
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let (size, _) = self.quiet(&rec.size);
+        let at = self.load_var(&rec.at).0;
+        let len = self.str_len(&rec.buf);
+        let (a, b, c, d, e) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        // A size up to 2^32 and `at <= len` keep `at + size` from overflowing.
+        self.ins(format!("{a} = icmp sge i64 {size}, {need}"));
+        self.ins(format!("{b} = icmp ule i64 {size}, 4294967296"));
+        self.ins(format!("{c} = icmp sge i64 {at}, 0"));
+        self.ins(format!("{d} = icmp sle i64 {at}, {len}"));
+        self.ins(format!("{e} = and i1 {a}, {b}"));
+        let (f, g) = (self.tmp(), self.tmp());
+        self.ins(format!("{f} = and i1 {c}, {d}"));
+        self.ins(format!("{g} = and i1 {e}, {f}"));
+        let (fast, slow, join) = (
+            self.label("rfast"),
+            self.label("rslow"),
+            self.label("rjoin"),
+        );
+        self.term(format!("br i1 {g}, label %{fast}, label %{slow}"));
+        self.start(&fast);
+        let mut ids: HashSet<usize> = self.safe.clone();
+        if self.bounds {
+            ids.extend(rec.reads.iter().map(|r| r.0));
+        }
+        ids.extend(rec.adds.iter().map(|a| a.0));
+        let outer = std::mem::replace(&mut self.safe, ids);
+        self.record_facts = Some((rec.at.clone(), rec.buf.clone(), size.clone()));
+        self.while_loop(cond, body);
+        self.record_facts = None;
+        self.safe = outer;
+        self.br(&join);
+        self.start(&slow);
+        self.while_loop(cond, body);
+        self.br(&join);
+        self.start(&join);
+    }
+
     fn while_loop(&mut self, cond: &Expr, body: &Block) {
+        let facts = self.record_facts.take();
         let budget = if self.preempt {
             let a = self.alloca(K::Int);
             self.ins(format!("store i64 {CHUNK}, ptr {a}"));
@@ -3089,6 +3304,23 @@ impl Fg<'_> {
         let c = self.expr(cond);
         self.term(format!("br i1 {}, label %{body_l}, label %{end}", c.0));
         self.start(&body_l);
+        if let Some((at, buf, size)) = facts {
+            // What the test before the loop and the loop's condition
+            // establish, for LLVM to use in functions inlined here
+            // (`cobol.packed(b, at + 10, 8)`): `0 <= at`, `at + size <= len`.
+            let x = self.load_var(&at).0;
+            let len = self.str_len(&buf);
+            let (p, q, r) = (self.tmp(), self.tmp(), self.tmp());
+            self.ins(format!("{p} = icmp sge i64 {x}, 0"));
+            self.ins(format!("call void @llvm.assume(i1 {p})"));
+            // No buffer comes near 2^62 bytes: `at + c` can't overflow.
+            let u = self.tmp();
+            self.ins(format!("{u} = icmp ult i64 {x}, 4611686018427387904"));
+            self.ins(format!("call void @llvm.assume(i1 {u})"));
+            self.ins(format!("{q} = add nuw nsw i64 {x}, {size}"));
+            self.ins(format!("{r} = icmp ule i64 {q}, {len}"));
+            self.ins(format!("call void @llvm.assume(i1 {r})"));
+        }
         self.loops.push((latch.clone(), end.clone()));
         self.block(body, false);
         self.loops.pop();
