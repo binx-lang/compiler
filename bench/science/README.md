@@ -14,11 +14,11 @@ MacBook (Apple Silicon), native builds, median of 5 rounds, other services pause
 
 | | Time | Memory |
 |---|---|---|
-| **BinX** (all checks on) | **0.26 s** | 2 MB |
-| Rust (`rustc -O`) | 0.26 s | 2 MB |
-| BinX `--unchecked` | 0.35 s | 2 MB |
+| **BinX** (all checks on) | **0.25 s** | 2 MB |
+| **BinX `--unchecked`** | **0.25 s** | 2 MB |
+| Rust (`rustc -O`) | 0.25 s | 2 MB |
 | C (`cc -O2`) | 0.35 s | 2 MB |
-| Go | 0.90 s | 5 MB |
+| Go | 0.88 s | 4 MB |
 | Python (plain) | 48.7 s | 1 MB |
 
 BinX with its safety checks on ties Rust, beats C by about 25%, Go by 3.5× and plain Python by about 190×.

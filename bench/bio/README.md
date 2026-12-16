@@ -31,15 +31,15 @@ All four print the same numbers.
 
 ## Results
 
-Apple M1, 1 million reads (318 MB), the file in the disk cache. CPU cycles are the steadiest measure on a laptop (best of 9 runs):
+Apple M1, 1 million reads (318 MB), the file in the disk cache, December 16, 2026. CPU cycles are the steadiest measure on a laptop (best of 5 runs):
 
-| Program | CPU cycles | vs C | Instructions | Memory |
+| Program | Time | CPU cycles | vs C | Memory |
 |---|---|---|---|---|
-| C (`getline`, `-O2`) | 3.15 billion | | 5.08 billion | 33 MB |
-| **BinX, tuned** (`--unchecked`) | **3.18 billion** | **+1%** | 5.17 billion | 34 MB |
-| **BinX** (default: overflow and bounds checked) | **3.22 billion** | **+2%** | 5.26 billion | 34 MB |
-| Rust (noodles) | 3.27 billion | +4% | 4.58 billion | 34 MB |
-| Rust (standard library) | 3.45 billion | +10% | | 34 MB |
+| C (`getline`, `-O2`) | 0.99 s | 3.11 billion | | 33 MB |
+| **BinX, tuned** (`--unchecked`) | **0.99 s** | **3.14 billion** | **+1%** | 34 MB |
+| **BinX** (default: overflow and bounds checked) | **1.01 s** | **3.18 billion** | **+2%** | 34 MB |
+| Rust (noodles) | 1.03 s | 3.24 billion | +4% | 34 MB |
+| Rust (standard library) | 1.09 s | 3.43 billion | +10% | 34 MB |
 
 BinX's default build is faster than Rust with its noodles library and 7% faster than Rust's standard library, while checking every addition for overflow and every index for bounds, which Rust's release builds and C don't. All five print the same results.
 

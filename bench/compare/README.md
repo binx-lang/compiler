@@ -32,66 +32,77 @@ Erlang and Elixir (`brew install wrk go erlang elixir`), and a built BinX compil
 because the BEAM allows 262,144 processes by default. `ROUNDS=5 ONLY=server ./run.sh`
 runs only one part, with more rounds.
 
-## Results (M1 Mac, 8 cores, December 2026)
+## Results (M1 Mac, 8 cores, December 16, 2026)
 
 Go 1.25, Rust 1.99 + tokio 1, Erlang/OTP 29 and Elixir 1.20.5 (Homebrew). Languages
-take turns within each round, each figure is the median of the rounds, and the
-Docker services on the machine were paused for the run.
+take turns within each round, and each figure is the best of the rounds.
 
 **1,000,000 processes** (3 rounds; every run returned the correct sum)
 
 | | Total | Spawn 1M | Peak memory |
 |---|---|---|---|
-| **BinX** | **0.96 s** | 0.18 s | **338 MB** |
-| Rust + tokio | 1.03 s | **0.17 s** | 501 MB |
-| Go | 2.32 s | 0.63 s | 2.4 GB |
-| Erlang | 2.33 s | 0.77 s | 2.4 GB |
-| Elixir | 2.97 s | 1.15 s | 2.2 GB |
+| **BinX** | **0.90 s** | **0.15 s** | **339 MB** |
+| Rust + tokio | 1.01 s | 0.17 s | 501 MB |
+| Go | 1.87 s | 0.52 s | 2.6 GB |
+| Erlang | 2.23 s | 0.74 s | 2.5 GB |
+| Elixir | 2.71 s | 1.04 s | 2.9 GB |
 
-**JSON server** (3 rounds; every server answered correctly and none crashed). BinX uses
-its standard `http` module, which checks every header; the C, Rust, Go-raw, Erlang and
-Elixir servers only read the request path. wrk runs on the same 8 cores, so a server
-that needs less CPU per request leaves more for the load generator.
+**JSON server** (3 rounds). `binx` uses the standard `http` module, which checks every
+header, and encodes the JSON from a value; `binx-text` writes the JSON by hand; `binx-raw`
+copies the C server's shortcuts (responses written in advance, only the path read). The C,
+Rust, Go-raw, Erlang and Elixir servers only read the request path. wrk runs on the same 8
+cores, so a server that needs less CPU per request leaves more for the load generator.
 
 | | req/s, 100 conns | req/s, 2,000 conns | Memory (100 / 2,000 conns) | CPU per request |
 |---|---|---|---|---|
-| C (kqueue, hand-written) | **183,800** | 139,000 | **1 / 1 MB** | **5.2 µs** |
-| **BinX** | 142,400 | **141,100** | 3 / 5 MB | 9–13 µs |
-| Rust + tokio | 119,000 | 115,900 | 3 / 34 MB | 14–17 µs |
-| Go, raw | 104,700 | 100,900 | 19 / 190 MB | 26 µs |
-| Go `net/http` | 98,100 | 88,700 | 19 / 76 MB | 34–36 µs |
-| Erlang | 97,500 | 88,500 | 93 / 152 MB | 38–42 µs |
-| Elixir | 94,300 | 87,100 | 107 / 162 MB | 36–42 µs |
+| C (kqueue, hand-written) | **193,800** | **159,700** | **1 / 1 MB** | **4.5–4.9 µs** |
+| BinX, raw (C's shortcuts) | 160,700 | 151,900 | 2 / 5 MB | 7–10 µs |
+| BinX, JSON by hand | 153,800 | 148,200 | 2 / 7 MB | 8–12 µs |
+| **BinX** (`http` + `json`) | 150,900 | 149,000 | 2 / 7 MB | 8–12 µs |
+| Rust + tokio | 129,100 | 133,100 | 3 / 34 MB | 11–16 µs |
+| Go, raw | 117,600 | 107,500 | 19 / 196 MB | 21–26 µs |
+| Go `net/http` | 109,900 | 103,000 | 19 / 76 MB | 28–38 µs |
+| Erlang | 99,800 | 88,600 | 89 / 173 MB | 40–52 µs |
+| Elixir | 95,300 | 86,100 | 104 / 170 MB | 44–51 µs |
 
-Average latency at 100 connections: C 0.53 ms, BinX 0.67 ms, Rust 0.74 ms, the others
-about 1–1.3 ms. At 2,000 connections: BinX 14.1 ms, C 14.7 ms, Rust 17.0 ms, Go 19–21 ms,
-Erlang and Elixir 22 ms. At 2,000 connections Rust, Go-raw, Erlang and Elixir had some
-read/write socket errors (connection resets); BinX, C and Go `net/http` had none.
+Average latency at 100 connections: C 0.51 ms, BinX 0.60–0.63 ms, Rust 0.74 ms, Go
+0.9 ms, Erlang 0.95 ms, Elixir 1.0 ms. At 2,000 connections: C 12.2 ms, BinX 12.9–13.1 ms,
+Rust 14.7 ms, Go 17.8–18.2 ms, Erlang 21.8 ms, Elixir 22.4 ms. At 2,000 connections every
+server had some read/write socket errors (connection resets from wrk at that load), and the
+hand-written C server crashed in one of the three rounds; its best round is shown.
 
-At 2,000 connections BinX matched C (141k vs 139k req/s; the rounds overlap). At 100
-connections C stays ahead: it does the least work (no processes, no scheduler, no memory
-management, one fixed response per path) and needs about half the CPU per request.
+BinX's normal server, with every header checked, comes within 7% of C at 2,000 connections
+and is ahead of Rust by 12% (17% at 100 connections), in a fifth of the memory. C needs about
+half the CPU per request: no processes, no scheduler, no memory management, one fixed
+response per path.
 
 ### Plain computation (`bench/compute`)
 
-Single-threaded, best of 5 runs (`bench/compute/run.sh`). BinX checks every addition and
-multiplication for overflow and every list index it can't prove safe for bounds; C, Go and
-release Rust don't check overflow.
+Single-threaded, best of 5 runs (`bench/compute/run.sh`). **Default** BinX checks every
+addition and multiplication for overflow and every list index it can't prove safe; **tuned**
+is the best of `--unchecked`, `--no-preempt` and both, which check what C and release Rust
+check. Assembly is written by hand.
 
-| | fib(40) | primes below 3M | sieve to 20M, 10× | matmul 300×300, 5× |
-|---|---|---|---|---|
-| C (`cc -O2`) | 0.31 s | 0.26 s | 0.70 s | 0.04 s |
-| Rust (release) | 0.31 s | 0.27 s | 0.70 s | 0.04 s |
-| Rust (release + overflow checks) | 0.40 s | 0.28 s | 0.71 s | 0.07 s |
-| Go | 0.35 s | 0.22 s | 0.71 s | 0.09 s |
-| **BinX** | 0.36 s | 0.29 s | 0.84 s | 0.22 s |
+| | fib(40) | primes below 3M | sieve to 20M, 10× | matmul 300×300, 5× | maps | n-body |
+|---|---|---|---|---|---|---|
+| **BinX, default** | 0.36 s | **0.22 s** | 0.59 s¹ | 0.07 s | **0.20 s** | **0.64 s** |
+| **BinX, tuned** | **0.31 s** | **0.22 s** | **0.51 s**¹ | **0.04 s** | **0.20 s** | **0.64 s** |
+| Assembly | 0.39 s | 0.37 s | 0.54 s | 0.05 s | | |
+| C (`cc -O2`) | **0.31 s** | 0.26 s | 0.68 s | **0.04 s** | 0.49 s | 0.96 s |
+| Rust (release) | **0.31 s** | 0.27 s | 0.68 s | **0.04 s** | 0.33 s | 0.75 s |
+| Rust (release + overflow checks) | 0.39 s | 0.28 s | 0.69 s | 0.07 s | 0.34 s | 0.75 s |
+| Go | 0.34 s | **0.22 s** | 0.66 s | 0.09 s | 0.41 s | 0.97 s |
 
-C, Rust and Go turn the matmul inner loop into vector instructions; BinX's code generator
-doesn't yet.
+¹ `sieve_tuned.bx`, which fills its list with `List.filled`; the plain `sieve.bx` takes 0.66 s
+(default) and 0.64 s (`--unchecked`). The tuned sieve with `--no-preempt` alone (checks kept)
+is the fastest, ahead of hand-written assembly.
+
+Exact decimals are measured against Rust's `rust_decimal` and Go's `shopspring/decimal` in
+[`bench/compute/money_lib`](../compute/money_lib/README.md): BinX 0.08 s, Rust 0.21 s, Go 1.46 s.
 
 ### Caveats
 
-- **Shared laptop.** A browser and other apps were still running. That load hits all languages alike, because they take turns within each round, but single runs vary by about ±10%. Compare the medians, not single runs.
+- **Shared laptop.** A browser and other apps were still running. That load hits all languages alike, because they take turns within each round, but single runs vary by about ±10%.
 - **`wrk` shares the CPU** with the server it measures (4 threads), so these are not peak server numbers. They do compare fairly.
 - **Rust's low memory** for a million tasks comes from tokio tasks being stackless state machines (`async`). BinX, Go and the BEAM give each process a real stack, which is what lets code look blocking without `async`/`await`. BinX's stacks start at 256 bytes and grow on demand, which is how it gets under Rust here.
-- **Socket errors.** Erlang and Elixir reported a few socket read errors in every 2,000-connection run (70–533 per run); Go reported some in a few runs. BinX and Rust had none.
+- **Socket errors.** At 2,000 connections every server had a few hundred read errors per 8-second run (connection resets, about 0.03% of requests).

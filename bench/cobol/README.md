@@ -38,19 +38,19 @@ The BinX program reads the record layout from the copybook (`cobol.copybook`), f
 
 ## Results
 
-Apple M1, macOS, the file in the disk cache, best of 3 runs. All six print the same totals, equal to the expected ones.
+Apple M1, macOS, the file in the disk cache, best of 3 runs (the single-core table measured again on December 16, 2026). All six print the same totals, equal to the expected ones.
 
 | Program | Time | CPU: user + system | Peak memory |
 |---|---|---|---|
-| GnuCOBOL 3.2 (`-O2`) | 10.79 s | 3.12 + 7.66 s | 2.7 MB |
+| GnuCOBOL 3.2 (`-O2`) | 10.90 s | 3.12 + 7.66 s | 2.7 MB |
 | **BinX + `cobol` package** (every check on) | **0.28 s** | 0.15 + 0.13 s | 2.9 MB |
 | **BinX, tuned** (`@unchecked(overflow)` on one function; bounds checked) | **0.24 s** | 0.11 + 0.12 s | 2.9 MB |
 | BinX `--unchecked` | 0.27 s | 0.14 + 0.13 s | 2.9 MB |
 | Rust | 0.24 s | 0.11 + 0.13 s | 2.5 MB |
-| Java 21 | 0.46 s | 0.32 + 0.15 s | 39.2 MB |
+| Java 21 | 0.47 s | 0.32 + 0.15 s | 39.2 MB |
 | C, by hand | 0.26 s | 0.13 + 0.12 s | 2.3 MB |
 
-In processor cycles, the steadiest measure: BinX tuned 0.776 G and Rust 0.776 G (a tie), C 0.83 G, BinX with every check on 0.91 G. Both BinX programs read the file with `for rec in b.records(100)` ([records](../../docs/language.md#fixed-size-records-for-rec-in-brecordssize)): each record is read in place, and the reads are proven inside it before the loop, as Rust's `chunks_exact(100)` does.
+In processor cycles, the steadiest measure: Rust 0.761 G, BinX tuned 0.775 G (2% behind; an earlier run measured both at 0.776 G), C 0.82 G, BinX with every check on 0.89 G. Both BinX programs read the file with `for rec in b.records(100)` ([records](../../docs/language.md#fixed-size-records-for-rec-in-brecordssize)): each record is read in place, and the reads are proven inside it before the loop, as Rust's `chunks_exact(100)` does.
 
 **On all 8 cores** (`totals_cores.bx` in the `cobol` package, `totals_threads.rs`): the file is split into one part per core, each part totalled by a process (BinX) or a thread (Rust) of its own, and the parts' totals added.
 
@@ -62,9 +62,9 @@ In processor cycles, the steadiest measure: BinX tuned 0.776 G and Rust 0.776 G 
 
 **BinX is 38 times faster than GnuCOBOL** on this job, with every safety check on, and a program that reads like the COBOL one: fields by name, from the copybook. GnuCOBOL spends most of its time in the operating system (8 of its 11 seconds), reading one record at a time; BinX and C read 1 MB at a time.
 
-**Against C**, BinX takes 8% longer with every check on (each read is checked against its record's size, and the totals for overflow), and the tuned version is faster than C (0.776 G cycles against 0.83 G). BinX uses 0.6 MB more memory (its runtime: the scheduler and worker threads).
+**Against C**, BinX takes 8% longer with every check on (each read is checked against its record's size, and the totals for overflow), and the tuned version is faster than C (0.775 G cycles against 0.82 G). BinX uses 0.6 MB more memory (its runtime: the scheduler and worker threads).
 
-**The tuned version** (`totals_tuned.bx`) does what the Rust program does, one visible setting at a time: the field positions are written in the code, as in Rust and C, and the loop's function has `@unchecked(overflow)`, as Rust's release builds have no overflow checks. Bounds stay checked, as in Rust, and as in Rust they're proven before the loop instead of tested on every read: `for rec in b.records(100)` reads each record in place, and `rec.int32_be(18)` inside a 100-byte record is proven safe once, as `chunks_exact(100)` lets Rust's compiler prove. It ties Rust to the processor cycle (0.776 G each). Before records, the same loop written with `while at + size <= b.len()` got the same proof but cost 0.81 G: LLVM arranged the decoding less well when the record's start was a running offset instead of a record number times its size.
+**The tuned version** (`totals_tuned.bx`) does what the Rust program does, one visible setting at a time: the field positions are written in the code, as in Rust and C, and the loop's function has `@unchecked(overflow)`, as Rust's release builds have no overflow checks. Bounds stay checked, as in Rust, and as in Rust they're proven before the loop instead of tested on every read: `for rec in b.records(100)` reads each record in place, and `rec.int32_be(18)` inside a 100-byte record is proven safe once, as `chunks_exact(100)` lets Rust's compiler prove. It ties Rust's time (0.24 s each); in processor cycles it measured 0.776 G for both in one run, and 0.775 G against Rust's 0.761 G (2% behind) in another. Before records, the same loop written with `while at + size <= b.len()` got the same proof but cost 0.81 G: LLVM arranged the decoding less well when the record's start was a running offset instead of a record number times its size.
 
 How it got there (it took 0.52 s and 4.8 MB at first). Each change came from comparing with what C and Rust do:
 
