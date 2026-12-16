@@ -29,7 +29,7 @@ Each one prints the number of records, the sum of the balances in cents, how man
 |---|---|---|
 | GnuCOBOL 3.2 | `totals.cbl` | `cobc -x -O2 totals.cbl -o totals_cobol` |
 | BinX with the `cobol` package | `bench/totals.bx` in [binx-lang/cobol](https://github.com/binx-lang/cobol) | `binx build totals.bx -o totals_binx` (add `--unchecked` for the second BinX row) |
-| Rust 1.100 | `totals.rs` | `rustc -C opt-level=3 totals.rs -o totals_rs` |
+| Rust 1.100 | `totals.rs`, `totals_threads.rs` | `rustc -C opt-level=3 totals.rs -o totals_rs` |
 | Java 21 (OpenJDK) | `Totals.java` | `javac Totals.java`, run with `java Totals` |
 | C | `totals.c` | `cc -O2 totals.c -o totals_c` |
 
@@ -48,6 +48,14 @@ Apple M1, macOS, the file in the disk cache, best of 3 runs. All six print the s
 | Java 21 | 0.46 s | 0.32 + 0.15 s | 39.1 MB |
 | C, by hand | 0.26 s | 0.13 + 0.13 s | 2.3 MB |
 
+**On all 8 cores** (`totals_cores.bx` in the `cobol` package, `totals_threads.rs`): the file is split into one part per core, each part totalled by a process (BinX) or a thread (Rust) of its own, and the parts' totals added.
+
+| Program | Time | CPU: user + system | Peak memory |
+|---|---|---|---|
+| **BinX + `cobol`, all cores** | **0.10 s** | 0.36 + 0.25 s | 4.3 MB |
+| BinX `--unchecked`, all cores | 0.08 s | 0.24 + 0.27 s | 4.2 MB |
+| Rust, all cores (threads) | 0.07 s | 0.18 + 0.27 s | 2.6 MB |
+
 **BinX is 29 times faster than GnuCOBOL** on this job, with every safety check on, and a program that reads like the COBOL one: fields by name, from the copybook. GnuCOBOL spends most of its time in the operating system (8 of its 11 seconds), reading one record at a time; BinX and C read 1 MB at a time.
 
 **Against C**, BinX takes 42% longer with its checks (each byte read is checked against the record's bounds, and the totals for overflow), and ties it with `--unchecked`: the same CPU time within 0.02 s, and 0.6 MB more memory (BinX's runtime: its scheduler and worker threads).
@@ -59,6 +67,8 @@ How it got there (it took 0.52 s and 4.8 MB at first). Each change came from com
 - **A loop's values were kept until the next pass overwrote them**, so two 1 MB blocks were alive at once. BinX now lets go of a block's variables when the block ends.
 
 **Against Rust**, the fastest here: Rust's release build doesn't check for overflow (a total that overflowed would silently wrap around), and `chunks_exact(100)` with fixed field positions lets its compiler drop the bounds checks. BinX checks both, which costs it 0.13 s on 2 GB; with `--unchecked` it lands between C and Rust. **Java** is in between in speed, but needs 13 times the memory, most of it for its virtual machine.
+
+**Memory-mapping the file** instead of reading it was tried, in C: 0.30 s against 0.26 s, and 2 GB of memory in use, since every mapped page counts. Copying 1 MB at a time is cheaper on macOS than the 131,000 page faults a mapping causes, so BinX keeps reading.
 
 What this doesn't measure: IBM's own Enterprise COBOL on a mainframe is much faster than GnuCOBOL. This benchmark compares what runs on the same machine. BinX's point is to read the mainframe's files as they are, on any Linux or macOS server, with modern code.
 

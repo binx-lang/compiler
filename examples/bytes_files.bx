@@ -94,7 +94,20 @@ fn run() -> ! {
     ok(_) -> print("no error")
     err(e) -> print(e.message)
   }
+  # From the second record on, then back to the start.
+  f.seek(4)?
+  print("from 4: {(f.read_block(4)? ?? "".to_bytes()).hex()}")
+  f.seek(0)?
+  print("from 0: {(f.read_block(4)? ?? "".to_bytes()).hex()}")
+  match f.seek(-1) {
+    ok -> print("no error")
+    err(e) -> print(e.message)
+  }
   f.close()?
+  match f.seek(0) {
+    ok -> print("no error")
+    err(e) -> print(e.message)
+  }
 
   fs.write_bytes("{dir}/copy.bin", all.slice(4, 8))?
   print(fs.read_bytes("{dir}/copy.bin")?.hex())

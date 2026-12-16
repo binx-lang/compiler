@@ -10,6 +10,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **`file.seek(pos)` and `os.cores()`**, to split a big file across all CPU cores: one process per core reads its own part. The COBOL benchmark on 8 cores: 0.10 s, against 0.37 s on one (`totals_cores.bx` in the `cobol` package).
+- **Constants reach lifted loops as constants.** A loop moved to LLVM used to receive `let size = 100` as a number known only at run time; now it sees `100`, so LLVM can unroll it and drop checks it proves unnecessary (the COBOL job with fixed sizes: 0.37 s to 0.29 s).
 - **A block's strings, lists and Bytes are let go of when the block ends**, including what a `match` arm binds, instead of when the variable is next written or the function returns. A loop's big values no longer live on into the next pass: the COBOL benchmark went from 4.8 MB to 2.9 MB.
 - **`file.read_block` refills the block it returned last time** when the program no longer holds it, reading straight into it: no allocation and no copy per block, as with C's reused buffer. A block the program keeps is never touched.
 - **Small helper functions are inlined in LLVM code**, wherever they're called: up to 24 statements, not calling themselves. A loop calling a decoder like `cobol.packed(b, at, 8)` runs as one piece of code, and LLVM can then fold away checks it proves can't fail there. No benchmark got slower; the sieve went from 0.72 s to 0.65 s.

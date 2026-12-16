@@ -93,6 +93,7 @@ fn main() {
 | `file.read_block(count) -> Bytes?!` | The next `count` bytes: exactly `count`, fewer only at the end of the file; `none` at the end. For files of fixed-size records |
 | `file.write_text(text) -> !` | Writes `text` (buffered) |
 | `file.write_block(data) -> !` | Writes Bytes (buffered) |
+| `file.seek(pos) -> !` | The next read starts `pos` bytes from the file's start. To split a big file across processes, each reading its own part (see `os.cores`). Not for gzip files, which can only be read from their start. |
 | `file.write_line(line) -> !` | Writes `line` and `\n` |
 | `file.close() -> !` | Writes what's left and closes. A written file is only complete after `close`. |
 
@@ -337,6 +338,7 @@ fn main() {
 | Function | Meaning |
 |---|---|
 | `os.args() -> List[String]` | The arguments the program was started with, without its own name |
+| `os.cores() -> Int` | How many processes can run at the same time: one per CPU core, or the `BINX_WORKERS` environment variable. Split a big job into this many parts. |
 | `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
 | `os.signals() -> Channel[String]` | From now on, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGHUP` no longer stop the program: each arrives as a message, `"TERM"`, `"INT"` or `"HUP"`. |
 

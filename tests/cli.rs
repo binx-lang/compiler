@@ -497,6 +497,16 @@ fn show(label: String, r: Int!) {
 fn main() {
   let args = os.args()
   print("args: {args.len()} {args[0]} {args[1]}")
+  print("cores: {os.cores()}")
+  match fs.open("reads.fq.gz") {
+    ok(g) -> {
+      match g.seek(10) {
+        ok -> print("seek in gzip?")
+        err(e) -> print(e.message)
+      }
+    }
+    err(e) -> print(e.message)
+  }
   show("lines", count("reads.fq.gz"))
   match fs.read("reads.fq.gz") {
     ok(t) -> print("bytes: {t.len()}")
@@ -533,6 +543,7 @@ fn main() {
         .args(["run", "app.bx", "first arg", "--two"])
         .current_dir(&d)
         .env("KEPT", "from-environment")
+        .env("BINX_WORKERS", "3")
         .env_remove("CITY")
         .output()
         .unwrap();
@@ -540,6 +551,8 @@ fn main() {
     let lines = text.lines().count();
     let want = format!(
         "args: 2 first arg --two\n\
+         cores: 3\n\
+         a gzip file can only be read from its start\n\
          lines: {lines}\n\
          bytes: {}\n\
          damaged: could not read \"damaged.gz\": its checksum doesn't match: the data is damaged\n\

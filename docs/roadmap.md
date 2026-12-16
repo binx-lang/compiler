@@ -139,6 +139,8 @@ BinX frees memory by reference counting: no garbage collector, no pauses, nothin
 | 32-bit ARM boards (older Raspberry Pi, many industrial devices) | ARMv7 | planned: a 32-bit back end |
 | RISC-V boards and servers | RISC-V 64 | planned: the same approach as x86-64 (BinX's ARM assembly is translated) |
 | Microcontrollers (STM32, nRF, ESP32, RP2040) | Cortex-M, RISC-V, Xtensa | planned (item 30): no operating system, so a small runtime of its own |
+| Linux on IBM mainframes (IBM Z, LinuxONE) | s390x | later, after the platforms above (item 59) |
+| z/OS (IBM mainframes) | s390x | last, if there is demand (item 59) |
 
 Phones run BinX as the fast core of an app (networking, data, crypto), with the screens in Swift or Kotlin, the same way apps use C and Rust libraries today.
 
@@ -155,6 +157,9 @@ Devices, sensors and microcontrollers.
 29. **Linux devices first**: BinX on Linux for ARM (Raspberry Pi, IoT gateways, industrial PCs), with standard-library access to GPIO pins, I2C, SPI and serial ports. This needs no `unsafe` (Linux exposes the hardware safely) and builds on Linux support (item 15, done for ARM).
 30. **Microcontrollers without an operating system** (ARM Cortex-M, RISC-V, ESP32), compiled through LLVM: a small runtime with a single-core scheduler driven by hardware timers; hardware interrupts delivered as messages to processes (a button press arrives like any other message); process stack sizes worked out at compile time instead of growing (see item 8); and an optional no-heap mode for the smallest chips. Each sensor or task is its own process, with crash isolation.
 31. **Hardware packages**: safe APIs over the raw registers (`board.led.on()`, `sensor.temperature()`), generated from the chip makers' description files (SVD), so most hardware code is ordinary, safe BinX.
+59. **IBM mainframes**, after IoT, microcontrollers, Windows and the other platforms above, so BinX can run on the same machines as the COBOL it replaces:
+    - **Linux on IBM Z (s390x) first.** LLVM already compiles for s390x and the runtime is C; what's new is the process switch in s390x assembly, a third translation of BinX's own back end (or LLVM for everything there), and fixing whatever assumes little-endian byte order (s390x is big-endian: COBOL's binary numbers are its native order). Tested under emulation (Docker `linux/s390x`), as x86-64 is today.
+    - **z/OS last, if there is demand.** It isn't Unix underneath: another executable format, other system calls, EBCDIC as its native text. IBM's own z/OS C compiler is now LLVM-based, so there is a path, but it needs a real z/OS system to test on.
 
 ## A Laravel-like framework
 

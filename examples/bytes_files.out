@@ -8,6 +8,10 @@ held: c10005dc c2011170 c1000019
 2
 the end
 the number of bytes must be at least 1
+from 4: c2011170
+from 0: c10005dc
+the position must be 0 or more
+the file is closed
 c2011170
 could not open "<dir>/missing.bin": no such file or folder
 could not write "<dir>/no/such/folder.bin": no such file or folder

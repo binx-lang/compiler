@@ -287,6 +287,10 @@ static void add_io(int64_t d) {
 
 BxProc *bx_current(void) { return bx_tls_worker->current; }
 
+// os.cores(): how many processes can run at the same time, one per worker
+// thread (the CPU's cores, or BINX_WORKERS).
+int64_t bx_os_cores(void) { return nworkers; }
+
 static void deadlock(void) {
     fflush(stdout);
     fprintf(stderr, "panic: deadlock: every process is waiting on a channel, and nothing can wake them\n");

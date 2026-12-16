@@ -915,6 +915,29 @@ BxStr *bx_fs_read_bytes(int64_t fd, int64_t max) {
     return s;
 }
 
+// file.seek(pos): the next read starts `pos` bytes from the file's start.
+int64_t bx_fs_seek(int64_t fd, int64_t pos) {
+    clear_err();
+    File *f = file_of(fd, 0);
+    if (!f) return 0;
+    if (pos < 0) {
+        set_err_text("the position must be 0 or more", 30);
+        return 0;
+    }
+    if (f->gz) {
+        set_err_text("a gzip file can only be read from its start", 43);
+        return 0;
+    }
+    if (lseek(f->fd, (off_t)pos, SEEK_SET) < 0) {
+        set_errno("seek in", f->path, errno);
+        return 0;
+    }
+    // What was buffered belongs to the old position.
+    f->pos = f->len = 0;
+    f->eof = 0;
+    return 1;
+}
+
 int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append) {
     clear_err();
     char p[1024];

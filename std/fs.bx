@@ -33,6 +33,7 @@ extern fn bx_fs_write_to(fd: Int, data: String) -> Bool
 extern fn bx_fs_close(fd: Int) -> Bool
 extern fn bx_fs_read_bytes_all(path: String) -> Bytes?
 extern fn bx_fs_read_bytes(fd: Int, max: Int) -> Bytes?
+extern fn bx_fs_seek(fd: Int, pos: Int) -> Bool
 extern fn bx_fs_write_bytes(path: String, data: Bytes) -> Bool
 extern fn bx_fs_write_bytes_to(fd: Int, data: Bytes) -> Bool
 extern fn bx_os_failed() -> Bool
@@ -232,6 +233,15 @@ fn write_line(f: File, line: String) -> ! {
 }
 
 # Writes what is left and closes the file.
+# Moves to `pos` bytes from the file's start: the next read starts there.
+# For reading one part of a big file, in a process of its own for each
+# part. Not for gzip files, which can only be read from their start.
+fn seek(f: File, pos: Int) -> ! {
+  if not bx_fs_seek(f.fd, pos) {
+    return error(bx_os_take_error())
+  }
+}
+
 fn close(f: File) -> ! {
   if not bx_fs_close(f.fd) {
     return error(bx_os_take_error())

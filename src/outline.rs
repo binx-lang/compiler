@@ -77,18 +77,21 @@ pub fn find(
             continue;
         }
         let mut n = 0;
-        walk_block(&f.body, f, &sym, chk, eligible, &mut n, &mut out);
+        let consts = constants(f);
+        walk_block(&f.body, f, &sym, chk, &consts, eligible, &mut n, &mut out);
     }
     out
 }
 
 /// Tries the loops of `b`, outermost first: a loop that can't be outlined
 /// may still hold one that can.
+#[allow(clippy::too_many_arguments)]
 fn walk_block(
     b: &Block,
     f: &Func,
     sym: &str,
     chk: &Checked,
+    consts: &HashMap<String, Expr>,
     eligible: &dyn Fn(&Func, &HashSet<String>) -> bool,
     n: &mut usize,
     out: &mut Outlines,
@@ -96,7 +99,7 @@ fn walk_block(
     for s in b {
         let inner: Vec<&Block> = match &s.kind {
             StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
-                if let Some((func, caps)) = try_loop(s, f, chk, *n) {
+                if let Some((func, caps)) = try_loop(s, f, chk, consts, *n) {
                     let muts: HashSet<String> = caps
                         .iter()
                         .filter(|c| c.kind == CapKind::ListMut)
@@ -116,7 +119,7 @@ fn walk_block(
             _ => Vec::new(),
         };
         for body in inner {
-            walk_block(body, f, sym, chk, eligible, n, out);
+            walk_block(body, f, sym, chk, consts, eligible, n, out);
         }
         // Loops inside `if` and `match` blocks.
         let mut blocks: Vec<&Block> = Vec::new();
@@ -132,7 +135,7 @@ fn walk_block(
             _ => {}
         }
         for b in blocks {
-            walk_block(b, f, sym, chk, eligible, n, out);
+            walk_block(b, f, sym, chk, consts, eligible, n, out);
         }
     }
 }
@@ -184,7 +187,13 @@ fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a Block>) {
 
 /// The function a loop statement would become, and what it takes, if the
 /// loop's shape allows it (LLVM's own check comes after).
-fn try_loop(s: &Stmt, f: &Func, chk: &Checked, n: usize) -> Option<(Func, Vec<Cap>)> {
+fn try_loop(
+    s: &Stmt,
+    f: &Func,
+    chk: &Checked,
+    consts: &HashMap<String, Expr>,
+    n: usize,
+) -> Option<(Func, Vec<Cap>)> {
     let mut fv = Free::default();
     fv.stmt(s, chk);
     if fv.bad {
@@ -192,8 +201,26 @@ fn try_loop(s: &Stmt, f: &Func, chk: &Checked, n: usize) -> Option<(Func, Vec<Ca
     }
     let mut caps = Vec::new();
     let mut params = Vec::new();
+    // Constants the loop reads are declared again inside it rather than
+    // passed: LLVM then sees `100`, not a number it gets at run time, and
+    // can unroll, fold offsets and drop checks the way it would in C.
+    let mut body = Vec::new();
     for (name, ty) in &fv.order {
         let assigned = fv.assigned.contains(name);
+        if let (Type::Int, false, Some(v)) = (ty, assigned, consts.get(name)) {
+            body.push(Stmt {
+                kind: StmtKind::Let {
+                    name: name.clone(),
+                    name_span: s.span,
+                    mutable: false,
+                    ty: None,
+                    // The `let`'s own number: the checker knows its type.
+                    value: v.clone(),
+                },
+                span: s.span,
+            });
+            continue;
+        }
         let (kind, te) = match ty {
             Type::Int | Type::Float | Type::Bool => {
                 let t = match ty {
@@ -246,9 +273,84 @@ fn try_loop(s: &Stmt, f: &Func, chk: &Checked, n: usize) -> Option<(Func, Vec<Ca
         name_span: s.span,
         params,
         ret: None,
-        body: vec![s.clone()],
+        body: {
+            body.push(s.clone());
+            body
+        },
     };
     Some((func, caps))
+}
+
+/// The `let` names of `f` set to a plain number (`let size = 100`) and
+/// declared nowhere else in it (no other `let`, parameter, `for` variable
+/// or `match` binding of that name), so each use means that number.
+fn constants(f: &Func) -> HashMap<String, Expr> {
+    fn stmts(b: &Block, decl: &mut HashMap<String, usize>, val: &mut HashMap<String, Expr>) {
+        for s in b {
+            let mut exprs: Vec<&Expr> = Vec::new();
+            match &s.kind {
+                StmtKind::Let {
+                    name,
+                    mutable,
+                    value,
+                    ..
+                } => {
+                    *decl.entry(name.clone()).or_default() += 1;
+                    if let (false, ExprKind::Int(_)) = (mutable, &value.kind) {
+                        val.insert(name.clone(), value.clone());
+                    }
+                    exprs.push(value);
+                }
+                StmtKind::Assign { target, value } => exprs.extend([target, value]),
+                StmtKind::While { cond, body } => {
+                    exprs.push(cond);
+                    stmts(body, decl, val);
+                }
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
+                    *decl.entry(var.clone()).or_default() += 1;
+                    match iter {
+                        ForIter::List(e) => exprs.push(e),
+                        ForIter::Range(a, b) => exprs.extend([a, b]),
+                    }
+                    stmts(body, decl, val);
+                }
+                StmtKind::Expr(e) | StmtKind::Spawn(e) | StmtKind::Return(Some(e)) => exprs.push(e),
+                _ => {}
+            }
+            for e in exprs {
+                expr(e, decl, val);
+            }
+        }
+    }
+    fn expr(e: &Expr, decl: &mut HashMap<String, usize>, val: &mut HashMap<String, Expr>) {
+        if let ExprKind::Match { arms, .. } = &e.kind {
+            for a in arms {
+                let names: Vec<&String> = match &a.pat {
+                    Pattern::Some(n) => vec![n],
+                    Pattern::Case(_, binds) => binds.iter().collect(),
+                    _ => Vec::new(),
+                };
+                for n in names {
+                    *decl.entry(n.clone()).or_default() += 1;
+                }
+            }
+        }
+        let mut blocks = Vec::new();
+        expr_blocks(e, &mut blocks);
+        for b in blocks {
+            stmts(b, decl, val);
+        }
+    }
+    let mut decl: HashMap<String, usize> = HashMap::new();
+    let mut val = HashMap::new();
+    for p in &f.params {
+        *decl.entry(p.name.clone()).or_default() += 1;
+    }
+    stmts(&f.body, &mut decl, &mut val);
+    val.retain(|n, _| decl.get(n) == Some(&1));
+    val
 }
 
 /// The variables a loop uses from outside it, in the order it first uses them.
@@ -406,8 +508,31 @@ mod tests {
                 ("s", CapKind::Str, false),
                 ("ys", CapKind::ListMut, false),
                 ("xs", CapKind::List, false),
-                ("k", CapKind::Scalar, false),
                 ("n", CapKind::Scalar, true),
+            ]
+        );
+    }
+
+    /// `let k = 3` is declared again inside the loop, not passed: LLVM sees
+    /// the number. A name declared twice (here `k` in an `if`, or `var w`)
+    /// is passed, since the loop can't tell which one it means.
+    #[test]
+    fn constants_are_copied_in() {
+        let one = "fn f(s: String) {\n  let k = 3\n  var n = 0\n  for i in 0..s.len() {\n    n += s.byte(i) * k\n  }\n  print(n)\n}\n\nfn main() {\n  f(\"ab\")\n}\n";
+        let o = outlined(one);
+        assert_eq!(
+            kinds(&o[0].1),
+            vec![("s", CapKind::Str, false), ("n", CapKind::Scalar, true)]
+        );
+        let two = "fn f(s: String, b: Bool) {\n  let k = 3\n  var w = 2\n  if b {\n    let k = 4\n    print(k)\n  }\n  var n = 0\n  for i in 0..s.len() {\n    n += s.byte(i) * k * w\n  }\n  print(n)\n}\n\nfn main() {\n  f(\"ab\", true)\n}\n";
+        let o = outlined(two);
+        assert_eq!(
+            kinds(&o[0].1),
+            vec![
+                ("s", CapKind::Str, false),
+                ("n", CapKind::Scalar, true),
+                ("k", CapKind::Scalar, false),
+                ("w", CapKind::Scalar, false),
             ]
         );
     }

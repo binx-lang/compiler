@@ -14,6 +14,14 @@ fn args() -> List[String] {
   bx_os_args()
 }
 
+extern fn bx_os_cores() -> Int
+
+# How many processes can run at the same time: one per CPU core (or the
+# BINX_WORKERS environment variable). Split a big job into this many parts.
+fn cores() -> Int {
+  bx_os_cores()
+}
+
 # Stops the whole program at once with exit status `code` (0 means success).
 fn exit(code: Int) {
   bx_os_exit(code)
