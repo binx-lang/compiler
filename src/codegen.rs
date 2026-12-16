@@ -58,6 +58,8 @@ enum Trap {
     /// `b.int32_be(at)` and the others: the start, the length, and how many
     /// bytes are read.
     ReadBounds(String, String, u8),
+    /// `b.records(size)` with a size under 1: the register holding it.
+    RecordSize(String),
     /// A Decimal result needs more than 38 digits.
     DecOverflow,
 }
@@ -814,6 +816,7 @@ impl<'a> Gen<'a> {
             Trap::Bounds(..) => "list index out of bounds",
             Trap::ByteBounds(..) => "byte index out of bounds",
             Trap::ReadBounds(..) => "byte index out of bounds: reading",
+            Trap::RecordSize(..) => "record size must be at least 1",
             Trap::DecOverflow => "Decimal overflow",
         };
         let loc = self.sm.runtime_loc(span_start, msg);
@@ -1560,7 +1563,10 @@ impl<'a> Gen<'a> {
                 Trap::Overflow => "Lmsg_overflow",
                 Trap::DivZero => "Lmsg_divzero",
                 Trap::Shift => "Lmsg_shift",
-                Trap::Bounds(..) | Trap::ByteBounds(..) | Trap::ReadBounds(..) => "Lmsg_bounds",
+                Trap::Bounds(..)
+                | Trap::ByteBounds(..)
+                | Trap::ReadBounds(..)
+                | Trap::RecordSize(..) => "Lmsg_bounds",
                 Trap::DecOverflow => "Lmsg_decoverflow",
             };
             let _ = writeln!(out, "{label}:");
@@ -1569,6 +1575,9 @@ impl<'a> Gen<'a> {
                     out,
                     "    mov x16, {at}\n    mov x17, {len}\n    mov x2, x16\n    mov x3, x17\n    mov x4, #{w}"
                 );
+            }
+            if let Trap::RecordSize(r) = kind {
+                let _ = writeln!(out, "    mov x16, {r}\n    mov x2, x16");
             }
             if let Trap::Bounds(idx, len) | Trap::ByteBounds(idx, len) = kind {
                 // Index in x2 and length in x3 for the message (through x16
@@ -1595,6 +1604,8 @@ impl<'a> Gen<'a> {
                 "_bx_panic_byte_bounds"
             } else if matches!(kind, Trap::ReadBounds(..)) {
                 "_bx_panic_read_bounds"
+            } else if matches!(kind, Trap::RecordSize(..)) {
+                "_bx_panic_record_size"
             } else {
                 "_bx_panic"
             };
@@ -1633,7 +1644,7 @@ impl<'a> Gen<'a> {
         let _ = writeln!(
             self.frame_data,
             "{fn_name}:\n    .asciz \"{}\"",
-            escape(&f.name)
+            escape(crate::records::shown_name(&f.name))
         );
         self.nframes += 1;
         self.long_branches(out)
@@ -3122,6 +3133,45 @@ impl<'a> Gen<'a> {
                     }
                     self.emit("add x1, x1, #24");
                     self.emit("ldrb w0, [x1, x0]");
+                    self.drop_base(owned);
+                }
+                // A read outside a record read in place (records.rs): the
+                // error a copy of the record would give, with its line.
+                Callee::BytesMethod(i)
+                    if crate::check::BYTES_METHODS[i].name.starts_with("$oob") =>
+                {
+                    let byte = crate::check::BYTES_METHODS[i].name == "$oob_byte";
+                    // index -> x0, size -> x2 (the width is a number).
+                    self.expr(&args[0].value, true);
+                    self.push();
+                    self.expr(&args[args.len() - 1].value, true);
+                    self.emit("mov x2, x0");
+                    self.pop("x0");
+                    let kind = if byte {
+                        Trap::ByteBounds("x0".into(), "x2".into())
+                    } else {
+                        let ExprKind::Int(w) = args[1].value.kind else {
+                            unreachable!("records.rs writes the width")
+                        };
+                        Trap::ReadBounds("x0".into(), "x2".into(), w as u8)
+                    };
+                    let t = self.trap(kind, args[0].value.span.start);
+                    self.emit(format!("b {t}"));
+                }
+                // b.records(size): the size is checked here, so a mistake
+                // stops with its line; the runtime makes the list.
+                Callee::BytesMethod(i) if crate::check::BYTES_METHODS[i].name == "records" => {
+                    let owned = self.base(recv);
+                    self.push_owned(owned);
+                    self.expr(&args[0].value, true);
+                    let t = self.trap(Trap::RecordSize("x0".into()), args[0].value.span.start);
+                    self.emit("cmp x0, #1");
+                    self.emit(format!("b.lt {t}"));
+                    self.emit("ldr x1, [sp]");
+                    self.emit("mov x2, x0");
+                    self.emit("mov x0, x1");
+                    self.emit("mov x1, x2");
+                    self.call(crate::check::BYTES_METHODS[i].sym);
                     self.drop_base(owned);
                 }
                 // b.int32_be(at) and the others: the range is checked here, so

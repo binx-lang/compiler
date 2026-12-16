@@ -214,6 +214,7 @@ pub enum BT {
     Dec,
     OptDec,
     ListStr,
+    ListBytes,
     Bytes,
     OptStr,
 }
@@ -230,6 +231,7 @@ impl BT {
             BT::Dec => Type::Decimal,
             BT::OptDec => Type::Opt(Box::new(Type::Decimal)),
             BT::ListStr => Type::List(Box::new(Type::Str)),
+            BT::ListBytes => Type::List(Box::new(Type::Bytes)),
             BT::Bytes => Type::Bytes,
             BT::OptStr => Type::Opt(Box::new(Type::Str)),
         }
@@ -351,6 +353,29 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
         sym: "bx_bytes_slice",
         params: &[BT::Int, BT::Int],
         ret: BT::Bytes,
+    },
+    // `for rec in b.records(100)`: see records.rs, which makes that loop
+    // read the buffer in place.
+    BuiltinMethod {
+        name: "records",
+        sym: "bx_bytes_records",
+        params: &[BT::Int],
+        ret: BT::ListBytes,
+    },
+    // Only made by records.rs (no BinX name has a `$`): a read outside a
+    // record read in place stops with the error a copy of the record would
+    // give. `$oob_byte(i, size)`, `$oob_read(at, width, size)`.
+    BuiltinMethod {
+        name: "$oob_byte",
+        sym: "bx_bytes_oob_byte",
+        params: &[BT::Int, BT::Int],
+        ret: BT::Int,
+    },
+    BuiltinMethod {
+        name: "$oob_read",
+        sym: "bx_bytes_oob_read",
+        params: &[BT::Int, BT::Int, BT::Int],
+        ret: BT::Int,
     },
     BuiltinMethod {
         name: "find",
@@ -638,6 +663,24 @@ pub struct Checked {
     /// Cases with no fields written without parentheses (`Empty`,
     /// `shapes.Empty`): `literals` turns them into calls (`Empty()`).
     pub case_values: Vec<usize>,
+    /// Expressions proven safe by construction (records.rs): no overflow
+    /// check on their `+ - *`, and as an index, no bounds check.
+    pub proven: HashSet<usize>,
+    /// The `if`s (by id) that guard a read in a record read in place
+    /// (records.rs): `if i >= 0 and i <= size - width { read } else { error }`.
+    pub guards: HashMap<usize, ViewGuard>,
+}
+
+/// One guard of a read in place, for `range_loop` in llvm.rs, which can
+/// test it once before a loop as it does an index.
+#[derive(Clone, Debug)]
+pub struct ViewGuard {
+    /// The variable holding the record's size, and the read's width.
+    pub size: String,
+    pub width: i64,
+    /// The `+ - *` of the index's other copies in the `if`: they can't
+    /// overflow when the tested one doesn't.
+    pub ops: Vec<usize>,
 }
 
 /// Rewrites the number literals the checker gave another type: whole
@@ -657,10 +700,29 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
     let mut err = None;
     crate::ast::each_expr_mut(prog, &mut |e| {
         if cases.contains(&e.id) {
-            e.kind = ExprKind::Call {
-                name: String::new(),
-                name_span: e.span,
-                args: Vec::new(),
+            // `Empty` -> `Empty()`, `shapes.Empty` -> `shapes.Empty()`:
+            // written out, so the program can be checked again (records.rs).
+            e.kind = match &e.kind {
+                ExprKind::Field {
+                    base,
+                    name,
+                    name_span,
+                } => ExprKind::Method {
+                    recv: base.clone(),
+                    name: name.clone(),
+                    name_span: *name_span,
+                    args: Vec::new(),
+                },
+                ExprKind::Var(n) => ExprKind::Call {
+                    name: n.clone(),
+                    name_span: e.span,
+                    args: Vec::new(),
+                },
+                _ => ExprKind::Call {
+                    name: String::new(),
+                    name_span: e.span,
+                    args: Vec::new(),
+                },
             };
         } else if decs.contains(&e.id) {
             let f = sm.file_at(e.span.start);
@@ -1189,6 +1251,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         debug_calls: c.debug_calls,
         enums: c.enums,
         case_values: c.case_values,
+        proven: HashSet::new(),
+        guards: HashMap::new(),
     })
 }
 
@@ -2942,6 +3006,7 @@ impl Checker {
                                     builtin_table(&rt)
                                         .iter()
                                         .map(|m| m.name)
+                                        .filter(|n| !n.starts_with('$'))
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 ),

@@ -438,6 +438,13 @@ impl Scan<'_> {
             {
                 args.is_empty() && (self.list_var(recv) || self.str_var(recv))
             }
+            // The error of a read outside a record read in place.
+            ExprKind::Method { recv, args, .. } if oob(self.chk, e).is_some() => {
+                self.str_var(recv)
+                    && args
+                        .iter()
+                        .all(|a| self.scalar(&a.value) && self.expr(&a.value))
+            }
             // `b.int32_be(at)` and the others, on a Bytes variable.
             ExprKind::Method { recv, args, .. } if fixed(self.chk, e).is_some() => {
                 self.str_var(recv) && self.scalar(&args[0].value) && self.expr(&args[0].value)
@@ -519,6 +526,19 @@ impl Scan<'_> {
 fn fixed(chk: &Checked, e: &Expr) -> Option<(usize, bool, bool)> {
     match chk.callees[e.id].as_ref()? {
         Callee::BytesMethod(i) => crate::interp::fixed_read(crate::check::BYTES_METHODS[*i].name),
+        _ => None,
+    }
+}
+
+/// A read outside a record read in place (records.rs): `Some(true)` for
+/// `$oob_byte`, `Some(false)` for `$oob_read`.
+fn oob(chk: &Checked, e: &Expr) -> Option<bool> {
+    match chk.callees[e.id].as_ref()? {
+        Callee::BytesMethod(i) => match crate::check::BYTES_METHODS[*i].name {
+            "$oob_byte" => Some(true),
+            "$oob_read" => Some(false),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -1291,6 +1311,10 @@ struct SafeIndex {
     base: Expr,
     offset: i64,
     key: String,
+    /// A guard of a read in place (records.rs), not a read: its `if` id
+    /// and the read's width. `list` is then the variable holding the
+    /// record's size, which the index plus `width - 1` must stay below.
+    guard: Option<(usize, i64)>,
 }
 
 /// The indexes of `body` (the body of `for var in a..b`) that `range_loop`
@@ -1300,13 +1324,16 @@ struct SafeIndex {
 /// literals and variables the body doesn't declare or assign, with `+`,
 /// `-` and `*`.
 fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
+    /// (list, index, how many lets come before it, a String's byte, a guard)
+    type Candidate = (String, Expr, usize, bool, Option<(usize, i64)>);
     #[derive(Default)]
     struct Scan {
         changed: HashSet<String>,
         pushed: HashSet<String>,
         loops: bool,
-        /// (list, index, how many of `lets` come before it, a String's byte)
-        indexes: Vec<(String, Expr, usize, bool)>,
+        /// (list, index, how many of `lets` come before it, a String's
+        /// byte, a guard's `if` and width)
+        indexes: Vec<Candidate>,
         /// `let`s directly in the loop body (not in an `if` inside it), in order.
         lets: Vec<(String, Expr)>,
         /// How often each name is bound anywhere in the body.
@@ -1352,7 +1379,8 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
                 if let ExprKind::Var(n) = &base.kind {
                     let mut sc = st.borrow_mut();
                     let seen = sc.lets.len();
-                    sc.indexes.push((n.clone(), (**index).clone(), seen, false));
+                    sc.indexes
+                        .push((n.clone(), (**index).clone(), seen, false, None));
                 }
             }
             ExprKind::Method { recv, args, .. } if is_byte(chk, e) => {
@@ -1360,7 +1388,7 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
                     let mut sc = st.borrow_mut();
                     let seen = sc.lets.len();
                     sc.indexes
-                        .push((n.clone(), args[0].value.clone(), seen, true));
+                        .push((n.clone(), args[0].value.clone(), seen, true, None));
                 }
             }
             ExprKind::Method { recv, .. } if matches!(chk.callees[e.id], Some(Callee::Push)) => {
@@ -1374,6 +1402,23 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
                         let mut sc = st.borrow_mut();
                         sc.changed.insert(n.clone());
                         *sc.bound.entry(n.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
+            // `if i >= 0 and i <= size - w { ... }`: a read in place's guard.
+            ExprKind::If { cond, .. } if chk.guards.contains_key(&e.id) => {
+                if let ExprKind::Binary(BinOp::And, lo, _) = &cond.kind {
+                    if let ExprKind::Binary(BinOp::Ge, i, _) = &lo.kind {
+                        let g = &chk.guards[&e.id];
+                        let mut sc = st.borrow_mut();
+                        let seen = sc.lets.len();
+                        sc.indexes.push((
+                            g.size.clone(),
+                            (**i).clone(),
+                            seen,
+                            false,
+                            Some((e.id, g.width)),
+                        ));
                     }
                 }
             }
@@ -1430,7 +1475,7 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (list, index, seen, string) in sc.indexes {
+    for (list, index, seen, string, guard) in sc.indexes {
         if sc.pushed.contains(&list) || sc.changed.contains(&list) || list == var {
             continue;
         }
@@ -1466,7 +1511,11 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
             }
             _ => (index.clone(), 0),
         };
-        let dot = if string { ".byte" } else { "" };
+        let dot = match guard {
+            Some((_, w)) => format!("$guard{w}"),
+            None if string => ".byte".into(),
+            None => String::new(),
+        };
         let key = format!("{list}{dot}[{}]", index_key(&base, &lets, 0));
         out.push(SafeIndex {
             list,
@@ -1478,6 +1527,7 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
             base,
             offset,
             key,
+            guard,
         });
     }
     out
@@ -2472,6 +2522,12 @@ struct Fg<'a> {
 }
 
 impl Fg<'_> {
+    /// No overflow check on this `+ - *`, and as an index no bounds check:
+    /// proven for the loop being emitted, or by construction (records.rs).
+    fn is_safe(&self, id: &usize) -> bool {
+        self.safe.contains(id) || self.chk.proven.contains(id)
+    }
+
     fn tmp(&mut self) -> String {
         self.n += 1;
         format!("%t{}", self.n)
@@ -3349,7 +3405,7 @@ impl Fg<'_> {
     /// The address of `list[index]`: no bounds check when `index` was
     /// proven in bounds before the loop (`range_loop`).
     fn index_ptr(&mut self, l: &V, i: &str, index: &Expr) -> String {
-        if self.safe.contains(&index.id) {
+        if self.is_safe(&index.id) {
             let items = self.header(l, 32, "ptr");
             let p = self.tmp();
             let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
@@ -3375,7 +3431,10 @@ impl Fg<'_> {
         // Index proofs remove bounds checks; loop facts remove overflow
         // checks. Each is only worth it while that kind of check is on.
         let cands = if self.bounds {
-            safe_indexes(self.chk, var, body)
+            // Reads already proven by construction (records.rs) need no test.
+            let mut c = safe_indexes(self.chk, var, body);
+            c.retain(|c| !self.chk.proven.contains(&c.index.id));
+            c
         } else {
             Vec::new()
         };
@@ -3407,6 +3466,10 @@ impl Fg<'_> {
         for c in &cands {
             ids.insert(c.index.id);
             ids.extend(c.ops.iter().copied());
+            if let Some((gid, _)) = c.guard {
+                ids.insert(gid);
+                ids.extend(self.chk.guards[&gid].ops.iter().copied());
+            }
             match groups.iter_mut().find(|g| g.0.key == c.key) {
                 Some(g) => {
                     g.1 = g.1.min(c.offset);
@@ -3416,7 +3479,11 @@ impl Fg<'_> {
             }
         }
         for (c, lo, hi) in groups {
-            let len = if c.string {
+            // A guard: the index plus `width - 1` stays below the size.
+            let hi = hi + c.guard.map_or(0, |(_, w)| w - 1);
+            let len = if c.guard.is_some() {
+                self.load_var(&c.list).0
+            } else if c.string {
                 self.str_len(&c.list)
             } else {
                 let lv = self.load_var(&c.list);
@@ -3810,7 +3877,7 @@ impl Fg<'_> {
                 if self.terminated {
                     return V::none();
                 }
-                if self.bounds && !self.safe.contains(&args[0].value.id) {
+                if self.bounds && !self.is_safe(&args[0].value.id) {
                     // Bad when `at` is past the end, or fewer than `w` bytes
                     // are left after it (no overflow either way).
                     let len = self.str_len(n);
@@ -3867,7 +3934,7 @@ impl Fg<'_> {
                 if self.terminated {
                     return V::none();
                 }
-                if self.bounds && !self.safe.contains(&args[0].value.id) {
+                if self.bounds && !self.is_safe(&args[0].value.id) {
                     let len = self.str_len(n);
                     let bad = self.tmp();
                     self.ins(format!("{bad} = icmp uge i64 {}, {len}", i.0));
@@ -3928,6 +3995,47 @@ impl Fg<'_> {
                     }
                 }
             }
+            // A read outside a record read in place: the error a copy of
+            // the record would give (records.rs).
+            ExprKind::Method { args, .. } if oob(self.chk, e).is_some() => {
+                let byte = oob(self.chk, e) == Some(true);
+                let mut vals = Vec::new();
+                for a in args {
+                    let v = self.expr(&a.value);
+                    if self.terminated {
+                        return V::none();
+                    }
+                    vals.push(v.0);
+                }
+                let t = self.label("trap");
+                let (what, call) = if byte {
+                    (
+                        "byte index out of bounds",
+                        format!(
+                            "bx_compute_panic_byte_bounds(ptr LOC, i64 {}, i64 {})",
+                            vals[0], vals[1]
+                        ),
+                    )
+                } else {
+                    (
+                        "byte index out of bounds: reading",
+                        format!(
+                            "bx_compute_panic_read_bounds(ptr LOC, i64 {}, i64 {}, i64 {})",
+                            vals[0], vals[1], vals[2]
+                        ),
+                    )
+                };
+                let loc = self
+                    .globals
+                    .cstr(&self.sm.runtime_loc(args[0].value.span.start, what));
+                let _ = writeln!(
+                    self.traps,
+                    "{t}:\n  call void @{}\n  unreachable",
+                    call.replace("LOC", &loc)
+                );
+                self.br(&t);
+                V(String::new(), None)
+            }
             ExprKind::Call { args, .. }
                 if matches!(self.chk.callees[e.id], Some(Callee::Panic)) =>
             {
@@ -3940,6 +4048,17 @@ impl Fg<'_> {
             }
             ExprKind::Call { args, .. } => self.call(e, None, args),
             ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args),
+            // A guard proven before the loop: just the read.
+            ExprKind::If { cond, then, els }
+                if self.safe.contains(&e.id) && self.chk.guards.contains_key(&e.id) =>
+            {
+                let yes = Expr {
+                    id: cond.id,
+                    kind: ExprKind::Bool(true),
+                    span: cond.span,
+                };
+                self.if_expr(e, &yes, then, els.as_ref())
+            }
             ExprKind::If { cond, then, els } => self.if_expr(e, cond, then, els.as_ref()),
             ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms),
             _ => unreachable!("checked by Scan"),
@@ -3983,7 +4102,7 @@ impl Fg<'_> {
         } else {
             ("sub", "ssub")
         };
-        let t = if self.safe.contains(&value.id) {
+        let t = if self.is_safe(&value.id) {
             // A counter proven not to overflow (`range_loop`).
             let t = self.tmp();
             self.ins(format!("{t} = {plain} nsw i64 {}, {d}", old.0));
@@ -4086,7 +4205,7 @@ impl Fg<'_> {
                 self.ins(format!("{t} = add i64 {a}, {b}"));
                 int(t)
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul if self.safe.contains(&e.id) => {
+            BinOp::Add | BinOp::Sub | BinOp::Mul if self.is_safe(&e.id) => {
                 // Part of an index proven in bounds before the loop: can't overflow.
                 let t = self.tmp();
                 let ins = match op {

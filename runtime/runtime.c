@@ -825,6 +825,13 @@ void bx_panic_bounds(const BxStr *msg, const BxStr *where, int64_t idx, int64_t 
     bx_crash(buf, (size_t)n, where);
 }
 
+void bx_panic_record_size(const BxStr *msg, const BxStr *where, int64_t size) {
+    (void)msg;
+    char buf[96];
+    int n = snprintf(buf, sizeof buf, "record size must be at least 1, but it is %lld", (long long)size);
+    bx_crash(buf, (size_t)n, where);
+}
+
 void bx_panic_byte_bounds(const BxStr *msg, const BxStr *where, int64_t idx, int64_t len) {
     (void)msg;
     char buf[160];
@@ -938,6 +945,19 @@ BxStr *bx_bytes_slice(const BxStr *s, int64_t start, int64_t end) {
     return bx_str_from(s->data + start, end - start);
 }
 
+// b.records(size): the whole records of `size` bytes, in order; a partial
+// record at the end is left out (b.len() % size bytes).
+void *bx_bytes_records(const BxStr *s, int64_t size) {
+    if (size < 1) {
+        char buf[96];
+        snprintf(buf, sizeof buf, "record size must be at least 1, but it is %lld", (long long)size);
+        bx_panic_msg(buf);
+    }
+    BxList *l = bx_list_new(1, 0);
+    for (int64_t at = 0; at + size <= s->len; at += size) bx_list_push(l, bx_str_from(s->data + at, size), 1);
+    return l;
+}
+
 // Reading `width` bytes from `at` when they aren't all inside: the
 // message, as for one byte, with how many were being read.
 static int read_message(char *buf, size_t cap, int64_t at, int64_t width, int64_t len) {
@@ -965,6 +985,24 @@ void bx_compute_panic_read_bounds(const char *where, int64_t at, int64_t width, 
     int n = read_message(buf, sizeof buf, at, width, len);
     BxStr *w = bx_str_from(where, (int64_t)strlen(where));
     bx_crash(buf, (size_t)n, w);
+}
+
+// A read outside a record that records.rs reads in place: the error a copy
+// of the record (`size` bytes) would give.
+int64_t bx_bytes_oob_byte(const BxStr *s, int64_t i, int64_t size) {
+    (void)s;
+    char buf[160];
+    byte_message(buf, sizeof buf, i, size);
+    bx_panic_msg(buf);
+    return 0;
+}
+
+int64_t bx_bytes_oob_read(const BxStr *s, int64_t at, int64_t width, int64_t size) {
+    (void)s;
+    char buf[200];
+    read_message(buf, sizeof buf, at, width, size);
+    bx_panic_msg(buf);
+    return 0;
 }
 
 // b.int32_be(at) and the others: a fixed-width number stored in `width`

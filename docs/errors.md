@@ -2878,7 +2878,7 @@ error: Bytes has no method `upper`
   |
 3 |   print(b.upper())
   |           ^^^^^
-  = help: Bytes methods: len, byte, slice, find, to_string, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
+  = help: Bytes methods: len, byte, slice, records, find, to_string, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
 ```
 
 ### the value of `s` must be String, but this is Bytes

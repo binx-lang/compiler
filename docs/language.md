@@ -502,6 +502,7 @@ print(raw.to_string() ?? "not text")                           # not text
 | `b.int16_le(at)`, `b.int32_le(at)`, `b.int64_le(at)` | The same, **little-endian** (least significant byte first, as Intel, AMD and ARM processors store numbers) | |
 | `b.uint16_be(at)`, `b.uint32_be(at)`, `b.uint16_le(at)`, `b.uint32_le(at)` | The same, unsigned (never negative) | `raw.uint16_be(0)` is 50148 |
 | `b.slice(a, b)` | `Bytes` from `a` up to (not including) `b`; any position, no character to cut | `raw.slice(2, 4)` |
+| `b.records(size)` | `List[Bytes]`: the whole records of `size` bytes, in order; a partial record at the end (`b.len() % size` bytes) is left out. Stops the program if `size` is under 1 | `raw.records(2)` is 2 records |
 | `b.find(x)` | `Int?`: where the Bytes `x` first appear, or `none` | |
 | `b.to_string()` | `String?`: the bytes as text, or `none` if they aren't valid UTF-8 | |
 | `b.hex()` | `String`: two hex digits per byte, for logs and debugging | `"4869"` |
@@ -510,6 +511,26 @@ print(raw.to_string() ?? "not text")                           # not text
 `+` joins two Bytes, `==` and `!=` compare them, and `?:` gives a default for empty Bytes. Bytes can't be put into a string with `{...}` (they may not be text): use `{b.hex()}`, or `{b.to_string() ?? "?"}`. `dump(b)` shows them as `<4 bytes: c3 e4 01 2c>`.
 
 **Big-endian and little-endian** are the two orders in which a number's bytes can be stored: 300 in two bytes is `01 2C` big-endian and `2C 01` little-endian. A file says which one it uses; reading with the wrong one gives a wrong number. The fixed-width reads stop the program if fewer bytes than they need are left after `at`, with how many they wanted. There's no `uint64` read yet, because an unsigned 64-bit number can be too big for an `Int`; it and 128-bit reads will come with `Int128`/`UInt128` ([roadmap](roadmap.md)).
+
+### Fixed-size records: `for rec in b.records(size)`
+
+Data made of records of the same size (mainframe files, binary logs, sensor readings, network packets) is read one record at a time with `records`:
+
+```
+for rec in b.records(100) {
+  cents += cobol.packed(rec, 10, 8)     # a field 10 bytes into the record
+  tx_count += rec.int32_be(18)
+  if rec.byte(22) == a {
+    type_a++
+  }
+}
+```
+
+Each `rec` is one record's bytes, so a field's position is counted from the start of its record, as a copybook or a file format describes it, and reading past the end of a record stops the program there, even when more data follows. Nothing else can go wrong: there's no position to keep up to date, so no forgotten `at += size` (an endless loop) and no offset that reads the wrong field. `break` and `continue` work as in any loop.
+
+**It copies nothing.** The compiler reads each record where it is in the buffer, as Rust's `chunks_exact` does: `rec.byte(i)`, the fixed-width reads and `rec.len()` become direct reads, with one check against the record's size instead of the buffer's (and none when the compiler can prove it, like `rec.int32_be(18)` in 100-byte records). A function you pass `rec` to, like `cobol.packed(rec, 10, 8)`, gets a version that also reads it in place. If you use `rec` another way (print it, keep it, slice it, pass it to a function that does), that loop copies each record instead, with the same result. Either way the program behaves exactly as if each `rec` were a copy: the same values, and a mistake stops with the same error, at the same line.
+
+On the COBOL benchmark (2 GB of 100-byte records), `records` made the default build 15% faster than the same loop written with `while at + size <= b.len()` and tied Rust with the tuned settings ([bench/cobol](../bench/cobol/README.md)). The `while` form still works and is still checked once per loop; it's what you write when records aren't all the same size.
 
 **Speed.** A fixed-width read is one load and, for big-endian, one byte swap: what C and Rust compile to. Bytes are the same object as a String inside, so `b.byte(i)` compiles to a single load in a loop, and `s.to_bytes()` and slicing all of it copy nothing. A file of fixed-size records is read with `file.read_block(size)` (see [`fs`](stdlib.md#fs-files-and-folders)).
 

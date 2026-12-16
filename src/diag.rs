@@ -219,6 +219,8 @@ impl SourceMap {
             Some("the bytes of a String or Bytes go from 0 to `len() - 1`: check `i < s.len()` first")
         } else if msg.contains("index out of bounds") {
             Some("a list's indexes go from 0 to `len() - 1`: check `i < xs.len()` first, or loop with `for x in xs`")
+        } else if msg.starts_with("record size must be at least 1") {
+            Some("`records(size)` splits the bytes into records of `size` bytes, so the size must be 1 or more: check it first, like `if size > 0 { ... }`")
         } else if msg.starts_with("Decimal overflow") {
             Some("a Decimal holds at most 38 digits: round the values first with `round(2)`")
         } else {

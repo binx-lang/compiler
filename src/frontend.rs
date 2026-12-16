@@ -78,6 +78,18 @@ pub fn load(name: &str, src: &str) -> Result<Loaded, (SourceMap, Diag)> {
     if let Err(d) = check::literals(&mut prog, &checked, &sm) {
         return Err((sm, d));
     }
+    // As in the compiler: `for rec in b.records(n)` read in place.
+    if crate::records::lower(&mut prog, &checked, &mut next_id).is_some() {
+        let unused = std::mem::take(&mut checked.unused);
+        checked = match check::check(&prog, next_id) {
+            Ok(c) => c,
+            Err(d) => return Err((sm, d)),
+        };
+        if let Err(d) = check::literals(&mut prog, &checked, &sm) {
+            return Err((sm, d));
+        }
+        checked.unused = unused;
+    }
     let mut unused: Vec<Unused> = std::mem::take(&mut checked.unused)
         .into_iter()
         .filter(|u| !STD.iter().any(|(n, _)| *n == u.module))

@@ -29,6 +29,8 @@ mod interp_http;
 mod lexer;
 #[path = "../../src/parser.rs"]
 mod parser;
+#[path = "../../src/records.rs"]
+mod records;
 #[path = "../../src/stdlib.rs"]
 mod stdlib;
 

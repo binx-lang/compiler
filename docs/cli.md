@@ -96,7 +96,7 @@ Every language that compiles to machine code lets you trade something for speed.
 
 **When each pays off**, from what we measured:
 
-- **`@unchecked(overflow)`**: loops that do a lot of integer arithmetic: decoding records, hashing, matrix math. On the COBOL benchmark, the tuned version (this setting, plus the field positions written in the code) takes 0.25 s against 0.32 s for the default. Nothing for code that waits on the network or the disk.
+- **`@unchecked(overflow)`**: loops that do a lot of integer arithmetic: decoding records, hashing, matrix math. On the COBOL benchmark, the tuned version (this setting, plus the field positions written in the code) takes 0.24 s, tying Rust, against 0.28 s for the default. Nothing for code that waits on the network or the disk.
 - **`@unchecked(bounds)`**: only when the compiler can't prove an index safe and the loop is hot. Usually worth less than you'd think: most checks in simple loops are already proven away. On the COBOL job it added nothing measurable on top of `@unchecked(overflow)`.
 - **`+%`**: whenever wrapping is what you mean (hashes, checksums). It's correct there, not only faster.
 - **`@inline`**: small functions called in a hot loop, when the compiler didn't inline them itself (it already does for helpers up to 24 statements).

@@ -60,6 +60,7 @@ pub struct FieldDecl {
     pub ty: TypeExpr,
 }
 
+#[derive(Clone)]
 pub struct Func {
     pub module: String,
     /// `extern fn`: implemented in the C runtime (standard library only). No body.
@@ -95,6 +96,7 @@ impl Func {
     }
 }
 
+#[derive(Clone)]
 pub struct Param {
     pub name: String,
     pub span: Span,

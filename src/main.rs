@@ -22,6 +22,7 @@ mod outline;
 mod parser;
 mod peephole;
 mod pkg;
+mod records;
 mod regprio;
 mod sha256;
 mod stdlib;
@@ -559,6 +560,18 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
     let mut checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
     if let Err(d) = check::literals(&mut prog, &checked, &sm) {
         report(&sm, d);
+    }
+    // `for rec in b.records(n)` loops, rewritten to read in place: check
+    // the result again (it is ordinary BinX), keeping the first warnings.
+    if let Some((proven, guards)) = records::lower(&mut prog, &checked, &mut next_id) {
+        let unused = std::mem::take(&mut checked.unused);
+        checked = check::check(&prog, next_id).unwrap_or_else(|d| report(&sm, d));
+        if let Err(d) = check::literals(&mut prog, &checked, &sm) {
+            report(&sm, d);
+        }
+        checked.unused = unused;
+        checked.proven = proven;
+        checked.guards = guards;
     }
     let mut unused: Vec<check::Unused> = std::mem::take(&mut checked.unused)
         .into_iter()

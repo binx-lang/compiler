@@ -1333,7 +1333,10 @@ impl Vm {
     fn in_fn(&self, pid: usize) -> String {
         let p = self.procs[pid].as_ref().unwrap();
         match p.frames.last() {
-            Some(fr) => format!(" (in `{}`)", self.p.funcs[fr.f as usize].name),
+            Some(fr) => format!(
+                " (in `{}`)",
+                crate::records::shown_name(&self.p.funcs[fr.f as usize].name)
+            ),
             None => String::new(),
         }
     }
@@ -1636,7 +1639,12 @@ impl Vm {
                 let name = BYTES_METHODS[i as usize].name;
                 match bytes_method(name, &b, &args) {
                     Ok(v) => self.procs[pid].as_mut().unwrap().stack.push(v),
-                    Err(m) if name == "byte" || fixed_read(name).is_some() => {
+                    Err(m)
+                        if name == "byte"
+                            || name == "records"
+                            || fixed_read(name).is_some()
+                            || name.starts_with("$oob") =>
+                    {
                         let w = self.at(pos, &m);
                         return Err(format!("{m}{w}"));
                     }
@@ -2445,6 +2453,19 @@ fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
                 return Err(byte_message(i, b.len()));
             }
             V::Int(b[i as usize] as i64)
+        }
+        "$oob_byte" => return Err(byte_message(int(0), int(1) as usize)),
+        "$oob_read" => return Err(read_message(int(0), int(1) as usize, int(2) as usize)),
+        "records" => {
+            let size = int(0);
+            if size < 1 {
+                return Err(format!("record size must be at least 1, but it is {size}"));
+            }
+            let recs: Vec<V> = b
+                .chunks_exact(size as usize)
+                .map(|r| V::Bytes(r.into()))
+                .collect();
+            V::List(Rc::new(recs))
         }
         "slice" => {
             let (x, y) = (int(0), int(1));

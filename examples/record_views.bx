@@ -1,0 +1,68 @@
+# Fixed-size records with `for rec in b.records(size)`: each `rec` is one
+# record's bytes. The compiler reads them where they are in the buffer, with
+# the same checks and errors as a copy. Here: 8-byte station readings, a
+# 2-letter code, a big-endian population (4 bytes), a little-endian count
+# (2 bytes), with a partial record at the end that `records` leaves out.
+
+# The population field of a record, from a function: the compiler makes
+# this function read the record in place too.
+fn population(r: Bytes) -> Int {
+  r.uint32_be(2)
+}
+
+fn code(r: Bytes) -> String {
+  r.slice(0, 2).to_string() ?? "??"
+}
+
+fn main() {
+  let b = Bytes.from_list([
+    0x51, 0x43, 0x00, 0x83, 0xA2, 0x2D, 0x05, 0x00,
+    0x4D, 0x54, 0x00, 0x1A, 0x2F, 0x72, 0x0B, 0x01,
+    0x4C, 0x56, 0x00, 0x06, 0x7D, 0x2C, 0xFF, 0x00,
+    0x47, 0x41, 0x00, 0x04, 0x1F, 0x2B, 0x02, 0x00,
+    0x53, 0x48,
+  ]) ?? panic("not bytes")
+  print("records: {b.records(8).len()} of {b.len() / 8}, {b.len() % 8} bytes left over")
+
+  var people = 0
+  var counts = 0
+  var last = 0
+  for rec in b.records(8) {
+    people += population(rec)
+    counts += rec.uint16_le(6)
+    last = rec.byte(rec.len() - 1)
+  }
+  print("population: {people}")
+  print("counts: {counts}, last byte: {last}")
+
+  # A use the compiler can't do in place (a function that makes text):
+  # this loop copies each record, with the same result.
+  var codes = ""
+  for rec in b.records(8) {
+    codes = "{codes}{code(rec)} "
+  }
+  print("codes: {codes}")
+
+  # `continue` and `break` work as in any loop.
+  var big = 0
+  for rec in b.records(8) {
+    if rec.uint32_be(2) < 1000000 {
+      continue
+    }
+    big++
+    if rec.byte(0) == 0x4D {
+      break
+    }
+  }
+  print("over a million, up to MT: {big}")
+
+  # A size that isn't a number written in the code, and nested loops.
+  let half = 4
+  var pairs = 0
+  for rec in b.records(half * 2) {
+    for part in rec.records(half) {
+      pairs += part.byte(0) & 1
+    }
+  }
+  print("odd halves: {pairs}")
+}
