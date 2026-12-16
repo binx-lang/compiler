@@ -67,6 +67,7 @@ As with DNA, the COBOL-specific parts belong in an importable package. Only `Dec
 - **IoT gateways and telecom:** many slow connections, low memory, long uptime (Erlang was created for telephone switches). Linux on ARM is supported.
 - **Hardware and microcontrollers** (planned, roadmap items 27–31): BinX's design suits small devices better than most high-level languages: no garbage collector, so memory use is predictable; tiny processes, so each sensor or task can be its own isolated process; and hardware interrupts could arrive as ordinary messages. Direct memory access to hardware registers would be allowed only inside `unsafe` blocks, mostly in small driver packages that offer safe functions like `led.on()`, so application code stays safe.
 - **Log and event processing, search indexing:** fast text handling across all cores.
+- **Scientific computing, simulations and AI on the GPU** (planned, roadmap items 42 and 64): matrices with real 2-D indexing and Fortran-style built-in math, `parallel for` across all cores, and then the graphics card: the same `matrix` operations running there when one is present, and `gpu fn` for your own functions over millions of values. BinX's values are never shared, which is what both vectorizing compilers and GPUs need.
 
 ## A good fit for a PHP team
 
