@@ -1,6 +1,6 @@
 # BinX
 
-**A simple, safe, fast programming language that compiles to native code.** As easy to read as PHP or Visual Basic, as fast as C and Rust, and as good at concurrency as Erlang.
+**A simple, safe, fast programming language that compiles to native code.** As easy to read as a scripting language, as fast as C and Rust, and as good at concurrency as Erlang.
 
 ```
 import http
