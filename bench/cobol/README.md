@@ -1,6 +1,6 @@
 # COBOL vs BinX: mainframe records
 
-The job COBOL is still used for every night: read a large file of fixed-size mainframe records and total them. The same job is written in GnuCOBOL, in BinX with the [`cobol` package](https://github.com/binx-lang/cobol), and in C as a floor, and run on the same machine and the same file.
+The job COBOL is still used for every night: read a large file of fixed-size mainframe records and total them. The same job is written in GnuCOBOL; in BinX with the [`cobol` package](https://github.com/binx-lang/cobol); in Rust and Java, today's usual replacements for COBOL; and in C as a floor. All run on the same machine and the same file.
 
 ## The data
 
@@ -29,19 +29,23 @@ Each one prints the number of records, the sum of the balances in cents, how man
 |---|---|---|
 | GnuCOBOL 3.2 | `totals.cbl` | `cobc -x -O2 totals.cbl -o totals_cobol` |
 | BinX with the `cobol` package | `bench/totals.bx` in [binx-lang/cobol](https://github.com/binx-lang/cobol) | `binx build totals.bx -o totals_binx` (add `--unchecked` for the second BinX row) |
+| Rust 1.100 | `totals.rs` | `rustc -C opt-level=3 totals.rs -o totals_rs` |
+| Java 21 (OpenJDK) | `Totals.java` | `javac Totals.java`, run with `java Totals` |
 | C | `totals.c` | `cc -O2 totals.c -o totals_c` |
 
 The BinX program reads the record layout from the copybook (`cobol.copybook`), finds its fields by name, reads the file 10,000 records at a time (`file.read_block`) and decodes each record with `cobol.packed` and `cobol.binary`. Bad packed data would stop it with a message, as it stops a mainframe, and integer overflow and bounds are checked as usual.
 
 ## Results
 
-Apple M1, macOS, the file in the disk cache, best of 3 runs. All four print the same totals, equal to the expected ones.
+Apple M1, macOS, the file in the disk cache, best of 3 runs. All six print the same totals, equal to the expected ones.
 
 | Program | Time | CPU: user + system | Peak memory |
 |---|---|---|---|
 | GnuCOBOL 3.2 (`-O2`) | 10.84 s | 3.12 + 7.71 s | 2.7 MB |
 | **BinX + `cobol` package** | **0.37 s** | 0.24 + 0.13 s | 2.9 MB |
 | BinX `--unchecked` | 0.28 s | 0.15 + 0.13 s | 2.9 MB |
+| Rust | 0.24 s | 0.11 + 0.13 s | 2.5 MB |
+| Java 21 | 0.46 s | 0.32 + 0.15 s | 39.1 MB |
 | C, by hand | 0.26 s | 0.13 + 0.13 s | 2.3 MB |
 
 **BinX is 29 times faster than GnuCOBOL** on this job, with every safety check on, and a program that reads like the COBOL one: fields by name, from the copybook. GnuCOBOL spends most of its time in the operating system (8 of its 11 seconds), reading one record at a time; BinX and C read 1 MB at a time.
@@ -53,6 +57,8 @@ How it got there (it took 0.52 s and 4.8 MB at first). Each change came from com
 - **C reuses one buffer.** `file.read_block` now refills the block it handed out last time when the program no longer holds it, and reads straight into it: no 1 MB allocation and copy per block.
 - **C knows the field is 8 bytes, so its compiler sees the number can't overflow.** `cobol.packed` now loops a fixed 9 times at most (skipping the pairs past the field's size), which lets LLVM prove the same thing for any size read from the copybook: the overflow checks on the digits are gone, and every other check stays.
 - **A loop's values were kept until the next pass overwrote them**, so two 1 MB blocks were alive at once. BinX now lets go of a block's variables when the block ends.
+
+**Against Rust**, the fastest here: Rust's release build doesn't check for overflow (a total that overflowed would silently wrap around), and `chunks_exact(100)` with fixed field positions lets its compiler drop the bounds checks. BinX checks both, which costs it 0.13 s on 2 GB; with `--unchecked` it lands between C and Rust. **Java** is in between in speed, but needs 13 times the memory, most of it for its virtual machine.
 
 What this doesn't measure: IBM's own Enterprise COBOL on a mainframe is much faster than GnuCOBOL. This benchmark compares what runs on the same machine. BinX's point is to read the mainframe's files as they are, on any Linux or macOS server, with modern code.
 
