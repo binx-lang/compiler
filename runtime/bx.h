@@ -130,6 +130,7 @@ int bx_fmt_float(char *out, double x);
 int bx_float_syntax(const char *p, int64_t n);
 int bx_float_parse(const char *p, int64_t n, double *out);
 void *bx_struct_new(const BxDesc *desc);
+void *bx_take_ok(void *o, int64_t is_ref);
 // Maps (runtime/map.c).
 void *bx_map_new(int64_t kind);
 void bx_map_put(void *m, int64_t key, int64_t val);

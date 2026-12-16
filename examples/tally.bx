@@ -1,0 +1,43 @@
+# A histogram: `counts` starts at 0 and only ever goes up by 1, so its
+# items can't overflow (that would take 2^63 additions: centuries), and
+# BinX compiles `counts[x] += 1` without the overflow check, like C. See
+# "Tally lists" in docs/development.md.
+
+fn histogram(values: List[Int], buckets: Int) -> List[Int] {
+  var counts = List.filled(buckets, 0)
+  for v in values {
+    counts[v % buckets] += 1
+  }
+  for i in 0..values.len() {
+    counts[values[i] % buckets]++
+  }
+  counts
+}
+
+# Not a tally list: an item is set to a value of its own, so the `+ 1`
+# keeps its check (see tally_overflow.bx).
+fn shifted(values: List[Int]) -> List[Int] {
+  var counts = List.filled(4, 0)
+  counts[0] = 100
+  for v in values {
+    counts[v % 4] += 1
+  }
+  counts
+}
+
+fn show(xs: List[Int]) -> String {
+  var parts: List[String] = []
+  for x in xs {
+    parts.push("{x}")
+  }
+  parts.join(" ")
+}
+
+fn main() {
+  var values: List[Int] = []
+  for i in 0..1000 {
+    values.push((i * 7919) % 101)
+  }
+  print(show(histogram(values, 8)))
+  print(show(shifted(values)))
+}

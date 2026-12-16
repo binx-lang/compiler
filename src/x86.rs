@@ -1142,6 +1142,42 @@ impl Tx {
                     }
                 }
             }
+            "csel" => {
+                // d = cond ? a : b, after an integer compare.
+                let d = reg(&o[0]);
+                let Op::Cond(c) = &o[3] else {
+                    panic!("x86: csel {o:?}")
+                };
+                if matches!(self.setter, Setter::Float(..)) {
+                    panic!("x86: csel after fcmp");
+                }
+                let inverse = match c.as_str() {
+                    "eq" => "ne",
+                    "ne" => "eq",
+                    "hs" => "lo",
+                    "lo" => "hs",
+                    "mi" => "pl",
+                    "pl" => "mi",
+                    "vs" => "vc",
+                    "vc" => "vs",
+                    "hi" => "ls",
+                    "ls" => "hi",
+                    "ge" => "lt",
+                    "lt" => "ge",
+                    "gt" => "le",
+                    "le" => "gt",
+                    _ => panic!("x86: csel {c}"),
+                };
+                let ncc = int_cond(inverse, self.setter);
+                // Loads (`mov`) leave the flags alone.
+                let a = self.in_reg(&o[1], "rax");
+                let b = self.in_reg(&o[2], "r11");
+                if a != "rax" {
+                    self.emit(format!("mov rax, {a}"));
+                }
+                self.emit(format!("cmov{ncc} rax, {b}"));
+                self.set(d, "rax");
+            }
             "ldr" | "ldrb" => {
                 let d = reg(&o[0]);
                 let (a, post, base) = self.mem(&o[1], o.get(2));
@@ -1497,6 +1533,16 @@ mod tests {
                 "ret",
             ],
         );
+    }
+
+    #[test]
+    fn csel_is_a_conditional_move() {
+        // x2 = x0 < 0 ? x2 : x0 (power-of-two division rounding).
+        let out = tx("_bx_f:\n    add x2, x0, #3\n    cmp x0, #0\n    csel x2, x2, x0, lt\n    asr x0, x2, #2\n    ret\n");
+        let cmp = out.find("cmp").expect("a compare");
+        let mv = out.find("cmovge rax,").expect("csel lt becomes cmovge of the other value");
+        assert!(cmp < mv, "{out}");
+        assert!(!out[cmp..mv].contains("add ") && !out[cmp..mv].contains("sub "), "flags changed between cmp and cmov:\n{out}");
     }
 
     #[test]

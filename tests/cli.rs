@@ -714,3 +714,45 @@ fn loops_outlined_and_guarded() {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A tally list's `+= 1` has no overflow check (see `tally_ids` in
+/// src/llvm.rs); a list that isn't one keeps it.
+#[test]
+fn tally_lists_skip_only_their_overflow_check() {
+    let d = temp("tally");
+    fs::copy("examples/tally.bx", d.join("app.bx")).unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app", "--emit-asm"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
+        assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        let _ = fs::remove_dir_all(&d);
+        return;
+    };
+    let body = |f: &str| -> String {
+        let start = ir
+            .find(&format!("@bxl_{f}("))
+            .unwrap_or_else(|| panic!("{f} not compiled by LLVM"));
+        let end = start + ir[start..].find("\n}\n").unwrap();
+        ir[start..end].to_string()
+    };
+    let checked = |b: &str| {
+        b.lines()
+            .filter(|l| l.contains("sadd.with.overflow.i64(") && l.trim_end().ends_with(", i64 1)"))
+            .count()
+    };
+    assert_eq!(
+        checked(&body("histogram")),
+        0,
+        "histogram's counts are a tally list"
+    );
+    assert!(
+        checked(&body("shifted")) >= 1,
+        "shifted sets an item: its + 1 stays checked"
+    );
+    let run = Command::new(d.join("app")).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        fs::read_to_string("examples/tally.out").unwrap()
+    );
+    let _ = fs::remove_dir_all(&d);
+}

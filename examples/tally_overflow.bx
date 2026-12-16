@@ -1,0 +1,29 @@
+# test-checked-only
+# test-panic: integer overflow (at tally_overflow.bx:13)
+# The overflow check stays when a list isn't a tally list: here an item is
+# set to the largest Int before the loop, so `+= 1` overflows, and BinX
+# stops at that line instead of wrapping around to a negative count.
+
+fn count(values: List[Int]) -> List[Int] {
+  var counts = List.filled(4, 0)
+  counts[1] = 9223372036854775807
+  for v in values {
+    let i = v % 4
+    if i >= 0 {
+      counts[i] += 1
+    }
+  }
+  counts
+}
+
+fn show(xs: List[Int]) -> String {
+  var parts: List[String] = []
+  for x in xs {
+    parts.push("{x}")
+  }
+  parts.join(" ")
+}
+
+fn main() {
+  print(show(count([0, 1, 2, 3])))
+}

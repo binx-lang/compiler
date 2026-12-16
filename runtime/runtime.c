@@ -328,6 +328,22 @@ void *bx_struct_new(const BxDesc *desc) {
     return s;
 }
 
+// The value in an `ok` (its only field) of a result the caller owns, now
+// owned by the caller; the result goes. When the caller holds the only
+// reference, as it almost always does (a result is used once, by `?`, `??`
+// or a `match`), the value is moved out and the struct freed: no counting.
+void *bx_take_ok(void *o, int64_t is_ref) {
+    BxStruct *s = o;
+    void *v = s->f[0];
+    if (s->h.rc == 1) {
+        bx_free(s);
+        return v;
+    }
+    if (is_ref) bx_retain(v);
+    bx_release(o);
+    return v;
+}
+
 void *bx_box(int64_t v) {
     BxBox *b = bx_alloc(sizeof(BxBox));
     b->h.rc = 1;

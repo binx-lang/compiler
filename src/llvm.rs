@@ -640,6 +640,152 @@ fn loop_depth(b: &Block) -> usize {
         .unwrap_or(0)
 }
 
+/// The `+ 1` of every `xs[i] += 1` (or `xs[i]++`, or `xs[i] = xs[j] + 1`)
+/// on a tally list of `f`: a variable declared once, as
+/// `var xs = List.filled(n, c)` with `0 <= c <= 2^32`, whose items are
+/// otherwise only read. Each item then only grows by 1 at a time from at
+/// most 2^32, and reaching 2^63 would take more than 2^62 additions: over a
+/// century at one per nanosecond, on one core (a list belongs to one
+/// process). So its overflow check can't fail and isn't emitted, as with
+/// k-mer counts in a histogram (`counts[kmer] += 1`), which C and Rust
+/// leave unchecked too.
+///
+/// Conservative: a name declared more than once (another `let`, a `for`
+/// variable, a parameter, a pattern), assigned as a whole, assigned any
+/// other way, or given to a method other than `len` (one that could change
+/// it in place, like `push`) is never a tally list.
+fn tally_ids(f: &Func, chk: &Checked) -> Vec<usize> {
+    #[derive(Default)]
+    struct St {
+        decls: HashMap<String, usize>,
+        good: HashSet<String>,
+        bad: HashSet<String>,
+        ids: Vec<(String, usize)>,
+    }
+    fn decl(st: &mut St, n: &str) {
+        *st.decls.entry(n.to_string()).or_default() += 1;
+    }
+    fn item_of(e: &Expr) -> Option<&str> {
+        match &e.kind {
+            ExprKind::Index { base, .. } => match &base.kind {
+                ExprKind::Var(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn one(e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Int(1))
+    }
+    /// `n` if `v` is `n[..] + 1` or `1 + n[..]`.
+    fn plus_one(v: &Expr) -> Option<&str> {
+        match &v.kind {
+            ExprKind::Binary(BinOp::Add, l, r) if one(r) => item_of(l),
+            ExprKind::Binary(BinOp::Add, l, r) if one(l) => item_of(r),
+            _ => None,
+        }
+    }
+    fn root(e: &Expr) -> Option<&str> {
+        match &e.kind {
+            ExprKind::Var(n) => Some(n),
+            ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => root(base),
+            _ => None,
+        }
+    }
+    fn expr(st: &mut St, chk: &Checked, e: &Expr) {
+        match &e.kind {
+            ExprKind::Match { arms, .. } => {
+                for a in arms {
+                    match &a.pat {
+                        Pattern::Some(n) => decl(st, n),
+                        Pattern::Case(_, ns) => ns.iter().for_each(|n| decl(st, n)),
+                        _ => {}
+                    }
+                }
+            }
+            ExprKind::Method { recv, name, .. }
+                if name != "len" && !matches!(chk.callees[e.id], Some(Callee::ListFilled)) =>
+            {
+                if let Some(n) = root(recv) {
+                    st.bad.insert(n.to_string());
+                }
+            }
+            _ => {}
+        }
+        let cell = std::cell::RefCell::new(st);
+        crate::codegen::each_child(e, &mut |x| expr(&mut cell.borrow_mut(), chk, x), &mut |b| {
+            block(&mut cell.borrow_mut(), chk, b)
+        });
+    }
+    fn block(st: &mut St, chk: &Checked, b: &Block) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Let {
+                    name,
+                    mutable,
+                    value,
+                    ..
+                } => {
+                    decl(st, name);
+                    if let ExprKind::Method { args, .. } = &value.kind {
+                        let filled = matches!(chk.callees[value.id], Some(Callee::ListFilled));
+                        let small = args.get(1).is_some_and(
+                            |a| matches!(a.value.kind, ExprKind::Int(c) if (0..=1 << 32).contains(&c)),
+                        );
+                        if *mutable && filled && small {
+                            st.good.insert(name.clone());
+                        }
+                    }
+                    expr(st, chk, value);
+                }
+                StmtKind::Assign { target, value } => {
+                    if let Some(n) = root(target) {
+                        let ok = item_of(target) == Some(n) && plus_one(value) == Some(n);
+                        if ok {
+                            st.ids.push((n.to_string(), value.id));
+                        } else {
+                            st.bad.insert(n.to_string());
+                        }
+                    }
+                    expr(st, chk, target);
+                    expr(st, chk, value);
+                }
+                StmtKind::While { cond, body } => {
+                    expr(st, chk, cond);
+                    block(st, chk, body);
+                }
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
+                    decl(st, var);
+                    match iter {
+                        ForIter::Range(a, z) => {
+                            expr(st, chk, a);
+                            expr(st, chk, z);
+                        }
+                        ForIter::List(x) => expr(st, chk, x),
+                    }
+                    block(st, chk, body);
+                }
+                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+                    expr(st, chk, e)
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut st = St::default();
+    for p in &f.params {
+        decl(&mut st, &p.name);
+    }
+    block(&mut st, chk, &f.body);
+    st.ids
+        .into_iter()
+        .filter(|(n, _)| st.good.contains(n) && st.decls.get(n) == Some(&1) && !st.bad.contains(n))
+        .map(|(_, id)| id)
+        .collect()
+}
+
 /// Drops functions that call something LLVM doesn't compile, until stable.
 fn drop_unresolved(cand: &mut HashMap<String, Vec<String>>) {
     loop {
@@ -1831,6 +1977,9 @@ pub fn generate(
     let list_lens = constant_params(prog, chk, true);
     let mut globals = Globals::default();
     let mut funcs = String::new();
+    // Taken from the whole functions, so it covers their outlined loops
+    // too (an outlined loop's expressions keep their ids).
+    let tally: HashSet<usize> = prog.funcs.iter().flat_map(|f| tally_ids(f, chk)).collect();
     let mut sigs: HashMap<String, Option<K>> = HashMap::new();
     for f in &prog.funcs {
         if let Some((_, r)) = signature(f) {
@@ -1863,6 +2012,7 @@ pub fn generate(
             mark: None,
             shadows: HashMap::new(),
             safe: HashSet::new(),
+            tally: &tally,
             loaded: HashMap::new(),
             alias: Vec::new(),
             alias_domain: None,
@@ -2040,6 +2190,9 @@ struct Fg<'a> {
     /// emitted: no bounds check, and no overflow check on their `+`. See
     /// `range_loop`.
     safe: HashSet<usize>,
+    /// The `+ 1` of tally lists' `xs[i] += 1`: no overflow check. See
+    /// `tally_ids`.
+    tally: &'a HashSet<usize>,
     /// Loaded list pointers (SSA names) -> the variable they came from.
     loaded: HashMap<String, String>,
     /// Alias scopes, one per list variable (by its alloca): (alloca, scope
@@ -3501,6 +3654,12 @@ impl Fg<'_> {
         let at = e.span.start;
         let int = |s: String| V(s, Some(K::Int));
         match op {
+            BinOp::Add if self.tally.contains(&e.id) => {
+                // A tally list's `+ 1`: see `tally_ids`.
+                let t = self.tmp();
+                self.ins(format!("{t} = add i64 {a}, {b}"));
+                int(t)
+            }
             BinOp::Add | BinOp::Sub | BinOp::Mul if self.safe.contains(&e.id) => {
                 // Part of an index proven in bounds before the loop: can't overflow.
                 let t = self.tmp();
@@ -3815,4 +3974,79 @@ fn owns_lists(chk: &Checked, b: &Block) -> bool {
         StmtKind::Return(Some(e)) | StmtKind::Expr(e) => expr(chk, e),
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Which functions of `src` have at least one tally `+ 1` (see
+    /// `tally_ids`), by name.
+    fn tallied(src: &str) -> Vec<String> {
+        let l = crate::frontend::load("t.bx", src).unwrap_or_else(|(_, d)| panic!("{}", d.msg));
+        let mut v: Vec<String> = l
+            .prog
+            .funcs
+            .iter()
+            .filter(|f| !super::tally_ids(f, &l.checked).is_empty())
+            .map(|f| f.name.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn with(body: &str) -> String {
+        format!("fn f(xs: List[Int]) -> Int {{\n{body}\n}}\n\nfn main() {{\n  print(f([1, 2, 3]))\n}}\n")
+    }
+
+    #[test]
+    fn tally_lists() {
+        // Each way of adding 1, and reads of every kind.
+        let ok = with(
+            "  var c = List.filled(8, 0)
+  for x in xs {
+    c[x] += 1
+    c[x]++
+    c[x] = c[x + 1] + 1
+    c[x] = 1 + c[x]
+  }
+  var t = c.len()
+  for v in c {
+    t += v
+  }
+  t + c[0]",
+        );
+        assert_eq!(tallied(&ok), ["f"]);
+        // A start up to 2^32 is fine.
+        assert_eq!(
+            tallied(&with(
+                "  var c = List.filled(8, 4294967296)\n  c[xs[0]] += 1\n  c[0]"
+            )),
+            ["f"]
+        );
+    }
+
+    #[test]
+    fn not_tally_lists() {
+        for body in [
+            // Starts too high, or isn't `List.filled` of a literal.
+            "  var c = List.filled(8, 4294967297)\n  c[xs[0]] += 1\n  c[0]",
+            "  var c = List.filled(8, xs[0])\n  c[xs[0]] += 1\n  c[0]",
+            "  var c = xs\n  c[0] += 1\n  c[0]",
+            // An item set to a value of its own.
+            "  var c = List.filled(8, 0)\n  c[1] = 5\n  c[xs[0]] += 1\n  c[0]",
+            // Grows by more than 1, or goes down.
+            "  var c = List.filled(8, 0)\n  c[xs[0]] += 2\n  c[0]",
+            "  var c = List.filled(8, 0)\n  c[xs[0]] += 1\n  c[1] -= 1\n  c[0]",
+            "  var c = List.filled(8, 0)\n  c[xs[0]] = c[1] + xs[0]\n  c[0]",
+            // Assigned as a whole, or changed by a method.
+            "  var c = List.filled(8, 0)\n  c[xs[0]] += 1\n  c = xs\n  c[0]",
+            "  var c = List.filled(8, 0)\n  c[xs[0]] += 1\n  c.push(9223372036854775807)\n  c[0]",
+            // Another variable of the same name: not the same list.
+            "  var c = List.filled(8, 0)\n  for c in xs {\n    print(\"{c}\")\n  }\n  c[0] += 1\n  c[0]",
+        ] {
+            assert!(tallied(&with(body)).is_empty(), "taken as a tally list:\n{body}");
+        }
+        // A parameter: its items come from the caller.
+        let src = "fn f(c: List[Int]) -> Int {\n  var d = c\n  d[0] += 1\n  d[0]\n}\n\nfn main() {\n  print(f([1]))\n}\n";
+        assert!(tallied(src).is_empty());
+    }
 }

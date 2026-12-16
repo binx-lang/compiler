@@ -420,12 +420,10 @@ impl<'a> Gen<'a> {
             self.release_x0();
             return;
         }
-        self.push_owned(true);
-        self.emit("ldr x0, [x0, #16]");
-        if is_ref(inner) {
-            self.call("bx_retain");
-        }
-        self.drop_base(true);
+        // One call instead of a retain and a release that frees the result
+        // (see bx_take_ok).
+        self.emit(format!("mov x1, #{}", is_ref(inner) as u8));
+        self.call("bx_take_ok");
     }
 
     fn emit(&mut self, s: impl AsRef<str>) {
@@ -508,13 +506,45 @@ impl<'a> Gen<'a> {
     }
 
     /// Releases the reference in x0. `none` (0) and inline Decimals (bit 0
-    /// set) hold nothing, so they skip the call.
+    /// set) hold nothing, so they skip it. The usual case, a count above 1,
+    /// is done here: the runtime is called (out of line) only to free the
+    /// value (count 1), and for literals and shared values (counts below 0).
     fn release_x0(&mut self) {
         let skip = self.label("norel");
+        let slow = self.label("relslow");
         self.emit(format!("cbz x0, {skip}"));
         self.emit(format!("tbnz x0, #0, {skip}"));
-        self.call("bx_release");
+        self.emit("ldr x16, [x0]");
+        self.emit("subs x16, x16, #1");
+        self.emit(format!("b.le {slow}"));
+        self.emit("str x16, [x0]");
         self.place(&skip);
+        let site = self.call_site();
+        self.slow_paths.push(format!(
+            "{slow}:\n{}    b {skip}\n",
+            ccall_text_at("_bx_release", &site)
+        ));
+    }
+
+    /// Adds a reference to the value in x0 (kept in x0), like `bx_retain`:
+    /// the usual case (a count of 1 or more) here, literals and shared
+    /// values in the runtime, out of line.
+    fn retain_x0(&mut self) {
+        let skip = self.label("noret");
+        let slow = self.label("retslow");
+        self.emit(format!("cbz x0, {skip}"));
+        self.emit(format!("tbnz x0, #0, {skip}"));
+        self.emit("ldr x16, [x0]");
+        self.emit("cmp x16, #0");
+        self.emit(format!("b.le {slow}"));
+        self.emit("add x16, x16, #1");
+        self.emit("str x16, [x0]");
+        self.place(&skip);
+        let site = self.call_site();
+        self.slow_paths.push(format!(
+            "{slow}:\n{}    b {skip}\n",
+            ccall_text_at("_bx_retain", &site)
+        ));
     }
 
     /// A loop's back edge: yields if the monitor thread says this process's
@@ -1854,9 +1884,7 @@ impl<'a> Gen<'a> {
                 self.slot_op("str", "x0", slot);
             }
         }
-        for _ in 0..n {
-            self.pop("x1");
-        }
+        self.sp_add(16 * n);
         true
     }
 
@@ -2063,7 +2091,7 @@ impl<'a> Gen<'a> {
                     }
                 }
                 if item_ref {
-                    self.call("bx_retain");
+                    self.retain_x0();
                 }
                 self.store_slot(x);
                 self.loops.push((cont.clone(), done.clone()));
@@ -2674,7 +2702,7 @@ impl<'a> Gen<'a> {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
                 if is_ref(self.ty(e)) {
-                    self.call("bx_retain");
+                    self.retain_x0();
                 }
             }
             ExprKind::Interp(parts) => {
@@ -3114,7 +3142,7 @@ impl<'a> Gen<'a> {
                 self.push_owned(owned);
                 self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * fi));
                 if fref {
-                    self.call("bx_retain");
+                    self.retain_x0();
                 }
                 self.drop_base(owned);
             }
@@ -3142,7 +3170,7 @@ impl<'a> Gen<'a> {
                     *self.ty(e) == Type::Bool,
                 ));
                 if is_ref(self.ty(e)) {
-                    self.call("bx_retain");
+                    self.retain_x0();
                 }
             }
             ExprKind::Index { base, index } if matches!(self.ty(base), Type::Map(..)) => {
@@ -3200,7 +3228,7 @@ impl<'a> Gen<'a> {
                 self.emit(format!("ldr x2, [{obj}, #32]"));
                 self.emit(load_item("x0", "x2", &idx, *self.ty(e) == Type::Bool));
                 if item_ref {
-                    self.call("bx_retain");
+                    self.retain_x0();
                 }
             }
             ExprKind::Index { base, index } => {
@@ -3218,7 +3246,7 @@ impl<'a> Gen<'a> {
                 self.emit("ldr x1, [x1, #32]");
                 self.emit(load_item("x0", "x1", "x0", *self.ty(e) == Type::Bool));
                 if item_ref {
-                    self.call("bx_retain");
+                    self.retain_x0();
                 }
                 self.drop_base(owned);
             }
@@ -3595,7 +3623,7 @@ impl<'a> Gen<'a> {
                             let s = self.declare(name, false);
                             self.store_slot(s);
                         } else {
-                            self.call("bx_retain");
+                            self.retain_x0();
                             let s = self.declare(name, true);
                             self.store_slot(s);
                         }
@@ -3641,7 +3669,7 @@ impl<'a> Gen<'a> {
                         self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * i));
                         let r = is_ref(ft);
                         if r {
-                            self.call("bx_retain");
+                            self.retain_x0();
                         }
                         let s = self.declare(b, r);
                         self.store_slot(s);
@@ -3809,6 +3837,29 @@ impl<'a> Gen<'a> {
             ExprKind::Var(n) => self.pos_slots.contains(&self.lookup(n)),
             _ => false,
         };
+        // Dividing by a constant power of two, 2..4096: no division (which
+        // takes 7 to 10 cycles), as C compilers do. Rounds toward zero like
+        // `sdiv`: a negative `a` gets k - 1 added before the shift. It can't
+        // overflow or divide by zero, so there's nothing to check.
+        if let (BinOp::Div | BinOp::Rem, Some(k)) =
+            (op, b.strip_prefix('#').and_then(|k| k.parse::<i64>().ok()))
+        {
+            if (2..=4096).contains(&k) && k.count_ones() == 1 && a != "x2" {
+                let n = k.trailing_zeros();
+                self.emit(format!("add x2, {a}, #{}", k - 1));
+                self.emit(format!("cmp {a}, #0"));
+                self.emit(format!("csel x2, x2, {a}, lt"));
+                if op == BinOp::Div {
+                    self.emit(format!("asr x0, x2, #{n}"));
+                } else {
+                    // a - (a / k) * k: the quotient times k is x2 with its
+                    // low n bits cleared.
+                    self.emit(format!("and x2, x2, #{:#x}", !(k as u64 - 1)));
+                    self.emit(format!("sub x0, {a}, x2"));
+                }
+                return;
+            }
+        }
         if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Rem) && b.starts_with('#') {
             // These take registers only.
             self.load_imm("x1", b[1..].parse().unwrap());

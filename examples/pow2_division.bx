@@ -1,0 +1,12 @@
+# Dividing by a power of two (2, 4, ... 4096) compiles to shifts instead of
+# a division, as in C. It still rounds toward zero, like every `/` and `%`
+# in BinX: -9 / 4 is -2, and -9 % 4 is -1.
+
+fn main() {
+  var total = 0
+  for a in [-9223372036854775807 - 1, -17, -16, -9, -8, -5, -4, -3, -1, 0, 1, 3, 4, 5, 8, 9, 16, 17, 9223372036854775807] {
+    print("{a}: /2 {a / 2} %2 {a % 2} /4 {a / 4} %4 {a % 4} /8 {a / 8} %8 {a % 8} /4096 {a / 4096} %4096 {a % 4096}")
+    total += a % 16
+  }
+  print(total)
+}
