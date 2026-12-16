@@ -2484,6 +2484,82 @@ error: `~` flips the bits of an Int
   = help: to negate a Bool, write `not`: `not done`
 ```
 
+### a short `if` needs a space before its `?`
+
+```binx
+fn main() {
+  let n = 5
+  let label = n > 0? "positive" : "not positive"
+  print(label)
+}
+```
+
+```text
+error: a short `if` needs a space before its `?`
+ --> app.bx:3:20
+  |
+3 |   let label = n > 0? "positive" : "not positive"
+  |                    ^
+  = help: write `condition ? value_if_true : value_if_false`, with spaces around `?`. A `?` right after a value, like `load(path)?`, returns the error if there is one
+```
+
+### expected `:` in the short `if`, found end of line
+
+```binx
+fn main() {
+  let n = 5
+  let label = n > 0 ? "positive"
+  print(label)
+}
+```
+
+```text
+error: expected `:` in the short `if`, found end of line
+ --> app.bx:3:33
+  |
+3 |   let label = n > 0 ? "positive"
+  |                                 ^
+  = help: a short `if` has both values: `condition ? value_if_true : value_if_false`. Add `:` and the value for when the condition is false
+```
+
+### the branches of this `if` have different types: String and Int
+
+```binx
+fn main() {
+  let n = 5
+  let label = n > 0 ? "positive" : 0
+  print(label)
+}
+```
+
+```text
+error: the branches of this `if` have different types: String and Int
+ --> app.bx:3:15
+  |
+3 |   let label = n > 0 ? "positive" : 0
+  |               ^^^^^^^^^^^^^^^^^^^^^^
+  = help: every branch must give a value of the same type: convert one of them (text from a number: "{n}"; a number from text: `s.to_int()`)
+```
+
+### an `if` condition must be Bool, but this is Int
+
+```binx
+fn main() {
+  let n = 5
+  let label = n ? "positive" : "not positive"
+  print(label)
+}
+```
+
+```text
+error: an `if` condition must be Bool, but this is Int
+ --> app.bx:3:15
+  |
+3 |   let label = n ? "positive" : "not positive"
+  |               ^
+  = help: BinX has no "truthy" numbers: compare instead, like `if count > 0 {` or `if count != 0 {`
+```
+
 ## files
 
 ### this can fail, and its error is ignored

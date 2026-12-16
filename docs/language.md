@@ -525,7 +525,7 @@ if score >= 90 {
   print("try again")
 }
 
-let label = if n > 0 { "positive" } else { "not positive" }
+let label = n > 0 ? "positive" : "not positive"     # the short `if`
 
 while i < 10 {
   i += 1
@@ -537,6 +537,26 @@ for msg in ch { ... }          # each message until the channel is closed and em
 ```
 
 `break` leaves the innermost loop, and `continue` goes to its next turn. A condition must be a `Bool`: there's no "truthy" `0` or `""`.
+
+### The short `if`
+
+`condition ? value_if_true : value_if_false` picks one of two values, as in PHP, C and JavaScript. It is exactly `if condition { value_if_true } else { value_if_false }`, so the same rules apply: the condition is a `Bool`, both values have the same type, and only the chosen one is computed.
+
+```
+let label = n > 0 ? "positive" : "not positive"
+let fee = total >= 5000 ? 0 : 990
+let sign = n > 0 ? "positive" : n < 0 ? "negative" : "zero"   # read as if / else if / else
+print("{n} items: {n >= 3 ? price * n * 9 / 10 : price * n} cents")
+
+let shipping = total >= 5000     # a long one can be split over lines
+  ? 0
+  : 990
+```
+
+- **Spaces matter around `?`.** A `?` with a space before it starts a short `if`; a `?` stuck to a value is the error operator (`read_line(f)?`). Both can appear in one line: `let h = half(n)?` and then `h > 10 ? h : 0`. Writing `n > 0? "yes" : "no"` is a compile error that says to add the space. `binx fmt` puts one space on each side of the short `if`'s `?` and `:`.
+- **It is done last.** Everything else in the condition is worked out first: `a + b > 10 ? x : y` compares `a + b` with 10. `??` takes everything after it, so write `(city ?? "Quebec") == "Quebec" ? ...` with parentheses.
+- **Chains read right to left.** `a ? x : b ? y : z` is `a ? x : (b ? y : z)`, the same as `if a { x } else if b { y } else { z }`. (PHP once read it the other way round, which is why it now refuses chains without parentheses; BinX follows C, JavaScript and Swift.)
+- **For more than a value, use `if`.** Both sides of a short `if` are single expressions. When a branch needs statements, write the long form.
 
 ## `match`
 
@@ -577,6 +597,7 @@ From lowest to highest precedence:
 
 | Operators | Meaning | Works on |
 |---|---|---|
+| `c ? a : b` | The short `if`: `a` when `c` is true, else `b` (right-associative; a space before `?`) | `Bool` condition; `a` and `b` of one type |
 | `??` | Value or default (right-associative) | `T?` or `T!` on the left, `T` on the right |
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
@@ -590,7 +611,7 @@ From lowest to highest precedence:
 | `*` `/` `%` | Multiply, divide, remainder | `Int`, `Float`, `Decimal` (`%` is `Int` only) |
 | | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` `++` `--` | |
 | `-x` `~x` | Negate; flip every bit (`~x` is `-x - 1`) | `-`: `Int`, `Float`, `Decimal`; `~`: `Int` |
-| `.` `[]` `()` `?` | Field or method, index, call; `?` passes on an error | `?`: `T!` |
+| `.` `[]` `()` `?` | Field or method, index, call; `?` stuck to a value passes on an error | `?`: `T!` |
 
 Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`, `Decimal` with `Decimal`.
 

@@ -14,6 +14,8 @@
 //! Safety net: the result must lex to exactly the same tokens as the input,
 //! or nothing is changed and an internal error is reported.
 
+use std::collections::HashSet;
+
 use crate::diag::{Diag, Span};
 use crate::lexer::{lex, Tok, Token};
 
@@ -114,6 +116,7 @@ fn line_of(starts: &[usize], off: usize) -> usize {
 }
 
 fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
+    let ternary = ternary_colons(toks);
     let starts = line_starts(src);
     let nlines = starts.len();
     // Code tokens per line, and whether each line starts a new statement.
@@ -212,7 +215,7 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
             && matches!(open.last(), Some(Tok::LBrace));
 
         let mut line = indent(this_indent.max(0));
-        line.push_str(&join(src, toks));
+        line.push_str(&join(src, toks, &ternary));
         if let Some((pos, c)) = comment {
             // Keep the author's gap before a trailing comment (comments are
             // often lined up in a column), but at least one space.
@@ -273,7 +276,37 @@ fn opens_block(prev: Option<&Tok>) -> bool {
 /// The tokens of one line, spaced the standard way. A block written on one
 /// line gets spaces inside its braces (`if ok { "yes" } else { "no" }`); a
 /// Map doesn't (`{"a": 1}`).
-fn join(src: &str, toks: &[&Token]) -> String {
+/// The `:` of each short `if` (`cond ? a : b`), by where it starts. Its `?`
+/// and `:` are spaced like operators; other colons (`age: Int`, `{"a": 1}`)
+/// stick to the name before them. A short `if` may span several lines.
+fn ternary_colons(toks: &[Token]) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    let mut depth = 0usize;
+    // The bracket depth of each `?` still waiting for its `:`.
+    let mut waiting: Vec<usize> = Vec::new();
+    for t in toks {
+        match t.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                depth = depth.saturating_sub(1);
+                waiting.retain(|&d| d <= depth);
+            }
+            // A `?` with no `:` before the next `,` or line was the optional
+            // mark of a type written with a space (`x: Int ?`).
+            Tok::Comma => waiting.retain(|&d| d < depth),
+            Tok::Newline => waiting.clear(),
+            Tok::Ternary => waiting.push(depth),
+            Tok::Colon if waiting.last() == Some(&depth) => {
+                waiting.pop();
+                found.insert(t.span.start);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn join(src: &str, toks: &[&Token], ternary: &HashSet<usize>) -> String {
     let mut s = String::new();
     // For each `{` open on this line: does it open a block?
     let mut braces: Vec<bool> = Vec::new();
@@ -287,7 +320,8 @@ fn join(src: &str, toks: &[&Token]) -> String {
                 (_, Tok::RBrace) => braces.last() == Some(&true),
                 _ => false,
             };
-            if block_edge || space_between(before, prev, &t.tok) {
+            let short_if = t.tok == Tok::Colon && ternary.contains(&t.span.start);
+            if block_edge || short_if || space_between(before, prev, &t.tok) {
                 s.push(' ');
             }
         }
@@ -419,6 +453,17 @@ mod tests {
         assert_eq!(
             f(src),
             "fn main() {\n  let x = 1.0 - 2.5e3 * 1_000.25\n  print((1.0 - x) * -0.5, 2E-3)\n}\n"
+        );
+    }
+
+    /// The short `if`'s `?` and `:` are spaced like operators, also when it
+    /// spans lines; other colons stay stuck to the name before them.
+    #[test]
+    fn short_if() {
+        let src = "fn main() {\nlet n = 1\nlet a = n>0 ?\"y\":\"n\"\nlet b = n > 0 ?\n-n:n\nlet m: Map[String, Int] = {\"k\":n>0 ?1:2}\nprint(\"{a}{b}{m.len()}\")\n}\n";
+        assert_eq!(
+            f(src),
+            "fn main() {\n  let n = 1\n  let a = n > 0 ? \"y\" : \"n\"\n  let b = n > 0 ?\n    -n : n\n  let m: Map[String, Int] = {\"k\": n > 0 ? 1 : 2}\n  print(\"{a}{b}{m.len()}\")\n}\n"
         );
     }
 

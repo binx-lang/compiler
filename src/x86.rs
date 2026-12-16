@@ -1540,9 +1540,14 @@ mod tests {
         // x2 = x0 < 0 ? x2 : x0 (power-of-two division rounding).
         let out = tx("_bx_f:\n    add x2, x0, #3\n    cmp x0, #0\n    csel x2, x2, x0, lt\n    asr x0, x2, #2\n    ret\n");
         let cmp = out.find("cmp").expect("a compare");
-        let mv = out.find("cmovge rax,").expect("csel lt becomes cmovge of the other value");
+        let mv = out
+            .find("cmovge rax,")
+            .expect("csel lt becomes cmovge of the other value");
         assert!(cmp < mv, "{out}");
-        assert!(!out[cmp..mv].contains("add ") && !out[cmp..mv].contains("sub "), "flags changed between cmp and cmov:\n{out}");
+        assert!(
+            !out[cmp..mv].contains("add ") && !out[cmp..mv].contains("sub "),
+            "flags changed between cmp and cmov:\n{out}"
+        );
     }
 
     #[test]

@@ -456,7 +456,7 @@ impl Parser {
                 None
             };
             let span = start.to(self.prev_span());
-            if self.at(&Tok::Question) {
+            if self.at(&Tok::Question) || self.at(&Tok::Ternary) {
                 return Err(Diag::new("a function type cannot be optional", self.span()).help("a function parameter always gets a function: pass one that does nothing when there's nothing to do"));
             }
             return Ok(TypeExpr::Fn(params, ret, span));
@@ -493,11 +493,14 @@ impl Parser {
         } else {
             TypeExpr::Named(name, span)
         };
-        if self.at(&Tok::Question) {
+        // In a type, a `?` with a space before it (`Int ?`) is still the
+        // optional mark: a type never holds a short `if`.
+        let question = |p: &Self| p.at(&Tok::Question) || p.at(&Tok::Ternary);
+        if question(self) {
             let q = self.advance().span;
             let span = t.span().to(q);
             t = TypeExpr::Opt(Box::new(t), span);
-            if self.at(&Tok::Question) {
+            if question(self) {
                 return Err(Diag::new("a type can only be optional once", self.span())
                     .help("`Int?` can already be none: write the `?` once"));
             }
@@ -506,7 +509,7 @@ impl Parser {
             let b = self.advance().span;
             let span = t.span().to(b);
             t = TypeExpr::Res(Some(Box::new(t)), span);
-            if self.at(&Tok::Question) || self.at(&Tok::Bang) {
+            if question(self) || self.at(&Tok::Bang) {
                 return Err(Diag::new("`!` must come last in a type", self.span())
                     .help("`User?!` is a user, none, or an error; `User!?` isn't a type: write the `?` before the `!`"));
             }
@@ -835,9 +838,43 @@ impl Parser {
     }
 
     pub fn expr(&mut self) -> R<Expr> {
+        let cond = self.coalesce_expr()?;
+        if !self.at(&Tok::Ternary) {
+            return Ok(cond);
+        }
+        // The short `if`: `n > 0 ? "positive" : "not positive"`. It is the
+        // same expression as `if n > 0 { "positive" } else { "not positive" }`.
+        // Right-associative: `a ? x : b ? y : z` is `a ? x : (b ? y : z)`.
+        self.advance();
+        let then = self.expr()?;
+        if !self.at(&Tok::Colon) {
+            return Err(Diag::new(format!("expected `:` in the short `if`, found {}", self.peek().describe()), self.span())
+                .help("a short `if` has both values: `condition ? value_if_true : value_if_false`. Add `:` and the value for when the condition is false"));
+        }
+        self.advance();
+        let els = self.expr()?;
+        let span = cond.span.to(els.span);
+        let (then_span, els_span) = (then.span, els.span);
+        Ok(self.node(
+            ExprKind::If {
+                cond: Box::new(cond),
+                then: vec![Stmt {
+                    kind: StmtKind::Expr(then),
+                    span: then_span,
+                }],
+                els: Some(vec![Stmt {
+                    kind: StmtKind::Expr(els),
+                    span: els_span,
+                }]),
+            },
+            span,
+        ))
+    }
+
+    fn coalesce_expr(&mut self) -> R<Expr> {
         let lhs = self.or_expr()?;
         if self.eat(&Tok::Coalesce) {
-            let rhs = self.expr()?; // right-associative: a ?? b ?? c
+            let rhs = self.coalesce_expr()?; // right-associative: a ?? b ?? c
             let span = lhs.span.to(rhs.span);
             return Ok(self.node(ExprKind::Coalesce(Box::new(lhs), Box::new(rhs)), span));
         }
@@ -1057,6 +1094,23 @@ impl Parser {
             } else if self.at(&Tok::Question) {
                 // `load(path)?`: the value, or return the error at once.
                 let q = self.advance().span;
+                // `n > 0? "yes" : "no"`: meant as a short `if`, but the `?`
+                // touches the value, so it reads as the error operator.
+                if matches!(
+                    self.peek(),
+                    Tok::Str(_)
+                        | Tok::Interp(_)
+                        | Tok::Int(_)
+                        | Tok::BigInt
+                        | Tok::Float(_)
+                        | Tok::Ident(_)
+                        | Tok::True
+                        | Tok::False
+                        | Tok::None
+                ) {
+                    return Err(Diag::new("a short `if` needs a space before its `?`", q)
+                        .help("write `condition ? value_if_true : value_if_false`, with spaces around `?`. A `?` right after a value, like `load(path)?`, returns the error if there is one"));
+                }
                 let span = e.span.to(q);
                 e = self.node(ExprKind::Try(Box::new(e)), span);
             } else if self.at(&Tok::LBracket) {

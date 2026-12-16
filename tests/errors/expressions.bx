@@ -607,3 +607,31 @@ fn main() {
 fn main() {
   let x = ~true
 }
+
+# case: a short `if` needs a space before its `?`
+fn main() {
+  let n = 5
+  let label = n > 0? "positive" : "not positive"
+  print(label)
+}
+
+# case: expected `:` in the short `if`, found end of line
+fn main() {
+  let n = 5
+  let label = n > 0 ? "positive"
+  print(label)
+}
+
+# case: the branches of this `if` have different types: String and Int
+fn main() {
+  let n = 5
+  let label = n > 0 ? "positive" : 0
+  print(label)
+}
+
+# case: an `if` condition must be Bool, but this is Int
+fn main() {
+  let n = 5
+  let label = n ? "positive" : "not positive"
+  print(label)
+}

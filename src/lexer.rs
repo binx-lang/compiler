@@ -54,6 +54,9 @@ pub enum Tok {
     Dot,
     DotDot,
     Question,
+    /// `?` with a space before it: the short `if`, `cond ? a : b`. A `?`
+    /// stuck to a value (`load(path)?`) is the error operator instead.
+    Ternary,
     /// `!` after a type: `Int!` (a value or an error).
     Bang,
     Coalesce,
@@ -186,6 +189,7 @@ impl Tok {
                 | LBracket
                 | Coalesce
                 | DotDot
+                | Ternary
         )
     }
 
@@ -229,6 +233,7 @@ impl Tok {
             Dot => "`.`".into(),
             DotDot => "`..`".into(),
             Question => "`?`".into(),
+            Ternary => "`?`".into(),
             Bang => "`!`".into(),
             Coalesce => "`??`".into(),
             LParen => "`(`".into(),
@@ -671,6 +676,9 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                             b'{' => (Tok::LBrace, 1),
                             b'}' => (Tok::RBrace, 1),
                             b'.' => (Tok::Dot, 1),
+                            b'?' if i > 0 && matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'\r') => {
+                                (Tok::Ternary, 1)
+                            }
                             b'?' => (Tok::Question, 1),
                             b'!' => (Tok::Bang, 1),
                             b')' => (Tok::RParen, 1),
@@ -717,6 +725,13 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                     }
                     _ => {}
                 }
+                // A short `if` split over lines, with `?` and `:` leading
+                // the next lines, is one statement: neither can start one.
+                if matches!(tok, Tok::Ternary | Tok::Colon)
+                    && out.last().is_some_and(|t| t.tok == Tok::Newline)
+                {
+                    out.pop();
+                }
                 out.push(Token {
                     tok,
                     span: Span::new(i, i + len),
@@ -749,7 +764,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
 
 #[cfg(test)]
 mod tests {
-    use super::lex;
+    use super::{lex, Tok};
 
     /// Every token names itself in error messages ("expected `)`, found ...").
     #[test]
@@ -764,6 +779,33 @@ mod tests {
             names.join(" "),
             "`fn` `extern` `import` `let` `var` `if` `else` `while` `return` `true` `false` `and` `or` `not` `type` `for` `in` `match` `none` `break` `continue` `spawn` `[` `]` `{` `}` `.` `..` `?` `??` `(` `)` `,` `:` `->` `+` `-` `*` `/` `%` `==` `!=` `<` `<=` `>` `>=` `=` `+=` `-=` `*=` `/=` `%=` `&` `|` `^` `~` `<<` `>>` `&=` `|=` `^=` `<<=` `>>=` `++` `--` `name` number `42` number number `1.5` string string end of line end of file"
         );
+    }
+
+    /// A `?` with a space before it is the short `if`; one stuck to a value
+    /// is the error operator. A short `if` may continue on lines that start
+    /// with `?` or `:`.
+    #[test]
+    fn short_if_question_marks() {
+        let toks = lex("a? b ? c : d\nx\n  ? y\n  : z", 0).unwrap();
+        let v: Vec<&Tok> = toks.iter().map(|t| &t.tok).collect();
+        assert_eq!(v[1], &Tok::Question);
+        assert_eq!(v[3], &Tok::Ternary);
+        assert_eq!(v[5], &Tok::Colon);
+        // `x ? y : z` over three lines: no line ends inside it.
+        assert_eq!(v[7], &Tok::Newline);
+        assert_eq!(
+            v[8..13],
+            [
+                &Tok::Ident("x".into()),
+                &Tok::Ternary,
+                &Tok::Ident("y".into()),
+                &Tok::Colon,
+                &Tok::Ident("z".into())
+            ]
+        );
+        // A line that ends with the short `if`'s `?` continues too.
+        let toks = lex("x ?\n y : z", 0).unwrap();
+        assert!(!toks[..4].iter().any(|t| t.tok == Tok::Newline));
     }
 
     /// Hex and binary numbers become plain Ints.
