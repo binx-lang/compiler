@@ -79,7 +79,7 @@ Being honest about the current limits:
 
 - **Platforms.** BinX runs on macOS (Apple Silicon) and Linux, on ARM (Raspberry Pi, AWS Graviton and other ARM servers) and on Intel/AMD (x86-64, most cloud servers). Windows, Intel Macs, phones and microcontrollers aren't supported yet.
 - **Missing pieces of the language:** no generics, and no closures (functions can be passed by name).
-- **Missing standard library:** no databases, HTTPS/TLS, or calling other programs yet (files, gzip and `.env` work). Today a BinX server would sit behind a proxy for TLS.
+- **Missing standard library:** no database drivers, HTTP client, or calling other programs yet (files, gzip, `.env`, TCP clients and HTTPS/TLS work).
 - **No package ecosystem yet:** the package manager works (`binx add`), but there are no community packages yet.
 - **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.
 

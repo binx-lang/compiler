@@ -738,6 +738,110 @@ int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
     return done;
 }
 
+void bx_net_close(int64_t fd);
+int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, socklen_t *lens, int max,
+                  const char **why);
+
+// Connecting to a server: bx_net_connect starts it (the host's name is
+// looked up first, in dns.c; that part waits on the thread), bx_net_connected finishes
+// it. Failures record a reason in the process, for bx_os_take_error().
+static void net_err(const char *host, int64_t port, const char *why) {
+    BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
+    if (!p) return;
+    char buf[600];
+    int n = snprintf(buf, sizeof buf, "could not connect to %s:%lld: %s", host, (long long)port, why);
+    if (n < 0) n = 0;
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    if (p->err) bx_release(p->err);
+    p->err = bx_str_from(buf, n);
+}
+
+static const char *connect_reason(int e) {
+    switch (e) {
+    case ECONNREFUSED: return "connection refused (nothing is listening on that port)";
+    case ETIMEDOUT: return "it timed out";
+    case EHOSTUNREACH:
+    case ENETUNREACH: return "the network can't reach it";
+    default: return strerror(e);
+    }
+}
+
+// A socket connecting to host:port (-1 on failure). bx_net_connected says
+// when it's done.
+int64_t bx_net_connect(const BxStr *host, int64_t port) {
+    char h[256];
+    size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
+    memcpy(h, host->data, n);
+    h[n] = 0;
+    if (port < 1 || port > 65535) {
+        net_err(h, port, "the port must be between 1 and 65535");
+        return -1;
+    }
+    signal(SIGPIPE, SIG_IGN);
+    struct sockaddr_storage addrs[16];
+    socklen_t lens[16];
+    const char *why = "no such host";
+    int naddrs = bx_dns_lookup(h, (int)port, addrs, lens, 16, &why);
+    if (naddrs == 0) {
+        net_err(h, port, why);
+        return -1;
+    }
+    int fd = -1, err = 0;
+    for (int i = 0; i < naddrs; i++) {
+        fd = socket(addrs[i].ss_family, SOCK_STREAM, 0);
+        if (fd < 0) {
+            err = errno;
+            continue;
+        }
+        set_nonblocking(fd);
+        int on = 1;
+#ifdef SO_NOSIGPIPE
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+        if (connect(fd, (struct sockaddr *)&addrs[i], lens[i]) == 0 || errno == EINPROGRESS) break;
+        err = errno;
+        close(fd);
+        fd = -1;
+    }
+    if (fd < 0) {
+        net_err(h, port, connect_reason(err));
+        return -1;
+    }
+    bx_fd_register(fd);
+    return fd;
+}
+
+// 0 once `fd` is connected, -2 when the caller must park and ask again,
+// -1 if connecting failed (the socket is then closed).
+int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
+    bx_fd_own(fd);
+    int e = 0;
+    socklen_t len = sizeof e;
+    if (getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &e, &len) < 0) e = errno;
+    if (e == 0) {
+        // Writable means connected; not writable yet means still trying.
+        struct sockaddr_storage peer;
+        socklen_t pl = sizeof peer;
+        if (getpeername((int)fd, (struct sockaddr *)&peer, &pl) == 0) return 0;
+        if (errno != ENOTCONN) e = errno;
+    }
+    if (e == 0 || e == EINPROGRESS || e == EALREADY) {
+        if (!bx_fd_wait(fd, 1)) return bx_net_connected(fd, host, port);
+        // -2 says "park" already: a flag left set would make the next
+        // write park with nothing to wake it.
+        bx_current()->io_wait = 0;
+        return -2;
+    }
+    char h[256];
+    size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
+    memcpy(h, host->data, n);
+    h[n] = 0;
+    net_err(h, port, connect_reason(e));
+    bx_net_close(fd);
+    return -1;
+}
+
 void bx_net_close(int64_t fd) {
     if (fd < 0) return;
     bx_fd_forget(fd);

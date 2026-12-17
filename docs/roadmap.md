@@ -20,7 +20,7 @@ BinX's plan for the next stretch, in this order. Each phase is pushed when it's 
 
 ~~**Phase 3: COBOL replacement**~~ ✅: the [`cobol` package](https://github.com/binx-lang/cobol) (copybooks, COMP-3 packed decimals, binary and zoned numbers, EBCDIC) and the 2 GB benchmark: BinX 0.28 s with every check on (0.24 s tuned, Rust's time), GnuCOBOL 10.90 s, with the same totals ([bench/cobol](../bench/cobol/README.md)). It needed a new `Bytes` type in the language.
 
-**Phase 4: what makes people stay**: the language server (item 46 ✅), HTTPS, a PostgreSQL driver and a package registry.
+**Phase 4: what makes people stay**: the language server (item 46 ✅), HTTPS (✅ [`tls`](stdlib.md#tls-encrypted-connections) and `http.serve_tls`), a PostgreSQL driver and a package registry.
 
 ### Also next
 
@@ -109,7 +109,7 @@ The path to running systems at Erlang's scale (as at WhatsApp or Discord).
 15. ~~**Linux** on 64-bit ARM (epoll instead of kqueue)~~ ✅ Raspberry Pi, AWS Graviton and other ARM servers. The whole test suite passes on Linux, with and without clang (`ci/linux/test.sh`).
     - **Intel and AMD (x86-64):** ✅ on Linux (item 55).
     - **Cross-compiling**: `binx build --target linux-arm64` on a Mac, to build Linux programs without a Linux machine.
-    - **TLS/HTTPS** (separate item, still to come). Until then, a BinX server sits behind a proxy (Caddy, nginx) for HTTPS.
+    - ~~**TLS/HTTPS**~~ ✅: [`tls`](stdlib.md#tls-encrypted-connections) (clients and servers, TLS 1.2 and 1.3, on mbedTLS 3.6 LTS) and `http.serve_tls`, with `net.connect` and BinX's own DNS resolver on Linux. Next: an HTTP client (`http.get`), HTTP/2, reloading a renewed certificate without a restart, and **choosing the TLS library**: BinX code reaches TLS only through about 10 runtime functions (`bx_ssl_*`), so a `"tls"` setting in binx.json can swap mbedTLS (the default: one self-contained file) for `"system"` (the computer's OpenSSL or LibreSSL: its security updates, but it must be installed where the program runs) or a package's own backend in C or assembly (once C and assembly packages exist). Every backend must pass the same TLS test suite.
 16. **Supervisors, links and monitors**, as in Erlang/OTP: a process can watch another and learn when it dies, and supervisors restart crashed processes automatically, in trees with restart strategies ("let it crash, and heal"). Builds on the crash isolation that already exists.
 17. **Distribution**: processes on different machines send each other messages as if they were local, with node discovery and failure detection.
 18. **Hot code reloading**: deploy new code to a running server without dropping its connections.

@@ -48,7 +48,7 @@ fn contains(s: Span, at: usize) -> bool {
 }
 
 /// Every expression of a block, outermost first.
-fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
+pub fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
     for s in b {
         match &s.kind {
             StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => {

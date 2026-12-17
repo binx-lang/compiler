@@ -143,6 +143,16 @@ fn main() {
 |---|---|
 | `http.serve(port: Int, handler: fn(http.Request) -> http.Response)` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). If the port can't be opened, it prints `http: cannot listen on port N` and returns. |
 | `http.serve_with(port, handler, shutdown)` | The same, choosing what a stop request does: `http.Graceful(seconds)` or `http.Immediate`. |
+| `http.serve_tls(port, cert, key, handler)` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used it prints why (`https: the private key "key.pem" doesn't belong to the certificate "cert.pem"`) and returns. |
+| `http.serve_tls_with(port, cert, key, handler, shutdown)` | `serve_tls`, choosing what a stop request does. |
+
+```
+fn main() {
+  http.serve_tls(443, "/etc/letsencrypt/live/example.com/fullchain.pem", "/etc/letsencrypt/live/example.com/privkey.pem", route)
+}
+```
+
+HTTPS uses [`tls`](#tls-encrypted-connections), so it has the same guarantees. Programs that only use `http.serve` don't include any TLS code.
 
 Each connection runs in its own lightweight process, so a slow client never holds up the others. Connections are kept alive between requests (HTTP/1.1 keep-alive), and pipelined requests are answered in order.
 
@@ -211,6 +221,46 @@ The server answers bad input itself, before your handler runs:
 | Body larger than 16 MB | `413 Content Too Large`, then closes |
 
 If your handler crashes (a panic), only that connection's process stops. Its memory and socket are released, and every other connection keeps being served.
+
+## `tls`: encrypted connections
+
+TLS 1.2 and 1.3, for HTTPS and anything else that runs over TLS (databases, mail, your own protocols). It's [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited TLS library, built into BinX: programs stay single files that need no OpenSSL where they run, and programs that don't use TLS don't include it.
+
+```
+import tls
+
+fn main() {
+  match tls.connect("example.com", 443) {
+    ok(conn) -> {
+      conn.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+      print(conn.read() ?? "")
+      conn.close()
+    }
+    err(e) -> print(e.message)
+  }
+}
+```
+
+| Function | Meaning |
+|---|---|
+| `tls.connect(host, port) -> tls.Conn!` | Connects and checks the server's certificate against the certificate authorities this computer trusts. |
+| `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
+| `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
+| `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
+| `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp), encrypted. `close` tells the other side, as TLS asks. |
+| `listener.close_listener()` | Stops listening. |
+
+**The certificate is always checked**, and there is no way to turn that off. It must be for the name you connected to (or the IP address), unexpired, and signed by a trusted authority. When it isn't, the error says which:
+
+```
+the certificate of "expired.badssl.com" was refused: it has expired
+the certificate of "wrong.host.badssl.com" was refused: it is for a different name
+the certificate of "localhost" was refused: it isn't signed by a trusted certificate authority
+```
+
+The trusted authorities are the system's: `/etc/ssl/cert.pem` on macOS and Alpine, `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu, `/etc/pki/tls/certs/ca-bundle.crt` on Fedora and RHEL. Set `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` to use others, as OpenSSL and Go programs do. A `scratch` container has none: copy a CA bundle in and point `SSL_CERT_FILE` at it.
+
+What's on: ECDHE key exchange only (X25519, P-256, P-384), so past traffic stays secret even if a key leaks later; AES-GCM and ChaCha20-Poly1305; RSA and ECDSA certificates. What's off: TLS 1.0 and 1.1, renegotiation, static RSA key exchange, and old ciphers.
 
 ## `json`
 
@@ -313,13 +363,16 @@ fn main() {
 | Function | Meaning |
 |---|---|
 | `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. |
+| `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). |
 | `listener.accept() -> net.Conn?` | Waits for the next client |
 | `conn.read() -> String?` | Up to 64 KB of what the client sent. `none` once the client closed the connection, or on error. |
 | `conn.write(data) -> Bool` | Sends all of `data`. `false` if the connection is broken. |
 | `conn.close()` | Closes the connection |
 | `listener.close_listener()` | Stops listening |
 
-Every operation that can fail returns an optional or a `Bool`, so a failure can't go unnoticed. Calls that would block park only the calling process; its thread meanwhile runs other processes.
+Every operation that can fail returns an optional, a result or a `Bool`, so a failure can't go unnoticed. Calls that would block park only the calling process; its thread meanwhile runs other processes.
+
+Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, as Go does, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). On macOS it uses the system's.
 
 ## `os`: the running program
 

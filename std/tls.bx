@@ -1,0 +1,193 @@
+# tls: encrypted connections (TLS 1.2 and 1.3), for HTTPS and any other
+# protocol that runs over TLS.
+#
+#   import tls
+#
+#   fn main() {
+#     match tls.connect("example.com", 443) {
+#       ok(conn) -> {
+#         conn.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+#         print(conn.read() ?? "")
+#         conn.close()
+#       }
+#       err(e) -> print(e.message)
+#     }
+#   }
+#
+# A client checks the server's certificate: it must be for the name you
+# connected to, unexpired, and signed by a certificate authority this
+# computer trusts (the system's list, or the PEM file in SSL_CERT_FILE).
+# `connect_with` trusts a file of your own instead, for a private
+# authority. There is no way to turn the check off.
+#
+# A server needs its certificate and private key as PEM files (from Let's
+# Encrypt, for example). For HTTPS, use `http.serve_tls`.
+#
+# Like net, operations look blocking but only the calling process waits.
+# Programs that don't use TLS don't include it.
+
+import net
+
+extern fn bx_ssl_server(cert: String, key: String) -> Int
+extern fn bx_ssl_server_free(config: Int)
+extern fn bx_ssl_client(ca_file: String) -> Int
+extern fn bx_ssl_client_free(config: Int)
+extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
+extern fn bx_ssl_handshake(session: Int) -> Int
+extern fn bx_ssl_read(session: Int, max: Int) -> String?
+extern fn bx_ssl_write(session: Int, data: String, from: Int) -> Int
+extern fn bx_ssl_close(session: Int)
+extern fn bx_os_take_error() -> String
+extern fn bx_io_wait_needed() -> Bool
+extern fn bx_park()
+
+# A TCP socket accepting TLS connections.
+type Listener {
+  tcp: net.Listener
+  config: Int
+}
+
+# One encrypted connection.
+type Conn {
+  session: Int
+  # A client configuration of its own (`connect_with`), freed on close.
+  config: Int
+}
+
+# Starts listening for TLS connections on `port`, with the certificate
+# (PEM: the server's certificate first, then the chain) and its private
+# key. The error says what's wrong with them, or that the port is taken.
+fn listen(port: Int, cert: String, key: String) -> Listener! {
+  let config = bx_ssl_server(cert, key)
+  if config == 0 {
+    return error(bx_os_take_error())
+  }
+  match net.listen(port) {
+    some(l) -> Listener(l, config)
+    none -> {
+      bx_ssl_server_free(config)
+      error("could not listen on port {port}: it is taken or not allowed")
+    }
+  }
+}
+
+# Waits for the next client. The handshake happens on the first read or
+# write, in the process that handles the connection, so a slow client
+# never holds up `accept`. none if accepting failed.
+fn accept(l: Listener) -> Conn? {
+  match l.tcp.accept() {
+    some(c) -> wrap(c, l.config)
+    none -> none
+  }
+}
+
+# A TLS server connection on an accepted TCP connection, with a listener's
+# configuration (`Listener.config`).
+fn wrap(c: net.Conn, config: Int) -> Conn? {
+  let s = bx_ssl_session(config, c.fd, "")
+  if s == 0 {
+    c.close()
+    return none
+  }
+  Conn(s, 0)
+}
+
+# Connects to `host` on `port` and checks its certificate against the
+# certificate authorities this computer trusts.
+fn connect(host: String, port: Int) -> Conn! {
+  let config = bx_ssl_client("")
+  if config == 0 {
+    return error(bx_os_take_error())
+  }
+  start(host, port, config, 0)
+}
+
+# `connect`, trusting the certificate authorities in `ca_file` (PEM)
+# instead of the system's: for servers with a private or self-made one.
+fn connect_with(host: String, port: Int, ca_file: String) -> Conn! {
+  if ca_file.len() == 0 {
+    return error("connect_with needs a file of certificate authorities (use `connect` for the system's)")
+  }
+  let config = bx_ssl_client(ca_file)
+  if config == 0 {
+    return error(bx_os_take_error())
+  }
+  start(host, port, config, config)
+}
+
+fn start(host: String, port: Int, config: Int, own: Int) -> Conn! {
+  match net.connect(host, port) {
+    err(e) -> {
+      bx_ssl_client_free(own)
+      error(e.message)
+    }
+    ok(tcp) -> {
+      let s = bx_ssl_session(config, tcp.fd, host)
+      if s == 0 {
+        tcp.close()
+        bx_ssl_client_free(own)
+        return error(bx_os_take_error())
+      }
+      while true {
+        let r = bx_ssl_handshake(s)
+        if r == 0 {
+          return Conn(s, own)
+        }
+        if r == -1 {
+          let why = bx_os_take_error()
+          bx_ssl_close(s)
+          bx_ssl_client_free(own)
+          return error(why)
+        }
+        bx_park()
+      }
+      error("unreachable")
+    }
+  }
+}
+
+# Reads what the other side has sent (decrypted), up to 64 KB. none when it
+# has closed the connection, or on error.
+fn read(c: Conn) -> String? {
+  while true {
+    let data = bx_ssl_read(c.session, 65536)
+    if not bx_io_wait_needed() {
+      return data
+    }
+    bx_park()
+  }
+  none
+}
+
+# Sends all of `data`, encrypted. false if the connection is broken.
+fn write(c: Conn, data: String) -> Bool {
+  var done = 0
+  while done < data.len() {
+    done = bx_ssl_write(c.session, data, done)
+    if done < 0 {
+      return false
+    }
+    if bx_io_wait_needed() {
+      bx_park()
+    }
+  }
+  true
+}
+
+# Closes the connection (telling the other side, as TLS asks).
+fn close(c: Conn) {
+  bx_ssl_close(c.session)
+  bx_ssl_client_free(c.config)
+}
+
+# Stops listening, and frees the certificate and key.
+fn close_listener(l: Listener) {
+  l.tcp.close_listener()
+  l.free_config()
+}
+
+# Frees the certificate and key, for when the TCP listener was closed on
+# its own (`l.tcp.close_listener()`) and every connection has finished.
+fn free_config(l: Listener) {
+  bx_ssl_server_free(l.config)
+}

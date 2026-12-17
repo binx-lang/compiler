@@ -28,6 +28,7 @@
 import net
 import os
 import time
+import tls
 
 extern fn bx_http_head_end(data: String) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
@@ -194,30 +195,98 @@ fn serve(port: Int, handler: fn(Request) -> Response) {
 fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) {
   match net.listen(port) {
     none -> print("http: cannot listen on port {port}")
-    some(server) -> {
-      # Listen for TERM (2) and INT (4); HUP keeps its usual meaning.
-      spawn watch_stop(os.listen_signals(6), server.fd, shutdown)
-      while true {
-        match server.accept() {
-          some(conn) -> spawn serve_conn(conn, handler)
-          none -> {
-            if bx_http_draining() {
-              break
-            }
-          }
+    some(server) -> serve_on(server, 0, handler, shutdown, start_plain)
+  }
+}
+
+# HTTPS: `serve`, encrypted with TLS, with a certificate and its private
+# key (PEM files, from Let's Encrypt for example):
+#
+#   http.serve_tls(443, "cert.pem", "key.pem", route)
+#
+# If the certificate or key can't be used, it says why and returns.
+fn serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Response) {
+  serve_tls_with(port, cert, key, handler, Graceful(30))
+}
+
+# `serve_tls`, with your choice of shutdown.
+fn serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) {
+  match tls.listen(port, cert, key) {
+    err(e) -> print("https: {e.message}")
+    ok(server) -> {
+      serve_on(server.tcp, server.config, handler, shutdown, start_tls)
+      # Every connection has finished (or the time is up): the
+      # certificate and key can go.
+      server.free_config()
+    }
+  }
+}
+
+# The accept loop, and the graceful shutdown. `start` serves one accepted
+# connection (in a process of its own); `config` is passed to it (TLS).
+# The listening socket closes as soon as accepting stops, so new
+# connections are refused while the ones in progress finish.
+fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response)) {
+  # Listen for TERM (2) and INT (4); HUP keeps its usual meaning.
+  spawn watch_stop(os.listen_signals(6), server.fd, shutdown)
+  while true {
+    match server.accept() {
+      some(conn) -> start(conn, config, handler)
+      none -> {
+        if bx_http_draining() {
+          break
         }
-      }
-      server.close_listener()
-      let seconds = match shutdown {
-        Graceful(s) -> s
-        Immediate -> 0
-      }
-      let deadline = time.now_ms() + seconds * 1000
-      while bx_http_busy_count() > 0 and time.now_ms() < deadline {
-        time.sleep(10)
       }
     }
   }
+  server.close_listener()
+  let seconds = match shutdown {
+    Graceful(s) -> s
+    Immediate -> 0
+  }
+  let deadline = time.now_ms() + seconds * 1000
+  while bx_http_busy_count() > 0 and time.now_ms() < deadline {
+    time.sleep(10)
+  }
+}
+
+fn start_plain(conn: net.Conn, _config: Int, handler: fn(Request) -> Response) {
+  spawn serve_conn(conn, handler)
+}
+
+fn start_tls(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
+  spawn serve_tls_conn(conn, config, handler)
+}
+
+fn serve_tls_conn(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
+  match tls.wrap(conn, config) {
+    some(c) -> serve_stream(c.session, tls_read, tls_write, tls_close, handler)
+    none -> {}
+  }
+}
+
+fn tls_read(session: Int) -> String? {
+  tls.Conn(session, 0).read()
+}
+
+fn tls_write(session: Int, data: String) -> Bool {
+  tls.Conn(session, 0).write(data)
+}
+
+fn tls_close(session: Int) {
+  tls.Conn(session, 0).close()
+}
+
+fn plain_read(fd: Int) -> String? {
+  net.Conn(fd).read()
+}
+
+fn plain_write(fd: Int, data: String) -> Bool {
+  net.Conn(fd).write(data)
+}
+
+fn plain_close(fd: Int) {
+  net.Conn(fd).close()
 }
 
 fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
@@ -237,6 +306,11 @@ fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
 # reading any answer) get their answers in one write; whatever is waiting
 # is always sent before the server stops to read more.
 fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
+  serve_stream(conn.fd, plain_read, plain_write, plain_close, handler)
+}
+
+# One connection, plain or TLS: `read`, `write` and `close` act on `conn`.
+fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), handler: fn(Request) -> Response) {
   var buf = ""
   var out = ""
   # Working on a request (counted, so a graceful shutdown waits for it).
@@ -246,11 +320,11 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
     if head_end < 0 {
       # Need more of the request head.
       if buf.len() > 65536 {
-        conn.write(out + error_response(431))
+        write(conn, out + error_response(431))
         break
       }
       if out.len() > 0 {
-        if not conn.write(out) {
+        if not write(conn, out) {
           break
         }
         out = ""
@@ -260,7 +334,7 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
         busy = false
         bx_http_busy(-1)
       }
-      match conn.read() {
+      match read(conn) {
         none -> break
         some(chunk) -> buf = buf + chunk
       }
@@ -273,7 +347,7 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
 
     match bx_http_parse_head(buf, head_end) {
       none -> {
-        conn.write(out + error_response(400))
+        write(conn, out + error_response(400))
         break
       }
       some(parts) -> {
@@ -281,23 +355,23 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
         # in one pass: length * 2 + (1 to keep the connection open).
         let meta = bx_http_meta(buf, head_end, parts[3])
         if meta < 0 {
-          conn.write(out + error_response(400))
+          write(conn, out + error_response(400))
           break
         }
         let length = meta / 2
         if length > 16_777_216 {
-          conn.write(out + error_response(413))
+          write(conn, out + error_response(413))
           break
         }
         if out.len() > 0 and buf.len() < head_end + length {
-          if not conn.write(out) {
+          if not write(conn, out) {
             break
           }
           out = ""
         }
         var closed = false
         while buf.len() < head_end + length {
-          match conn.read() {
+          match read(conn) {
             none -> closed = true
             some(chunk) -> buf = buf + chunk
           }
@@ -306,7 +380,7 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
           }
         }
         if closed {
-          conn.write(out)
+          write(conn, out)
           break
         }
         let req = Request(parts[0], parts[1], parts[2], parts[3], buf, bx_http_bytes(buf, head_end, head_end + length))
@@ -318,12 +392,12 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
         let keep_alive = meta % 2 == 1 and not bx_http_draining()
         out = out + encode_response(res, keep_alive)
         if not keep_alive {
-          conn.write(out)
+          write(conn, out)
           break
         }
         # Another whole request already here: answer it too before writing.
         if bx_http_head_end(buf) < 0 or out.len() > 65536 {
-          if not conn.write(out) {
+          if not write(conn, out) {
             break
           }
           out = ""
@@ -334,5 +408,5 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   if busy {
     bx_http_busy(-1)
   }
-  conn.close()
+  close(conn)
 }

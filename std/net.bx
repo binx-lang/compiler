@@ -9,7 +9,8 @@
 #     none -> print("port 8080 is not available")
 #   }
 #
-# Every operation that can fail returns an optional, so failures can't be ignored.
+# Every operation that can fail returns an optional or a result, so failures
+# can't be ignored. `net.connect(host, port)` makes a client connection.
 #
 # Operations look blocking, but only the calling process waits: while it does,
 # its thread runs other processes. Spawn one process per connection.
@@ -19,6 +20,9 @@ extern fn bx_net_accept(fd: Int) -> Int
 extern fn bx_net_read(fd: Int, max: Int) -> String?
 extern fn bx_net_write(fd: Int, data: String, from: Int) -> Int
 extern fn bx_net_close(fd: Int)
+extern fn bx_net_connect(host: String, port: Int) -> Int
+extern fn bx_net_connected(fd: Int, host: String, port: Int) -> Int
+extern fn bx_os_take_error() -> String
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
 
@@ -42,6 +46,27 @@ fn listen(port: Int) -> Listener? {
   } else {
     Listener(fd: fd, port: port)
   }
+}
+
+# Connects to `host` (a name or an IP address) on `port`. The error says
+# why it couldn't: no such host, connection refused, unreachable.
+# (Looking up the name waits on the thread, not just the process.)
+fn connect(host: String, port: Int) -> Conn! {
+  let fd = bx_net_connect(host, port)
+  if fd < 0 {
+    return error(bx_os_take_error())
+  }
+  while true {
+    let r = bx_net_connected(fd, host, port)
+    if r == 0 {
+      return Conn(fd)
+    }
+    if r == -1 {
+      return error(bx_os_take_error())
+    }
+    bx_park()
+  }
+  error("unreachable")
 }
 
 # Waits for the next client. none if accepting failed.

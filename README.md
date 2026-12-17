@@ -88,11 +88,15 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 
 ## Status
 
-BinX is young: version **0.1.0-dev**. It runs on 64-bit ARM (Apple Silicon Macs, Linux on ARM servers and Raspberry Pi); Intel and AMD processors, HTTPS, files and databases are next on the [roadmap](docs/roadmap.md).
+BinX is young: version **0.1.0-dev**. It runs on Apple Silicon Macs and on Linux (64-bit ARM, and Intel and AMD x86-64). Files, HTTPS and an editor language server are in; database drivers and a package registry are next on the [roadmap](docs/roadmap.md).
 
 ## Contributing
 
 Every change comes with a test, and the whole existing suite must still pass; GitHub checks both on every pull request. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Third-party code
+
+BinX's TLS (HTTPS) is [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6, unchanged, under the Apache-2.0 license: see [`runtime/mbedtls`](runtime/mbedtls) for its license, version and checksum. It's compiled only into programs that use TLS.
 
 ## Security
 

@@ -1,0 +1,407 @@
+// TLS (HTTPS) for std/tls.bx, on top of mbedTLS (runtime/mbedtls, set up
+// by runtime/tls_config.h). Compiled and linked only into programs that use
+// TLS.
+//
+// Sockets stay BinX's own non-blocking ones: mbedTLS reads and writes
+// through bio_recv/bio_send below, which register the process with the
+// poller when the socket isn't ready (like bx_net_read), and mbedTLS then
+// returns WANT_READ/WANT_WRITE. The BinX side parks and calls again.
+//
+// Configurations and sessions are handed to BinX as Ints (their address).
+// Failures record a readable reason in the process, taken with
+// bx_os_take_error(), as in fs.c.
+
+#include "bx.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "mbedtls/ctr_drbg.h"
+#include "mbedtls/entropy.h"
+#include "mbedtls/error.h"
+#include "mbedtls/net_sockets.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/ssl.h"
+#include "mbedtls/x509_crt.h"
+#include "psa/crypto.h"
+
+void bx_fd_own(int64_t fd);
+int64_t bx_fd_wait(int64_t fd, int64_t dir);
+void bx_net_close(int64_t fd);
+
+// ---------------------------------------------------------------- errors
+
+static void set_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void set_err(const char *fmt, ...) {
+    BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
+    if (!p) return;
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0) n = 0;
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    if (p->err) bx_release(p->err);
+    p->err = bx_str_from(buf, n);
+}
+
+// mbedTLS's own description of an error code, without its prefix noise.
+static const char *why(int code, char *buf, size_t n) {
+    mbedtls_strerror(code, buf, n);
+    return buf;
+}
+
+// A BinX String as a C string (NUL-terminated copy), in `buf`.
+static const char *cstr(const BxStr *s, char *buf, size_t n) {
+    size_t len = (size_t)s->len < n - 1 ? (size_t)s->len : n - 1;
+    memcpy(buf, s->data, len);
+    buf[len] = 0;
+    return buf;
+}
+
+// ---------------------------------------------------------------- randomness
+
+static mbedtls_entropy_context entropy;
+static mbedtls_ctr_drbg_context drbg; // locks itself (MBEDTLS_THREADING_C)
+static pthread_once_t init_once = PTHREAD_ONCE_INIT;
+static int init_status;
+
+static void init(void) {
+    psa_status_t ps = psa_crypto_init();
+    if (ps != PSA_SUCCESS) {
+        init_status = -1;
+        return;
+    }
+    mbedtls_entropy_init(&entropy);
+    mbedtls_ctr_drbg_init(&drbg);
+    static const unsigned char who[] = "binx tls";
+    init_status = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, who, sizeof who - 1);
+}
+
+static int ready(void) {
+    pthread_once(&init_once, init);
+    if (init_status != 0) {
+        set_err("TLS could not start: the system gave no random numbers to make keys with");
+        return 0;
+    }
+    return 1;
+}
+
+// ---------------------------------------------------------------- configurations
+
+typedef struct {
+    mbedtls_ssl_config conf;
+    mbedtls_x509_crt cert; // server: its certificate chain; client: trusted roots
+    mbedtls_pk_context key;
+    int client;
+} Config;
+
+static Config *config_new(int endpoint) {
+    Config *c = calloc(1, sizeof *c);
+    if (!c) bx_fatal("out of memory");
+    c->client = endpoint == MBEDTLS_SSL_IS_CLIENT;
+    mbedtls_ssl_config_init(&c->conf);
+    mbedtls_x509_crt_init(&c->cert);
+    mbedtls_pk_init(&c->key);
+    mbedtls_ssl_config_defaults(&c->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+    mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &drbg);
+    // TLS 1.2 at least: 1.0 and 1.1 are broken and switched off everywhere.
+    mbedtls_ssl_conf_min_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    return c;
+}
+
+static void config_free(Config *c) {
+    mbedtls_ssl_config_free(&c->conf);
+    mbedtls_x509_crt_free(&c->cert);
+    mbedtls_pk_free(&c->key);
+    free(c);
+}
+
+// A server configuration from a certificate file (PEM, the chain: the
+// server's certificate first) and its private key. 0 on failure.
+int64_t bx_ssl_server(const BxStr *cert_path, const BxStr *key_path) {
+    if (!ready()) return 0;
+    char cp[1024], kp[1024], e[200];
+    cstr(cert_path, cp, sizeof cp);
+    cstr(key_path, kp, sizeof kp);
+    Config *c = config_new(MBEDTLS_SSL_IS_SERVER);
+    int r = mbedtls_x509_crt_parse_file(&c->cert, cp);
+    if (r != 0) {
+        struct stat st;
+        if (stat(cp, &st) != 0)
+            set_err("could not read the certificate \"%s\": %s", cp, errno == ENOENT ? "no such file" : strerror(errno));
+        else
+            set_err("the certificate \"%s\" is not a valid PEM certificate (%s)", cp, why(r, e, sizeof e));
+        config_free(c);
+        return 0;
+    }
+    r = mbedtls_pk_parse_keyfile(&c->key, kp, NULL, mbedtls_ctr_drbg_random, &drbg);
+    if (r != 0) {
+        struct stat st;
+        if (stat(kp, &st) != 0)
+            set_err("could not read the private key \"%s\": %s", kp, errno == ENOENT ? "no such file" : strerror(errno));
+        else if (r == MBEDTLS_ERR_PK_PASSWORD_REQUIRED)
+            set_err("the private key \"%s\" is encrypted with a password: give the key without one", kp);
+        else
+            set_err("the private key \"%s\" is not a valid PEM key (%s)", kp, why(r, e, sizeof e));
+        config_free(c);
+        return 0;
+    }
+    if (mbedtls_pk_check_pair(&c->cert.pk, &c->key, mbedtls_ctr_drbg_random, &drbg) != 0) {
+        set_err("the private key \"%s\" doesn't belong to the certificate \"%s\"", kp, cp);
+        config_free(c);
+        return 0;
+    }
+    r = mbedtls_ssl_conf_own_cert(&c->conf, &c->cert, &c->key);
+    if (r != 0) {
+        set_err("could not use the certificate \"%s\" (%s)", cp, why(r, e, sizeof e));
+        config_free(c);
+        return 0;
+    }
+    return (int64_t)(intptr_t)c;
+}
+
+void bx_ssl_server_free(int64_t cfg) {
+    if (cfg) config_free((Config *)(intptr_t)cfg);
+}
+
+// Where systems keep their trusted root certificates (one PEM file each).
+static const char *const ROOT_FILES[] = {
+    "/etc/ssl/cert.pem",                                  // macOS, Alpine, BSDs
+    "/etc/ssl/certs/ca-certificates.crt",                 // Debian, Ubuntu
+    "/etc/pki/tls/certs/ca-bundle.crt",                   // Fedora, RHEL
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // RHEL 7+
+    "/etc/ssl/ca-bundle.pem",                             // openSUSE
+};
+
+static Config *system_client;
+static pthread_mutex_t system_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static Config *client_config(const char *ca_file) {
+    Config *c = config_new(MBEDTLS_SSL_IS_CLIENT);
+    mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    char e[200];
+    if (ca_file) {
+        int r = mbedtls_x509_crt_parse_file(&c->cert, ca_file);
+        if (r < 0) {
+            struct stat st;
+            if (stat(ca_file, &st) != 0)
+                set_err("could not read the certificate authorities \"%s\": no such file", ca_file);
+            else
+                set_err("\"%s\" has no valid PEM certificates (%s)", ca_file, why(r, e, sizeof e));
+            config_free(c);
+            return NULL;
+        }
+    } else {
+        // SSL_CERT_FILE / SSL_CERT_DIR first, as OpenSSL and Go read them.
+        int loaded = 0;
+        const char *f = getenv("SSL_CERT_FILE");
+        if (f && *f && mbedtls_x509_crt_parse_file(&c->cert, f) >= 0) loaded = 1;
+        const char *d = getenv("SSL_CERT_DIR");
+        if (!loaded && d && *d && mbedtls_x509_crt_parse_path(&c->cert, d) >= 0 && c->cert.version) loaded = 1;
+        for (size_t i = 0; !loaded && i < sizeof ROOT_FILES / sizeof *ROOT_FILES; i++)
+            if (mbedtls_x509_crt_parse_file(&c->cert, ROOT_FILES[i]) >= 0 && c->cert.version) loaded = 1;
+        if (!loaded) {
+            set_err("no trusted certificate authorities found on this system (install the ca-certificates "
+                    "package, or set SSL_CERT_FILE to a PEM file of them)");
+            config_free(c);
+            return NULL;
+        }
+    }
+    mbedtls_ssl_conf_ca_chain(&c->conf, &c->cert, NULL);
+    return c;
+}
+
+// A client configuration trusting `ca_file` (PEM), or the system's
+// certificate authorities when it's "". The system one is made once and
+// shared. 0 on failure.
+int64_t bx_ssl_client(const BxStr *ca_file) {
+    if (!ready()) return 0;
+    if (ca_file->len > 0) {
+        char p[1024];
+        Config *c = client_config(cstr(ca_file, p, sizeof p));
+        return (int64_t)(intptr_t)c;
+    }
+    pthread_mutex_lock(&system_lock);
+    if (!system_client) system_client = client_config(NULL);
+    Config *c = system_client;
+    pthread_mutex_unlock(&system_lock);
+    return (int64_t)(intptr_t)c;
+}
+
+// Frees a client configuration made for a CA file (the system one stays).
+void bx_ssl_client_free(int64_t cfg) {
+    Config *c = (Config *)(intptr_t)cfg;
+    if (c && c != system_client) config_free(c);
+}
+
+// ---------------------------------------------------------------- sessions
+
+typedef struct {
+    mbedtls_ssl_context ssl;
+    int64_t fd;
+    int client;
+    char host[256];
+} Session;
+
+static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
+    Session *s = ctx;
+    for (;;) {
+        ssize_t n = send((int)s->fd, buf, len, 0);
+        if (n >= 0) return (int)n;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN) {
+            if (!bx_fd_wait(s->fd, 1)) continue;
+            return MBEDTLS_ERR_SSL_WANT_WRITE;
+        }
+        return MBEDTLS_ERR_NET_SEND_FAILED;
+    }
+}
+
+static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
+    Session *s = ctx;
+    for (;;) {
+        ssize_t n = recv((int)s->fd, buf, len, 0);
+        if (n >= 0) return (int)n; // 0: the other side closed
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN) {
+            if (!bx_fd_wait(s->fd, 0)) continue;
+            return MBEDTLS_ERR_SSL_WANT_READ;
+        }
+        return MBEDTLS_ERR_NET_RECV_FAILED;
+    }
+}
+
+// A TLS session on a connected socket. `host`: for a client, the name the
+// server's certificate must be for (also sent as SNI). 0 on failure.
+int64_t bx_ssl_session(int64_t cfg, int64_t fd, const BxStr *host) {
+    Config *c = (Config *)(intptr_t)cfg;
+    if (!c) return 0;
+    Session *s = calloc(1, sizeof *s);
+    if (!s) bx_fatal("out of memory");
+    s->fd = fd;
+    s->client = c->client;
+    cstr(host, s->host, sizeof s->host);
+    mbedtls_ssl_init(&s->ssl);
+    char e[200];
+    int r = mbedtls_ssl_setup(&s->ssl, &c->conf);
+    if (r == 0 && s->client) r = mbedtls_ssl_set_hostname(&s->ssl, s->host);
+    if (r != 0) {
+        set_err("could not start TLS (%s)", why(r, e, sizeof e));
+        mbedtls_ssl_free(&s->ssl);
+        free(s);
+        return 0;
+    }
+    mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
+    return (int64_t)(intptr_t)s;
+}
+
+// Why a certificate wasn't accepted, in words.
+static void verify_err(Session *s) {
+    uint32_t flags = mbedtls_ssl_get_verify_result(&s->ssl);
+    const char *what = "it isn't trusted";
+    if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH)
+        what = "it is for a different name";
+    else if (flags & MBEDTLS_X509_BADCERT_EXPIRED)
+        what = "it has expired";
+    else if (flags & MBEDTLS_X509_BADCERT_FUTURE)
+        what = "it isn't valid yet";
+    else if (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED)
+        what = "it isn't signed by a trusted certificate authority";
+    else if (flags & MBEDTLS_X509_BADCERT_REVOKED)
+        what = "it has been revoked";
+    set_err("the certificate of \"%s\" was refused: %s", s->host, what);
+}
+
+// The handshake: 0 when done, -2 when the caller must park and call again,
+// -1 on failure.
+int64_t bx_ssl_handshake(int64_t sess) {
+    Session *s = (Session *)(intptr_t)sess;
+    bx_fd_own(s->fd);
+    int r = mbedtls_ssl_handshake(&s->ssl);
+    if (r == 0) return 0;
+    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        // -2 says "park" already: a flag left set would make the next
+        // write park with nothing to wake it.
+        bx_current()->io_wait = 0;
+        return -2;
+    }
+    char e[200];
+    if (r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED)
+        verify_err(s);
+    else if (s->client)
+        set_err("the TLS handshake with \"%s\" failed (%s)", s->host, why(r, e, sizeof e));
+    else
+        set_err("the TLS handshake with a client failed (%s)", why(r, e, sizeof e));
+    return -1;
+}
+
+static _Thread_local unsigned char read_buf[65536];
+
+// Up to `max` bytes as a String?; none at the end of the stream, on error,
+// or when the caller must park and retry (bx_io_wait_needed() tells which).
+void *bx_ssl_read(int64_t sess, int64_t max) {
+    Session *s = (Session *)(intptr_t)sess;
+    bx_fd_own(s->fd);
+    if (max <= 0) max = 1;
+    if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
+    for (;;) {
+        int n = mbedtls_ssl_read(&s->ssl, read_buf, (size_t)max);
+        if (n > 0) return bx_str_from((const char *)read_buf, n);
+        // TLS 1.3 messages that carry no data (session tickets): read on.
+        if (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
+        return NULL; // closed, failed, or WANT_READ/WRITE (wait registered)
+    }
+}
+
+// Writes `data` from byte `from` on. Returns how far it got (the caller
+// parks and retries when bx_io_wait_needed()), or -1 if the connection is
+// broken.
+int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
+    Session *s = (Session *)(intptr_t)sess;
+    bx_fd_own(s->fd);
+    int64_t done = from;
+    while (done < data->len) {
+        int n = mbedtls_ssl_write(&s->ssl, (const unsigned char *)data->data + done, (size_t)(data->len - done));
+        if (n > 0) {
+            done += n;
+            continue;
+        }
+        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) return done;
+        return -1;
+    }
+    return done;
+}
+
+// Sends without ever waiting: for the goodbye message.
+static int bio_send_now(void *ctx, const unsigned char *buf, size_t len) {
+    Session *s = ctx;
+    ssize_t n = send((int)s->fd, buf, len, 0);
+    if (n >= 0) return (int)n;
+    return errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
+}
+
+static int bio_recv_never(void *ctx, unsigned char *buf, size_t len) {
+    (void)ctx, (void)buf, (void)len;
+    return MBEDTLS_ERR_SSL_WANT_READ;
+}
+
+// Says goodbye (best effort: never waits), frees the session and closes
+// the socket.
+void bx_ssl_close(int64_t sess) {
+    Session *s = (Session *)(intptr_t)sess;
+    if (!s) return;
+    mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_never, NULL);
+    mbedtls_ssl_close_notify(&s->ssl);
+    mbedtls_ssl_free(&s->ssl);
+    bx_net_close(s->fd);
+    free(s);
+}

@@ -44,6 +44,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 /// The runtime, built into the compiler and linked into every program.
+/// TLS: mbedTLS (runtime/mbedtls, listed by build.rs) and BinX's glue,
+/// compiled the first time a program uses TLS (see `tls_objects`).
+const MBEDTLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mbedtls_files.rs"));
+const TLS_GLUE: &[(&str, &str)] = &[
+    ("tls.c", include_str!("../runtime/tls.c")),
+    ("tls_config.h", include_str!("../runtime/tls_config.h")),
+    ("bx.h", include_str!("../runtime/bx.h")),
+];
+
 const RUNTIME: &[(&str, &str)] = &[
     ("bx.h", include_str!("../runtime/bx.h")),
     ("runtime.c", include_str!("../runtime/runtime.c")),
@@ -55,6 +64,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("decimal.c", include_str!("../runtime/decimal.c")),
     ("map.c", include_str!("../runtime/map.c")),
     ("fs.c", include_str!("../runtime/fs.c")),
+    ("dns.c", include_str!("../runtime/dns.c")),
     ("signal.c", include_str!("../runtime/signal.c")),
     SWITCH,
 ];
@@ -369,8 +379,15 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         exit(1);
     }
     let Loaded {
-        sm, prog, checked, ..
+        sm,
+        mut prog,
+        checked,
+        ..
     } = l;
+    // Coverage counts every statement of your code, called or not.
+    if !opts.coverage {
+        reachable_only(&mut prog, &checked);
+    }
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
     // BINX_LLVM=0 keeps everything on BinX's own back end (for comparing).
     // So does a Linux system without clang (gcc can't read LLVM IR).
@@ -1060,6 +1077,158 @@ fn runtime_objects(scratch: &Path) -> Vec<PathBuf> {
     objects(&dir)
 }
 
+/// Leaves out the functions `main` can't reach: the standard library and
+/// packages hold many a program never calls, and some bring C code with them
+/// (TLS). Reached: what `main` calls, spawns or passes as a value, and so on.
+fn reachable_only(prog: &mut ast::Program, chk: &check::Checked) {
+    let by_sym: HashMap<String, usize> = prog
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (check::symbol(&f.module, &f.name, f.is_extern), i))
+        .collect();
+    let Some(&main) = by_sym.get("_bx_main") else {
+        return;
+    };
+    let mut live = vec![false; prog.funcs.len()];
+    let mut todo = vec![main];
+    while let Some(i) = todo.pop() {
+        if live[i] {
+            continue;
+        }
+        live[i] = true;
+        let mut found = Vec::new();
+        ide::each_expr(&prog.funcs[i].body, &mut |e| {
+            if let Some(Some(check::Callee::Func { sym, .. })) = chk.callees.get(e.id) {
+                found.push(sym.clone());
+            }
+            if let Some(Some(sym)) = chk.fnrefs.get(e.id) {
+                found.push(sym.clone());
+            }
+        });
+        for sym in found {
+            if let Some(&j) = by_sym.get(&sym) {
+                if !live[j] {
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    let mut i = 0;
+    prog.funcs.retain(|_| {
+        i += 1;
+        live[i - 1]
+    });
+}
+
+/// The TLS objects (mbedTLS and runtime/tls.c), compiled once per machine
+/// and kept in ~/.binx/cache like the runtime's.
+fn tls_objects(scratch: &Path) -> Vec<PathBuf> {
+    let files: Vec<(&str, &str)> = MBEDTLS.iter().chain(TLS_GLUE).copied().collect();
+    let mut flags: Vec<&str> = RUNTIME_CFLAGS.to_vec();
+    flags.extend([
+        "-Imbedtls/include",
+        "-Imbedtls/library",
+        "-I.",
+        "-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"",
+        "-w", // mbedTLS's code, not ours: its warnings aren't ours to fix
+    ]);
+    cached_objects("tls", &files, &flags, scratch)
+}
+
+/// Compiles the `.c` files of `files` (written out with their folders,
+/// headers included) with `flags`, in that folder, and keeps the objects in
+/// ~/.binx/cache/<label>-<hash of everything>, made once.
+fn cached_objects(
+    label: &str,
+    files: &[(&str, &str)],
+    flags: &[&str],
+    scratch: &Path,
+) -> Vec<PathBuf> {
+    let cc_version = Command::new("cc")
+        .arg("--version")
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    let mut h = sha256::Sha256::new();
+    for (name, text) in files {
+        h.update(name.as_bytes());
+        h.update(text.as_bytes());
+    }
+    h.update(flags.join(" ").as_bytes());
+    h.update(&cc_version);
+    let key = h.hex();
+    let objects = |dir: &Path| -> Vec<PathBuf> {
+        files
+            .iter()
+            .filter(|(n, _)| n.ends_with(".c"))
+            .map(|(n, _)| dir.join(n).with_extension("o"))
+            .collect()
+    };
+    let cache = pkg::home()
+        .join("cache")
+        .join(format!("{label}-{}", &key[..16]));
+    if objects(&cache).iter().all(|o| o.is_file()) {
+        return objects(&cache);
+    }
+    let fresh = pkg::home().join("cache").join(format!(
+        "tmp-{label}-{}-{}",
+        std::process::id(),
+        scratch.file_name().and_then(|n| n.to_str()).unwrap_or("x")
+    ));
+    let dir = if fs::create_dir_all(&fresh).is_ok() {
+        fresh.clone()
+    } else {
+        scratch.join(label)
+    };
+    for (name, text) in files {
+        let p = dir.join(name);
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write {label} sources: {e}")));
+    }
+    // A few compilers at a time per core, not hundreds at once.
+    let width = std::thread::available_parallelism().map_or(4, |n| n.get() * 2);
+    let sources: Vec<&str> = files
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| n.ends_with(".c"))
+        .collect();
+    for batch in sources.chunks(width) {
+        let jobs: Vec<_> = batch
+            .iter()
+            .map(|n| {
+                Command::new("cc")
+                    .current_dir(&dir)
+                    .args(flags)
+                    .arg("-c")
+                    .arg("-o")
+                    .arg(Path::new(n).with_extension("o"))
+                    .arg(n)
+                    .spawn()
+                    .unwrap_or_else(|e| fail(format!("cannot run the C compiler `cc`: {e}")))
+            })
+            .collect();
+        for mut j in jobs {
+            if !j.wait().is_ok_and(|s| s.success()) {
+                fail(format!("compiling the {label} library failed (this is a compiler bug; please report it)"));
+            }
+        }
+    }
+    if dir == fresh {
+        match fs::rename(&fresh, &cache) {
+            Ok(()) => return objects(&cache),
+            Err(_) if objects(&cache).iter().all(|o| o.is_file()) => {
+                let _ = fs::remove_dir_all(&fresh);
+                return objects(&cache);
+            }
+            Err(_) => {}
+        }
+    }
+    objects(&dir)
+}
+
 /// The newest glibc version an executable asks for, from the `GLIBC_2.xx`
 /// version names its dynamic section lists (the loader checks these).
 fn glibc_needed(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -1191,6 +1360,10 @@ fn link(prog: &Compiled, out: &Path) {
         }
     }
     cmd.args(runtime_objects(&dir));
+    // TLS only for programs that use it (std/tls.bx calls `bx_ssl_*`).
+    if prog.asm.contains("bx_ssl_") {
+        cmd.args(tls_objects(&dir));
+    }
     if target::LINUX {
         cmd.args(["-lm", "-lpthread"]); // after the files that use them
         if prog.static_link {
