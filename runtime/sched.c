@@ -1471,6 +1471,13 @@ int64_t bx_time_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+// The wall clock: nanoseconds since 1970-01-01 UTC (time.now()).
+int64_t bx_time_wall_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 
 
 // ---------------------------------------------------------------- channels

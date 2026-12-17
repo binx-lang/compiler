@@ -4444,7 +4444,25 @@ error: `error(...)` makes the error of a result, so it can't be stored on its ow
   |
 2 |   let e = error("x")
   |           ^^^^^^^^^^
-  = help: return it from a function that returns a result: `return error("not found")` in `fn find(id: Int) -> User!`
+  = help: return it from a function that returns a result: `return error("not found")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it
+```
+
+### `Invalid(...)` makes the error of a result, so it can't be stored on its own
+
+```binx
+fn main() {
+  let bad = Invalid("check the date")
+  print("x")
+}
+```
+
+```text
+error: `Invalid(...)` makes the error of a result, so it can't be stored on its own
+ --> app.bx:2:13
+  |
+2 |   let bad = Invalid("check the date")
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: return it from a function that returns a result: `return Invalid("not found")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it
 ```
 
 ### `error` takes one message

@@ -1,0 +1,26 @@
+# Dates and times: a flight from Montreal, in UTC.
+import time
+
+type Flight {
+  code: String
+  departs: time.Time
+  duration: time.Duration
+}
+
+fn main() {
+  let departs = time.parse("2026-12-17T22:05:00-05:00") catch e {
+    print(e.message)
+    return
+  }
+  let f = Flight("YUL-GRU", departs, time.hours(9).plus(time.minutes(50)))
+  let lands = f.departs.add(f.duration)
+  print("{f.code} departs {f.departs.format("dddd D MMMM [at] HH:mm")} UTC")
+  print("lands {lands.iso()}, after {f.duration.text()}")
+  print("booking closes {f.departs.subtract(time.days(1)).start_of_day().format("YYYY-MM-DD")}")
+  print("next month: {f.departs.add_months(1).format("D MMM YYYY")}")
+  print(summary(f))
+}
+
+fn summary(f: Flight) -> String {
+  "{f.code} at {f.departs.unix()} ({f.departs.weekday_name()}, day {f.departs.year_day()} of the year)"
+}

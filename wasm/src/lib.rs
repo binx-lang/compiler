@@ -48,6 +48,8 @@ const FILE: &str = "main.bx";
 extern "C" {
     /// The page's clock in ms (`performance.now()`).
     fn binx_now() -> f64;
+    /// The date and time in ms since 1970 (`Date.now()`).
+    fn binx_wall() -> f64;
 }
 
 thread_local! {
@@ -184,7 +186,11 @@ pub unsafe extern "C" fn binx_run_start(p: *const u8, n: usize) -> *const u8 {
             .help("a program starts in `fn main()` ... `end`");
         return result(format!("{{\"ok\":false,\"diagnostics\":[{}]}}", diag_json(&sm, &src, &d, "error")));
     };
-    let vm = interp::Vm::new(prog, Box::new(|| unsafe { binx_now() } as i64));
+    let vm = interp::Vm::new(
+        prog,
+        Box::new(|| unsafe { binx_now() } as i64),
+        Box::new(|| (unsafe { binx_wall() } * 1_000_000.0) as i64),
+    );
     VM.with(|v| *v.borrow_mut() = Some(vm));
     result("{\"ok\":true}".into())
 }

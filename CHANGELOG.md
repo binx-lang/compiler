@@ -4,6 +4,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Standard library
+
+- **Dates and times:** `time.now()` gives a `time.Time` in UTC, with the date (`t.year()`, `t.weekday()`...), arithmetic (`t.add_days(30)`, `t.add_months(1)`, `time.between(a, b)`), durations (`time.minutes(15)`, `d.in_seconds()`, `d.text()` like Go's `1h30m0s`), ISO 8601 text (`t.iso()`, `time.parse("2026-12-17T09:30:00-05:00")`) and layouts (`t.format("D MMMM YYYY [at] HH:mm")`, `time.parse_format`). JSON writes and reads a `time.Time` as ISO text, as Go and JavaScript do. Every calendar result was checked against Go's `time` package. Named time zones come later. See [`time`](docs/stdlib.md#time-dates-durations-and-waiting).
+
 ### Tools
 
 - **`binx top`: watch a running program's processes,** like `htop` for the inside of one program: each process's state (running, ready, receiving, sleeping, waiting for the network), its memory, the function it started in and its registered name, plus the messages waiting in each named channel, refreshed every second (`--once` for one snapshot, `--all` for every process). Programs started with `binx run` can be watched; `binx build` adds it only with `--with-top` or `"build": {"top": true}` in `binx.json`, since keeping the list of live processes measured 2.4% slower on the million-process benchmark. The program listens on a socket only its user can open, which can't be used to send it anything, and a viewer that disconnects early can never stop it. See [`binx top`](docs/cli.md#binx-top).

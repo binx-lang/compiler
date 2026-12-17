@@ -64,6 +64,12 @@ fn main() {
   print("x")
 }
 
+# case: `Invalid(...)` makes the error of a result, so it can't be stored on its own
+fn main() {
+  let bad = Invalid("check the date")
+  print("x")
+}
+
 # case: `error` takes one message
 fn f() -> Int! {
   error("a", "b")

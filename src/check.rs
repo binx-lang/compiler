@@ -657,6 +657,18 @@ pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
     }
 }
 
+impl Checked {
+    /// Is this the standard library's `time.Time` (JSON writes it as text)?
+    pub fn is_time(&self, sid: usize) -> bool {
+        is_time_struct(&self.structs[sid].name)
+    }
+}
+
+/// `time.Time` by its display name.
+pub fn is_time_struct(name: &str) -> bool {
+    name == "time.Time"
+}
+
 pub struct Checked {
     /// Expressions that pass their failure up by themselves, and `catch`
     /// expressions (whether what they handle is `!`): `lower_failures`
@@ -2152,10 +2164,15 @@ impl Checker {
                     None => {
                         let vt = self.expr(value, true)?;
                         if vt == Type::Enum(self.err_any) {
+                            // Name what was written: `error(...)`, `Invalid(...)`, ...
+                            let made = match &value.kind {
+                                ExprKind::Call { name, .. } => name.clone(),
+                                _ => "error".to_string(),
+                            };
                             return Err(Diag::new(
-                                "`error(...)` makes the error of a result, so it can't be stored on its own",
+                                format!("`{made}(...)` makes the error of a result, so it can't be stored on its own"),
                                 value.span,
-                            ).help("return it from a function that returns a result: `return error(\"not found\")` in `fn find(id: Int) -> User!`"));
+                            ).help(format!("return it from a function that returns a result: `return {made}(\"not found\")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it")));
                         }
                         if vt == Type::Unit {
                             return Err(Diag::new(

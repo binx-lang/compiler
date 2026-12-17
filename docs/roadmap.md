@@ -42,6 +42,18 @@ In order:
 75. **Then the last two from Erlang**: distribution (item 17: processes on different machines talk as if they were local) and hot code reloading (item 18: new code on a running server without dropping connections). With these, BinX has all nine of the Erlang features that make its systems famous for staying up.
 76. **Attributes: `#[Validate]`**, as PHP 8 and Rust write them, for declarations a library reads: validation rules on a type's fields (`#[Email]`, `#[Min(18)]`), routes on web handlers, column names for a database package. `#[` is already reserved (it can't start a comment), so code written today won't change meaning. To decide then: how they relate to `@unchecked`-style settings, and how a package reads them at compile time (no runtime reflection cost).
 
+**Phase 6: what a real backend needs.** Found by checking a real 40,000-line Go game backend (an airline manager) for what BinX lacks: once these exist, it gets a second backend in BinX, to compare CPU, memory and speed with Go on the same database. In order:
+
+77. ✅ **Dates and times** ([`time`](stdlib.md#time-dates-durations-and-waiting)): `time.now()`, calendar fields and arithmetic, durations, ISO 8601 and layouts, and `time.Time` in JSON as text, all checked against Go's results. Named time zones (`America/Montreal`, from the system's time zone files) come next.
+78. **Closures** (item 48): the backend passes functions with their context 312 times (middleware, transactions, handlers).
+79. **A PostgreSQL connection pool, and rows read into types** (the second database layer below).
+80. **A flexible JSON value**, for answers that aren't one fixed type (`map[string]any` in Go, 442 uses).
+81. **Routes with parameters**: `GET /airline/{id}`, and query strings read into values.
+82. **An HTTP client** (item 15): calling other services.
+83. **Live updates** (Server-Sent Events, item 36) and **`select`** (item 38).
+84. **Cryptography** (item 44): bcrypt, ECDSA, RSA and certificates, AES-GCM, HKDF and ECDH, for passwords, app-store receipts and web push.
+85. **The rest**: sorting with a comparison, random numbers, regular expressions (item 35), constants at the top level, and files built into the program.
+
 ### Also next
 
 45. ~~**Enums with data**~~ ✅ (see [the language guide](language.md#enums)): `enum Shape { ... }` with one case per line, like `Circle(radius: Float)`, and `match` over the cases, with the compiler checking that every case is handled. The safe, fast kind of polymorphism Rust uses. It's the base for [error results](language.md#errors-t-catch-and-failure-kinds), for parsers and state machines, and for a self-hosted compiler.

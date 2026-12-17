@@ -2642,6 +2642,8 @@ impl<'a> Gen<'a> {
                 let kind = if needs_box(x) { 6 } else { 5 };
                 format!(".quad {kind}, {}", self.json_desc(x))
             }
+            // time.Time is ISO 8601 text, as in Go and JavaScript (runtime/json.c).
+            Type::Struct(sid) if self.chk.is_time(*sid) => format!(".quad 14, Ldesc{sid}"),
             Type::Struct(sid) => {
                 let fields = self.chk.structs[*sid].fields.clone();
                 let mut b = format!(".quad 3, {}", fields.len());

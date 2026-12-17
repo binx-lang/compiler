@@ -225,6 +225,28 @@ fn main() {
 
 Each request runs in its own process, so one slow or crashing request never blocks the others.
 
+## Dates and times
+
+`import time`. A `time.Time` is a moment in UTC (named time zones aren't there yet); JSON writes it as ISO text.
+
+```binx
+import time
+
+fn main() {
+  let starts = time.date_time(2026, 12, 17, 9, 30, 0)
+  let ends = starts.add_hours(2).add_minutes(15)
+  print(ends.format("D MMMM [at] HH:mm"))           # 17 December at 11:45
+  print(time.between(starts, ends).text())          # 2h15m0s
+  let t = time.parse("2026-12-17T09:30:00-05:00") catch e {
+    print(e.message)
+    return
+  }
+  print(t.iso())                                    # 2026-12-17T14:30:00Z
+}
+```
+
+Layout tokens are `YYYY MM DD HH mm ss` (Moment/Day.js style, not Go's `2006-01-02` or PHP's `Y-m-d`); words go in `[brackets]`. Use `time.now_ms()` only to measure how long something takes.
+
 ## Tests
 
 ```binx

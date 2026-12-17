@@ -1916,7 +1916,17 @@ fn interp_cmd(args: &[String]) {
     // The checker has made sure there is a `main`.
     let prog = interp::compile(&l.prog, &l.checked, l.sm).expect("checked: the program has a main");
     let start = std::time::Instant::now();
-    let mut vm = interp::Vm::new(prog, Box::new(move || start.elapsed().as_millis() as i64));
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0)
+    };
+    let mut vm = interp::Vm::new(
+        prog,
+        Box::new(move || start.elapsed().as_millis() as i64),
+        Box::new(wall),
+    );
     loop {
         let st = vm.run(1_000_000);
         print!("{}", std::mem::take(&mut vm.out));

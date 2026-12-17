@@ -1,15 +1,43 @@
-# time: clocks and waiting.
+# time: dates, clocks, durations and waiting.
 #
 #   import time
-#   time.sleep(100)            # this process waits 100 ms; others keep running
-#   let t = time.now_ms()
+#   let now = time.now()                        # this moment, in UTC
+#   print(now.iso())                            # 2026-12-17T14:30:05Z
+#   print(now.format("D MMMM YYYY [at] HH:mm")) # 17 December 2026 at 14:30
+#   let due = now.add(time.days(30))            # or now.add_days(30)
+#   let t = time.parse("2026-12-17T09:30:00-05:00") catch e { ... }
+#   if time.since(started).in_seconds() > 5 { ... }
+#   time.sleep(100)                             # this process waits 100 ms
+#
+# Every Time is in UTC. Text with an offset (-05:00) is converted to UTC when
+# read. Named time zones (America/Montreal) are planned.
 
 extern fn bx_time_now_ms() -> Int
+extern fn bx_time_wall_ns() -> Int
 extern fn bx_time_sleep_register(ms: Int)
 extern fn bx_time_sleep_done()
 extern fn bx_park()
 
-# Milliseconds from a fixed point in the past (for measuring durations).
+# A moment in time: nanoseconds since 1970-01-01 00:00:00 UTC.
+# Covers the years 1678 to 2261. JSON writes it as ISO 8601 text.
+type Time {
+  ns: Int
+}
+
+# A length of time in nanoseconds; negative when it goes backwards.
+type Duration {
+  ns: Int
+}
+
+# ---------------------------------------------------------------- clocks
+
+# This moment, from the computer's clock.
+fn now() -> Time {
+  Time(bx_time_wall_ns())
+}
+
+# Milliseconds from a fixed point in the past, never going backwards: for
+# measuring how long something takes (the wall clock can be changed).
 fn now_ms() -> Int {
   bx_time_now_ms()
 }
@@ -24,4 +52,738 @@ fn sleep(ms: Int) {
     bx_time_sleep_done()
     left = deadline - bx_time_now_ms()
   }
+}
+
+# How long ago `t` was (negative if it's in the future).
+fn since(t: Time) -> Duration {
+  Duration(bx_time_wall_ns() - t.ns)
+}
+
+# How long until `t` (negative if it's in the past).
+fn until(t: Time) -> Duration {
+  Duration(t.ns - bx_time_wall_ns())
+}
+
+# How long from `a` to `b`: positive when `b` is later.
+fn between(a: Time, b: Time) -> Duration {
+  Duration(b.ns - a.ns)
+}
+
+# ---------------------------------------------------------------- making times
+
+# From seconds since 1970-01-01 UTC (a Unix timestamp).
+fn from_unix(seconds: Int) -> Time {
+  Time(seconds * 1000000000)
+}
+
+# From milliseconds since 1970-01-01 UTC (JavaScript's Date.now()).
+fn from_unix_ms(ms: Int) -> Time {
+  Time(ms * 1000000)
+}
+
+# Midnight UTC of a day: `time.date(2026, 12, 17)`.
+fn date(year: Int, month: Int, day: Int) -> Time {
+  date_time(year, month, day, 0, 0, 0)
+}
+
+# A moment in UTC. Values past their range carry over, as in Go:
+# month 13 is January of the next year, day 0 is the last day of the month before.
+fn date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time {
+  let y = year + floor_div(month - 1, 12)
+  let m = floor_mod(month - 1, 12) + 1
+  let days = days_from_civil(y, m, 1) + day - 1
+  Time((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000000000)
+}
+
+# ---------------------------------------------------------------- durations
+
+fn nanoseconds(n: Int) -> Duration {
+  Duration(n)
+}
+
+fn microseconds(n: Int) -> Duration {
+  Duration(n * 1000)
+}
+
+fn milliseconds(n: Int) -> Duration {
+  Duration(n * 1000000)
+}
+
+fn seconds(n: Int) -> Duration {
+  Duration(n * 1000000000)
+}
+
+fn minutes(n: Int) -> Duration {
+  Duration(n * 60000000000)
+}
+
+fn hours(n: Int) -> Duration {
+  Duration(n * 3600000000000)
+}
+
+# 24 hours (Times are UTC, so a day is always 24 hours).
+fn days(n: Int) -> Duration {
+  Duration(n * 86400000000000)
+}
+
+# Whole milliseconds, toward zero.
+fn in_ms(d: Duration) -> Int {
+  d.ns / 1000000
+}
+
+# Whole seconds, toward zero.
+fn in_seconds(d: Duration) -> Int {
+  d.ns / 1000000000
+}
+
+fn in_minutes(d: Duration) -> Int {
+  d.ns / 60000000000
+}
+
+fn in_hours(d: Duration) -> Int {
+  d.ns / 3600000000000
+}
+
+fn in_days(d: Duration) -> Int {
+  d.ns / 86400000000000
+}
+
+# Seconds with their fraction: 1.5 for a second and a half.
+fn exact_seconds(d: Duration) -> Float {
+  d.ns.to_float() / 1000000000.0
+}
+
+# The sum of two durations.
+fn plus(d: Duration, other: Duration) -> Duration {
+  Duration(d.ns + other.ns)
+}
+
+# `d` repeated `n` times.
+fn times(d: Duration, n: Int) -> Duration {
+  Duration(d.ns * n)
+}
+
+# Like Go: "1h30m0s", "2.5s", "350ms", "0s".
+fn text(d: Duration) -> String {
+  if d.ns == 0 {
+    return "0s"
+  }
+  let sign = if d.ns < 0 { "-" } else { "" }
+  let n = if d.ns < 0 { 0 - d.ns } else { d.ns }
+  if n < 1000 {
+    return "{sign}{n}ns"
+  }
+  if n < 1000000 {
+    return "{sign}{decimal_text(n, 1000)}µs"
+  }
+  if n < 1000000000 {
+    return "{sign}{decimal_text(n, 1000000)}ms"
+  }
+  let secs = n / 1000000000
+  let frac = n % 1000000000
+  let h = secs / 3600
+  let m = secs / 60 % 60
+  let s = decimal_text((secs % 60) * 1000000000 + frac, 1000000000)
+  if h > 0 {
+    return "{sign}{h}h{m}m{s}s"
+  }
+  if m > 0 {
+    return "{sign}{m}m{s}s"
+  }
+  "{sign}{s}s"
+}
+
+# `n / unit` with its fraction, trailing zeros removed: 2500, 1000 -> "2.5".
+fn decimal_text(n: Int, unit: Int) -> String {
+  let whole = n / unit
+  var frac = n % unit
+  if frac == 0 {
+    return "{whole}"
+  }
+  var digits = 0
+  var u = unit
+  while u > 1 {
+    u = u / 10
+    digits = digits + 1
+  }
+  var width = digits
+  while frac % 10 == 0 {
+    frac = frac / 10
+    width = width - 1
+  }
+  "{whole}.{pad(frac, width)}"
+}
+
+# ---------------------------------------------------------------- arithmetic
+
+fn add(t: Time, d: Duration) -> Time {
+  Time(t.ns + d.ns)
+}
+
+fn subtract(t: Time, d: Duration) -> Time {
+  Time(t.ns - d.ns)
+}
+
+fn add_seconds(t: Time, n: Int) -> Time {
+  Time(t.ns + n * 1000000000)
+}
+
+fn add_minutes(t: Time, n: Int) -> Time {
+  Time(t.ns + n * 60000000000)
+}
+
+fn add_hours(t: Time, n: Int) -> Time {
+  Time(t.ns + n * 3600000000000)
+}
+
+fn add_days(t: Time, n: Int) -> Time {
+  Time(t.ns + n * 86400000000000)
+}
+
+# Calendar months. Like Go and PHP, a day past the month's end carries over:
+# January 31 plus one month is March 3 (March 2 in a leap year).
+fn add_months(t: Time, n: Int) -> Time {
+  add_date(t, 0, n, 0)
+}
+
+fn add_years(t: Time, n: Int) -> Time {
+  add_date(t, n, 0, 0)
+}
+
+# Years, months and days at once, like Go's AddDate.
+fn add_date(t: Time, years: Int, months: Int, days: Int) -> Time {
+  let day_ns = floor_mod(t.ns, 86400000000000)
+  let d = floor_div(t.ns, 86400000000000)
+  let y = year_of_days(d)
+  let m = month_of_days(d)
+  let dd = day_of_days(d)
+  Time(date(y + years, m + months, dd + days).ns + day_ns)
+}
+
+fn before(t: Time, other: Time) -> Bool {
+  t.ns < other.ns
+}
+
+fn after(t: Time, other: Time) -> Bool {
+  t.ns > other.ns
+}
+
+fn same(t: Time, other: Time) -> Bool {
+  t.ns == other.ns
+}
+
+# Midnight UTC of the same day.
+fn start_of_day(t: Time) -> Time {
+  Time(t.ns - floor_mod(t.ns, 86400000000000))
+}
+
+# The first moment of the month.
+fn start_of_month(t: Time) -> Time {
+  let d = floor_div(t.ns, 86400000000000)
+  date(year_of_days(d), month_of_days(d), 1)
+}
+
+# Rounded down to a multiple of `d` since 1970: `t.truncate(time.minutes(15))`.
+fn truncate(t: Time, d: Duration) -> Time {
+  if d.ns <= 0 {
+    return t
+  }
+  Time(t.ns - floor_mod(t.ns, d.ns))
+}
+
+# ---------------------------------------------------------------- reading a Time
+
+# Whole seconds since 1970-01-01 UTC.
+fn unix(t: Time) -> Int {
+  floor_div(t.ns, 1000000000)
+}
+
+# Whole milliseconds since 1970-01-01 UTC.
+fn unix_ms(t: Time) -> Int {
+  floor_div(t.ns, 1000000)
+}
+
+fn year(t: Time) -> Int {
+  year_of_days(floor_div(t.ns, 86400000000000))
+}
+
+# 1 to 12.
+fn month(t: Time) -> Int {
+  month_of_days(floor_div(t.ns, 86400000000000))
+}
+
+# Day of the month, 1 to 31.
+fn day(t: Time) -> Int {
+  day_of_days(floor_div(t.ns, 86400000000000))
+}
+
+fn hour(t: Time) -> Int {
+  floor_mod(t.ns, 86400000000000) / 3600000000000
+}
+
+fn minute(t: Time) -> Int {
+  floor_mod(t.ns, 3600000000000) / 60000000000
+}
+
+fn second(t: Time) -> Int {
+  floor_mod(t.ns, 60000000000) / 1000000000
+}
+
+# Nanoseconds within the second, 0 to 999999999.
+fn nanosecond(t: Time) -> Int {
+  floor_mod(t.ns, 1000000000)
+}
+
+# 1 is Monday, 7 is Sunday (ISO 8601, PHP's "N").
+fn weekday(t: Time) -> Int {
+  # 1970-01-01 was a Thursday.
+  floor_mod(floor_div(t.ns, 86400000000000) + 3, 7) + 1
+}
+
+# 1 for January 1st, up to 366.
+fn year_day(t: Time) -> Int {
+  let d = floor_div(t.ns, 86400000000000)
+  d - days_from_civil(year_of_days(d), 1, 1) + 1
+}
+
+fn month_name(t: Time) -> String {
+  MONTHS()[month(t) - 1]
+}
+
+fn weekday_name(t: Time) -> String {
+  WEEKDAYS()[weekday(t) - 1]
+}
+
+fn MONTHS() -> List[String] {
+  ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+}
+
+fn WEEKDAYS() -> List[String] {
+  ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+}
+
+# ---------------------------------------------------------------- text
+
+# ISO 8601 (RFC 3339) in UTC: 2026-12-17T14:30:05Z, with a fraction only when
+# there is one (2026-12-17T14:30:05.25Z). The same text JSON writes.
+fn iso(t: Time) -> String {
+  let frac = nanosecond(t)
+  var s = format(t, "YYYY-MM-DD[T]HH:mm:ss")
+  if frac != 0 {
+    s = s + "." + fraction_text(frac)
+  }
+  s + "Z"
+}
+
+# Nanoseconds as a fraction without trailing zeros: 250000000 -> "25".
+fn fraction_text(ns: Int) -> String {
+  var f = ns
+  var width = 9
+  while f % 10 == 0 {
+    f = f / 10
+    width = width - 1
+  }
+  pad(f, width)
+}
+
+# Writes `t` with a layout. Tokens:
+#   YYYY 2026   YY 26     MMMM December   MMM Dec   MM 12   M 12
+#   DD 07       D 7       dddd Thursday   ddd Thu
+#   HH 09       H 9       hh 09 (12-hour) h 9       A PM    a pm
+#   mm 05       ss 03     SSS milliseconds   SSSSSS microseconds   SSSSSSSSS nanoseconds
+#   Z +00:00 (always UTC)
+# Anything else is copied; put words in brackets so their letters aren't read
+# as tokens: "D MMMM [at] HH:mm" gives "17 December at 14:30".
+fn format(t: Time, layout: String) -> String {
+  var out = ""
+  var i = 0
+  let n = layout.len()
+  while i < n {
+    let c = layout.byte(i)
+    if c == 91 {
+      # [literal]
+      let rest = layout.slice(i + 1, n)
+      match rest.find("]") {
+        some(j) -> {
+          out = out + rest.slice(0, j)
+          i = i + j + 2
+        }
+        none -> {
+          out = out + rest
+          i = n
+        }
+      }
+      continue
+    }
+    let run = run_length(layout, i)
+    let tok = layout.slice(i, i + run)
+    if tok == "YYYY" {
+      out = out + pad(year(t), 4)
+    } else if tok == "YY" {
+      out = out + pad(floor_mod(year(t), 100), 2)
+    } else if tok == "MMMM" {
+      out = out + month_name(t)
+    } else if tok == "MMM" {
+      out = out + month_name(t).slice(0, 3)
+    } else if tok == "MM" {
+      out = out + pad(month(t), 2)
+    } else if tok == "M" {
+      out = out + "{month(t)}"
+    } else if tok == "DD" {
+      out = out + pad(day(t), 2)
+    } else if tok == "D" {
+      out = out + "{day(t)}"
+    } else if tok == "dddd" {
+      out = out + weekday_name(t)
+    } else if tok == "ddd" {
+      out = out + weekday_name(t).slice(0, 3)
+    } else if tok == "HH" {
+      out = out + pad(hour(t), 2)
+    } else if tok == "H" {
+      out = out + "{hour(t)}"
+    } else if tok == "hh" {
+      out = out + pad(hour12(t), 2)
+    } else if tok == "h" {
+      out = out + "{hour12(t)}"
+    } else if tok == "A" {
+      out = out + if hour(t) < 12 { "AM" } else { "PM" }
+    } else if tok == "a" {
+      out = out + if hour(t) < 12 { "am" } else { "pm" }
+    } else if tok == "mm" {
+      out = out + pad(minute(t), 2)
+    } else if tok == "ss" {
+      out = out + pad(second(t), 2)
+    } else if tok == "SSS" {
+      out = out + pad(nanosecond(t) / 1000000, 3)
+    } else if tok == "SSSSSS" {
+      out = out + pad(nanosecond(t) / 1000, 6)
+    } else if tok == "SSSSSSSSS" {
+      out = out + pad(nanosecond(t), 9)
+    } else if tok == "Z" {
+      out = out + "+00:00"
+    } else {
+      out = out + tok
+    }
+    i = i + run
+  }
+  out
+}
+
+fn hour12(t: Time) -> Int {
+  let h = hour(t) % 12
+  if h == 0 { 12 } else { h }
+}
+
+# How many times the byte at `i` repeats from there.
+fn run_length(s: String, i: Int) -> Int {
+  let c = s.byte(i)
+  var j = i + 1
+  while j < s.len() and s.byte(j) == c {
+    j = j + 1
+  }
+  j - i
+}
+
+# `n` with zeros in front up to `width` digits.
+fn pad(n: Int, width: Int) -> String {
+  var s = "{n}"
+  if n < 0 {
+    return s
+  }
+  while s.len() < width {
+    s = "0" + s
+  }
+  s
+}
+
+# ---------------------------------------------------------------- reading text
+
+# Reads ISO 8601 / RFC 3339 text:
+#   2026-12-17                    midnight UTC
+#   2026-12-17T14:30              (seconds optional; a space instead of T works)
+#   2026-12-17T14:30:05.123Z      (any fraction, up to nanoseconds)
+#   2026-12-17T09:30:00-05:00     converted to UTC (14:30)
+# Text without an offset is read as UTC. Fails with Invalid otherwise.
+fn parse(text: String) -> Time! {
+  let s = text.trim()
+  let n = s.len()
+  if n < 10 or s.byte(4) != 45 or s.byte(7) != 45 {
+    return Invalid("not a date: \"{text}\" (expected YYYY-MM-DD)")
+  }
+  let y = digits(s, 0, 4) ?? -1
+  let mo = digits(s, 5, 2) ?? -1
+  let d = digits(s, 8, 2) ?? -1
+  if y < 0 or mo < 1 or mo > 12 or d < 1 or d > days_in_month(y, mo) {
+    return Invalid("not a date: \"{text}\"")
+  }
+  if n == 10 {
+    return date(y, mo, d)
+  }
+  let sep = s.byte(10)
+  if (sep != 84 and sep != 116 and sep != 32) or n < 16 or s.byte(13) != 58 {
+    return Invalid("not a date and time: \"{text}\" (expected YYYY-MM-DDTHH:MM:SS)")
+  }
+  let h = digits(s, 11, 2) ?? -1
+  let mi = digits(s, 14, 2) ?? -1
+  var sec = 0
+  var i = 16
+  if i < n and s.byte(i) == 58 {
+    sec = digits(s, 17, 2) ?? -1
+    i = 19
+  }
+  if h < 0 or h > 23 or mi < 0 or mi > 59 or sec < 0 or sec > 60 {
+    return Invalid("not a time of day: \"{text}\"")
+  }
+  var frac = 0
+  if i < n and (s.byte(i) == 46 or s.byte(i) == 44) {
+    i = i + 1
+    var width = 0
+    while i < n and s.byte(i) >= 48 and s.byte(i) <= 57 {
+      if width < 9 {
+        frac = frac * 10 + s.byte(i) - 48
+        width = width + 1
+      }
+      i = i + 1
+    }
+    if width == 0 {
+      return Invalid("no digits after the point: \"{text}\"")
+    }
+    while width < 9 {
+      frac = frac * 10
+      width = width + 1
+    }
+  }
+  var offset = 0
+  if i < n {
+    let z = s.byte(i)
+    if (z == 90 or z == 122) and i + 1 == n {
+      i = n
+    } else if (z == 43 or z == 45) and i + 6 == n and s.byte(i + 3) == 58 {
+      let oh = digits(s, i + 1, 2) ?? -1
+      let om = digits(s, i + 4, 2) ?? -1
+      if oh < 0 or oh > 23 or om < 0 or om > 59 {
+        return Invalid("not a time zone offset: \"{text}\"")
+      }
+      offset = (oh * 60 + om) * 60
+      if z == 45 {
+        offset = 0 - offset
+      }
+      i = n
+    } else {
+      return Invalid("unexpected text after the time: \"{text}\" (expected Z or an offset like -05:00)")
+    }
+  }
+  Time(date_time(y, mo, d, h, mi, sec).ns - offset * 1000000000 + frac)
+}
+
+# Reads text written with a layout (the tokens of `format`):
+# `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`.
+# Read as UTC; missing parts are 1 (month, day) or 0.
+fn parse_format(text: String, layout: String) -> Time! {
+  var y = 1970
+  var mo = 1
+  var d = 1
+  var h = 0
+  var mi = 0
+  var sec = 0
+  var frac = 0
+  var pm = -1
+  var i = 0
+  var p = 0
+  let n = layout.len()
+  while i < n {
+    let c = layout.byte(i)
+    if c == 91 {
+      let rest = layout.slice(i + 1, n)
+      let lit = match rest.find("]") {
+        some(j) -> rest.slice(0, j)
+        none -> rest
+      }
+      if not text.slice(p, text.len()).starts_with(lit) {
+        return mismatch(text, layout)
+      }
+      p = p + lit.len()
+      i = i + lit.len() + 2
+      continue
+    }
+    let run = run_length(layout, i)
+    let tok = layout.slice(i, i + run)
+    i = i + run
+    if tok == "MMMM" or tok == "MMM" or tok == "dddd" or tok == "ddd" {
+      let names = if tok.byte(0) == 77 { MONTHS() } else { WEEKDAYS() }
+      var found = 0
+      for k in 0..names.len() {
+        let name = if run == 3 { names[k].slice(0, 3) } else { names[k] }
+        if found == 0 and text.slice(p, text.len()).lower().starts_with(name.lower()) {
+          found = k + 1
+          p = p + name.len()
+        }
+      }
+      if found == 0 {
+        return mismatch(text, layout)
+      }
+      if tok.byte(0) == 77 {
+        mo = found
+      }
+      continue
+    }
+    if tok == "A" or tok == "a" {
+      let two = if p + 2 <= text.len() { text.slice(p, p + 2).lower() } else { "" }
+      if two == "am" {
+        pm = 0
+      } else if two == "pm" {
+        pm = 1
+      } else {
+        return mismatch(text, layout)
+      }
+      p = p + 2
+      continue
+    }
+    if tok == "Z" {
+      continue
+    }
+    # Numeric tokens: an exact width when doubled, 1 or 2 digits when single.
+    let width = if tok == "YYYY" {
+      4
+    } else if tok == "SSS" or tok == "SSSSSS" or tok == "SSSSSSSSS" {
+      run
+    } else if run == 2 {
+      2
+    } else {
+      0
+    }
+    let numeric = tok == "YYYY" or tok == "YY" or tok == "MM" or tok == "M" or tok == "DD" or tok == "D" or tok == "HH" or tok == "H" or tok == "hh" or tok == "h" or tok == "mm" or tok == "ss" or tok == "SSS" or tok == "SSSSSS" or tok == "SSSSSSSSS"
+    if not numeric {
+      if not text.slice(p, text.len()).starts_with(tok) {
+        return mismatch(text, layout)
+      }
+      p = p + run
+      continue
+    }
+    var len = width
+    if width == 0 {
+      len = 0
+      while len < 2 and p + len < text.len() and text.byte(p + len) >= 48 and text.byte(p + len) <= 57 {
+        len = len + 1
+      }
+    }
+    let v = digits(text, p, len) ?? -1
+    if v < 0 or len == 0 {
+      return mismatch(text, layout)
+    }
+    p = p + len
+    let k = tok.byte(0)
+    if tok == "YYYY" {
+      y = v
+    } else if tok == "YY" {
+      y = 2000 + v
+    } else if k == 77 {
+      mo = v
+    } else if k == 68 {
+      d = v
+    } else if k == 72 or k == 104 {
+      h = v
+    } else if tok == "mm" {
+      mi = v
+    } else if tok == "ss" {
+      sec = v
+    } else if tok == "SSS" {
+      frac = v * 1000000
+    } else if tok == "SSSSSS" {
+      frac = v * 1000
+    } else {
+      frac = v
+    }
+  }
+  if p != text.len() {
+    return mismatch(text, layout)
+  }
+  if pm == 1 and h < 12 {
+    h = h + 12
+  } else if pm == 0 and h == 12 {
+    h = 0
+  }
+  if mo < 1 or mo > 12 or d < 1 or d > days_in_month(y, mo) or h > 23 or mi > 59 or sec > 60 {
+    return mismatch(text, layout)
+  }
+  Time(date_time(y, mo, d, h, mi, sec).ns + frac)
+}
+
+fn mismatch(text: String, layout: String) -> Time! {
+  return Invalid("\"{text}\" doesn't match the layout \"{layout}\"")
+}
+
+# The number made of `len` digits of `s` from `at`; none if any isn't a digit.
+fn digits(s: String, at: Int, len: Int) -> Int? {
+  if at + len > s.len() {
+    return none
+  }
+  var v = 0
+  for k in at..at + len {
+    let c = s.byte(k)
+    if c < 48 or c > 57 {
+      return none
+    }
+    v = v * 10 + c - 48
+  }
+  v
+}
+
+# ---------------------------------------------------------------- calendar
+
+fn is_leap_year(year: Int) -> Bool {
+  (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+}
+
+fn days_in_month(year: Int, month: Int) -> Int {
+  if month == 2 {
+    return if is_leap_year(year) { 29 } else { 28 }
+  }
+  if month == 4 or month == 6 or month == 9 or month == 11 { 30 } else { 31 }
+}
+
+fn floor_div(a: Int, b: Int) -> Int {
+  let q = a / b
+  if (a % b != 0) and ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+fn floor_mod(a: Int, b: Int) -> Int {
+  a - floor_div(a, b) * b
+}
+
+# Days since 1970-01-01 of a date (Howard Hinnant's algorithm).
+fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = floor_div(y, 400)
+  let yoe = y - era * 400
+  let mp = (month + 9) % 12
+  let doy = (153 * mp + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+}
+
+# The date of a day number: year, month and day are each worked out alone.
+fn civil(days: Int) -> List[Int] {
+  let z = days + 719468
+  let era = floor_div(z, 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+  [y, m, d]
+}
+
+fn year_of_days(days: Int) -> Int {
+  civil(days)[0]
+}
+
+fn month_of_days(days: Int) -> Int {
+  civil(days)[1]
+}
+
+fn day_of_days(days: Int) -> Int {
+  civil(days)[2]
 }

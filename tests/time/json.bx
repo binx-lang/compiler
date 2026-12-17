@@ -1,0 +1,30 @@
+import json
+import time
+
+type Flight {
+  code: String
+  departs: time.Time
+  lands: time.Time?
+  history: List[time.Time]
+}
+
+fn main() {
+  let f = Flight("YUL-GRU", time.date_time(2026, 12, 17, 22, 5, 0), none, [time.from_unix(0), time.date(2024, 2, 29).add(time.milliseconds(1))])
+  let text = json.encode(f)
+  print(text)
+  let a: Flight? = json.decode('{"code":"x","departs":"2026-12-17T09:30:00-05:00","lands":"2026-12-18","history":["1969-12-31T23:59:59.5Z"]}')
+  match a {
+    some(g) -> print("{g.departs.iso()} {(g.lands ?? time.from_unix(0)).iso()} {g.history[0].iso()}")
+    none -> print("decode failed")
+  }
+  let b: Flight? = json.decode('{"code":"x","departs":"yesterday","history":[]}')
+  match b {
+    some(g) -> print("unexpected")
+    none -> print("bad time refused")
+  }
+  let c: Flight? = json.decode(text)
+  match c {
+    some(g) -> print(json.encode(g) == text)
+    none -> print("round trip failed")
+  }
+}

@@ -520,9 +520,87 @@ match worker.wait() {
 
 `enum Exit { Finished, Crashed(message: String), Stopped(reason: String) }`. More in the [concurrency guide](concurrency.md#supervisors-restart-what-crashes).
 
-## `time`
+## `time`: dates, durations and waiting
+
+```
+import time
+
+let now = time.now()                              # this moment, in UTC
+print(now.iso())                                  # 2026-12-17T14:30:05Z
+print(now.format("D MMMM YYYY [at] HH:mm"))       # 17 December 2026 at 14:30
+let due = now.add_days(30)                        # or now.add(time.days(30))
+let flight = time.parse("2026-12-17T09:30:00-05:00") catch e { return e }
+if time.since(started).in_seconds() > 5 { print("slow") }
+```
+
+A `time.Time` is a moment in **UTC**, stored as nanoseconds since 1970 (the field `t.ns`), covering the years 1678 to 2261. Text with an offset (`-05:00`) is converted to UTC when it's read. Named time zones (`America/Montreal`) aren't there yet. A `time.Duration` is a length of time in nanoseconds (`d.ns`), negative when it goes backwards. Every calendar result is the same as Go's `time` package gives (the tests check it).
+
+**Making a Time**
+
+| Function | Gives |
+|---|---|
+| `time.now() -> Time` | The computer's clock |
+| `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` |
+| `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over, as in Go: month 13 is January of the next year, day 0 the last day of the month before |
+| `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
+| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`. Without an offset it's UTC. Anything else fails with `Invalid` |
+| `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970 |
+
+**Reading a Time**
+
+| Method | Gives |
+|---|---|
+| `t.year()`, `t.month()` (1–12), `t.day()` (1–31) | The date |
+| `t.hour()`, `t.minute()`, `t.second()`, `t.nanosecond()` | The time of day |
+| `t.weekday()` | 1 for Monday to 7 for Sunday (ISO 8601, PHP's `N`) |
+| `t.year_day()` | 1 for January 1st, up to 366 |
+| `t.month_name()`, `t.weekday_name()` | `"December"`, `"Thursday"` |
+| `t.unix()`, `t.unix_ms()` | Seconds or milliseconds since 1970 |
+| `t.iso()` | `2026-12-17T14:30:05Z`, with a fraction only when there is one: the text JSON writes |
+| `t.format(layout)` | See the tokens below |
+| `t.before(u)`, `t.after(u)`, `t.same(u)` | Comparisons (`t.ns < u.ns` works too) |
+
+**Changing a Time** (each gives a new Time)
+
+| Method | Gives |
+|---|---|
+| `t.add(d)`, `t.subtract(d)` | Plus or minus a Duration |
+| `t.add_seconds(n)`, `add_minutes`, `add_hours`, `add_days` | Plus `n` of them (negative goes back) |
+| `t.add_months(n)`, `t.add_years(n)`, `t.add_date(years, months, days)` | Calendar arithmetic. A day past the month's end carries over, as in Go and PHP: January 31 plus a month is March 3 (March 2 in a leap year) |
+| `t.start_of_day()`, `t.start_of_month()` | Midnight UTC of that day, or of the 1st |
+| `t.truncate(d)` | Rounded down to a multiple of `d`: `t.truncate(time.minutes(15))` |
+
+**Durations**
+
+| Function or method | Gives |
+|---|---|
+| `time.nanoseconds(n)`, `microseconds`, `milliseconds`, `seconds`, `minutes`, `hours`, `days` | A Duration (a day is 24 hours, since Times are UTC) |
+| `time.since(t)`, `time.until(t)` | From `t` to now, from now to `t` |
+| `time.between(a, b)` | From `a` to `b`: positive when `b` is later |
+| `d.in_ms()`, `in_seconds()`, `in_minutes()`, `in_hours()`, `in_days()` | Whole units, toward zero |
+| `d.exact_seconds()` | A Float with the fraction: `1.5` |
+| `d.plus(e)`, `d.times(n)` | Sums and multiples |
+| `d.text()` | As Go writes it: `1h30m0s`, `2.5s`, `350ms` |
+
+**Layout tokens** for `format` and `parse_format`:
+
+| Token | Gives | Token | Gives |
+|---|---|---|---|
+| `YYYY` | 2026 | `HH` / `H` | 09 / 9 (24-hour) |
+| `YY` | 26 | `hh` / `h` | 09 / 9 (12-hour) |
+| `MMMM` / `MMM` | December / Dec | `A` / `a` | PM / pm |
+| `MM` / `M` | 12 / 12 (no zero) | `mm` | 05 |
+| `DD` / `D` | 07 / 7 | `ss` | 03 |
+| `dddd` / `ddd` | Thursday / Thu | `SSS` / `SSSSSS` / `SSSSSSSSS` | milliseconds / microseconds / nanoseconds |
+| `Z` | `+00:00` | `[text]` | `text`, as written |
+
+Anything else is copied. Put words in brackets so their letters aren't read as tokens: `"D MMMM [at] HH:mm"` gives `17 December at 14:30`. (These are the tokens of Moment.js, Day.js and Carbon's `isoFormat`; Go's `"2006-01-02"` becomes `"YYYY-MM-DD"`, PHP's `"Y-m-d H:i:s"` becomes `"YYYY-MM-DD HH:mm:ss"`.)
+
+**In JSON,** a `time.Time` field is written as `t.iso()` writes it and read from any text `time.parse` accepts, as Go and JavaScript do. Text that isn't a date makes `json.decode` give `none`.
+
+**Measuring and waiting**
 
 | Function | Meaning |
 |---|---|
-| `time.now_ms() -> Int` | Milliseconds since a fixed point in the past, for measuring durations (not the wall-clock date) |
+| `time.now_ms() -> Int` | Milliseconds from a fixed point in the past, never going backwards: for measuring how long something takes (the wall clock can be changed under you) |
 | `time.sleep(ms)` | Pauses the calling process; the others keep running |

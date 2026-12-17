@@ -16,6 +16,7 @@
 
 #include "bx.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -89,6 +90,92 @@ static void put_str(Buf *b, const BxStr *s) {
     putc1(b, '"');
 }
 
+// ---------------------------------------------------------------- time.Time
+// A time.Time is written as ISO 8601 text in UTC, as std/time.bx's iso()
+// writes it (2026-12-17T14:30:05Z, a fraction only when there is one), and
+// read from the text time.parse accepts.
+
+static int64_t time_fdiv(int64_t a, int64_t b) {
+    int64_t q = a / b;
+    return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;
+}
+
+static int64_t days_from_civil(int64_t y, int64_t m, int64_t d) {
+    y -= m <= 2;
+    int64_t era = time_fdiv(y, 400), yoe = y - era * 400;
+    int64_t doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+static void put_time(Buf *b, int64_t ns) {
+    int64_t days = time_fdiv(ns, 86400000000000LL), rest = ns - days * 86400000000000LL;
+    int64_t z = days + 719468, era = time_fdiv(z, 146097), doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    int64_t d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
+    int64_t y = yoe + era * 400 + (m <= 2);
+    int64_t secs = rest / 1000000000, frac = rest % 1000000000;
+    char buf[48];
+    int n = snprintf(buf, sizeof buf, "\"%04lld-%02lld-%02lldT%02lld:%02lld:%02lld", (long long)y, (long long)m,
+                     (long long)d, (long long)(secs / 3600), (long long)(secs / 60 % 60), (long long)(secs % 60));
+    if (frac) {
+        int w = 9;
+        while (frac % 10 == 0) { frac /= 10; w--; }
+        n += snprintf(buf + n, sizeof buf - (size_t)n, ".%0*lld", w, (long long)frac);
+    }
+    buf[n++] = 'Z';
+    buf[n++] = '"';
+    put(b, buf, n);
+}
+
+static int num(const char *s, int at, int len, int64_t *v) {
+    *v = 0;
+    for (int i = at; i < at + len; i++) {
+        if (s[i] < '0' || s[i] > '9') return 0;
+        *v = *v * 10 + (s[i] - '0');
+    }
+    return 1;
+}
+
+// The text of time.parse: 2026-12-17, 2026-12-17T14:30[:05[.123]][Z|-05:00].
+static int parse_time(const char *s, int n, int64_t *out) {
+    int64_t y, mo, d, h = 0, mi = 0, sec = 0, frac = 0, off = 0;
+    if (n < 10 || s[4] != '-' || s[7] != '-' || !num(s, 0, 4, &y) || !num(s, 5, 2, &mo) || !num(s, 8, 2, &d)) return 0;
+    static const int mdays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    if (mo < 1 || mo > 12 || d < 1 || d > mdays[mo - 1] + (mo == 2 && leap)) return 0;
+    int i = 10;
+    if (n > 10) {
+        if ((s[10] != 'T' && s[10] != 't' && s[10] != ' ') || n < 16 || s[13] != ':') return 0;
+        if (!num(s, 11, 2, &h) || !num(s, 14, 2, &mi)) return 0;
+        i = 16;
+        if (i < n && s[i] == ':') {
+            if (n < 19 || !num(s, 17, 2, &sec)) return 0;
+            i = 19;
+        }
+        if (h > 23 || mi > 59 || sec > 60) return 0;
+        if (i < n && (s[i] == '.' || s[i] == ',')) {
+            int w = 0;
+            for (i++; i < n && s[i] >= '0' && s[i] <= '9'; i++)
+                if (w < 9) { frac = frac * 10 + (s[i] - '0'); w++; }
+            if (!w) return 0;
+            for (; w < 9; w++) frac *= 10;
+        }
+        if (i < n) {
+            if ((s[i] == 'Z' || s[i] == 'z') && i + 1 == n) i = n;
+            else if ((s[i] == '+' || s[i] == '-') && i + 6 == n && s[i + 3] == ':') {
+                int64_t oh, om;
+                if (!num(s, i + 1, 2, &oh) || !num(s, i + 4, 2, &om) || oh > 23 || om > 59) return 0;
+                off = (oh * 60 + om) * 60 * (s[i] == '-' ? -1 : 1);
+                i = n;
+            } else return 0;
+        }
+    }
+    *out = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
+    *out = *out * 1000000000 + frac;
+    return 1;
+}
+
 static void encode(Buf *b, int64_t v, const int64_t *d) {
     switch (d[0]) {
     case 0: put_int(b, v); return;
@@ -102,6 +189,7 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
         return;
     }
     case 2: put_str(b, (const BxStr *)v); return;
+    case 14: put_time(b, ((const int64_t *)v)[2]); return; // a time.Time
     case 9: { // exact: 19.90 stays 19.90
         char buf[48];
         put(b, buf, bx_dec_fmt(buf, (const void *)v));
@@ -455,6 +543,18 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
         if (ok) *out = (int64_t)bx_str_from(b.p, b.len);
         buf_free(&b);
         return ok;
+    }
+    case 14: { // a time.Time, from ISO 8601 text
+        Buf b;
+        buf_init(&b);
+        int64_t ns;
+        int ok = read_str(r, &b) && parse_time(b.p, (int)b.len, &ns);
+        buf_free(&b);
+        if (!ok) return 0;
+        BxStruct *s = bx_struct_new((const BxDesc *)d[1]);
+        ((int64_t *)s)[2] = ns;
+        *out = (int64_t)s;
+        return 1;
     }
     case 5:
     case 6:

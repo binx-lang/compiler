@@ -195,6 +195,8 @@ enum Op {
 enum Native {
     Sleep,
     NowMs,
+    /// time.now(): the wall clock in ns.
+    WallNs,
     /// An `extern fn` of std/http.bx, done in Rust (src/interp_http.rs).
     Http(String),
     /// An `extern fn` of std/math.bx.
@@ -1042,7 +1044,9 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
     let mut funcs = Vec::new();
     let mut dumps = Vec::new();
     for f in &prog.funcs {
-        let native = if f.is_extern && f.module == "http" {
+        let native = if f.is_extern && f.module == "time" && f.name == "bx_time_wall_ns" {
+            Some(Native::WallNs)
+        } else if f.is_extern && f.module == "http" {
             Some(Native::Http(f.name.clone()))
         } else if f.is_extern && f.module == "math" {
             Some(Native::Math(f.name.clone()))
@@ -1182,6 +1186,8 @@ pub struct Vm {
     pub err: String,
     done: Option<i32>,
     now: Box<dyn Fn() -> i64>,
+    /// The wall clock in ns since 1970 (time.now()).
+    wall: Box<dyn Fn() -> i64>,
 }
 
 enum Stop {
@@ -1210,8 +1216,9 @@ fn fmt_v(v: &V, out: &mut String) {
 }
 
 impl Vm {
-    /// `now` gives the current time in ms (the browser's clock in the playground).
-    pub fn new(p: Program, now: Box<dyn Fn() -> i64>) -> Vm {
+    /// `now` gives a steady clock in ms (the browser's clock in the playground),
+    /// `wall` the date and time in ns since 1970.
+    pub fn new(p: Program, now: Box<dyn Fn() -> i64>, wall: Box<dyn Fn() -> i64>) -> Vm {
         let main = Proc {
             stack: Vec::new(),
             frames: Vec::new(),
@@ -1233,6 +1240,7 @@ impl Vm {
             err: String::new(),
             done: None,
             now,
+            wall,
         };
         let m = vm.p.main;
         vm.enter(0, m, Vec::new());
@@ -1352,6 +1360,11 @@ impl Vm {
                     return Err("stack overflow (is there a function that calls itself forever?)".into());
                 }
                 self.enter(pid, f, args);
+                Ok(Stop::Go)
+            }
+            Some(Native::WallNs) => {
+                let t = (self.wall)();
+                self.procs[pid].as_mut().unwrap().stack.push(V::Int(t));
                 Ok(Stop::Go)
             }
             Some(Native::NowMs) => {
@@ -3005,6 +3018,14 @@ fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
             }
             out.push('}');
         }
+        (Type::Struct(sid), V::Struct(fields)) if check::is_time_struct(&structs[*sid].0) => {
+            let V::Int(ns) = fields[0] else {
+                unreachable!()
+            };
+            out.push('"');
+            out.push_str(&time_iso(ns));
+            out.push('"');
+        }
         (Type::Struct(sid), V::Struct(fields)) => {
             out.push('{');
             for (i, ((name, ft), x)) in structs[*sid].1.iter().zip(fields.iter()).enumerate() {
@@ -3254,6 +3275,130 @@ fn json_number<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
     Some(p)
 }
 
+fn fdiv(a: i64, b: i64) -> i64 {
+    a.div_euclid(b)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = fdiv(y, 400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+/// A time.Time as std/time.bx's `iso()` writes it.
+fn time_iso(ns: i64) -> String {
+    let days = fdiv(ns, 86_400_000_000_000);
+    let rest = ns - days * 86_400_000_000_000;
+    let z = days + 719468;
+    let era = fdiv(z, 146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let secs = rest / 1_000_000_000;
+    let mut frac = rest % 1_000_000_000;
+    let mut s = format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    );
+    if frac != 0 {
+        let mut w = 9;
+        while frac % 10 == 0 {
+            frac /= 10;
+            w -= 1;
+        }
+        s.push_str(&format!(".{frac:0w$}"));
+    }
+    s.push('Z');
+    s
+}
+
+/// The text `time.parse` reads, in ns since 1970 UTC.
+fn time_parse(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    let n = b.len();
+    let num = |at: usize, len: usize| -> Option<i64> {
+        let part = b.get(at..at + len)?;
+        part.iter().try_fold(0i64, |v, c| {
+            c.is_ascii_digit().then(|| v * 10 + i64::from(c - b'0'))
+        })
+    };
+    if n < 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let (y, mo, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let mdays = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=12).contains(&mo) || d < 1 || d > mdays[mo as usize - 1] {
+        return None;
+    }
+    let (mut h, mut mi, mut sec, mut frac, mut off) = (0, 0, 0, 0, 0);
+    if n > 10 {
+        if !matches!(b[10], b'T' | b't' | b' ') || n < 16 || b[13] != b':' {
+            return None;
+        }
+        h = num(11, 2)?;
+        mi = num(14, 2)?;
+        let mut i = 16;
+        if i < n && b[i] == b':' {
+            sec = num(17, 2)?;
+            i = 19;
+        }
+        if h > 23 || mi > 59 || sec > 60 {
+            return None;
+        }
+        if i < n && (b[i] == b'.' || b[i] == b',') {
+            i += 1;
+            let mut w = 0;
+            while i < n && b[i].is_ascii_digit() {
+                if w < 9 {
+                    frac = frac * 10 + i64::from(b[i] - b'0');
+                    w += 1;
+                }
+                i += 1;
+            }
+            if w == 0 {
+                return None;
+            }
+            frac *= 10i64.pow(9 - w);
+        }
+        if i < n {
+            if matches!(b[i], b'Z' | b'z') && i + 1 == n {
+            } else if matches!(b[i], b'+' | b'-') && i + 6 == n && b[i + 3] == b':' {
+                let (oh, om) = (num(i + 1, 2)?, num(i + 4, 2)?);
+                if oh > 23 || om > 59 {
+                    return None;
+                }
+                off = (oh * 60 + om) * 60 * if b[i] == b'-' { -1 } else { 1 };
+            } else {
+                return None;
+            }
+        }
+    }
+    let secs = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
+    secs.checked_mul(1_000_000_000)?.checked_add(frac)
+}
+
 fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
     r.ws();
     r.peek()?;
@@ -3272,6 +3417,10 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
             }
         }
         Type::Str => r.string().map(|s| V::Str(s.into())),
+        Type::Struct(sid) if check::is_time_struct(&structs[*sid].0) => {
+            let s = r.string()?;
+            time_parse(&s).map(|ns| V::Struct(Rc::new(vec![V::Int(ns)])))
+        }
         Type::Opt(inner) => {
             if r.lit("null") {
                 Some(V::None)

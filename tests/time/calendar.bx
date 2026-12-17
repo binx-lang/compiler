@@ -1,0 +1,49 @@
+# Checked against Go's time package: every date, weekday, duration text and
+# parsed offset below gives the same result there.
+
+import time
+
+fn show(t: time.Time) {
+  print("{t.iso()} {t.unix()} {t.year()}-{t.month()}-{t.day()} {t.hour()}:{t.minute()}:{t.second()} wd={t.weekday()} yd={t.year_day()}")
+}
+
+fn main() {
+  let samples = [0, 1, -1, 86399, 86400, -86400, 951782400, 951868800, 1735689599, 1767225600, 4102444800, -2208988800, 1709164800, 1798761599]
+  for s in samples {
+    show(time.from_unix(s))
+  }
+  show(time.date_time(2026, 13, 1, 0, 0, 0))
+  show(time.date_time(2026, 3, 0, 25, 61, 61))
+  show(time.date(2026, 1, 31).add_months(1))
+  show(time.date(2024, 1, 31).add_months(1))
+  show(time.date(2024, 2, 29).add_years(1))
+  show(time.date(2026, 12, 17).add_date(0, -13, 40))
+  show(time.from_unix_ms(1765000000123))
+  let t = time.date_time(2026, 12, 17, 14, 5, 9).add(time.milliseconds(250))
+  print(t.iso())
+  print(t.format("YYYY-MM-DD HH:mm:ss.SSS"))
+  print(t.format("D MMMM [at] HH:mm"))
+  print(t.format("ddd, DD MMM YY h:mm A / dddd hh a Z"))
+  for d in [0, 1, 999, 1000, 1500, 1000000, 2500000, 1000000000, 1500000000, 90000000000, 5400000000000, 3600000000000, -1500000000, 3723004000000] {
+    print(time.nanoseconds(d).text())
+  }
+  for s in ["2026-12-17", "2026-12-17T14:30", "2026-12-17 14:30:05", "2026-12-17T14:30:05.123Z", "2026-12-17T09:30:00-05:00", "2026-12-17T23:30:00+05:30", "2024-02-29T00:00:00.000000001Z", "2026-02-29", "2026-13-01", "nope", "2026-12-17T14:30:05X", "2026-12-17T25:00"] {
+    match time.parse(s) {
+      ok(v) -> print("{s} -> {v.iso()}")
+      err(e) -> print("{s} -> error: {e.message}")
+    }
+  }
+  for p in [["17/12/2026 14:30", "DD/MM/YYYY HH:mm"], ["Dec 7, 2026 3:04 PM", "MMM D, YYYY h:mm A"], ["20260102", "YYYYMMDD"], ["2 January", "D MMMM"], ["7/2/26", "D/M/YY"], ["x", "YYYY"]] {
+    match time.parse_format(p[0], p[1]) {
+      ok(v) -> print("{p[0]} -> {v.iso()}")
+      err(e) -> print("{p[0]} -> error: {e.message}")
+    }
+  }
+  let a = time.date(2026, 1, 1)
+  let b = time.date_time(2026, 1, 2, 6, 0, 0)
+  let d = time.between(a, b)
+  print("{d.in_hours()} {d.in_minutes()} {d.exact_seconds()} {d.text()} {a.before(b)} {a.after(b)} {a.same(a)}")
+  print(time.date_time(2026, 12, 17, 14, 37, 12).truncate(time.minutes(15)).iso())
+  print(time.date_time(2026, 12, 17, 14, 37, 12).start_of_day().iso())
+  print(time.date_time(2026, 12, 17, 14, 37, 12).start_of_month().iso())
+}
