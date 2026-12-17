@@ -200,6 +200,13 @@ typedef struct BxProc {
     // Bytes of memory it holds: what it allocated minus what it freed,
     // added up at the end of each turn (bx_turn_end in runtime.c).
     int64_t mem;
+    // binx top (sched.c, "binx top"): the function it started in, its
+    // number, and its place in a worker's list of live processes.
+    void *fn;
+    int64_t top_id;
+    struct BxProc *top_prev, *top_next;
+    int32_t top_list;
+    uint8_t waiting_on; // what it parked for, for binx top: 1 time.sleep, 2 a socket
 } BxProc;
 
 // Why the running process's last file or system call failed (a BxStr), or
@@ -241,6 +248,11 @@ typedef struct BxWorker {
     _Alignas(128) _Atomic int64_t n_active; // per-worker parts of the deadlock-detection counts
     _Atomic int64_t n_io;
     _Atomic uint64_t turns;  // processes run so far (the monitor watches it)
+    // binx top: the live processes started on this worker (only when the
+    // program is built with it), and how many it has started (numbers them).
+    _Alignas(128) bx_lock_t top_lock;
+    BxProc *top_all;
+    int64_t top_started;
 } __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing
 
 _Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");

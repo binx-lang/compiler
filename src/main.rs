@@ -35,12 +35,14 @@ mod stdlib;
 mod target;
 mod testrun;
 mod textdiff;
+mod top;
 mod update;
 mod upgrade;
 mod x86;
 
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -104,6 +106,9 @@ usage:
   binx lsp                                                    the language server, for editors
                                                               (errors as you type, hover, go to
                                                               definition, completion, formatting)
+  binx top [<pid>] [--once] [--all]                           watch a running program's processes
+                                                              (built with --with-top, or started
+                                                              by binx run), like htop
   binx mcp                                                    the MCP server, for AI assistants:
                                                               check, run, format and test code
   binx skills install [--project | --dir <folder>]            install the BinX skills for AI
@@ -153,6 +158,10 @@ options for build, run and test:
                  8 MB stack per process with no growth checks (running out
                  crashes the program; a million processes no longer fit).
                  For trusted, run-and-exit number crunching and benchmarks.
+  --with-top     let `binx top` watch the program (binx run includes it;
+                 binx build only with this flag or `top: true` in binx.json's
+                 build section, as it makes starting a process slightly slower).
+                 --no-top leaves it out.
   --strict       every check on, ignoring the `@unchecked` settings in the
                  code (for tests and security audits). `binx test` also
                  runs code with `@unchecked` this way, and compares.
@@ -244,6 +253,11 @@ struct Opts {
     /// `--profile rust`: the checks to turn off in your code (overrides
     /// binx.json's `"build": {"profile": ...}`).
     profile: Option<&'static str>,
+    /// `--with-top` / `--no-top`: whether `binx top` can connect to the
+    /// program (overrides binx.json's `"build": {"top": ...}`).
+    top: Option<bool>,
+    /// Without either: `binx run` includes it, `build` and `test` don't.
+    top_default: bool,
 }
 
 impl Opts {
@@ -254,6 +268,8 @@ impl Opts {
             "--no-preempt" => self.no_preempt = true,
             "--system-libc" => self.system_libc = true,
             "--strict" => self.strict = true,
+            "--with-top" => self.top = Some(true),
+            "--no-top" => self.top = Some(false),
             "--bare-metal" => {
                 self.bare_metal = true;
                 self.unchecked = true;
@@ -317,6 +333,8 @@ struct Loaded {
     proc_together: Option<(i64, String)>,
     /// binx.json's `"build": {"profile": ...}`.
     profile: Option<&'static str>,
+    /// binx.json's `"build": {"top": ...}`.
+    top: Option<bool>,
 }
 
 /// The settings written in your code and its packages, as `build`, `run`,
@@ -362,6 +380,11 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
                 a.name
             ));
         }
+    }
+    if l.top == Some(true) {
+        lines.push(
+            "  `binx top` can connect to it (binx.json \"build\": {\"top\": true})".to_string(),
+        );
     }
     if let Some((_, text)) = &l.proc_memory {
         lines.push(format!(
@@ -519,6 +542,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         outline::Outlines::default()
     };
     let mut cov = Vec::new();
+    // `--with-top`/`--no-top`, else binx.json, else on for `binx run` only.
+    let top = opts.top.or(l.top).unwrap_or(opts.top_default);
     let asm = codegen::generate(
         &prog,
         &checked,
@@ -529,6 +554,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         &outlined,
         opts.no_preempt,
         opts.bare_metal,
+        top,
         proc_memory.map_or(0, |(b, _)| b),
         proc_together.map_or(0, |(b, _)| b),
         opts.coverage.then_some(&mut cov),
@@ -835,6 +861,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         proc_memory: project.as_ref().and_then(|p| p.proc_memory.clone()),
         proc_together: project.as_ref().and_then(|p| p.proc_together.clone()),
         profile: project.as_ref().and_then(|p| p.profile),
+        top: project.as_ref().and_then(|p| p.top),
     })
 }
 
@@ -1650,6 +1677,7 @@ fn main() {
         "upgrade" => upgrade::upgrade_cmd(&args[1..]),
         "lsp" => lsp::serve(&args[1..]),
         "mcp" => mcp::serve(&args[1..]),
+        "top" => top::top_cmd(&args[1..]),
         "skills" => skills::command(&args[1..]),
         "check" => {
             let mut fix = false;
@@ -1784,7 +1812,10 @@ fn main() {
         "run" => {
             // `binx run [options] <file.bx> [program args...]`: options go
             // before the file; everything after it belongs to the program.
-            let mut opts = Opts::default();
+            let mut opts = Opts {
+                top_default: true,
+                ..Opts::default()
+            };
             let mut rest = &args[1..];
             while rest.first().is_some_and(|a| opts.take(a)) {
                 rest = &rest[1..];
@@ -1795,7 +1826,14 @@ fn main() {
             let dir = temp_dir();
             let exe = dir.join("program");
             link(&prog, &exe);
+            // Named after the file, so `binx top` shows `app`, not `program`.
+            let name = file
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             let status = Command::new(&exe)
+                .arg0(&name)
                 .args(prog_args)
                 .status()
                 .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));

@@ -50,6 +50,8 @@ pub struct Project {
     /// `"build": {"profile": "rust"}`: the checks to turn off in your code,
     /// as another language does (see `PROFILES`).
     pub profile: Option<&'static str>,
+    /// `"build": {"top": true}`: programs `binx top` can connect to.
+    pub top: Option<bool>,
 }
 
 /// The build profiles: the checks each language's usual fast build makes,
@@ -842,6 +844,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
     }
     let mut allow_unchecked = Vec::new();
     let mut profile = None;
+    let mut top = None;
     if let Some(b) = manifest.json.get("build") {
         let bad = || {
             format!(
@@ -857,6 +860,13 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                         allow_unchecked.push(x.str().ok_or_else(bad)?.to_string());
                     }
                 }
+                ("top", J::Bool(b)) => top = Some(*b),
+                ("top", _) => {
+                    return Err(format!(
+                        "{}: \"build\": \"top\" is true or false",
+                        root.join(MANIFEST).display()
+                    ))
+                }
                 ("profile", v) => {
                     let text = v.str().unwrap_or("");
                     profile = Some(profile_name(text).ok_or_else(|| {
@@ -869,7 +879,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                 }
                 _ => {
                     return Err(format!(
-                        "{}: \"build\" doesn't know \"{k}\" (it has \"profile\": \"safe\", \"go\", \"rust\" or \"c\", and \"allow_unchecked\": a list of package names)",
+                        "{}: \"build\" doesn't know \"{k}\" (it has \"profile\": \"safe\", \"go\", \"rust\" or \"c\", \"top\": true or false, and \"allow_unchecked\": a list of package names)",
                         root.join(MANIFEST).display()
                     ))
                 }
@@ -939,6 +949,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         proc_memory,
         proc_together,
         profile,
+        top,
     }))
 }
 

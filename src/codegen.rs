@@ -76,6 +76,7 @@ pub fn generate(
     outlined: &crate::outline::Outlines,
     no_preempt: bool,
     bare_metal: bool,
+    top: bool,
     proc_memory: i64,
     proc_together: i64,
     coverage: Option<&mut Vec<usize>>,
@@ -224,6 +225,12 @@ pub fn generate(
         data,
         ".globl _bx_opt_bare_metal\n_bx_opt_bare_metal:\n    .quad {}",
         bare_metal as u8
+    );
+    // What `binx top` connects to (runtime/sched.c, "binx top").
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_top\n_bx_opt_top:\n    .quad {}",
+        top as u8
     );
     // binx.json's `"processes": {"memory": ...}`: the limit every process
     // but `main` starts with, in bytes (0: none).

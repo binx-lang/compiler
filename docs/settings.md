@@ -25,6 +25,7 @@ Three rules hold for all of them:
   },
   "build": {
     "profile": "rust",
+    "top": true,
     "allow_unchecked": ["cobol"]
   },
   "processes": {
@@ -39,6 +40,7 @@ Three rules hold for all of them:
 | `edition` | The language rules the code is written in | `"2026"`, `"2027"` | `"2026"` | [Editions](language.md#editions) |
 | `dependencies` | Packages: the name you `import` → where it comes from | `"github.com/acme/money@1.2.0"`, a URL, a branch, `"../folder"` | none | [Packages](packages.md#binxjson) |
 | `build.profile` | Which checks to turn off in your code, as another language's fast build does | `"safe"`, `"go"`, `"rust"`, `"c"` | `"safe"` | [Profiles](cli.md#profiles-another-languages-trade-offs) |
+| `build.top` | Whether [`binx top`](cli.md#binx-top) can watch the built program | `true`, `false` | `false` for `binx build`, `true` for `binx run` | [`binx top`](cli.md#binx-top) |
 | `build.allow_unchecked` | Packages whose own `@unchecked` settings apply (others' are ignored) | package names | none | [Safety](packages.md#safety) |
 | `processes.memory` | The memory limit each process starts with (all but `main`) | `"256 MB"`, or `{"each": ...}` | none | [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
 | `processes.memory.together` | One limit the processes share (all but `main`) | a size, `"2 GB"` | none | [A limit they share](concurrency.md#a-limit-they-share-together) |
@@ -71,6 +73,7 @@ For `binx build`, `binx run` and `binx test`:
 | `--unchecked` | No overflow or index checks in your code (both). For experiments; prefer a profile or `@unchecked` | [Security](security.md#--unchecked-speed-in-exchange-for-safety) |
 | `--bare-metal` | Experimental: `--unchecked --no-preempt`, plus C's overflow rules and fixed 8 MB stacks | [Which mode to use](cli.md#which-mode-to-use) |
 | `--strict` | Every check on, ignoring `@unchecked` and the profile (audits; `binx test` uses it to compare) | [Build](cli.md#binx-build) |
+| `--with-top` / `--no-top` | Whether `binx top` can watch the program (wins over `binx.json`; `binx run` includes it unless `--no-top`) | [`binx top`](cli.md#binx-top) |
 | `--system-libc` | Linux: use the system's C library instead of building one in (smaller, but not for Alpine or `scratch`) | [Deploying](deploying.md) |
 
 For `binx build` only:
@@ -99,6 +102,7 @@ Other commands:
 | `binx fmt --check` | Show what formatting would change, and exit 1 if anything would |
 | `binx upgrade [--fix] [--yes]` | What moving to the newest edition changes, and make the changes |
 | `binx self-update [--check]` | Install the newest binx (`--check`: only say whether there is one) |
+| `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |
 | `binx add <repo>[@version] [--as <name>]` | Add a package, under another name with `--as` |
 

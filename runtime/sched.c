@@ -35,6 +35,14 @@
 #include <time.h>
 #include <unistd.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 #define INITIAL_STACK 256
 #define RED_ZONE 128 // below every frame: room for the registers a parking process saves
@@ -571,6 +579,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
         // An event already took it out and is waking it: park as normal.
     }
     p->io_wait = 1;
+    p->waiting_on = 2;
     if (p->crefs) io_limit_arm(p, fd, dir);
     return 1;
 }
@@ -1294,6 +1303,7 @@ static BxProc *new_proc(void *fn) {
 #endif
     p->sp = (uint64_t)regs;
     p->lr = (uint64_t)bx_proc_entry;
+    p->fn = fn;
     atomic_store(&p->state, ST_RUNNING);
     return p;
 }
@@ -1308,6 +1318,8 @@ void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_
 }
 
 static void *proc_handle_new(BxProc *p, void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
+static void top_add(BxProc *p, BxWorker *w);
+static void top_remove(BxProc *p);
 
 // `let p = spawn f(args)`: the same, and gives the Process handle: a channel
 // that nobody sends on, closed when the process ends (see proc_ended).
@@ -1348,6 +1360,7 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
     BxMemGroup *g = group_of(p);
     if (g && p->mem) atomic_fetch_add_explicit(&g->total, p->mem, memory_order_relaxed);
     add_active(1);
+    top_add(p, bx_tls_worker ? bx_tls_worker : &workers[0]);
     // A new process starts on this worker. Others take work only when a
     // backlog builds up (see push), so a light load stays on few threads
     // instead of waking every core for every request.
@@ -1370,6 +1383,7 @@ static void *worker_loop(void *arg) {
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
         __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
         p->chan_wait = 0;
+        p->waiting_on = 0;
         bx_turn_begin(run_budget(p));
         bx_run_proc(w, p);
         int64_t delta = bx_turn_end();
@@ -1389,6 +1403,7 @@ static void *worker_loop(void *arg) {
         case ACT_CRASH: { // bx_crash already released what it held
             group_leave(p);
             proc_ended(p);
+            top_remove(p);
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
             stack_free(p);
@@ -1404,6 +1419,7 @@ static void *worker_loop(void *arg) {
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
             group_leave(p);
             proc_ended(p);
+            top_remove(p);
             cref_free(p);
             stack_free(p);
             free(p);
@@ -1426,6 +1442,7 @@ void bx_io_register(int fd, int dir) {
     if (stop_asked(p)) stop_now();
     add_io(1);
     p->io_wait = 1;
+    p->waiting_on = 2;
     q_once(gkq, fd, dir, p);
 }
 
@@ -1925,6 +1942,7 @@ void bx_time_sleep_register(int64_t ms) {
     c->t_active = 1;
     deadline_set(p, bx_time_now_ms() + (ms < 0 ? 0 : ms), -1, 0);
     p->chan_wait = 1;
+    p->waiting_on = 1;
 }
 
 // After the park: out of the heap; stop now if that's why it woke.
@@ -2434,6 +2452,241 @@ static void *monitor(void *arg) {
 
 void bx_os_set_args(int argc, char **argv);
 
+// ---------------------------------------------------------------- binx top
+//
+// `binx top` shows a running program's processes. A program built with it
+// keeps a list of its live processes (one per worker, under that worker's
+// own lock, so starting a process takes no shared lock) and listens on a
+// socket in /tmp/binx-<user id>/, which only its user can open. A thread
+// that sleeps in accept() answers each connection with one snapshot: it
+// costs nothing until someone runs `binx top`, which connects about once a
+// second.
+
+extern const int64_t bx_opt_top;
+
+static void top_add(BxProc *p, BxWorker *w) {
+    if (!bx_opt_top) return;
+    p->top_list = w->id;
+    bx_lock(&w->top_lock);
+    p->top_id = w->top_started++ * nworkers + w->id + 1; // main is 1
+    p->top_prev = NULL;
+    p->top_next = w->top_all;
+    if (w->top_all) w->top_all->top_prev = p;
+    w->top_all = p;
+    bx_unlock(&w->top_lock);
+}
+
+static void top_remove(BxProc *p) {
+    if (!bx_opt_top) return;
+    BxWorker *w = &workers[p->top_list];
+    bx_lock(&w->top_lock);
+    if (p->top_prev) p->top_prev->top_next = p->top_next;
+    else w->top_all = p->top_next;
+    if (p->top_next) p->top_next->top_prev = p->top_prev;
+    bx_unlock(&w->top_lock);
+}
+
+typedef struct {
+    char *s;
+    size_t len, cap;
+} TopBuf;
+
+static void top_put(TopBuf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+        while (b->len + n + 1 > cap) cap *= 2;
+        char *t = realloc(b->s, cap);
+        if (!t) return;
+        b->s = t;
+        b->cap = cap;
+    }
+    memcpy(b->s + b->len, s, n);
+    b->len += n;
+}
+
+static void top_printf(TopBuf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void top_printf(TopBuf *b, const char *fmt, ...) {
+    char tmp[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    if (n > 0) top_put(b, tmp, (size_t)n < sizeof tmp ? (size_t)n : sizeof tmp - 1);
+}
+
+// A name as one field: no tabs or line breaks.
+static void top_field(TopBuf *b, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i] == '\t' || s[i] == '\n' || s[i] == '\r' ? ' ' : s[i];
+        top_put(b, &c, 1);
+    }
+}
+
+static const FrameInfo *frame_info(uintptr_t pc);
+static char top_program[256];
+static struct timespec top_started_at;
+
+static int64_t top_rss(void) {
+#ifdef __APPLE__
+    struct mach_task_basic_info info;
+    mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &n) == KERN_SUCCESS)
+        return (int64_t)info.resident_size;
+    return 0;
+#else
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    long size = 0, rss = 0;
+    int ok = fscanf(f, "%ld %ld", &size, &rss) == 2;
+    fclose(f);
+    return ok ? (int64_t)rss * sysconf(_SC_PAGESIZE) : 0;
+#endif
+}
+
+static void top_snapshot(TopBuf *b) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int64_t up = (now.tv_sec - top_started_at.tv_sec) * 1000 + (now.tv_nsec - top_started_at.tv_nsec) / 1000000;
+    top_printf(b, "binx-top 1\nprogram\t");
+    top_field(b, top_program, strlen(top_program));
+    top_printf(b, "\npid\t%d\nuptime_ms\t%lld\nworkers\t%d\nrss\t%lld\n", (int)getpid(), (long long)up, nworkers,
+               (long long)top_rss());
+    // Names stay put while names_lock is held: process names and named
+    // channels with what waits in them.
+    bx_lock(&names_lock);
+    // The named processes, looked up for each process below (usually few).
+    size_t nnamed = 0, cap = 0;
+    Name **named = NULL;
+    for (int i = 0; i < NAME_BUCKETS; i++)
+        for (Name *e = names[i]; e; e = e->next) {
+            if (e->type == -1) {
+                if (nnamed == cap) {
+                    cap = cap ? cap * 2 : 16;
+                    Name **t = realloc(named, cap * sizeof *named);
+                    if (!t) continue;
+                    named = t;
+                }
+                named[nnamed++] = e;
+                continue;
+            }
+            BxChan *c = e->c;
+            top_printf(b, "chan\t");
+            top_field(b, e->name, e->len);
+            top_printf(b, "\t%lld\t%lld\t%lld\n", (long long)c->len, (long long)c->max, (long long)c->nwait);
+        }
+    for (int i = 0; i < nworkers; i++) {
+        BxWorker *w = &workers[i];
+        bx_lock(&w->top_lock);
+        for (BxProc *p = w->top_all; p; p = p->top_next) {
+            const char *state = "ready";
+            for (int k = 0; k < nworkers; k++)
+                if (workers[k].current == p) state = "running";
+            int s = atomic_load_explicit(&p->state, memory_order_relaxed);
+            if (state[0] != 'r' || state[1] != 'u') {
+                if (s == ST_RUNNING) {
+                } else if (p->waiting_on == 1) state = "sleeping";
+                else if (p->waiting_on == 2) state = "network";
+                else if (s == ST_CHAN_WAIT) state = "receiving";
+                else state = "waiting";
+            }
+            const FrameInfo *fi = frame_info((uintptr_t)p->fn + 1);
+            const char *fname = p->is_main ? "main" : fi ? fi->name : "?";
+            top_printf(b, "proc\t%lld\t%s\t%lld\t", (long long)p->top_id, state,
+                       (long long)__atomic_load_n(&p->mem, __ATOMIC_RELAXED));
+            top_field(b, fname, strlen(fname));
+            top_put(b, "\t", 1);
+            for (size_t j = 0; j < nnamed; j++)
+                if (named[j]->c->proc == p) top_field(b, named[j]->name, named[j]->len);
+            top_put(b, "\n", 1);
+        }
+        bx_unlock(&w->top_lock);
+    }
+    bx_unlock(&names_lock);
+    free(named);
+    top_printf(b, "end\n");
+}
+
+static char top_path[108];
+
+static void top_cleanup(void) {
+    if (top_path[0]) unlink(top_path);
+}
+
+static void *top_loop(void *arg) {
+    int s = (int)(intptr_t)arg;
+    for (;;) {
+        int c = accept(s, NULL, NULL);
+        if (c < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            return NULL;
+        }
+        TopBuf b = {0};
+        top_snapshot(&b);
+        for (size_t at = 0; at < b.len;) {
+#ifdef __APPLE__
+            ssize_t n = send(c, b.s + at, b.len - at, 0);
+#else
+            ssize_t n = send(c, b.s + at, b.len - at, MSG_NOSIGNAL);
+#endif
+            if (n <= 0) break;
+            at += (size_t)n;
+        }
+        free(b.s);
+        close(c);
+    }
+}
+
+static void top_start(const char *argv0) {
+    if (!bx_opt_top) return;
+    clock_gettime(CLOCK_MONOTONIC, &top_started_at);
+    const char *base = strrchr(argv0, '/');
+    snprintf(top_program, sizeof top_program, "%s", base ? base + 1 : argv0);
+    char dir[64];
+    snprintf(dir, sizeof dir, "/tmp/binx-%u", (unsigned)getuid());
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return;
+    // Only a folder of this user's that nobody else can open: anything else
+    // and the program runs without binx top rather than expose its socket.
+    struct stat st;
+    if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) return;
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof a.sun_path, "%s/%d.sock", dir, (int)getpid());
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) return;
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+    // A viewer that hangs up early must not stop the program with SIGPIPE.
+    // On macOS that is a socket option, set here: accepted connections
+    // inherit it (setting it on one whose viewer already left fails).
+    // Linux asks for it on each send (MSG_NOSIGNAL).
+#ifdef __APPLE__
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    unlink(a.sun_path);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) != 0 || listen(s, 8) != 0) {
+        close(s);
+        return;
+    }
+    snprintf(top_path, sizeof top_path, "%s", a.sun_path);
+    atexit(top_cleanup);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 << 10);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old); // signals go to the workers, not here
+    if (pthread_create(&t, &attr, top_loop, (void *)(intptr_t)s) != 0) {
+        close(s);
+        top_cleanup();
+        top_path[0] = 0;
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    pthread_attr_destroy(&attr);
+}
+
 int main(int argc, char **argv) {
     bx_os_set_args(argc, argv);
     // Line-buffered: each printed line appears at once, even in a log file
@@ -2467,6 +2720,8 @@ int main(int argc, char **argv) {
 
     BxProc *m = new_proc((void *)bx_main);
     m->is_main = 1;
+    top_add(m, &workers[0]);
+    top_start(argc > 0 ? argv[0] : "");
     workers[0].n_active = 1;
     workers[0].head = workers[0].tail = m;
 

@@ -30,6 +30,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--bare-metal` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
 | `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
 | `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
+| `--with-top` | Lets [`binx top`](#binx-top) watch the program while it runs. Off by default for `binx build`, because keeping the list of live processes makes starting and ending one slightly slower (measured: 2.4% on the million-process benchmark). Also `"build": {"top": true}` in `binx.json`; `--no-top` turns it off again. `binx run` includes it unless you add `--no-top`. |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes, as with Rust's tokio. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
 
 The two flags combine:
@@ -196,6 +197,8 @@ binx run app.bx first second      # arguments after the file go to the program
 ```
 
 Flags must come **before** the file name here, because everything after the file belongs to the program.
+
+A program started by `binx run` can be watched with [`binx top`](#binx-top) (it costs nothing that matters while developing); add `--no-top` to leave that out.
 
 ## `binx check`
 
@@ -396,6 +399,56 @@ binx skills list
 ```
 
 For AI assistants: `binx mcp` is an MCP server (JSON-RPC over stdin and stdout) whose tools check, run, format and test BinX code and search these docs; `binx skills install` writes the BinX skills, with the docs, to `~/.claude/skills` (or the project's `.claude/skills` with `--project`, or any folder with `--dir`). See [Writing BinX with an AI assistant](ai-assistants.md).
+
+## `binx top`
+
+```
+binx top              # watch the running program (or list them, if several)
+binx top <pid>        # watch this one
+binx top --once       # print one snapshot and stop (for scripts)
+binx top --all        # every process, not only those that fit the screen
+```
+
+Like `htop`, for the processes inside one BinX program. It refreshes every second until you press Ctrl-C, or until the program ends:
+
+```
+shop (pid 48213)   up 2h 14m   8 threads
+1204 processes: 2 running, 3 ready, 1190 receiving, 9 sleeping
+memory: 38.4 MB held by processes, 61.0 MB used by the program in all
+
+      ID  STATE           MEMORY  FUNCTION                  NAME
+      19  receiving      12.1 MB  cache                     cache
+       1  sleeping        2.2 KB  main
+     347  network          4.0 KB  handle
+     ...
+
+NAMED CHANNEL             WAITING MESSAGES     LIMIT  RECEIVERS WAITING
+mailer                                  14      1000  0
+```
+
+- **ID**: a number for each process, in the order they started (`main` is 1).
+- **STATE**: `running` (on a thread right now), `ready` (waiting for a free thread), `receiving` (waiting for a message), `sleeping` (in `time.sleep`), `network` (waiting for a socket), `waiting` (anything else, such as `p.wait()` or room in a full channel).
+- **MEMORY**: what the process holds, as [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) count it. The line at the top adds the program's own total as the operating system sees it.
+- **FUNCTION** and **NAME**: the function it started in, and the name it [registered](concurrency.md) with `process.register`, if any.
+- **Named channels** (`channel_named`): how many messages wait in each. A number that keeps growing means nothing is keeping up with it.
+
+### Which programs can be watched
+
+| Started with | `binx top` can watch it |
+|---|---|
+| `binx run app.bx` | yes (add `--no-top` to leave it out) |
+| `binx build --with-top app.bx`, or `"build": {"top": true}` in `binx.json` | yes |
+| `binx build app.bx` | no: nothing is added to the program |
+
+To watch a server in production, build it with `--with-top` and copy `binx` to the server too (it's one file). `binx top` runs as the same user as the program.
+
+### What it costs, and how it's kept safe
+
+- **Measured**: the million-process benchmark takes 2.4% longer (0.977 s against 0.954 s, average of 10 runs) and 2 MB more; that's why `binx build` leaves it out unless asked. A web server's speed doesn't change.
+- **While nobody watches**: a thread sleeping in `accept()` and one socket file: no CPU.
+- **While `binx top` watches**: once a second the program writes a snapshot. With thousands of processes that takes well under a millisecond; with a million, about half a second, during which new processes wait to be listed.
+- **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot: nothing can be sent to the program through it.
+- **A viewer that disconnects** early can never stop the program, and a program that's killed leaves its socket file behind, which the next `binx top` removes.
 
 ## `binx lsp`
 
