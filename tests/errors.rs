@@ -58,8 +58,20 @@ fn every_error_has_a_test() {
     for (n, case) in all.iter().enumerate() {
         let file = dir.join(format!("case{n}.bx"));
         fs::write(&file, &case.src).unwrap();
-        for cmd in ["check", "interp"] {
-            let out = Command::new(binx).arg(cmd).arg(&file).output().unwrap();
+        // `binx check` checks a file without `main` as a module (it has no
+        // program to start), so a missing `main` is `binx build`'s error.
+        let first = if case.src.contains("fn main(") {
+            "check"
+        } else {
+            "build"
+        };
+        for cmd in [first, "interp"] {
+            let mut c = Command::new(binx);
+            c.arg(cmd).arg(&file);
+            if cmd == "build" {
+                c.arg("-o").arg(dir.join(format!("case{n}")));
+            }
+            let out = c.output().unwrap();
             let err = String::from_utf8_lossy(&out.stderr);
             // Every error says how to fix it, not only what is wrong.
             let helped = err.contains("= help:");

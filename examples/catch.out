@@ -6,4 +6,7 @@ total: 0
 passed up: the orders database is restarting
 total: -2
 could not charge: order 90 is already paid
+reserving 7
+reserving 95
+not reserved: order 95 is already paid
 done

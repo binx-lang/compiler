@@ -270,3 +270,15 @@ fn main() {
   let n = find() catch "none"
   print(n)
 }
+
+# case: this makes an error and drops it: the function goes on as if nothing failed
+fn save(x: Int) -> ! {
+  if x == 0 {
+    error("zero")
+  }
+  print("saved {x}")
+}
+
+fn main() {
+  save(0) catch e { print(e.message) }
+}

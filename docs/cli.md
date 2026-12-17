@@ -204,6 +204,8 @@ A program started by `binx run` can be watched with [`binx top`](#binx-top) (it 
 
 Type-checks a program and everything it imports without producing any code. It prints `ok: <file>`, or the errors. It's quick, so it works well in an editor's save hook.
 
+A file without `fn main` is checked too: a module (a package's `money.bx`) is checked as a library, so the functions it offers don't count as unused, and a test file (`money_test.bx`) with the `main` that [`binx test`](#binx-test) gives it. `binx build` and `binx run` still need a `main`.
+
 ### Unused code is an error
 
 As in Go, a program with an unused `import` or an unused variable doesn't compile (`build`, `run` and `check` all refuse it). Every unused declaration is listed, not just the first:

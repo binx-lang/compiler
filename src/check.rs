@@ -662,6 +662,9 @@ pub struct Checked {
     /// expressions (whether what they handle is `!`): `lower_failures`
     /// rewrites both, and the program is checked again.
     pub auto_try: Vec<usize>,
+    /// Calls ending a `-> !` function whose value is dropped: a `return`
+    /// goes after each (see `lower_failures`).
+    pub drop_tails: Vec<usize>,
     pub catches: Vec<(usize, bool)>,
     pub types: Vec<Type>,
     /// Expressions whose Int/Bool value must be boxed into an optional.
@@ -825,8 +828,20 @@ fn lower_main(prog: &mut Program, next_id: &mut usize) -> bool {
 /// False when there was nothing to rewrite.
 pub fn lower_failures(prog: &mut Program, checked: &Checked, next_id: &mut usize) -> bool {
     let failing_main = lower_main(prog, next_id);
-    if checked.auto_try.is_empty() && checked.catches.is_empty() {
+    if checked.auto_try.is_empty() && checked.catches.is_empty() && checked.drop_tails.is_empty() {
         return failing_main;
+    }
+    for f in &mut prog.funcs {
+        let Some(last) = f.body.last() else { continue };
+        if let StmtKind::Expr(e) = &last.kind {
+            if checked.drop_tails.contains(&e.id) {
+                let span = last.span;
+                f.body.push(Stmt {
+                    kind: StmtKind::Return(None),
+                    span,
+                });
+            }
+        }
     }
     let mut auto: HashSet<usize> = checked.auto_try.iter().copied().collect();
     let catches: HashMap<usize, bool> = checked.catches.iter().copied().collect();
@@ -1189,6 +1204,9 @@ struct Checker {
     allow_result: bool,
     /// Expressions that pass their failure up by themselves (`auto ?`).
     auto_try: Vec<usize>,
+    /// The last line of a `-> !` function when it's a call with a value:
+    /// the value is dropped (lowering adds a `return` after it).
+    drop_tails: Vec<usize>,
     /// The expressions whose value the current function returns (its
     /// body's last one, through `if` and `match`): a result there is
     /// returned as it is, not unwrapped and rebuilt.
@@ -1241,6 +1259,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         failure_eid: 0,
         allow_result: false,
         auto_try: Vec::new(),
+        drop_tails: Vec::new(),
         fn_tails: HashSet::new(),
         catches: Vec::new(),
         err_any: 0,
@@ -1563,6 +1582,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
         auto_try: std::mem::take(&mut c.auto_try),
+        drop_tails: std::mem::take(&mut c.drop_tails),
         catches: std::mem::take(&mut c.catches),
         types: c.types,
         wrap: c.wrap,
@@ -1905,7 +1925,29 @@ impl Checker {
             let ok = matches!(body_ty, Type::Unit | Type::Never)
                 || body_ty == self.ret
                 || body_ty == Type::Enum(self.err_any);
-            if !ok {
+            // A call that gives a value, last: like the lines above it, its
+            // failure passes up and its value is dropped, so
+            // `db.run("commit")` can end a `-> !` function.
+            let dropped = !ok
+                && match f.body.last().map(|s| &s.kind) {
+                    Some(StmtKind::Expr(e))
+                        if matches!(
+                            e.kind,
+                            ExprKind::Call { .. }
+                                | ExprKind::Method { .. }
+                                | ExprKind::Try(_)
+                                | ExprKind::Catch { .. }
+                        ) =>
+                    {
+                        if self.result_of(&body_ty).is_some() {
+                            self.auto_try.push(e.id);
+                        }
+                        self.drop_tails.push(e.id);
+                        true
+                    }
+                    _ => false,
+                };
+            if !ok && !dropped {
                 let span = f.body.last().map(|s| s.span).unwrap_or(f.name_span);
                 return Err(Diag::new(
                     format!(
@@ -2292,6 +2334,15 @@ impl Checker {
                 let t = self.expr(e, need_value)?;
                 if !need_value && self.result_of(&t).is_some() {
                     return Err(self.ignored_result(e, &t));
+                }
+                // `error("...")` on a line of its own, where it isn't what
+                // the function returns: it would make an error and drop it.
+                if !need_value && t == Type::Enum(self.err_any) && !self.fn_tails.contains(&e.id) {
+                    return Err(Diag::new(
+                        "this makes an error and drops it: the function goes on as if nothing failed",
+                        e.span,
+                    )
+                    .help("to fail here, return it: `return error(\"...\")`"));
                 }
                 Ok(t)
             }
@@ -3633,6 +3684,10 @@ impl Checker {
                         // `m["a"]["b"]`: the inner value might be missing.
                         "reading a Map gives an optional: take the inner value out first, \
                          e.g. `var inner = m[\"a\"] ?? {}`, change it, then put it back with `m[\"a\"] = inner`"
+                    } else if bt == Type::Bytes {
+                        "read one byte with `b.byte(i)` (a number from 0 to 255), or a range with `b.slice(from, to)`"
+                    } else if bt == Type::Str {
+                        "take a piece of text with `s.slice(from, to)` (positions count bytes)"
                     } else {
                         "lists and Maps can be indexed, like `items[0]` or `ages[\"Ana\"]`"
                     };

@@ -1282,7 +1282,15 @@ static void stack_free(BxProc *p) {
 static BxProc *new_proc(void *fn) {
     BxProc *p = calloc(1, sizeof(BxProc));
     if (!p) bx_fatal("out of memory");
+    // The new process's stack is its own memory, not the spawner's: the
+    // spawner's count would otherwise grow by a stack per spawn and never
+    // come down (the stack is freed after the process ends, in no turn), so
+    // a process that starts one per connection would reach its limit.
+    int64_t before = bx_turn_used();
     stack_new(p);
+    int64_t size = bx_turn_used() - before;
+    bx_turn_move(size);
+    p->mem = size;
     // Top of the new stack: 64 bytes of arguments, and below them what
     // resuming pops (see switch.s / switch_x86_64.s).
     uint64_t *args = (uint64_t *)(p->stack_hi - 64);

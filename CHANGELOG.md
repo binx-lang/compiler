@@ -67,6 +67,15 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Fixes
 
+- **A memory leak when copying an empty list:** a copy of a shared `[]` (copy-on-write, or a list sent to another process) didn't know yet that its items were references, so every struct pushed into it was never freed. It showed up as `http.Response.with_header` leaking about 70 bytes per request.
+- **Starting a process no longer counts against the one that started it:** each `spawn` added the new process's first stack (256 bytes) to its parent's memory, permanently, so a server's accepting process would slowly reach its memory limit and be stopped. It now counts as the new process's memory.
+- **A dropped `error(...)` is now an error:** `if x == 0 { error("zero") }` in the middle of a function made an error and silently threw it away. The compiler now refuses it and suggests `return error("zero")`.
+- **A `-> !` function can end with a call that gives a value,** such as `db.run("commit")`: its failure passes up and the value is dropped. Before, the two messages for it contradicted each other.
+- **`binx check` takes a module or a test file** without `fn main`, instead of saying "this program has no `main` function".
+- **Better hints for indexing `Bytes` and `String`:** `b[0]` now suggests `b.byte(0)` (and `s[0]` suggests `s.slice`), not "lists and Maps can be indexed".
+- **The PostgreSQL package compiles again** with the current failure rules (all its tests pass, against a real PostgreSQL 17), and a new test checks that the packages next to the compiler still compile.
+- **The HTTP docs show the real body for every failure kind:** always `{"error": ..., "fields": {...}}`.
+
 - **`=>` and `=<` explained**: `if age => 18` used to give a confusing "expected `{`" error. It now says BinX has no `=>`, and that comparing puts the `>` first (`>=`), as in every major language, with what `=>` means in PHP (maps are `{"a": 1}`, `match` cases use `->`).
 - **A `round()` that overflows says where.** `x.round(10)` past 38 digits used to stop with "Decimal overflow ... (in `main`)"; now it shows the line and the code, like an overflow in `+` or `*`, in every back end.
 

@@ -557,7 +557,7 @@ fn expect_panic(r: Ran, want: &Option<String>) -> Ran {
 
 /// The tests of a file, with the panic each one expects (`# test-panic:
 /// text` on the line above the `fn`), if any.
-fn test_names(file: &Path) -> Vec<(String, Option<String>)> {
+pub(crate) fn test_names(file: &Path) -> Vec<(String, Option<String>)> {
     let src = fs::read_to_string(file)
         .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
     let mut sm = diag::SourceMap::default();
@@ -608,7 +608,7 @@ fn test_names(file: &Path) -> Vec<(String, Option<String>)> {
 
 /// The file's source with a `fn main()` at its end (so line numbers in
 /// messages stay the same) that runs the test chosen by BINX_TEST.
-fn with_main(src: &str, names: &[(String, Option<String>)]) -> String {
+pub(crate) fn with_main(src: &str, names: &[(String, Option<String>)]) -> String {
     let mut s = src.to_string();
     if !s.ends_with('\n') {
         s.push('\n');

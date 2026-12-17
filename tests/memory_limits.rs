@@ -543,3 +543,60 @@ fn binx_json_sets_each_and_together() {
         err(&built)
     );
 }
+
+/// A copy of an empty `[]`, then a push: the copy must learn that its items
+/// are references (it leaked each pushed struct before), whether the copy
+/// comes from copy-on-write or from sending the list to another process.
+#[test]
+fn copying_an_empty_list_then_pushing_leaks_nothing() {
+    let src = r#"import process
+
+type H {
+  name: String
+  value: String
+}
+
+type R {
+  status: Int
+  headers: List[H]
+}
+
+fn with(res: R, name: String) -> R {
+  var r = res
+  r.headers.push(H(name, "v"))
+  r
+}
+
+fn grow(xs: List[H], done: Channel[Int]) {
+  var ys = xs
+  ys.push(H("a", "b"))
+  done.send(ys.len())
+}
+
+fn main() {
+  let before = process.memory()
+  var n = 0
+  for i in 0..200000 {
+    let r = with(R(200, []), "x")
+    n += r.headers.len()
+    var hs: List[H] = []
+    var copy = hs
+    copy.push(H("y", "z"))
+    n += copy.len()
+  }
+  let done: Channel[Int] = channel()
+  for i in 0..1000 {
+    spawn grow([], done)
+  }
+  for i in 0..1000 {
+    n += done.receive() ?? 0
+  }
+  let grew = process.memory() - before
+  print(n)
+  print(grew < 100000)
+}
+"#;
+    for o in runs("emptycopy", src) {
+        assert_eq!(out(&o), "401000\ntrue\n", "{}", err(&o));
+    }
+}

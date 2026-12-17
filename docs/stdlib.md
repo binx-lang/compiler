@@ -220,11 +220,13 @@ fn route(req: http.Request) -> http.Response {
 |---|---|---|
 | `NotFound(message)` | 404 Not Found | `{"error":"order 42 not found","fields":{}}` |
 | `Invalid(message, fields)` | 422 Unprocessable Content | `{"error":"check the order","fields":{"id":"must be positive"}}` |
-| `Unauthorized(message)` | 401 Unauthorized | the message |
-| `Forbidden(message)` | 403 Forbidden | the message |
-| `Conflict(message)` | 409 Conflict | the message |
-| `Unavailable(message)` | 503 Service Unavailable | the message |
+| `Unauthorized(message)` | 401 Unauthorized | `{"error":"sign in first","fields":{}}` |
+| `Forbidden(message)` | 403 Forbidden | `{"error":"only the owner can do this","fields":{}}` |
+| `Conflict(message)` | 409 Conflict | `{"error":"the seat is taken","fields":{}}` |
+| `Unavailable(message)` | 503 Service Unavailable | `{"error":"the payment service is down","fields":{}}` |
 | `Failed(message)`, `error(message)` | 500 Internal Server Error | `{"error":"Internal Server Error","fields":{}}` |
+
+Every failure gets the same JSON shape, `{"error": ..., "fields": {...}}`, so a client reads one format; `fields` is empty except for `Invalid`.
 
 A `Failed` is a problem on the server's side, and its message can hold internal details (a host name, a query), so the client only sees "Internal Server Error" and the real message goes to the log (standard error, as `error: ...`).
 

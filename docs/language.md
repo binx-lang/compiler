@@ -727,7 +727,8 @@ match find(23) {
 - **An error can't be lost.** In a function that can fail, `save(u)` on its own line passes its failure up. In one that can't (a plain `main`, or `-> Int`), it is an error: "this can fail, and its error is ignored". Handle it with `catch`, or make the function return a result.
 - **A result isn't its value.** In a function that can't fail, `let u: User = find(23)` is an error: use `catch`, `??` or `match` to get the user out. (In one that can, the failure passes up and `u` is the user.)
 - **`?` only works where an error can go.** In `main` (which returns nothing), or in a function that doesn't return a result, `?` is an error, with a hint to use `match` or change the function's type.
-- **`error("message")` only makes sense as a result.** Return it, or make it the last expression of a function (or of an `if` or `match` arm) that returns a result.
+- **`error("message")` only makes sense as a result.** Return it, or make it the last expression of a function (or of an `if` or `match` arm) that returns a result. On a line of its own anywhere else, such as inside an `if` in the middle of a function, it would make an error and drop it, so the compiler refuses it: write `return error("...")`.
+- **A `-> !` function can end with any call.** `db.run("commit")` gives an `Int!`, but as the last line of a `-> !` function it works like every other line: its failure passes up, and its value is dropped.
 
 **Types.** `Error` is a built-in type with the fields `message: String`, `kind: Failure` and `fields: Map[String, String]` (see [kinds of failure](#kinds-of-failure-notfound-invalid-)). `User?!` is a user, none, or an error (`User!?` isn't a type: the `!` comes last). Results are ordinary values: they can be stored, put in lists, sent between processes on a `Channel[Int!]`, and shown by `dump`.
 

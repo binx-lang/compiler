@@ -357,8 +357,12 @@ void *bx_deep_copy(void *o) {
         c->h.rc = 1;
         c->h.desc = h->desc;
         c->len = l->len;
-        c->cap = l->len < 4 ? 4 : l->len;
-        c->items = bx_alloc(bx_item_size(l) * (size_t)c->cap);
+        // An empty `[]` may not know yet whether its items are references:
+        // the first push records it (bx_list_push). So a copy of one gets no
+        // room, and that push goes through bx_list_push; with room, compiled
+        // code stored references in a list that never released them.
+        c->cap = l->len == 0 ? 0 : l->len < 4 ? 4 : l->len;
+        c->items = c->cap ? bx_alloc(bx_item_size(l) * (size_t)c->cap) : NULL;
         if (h->desc->refmask == LIST_REFS)
             for (int64_t i = 0; i < l->len; i++) c->items[i] = bx_deep_copy(l->items[i]);
         else if (l->len)
@@ -416,8 +420,12 @@ void *bx_make_unique(void *o) {
         BxList *c = bx_alloc(sizeof(BxList));
         c->h.desc = h->desc;
         c->len = l->len;
-        c->cap = l->len < 4 ? 4 : l->len;
-        c->items = bx_alloc(bx_item_size(l) * (size_t)c->cap);
+        // An empty `[]` may not know yet whether its items are references:
+        // the first push records it (bx_list_push). So a copy of one gets no
+        // room, and that push goes through bx_list_push; with room, compiled
+        // code stored references in a list that never released them.
+        c->cap = l->len == 0 ? 0 : l->len < 4 ? 4 : l->len;
+        c->items = c->cap ? bx_alloc(bx_item_size(l) * (size_t)c->cap) : NULL;
         if (l->len) memcpy(c->items, l->items, bx_item_size(l) * (size_t)l->len);
         if (h->desc->refmask == LIST_REFS)
             for (int64_t i = 0; i < l->len; i++) bx_retain(c->items[i]);

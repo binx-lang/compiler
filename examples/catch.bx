@@ -41,6 +41,13 @@ fn total_or_zero(id: Int) -> Int! {
   order.total
 }
 
+# A `-> !` function can end with a call that gives a value: as on every
+# other line, its failure passes up and its value is dropped.
+fn reserve(id: Int) -> ! {
+  print("reserving {id}")
+  checkout(id)
+}
+
 fn exchange_rate() -> Int! {
   return Unavailable("the rates API is down")
 }
@@ -73,5 +80,7 @@ fn main() {
   charge(Order(90, "Quebec", 9999)) catch e {
     print("could not charge: {e.message}")
   }
+  reserve(7) catch e { print("not reserved: {e.message}") }
+  reserve(95) catch e { print("not reserved: {e.message}") }
   print("done")
 }

@@ -1033,3 +1033,38 @@ fn check_failures_reports_where_failures_go() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `binx check` on a file without `main`: a module is checked as a library
+/// (its functions aren't "unused": they're what it offers), a test file with
+/// the `main` that `binx test` gives it; errors point into the file itself.
+#[test]
+fn check_a_module_or_a_test_file_without_main() {
+    let d = temp("check-module");
+    fs::write(
+        d.join("pricing.bx"),
+        "fn total(a: Int, b: Int) -> Int {\n  a + b\n}\n\nfn twice(a: Int) -> Int {\n  total(a, a)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("pricing_test.bx"),
+        "import pricing\n\nfn test_total() {\n  assert_eq(pricing.total(1, 2), 3)\n}\n",
+    )
+    .unwrap();
+    for f in ["pricing.bx", "pricing_test.bx"] {
+        let o = binx(&d, &["check", f]);
+        assert!(o.status.success(), "{f}: {}", err(&o));
+        assert!(err(&o).contains(&format!("ok: {f}")), "{}", err(&o));
+    }
+    fs::write(d.join("broken.bx"), "fn bad() -> Int {\n  \"text\"\n}\n").unwrap();
+    let o = binx(&d, &["check", "broken.bx"]);
+    fails_with(&o, 1, "broken.bx:2:3");
+    // A module's own unused import is still reported.
+    fs::write(
+        d.join("extra.bx"),
+        "import math\n\nfn one() -> Int {\n  1\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["check", "extra.bx"]);
+    fails_with(&o, 1, "math");
+    let _ = fs::remove_dir_all(&d);
+}

@@ -335,6 +335,18 @@ fn main() {
   print(n[0])
 }
 
+# case: read one byte with `b.byte(i)`
+fn main() {
+  let b = "abc".to_bytes()
+  print(b[0])
+}
+
+# case: take a piece of text with `s.slice(from, to)`
+fn main() {
+  let s = "abc"
+  print(s[0])
+}
+
 # case: reading a Map gives an optional: take the inner value out first
 fn main() {
   let m = {"a": {"b": 1}}

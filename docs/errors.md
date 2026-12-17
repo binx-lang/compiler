@@ -218,7 +218,7 @@ error: function `f` is defined twice
   = help: rename one of them: BinX has no overloading, so each function name is used once per file
 ```
 
-### this program has no `main` function
+### ok: app.bx
 
 ```binx
 fn helper() {
@@ -226,12 +226,7 @@ fn helper() {
 ```
 
 ```text
-error: this program has no `main` function
- --> app.bx:1:1
-  |
-1 | fn helper() {
-  | ^
-  = help: add `fn main() { ... }`: it is where the program starts
+ok: app.bx
 ```
 
 ### `main` takes no parameters and returns no value
@@ -2042,6 +2037,42 @@ error: cannot index into Int
 3 |   print(n[0])
   |         ^
   = help: lists and Maps can be indexed, like `items[0]` or `ages["Ana"]`
+```
+
+### cannot index into Bytes
+
+```binx
+fn main() {
+  let b = "abc".to_bytes()
+  print(b[0])
+}
+```
+
+```text
+error: cannot index into Bytes
+ --> app.bx:3:9
+  |
+3 |   print(b[0])
+  |         ^
+  = help: read one byte with `b.byte(i)` (a number from 0 to 255), or a range with `b.slice(from, to)`
+```
+
+### cannot index into String
+
+```binx
+fn main() {
+  let s = "abc"
+  print(s[0])
+}
+```
+
+```text
+error: cannot index into String
+ --> app.bx:3:9
+  |
+3 |   print(s[0])
+  |         ^
+  = help: take a piece of text with `s.slice(from, to)` (positions count bytes)
 ```
 
 ### cannot index into Map[String, Int]?
@@ -4861,6 +4892,30 @@ error: the value and its `catch` have different types: Int and String
 6 |   let n = find() catch "none"
   |           ^^^^^^^^^^^^^^^^^^^
   = help: every branch must give a value of the same type: convert one of them (text from a number: "{n}"; a number from text: `s.to_int()`)
+```
+
+### this makes an error and drops it: the function goes on as if nothing failed
+
+```binx
+fn save(x: Int) -> ! {
+  if x == 0 {
+    error("zero")
+  }
+  print("saved {x}")
+}
+
+fn main() {
+  save(0) catch e { print(e.message) }
+}
+```
+
+```text
+error: this makes an error and drops it: the function goes on as if nothing failed
+ --> app.bx:3:5
+  |
+3 |     error("zero")
+  |     ^^^^^^^^^^^^^
+  = help: to fail here, return it: `return error("...")`
 ```
 
 ## Variables, loops and returns

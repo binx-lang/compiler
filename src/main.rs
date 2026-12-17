@@ -1710,7 +1710,15 @@ fn main() {
             } else if fix {
                 check_fix(&file, yes);
             } else {
-                let l = load(&file, &HashMap::new());
+                let (entry, edits) = check_entry(&file);
+                let mut l = load(&entry, &edits);
+                // The wrapper's `import` of the module is not the module's
+                // business: only the module's own unused code counts.
+                if entry != file {
+                    let wrapper = entry.display().to_string();
+                    l.unused
+                        .retain(|u| l.sm.file_line(u.diag.span.start).0 != wrapper);
+                }
                 print_settings(&l, false, l.profile);
                 if !l.unused.is_empty() {
                     report_unused(&l, &file);
@@ -1842,6 +1850,44 @@ fn main() {
         }
         _ => usage(),
     }
+}
+
+/// What `binx check` compiles for `file`. A program: the file itself. A
+/// file without `fn main`: a test file gets the `main` that `binx test`
+/// gives it; a module is imported by a small program kept in memory (next
+/// to it, so its own imports resolve), so a module and the test files of a
+/// package can be checked on their own.
+fn check_entry(file: &Path) -> (PathBuf, HashMap<PathBuf, String>) {
+    let mut edits = HashMap::new();
+    let Ok(src) = fs::read_to_string(file) else {
+        return (file.to_path_buf(), edits);
+    };
+    if src.lines().any(|l| l.starts_with("fn main(")) {
+        return (file.to_path_buf(), edits);
+    }
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name.ends_with("_test.bx") {
+        let names = testrun::test_names(file);
+        if !names.is_empty() {
+            edits.insert(file.to_path_buf(), testrun::with_main(&src, &names));
+        }
+        return (file.to_path_buf(), edits);
+    }
+    let stem = file.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+    let importable = !stem.is_empty()
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !stem.starts_with(|c: char| c.is_ascii_digit());
+    if !importable {
+        return (file.to_path_buf(), edits);
+    }
+    let wrapper = file.with_file_name("__binx_check__.bx");
+    edits.insert(
+        wrapper.clone(),
+        format!("import {stem}\n\nfn main() {{\n}}\n"),
+    );
+    (wrapper, edits)
 }
 
 /// `binx interp file.bx`: runs a single-file program with the interpreter
