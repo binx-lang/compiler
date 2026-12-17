@@ -29,9 +29,9 @@ BinX's plan for the next stretch, in this order. Each phase is pushed when it's 
 
 In order:
 
-65. **Monitors and links**: a process can watch another and learn when it stopped, and why.
-66. **Supervisors**: restart crashed processes, with a limit (5 crashes in 10 seconds by default) after which the supervisor gives up and tells the level above, instead of looping forever.
-67. **Guaranteed cleanup**: when a process stops, every file, socket, lock and database connection it held is released, with a test for each.
+65. **Monitors and links**: a process can watch another and learn when it stopped, and why. ✅ Monitors: `let p = spawn f()`, then `p.wait()` or `p.watch(channel)` ([process](stdlib.md#process-know-when-processes-end-and-restart-them)). Next: links, and stopping a process from outside.
+66. ✅ **Supervisors** (`process.supervise`): restart crashed processes, with a limit (5 crashes in 10 seconds by default) after which the supervisor gives up and tells the level above, instead of looping forever.
+67. **Guaranteed cleanup**: when a process stops, every file, socket, lock and database connection it held is released, with a test for each. Started: memory freed by one worker thread is now reused by the others (before, a program starting short-lived processes grew without limit), and sockets of a crashed process are closed.
 68. **Timeouts on every wait**: channels, sockets and `receive` take a time limit, so a stuck process is noticed, not forgotten.
 69. **Process names**: find a service by name (`"mailer"`), so after a restart everyone reaches the new process.
 70. **Failure kinds**: a built-in `Failure` enum (`NotFound`, `Invalid`, `Unauthorized`, `Forbidden`, `Conflict`, `Unavailable`, `Failed`) that every function can return, and your own enums for your own kinds. The web server turns them into the right status (404, 422, 401, 403, 409, 503, 500) with no code from you; a command-line program prints them and exits with a matching status. Today's `error("...")` becomes `Failed("...")`, so nothing breaks.
@@ -39,6 +39,7 @@ In order:
 72. **`binx check --failures`**: lists, per function, what can fail, what is handled and what can stop the program; `--since v1.2` shows what a release added, and CI can refuse a program where something stops it without anyone handling it. The same information appears when you hover a function in the editor.
 73. **Memory limits per process and bounded channels**: a runaway process is stopped before it takes the server's memory, and a slow reader can't pile up millions of messages (Erlang's best-known weak spot).
 74. **`binx top`**: every live process, its memory and its waiting messages.
+75. **Then the last two from Erlang**: distribution (item 17: processes on different machines talk as if they were local) and hot code reloading (item 18: new code on a running server without dropping connections). With these, BinX has all nine of the Erlang features that make its systems famous for staying up.
 
 ### Also next
 

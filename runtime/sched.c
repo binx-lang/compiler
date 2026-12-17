@@ -773,7 +773,13 @@ int64_t bx_compute_check(BxWorker *w, char *sp) {
 typedef struct BxCRefs {
     void **v;
     int64_t n, cap;
+    // `let p = spawn f()`: the channel closed when this process ends (its
+    // Process handle, which also gets why it crashed), or NULL. Kept here,
+    // not in BxProc, so processes without a handle stay as small as before.
+    void *done;
 } BxCRefs;
+
+static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
 
 int64_t bx_cref_mark(void) {
     BxCRefs *c = bx_current()->crefs;
@@ -922,8 +928,27 @@ static BxProc *new_proc(void *fn) {
 // `spawn f(args)`. `stack` points at the arguments pushed by compiled code
 // (16 bytes apart, last one at the lowest address); `refmask` says which are
 // references. They are deep-copied for the new process, then released.
+static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
+
 void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
+    spawn_proc(new_proc(fn), n, refmask, stack, ret_ref);
+}
+
+static void *proc_handle_new(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
+
+// `let p = spawn f(args)`: the same, and gives the Process handle: a channel
+// that nobody sends on, closed when the process ends (see proc_ended).
+void *bx_spawn_h(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
     BxProc *p = new_proc(fn);
+    void *h = proc_handle_new(fn, n, refmask, stack, ret_ref);
+    p->crefs = calloc(1, sizeof(BxCRefs));
+    if (!p->crefs) bx_fatal("out of memory");
+    p->crefs->done = h;
+    spawn_proc(p, n, refmask, stack, ret_ref); // p may be gone once this returns
+    return h;
+}
+
+static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
     p->ret_ref = (int)ret_ref;
     int64_t *args = (int64_t *)(p->stack_hi - 64);
     for (int64_t i = 0; i < n; i++) {
@@ -941,6 +966,8 @@ void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_
     // instead of waking every core for every request.
     enqueue(p);
 }
+
+static void proc_ended(BxProc *p);
 
 static void *worker_loop(void *arg) {
     BxWorker *w = arg;
@@ -965,6 +992,7 @@ static void *worker_loop(void *arg) {
             enqueue(p);
             break;
         case ACT_CRASH: // bx_crash already released what it held
+            proc_ended(p);
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
             if (p->err) bx_release(p->err);
@@ -978,6 +1006,7 @@ static void *worker_loop(void *arg) {
                 exit(0);
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
+            proc_ended(p);
             cref_free(p);
             if (p->err) bx_release(p->err);
             stack_free(p);
@@ -1036,6 +1065,12 @@ typedef struct {
     _Atomic int closed;
     BxProc **waiters; // a ring: nwait of them from whead
     int64_t whead, nwait, wcap;
+    void *reason; // a Process handle: why its process crashed (a BxStr), or NULL
+    // A Process handle also keeps how to start its process again
+    // (process.restart): the function, and its own copy of the arguments.
+    void *rfn;
+    int64_t rn, rmask, rret;
+    int64_t rargs[8];
 } BxChan;
 
 static const BxDesc CHAN_DESC = {K_CHAN, 0, 0};
@@ -1058,6 +1093,9 @@ void bx_chan_free(void *o) {
         if (c->item_refs) bx_release((void *)c->buf[(c->head + i) % c->cap]);
     bx_free(c->buf);
     free(c->waiters);
+    if (c->reason) bx_release(c->reason);
+    for (int64_t i = 0; i < c->rn; i++)
+        if (c->rmask >> i & 1) bx_release((void *)c->rargs[i]);
     free(c);
 }
 
@@ -1148,6 +1186,56 @@ void bx_chan_close(BxChan *c) {
     free(ws);
 }
 
+// A new Process handle: one reference for the handle, one for the process.
+// It keeps its own copy of the arguments (laid out as for bx_spawn).
+static void *proc_handle_new(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
+    BxChan *c = bx_chan_new();
+    atomic_store(&c->refs, 2);
+    c->rfn = fn;
+    c->rn = n;
+    c->rmask = refmask;
+    c->rret = ret_ref;
+    for (int64_t i = 0; i < n; i++) {
+        int64_t v = stack[(n - 1 - i) * 2];
+        c->rargs[i] = refmask >> i & 1 ? (int64_t)bx_deep_copy((void *)v) : v;
+    }
+    return c;
+}
+
+// process.restart: the same function, with the arguments it first had.
+void *bx_proc_restart(void *p) {
+    BxChan *c = p;
+    int64_t stack[16];
+    for (int64_t i = 0; i < c->rn; i++) {
+        int64_t v = c->rargs[i];
+        if (c->rmask >> i & 1) bx_retain((void *)v); // bx_spawn_h copies, then releases it
+        stack[(c->rn - 1 - i) * 2] = v;
+    }
+    return bx_spawn_h(c->rfn, c->rn, c->rmask, stack, c->rret);
+}
+
+// A process ended: tell whoever holds its Process handle, and why.
+static void proc_ended(BxProc *p) {
+    BxChan *c = proc_done(p);
+    if (!c) return;
+    bx_chan_close(c); // after bx_crash set c->reason: whoever sees it closed reads it
+    if (atomic_fetch_sub(&c->refs, 1) == 1) bx_chan_free(c);
+}
+
+// For std/process.bx: the channel a Process is (closed once it ended)...
+void *bx_proc_chan(void *p) {
+    atomic_fetch_add(&((BxChan *)p)->refs, 1);
+    return p;
+}
+
+// ...and, once it's closed, why the process crashed, or none.
+void *bx_proc_reason(void *p) {
+    BxChan *c = p;
+    if (!atomic_load_explicit(&c->closed, memory_order_acquire) || !c->reason) return NULL;
+    bx_retain(c->reason);
+    return c->reason;
+}
+
 // ---------------------------------------------------------------- crashes
 
 // The compiler's frame table: for each function, its code and the stack
@@ -1216,6 +1304,23 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     }
     if (!p || p->is_main) exit(101);
     fprintf(stderr, "       this process stopped; the rest of the program goes on\n");
+    if (proc_done(p)) {
+        // The message, as `wait()` gives it: "what (at file.bx:line)".
+        char buf[1024];
+        int n;
+        if (where) {
+            const char *nl = memchr(where->data, '\n', (size_t)where->len);
+            int first = nl ? (int)(nl - where->data) : (int)where->len;
+            n = snprintf(buf, sizeof buf, "%.*s (at %.*s)", (int)len, msg, first, where->data);
+        } else if (top) {
+            n = snprintf(buf, sizeof buf, "%.*s (in `%s`)", (int)len, msg, top->name);
+        } else {
+            n = snprintf(buf, sizeof buf, "%.*s", (int)len, msg);
+        }
+        if (n < 0) n = 0;
+        if (n >= (int)sizeof buf) n = sizeof buf - 1;
+        ((BxChan *)proc_done(p))->reason = bx_str_from(buf, n);
+    }
     for (; f && on_stack(p, f); pc = (uintptr_t)f[1], f = (uint64_t *)f[0]) {
         const FrameInfo *fi = frame_info(pc);
         if (!fi) continue;

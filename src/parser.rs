@@ -1244,6 +1244,14 @@ impl Parser {
     fn primary(&mut self) -> R<Expr> {
         let t = self.advance();
         let kind = match t.tok {
+            Tok::Spawn => {
+                let call = self.unary_expr()?;
+                if !matches!(call.kind, ExprKind::Call { .. } | ExprKind::Method { .. }) {
+                    return Err(Diag::new("`spawn` needs a function call", call.span)
+                        .help("e.g. `let worker = spawn work(jobs)`"));
+                }
+                ExprKind::Spawn(Box::new(call))
+            }
             // Past Int's range it can still be a Decimal: the checker decides.
             Tok::Int(v) if v > i64::MAX as u64 => ExprKind::BigInt,
             Tok::Int(v) => ExprKind::Int(v as i64),

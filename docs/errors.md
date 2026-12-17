@@ -4150,6 +4150,23 @@ error: a type can only be optional once
   = help: `Int?` can already be none: write the `?` once
 ```
 
+### `spawn` needs a function call
+
+```binx
+fn main() {
+  let p = spawn 42
+}
+```
+
+```text
+error: `spawn` needs a function call
+ --> app.bx:2:17
+  |
+2 |   let p = spawn 42
+  |                 ^^
+  = help: e.g. `let worker = spawn work(jobs)`
+```
+
 ## results
 
 ### `?` passes the error on to the caller, but `main` doesn't return a result
@@ -5205,4 +5222,62 @@ error: an `if` condition must be Bool, but this is Int?
 3 |   if n {
   |      ^
   = help: to check for a value, use `match x { some(v) -> ...  none -> ... }`, or give a default with `??`
+```
+
+### only your own functions can be spawned
+
+```binx
+fn main() {
+  let p = spawn print("x")
+  print("{p}")
+}
+```
+
+```text
+error: only your own functions can be spawned
+ --> app.bx:2:17
+  |
+2 |   let p = spawn print("x")
+  |                 ^^^^^^^^^^
+  = help: write a function for the process to run, then `spawn that_function(args)`
+```
+
+### Process has no method `wait`
+
+```binx
+fn w() {
+}
+
+fn main() {
+  let p = spawn w()
+  let _ = p.wait()
+}
+```
+
+```text
+error: Process has no method `wait`
+ --> app.bx:6:13
+  |
+6 |   let _ = p.wait()
+  |             ^^^^
+  = help: `import process` for `wait` and `watch`
+```
+
+### argument 1 of `process.wait` must be Process, but this is Int
+
+```binx
+import process
+
+fn main() {
+  let _ = process.wait(3)
+}
+```
+
+```text
+error: argument 1 of `process.wait` must be Process, but this is Int
+ --> app.bx:4:24
+  |
+4 |   let _ = process.wait(3)
+  |                        ^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
 ```

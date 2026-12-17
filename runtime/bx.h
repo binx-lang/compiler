@@ -192,7 +192,8 @@ typedef struct BxProc {
     // src/llvm.rs): the top of the compute stack it runs on. Else NULL.
     char *cstack;
     // Lists created by compute functions that haven't returned yet: a crash
-    // releases them (bx_cref_* in sched.c). NULL until first used.
+    // releases them (bx_cref_* in sched.c). Also holds the Process handle of
+    // `let p = spawn f()`. NULL until first used.
     struct BxCRefs *crefs;
     // Why the last file or system call failed (runtime/fs.c), or NULL.
     void *err; // a BxStr

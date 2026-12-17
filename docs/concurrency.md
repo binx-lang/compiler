@@ -77,6 +77,53 @@ The runtime releases every value the process was holding and closes the sockets 
 
 A panic in `main` ends the whole program with exit status 101.
 
+## Knowing when a process ends, and why
+
+`spawn` used as a value gives a `Process`. The [`process`](stdlib.md#process-know-when-processes-end-and-restart-them) module waits for it, or watches it (a monitor, as in Erlang):
+
+```
+import process
+
+fn main() {
+  let worker = spawn import_orders("orders.csv")
+  match worker.wait() {
+    Finished -> print("imported")
+    Crashed(message) -> print("the import stopped: {message}")
+  }
+}
+```
+
+- `p.wait()` waits until the process has ended and gives `Finished` or `Crashed(message)`, the message with its file and line. Any number of processes can wait for the same one, and waiting for one that ended long ago answers at once.
+- `p.watch(exits)` sends the same answer to a `Channel[process.Exit]` once the process ends, so one channel can hear about many processes.
+- A `Process` is a value like a channel: keep it in a list, pass it to another process, send it on a channel. Copies refer to the same process.
+- `spawn f(args)` on its own line, as before, keeps no handle and costs nothing extra.
+
+## Supervisors: restart what crashes
+
+"Let it crash" works because someone notices and restarts. `process.supervise` does that, as an Erlang supervisor does:
+
+```
+import process
+
+fn main() {
+  let config = load_config()
+  let result = process.supervise([
+    spawn mailer(config),
+    spawn importer(config),
+  ])
+  match result {
+    Finished -> print("all done")
+    Crashed(message) -> panic(message)
+  }
+}
+```
+
+- When a child crashes, it's started again: the same function, with the arguments it was first given (a `Process` keeps its own copy of them; `p.restart()` does this by hand).
+- `supervise` returns `Finished` once every child has finished normally.
+- **It gives up when restarting doesn't help:** after 5 restarts within 10 seconds it stops restarting and returns `Crashed`, with the last crash. Something is wrong that a restart won't fix (the database is gone, the config is broken), and looping forever would hide it. `process.supervise_with(children, max_restarts, seconds)` sets your own limit.
+- **Trees:** run a supervisor in a process of its own, and `panic` when it gives up, to have a supervisor above restart the whole group.
+- **Not yet:** when a supervisor gives up, the children still running keep running (stopping a process from outside, and links, are next on the [roadmap](roadmap.md)).
+
 ## Deadlock detection
 
 If every process is waiting on a channel, and no socket or timer can ever wake one, the program stops instead of hanging:
@@ -93,7 +140,8 @@ panic: deadlock: every process is waiting on a channel, and nothing can wake the
 - **Compute functions on their own stack.** Functions that only compute (numbers, true/false and lists of them) are compiled by LLVM, the optimizer behind C's clang and Rust. LLVM code can't have its stack moved, so a process calling one switches to a large, fixed compute stack: 16 MB of address space, of which only the pages actually used take memory. Those functions check the time slice every 4,096 loop turns and on entry to recursive functions, so they stay preemptible too.
 - **`--no-preempt`.** Turns time slicing off for the whole program: processes switch only when they wait or finish, like Rust's tokio. See [cli.md](cli.md).
 - **I/O with kqueue (macOS) or epoll (Linux).** Each worker waits on its own network events and timers, so there's no single shared I/O queue to fight over.
-- **Memory without atomics.** A process's values are only ever touched by one thread at a time, so reference counting uses plain, cheap instructions. Channels are the only shared objects.
+- **Memory without atomics.** A process's values are only ever touched by one thread at a time, so reference counting uses plain, cheap instructions. Channels and Process handles are the only shared objects.
+- **Freed memory goes back to whoever needs it.** Each worker keeps its own lists of free memory blocks, so allocating takes no lock. When one worker frees much more than it allocates (a process starts short-lived ones that finish elsewhere), it hands the surplus to a shared pool, 256 blocks at a time, where the other workers take it back. 960,000 short processes run in under 48 MB (a test checks it).
 
 ## Performance
 

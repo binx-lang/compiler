@@ -51,8 +51,45 @@ static pthread_once_t arena_once = PTHREAD_ONCE_INIT;
 
 typedef struct {
     void *free[NCLASS];
+    uint32_t nfree[NCLASS]; // how many blocks each free list holds
     char *bump[NCLASS], *end[NCLASS];
 } SmallCache;
+
+// Blocks freed by one thread but allocated by another would pile up in the
+// freeing thread's lists forever (one process starts many, others finish
+// them: the starter keeps carving new memory). So a list longer than
+// 2 * BATCH hands BATCH blocks to a shared pool, where any thread that
+// runs out takes them back. A batch is a free list whose first block keeps
+// the next batch in its second word.
+#define BATCH 256
+static struct {
+    bx_lock_t lock; // all zero bits: unlocked
+    _Atomic(void *) batches;
+} shared_free[NCLASS];
+
+static __attribute__((noinline)) void give_batch(SmallCache *k, unsigned c) {
+    void *head = k->free[c], *last = head;
+    for (int i = 1; i < BATCH; i++) last = *(void **)last;
+    k->free[c] = *(void **)last;
+    k->nfree[c] -= BATCH;
+    *(void **)last = NULL;
+    bx_lock(&shared_free[c].lock);
+    ((void **)head)[1] = atomic_load_explicit(&shared_free[c].batches, memory_order_relaxed);
+    atomic_store_explicit(&shared_free[c].batches, head, memory_order_relaxed);
+    bx_unlock(&shared_free[c].lock);
+}
+
+static int take_batch(SmallCache *k, unsigned c) {
+    if (!atomic_load_explicit(&shared_free[c].batches, memory_order_relaxed)) return 0;
+    bx_lock(&shared_free[c].lock);
+    void *b = atomic_load_explicit(&shared_free[c].batches, memory_order_relaxed);
+    if (b) atomic_store_explicit(&shared_free[c].batches, ((void **)b)[1], memory_order_relaxed);
+    bx_unlock(&shared_free[c].lock);
+    if (!b) return 0;
+    k->free[c] = b;
+    k->nfree[c] = BATCH;
+    return 1;
+}
 
 // Each thread's cache. On macOS a _Thread_local costs a function call per
 // access, so the cache hangs off a pthread key read straight from the
@@ -124,9 +161,10 @@ static __attribute__((noinline)) void *small_refill(size_t size) {
     size_t sz = ((size_t)c + 1) * 16;
     SmallCache *k = cache_get();
     if (!k) k = cache_new();
-    if (k->free[c]) {
+    if (k->free[c] || take_batch(k, c)) {
         void *p = k->free[c];
         k->free[c] = *(void **)p;
+        k->nfree[c]--;
         return p;
     }
     if (k->bump[c] && k->bump[c] < k->end[c]) {
@@ -150,6 +188,7 @@ void *bx_alloc(size_t size) {
         void *p;
         if (__builtin_expect(k && (p = k->free[c]) != NULL, 1)) {
             k->free[c] = *(void **)p;
+            k->nfree[c]--;
             return p;
         }
         return small_refill(size);
@@ -166,6 +205,7 @@ void bx_free(void *p) {
         if (__builtin_expect(!k, 0)) k = cache_new();
         *(void **)p = k->free[c];
         k->free[c] = p;
+        if (__builtin_expect(++k->nfree[c] >= 2 * BATCH, 0)) give_batch(k, c);
         return;
     }
     free(p);

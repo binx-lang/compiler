@@ -1,0 +1,120 @@
+# process: know when a process ends, and why.
+#
+#   import process
+#
+#   let worker = spawn import_orders(file)    # `spawn` used as a value: a Process
+#   match worker.wait() {
+#     Finished -> print("done")
+#     Crashed(message) -> print("it crashed: {message}")
+#   }
+#
+#   # Keep processes running: restart any that crashes (a supervisor).
+#   process.supervise([spawn mailer(config), spawn importer(config)])
+
+import time
+
+extern fn bx_proc_chan(p: Process) -> Channel[String]
+extern fn bx_proc_reason(p: Process) -> String?
+extern fn bx_proc_restart(p: Process) -> Process
+
+# How a process ended.
+enum Exit {
+  # It returned normally.
+  Finished
+  # It stopped on a panic: the message, with the file and line.
+  Crashed(message: String)
+}
+
+# Waits until the process has ended, then says how. Waiting for one that has
+# already ended returns at once, and any number of processes can wait for the
+# same one.
+fn wait(p: Process) -> Exit {
+  let done = bx_proc_chan(p)
+  for _ in done {
+  }
+  match bx_proc_reason(p) {
+    some(message) -> Crashed(message)
+    none -> Finished
+  }
+}
+
+# Sends how the process ended to `exits`, once it has ended: a monitor, as in
+# Erlang. Watch any number of processes with the same channel.
+fn watch(p: Process, exits: Channel[Exit]) {
+  spawn report(p, exits)
+}
+
+fn report(p: Process, exits: Channel[Exit]) {
+  exits.send(wait(p))
+}
+
+# Starts the process again: the same function, with the arguments it was
+# first given (a Process keeps its own copy of them), as a new process.
+fn restart(p: Process) -> Process {
+  bx_proc_restart(p)
+}
+
+# Keeps processes running, as an Erlang supervisor does: when one crashes it
+# is started again, with the arguments it first had. Returns `Finished` once
+# every process has finished normally. If they crash too often (5 restarts
+# within 10 seconds), it stops restarting and returns `Crashed` with the last
+# crash: something is wrong that restarting won't fix. Run it in a process
+# of its own to supervise in the background, or under another supervisor
+# (with `panic` on `Crashed`) to build a tree.
+fn supervise(children: List[Process]) -> Exit {
+  supervise_with(children, 5, 10)
+}
+
+# `supervise` with your own limit: at most `max_restarts` restarts within
+# `seconds` seconds.
+fn supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> Exit {
+  let ended: Channel[Ended] = channel()
+  var kids = children
+  for i in 0..kids.len() {
+    spawn report_ended(kids[i], i, ended)
+  }
+  var running = kids.len()
+  var restarts: List[Int] = []
+  while running > 0 {
+    let next = ended.receive()
+    let e = match next {
+      some(x) -> x
+      none -> panic("process.supervise: the channel closed")
+    }
+    match e.exit {
+      Finished -> running -= 1
+      Crashed(message) -> {
+        let now = time.now_ms()
+        restarts = since(restarts, now - seconds * 1000)
+        if restarts.len() >= max_restarts {
+          return Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}")
+        }
+        restarts.push(now)
+        let again = restart(kids[e.index])
+        kids[e.index] = again
+        spawn report_ended(again, e.index, ended)
+      }
+    }
+  }
+  Finished
+}
+
+type Ended {
+  index: Int
+  exit: Exit
+}
+
+fn report_ended(p: Process, index: Int, out: Channel[Ended]) {
+  out.send(Ended(index, wait(p)))
+}
+
+# The times (ms) at or after `from`.
+fn since(times: List[Int], from: Int) -> List[Int] {
+  var out: List[Int] = []
+  for t in times {
+    if t >= from {
+      out.push(t)
+    }
+  }
+  out
+}

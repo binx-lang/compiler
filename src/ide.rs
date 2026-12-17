@@ -28,6 +28,7 @@ pub fn type_name(c: &Checked, t: &Type) -> String {
         Type::List(x) => format!("List[{}]", type_name(c, x)),
         Type::Map(k, v) => format!("Map[{}, {}]", type_name(c, k), type_name(c, v)),
         Type::Chan(x) => format!("Channel[{}]", type_name(c, x)),
+        Type::Proc => "Process".into(),
         Type::Opt(x) if **x == Type::Never => "none".into(),
         Type::Opt(x) => format!("{}?", type_name(c, x)),
         Type::Func(ps, r) => {

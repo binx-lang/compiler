@@ -1856,7 +1856,7 @@ impl<'a> Gen<'a> {
             StmtKind::While { cond, body } => {
                 self.leaf_loop(body, &mut |g| g.while_loop(cond, body))
             }
-            StmtKind::Spawn(call) => self.spawn(call),
+            StmtKind::Spawn(call) => self.spawn(call, false),
             StmtKind::For {
                 var,
                 var_span,
@@ -2860,6 +2860,7 @@ impl<'a> Gen<'a> {
                 self.pop("x0");
                 self.sp_add(32);
             }
+            ExprKind::Spawn(call) => self.spawn(call, true),
             ExprKind::Try(x) => {
                 // The value of an `ok`, or the `err` returned as it is
                 // (every result type shares the `err` case).
@@ -3687,8 +3688,9 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// `spawn f(args)`: the runtime deep-copies the arguments for the new process.
-    fn spawn(&mut self, call: &Expr) {
+    /// `spawn f(args)`: the runtime deep-copies the arguments for the new
+    /// process. `handle`: used as a value, leaving its Process in x0.
+    fn spawn(&mut self, call: &Expr, handle: bool) {
         let Some(Callee::Func { sym, ufcs, .. }) = self.chk.callees[call.id].clone() else {
             unreachable!()
         };
@@ -3718,7 +3720,7 @@ impl<'a> Gen<'a> {
         self.load_imm("x2", mask);
         self.emit("mov x3, sp");
         self.emit(format!("mov x4, #{ret_ref}"));
-        self.call("bx_spawn");
+        self.call(if handle { "bx_spawn_h" } else { "bx_spawn" });
         self.sp_add(16 * args.len());
     }
 
@@ -4301,7 +4303,7 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         }),
         ExprKind::List(items) => items.iter().all(ok),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| ok(k) && ok(v)),
-        ExprKind::Unary(_, x) | ExprKind::Try(x) => ok(x),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => ok(x),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
             ok(l) && ok(r)
         }
@@ -4391,7 +4393,7 @@ fn read_lists(chk: &Checked, e: &Expr, out: &mut Vec<String>) {
             read_lists(chk, k, out);
             read_lists(chk, v, out);
         }),
-        ExprKind::Unary(_, x) | ExprKind::Try(x) => read_lists(chk, x, out),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => read_lists(chk, x, out),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
             read_lists(chk, l, out);
             read_lists(chk, r, out);
@@ -4556,7 +4558,7 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&
             f(k);
             f(v);
         }),
-        ExprKind::Unary(_, x) | ExprKind::Try(x) => f(x),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => f(x),
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
             f(l);
             f(r);
@@ -4790,6 +4792,7 @@ fn pushes(chk: &Checked, b: &Block, name: &str) -> bool {
 fn dump_opaque_name(t: &Type) -> &'static str {
     match t {
         Type::Chan(_) => "<channel>",
+        Type::Proc => "<process>",
         Type::Func(..) => "<function>",
         _ => "<value>",
     }

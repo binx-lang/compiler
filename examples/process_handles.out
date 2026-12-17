@@ -1,0 +1,6 @@
+good: finished
+bad: crashed (out of bounds)
+bad again: crashed (out of bounds)
+quiet: finished
+watched: 3 finished, 3 crashed
+list: 3 of 3 finished

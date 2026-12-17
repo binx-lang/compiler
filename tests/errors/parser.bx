@@ -173,3 +173,8 @@ fn main() {
   let x: Int?? = none
   print(x ?? 0)
 }
+
+# case: `spawn` needs a function call
+fn main() {
+  let p = spawn 42
+}

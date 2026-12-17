@@ -246,6 +246,9 @@ pub enum ExprKind {
     /// `call()?`: the value of a `T!`, or return its error from the
     /// function at once.
     Try(Box<Expr>),
+    /// `spawn f(args)` used as a value: starts the process and gives its
+    /// `Process` handle (see std/process.bx).
+    Spawn(Box<Expr>),
 }
 
 #[derive(Clone)]
@@ -453,7 +456,7 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
                     expr(v, f);
                 }
             }
-            ExprKind::Unary(_, x) | ExprKind::Try(x) => expr(x, f),
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => expr(x, f),
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
                 expr(l, f);
                 expr(r, f);
@@ -538,7 +541,7 @@ pub fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
                     expr(v, f);
                 }
             }
-            ExprKind::Unary(_, x) | ExprKind::Try(x) => expr(x, f),
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => expr(x, f),
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
                 expr(l, f);
                 expr(r, f);
@@ -597,7 +600,7 @@ pub fn may_break(body: &Block) -> bool {
                 .any(|p| matches!(p, InterpPart::Expr(x) if expr(x))),
             ExprKind::List(items) => items.iter().any(expr),
             ExprKind::Map(entries) => entries.iter().any(|(k, v)| expr(k) || expr(v)),
-            ExprKind::Unary(_, x) | ExprKind::Try(x) => expr(x),
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => expr(x),
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
                 expr(l) || expr(r)
             }

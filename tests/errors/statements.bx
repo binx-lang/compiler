@@ -260,3 +260,25 @@ fn main() {
     print(1)
   }
 }
+
+# case: only your own functions can be spawned
+fn main() {
+  let p = spawn print("x")
+  print("{p}")
+}
+
+# case: Process has no method `wait`
+fn w() {
+}
+
+fn main() {
+  let p = spawn w()
+  let _ = p.wait()
+}
+
+# case: argument 1 of `process.wait` must be Process, but this is Int
+import process
+
+fn main() {
+  let _ = process.wait(3)
+}

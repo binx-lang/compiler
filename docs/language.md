@@ -903,6 +903,7 @@ fn main() {
 ```
 
 - `spawn f(args)` starts `f` as a new lightweight process and continues at once. Only your own functions can be spawned.
+- Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished or crashed, and `process.supervise([...])` restarts processes that crash. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
 - The arguments are copied into the new process, so processes never share data.
 - `ch.send(x)` never waits: channels have no fixed capacity.
 - `ch.receive()` waits for a message and gives `T?`, which is `none` once the channel is closed and empty.

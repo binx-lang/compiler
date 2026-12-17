@@ -41,6 +41,9 @@ pub enum Type {
     /// A channel between processes. Unlike every other value it is shared:
     /// copies of a channel refer to the same channel.
     Chan(Box<Type>),
+    /// A running (or finished) process, from `spawn` used as a value. Shared
+    /// like a channel: at run time it is the channel closed when it ends.
+    Proc,
     Opt(Box<Type>),
     /// A function value: a plain code pointer (BinX has no closures).
     Func(Vec<Type>, Box<Type>),
@@ -61,6 +64,7 @@ pub fn is_ref(t: &Type) -> bool {
             | Type::List(_)
             | Type::Map(..)
             | Type::Chan(_)
+            | Type::Proc
             | Type::Opt(_)
     )
 }
@@ -1272,6 +1276,7 @@ impl Checker {
             Type::List(x) => format!("List[{}]", self.tn(x)),
             Type::Map(k, v) => format!("Map[{}, {}]", self.tn(k), self.tn(v)),
             Type::Chan(x) => format!("Channel[{}]", self.tn(x)),
+            Type::Proc => "Process".into(),
             Type::Opt(x) if **x == Type::Never => "none".into(),
             Type::Opt(x) => format!("{}?", self.tn(x)),
             Type::Func(ps, r) => {
@@ -1474,6 +1479,7 @@ impl Checker {
                 "Bool" => Ok(Type::Bool),
                 "String" => Ok(Type::Str),
                 "Bytes" => Ok(Type::Bytes),
+                "Process" => Ok(Type::Proc),
                 "List" => {
                     Err(Diag::new("`List` needs an item type", *span).help("e.g. `List[Int]`"))
                 }
@@ -2570,6 +2576,19 @@ impl Checker {
                     }
                 }
             }
+            ExprKind::Spawn(call) => {
+                self.expr(call, true)?;
+                match &self.callees[call.id] {
+                    Some(Callee::Func { ext: false, .. }) => Type::Proc,
+                    _ => return Err(Diag::new(
+                        "only your own functions can be spawned",
+                        call.span,
+                    )
+                    .help(
+                        "write a function for the process to run, then `spawn that_function(args)`",
+                    )),
+                }
+            }
             ExprKind::Try(x) => {
                 let xt = self.expr(x, true)?;
                 let Some(inner) = self.result_of(&xt).cloned() else {
@@ -2988,6 +3007,10 @@ impl Checker {
                             Type::Enum(eid) => {
                                 candidates.push(qualify(&self.enums[*eid].module, name))
                             }
+                            // `worker.wait()`: std/process.bx, once imported.
+                            Type::Proc if self.imports_module("process") => {
+                                candidates.push(qualify("process", name))
+                            }
                             _ => {}
                         }
                         candidates.push(qualify(&self.module, name));
@@ -3024,6 +3047,7 @@ impl Checker {
                                 Type::Chan(_) => {
                                     "Channel methods: send, receive, close".to_string()
                                 }
+                                Type::Proc => "`import process` for `wait` and `watch`".to_string(),
                                 _ => format!(
                                     "define `fn {name}(value: {}, ...)` to call it like this",
                                     self.tn(&rt)

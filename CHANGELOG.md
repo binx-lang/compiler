@@ -4,6 +4,12 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Reliability
+
+- **Monitors: know when a process ends, and why.** `spawn` used as a value gives a `Process`; with the new `process` module, `p.wait()` gives `Finished` or `Crashed(message)` (with file and line), and `p.watch(channel)` reports it on a channel, as Erlang's monitors do. See [concurrency](docs/concurrency.md#knowing-when-a-process-ends-and-why).
+- **Supervisors:** `process.supervise([spawn a(x), spawn b(y)])` restarts any child that crashes, with the arguments it first had, and gives up after 5 restarts within 10 seconds instead of looping forever. `p.restart()` restarts one by hand. See [supervisors](docs/concurrency.md#supervisors-restart-what-crashes).
+- **Fixed: memory grew without limit when short-lived processes ended on other threads.** Memory freed by one worker thread was never reused by the thread that allocates, so a program where one process starts many (a server, a job queue) kept growing: 200 MB after 800,000 processes. Surplus freed memory now goes to a shared pool the other threads take from: 6 MB. Speed and the million-process benchmark are unchanged.
+
 ### Platforms
 
 - **Intel and AMD processors (x86-64) on Linux:** most cloud servers and PCs. The code generator's ARM64 assembly is translated into x86-64 instruction by instruction, so both processors share one code generator; compute functions are compiled by LLVM for x86-64 directly. Processes, preemption, growable stacks, crash cleanup and graceful shutdown work as on ARM, and the whole test suite passes on x86-64 Linux (`ci/linux/test.sh --amd64`).

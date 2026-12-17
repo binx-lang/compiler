@@ -449,6 +449,28 @@ A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is do
 
 With `binx run`, everything after the file name goes to the program: `binx run report.bx input.csv --verbose`.
 
+## `process`: know when processes end, and restart them
+
+```
+import process
+
+let worker = spawn import_orders(file)      # `spawn` used as a value: a Process
+match worker.wait() {
+  Finished -> print("done")
+  Crashed(message) -> print("it crashed: {message}")
+}
+```
+
+| Function | What it does |
+|---|---|
+| `p.wait() -> Exit` | Waits until the process has ended: `Finished`, or `Crashed(message)` with the panic's message, file and line. Answers at once if it already ended. |
+| `p.watch(exits: Channel[Exit])` | Sends how the process ended to `exits`, once it ends (a monitor). |
+| `p.restart() -> Process` | Starts the same function again, with the arguments the process was first given. |
+| `process.supervise(children: List[Process]) -> Exit` | Restarts any child that crashes. `Finished` once all have finished normally; `Crashed` if they crash more than 5 times within 10 seconds. |
+| `process.supervise_with(children, max_restarts: Int, seconds: Int) -> Exit` | The same, with your own limit. |
+
+`enum Exit { Finished, Crashed(message: String) }`. More in the [concurrency guide](concurrency.md#supervisors-restart-what-crashes).
+
 ## `time`
 
 | Function | Meaning |

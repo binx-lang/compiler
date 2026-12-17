@@ -178,7 +178,8 @@ enum Op {
     Send,
     Recv,
     Close,
-    Spawn(u32, u32),
+    /// A function, its number of arguments, and whether the Process is kept.
+    Spawn(u32, u32, bool),
     SpawnInd(u32),
     JsonEnc(Rc<Type>),
     JsonDec(Rc<Type>),
@@ -191,6 +192,8 @@ enum Native {
     Http(String),
     /// An `extern fn` of std/math.bx.
     Math(String),
+    /// An `extern fn` of std/process.bx.
+    Proc(String),
     /// An `extern fn` of this module: not available here.
     Unavailable(String),
 }
@@ -445,28 +448,7 @@ impl<'a> Comp<'a> {
                 let j = self.emit(Op::Jmp(0));
                 self.loops.last_mut().unwrap().continues.push(j);
             }
-            StmtKind::Spawn(call) => match (&call.kind, self.chk.callees[call.id].as_ref()) {
-                (ExprKind::Call { args, .. }, Some(Callee::Func { sym, .. })) => {
-                    let f = self.func(sym);
-                    self.args(args);
-                    self.emit(Op::Spawn(f, args.len() as u32));
-                }
-                (ExprKind::Method { recv, args, .. }, Some(Callee::Func { sym, ufcs, .. })) => {
-                    let f = self.func(sym);
-                    if *ufcs {
-                        self.expr(recv);
-                    }
-                    self.args(args);
-                    self.emit(Op::Spawn(f, (args.len() + *ufcs as usize) as u32));
-                }
-                (ExprKind::Call { name, args, .. }, Some(Callee::Indirect)) => {
-                    self.args(args);
-                    let s = self.slot(name);
-                    self.emit(Op::Load(s));
-                    self.emit(Op::SpawnInd(args.len() as u32));
-                }
-                _ => panic!("interp: spawn of something other than a function call"),
-            },
+            StmtKind::Spawn(call) => self.spawn_call(call, false),
             StmtKind::Return(e) => {
                 match e {
                     Some(e) => self.expr(e),
@@ -509,6 +491,32 @@ impl<'a> Comp<'a> {
             }
         }
         steps.into()
+    }
+
+    /// `spawn f(args)`; `handle`: used as a value, giving its Process.
+    fn spawn_call(&mut self, call: &Expr, handle: bool) {
+        match (&call.kind, self.chk.callees[call.id].as_ref()) {
+            (ExprKind::Call { args, .. }, Some(Callee::Func { sym, .. })) => {
+                let f = self.func(sym);
+                self.args(args);
+                self.emit(Op::Spawn(f, args.len() as u32, handle));
+            }
+            (ExprKind::Method { recv, args, .. }, Some(Callee::Func { sym, ufcs, .. })) => {
+                let f = self.func(sym);
+                if *ufcs {
+                    self.expr(recv);
+                }
+                self.args(args);
+                self.emit(Op::Spawn(f, (args.len() + *ufcs as usize) as u32, handle));
+            }
+            (ExprKind::Call { name, args, .. }, Some(Callee::Indirect)) => {
+                self.args(args);
+                let s = self.slot(name);
+                self.emit(Op::Load(s));
+                self.emit(Op::SpawnInd(args.len() as u32));
+            }
+            _ => panic!("interp: spawn of something other than a function call"),
+        }
     }
 
     fn args(&mut self, args: &[Arg]) {
@@ -655,6 +663,7 @@ impl<'a> Comp<'a> {
                 self.expr(r);
                 self.patch(j);
             }
+            ExprKind::Spawn(call) => self.spawn_call(call, true),
             ExprKind::Try(x) => {
                 // The `ok` value, or return the `err` as it is.
                 self.expr(x);
@@ -998,6 +1007,8 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             Some(Native::Http(f.name.clone()))
         } else if f.is_extern && f.module == "math" {
             Some(Native::Math(f.name.clone()))
+        } else if f.is_extern && f.module == "process" {
+            Some(Native::Proc(f.name.clone()))
         } else if f.is_extern {
             Some(Native::Unavailable(f.module.clone()))
         } else if f.module == "time" && f.name == "sleep" {
@@ -1081,12 +1092,18 @@ struct Proc {
     stack: Vec<V>,
     frames: Vec<Frame>,
     main: bool,
+    /// `let p = spawn f()`: its Process handle, closed when it ends.
+    done: Option<usize>,
 }
 
 struct Chan {
     q: VecDeque<V>,
     closed: bool,
     waiters: VecDeque<usize>,
+    /// A Process handle: why its process crashed.
+    reason: Option<Rc<str>>,
+    /// A Process handle: its function and first arguments (process.restart).
+    restart: Option<(u32, Vec<V>)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1142,6 +1159,7 @@ impl Vm {
             stack: Vec::new(),
             frames: Vec::new(),
             main: true,
+            done: None,
         };
         let mut vm = Vm {
             p,
@@ -1169,7 +1187,39 @@ impl Vm {
         p.frames.push(Frame { f, pc: 0, base });
     }
 
-    fn spawn(&mut self, f: u32, args: Vec<V>) {
+    fn new_chan(&mut self) -> usize {
+        self.chans.push(Chan {
+            q: VecDeque::new(),
+            closed: false,
+            waiters: VecDeque::new(),
+            reason: None,
+            restart: None,
+        });
+        self.chans.len() - 1
+    }
+
+    fn close_chan(&mut self, c: usize) {
+        let ch = &mut self.chans[c];
+        ch.closed = true;
+        for w in std::mem::take(&mut ch.waiters) {
+            if self.procs[w].is_some() {
+                self.ready.push_back(w);
+            }
+        }
+    }
+
+    /// Process `pid` ended (`crash`: why it crashed): close its handle.
+    fn ended(&mut self, pid: usize, crash: Option<&str>) {
+        let done = self.procs[pid].as_ref().and_then(|p| p.done);
+        self.procs[pid] = None;
+        if let Some(c) = done {
+            self.chans[c].reason = crash.map(Rc::from);
+            self.close_chan(c);
+        }
+    }
+
+    /// Starts `f(args)` in a new process; `handle`: gives its Process.
+    fn spawn(&mut self, f: u32, args: Vec<V>, handle: bool) -> Option<usize> {
         let pid = match self.procs.iter().position(|p| p.is_none()) {
             Some(i) => i,
             None => {
@@ -1177,15 +1227,21 @@ impl Vm {
                 self.procs.len() - 1
             }
         };
+        let done = handle.then(|| self.new_chan());
+        if let Some(c) = done {
+            self.chans[c].restart = Some((f, args.clone()));
+        }
         self.procs[pid] = Some(Proc {
             stack: Vec::new(),
             frames: Vec::new(),
             main: false,
+            done,
         });
         self.call(pid, f, args).ok();
         if self.procs[pid].is_some() {
             self.ready.push_back(pid);
         }
+        done
     }
 
     /// Calls `f` in process `pid` (native functions run right away).
@@ -1224,6 +1280,25 @@ impl Vm {
                 }
                 None => Err(format!("the http helper `{name}` isn't available in the browser")),
             },
+            Some(Native::Proc(name)) => {
+                let Some(V::Chan(c)) = args.first() else {
+                    unreachable!("checked: a Process")
+                };
+                let v = match name.as_str() {
+                    "bx_proc_chan" => V::Chan(*c),
+                    "bx_proc_restart" => {
+                        let (f, a) = self.chans[*c].restart.clone().unwrap();
+                        V::Chan(self.spawn(f, a, true).unwrap())
+                    }
+                    "bx_proc_reason" => match &self.chans[*c].reason {
+                        Some(r) if self.chans[*c].closed => V::Str(r.clone()),
+                        _ => V::None,
+                    },
+                    _ => return Err(format!("`{name}` isn't available in the browser")),
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(v);
+                Ok(Stop::Go)
+            }
             Some(Native::Math(name)) => {
                 let a = |i: usize| match args.get(i) {
                     Some(V::Float(x)) => *x,
@@ -1293,7 +1368,7 @@ impl Vm {
                 Stop::Park => {}
                 Stop::Exit => {
                     let main = self.procs[pid].as_ref().unwrap().main;
-                    self.procs[pid] = None;
+                    self.ended(pid, None);
                     if main {
                         self.done = Some(0);
                         return Status::Done(0);
@@ -1306,7 +1381,7 @@ impl Vm {
                 Stop::Panic(msg) => {
                     let main = self.procs[pid].as_ref().is_some_and(|p| p.main);
                     self.err.push_str(&format!("panic: {}\n", msg.trim_end()));
-                    self.procs[pid] = None;
+                    self.ended(pid, Some(msg.lines().next().unwrap_or("")));
                     if main {
                         self.done = Some(101);
                         return Status::Done(101);
@@ -1801,12 +1876,7 @@ impl Vm {
                 self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
             }
             Op::ChanNew => {
-                self.chans.push(Chan {
-                    q: VecDeque::new(),
-                    closed: false,
-                    waiters: VecDeque::new(),
-                });
-                let id = self.chans.len() - 1;
+                let id = self.new_chan();
                 self.procs[pid].as_mut().unwrap().stack.push(V::Chan(id));
             }
             Op::Send => {
@@ -1850,24 +1920,21 @@ impl Vm {
                     unreachable!()
                 };
                 st.push(V::Unit);
-                let ch = &mut self.chans[c];
-                ch.closed = true;
-                for w in std::mem::take(&mut ch.waiters) {
-                    if self.procs[w].is_some() {
-                        self.ready.push_back(w);
-                    }
-                }
+                self.close_chan(c);
             }
-            Op::Spawn(g, argc) => {
+            Op::Spawn(g, argc, handle) => {
                 let args = st.split_off(st.len() - argc as usize);
-                self.spawn(g, args);
+                let h = self.spawn(g, args, handle);
+                if let Some(h) = h {
+                    self.procs[pid].as_mut().unwrap().stack.push(V::Chan(h));
+                }
             }
             Op::SpawnInd(argc) => {
                 let V::Func(g) = st.pop().unwrap() else {
                     unreachable!()
                 };
                 let args = st.split_off(st.len() - argc as usize);
-                self.spawn(g, args);
+                self.spawn(g, args, false);
             }
             Op::JsonEnc(t) => {
                 let v = st.pop().unwrap();
@@ -2331,6 +2398,7 @@ struct Tables<'a> {
 fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mut String) {
     match (t, v) {
         (Type::Chan(_), _) => out.push_str("<channel>"),
+        (Type::Proc, _) => out.push_str("<process>"),
         (Type::Func(..), _) => out.push_str("<function>"),
         (_, V::None) | (Type::Never, _) => out.push_str("none"),
         (Type::Opt(inner), v) => dump_fmt(v, inner, tb, indent, compact, out),
