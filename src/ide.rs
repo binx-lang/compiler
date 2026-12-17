@@ -363,6 +363,44 @@ fn doc_above(l: &Loaded, span: Span) -> String {
     lines.join("\n")
 }
 
+/// `doc`, then what function `f` can fail with (from `binx check
+/// --failures`): "Can fail with NotFound (line 12), Invalid (from load)."
+fn with_failures(l: &Loaded, f: &crate::ast::Func, doc: String) -> String {
+    let Some(r) = l
+        .failures
+        .iter()
+        .find(|r| r.module == f.module && r.name == f.name)
+    else {
+        return doc;
+    };
+    if r.kinds.is_empty() {
+        return doc;
+    }
+    let kinds: Vec<String> = r
+        .kinds
+        .iter()
+        .map(|(k, o)| match &o.via {
+            Some(g) => format!(
+                "`{}` (from `{g}`, line {})",
+                crate::failures::kind_name(*k),
+                o.line
+            ),
+            None => format!("`{}` (line {})", crate::failures::kind_name(*k), o.line),
+        })
+        .collect();
+    let what = if r.is_main {
+        "Stops the program with"
+    } else {
+        "Can fail with"
+    };
+    let note = format!("{what} {}.", kinds.join(", "));
+    if doc.is_empty() {
+        note
+    } else {
+        format!("{doc}\n\n{note}")
+    }
+}
+
 fn with_doc(code: String, doc: String) -> String {
     if doc.is_empty() {
         format!("```binx\n{code}\n```")
@@ -403,7 +441,10 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
         if contains(f.name_span, at) {
             return Some((
                 f.name_span,
-                with_doc(signature(l, f), doc_above(l, f.name_span)),
+                with_doc(
+                    signature(l, f),
+                    with_failures(l, f, doc_above(l, f.name_span)),
+                ),
             ));
         }
         for p in &f.params {
@@ -448,7 +489,10 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
                     let f = callee_func(l, c)?;
                     Some((
                         *name_span,
-                        with_doc(signature(l, f), doc_above(l, f.name_span)),
+                        with_doc(
+                            signature(l, f),
+                            with_failures(l, f, doc_above(l, f.name_span)),
+                        ),
                     ))
                 }
                 Some(Callee::Ctor(sid)) => {

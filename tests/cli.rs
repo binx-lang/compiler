@@ -939,3 +939,97 @@ fn a_failing_main_exits_with_the_code_for_its_kind() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), "fine\n");
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `binx check --failures`: what each function can fail with and from
+/// where, what is handled, what reaches `fn main() -> !`; `--strict` fails
+/// when something can stop the program; `--since` shows what a change added.
+#[test]
+fn check_failures_reports_where_failures_go() {
+    let d = temp("failures");
+    let v1 = "type Order {\n  id: Int\n}\n\nfn find(id: Int) -> Order! {\n  if id < 0 {\n    return Invalid(\"ids are positive\")\n  }\n  if id > 99 {\n    return NotFound(\"order {id}\")\n  }\n  Order(id)\n}\n\nfn total(id: Int) -> Int! {\n  let o = find(id) catch NotFound {\n    return 0\n  }\n  o.id\n}\n\nfn main() {\n  print(total(5) ?? 0)\n}\n";
+    fs::write(d.join("main.bx"), v1).unwrap();
+    let o = binx(&d, &["check", "--failures", "main.bx"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    for want in [
+        "find    can fail           Invalid  (line 7)",
+        "        can fail           NotFound  (line 10)",
+        "total   can fail           Invalid  (from find, line 16)",
+        "        handled            NotFound  (catch from find, line 16)",
+        "main    handled            Invalid  (?? from total, line 23)",
+        "2 function(s) can fail; 2 place(s) handle a failure; nothing can stop the program.",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in:\n{out}");
+    }
+    let o = binx(&d, &["check", "--failures", "--strict", "main.bx"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+
+    // A failing main: what reaches it stops the program, and --strict says no.
+    let v2 = v1.replace(
+        "fn main() {\n  print(total(5) ?? 0)\n}",
+        "fn main() -> ! {\n  print(total(5))\n}",
+    );
+    fs::write(d.join("main.bx"), &v2).unwrap();
+    let o = binx(&d, &["check", "--failures", "main.bx"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        out.contains("main    stops the program  Invalid  (from total, line 23)"),
+        "{out}"
+    );
+    assert!(out.contains("Invalid can stop the program"), "{out}");
+    fails_with(
+        &binx(&d, &["check", "--failures", "--strict", "main.bx"]),
+        1,
+        "failures can stop the program",
+    );
+    fails_with(
+        &binx(&d, &["check", "--strict", "main.bx"]),
+        1,
+        "go with `--failures`",
+    );
+
+    // --since: what changed since a git revision.
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(&d)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+    };
+    if git(&["--version"]).is_ok_and(|o| o.status.success()) {
+        fs::write(d.join("main.bx"), v1).unwrap();
+        git(&["init", "-q"]).unwrap();
+        git(&["add", "main.bx"]).unwrap();
+        git(&["commit", "-q", "-m", "v1"]).unwrap();
+        git(&["tag", "v1"]).unwrap();
+        let v3 = v1.replace(
+            "  Order(id)\n}",
+            "  if id == 13 {\n    return Unavailable(\"database restarting\")\n  }\n  Order(id)\n}",
+        );
+        fs::write(d.join("main.bx"), v3).unwrap();
+        let o = binx(&d, &["check", "--failures", "--since", "v1", "main.bx"]);
+        assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(out.contains("Since v1:"), "{out}");
+        assert!(
+            out.contains("find  can now fail with Unavailable (line 13)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("total  can now fail with Unavailable (from find, line 19)"),
+            "{out}"
+        );
+        fails_with(
+            &binx(
+                &d,
+                &["check", "--failures", "--since", "no-such-tag", "main.bx"],
+            ),
+            1,
+            "--since no-such-tag",
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}

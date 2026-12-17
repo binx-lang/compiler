@@ -177,6 +177,45 @@ error: this code never runs
   = help: it comes after the `return` above it: remove it, or move it before (`binx check --fix` removes it)
 ```
 
+### `--failures`: where every failure goes
+
+```sh
+binx check --failures app.bx                 # the report
+binx check --failures --strict app.bx        # for CI: exit 1 if a failure can stop the program
+binx check --failures --since v1.2 app.bx    # and what changed since a git tag or commit
+```
+
+For each function of your program (not the standard library or packages): the kinds of failure it can give its caller and where each comes from, and every place a failure is handled.
+
+```
+orders.bx
+  find_order     can fail           Invalid  (line 11)
+                 can fail           NotFound  (line 17)
+  checkout       can fail           NotFound, Invalid  (from find_order, line 31)
+                 can fail           Conflict  (from charge, line 32)
+  total_or_zero  can fail           Invalid  (from find_order, line 38)
+                 handled            NotFound  (catch from find_order, line 38)
+  route          handled            NotFound, Invalid, Conflict  (given to answer from checkout, line 44)
+  main           stops the program  Unavailable  (from load_config, line 50)
+
+3 function(s) can fail; 2 place(s) handle a failure; Unavailable can stop the program (they reach `fn main() -> !`).
+```
+
+- **can fail:** the function passes this kind up to its caller.
+- **handled:** a `catch`, `??` or `match` deals with it here, or it is given to a function that takes a result (like `http.answer`, which turns it into an HTTP status).
+- **stops the program:** it reaches `fn main() -> !`, which prints it and exits.
+- **some other failure:** the kind can't be known where it's written (a result kept in a variable, or a function passed as a value).
+
+`--strict` exits with status 1 when something can stop the program, so CI can refuse a server whose `main` can be ended by one bad request. `--since <rev>` adds what changed since that git revision, for code review:
+
+```
+Since v1.2:
+  find_order  can now fail with Unavailable (line 13)
+  checkout  can now fail with Unavailable (from find_order, line 31)
+```
+
+The same information shows when you hover a function in your editor: "Can fail with `NotFound` (line 17), `Invalid` (from `load`, line 4)."
+
 ### `--fix`: remove unused and unreachable code automatically
 
 ```sh

@@ -617,6 +617,7 @@ An optional says *that* something is missing; an error result also says *why*. `
 - `catch` handles a failure where you choose: `find(id) catch NotFound { ... }`.
 - In a function that can't fail (like a plain `main`), the compiler makes you handle each one.
 - Most failures need no code at all: they reach a web server's `http.answer` (which picks the HTTP status) or `fn main() -> !` (which prints the message and exits).
+- `binx check --failures` lists, per function, what can fail, where it comes from and where it is handled (see [the CLI](cli.md#--failures-where-every-failure-goes)).
 
 ```
 fn find(id: Int) -> User! {

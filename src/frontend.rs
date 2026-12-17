@@ -7,7 +7,7 @@ use crate::ast::Program;
 use crate::check::{self, Checked, Unused};
 use crate::diag::{Diag, SourceMap};
 use crate::stdlib::STD;
-use crate::{edition, lexer, parser};
+use crate::{edition, failures, lexer, parser};
 
 pub struct Loaded {
     pub sm: SourceMap,
@@ -15,6 +15,9 @@ pub struct Loaded {
     pub checked: Checked,
     /// Unused variables and imports in the root file, in source order.
     pub unused: Vec<Unused>,
+    /// What each function can fail with (as `binx check --failures`).
+    #[allow(dead_code)]
+    pub failures: Vec<failures::FnReport>,
 }
 
 /// Loads `src` (shown as `name`) and the standard modules it imports, and
@@ -102,6 +105,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         return Err((sm, d));
     }
     // As in the compiler: `catch` and failures passed up by themselves.
+    let failure_report = failures::analyze(&prog, &checked, &sm);
     if check::lower_failures(&mut prog, &checked, &mut next_id) {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
@@ -135,5 +139,6 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         prog,
         checked,
         unused,
+        failures: failure_report,
     })
 }

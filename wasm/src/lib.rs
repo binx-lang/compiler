@@ -19,6 +19,8 @@ mod decimal;
 mod diag;
 #[path = "../../src/edition.rs"]
 mod edition;
+#[path = "../../src/failures.rs"]
+mod failures;
 #[path = "../../src/fmt.rs"]
 mod fmt;
 #[path = "../../src/frontend.rs"]

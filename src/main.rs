@@ -12,6 +12,7 @@ mod codegen;
 mod decimal;
 mod diag;
 mod edition;
+mod failures;
 mod fmt;
 mod frontend;
 mod ide;
@@ -39,7 +40,7 @@ mod x86;
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::process::{exit, Command};
+use std::process::{exit, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
@@ -91,6 +92,8 @@ usage:
   binx check <file.bx>                                        type-check only
   binx check --fix [--yes] <file.bx>                          show how to remove unused
                                                               code, and apply it if you agree
+  binx check --failures [--strict] [--since <rev>] <file.bx>  what each function can fail with,
+                                                              what is handled, what stops the program
   binx upgrade [file.bx]                                      what moving to the newest edition
                                                               changes in your project, and why
   binx upgrade --fix [--yes] [file.bx]                        make those changes (shown first)
@@ -278,6 +281,10 @@ struct Loaded {
     /// `@unchecked` settings in packages binx.json doesn't allow, ignored:
     /// (where it's written, the package).
     ignored: Vec<(diag::Span, String)>,
+    /// What each function can fail with (`binx check --failures`), and the
+    /// modules that are the program's own code (not std, not packages).
+    failures: Vec<failures::FnReport>,
+    own_modules: HashSet<String>,
 }
 
 /// The settings written in your code and its packages, as `build`, `run`,
@@ -668,6 +675,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     if let Err(d) = check::literals(&mut prog, &checked, &sm) {
         return Err(LoadError::Diag(sm, d));
     }
+    // Read before the rewrite below, which hides `catch` and failures
+    // passed up by themselves in `match` and `?`.
+    let failure_report = failures::analyze(&prog, &checked, &sm);
     // `catch`, and failures passed up by themselves: rewritten into
     // `match` and `?`, then checked again, keeping the first warnings.
     if check::lower_failures(&mut prog, &checked, &mut next_id) {
@@ -701,13 +711,108 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         .filter(|u| !STD.iter().any(|(n, _)| *n == u.module) && !pkg_modules.contains(&u.module))
         .collect();
     unused.sort_by_key(|u| u.diag.span.start);
+    let own_modules = prog
+        .funcs
+        .iter()
+        .map(|f| f.module.clone())
+        .filter(|m| !STD.iter().any(|(n, _)| n == m) && !pkg_modules.contains(m))
+        .collect();
     Ok(Loaded {
         sm,
         prog,
         checked,
         unused,
         ignored,
+        failures: failure_report,
+        own_modules,
     })
+}
+
+// ---------------------------------------------------------------- check --failures
+
+/// `binx check --failures`: what each function can fail with, what is
+/// handled and what can stop the program. `strict`: exit 1 when something
+/// can stop it (for CI). `since`: what changed since that git revision.
+fn failures_cmd(file: &Path, strict: bool, since: Option<&str>) {
+    let l = load(file, &HashMap::new());
+    let own = |m: &str| l.own_modules.contains(m);
+    print!("{}", failures::render(&l.failures, &own));
+    if let Some(rev) = since {
+        let before = failures_at(file, rev);
+        print!("{}", failures::changes(&before, &l.failures, &own, rev));
+    }
+    let stops = l.failures.iter().any(|r| r.is_main && !r.kinds.is_empty());
+    if strict && stops {
+        eprintln!("error: failures can stop the program: handle them before `main` (with `catch`), or let `main` handle them itself");
+        std::process::exit(1);
+    }
+}
+
+/// The failure report of `file` as it was at git revision `rev`.
+fn failures_at(file: &Path, rev: &str) -> Vec<failures::FnReport> {
+    let abs =
+        std::fs::canonicalize(file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())));
+    let dir = abs.parent().unwrap_or(Path::new("."));
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| fail(format!("`--since` needs git: {e}")))
+    };
+    let top = git(&["rev-parse", "--show-toplevel"]);
+    if !top.status.success() {
+        fail(format!(
+            "`--since {rev}`: {} is not in a git repository",
+            file.display()
+        ));
+    }
+    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let rel = abs
+        .strip_prefix(std::fs::canonicalize(&top).unwrap_or(top.clone()))
+        .unwrap_or(&abs)
+        .to_path_buf();
+    let tmp = std::env::temp_dir().join(format!("binx-since-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap_or_else(|e| fail(format!("{}: {e}", tmp.display())));
+    let archive = Command::new("git")
+        .arg("-C")
+        .arg(&top)
+        .args(["archive", "--format=tar", rev])
+        .output()
+        .unwrap_or_else(|e| fail(format!("`--since` needs git: {e}")));
+    if !archive.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        fail(format!(
+            "`--since {rev}`: {}",
+            String::from_utf8_lossy(&archive.stderr).trim()
+        ));
+    }
+    let mut tar = Command::new("tar")
+        .args(["-x", "-C"])
+        .arg(&tmp)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| fail(format!("`--since` needs tar: {e}")));
+    {
+        use std::io::Write as _;
+        let _ = tar.stdin.take().unwrap().write_all(&archive.stdout);
+    }
+    let _ = tar.wait();
+    let old = tmp.join(&rel);
+    let result = match try_load(&old, &HashMap::new()) {
+        Ok(l) => l.failures,
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            fail(format!(
+                "`--since {rev}`: {} doesn't compile at that revision",
+                rel.display()
+            ))
+        }
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
 }
 
 // ---------------------------------------------------------------- check --fix
@@ -1419,16 +1524,31 @@ fn main() {
             let mut fix = false;
             let mut yes = false;
             let mut file = None;
-            for a in &args[1..] {
+            let mut show_failures = false;
+            let mut strict = false;
+            let mut since = None;
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
                 match a.as_str() {
                     "--fix" => fix = true,
                     "--yes" | "-y" => yes = true,
+                    "--failures" => show_failures = true,
+                    "--strict" => strict = true,
+                    "--since" => match it.next() {
+                        Some(r) => since = Some(r.clone()),
+                        None => fail("`--since` needs a git revision: `binx check --failures --since v1.2 main.bx`"),
+                    },
                     _ if file.is_none() => file = Some(PathBuf::from(a)),
                     _ => usage(),
                 }
             }
             let file = file.unwrap_or_else(|| usage());
-            if fix {
+            if (strict || since.is_some()) && !show_failures {
+                fail("`--strict` and `--since` go with `--failures`: `binx check --failures --strict main.bx`");
+            }
+            if show_failures {
+                failures_cmd(&file, strict, since.as_deref());
+            } else if fix {
                 check_fix(&file, yes);
             } else {
                 let l = load(&file, &HashMap::new());

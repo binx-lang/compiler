@@ -4183,7 +4183,7 @@ fn no_named(args: &[Arg]) -> R<()> {
 /// Id of a block's final expression (its value), if any.
 /// The expressions whose value block `b` gives: its last expression, or
 /// theirs when that is an `if` or a `match`.
-fn tails(b: &Block, out: &mut HashSet<usize>) {
+pub fn tails(b: &Block, out: &mut HashSet<usize>) {
     if let Some(StmtKind::Expr(e)) = b.last().map(|s| &s.kind) {
         out.insert(e.id);
         match &e.kind {

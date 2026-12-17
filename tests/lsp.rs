@@ -373,6 +373,37 @@ fn an_editor_session() {
     let m = lsp.diagnostics(&shapes_uri);
     assert!(m.contains("\"diagnostics\": []"), "{m}");
 
+    // Hover says what a function can fail with, and from where.
+    let failing = "type Order {\n  id: Int\n}\n\nfn find(id: Int) -> Order! {\n  if id < 0 {\n    return Invalid(\"ids are positive\")\n  }\n  if id > 99 {\n    return NotFound(\"order {id}\")\n  }\n  Order(id)\n}\n\nfn total(id: Int) -> Int! {\n  let o = find(id) catch NotFound {\n    return 0\n  }\n  o.id\n}\n\nfn main() {\n  print(total(5) ?? 0)\n}\n";
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+            json(failing)
+        ),
+    );
+    let _ = lsp.diagnostics(&uri);
+    let hover_in = |lsp: &mut Lsp, line_has: &str, word: &str| {
+        lsp.request(
+            "textDocument/hover",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"position":{}}}"#,
+                pos(failing, line_has, word)
+            ),
+        )
+    };
+    let h = hover_in(&mut lsp, "fn find", "find");
+    assert!(
+        h.contains("Can fail with `Invalid` (line 7), `NotFound` (line 10)."),
+        "{h}"
+    );
+    let h = hover_in(&mut lsp, "print(total", "total");
+    assert!(
+        h.contains("Can fail with `Invalid` (from `find`, line 16)."),
+        "{h}"
+    );
+    assert!(!h.contains("`NotFound`"), "{h}");
+
     // Something it doesn't do is an error, not silence.
     let r = lsp.request("textDocument/rename", "{}");
     assert!(
