@@ -287,6 +287,8 @@ struct Loaded {
     own_modules: HashSet<String>,
     /// binx.json's `"processes": {"memory": ...}`: (bytes, as written).
     proc_memory: Option<(i64, String)>,
+    /// binx.json's `"memory": {"together": ...}`: (bytes, as written).
+    proc_together: Option<(i64, String)>,
 }
 
 /// The settings written in your code and its packages, as `build`, `run`,
@@ -326,6 +328,18 @@ fn settings_lines(l: &Loaded, strict: bool) -> Vec<String> {
         lines.push(format!(
             "  every process but `main` starts with a memory limit of {text} (binx.json \"processes\")"
         ));
+    }
+    if let Some((_, text)) = &l.proc_together {
+        lines.push(format!(
+            "  the processes but `main` share a memory limit of {text}, together (binx.json \"processes\")"
+        ));
+    }
+    if let (Some((each, e)), Some((together, t))) = (&l.proc_memory, &l.proc_together) {
+        if each >= together {
+            lines.push(format!(
+                "  note: \"each\" ({e}) is not below \"together\" ({t}), so it is never reached: the shared limit stops a process first"
+            ));
+        }
     }
     for (span, pkg) in &l.ignored {
         let (file, line) = l.sm.file_line(span.start);
@@ -398,6 +412,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         mut prog,
         checked,
         proc_memory,
+        proc_together,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not.
@@ -434,6 +449,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         opts.no_preempt,
         opts.bare_metal,
         proc_memory.map_or(0, |(b, _)| b),
+        proc_together.map_or(0, |(b, _)| b),
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -735,6 +751,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         failures: failure_report,
         own_modules,
         proc_memory: project.as_ref().and_then(|p| p.proc_memory.clone()),
+        proc_together: project.as_ref().and_then(|p| p.proc_together.clone()),
     })
 }
 

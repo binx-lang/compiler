@@ -1379,11 +1379,13 @@ impl Vm {
                 }
                 None => Err(format!("the http helper `{name}` isn't available in the browser")),
             },
-            Some(Native::Proc(name)) if name == "bx_proc_limit_memory" || name == "bx_proc_memory" => {
+            Some(Native::Proc(name))
+                if matches!(name.as_str(), "bx_proc_limit_memory" | "bx_proc_share_memory" | "bx_proc_memory") =>
+            {
                 // The interpreter keeps every process's values in one heap.
                 Err(format!(
                     "process.{} needs a compiled program: run it with `binx run`, which measures each process's memory",
-                    if name == "bx_proc_memory" { "memory" } else { "limit_memory" }
+                    name.trim_start_matches("bx_proc_")
                 ))
             }
             Some(Native::Proc(name)) if name == "bx_proc_self" => {

@@ -44,6 +44,9 @@ pub struct Project {
     /// `"processes": {"memory": "256 MB"}`: the memory limit every process
     /// starts with, except `main`, as (bytes, what binx.json says).
     pub proc_memory: Option<(i64, String)>,
+    /// `"processes": {"memory": {"together": "2 GB"}}`: the limit every
+    /// process but `main` shares, as (bytes, what binx.json says).
+    pub proc_together: Option<(i64, String)>,
 }
 
 /// A memory size as `process.limit_memory` and binx.json write it: "64 MB",
@@ -817,6 +820,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         }
     }
     let mut proc_memory = None;
+    let mut proc_together = None;
     if let Some(p) = manifest.json.get("processes") {
         let file = root.join(MANIFEST);
         let J::Obj(kv) = p else {
@@ -828,14 +832,38 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         for (k, v) in kv {
             match k.as_str() {
                 "memory" => {
-                    let text = v.str().unwrap_or("");
-                    let bytes = memory_size(text).ok_or_else(|| {
-                        format!(
-                            "{}: \"processes\": \"memory\" must be a size: a number and B, KB, MB or GB, e.g. \"256 MB\"",
-                            file.display()
-                        )
-                    })?;
-                    proc_memory = Some((bytes, text.trim().to_string()));
+                    let size = |v: &J, what: &str| -> Result<(i64, String), String> {
+                        let text = v.str().unwrap_or("");
+                        let bytes = memory_size(text).ok_or_else(|| {
+                            format!(
+                                "{}: \"processes\": {what} must be a size: a number and B, KB, MB or GB, e.g. \"256 MB\"",
+                                file.display()
+                            )
+                        })?;
+                        Ok((bytes, text.trim().to_string()))
+                    };
+                    match v {
+                        // "256 MB": each process's.
+                        J::Str(_) => proc_memory = Some(size(v, "\"memory\"")?),
+                        J::Obj(parts) if !parts.is_empty() => {
+                            for (k, v) in parts {
+                                match k.as_str() {
+                                    "each" => proc_memory = Some(size(v, "\"each\"")?),
+                                    "together" => proc_together = Some(size(v, "\"together\"")?),
+                                    _ => return Err(format!(
+                                        "{}: \"processes\": \"memory\" doesn't know \"{k}\" (it has \"each\": each process's limit, and \"together\": the limit they share)",
+                                        file.display()
+                                    )),
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(format!(
+                                "{}: \"processes\": \"memory\" must be a size like \"256 MB\", or {{\"each\": \"256 MB\", \"together\": \"2 GB\"}}",
+                                file.display()
+                            ))
+                        }
+                    }
                 }
                 _ => {
                     return Err(format!(
@@ -852,6 +880,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         pkgs,
         allow_unchecked,
         proc_memory,
+        proc_together,
     }))
 }
 

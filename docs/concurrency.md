@@ -139,6 +139,64 @@ process stopped: it used more than 256 MB, its memory limit
   ```
 
   It costs nothing per process: a million processes take the same time and memory with it as without (0.92 s, 340 MB).
+
+### A limit they share: `together`
+
+A limit for each process doesn't stop 100 workers at 256 MB each from using 25 GB together. Give a group one limit they share:
+
+```
+import process
+
+fn importer(files: List[String]) {
+  process.share_memory("2 GB")         # this process and the ones it starts from now on, together
+  process.limit_memory("256 MB")       # and none of them above 256 MB
+  for f in files {
+    spawn import_file(f)
+  }
+}
+```
+
+Or for the whole program, in `binx.json`, both at once:
+
+```json
+"processes": {"memory": {"each": "256 MB", "together": "2 GB"}}
+```
+
+#### Both at once
+
+`each` and `together` are two separate ceilings, and both are always checked: **whichever is reached first applies.**
+
+```json
+"processes": {"memory": {"each": "256 MB", "together": "2 GB"}}
+```
+
+With 20 worker processes and this setting:
+
+| What happens | Which limit acts | Who is stopped |
+|---|---|---|
+| One worker leaks and reaches 256 MB while the 20 together hold 1 GB | `each` | that worker: `it used more than 256 MB, its memory limit` |
+| Every worker grows a little, to 120 MB each: 2.4 GB together, none above 256 MB | `together` | the one holding the most: `its group went over 2 GB, the memory limit its processes share, and it held the most (130.2 MB)` |
+| 20 workers at 90 MB each: 1.8 GB together | neither | nobody |
+
+- Stopping one process frees its memory, so the group is usually back under its limit at once; if it's still over, the next biggest is stopped after that one has ended, never several at the same moment.
+- When `each` times the number of processes stays under `together`, the shared limit is never reached: it's a safety net for when more processes run than you expected (a burst of requests, a queue that fills up).
+- An `each` at or above `together` would never be reached, since the group's limit stops the process first; the build says so in a note.
+- Code can still change both for a process: `process.limit_memory` sets its own ceiling, and `process.share_memory` starts a new group for it and the processes it starts afterwards.
+- `main` is outside both when they come from `binx.json`: it starts everything and usually holds the program's shared data. Code in `main` can still call `process.limit_memory` or `process.share_memory` for itself.
+
+#### When a group goes over
+
+- When the group goes over, **the process holding the most is stopped**, usually the one that leaks, not whichever small process happened to cross the line (Linux's out-of-memory killer uses the same rule):
+
+  ```
+  process stopped: its group went over 2 GB, the memory limit its processes share, and it held the most (1.4 GB)
+  ```
+
+  Only one is stopped at a time: once it has ended and freed its memory, the next one over would be next.
+- In `binx.json`, `together` covers every process except `main`, so it's a safety net for the whole program: instead of the system killing the program when memory runs out, one process is stopped and the rest keep running. `"memory": "256 MB"` is short for `{"each": "256 MB"}`.
+- A process that calls `share_memory` starts a new group: the processes it starts afterwards join it, and so do the ones they start. A process belongs to one group; calling `share_memory` again moves it to a new one.
+- How exact it is: a running process sees the group's remaining room, and its run ends as soon as that is used up, so the group goes over by little (a test with a 16 MB limit stops the leak at 16.0 MB on macOS and 16.1 MB on Linux, on 1 and on 8 threads).
+- Cost: nothing when it isn't set. When it's set, every process adds its change to one shared total after each run: a million processes take about 2% longer (0.94 s instead of 0.92 s, same memory), and the web server benchmark is unchanged (about 150,000 requests per second).
 - `process.memory()` is the memory the running process holds now, in bytes.
 - **What counts:** the values the process holds. A message counts for the process that has it: once sent, it stops counting for the sender, and counts for the reader once received (a reader that keeps a million messages holds them; one that drops each one stays flat). Arguments given to `spawn` count for the new process. The process's stack and a channel's own buffer aren't counted.
 - The playground can't measure a process's memory: `process.memory` and `process.limit_memory` need a compiled program (`binx run`).

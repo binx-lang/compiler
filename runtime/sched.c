@@ -722,7 +722,10 @@ typedef struct BxCRefs {
     // process.limit_memory: at most this many bytes (0: no limit), and
     // whether it went over (it's being stopped).
     int64_t mem_limit;
-    int mem_over;
+    int mem_over; // 1: over its own limit; 2: stopped for its group's
+    // process.share_memory: the group whose shared limit it counts toward
+    // (NULL: binx.json's, if any; see group_of).
+    struct BxMemGroup *group;
 } BxCRefs;
 
 static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
@@ -977,10 +980,21 @@ static int size_text(char *out, size_t cap, int64_t n) {
 // The allocator found the running process over its memory limit (it was
 // taking new memory). It stops at its next function call or loop turn, as
 // process.stop does, with the reason saying so.
+static inline int64_t mem_limit_of(BxProc *p);
+
 void bx_mem_over(void) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
-    if (!p || !p->crefs || p->crefs->mem_over) return;
+    if (!p) return;
+    int64_t own = mem_limit_of(p);
+    if (!own || p->mem + bx_turn_used() <= own) {
+        // Its group's room ran out, not its own: end this run now, so the
+        // worker counts it and stops the group's biggest (group_after_run).
+        atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
+        __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+        return;
+    }
+    if (!p->crefs || p->crefs->mem_over) return;
     p->crefs->mem_over = 1;
     atomic_store(&p->crefs->stop, 1);
     atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
@@ -1009,8 +1023,9 @@ static BxStr *mem_over_reason(BxProc *p) {
 
 // process.limit_memory("64 MB"): the running process (and those it starts
 // from now on) may hold at most this much memory.
-void bx_proc_limit_memory(BxStr *text) {
-    // "64 MB", "64mb", "64M", "512 KB", "2GB", "1048576" (bytes).
+// A memory size: "64 MB", "64mb", "64M", "512 KB", "2GB", "1048576" (bytes).
+// Anything else stops the program, saying what to write.
+static int64_t parse_size(BxStr *text, const char *fn) {
     const char *s = text->data, *e = s + text->len;
     while (s < e && *s == ' ') s++;
     int64_t n = 0;
@@ -1034,18 +1049,153 @@ void bx_proc_limit_memory(BxStr *text) {
     else if (!strcmp(unit, "G") || !strcmp(unit, "GB")) mul = 1024 * 1024 * 1024;
     if (!digits || s != e || !mul || n == 0 || n > (INT64_MAX >> 30)) {
         char m[300];
-        int len = snprintf(m, sizeof m,
-                           "process.limit_memory: \"%.*s\" is not a memory size: write a number and B, KB, MB or GB, e.g. \"64 MB\"",
-                           (int)(text->len > 60 ? 60 : text->len), text->data);
-        (void)len;
+        snprintf(m, sizeof m,
+                 "process.%s: \"%.*s\" is not a memory size: write a number and B, KB, MB or GB, e.g. \"64 MB\"", fn,
+                 (int)(text->len > 60 ? 60 : text->len), text->data);
         bx_panic_msg(m);
     }
+    return n * mul;
+}
+
+// process.limit_memory("64 MB"): the running process (and those it starts
+// from now on) may hold at most this much memory.
+static int64_t run_budget(BxProc *p);
+
+void bx_proc_limit_memory(BxStr *text) {
+    int64_t limit = parse_size(text, "limit_memory");
     BxProc *p = bx_current();
     BxCRefs *c = crefs_of(p);
-    c->mem_limit = n * mul;
+    c->mem_limit = limit;
     // Takes effect now, for the rest of this turn too.
     p->mem += bx_turn_used();
-    bx_turn_begin(c->mem_limit - p->mem);
+    bx_turn_begin(run_budget(p));
+}
+
+// ---------------------------------------------------------------- shared memory limits
+//
+// process.share_memory("2 GB"), or binx.json's "processes": {"memory":
+// {"together": "2 GB"}}: processes whose memory counts toward one limit,
+// together. Each adds what its run changed at the end of the run; when the
+// total goes over, the member holding the most is stopped (usually the one
+// that leaks), one at a time. So the group can go over by what its running
+// processes take during one run, a few milliseconds.
+
+typedef struct BxMemGroup {
+    bx_lock_t lock;
+    int64_t limit;
+    _Atomic int64_t total;
+    _Atomic int64_t refs; // members with it in crefs (binx.json's: never freed)
+    // Under lock: the member with the most memory as last measured, and the
+    // one asked to stop for the group (until it ends).
+    BxProc *top;
+    int64_t top_mem;
+    BxProc *victim;
+} BxMemGroup;
+
+extern const int64_t bx_opt_proc_together;
+static BxMemGroup *project_group; // binx.json's, made at startup
+
+static BxMemGroup *group_new(int64_t limit) {
+    BxMemGroup *g = calloc(1, sizeof *g);
+    if (!g) bx_fatal("out of memory"); // zeroed: an unlocked lock
+    g->limit = limit;
+    g->refs = 1;
+    return g;
+}
+
+static inline BxMemGroup *group_of(BxProc *p) {
+    BxCRefs *cr = p->crefs;
+    if (cr && cr->group) return cr->group;
+    return p->is_main ? NULL : project_group;
+}
+
+// "1.4 GB", "312.5 MB", "96 KB": what a process holds, for a message.
+static int approx_text(char *out, size_t cap, int64_t n) {
+    if (n >= ((int64_t)1 << 30)) return snprintf(out, cap, "%.1f GB", (double)n / (1 << 30));
+    if (n >= ((int64_t)1 << 20)) return snprintf(out, cap, "%.1f MB", (double)n / (1 << 20));
+    if (n >= 1024) return snprintf(out, cap, "%lld KB", (long long)(n / 1024));
+    return snprintf(out, cap, "%lld B", (long long)n);
+}
+
+static int stop_locked(BxProc *p, BxStr *reason);
+
+// After a run of p (not running now, and owned by this worker): count what
+// it changed, and stop the group's biggest member if the group is over.
+static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
+    int64_t total = atomic_fetch_add_explicit(&g->total, delta, memory_order_relaxed) + delta;
+    if (p->mem > __atomic_load_n(&g->top_mem, __ATOMIC_RELAXED) || g->top == p) {
+        crefs_of(p); // safe here: p isn't running; a victim needs one
+        bx_lock(&g->lock);
+        if (p->mem > g->top_mem || g->top == p) {
+            g->top = p;
+            g->top_mem = p->mem;
+        }
+        bx_unlock(&g->lock);
+    }
+    if (total <= g->limit || __atomic_load_n(&g->victim, __ATOMIC_RELAXED)) return;
+    crefs_of(p);
+    bx_lock(&g->lock);
+    if (!g->victim && atomic_load(&g->total) > g->limit) {
+        BxProc *v = g->top ? g->top : p;
+        char lim[40], held[40], m[200];
+        size_text(lim, sizeof lim, g->limit);
+        approx_text(held, sizeof held, v == g->top ? g->top_mem : v->mem);
+        int n = snprintf(m, sizeof m, "its group went over %s, the memory limit its processes share, and it held the most (%s)",
+                         lim, held);
+        BxStr *why = bx_str_from(m, n);
+        g->victim = v;
+        bx_lock(&stop_lock);
+        if (!stop_locked(v, why)) g->victim = NULL; // already stopping: wait for the next run
+        else v->crefs->mem_over = 2;
+        bx_unlock(&stop_lock);
+        bx_release(why);
+    }
+    bx_unlock(&g->lock);
+}
+
+// How much a run of p may take before the allocator calls bx_mem_over: its
+// own room, and its group's (unless the group already has a process being
+// stopped for it, which frees the room soon).
+static int64_t run_budget(BxProc *p) {
+    int64_t own = mem_limit_of(p);
+    int64_t b = own ? own - p->mem : INT64_MAX;
+    BxMemGroup *g = group_of(p);
+    if (g && !__atomic_load_n(&g->victim, __ATOMIC_RELAXED)) {
+        int64_t room = g->limit - atomic_load_explicit(&g->total, memory_order_relaxed);
+        if (room < b) b = room;
+    }
+    return b;
+}
+
+// A member ends: its memory leaves the group.
+static void group_leave(BxProc *p) {
+    BxMemGroup *g = group_of(p);
+    if (!g) return;
+    atomic_fetch_sub_explicit(&g->total, p->mem, memory_order_relaxed);
+    bx_lock(&g->lock);
+    if (g->top == p) {
+        g->top = NULL;
+        g->top_mem = 0;
+    }
+    if (g->victim == p) g->victim = NULL;
+    bx_unlock(&g->lock);
+    if (p->crefs && p->crefs->group) {
+        p->crefs->group = NULL;
+        if (atomic_fetch_sub(&g->refs, 1) == 1) free(g);
+    }
+}
+
+// process.share_memory("2 GB"): the running process and the ones it starts
+// from now on may hold at most this much memory, together.
+void bx_proc_share_memory(BxStr *text) {
+    int64_t limit = parse_size(text, "share_memory");
+    BxProc *p = bx_current();
+    p->mem += bx_turn_used();
+    group_leave(p);
+    BxMemGroup *g = group_new(limit);
+    crefs_of(p)->group = g;
+    atomic_store(&g->total, p->mem);
+    bx_turn_begin(run_budget(p));
 }
 
 // process.memory(): bytes the running process holds now.
@@ -1190,6 +1340,13 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
     // process.limit_memory. Without one, binx.json's applies (mem_limit_of).
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
     if (parent && parent->crefs && parent->crefs->mem_limit) crefs_of(p)->mem_limit = parent->crefs->mem_limit;
+    // And its shared limit (process.share_memory), else binx.json's.
+    if (parent && parent->crefs && parent->crefs->group) {
+        atomic_fetch_add(&parent->crefs->group->refs, 1);
+        crefs_of(p)->group = parent->crefs->group;
+    }
+    BxMemGroup *g = group_of(p);
+    if (g && p->mem) atomic_fetch_add_explicit(&g->total, p->mem, memory_order_relaxed);
     add_active(1);
     // A new process starts on this worker. Others take work only when a
     // backlog builds up (see push), so a light load stays on few threads
@@ -1213,10 +1370,14 @@ static void *worker_loop(void *arg) {
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
         __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
         p->chan_wait = 0;
-        int64_t lim = mem_limit_of(p);
-        bx_turn_begin(lim ? lim - p->mem : INT64_MAX);
+        bx_turn_begin(run_budget(p));
         bx_run_proc(w, p);
-        p->mem += bx_turn_end();
+        int64_t delta = bx_turn_end();
+        p->mem += delta;
+        if (delta) {
+            BxMemGroup *g = group_of(p);
+            if (g) group_after_run(g, p, delta);
+        }
         switch (w->action) {
         case ACT_PARK:
             commit_park(p);
@@ -1226,6 +1387,7 @@ static void *worker_loop(void *arg) {
             enqueue(p);
             break;
         case ACT_CRASH: { // bx_crash already released what it held
+            group_leave(p);
             proc_ended(p);
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
@@ -1240,6 +1402,7 @@ static void *worker_loop(void *arg) {
                 exit(0);
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
+            group_leave(p);
             proc_ended(p);
             cref_free(p);
             stack_free(p);
@@ -2016,31 +2179,38 @@ static void names_forget(BxChan *h) {
 // It stops at its next function call or loop turn, at once if it's waiting
 // on a channel, and when its wait ends if it's sleeping or waiting on a
 // socket. Stopping a process that has ended does nothing.
+// Asks p to stop with `reason` (retained). Under stop_lock; p has crefs.
+// 0 if it was already asked. Stopping the running process itself is the
+// caller's job (stop_now, after unlocking).
+static int stop_locked(BxProc *p, BxStr *reason) {
+    if (atomic_load(&p->crefs->stop)) return 0;
+    if (reason) bx_retain(reason);
+    p->crefs->stop_reason = reason;
+    atomic_store(&p->crefs->stop, 1);
+    if (p == bx_current()) return 1;
+    int s = ST_CHAN_WAIT;
+    if (atomic_compare_exchange_strong(&p->state, &s, ST_RUNNING)) {
+        add_active(1);
+        enqueue(p);
+    } else {
+        for (int i = 0; i < nworkers; i++) {
+            BxWorker *w = &workers[i];
+            if (w->current == p) { // running: make its next check fail
+                atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
+                __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+            }
+        }
+    }
+    return 1;
+}
+
 void bx_proc_stop(void *h, void *reason) {
     BxChan *c = h;
     bx_lock(&stop_lock);
     BxProc *p = c->proc;
-    if (p && p->crefs && !atomic_load(&p->crefs->stop)) {
-        if (reason) bx_retain(reason);
-        p->crefs->stop_reason = reason;
-        atomic_store(&p->crefs->stop, 1);
-        if (p == bx_current()) { // stopping itself: now
-            bx_unlock(&stop_lock);
-            stop_now();
-        }
-        int s = ST_CHAN_WAIT;
-        if (atomic_compare_exchange_strong(&p->state, &s, ST_RUNNING)) {
-            add_active(1);
-            enqueue(p);
-        } else {
-            for (int i = 0; i < nworkers; i++) {
-                BxWorker *w = &workers[i];
-                if (w->current == p) { // running: make its next check fail
-                    atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
-                    __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
-                }
-            }
-        }
+    if (p && p->crefs && stop_locked(p, reason) && p == bx_current()) { // stopping itself: now
+        bx_unlock(&stop_lock);
+        stop_now();
     }
     bx_unlock(&stop_lock);
 }
@@ -2145,9 +2315,11 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
             top = frame_info((uintptr_t)pg);
     // Asked to stop (process.stop): not a bug, so no panic report.
     int stopping = p && stop_asked(p);
-    if (stopping && p->crefs->mem_over) { // over its memory limit
-        if (p->crefs->stop_reason) bx_release(p->crefs->stop_reason);
-        p->crefs->stop_reason = mem_over_reason(p);
+    if (stopping && p->crefs->mem_over) { // over its memory limit, or its group's
+        if (p->crefs->mem_over == 1) {
+            if (p->crefs->stop_reason) bx_release(p->crefs->stop_reason);
+            p->crefs->stop_reason = mem_over_reason(p);
+        }
         if (!p->is_main) {
             BxStr *why = p->crefs->stop_reason;
             fflush(stdout);
@@ -2284,6 +2456,7 @@ int main(int argc, char **argv) {
     if (nfds > (1 << 20)) nfds = 1 << 20;
     fds = calloc((size_t)nfds, sizeof(FdSlot));
     if (!fds) bx_fatal("out of memory");
+    if (bx_opt_proc_together) project_group = group_new(bx_opt_proc_together);
     gkq = q_new(&gwake);
     for (int i = 0; i < nworkers; i++) {
         BxWorker *w = &workers[i];

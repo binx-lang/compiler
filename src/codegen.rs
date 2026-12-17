@@ -77,6 +77,7 @@ pub fn generate(
     no_preempt: bool,
     bare_metal: bool,
     proc_memory: i64,
+    proc_together: i64,
     coverage: Option<&mut Vec<usize>>,
 ) -> String {
     let want_cov = coverage.is_some();
@@ -229,6 +230,11 @@ pub fn generate(
     let _ = writeln!(
         data,
         ".globl _bx_opt_proc_memory\n_bx_opt_proc_memory:\n    .quad {proc_memory}"
+    );
+    // And `{"together": ...}`: the limit they share (0: none).
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_proc_together\n_bx_opt_proc_together:\n    .quad {proc_together}"
     );
     // `binx test --coverage`: one byte per counted statement, written out by
     // the runtime at exit (runtime/runtime.c, bx_cov_init).

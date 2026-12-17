@@ -509,6 +509,7 @@ match worker.wait() {
 | `process.named(name: String) -> Process?` | The running process registered as `name`. |
 | `process.unregister(name: String)` | Takes the name away (the process keeps running). |
 | `process.limit_memory(size: String)` | The running process may hold at most `size`: `"64 MB"`, `"512 KB"`, `"2 GB"` (B, KB, MB, GB, any case; `"64M"` works too). Going over stops it, as `stop` does, with the reason `it used more than 64 MB, its memory limit`; the rest of the program keeps running. Processes it starts afterwards get the same limit. See [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped). |
+| `process.share_memory(size: String)` | The running process and the ones it starts from now on may hold at most `size` together. When the group goes over, the one holding the most is stopped (usually the one that leaks), with the reason `its group went over 2 GB, the memory limit its processes share, and it held the most (1.4 GB)`. Works with `limit_memory`: each can have its own limit too. |
 | `process.memory() -> Int` | Bytes of memory the running process holds now. |
 | `process.current() -> Process` | The running process itself, to hand to others so they can watch or stop it. |
 | `process.link(p: Process)` | Links the current process and `p`: if either crashes or is stopped, the other is stopped too. |

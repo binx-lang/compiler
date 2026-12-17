@@ -213,6 +213,127 @@ fn main() {
     );
 }
 
+/// Checks the first line says the leaker was stopped for its group, holding
+/// close to the 16 MB limit (allocators round sizes differently: 16.0 MB on
+/// macOS, 16.1 MB on Linux), and gives the other lines.
+fn stopped_near_16_mb(out: &str) -> &str {
+    let (first, rest) = out.split_once('\n').unwrap_or((out, ""));
+    let prefix = "leaker: its group went over 16 MB, the memory limit its processes share, and it held the most (";
+    let held = first
+        .strip_prefix(prefix)
+        .and_then(|t| t.strip_suffix(" MB)"))
+        .and_then(|n| n.parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("not a group stop: {first}"));
+    assert!(
+        (15.0..=18.0).contains(&held),
+        "stopped at {held} MB: {first}"
+    );
+    rest
+}
+
+/// A group that shares 16 MB: one leaking worker and three steady ones
+/// (used by the shared-limit tests).
+const GROUP: &str = r#"import process
+
+fn chunk() -> String {
+  var c = "Montreal, Quebec "
+  while c.len() < 100000 {
+    c = c + c
+  }
+  c
+}
+
+fn leaker() {
+  let c = chunk()
+  var parts: List[String] = []
+  while true {
+    parts.push("{parts.len()}" + c)
+  }
+}
+
+fn steady(n: Int, out: Channel[String]) {
+  let c = chunk()
+  var parts: List[String] = []
+  for i in 0..10 {
+    parts.push("{i}" + c)
+    time_pass()
+  }
+  out.send("steady {n} kept {parts.len()} parts")
+}
+
+fn time_pass() {
+  var t = 0
+  for i in 0..20000 {
+    t += i
+  }
+}
+
+fn coordinator(out: Channel[String]) {
+  process.share_memory("16 MB")
+  let a = spawn steady(1, out)
+  let b = spawn steady(2, out)
+  let l = spawn leaker()
+  let c = spawn steady(3, out)
+  match l.wait() {
+    Finished -> out.send("leaker finished?")
+    Crashed(m) -> out.send("leaker crashed: {m}")
+    Stopped(m) -> out.send("leaker: {m}")
+  }
+  a.wait()
+  b.wait()
+  c.wait()
+  out.send("done")
+}
+
+fn main() {
+  let out: Channel[String] = channel()
+  spawn coordinator(out)
+  var steady = 0
+  var going = true
+  while going {
+    let m = out.receive() ?? "done"
+    if m == "done" {
+      going = false
+    } else if m.starts_with("steady") {
+      steady += 1
+    } else {
+      print(m)
+    }
+  }
+  print("steady workers that finished: {steady}")
+}
+"#;
+
+#[test]
+fn a_group_shares_one_limit_and_its_biggest_is_stopped() {
+    for o in runs("group", GROUP) {
+        assert!(o.status.success(), "{}", err(&o));
+        assert_eq!(
+            stopped_near_16_mb(&out(&o)),
+            "steady workers that finished: 3\n"
+        );
+        assert!(
+            err(&o).contains("process stopped: its group went over 16 MB"),
+            "{}",
+            err(&o)
+        );
+    }
+    // The playground says it needs a compiled program.
+    let f = file(
+        "interp-share",
+        "import process\n\nfn main() {\n  process.share_memory(\"1 GB\")\n}\n",
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["interp", f.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        err(&o).contains("process.share_memory needs a compiled program"),
+        "{}",
+        err(&o)
+    );
+}
+
 /// A project with `binx.json`, built in its own folder.
 fn project(name: &str, manifest: &str, src: &str) -> (PathBuf, Output) {
     let dir = std::env::temp_dir().join(format!("binx-memproject-{name}-{}", std::process::id()));
@@ -332,6 +453,21 @@ fn binx_json_process_settings_are_checked() {
             r#""8 MB""#,
             r#""processes" must look like {"memory": "256 MB"}"#,
         ),
+        (
+            "part",
+            r#"{"memory": {"all": "1 GB"}}"#,
+            r#""processes": "memory" doesn't know "all" (it has "each": each process's limit, and "together": the limit they share)"#,
+        ),
+        (
+            "empty",
+            r#"{"memory": {}}"#,
+            r#""processes": "memory" must be a size like "256 MB", or {"each": "256 MB", "together": "2 GB"}"#,
+        ),
+        (
+            "together-size",
+            r#"{"memory": {"together": "lots"}}"#,
+            r#""processes": "together" must be a size"#,
+        ),
     ] {
         let (_, built) = project(
             name,
@@ -350,4 +486,60 @@ fn binx_json_process_settings_are_checked() {
         );
         assert!(built.status.success(), "{ok}: {}", err(&built));
     }
+}
+
+#[test]
+fn binx_json_sets_each_and_together() {
+    // The coordinator doesn't call share_memory: binx.json's limit applies.
+    let src = GROUP.replace("  process.share_memory(\"16 MB\")\n", "").replace(
+        "  print(\"steady workers that finished: {steady}\")\n",
+        "  print(\"steady workers that finished: {steady}\")\n  # main isn't in the group: 20 MB is fine here.\n  let c = chunk()\n  var big: List[String] = []\n  for i in 0..200 {\n    big.push(\"{i}\" + c)\n  }\n  print(\"main holds {big.len()} parts\")\n",
+    );
+    let (dir, built) = project(
+        "together",
+        r#"{"name": "app", "version": "0.1.0", "processes": {"memory": {"each": "64 MB", "together": "16 MB"}}}"#,
+        &src,
+    );
+    assert!(built.status.success(), "{}", err(&built));
+    for line in [
+        "every process but `main` starts with a memory limit of 64 MB (binx.json \"processes\")",
+        "the processes but `main` share a memory limit of 16 MB, together (binx.json \"processes\")",
+    ] {
+        assert!(err(&built).contains(line), "{}", err(&built));
+    }
+    for w in ["1", "8"] {
+        let o = Command::new(dir.join("app"))
+            .env("BINX_WORKERS", w)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", err(&o));
+        assert_eq!(
+            stopped_near_16_mb(&out(&o)),
+            "steady workers that finished: 3\nmain holds 200 parts\n"
+        );
+    }
+    // An "each" the group's limit always reaches first: the build says so.
+    let (_, built) = project(
+        "each-above",
+        r#"{"name": "app", "version": "0.1.0", "processes": {"memory": {"each": "2 GB", "together": "1 GB"}}}"#,
+        "fn main() {\n  print(\"hi\")\n}\n",
+    );
+    assert!(built.status.success(), "{}", err(&built));
+    assert!(
+        err(&built).contains("note: \"each\" (2 GB) is not below \"together\" (1 GB), so it is never reached: the shared limit stops a process first"),
+        "{}",
+        err(&built)
+    );
+    // Only "together": no limit of their own.
+    let (_, built) = project(
+        "together-only",
+        r#"{"name": "app", "version": "0.1.0", "processes": {"memory": {"together": "1 GB"}}}"#,
+        "fn main() {\n  print(\"hi\")\n}\n",
+    );
+    assert!(built.status.success(), "{}", err(&built));
+    assert!(
+        !err(&built).contains("starts with a memory limit"),
+        "{}",
+        err(&built)
+    );
 }
