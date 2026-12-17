@@ -233,6 +233,11 @@ fn editions_mix_and_are_checked() {
         manifest.contains("\"edition\": \"2027\""),
         "new projects start on the newest: {manifest}"
     );
+    assert!(
+        manifest.contains("\"build\": {\n    \"profile\": \"safe\"\n  }"),
+        "new projects show their profile: {manifest}"
+    );
+    assert!(String::from_utf8_lossy(&r.stdout).contains("\"profile\": \"safe\" keeps every check on"));
     ok(&binx(&app, &home, &["add", "../lib"]));
     fs::write(
         app.join("main.bx"),

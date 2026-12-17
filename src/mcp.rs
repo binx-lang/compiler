@@ -54,6 +54,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/packages.md"),
     ),
     (
+        "settings",
+        "Every setting in one place: binx.json, flags, profiles, @ settings, environment variables",
+        include_str!("../docs/settings.md"),
+    ),
+    (
         "from-php",
         "PHP and BinX side by side",
         include_str!("../docs/from-php.md"),
@@ -141,7 +146,7 @@ const TOOLS: &str = r#"[
     "inputSchema": {
       "type": "object",
       "properties": {
-        "topic": {"type": "string", "description": "language, stdlib, concurrency, errors, cli, testing, packages, from-php or security"},
+        "topic": {"type": "string", "description": "language, stdlib, concurrency, errors, cli, testing, packages, settings, from-php or security"},
         "search": {"type": "string", "description": "Words to look for"}
       }
     }

@@ -144,6 +144,8 @@ pub fn test_cmd(args: &[String]) {
     let mut compare_file: Vec<bool> = Vec::new();
     // Some program has `@unchecked`, and `--no-compare` skipped the check.
     let mut skipped_attrs = false;
+    // The profile the second run used, to name it.
+    let mut profile = None;
     let color = std::io::stdout().is_terminal();
     if no_compare && flagged {
         let (r, z) = if color {
@@ -171,6 +173,7 @@ pub fn test_cmd(args: &[String]) {
             // The build as asked (settings printed once), then, if it
             // turns off any check, a `--strict` build to compare with.
             let asked = compile_with(file, opts, &edits);
+            profile = profile.or(asked.profile);
             let twice = (flagged || asked.has_unchecked) && !no_compare;
             skipped_attrs |= asked.has_unchecked && no_compare;
             let fexe = dir.join(format!("fast{fi}"));
@@ -293,10 +296,14 @@ pub fn test_cmd(args: &[String]) {
     let mut last_file = usize::MAX;
     // What the second run turned off: the flags, and/or your `@unchecked`.
     let attrs = compare_file.iter().any(|&c| c) && !flagged || skipped_attrs;
+    let what = match profile {
+        Some(p) => format!("the {p} profile"),
+        None => "your @unchecked settings".to_string(),
+    };
     let flags = match (flag_names(&opts), attrs) {
         (f, false) => f,
-        (f, true) if f.is_empty() => "your @unchecked settings".to_string(),
-        (f, true) => format!("{f} and your @unchecked settings"),
+        (f, true) if f.is_empty() => what,
+        (f, true) => format!("{f} and {what}"),
     };
     for (i, (c, r)) in cases.iter().zip(&results).enumerate() {
         let r = expect_panic(r.lock().unwrap().take().expect("every test ran"), &c.panics);

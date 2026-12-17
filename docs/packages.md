@@ -68,6 +68,9 @@ copies the project's packages into a `vendor/` folder inside it. When `vendor/` 
   "dependencies": {
     "money": "github.com/acme/money@1.2.0",
     "greet": "../greet"
+  },
+  "build": {
+    "profile": "safe"
   }
 }
 ```
@@ -76,7 +79,7 @@ copies the project's packages into a `vendor/` folder inside it. When `vendor/` 
 - **`edition`**: the rules its code is written in, like `"2027"` (see [Editions](language.md#editions)). Without it, `"2026"`. Each package is read in its own edition, so packages of different editions work together; `binx upgrade` moves a project to the newest.
 - **`dependencies`**: the name you `import` → where the package comes from. The name can't be a standard module's (`json`, `http`, ...).
 - **`processes`**: settings for the program's processes, except `main`. `"processes": {"memory": "256 MB"}` gives each a memory limit, with no code; `{"memory": {"each": "256 MB", "together": "2 GB"}}` also gives them one limit they share (see [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped)).
-- **`build`**: `"build": {"allow_unchecked": ["cobol"]}` lets those packages' `@unchecked` apply (see [Safety](#safety)).
+- **`build`**: `"profile": "rust"` (or `"safe"`, `"go"`, `"c"`) turns off what that language's fast build turns off, in your code (see [Profiles](cli.md#profiles-another-languages-trade-offs)); `"allow_unchecked": ["cobol"]` lets those packages' `@unchecked` apply (see [Safety](#safety)).
 
 A setting binx.json doesn't know, or a value it can't read, stops the build with a message saying what it expects. Every build lists the settings it applied, under `settings:`, so nothing changes how a program runs without it showing.
 

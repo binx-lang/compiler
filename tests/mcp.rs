@@ -345,6 +345,7 @@ fn reads_the_docs() {
         "cli",
         "testing",
         "packages",
+        "settings",
         "from-php",
         "security",
     ] {

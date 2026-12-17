@@ -1,11 +1,29 @@
 ---
 name: binx-tuning
-description: Choose BinX build modes, per-function settings and binx.json settings for speed, memory and safety (--unchecked, --no-preempt, --bare-metal, --system-libc, @unchecked, @inline, +%, process memory limits). Use when a BinX program needs to be faster or smaller, when comparing BinX with C, Rust or Go, or when deciding how to build and deploy a .bx program.
+description: Choose BinX build profiles, modes, per-function settings and binx.json settings for speed, memory and safety (profiles safe/go/rust/c, @checked, @unchecked, --no-preempt, --unchecked, --bare-metal, --system-libc, @inline, +%, process memory limits). Use when a BinX program needs to be faster or smaller, when comparing BinX with C, Rust or Go, or when deciding how to build and deploy a .bx program.
 ---
 
 # Tuning BinX
 
 The rule: **start with the default, measure, and change one thing, in one place.** The default build is checked (overflow, indexes, time slices) and is already within a few percent of C on most code. Every setting that removes a check is printed with each build, so nothing is turned off unnoticed.
+
+## Profiles: one language's trade-offs in one word
+
+`"build": {"profile": "rust"}` in `binx.json` (or `binx build --profile rust`) turns off, in the project's own code, what that language's fast build turns off. The standard library and packages keep every check.
+
+| Profile | Copies | Overflow | Indexes | Time slices | Use for |
+|---|---|---|---|---|---|
+| `safe` (default) | Zig ReleaseSafe | stops | checked | on | anything facing outside input: servers, APIs, tools |
+| `go` | Go | wraps | checked | on | services whose numbers can't realistically overflow |
+| `rust` | Rust `--release` | wraps | checked | off | batch jobs, number crunching on own data |
+| `c` | C `-O2` | wraps | **unchecked** | off | trusted, measured hot code only |
+
+- Put `@checked` on functions that handle money or outside input: they stay fully checked under any profile.
+- `--profile` on the command line wins over binx.json; `--strict` turns every check back on.
+- Measured: `c` equals `--unchecked --no-preempt`. On today's compiler most profiles gain little on typical code (matmul 600x600: 0.60 s in every profile), because the compiler already proves most checks unnecessary. Measure before choosing one; on a web server none is faster than `safe`.
+- A profile copies **how the code is built**, not a speed: the processor gets the same checks (or the same missing ones) as that language's compiler emits. Never promise "Rust speed": say "the checks Rust's release build makes", and measure.
+- When a user asks for "Rust speed" or "Go-like behavior", suggest the matching profile and say what it gives up, rather than a list of flags.
+- `binx init` writes `"build": {"profile": "safe"}` into new projects: change that value instead of adding flags.
 
 ## Pick the build mode by what the program does
 
@@ -109,4 +127,4 @@ fn main() {
 4. Run `binx test`: it compares results with and without the unchecked setting.
 5. Report both rows when comparing with other languages: the default build and the tuned one.
 
-The full details, with every flag and the comparison with C, Rust, Zig and Go: `references/cli.md` of the `binx` skill (sections "Which mode to use" and "Fine-tuning"), and `references/concurrency.md` for memory limits.
+The full details, with every flag and the comparison with C, Rust, Zig and Go: `references/cli.md` of the `binx` skill (sections "Profiles", "Which mode to use" and "Fine-tuning"), `references/settings.md` for every setting in one place, and `references/concurrency.md` for memory limits.

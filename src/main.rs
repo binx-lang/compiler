@@ -102,12 +102,12 @@ usage:
   binx self-update [--check]                                  install the newest binx (--check:
                                                               only say whether there's one)
   binx lsp                                                    the language server, for editors
+                                                              (errors as you type, hover, go to
+                                                              definition, completion, formatting)
   binx mcp                                                    the MCP server, for AI assistants:
                                                               check, run, format and test code
   binx skills install [--project | --dir <folder>]            install the BinX skills for AI
                                                               assistants (default ~/.claude/skills)
-                                                              (errors as you type, hover, go to
-                                                              definition, completion, formatting)
   binx fmt [--check] <files or folders...>                    format .bx files (--check: only
                                                               show the changes, exit 1 if any)
   binx test [files or folders...] [--filter text] [options]  run the tests: every `fn test_...()`
@@ -131,6 +131,12 @@ packages (binx.json and binx.lock, in your project's folder):
   binx packages clean                                         remove every downloaded package
 
 options for build, run and test:
+  --profile <name>  turn off the checks another language's fast build skips,
+                 in your code: safe (every check, the default), go (no
+                 overflow checks), rust (no overflow checks, no time slices),
+                 c (no overflow or index checks, no time slices). Overrides
+                 the profile in binx.json's build section; `@checked` keeps a
+                 function fully checked. The standard library keeps every check.
   --unchecked    leave out integer-overflow and list-bounds checks in your
                  code, for C speed. Overflow wraps around and a bad index
                  reads or writes outside the list (memory corruption), so
@@ -235,6 +241,9 @@ struct Opts {
     /// Don't print the settings (`binx test` builds a program twice and
     /// shows them once).
     quiet: bool,
+    /// `--profile rust`: the checks to turn off in your code (overrides
+    /// binx.json's `"build": {"profile": ...}`).
+    profile: Option<&'static str>,
 }
 
 impl Opts {
@@ -249,6 +258,15 @@ impl Opts {
                 self.bare_metal = true;
                 self.unchecked = true;
                 self.no_preempt = true;
+            }
+            _ if a.starts_with("--profile=") => {
+                let name = &a["--profile=".len()..];
+                self.profile = Some(pkg::profile_name(name).unwrap_or_else(|| {
+                    fail(format!(
+                        "there is no profile `{name}`: the profiles are {}",
+                        pkg::profile_list()
+                    ))
+                }));
             }
             _ => return false,
         }
@@ -267,6 +285,8 @@ struct Compiled {
     static_link: bool,
     /// Your code (or an allowed package) has an `@unchecked` setting.
     has_unchecked: bool,
+    /// The profile that turned checks off (not `safe`, not under `--strict`).
+    profile: Option<&'static str>,
 }
 
 impl Compiled {
@@ -295,14 +315,27 @@ struct Loaded {
     proc_memory: Option<(i64, String)>,
     /// binx.json's `"memory": {"together": ...}`: (bytes, as written).
     proc_together: Option<(i64, String)>,
+    /// binx.json's `"build": {"profile": ...}`.
+    profile: Option<&'static str>,
 }
 
 /// The settings written in your code and its packages, as `build`, `run`,
 /// `test` and `check` print them: always, so nothing changes how a program
 /// is compiled without it showing. `strict`: `--strict` turned every
 /// `@unchecked` back on.
-fn settings_lines(l: &Loaded, strict: bool) -> Vec<String> {
+fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
     let mut lines = Vec::new();
+    if let Some(p) = profile.filter(|p| *p != "safe") {
+        if let Some((_, like, what)) = pkg::PROFILES.iter().find(|(n, _, _)| *n == p) {
+            if strict {
+                lines.push(format!(
+                    "  profile {p} (as {like}): off, --strict checks everything"
+                ));
+            } else {
+                lines.push(format!("  profile {p} (as {like}): {what}"));
+            }
+        }
+    }
     for f in &l.prog.funcs {
         if f.attrs.is_empty() || STD.iter().any(|(n, _)| *n == f.module) {
             continue;
@@ -356,8 +389,8 @@ fn settings_lines(l: &Loaded, strict: bool) -> Vec<String> {
     lines
 }
 
-fn print_settings(l: &Loaded, strict: bool) {
-    let lines = settings_lines(l, strict);
+fn print_settings(l: &Loaded, strict: bool, profile: Option<&str>) {
+    let lines = settings_lines(l, strict, profile);
     if !lines.is_empty() {
         eprintln!("settings:");
         for x in lines {
@@ -375,6 +408,43 @@ fn read_source(path: &Path, edits: &HashMap<PathBuf, String>) -> std::io::Result
     }
 }
 
+/// A profile: in your own code (not the standard library or packages), each
+/// function without `@checked` gets the checks the profile turns off as an
+/// `@unchecked` setting, added to any it has; `rust` and `c` also turn off
+/// time slices.
+fn apply_profile(l: &mut Loaded, profile: Option<&str>, opts: &mut Opts) {
+    let off: &[&str] = match profile {
+        Some("go") | Some("rust") => &["overflow"],
+        Some("c") => &["overflow", "bounds"],
+        _ => return,
+    };
+    if matches!(profile, Some("rust") | Some("c")) {
+        opts.no_preempt = true;
+    }
+    for f in &mut l.prog.funcs {
+        if !l.own_modules.contains(&f.module) || f.attr("checked").is_some() {
+            continue;
+        }
+        let span = f.name_span;
+        match f.attrs.iter_mut().find(|a| a.name == "unchecked") {
+            // A bare `@unchecked` already turns off both.
+            Some(a) if a.args.is_empty() => {}
+            Some(a) => {
+                for w in off {
+                    if !a.args.iter().any(|x| x == w) {
+                        a.args.push(w.to_string());
+                    }
+                }
+            }
+            None => f.attrs.push(ast::Attr {
+                name: "unchecked".into(),
+                args: off.iter().map(|w| w.to_string()).collect(),
+                span,
+            }),
+        }
+    }
+}
+
 fn compile(path: &Path, opts: Opts) -> Compiled {
     compile_with(path, opts, &HashMap::new())
 }
@@ -384,10 +454,15 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     if opts.strict && opts.unchecked {
         fail("`--strict` turns every check on and `--unchecked` turns them off: use one of them");
     }
+    let mut opts = opts;
     let mut l = load(path, edits);
+    // `--profile` wins over binx.json's.
+    let profile = opts.profile.or(l.profile);
     if !opts.quiet {
-        print_settings(&l, opts.strict);
+        print_settings(&l, opts.strict, profile);
     }
+    let profile = profile.filter(|p| *p != "safe" && !opts.strict);
+    apply_profile(&mut l, profile, &mut opts);
     let has_unchecked = l
         .prog
         .funcs
@@ -474,6 +549,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         cov_lines,
         static_link: target::LINUX && !opts.system_libc,
         has_unchecked,
+        profile,
     }
 }
 
@@ -758,6 +834,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         own_modules,
         proc_memory: project.as_ref().and_then(|p| p.proc_memory.clone()),
         proc_together: project.as_ref().and_then(|p| p.proc_together.clone()),
+        profile: project.as_ref().and_then(|p| p.profile),
     })
 }
 
@@ -1541,7 +1618,22 @@ fn link(prog: &Compiled, out: &Path) {
 }
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    // `--profile rust` is taken as `--profile=rust`.
+    let mut args: Vec<String> = Vec::new();
+    let mut raw = env::args().skip(1);
+    while let Some(a) = raw.next() {
+        if a == "--profile" {
+            match raw.next() {
+                Some(p) if !p.starts_with('-') => args.push(format!("--profile={p}")),
+                _ => fail(format!(
+                    "`--profile` needs a profile: {} (`binx build --profile rust app.bx`)",
+                    pkg::profile_list()
+                )),
+            }
+        } else {
+            args.push(a);
+        }
+    }
     let Some(cmd) = args.first() else { usage() };
     if matches!(
         cmd.as_str(),
@@ -1591,7 +1683,7 @@ fn main() {
                 check_fix(&file, yes);
             } else {
                 let l = load(&file, &HashMap::new());
-                print_settings(&l, false);
+                print_settings(&l, false, l.profile);
                 if !l.unused.is_empty() {
                     report_unused(&l, &file);
                 }

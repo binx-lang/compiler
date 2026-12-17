@@ -267,6 +267,27 @@ fn main() {
   print(add(1, 2))
 }
 
+# case: `@checked` and `@unchecked` contradict each other
+@unchecked(overflow)
+@checked
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+
+# case: `@checked` takes nothing in parentheses: write just `@checked`
+@checked(overflow)
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+
 # case: a setting like `@inline` goes right before a function
 @inline
 type Point {

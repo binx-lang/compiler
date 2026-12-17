@@ -25,6 +25,7 @@ binx build app.bx -o bin/server   # chooses the output path
 |---|---|
 | `-o <path>` | Where to write the executable, creating its folder if needed. The default is the source file's name without `.bx`, in the current folder. |
 | `--emit-asm` | Also writes the generated ARM64 assembly next to the output, as `<output>.s`, and the LLVM IR of compute functions as `<output>.ll`. Useful for seeing what the compiler produces, and for compiler work. |
+| `--profile <name>` | Turns off the checks another language's usual fast build skips, in your code: `safe`, `go`, `rust` or `c`. Also `--profile=rust`, or `"build": {"profile": "rust"}` in `binx.json` (the flag wins). See [Profiles](#profiles-another-languages-trade-offs). |
 | `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
 | `--bare-metal` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
 | `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
@@ -40,6 +41,60 @@ The two flags combine:
 | `binx build --unchecked app.bx` | ❌ (your code) | ✅ | Trusted number crunching inside a server |
 | `binx build --unchecked --no-preempt app.bx` | ❌ (your code) | ❌ | Maximum speed, like C |
 | `binx build --bare-metal app.bx` | ❌ (your code, and overflow is undefined) | ❌ | Experiments: as close to the hardware as possible |
+
+### Profiles: another language's trade-offs
+
+Every language decides which checks its fast build keeps. A profile copies one language's decision, so you get its trade-off without learning which flags make it up:
+
+```sh
+binx build --profile rust app.bx
+```
+
+or, for the whole project, in `binx.json`:
+
+```json
+{"name": "shop", "build": {"profile": "rust"}}
+```
+
+| Profile | Copies | Integer overflow | List indexes | Time slices | The same as |
+|---|---|---|---|---|---|
+| `safe` (the default) | Zig's `ReleaseSafe`, Erlang | stops with an error | checked | on | no flags |
+| `go` | Go | wraps around silently | checked | on | `@unchecked(overflow)` on each of your functions |
+| `rust` | Rust's `--release` | wraps around silently | checked | off | `@unchecked(overflow)` on each function, and `--no-preempt` |
+| `c` | C's `-O2` | wraps around silently | **not checked** | off | `--unchecked --no-preempt` |
+
+- **Only your code changes.** The standard library (`http`, `json`, `net`, ...) and your packages keep every check.
+- **`@checked` keeps one function fully checked**, whatever the profile: put it on code that handles money or input from outside.
+  ```
+  @checked
+  fn charge(cents: Int, quantity: Int) -> Int {
+    cents * quantity            # an overflow here still stops the program
+  }
+  ```
+- **The build says which profile it used** and what it turned off, under `settings:`, so a fast build never goes unnoticed:
+  ```
+  settings:
+    profile rust (as Rust's --release): no overflow checks in your code (overflow wraps around), no time slices
+  ```
+- **`--profile` wins over `binx.json`**: `binx build --profile safe` builds a fully checked version of a project whose `binx.json` says `rust`. `--strict` turns every check on, whatever the profile.
+- **`binx test` runs each test twice**, with every check on and with the profile, and fails a test whose result differs, as it does for `@unchecked`.
+- **A profile copies how the code is built, not a speed.** See [what a profile promises](#what-a-profile-promises) below. `c` builds exactly what `--unchecked --no-preempt` builds (fib, matmul and sieve measured the same), and `go` and `rust` gain what `@unchecked(overflow)` gains. On today's compiler that is often nothing: on matmul 600×600 all four profiles take 0.60 s, because the compiler already proves most checks unnecessary and leaves them out. Measure your own program.
+
+#### What a profile promises
+
+A profile **doesn't promise that language's speed**. It promises that BinX builds the machine code the same way that language's compiler does, as far as checks go: the instructions sent to the processor test the same things, and skip the same things.
+
+Take `a * b` with the `rust` profile. Rust's `--release` sends the processor one multiplication, with no test for overflow; BinX with `rust` does the same, where by default it sends a multiplication followed by a test that stops the program if the result overflowed. An index `xs[i]` gets a bounds test in both, as Rust's does. And neither stops a long loop to give other work a turn.
+
+What the profile can't copy is everything else that decides the speed:
+
+- **The optimizer.** BinX uses LLVM for number crunching, as Rust and C's clang do, but each language gives LLVM different information, so the same loop can still come out a little different.
+- **The libraries.** A program in Go spends part of its time in Go's garbage collector and libraries; a BinX program in BinX's. A profile doesn't change those.
+- **How the program is written.** Two programs doing the same job in two languages rarely do it the same way.
+
+So with the same profile, BinX often lands where that language does, sometimes faster, sometimes slower. The benchmarks on this site show both: BinX's default build and its tuned build, next to each language.
+
+Which to pick: `safe` for anything facing the outside world; `go` for a service whose numbers can't realistically overflow and that wants a little more speed; `rust` for batch jobs and number crunching on your own data; `c` only for trusted, measured hot code. On a web server, none of them measured faster than `safe`: its time goes to the network.
 
 ### Which mode to use
 
@@ -84,6 +139,7 @@ Every language that compiles to machine code lets you trade something for speed.
 | What you want | C / C++ | Rust | Zig | Go | BinX |
 |---|---|---|---|---|---|
 | Optimize | `-O2`, `-O3` | `--release` | `ReleaseFast` | always | always (LLVM `-O2` for number-crunching code) |
+| One language's trade-offs, in one word | — | — | — | — | `--profile go`, `rust` or `c` ([profiles](#profiles-another-languages-trade-offs)) |
 | No overflow checks | never checked | release builds (`overflow-checks = false`) | `ReleaseFast` | never checked | `@unchecked(overflow)` on a function, or `--unchecked` |
 | Wrap around on purpose, one operation | `unsigned` math | `wrapping_add` | `+%` | default | `+%` `-%` `*%` |
 | No bounds checks | never checked | `unsafe { get_unchecked(i) }` | `ReleaseFast` | `-gcflags=-B` | `@unchecked(bounds)` on a function, or `--unchecked` |

@@ -1,0 +1,174 @@
+# Every setting
+
+Everything in BinX you can change, in one place: what it does, how to set it, and where it's explained in full. Settings live in five places:
+
+1. [`binx.json`](#binxjson-the-project): the project, set once, shared with your team.
+2. [Command-line flags](#command-line-flags-one-build): one build or one run.
+3. [Settings on a function](#settings-on-a-function-one-function): `@inline`, `@unchecked`, `@checked`, written in the code.
+4. [In the code, at run time](#in-the-code-at-run-time): memory limits, channel sizes, time limits.
+5. [Environment variables](#environment-variables): the machine a program runs on, and the compiler.
+
+Three rules hold for all of them:
+
+- **A setting that weakens a check is always shown.** `binx build`, `run`, `test` and `check` list them under `settings:`, with where each is written, and that list can't be turned off.
+- **A setting BinX doesn't know stops the build** and says what it expects, instead of being ignored. A typo never silently does nothing.
+- **The narrowest one wins.** A function's `@checked` wins over the project's profile; a command-line `--profile` wins over `binx.json`; `--strict` turns every check back on over everything.
+
+## `binx.json`: the project
+
+```json
+{
+  "name": "shop",
+  "edition": "2027",
+  "dependencies": {
+    "money": "github.com/acme/money@1.2.0"
+  },
+  "build": {
+    "profile": "rust",
+    "allow_unchecked": ["cobol"]
+  },
+  "processes": {
+    "memory": {"each": "256 MB", "together": "2 GB"}
+  }
+}
+```
+
+| Key | What it sets | Values | Default | Details |
+|---|---|---|---|---|
+| `name` | The project's name; for a package, the name it's imported by | lowercase letters, digits, `_` | required | [Packages](packages.md#binxjson) |
+| `edition` | The language rules the code is written in | `"2026"`, `"2027"` | `"2026"` | [Editions](language.md#editions) |
+| `dependencies` | Packages: the name you `import` → where it comes from | `"github.com/acme/money@1.2.0"`, a URL, a branch, `"../folder"` | none | [Packages](packages.md#binxjson) |
+| `build.profile` | Which checks to turn off in your code, as another language's fast build does | `"safe"`, `"go"`, `"rust"`, `"c"` | `"safe"` | [Profiles](cli.md#profiles-another-languages-trade-offs) |
+| `build.allow_unchecked` | Packages whose own `@unchecked` settings apply (others' are ignored) | package names | none | [Safety](packages.md#safety) |
+| `processes.memory` | The memory limit each process starts with (all but `main`) | `"256 MB"`, or `{"each": ...}` | none | [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
+| `processes.memory.together` | One limit the processes share (all but `main`) | a size, `"2 GB"` | none | [A limit they share](concurrency.md#a-limit-they-share-together) |
+
+Sizes are written as text: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
+
+### Profiles
+
+| Profile | Copies | Integer overflow | List indexes | Time slices |
+|---|---|---|---|---|
+| `safe` (default) | Zig's `ReleaseSafe`, Erlang | stops with an error | checked | on |
+| `go` | Go | wraps around | checked | on |
+| `rust` | Rust's `--release` | wraps around | checked | off |
+| `c` | C's `-O2` | wraps around | **not checked** | off |
+
+Only your code changes: the standard library and packages keep every check. `@checked` on a function keeps it fully checked.
+
+A profile copies **how the code is built**, not a speed: the instructions sent to the processor test the same things that language's compiler tests, and skip the same things. The speed still depends on the optimizer, the libraries and how the program is written, so BinX with `rust` is often level with Rust, but not by promise. See [what a profile promises](cli.md#what-a-profile-promises) and [when to use each](cli.md#profiles-another-languages-trade-offs).
+
+`binx init` writes `"build": {"profile": "safe"}` into every new project's `binx.json`, so the setting is there to change.
+
+## Command-line flags: one build
+
+For `binx build`, `binx run` and `binx test`:
+
+| Flag | What it does | Details |
+|---|---|---|
+| `--profile <name>` | A profile for this build: `safe`, `go`, `rust`, `c` (wins over `binx.json`) | [Profiles](cli.md#profiles-another-languages-trade-offs) |
+| `--no-preempt` | No time slices: a process runs until it waits or finishes. For batch jobs, never servers | [Build](cli.md#binx-build) |
+| `--unchecked` | No overflow or index checks in your code (both). For experiments; prefer a profile or `@unchecked` | [Security](security.md#--unchecked-speed-in-exchange-for-safety) |
+| `--bare-metal` | Experimental: `--unchecked --no-preempt`, plus C's overflow rules and fixed 8 MB stacks | [Which mode to use](cli.md#which-mode-to-use) |
+| `--strict` | Every check on, ignoring `@unchecked` and the profile (audits; `binx test` uses it to compare) | [Build](cli.md#binx-build) |
+| `--system-libc` | Linux: use the system's C library instead of building one in (smaller, but not for Alpine or `scratch`) | [Deploying](deploying.md) |
+
+For `binx build` only:
+
+| Flag | What it does |
+|---|---|
+| `-o <path>` | Where to write the program (its folder is created) |
+| `--emit-asm` | Also write the generated assembly (`.s`) and LLVM code (`.ll`) |
+
+For `binx test` only:
+
+| Flag | What it does | Details |
+|---|---|---|
+| `--filter <text>` | Only tests or files whose name contains the text | [`binx test`](cli.md#binx-test) |
+| `--timeout <seconds>` | Stop a test after this long (default 10) | |
+| `--coverage` | Report which lines of your code the tests ran | [Testing](testing.md) |
+| `--min <percent>` | Fail when coverage is below this | |
+| `--no-compare` | With a speed setting, skip the run with every check on (a deliberate risk: a warning box says so) | [`binx test`](cli.md#binx-test) |
+
+Other commands:
+
+| Command and flag | What it does |
+|---|---|
+| `binx check --fix [--yes]` | Show how to remove unused code, and apply it (`--yes`: without asking) |
+| `binx check --failures [--strict] [--since <rev>]` | Where every failure goes; `--strict` exits 1 if something can stop the program; `--since` shows what's new since a git revision |
+| `binx fmt --check` | Show what formatting would change, and exit 1 if anything would |
+| `binx upgrade [--fix] [--yes]` | What moving to the newest edition changes, and make the changes |
+| `binx self-update [--check]` | Install the newest binx (`--check`: only say whether there is one) |
+| `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |
+| `binx add <repo>[@version] [--as <name>]` | Add a package, under another name with `--as` |
+
+## Settings on a function: one function
+
+Written on the line before `fn`:
+
+```
+@unchecked(overflow)
+fn checksum(data: Bytes) -> Int {
+  var sum = 0
+  for i in 0..data.len() {
+    sum = sum * 31 + data.byte(i)
+  }
+  sum
+}
+```
+
+| Setting | What it does |
+|---|---|
+| `@unchecked(overflow)` | Integer `+ - *` wrap around here instead of stopping |
+| `@unchecked(bounds)` | List indexes and byte positions aren't checked here |
+| `@unchecked` | Both |
+| `@checked` | Every check on here, whatever the profile turns off elsewhere |
+| `@inline` | Copy the function into each place that calls it |
+| `@noinline` | Never do that |
+| `@cold` | The function rarely runs (an error path) |
+
+And one operation at a time: `a +% b`, `a -% b`, `a *% b` wrap around on purpose, for hashes and checksums.
+
+Details: [Settings on a function](language.md#settings-on-a-function-inline-unchecked-) and [wrapping operators](language.md).
+
+## In the code, at run time
+
+| What | How | Details |
+|---|---|---|
+| A process's memory limit | `process.limit_memory("256 MB")`: this process and the ones it starts afterwards | [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
+| A limit processes share | `process.share_memory("2 GB")` | [A limit they share](concurrency.md#a-limit-they-share-together) |
+| How many messages a channel holds | `channel(1000)`: a sender waits while it's full (default: no limit) | [Channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer) |
+| How long to wait | `ch.receive_within(ms)`, `p.wait_within(ms)`, `conn.read_within(ms)` | [Time limits](concurrency.md#time-limits-dont-wait-forever) |
+| Restarting what crashes | `process.supervise([...])`: up to 5 restarts within 10 seconds; `process.supervise_with([...], 20, 60)`: your own limit | [Supervisors](concurrency.md#supervisors-restart-what-crashes) |
+| What a failure ends the program with | `fn main() -> !`: an exit code for each failure kind | [Failing main](language.md#fn-main----let-the-program-fail-cleanly) |
+
+## Environment variables
+
+For a compiled program, where it runs:
+
+| Variable | What it sets |
+|---|---|
+| `BINX_WORKERS=N` | Worker threads that run processes (1 to 256; default: one per CPU core) |
+| `BINX_SYSTEM_MALLOC=1` | Use the system's `malloc` (slower; for memory tools like `leaks`) |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Which certificate authorities HTTPS trusts, instead of the system's ([TLS](stdlib.md)) |
+
+For the compiler:
+
+| Variable | What it sets |
+|---|---|
+| `BINX_HOME=path` | Where packages, the compiled runtime and the update check are kept (default `~/.binx`) |
+| `BINX_CLANG=path` | Which clang compiles the number-crunching code |
+| `BINX_LLVM=0` | Compile everything with BinX's own back end, without LLVM |
+| `BINX_NO_UPDATE_CHECK=1` / `BINX_UPDATE_CHECK=1` | Never / always show the "newer version" note |
+| `BINX_RELEASES_URL=url` | Where `self-update` looks for releases (a company mirror) |
+| `BINX_IR_FILE=path` | For compiler work: link this LLVM file instead of the generated one |
+
+Details: [Environment variables](cli.md#environment-variables-for-the-compiler).
+
+## Not configurable yet
+
+Things you might expect to set, and where they stand on the [roadmap](roadmap.md):
+
+- **Targeting this exact processor** (`-march=native`) and **optimizing from a real run** (PGO): planned, item 32.
+- **Cross-compiling** for another operating system or processor from this one: planned.
+- **Stack size per process**: grows by itself (fixed at 8 MB with `--bare-metal`).

@@ -1,0 +1,223 @@
+//! Build profiles: `--profile go|rust|c|safe` and binx.json's
+//! `"build": {"profile": ...}` turn off the checks that language's usual fast
+//! build skips, in your own code only; `@checked` keeps a function checked.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-profiles-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn binx(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_binx"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn text(o: &Output) -> (String, String) {
+    (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+/// `grow` overflows; `careful` overflows too, but is `@checked`; `pick`
+/// reads past the end of a list.
+const PROGRAM: &str = r#"import os
+
+fn grow(x: Int) -> Int {
+  x * 4611686018427387904
+}
+
+@checked
+fn careful(x: Int) -> Int {
+  x * 4611686018427387904
+}
+
+fn pick(xs: List[Int], i: Int) -> Int {
+  xs[i]
+}
+
+fn main() {
+  let what = os.args()[0]
+  if what == "grow" {
+    print(grow(4))
+  } else if what == "careful" {
+    print(careful(4))
+  } else {
+    print(pick([1, 2, 3], 5))
+  }
+}
+"#;
+
+fn build(d: &Path, flags: &[&str]) -> String {
+    let mut args = vec!["build"];
+    args.extend(flags);
+    args.extend(["main.bx", "-o", "app"]);
+    let o = binx(d, &args);
+    let (_, err) = text(&o);
+    assert!(o.status.success(), "{err}");
+    err
+}
+
+fn run(d: &Path, what: &str) -> (bool, String, String) {
+    let o = Command::new(d.join("app")).arg(what).output().unwrap();
+    let (out, err) = text(&o);
+    (o.status.success(), out, err)
+}
+
+#[test]
+fn each_profile_turns_off_its_checks() {
+    let d = dir("each");
+    fs::write(d.join("main.bx"), PROGRAM).unwrap();
+
+    // safe (the default): every check on.
+    for flags in [&[][..], &["--profile", "safe"][..]] {
+        let notes = build(&d, flags);
+        assert!(!notes.contains("profile"), "{notes}");
+        let (ok, _, err) = run(&d, "grow");
+        assert!(!ok && err.contains("integer overflow"), "{err}");
+    }
+
+    // go, rust and c: overflow wraps around in your code, as in those languages.
+    for p in ["go", "rust", "c"] {
+        let notes = build(&d, &["--profile", p]);
+        assert!(notes.contains(&format!("profile {p} (as ")), "{notes}");
+        let (ok, out, err) = run(&d, "grow");
+        assert!(ok && out == "0\n", "{p}: {out}{err}");
+        // @checked keeps every check, whatever the profile.
+        let (ok, _, err) = run(&d, "careful");
+        assert!(
+            !ok && err.contains("integer overflow (at main.bx:9)"),
+            "{p}: {err}"
+        );
+    }
+
+    // go and rust still check indexes, as Go and Rust do.
+    for p in ["go", "rust"] {
+        build(&d, &["--profile", p]);
+        let (ok, _, err) = run(&d, "pick");
+        assert!(!ok && err.contains("index out of bounds"), "{p}: {err}");
+    }
+
+    // The settings line says what each one turns off.
+    let notes = build(&d, &["--profile=rust"]);
+    assert!(
+        notes.contains("profile rust (as Rust's --release): no overflow checks in your code (overflow wraps around), no time slices"),
+        "{notes}"
+    );
+    let notes = build(&d, &["--profile", "c"]);
+    assert!(
+        notes.contains(
+            "profile c (as C's -O2): no overflow or index checks in your code, no time slices"
+        ),
+        "{notes}"
+    );
+    assert!(notes.contains("@checked on `careful`"), "{notes}");
+}
+
+#[test]
+fn binx_json_sets_the_profile_and_the_flag_wins() {
+    let d = dir("json");
+    fs::write(d.join("main.bx"), PROGRAM).unwrap();
+    fs::write(
+        d.join("binx.json"),
+        r#"{"name": "shop", "build": {"profile": "go"}}"#,
+    )
+    .unwrap();
+    let notes = build(&d, &[]);
+    assert!(notes.contains("profile go (as Go)"), "{notes}");
+    let (ok, out, _) = run(&d, "grow");
+    assert!(ok && out == "0\n");
+
+    // --profile on the command line wins over binx.json.
+    let notes = build(&d, &["--profile", "safe"]);
+    assert!(!notes.contains("profile go"), "{notes}");
+    let (ok, _, err) = run(&d, "grow");
+    assert!(!ok && err.contains("integer overflow"), "{err}");
+
+    // binx check shows it too.
+    let (_, err) = text(&binx(&d, &["check", "main.bx"]));
+    assert!(err.contains("profile go (as Go)"), "{err}");
+
+    // --strict checks everything, whatever the profile.
+    let o = binx(&d, &["build", "--strict", "main.bx", "-o", "app"]);
+    let (_, err) = text(&o);
+    assert!(
+        err.contains("profile go (as Go): off, --strict checks everything"),
+        "{err}"
+    );
+    let (ok, _, _) = run(&d, "grow");
+    assert!(!ok);
+}
+
+#[test]
+fn a_wrong_profile_says_what_to_write() {
+    let d = dir("wrong");
+    fs::write(d.join("main.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let (_, err) = text(&binx(&d, &["build", "--profile", "java", "main.bx"]));
+    assert!(
+        err.contains(
+            r#"there is no profile `java`: the profiles are "safe", "go", "rust" and "c""#
+        ),
+        "{err}"
+    );
+    let (_, err) = text(&binx(&d, &["build", "main.bx", "--profile"]));
+    assert!(err.contains("`--profile` needs a profile"), "{err}");
+
+    fs::write(
+        d.join("binx.json"),
+        r#"{"name": "shop", "build": {"profile": "fast"}}"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "main.bx"]);
+    let (_, err) = text(&o);
+    assert!(!o.status.success());
+    assert!(
+        err.contains(
+            r#""build": there is no profile "fast" (the profiles are "safe", "go", "rust" and "c")"#
+        ),
+        "{err}"
+    );
+
+    fs::write(
+        d.join("binx.json"),
+        r#"{"name": "shop", "build": {"speed": "rust"}}"#,
+    )
+    .unwrap();
+    let (_, err) = text(&binx(&d, &["build", "main.bx"]));
+    assert!(
+        err.contains(r#""build" doesn't know "speed" (it has "profile""#),
+        "{err}"
+    );
+}
+
+#[test]
+fn binx_test_compares_the_profile_with_every_check_on() {
+    let d = dir("test");
+    fs::write(
+        d.join("hash_test.bx"),
+        "fn spread(x: Int) -> Int {\n  x * 1000003\n}\n\nfn test_small() {\n  assert_eq(spread(2), 2000006)\n}\n\nfn test_wraps() {\n  assert_eq(spread(9223372036854775807), 9223372036853775805)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["test", "--profile", "rust", "hash_test.bx"]);
+    let (out, err) = text(&o);
+    let all = format!("{out}{err}");
+    // test_wraps passes only because overflow wraps: the run with every
+    // check on stops with an overflow, so the test fails and says why.
+    assert!(!o.status.success(), "{all}");
+    assert!(
+        all.contains(
+            "each test ran twice: with every check on (--strict) and with the rust profile"
+        ),
+        "{all}"
+    );
+    assert!(all.contains("integer overflow"), "{all}");
+}

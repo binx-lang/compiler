@@ -660,10 +660,10 @@ impl Parser {
             }
             let allowed: &[&str] = match name.as_str() {
                 "unchecked" => &["overflow", "bounds"],
-                "inline" | "noinline" | "cold" => &[],
+                "inline" | "noinline" | "cold" | "checked" => &[],
                 _ => {
                     return Err(Diag::new(format!("there is no setting `@{name}`"), span).help(
-                        "the settings are `@inline`, `@noinline`, `@cold`, and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)",
+                        "the settings are `@inline`, `@noinline`, `@cold`, `@checked` (every check on, whatever the profile), and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)",
                     ))
                 }
             };
@@ -687,6 +687,12 @@ impl Parser {
                 return Err(
                     Diag::new("`@inline` and `@noinline` contradict each other", span)
                         .help("keep one of them"),
+                );
+            }
+            if clash("checked", "unchecked") || clash("unchecked", "checked") {
+                return Err(
+                    Diag::new("`@checked` and `@unchecked` contradict each other", span)
+                        .help("keep one of them: `@checked` keeps every check on in this function, whatever the profile"),
                 );
             }
             attrs.push(Attr { name, args, span });

@@ -248,7 +248,8 @@ Put tests in `name_test.bx`, usually importing the module they test. `binx test`
 
 - `binx init` creates `binx.json`; `binx add github.com/owner/pkg` adds a package.
 - `binx.json` holds project settings too, for example `"processes": {"memory": {"each": "256 MB", "together": "2 GB"}}`. Every build lists the settings it applied under `settings:`.
-- For speed settings (`@unchecked`, `--no-preempt`, `+%`, memory limits), use the `binx-tuning` skill. Coming from PHP or Laravel: the `binx-from-php` skill.
+- Every setting BinX has (binx.json keys, flags, `@` settings, run-time limits, environment variables) is listed in `references/settings.md`. Never invent one: an unknown key stops the build.
+- For speed settings (profiles, `@unchecked`, `@checked`, `--no-preempt`, `+%`, memory limits), use the `binx-tuning` skill. Coming from PHP or Laravel: the `binx-from-php` skill.
 
 ## Reference
 
@@ -262,7 +263,8 @@ The complete documentation is in `references/`, one file per topic:
 | `references/errors.md` | Every compiler error, with the code that causes it |
 | `references/cli.md` | Every `binx` command and flag |
 | `references/testing.md` | `binx test` |
-| `references/packages.md` | `binx.json`, packages and settings |
+| `references/packages.md` | `binx.json` and packages |
+| `references/settings.md` | Every setting: binx.json, flags, `@` settings, environment variables |
 | `references/from-php.md` | PHP side by side with BinX |
 
 Read the relevant file before using a feature you're not sure of.

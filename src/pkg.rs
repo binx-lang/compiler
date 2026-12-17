@@ -47,6 +47,52 @@ pub struct Project {
     /// `"processes": {"memory": {"together": "2 GB"}}`: the limit every
     /// process but `main` shares, as (bytes, what binx.json says).
     pub proc_together: Option<(i64, String)>,
+    /// `"build": {"profile": "rust"}`: the checks to turn off in your code,
+    /// as another language does (see `PROFILES`).
+    pub profile: Option<&'static str>,
+}
+
+/// The build profiles: the checks each language's usual fast build makes,
+/// as (name, the build it copies, what it turns off).
+pub const PROFILES: &[(&str, &str, &str)] = &[
+    (
+        "safe",
+        "Zig's ReleaseSafe",
+        "nothing: every check on (the default)",
+    ),
+    (
+        "go",
+        "Go",
+        "no overflow checks in your code (overflow wraps around)",
+    ),
+    (
+        "rust",
+        "Rust's --release",
+        "no overflow checks in your code (overflow wraps around), no time slices",
+    ),
+    (
+        "c",
+        "C's -O2",
+        "no overflow or index checks in your code, no time slices",
+    ),
+];
+
+/// `"safe", "go", "rust" and "c"`, for messages.
+pub fn profile_list() -> String {
+    let names: Vec<String> = PROFILES
+        .iter()
+        .map(|(n, _, _)| format!("\"{n}\""))
+        .collect();
+    format!(
+        "{} and {}",
+        names[..names.len() - 1].join(", "),
+        names[names.len() - 1]
+    )
+}
+
+/// A profile's name as the compiler keeps it, or None if there's no such profile.
+pub fn profile_name(text: &str) -> Option<&'static str> {
+    PROFILES.iter().map(|(n, _, _)| *n).find(|n| *n == text)
 }
 
 /// A memory size as `process.limit_memory` and binx.json write it: "64 MB",
@@ -795,10 +841,11 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         deps.insert(alias.clone(), index(root, s)?);
     }
     let mut allow_unchecked = Vec::new();
+    let mut profile = None;
     if let Some(b) = manifest.json.get("build") {
         let bad = || {
             format!(
-                "{}: \"build\" must look like {{\"allow_unchecked\": [\"cobol\"]}}",
+                "{}: \"build\" must look like {{\"profile\": \"rust\", \"allow_unchecked\": [\"cobol\"]}}",
                 root.join(MANIFEST).display()
             )
         };
@@ -810,9 +857,19 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                         allow_unchecked.push(x.str().ok_or_else(bad)?.to_string());
                     }
                 }
+                ("profile", v) => {
+                    let text = v.str().unwrap_or("");
+                    profile = Some(profile_name(text).ok_or_else(|| {
+                        format!(
+                            "{}: \"build\": there is no profile \"{text}\" (the profiles are {})",
+                            root.join(MANIFEST).display(),
+                            profile_list()
+                        )
+                    })?);
+                }
                 _ => {
                     return Err(format!(
-                        "{}: \"build\" doesn't know \"{k}\" (it has \"allow_unchecked\": a list of package names)",
+                        "{}: \"build\" doesn't know \"{k}\" (it has \"profile\": \"safe\", \"go\", \"rust\" or \"c\", and \"allow_unchecked\": a list of package names)",
                         root.join(MANIFEST).display()
                     ))
                 }
@@ -881,6 +938,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         allow_unchecked,
         proc_memory,
         proc_together,
+        profile,
     }))
 }
 
@@ -949,9 +1007,16 @@ pub fn init(args: &[String]) -> Result<(), String> {
         ("name".into(), J::Str(name.clone())),
         ("edition".into(), J::Str(edition::LATEST.into())),
         ("dependencies".into(), J::Obj(Vec::new())),
+        (
+            "build".into(),
+            J::Obj(vec![("profile".into(), J::Str("safe".into()))]),
+        ),
     ]);
     fs::write(cwd.join(MANIFEST), json.pretty()).map_err(|e| e.to_string())?;
     println!("created {MANIFEST} for `{name}`");
+    println!(
+        "  \"profile\": \"safe\" keeps every check on; \"go\", \"rust\" and \"c\" turn off the checks those languages skip (see the settings page of the docs)"
+    );
     Ok(())
 }
 

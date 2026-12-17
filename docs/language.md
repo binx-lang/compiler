@@ -240,6 +240,7 @@ fn checksum(data: Bytes) -> Int {
 | `@unchecked(overflow)` | Integer `+ - *` aren't checked in this function: an overflow wraps around instead of stopping the program. As in Rust's release builds and C | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked in this function. As in C | a bad index reads or writes outside the list |
 | `@unchecked` | Both | both |
+| `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere (for code handling money or outside input) | none lost: it adds safety |
 
 - **Every setting is printed** by `binx build`, `run`, `test` and `check`, with where it's written, and that can't be turned off:
   ```
@@ -249,7 +250,7 @@ fn checksum(data: Bytes) -> Int {
 - **`--strict`** turns every `@unchecked` back on (for tests and security audits), and **`binx test` runs code with `@unchecked` twice**, once with every check on, and fails a test whose result differs: a test that only passes because a check is off. See [`binx test`](cli.md#binx-test).
 - **A package's `@unchecked` is ignored** unless your project's `binx.json` allows that package by name, so a dependency can't quietly turn off your program's checks: `"build": {"allow_unchecked": ["cobol"]}`.
 - The speed hints (`@inline`, `@noinline`, `@cold`) apply where the function is compiled by LLVM (number-crunching code and hot loops); elsewhere they change nothing.
-- There is no setting for a whole file or program in the code: that's what `--unchecked` is for, on the command line, for experiments. Prefer `@unchecked(...)` on the one function that needs it, and only after a measurement says so.
+- For the whole program, a [profile](cli.md#profiles-another-languages-trade-offs) (`"build": {"profile": "rust"}` in `binx.json`) turns off what another language's fast build turns off, and `@checked` keeps one function fully checked. `--unchecked` on the command line is for experiments. Prefer `@unchecked(...)` on the one function that needs it, and only after a measurement says so.
 
 How these compare with other languages' tuning, and when each pays off: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binx-equivalents).
 

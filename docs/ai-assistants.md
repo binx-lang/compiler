@@ -49,7 +49,7 @@ The skills and the docs are built into `binx`, so they always match the version 
 | `format` | Formats code the one standard way, keeping every comment. |
 | `test` | Runs `binx test` on a file, a folder or the whole project. |
 | `failures` | `binx check --failures`: which kinds of failure each function can give, where they're handled, and what can stop the program. |
-| `docs` | The list of topics, a whole topic (`language`, `stdlib`, `concurrency`, `errors`, `cli`, `testing`, `packages`, `from-php`, `security`), or every section that mentions some words. |
+| `docs` | The list of topics, a whole topic (`language`, `stdlib`, `concurrency`, `errors`, `cli`, `testing`, `packages`, `settings`, `from-php`, `security`), or every section that mentions some words. |
 
 Every tool runs your `binx` as a separate program in the folder the server was started in, so the assistant sees what you would see, and a program that crashes or never ends can't stop the server. Code sent as text is written to a temporary folder (as `main.bx`) that's removed when the server stops.
 

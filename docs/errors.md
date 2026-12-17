@@ -576,7 +576,7 @@ error: there is no setting `@fast`
   |
 1 | @fast
   |  ^^^^
-  = help: the settings are `@inline`, `@noinline`, `@cold`, and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)
+  = help: the settings are `@inline`, `@noinline`, `@cold`, `@checked` (every check on, whatever the profile), and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)
 ```
 
 ### `@unchecked` doesn't know `speed`
@@ -667,6 +667,51 @@ error: `@inline` and `@noinline` contradict each other
 2 | @inline
   |  ^^^^^^
   = help: keep one of them
+```
+
+### `@checked` and `@unchecked` contradict each other
+
+```binx
+@unchecked(overflow)
+@checked
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+```
+
+```text
+error: `@checked` and `@unchecked` contradict each other
+ --> app.bx:2:2
+  |
+2 | @checked
+  |  ^^^^^^^
+  = help: keep one of them: `@checked` keeps every check on in this function, whatever the profile
+```
+
+### `@checked` doesn't know `overflow`
+
+```binx
+@checked(overflow)
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn main() {
+  print(add(1, 2))
+}
+```
+
+```text
+error: `@checked` doesn't know `overflow`
+ --> app.bx:1:10
+  |
+1 | @checked(overflow)
+  |          ^^^^^^^^
+  = help: `@checked` takes nothing in parentheses: write just `@checked`
 ```
 
 ### a setting like `@inline` goes right before a function, but this is `type`
