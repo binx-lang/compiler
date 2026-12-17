@@ -1554,22 +1554,40 @@ error: cannot print List[Int]
   = help: print Int, Float, Decimal, Bool or String values, e.g. print("{user.name}")
 ```
 
-### `channel()` takes no arguments
+### `channel` takes at most one argument: how many messages it holds
 
 ```binx
 fn main() {
-  let c: Channel[Int] = channel(5)
+  let c: Channel[Int] = channel(5, 10)
   c.close()
 }
 ```
 
 ```text
-error: `channel()` takes no arguments
+error: `channel` takes at most one argument: how many messages it holds
  --> app.bx:2:25
   |
-2 |   let c: Channel[Int] = channel(5)
-  |                         ^^^^^^^^^^
-  = help: a channel has no size to give: `let c: Channel[Int] = channel()`
+2 |   let c: Channel[Int] = channel(5, 10)
+  |                         ^^^^^^^^^^^^^^
+  = help: `channel()` has no limit; `channel(1000)` makes a sender wait while 1000 messages are waiting
+```
+
+### a channel's size must be Int, but this is String
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel("5")
+  c.close()
+}
+```
+
+```text
+error: a channel's size must be Int, but this is String
+ --> app.bx:2:33
+  |
+2 |   let c: Channel[Int] = channel("5")
+  |                                 ^^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
 ```
 
 ### `f` takes 1 argument(s), but 2 were given

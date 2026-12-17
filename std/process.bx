@@ -23,6 +23,8 @@ extern fn bx_proc_ended(p: Process) -> Bool
 extern fn bx_proc_register(p: Process, name: String) -> Bool
 extern fn bx_proc_named(name: String) -> Process?
 extern fn bx_proc_unregister(name: String)
+extern fn bx_proc_limit_memory(size: String)
+extern fn bx_proc_memory() -> Int
 
 # How a process ended.
 enum Exit {
@@ -101,6 +103,20 @@ fn stop(p: Process) {
 # `stop`, with the reason `wait` will give: `Stopped(reason)`.
 fn stop_with(p: Process, reason: String) {
   bx_proc_stop(p, reason)
+}
+
+# Limits the memory this process may hold, e.g. "64 MB" (also KB, GB or B;
+# "64M" works too). Going over stops it, as `stop` does, with the reason
+# "it used more than 64 MB, its memory limit": a supervisor can restart it,
+# and the rest of the program keeps running. Processes it starts afterwards
+# get the same limit.
+fn limit_memory(size: String) {
+  bx_proc_limit_memory(size)
+}
+
+# Bytes of memory this process holds now.
+fn memory() -> Int {
+  bx_proc_memory()
 }
 
 # The process running this code, as a Process: to hand to others so they can

@@ -15,6 +15,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -53,6 +58,11 @@ typedef struct {
     void *free[NCLASS];
     uint32_t nfree[NCLASS]; // how many blocks each free list holds
     char *bump[NCLASS], *end[NCLASS];
+    // Memory per process: bytes this thread allocated minus what it freed,
+    // that count when the running process's turn began, and how much it may
+    // grow by in this turn (INT64_MAX: no limit). The limit is checked only
+    // when this thread takes new memory (small_refill, big blocks).
+    int64_t bytes, start, budget;
 } SmallCache;
 
 // Blocks freed by one thread but allocated by another would pile up in the
@@ -109,6 +119,7 @@ static inline SmallCache *cache_get(void) {
 static SmallCache *cache_new(void) {
     SmallCache *k = calloc(1, sizeof(SmallCache));
     if (!k) bx_fatal("out of memory");
+    k->budget = INT64_MAX;
     pthread_setspecific(small_key, k);
     return k;
 }
@@ -118,6 +129,7 @@ static _Thread_local int small_ready;
 static inline SmallCache *cache_get(void) { return small_ready ? &small_tls : NULL; }
 static SmallCache *cache_new(void) {
     small_ready = 1;
+    small_tls.budget = INT64_MAX;
     return &small_tls;
 }
 #endif
@@ -147,10 +159,57 @@ static void arena_init(void) {
     atomic_store(&arena_state, 1);
 }
 
+void bx_mem_over(void); // sched.c
+
+// The running process went over its memory limit: stop it (once).
+static __attribute__((noinline)) void over_budget(SmallCache *k) {
+    k->budget = INT64_MAX;
+    bx_mem_over();
+}
+
+static inline void grew(SmallCache *k, int64_t n) {
+    k->bytes += n;
+    if (__builtin_expect(k->bytes - k->start > k->budget, 0)) over_budget(k);
+}
+
+static size_t block_size(void *p) {
+#ifdef __APPLE__
+    return malloc_size(p);
+#else
+    return malloc_usable_size(p);
+#endif
+}
+
 static void *big_alloc(size_t size) {
     void *p = malloc(size);
     if (!p) bx_fatal("out of memory");
+    SmallCache *k = cache_get();
+    if (k) grew(k, (int64_t)block_size(p));
     return p;
+}
+
+void bx_turn_begin(int64_t budget) {
+    SmallCache *k = cache_get();
+    if (!k) k = cache_new();
+    k->start = k->bytes;
+    k->budget = budget;
+}
+
+int64_t bx_turn_end(void) {
+    SmallCache *k = cache_get();
+    if (!k) return 0;
+    k->budget = INT64_MAX;
+    return k->bytes - k->start;
+}
+
+int64_t bx_turn_used(void) {
+    SmallCache *k = cache_get();
+    return k ? k->bytes - k->start : 0;
+}
+
+void bx_turn_move(int64_t n) {
+    SmallCache *k = cache_get();
+    if (k) k->start += n;
 }
 
 // The slow path: set up the arena, or give this thread a new span.
@@ -161,6 +220,7 @@ static __attribute__((noinline)) void *small_refill(size_t size) {
     size_t sz = ((size_t)c + 1) * 16;
     SmallCache *k = cache_get();
     if (!k) k = cache_new();
+    grew(k, (int64_t)sz);
     if (k->free[c] || take_batch(k, c)) {
         void *p = k->free[c];
         k->free[c] = *(void **)p;
@@ -189,6 +249,7 @@ void *bx_alloc(size_t size) {
         if (__builtin_expect(k && (p = k->free[c]) != NULL, 1)) {
             k->free[c] = *(void **)p;
             k->nfree[c]--;
+            k->bytes += (int64_t)(c + 1) << 4;
             return p;
         }
         return small_refill(size);
@@ -205,8 +266,13 @@ void bx_free(void *p) {
         if (__builtin_expect(!k, 0)) k = cache_new();
         *(void **)p = k->free[c];
         k->free[c] = p;
+        k->bytes -= (int64_t)(c + 1) << 4;
         if (__builtin_expect(++k->nfree[c] >= 2 * BATCH, 0)) give_batch(k, c);
         return;
+    }
+    if (p) {
+        SmallCache *k = cache_get();
+        if (k) k->bytes -= (int64_t)block_size(p);
     }
     free(p);
 }
@@ -221,8 +287,11 @@ void *bx_realloc(void *p, size_t size) {
         bx_free(p);
         return n;
     }
+    SmallCache *k = cache_get();
+    int64_t had = k ? (int64_t)block_size(p) : 0;
     void *n = realloc(p, size);
     if (!n) bx_fatal("out of memory");
+    if (k) grew(k, (int64_t)block_size(n) - had);
     return n;
 }
 
@@ -798,8 +867,7 @@ static void net_err(const char *host, int64_t port, const char *why) {
     int n = snprintf(buf, sizeof buf, "could not connect to %s:%lld: %s", host, (long long)port, why);
     if (n < 0) n = 0;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    if (p->err) bx_release(p->err);
-    p->err = bx_str_from(buf, n);
+    bx_err_put(p, bx_str_from(buf, n));
 }
 
 static const char *connect_reason(int e) {

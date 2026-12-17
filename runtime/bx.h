@@ -197,9 +197,22 @@ typedef struct BxProc {
     // releases them (bx_cref_* in sched.c). Also holds the Process handle of
     // `let p = spawn f()`. NULL until first used.
     struct BxCRefs *crefs;
-    // Why the last file or system call failed (runtime/fs.c), or NULL.
-    void *err; // a BxStr
+    // Bytes of memory it holds: what it allocated minus what it freed,
+    // added up at the end of each turn (bx_turn_end in runtime.c).
+    int64_t mem;
 } BxProc;
+
+// Why the running process's last file or system call failed (a BxStr), or
+// NULL; bx_err_put replaces it (releasing the old one).
+void *bx_err_get(BxProc *p);
+void bx_err_put(BxProc *p, void *s);
+
+// Memory per process (runtime.c). A worker thread counts the bytes it
+// allocates and frees; each turn's difference goes to the process that ran.
+void bx_turn_begin(int64_t budget); // budget: bytes it may grow by, or INT64_MAX
+int64_t bx_turn_end(void);          // bytes the turn added (may be negative)
+int64_t bx_turn_used(void);         // so far in this turn
+void bx_turn_move(int64_t n);       // n bytes stop counting for this turn (a message sent)
 
 // One per OS thread running processes. Compiled code keeps a pointer to the
 // current worker in x28 and reads the first fields at fixed offsets.

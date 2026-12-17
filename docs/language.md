@@ -136,7 +136,7 @@ Blocks are written in curly braces, as in PHP, C, Rust and Go: `fn main() {` ...
 | `List[T]` | `[1, 2, 3]` | Items all have type `T`. |
 | `Map[K, V]` | `{"Ana": 31, "Rui": 25}` | Keys (`Int` or `String`) to values, in insertion order. See [Maps](#maps). |
 | `T?` | A `T`, or `none` | See [Optionals](#optionals-and-none). |
-| `Channel[T]` | Made by `channel()` | Passes values between processes. |
+| `Channel[T]` | Made by `channel()` or `channel(1000)` | Passes values between processes. |
 | `fn(A, B) -> R` | The name of a function | See [Functions as values](#functions-as-values). |
 | your own `type` | `User(name: "Ana", age: 31)` | |
 | `Json` | Any JSON-encodable value | Only as a function parameter type; see [JSON](#json). |
@@ -1044,7 +1044,7 @@ A parameter of type `Json` accepts any encodable value and receives its JSON tex
 | Function | Meaning |
 |---|---|
 | `print(a, b, ...)` | Prints the values (`Int`, `Float`, `Decimal`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
-| `channel()` | Makes a new channel; its type comes from the variable: `let ch: Channel[Int] = channel()`. |
+| `channel()` | Makes a new channel; its type comes from the variable: `let ch: Channel[Int] = channel()`. `channel(1000)` holds at most 1000 messages: a sender waits while it's full. |
 | `error("message")` | The error of a result: `return error("user {id} not found")` in a function returning `User!` or `!`. See [Errors](#errors-t-catch-and-failure-kinds). |
 | `panic("message")` | Stops the process with the message and the line it was called on: `panic: user 23 not found (at app.bx:12)`. It has no value, so it fits anywhere one is expected: `let user = find(23) ?? panic("user 23 not found")`. |
 | `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |

@@ -3240,7 +3240,29 @@ impl<'a> Gen<'a> {
                         unreachable!()
                     };
                     let refs = is_ref(item) as i64;
-                    self.call_fn("_bx_chan_send", true, &[recv, &args[0].value], &[refs]);
+                    // A channel with a size that is full: wait, then send again.
+                    let value = &args[0].value;
+                    let oc = self.base(recv);
+                    let oc = oc && self.val_ref(recv);
+                    self.push_owned(oc);
+                    let ov = self.base(value);
+                    let ov = ov && self.val_ref(value);
+                    self.push_owned(ov);
+                    let top = self.label("send");
+                    let sent = self.label("sent");
+                    self.place(&top);
+                    self.emit("ldr x0, [sp, #16]");
+                    self.emit("ldr x1, [sp]");
+                    self.load_imm("x2", refs);
+                    let site = self.call_site();
+                    self.body.push_str(&ccall_text_at("_bx_chan_send", &site));
+                    self.emit("cmp x0, #1");
+                    self.emit(format!("b.ne {sent}"));
+                    self.emit("bl _bx_park");
+                    self.emit(format!("b {top}"));
+                    self.place(&sent);
+                    self.drop_base(ov);
+                    self.drop_base(oc);
                 }
                 Callee::ChanRecv => {
                     let Type::Chan(item) = self.ty(recv) else {
@@ -3647,7 +3669,11 @@ impl<'a> Gen<'a> {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.call_fn(&sym, ext, &all, &[]);
             }
-            Callee::ChanNew => self.call("bx_chan_new"),
+            Callee::ChanNew if args.is_empty() => self.call("bx_chan_new"),
+            Callee::ChanNew => {
+                self.expr(&args[0].value, true);
+                self.call("bx_chan_new_max");
+            }
             Callee::ChanNamed(item) => {
                 let refs = is_ref(&item) as i64;
                 let ty = crate::check::type_id(&item);

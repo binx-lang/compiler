@@ -3211,10 +3211,15 @@ impl Checker {
                     return Ok(Type::Unit);
                 }
                 if name == "channel" {
-                    if !args.is_empty() {
-                        return Err(Diag::new("`channel()` takes no arguments", e.span).help(
-                            "a channel has no size to give: `let c: Channel[Int] = channel()`",
-                        ));
+                    if args.len() > 1 || args.iter().any(|a| a.name.is_some()) {
+                        return Err(Diag::new(
+                            "`channel` takes at most one argument: how many messages it holds",
+                            e.span,
+                        )
+                        .help("`channel()` has no limit; `channel(1000)` makes a sender wait while 1000 messages are waiting"));
+                    }
+                    if let Some(a) = args.first() {
+                        self.coerce(&a.value, &Type::Int, "a channel's size")?;
                     }
                     self.callees[e.id] = Some(Callee::ChanNew);
                     return Ok(Type::Chan(Box::new(Type::Never)));

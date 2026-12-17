@@ -717,6 +717,12 @@ typedef struct BxCRefs {
     // timer takes the process out of its slot, so only one side wakes it),
     // or -1.
     int64_t t_fd, t_dir;
+    // Why the last file or system call failed (runtime/fs.c), or NULL.
+    void *err; // a BxStr
+    // process.limit_memory: at most this many bytes (0: no limit), and
+    // whether it went over (it's being stopped).
+    int64_t mem_limit;
+    int mem_over;
 } BxCRefs;
 
 static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
@@ -940,9 +946,100 @@ static void cref_free(BxProc *p) {
     if (c->t_active) deadline_clear(p);
     for (int64_t i = 0; i < c->n; i++) bx_release(c->v[i]);
     if (c->stop_reason) bx_release(c->stop_reason);
+    if (c->err) bx_release(c->err);
     free(c->v);
     free(c);
     p->crefs = NULL;
+}
+
+void *bx_err_get(BxProc *p) { return p->crefs ? p->crefs->err : NULL; }
+
+void bx_err_put(BxProc *p, void *s) {
+    BxCRefs *c = s ? crefs_of(p) : p->crefs;
+    if (!c) return;
+    if (c->err) bx_release(c->err);
+    c->err = s;
+}
+
+// ---------------------------------------------------------------- memory limits
+
+// "64 MB", "512 KB", "2 GB", "100 B" (the largest unit that divides it).
+static int size_text(char *out, size_t cap, int64_t n) {
+    static const char *units[] = {"B", "KB", "MB", "GB"};
+    int u = 0;
+    while (u < 3 && n >= 1024 && n % 1024 == 0) {
+        n /= 1024;
+        u++;
+    }
+    return snprintf(out, cap, "%lld %s", (long long)n, units[u]);
+}
+
+// The allocator found the running process over its memory limit (it was
+// taking new memory). It stops at its next function call or loop turn, as
+// process.stop does, with the reason saying so.
+void bx_mem_over(void) {
+    BxWorker *w = bx_tls_worker;
+    BxProc *p = w ? w->current : NULL;
+    if (!p || !p->crefs || p->crefs->mem_over) return;
+    p->crefs->mem_over = 1;
+    atomic_store(&p->crefs->stop, 1);
+    atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
+    __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+}
+
+// Why a process over its memory limit was stopped (a new BxStr).
+static BxStr *mem_over_reason(BxProc *p) {
+    char lim[40], m[160];
+    size_text(lim, sizeof lim, p->crefs->mem_limit);
+    int n = snprintf(m, sizeof m, "it used more than %s, its memory limit", lim);
+    return bx_str_from(m, n);
+}
+
+// process.limit_memory("64 MB"): the running process (and those it starts
+// from now on) may hold at most this much memory.
+void bx_proc_limit_memory(BxStr *text) {
+    // "64 MB", "64mb", "64M", "512 KB", "2GB", "1048576" (bytes).
+    const char *s = text->data, *e = s + text->len;
+    while (s < e && *s == ' ') s++;
+    int64_t n = 0;
+    int digits = 0;
+    while (s < e && *s >= '0' && *s <= '9' && n < ((int64_t)1 << 50)) {
+        n = n * 10 + (*s++ - '0');
+        digits++;
+    }
+    while (s < e && *s == ' ') s++;
+    char unit[4] = {0};
+    int k = 0;
+    while (s < e && k < 3 && *s != ' ') {
+        char ch = *s++;
+        unit[k++] = (char)(ch >= 'a' && ch <= 'z' ? ch - 32 : ch);
+    }
+    while (s < e && *s == ' ') s++;
+    int64_t mul = 0;
+    if (k == 0 || !strcmp(unit, "B")) mul = 1;
+    else if (!strcmp(unit, "K") || !strcmp(unit, "KB")) mul = 1024;
+    else if (!strcmp(unit, "M") || !strcmp(unit, "MB")) mul = 1024 * 1024;
+    else if (!strcmp(unit, "G") || !strcmp(unit, "GB")) mul = 1024 * 1024 * 1024;
+    if (!digits || s != e || !mul || n == 0 || n > (INT64_MAX >> 30)) {
+        char m[300];
+        int len = snprintf(m, sizeof m,
+                           "process.limit_memory: \"%.*s\" is not a memory size: write a number and B, KB, MB or GB, e.g. \"64 MB\"",
+                           (int)(text->len > 60 ? 60 : text->len), text->data);
+        (void)len;
+        bx_panic_msg(m);
+    }
+    BxProc *p = bx_current();
+    BxCRefs *c = crefs_of(p);
+    c->mem_limit = n * mul;
+    // Takes effect now, for the rest of this turn too.
+    p->mem += bx_turn_used();
+    bx_turn_begin(c->mem_limit - p->mem);
+}
+
+// process.memory(): bytes the running process holds now.
+int64_t bx_proc_memory(void) {
+    BxProc *p = bx_current();
+    return p->mem + bx_turn_used();
 }
 
 // A failed check in compute code: `where` is "file.bx:line".
@@ -1066,12 +1163,20 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
     for (int64_t i = 0; i < n; i++) {
         int64_t v = stack[(n - 1 - i) * 2];
         if (refmask >> i & 1) {
+            // The copy is the new process's memory, not the spawner's.
+            int64_t before = bx_turn_used();
             args[i] = (int64_t)bx_deep_copy((void *)v);
+            int64_t size = bx_turn_used() - before;
+            bx_turn_move(size);
+            p->mem += size;
             bx_release((void *)v);
         } else {
             args[i] = v;
         }
     }
+    // A new process has the memory limit of the one that started it.
+    BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
+    if (parent && parent->crefs && parent->crefs->mem_limit) crefs_of(p)->mem_limit = parent->crefs->mem_limit;
     add_active(1);
     // A new process starts on this worker. Others take work only when a
     // backlog builds up (see push), so a light load stays on few threads
@@ -1095,7 +1200,11 @@ static void *worker_loop(void *arg) {
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
         __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
         p->chan_wait = 0;
+        BxCRefs *cr = p->crefs;
+        int64_t lim = cr ? cr->mem_limit : 0;
+        bx_turn_begin(lim ? lim - p->mem : INT64_MAX);
         bx_run_proc(w, p);
+        p->mem += bx_turn_end();
         switch (w->action) {
         case ACT_PARK:
             commit_park(p);
@@ -1108,7 +1217,6 @@ static void *worker_loop(void *arg) {
             proc_ended(p);
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
-            if (p->err) bx_release(p->err);
             stack_free(p);
             free(p);
             add_active(-1);
@@ -1122,7 +1230,6 @@ static void *worker_loop(void *arg) {
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
             proc_ended(p);
             cref_free(p);
-            if (p->err) bx_release(p->err);
             stack_free(p);
             free(p);
             add_active(-1);
@@ -1179,11 +1286,19 @@ typedef struct {
     char pad[CACHE_LINE - sizeof(BxHdr) - sizeof(int64_t)];
     bx_lock_t lock;
     int64_t *buf;
+    // Messages with references: each one's size in bytes (memory per
+    // process: the sender stops counting it, the receiver starts).
+    int64_t *sizes;
     int64_t cap, head, len; // len: written under the lock, read without it
     int item_refs;
     _Atomic int closed;
     BxProc **waiters; // a ring: nwait of them from whead
     int64_t whead, nwait, wcap;
+    // channel(n): at most `max` messages (0: no limit), and the senders
+    // waiting for room (a ring like waiters).
+    int64_t max;
+    BxProc **swait;
+    int64_t shead, nswait, swcap;
     void *reason; // a Process handle: why its process crashed (a BxStr), or NULL
     // A Process handle also keeps how to start its process again
     // (process.restart): the function, and its own copy of the arguments.
@@ -1209,11 +1324,31 @@ void *bx_chan_new(void) {
     return c;
 }
 
+// channel(n): a channel that holds at most n messages. A sender waits
+// while it's full, so a slow reader can't pile up messages without end.
+void *bx_chan_new_max(int64_t n) {
+    if (n < 1) {
+        char m[120];
+        int k = snprintf(m, sizeof m, "a channel's size must be at least 1, not %lld (`channel()` has no limit)", (long long)n);
+        (void)k;
+        bx_panic_msg(m);
+    }
+    BxChan *c = bx_chan_new();
+    c->max = n;
+    return c;
+}
+
 void bx_chan_free(void *o) {
     BxChan *c = o;
+    free(c->swait);
     for (int64_t i = 0; i < c->len; i++)
-        if (c->item_refs) bx_release((void *)c->buf[(c->head + i) % c->cap]);
-    bx_free(c->buf);
+        if (c->item_refs) {
+            int64_t k = (c->head + i) % c->cap;
+            bx_turn_move(-c->sizes[k]); // whoever frees the channel isn't charged
+            bx_release((void *)c->buf[k]);
+        }
+    free(c->buf);
+    free(c->sizes);
     free(c->waiters);
     if (c->reason) bx_release(c->reason);
     for (int64_t i = 0; i < c->rn; i++)
@@ -1359,24 +1494,117 @@ static inline int claim_wake(BxProc *p) {
     return atomic_load(&c->t_armed) != 2;
 }
 
-void bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
-    int64_t copy = refs ? (int64_t)bx_deep_copy((void *)v) : v;
+// With c locked: take `p` out of c's waiting senders.
+static void unwait_sender(BxChan *c, BxProc *p) {
+    int64_t k = 0;
+    for (int64_t i = 0; i < c->nswait; i++) {
+        BxProc *w = c->swait[(c->shead + i) % c->swcap];
+        if (w != p) c->swait[(c->shead + k++) % c->swcap] = w;
+    }
+    c->nswait = k;
+}
+
+// With c locked: the running process waits for room in c (it parks next).
+static void wait_for_room(BxChan *c) {
+    BxProc *cur = bx_current();
+    unwait_sender(c, cur);
+    if (c->nswait == c->swcap) {
+        int64_t ncap = c->swcap ? c->swcap * 2 : 4;
+        BxProc **nw = malloc(sizeof(BxProc *) * (size_t)ncap);
+        if (!nw) bx_fatal("out of memory");
+        for (int64_t i = 0; i < c->nswait; i++) nw[i] = c->swait[(c->shead + i) % c->swcap];
+        free(c->swait);
+        c->swait = nw;
+        c->swcap = ncap;
+        c->shead = 0;
+    }
+    c->swait[(c->shead + c->nswait) % c->swcap] = cur;
+    c->nswait++;
+    cur->chan_wait = 1;
+}
+
+// With c locked, a message just taken: wake a sender waiting for room.
+// One asked to stop is skipped (it takes itself out when it runs).
+static void room_made(BxChan *c) {
+    while (c->nswait > 0) {
+        BxProc *w = c->swait[c->shead];
+        c->shead = (c->shead + 1) % c->swcap;
+        c->nswait--;
+        if (!stop_asked(w)) {
+            bx_wake(w);
+            return;
+        }
+    }
+}
+
+// A sender on a full channel(n): 1 if it must park (it's among the
+// waiting senders now), 0 if it can send. Stops it if it was asked to.
+static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
+    BxProc *cur = bx_current();
+    bx_lock(&c->lock);
+    if (stop_asked(cur)) {
+        unwait_sender(c, cur);
+        bx_unlock(&c->lock);
+        stop_now();
+    }
+    if (c->closed || c->len < c->max) {
+        unwait_sender(c, cur);
+        bx_unlock(&c->lock);
+        return 0;
+    }
+    wait_for_room(c);
+    bx_unlock(&c->lock);
+    return 1;
+}
+
+// Sends a deep copy of `v`: 0. On a full channel(n), 1: the sender parks,
+// then calls again (it is woken when a message is taken).
+int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
+    if (__builtin_expect(c->max != 0, 0) && send_must_wait(c)) return 1;
+    int64_t copy = v, size = 0;
+    if (refs) {
+        // The copy belongs to the message, not to the sender's memory.
+        int64_t before = bx_turn_used();
+        copy = (int64_t)bx_deep_copy((void *)v);
+        size = bx_turn_used() - before;
+        bx_turn_move(size);
+    }
     bx_lock(&c->lock);
     if (c->closed) {
         bx_unlock(&c->lock);
-        if (refs) bx_release((void *)copy);
+        if (refs) {
+            bx_turn_move(-size);
+            bx_release((void *)copy);
+        }
         bx_panic_msg("send on a closed channel");
+    }
+    if (__builtin_expect(c->max != 0, 0) && c->len >= c->max) { // filled meanwhile
+        wait_for_room(c);
+        bx_unlock(&c->lock);
+        if (refs) {
+            bx_turn_move(-size);
+            bx_release((void *)copy);
+        }
+        return 1;
     }
     c->item_refs = (int)refs;
     if (c->len == c->cap) {
         int64_t ncap = c->cap ? c->cap * 2 : 8;
-        int64_t *nb = bx_alloc(8 * (size_t)ncap);
-        for (int64_t i = 0; i < c->len; i++) nb[i] = c->buf[(c->head + i) % c->cap];
-        bx_free(c->buf);
+        int64_t *nb = malloc(8 * (size_t)ncap);
+        int64_t *ns = refs ? malloc(8 * (size_t)ncap) : NULL;
+        if (!nb || (refs && !ns)) bx_fatal("out of memory");
+        for (int64_t i = 0; i < c->len; i++) {
+            nb[i] = c->buf[(c->head + i) % c->cap];
+            if (ns) ns[i] = c->sizes[(c->head + i) % c->cap];
+        }
+        free(c->buf);
+        free(c->sizes);
         c->buf = nb;
+        c->sizes = ns;
         c->cap = ncap;
         c->head = 0;
     }
+    if (refs) c->sizes[(c->head + c->len) % c->cap] = size;
     c->buf[(c->head + c->len) % c->cap] = copy;
     __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
     while (c->nwait > 0) {
@@ -1392,6 +1620,7 @@ void bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         }
     }
     bx_unlock(&c->lock);
+    return 0;
 }
 
 typedef struct {
@@ -1432,8 +1661,10 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     if (__builtin_expect(c->nwait > 0, 0)) unwait_if_stopping(c);
     if (c->len > 0) {
         r.value = c->buf[c->head];
+        if (c->item_refs) bx_turn_move(-c->sizes[c->head]); // now the receiver's
         c->head = (c->head + 1) % c->cap;
         __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
+        if (__builtin_expect(c->nswait > 0, 0)) room_made(c);
         bx_unlock(&c->lock);
         if (box) r.value = (int64_t)bx_box(r.value);
         return r;
@@ -1567,6 +1798,13 @@ void bx_chan_close(BxChan *c) {
     c->waiters = NULL;
     c->nwait = c->wcap = c->whead = 0;
     atomic_store_explicit(&c->closed, 1, memory_order_release);
+    // Senders waiting for room: they find it closed (and panic, as any
+    // send on a closed channel does).
+    for (int64_t i = 0; i < c->nswait; i++) {
+        BxProc *w = c->swait[(c->shead + i) % c->swcap];
+        if (!stop_asked(w)) bx_wake(w);
+    }
+    c->nswait = 0;
     // Woken before the lock is let go: a waiter that process.stop woke early
     // takes this lock before it can end (bx_chan_recv), so it's still there.
     for (int64_t i = 0; i < n; i++)
@@ -1895,6 +2133,15 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
             top = frame_info((uintptr_t)pg);
     // Asked to stop (process.stop): not a bug, so no panic report.
     int stopping = p && stop_asked(p);
+    if (stopping && p->crefs->mem_over) { // over its memory limit
+        if (p->crefs->stop_reason) bx_release(p->crefs->stop_reason);
+        p->crefs->stop_reason = mem_over_reason(p);
+        if (!p->is_main) {
+            BxStr *why = p->crefs->stop_reason;
+            fflush(stdout);
+            fprintf(stderr, "process stopped: %.*s\n", (int)why->len, why->data);
+        }
+    }
     fflush(stdout);
     if (stopping && p->is_main) {
         BxStr *why = p->crefs->stop_reason;

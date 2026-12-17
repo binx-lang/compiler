@@ -178,9 +178,15 @@ fn main() {
   print([1, 2])
 }
 
-# case: `channel()` takes no arguments
+# case: `channel` takes at most one argument: how many messages it holds
 fn main() {
-  let c: Channel[Int] = channel(5)
+  let c: Channel[Int] = channel(5, 10)
+  c.close()
+}
+
+# case: a channel's size must be Int, but this is String
+fn main() {
+  let c: Channel[Int] = channel("5")
   c.close()
 }
 

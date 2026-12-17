@@ -48,8 +48,7 @@ static const char *reason(int e) {
 static void set_err_text(const char *msg, int n) {
     BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
     if (!p) return;
-    if (p->err) bx_release(p->err);
-    p->err = bx_str_from(msg, n);
+    bx_err_put(p, bx_str_from(msg, n));
 }
 
 // "could not open "data.txt": no such file or folder"
@@ -65,24 +64,24 @@ static void set_errno(const char *what, const char *path, int e) { set_err(what,
 
 int64_t bx_os_failed(void) {
     BxProc *p = bx_tls_worker->current;
-    return p->err != NULL;
+    return bx_err_get(p) != NULL;
 }
 
 // The reason of the last failure, handed over (and cleared).
 BxStr *bx_os_take_error(void) {
     BxProc *p = bx_tls_worker->current;
-    BxStr *s = p->err;
-    p->err = NULL;
+    BxStr *s = bx_err_get(p);
+    if (s) {
+        bx_retain(s);
+        bx_err_put(p, NULL);
+    }
     if (!s) s = bx_str_from("unknown error", 13);
     return s;
 }
 
 static void clear_err(void) {
     BxProc *p = bx_tls_worker->current;
-    if (p->err) {
-        bx_release(p->err);
-        p->err = NULL;
-    }
+    if (bx_err_get(p)) bx_err_put(p, NULL);
 }
 
 // A BinX string as a C path. 0 (with the error set) if it can't be one.

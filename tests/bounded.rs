@@ -1,0 +1,218 @@
+//! Channels with a size, `channel(n)`: a sender waits while n messages are
+//! waiting, so a slow reader can't make messages pile up without end. Each
+//! program runs compiled (with one worker thread and with eight) and in the
+//! interpreter (the playground), and must print the same thing.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn file(name: &str, src: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("binx-bounded-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join(format!("{name}.bx"));
+    fs::write(&f, src).unwrap();
+    f
+}
+
+fn build(f: &PathBuf) -> PathBuf {
+    let exe = f.with_extension("");
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", f.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    exe
+}
+
+fn text(o: &Output) -> (String, String) {
+    (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+/// Every way of running `src`: (how, stdout, stderr).
+fn everywhere(name: &str, src: &str) -> Vec<(String, String, String)> {
+    let f = file(name, src);
+    let exe = build(&f);
+    let mut all = Vec::new();
+    for workers in ["1", "8"] {
+        let o = Command::new(&exe)
+            .env("BINX_WORKERS", workers)
+            .output()
+            .unwrap();
+        let (out, err) = text(&o);
+        all.push((format!("{workers} worker(s)"), out, err));
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["interp", f.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let (out, err) = text(&o);
+    all.push(("interpreter".into(), out, err));
+    all
+}
+
+#[test]
+fn a_sender_waits_while_the_channel_is_full() {
+    let src = r#"import time
+
+fn producer(out: Channel[Int], sent: Channel[Int]) {
+  for i in 0..10 {
+    out.send(i)
+    sent.send(i)
+  }
+  out.close()
+}
+
+fn main() {
+  let ch: Channel[Int] = channel(3)
+  let sent: Channel[Int] = channel()
+  spawn producer(ch, sent)
+  time.sleep(50)
+  var n = 0
+  while (sent.receive_within(0) ?? -1) >= 0 {
+    n += 1
+  }
+  print("sent before anyone read: {n}")
+  var got = ""
+  for v in ch {
+    got = got + " {v}"
+  }
+  print("got{got}")
+}
+"#;
+    for (how, out, err) in everywhere("full", src) {
+        assert_eq!(
+            out, "sent before anyone read: 3\ngot 0 1 2 3 4 5 6 7 8 9\n",
+            "{how}: {err}"
+        );
+    }
+}
+
+#[test]
+fn many_senders_and_readers_lose_nothing() {
+    let src = r#"fn producer(out: Channel[String], id: Int, n: Int, done: Channel[Int]) {
+  for i in 0..n {
+    out.send("{id}:{i}")
+  }
+  done.send(id)
+}
+
+fn reader(inp: Channel[String], total: Channel[Int]) {
+  var count = 0
+  var chars = 0
+  for m in inp {
+    count += 1
+    chars += m.len()
+  }
+  total.send(count * 1000000 + chars)
+}
+
+fn main() {
+  let ch: Channel[String] = channel(16)
+  let done: Channel[Int] = channel()
+  let totals: Channel[Int] = channel()
+  for id in 0..8 {
+    spawn producer(ch, id, 5000, done)
+  }
+  for _ in 0..4 {
+    spawn reader(ch, totals)
+  }
+  for _ in 0..8 {
+    let _ = done.receive()
+  }
+  ch.close()
+  var count = 0
+  var chars = 0
+  for _ in 0..4 {
+    let t = totals.receive() ?? 0
+    count += t / 1000000
+    chars += t % 1000000
+  }
+  print("{count} messages, {chars} characters")
+}
+"#;
+    // 8 x 5000 messages; "id:i" is 3 + digits(i) characters.
+    let chars: usize = (0..8)
+        .map(|id: usize| {
+            (0..5000)
+                .map(|i: usize| format!("{id}:{i}").len())
+                .sum::<usize>()
+        })
+        .sum();
+    let want = format!("40000 messages, {chars} characters\n");
+    let f = file("many", src);
+    let exe = build(&f);
+    for _ in 0..5 {
+        for workers in ["1", "8"] {
+            let o = Command::new(&exe)
+                .env("BINX_WORKERS", workers)
+                .output()
+                .unwrap();
+            let (out, err) = text(&o);
+            assert_eq!(out, want, "{workers} worker(s): {err}");
+        }
+    }
+}
+
+#[test]
+fn a_waiting_sender_can_be_stopped_or_find_the_channel_closed() {
+    let src = r#"import process
+import time
+
+fn stuck(out: Channel[String]) {
+  out.send("one")
+  out.send("two")
+  print("never")
+}
+
+fn main() {
+  let a: Channel[String] = channel(1)
+  let p = spawn stuck(a)
+  time.sleep(30)
+  p.stop_with("no room")
+  match p.wait() {
+    Stopped(reason) -> print("stopped: {reason}")
+    _ -> print("not stopped")
+  }
+  print(a.receive() ?? "none")
+
+  let b: Channel[String] = channel(1)
+  let q = spawn stuck(b)
+  time.sleep(30)
+  b.close()
+  match q.wait() {
+    Crashed(message) -> print("crashed: {message.contains("send on a closed channel")}")
+    _ -> print("did not crash")
+  }
+  print(b.receive() ?? "none")
+}
+"#;
+    for (how, out, err) in everywhere("stop", src) {
+        assert_eq!(
+            out, "stopped: no room\none\ncrashed: true\none\n",
+            "{how}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_full_channel_nobody_reads_is_a_deadlock_and_size_zero_is_refused() {
+    let src = "fn main() {\n  let c: Channel[Int] = channel(1)\n  c.send(1)\n  c.send(2)\n}\n";
+    for (how, _, err) in everywhere("deadlock", src) {
+        assert!(err.contains("deadlock"), "{how}: {err}");
+    }
+    let src = "fn main() {\n  let n = 0\n  let c: Channel[Int] = channel(n)\n  c.send(1)\n}\n";
+    for (how, _, err) in everywhere("zero", src) {
+        assert!(
+            err.contains("a channel's size must be at least 1, not 0"),
+            "{how}: {err}"
+        );
+    }
+}

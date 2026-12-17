@@ -1,0 +1,214 @@
+//! Memory per process: `process.memory()` and `process.limit_memory("64 MB")`.
+//! A process over its limit is stopped (the rest of the program goes on),
+//! messages and spawn arguments count for the process that holds them, and
+//! the playground says it needs a compiled program.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn file(name: &str, src: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("binx-memlimit-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join(format!("{name}.bx"));
+    fs::write(&f, src).unwrap();
+    f
+}
+
+/// Builds `src` and runs it with 1 and with 8 worker threads.
+fn runs(name: &str, src: &str) -> Vec<Output> {
+    let f = file(name, src);
+    let exe = f.with_extension("");
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", f.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    ["1", "8"]
+        .iter()
+        .map(|w| Command::new(&exe).env("BINX_WORKERS", w).output().unwrap())
+        .collect()
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn a_runaway_process_is_stopped_and_the_rest_goes_on() {
+    let src = r#"import process
+
+fn hog() {
+  var rows: List[String] = []
+  var i = 0
+  while true {
+    rows.push("row {i} from Montreal, Quebec")
+    i += 1
+  }
+}
+
+fn child_of_hog() {
+  # Started by a limited process: it gets the same limit.
+  let p = spawn hog()
+  match p.wait() {
+    Stopped(reason) -> print("grandchild: {reason}")
+    _ -> print("grandchild not stopped")
+  }
+}
+
+fn main() {
+  let before = process.memory()
+  var keep: List[String] = []
+  for i in 0..10000 {
+    keep.push("order {i}")
+  }
+  let grew = process.memory() - before
+  let ok = grew > 100000 ? grew < 2000000 : false
+  print("main grew: {ok}")
+
+  process.limit_memory("8 MB")
+  let p = spawn hog()
+  match p.wait() {
+    Stopped(reason) -> print("child: {reason}")
+    _ -> print("child not stopped")
+  }
+  let q = spawn child_of_hog()
+  let _ = q.wait()
+  print("main still has {keep.len()} orders")
+}
+"#;
+    for o in runs("hog", src) {
+        assert_eq!(
+            out(&o),
+            "main grew: true\nchild: it used more than 8 MB, its memory limit\ngrandchild: it used more than 8 MB, its memory limit\nmain still has 10000 orders\n",
+            "{}",
+            err(&o)
+        );
+        assert!(o.status.success(), "{}", err(&o));
+        assert_eq!(
+            err(&o)
+                .matches("process stopped: it used more than 8 MB, its memory limit")
+                .count(),
+            2,
+            "{}",
+            err(&o)
+        );
+    }
+}
+
+#[test]
+fn messages_belong_to_whoever_holds_them() {
+    let src = r#"import process
+
+fn producer(out: Channel[String], n: Int, report: Channel[Int]) {
+  let start = process.memory()
+  for i in 0..n {
+    out.send("order {i} for a customer in Montreal, Quebec, with notes")
+  }
+  report.send(process.memory() - start)
+}
+
+fn consumer(inp: Channel[String], report: Channel[Int]) {
+  let start = process.memory()
+  var chars = 0
+  for m in inp {
+    chars += m.len()
+  }
+  report.send(process.memory() - start)
+}
+
+fn keeper(inp: Channel[String], report: Channel[Int]) {
+  let start = process.memory()
+  var all: List[String] = []
+  for m in inp {
+    all.push(m)
+  }
+  report.send(process.memory() - start)
+}
+
+fn main() {
+  let ch: Channel[String] = channel(100)
+  let pr: Channel[Int] = channel()
+  let cr: Channel[Int] = channel()
+  spawn producer(ch, 100000, pr)
+  spawn consumer(ch, cr)
+  let p = pr.receive() ?? -1
+  ch.close()
+  let c = cr.receive() ?? -1
+  print("sender flat: {p < 4096}, reader flat: {c < 4096}")
+
+  # A reader that keeps every message holds their memory.
+  let ch2: Channel[String] = channel(100)
+  spawn producer(ch2, 10000, pr)
+  spawn keeper(ch2, cr)
+  let _ = pr.receive()
+  ch2.close()
+  let k = cr.receive() ?? -1
+  print("keeper holds them: {k > 500000}")
+}
+"#;
+    for o in runs("messages", src) {
+        assert_eq!(
+            out(&o),
+            "sender flat: true, reader flat: true\nkeeper holds them: true\n",
+            "{}",
+            err(&o)
+        );
+    }
+}
+
+#[test]
+fn sizes_are_written_with_their_unit() {
+    let src = r#"import process
+
+fn main() {
+  process.limit_memory("512 KB")
+  process.limit_memory("64mb")
+  process.limit_memory("128M")
+  process.limit_memory("2 GB")
+  process.limit_memory("1048576")
+  print("ok")
+  process.limit_memory("64 MiB")
+}
+"#;
+    for o in runs("units", src) {
+        assert_eq!(out(&o), "ok\n", "{}", err(&o));
+        assert!(
+            err(&o).contains("\"64 MiB\" is not a memory size: write a number and B, KB, MB or GB, e.g. \"64 MB\""),
+            "{}",
+            err(&o)
+        );
+    }
+    // main over its own limit: the program stops, saying why.
+    let src = "import process\n\nfn main() {\n  process.limit_memory(\"4 MB\")\n  var rows: List[String] = []\n  var i = 0\n  while true {\n    rows.push(\"row {i}\")\n    i += 1\n  }\n}\n";
+    for o in runs("main", src) {
+        assert_eq!(o.status.code(), Some(101), "{}", err(&o));
+        assert!(
+            err(&o).contains("stopped: it used more than 4 MB, its memory limit"),
+            "{}",
+            err(&o)
+        );
+    }
+    // The playground can't measure a process's memory, and says so.
+    let f = file(
+        "interp",
+        "import process\n\nfn main() {\n  print(process.memory())\n}\n",
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["interp", f.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        err(&o).contains("process.memory needs a compiled program"),
+        "{}",
+        err(&o)
+    );
+}

@@ -49,8 +49,7 @@ static void set_err(const char *fmt, ...) {
     va_end(ap);
     if (n < 0) n = 0;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    if (p->err) bx_release(p->err);
-    p->err = bx_str_from(buf, n);
+    bx_err_put(p, bx_str_from(buf, n));
 }
 
 // mbedTLS's own description of an error code, without its prefix noise.

@@ -177,6 +177,7 @@ enum Op {
     PushPath(u32, Rc<[PStep]>),
     IncLocal(u32),
     ChanNew,
+    ChanNewMax,
     /// `channel_named(name)`: the item type's id.
     ChanNamed(i64),
     Send,
@@ -731,8 +732,12 @@ impl<'a> Comp<'a> {
                         self.dumps.push(site);
                         self.emit(Op::Dump(self.dumps.len() as u32 - 1));
                     }
-                    Callee::ChanNew => {
+                    Callee::ChanNew if args.is_empty() => {
                         self.emit(Op::ChanNew);
+                    }
+                    Callee::ChanNew => {
+                        self.expr(&args[0].value);
+                        self.emit(Op::ChanNewMax);
                     }
                     Callee::ChanNamed(item) => {
                         self.expr(&args[0].value);
@@ -1136,6 +1141,10 @@ struct Chan {
     q: VecDeque<V>,
     closed: bool,
     waiters: VecDeque<usize>,
+    /// `channel(n)`: at most n messages (0: no limit), and the senders
+    /// waiting for room.
+    max: usize,
+    senders: VecDeque<usize>,
     /// A Process handle: why its process crashed.
     reason: Option<Rc<str>>,
     /// A Process handle: its function and first arguments (process.restart).
@@ -1245,6 +1254,8 @@ impl Vm {
             q: VecDeque::new(),
             closed: false,
             waiters: VecDeque::new(),
+            max: 0,
+            senders: VecDeque::new(),
             reason: None,
             restart: None,
             stopped: false,
@@ -1252,10 +1263,20 @@ impl Vm {
         self.chans.len() - 1
     }
 
+    /// A message was taken from `ch`: a sender waiting for room can go on.
+    /// (A waiting sender is always alive: stopping one takes it out.)
+    fn room(ch: &mut Chan, ready: &mut VecDeque<usize>) {
+        if let Some(w) = ch.senders.pop_front() {
+            ready.push_back(w);
+        }
+    }
+
     fn close_chan(&mut self, c: usize) {
         let ch = &mut self.chans[c];
         ch.closed = true;
-        for w in std::mem::take(&mut ch.waiters) {
+        let mut all = std::mem::take(&mut ch.waiters);
+        all.extend(std::mem::take(&mut ch.senders));
+        for w in all {
             if self.procs[w].is_some() {
                 self.ready.push_back(w);
             }
@@ -1287,6 +1308,7 @@ impl Vm {
         }
         for ch in &mut self.chans {
             ch.waiters.retain(|&w| w != pid);
+            ch.senders.retain(|&w| w != pid);
         }
         self.sleepers.retain(|s| s.1 != pid);
         self.timers.retain(|t| t.1 != pid);
@@ -1357,6 +1379,13 @@ impl Vm {
                 }
                 None => Err(format!("the http helper `{name}` isn't available in the browser")),
             },
+            Some(Native::Proc(name)) if name == "bx_proc_limit_memory" || name == "bx_proc_memory" => {
+                // The interpreter keeps every process's values in one heap.
+                Err(format!(
+                    "process.{} needs a compiled program: run it with `binx run`, which measures each process's memory",
+                    if name == "bx_proc_memory" { "memory" } else { "limit_memory" }
+                ))
+            }
             Some(Native::Proc(name)) if name == "bx_proc_self" => {
                 let c = match self.procs[pid].as_ref().unwrap().done {
                     Some(c) => c,
@@ -2070,6 +2099,20 @@ impl Vm {
                 let id = self.new_chan();
                 self.procs[pid].as_mut().unwrap().stack.push(V::Chan(id));
             }
+            Op::ChanNewMax => {
+                let V::Int(n) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                if n < 1 {
+                    return Err(format!(
+                        "a channel's size must be at least 1, not {n} (`channel()` has no limit){}",
+                        self.in_fn(pid)
+                    ));
+                }
+                let id = self.new_chan();
+                self.chans[id].max = n as usize;
+                self.procs[pid].as_mut().unwrap().stack.push(V::Chan(id));
+            }
             Op::ChanNamed(ty) => {
                 let V::Str(name) = st.pop().unwrap() else {
                     unreachable!()
@@ -2091,15 +2134,24 @@ impl Vm {
                 self.procs[pid].as_mut().unwrap().stack.push(V::Chan(id));
             }
             Op::Send => {
-                let v = st.pop().unwrap();
-                let V::Chan(c) = st.pop().unwrap() else {
+                let V::Chan(c) = st[st.len() - 2] else {
                     unreachable!()
                 };
-                st.push(V::Unit);
                 let ch = &mut self.chans[c];
                 if ch.closed {
                     return Err(format!("send on a closed channel{}", self.in_fn(pid)));
                 }
+                if ch.max > 0 && ch.q.len() >= ch.max {
+                    // Full: wait for room, then run this instruction again.
+                    if !ch.senders.contains(&pid) {
+                        ch.senders.push_back(pid);
+                    }
+                    p.frames.last_mut().unwrap().pc = pc;
+                    return Ok(Stop::Park);
+                }
+                let v = st.pop().unwrap();
+                st.pop();
+                st.push(V::Unit);
                 ch.q.push_back(v);
                 while let Some(w) = ch.waiters.pop_front() {
                     if self.procs[w].is_some() {
@@ -2116,6 +2168,7 @@ impl Vm {
                 if let Some(v) = ch.q.pop_front() {
                     st.pop();
                     st.push(v);
+                    Self::room(ch, &mut self.ready);
                 } else if ch.closed {
                     st.pop();
                     st.push(V::None);
@@ -2137,6 +2190,7 @@ impl Vm {
                 let at = *p.deadline.get_or_insert(now + ms.max(0));
                 let ch = &mut self.chans[c];
                 let got = if let Some(v) = ch.q.pop_front() {
+                    Self::room(ch, &mut self.ready);
                     Some(v)
                 } else if ch.closed || now >= at {
                     ch.waiters.retain(|&w| w != pid);

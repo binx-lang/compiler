@@ -47,8 +47,9 @@ fn main() {
 
 | Operation | Meaning |
 |---|---|
-| `let ch: Channel[T] = channel()` | A new channel carrying `T` values |
-| `ch.send(x)` | Adds a message. Never waits: channels have no fixed capacity. Sending on a closed channel stops the process. |
+| `let ch: Channel[T] = channel()` | A new channel carrying `T` values, with no limit |
+| `let ch: Channel[T] = channel(1000)` | A channel that holds at most 1000 messages. See [channels with a size](#channels-with-a-size-a-slow-reader-slows-the-writer). |
+| `ch.send(x)` | Adds a message. On `channel()` it never waits; on `channel(n)` it waits while n messages are waiting. Sending on a closed channel stops the process. |
 | `ch.receive() -> T?` | Waits for the next message. `none` once the channel is closed and empty. |
 | `let ch: Channel[T] = channel_named("mailer")` | The channel with that name, shared by the whole program: made by the first call, the same one after. See [names](#names-find-a-service-after-it-restarts). |
 | `ch.receive_within(ms) -> T?` | The same, but waits at most `ms` milliseconds: `none` if nothing came in time. See [time limits](#time-limits-dont-wait-forever). |
@@ -82,6 +83,48 @@ match quotes.receive_within(200) {
 - `0` (or less) takes only what's already there, without waiting.
 - On a closed channel, `receive_within` gives `none` at once, as `receive` does.
 - All these waits, and `time.sleep`, share one timer in the runtime (as in Go), not one per wait: 200,000 sleeping processes take a quarter of a second, and a server can put a limit on every read.
+
+## Channels with a size: a slow reader slows the writer
+
+On `channel()`, a writer faster than its reader makes messages pile up, and with enough of them the program runs out of memory. That is Erlang's best-known weak spot: a process's mailbox has no limit. Give the channel a size and the writer waits instead:
+
+```
+let jobs: Channel[Order] = channel(1000)   # at most 1000 waiting
+spawn importer(jobs)                        # reads a file of millions of orders, sends each one
+for order in jobs {
+  save(order)                               # slower than reading: the importer waits for room
+}
+```
+
+- A sender waits only while the channel is full, and goes on as soon as a reader takes a message. It's woken in the order it began to wait.
+- Closing the channel wakes waiting senders: their `send` fails, as any send on a closed channel does. A waiting sender can be stopped (`p.stop()`) like any waiting process.
+- A channel that's full while nobody will ever read it is a [deadlock](#deadlock-detection), reported as such.
+- `channel(0)` or a negative size stops the program: `a channel's size must be at least 1`.
+
+## Memory limits: a runaway process is stopped
+
+A bug like a loop that never ends while adding to a list would take all of the server's memory. Give processes a limit and only the faulty one is stopped:
+
+```
+import process
+
+fn main() {
+  process.limit_memory("256 MB")       # this process, and every one it starts from now on
+  process.supervise([spawn mailer(config), spawn importer(config)])
+}
+```
+
+```
+process stopped: it used more than 256 MB, its memory limit
+```
+
+- The size has its unit: `"64 MB"`, `"512 KB"`, `"2 GB"`, `"100 B"`, in any case, with or without a space; `"64M"` works too (as PHP writes it). Anything else stops the program with a message saying what to write.
+- A process over its limit stops as [`stop`](#stopping-a-process) stops it, at its next function call or loop turn, with the reason `it used more than 256 MB, its memory limit`. `wait()` gives `Stopped(reason)`, and a supervisor restarts it like any stopped child. When `main` goes over its limit, the program ends with exit code 101.
+- The limit is inherited: processes started after `limit_memory` get the same one. A process can call `limit_memory` itself for a different size (a report worker that needs `"2 GB"`).
+- There's no limit unless you set one: any default would be wrong for some program.
+- `process.memory()` is the memory the running process holds now, in bytes.
+- **What counts:** the values the process holds. A message counts for the process that has it: once sent, it stops counting for the sender, and counts for the reader once received (a reader that keeps a million messages holds them; one that drops each one stays flat). Arguments given to `spawn` count for the new process. The process's stack and a channel's own buffer aren't counted.
+- The playground can't measure a process's memory: `process.memory` and `process.limit_memory` need a compiled program (`binx run`).
 
 ## Crashes stay inside their process
 
@@ -235,6 +278,7 @@ panic: deadlock: every process is waiting on a channel, and nothing can wake the
 - **`--no-preempt`.** Turns time slicing off for the whole program: processes switch only when they wait or finish, like Rust's tokio. See [cli.md](cli.md).
 - **I/O with kqueue (macOS) or epoll (Linux).** Each worker waits on its own network events and timers, so there's no single shared I/O queue to fight over.
 - **Memory without atomics.** A process's values are only ever touched by one thread at a time, so reference counting uses plain, cheap instructions. Channels and Process handles are the only shared objects.
+- **Memory per process for free.** Each worker thread counts the bytes it allocates and frees, with one addition next to work the allocator does anyway. When a process's turn ends, the difference goes to that process. The limit is checked only when the allocator takes new memory, never on memory it reuses. Measured side by side with and without it: 0.92 s and 339 MB for a million processes, about 150,000 requests per second for the JSON web server, the same both ways.
 - **Freed memory goes back to whoever needs it.** Each worker keeps its own lists of free memory blocks, so allocating takes no lock. When one worker frees much more than it allocates (a process starts short-lived ones that finish elsewhere), it hands the surplus to a shared pool, 256 blocks at a time, where the other workers take it back. 960,000 short processes run in under 48 MB (a test checks it).
 
 ## Performance

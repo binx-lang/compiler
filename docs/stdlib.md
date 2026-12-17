@@ -508,6 +508,8 @@ match worker.wait() {
 | `process.register(p: Process, name: String) -> Bool` | Gives the process a name to be found by. `false` if another running process has it. The name goes when the process ends. |
 | `process.named(name: String) -> Process?` | The running process registered as `name`. |
 | `process.unregister(name: String)` | Takes the name away (the process keeps running). |
+| `process.limit_memory(size: String)` | The running process may hold at most `size`: `"64 MB"`, `"512 KB"`, `"2 GB"` (B, KB, MB, GB, any case; `"64M"` works too). Going over stops it, as `stop` does, with the reason `it used more than 64 MB, its memory limit`; the rest of the program keeps running. Processes it starts afterwards get the same limit. See [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped). |
+| `process.memory() -> Int` | Bytes of memory the running process holds now. |
 | `process.current() -> Process` | The running process itself, to hand to others so they can watch or stop it. |
 | `process.link(p: Process)` | Links the current process and `p`: if either crashes or is stopped, the other is stopped too. |
 | `process.supervise(children: List[Process]) -> Exit` | Restarts any child that crashes. `Finished` once all have finished normally (or were stopped); `Crashed` if they crash more than 5 times within 10 seconds, after stopping the others. |

@@ -1,0 +1,26 @@
+# A channel with a size: a fast writer waits for a slow reader, so messages
+# can't pile up. Only 3 orders are ever waiting here.
+import time
+
+fn importer(orders: Channel[String], log: Channel[String]) {
+  for i in 1..9 {
+    orders.send("order {i} from Montreal")
+    log.send("sent {i}")
+  }
+  orders.close()
+}
+
+fn main() {
+  let orders: Channel[String] = channel(3)
+  let log: Channel[String] = channel()
+  spawn importer(orders, log)
+  time.sleep(30)
+  var sent = 0
+  while (log.receive_within(0) ?? "") != "" {
+    sent += 1
+  }
+  print("sent before anything was read: {sent}")
+  for order in orders {
+    print("saving {order}")
+  }
+}
