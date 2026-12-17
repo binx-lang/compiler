@@ -3572,6 +3572,42 @@ error: BinX has no `=<`
   = help: to compare, the `<` comes first: `if age <= 18 {`
 ```
 
+### this `/*` comment is never closed
+
+```binx
+fn main() {
+  /* a note
+  print("ok")
+}
+```
+
+```text
+error: this `/*` comment is never closed
+ --> app.bx:2:3
+  |
+2 |   /* a note
+  |   ^^
+  = help: end it with `*/`
+```
+
+### `#[` is reserved for attributes
+
+```binx
+#[Validate]
+fn main() {
+  print("ok")
+}
+```
+
+```text
+error: `#[` is reserved for attributes
+ --> app.bx:1:1
+  |
+1 | #[Validate]
+  | ^^
+  = help: for a comment, put a space after `#`: `# [note]`. Settings on a function are written `@name` today, like `@unchecked`
+```
+
 ## Code structure
 
 ### expected `)` to close the argument list, found `}`

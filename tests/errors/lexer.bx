@@ -120,3 +120,15 @@ fn main() {
     print("not over 18")
   }
 }
+
+# case: this `/*` comment is never closed
+fn main() {
+  /* a note
+  print("ok")
+}
+
+# case: `#[` is reserved for attributes
+#[Validate]
+fn main() {
+  print("ok")
+}

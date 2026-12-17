@@ -11,13 +11,17 @@
 //! - blank lines: at most one in a row, none at the start or end;
 //! - trailing whitespace, and exactly one newline at the end of the file.
 //!
-//! Safety net: the result must lex to exactly the same tokens as the input,
-//! or nothing is changed and an internal error is reported.
+//! Comments (`#`, `//` and `/* */`) stay where they are: the lines inside a
+//! `/* */` over several lines are kept exactly as written.
+//!
+//! Safety net: the result must lex to exactly the same tokens and the same
+//! comments as the input, or nothing is changed and an internal error is
+//! reported.
 
 use std::collections::HashSet;
 
 use crate::diag::{Diag, Span};
-use crate::lexer::{lex, Tok, Token};
+use crate::lexer::{lex, lex_with_comments, Tok, Token};
 
 const INDENT: &str = "  ";
 
@@ -34,13 +38,32 @@ pub fn format(src: &str) -> Result<String, Diag> {
         Ok(t) if crate::parser::parse(t.clone(), 0, "", true).is_ok() => (joined.as_str(), t),
         _ => (src, toks.clone()),
     };
-    let out = format_tokens(from, &from_toks)?;
-    // The safety net: same tokens, in the same order.
-    let again = lex(&out, 0).map_err(|_| internal())?;
-    if signature(src, &toks) != signature(&out, &again) {
+    let (_, from_comments) = lex_with_comments(from)?;
+    let out = format_tokens(from, &from_toks, &from_comments)?;
+    // The safety net: same tokens, in the same order, and the same comments.
+    let (again, out_comments) = lex_with_comments(&out).map_err(|_| internal())?;
+    let (_, src_comments) = lex_with_comments(src)?;
+    if signature(src, &toks) != signature(&out, &again)
+        || comment_texts(src, &src_comments) != comment_texts(&out, &out_comments)
+    {
         return Err(internal());
     }
     Ok(out)
+}
+
+/// Each comment's text, without the spaces that end its lines (the
+/// formatter removes trailing spaces everywhere).
+fn comment_texts(src: &str, comments: &[Span]) -> Vec<String> {
+    comments
+        .iter()
+        .map(|c| {
+            src[c.start..c.end]
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
 }
 
 fn internal() -> Diag {
@@ -115,7 +138,7 @@ fn line_of(starts: &[usize], off: usize) -> usize {
     starts.partition_point(|&s| s <= off) - 1
 }
 
-fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
+fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String, Diag> {
     let ternary = ternary_colons(toks);
     let starts = line_starts(src);
     let nlines = starts.len();
@@ -158,11 +181,37 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
         let end = starts.get(i + 1).map_or(src.len(), |e| e - 1);
         let text = &src[start..end];
         let code_end = toks.last().map_or(start, |t| t.span.end);
-        let comment = src[code_end..end]
-            .find('#')
-            .map(|p| (code_end + p, src[code_end + p..end].trim_end()));
         // One level per open `{`: blocks, and Maps written over several lines.
         let depth = open.iter().filter(|t| ***t == Tok::LBrace).count() as i32;
+
+        // A line inside a `/* */` that began on an earlier line: kept as
+        // written (only its brackets are counted).
+        if comments.iter().any(|c| c.start < start && c.end > start) {
+            for t in toks.iter() {
+                match &t.tok {
+                    Tok::LParen | Tok::LBracket | Tok::LBrace => open.push(&t.tok),
+                    Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                        open.pop();
+                    }
+                    _ => {}
+                }
+            }
+            flush_blank(&mut out, &mut pending_blank);
+            out.push(text.trim_end().to_string());
+            continue;
+        }
+        let here: Vec<&Span> = comments
+            .iter()
+            .filter(|c| c.start >= start && c.start < end.max(start + 1))
+            .collect();
+        // The comment after the code, to the end of the line.
+        let comment = here
+            .iter()
+            .find(|c| c.start >= code_end)
+            .map(|c| (c.start, src[c.start..end].trim_end()));
+        // A `/* */` before or between tokens: the line keeps its text, only
+        // re-indented.
+        let inline = !toks.is_empty() && here.iter().any(|c| c.start < code_end);
 
         if toks.is_empty() {
             match comment {
@@ -215,6 +264,12 @@ fn format_tokens(src: &str, toks: &[Token]) -> Result<String, Diag> {
             && matches!(open.last(), Some(Tok::LBrace));
 
         let mut line = indent(this_indent.max(0));
+        if inline {
+            line.push_str(text.trim());
+            flush_blank(&mut out, &mut pending_blank);
+            out.push(line);
+            continue;
+        }
         line.push_str(&join(src, toks, &ternary));
         if let Some((pos, c)) = comment {
             // Keep the author's gap before a trailing comment (comments are
@@ -425,6 +480,17 @@ mod tests {
             f(src),
             "# top\nfn main() {   # entry\n  # inside\n  let t = 1 +\n    2\n  var i = 0\n  i++\n  print(t,\n    i)\n}\n"
         );
+    }
+
+    #[test]
+    fn every_kind_of_comment_is_kept() {
+        let src = "// top\n/*\n   kept\n     as written\n*/\nfn main() {   // entry\n      # inside\n    let t = 1 /* inline */ + 2\n  /* one line */\n  print(t) // done\n}\n";
+        let out = f(src);
+        assert_eq!(
+            out,
+            "// top\n/*\n   kept\n     as written\n*/\nfn main() {   // entry\n  # inside\n  let t = 1 /* inline */ + 2\n  /* one line */\n  print(t) // done\n}\n"
+        );
+        assert_eq!(f(&out), out);
     }
 
     #[test]

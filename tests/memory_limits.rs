@@ -212,3 +212,142 @@ fn main() {
         err(&o)
     );
 }
+
+/// A project with `binx.json`, built in its own folder.
+fn project(name: &str, manifest: &str, src: &str) -> (PathBuf, Output) {
+    let dir = std::env::temp_dir().join(format!("binx-memproject-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("binx.json"), manifest).unwrap();
+    fs::write(dir.join("main.bx"), src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .current_dir(&dir)
+        .args(["build", "main.bx", "-o", "app"])
+        .output()
+        .unwrap();
+    (dir, out)
+}
+
+#[test]
+fn binx_json_limits_every_process_but_main() {
+    let src = r#"import process
+
+fn chunk() -> String {
+  var c = "Montreal, Quebec "
+  while c.len() < 100000 {
+    c = c + c
+  }
+  c
+}
+
+fn hog() {
+  let c = chunk()
+  var parts: List[String] = []
+  while true {
+    parts.push("{parts.len()}" + c)
+  }
+}
+
+# Raises its own limit above the project's: allowed.
+fn bigger(out: Channel[String]) {
+  process.limit_memory("64 MB")
+  let c = chunk()
+  var parts: List[String] = []
+  for i in 0..200 {
+    parts.push("{i}" + c)
+  }
+  out.send("bigger holds {parts.len()} parts")
+}
+
+fn main() {
+  match (spawn hog()).wait() {
+    Finished -> print("hog finished")
+    Crashed(m) -> print("hog crashed: {m}")
+    Stopped(m) -> print("hog: {m}")
+  }
+  let out: Channel[String] = channel()
+  spawn bigger(out)
+  print(out.receive() ?? "nothing")
+  # main isn't limited by binx.json.
+  let c = chunk()
+  var big: List[String] = []
+  for i in 0..200 {
+    big.push("{i}" + c)
+  }
+  print("main holds {big.len()} parts")
+}
+"#;
+    let (dir, built) = project(
+        "ok",
+        r#"{"name": "app", "version": "0.1.0", "processes": {"memory": "8 MB"}}"#,
+        src,
+    );
+    assert!(built.status.success(), "{}", err(&built));
+    assert!(
+        err(&built).contains(
+            "every process but `main` starts with a memory limit of 8 MB (binx.json \"processes\")"
+        ),
+        "{}",
+        err(&built)
+    );
+    for w in ["1", "8"] {
+        let o = Command::new(dir.join("app"))
+            .env("BINX_WORKERS", w)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", err(&o));
+        assert_eq!(
+            out(&o),
+            "hog: it used more than 8 MB, its memory limit\nbigger holds 200 parts\nmain holds 200 parts\n"
+        );
+    }
+}
+
+#[test]
+fn binx_json_process_settings_are_checked() {
+    let src = "fn main() {\n  print(\"hi\")\n}\n";
+    for (name, processes, expected) in [
+        (
+            "words",
+            r#"{"memory": "lots"}"#,
+            r#""processes": "memory" must be a size: a number and B, KB, MB or GB, e.g. "256 MB""#,
+        ),
+        (
+            "zero",
+            r#"{"memory": "0 MB"}"#,
+            r#""processes": "memory" must be a size"#,
+        ),
+        (
+            "number",
+            r#"{"memory": 8}"#,
+            r#""processes": "memory" must be a size"#,
+        ),
+        (
+            "unknown",
+            r#"{"mailbox": 10}"#,
+            r#""processes" doesn't know "mailbox" (it has "memory": the limit each process starts with, e.g. "256 MB")"#,
+        ),
+        (
+            "shape",
+            r#""8 MB""#,
+            r#""processes" must look like {"memory": "256 MB"}"#,
+        ),
+    ] {
+        let (_, built) = project(
+            name,
+            &format!(r#"{{"name": "app", "version": "0.1.0", "processes": {processes}}}"#),
+            src,
+        );
+        assert!(!built.status.success(), "{name}: built");
+        assert!(err(&built).contains(expected), "{name}: {}", err(&built));
+    }
+    // Sizes are written like process.limit_memory's.
+    for ok in ["512 KB", "64mb", "2G", "1048576"] {
+        let (_, built) = project(
+            "sizes",
+            &format!(r#"{{"name": "app", "version": "0.1.0", "processes": {{"memory": "{ok}"}}}}"#),
+            src,
+        );
+        assert!(built.status.success(), "{ok}: {}", err(&built));
+    }
+}

@@ -75,6 +75,10 @@ copies the project's packages into a `vendor/` folder inside it. When `vendor/` 
 - **`name`**: the project's name, in lowercase letters, digits and `_`. For a package, it's also the name people import it by.
 - **`edition`**: the rules its code is written in, like `"2027"` (see [Editions](language.md#editions)). Without it, `"2026"`. Each package is read in its own edition, so packages of different editions work together; `binx upgrade` moves a project to the newest.
 - **`dependencies`**: the name you `import` → where the package comes from. The name can't be a standard module's (`json`, `http`, ...).
+- **`processes`**: settings for the program's processes. `"processes": {"memory": "256 MB"}` gives every process except `main` a memory limit, with no code (see [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped)).
+- **`build`**: `"build": {"allow_unchecked": ["cobol"]}` lets those packages' `@unchecked` apply (see [Safety](#safety)).
+
+A setting binx.json doesn't know, or a value it can't read, stops the build with a message saying what it expects. Every build lists the settings it applied, under `settings:`, so nothing changes how a program runs without it showing.
 
 Sources:
 

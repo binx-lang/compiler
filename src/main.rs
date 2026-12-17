@@ -285,6 +285,8 @@ struct Loaded {
     /// modules that are the program's own code (not std, not packages).
     failures: Vec<failures::FnReport>,
     own_modules: HashSet<String>,
+    /// binx.json's `"processes": {"memory": ...}`: (bytes, as written).
+    proc_memory: Option<(i64, String)>,
 }
 
 /// The settings written in your code and its packages, as `build`, `run`,
@@ -319,6 +321,11 @@ fn settings_lines(l: &Loaded, strict: bool) -> Vec<String> {
                 a.name
             ));
         }
+    }
+    if let Some((_, text)) = &l.proc_memory {
+        lines.push(format!(
+            "  every process but `main` starts with a memory limit of {text} (binx.json \"processes\")"
+        ));
     }
     for (span, pkg) in &l.ignored {
         let (file, line) = l.sm.file_line(span.start);
@@ -390,6 +397,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         sm,
         mut prog,
         checked,
+        proc_memory,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not.
@@ -425,6 +433,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         &outlined,
         opts.no_preempt,
         opts.bare_metal,
+        proc_memory.map_or(0, |(b, _)| b),
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -725,6 +734,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         ignored,
         failures: failure_report,
         own_modules,
+        proc_memory: project.as_ref().and_then(|p| p.proc_memory.clone()),
     })
 }
 
@@ -854,7 +864,11 @@ fn whole_lines(text: &str, (a, b): (usize, usize), lead: &str) -> Option<(usize,
     }
     let end = text[b..].find('\n').map_or(text.len(), |p| b + p + 1);
     let rest = text[b..end].trim();
-    if !rest.is_empty() && !rest.starts_with('#') {
+    if !rest.is_empty()
+        && !rest.starts_with('#')
+        && !rest.starts_with("//")
+        && !rest.starts_with("/*")
+    {
         return None;
     }
     Some((start, end, String::new()))

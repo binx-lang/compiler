@@ -41,6 +41,33 @@ pub struct Project {
     /// Packages whose `@unchecked` settings apply: `"build": {"allow_unchecked":
     /// ["cobol"]}` in binx.json. Any other package's are ignored.
     pub allow_unchecked: Vec<String>,
+    /// `"processes": {"memory": "256 MB"}`: the memory limit every process
+    /// starts with, except `main`, as (bytes, what binx.json says).
+    pub proc_memory: Option<(i64, String)>,
+}
+
+/// A memory size as `process.limit_memory` and binx.json write it: "64 MB",
+/// "64mb", "64M", "512 KB", "2 GB", or a number of bytes. Same rules as the
+/// runtime's (runtime/sched.c, bx_proc_limit_memory).
+pub fn memory_size(text: &str) -> Option<i64> {
+    let t = text.trim();
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 15 {
+        return None;
+    }
+    let n: i64 = t[..digits].parse().ok()?;
+    let unit = t[digits..].trim().to_ascii_uppercase();
+    let mul: i64 = match unit.as_str() {
+        "" | "B" => 1,
+        "K" | "KB" => 1 << 10,
+        "M" | "MB" => 1 << 20,
+        "G" | "GB" => 1 << 30,
+        _ => return None,
+    };
+    if n == 0 || n > (i64::MAX >> 30) {
+        return None;
+    }
+    Some(n * mul)
 }
 
 pub struct Pkg {
@@ -789,11 +816,42 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
             }
         }
     }
+    let mut proc_memory = None;
+    if let Some(p) = manifest.json.get("processes") {
+        let file = root.join(MANIFEST);
+        let J::Obj(kv) = p else {
+            return Err(format!(
+                "{}: \"processes\" must look like {{\"memory\": \"256 MB\"}}",
+                file.display()
+            ));
+        };
+        for (k, v) in kv {
+            match k.as_str() {
+                "memory" => {
+                    let text = v.str().unwrap_or("");
+                    let bytes = memory_size(text).ok_or_else(|| {
+                        format!(
+                            "{}: \"processes\": \"memory\" must be a size: a number and B, KB, MB or GB, e.g. \"256 MB\"",
+                            file.display()
+                        )
+                    })?;
+                    proc_memory = Some((bytes, text.trim().to_string()));
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: \"processes\" doesn't know \"{k}\" (it has \"memory\": the limit each process starts with, e.g. \"256 MB\")",
+                        file.display()
+                    ))
+                }
+            }
+        }
+    }
     Ok(Some(Project {
         edition: manifest.edition,
         deps,
         pkgs,
         allow_unchecked,
+        proc_memory,
     }))
 }
 

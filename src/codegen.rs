@@ -76,6 +76,7 @@ pub fn generate(
     outlined: &crate::outline::Outlines,
     no_preempt: bool,
     bare_metal: bool,
+    proc_memory: i64,
     coverage: Option<&mut Vec<usize>>,
 ) -> String {
     let want_cov = coverage.is_some();
@@ -222,6 +223,12 @@ pub fn generate(
         data,
         ".globl _bx_opt_bare_metal\n_bx_opt_bare_metal:\n    .quad {}",
         bare_metal as u8
+    );
+    // binx.json's `"processes": {"memory": ...}`: the limit every process
+    // but `main` starts with, in bytes (0: none).
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_proc_memory\n_bx_opt_proc_memory:\n    .quad {proc_memory}"
     );
     // `binx test --coverage`: one byte per counted statement, written out by
     // the runtime at exit (runtime/runtime.c, bx_cov_init).

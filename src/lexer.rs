@@ -304,12 +304,20 @@ pub struct Token {
 
 /// Lexes a whole file whose spans start at `base` in the source map.
 pub fn lex(src: &str, base: usize) -> Result<Vec<Token>, Diag> {
-    let mut toks = lex_range(src, 0, src.len(), true).map_err(|mut d| {
+    let mut toks = lex_range(src, 0, src.len(), true, &mut Vec::new()).map_err(|mut d| {
         d.span = Span::new(d.span.start + base, d.span.end + base);
         d
     })?;
     shift(&mut toks, base);
     Ok(toks)
+}
+
+/// Lexes `src` and also gives where each comment is (`#`, `//` or `/* */`),
+/// for `binx fmt`, which keeps them.
+pub fn lex_with_comments(src: &str) -> Result<(Vec<Token>, Vec<Span>), Diag> {
+    let mut comments = Vec::new();
+    let toks = lex_range(src, 0, src.len(), true, &mut comments)?;
+    Ok((toks, comments))
 }
 
 fn shift(toks: &mut [Token], base: usize) {
@@ -327,7 +335,13 @@ fn shift(toks: &mut [Token], base: usize) {
 
 /// Lexes `src[from..to]`; spans stay relative to the whole source.
 /// `top` is false for the code inside a string's `{...}`.
-fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>, Diag> {
+fn lex_range(
+    src: &str,
+    from: usize,
+    to: usize,
+    top: bool,
+    comments: &mut Vec<Span>,
+) -> Result<Vec<Token>, Diag> {
     let b = &src.as_bytes()[..to];
     let n = to;
     let mut i = from;
@@ -341,9 +355,51 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
         let start = i;
         match c {
             b' ' | b'\t' | b'\r' => i += 1,
+            // Comments: `# ...` and `// ...` to the end of the line, `/* ... */`
+            // anywhere (not nested, as in C, PHP and JavaScript).
+            // `#[...]` is kept for attributes (as in PHP 8 and Rust), so it
+            // can never quietly be a comment.
+            b'#' if i + 1 < n && b[i + 1] == b'[' => {
+                return Err(Diag::new("`#[` is reserved for attributes", Span::new(i, i + 2)).help(
+                    "for a comment, put a space after `#`: `# [note]`. Settings on a function are written `@name` today, like `@unchecked`",
+                ));
+            }
             b'#' => {
                 while i < n && b[i] != b'\n' {
                     i += 1;
+                }
+                comments.push(Span::new(start, i));
+            }
+            b'/' if i + 1 < n && b[i + 1] == b'/' => {
+                while i < n && b[i] != b'\n' {
+                    i += 1;
+                }
+                comments.push(Span::new(start, i));
+            }
+            b'/' if i + 1 < n && b[i + 1] == b'*' => {
+                let Some(len) = src[i + 2..n].find("*/") else {
+                    return Err(Diag::new(
+                        "this `/*` comment is never closed",
+                        Span::new(i, i + 2),
+                    )
+                    .help("end it with `*/`"));
+                };
+                i += 2 + len + 2;
+                comments.push(Span::new(start, i));
+                // A comment over several lines ends a statement as a line break
+                // does (as in Go): `x = 1 /* ... */ y = 2` on two lines is two
+                // statements.
+                if src[start..i].contains('\n') && !matches!(open.last(), Some(b'(' | b'[')) {
+                    let skip = match out.last() {
+                        None => true,
+                        Some(t) => t.tok == Tok::Newline || t.tok.continues_line(),
+                    };
+                    if !skip {
+                        out.push(Token {
+                            tok: Tok::Newline,
+                            span: Span::new(start, start + 1),
+                        });
+                    }
                 }
             }
             b'\n' => {
@@ -539,7 +595,7 @@ fn lex_range(src: &str, from: usize, to: usize, top: bool) -> Result<Vec<Token>,
                                 .help("close it with `}`, or write `\\{` for a literal brace"));
                             };
                             let j = close - 1;
-                            let inner = lex_range(src, open + 1, j, false)?;
+                            let inner = lex_range(src, open + 1, j, false, &mut Vec::new())?;
                             if inner.len() == 1 {
                                 return Err(Diag::new("empty `{}` in string", Span::new(open, j + 1))
                                     .help("put a value inside, like {name}, or write `\\{` for a literal brace"));

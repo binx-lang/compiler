@@ -1,0 +1,24 @@
+// A program with every kind of comment.
+# Hash comments still work.
+
+/*
+   A block comment
+     over several lines, kept as written.
+*/
+fn total(prices: List[Int]) -> Int {   // trailing
+  var t = 0    # lined up
+  for p in prices {
+    t += p /* inline */ + 0
+  }
+  /* one line */
+  t
+}
+
+fn main() {
+  let a = 1 /* ends
+  here */ let b = 2
+  print("http://montreal.ca/a//b /* not a comment */ # nor this")
+  print(total([a, b, 3]))
+  let c = 8 / 2
+  print(c)
+}

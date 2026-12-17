@@ -343,7 +343,7 @@ fn signature(l: &Loaded, f: &Func) -> String {
     format!("fn {module}{}({}){ret}", f.name, ps.join(", "))
 }
 
-/// The `#` comment lines right above `span`'s line: its documentation.
+/// The `#` (or `//`) comment lines right above `span`'s line: its documentation.
 fn doc_above(l: &Loaded, span: Span) -> String {
     let file = l.sm.file_at(span.start);
     let local = span.start - file.base;
@@ -351,7 +351,7 @@ fn doc_above(l: &Loaded, span: Span) -> String {
     let mut lines = Vec::new();
     for line in file.text[..line_start].lines().rev() {
         let t = line.trim();
-        if let Some(c) = t.strip_prefix('#') {
+        if let Some(c) = t.strip_prefix('#').or_else(|| t.strip_prefix("//")) {
             lines.push(c.trim().to_string());
         } else if t.starts_with('@') {
             continue;

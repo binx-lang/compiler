@@ -988,9 +988,21 @@ void bx_mem_over(void) {
 }
 
 // Why a process over its memory limit was stopped (a new BxStr).
+extern const int64_t bx_opt_proc_memory;
+
+// A process's memory limit (0: none): its own, from process.limit_memory or
+// the process that started it, else binx.json's "processes": {"memory": ...}
+// for every process but main. Read here rather than copied into each new
+// process, so the project's limit costs no memory per process.
+static inline int64_t mem_limit_of(BxProc *p) {
+    BxCRefs *cr = p->crefs;
+    int64_t own = cr ? cr->mem_limit : 0;
+    return own ? own : p->is_main ? 0 : bx_opt_proc_memory;
+}
+
 static BxStr *mem_over_reason(BxProc *p) {
     char lim[40], m[160];
-    size_text(lim, sizeof lim, p->crefs->mem_limit);
+    size_text(lim, sizeof lim, mem_limit_of(p));
     int n = snprintf(m, sizeof m, "it used more than %s, its memory limit", lim);
     return bx_str_from(m, n);
 }
@@ -1174,7 +1186,8 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
             args[i] = v;
         }
     }
-    // A new process has the memory limit of the one that started it.
+    // A new process has the memory limit the one that started it set with
+    // process.limit_memory. Without one, binx.json's applies (mem_limit_of).
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
     if (parent && parent->crefs && parent->crefs->mem_limit) crefs_of(p)->mem_limit = parent->crefs->mem_limit;
     add_active(1);
@@ -1200,8 +1213,7 @@ static void *worker_loop(void *arg) {
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
         __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
         p->chan_wait = 0;
-        BxCRefs *cr = p->crefs;
-        int64_t lim = cr ? cr->mem_limit : 0;
+        int64_t lim = mem_limit_of(p);
         bx_turn_begin(lim ? lim - p->mem : INT64_MAX);
         bx_run_proc(w, p);
         p->mem += bx_turn_end();

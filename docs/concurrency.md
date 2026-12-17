@@ -122,6 +122,23 @@ process stopped: it used more than 256 MB, its memory limit
 - A process over its limit stops as [`stop`](#stopping-a-process) stops it, at its next function call or loop turn, with the reason `it used more than 256 MB, its memory limit`. `wait()` gives `Stopped(reason)`, and a supervisor restarts it like any stopped child. When `main` goes over its limit, the program ends with exit code 101.
 - The limit is inherited: processes started after `limit_memory` get the same one. A process can call `limit_memory` itself for a different size (a report worker that needs `"2 GB"`).
 - There's no limit unless you set one: any default would be wrong for some program.
+- **For the whole project**, set it once in `binx.json`, with no code:
+
+  ```json
+  {
+    "name": "shop",
+    "processes": {"memory": "256 MB"}
+  }
+  ```
+
+  Every process starts with that limit, except `main`, which starts everything and usually holds the program's shared data. A process can still call `process.limit_memory` for a different size, and the processes it starts after that get its size. Every build lists the setting:
+
+  ```
+  settings:
+    every process but `main` starts with a memory limit of 256 MB (binx.json "processes")
+  ```
+
+  It costs nothing per process: a million processes take the same time and memory with it as without (0.92 s, 340 MB).
 - `process.memory()` is the memory the running process holds now, in bytes.
 - **What counts:** the values the process holds. A message counts for the process that has it: once sent, it stops counting for the sender, and counts for the reader once received (a reader that keeps a million messages holds them; one that drops each one stays flat). Arguments given to `spawn` count for the new process. The process's stack and a channel's own buffer aren't counted.
 - The playground can't measure a process's memory: `process.memory` and `process.limit_memory` need a compiled program (`binx run`).

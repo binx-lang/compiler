@@ -107,8 +107,19 @@ What each edition changed:
 
 ```
 # A comment runs to the end of the line.
+// So does this one.
 let total = price * quantity   # also after code
+
+/*
+   A block comment, over as many lines as you like.
+*/
+let tax = total * 15 / 100 /* or inside a line */
 ```
+
+- `#`, `//` and `/* */` all work, so code from PHP, JavaScript, C or Python reads naturally. `/* */` comments don't nest, as in those languages.
+- A `/* */` comment over several lines ends a statement like a line break does (as in Go).
+- `#[` is reserved for attributes, which may come later in that form (as PHP 8 and Rust write them, like `#[Validate]`), so it can't start a comment: write `# [note]` with a space. Settings on a function are written `@name` today, like `@unchecked`.
+- `binx fmt` keeps every comment, and the lines inside a `/* */` exactly as written.
 
 Each statement sits on its own line, and no semicolons are needed. A long expression can continue on the next line when the line ends with an operator or a comma, or when it's inside `(...)` or `[...]`:
 
