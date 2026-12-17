@@ -37,7 +37,9 @@ fn build(name: &str, src: &str) -> std::path::PathBuf {
 
 /// Runs `exe` and gives its output and peak memory in bytes.
 fn run_measured(exe: &std::path::Path) -> (String, i64) {
-    let out = std::env::temp_dir().join(format!("binx-proc-out-{}", std::process::id()));
+    // One file per program: the tests run at the same time in one process.
+    let name = exe.file_name().unwrap().to_string_lossy();
+    let out = std::env::temp_dir().join(format!("binx-proc-out-{}-{name}", std::process::id()));
     let child = Command::new(exe)
         .env("BINX_WORKERS", "4")
         .stdout(fs::File::create(&out).unwrap())
@@ -323,8 +325,13 @@ fn worker(i: Int, done: Channel[Int]) {
 fn main() {
   let done: Channel[Int] = channel()
   for round in 0..40 {
+    var ps: List[Process] = []
     for i in 0..500 {
-      spawn worker(i, done)
+      ps.push(spawn worker(i, done))
+    }
+    # Wait until each has ended (not just sent `done`): then its name is gone.
+    for p in ps {
+      let _ = p.wait()
     }
     for i in 0..500 {
       let _ = done.receive()

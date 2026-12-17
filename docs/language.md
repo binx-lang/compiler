@@ -55,7 +55,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 
 Not keywords, but special names: `some`, `ok` and `err` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel`, `Json` and `Error`.
 
-Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch` (see [Errors](#errors-t--and-error)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
+Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch` (see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
 ### Reserved words
 
@@ -606,9 +606,17 @@ let age = "42".to_int() ?? 0      # ?? gives a default when the left side is non
 
 `find(users, "Ana").name` is a compile error: "this value might be none". `??` can be chained: `a ?? b ?? 0`.
 
-## Errors: `T!`, `?` and `error(...)`
+## Errors: `T!`, `catch` and failure kinds
 
-An optional says *that* something is missing; an error result also says *why*. `User!` is a `User` or an error, and `!` alone is nothing or an error (for work that returns no value, like saving). BinX has no exceptions: a function that can fail says so in its type, and the compiler makes every caller deal with it.
+An optional says *that* something is missing; an error result also says *why*. `User!` is a `User` or an error, and `!` alone is nothing or an error (for work that returns no value, like saving). BinX has no exceptions: a function that can fail says so in its type, and the compiler knows, at every call, what can fail and where it goes.
+
+**In short:**
+
+- A function that can fail says so: `fn find(id: Int) -> User!`.
+- Inside a function that can fail, failures **pass up by themselves**: no `?` and no `try` on every line.
+- `catch` handles a failure where you choose: `find(id) catch NotFound { ... }`.
+- In a function that can't fail (like a plain `main`), the compiler makes you handle each one.
+- Most failures need no code at all: they reach a web server's `http.answer` (which picks the HTTP status) or `fn main() -> !` (which prints the message and exits).
 
 ```
 fn find(id: Int) -> User! {
@@ -629,13 +637,70 @@ fn save(u: User) -> ! {              # nothing, or an error
 }                                    # reaching the end means success
 ```
 
-There are three ways to use a result:
+### Failures pass up by themselves
+
+In a function that returns a result, a failure nobody handles goes to the caller, as Laravel's exceptions do, but checked by the compiler:
+
+```
+fn checkout(cart: Cart) -> Receipt! {
+  let customer = find_customer(cart.customer_id)    # NotFound passes up
+  let charge = payments.charge(customer, cart.total) # so does a declined card
+  save_receipt(charge)
+}
+```
+
+Each call that can fail returns from `checkout` with its error when it fails, exactly as if it were written `find_customer(...)?`. The rule is simple: **a result is handled where it is written (`catch`, `??`, `?`, `match`, or passed on as a result), or it passes up.** In a function that can't fail, there is nowhere to pass it, so the compiler asks you to handle it (see the rules below).
+
+`?` still works and means the same thing: write it if you like to see each place that can fail.
+
+### `catch`: handle a failure where you choose
 
 | Write | Meaning |
 |---|---|
-| `find(23)?` | The user, or stop and return find's error from this function. The function must return a result itself (`-> T!` or `-> !`). |
-| `find(23) ?? guest` | The user, or `guest` if there was an error. |
-| `match find(23) { ok(u) -> ...  err(e) -> ... }` | Handle both. `e.message` is the error's text. For `!`, the success case is `ok` with nothing to bind. |
+| `fetch_rates() catch cached_rates` | The value, or `cached_rates` if it failed. |
+| `find(id) catch e { ... }` | Any failure, named `e` (an `Error`). The block gives the value to use instead, or leaves with `return`. |
+| `find(id) catch NotFound { ... }` | Only `NotFound`; every other kind passes up to the caller. `catch NotFound(e) { ... }` also names it. |
+| `save(order) catch e { log(e.message) }` | After something that gives nothing (`-> !`): just do something. |
+| `find(23) ?? guest` | Like `catch guest`. |
+| `match find(23) { ok(u) -> ...  err(e) -> ... }` | Handle both cases yourself. For `!`, the success case is `ok` with nothing to bind. |
+
+```
+fn show(id: Int) -> Page! {
+  let order = find_order(id) catch NotFound {
+    return redirect("/orders")         # only this kind is handled here
+  }
+  render(order)                        # any other failure passes up
+}
+
+let rates = fetch_rates() catch cached_rates
+save(order) catch e {
+  print("could not save: {e.message}")
+}
+```
+
+`catch` is a word only after a value, so variables and functions named `catch` keep working.
+
+### `fn main() -> !`: let the program fail cleanly
+
+`main` can return `!`. A failure that reaches it prints `error: message` on standard error, and the program exits with a code for its kind (the standard `sysexits` codes that scripts and service managers know). Everything already written is kept, and open files are flushed:
+
+```
+fn main() -> ! {
+  let config = load_config("app.toml")   # error: could not open "app.toml": ...
+  serve(config)
+}
+```
+
+| Kind | Exit code |
+|---|---|
+| `NotFound` | 66 |
+| `Invalid` | 65 |
+| `Unauthorized`, `Forbidden` | 77 |
+| `Conflict` | 75 |
+| `Unavailable` | 69 |
+| `Failed`, `error(...)` | 1 |
+
+A crash (a bug, like an index out of bounds) is still a panic: exit code 101, with the line.
 
 ```
 match find(23) {
@@ -646,16 +711,65 @@ match find(23) {
 
 **The rules the compiler enforces:**
 
-- **An error can't be ignored.** Calling `save(u)` on its own line is an error: "this can fail, and its error is ignored". Add `?`, or handle it with `match`.
-- **A result isn't its value.** `let u: User = find(23)` is an error: use `?`, `??` or `match` to get the user out.
+- **An error can't be lost.** In a function that can fail, `save(u)` on its own line passes its failure up. In one that can't (a plain `main`, or `-> Int`), it is an error: "this can fail, and its error is ignored". Handle it with `catch`, or make the function return a result.
+- **A result isn't its value.** In a function that can't fail, `let u: User = find(23)` is an error: use `catch`, `??` or `match` to get the user out. (In one that can, the failure passes up and `u` is the user.)
 - **`?` only works where an error can go.** In `main` (which returns nothing), or in a function that doesn't return a result, `?` is an error, with a hint to use `match` or change the function's type.
 - **`error("message")` only makes sense as a result.** Return it, or make it the last expression of a function (or of an `if` or `match` arm) that returns a result.
 
-**Types.** `Error` is a built-in type with one field, `message: String`. `User?!` is a user, none, or an error (`User!?` isn't a type: the `!` comes last). Results are ordinary values: they can be stored, put in lists, sent between processes on a `Channel[Int!]`, and shown by `dump`.
+**Types.** `Error` is a built-in type with the fields `message: String`, `kind: Failure` and `fields: Map[String, String]` (see [kinds of failure](#kinds-of-failure-notfound-invalid-)). `User?!` is a user, none, or an error (`User!?` isn't a type: the `!` comes last). Results are ordinary values: they can be stored, put in lists, sent between processes on a `Channel[Int!]`, and shown by `dump`.
 
 **When to use what.** Use an optional (`T?`) when "not there" is a normal answer that needs no explanation (`"42".to_int()`, a key missing from a Map). Use a result (`T!`) when the caller needs to know why (a file that can't be read, a validation that fails, a lookup with several ways to fail). Use `panic` for bugs and impossible states: it stops only the current process.
 
 **Cost.** A result is one small value on the heap, like an enum. `?` is a single comparison on success, and on failure it returns the same error object, without copying it. Every result type shares the same `err` case, which is what makes that possible.
+
+### Kinds of failure: `NotFound`, `Invalid`, ...
+
+`error("...")` says *that* something failed. A **failure kind** also says *what kind* of failure it is, so the code above can react to it, and a web server can answer with the right status by itself:
+
+```
+fn find_order(id: Int) -> Order! {
+  if id <= 0 {
+    return Invalid("check the order", {"id": "must be positive"})
+  }
+  match db_lookup(id) {
+    some(o) -> o
+    none -> NotFound("order {id} not found")
+  }
+}
+```
+
+| Kind | Use it when | HTTP status |
+|---|---|---|
+| `NotFound(message)` | What was asked for doesn't exist | 404 |
+| `Invalid(message, fields)` | The input is wrong; `fields` says which field and why (optional) | 422 |
+| `Unauthorized(message)` | We don't know who is asking (not logged in) | 401 |
+| `Forbidden(message)` | We know who, and they may not do this | 403 |
+| `Conflict(message)` | It clashes with the current state (email already taken) | 409 |
+| `Unavailable(message)` | Something we depend on is down: try again later | 503 |
+| `Failed(message)` | Anything else; `error(message)` is a `Failed` | 500 |
+
+Every kind takes a message, and optionally a `Map[String, String]` of the fields that are wrong (mostly for `Invalid`). The `Error` you get in `err(e)` has three fields:
+
+- `e.message`: the text.
+- `e.kind`: a `Failure`, the built-in enum of the kinds above, so `match e.kind { NotFound -> ... }` works like any enum.
+- `e.fields`: the fields that are wrong; empty unless given.
+
+```
+match find_order(id) {
+  ok(o) -> print("order {o.id} ships to {o.city}")
+  err(e) -> match e.kind {
+    NotFound -> print("no such order")
+    Invalid -> print("please fix: {e.fields.keys().join(", ")}")
+    _ -> print("try again later")
+  }
+}
+```
+
+**In a web server**, return `http.Response!` from a handler (anything in it that can fail passes up by itself) and wrap it with `http.answer`: a failure becomes its status and a JSON body (`{"error":"order 42 not found","fields":{}}`). See [http](stdlib.md#failures-the-right-status-by-itself).
+
+**Your own names win.** The kinds are only used when your program has no function, type or enum case with the same name, so a program that already has its own `NotFound` keeps working.
+
+**Why kinds and not HTTP codes:** the kind says what went wrong, not how one protocol reports it. The same `find_order` runs in a web request, a queue job and a command-line tool, and only the web server turns `NotFound` into 404 (Laravel's `findOrFail` works the same way).
 
 ## Control flow
 
@@ -930,7 +1044,7 @@ A parameter of type `Json` accepts any encodable value and receives its JSON tex
 |---|---|
 | `print(a, b, ...)` | Prints the values (`Int`, `Float`, `Decimal`, `Bool`, `String`) joined together with no separator, then a newline. `print()` prints an empty line. |
 | `channel()` | Makes a new channel; its type comes from the variable: `let ch: Channel[Int] = channel()`. |
-| `error("message")` | The error of a result: `return error("user {id} not found")` in a function returning `User!` or `!`. See [Errors](#errors-t--and-error). |
+| `error("message")` | The error of a result: `return error("user {id} not found")` in a function returning `User!` or `!`. See [Errors](#errors-t-catch-and-failure-kinds). |
 | `panic("message")` | Stops the process with the message and the line it was called on: `panic: user 23 not found (at app.bx:12)`. It has no value, so it fits anywhere one is expected: `let user = find(23) ?? panic("user 23 not found")`. |
 | `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |
 | `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with the types `==` compares (`Int`, `Float`, `Decimal`, `Bool`, `String`). |

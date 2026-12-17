@@ -1,0 +1,9 @@
+rate: 137
+paid: 2505
+checkout failed: order 80 is already paid
+paid: -1
+total: 0
+passed up: the orders database is restarting
+total: -2
+could not charge: order 90 is already paid
+done

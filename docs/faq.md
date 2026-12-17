@@ -18,11 +18,11 @@ Classes may still come, in a BinX way: methods written inside a `type`, with `se
 
 In PHP, almost anything can be `null`, and you find out at run time with "Call to a member function on null". In BinX, only a type marked with `?` (like `User?`) can be missing, and the compiler won't let you use it until you've said what happens when it's missing, with `match` or a default (`??`). A whole class of crashes can't happen. See [Optionals](language.md#optionals-and-none).
 
-### Why is there no `try`/`catch`?
+### Why is there no `try`/`catch` like PHP's?
 
 Exceptions are invisible: nothing in a function's signature tells you it can throw, so errors are easy to forget. In BinX:
 
-- **Failures are values, in the function's type.** A function that can fail returns `User!` (a user, or an error saying why) or `!` (nothing, or an error). The compiler won't let a caller ignore it: they add `?` to pass the error on (one character instead of a `try` block), give a default with `??`, or handle it with `match`. See [Errors](language.md#errors-t--and-error).
+- **Failures are values, in the function's type.** A function that can fail returns `User!` (a user, or an error saying why) or `!` (nothing, or an error). Inside another function that can fail, it passes up by itself, as an exception would, so there's nothing to write; `catch` handles it where you choose (`find(id) catch NotFound { ... }`). In a function that can't fail, the compiler won't let you ignore it. Failure kinds (`NotFound`, `Invalid`...) let a web server answer with the right status by itself. See [Errors](language.md#errors-t-catch-and-failure-kinds).
 - **Bugs stop only their own process.** A `panic` (a bad index, an overflow, your own `panic(...)`) stops the process it happens in; the rest of the program keeps running, as in Erlang. One bad web request can't take the server down.
 - **Simple "not there" answers are optionals** (`T?`), like a missing Map key, when no reason is needed.
 

@@ -151,6 +151,8 @@ enum Op {
     Dump(u32),
     /// `panic(message)`: the message is on the stack; the operand is where.
     Panic(u32),
+    /// `fn main() -> !` failed: `error: message` and exit with the code.
+    MainFailed,
     Interp(u32),
     Len,
     /// A String method, and where its first argument starts (for `byte`'s error).
@@ -687,9 +689,27 @@ impl<'a> Comp<'a> {
                         self.expr(&args[0].value);
                         self.emit(Op::Panic(e.span.start as u32));
                     }
-                    Callee::MakeError => {
+                    Callee::MainFailed => {
                         self.expr(&args[0].value);
-                        self.wrap_in(self.chk.error_sid);
+                        self.expr(&args[1].value);
+                        self.emit(Op::MainFailed);
+                    }
+                    Callee::Reraise => {
+                        self.expr(&args[0].value);
+                        self.wrap_in(self.chk.err_sid);
+                    }
+                    Callee::MakeError { kind, fields } => {
+                        // Error { message, kind, fields }, inside the `err` case.
+                        self.expr(&args[0].value);
+                        let (_, tag) = self.chk.structs[kind].case_of.unwrap();
+                        self.emit(Op::Push(V::Int(tag as i64)));
+                        self.emit(Op::MkStruct([0u32][..].into()));
+                        if fields {
+                            self.expr(&args[1].value);
+                        } else {
+                            self.emit(Op::MkMap(0));
+                        }
+                        self.emit(Op::MkStruct([0u32, 1, 2][..].into()));
                         self.wrap_in(self.chk.err_sid);
                     }
                     Callee::Dump { stop } => {
@@ -881,6 +901,7 @@ impl<'a> Comp<'a> {
                 }
                 self.patch(j);
             }
+            ExprKind::Catch { .. } => unreachable!("rewritten into a match after checking"),
             ExprKind::Match { scrut, arms } => {
                 self.expr(scrut);
                 let s = self.hidden();
@@ -1612,6 +1633,18 @@ impl Vm {
                 if let V::Int(x) = &mut st[base + s as usize] {
                     *x += 1;
                 }
+            }
+            Op::MainFailed => {
+                let code = match st.pop().unwrap() {
+                    V::Int(c) => c as i32,
+                    _ => unreachable!("checked: an Int"),
+                };
+                let msg = match st.pop().unwrap() {
+                    V::Str(m) => m.to_string(),
+                    _ => unreachable!("checked: a String"),
+                };
+                self.err.push_str(&format!("error: {msg}\n"));
+                return Ok(Stop::Halt(code));
             }
             Op::Panic(pos) => {
                 let msg = match st.pop().unwrap() {

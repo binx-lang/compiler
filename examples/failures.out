@@ -1,0 +1,9 @@
+order 7 ships to Montreal
+please fix: id, city
+no such order: order 500 not found
+try again later
+HTTP/1.1 200 OK | Content-Type: application/json | Content-Length: 26 |  | {"id":7,"city":"Montreal"}
+HTTP/1.1 422 Unprocessable Content | Content-Type: application/json | Content-Length: 80 |  | {"error":"check the order","fields":{"id":"must be positive","city":"required"}}
+HTTP/1.1 404 Not Found | Content-Type: application/json | Content-Length: 44 |  | {"error":"order 4242 not found","fields":{}}
+HTTP/1.1 500 Internal Server Error | Content-Type: application/json | Content-Length: 45 |  | {"error":"Internal Server Error","fields":{}}
+HTTP/1.1 503 Service Unavailable | Content-Type: application/json | Content-Length: 57 |  | {"error":"the orders database is restarting","fields":{}}

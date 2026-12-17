@@ -246,6 +246,17 @@ pub enum ExprKind {
     /// `call()?`: the value of a `T!`, or return its error from the
     /// function at once.
     Try(Box<Expr>),
+    /// `call() catch ...`: the value of a `T!`, or what to do when it
+    /// failed. `kind` limits it to one failure kind (other kinds pass up
+    /// to the caller), `bind` names the `Error`. A fallback value
+    /// (`fetch() catch cached()`) is a body of one expression. Rewritten
+    /// into a `match` after checking (`check::lower_failures`).
+    Catch {
+        value: Box<Expr>,
+        kind: Option<(String, Span)>,
+        bind: Option<(String, Span)>,
+        body: Block,
+    },
     /// `spawn f(args)` used as a value: starts the process and gives its
     /// `Process` handle (see std/process.bx).
     Spawn(Box<Expr>),
@@ -484,6 +495,10 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
                     block(&mut a.body, f);
                 }
             }
+            ExprKind::Catch { value, body, .. } => {
+                expr(value, f);
+                block(body, f);
+            }
         }
     }
     for func in &mut prog.funcs {
@@ -569,6 +584,10 @@ pub fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
                     each_expr(&a.body, f);
                 }
             }
+            ExprKind::Catch { value, body, .. } => {
+                expr(value, f);
+                each_expr(body, f);
+            }
             _ => {}
         }
     }
@@ -595,6 +614,7 @@ pub fn may_break(body: &Block) -> bool {
                 expr(cond) || block(then) || els.as_ref().is_some_and(block)
             }
             ExprKind::Match { scrut, arms } => expr(scrut) || arms.iter().any(|a| block(&a.body)),
+            ExprKind::Catch { value, body, .. } => expr(value) || block(body),
             ExprKind::Interp(parts) => parts
                 .iter()
                 .any(|p| matches!(p, InterpPart::Expr(x) if expr(x))),

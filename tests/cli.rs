@@ -893,3 +893,49 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), want);
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `fn main() -> !`: a failure that reaches `main` prints `error: message`
+/// and exits with the code for its kind, natively and in the interpreter;
+/// what was written before is kept, and a main that finishes exits 0.
+#[test]
+fn a_failing_main_exits_with_the_code_for_its_kind() {
+    let d = temp("failing-main");
+    let kinds = [
+        ("NotFound", 66),
+        ("Invalid", 65),
+        ("Unauthorized", 77),
+        ("Forbidden", 77),
+        ("Conflict", 75),
+        ("Unavailable", 69),
+        ("Failed", 1),
+    ];
+    for (kind, code) in kinds {
+        let src = format!(
+            "fn step(n: Int) -> Int! {{\n  if n > 1 {{\n    return {kind}(\"step {{n}} went wrong\")\n  }}\n  n\n}}\n\nfn main() -> ! {{\n  print(\"before\")\n  let a = step(1)\n  let b = step(a + 1)\n  print(\"not reached {{b}}\")\n}}\n"
+        );
+        fs::write(d.join("main.bx"), src).unwrap();
+        for mode in ["run", "interp"] {
+            let o = binx(&d, &[mode, "main.bx"]);
+            assert_eq!(o.status.code(), Some(code), "{kind} in {mode}: {}", err(&o));
+            assert_eq!(
+                String::from_utf8_lossy(&o.stdout),
+                "before\n",
+                "{kind} in {mode}"
+            );
+            assert!(
+                err(&o).contains("error: step 2 went wrong"),
+                "{kind} in {mode}: {}",
+                err(&o)
+            );
+        }
+    }
+    fs::write(
+        d.join("main.bx"),
+        "fn main() -> ! {\n  print(\"fine\")\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["run", "main.bx"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "fine\n");
+    let _ = fs::remove_dir_all(&d);
+}

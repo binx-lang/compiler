@@ -1,0 +1,58 @@
+# Failure kinds: say what went wrong, and the web server picks the status.
+# NotFound -> 404, Invalid -> 422, Unauthorized -> 401, Forbidden -> 403,
+# Conflict -> 409, Unavailable -> 503, Failed (or error(...)) -> 500.
+import http
+
+type Order {
+  id: Int
+  city: String
+}
+
+fn find_order(id: Int) -> Order! {
+  if id == 0 {
+    return Invalid("check the order", {"id": "must be positive", "city": "required"})
+  }
+  if id == 13 {
+    return error("database password rejected for host db-7")
+  }
+  if id == 99 {
+    return Unavailable("the orders database is restarting")
+  }
+  if id > 100 {
+    return NotFound("order {id} not found")
+  }
+  Order(id, "Montreal")
+}
+
+fn show_order(req: http.Request) -> http.Response! {
+  let id = req.path.replace("/orders/", "").to_int() ?? 0
+  let order = find_order(id)        # a failure passes up by itself
+  http.json(order)
+}
+
+fn route(req: http.Request) -> http.Response {
+  http.answer(show_order(req))
+}
+
+# Outside a web server, match on the kind.
+fn explain(id: Int) -> String {
+  match find_order(id) {
+    ok(o) -> "order {o.id} ships to {o.city}"
+    err(e) -> match e.kind {
+      NotFound -> "no such order: {e.message}"
+      Invalid -> "please fix: {e.fields.keys().join(", ")}"
+      _ -> "try again later"
+    }
+  }
+}
+
+fn main() {
+  print(explain(7))
+  print(explain(0))
+  print(explain(500))
+  print(explain(99))
+  for path in ["/orders/7", "/orders/0", "/orders/4242", "/orders/13", "/orders/99"] {
+    let raw = http.respond_to("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n", route)
+    print(raw.replace("\r\n", " | "))
+  }
+}

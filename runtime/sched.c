@@ -1716,6 +1716,9 @@ void *bx_proc_named(const BxStr *name) {
     bx_lock(&names_lock);
     Name *e = *name_slot(name, -1);
     BxChan *c = e ? e->c : NULL;
+    // Ended, but its name not yet removed (proc_ended closes, then
+    // forgets): the name already went.
+    if (c && atomic_load_explicit(&c->closed, memory_order_acquire)) c = NULL;
     if (c) atomic_fetch_add(&c->refs, 1);
     bx_unlock(&names_lock);
     return c;

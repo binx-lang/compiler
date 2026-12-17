@@ -1208,6 +1208,20 @@ void *bx_os_args(void) {
     return l;
 }
 
+// A line on standard error, for logs that shouldn't reach users.
+void bx_http_log_err(BxStr *line) {
+    fflush(stdout);
+    fprintf(stderr, "%.*s\n", (int)line->len, line->data);
+}
+
+// `fn main() -> !` failed: the message on standard error, and the exit
+// code for its kind of failure. exit() (not _exit) flushes open files.
+void bx_main_failed(BxStr *msg, int64_t code) {
+    fflush(stdout);
+    fprintf(stderr, "error: %.*s\n", (int)msg->len, msg->data);
+    exit((int)code);
+}
+
 void bx_os_exit(int64_t code) {
     fflush(stdout);
     _exit((int)code);

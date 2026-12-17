@@ -685,7 +685,29 @@ const BUILTINS: &[(&str, &str)] = &[
     ("channel", "channel() -> Channel[T]"),
     ("channel_named", "channel_named(name: String) -> Channel[T]"),
     ("panic", "panic(message: String)"),
-    ("error", "error(message: String) -> Error"),
+    ("error", "error(message: String) -> Error  (a Failed)"),
+    (
+        "NotFound",
+        "NotFound(message: String, fields?: Map[String, String]) -> Error  (HTTP 404)",
+    ),
+    (
+        "Invalid",
+        "Invalid(message: String, fields?: Map[String, String]) -> Error  (HTTP 422)",
+    ),
+    (
+        "Unauthorized",
+        "Unauthorized(message: String) -> Error  (HTTP 401)",
+    ),
+    (
+        "Forbidden",
+        "Forbidden(message: String) -> Error  (HTTP 403)",
+    ),
+    ("Conflict", "Conflict(message: String) -> Error  (HTTP 409)"),
+    (
+        "Unavailable",
+        "Unavailable(message: String) -> Error  (HTTP 503)",
+    ),
+    ("Failed", "Failed(message: String) -> Error  (HTTP 500)"),
     ("assert", "assert(condition: Bool)"),
     ("assert_eq", "assert_eq(got, want)"),
     ("dump", "dump(values...)"),

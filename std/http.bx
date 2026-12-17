@@ -25,6 +25,7 @@
 # at most), and `serve` returns. `serve_with` picks another limit, or
 # `http.Immediate` to stop at once. A second Ctrl+C always stops at once.
 
+import json
 import net
 import os
 import time
@@ -41,6 +42,7 @@ extern fn bx_http_busy(delta: Int)
 extern fn bx_http_busy_count() -> Int
 extern fn bx_http_draining() -> Bool
 extern fn bx_http_drain(listener: Int)
+extern fn bx_http_log_err(line: String)
 
 # What `serve_with` does on SIGTERM or Ctrl+C.
 enum Shutdown {
@@ -137,11 +139,69 @@ fn reason(code: Int) -> String {
     403 -> "Forbidden"
     404 -> "Not Found"
     405 -> "Method Not Allowed"
+    409 -> "Conflict"
     413 -> "Content Too Large"
+    422 -> "Unprocessable Content"
     431 -> "Request Header Fields Too Large"
     500 -> "Internal Server Error"
     503 -> "Service Unavailable"
     _ -> "Unknown"
+  }
+}
+
+# ---------------------------------------------------------------- failures
+#
+#   fn show_order(req: http.Request) -> http.Response! {
+#     let order = find_order(id)         # NotFound("order 42 not found") passes up
+#     http.json(order)
+#   }
+#   fn route(req: http.Request) -> http.Response {
+#     http.answer(show_order(req))
+#   }
+
+# The HTTP status for a kind of failure.
+fn status_of(kind: Failure) -> Int {
+  match kind {
+    NotFound -> 404
+    Invalid -> 422
+    Unauthorized -> 401
+    Forbidden -> 403
+    Conflict -> 409
+    Unavailable -> 503
+    Failed -> 500
+  }
+}
+
+# The response for a failure: its status, and a JSON body with the message
+# and the fields that are wrong, like
+# {"error":"check the form","fields":{"email":"required"}}.
+# A `Failed` (a 500) is a problem on the server's side: its message can
+# hold internal details, so it goes to the log (standard error) and the
+# client only sees "Internal Server Error".
+fn failure(e: Error) -> Response {
+  let code = status_of(e.kind)
+  var message = e.message
+  if code == 500 {
+    bx_http_log_err("error: {e.message}")
+    message = reason(500)
+  }
+  var fields = ""
+  for name in e.fields.keys() {
+    if fields != "" {
+      fields = fields + ","
+    }
+    fields = fields + json.encode(name) + ":" + json.encode(e.fields[name] ?? "")
+  }
+  let body = "\{\"error\":{json.encode(message)},\"fields\":\{{fields}\}\}"
+  Response(code, "application/json", body, [])
+}
+
+# The response, or the response for its failure: lets a handler return
+# `Response!`, where anything that can fail passes up by itself.
+fn answer(result: Response!) -> Response {
+  match result {
+    ok(res) -> res
+    err(e) -> failure(e)
   }
 }
 

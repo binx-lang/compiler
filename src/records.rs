@@ -599,6 +599,8 @@ impl Lower<'_> {
                     && self.block_ok(then, name)
                     && els.as_ref().is_none_or(|b| self.block_ok(b, name))
             }
+            // Rewritten into a `match` before this runs.
+            ExprKind::Catch { .. } => false,
             ExprKind::Match { scrut, arms } => {
                 self.expr_ok(scrut, name)
                     && arms.iter().all(|a| {
@@ -858,6 +860,10 @@ impl Lower<'_> {
                     self.subst_block(&mut a.body, name, v);
                 }
             }
+            ExprKind::Catch { value, body, .. } => {
+                self.subst(value, name, v);
+                self.subst_block(body, name, v);
+            }
         }
     }
 
@@ -981,6 +987,10 @@ fn children_mut(e: &mut Expr) -> (Vec<&mut Expr>, Vec<&mut Block>) {
             for a in arms {
                 bs.push(&mut a.body);
             }
+        }
+        ExprKind::Catch { value, body, .. } => {
+            xs.push(value);
+            bs.push(body);
         }
         ExprKind::Int(_)
         | ExprKind::Float(_)

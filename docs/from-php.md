@@ -232,13 +232,15 @@ PHP throws exceptions; BinX makes failure part of the result's type, so it can't
 | PHP | BinX |
 |---|---|
 | A function that returns `null` when something isn't found | It returns `User?`, and the caller must handle `none` |
-| A function that throws `new Exception("user 23 not found")` | It returns `User!` and ends with `error("user 23 not found")`; the caller handles it with `match`, `??`, or passes it on with `?` |
-| `try { $u = find(23); } catch (Exception $e) { echo $e->getMessage(); }` | `match find(23) { ok(u) -> ...  err(e) -> print(e.message) }` |
-| Letting an exception bubble up to the caller | `find(23)?`, and the function's type says it can fail: `-> User!` |
+| A function that throws `new Exception("user 23 not found")` | It returns `User!` and ends with `return NotFound("user 23 not found")` (or `error(...)`) |
+| `abort(404)`, `findOrFail`, `ValidationException` | `NotFound(...)`, `Invalid("check the form", {"email": "required"})`: the web server picks the status (404, 422) |
+| `try { $u = find(23); } catch (Exception $e) { echo $e->getMessage(); }` | `let u = find(23) catch e { print(e.message) ... }` |
+| `catch (ModelNotFoundException $e)` | `find(23) catch NotFound { ... }`: other kinds pass up |
+| Letting an exception bubble up to the caller | Nothing to write: in a function that can fail (`-> User!`), failures pass up by themselves |
 | `throw new Exception("user 23 not found");` for a bug or impossible state | `panic("user 23 not found")`: stops only the current process (one request), with the file and line |
 | `try { ... } catch (...) { ... }` at the top of a framework | Not needed: a crash in one process never takes down the others |
 
-Unlike an exception, a BinX error can't be forgotten: calling a function that returns `User!` or `!` without handling the result is a compile error. See [Errors](language.md#errors-t--and-error).
+Unlike an exception, a BinX failure can't be forgotten: it is in the function's type, so the compiler knows every place it can go. In a function that can fail it passes up, like an exception; in one that can't, the compiler asks you to handle it. See [Errors](language.md#errors-t-catch-and-failure-kinds).
 
 ## Debugging
 

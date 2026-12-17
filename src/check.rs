@@ -217,8 +217,20 @@ pub enum Callee {
     BytesFromList,
     /// `xs.join(sep)` on a `List[String]`.
     ListJoin,
-    /// `error(message)`: the `err` case of a result, holding an `Error`.
-    MakeError,
+    /// `error(message)` or a failure kind like `NotFound(message)`: the
+    /// `err` case of a result, holding an `Error`. `kind` is the struct of
+    /// the `Failure` case; `fields` says a second argument gives the
+    /// error's `fields` map (otherwise it is empty).
+    MakeError {
+        kind: usize,
+        fields: bool,
+    },
+    /// `$reraise(e)`, written by `lower_failures` for `catch NotFound`:
+    /// another kind of failure goes on to the caller unchanged.
+    Reraise,
+    /// `$main_failed(message, code)`, written by `lower_failures` for
+    /// `fn main() -> !`: prints `error: message` and exits with `code`.
+    MainFailed,
 }
 
 /// Parameter/result types of built-in methods.
@@ -646,6 +658,11 @@ pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
 }
 
 pub struct Checked {
+    /// Expressions that pass their failure up by themselves, and `catch`
+    /// expressions (whether what they handle is `!`): `lower_failures`
+    /// rewrites both, and the program is checked again.
+    pub auto_try: Vec<usize>,
+    pub catches: Vec<(usize, bool)>,
     pub types: Vec<Type>,
     /// Expressions whose Int/Bool value must be boxed into an optional.
     pub wrap: Vec<bool>,
@@ -706,6 +723,237 @@ pub struct ViewGuard {
 /// numbers used as Floats (`Checked::float_lits`) and numbers used as
 /// Decimals (`Checked::dec_lits`, read exactly from the source text, so
 /// `0.1` is exactly one tenth). Every back end then sees ordinary literals.
+/// The exit code of a program whose `main` fails with each kind (the BSD
+/// `sysexits.h` codes scripts and service managers know).
+pub const FAILURE_EXIT_CODES: [i64; 7] = [66, 65, 77, 77, 75, 69, 1];
+
+/// `fn main() -> !`: the user's `main` becomes `main$`, and a new `main`
+/// calls it; when it fails, the program prints `error: message` on
+/// standard error and exits with the code for its kind. False when `main`
+/// can't fail.
+fn lower_main(prog: &mut Program, next_id: &mut usize) -> bool {
+    let Some(i) = prog
+        .funcs
+        .iter()
+        .position(|f| f.module.is_empty() && f.name == "main" && f.ret.is_some())
+    else {
+        return false;
+    };
+    let span = prog.funcs[i].name_span;
+    let mut fresh = |kind: ExprKind| {
+        let id = *next_id;
+        *next_id += 1;
+        Expr { id, kind, span }
+    };
+    let stmt = |kind: StmtKind| Stmt { kind, span };
+    let inner = fresh(ExprKind::Call {
+        name: "main$".into(),
+        name_span: span,
+        args: Vec::new(),
+    });
+    let var = |fresh: &mut dyn FnMut(ExprKind) -> Expr| fresh(ExprKind::Var("_$main_err".into()));
+    let e1 = var(&mut fresh);
+    let message = fresh(ExprKind::Field {
+        base: Box::new(e1),
+        name: "message".into(),
+        name_span: span,
+    });
+    let e2 = var(&mut fresh);
+    let kind = fresh(ExprKind::Field {
+        base: Box::new(e2),
+        name: "kind".into(),
+        name_span: span,
+    });
+    let mut arms = Vec::new();
+    for (k, code) in FAILURE_KINDS.iter().zip(FAILURE_EXIT_CODES) {
+        let n = fresh(ExprKind::Int(code));
+        arms.push(Arm {
+            pat: Pattern::Case((*k).into(), Vec::new()),
+            pat_span: span,
+            body: vec![stmt(StmtKind::Expr(n))],
+        });
+    }
+    let code = fresh(ExprKind::Match {
+        scrut: Box::new(kind),
+        arms,
+    });
+    let failed = fresh(ExprKind::Call {
+        name: "$main_failed".into(),
+        name_span: span,
+        args: vec![
+            Arg {
+                name: None,
+                value: message,
+            },
+            Arg {
+                name: None,
+                value: code,
+            },
+        ],
+    });
+    let body_match = fresh(ExprKind::Match {
+        scrut: Box::new(inner),
+        arms: vec![
+            Arm {
+                pat: Pattern::Case("ok".into(), Vec::new()),
+                pat_span: span,
+                body: Vec::new(),
+            },
+            Arm {
+                pat: Pattern::Case("err".into(), vec!["_$main_err".into()]),
+                pat_span: span,
+                body: vec![stmt(StmtKind::Expr(failed))],
+            },
+        ],
+    });
+    let mut wrapper = prog.funcs[i].clone();
+    wrapper.ret = None;
+    wrapper.attrs = Vec::new();
+    wrapper.body = vec![stmt(StmtKind::Expr(body_match))];
+    prog.funcs[i].name = "main$".into();
+    prog.funcs.push(wrapper);
+    true
+}
+
+/// Rewrites what `check` found into ordinary BinX, to be checked again:
+///
+/// - a failure passed up by itself becomes `x?`;
+/// - `x catch e { body }` becomes `match x { ok(v) -> v  err(e) -> { body } }`;
+/// - `x catch NotFound(e) { body }` handles only that kind: its `err` arm
+///   matches `e.kind`, and any other kind is returned unchanged.
+///
+/// False when there was nothing to rewrite.
+pub fn lower_failures(prog: &mut Program, checked: &Checked, next_id: &mut usize) -> bool {
+    let failing_main = lower_main(prog, next_id);
+    if checked.auto_try.is_empty() && checked.catches.is_empty() {
+        return failing_main;
+    }
+    let mut auto: HashSet<usize> = checked.auto_try.iter().copied().collect();
+    let catches: HashMap<usize, bool> = checked.catches.iter().copied().collect();
+    let mut fresh = |kind: ExprKind, span: Span| {
+        let id = *next_id;
+        *next_id += 1;
+        Expr { id, kind, span }
+    };
+    crate::ast::each_expr_mut(prog, &mut |e| {
+        if auto.remove(&e.id) {
+            let span = e.span;
+            let inner = std::mem::replace(&mut e.kind, ExprKind::None);
+            let inner = Expr {
+                id: e.id,
+                kind: inner,
+                span,
+            };
+            *e = fresh(ExprKind::Try(Box::new(inner)), span);
+            return;
+        }
+        let Some(&unit) = catches.get(&e.id) else {
+            return;
+        };
+        let ExprKind::Catch {
+            value,
+            kind,
+            bind,
+            body,
+        } = std::mem::replace(&mut e.kind, ExprKind::None)
+        else {
+            unreachable!("a catch")
+        };
+        let span = e.span;
+        let stmt = |kind: StmtKind| Stmt { kind, span };
+        let ok_name = format!("_$ok{}", e.id);
+        let ok_arm = Arm {
+            pat: Pattern::Case(
+                "ok".into(),
+                if unit {
+                    Vec::new()
+                } else {
+                    vec![ok_name.clone()]
+                },
+            ),
+            pat_span: span,
+            body: if unit {
+                Vec::new()
+            } else {
+                vec![stmt(StmtKind::Expr(fresh(ExprKind::Var(ok_name), span)))]
+            },
+        };
+        let err_arm = match kind {
+            None => Arm {
+                pat: Pattern::Case("err".into(), vec![bind.map_or("_".into(), |(b, _)| b)]),
+                pat_span: span,
+                body,
+            },
+            Some((k, ks)) => {
+                let err_name = format!("_$err{}", e.id);
+                let mut handled = Vec::new();
+                if let Some((b, bs)) = bind {
+                    handled.push(Stmt {
+                        kind: StmtKind::Let {
+                            name: b,
+                            name_span: bs,
+                            mutable: false,
+                            ty: None,
+                            value: fresh(ExprKind::Var(err_name.clone()), bs),
+                        },
+                        span: bs,
+                    });
+                }
+                handled.extend(body);
+                let err_var = fresh(ExprKind::Var(err_name.clone()), span);
+                let kind_of = fresh(
+                    ExprKind::Field {
+                        base: Box::new(err_var),
+                        name: "kind".into(),
+                        name_span: ks,
+                    },
+                    span,
+                );
+                let err_again = fresh(ExprKind::Var(err_name.clone()), span);
+                let again = fresh(
+                    ExprKind::Call {
+                        name: "$reraise".into(),
+                        name_span: span,
+                        args: vec![Arg {
+                            name: None,
+                            value: err_again,
+                        }],
+                    },
+                    span,
+                );
+                let by_kind = fresh(
+                    ExprKind::Match {
+                        scrut: Box::new(kind_of),
+                        arms: vec![
+                            Arm {
+                                pat: Pattern::Case(k, Vec::new()),
+                                pat_span: ks,
+                                body: handled,
+                            },
+                            Arm {
+                                pat: Pattern::Wildcard,
+                                pat_span: span,
+                                body: vec![stmt(StmtKind::Return(Some(again)))],
+                            },
+                        ],
+                    },
+                    span,
+                );
+                Arm {
+                    pat: Pattern::Case("err".into(), vec![err_name]),
+                    pat_span: span,
+                    body: vec![stmt(StmtKind::Expr(by_kind))],
+                }
+            }
+        };
+        e.kind = ExprKind::Match {
+            scrut: value,
+            arms: vec![ok_arm, err_arm],
+        };
+    });
+    true
+}
+
 pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result<(), Diag> {
     if checked.float_lits.is_empty()
         && checked.dec_lits.is_empty()
@@ -931,6 +1179,22 @@ struct Checker {
     okwrap: Vec<Option<usize>>,
     error_sid: usize,
     err_sid: usize,
+    /// The built-in `Failure` enum: what kind of failure an `Error` is.
+    failure_eid: usize,
+    /// Set just before checking an expression whose result (`T!`) is
+    /// handled where it is (`?`, `??`, `catch`, `match`, an argument or
+    /// return value of a result type): it then keeps its result type.
+    /// Anywhere else in a function that can fail, a result passes its
+    /// failure up by itself, as if written with `?`.
+    allow_result: bool,
+    /// Expressions that pass their failure up by themselves (`auto ?`).
+    auto_try: Vec<usize>,
+    /// The expressions whose value the current function returns (its
+    /// body's last one, through `if` and `match`): a result there is
+    /// returned as it is, not unwrapped and rebuilt.
+    fn_tails: HashSet<usize>,
+    /// `catch` expressions, and whether the value they handle is `!`.
+    catches: Vec<(usize, bool)>,
     /// The pseudo-enum `error(...)` has before it meets a result type.
     err_any: usize,
     /// `T!` result types already made: T -> enum.
@@ -974,6 +1238,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         okwrap: vec![None; nexprs],
         error_sid: 0,
         err_sid: 0,
+        failure_eid: 0,
+        allow_result: false,
+        auto_try: Vec::new(),
+        fn_tails: HashSet::new(),
+        catches: Vec::new(),
         err_any: 0,
         results: HashMap::new(),
         result_inner: HashMap::new(),
@@ -1077,11 +1346,37 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     // `T!` results: the built-in `Error` type, the `err` case all result
     // types share, and the pseudo-enum `error(...)` has on its own.
+    // The built-in `Failure` enum: the kinds of failure every program
+    // shares (web servers turn them into HTTP statuses). Its names aren't
+    // in `case_ids`, so a program's own `NotFound` always wins.
+    c.failure_eid = c.enums.len();
+    c.enums.push(EnumInfo {
+        name: "Failure".into(),
+        module: String::new(),
+        cases: Vec::new(),
+    });
+    for (tag, kind) in FAILURE_KINDS.iter().enumerate() {
+        let sid = c.structs.len();
+        c.enums[c.failure_eid].cases.push(sid);
+        c.structs.push(StructInfo {
+            name: (*kind).into(),
+            module: String::new(),
+            fields: Vec::new(),
+            case_of: Some((c.failure_eid, tag)),
+        });
+    }
     c.error_sid = c.structs.len();
     c.structs.push(StructInfo {
         name: "Error".into(),
         module: String::new(),
-        fields: vec![("message".into(), Type::Str)],
+        fields: vec![
+            ("message".into(), Type::Str),
+            ("kind".into(), Type::Enum(c.failure_eid)),
+            (
+                "fields".into(),
+                Type::Map(Box::new(Type::Str), Box::new(Type::Str)),
+            ),
+        ],
         case_of: None,
     });
     c.err_any = c.enums.len();
@@ -1220,12 +1515,13 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             )
         }
         Some(m) => {
-            if !m.params.is_empty() || m.ret.is_some() {
+            let can_fail = matches!(m.ret, Some(TypeExpr::Res(None, _)));
+            if !m.params.is_empty() || (m.ret.is_some() && !can_fail) {
                 return Err(Diag::new(
                     "`main` takes no parameters and returns no value",
                     m.name_span,
                 )
-                .help("write it as `fn main()`"));
+                .help("write it as `fn main()`, or `fn main() -> !` if it can fail"));
             }
         }
     }
@@ -1266,6 +1562,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
+        auto_try: std::mem::take(&mut c.auto_try),
+        catches: std::mem::take(&mut c.catches),
         types: c.types,
         wrap: c.wrap,
         okwrap: c.okwrap,
@@ -1535,6 +1833,9 @@ impl Checker {
                     if other == "Error" {
                         return Ok(Type::Struct(self.error_sid));
                     }
+                    if other == "Failure" {
+                        return Ok(Type::Enum(self.failure_eid));
+                    }
                     if let Some(&sid) = self.case_ids.get(&key) {
                         let (eid, _) = self.structs[sid].case_of.unwrap();
                         return Err(Diag::new(
@@ -1576,6 +1877,8 @@ impl Checker {
         let sig = &self.sigs[&qualify(&f.module, &f.name)];
         self.ret = sig.ret.clone();
         self.fn_name = f.name.clone();
+        self.fn_tails.clear();
+        tails(&f.body, &mut self.fn_tails);
         let mut scope = HashMap::new();
         for (p, ty) in f.params.iter().zip(sig.params.clone()) {
             if scope.contains_key(&p.name) {
@@ -1936,7 +2239,7 @@ impl Checker {
                 Ok(Type::Unit)
             }
             StmtKind::Spawn(call) => {
-                self.expr(call, true)?;
+                self.expr_result(call, true)?;
                 match &self.callees[call.id] {
                     Some(Callee::Func { ext: false, .. }) => Ok(Type::Unit),
                     _ => Err(Diag::new("only your own functions can be spawned", call.span)
@@ -2048,6 +2351,7 @@ impl Checker {
         if let Some(args) = self.json_decode_call(e) {
             return self.json_decode(e, args, want, what);
         }
+        self.allow_result = self.result_of(want).is_some();
         let mut t = self.expr(e, true)?;
         // `channel_named(...)` takes its item type from here.
         if let (Some(Callee::ChanNamed(Type::Never)), Type::Chan(item)) =
@@ -2317,9 +2621,27 @@ impl Checker {
     }
 
     fn expr(&mut self, e: &Expr, need_value: bool) -> R<Type> {
-        let t = self.expr_inner(e, need_value)?;
+        let allow = std::mem::take(&mut self.allow_result);
+        let mut t = self.expr_inner(e, need_value)?;
+        // In a function that can fail, a failure nobody handles here
+        // passes up by itself: no `?` on every line.
+        // What the function returns stays a result: the same type is
+        // returned as it is, and another is a type error worth showing.
+        let returned_as_is = self.fn_tails.contains(&e.id);
+        if !allow && !returned_as_is && self.result_of(&self.ret).is_some() {
+            if let Some(inner) = self.result_of(&t).cloned() {
+                self.auto_try.push(e.id);
+                t = inner;
+            }
+        }
         self.types[e.id] = t.clone();
         Ok(t)
+    }
+
+    /// Checks `e` keeping its result type (`T!`): the caller handles it.
+    fn expr_result(&mut self, e: &Expr, need_value: bool) -> R<Type> {
+        self.allow_result = true;
+        self.expr(e, need_value)
     }
 
     fn expr_inner(&mut self, e: &Expr, need_value: bool) -> R<Type> {
@@ -2614,7 +2936,7 @@ impl Checker {
                 }
             }
             ExprKind::Spawn(call) => {
-                self.expr(call, true)?;
+                self.expr_result(call, true)?;
                 match &self.callees[call.id] {
                     Some(Callee::Func { ext: false, .. }) => Type::Proc,
                     _ => return Err(Diag::new(
@@ -2626,8 +2948,73 @@ impl Checker {
                     )),
                 }
             }
+            ExprKind::Catch {
+                value,
+                kind,
+                bind,
+                body,
+            } => {
+                let vt = self.expr_result(value, true)?;
+                let Some(inner) = self.result_of(&vt).cloned() else {
+                    let d = Diag::new(
+                        format!(
+                            "`catch` handles a failure, but this can't fail: it is {}",
+                            self.tn(&vt)
+                        ),
+                        value.span,
+                    );
+                    return Err(match vt {
+                        Type::Opt(_) => d.help("this is an optional: give a default with `??`, or handle none with `match`"),
+                        _ => d.help("`catch` goes after something that can fail (`T!`), like `fs.read(path) catch e { ... }`"),
+                    });
+                };
+                if let Some((k, ks)) = kind {
+                    if !FAILURE_KINDS.contains(&k.as_str()) {
+                        let d = Diag::new(format!("`{k}` is not a kind of failure"), *ks);
+                        return Err(match did_you_mean(k, FAILURE_KINDS.iter().copied()) {
+                            Some(close) => d.help(format!("did you mean `{close}`?")),
+                            None => d.help(format!("the kinds are: {}", FAILURE_KINDS.join(", "))),
+                        });
+                    }
+                    if self.result_of(&self.ret).is_none() {
+                        let d = Diag::new(
+                            format!("`catch {k}` passes other kinds of failure on to the caller, but `{}` doesn't return a result", self.fn_name),
+                            *ks,
+                        );
+                        return Err(if self.ret == Type::Unit {
+                            d.help(format!("handle every kind here with `catch e {{ ... }}`, or make `{}` return one: `-> !`", self.fn_name))
+                        } else {
+                            d.help(format!("handle every kind here with `catch e {{ ... }}`, or make `{}` return `{}!`", self.fn_name, self.tn(&self.ret)))
+                        });
+                    }
+                }
+                self.scopes.push(HashMap::new());
+                if let Some((b, bs)) = bind {
+                    self.declare(b, *bs, Type::Struct(self.error_sid), false)?;
+                }
+                let unit = inner == Type::Unit;
+                let bt = self.block(body, need_value && !unit)?;
+                self.end_scope();
+                self.catches.push((e.id, unit));
+                if unit && !matches!(bt, Type::Unit | Type::Never) {
+                    let last = body.last().map_or(e.span, |s| s.span);
+                    return Err(Diag::new(
+                        format!("this can't give a value: what `catch` handles gives none, but this is {}", self.tn(&bt)),
+                        last,
+                    )
+                    .help("after something that gives nothing (`-> !`), a `catch` only does something, like logging the error"));
+                }
+                if !need_value || unit {
+                    return Ok(Type::Unit);
+                }
+                self.join(
+                    &[(inner, Some(value.id)), (bt, tail_id(body))],
+                    e.span,
+                    "the value and its `catch`",
+                )?
+            }
             ExprKind::Try(x) => {
-                let xt = self.expr(x, true)?;
+                let xt = self.expr_result(x, true)?;
                 let Some(inner) = self.result_of(&xt).cloned() else {
                     let d = Diag::new(
                         format!(
@@ -2688,7 +3075,7 @@ impl Checker {
                 lt
             }
             ExprKind::Coalesce(l, r) => {
-                let lt = self.expr(l, true)?;
+                let lt = self.expr_result(l, true)?;
                 let inner = match &lt {
                     Type::Opt(x) if **x != Type::Never => (**x).clone(),
                     t if self.result_of(t).is_some_and(|i| *i != Type::Unit) => {
@@ -2713,14 +3100,65 @@ impl Checker {
                 name_span,
                 args,
             } => {
+                if name == "$main_failed" {
+                    self.callees[e.id] = Some(Callee::MainFailed);
+                    self.coerce(&args[0].value, &Type::Str, "the message")?;
+                    self.coerce(&args[1].value, &Type::Int, "the exit code")?;
+                    return Ok(Type::Unit);
+                }
+                if name == "$reraise" {
+                    // Written by `lower_failures` only: an `Error` given
+                    // back as the `err` case, to pass it up unchanged.
+                    self.callees[e.id] = Some(Callee::Reraise);
+                    self.coerce(&args[0].value, &Type::Struct(self.error_sid), "the error")?;
+                    return Ok(Type::Enum(self.err_any));
+                }
                 if name == "error" && self.lookup(name).is_none() {
-                    self.callees[e.id] = Some(Callee::MakeError);
+                    let kind = self.enums[self.failure_eid].cases[FAILED];
+                    self.callees[e.id] = Some(Callee::MakeError {
+                        kind,
+                        fields: false,
+                    });
                     if args.len() != 1 || args[0].name.is_some() {
                         return Err(Diag::new("`error` takes one message", *name_span)
                             .help("return error(\"user {id} not found\")"));
                     }
                     self.coerce(&args[0].value, &Type::Str, "the message of `error`")?;
                     return Ok(Type::Enum(self.err_any));
+                }
+                if let Some(tag) = FAILURE_KINDS.iter().position(|k| k == name) {
+                    let key = qualify(&self.module, name);
+                    if self.lookup(name).is_none()
+                        && !self.sigs.contains_key(&key)
+                        && !self.case_ids.contains_key(&key)
+                        && !self.struct_ids.contains_key(&key)
+                    {
+                        let kind = self.enums[self.failure_eid].cases[tag];
+                        let fields = args.len() == 2;
+                        self.callees[e.id] = Some(Callee::MakeError { kind, fields });
+                        if args.is_empty()
+                            || args.len() > 2
+                            || args.iter().any(|a| a.name.is_some())
+                        {
+                            return Err(Diag::new(
+                                format!("`{name}` takes a message, and optionally the fields that are wrong"),
+                                *name_span,
+                            )
+                            .help(format!(
+                                "return {name}(\"order {{id}} not found\"), or {name}(\"check the form\", {{\"email\": \"required\"}})"
+                            )));
+                        }
+                        self.coerce(
+                            &args[0].value,
+                            &Type::Str,
+                            &format!("the message of `{name}`"),
+                        )?;
+                        if fields {
+                            let map = Type::Map(Box::new(Type::Str), Box::new(Type::Str));
+                            self.coerce(&args[1].value, &map, &format!("the fields of `{name}`"))?;
+                        }
+                        return Ok(Type::Enum(self.err_any));
+                    }
                 }
                 if name == "panic" {
                     self.callees[e.id] = Some(Callee::Panic);
@@ -3596,7 +4034,7 @@ impl Checker {
     }
 
     fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm], need_value: bool) -> R<Type> {
-        let st = self.expr(scrut, true)?;
+        let st = self.expr_result(scrut, true)?;
         if st == Type::Opt(Box::new(Type::Never)) {
             return Err(Diag::new("this value is always none", scrut.span).help(
                 "`match` on a value that can hold something, like a variable of type `Int?`",
@@ -3706,6 +4144,20 @@ impl Checker {
     }
 }
 
+/// The built-in failure kinds, in the order of the `Failure` enum. Web
+/// servers turn them into HTTP statuses (see std/http.bx).
+pub const FAILURE_KINDS: [&str; 7] = [
+    "NotFound",
+    "Invalid",
+    "Unauthorized",
+    "Forbidden",
+    "Conflict",
+    "Unavailable",
+    "Failed",
+];
+/// `error(message)` is a `Failed`.
+const FAILED: usize = 6;
+
 /// The help line when a type can't be converted to or from JSON (`bad`
 /// names the part that can't).
 fn json_help(bad: &str) -> String {
@@ -3729,6 +4181,24 @@ fn no_named(args: &[Arg]) -> R<()> {
 }
 
 /// Id of a block's final expression (its value), if any.
+/// The expressions whose value block `b` gives: its last expression, or
+/// theirs when that is an `if` or a `match`.
+fn tails(b: &Block, out: &mut HashSet<usize>) {
+    if let Some(StmtKind::Expr(e)) = b.last().map(|s| &s.kind) {
+        out.insert(e.id);
+        match &e.kind {
+            ExprKind::If { then, els, .. } => {
+                tails(then, out);
+                if let Some(els) = els {
+                    tails(els, out);
+                }
+            }
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| tails(&a.body, out)),
+            _ => {}
+        }
+    }
+}
+
 pub fn tail_id(b: &Block) -> Option<usize> {
     match b.last().map(|s| &s.kind) {
         Some(StmtKind::Expr(e)) => Some(e.id),

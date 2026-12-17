@@ -1,0 +1,21 @@
+# Your own names win: a program can still have its own `NotFound`.
+enum Lookup {
+  Found(name: String)
+  NotFound
+}
+
+fn lookup(id: Int) -> Lookup {
+  if id == 1 {
+    return Found("Ana")
+  }
+  NotFound
+}
+
+fn main() {
+  for id in [1, 2] {
+    match lookup(id) {
+      Found(name) -> print("found {name}")
+      NotFound -> print("not found")
+    }
+  }
+}

@@ -247,7 +247,7 @@ error: `main` takes no parameters and returns no value
   |
 1 | fn main(x: Int) {
   |    ^^^^
-  = help: write it as `fn main()`
+  = help: write it as `fn main()`, or `fn main() -> !` if it can fail
 ```
 
 ### `main` takes no parameters and returns no value
@@ -264,7 +264,7 @@ error: `main` takes no parameters and returns no value
   |
 1 | fn main() -> Int {
   |    ^^^^
-  = help: write it as `fn main()`
+  = help: write it as `fn main()`, or `fn main() -> !` if it can fail
 ```
 
 ### number is too large for Int
@@ -4262,16 +4262,9 @@ fn f() -> Int! {
   5
 }
 
-fn g() -> ! {
+fn main() {
   f()
   print("x")
-}
-
-fn main() {
-  match g() {
-    ok -> print(1)
-    err(e) -> print(e.message)
-  }
 }
 ```
 
@@ -4281,7 +4274,7 @@ error: this gives Int!, a value or an error, and both are ignored
   |
 6 |   f()
   |   ^^^
-  = help: add `?` to pass the error on to the caller (`save(order)?`), or handle it: `match save(order) { ok -> ...  err(e) -> ... }`
+  = help: handle it with `match ... { ok(value) -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
 ```
 
 ### the value of `n` must be Int, but this is Int!, which can be an error
@@ -4561,6 +4554,214 @@ error: `error` is a built-in function and cannot be redefined
 1 | fn error(msg: String) -> String {
   |    ^^^^^
   = help: pick another name, like `my_error`
+```
+
+### `NotFound` takes a message, and optionally the fields that are wrong
+
+```binx
+fn find() -> Int! {
+  return NotFound()
+}
+
+fn main() {
+  print(find() ?? 0)
+}
+```
+
+```text
+error: `NotFound` takes a message, and optionally the fields that are wrong
+ --> app.bx:2:10
+  |
+2 |   return NotFound()
+  |          ^^^^^^^^
+  = help: return NotFound("order {id} not found"), or NotFound("check the form", {"email": "required"})
+```
+
+### the message of `Invalid` must be String, but this is Int
+
+```binx
+fn check() -> ! {
+  return Invalid(42)
+}
+
+fn main() {
+  print(check() ?? 0)
+}
+```
+
+```text
+error: the message of `Invalid` must be String, but this is Int
+ --> app.bx:2:18
+  |
+2 |   return Invalid(42)
+  |                  ^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### the fields of `Invalid` must be Map[String, String], but this is List[String]
+
+```binx
+fn check() -> ! {
+  return Invalid("check the form", ["email"])
+}
+
+fn main() {
+  match check() {
+    ok -> print("ok")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: the fields of `Invalid` must be Map[String, String], but this is List[String]
+ --> app.bx:2:36
+  |
+2 |   return Invalid("check the form", ["email"])
+  |                                    ^^^^^^^^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### `Missing` is not a case of `Failure`
+
+```binx
+fn find() -> Int! {
+  return NotFound("gone")
+}
+
+fn main() {
+  match find() {
+    ok(n) -> print(n)
+    err(e) -> match e.kind {
+      Missing -> print("gone")
+      _ -> print("other")
+    }
+  }
+}
+```
+
+```text
+error: `Missing` is not a case of `Failure`
+ --> app.bx:9:7
+  |
+9 |       Missing -> print("gone")
+  |       ^^^^^^^
+  = help: its cases are: NotFound, Invalid, Unauthorized, Forbidden, Conflict, Unavailable, Failed
+```
+
+### `catch` handles a failure, but this can't fail: it is Int
+
+```binx
+fn main() {
+  let n = 5 catch 0
+  print(n)
+}
+```
+
+```text
+error: `catch` handles a failure, but this can't fail: it is Int
+ --> app.bx:2:11
+  |
+2 |   let n = 5 catch 0
+  |           ^
+  = help: `catch` goes after something that can fail (`T!`), like `fs.read(path) catch e { ... }`
+```
+
+### `Missing` is not a kind of failure
+
+```binx
+fn find() -> Int! {
+  return NotFound("gone")
+}
+
+fn total() -> Int! {
+  let n = find() catch Missing {
+    return 0
+  }
+  n
+}
+
+fn main() {
+  print(total() ?? 0)
+}
+```
+
+```text
+error: `Missing` is not a kind of failure
+ --> app.bx:6:24
+  |
+6 |   let n = find() catch Missing {
+  |                        ^^^^^^^
+  = help: the kinds are: NotFound, Invalid, Unauthorized, Forbidden, Conflict, Unavailable, Failed
+```
+
+### `catch NotFound` passes other kinds of failure on to the caller, but `main` doesn't return a result
+
+```binx
+fn find() -> Int! {
+  return NotFound("gone")
+}
+
+fn main() {
+  let n = find() catch NotFound {
+    0
+  }
+  print(n)
+}
+```
+
+```text
+error: `catch NotFound` passes other kinds of failure on to the caller, but `main` doesn't return a result
+ --> app.bx:6:24
+  |
+6 |   let n = find() catch NotFound {
+  |                        ^^^^^^^^
+  = help: handle every kind here with `catch e { ... }`, or make `main` return one: `-> !`
+```
+
+### this can't give a value: what `catch` handles gives none, but this is Int
+
+```binx
+fn save() -> ! {
+  return Conflict("taken")
+}
+
+fn main() {
+  save() catch e {
+    5
+  }
+}
+```
+
+```text
+error: this can't give a value: what `catch` handles gives none, but this is Int
+ --> app.bx:7:5
+  |
+7 |     5
+  |     ^
+  = help: after something that gives nothing (`-> !`), a `catch` only does something, like logging the error
+```
+
+### the value and its `catch` have different types: Int and String
+
+```binx
+fn find() -> Int! {
+  return NotFound("gone")
+}
+
+fn main() {
+  let n = find() catch "none"
+  print(n)
+}
+```
+
+```text
+error: the value and its `catch` have different types: Int and String
+ --> app.bx:6:11
+  |
+6 |   let n = find() catch "none"
+  |           ^^^^^^^^^^^^^^^^^^^
+  = help: every branch must give a value of the same type: convert one of them (text from a number: "{n}"; a number from text: `s.to_int()`)
 ```
 
 ## Variables, loops and returns

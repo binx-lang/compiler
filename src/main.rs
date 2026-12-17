@@ -668,6 +668,19 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     if let Err(d) = check::literals(&mut prog, &checked, &sm) {
         return Err(LoadError::Diag(sm, d));
     }
+    // `catch`, and failures passed up by themselves: rewritten into
+    // `match` and `?`, then checked again, keeping the first warnings.
+    if check::lower_failures(&mut prog, &checked, &mut next_id) {
+        let unused = std::mem::take(&mut checked.unused);
+        checked = match check::check(&prog, next_id) {
+            Ok(c) => c,
+            Err(d) => return Err(LoadError::Diag(sm, d)),
+        };
+        if let Err(d) = check::literals(&mut prog, &checked, &sm) {
+            return Err(LoadError::Diag(sm, d));
+        }
+        checked.unused = unused;
+    }
     // `for rec in b.records(n)` loops, rewritten to read in place: check
     // the result again (it is ordinary BinX), keeping the first warnings.
     if let Some((proven, guards)) = records::lower(&mut prog, &checked, &mut next_id) {

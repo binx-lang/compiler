@@ -76,6 +76,10 @@ fn eq_nocase(a: &[u8], b: &str) -> bool {
 /// Calls helper `name` (an `extern fn` of std/http.bx); None if unknown.
 pub fn call(name: &str, args: &[V]) -> Option<V> {
     Some(match name {
+        "bx_http_log_err" => {
+            eprintln!("{}", String::from_utf8_lossy(bytes(&args[0])));
+            V::Unit
+        }
         "bx_http_head_end" => {
             let b = bytes(&args[0]);
             V::Int(

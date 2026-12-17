@@ -53,9 +53,10 @@ fn channel_messages_are_never_lost_when_racing_the_time_limit() {
         "race",
         r#"import time
 
-fn sender(c: Channel[Int], ms: Int, v: Int) {
+fn sender(c: Channel[Int], ms: Int, v: Int, sent: Channel[Int]) {
   time.sleep(ms)
   c.send(v)
+  sent.send(1)
 }
 
 fn receiver(c: Channel[Int], ms: Int, out: Channel[Int]) {
@@ -68,9 +69,10 @@ fn main() {
   for round in 0..200 {
     let c: Channel[Int] = channel()
     let out: Channel[Int] = channel()
+    let sent: Channel[Int] = channel()
     for i in 0..30 {
       spawn receiver(c, (i * 7 + round) % 5, out)
-      spawn sender(c, (i * 3 + round) % 5, i)
+      spawn sender(c, (i * 3 + round) % 5, i, sent)
     }
     var got = 0
     for i in 0..30 {
@@ -78,7 +80,11 @@ fn main() {
         got += 1
       }
     }
-    time.sleep(6)
+    # Every sender has sent (however slow the machine): close, and count
+    # what no receiver took.
+    for i in 0..30 {
+      let _ = sent.receive()
+    }
     c.close()
     var left = 0
     for _ in c {

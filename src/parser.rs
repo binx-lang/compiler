@@ -919,7 +919,7 @@ impl Parser {
     }
 
     pub fn expr(&mut self) -> R<Expr> {
-        let cond = self.coalesce_expr()?;
+        let cond = self.catch_expr()?;
         if !self.at(&Tok::Ternary) {
             return Ok(cond);
         }
@@ -947,6 +947,72 @@ impl Parser {
                     kind: StmtKind::Expr(els),
                     span: els_span,
                 }]),
+            },
+            span,
+        ))
+    }
+
+    /// `value catch ...`, after something that can fail:
+    ///
+    /// - `catch e { ... }`: handle any failure, named `e`;
+    /// - `catch NotFound { ... }` or `catch NotFound(e) { ... }`: handle
+    ///   one kind (others pass up to the caller);
+    /// - `catch { ... }`: handle any failure, unnamed;
+    /// - `catch fallback`: the value to use instead.
+    ///
+    /// `catch` is only special here, after a value, so it can still name
+    /// a variable or function anywhere else.
+    fn catch_expr(&mut self) -> R<Expr> {
+        let value = self.coalesce_expr()?;
+        if !matches!(self.peek(), Tok::Ident(w) if w == "catch") {
+            return Ok(value);
+        }
+        self.advance();
+        let upper = |n: &str| n.starts_with(|c: char| c.is_ascii_uppercase());
+        let (mut kind, mut bind) = (None, None);
+        let body = match (self.peek().clone(), self.peek_at(1).clone()) {
+            (Tok::LBrace, _) => self.braced_block("the `catch`")?,
+            (Tok::Ident(n), Tok::LBrace) => {
+                let sp = self.advance().span;
+                if upper(&n) {
+                    kind = Some((n, sp));
+                } else {
+                    bind = Some((n, sp));
+                }
+                self.braced_block("the `catch`")?
+            }
+            (Tok::Ident(n), Tok::LParen)
+                if upper(&n)
+                    && matches!(self.peek_at(2), Tok::Ident(_))
+                    && self.peek_at(3) == &Tok::RParen
+                    && self.peek_at(4) == &Tok::LBrace =>
+            {
+                let sp = self.advance().span;
+                kind = Some((n, sp));
+                self.advance();
+                let b = self.advance();
+                if let Tok::Ident(b_name) = b.tok {
+                    bind = Some((b_name, b.span));
+                }
+                self.advance();
+                self.braced_block("the `catch`")?
+            }
+            _ => {
+                let fallback = self.catch_expr()?;
+                let span = fallback.span;
+                vec![Stmt {
+                    kind: StmtKind::Expr(fallback),
+                    span,
+                }]
+            }
+        };
+        let span = value.span.to(self.prev_span());
+        Ok(self.node(
+            ExprKind::Catch {
+                value: Box::new(value),
+                kind,
+                bind,
+                body,
             },
             span,
         ))

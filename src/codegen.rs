@@ -3309,7 +3309,9 @@ impl<'a> Gen<'a> {
                 | Callee::ListFilled
                 | Callee::StrFromBytes
                 | Callee::BytesFromList
-                | Callee::MakeError
+                | Callee::MakeError { .. }
+                | Callee::Reraise
+                | Callee::MainFailed
                 | Callee::Indirect => {
                     unreachable!()
                 }
@@ -3454,6 +3456,7 @@ impl<'a> Gen<'a> {
                 self.place(&end_l);
             }
             ExprKind::Match { scrut, arms } => self.match_expr(scrut, arms, want),
+            ExprKind::Catch { .. } => unreachable!("rewritten into a match after checking"),
         }
     }
 
@@ -3609,9 +3612,35 @@ impl<'a> Gen<'a> {
                 self.call("bx_panic");
             }
             Callee::Ctor(sid) => self.construct(sid, args),
-            Callee::MakeError => {
+            Callee::MainFailed => {
+                let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+                self.call_fn("_bx_main_failed", true, &all, &[]);
+            }
+            Callee::Reraise => {
                 self.expr(&args[0].value, true);
-                self.wrap_in(self.chk.error_sid);
+                self.wrap_in(self.chk.err_sid);
+            }
+            Callee::MakeError { kind, fields } => {
+                // Error { message, kind, fields }, inside the `err` case.
+                self.expr(&args[0].value, true);
+                self.push_owned(true);
+                self.load_addr("x0", &format!("Ldesc{kind}"));
+                self.call("bx_struct_new");
+                self.push_owned(true);
+                if fields {
+                    self.expr(&args[1].value, true);
+                } else {
+                    // Map[String, String]: both keys and values are references.
+                    self.emit("mov x0, #3");
+                    self.call("bx_map_new");
+                }
+                self.push_owned(true);
+                self.load_addr("x0", &format!("Ldesc{}", self.chk.error_sid));
+                self.call("bx_struct_new");
+                for fi in (0..3).rev() {
+                    self.pop("x1");
+                    self.emit(format!("str x1, [x0, #{}]", 16 + 8 * fi));
+                }
                 self.wrap_in(self.chk.err_sid);
             }
             Callee::Func { sym, ext, .. } => {
@@ -4360,6 +4389,7 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
                     .as_ref()
                     .is_none_or(|b| only_in_place_block(chk, name, b))
         }
+        ExprKind::Catch { .. } => false,
         ExprKind::Match { scrut, arms } => {
             ok(scrut)
                 && arms.iter().all(|a| {

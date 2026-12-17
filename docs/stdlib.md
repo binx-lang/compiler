@@ -200,6 +200,40 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 
 These chain: `http.text("gone").status(410).with_header("Cache-Control", "no-store")`.
 
+### Failures: the right status by itself
+
+A handler can return `http.Response!`: anything in it that can fail passes up by itself. `http.answer` turns the result into a response: the response itself when it worked, or the status for the [failure kind](language.md#kinds-of-failure-notfound-invalid-) and a JSON body when it failed.
+
+```
+fn show_order(req: http.Request) -> http.Response! {
+  let id = req.path.replace("/orders/", "").to_int() ?? 0
+  let order = find_order(id)           # NotFound("order 42 not found") passes up
+  http.json(order)
+}
+
+fn route(req: http.Request) -> http.Response {
+  http.answer(show_order(req))
+}
+```
+
+| Failure | Status | Body |
+|---|---|---|
+| `NotFound(message)` | 404 Not Found | `{"error":"order 42 not found","fields":{}}` |
+| `Invalid(message, fields)` | 422 Unprocessable Content | `{"error":"check the order","fields":{"id":"must be positive"}}` |
+| `Unauthorized(message)` | 401 Unauthorized | the message |
+| `Forbidden(message)` | 403 Forbidden | the message |
+| `Conflict(message)` | 409 Conflict | the message |
+| `Unavailable(message)` | 503 Service Unavailable | the message |
+| `Failed(message)`, `error(message)` | 500 Internal Server Error | `{"error":"Internal Server Error","fields":{}}` |
+
+A `Failed` is a problem on the server's side, and its message can hold internal details (a host name, a query), so the client only sees "Internal Server Error" and the real message goes to the log (standard error, as `error: ...`).
+
+| Function | What it does |
+|---|---|
+| `http.answer(result)` | `Response!` to `Response`: the response, or `http.failure(e)` |
+| `http.failure(e)` | The response for an `Error`: its status and JSON body |
+| `http.status_of(kind)` | The status for a `Failure` kind: `http.status_of(e.kind)` |
+
 ### Testing a handler without a network
 
 `http.respond_to(raw, handler)` gives the full response text your handler produces for one raw request, exactly as the server would send it. Malformed requests get the same error response the server sends. It needs no sockets, so it also works in the browser playground.

@@ -101,6 +101,18 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     if let Err(d) = check::literals(&mut prog, &checked, &sm) {
         return Err((sm, d));
     }
+    // As in the compiler: `catch` and failures passed up by themselves.
+    if check::lower_failures(&mut prog, &checked, &mut next_id) {
+        let unused = std::mem::take(&mut checked.unused);
+        checked = match check::check(&prog, next_id) {
+            Ok(c) => c,
+            Err(d) => return Err((sm, d)),
+        };
+        if let Err(d) = check::literals(&mut prog, &checked, &sm) {
+            return Err((sm, d));
+        }
+        checked.unused = unused;
+    }
     // As in the compiler: `for rec in b.records(n)` read in place.
     if crate::records::lower(&mut prog, &checked, &mut next_id).is_some() {
         let unused = std::mem::take(&mut checked.unused);
