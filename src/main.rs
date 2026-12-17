@@ -22,6 +22,7 @@ mod jsonv;
 mod lexer;
 mod llvm;
 mod lsp;
+mod mcp;
 mod outline;
 mod parser;
 mod peephole;
@@ -29,6 +30,7 @@ mod pkg;
 mod records;
 mod regprio;
 mod sha256;
+mod skills;
 mod stdlib;
 mod target;
 mod testrun;
@@ -100,6 +102,10 @@ usage:
   binx self-update [--check]                                  install the newest binx (--check:
                                                               only say whether there's one)
   binx lsp                                                    the language server, for editors
+  binx mcp                                                    the MCP server, for AI assistants:
+                                                              check, run, format and test code
+  binx skills install [--project | --dir <folder>]            install the BinX skills for AI
+                                                              assistants (default ~/.claude/skills)
                                                               (errors as you type, hover, go to
                                                               definition, completion, formatting)
   binx fmt [--check] <files or folders...>                    format .bx files (--check: only
@@ -1551,6 +1557,8 @@ fn main() {
         }
         "upgrade" => upgrade::upgrade_cmd(&args[1..]),
         "lsp" => lsp::serve(&args[1..]),
+        "mcp" => mcp::serve(&args[1..]),
+        "skills" => skills::command(&args[1..]),
         "check" => {
             let mut fix = false;
             let mut yes = false;

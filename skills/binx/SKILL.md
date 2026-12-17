@@ -1,0 +1,268 @@
+---
+name: binx
+description: Write, fix, review and explain BinX code (.bx files), the compiled language with PHP-like syntax, Erlang-style processes and no null. Use whenever a task touches .bx files, binx.json, or the binx command (build, run, check, test, fmt), or when someone asks for a program "in BinX".
+---
+
+# Writing BinX
+
+BinX compiles to a single native executable. It reads like PHP or Go, checks types before the program runs, has no null and no exceptions, and runs millions of lightweight processes that share nothing. The compiler's messages are precise and almost always say exactly what to write instead: **read them and follow them.**
+
+## How to work
+
+1. Write the code.
+2. Check it: `binx check app.bx` (or the `binx_check` tool of the BinX MCP server, `binx mcp`). It type-checks without building. Fix every error, using the `help:` line it prints.
+3. Format it: `binx fmt app.bx`.
+4. Run it: `binx run app.bx`. Test it: `binx test` (files ending in `_test.bx`, functions named `test_...`).
+5. Before you claim something works, run it. Don't guess at a standard-library function: check `references/stdlib.md`, or ask the compiler (an unknown method lists the ones that exist).
+
+`binx check --fix` removes unused variables and imports after showing the change. `binx check --failures` lists, per function, what can fail and where each failure is handled.
+
+## The rules that trip up newcomers
+
+These are the mistakes code written from habit (PHP, JavaScript, Go, Rust, Python) makes most. The compiler catches all of them, but writing them right the first time saves a round trip.
+
+| Don't write | Write |
+|---|---|
+| `$name = "Ana";` | `let name = "Ana"` (no `$`, no `;`) |
+| `let x = 1` and later `x = 2` | `var x = 1`: `let` can't change |
+| `if (a && b \|\| !c)` | `if a and b or not c` (no parentheses needed) |
+| `null`, `nil`, `None` | an optional type `T?`, and `none`; handle it with `??` or `match` |
+| `x != none` | `x ?? default`, or `match x { some(v) -> ...  none -> ... }` |
+| `"total: " + n` | `"total: {n}"`: types never convert by themselves |
+| `class User { ... }` | `type User { name: String }` plus functions; `u.f()` calls `f(u)` |
+| `throw` / `try` / `catch (Exception $e)` | a result type `T!`: `return NotFound("...")`, and `catch` where you handle it |
+| `let j = i++` | `i++` only as a statement on its own line |
+| an unused variable or import | remove it (it's an error, as in Go), or name it `_x` / `let _ = f()` |
+| `if count { ... }` (truthy) | `if count > 0 { ... }`: conditions must be `Bool` |
+| `xs == ys` on lists, printing a list or an enum | compare or print item by item; `match` on enums |
+| `elseif` | `else if` |
+| `fn (x) => x * 2` | a named function passed by name (no closures yet) |
+| comments: anything | `#`, `//` and `/* */` all work; `#[` is reserved |
+
+More:
+
+- **The last expression of a function is its result.** `return` is for leaving early. A function with `-> T` must give a value on every path (an `if` at the end needs an `else`).
+- **Everything is a value.** Assigning or passing a list, Map or `type` value copies it (cheaply, copy-on-write). Change a field only through a `var`: `var u = user`, `u.age += 1`.
+- **Maps** read as optionals: `ages["Ana"] ?? 0`. An empty Map or list needs its type: `var counts: Map[String, Int] = {}`, `var ids: List[Int] = []`. Loop over `m.keys()` or `m.values()`.
+- **A `{` right after `if`, `while`, `for` or `match` starts the block**, so a Map literal there needs parentheses.
+- **Strings:** `"..."` interpolates `{expr}` (Int, Float, Decimal, Bool, String); `'...'` is literal, handy for JSON. Strings are immutable UTF-8; `s.len()` is bytes.
+- **Numbers:** `Int` (64-bit, overflow stops the program), `Float`, `Decimal` (exact, for money: `19.99`). Both sides of an operator have the same type. `+%` `-%` `*%` wrap on purpose (hashes).
+- **`match` must cover every case**; finish Int or String matches with `_ -> ...`.
+- **The short if** needs a space before `?`: `n > 0 ? "yes" : "no"`. A `?` stuck to a value passes an error up: `read(f)?`.
+- **`?:`** gives a default for an empty String, List or Map: `name ?: "Anonymous"`. `??` is for `none`.
+- **Modules:** `import shapes` loads `shapes.bx` beside the file; use `shapes.Rect`, `shapes.area(r)`. Standard modules: `fs`, `http`, `json`, `net`, `tls`, `time`, `os`, `env`, `math`, `crypto`, `base64`, `process`.
+- **No classes, no inheritance, no interfaces, no generics of your own, no lambdas** yet: use types, enums and functions.
+
+## Errors: results, not exceptions
+
+- `T!` is a `T` or an error; `!` alone is "nothing, or an error".
+- Inside a function that returns `T!` or `!`, **a failing call passes its error up by itself**: no `?` or `try` on every line.
+- Handle a failure where you choose: `x catch fallback`, `x catch e { ... }`, `x catch NotFound { ... }` (other kinds pass up), `x ?? fallback`, or `match x { ok(v) -> ...  err(e) -> ... }`.
+- In a function that can't fail (a plain `fn main()`), the compiler makes you handle each failure. `fn main() -> !` prints `error: message` and exits with a code for the kind instead.
+- Failure kinds say what went wrong: `NotFound(msg)`, `Invalid(msg, fields)`, `Unauthorized`, `Forbidden`, `Conflict`, `Unavailable`, `Failed` (`error(msg)` is a `Failed`). A web server turns them into 404, 422, 401, 403, 409, 503, 500 through `http.answer`.
+- `panic("...")` is for bugs and impossible states: it stops only the current process.
+
+```binx
+type Order {
+  id: Int
+  city: String
+  cents: Int
+}
+
+fn find_order(id: Int) -> Order! {
+  if id <= 0 {
+    return Invalid("check the order", {"id": "must be positive"})
+  }
+  if id > 100 {
+    return NotFound("order {id} not found")
+  }
+  Order(id: id, city: "Montreal", cents: 2599)
+}
+
+fn total(ids: List[Int]) -> Int! {
+  var sum = 0
+  for id in ids {
+    sum += find_order(id).cents      # a failure passes up by itself
+  }
+  sum
+}
+
+fn main() -> ! {                                  # a failure not handled here ends the program
+  print(total([1, 2]) ?? 0)                       # 5198
+  let missing = find_order(404) catch NotFound {
+    Order(id: 0, city: "none", cents: 0)
+  }
+  print(missing.cents)                            # 0
+  match total([1, -5]) {
+    ok(sum) -> print("total {sum}")
+    err(e) -> print("could not total: {e.message}")
+  }
+}
+```
+
+## Types, enums, optionals and methods
+
+```binx
+type User {
+  name: String
+  age: Int
+  email: String?
+}
+
+enum Payment {
+  Cash
+  Card(last4: String, cents: Int)
+}
+
+fn is_adult(u: User) -> Bool {
+  u.age >= 18
+}
+
+fn describe(p: Payment) -> String {
+  match p {
+    Cash -> "cash"
+    Card(last4, cents) -> "card ending {last4}: {cents} cents"
+  }
+}
+
+fn find(users: List[User], name: String) -> User? {
+  for u in users {
+    if u.name == name {
+      return u
+    }
+  }
+  none
+}
+
+fn main() {
+  let users = [User(name: "Ana", age: 31, email: "ana@example.com"), User("Rui", 17, none)]
+  match find(users, "Rui") {
+    some(u) -> print("{u.name} is an adult: {u.is_adult()}")
+    none -> print("nobody")
+  }
+  print(users[0].email ?? "no email")
+  print(describe(Card("4242", 1250)))
+  var ages: Map[String, Int] = {}
+  for u in users {
+    ages[u.name] = u.age
+  }
+  print(ages["Ana"] ?? 0)
+}
+```
+
+## Processes and channels
+
+`spawn f(args)` starts a lightweight process (a few hundred bytes; a million is normal). Arguments are copied: processes share nothing and talk through channels. A crash stops only its own process.
+
+```binx
+import process
+
+fn worker(id: Int, jobs: Channel[Int], results: Channel[Int]) {
+  for n in jobs {
+    results.send(n * n)
+  }
+}
+
+fn main() {
+  let jobs: Channel[Int] = channel(100)     # at most 100 waiting: a fast sender waits
+  let results: Channel[Int] = channel()
+  for w in 0..4 {
+    spawn worker(w, jobs, results)
+  }
+  for n in 1..11 {
+    jobs.send(n)
+  }
+  jobs.close()
+  var sum = 0
+  for i in 0..10 {
+    sum += results.receive() ?? 0
+  }
+  print(sum)                                # 385
+
+  let p = spawn worker(9, jobs, results)
+  match p.wait() {
+    Finished -> print("finished")
+    Crashed(message) -> print("crashed: {message}")
+    Stopped(reason) -> print("stopped: {reason}")
+  }
+}
+```
+
+- `ch.receive()` gives `T?`: `none` once the channel is closed and empty. `for x in ch` reads until then. `ch.receive_within(ms)` waits at most that long.
+- With `import process`: `p.wait()`, `p.stop()`, `process.link(p)`, `process.supervise([spawn a(), spawn b()])` restarts what crashes, `process.limit_memory("256 MB")`, `process.share_memory("2 GB")`.
+- `channel_named("mailer")` is one channel for the whole program, so a restarted service keeps its inbox.
+
+## A web server
+
+```binx
+import http
+
+type Hello {
+  message: String
+  version: Int
+}
+
+fn show(req: http.Request) -> http.Response! {
+  let id = req.path.replace("/orders/", "").to_int() ?? 0
+  if id <= 0 {
+    return NotFound("order not found")
+  }
+  http.json(Hello(message: "order {id}", version: 1))
+}
+
+fn route(req: http.Request) -> http.Response {
+  match req.path {
+    "/" -> http.json(Hello(message: "Hello from BinX", version: 1))
+    "/health" -> http.text("ok")
+    _ -> http.answer(show(req))          # a failure becomes its status
+  }
+}
+
+fn main() {
+  http.serve(8080, route)
+}
+```
+
+Each request runs in its own process, so one slow or crashing request never blocks the others.
+
+## Tests
+
+```binx
+fn with_taxes(cents: Int) -> Int {
+  cents + cents * 14975 / 100000      # Quebec: GST 5% + QST 9.975%
+}
+
+fn test_taxes_are_added() {
+  assert_eq(with_taxes(1000), 1149)
+}
+
+fn test_taxes_never_lower_a_bill() {
+  let bill = with_taxes(10000)
+  assert(bill >= 10000, "a bill of 10000 came to {bill}")
+}
+```
+
+Put tests in `name_test.bx`, usually importing the module they test. `binx test` finds and runs them.
+
+## Projects and settings
+
+- `binx init` creates `binx.json`; `binx add github.com/owner/pkg` adds a package.
+- `binx.json` holds project settings too, for example `"processes": {"memory": {"each": "256 MB", "together": "2 GB"}}`. Every build lists the settings it applied under `settings:`.
+- For speed settings (`@unchecked`, `--no-preempt`, `+%`, memory limits), use the `binx-tuning` skill. Coming from PHP or Laravel: the `binx-from-php` skill.
+
+## Reference
+
+The complete documentation is in `references/`, one file per topic:
+
+| File | What's in it |
+|---|---|
+| `references/language.md` | The whole language, with every rule |
+| `references/stdlib.md` | Every standard module and function |
+| `references/concurrency.md` | Processes, channels, supervisors, limits |
+| `references/errors.md` | Every compiler error, with the code that causes it |
+| `references/cli.md` | Every `binx` command and flag |
+| `references/testing.md` | `binx test` |
+| `references/packages.md` | `binx.json`, packages and settings |
+| `references/from-php.md` | PHP side by side with BinX |
+
+Read the relevant file before using a feature you're not sure of.

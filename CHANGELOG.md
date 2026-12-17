@@ -4,6 +4,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Tools
+
+- **Writing BinX with an AI assistant:** `binx skills install` installs three skills for AI coding assistants (`binx` for writing any BinX code, `binx-tuning` for speed and memory, `binx-from-php` for porting PHP and Laravel), with the docs; the tests run every example in them, so they can't teach what the compiler refuses. `binx mcp` is an MCP server: an assistant can `check`, `run` (with a time limit, and the time and memory used), `format`, `test` and list the `failures` of the code it writes, and search the docs built into the compiler. In Claude Code: `claude mcp add binx -- binx mcp`. See [AI assistants](docs/ai-assistants.md).
+
 ### Reliability
 
 - **A memory limit processes share:** `process.share_memory("2 GB")` gives the running process and the ones it starts afterwards one limit together, and `binx.json` sets both kinds at once: `"memory": {"each": "256 MB", "together": "2 GB"}` (every process but `main`). When a group goes over, the process holding the most is stopped, usually the one that leaks, with the reason saying so. A run ends as soon as its group's room is used up, so a leak is stopped right at the limit. Nothing changes when it isn't set; when it is, a million processes take about 2% longer and the web server is unchanged. See [a limit they share](docs/concurrency.md#a-limit-they-share-together).

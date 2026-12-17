@@ -331,6 +331,16 @@ note: binx 0.2.0 is out (you have 0.1.0): run `binx self-update`
 
 It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`.
 
+## `binx mcp` and `binx skills`
+
+```
+binx mcp
+binx skills install [--project | --dir <folder>]
+binx skills list
+```
+
+For AI assistants: `binx mcp` is an MCP server (JSON-RPC over stdin and stdout) whose tools check, run, format and test BinX code and search these docs; `binx skills install` writes the BinX skills, with the docs, to `~/.claude/skills` (or the project's `.claude/skills` with `--project`, or any folder with `--dir`). See [Writing BinX with an AI assistant](ai-assistants.md).
+
 ## `binx lsp`
 
 ```

@@ -201,7 +201,7 @@ Devices, sensors and microcontrollers.
 
 ## Learning BinX, for people and for AI agents
 
-60. **An agent skill and an MCP server for BinX**, so people can learn the language and also ask an AI assistant to write BinX well:
+60. ✅ **An agent skill and an MCP server for BinX** (done: [`binx skills install` and `binx mcp`](ai-assistants.md): three skills, `binx`, `binx-tuning` and `binx-from-php`, whose every example the tests run, and a server with `check`, `run`, `format`, `test`, `failures` and `docs`), so people can learn the language and also ask an AI assistant to write BinX well:
     - **A skill** (instructions an agent loads when it works on `.bx` files): how BinX code is written (braces, `T!` and `?`, optionals, processes and channels), its standard library and packages, and the checks the compiler does, with short examples. Generated from these docs and the tests, so it can't drift from what the compiler accepts.
     - **Tuning guidance in it**: which mode or setting fits which kind of program, from the measurements on this site: the default for servers; `--no-preempt` for batch jobs; `@unchecked(overflow)` on a hot decoding or hashing function, after a measurement; `+%` for hashes; `file.seek` + `os.cores()` to split a big file across cores; never `@unchecked` on code that parses input from the network.
     - **An MCP server** wrapping the `binx` command, so an agent can check, format, test and benchmark the code it writes, and read the exact error messages, instead of guessing.

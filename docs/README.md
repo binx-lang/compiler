@@ -17,6 +17,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [Deploying](deploying.md) | Copying a program to a server or a container, what the server needs, `--system-libc`, and the errors you can see when a program won't start |
 | [Command line](cli.md) | `binx build`, `run`, `check` (and `--fix`), `fmt` and `test`, every flag, and environment variables |
 | [What BinX is good for](use-cases.md) | The kinds of programs BinX suits best, and the ones it doesn't (yet) |
+| [Writing BinX with an AI assistant](ai-assistants.md) | The BinX skills and `binx mcp`, so an assistant writes BinX the way the compiler accepts it, and checks, runs and tests it |
 | [Developing BinX](development.md) | How the compiler and runtime are built, tests, benchmarks, and how to add a feature |
 
 A first taste:

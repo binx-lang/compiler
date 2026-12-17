@@ -1,0 +1,140 @@
+---
+name: binx-from-php
+description: Translate PHP and Laravel code, habits and architecture into idiomatic BinX (.bx), and explain BinX to PHP developers. Use when porting PHP or Laravel code to BinX, when a PHP developer asks how to do something in BinX, or when code written in BinX still looks like PHP.
+---
+
+# From PHP and Laravel to BinX
+
+BinX was designed to feel familiar to PHP developers, but it is compiled and typed: the compiler checks types, missing values and failures before the program runs. Translate the **intent**, not the syntax: a Laravel feature usually maps to a plain function, a type, a result (`T!`) or a process.
+
+## Syntax, side by side
+
+| PHP | BinX |
+|---|---|
+| `$name = "Ana";` | `let name = "Ana"` (or `var` if it changes) |
+| `"Hello $name"`, `"Total: {$order->total}"` | `"Hello {name}"`, `"Total: {order.total}"` |
+| `$a . $b` | `a + b` (both strings) |
+| `[1, 2, 3]`, `$xs[] = 4` | `var xs = [1, 2, 3]`, `xs.push(4)` |
+| `['Ana' => 31]`, `$ages['Ana'] ?? 0` | `var ages = {"Ana": 31}`, `ages["Ana"] ?? 0` |
+| `count($xs)`, `foreach ($xs as $x)` | `xs.len()`, `for x in xs { ... }` |
+| `foreach ($ages as $name => $age)` | `for name in ages.keys() { let age = ages[name] ?? 0 ... }` |
+| `for ($i = 0; $i < 10; $i++)` | `for i in 0..10 { ... }` |
+| `&&`, `\|\|`, `!` | `and`, `or`, `not` |
+| `elseif` | `else if` |
+| `$x ?: "default"` | `x ?: "default"` (only for String, List, Map: `0` and `false` are real values) |
+| `null`, `?string`, `$user?->name ?? ''` | `none`, `String?`, and a `match` with a `some(u) -> u.name` arm and a `none -> ""` arm |
+| `match($status) { 1 => 'a', default => 'b' }` | `match status {`, then one arm per line: `1 -> "a"`, `_ -> "b"`, then `}` |
+| `function add(int $a, int $b): int { return $a + $b; }` | `fn add(a: Int, b: Int) -> Int { a + b }` |
+| `fn ($x) => $x * 2`, `array_map` | a named function passed by name; a `for` loop (no closures yet) |
+| `str_contains`, `explode`, `trim`, `strtolower` | `s.contains(t)`, `s.split(sep)`, `s.trim()`, `s.lower()` |
+| `intval("42")` | `"42".to_int() ?? 0` (an optional: the text might not be a number) |
+| `var_dump($x)`, `dd($x)` | `dump(x)`, `dd(x)` (a build refuses leftovers) |
+| `require 'shapes.php';` | `import shapes` |
+| `json_encode($user)`, `json_decode($text)` | `json.encode(user)`, `let u: User? = json.decode(text)` |
+| `getenv('DB_HOST')`, `.env` | `env.get("DB_HOST")` (a `String?`), `env.load()?` |
+| `file_get_contents($path)` | `fs.read(path)?` (a `String!`) |
+| `composer require vendor/pkg` | `binx add github.com/vendor/pkg` |
+
+## Classes become types and functions
+
+There are no classes, inheritance or interfaces. A `type` holds data; functions take it as their first parameter and can be called like methods.
+
+```binx
+type Order {
+  id: Int
+  customer: String
+  cents: Int
+  paid: Bool
+}
+
+fn is_free_shipping(o: Order) -> Bool {
+  o.cents >= 5000
+}
+
+fn mark_paid(o: Order) -> Order {
+  var changed = o                  # values are copies: return the new one
+  changed.paid = true
+  changed
+}
+
+fn main() {
+  let order = Order(id: 42, customer: "Ana", cents: 6400, paid: false)
+  let paid = order.mark_paid()
+  print("{paid.customer}: paid {paid.paid}, free shipping {paid.is_free_shipping()}")
+  print("the original is unchanged: paid {order.paid}")
+}
+```
+
+- A PHP object is shared by reference; a BinX value is copied. Code that mutates an object passed in must **return the changed value** instead.
+- PHP enums (`enum Status: string`) become BinX enums, written one case per line, and a case can carry data: `Card(last4: String)`.
+
+## Exceptions become results
+
+| Laravel / PHP | BinX |
+|---|---|
+| `throw new Exception("...")` | `return error("...")` in a function returning `T!` or `!` |
+| `abort(404)`, `findOrFail()`, `ModelNotFoundException` | `return NotFound("order {id} not found")` |
+| `ValidationException::withMessages(['email' => 'required'])` | `return Invalid("check the form", {"email": "required"})` |
+| `AuthenticationException`, `AuthorizationException` | `Unauthorized(...)`, `Forbidden(...)` |
+| Letting an exception bubble up | Nothing to write: in a function returning `T!`, failures pass up by themselves |
+| `try { ... } catch (ModelNotFoundException $e) { ... }` | `find(id) catch NotFound { ... }` (other kinds pass up) |
+| `try { ... } catch (Exception $e) { report($e); }` | `save(o) catch e { print(e.message) }` |
+| The exception handler that renders 404/422/500 | `http.answer(result)`: picks the status from the failure kind |
+
+```binx
+type Signup {
+  email: String
+  age: Int
+}
+
+fn validate(s: Signup) -> Signup! {
+  if not s.email.contains("@") {
+    return Invalid("check the form", {"email": "must be an email address"})
+  }
+  if s.age < 18 {
+    return Forbidden("you must be 18 or older")
+  }
+  s
+}
+
+fn register(s: Signup) -> String! {
+  let ok = validate(s)            # a failure passes up, like an exception
+  "welcome, {ok.email}"
+}
+
+fn main() {
+  print(register(Signup("ana@example.com", 31)) ?? "")
+  match register(Signup("not-an-email", 31)) {
+    ok(msg) -> print(msg)
+    err(e) -> print("{e.message}: {e.fields["email"] ?? ""}")
+  }
+}
+```
+
+## Laravel pieces, and what to use
+
+| Laravel | BinX |
+|---|---|
+| Routes and controllers | One handler function `fn route(req: http.Request) -> http.Response` that `match`es on `req.path` and calls one function per page; `http.serve(8080, route)` |
+| A controller action that can fail | `fn show(req: http.Request) -> http.Response!`, wrapped as `http.answer(show(req))` |
+| `response()->json($data)` | `http.json(value)` (any type you declared); `.status(201)` |
+| Middleware | A function that takes the request and the next handler, or checks at the top of `route` |
+| Form Requests and validation | A `validate` function returning `T!` with `Invalid(message, fields)` |
+| Queues and jobs (`dispatch`, Horizon) | Processes and channels: `spawn worker(jobs)` reading from `channel_named("emails")`; `process.supervise` restarts crashed workers |
+| `php artisan queue:work --memory=128` | `process.limit_memory("128 MB")`, or `binx.json` `"processes": {"memory": "128 MB"}` |
+| Scheduled tasks | A process with a loop and `time.sleep(ms)` |
+| Eloquent / PDO | The `postgres` package (`binx add github.com/binx-lang/postgres`): `db.query("select ... where id = $1", [id])?` with parameters, never string building |
+| Collections (`->map()->filter()`) | A `for` loop building a new list (no closures yet) |
+| `config/*.php`, `.env` | `env.load()?` and `env.get("NAME")`; project settings in `binx.json` |
+| PHPUnit / Pest | `binx test`: `test_...` functions in `*_test.bx` files with `assert` and `assert_eq` |
+| PHP-FPM + nginx | Nothing: `binx build` gives one executable that serves HTTP (and HTTPS with `http.serve_tls`) |
+
+## What changes in how you think
+
+- **Types first.** Declare a `type` for every JSON shape you send or receive; `json.decode` gives `none` when the input doesn't fit, so validation of the shape is free.
+- **No null.** A value that can be missing is `T?`, and the compiler makes every caller decide what happens when it is.
+- **Failures are in the signature.** `-> Order!` tells every caller that it can fail; `binx check --failures` shows where each failure goes.
+- **Processes, not requests that die.** A BinX server stays running; each request is its own process, so a crash in one never affects another. Long-lived state lives in a process that owns it, reached through a channel, not in a global variable.
+- **Unused code is an error.** Remove unused variables and imports; `binx check --fix` does it after showing you.
+
+The full side-by-side guide, every example of which runs: `references/from-php.md` of the `binx` skill.
