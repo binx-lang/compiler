@@ -1,0 +1,18 @@
+# A link to main: when the linked process crashes, main is stopped too
+# and the program ends with the reason.
+# test-panic: stopped: a linked process crashed
+
+import process
+import time
+
+fn bad() {
+  time.sleep(20)
+  let xs = [1]
+  print(xs[3])
+}
+
+fn main() {
+  process.link(spawn bad())
+  time.sleep(2000)
+  print("never")
+}

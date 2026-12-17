@@ -1,0 +1,98 @@
+# Stopping processes: process.stop, links, and a supervisor that gives up
+# stopping the rest. Stopped processes end quietly; the crashes below are on
+# purpose and their panics go to stderr.
+# test-checked-only (it crashes on purpose through the checks)
+# test-needs-preempt (a busy loop is stopped at a loop turn)
+
+import process
+import time
+
+fn spin(n: Int) -> Int {
+  var x = 0
+  while true {
+    x = (x + n) % 1000
+  }
+}
+
+fn listen(ch: Channel[Int]) {
+  for _ in ch {
+  }
+}
+
+fn nap() {
+  time.sleep(60_000)
+}
+
+fn crashes_later(ms: Int) {
+  time.sleep(ms)
+  let xs = [1]
+  print(xs[5])
+}
+
+fn partner(ready: Channel[Process]) {
+  let other = ready.receive() ?? process.current()
+  process.link(other)
+  let block: Channel[Int] = channel()
+  let _ = block.receive()
+}
+
+fn show(name: String, e: process.Exit) {
+  match e {
+    Finished -> print("{name}: finished")
+    Crashed(m) -> print("{name}: crashed")
+    Stopped(r) -> print("{name}: stopped ({r})")
+  }
+}
+
+fn me_stop() {
+  process.current().stop()
+  var i = 0
+  while i < 10 {
+    i += 1
+  }
+  print("never printed")
+}
+
+fn main() {
+  let a = spawn spin(3)
+  time.sleep(20)
+  a.stop()
+  show("busy loop", a.wait())
+
+  let ch: Channel[Int] = channel()
+  let b = spawn listen(ch)
+  time.sleep(20)
+  b.stop_with("no longer needed")
+  show("channel wait", b.wait())
+
+  let t0 = time.now_ms()
+  let c = spawn nap()
+  time.sleep(20)
+  c.stop()
+  show("sleeping", c.wait())
+  # A sleeping process stops at once, not when its minute is up.
+  print("stopped without waiting for the nap: {time.now_ms() - t0 < 5000}")
+
+  let d = spawn me_stop()
+  show("itself", d.wait())
+
+  let done = spawn listen(ch)
+  ch.close()
+  show("finished first", done.wait())
+  done.stop()
+  show("stop after end", done.wait())
+
+  # A link: the crash of one stops the other.
+  let ready: Channel[Process] = channel()
+  let p = spawn partner(ready)
+  let q = spawn crashes_later(30)
+  ready.send(q)
+  show("linked partner", p.wait())
+
+  # A supervisor that gives up stops the rest.
+  let quiet: Channel[Int] = channel()
+  let keeper = spawn listen(quiet)
+  let r = process.supervise_with([keeper, spawn crashes_later(1)], 2, 60)
+  show("supervisor", r)
+  show("its other child", keeper.wait())
+}

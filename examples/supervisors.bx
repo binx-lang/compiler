@@ -28,9 +28,11 @@ fn main() {
   match r {
     Finished -> print("supervisor: all finished")
     Crashed(m) -> print("supervisor: {m}")
+    Stopped(r) -> print("supervisor stopped: {r}")
   }
   match process.supervise_with([spawn always_bad()], 3, 60) {
     Finished -> print("never")
     Crashed(m) -> print("gave up: {m.contains("gave up after 3 restarts")}")
+    Stopped(_) -> print("never")
   }
 }

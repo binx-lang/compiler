@@ -50,6 +50,12 @@ void bx_proc_entry(void);
 extern void bx_main(void);
 
 _Thread_local BxWorker *bx_tls_worker;
+// Where the process's newest frame really is, when a crash starts in a C
+// function the process reached through bx_morestack: the walk from C would
+// otherwise see an address in the assembly helper and skip that frame.
+static _Thread_local uintptr_t crash_pc;
+void (*bx_fs_cleanup)(void *p);
+void (*bx_tls_cleanup)(void *p);
 static BxWorker *workers;
 static int nworkers;
 static _Atomic unsigned rr;
@@ -128,17 +134,31 @@ static void q_timer(int q, int64_t ms, BxProc *p) {
 
 typedef struct kevent QEvent;
 
+// The one timer behind every time-limited wait (bx_chan_recv_within):
+// set to the earliest deadline.
+#define DEADLINE_IDENT ((uintptr_t)-2)
+static void q_deadline(int q, int64_t ms) {
+    struct kevent ev;
+    EV_SET(&ev, DEADLINE_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, ms < 0 ? 0 : ms, (void *)DEADLINE_IDENT);
+    if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot start a timer (kevent failed)");
+}
+
 static int q_wait(int q, QEvent *evs, int cap, const struct timespec *timeout) {
     return kevent(q, NULL, 0, evs, cap, timeout);
 }
 
 // Returns how many processes it woke.
 static void socket_closed(int64_t fd);
+static int deadlines_fire(void);
 static int q_handle(int q, QEvent *evs, int n) {
     (void)q;
     int woke = 0;
     for (int i = 0; i < n; i++) {
         if (evs[i].filter == EVFILT_USER) continue;
+        if (evs[i].filter == EVFILT_TIMER && evs[i].ident == DEADLINE_IDENT) {
+            woke += deadlines_fire();
+            continue;
+        }
         if (evs[i].udata == NULL) { // a registered socket
             int write = evs[i].filter == EVFILT_WRITE;
             if (!write && (evs[i].flags & (EV_EOF | EV_ERROR))) socket_closed((int64_t)evs[i].ident);
@@ -157,6 +177,23 @@ static int q_handle(int q, QEvent *evs, int n) {
 // An event's data: a socket's descriptor (below nfds), WAKE_TAG for a
 // queue's eventfd, or a OneShot (a one-shot wait or a timer).
 #define WAKE_TAG UINT64_MAX
+#define DEADLINE_TAG (UINT64_MAX - 1)
+static int deadline_fd = -1;
+static int deadlines_fire(void);
+
+// The one timer behind every time-limited wait (bx_chan_recv_within): a
+// timerfd set to the earliest deadline.
+static void q_deadline(int q, int64_t ms) {
+    if (deadline_fd < 0) {
+        deadline_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+        if (deadline_fd < 0) bx_fatal("cannot start a timer (timerfd_create failed)");
+        struct epoll_event ev = {.events = EPOLLIN, .data.u64 = DEADLINE_TAG};
+        if (epoll_ctl(q, EPOLL_CTL_ADD, deadline_fd, &ev) < 0) bx_fatal("cannot start a timer (epoll_ctl failed)");
+    }
+    if (ms < 0) ms = 0;
+    struct itimerspec its = {.it_value = {ms / 1000, ms % 1000 * 1000000 + (ms == 0)}};
+    timerfd_settime(deadline_fd, 0, &its, NULL);
+}
 typedef struct {
     int fd;    // the descriptor waited on, or the timerfd
     int timer; // 1: `fd` is a timerfd of our own, closed when it fires
@@ -250,6 +287,13 @@ static int q_handle(int q, QEvent *evs, int n) {
         uint64_t d = evs[i].data.u64;
         uint32_t e = evs[i].events;
         if (d == WAKE_TAG) continue;
+        if (d == DEADLINE_TAG) {
+            uint64_t x;
+            ssize_t r = read(deadline_fd, &x, sizeof x); // clears it (level-triggered)
+            (void)r;
+            woke += deadlines_fire();
+            continue;
+        }
         if (d < (uint64_t)nfds) { // a registered socket; an error or hang-up wakes both sides
             if (e & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) socket_closed((int64_t)d);
             if (e & (EPOLLIN | EPOLLERR | EPOLLHUP | EPOLLRDHUP)) woke += socket_ready((int64_t)d, 0);
@@ -297,6 +341,11 @@ BxProc *bx_current(void) { return bx_tls_worker->current; }
 int64_t bx_os_cores(void) { return nworkers; }
 
 static void deadlock(void) {
+    // Several idle workers can see it at the same moment: one reports it.
+    static _Atomic int reported;
+    if (atomic_exchange(&reported, 1)) {
+        for (;;) pause(); // the program is ending
+    }
     fflush(stdout);
     fprintf(stderr, "panic: deadlock: every process is waiting on a channel, and nothing can wake them\n");
     exit(101);
@@ -500,6 +549,8 @@ void bx_fd_after_read(int64_t fd, int64_t drained) {
 // The current process found `fd` not ready (`dir` 0 = read, 1 = write).
 // Returns 1 if it must park (bx_io_wait_needed() then says so), 0 if the
 // socket became ready meanwhile and it should simply try again.
+static void io_limit_arm(BxProc *p, int64_t fd, int64_t dir);
+
 int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     if (fd < 0 || fd >= nfds) { // not in the table: one-shot wait
         bx_io_register((int)fd, (int)dir);
@@ -520,6 +571,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
         // An event already took it out and is waking it: park as normal.
     }
     p->io_wait = 1;
+    if (p->crefs) io_limit_arm(p, fd, dir);
     return 1;
 }
 
@@ -640,12 +692,50 @@ static BxProc *find_work(BxWorker *w) {
     }
 }
 
+// Guards a Process handle's `proc` (process.stop against the process ending).
+static bx_lock_t stop_lock;
+
+typedef struct BxCRefs {
+    void **v;
+    int64_t n, cap;
+    // `let p = spawn f()`: the channel closed when this process ends (its
+    // Process handle, which also gets why it crashed), or NULL. Kept here,
+    // not in BxProc, so processes without a handle stay as small as before.
+    void *done;
+    // process.stop: asked to stop (read by the process itself at its next
+    // function call, loop turn or wait), and why (a BxStr, or NULL).
+    _Atomic int stop;
+    void *stop_reason;
+    // A wait with a time limit (bx_chan_recv_within). t_armed: 0 = none,
+    // 1 = waiting, 2 = the time ran out (the timer woke it). Whoever moves
+    // it from 1 wakes the process, so it's woken once. t_index: its place in
+    // the deadline heap, or -1.
+    _Atomic int t_armed;
+    int t_active;
+    int64_t t_index, t_at;
+    // A socket wait with a time limit: its descriptor and direction (the
+    // timer takes the process out of its slot, so only one side wakes it),
+    // or -1.
+    int64_t t_fd, t_dir;
+} BxCRefs;
+
+static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
+static inline int stop_asked(const BxProc *p) {
+    return p->crefs && atomic_load_explicit(&p->crefs->stop, memory_order_relaxed);
+}
+// Stops the current process (asked by process.stop): a crash that bx_crash
+// reports quietly, as "stopped".
+static _Noreturn void stop_now(void) {
+    bx_panic_msg("stopped");
+    __builtin_unreachable();
+}
+
 // ---------------------------------------------------------------- park / wake
 
 void bx_wake(BxProc *p) {
     for (;;) {
         int s = atomic_load(&p->state);
-        if (s == ST_WAITING) {
+        if (s == ST_WAITING || s == ST_CHAN_WAIT) {
             if (atomic_compare_exchange_weak(&p->state, &s, ST_RUNNING)) {
                 add_active(1);
                 enqueue(p);
@@ -667,8 +757,15 @@ static void commit_park(BxProc *p) {
     // nothing can resume it before the state below changes.
     p->io_wait = 0;
     int s = ST_RUNNING;
-    if (atomic_compare_exchange_strong(&p->state, &s, ST_WAITING)) {
+    if (atomic_compare_exchange_strong(&p->state, &s, p->chan_wait ? ST_CHAN_WAIT : ST_WAITING)) {
         add_active(-1);
+        // process.stop may have come while it was parking (it saw it still
+        // running): then nobody else will wake it, so wake it here.
+        int cw = ST_CHAN_WAIT;
+        if (p->chan_wait && stop_asked(p) && atomic_compare_exchange_strong(&p->state, &cw, ST_RUNNING)) {
+            add_active(1);
+            enqueue(p);
+        }
     } else { // woken before it finished parking: keep running
         atomic_store(&p->state, ST_RUNNING);
         enqueue(p);
@@ -688,12 +785,25 @@ int64_t bx_io_wait_needed(void) {
 // Moves the running process to a bigger stack. Returns how far it moved.
 int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     BxProc *p = w->current;
+    // Asked to stop (process.stop): at a loop's back edge (need 0) every
+    // owned value is in the frame, where the crash path releases it. A
+    // function's entry still has its arguments in registers, so there it
+    // carries on, with the limit kept failing until the next back edge.
+    int stopping = stop_asked(p);
+    if (stopping && need == 0) {
+#if defined(__x86_64__)
+        crash_pc = *(uint64_t *)w->scratch[10]; // the return address, at the saved sp
+#else
+        crash_pc = (uintptr_t)w->scratch[9]; // x30, saved by bx_morestack
+#endif
+        stop_now();
+    }
     // Is this a preemption (the monitor's "yield soon")? Then yield after.
     int yield = atomic_exchange_explicit(&w->preempt, 0, memory_order_relaxed) != 0;
     w->scratch[11] = yield;
     if (sp - need - (yield ? YIELD_ROOM : 0) >= p->stack_lo + RED_ZONE) {
         // The stack is big enough: only the limit was moved.
-        __atomic_store_n(&w->limit, (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
+        __atomic_store_n(&w->limit, stopping ? (int64_t)-1 : (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
         return 0;
     }
     need += YIELD_ROOM;
@@ -715,7 +825,7 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     bx_free(p->stack_lo);
     p->stack_lo = lo;
     p->stack_hi = hi;
-    __atomic_store_n(&w->limit, (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
+    __atomic_store_n(&w->limit, stopping ? (int64_t)-1 : (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
     return delta;
 }
 
@@ -753,6 +863,8 @@ void bx_cstack_put(char *top) {
 static int64_t cstack_limit(const BxProc *p) { return (int64_t)(p->cstack - CSTACK_SIZE + CSTACK_MARGIN); }
 
 static int64_t proc_limit(const BxProc *p) {
+    // Asked to stop: fail the next stack check, which then stops it.
+    if (stop_asked(p)) return -1;
     return p->cstack ? cstack_limit(p) : (int64_t)(p->stack_lo + RED_ZONE);
 }
 
@@ -760,6 +872,7 @@ static int64_t proc_limit(const BxProc *p) {
 // time slice is over (returns 1: yield) or the stack is really exhausted.
 int64_t bx_compute_check(BxWorker *w, char *sp) {
     BxProc *p = w->current;
+    if (stop_asked(p)) stop_now();
     int yield = atomic_exchange_explicit(&w->preempt, 0, memory_order_relaxed) != 0;
     __atomic_store_n(&w->limit, cstack_limit(p), __ATOMIC_RELAXED);
     if ((int64_t)sp < cstack_limit(p)) bx_panic_msg("stack overflow (is there a function that calls itself forever?)");
@@ -770,29 +883,27 @@ int64_t bx_compute_check(BxWorker *w, char *sp) {
 // returns. They are registered here meanwhile, so a crash releases them.
 // A function notes the depth on entry and drops back to it when it returns
 // (keeping the list it returns, if any).
-typedef struct BxCRefs {
-    void **v;
-    int64_t n, cap;
-    // `let p = spawn f()`: the channel closed when this process ends (its
-    // Process handle, which also gets why it crashed), or NULL. Kept here,
-    // not in BxProc, so processes without a handle stay as small as before.
-    void *done;
-} BxCRefs;
-
-static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
 
 int64_t bx_cref_mark(void) {
     BxCRefs *c = bx_current()->crefs;
     return c ? c->n : 0;
 }
 
-void bx_cref_keep(void *o) {
-    BxProc *p = bx_current();
+static BxCRefs *crefs_of(BxProc *p) {
     BxCRefs *c = p->crefs;
     if (!c) {
-        c = p->crefs = calloc(1, sizeof(BxCRefs));
+        c = calloc(1, sizeof(BxCRefs));
         if (!c) bx_fatal("out of memory");
+        c->t_index = -1;
+        c->t_fd = -1;
+        __atomic_store_n(&p->crefs, c, __ATOMIC_RELEASE);
     }
+    return c;
+}
+
+void bx_cref_keep(void *o) {
+    BxProc *p = bx_current();
+    BxCRefs *c = crefs_of(p);
     if (c->n == c->cap) {
         c->cap = c->cap ? c->cap * 2 : 8;
         c->v = realloc(c->v, sizeof(void *) * (size_t)c->cap);
@@ -822,10 +933,13 @@ void bx_cref_drop(int64_t mark, void *keep) {
     c->n = mark;
 }
 
+static void deadline_clear(BxProc *p);
 static void cref_free(BxProc *p) {
     BxCRefs *c = p->crefs;
     if (!c) return;
+    if (c->t_active) deadline_clear(p);
     for (int64_t i = 0; i < c->n; i++) bx_release(c->v[i]);
+    if (c->stop_reason) bx_release(c->stop_reason);
     free(c->v);
     free(c);
     p->crefs = NULL;
@@ -934,16 +1048,14 @@ void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_
     spawn_proc(new_proc(fn), n, refmask, stack, ret_ref);
 }
 
-static void *proc_handle_new(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
+static void *proc_handle_new(BxProc *p, void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
 
 // `let p = spawn f(args)`: the same, and gives the Process handle: a channel
 // that nobody sends on, closed when the process ends (see proc_ended).
 void *bx_spawn_h(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
     BxProc *p = new_proc(fn);
-    void *h = proc_handle_new(fn, n, refmask, stack, ret_ref);
-    p->crefs = calloc(1, sizeof(BxCRefs));
-    if (!p->crefs) bx_fatal("out of memory");
-    p->crefs->done = h;
+    void *h = proc_handle_new(p, fn, n, refmask, stack, ret_ref);
+    crefs_of(p)->done = h;
     spawn_proc(p, n, refmask, stack, ret_ref); // p may be gone once this returns
     return h;
 }
@@ -982,6 +1094,7 @@ static void *worker_loop(void *arg) {
         atomic_store_explicit(&w->turns, w->turns + 1, memory_order_relaxed);
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
         __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
+        p->chan_wait = 0;
         bx_run_proc(w, p);
         switch (w->action) {
         case ACT_PARK:
@@ -991,7 +1104,7 @@ static void *worker_loop(void *arg) {
             poll_io(w, &NO_WAIT);
             enqueue(p);
             break;
-        case ACT_CRASH: // bx_crash already released what it held
+        case ACT_CRASH: { // bx_crash already released what it held
             proc_ended(p);
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
@@ -1000,6 +1113,7 @@ static void *worker_loop(void *arg) {
             free(p);
             add_active(-1);
             break;
+        }
         case ACT_FINISH:
             if (p->is_main) {
                 fflush(stdout);
@@ -1021,9 +1135,13 @@ static void *worker_loop(void *arg) {
 
 // ---------------------------------------------------------------- I/O and timers
 
+// The process that last read or wrote socket `fd` (tls.c's crash cleanup).
+void *bx_fd_owner(int64_t fd) { return fd >= 0 && fd < nfds ? fds[fd].owner : NULL; }
+
 // Wake the current process when `fd` is ready. It must park right after.
 void bx_io_register(int fd, int dir) {
     BxProc *p = bx_current();
+    if (stop_asked(p)) stop_now();
     add_io(1);
     p->io_wait = 1;
     q_once(gkq, fd, dir, p);
@@ -1034,6 +1152,7 @@ void bx_io_register(int fd, int dir) {
 // next socket write park forever after sending.
 void bx_timer_register(int64_t ms) {
     BxProc *p = bx_current();
+    if (stop_asked(p)) stop_now();
     add_io(1);
     q_timer(gkq, ms, p);
 }
@@ -1045,7 +1164,7 @@ int64_t bx_time_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-void bx_time_sleep_register(int64_t ms) { bx_timer_register(ms); }
+
 
 // ---------------------------------------------------------------- channels
 
@@ -1071,6 +1190,9 @@ typedef struct {
     void *rfn;
     int64_t rn, rmask, rret;
     int64_t rargs[8];
+    BxProc *proc;  // the process, until it ends (under stop_lock)
+    int stopped;   // it ended because process.stop asked it to
+    int named;     // registered under a name (process.register)
 } BxChan;
 
 static const BxDesc CHAN_DESC = {K_CHAN, 0, 0};
@@ -1100,6 +1222,143 @@ void bx_chan_free(void *o) {
 }
 
 // Sends a deep copy of `v`. Never blocks.
+// ---------------------------------------------------------------- time limits
+//
+// Every wait with a time limit is in one heap, earliest deadline first, and
+// one OS timer is set to the earliest (as Go does): no timer or descriptor
+// per wait, and a wait that ends early just leaves the heap.
+
+typedef struct {
+    int64_t at;
+    BxProc *p;
+} Deadline;
+static Deadline *dheap;
+static int64_t dlen, dcap;
+static bx_lock_t dlock;
+
+static void dput(int64_t i, Deadline d) {
+    dheap[i] = d;
+    d.p->crefs->t_index = i;
+}
+
+static void dup_(int64_t i) {
+    Deadline d = dheap[i];
+    while (i > 0) {
+        int64_t up = (i - 1) / 2;
+        if (dheap[up].at <= d.at) break;
+        dput(i, dheap[up]);
+        i = up;
+    }
+    dput(i, d);
+}
+
+static void ddown(int64_t i) {
+    Deadline d = dheap[i];
+    for (;;) {
+        int64_t l = 2 * i + 1, m = i;
+        int64_t at = d.at;
+        if (l < dlen && dheap[l].at < at) m = l, at = dheap[l].at;
+        if (l + 1 < dlen && dheap[l + 1].at < at) m = l + 1;
+        if (m == i) break;
+        dput(i, dheap[m]);
+        i = m;
+    }
+    dput(i, d);
+}
+
+static void dremove(int64_t i) {
+    dheap[i].p->crefs->t_index = -1;
+    dlen--;
+    if (i == dlen) return;
+    dput(i, dheap[dlen]);
+    dup_(i);
+    ddown(dheap[i].p->crefs->t_index);
+}
+
+// With dlock held: set the OS timer to the earliest deadline.
+static void deadline_arm(int64_t now) {
+    if (dlen) q_deadline(gkq, dheap[0].at - now);
+}
+
+static void deadline_set(BxProc *p, int64_t at, int64_t fd, int64_t dir) {
+    BxCRefs *c = p->crefs;
+    bx_lock(&dlock);
+    c->t_fd = fd;
+    c->t_dir = dir;
+    if (dlen == dcap) {
+        dcap = dcap ? dcap * 2 : 64;
+        dheap = realloc(dheap, sizeof(Deadline) * (size_t)dcap);
+        if (!dheap) bx_fatal("out of memory");
+    }
+    atomic_store(&c->t_armed, 1);
+    dput(dlen, (Deadline){at, p});
+    dlen++;
+    dup_(dlen - 1);
+    add_io(1);
+    if (c->t_index == 0) deadline_arm(bx_time_now_ms());
+    bx_unlock(&dlock);
+}
+
+// Ends the current timed wait: 1 if its time ran out. Under dlock, so once
+// it returns the timer can't wake p any more.
+static int deadline_end(BxProc *p) {
+    BxCRefs *c = p->crefs;
+    bx_lock(&dlock);
+    if (c->t_index >= 0) {
+        dremove(c->t_index);
+        add_io(-1);
+    }
+    int a = atomic_exchange(&c->t_armed, 0);
+    bx_unlock(&dlock);
+    return a == 2;
+}
+
+static void deadline_clear(BxProc *p) {
+    deadline_end(p);
+    p->crefs->t_active = 0;
+}
+
+static int deadlines_fire(void) {
+    int woke = 0;
+    int64_t now = bx_time_now_ms();
+    bx_lock(&dlock);
+    while (dlen && dheap[0].at <= now) {
+        BxProc *p = dheap[0].p;
+        BxCRefs *c = p->crefs;
+        dremove(0);
+        add_io(-1);
+        if (c->t_fd >= 0) {
+            // A socket wait: wake it only if it's still in the socket's
+            // slot (taking it out); else the socket is waking it already.
+            BxProc *exp = p;
+            if (atomic_compare_exchange_strong(&fds[c->t_fd].waiter[c->t_dir], &exp, NULL)) {
+                atomic_store(&c->t_armed, 2);
+                add_io(-1); // the socket wait's
+                bx_wake(p);
+                woke++;
+            }
+            continue;
+        }
+        int one = 1;
+        if (atomic_compare_exchange_strong(&c->t_armed, &one, 2)) {
+            bx_wake(p);
+            woke++;
+        }
+    }
+    deadline_arm(now);
+    bx_unlock(&dlock);
+    return woke;
+}
+
+// May a channel wake waiter `p`? No if its time ran out: the timer woke it.
+static inline int claim_wake(BxProc *p) {
+    BxCRefs *c = __atomic_load_n(&p->crefs, __ATOMIC_ACQUIRE);
+    if (!c) return 1;
+    int one = 1;
+    if (atomic_compare_exchange_strong(&c->t_armed, &one, 0)) return 1;
+    return atomic_load(&c->t_armed) != 2;
+}
+
 void bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     int64_t copy = refs ? (int64_t)bx_deep_copy((void *)v) : v;
     bx_lock(&c->lock);
@@ -1120,14 +1379,19 @@ void bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     }
     c->buf[(c->head + c->len) % c->cap] = copy;
     __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
-    BxProc *w = NULL;
-    if (c->nwait > 0) {
-        w = c->waiters[c->whead];
+    while (c->nwait > 0) {
+        BxProc *w = c->waiters[c->whead];
         c->whead = (c->whead + 1) % c->wcap;
         c->nwait--;
+        // Woken before unlocking: a waiter that process.stop woke early must
+        // take this lock before it can end, so it's never gone by now.
+        // One whose time ran out is already awake: wake the next one.
+        if (claim_wake(w)) {
+            bx_wake(w);
+            break;
+        }
     }
     bx_unlock(&c->lock);
-    if (w) bx_wake(w);
 }
 
 typedef struct {
@@ -1135,15 +1399,37 @@ typedef struct {
     int64_t value;
 } BxRecv;
 
+// With c locked: if the current process was asked to stop, it may still be
+// among c's waiters (woken early by process.stop). Take it out, so nothing
+// wakes it after it's gone.
+static __attribute__((noinline)) void unwait_if_stopping(BxChan *c) {
+    BxProc *cur = bx_current();
+    if (!stop_asked(cur)) return;
+    int64_t k = 0;
+    for (int64_t i = 0; i < c->nwait; i++) {
+        BxProc *w = c->waiters[(c->whead + i) % c->wcap];
+        if (w != cur) c->waiters[(c->whead + k++) % c->wcap] = w;
+    }
+    c->nwait = k;
+}
+
 // Takes the next message. `box`: wrap an Int/Bool value as an optional.
 BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     BxRecv r = {0, 0};
     // Closed and empty stays that way (nothing can send any more): no lock.
     if (atomic_load_explicit(&c->closed, memory_order_acquire) && __atomic_load_n(&c->len, __ATOMIC_RELAXED) == 0) {
+        // A process being stopped may have been woken early, while close
+        // was still waking the others: wait until close is done with it.
+        if (__builtin_expect(stop_asked(bx_current()), 0)) {
+            bx_lock(&c->lock);
+            bx_unlock(&c->lock);
+        }
         r.status = 2;
         return r;
     }
     bx_lock(&c->lock);
+    // A process asked to stop may still be in the waiters: take it out.
+    if (__builtin_expect(c->nwait > 0, 0)) unwait_if_stopping(c);
     if (c->len > 0) {
         r.value = c->buf[c->head];
         c->head = (c->head + 1) % c->cap;
@@ -1167,30 +1453,134 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
         c->wcap = ncap;
         c->whead = 0;
     }
-    c->waiters[(c->whead + c->nwait) % c->wcap] = bx_current();
+    BxProc *cur = bx_current();
+    if (stop_asked(cur)) {
+        bx_unlock(&c->lock);
+        stop_now();
+    }
+    c->waiters[(c->whead + c->nwait) % c->wcap] = cur;
     c->nwait++;
+    cur->chan_wait = 1;
     bx_unlock(&c->lock);
     r.status = 1;
     return r;
 }
 
+// With c locked: take `p` out of c's waiters.
+static void unwait(BxChan *c, BxProc *p) {
+    int64_t k = 0;
+    for (int64_t i = 0; i < c->nwait; i++) {
+        BxProc *w = c->waiters[(c->whead + i) % c->wcap];
+        if (w != p) c->waiters[(c->whead + k++) % c->wcap] = w;
+    }
+    c->nwait = k;
+}
+
+// ch.receive_within(ms): as bx_chan_recv, but status 3 (and none) if no
+// message came within `ms` milliseconds. Called again after each park,
+// like bx_chan_recv; the process's crefs remember the deadline meanwhile.
+BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
+    BxProc *cur = bx_current();
+    BxCRefs *cr = crefs_of(cur);
+    if (cr->t_active) { // back from parking
+        deadline_end(cur);
+        bx_lock(&c->lock);
+        unwait(c, cur);
+        bx_unlock(&c->lock);
+    } else {
+        cr->t_active = 1;
+        cr->t_at = bx_time_now_ms() + (ms < 0 ? 0 : ms);
+    }
+    BxRecv r = bx_chan_recv(c, box);
+    if (r.status != 1) {
+        cr->t_active = 0;
+        return r;
+    }
+    if (bx_time_now_ms() >= cr->t_at) {
+        bx_lock(&c->lock);
+        unwait(c, cur);
+        bx_unlock(&c->lock);
+        cur->chan_wait = 0;
+        cr->t_active = 0;
+        r.status = 3;
+        r.value = 0;
+        return r;
+    }
+    deadline_set(cur, cr->t_at, -1, 0);
+    return r;
+}
+
+// time.sleep: wait in the deadline heap, as a channel waiter does, so
+// process.stop can wake it early (nothing else holds on to it meanwhile).
+void bx_time_sleep_register(int64_t ms) {
+    BxProc *p = bx_current();
+    if (stop_asked(p)) stop_now();
+    BxCRefs *c = crefs_of(p);
+    c->t_active = 1;
+    deadline_set(p, bx_time_now_ms() + (ms < 0 ? 0 : ms), -1, 0);
+    p->chan_wait = 1;
+}
+
+// After the park: out of the heap; stop now if that's why it woke.
+void bx_time_sleep_done(void) {
+    BxProc *p = bx_current();
+    deadline_clear(p);
+    if (stop_asked(p)) stop_now();
+}
+
+// A time limit on a socket read or write (net.read_within): the socket
+// waits of this operation, until bx_io_unlimit, end by `ms` from now.
+void bx_io_limit(int64_t ms) {
+    BxCRefs *c = crefs_of(bx_current());
+    c->t_active = 2;
+    c->t_at = bx_time_now_ms() + (ms < 0 ? 0 : ms);
+}
+
+// From bx_fd_wait, about to park on a socket: arm the limit, if any.
+static void io_limit_arm(BxProc *p, int64_t fd, int64_t dir) {
+    if (p->crefs->t_active == 2) deadline_set(p, p->crefs->t_at, fd, dir);
+}
+
+// After parking in a limited operation: 1 if its time ran out (the
+// operation is over; the caller gives none), 0 to retry.
+int64_t bx_io_timed_out(void) {
+    BxProc *p = bx_current();
+    BxCRefs *c = p->crefs;
+    if (!c || c->t_active != 2) return 0;
+    if (!deadline_end(p)) return 0;
+    c->t_active = 0;
+    return 1;
+}
+
+void bx_io_unlimit(void) {
+    BxProc *p = bx_current();
+    BxCRefs *c = p->crefs;
+    if (!c || c->t_active != 2) return;
+    deadline_end(p);
+    c->t_active = 0;
+}
+
 void bx_chan_close(BxChan *c) {
     bx_lock(&c->lock);
-    atomic_store_explicit(&c->closed, 1, memory_order_release);
     BxProc **ws = c->waiters;
     int64_t n = c->nwait, h = c->whead, cap = c->wcap;
     c->waiters = NULL;
     c->nwait = c->wcap = c->whead = 0;
+    atomic_store_explicit(&c->closed, 1, memory_order_release);
+    // Woken before the lock is let go: a waiter that process.stop woke early
+    // takes this lock before it can end (bx_chan_recv), so it's still there.
+    for (int64_t i = 0; i < n; i++)
+        if (claim_wake(ws[(h + i) % cap])) bx_wake(ws[(h + i) % cap]);
     bx_unlock(&c->lock);
-    for (int64_t i = 0; i < n; i++) bx_wake(ws[(h + i) % cap]);
     free(ws);
 }
 
 // A new Process handle: one reference for the handle, one for the process.
 // It keeps its own copy of the arguments (laid out as for bx_spawn).
-static void *proc_handle_new(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
+static void *proc_handle_new(BxProc *p, void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
     BxChan *c = bx_chan_new();
     atomic_store(&c->refs, 2);
+    c->proc = p; // not started yet: nothing else can see it
     c->rfn = fn;
     c->rn = n;
     c->rmask = refmask;
@@ -1205,6 +1595,7 @@ static void *proc_handle_new(void *fn, int64_t n, int64_t refmask, int64_t *stac
 // process.restart: the same function, with the arguments it first had.
 void *bx_proc_restart(void *p) {
     BxChan *c = p;
+    if (!c->rfn) bx_panic_msg("this Process can't be restarted: it comes from process.current(), not from `spawn`");
     int64_t stack[16];
     for (int64_t i = 0; i < c->rn; i++) {
         int64_t v = c->rargs[i];
@@ -1215,11 +1606,216 @@ void *bx_proc_restart(void *p) {
 }
 
 // A process ended: tell whoever holds its Process handle, and why.
+static void names_forget(BxChan *h);
+static bx_lock_t names_lock; // see "names" below
+
 static void proc_ended(BxProc *p) {
     BxChan *c = proc_done(p);
     if (!c) return;
-    bx_chan_close(c); // after bx_crash set c->reason: whoever sees it closed reads it
+    bx_lock(&stop_lock);
+    c->proc = NULL;
+    bx_unlock(&stop_lock);
+    bx_chan_close(c);
+    // Read under the lock (see bx_proc_register): it was closed just above,
+    // so a register that comes later sees it closed.
+    bx_lock(&names_lock);
+    int named = c->named;
+    bx_unlock(&names_lock);
+    if (named) names_forget(c); // after bx_crash set c->reason: whoever sees it closed reads it
     if (atomic_fetch_sub(&c->refs, 1) == 1) bx_chan_free(c);
+}
+
+// ---------------------------------------------------------------- names
+//
+// channel_named("mailer") and process.register: a small table from names to
+// channels and to Process handles, shared by all processes. A named channel
+// lives as long as the program (so messages sent while its process restarts
+// wait in it); a process's name goes when the process ends.
+
+typedef struct Name {
+    struct Name *next;
+    BxChan *c;
+    int64_t type; // a channel's item type (check::type_id); -1 for a process
+    size_t len;
+    char name[];
+} Name;
+
+#define NAME_BUCKETS 256
+static Name *names[NAME_BUCKETS];
+
+static Name **name_slot(const BxStr *n, int64_t type) {
+    uint64_t h = 0xcbf29ce484222325;
+    for (int64_t i = 0; i < n->len; i++) h = (h ^ (uint8_t)n->data[i]) * 0x100000001b3;
+    if (type == -1) h = ~h; // processes and channels have names of their own
+    Name **at = &names[h % NAME_BUCKETS];
+    while (*at && !((*at)->len == (size_t)n->len && ((*at)->type == -1) == (type == -1) &&
+                    memcmp((*at)->name, n->data, (size_t)n->len) == 0))
+        at = &(*at)->next;
+    return at;
+}
+
+static Name *name_new(const BxStr *n, BxChan *c, int64_t type) {
+    Name *e = malloc(sizeof(Name) + (size_t)n->len);
+    if (!e) bx_fatal("out of memory");
+    e->next = NULL;
+    e->c = c;
+    e->type = type;
+    e->len = (size_t)n->len;
+    memcpy(e->name, n->data, (size_t)n->len);
+    return e;
+}
+
+void *bx_chan_named(const BxStr *name, int64_t refs, int64_t type) {
+    (void)refs;
+    bx_lock(&names_lock);
+    Name **at = name_slot(name, type);
+    if (*at) {
+        BxChan *c = (*at)->c;
+        if ((*at)->type != type) {
+            bx_unlock(&names_lock);
+            char msg[300];
+            snprintf(msg, sizeof msg, "the channel named \"%.*s\" carries another type of message",
+                     (int)(name->len > 200 ? 200 : name->len), name->data);
+            bx_panic_msg(msg);
+        }
+        atomic_fetch_add(&c->refs, 1);
+        bx_unlock(&names_lock);
+        return c;
+    }
+    BxChan *c = bx_chan_new();
+    atomic_store(&c->refs, 2); // the table's, and the caller's
+    *at = name_new(name, c, type);
+    bx_unlock(&names_lock);
+    return c;
+}
+
+// process.register: false if a running process already has the name.
+int64_t bx_proc_register(void *h, const BxStr *name) {
+    BxChan *c = h;
+    bx_lock(&names_lock);
+    // Under the lock, as names_forget reads `named` and proc_ended closes
+    // the handle first: either this sees it closed, or the end sees `named`.
+    if (atomic_load(&c->closed)) {
+        bx_unlock(&names_lock);
+        return 0; // it has ended: nothing to find
+    }
+    Name **at = name_slot(name, -1);
+    if (*at) {
+        int mine = (*at)->c == c;
+        bx_unlock(&names_lock);
+        return mine;
+    }
+    atomic_fetch_add(&c->refs, 1);
+    c->named = 1;
+    *at = name_new(name, c, -1);
+    bx_unlock(&names_lock);
+    return 1;
+}
+
+void *bx_proc_named(const BxStr *name) {
+    bx_lock(&names_lock);
+    Name *e = *name_slot(name, -1);
+    BxChan *c = e ? e->c : NULL;
+    if (c) atomic_fetch_add(&c->refs, 1);
+    bx_unlock(&names_lock);
+    return c;
+}
+
+void bx_proc_unregister(const BxStr *name) {
+    bx_lock(&names_lock);
+    Name **at = name_slot(name, -1);
+    Name *e = *at;
+    if (e) *at = e->next;
+    bx_unlock(&names_lock);
+    if (e) {
+        if (atomic_fetch_sub(&e->c->refs, 1) == 1) bx_chan_free(e->c);
+        free(e);
+    }
+}
+
+// A named process ended: its names go.
+static void names_forget(BxChan *h) {
+    Name *gone = NULL;
+    bx_lock(&names_lock);
+    for (int b = 0; b < NAME_BUCKETS; b++) {
+        Name **at = &names[b];
+        while (*at) {
+            if ((*at)->c == h && (*at)->type == -1) {
+                Name *e = *at;
+                *at = e->next;
+                e->next = gone;
+                gone = e;
+            } else {
+                at = &(*at)->next;
+            }
+        }
+    }
+    bx_unlock(&names_lock);
+    while (gone) {
+        Name *e = gone;
+        gone = e->next;
+        if (atomic_fetch_sub(&e->c->refs, 1) == 1) bx_chan_free(e->c);
+        free(e);
+    }
+}
+
+// process.stop: ask the process to stop, with `reason` (a String, or none).
+// It stops at its next function call or loop turn, at once if it's waiting
+// on a channel, and when its wait ends if it's sleeping or waiting on a
+// socket. Stopping a process that has ended does nothing.
+void bx_proc_stop(void *h, void *reason) {
+    BxChan *c = h;
+    bx_lock(&stop_lock);
+    BxProc *p = c->proc;
+    if (p && p->crefs && !atomic_load(&p->crefs->stop)) {
+        if (reason) bx_retain(reason);
+        p->crefs->stop_reason = reason;
+        atomic_store(&p->crefs->stop, 1);
+        if (p == bx_current()) { // stopping itself: now
+            bx_unlock(&stop_lock);
+            stop_now();
+        }
+        int s = ST_CHAN_WAIT;
+        if (atomic_compare_exchange_strong(&p->state, &s, ST_RUNNING)) {
+            add_active(1);
+            enqueue(p);
+        } else {
+            for (int i = 0; i < nworkers; i++) {
+                BxWorker *w = &workers[i];
+                if (w->current == p) { // running: make its next check fail
+                    atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
+                    __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+                }
+            }
+        }
+    }
+    bx_unlock(&stop_lock);
+}
+
+// process.current: the running process's own handle (made the first time).
+void *bx_proc_self(void) {
+    BxProc *p = bx_current();
+    crefs_of(p);
+    if (!p->crefs->done) {
+        BxChan *c = bx_chan_new();
+        atomic_store(&c->refs, 2);
+        bx_lock(&stop_lock);
+        c->proc = p;
+        p->crefs->done = c;
+        bx_unlock(&stop_lock);
+    }
+    bx_retain(p->crefs->done);
+    return p->crefs->done;
+}
+
+// Did the process end because process.stop asked it to? (Once it ended.)
+int64_t bx_proc_ended(void *h) {
+    return atomic_load_explicit(&((BxChan *)h)->closed, memory_order_acquire);
+}
+
+int64_t bx_proc_stopped(void *h) {
+    BxChan *c = h;
+    return atomic_load_explicit(&c->closed, memory_order_acquire) && c->stopped;
 }
 
 // For std/process.bx: the channel a Process is (closed once it ended)...
@@ -1285,26 +1881,45 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
             pc = (uintptr_t)f[1];
             f = (uint64_t *)f[0];
         }
+    if (crash_pc) {
+        pc = crash_pc;
+        crash_pc = 0;
+    }
     // The newest frame the table knows (stack growth runs before a frame exists).
     const FrameInfo *top = NULL;
     if (p)
         for (uint64_t *g = f, *pg = (uint64_t *)pc; g && on_stack(p, g) && !top; pg = (uint64_t *)g[1], g = (uint64_t *)g[0])
             top = frame_info((uintptr_t)pg);
+    // Asked to stop (process.stop): not a bug, so no panic report.
+    int stopping = p && stop_asked(p);
     fflush(stdout);
-    fprintf(stderr, "panic: %.*s", (int)len, msg);
-    if (where) {
-        // "file.bx:line", then (after a newline) the code and how to fix it.
-        const char *nl = memchr(where->data, '\n', (size_t)where->len);
-        int first = nl ? (int)(nl - where->data) : (int)where->len;
-        fprintf(stderr, " (at %.*s)\n", first, where->data);
-        if (nl) fprintf(stderr, "%.*s", (int)(where->len - first - 1), nl + 1);
-    } else {
-        if (top) fprintf(stderr, " (in `%s`)", top->name);
-        fputc('\n', stderr);
+    if (stopping && p->is_main) {
+        BxStr *why = p->crefs->stop_reason;
+        if (why) fprintf(stderr, "stopped: %.*s\n", (int)why->len, why->data);
+        else fprintf(stderr, "stopped\n");
+        exit(101);
     }
-    if (!p || p->is_main) exit(101);
-    fprintf(stderr, "       this process stopped; the rest of the program goes on\n");
-    if (proc_done(p)) {
+    if (!stopping) {
+        fprintf(stderr, "panic: %.*s", (int)len, msg);
+        if (where) {
+            // "file.bx:line", then (after a newline) the code and how to fix it.
+            const char *nl = memchr(where->data, '\n', (size_t)where->len);
+            int first = nl ? (int)(nl - where->data) : (int)where->len;
+            fprintf(stderr, " (at %.*s)\n", first, where->data);
+            if (nl) fprintf(stderr, "%.*s", (int)(where->len - first - 1), nl + 1);
+        } else {
+            if (top) fprintf(stderr, " (in `%s`)", top->name);
+            fputc('\n', stderr);
+        }
+        if (!p || p->is_main) exit(101);
+        fprintf(stderr, "       this process stopped; the rest of the program goes on\n");
+    }
+    if (stopping && proc_done(p)) {
+        BxChan *c = proc_done(p);
+        c->reason = p->crefs->stop_reason ? p->crefs->stop_reason : bx_str_from("asked to stop", 13);
+        p->crefs->stop_reason = NULL;
+        c->stopped = 1;
+    } else if (proc_done(p)) {
         // The message, as `wait()` gives it: "what (at file.bx:line)".
         char buf[1024];
         int n;
@@ -1331,12 +1946,15 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
             for (int64_t k = 0; k < offs[0]; k++) release_at(f, offs[1 + k]);
         }
     }
+    // TLS sessions first: closing one closes its socket too.
+    if (bx_tls_cleanup) bx_tls_cleanup(p);
     int64_t hi = atomic_load(&fd_hi);
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
         if (fds[fd].owner != p) continue;
         bx_fd_forget(fd);
         close((int)fd);
     }
+    if (bx_fs_cleanup) bx_fs_cleanup(p);
     bx_proc_crash(w);
 }
 

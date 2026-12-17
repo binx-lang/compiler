@@ -1,0 +1,45 @@
+# Time limits: wait for a message, or a process, but not forever.
+#
+# `receive_within(ms)` and `wait_within(ms)` give none when the time is up,
+# so a stuck worker is noticed, not forgotten.
+
+import process
+import time
+
+fn quote(city: String, ms: Int, out: Channel[String]) {
+  time.sleep(ms)
+  out.send("{city}: 42 dollars")
+}
+
+fn main() {
+  let quotes: Channel[String] = channel()
+  spawn quote("Montreal", 10, quotes)
+  spawn quote("Quebec", 2000, quotes)
+
+  # Take the quotes that come within 200 ms; don't wait for the slow one.
+  var n = 0
+  while n < 2 {
+    match quotes.receive_within(200) {
+      some(q) -> print(q)
+      none -> {
+        print("no more quotes within 200 ms")
+        break
+      }
+    }
+    n += 1
+  }
+
+  # A process that takes too long: give up on it, and stop it.
+  let report = spawn quote("Laval", 60_000, quotes)
+  match report.wait_within(100) {
+    some(_) -> print("the report is done")
+    none -> {
+      print("the report is taking too long: stopping it")
+      report.stop()
+    }
+  }
+  match report.wait() {
+    Stopped(reason) -> print("report: stopped ({reason})")
+    _ -> print("report: done")
+  }
+}

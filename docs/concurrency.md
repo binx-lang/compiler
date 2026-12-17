@@ -50,6 +50,8 @@ fn main() {
 | `let ch: Channel[T] = channel()` | A new channel carrying `T` values |
 | `ch.send(x)` | Adds a message. Never waits: channels have no fixed capacity. Sending on a closed channel stops the process. |
 | `ch.receive() -> T?` | Waits for the next message. `none` once the channel is closed and empty. |
+| `let ch: Channel[T] = channel_named("mailer")` | The channel with that name, shared by the whole program: made by the first call, the same one after. See [names](#names-find-a-service-after-it-restarts). |
+| `ch.receive_within(ms) -> T?` | The same, but waits at most `ms` milliseconds: `none` if nothing came in time. See [time limits](#time-limits-dont-wait-forever). |
 | `for x in ch` | Receives until the channel is closed and empty |
 | `ch.close()` | No more messages. Waiting receivers wake up with `none`. |
 
@@ -58,6 +60,28 @@ Values are **copied** when they're sent and when they're passed to `spawn`. Afte
 ## Waiting without blocking
 
 Network operations (`conn.read()`, `server.accept()`), `time.sleep` and `ch.receive()` look blocking, but they only park the calling process. The thread carries on running other processes, and the parked process resumes when its socket is ready, its timer fires or a message arrives. Ten thousand idle connections cost ten thousand small processes, not ten thousand threads.
+
+## Time limits: don't wait forever
+
+A process waiting for something that never comes is stuck, and nobody notices. Every kind of wait has a version with a time limit, in milliseconds, that gives `none` when the time is up:
+
+| Wait | With a time limit |
+|---|---|
+| `ch.receive()` | `ch.receive_within(5000)` |
+| `p.wait()` (a process) | `p.wait_within(5000)`: `none` if it's still running (it keeps running; `stop` it if it should end) |
+| `conn.read()` (`net`, `tls`) | `conn.read_within(5000)`: `none` if nothing arrived; the connection stays open |
+
+```
+match quotes.receive_within(200) {
+  some(q) -> print(q)
+  none -> print("no quote within 200 ms")
+}
+```
+
+- A message that arrives just as the time runs out is never lost: either `receive_within` returns it, or it stays in the channel for the next `receive`. A test races thousands of them to check.
+- `0` (or less) takes only what's already there, without waiting.
+- On a closed channel, `receive_within` gives `none` at once, as `receive` does.
+- All these waits, and `time.sleep`, share one timer in the runtime (as in Go), not one per wait: 200,000 sleeping processes take a quarter of a second, and a server can put a limit on every read.
 
 ## Crashes stay inside their process
 
@@ -73,7 +97,20 @@ panic: list index out of bounds: the index is 7, but the list has 5 items (index
        this process stopped; the rest of the program goes on
 ```
 
-The runtime releases every value the process was holding and closes the sockets it had open, so nothing leaks. In a web server, one request that triggers a bug produces one dropped connection, and every other connection keeps going.
+The runtime cleans up after it, so nothing leaks, whether the process crashed or was stopped:
+
+| What it held | What happens |
+|---|---|
+| Values (strings, lists, maps, ...) | released |
+| Its stack | freed |
+| Sockets, and database connections (they're sockets) | closed |
+| TLS (HTTPS) connections | closed, and their encryption state freed |
+| Files | what it wrote is flushed to disk, then the file is closed |
+| Its timers (`time.sleep`) | dropped |
+
+A file counts as the process's if that process was the last to use it. When the whole program ends, however it ends, files still open are flushed too, so a forgotten `close` never loses data. Each row has a test that crashes or stops a process holding it and checks the memory and the data afterwards.
+
+In a web server, one request that triggers a bug produces one dropped connection, and every other connection keeps going.
 
 A panic in `main` ends the whole program with exit status 101.
 
@@ -93,10 +130,32 @@ fn main() {
 }
 ```
 
-- `p.wait()` waits until the process has ended and gives `Finished` or `Crashed(message)`, the message with its file and line. Any number of processes can wait for the same one, and waiting for one that ended long ago answers at once.
+- `p.wait()` waits until the process has ended and gives `Finished`, `Crashed(message)` (the message with its file and line) or `Stopped(reason)`. Any number of processes can wait for the same one, and waiting for one that ended long ago answers at once.
 - `p.watch(exits)` sends the same answer to a `Channel[process.Exit]` once the process ends, so one channel can hear about many processes.
 - A `Process` is a value like a channel: keep it in a list, pass it to another process, send it on a channel. Copies refer to the same process.
 - `spawn f(args)` on its own line, as before, keeps no handle and costs nothing extra.
+
+## Stopping a process
+
+`p.stop()` asks a process to stop; `p.stop_with("no longer needed")` gives the reason `wait` will report as `Stopped(reason)`.
+
+- **A running process** stops at its next loop turn, even inside a long computation.
+- **A process waiting on a channel** (including one waiting for another process) stops at once.
+- **A sleeping process** (`time.sleep`) stops at once.
+- **A process waiting on a socket** stops when that wait ends: give the read a [time limit](#time-limits-dont-wait-forever) (`read_within`) so it can't wait forever.
+- **It's released like a crashed one**, so nothing leaks: its values, its stack, its sockets. But it ends quietly: a stop is a decision, not a bug, so no panic is printed.
+- Stopping a process that has already ended does nothing, and a process can stop itself: `process.current().stop()`.
+- With `--no-preempt`, loops have no turn checks, so a busy loop can't be stopped until it waits on something.
+
+## Links: processes that live and die together
+
+`process.link(p)` links the current process with `p`, as Erlang's links do: if either crashes or is stopped, the other is stopped too, with the reason (`a linked process crashed: ...`). A process that finishes normally doesn't stop the other. Use it for processes that only make sense together, like a connection and the process writing to it.
+
+If `main` is stopped through a link, the program ends with exit status 101 and the reason:
+
+```
+stopped: a linked process crashed: list index out of bounds: ... (at server.bx:42)
+```
 
 ## Supervisors: restart what crashes
 
@@ -121,12 +180,47 @@ fn main() {
 - When a child crashes, it's started again: the same function, with the arguments it was first given (a `Process` keeps its own copy of them; `p.restart()` does this by hand).
 - `supervise` returns `Finished` once every child has finished normally.
 - **It gives up when restarting doesn't help:** after 5 restarts within 10 seconds it stops restarting and returns `Crashed`, with the last crash. Something is wrong that a restart won't fix (the database is gone, the config is broken), and looping forever would hide it. `process.supervise_with(children, max_restarts, seconds)` sets your own limit.
+- **When it gives up, it stops the other children too**, with the reason `its supervisor gave up`, so nothing is left running half-alone.
+- A child stopped on purpose (`stop`) isn't restarted: that was a decision, not a crash.
 - **Trees:** run a supervisor in a process of its own, and `panic` when it gives up, to have a supervisor above restart the whole group.
-- **Not yet:** when a supervisor gives up, the children still running keep running (stopping a process from outside, and links, are next on the [roadmap](roadmap.md)).
+
+## Names: find a service after it restarts
+
+A supervisor restarts a crashed service, but the new process is a new process: whoever held the old one's channel would be talking to nobody. Names fix that.
+
+**Named channels.** `channel_named("mailer")` gives the channel with that name, written like `channel()`:
+
+```
+# The mailer reads its inbox by name...
+fn mailer() {
+  let inbox: Channel[Email] = channel_named("mailer")
+  for email in inbox {
+    send_email(email)
+  }
+}
+
+# ...and anyone can write to it, from anywhere, even before it starts.
+let mail: Channel[Email] = channel_named("mailer")
+mail.send(Email("ana@example.com", "Bienvenue"))
+```
+
+- The first call makes the channel; every later call, from any process, gets the same one. It lasts as long as the program.
+- A restarted mailer asks for its inbox again and gets the same channel, **with every message sent while it was down still in it**. (In Erlang, messages sent to a name while its process is down are lost.)
+- Everyone using a name must agree on what it carries: the type comes from where you keep it (`let inbox: Channel[Email] = ...`), and asking for `"mailer"` as a `Channel[String]` somewhere else stops that process with `the channel named "mailer" carries another type of message`.
+
+**Process names**, to find a process itself (to watch it, wait for it, or stop it):
+
+| | |
+|---|---|
+| `process.register(p, "mailer") -> Bool` | Gives `p` the name. `false` if another running process has it. |
+| `process.named("mailer") -> Process?` | The running process with that name. |
+| `process.unregister("mailer")` | Takes the name away. |
+
+A process's name goes when it ends, so a restarted process registers again, usually first thing: `process.register(process.current(), "mailer")`.
 
 ## Deadlock detection
 
-If every process is waiting on a channel, and no socket or timer can ever wake one, the program stops instead of hanging:
+If every process is waiting on a channel, and no socket or timer can ever wake one, the program stops instead of hanging (a `receive_within` isn't stuck: its time limit will wake it):
 
 ```
 panic: deadlock: every process is waiting on a channel, and nothing can wake them

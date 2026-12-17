@@ -603,17 +603,24 @@ typedef struct {
     BxStr *block;
     size_t block_cap;
     void *block_owner;
+    // The process that last used it: if that process crashes or is
+    // stopped, the file is flushed and closed (bx_fs_close_owned).
+    void *owner;
     char path[1024];
 } File;
 
 enum { MAX_FILES = 1 << 16 };
 static File *files[MAX_FILES];
+static _Atomic int64_t files_hi = -1; // the highest fd ever opened as a File
+
+static void *proc_now(void);
 
 static File *file_of(int64_t fd, int writing) {
     if (fd < 0 || fd >= MAX_FILES || !files[fd] || files[fd]->writing != writing) {
         set_err_text("the file is closed", 18);
         return NULL;
     }
+    files[fd]->owner = proc_now();
     return files[fd];
 }
 
@@ -666,6 +673,34 @@ static void file_free(File *f) {
     free(f->buf);
     free(f);
 }
+
+static int flush(File *f);
+
+// Process `p` crashed or was stopped: flush and close the files it used
+// last, so what it wrote isn't lost and no file stays open.
+static void close_owned(void *p) {
+    int64_t hi = atomic_load(&files_hi);
+    for (int64_t fd = 0; fd <= hi; fd++) {
+        File *f = files[fd];
+        if (!f || f->owner != p) continue;
+        if (f->writing) flush(f);
+        files[fd] = NULL;
+        close(f->fd);
+        file_free(f);
+    }
+}
+
+// When the program ends, however it ends (main returns, os.exit, a panic):
+// what was written to files not closed yet still reaches them.
+static void flush_all(void) {
+    int64_t hi = atomic_load(&files_hi);
+    for (int64_t fd = 0; fd <= hi; fd++)
+        if (files[fd] && files[fd]->writing) flush(files[fd]);
+}
+static pthread_once_t flush_once = PTHREAD_ONCE_INIT;
+static void flush_at_exit(void) { atexit(flush_all); }
+static void cleanup_on(void) { bx_fs_cleanup = close_owned; }
+static pthread_once_t cleanup_once = PTHREAD_ONCE_INIT;
 
 static int write_all(int fd, const char *p, size_t n) {
     while (n) {
@@ -735,6 +770,11 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
             if (n == 0) f->eof = 1;
         }
     }
+    f->owner = proc_now();
+    pthread_once(&cleanup_once, cleanup_on);
+    if (f->writing) pthread_once(&flush_once, flush_at_exit);
+    int64_t hi = atomic_load(&files_hi);
+    while (fd > hi && !atomic_compare_exchange_weak(&files_hi, &hi, fd)) {}
     files[fd] = f;
     return fd;
 }

@@ -1,0 +1,57 @@
+# Named channels and process names: reach a service by its name, so a
+# restarted service gets the same inbox, and nothing sent while it was down
+# is lost. The crash below is on purpose (its panic goes to stderr).
+# test-checked-only (it crashes on purpose through the checks)
+
+import process
+import time
+
+type Email {
+  to: String
+  subject: String
+}
+
+# The mailer: reads its inbox by name, so a restarted mailer gets the same
+# inbox, with whatever was sent while it was down.
+fn mailer(crash_on: String, sent: Channel[String]) {
+  let _ = process.register(process.current(), "mailer")
+  let inbox: Channel[Email] = channel_named("mailer")
+  for email in inbox {
+    if email.subject == crash_on {
+      let xs = [1]
+      print(xs[3])
+    }
+    sent.send("{email.to}: {email.subject}")
+  }
+}
+
+fn main() {
+  let sent: Channel[String] = channel()
+  # Anyone can reach the mailer by name, even before it starts.
+  let mail: Channel[Email] = channel_named("mailer")
+  mail.send(Email("ana@example.com", "Bienvenue"))
+  mail.send(Email("luc@example.com", "boom"))
+  mail.send(Email("eve@example.com", "Facture"))
+
+  let m = spawn mailer("boom", sent)
+  print(sent.receive() ?? "?")
+  # It crashed on "boom": restart it; the next email is still in the inbox.
+  match m.wait() {
+    Crashed(_) -> print("the mailer crashed: restarting it")
+    _ -> print("?")
+  }
+  let m2 = m.restart()
+  print(sent.receive() ?? "?")
+  time.sleep(20)
+  match process.named("mailer") {
+    some(p) -> print("found the mailer by name: it's the new one: {not p.ended()}")
+    none -> print("no mailer")
+  }
+  print("register a taken name: {process.register(process.current(), "mailer")}")
+  m2.stop()
+  let _ = m2.wait()
+  match process.named("mailer") {
+    some(_) -> print("after it stopped: still named?")
+    none -> print("after it stopped: the name is free")
+  }
+}

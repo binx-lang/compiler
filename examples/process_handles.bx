@@ -17,6 +17,7 @@ fn describe(e: process.Exit) -> String {
   match e {
     Finished -> "finished"
     Crashed(message) -> if message.contains("out of bounds") { "crashed (out of bounds)" } else { "crashed: {message}" }
+    Stopped(reason) -> "stopped: {reason}"
   }
 }
 
@@ -44,6 +45,7 @@ fn main() {
     match e {
       Crashed(_) -> crashed += 1
       Finished -> finished += 1
+      Stopped(_) -> {}
     }
   }
   print("watched: {finished} finished, {crashed} crashed")

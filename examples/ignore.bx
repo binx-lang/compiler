@@ -1,0 +1,16 @@
+# `let _ = ...` runs an expression and ignores its value. A block can have
+# any number of them.
+
+fn save(city: String) -> Int! {
+  if city.len() == 0 {
+    return error("no city")
+  }
+  city.len()
+}
+
+fn main() {
+  let _ = save("Montreal")
+  let _ = save("")
+  let _ = save("Quebec")
+  print("saved what could be saved")
+}

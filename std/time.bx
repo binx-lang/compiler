@@ -6,6 +6,7 @@
 
 extern fn bx_time_now_ms() -> Int
 extern fn bx_time_sleep_register(ms: Int)
+extern fn bx_time_sleep_done()
 extern fn bx_park()
 
 # Milliseconds from a fixed point in the past (for measuring durations).
@@ -20,6 +21,7 @@ fn sleep(ms: Int) {
   while left > 0 {
     bx_time_sleep_register(left)
     bx_park()
+    bx_time_sleep_done()
     left = deadline - bx_time_now_ms()
   }
 }

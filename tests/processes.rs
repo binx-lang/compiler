@@ -1,7 +1,9 @@
 //! Processes over a long run: memory freed by one worker thread must be
 //! reused by the others. (Before the allocator's shared pool, a program
 //! where one process starts short-lived ones grew without limit: 200 MB
-//! after 800,000 of them.) The program's peak memory is read with wait4.
+//! after 800,000 of them.) Stopped processes must release everything too,
+//! and a stop racing with channel traffic must never hang. The program's
+//! peak memory is read with wait4.
 use std::fs;
 use std::process::Command;
 
@@ -15,6 +17,22 @@ struct Rusage {
 
 extern "C" {
     fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Rusage) -> i32;
+}
+
+/// Builds `src` (BinX code) in a fresh folder: the executable's path.
+fn build(name: &str, src: &str) -> std::path::PathBuf {
+    let binx = env!("CARGO_BIN_EXE_binx");
+    let dir = std::env::temp_dir().join(format!("binx-proc-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.bx"));
+    fs::write(&file, src).unwrap();
+    let exe = dir.join(name);
+    let st = Command::new(binx)
+        .args(["build", file.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    exe
 }
 
 /// Runs `exe` and gives its output and peak memory in bytes.
@@ -100,4 +118,239 @@ fn main() {
         peak >> 20
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stopped_processes_release_everything_and_never_hang() {
+    let exe = build(
+        "stops",
+        r#"import process
+
+fn relay(inbox: Channel[Int], out: Channel[Int], data: List[String]) {
+  for v in inbox {
+    out.send(v + data.len())
+  }
+}
+
+fn busy(data: List[String]) {
+  var i = 0
+  while true {
+    i += data.len()
+  }
+}
+
+fn main() {
+  let data = ["Montreal", "Quebec"]
+  var stopped = 0
+  for round in 0..4000 {
+    let out: Channel[Int] = channel()
+    var ps: List[Process] = []
+    var ins: List[Channel[Int]] = []
+    for i in 0..40 {
+      let inbox: Channel[Int] = channel()
+      ins.push(inbox)
+      ps.push(spawn relay(inbox, out, data))
+    }
+    if round % 100 == 0 {
+      ps.push(spawn busy(data))
+    }
+    for k in 0..40 {
+      ins[k].send(k)
+    }
+    for p in ps {
+      p.stop()
+    }
+    for c in ins {
+      c.close()
+    }
+    for p in ps {
+      match p.wait() {
+        Stopped(_) -> stopped += 1
+        _ -> {}
+      }
+    }
+  }
+  print(stopped > 0)
+}
+"#,
+    );
+    let (out, peak) = run_measured(&exe);
+    assert_eq!(out.trim(), "true");
+    // 160,000 processes stopped (or finished first), at most 41 at a time.
+    assert!(
+        peak < 32 << 20,
+        "peak memory {} MB: stopped processes leak",
+        peak >> 20
+    );
+}
+
+#[test]
+fn files_keep_what_was_written_when_a_process_crashes_or_stops() {
+    let exe = build(
+        "files",
+        r#"import fs
+import process
+import os
+
+fn writer(path: String, crash: Bool) -> ! {
+  let f = fs.create(path)?
+  f.write_line("Montreal")?
+  f.write_line("Quebec")?
+  if crash {
+    let xs = [1]
+    print(xs[4])
+  }
+  let block: Channel[Int] = channel()
+  let _ = block.receive()
+}
+
+fn main() {
+  let dir = os.args()[0]
+  let _ = (spawn writer("{dir}/crashed.txt", true)).wait()
+  let b = spawn writer("{dir}/stopped.txt", false)
+  b.stop()
+  let _ = b.wait()
+  let c = fs.create("{dir}/never_closed.txt") ?? panic("can't create")
+  match c.write_line("Laval") {
+    ok -> {}
+    err(e) -> panic(e.message)
+  }
+  print("done")
+}
+"#,
+    );
+    let dir = exe.parent().unwrap().join("out");
+    fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(&exe).arg(&dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
+    // The process that crashed, the one stopped, and main (which never
+    // closed its file): everything written is there.
+    for f in ["crashed.txt", "stopped.txt"] {
+        assert_eq!(
+            fs::read_to_string(dir.join(f)).unwrap(),
+            "Montreal\nQuebec\n",
+            "{f}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("never_closed.txt")).unwrap(),
+        "Laval\n"
+    );
+}
+
+#[test]
+fn a_crashed_handler_frees_its_tls_connection() {
+    let d = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let src = r#"import tls
+
+fn serve(l: tls.Listener) {
+  while true {
+    match l.accept() {
+      some(c) -> spawn handle(c)
+      none -> break
+    }
+  }
+}
+
+# Reads the request, then crashes: its TLS session must still be freed.
+fn handle(c: tls.Conn) {
+  let _ = c.read()
+  let xs = [1]
+  print(xs[9])
+}
+
+fn main() {
+  let l = tls.listen(PORT, "D/server.pem", "D/server.key") ?? panic("can't listen")
+  spawn serve(l)
+  var answered = 0
+  for i in 0..1500 {
+    match tls.connect_with("localhost", PORT, "D/ca.pem") {
+      ok(c) -> {
+        let _ = c.write("Bonjour de Montréal")
+        match c.read() {
+          some(_) -> answered += 1
+          none -> {}
+        }
+        c.close()
+      }
+      err(e) -> panic(e.message)
+    }
+  }
+  print("answered {answered}")
+}
+"#
+    .replace("PORT", &port.to_string())
+    .replace("D/", &format!("{d}/"));
+    let exe = build("tlscrash", &src);
+    let (out, peak) = run_measured(&exe);
+    assert_eq!(out.trim(), "answered 0");
+    // Each TLS session holds about 40 KB of buffers: 1,500 leaked would be
+    // over 60 MB.
+    assert!(
+        peak < 24 << 20,
+        "peak memory {} MB: crashed handlers leak their TLS sessions",
+        peak >> 20
+    );
+}
+
+#[test]
+fn names_survive_processes_registering_and_ending_at_once() {
+    let exe = build(
+        "names",
+        r#"import process
+
+fn worker(i: Int, done: Channel[Int]) {
+  let name = "worker {i % 50}"
+  if process.register(process.current(), name) {
+    match process.named(name) {
+      some(p) -> if p.ended() { panic("a running process looks ended") }
+      none -> panic("just registered, not found")
+    }
+    if i % 3 == 0 {
+      process.unregister(name)
+    }
+  }
+  let inbox: Channel[Int] = channel_named("totals {i % 10}")
+  inbox.send(1)
+  done.send(1)
+}
+
+fn main() {
+  let done: Channel[Int] = channel()
+  for round in 0..40 {
+    for i in 0..500 {
+      spawn worker(i, done)
+    }
+    for i in 0..500 {
+      let _ = done.receive()
+    }
+  }
+  var total = 0
+  for k in 0..10 {
+    let inbox: Channel[Int] = channel_named("totals {k}")
+    inbox.close()
+    for v in inbox {
+      total += v
+    }
+  }
+  # Every worker has ended: no name is left.
+  var left = 0
+  for k in 0..50 {
+    match process.named("worker {k}") {
+      some(_) -> left += 1
+      none -> {}
+    }
+  }
+  print("{total} {left}")
+}
+"#,
+    );
+    let (out, peak) = run_measured(&exe);
+    assert_eq!(out.trim(), "20000 0");
+    assert!(peak < 64 << 20, "peak memory {} MB", peak >> 20);
 }

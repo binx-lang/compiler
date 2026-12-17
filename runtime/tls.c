@@ -114,10 +114,11 @@ typedef struct {
 
 static void **slot_ptr;
 static uint32_t *slot_gen;
+static uint8_t *slot_session; // 1: a Session (not a Config)
 static int64_t slot_count, slot_cap, slot_free = -1; // free slots chain through slot_ptr
 static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int64_t handle_new(void *p) {
+static int64_t handle_new(void *p, int session) {
     pthread_mutex_lock(&slot_lock);
     int64_t i;
     if (slot_free >= 0) {
@@ -129,12 +130,14 @@ static int64_t handle_new(void *p) {
             slot_cap = slot_cap ? slot_cap * 2 : 64;
             slot_ptr = realloc(slot_ptr, (size_t)slot_cap * sizeof *slot_ptr);
             slot_gen = realloc(slot_gen, (size_t)slot_cap * sizeof *slot_gen);
-            if (!slot_ptr || !slot_gen) bx_fatal("out of memory");
+            slot_session = realloc(slot_session, (size_t)slot_cap);
+            if (!slot_ptr || !slot_gen || !slot_session) bx_fatal("out of memory");
         }
         i = slot_count++;
         slot_gen[i] = 0;
     }
     slot_ptr[i] = p;
+    slot_session[i] = (uint8_t)session;
     int64_t h = ((int64_t)(slot_gen[i] & 0x7fffffff) << 32) | (i + 1);
     pthread_mutex_unlock(&slot_lock);
     return h;
@@ -222,7 +225,7 @@ int64_t bx_ssl_server(const BxStr *cert_path, const BxStr *key_path) {
         config_free(c);
         return 0;
     }
-    return handle_new(c);
+    return handle_new(c, 0);
 }
 
 void bx_ssl_server_free(int64_t cfg) {
@@ -286,12 +289,12 @@ int64_t bx_ssl_client(const BxStr *ca_file) {
     if (ca_file->len > 0) {
         char p[1024];
         Config *c = client_config(cstr(ca_file, p, sizeof p));
-        return c ? handle_new(c) : 0;
+        return c ? handle_new(c, 0) : 0;
     }
     pthread_mutex_lock(&system_lock);
     if (!system_client) {
         system_client = client_config(NULL);
-        if (system_client) system_handle = handle_new(system_client);
+        if (system_client) system_handle = handle_new(system_client, 0);
     }
     int64_t h = system_handle;
     pthread_mutex_unlock(&system_lock);
@@ -343,6 +346,9 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
     }
 }
 
+static pthread_once_t cleanup_once = PTHREAD_ONCE_INIT;
+static void cleanup_on(void);
+
 // A TLS session on a connected socket. `host`: for a client, the name the
 // server's certificate must be for (also sent as SNI). 0 on failure.
 int64_t bx_ssl_session(int64_t cfg, int64_t fd, const BxStr *host) {
@@ -369,7 +375,8 @@ int64_t bx_ssl_session(int64_t cfg, int64_t fd, const BxStr *host) {
     c->refs++;
     s->cfg = c;
     mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
-    return handle_new(s);
+    pthread_once(&cleanup_once, cleanup_on);
+    return handle_new(s, 1);
 }
 
 // Why a certificate wasn't accepted, in words.
@@ -481,6 +488,28 @@ void bx_ssl_close(int64_t sess) {
     config_free(s->cfg);
     free(s);
 }
+
+// Process `p` crashed or was stopped: close the TLS sessions on sockets it
+// used last (freeing them, and closing their sockets).
+static void close_owned(void *p) {
+    int64_t n = 0, cap = 0, *hs = NULL;
+    pthread_mutex_lock(&slot_lock);
+    for (int64_t i = 0; i < slot_count; i++) {
+        if (!slot_session[i] || (slot_gen[i] & 0x80000000)) continue;
+        Session *s = slot_ptr[i];
+        if (bx_fd_owner(s->fd) != p) continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 8;
+            hs = realloc(hs, (size_t)cap * sizeof *hs);
+            if (!hs) bx_fatal("out of memory");
+        }
+        hs[n++] = ((int64_t)(slot_gen[i] & 0x7fffffff) << 32) | (i + 1);
+    }
+    pthread_mutex_unlock(&slot_lock);
+    for (int64_t k = 0; k < n; k++) bx_ssl_close(hs[k]);
+    free(hs);
+}
+static void cleanup_on(void) { bx_tls_cleanup = close_owned; }
 
 // The same, for tls's read_bytes and write_bytes (binary data).
 void *bx_ssl_read_bytes(int64_t session, int64_t max) { return bx_ssl_read(session, max); }

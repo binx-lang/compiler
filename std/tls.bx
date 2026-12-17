@@ -42,6 +42,9 @@ extern fn bx_ssl_write_bytes(session: Int, data: Bytes, from: Int) -> Int
 extern fn bx_os_take_error() -> String
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
+extern fn bx_io_limit(ms: Int)
+extern fn bx_io_timed_out() -> Bool
+extern fn bx_io_unlimit()
 
 # A TCP socket accepting TLS connections.
 type Listener {
@@ -188,6 +191,24 @@ fn read(c: Conn) -> String? {
       return data
     }
     bx_park()
+  }
+  none
+}
+
+# As `read`, but waits at most `ms` milliseconds for data: none if nothing
+# came in time (the connection stays open; read again, or close it).
+fn read_within(c: Conn, ms: Int) -> String? {
+  bx_io_limit(ms)
+  while true {
+    let data = bx_ssl_read(c.session, 65536)
+    if not bx_io_wait_needed() {
+      bx_io_unlimit()
+      return data
+    }
+    bx_park()
+    if bx_io_timed_out() {
+      return none
+    }
   }
   none
 }

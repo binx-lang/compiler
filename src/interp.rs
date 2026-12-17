@@ -175,8 +175,12 @@ enum Op {
     PushPath(u32, Rc<[PStep]>),
     IncLocal(u32),
     ChanNew,
+    /// `channel_named(name)`: the item type's id.
+    ChanNamed(i64),
     Send,
     Recv,
+    /// `ch.receive_within(ms)`: the channel and the limit are on the stack.
+    RecvWithin,
     Close,
     /// A function, its number of arguments, and whether the Process is kept.
     Spawn(u32, u32, bool),
@@ -710,6 +714,10 @@ impl<'a> Comp<'a> {
                     Callee::ChanNew => {
                         self.emit(Op::ChanNew);
                     }
+                    Callee::ChanNamed(item) => {
+                        self.expr(&args[0].value);
+                        self.emit(Op::ChanNamed(crate::check::type_id(&item)));
+                    }
                     Callee::Indirect => {
                         self.args(args);
                         let s = self.slot(name);
@@ -798,6 +806,11 @@ impl<'a> Comp<'a> {
                     Callee::ChanRecv => {
                         self.expr(recv);
                         self.emit(Op::Recv);
+                    }
+                    Callee::ChanRecvWithin => {
+                        self.expr(recv);
+                        self.expr(&args[0].value);
+                        self.emit(Op::RecvWithin);
                     }
                     Callee::ChanClose => {
                         self.expr(recv);
@@ -1094,6 +1107,8 @@ struct Proc {
     main: bool,
     /// `let p = spawn f()`: its Process handle, closed when it ends.
     done: Option<usize>,
+    /// The deadline of the `receive_within` it's in.
+    deadline: Option<i64>,
 }
 
 struct Chan {
@@ -1104,6 +1119,8 @@ struct Chan {
     reason: Option<Rc<str>>,
     /// A Process handle: its function and first arguments (process.restart).
     restart: Option<(u32, Vec<V>)>,
+    /// A Process handle: its process was stopped (process.stop).
+    stopped: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1123,6 +1140,14 @@ pub struct Vm {
     chans: Vec<Chan>,
     /// (wake time, process), unordered.
     sleepers: Vec<(i64, usize)>,
+    /// `receive_within` waits: (deadline, process, channel), unordered.
+    timers: Vec<(i64, usize, usize)>,
+    /// `channel_named`: name -> (channel, item type id).
+    named: HashMap<String, (usize, i64)>,
+    /// `process.register`: name -> Process handle.
+    proc_names: HashMap<String, usize>,
+    /// process.stop on main, from another process: the program ends.
+    main_stopped: Option<Rc<str>>,
     pub out: String,
     pub err: String,
     done: Option<i32>,
@@ -1137,6 +1162,8 @@ enum Stop {
     /// It finished.
     Exit,
     Panic(String),
+    /// process.stop on itself: it ends quietly, with this reason.
+    Stopped(Rc<str>),
     /// `dd`: the whole program ends with this exit code.
     Halt(i32),
 }
@@ -1160,6 +1187,7 @@ impl Vm {
             frames: Vec::new(),
             main: true,
             done: None,
+            deadline: None,
         };
         let mut vm = Vm {
             p,
@@ -1167,6 +1195,10 @@ impl Vm {
             ready: VecDeque::from([0]),
             chans: Vec::new(),
             sleepers: Vec::new(),
+            timers: Vec::new(),
+            named: HashMap::new(),
+            proc_names: HashMap::new(),
+            main_stopped: None,
             out: String::new(),
             err: String::new(),
             done: None,
@@ -1194,6 +1226,7 @@ impl Vm {
             waiters: VecDeque::new(),
             reason: None,
             restart: None,
+            stopped: false,
         });
         self.chans.len() - 1
     }
@@ -1208,14 +1241,36 @@ impl Vm {
         }
     }
 
-    /// Process `pid` ended (`crash`: why it crashed): close its handle.
-    fn ended(&mut self, pid: usize, crash: Option<&str>) {
+    /// Process `pid` ended (`crash`: why it crashed or was stopped): close
+    /// its handle.
+    fn ended(&mut self, pid: usize, crash: Option<&str>, stopped: bool) {
         let done = self.procs[pid].as_ref().and_then(|p| p.done);
         self.procs[pid] = None;
+        self.timers.retain(|t| t.1 != pid);
+        if let Some(c) = done {
+            self.proc_names.retain(|_, h| *h != c);
+        }
         if let Some(c) = done {
             self.chans[c].reason = crash.map(Rc::from);
+            self.chans[c].stopped = stopped;
             self.close_chan(c);
         }
+    }
+
+    /// process.stop on another process: it ends at once (nothing else runs
+    /// meanwhile), out of every queue it waits in.
+    fn stop_other(&mut self, pid: usize, reason: Rc<str>) {
+        if self.procs[pid].as_ref().is_some_and(|p| p.main) {
+            self.main_stopped = Some(reason); // the program ends: see run
+            return;
+        }
+        for ch in &mut self.chans {
+            ch.waiters.retain(|&w| w != pid);
+        }
+        self.sleepers.retain(|s| s.1 != pid);
+        self.timers.retain(|t| t.1 != pid);
+        self.ready.retain(|&r| r != pid);
+        self.ended(pid, Some(&reason), true);
     }
 
     /// Starts `f(args)` in a new process; `handle`: gives its Process.
@@ -1236,6 +1291,7 @@ impl Vm {
             frames: Vec::new(),
             main: false,
             done,
+            deadline: None,
         });
         self.call(pid, f, args).ok();
         if self.procs[pid].is_some() {
@@ -1280,16 +1336,81 @@ impl Vm {
                 }
                 None => Err(format!("the http helper `{name}` isn't available in the browser")),
             },
+            Some(Native::Proc(name)) if name == "bx_proc_self" => {
+                let c = match self.procs[pid].as_ref().unwrap().done {
+                    Some(c) => c,
+                    None => {
+                        let c = self.new_chan();
+                        self.procs[pid].as_mut().unwrap().done = Some(c);
+                        c
+                    }
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(V::Chan(c));
+                Ok(Stop::Go)
+            }
+            Some(Native::Proc(name)) if name == "bx_proc_named" || name == "bx_proc_unregister" => {
+                let Some(V::Str(n)) = args.first() else {
+                    unreachable!("checked: a String")
+                };
+                let v = if name == "bx_proc_named" {
+                    self.proc_names.get(&**n).map_or(V::None, |&c| V::Chan(c))
+                } else {
+                    self.proc_names.remove(&**n);
+                    V::Unit
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(v);
+                Ok(Stop::Go)
+            }
+            Some(Native::Proc(name)) if name == "bx_proc_stop" => {
+                let Some(V::Chan(c)) = args.first() else {
+                    unreachable!("checked: a Process")
+                };
+                let reason: Rc<str> = match args.get(1) {
+                    Some(V::Str(r)) => r.clone(),
+                    _ => Rc::from("asked to stop"),
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
+                let target = self
+                    .procs
+                    .iter()
+                    .position(|p| p.as_ref().is_some_and(|p| p.done == Some(*c)));
+                match target {
+                    Some(t) if t == pid => Ok(Stop::Stopped(reason)),
+                    Some(t) => {
+                        self.stop_other(t, reason);
+                        Ok(Stop::Go)
+                    }
+                    None => Ok(Stop::Go),
+                }
+            }
             Some(Native::Proc(name)) => {
                 let Some(V::Chan(c)) = args.first() else {
                     unreachable!("checked: a Process")
                 };
                 let v = match name.as_str() {
                     "bx_proc_chan" => V::Chan(*c),
-                    "bx_proc_restart" => {
-                        let (f, a) = self.chans[*c].restart.clone().unwrap();
-                        V::Chan(self.spawn(f, a, true).unwrap())
+                    "bx_proc_stopped" => V::Bool(self.chans[*c].closed && self.chans[*c].stopped),
+                    "bx_proc_ended" => V::Bool(self.chans[*c].closed),
+                    "bx_proc_register" => {
+                        let Some(V::Str(n)) = args.get(1) else {
+                            unreachable!("checked: a String")
+                        };
+                        let ok = !self.chans[*c].closed
+                            && match self.proc_names.get(&**n) {
+                                Some(&other) => other == *c,
+                                None => {
+                                    self.proc_names.insert(n.to_string(), *c);
+                                    true
+                                }
+                            };
+                        V::Bool(ok)
                     }
+                    "bx_proc_restart" => match self.chans[*c].restart.clone() {
+                        Some((f, a)) => V::Chan(self.spawn(f, a, true).unwrap()),
+                        None => {
+                            return Err("this Process can't be restarted: it comes from process.current(), not from `spawn`".into())
+                        }
+                    },
                     "bx_proc_reason" => match &self.chans[*c].reason {
                         Some(r) if self.chans[*c].closed => V::Str(r.clone()),
                         _ => V::None,
@@ -1350,8 +1471,32 @@ impl Vm {
                     }
                 }
             }
+            // receive_within waits whose time is up: out of the channel's
+            // waiters, and run again (they find no message and give none).
+            if !self.timers.is_empty() {
+                let t = (self.now)();
+                let mut i = 0;
+                while i < self.timers.len() {
+                    if self.timers[i].0 <= t {
+                        let (_, pid, c) = self.timers.swap_remove(i);
+                        let ws = &mut self.chans[c].waiters;
+                        if let Some(k) = ws.iter().position(|&w| w == pid) {
+                            ws.remove(k);
+                            self.ready.push_back(pid);
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
             let Some(pid) = self.ready.pop_front() else {
-                if let Some(&(at, _)) = self.sleepers.iter().min_by_key(|s| s.0) {
+                let next = self
+                    .sleepers
+                    .iter()
+                    .map(|s| s.0)
+                    .chain(self.timers.iter().map(|t| t.0))
+                    .min();
+                if let Some(at) = next {
                     return Status::Idle((at - (self.now)()).max(1));
                 }
                 self.err.push_str("panic: deadlock: every process is waiting on a channel, and nothing can wake them\n");
@@ -1363,12 +1508,17 @@ impl Vm {
             }
             let (stop, n) = self.slice(pid);
             used += n as u64;
+            if let Some(reason) = self.main_stopped.take() {
+                self.err.push_str(&format!("stopped: {reason}\n"));
+                self.done = Some(101);
+                return Status::Done(101);
+            }
             match stop {
                 Stop::Go => self.ready.push_back(pid),
                 Stop::Park => {}
                 Stop::Exit => {
                     let main = self.procs[pid].as_ref().unwrap().main;
-                    self.ended(pid, None);
+                    self.ended(pid, None, false);
                     if main {
                         self.done = Some(0);
                         return Status::Done(0);
@@ -1378,10 +1528,18 @@ impl Vm {
                     self.done = Some(code);
                     return Status::Done(code);
                 }
+                Stop::Stopped(reason) => {
+                    if self.procs[pid].as_ref().is_some_and(|p| p.main) {
+                        self.err.push_str(&format!("stopped: {reason}\n"));
+                        self.done = Some(101);
+                        return Status::Done(101);
+                    }
+                    self.ended(pid, Some(&reason), true);
+                }
                 Stop::Panic(msg) => {
                     let main = self.procs[pid].as_ref().is_some_and(|p| p.main);
                     self.err.push_str(&format!("panic: {}\n", msg.trim_end()));
-                    self.ended(pid, Some(msg.lines().next().unwrap_or("")));
+                    self.ended(pid, Some(msg.lines().next().unwrap_or("")), false);
                     if main {
                         self.done = Some(101);
                         return Status::Done(101);
@@ -1879,6 +2037,26 @@ impl Vm {
                 let id = self.new_chan();
                 self.procs[pid].as_mut().unwrap().stack.push(V::Chan(id));
             }
+            Op::ChanNamed(ty) => {
+                let V::Str(name) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                let id = match self.named.get(&*name) {
+                    Some(&(id, t)) if t == ty => id,
+                    Some(_) => {
+                        return Err(format!(
+                            "the channel named \"{name}\" carries another type of message{}",
+                            self.in_fn(pid)
+                        ))
+                    }
+                    None => {
+                        let id = self.new_chan();
+                        self.named.insert(name.to_string(), (id, ty));
+                        id
+                    }
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(V::Chan(id));
+            }
             Op::Send => {
                 let v = st.pop().unwrap();
                 let V::Chan(c) = st.pop().unwrap() else {
@@ -1913,6 +2091,45 @@ impl Vm {
                     ch.waiters.push_back(pid);
                     p.frames.last_mut().unwrap().pc = pc;
                     return Ok(Stop::Park);
+                }
+            }
+            Op::RecvWithin => {
+                let V::Int(ms) = st[st.len() - 1] else {
+                    unreachable!()
+                };
+                let V::Chan(c) = st[st.len() - 2] else {
+                    unreachable!()
+                };
+                let now = (self.now)();
+                let at = *p.deadline.get_or_insert(now + ms.max(0));
+                let ch = &mut self.chans[c];
+                let got = if let Some(v) = ch.q.pop_front() {
+                    Some(v)
+                } else if ch.closed || now >= at {
+                    ch.waiters.retain(|&w| w != pid);
+                    Some(V::None)
+                } else {
+                    None
+                };
+                match got {
+                    Some(v) => {
+                        st.pop();
+                        st.pop();
+                        st.push(v);
+                        p.deadline = None;
+                        self.timers.retain(|t| t.1 != pid);
+                    }
+                    None => {
+                        // Wait, then run this instruction again.
+                        if !ch.waiters.contains(&pid) {
+                            ch.waiters.push_back(pid);
+                        }
+                        if !self.timers.iter().any(|t| t.1 == pid) {
+                            self.timers.push((at, pid, c));
+                        }
+                        p.frames.last_mut().unwrap().pc = pc;
+                        return Ok(Stop::Park);
+                    }
                 }
             }
             Op::Close => {

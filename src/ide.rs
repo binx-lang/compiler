@@ -133,6 +133,9 @@ fn block(l: &Loaded, b: &Block, at: usize, st: &mut Vec<Binding>) -> bool {
                     None => t.as_ref().map_or("?".into(), |t| type_name(&l.checked, t)),
                 };
                 let kw = if *mutable { "var" } else { "let" };
+                if name.starts_with("_$") {
+                    continue; // `let _ = x`: nothing to complete or hover
+                }
                 st.push(Binding {
                     name: name.clone(),
                     span: *name_span,
@@ -680,6 +683,7 @@ pub const KEYWORDS: &[&str] = &[
 const BUILTINS: &[(&str, &str)] = &[
     ("print", "print(value)"),
     ("channel", "channel() -> Channel[T]"),
+    ("channel_named", "channel_named(name: String) -> Channel[T]"),
     ("panic", "panic(message: String)"),
     ("error", "error(message: String) -> Error"),
     ("assert", "assert(condition: Bool)"),

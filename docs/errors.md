@@ -5281,3 +5281,131 @@ error: argument 1 of `process.wait` must be Process, but this is Int
   |                        ^
   = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
 ```
+
+### `_` is not declared
+
+```binx
+fn main() {
+  let _ = 1
+  print(_)
+}
+```
+
+```text
+error: `_` is not declared
+ --> app.bx:3:9
+  |
+3 |   print(_)
+  |         ^
+  = help: declare it before using it: `let _ = ...`
+```
+
+### the time limit (milliseconds) must be Int, but this is String
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel()
+  let _ = c.receive_within("5 seconds")
+}
+```
+
+```text
+error: the time limit (milliseconds) must be Int, but this is String
+ --> app.bx:3:28
+  |
+3 |   let _ = c.receive_within("5 seconds")
+  |                            ^^^^^^^^^^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### `receive_within` takes 1 argument(s)
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel()
+  let _ = c.receive_within()
+}
+```
+
+```text
+error: `receive_within` takes 1 argument(s)
+ --> app.bx:3:11
+  |
+3 |   let _ = c.receive_within()
+  |           ^^^^^^^^^^^^^^^^^^
+  = help: e.g. `let job = jobs.receive_within(5000)` (none after 5 seconds)
+```
+
+### cannot tell what this named channel carries
+
+```binx
+fn main() {
+  channel_named("orders").close()
+}
+```
+
+```text
+error: cannot tell what this named channel carries
+ --> app.bx:2:3
+  |
+2 |   channel_named("orders").close()
+  |   ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: write its type where you keep it: `let inbox: Channel[Email] = channel_named("mailer")`
+```
+
+### cannot tell what type `c` should have
+
+```binx
+fn main() {
+  let c = channel_named("orders")
+  c.close()
+}
+```
+
+```text
+error: cannot tell what type `c` should have
+ --> app.bx:2:11
+  |
+2 |   let c = channel_named("orders")
+  |           ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: write the type, e.g. `let c: List[Int] = []`
+```
+
+### the channel's name must be String, but this is Int
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel_named(42)
+  c.close()
+}
+```
+
+```text
+error: the channel's name must be String, but this is Int
+ --> app.bx:2:39
+  |
+2 |   let c: Channel[Int] = channel_named(42)
+  |                                       ^^
+  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+```
+
+### `channel_named` is a built-in function and cannot be redefined
+
+```binx
+fn channel_named(name: String) -> Int {
+  1
+}
+
+fn main() {
+  print(channel_named("x"))
+}
+```
+
+```text
+error: `channel_named` is a built-in function and cannot be redefined
+ --> app.bx:1:4
+  |
+1 | fn channel_named(name: String) -> Int {
+  |    ^^^^^^^^^^^^^
+  = help: pick another name, like `my_channel_named`
+```

@@ -3263,6 +3263,32 @@ impl<'a> Gen<'a> {
                     self.emit("mov x0, x1");
                     self.drop_base(owned);
                 }
+                Callee::ChanRecvWithin => {
+                    let Type::Chan(item) = self.ty(recv) else {
+                        unreachable!()
+                    };
+                    let boxed = needs_box(item);
+                    self.expr(&args[0].value, true);
+                    let ms = self.new_slot(false);
+                    self.store_slot(ms);
+                    let owned = self.base(recv);
+                    self.push_owned(owned);
+                    let top = self.label("recv");
+                    let got = self.label("got");
+                    self.place(&top);
+                    self.load_slot(ms);
+                    self.emit("mov x2, x0");
+                    self.emit("ldr x0, [sp]");
+                    self.emit(format!("mov x1, #{}", boxed as u8));
+                    self.call("bx_chan_recv_within");
+                    self.emit("cmp x0, #1");
+                    self.emit(format!("b.ne {got}"));
+                    self.emit("bl _bx_park");
+                    self.emit(format!("b {top}"));
+                    self.place(&got);
+                    self.emit("mov x0, x1");
+                    self.drop_base(owned);
+                }
                 Callee::ChanClose => self.call_fn("_bx_chan_close", true, &[recv], &[]),
                 Callee::ListJoin => {
                     let owned_list = self.base(recv);
@@ -3279,6 +3305,7 @@ impl<'a> Gen<'a> {
                 | Callee::Dump { .. }
                 | Callee::Panic
                 | Callee::ChanNew
+                | Callee::ChanNamed(_)
                 | Callee::ListFilled
                 | Callee::StrFromBytes
                 | Callee::BytesFromList
@@ -3592,6 +3619,11 @@ impl<'a> Gen<'a> {
                 self.call_fn(&sym, ext, &all, &[]);
             }
             Callee::ChanNew => self.call("bx_chan_new"),
+            Callee::ChanNamed(item) => {
+                let refs = is_ref(&item) as i64;
+                let ty = crate::check::type_id(&item);
+                self.call_fn("_bx_chan_named", true, &[&args[0].value], &[refs, ty]);
+            }
             Callee::Indirect => {
                 let ExprKind::Call { name, .. } = &e.kind else {
                     unreachable!()

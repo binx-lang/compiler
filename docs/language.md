@@ -53,7 +53,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 | `spawn` | Runs a function call as a new lightweight process. |
 | `extern` | Declares a function implemented in C. Allowed only in the standard library. |
 
-Not keywords, but special names: `some`, `ok` and `err` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel`, `Json` and `Error`.
+Not keywords, but special names: `some`, `ok` and `err` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel`, `Json` and `Error`.
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch` (see [Errors](#errors-t--and-error)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
@@ -168,7 +168,7 @@ var found: User? = none
 - Assigning to a `let` variable is a compile error. Assigning to a field (`user.age = 3`) or list item (`xs[0] = 3`) needs the root variable to be a `var`.
 - Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=`. They work on variables, fields and list items: `xs[0] *= 2`, `user.age += 1`.
 - `i++` and `i--` add or subtract 1. They're statements of their own, on their own line, never part of an expression: `let j = i++` is an error, which avoids the classic "was it incremented before or after?" confusion.
-- **Unused variables are errors**, as in Go: a `let` or `var` whose value is never used stops the build. A plain assignment (`y = 3`) doesn't count as using it. Remove the variable, or start its name with `_` (`let _reply = conn.read()`) when ignoring a value is intended. `binx check --fix` removes them for you after showing the change (see [cli.md](cli.md#binx-check)). Function parameters and `for` loop variables are exempt.
+- **Unused variables are errors**, as in Go: a `let` or `var` whose value is never used stops the build. A plain assignment (`y = 3`) doesn't count as using it. Remove the variable, or start its name with `_` (`let _reply = conn.read()`) when ignoring a value is intended, or write `let _ = conn.read()` (a block can have any number of those). `binx check --fix` removes them for you after showing the change (see [cli.md](cli.md#binx-check)). Function parameters and `for` loop variables are exempt.
 - A name can't be declared twice in the same block. An inner block (inside `if`, `for` and so on) may declare a new variable with the same name; it hides the outer one until that block ends.
 - Function parameters are immutable.
 
@@ -903,10 +903,11 @@ fn main() {
 ```
 
 - `spawn f(args)` starts `f` as a new lightweight process and continues at once. Only your own functions can be spawned.
-- Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished or crashed, and `process.supervise([...])` restarts processes that crash. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
+- Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
 - The arguments are copied into the new process, so processes never share data.
 - `ch.send(x)` never waits: channels have no fixed capacity.
-- `ch.receive()` waits for a message and gives `T?`, which is `none` once the channel is closed and empty.
+- `ch.receive()` waits for a message and gives `T?`, which is `none` once the channel is closed and empty. `ch.receive_within(ms)` waits at most `ms` milliseconds (see [time limits](concurrency.md#time-limits-dont-wait-forever)).
+- `let inbox: Channel[Email] = channel_named("mailer")` gives the program's channel with that name, the same one for every process that asks (see [names](concurrency.md#names-find-a-service-after-it-restarts)).
 - `for x in ch` receives until the channel is closed and empty.
 - `ch.close()` closes the channel. Sending on a closed channel stops the process.
 

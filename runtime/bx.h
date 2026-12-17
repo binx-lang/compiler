@@ -174,7 +174,8 @@ typedef struct {
     uint64_t d[8];  // d8..d15    @104
 } BxCtx;
 
-enum { ST_RUNNING = 0, ST_WAITING = 1, ST_NOTIFIED = 2 };
+// ST_CHAN_WAIT: parked on a channel (so process.stop may wake it early).
+enum { ST_RUNNING = 0, ST_WAITING = 1, ST_NOTIFIED = 2, ST_CHAN_WAIT = 3 };
 
 // A process. Kept small: a million of them should cost little memory.
 // It is only ever switched out by its own call to bx_park/bx_yield/finish,
@@ -186,6 +187,7 @@ typedef struct BxProc {
     uint8_t is_main;
     uint8_t ret_ref; // the function's result is a reference to release on exit
     uint8_t io_wait; // the last runtime call asked this process to wait
+    uint8_t chan_wait; // it's in a channel's waiters (bx_chan_recv): parks as ST_CHAN_WAIT
     char *stack_lo, *stack_hi;
     struct BxProc *next;
     // While the process runs a compute function (LLVM code, see
@@ -244,6 +246,12 @@ _Static_assert(offsetof(BxWorker, xregs) == 312, "switch_x86_64.s offsets");
 
 extern _Thread_local BxWorker *bx_tls_worker;
 BxProc *bx_current(void);
+// What a crashed or stopped process held, released by the module that made
+// it: set by fs.c and tls.c when first used, so programs that never use
+// them don't link them in.
+extern void (*bx_fs_cleanup)(void *p);
+extern void (*bx_tls_cleanup)(void *p);
+void *bx_fd_owner(int64_t fd);
 void bx_wake(BxProc *p);
 void bx_io_register(int fd, int dir); // dir 0 = read, 1 = write
 void bx_timer_register(int64_t ms);

@@ -148,6 +148,16 @@ pub struct EnumInfo {
     pub cases: Vec<usize>,
 }
 
+/// A number that stands for `t` in this program (named channels check
+/// that everyone using a name agrees on what it carries).
+pub fn type_id(t: &Type) -> i64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in format!("{t:?}").bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    h as i64
+}
+
 /// What a call or method call refers to, resolved by the checker for the code generator.
 #[derive(Clone, Debug)]
 pub enum Callee {
@@ -186,8 +196,13 @@ pub enum Callee {
     MapKeys,
     MapValues,
     ChanNew,
+    /// `channel_named("mailer")`: the channel's item type, known once the
+    /// call is used where a `Channel[T]` is wanted.
+    ChanNamed(Type),
     ChanSend,
     ChanRecv,
+    /// `ch.receive_within(ms)`.
+    ChanRecvWithin,
     ChanClose,
     /// Calling a function stored in a variable or parameter.
     Indirect,
@@ -794,6 +809,7 @@ fn method_example(name: &str) -> &'static str {
         "values" => "e.g. `for age in ages.values() {`",
         "send" => "e.g. `jobs.send(job)`",
         "receive" => "e.g. `let job = jobs.receive()`",
+        "receive_within" => "e.g. `let job = jobs.receive_within(5000)` (none after 5 seconds)",
         _ => "e.g. `jobs.close()`",
     }
 }
@@ -899,6 +915,9 @@ struct Checker {
     debug_calls: Vec<Span>,
     /// Whole-number literals too large for an Int (they must become Decimals).
     big_ints: Vec<(usize, Span)>,
+    /// `channel_named(...)` calls: each must get its item type from where
+    /// it's used.
+    named_chans: Vec<(usize, Span)>,
     sigs: HashMap<String, Sig>,
     structs: Vec<StructInfo>,
     struct_ids: HashMap<String, usize>,
@@ -962,6 +981,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         dec_lits: Vec::new(),
         debug_calls: Vec::new(),
         big_ints: Vec::new(),
+        named_chans: Vec::new(),
         callees: vec![None; nexprs],
         fnrefs: vec![None; nexprs],
         json: vec![None; nexprs],
@@ -1140,7 +1160,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         let key = qualify(&f.module, &f.name);
         if matches!(
             f.name.as_str(),
-            "print" | "channel" | "dump" | "dd" | "error"
+            "print" | "channel" | "channel_named" | "dump" | "dd" | "error"
         ) {
             return Err(Diag::new(
                 format!(
@@ -1236,6 +1256,13 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         return Err(Diag::new("number is too large for Int", span).help(
             "an Int goes up to 9223372036854775807; for bigger whole numbers use a Decimal (up to 38 digits): `let n: Decimal = 9223372036854775808`",
         ));
+    }
+    for &(id, span) in &c.named_chans {
+        if matches!(&c.callees[id], Some(Callee::ChanNamed(Type::Never))) {
+            return Err(Diag::new("cannot tell what this named channel carries", span).help(
+                "write its type where you keep it: `let inbox: Channel[Email] = channel_named(\"mailer\")`",
+            ));
+        }
     }
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
@@ -2022,6 +2049,16 @@ impl Checker {
             return self.json_decode(e, args, want, what);
         }
         let mut t = self.expr(e, true)?;
+        // `channel_named(...)` takes its item type from here.
+        if let (Some(Callee::ChanNamed(Type::Never)), Type::Chan(item)) =
+            (&self.callees[e.id], want)
+        {
+            if !contains_never(item) {
+                self.callees[e.id] = Some(Callee::ChanNamed((**item).clone()));
+                t = want.clone();
+                self.types[e.id] = t.clone();
+            }
+        }
         let float_wanted =
             matches!(want, Type::Float) || matches!(want, Type::Opt(x) if **x == Type::Float);
         if t == Type::Int && float_wanted {
@@ -2744,6 +2781,19 @@ impl Checker {
                     self.callees[e.id] = Some(Callee::ChanNew);
                     return Ok(Type::Chan(Box::new(Type::Never)));
                 }
+                if name == "channel_named" {
+                    if args.len() != 1 || args[0].name.is_some() {
+                        return Err(
+                            Diag::new("`channel_named` takes the channel's name", e.span).help(
+                                "e.g. `let inbox: Channel[Email] = channel_named(\"mailer\")`",
+                            ),
+                        );
+                    }
+                    self.coerce(&args[0].value, &Type::Str, "the channel's name")?;
+                    self.callees[e.id] = Some(Callee::ChanNamed(Type::Never));
+                    self.named_chans.push((e.id, e.span));
+                    return Ok(Type::Chan(Box::new(Type::Never)));
+                }
                 // A function stored in a variable or parameter.
                 if let Some(Local {
                     ty: Type::Func(params, ret),
@@ -2922,12 +2972,15 @@ impl Checker {
                         self.callees[e.id] = Some(Callee::Push);
                         Type::Unit
                     }
-                    ("send" | "receive" | "close", Type::Chan(item)) => {
+                    ("send" | "receive" | "receive_within" | "close", Type::Chan(item)) => {
                         no_named(args)?;
                         let item = (**item).clone();
                         let (want, callee, ret) = match name.as_str() {
                             "send" => (1, Callee::ChanSend, Type::Unit),
                             "receive" => (0, Callee::ChanRecv, Type::Opt(Box::new(item.clone()))),
+                            "receive_within" => {
+                                (1, Callee::ChanRecvWithin, Type::Opt(Box::new(item.clone())))
+                            }
                             _ => (0, Callee::ChanClose, Type::Unit),
                         };
                         if args.len() != want {
@@ -2937,7 +2990,13 @@ impl Checker {
                             )
                             .help(method_example(name)));
                         }
-                        if want == 1 {
+                        if name == "receive_within" {
+                            self.coerce(
+                                &args[0].value,
+                                &Type::Int,
+                                "the time limit (milliseconds)",
+                            )?;
+                        } else if want == 1 {
                             self.coerce(&args[0].value, &item, "the message")?;
                         }
                         self.callees[e.id] = Some(callee);

@@ -778,7 +778,12 @@ impl Parser {
         let kind = match self.peek().clone() {
             Tok::Let | Tok::Var => {
                 let mutable = self.advance().tok == Tok::Var;
-                let (name, name_span) = self.ident("for the variable")?;
+                let (mut name, name_span) = self.ident("for the variable")?;
+                // `let _ = x` only ignores a value: each one gets a hidden
+                // name of its own, so a block can have several.
+                if name == "_" {
+                    name = format!("_${}", name_span.start);
+                }
                 let ty = if self.eat(&Tok::Colon) {
                     Some(self.type_expr()?)
                 } else {

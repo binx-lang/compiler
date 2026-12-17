@@ -1,0 +1,10 @@
+busy loop: stopped (asked to stop)
+channel wait: stopped (no longer needed)
+sleeping: stopped (asked to stop)
+stopped without waiting for the nap: true
+itself: stopped (asked to stop)
+finished first: finished
+stop after end: finished
+linked partner: stopped (a linked process crashed: list index out of bounds: the index is 5, but the list has 1 item (index 0) (at stopping.bx:29))
+supervisor: crashed
+its other child: stopped (its supervisor gave up)

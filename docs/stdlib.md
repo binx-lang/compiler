@@ -249,6 +249,7 @@ fn main() {
 | `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
 | `tls.upgrade(tcp, host) -> tls.Conn!`, `tls.upgrade_with(tcp, host, ca_file)` | TLS on a connection opened with `net.connect`, for protocols that start in plain text and then switch (PostgreSQL, SMTP's STARTTLS). On an error, `tcp` is closed. |
 | `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp), encrypted. `close` tells the other side, as TLS asks. Closing twice, or using a closed connection, is harmless: reads give `none`, writes `false`. |
+| `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time. The connection stays open. |
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary data. |
 | `listener.close_listener()` | Stops listening. |
 
@@ -399,6 +400,7 @@ fn main() {
 | `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). |
 | `listener.accept() -> net.Conn?` | Waits for the next client |
 | `conn.read() -> String?` | Up to 64 KB of what the client sent. `none` once the client closed the connection, or on error. |
+| `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time (the connection stays open; read again, or close it). |
 | `conn.write(data) -> Bool` | Sends all of `data`. `false` if the connection is broken. |
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary protocols (database drivers, file formats): any byte values. |
 | `conn.close()` | Closes the connection |
@@ -463,13 +465,21 @@ match worker.wait() {
 
 | Function | What it does |
 |---|---|
-| `p.wait() -> Exit` | Waits until the process has ended: `Finished`, or `Crashed(message)` with the panic's message, file and line. Answers at once if it already ended. |
+| `p.wait() -> Exit` | Waits until the process has ended: `Finished`, `Crashed(message)` with the panic's message, file and line, or `Stopped(reason)`. Answers at once if it already ended. |
 | `p.watch(exits: Channel[Exit])` | Sends how the process ended to `exits`, once it ends (a monitor). |
 | `p.restart() -> Process` | Starts the same function again, with the arguments the process was first given. |
-| `process.supervise(children: List[Process]) -> Exit` | Restarts any child that crashes. `Finished` once all have finished normally; `Crashed` if they crash more than 5 times within 10 seconds. |
+| `p.stop()` / `p.stop_with(reason: String)` | Asks the process to stop: at its next loop turn if running, at once if waiting on a channel, when its wait ends if sleeping or waiting on a socket. `wait` then gives `Stopped(reason)`. Does nothing if it has ended. |
+| `p.wait_within(ms: Int) -> Exit?` | As `wait`, but gives up after `ms` milliseconds: `none` if the process is still running (it keeps running). |
+| `p.ended() -> Bool` | Has it ended (finished, crashed or stopped)? Doesn't wait. |
+| `process.register(p: Process, name: String) -> Bool` | Gives the process a name to be found by. `false` if another running process has it. The name goes when the process ends. |
+| `process.named(name: String) -> Process?` | The running process registered as `name`. |
+| `process.unregister(name: String)` | Takes the name away (the process keeps running). |
+| `process.current() -> Process` | The running process itself, to hand to others so they can watch or stop it. |
+| `process.link(p: Process)` | Links the current process and `p`: if either crashes or is stopped, the other is stopped too. |
+| `process.supervise(children: List[Process]) -> Exit` | Restarts any child that crashes. `Finished` once all have finished normally (or were stopped); `Crashed` if they crash more than 5 times within 10 seconds, after stopping the others. |
 | `process.supervise_with(children, max_restarts: Int, seconds: Int) -> Exit` | The same, with your own limit. |
 
-`enum Exit { Finished, Crashed(message: String) }`. More in the [concurrency guide](concurrency.md#supervisors-restart-what-crashes).
+`enum Exit { Finished, Crashed(message: String), Stopped(reason: String) }`. More in the [concurrency guide](concurrency.md#supervisors-restart-what-crashes).
 
 ## `time`
 

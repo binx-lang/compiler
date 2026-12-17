@@ -16,6 +16,13 @@ import time
 extern fn bx_proc_chan(p: Process) -> Channel[String]
 extern fn bx_proc_reason(p: Process) -> String?
 extern fn bx_proc_restart(p: Process) -> Process
+extern fn bx_proc_stop(p: Process, reason: String?)
+extern fn bx_proc_self() -> Process
+extern fn bx_proc_stopped(p: Process) -> Bool
+extern fn bx_proc_ended(p: Process) -> Bool
+extern fn bx_proc_register(p: Process, name: String) -> Bool
+extern fn bx_proc_named(name: String) -> Process?
+extern fn bx_proc_unregister(name: String)
 
 # How a process ended.
 enum Exit {
@@ -23,6 +30,8 @@ enum Exit {
   Finished
   # It stopped on a panic: the message, with the file and line.
   Crashed(message: String)
+  # It was stopped on purpose (`stop`, a link, or its supervisor), and why.
+  Stopped(reason: String)
 }
 
 # Waits until the process has ended, then says how. Waiting for one that has
@@ -33,9 +42,41 @@ fn wait(p: Process) -> Exit {
   for _ in done {
   }
   match bx_proc_reason(p) {
-    some(message) -> Crashed(message)
+    some(message) -> if bx_proc_stopped(p) { Stopped(message) } else { Crashed(message) }
     none -> Finished
   }
+}
+
+# As `wait`, but gives up after `ms` milliseconds: none if the process is
+# still running then (it keeps running; `stop` it if it should end).
+fn wait_within(p: Process, ms: Int) -> Exit? {
+  let _ = bx_proc_chan(p).receive_within(ms)
+  if not bx_proc_ended(p) {
+    return none
+  }
+  p.wait()
+}
+
+# Gives the process a name others can find it by (`process.named`). false if
+# another running process has it. The name goes when the process ends, so a
+# restarted process registers again (usually first thing it does).
+fn register(p: Process, name: String) -> Bool {
+  bx_proc_register(p, name)
+}
+
+# The running process registered as `name`, if any.
+fn named(name: String) -> Process? {
+  bx_proc_named(name)
+}
+
+# Takes the name away (the process keeps running).
+fn unregister(name: String) {
+  bx_proc_unregister(name)
+}
+
+# Has the process ended (finished, crashed or been stopped)? Doesn't wait.
+fn ended(p: Process) -> Bool {
+  bx_proc_ended(p)
 }
 
 # Sends how the process ended to `exits`, once it has ended: a monitor, as in
@@ -48,6 +89,45 @@ fn report(p: Process, exits: Channel[Exit]) {
   exits.send(wait(p))
 }
 
+# Asks the process to stop. A running process stops at its next function
+# call or loop turn, one waiting on a channel at once, and one sleeping or
+# waiting on a socket when that wait ends. It's released like a crashed one
+# (nothing leaks), quietly: `wait` gives `Stopped("stopped")`. Stopping a
+# process that has already ended does nothing.
+fn stop(p: Process) {
+  bx_proc_stop(p, none)
+}
+
+# `stop`, with the reason `wait` will give: `Stopped(reason)`.
+fn stop_with(p: Process, reason: String) {
+  bx_proc_stop(p, reason)
+}
+
+# The process running this code, as a Process: to hand to others so they can
+# watch or stop it. (It can't be restarted: it didn't come from `spawn`.)
+fn current() -> Process {
+  bx_proc_self()
+}
+
+# Links the current process and `p`, as Erlang's links: if either crashes or
+# is stopped, the other is stopped too, with the reason. A process that
+# finishes normally doesn't stop the other. Use it for processes that only
+# make sense together (a connection and the process that writes to it).
+fn link(p: Process) {
+  let me = current()
+  spawn follow(p, me)
+  spawn follow(me, p)
+}
+
+# Stops `other` when `p` crashes or is stopped.
+fn follow(p: Process, other: Process) {
+  match wait(p) {
+    Finished -> {}
+    Crashed(message) -> stop_with(other, "a linked process crashed: {message}")
+    Stopped(reason) -> stop_with(other, "a linked process was stopped: {reason}")
+  }
+}
+
 # Starts the process again: the same function, with the arguments it was
 # first given (a Process keeps its own copy of them), as a new process.
 fn restart(p: Process) -> Process {
@@ -57,8 +137,9 @@ fn restart(p: Process) -> Process {
 # Keeps processes running, as an Erlang supervisor does: when one crashes it
 # is started again, with the arguments it first had. Returns `Finished` once
 # every process has finished normally. If they crash too often (5 restarts
-# within 10 seconds), it stops restarting and returns `Crashed` with the last
-# crash: something is wrong that restarting won't fix. Run it in a process
+# within 10 seconds), it stops restarting, stops the other processes, and
+# returns `Crashed` with the last crash: something is wrong that restarting
+# won't fix. A process stopped on purpose (`stop`) isn't restarted. Run it in a process
 # of its own to supervise in the background, or under another supervisor
 # (with `panic` on `Crashed`) to build a tree.
 fn supervise(children: List[Process]) -> Exit {
@@ -83,10 +164,14 @@ fn supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> E
     }
     match e.exit {
       Finished -> running -= 1
+      Stopped(_) -> running -= 1
       Crashed(message) -> {
         let now = time.now_ms()
         restarts = since(restarts, now - seconds * 1000)
         if restarts.len() >= max_restarts {
+          for k in kids {
+            stop_with(k, "its supervisor gave up")
+          }
           return Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}")
         }
         restarts.push(now)
