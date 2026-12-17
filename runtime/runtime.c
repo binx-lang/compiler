@@ -718,6 +718,12 @@ void *bx_net_read(int64_t fd, int64_t max) {
     }
 }
 
+// The same, for net's read_bytes and write_bytes: binary data (Bytes and
+// String are the same object; only the BinX types differ).
+void *bx_net_read_bytes(int64_t fd, int64_t max) { return bx_net_read(fd, max); }
+int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from);
+int64_t bx_net_write_bytes(int64_t fd, const BxStr *data, int64_t from) { return bx_net_write(fd, data, from); }
+
 // Writes `data` from byte `from` on. Returns how far it got (the caller parks
 // and retries when bx_io_wait_needed()), or -1 if the connection is broken.
 int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {

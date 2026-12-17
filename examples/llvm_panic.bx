@@ -7,7 +7,6 @@ fn grow(n: Int) -> Int {
   while true {
     x = x * 3
   }
-  x
 }
 
 fn main() {

@@ -14,9 +14,8 @@ fn overflow(out: Channel[String]) {
   let b = Box(name: "overflow holder", items: ["a", "b", "c"])
   var x = 9223372036854775000
   while true {
-    x = x + 1
+    x = x + b.items.len()
   }
-  out.send(b.name)
 }
 
 fn bad_index(out: Channel[String]) {

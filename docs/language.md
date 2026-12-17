@@ -681,6 +681,20 @@ for msg in ch { ... }          # each message until the channel is closed and em
 
 `break` leaves the innermost loop, and `continue` goes to its next turn. A condition must be a `Bool`: there's no "truthy" `0` or `""`.
 
+**A `while true` loop without a `break` never finishes**: only `return` (or a panic) leaves it. So a function can end with one, with nothing after it, and a line after it is reported as code that never runs:
+
+```
+fn first_free(seats: List[Bool]) -> Int {
+  var i = 0
+  while true {
+    if not seats[i] {
+      return i
+    }
+    i += 1
+  }
+}
+```
+
 ### The short `if`
 
 `condition ? value_if_true : value_if_false` picks one of two values, as in PHP, C and JavaScript. It is exactly `if condition { value_if_true } else { value_if_false }`, so the same rules apply: the condition is a `Bool`, both values have the same type, and only the chosen one is computed.

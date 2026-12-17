@@ -42,7 +42,6 @@ fn isqrt(n: Int, guess: Int) -> Int {
     }
     x = next
   }
-  x
 }
 
 fn orbit(index: Int, distance: Int, out: Channel[Orbit]) {

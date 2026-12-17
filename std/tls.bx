@@ -37,6 +37,8 @@ extern fn bx_ssl_handshake(session: Int) -> Int
 extern fn bx_ssl_read(session: Int, max: Int) -> String?
 extern fn bx_ssl_write(session: Int, data: String, from: Int) -> Int
 extern fn bx_ssl_close(session: Int)
+extern fn bx_ssl_read_bytes(session: Int, max: Int) -> Bytes?
+extern fn bx_ssl_write_bytes(session: Int, data: Bytes, from: Int) -> Int
 extern fn bx_os_take_error() -> String
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
@@ -115,35 +117,66 @@ fn connect_with(host: String, port: Int, ca_file: String) -> Conn! {
   start(host, port, config, config)
 }
 
+# Turns an open TCP connection into a TLS client connection to `host`,
+# checking its certificate against the system's certificate authorities:
+# for protocols that start in plain text and then switch to TLS (PostgreSQL,
+# SMTP's STARTTLS). On an error, `tcp` is closed.
+fn upgrade(tcp: net.Conn, host: String) -> Conn! {
+  let config = bx_ssl_client("")
+  if config == 0 {
+    tcp.close()
+    return error(bx_os_take_error())
+  }
+  handshake(tcp, host, config, 0)
+}
+
+# `upgrade`, trusting the certificate authorities in `ca_file` (PEM).
+fn upgrade_with(tcp: net.Conn, host: String, ca_file: String) -> Conn! {
+  if ca_file.len() == 0 {
+    tcp.close()
+    return error("upgrade_with needs a file of certificate authorities (use `upgrade` for the system's)")
+  }
+  let config = bx_ssl_client(ca_file)
+  if config == 0 {
+    tcp.close()
+    return error(bx_os_take_error())
+  }
+  handshake(tcp, host, config, config)
+}
+
 fn start(host: String, port: Int, config: Int, own: Int) -> Conn! {
   match net.connect(host, port) {
     err(e) -> {
       bx_ssl_client_free(own)
       error(e.message)
     }
-    ok(tcp) -> {
-      let s = bx_ssl_session(config, tcp.fd, host)
-      if s == 0 {
-        tcp.close()
-        bx_ssl_client_free(own)
-        return error(bx_os_take_error())
-      }
-      while true {
-        let r = bx_ssl_handshake(s)
-        if r == 0 {
-          return Conn(s, own)
-        }
-        if r == -1 {
-          let why = bx_os_take_error()
-          bx_ssl_close(s)
-          bx_ssl_client_free(own)
-          return error(why)
-        }
-        bx_park()
-      }
-      error("unreachable")
-    }
+    ok(tcp) -> handshake(tcp, host, config, own)
   }
+}
+
+# The client handshake on `tcp`. `own` is the configuration to free with the
+# connection (0 for the shared system one).
+fn handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn! {
+  let s = bx_ssl_session(config, tcp.fd, host)
+  if s == 0 {
+    tcp.close()
+    bx_ssl_client_free(own)
+    return error(bx_os_take_error())
+  }
+  while true {
+    let r = bx_ssl_handshake(s)
+    if r == 0 {
+      return Conn(s, own)
+    }
+    if r == -1 {
+      let why = bx_os_take_error()
+      bx_ssl_close(s)
+      bx_ssl_client_free(own)
+      return error(why)
+    }
+    bx_park()
+  }
+  error("unreachable")
 }
 
 # Reads what the other side has sent (decrypted), up to 64 KB. none when it
@@ -164,6 +197,33 @@ fn write(c: Conn, data: String) -> Bool {
   var done = 0
   while done < data.len() {
     done = bx_ssl_write(c.session, data, done)
+    if done < 0 {
+      return false
+    }
+    if bx_io_wait_needed() {
+      bx_park()
+    }
+  }
+  true
+}
+
+# `read` for binary protocols: what arrived (decrypted), up to 64 KB.
+fn read_bytes(c: Conn) -> Bytes? {
+  while true {
+    let data = bx_ssl_read_bytes(c.session, 65536)
+    if not bx_io_wait_needed() {
+      return data
+    }
+    bx_park()
+  }
+  none
+}
+
+# `write` for binary protocols: sends all of `data`, encrypted.
+fn write_bytes(c: Conn, data: Bytes) -> Bool {
+  var done = 0
+  while done < data.len() {
+    done = bx_ssl_write_bytes(c.session, data, done)
     if done < 0 {
       return false
     }

@@ -1,0 +1,46 @@
+# A `while true` loop without a `break` never finishes: only `return`
+# leaves it, so a function can end with one.
+
+fn first_free(seats: List[Bool]) -> Int {
+  var i = 0
+  while true {
+    if not seats[i] {
+      return i
+    }
+    i += 1
+  }
+}
+
+# A `break` in a nested loop belongs to that loop.
+fn first_pair_summing_to(xs: List[Int], want: Int) -> String {
+  var i = 0
+  while true {
+    for j in 0..xs.len() {
+      if j != i and xs[i] + xs[j] == want {
+        return "{xs[i]} + {xs[j]}"
+      }
+      if j > 100 {
+        break
+      }
+    }
+    i += 1
+  }
+}
+
+# With a `break`, the loop can finish: code after it runs.
+fn count_to(n: Int) -> Int {
+  var i = 0
+  while true {
+    i += 1
+    if i == n {
+      break
+    }
+  }
+  i * 10
+}
+
+fn main() {
+  print(first_free([true, true, false, true]))
+  print(first_pair_summing_to([3, 8, 1, 6], 9))
+  print(count_to(4))
+}

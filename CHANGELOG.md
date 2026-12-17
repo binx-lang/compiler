@@ -69,6 +69,12 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Website and tooling
 
+- **PostgreSQL:** the [`postgres` package](https://github.com/binx-lang/postgres) connects with SCRAM-SHA-256, MD5 or password logins, always over verified TLS when the server offers it, sends values apart from the SQL (no SQL injection), and gives errors with PostgreSQL's detail, hint and SQLSTATE code. Written in BinX, tested against a real PostgreSQL 17 at 100% coverage.
+- **`crypto` and `base64`:** SHA-256, HMAC-SHA-256, PBKDF2, secure random bytes, constant-time comparison and MD5 (for old protocols), all from mbedTLS and checked against their published test vectors; base64 encoding and decoding.
+- **Binary network data:** `read_bytes` and `write_bytes` on `net` and `tls` connections, and `tls.upgrade` to switch a connection to TLS (as PostgreSQL and STARTTLS do).
+- **`while true` without `break`** now counts as never finishing, as Rust's `loop` does: a function can end with one, and a line after it is reported as code that never runs.
+- **Fixed:** the first read after `accept()` in the same process could wait forever; a read after the other side sent its last data and closed could wait forever instead of ending (on macOS and Linux); a closed `tls` connection could be freed twice or used after being freed (it is now harmless); a server's TLS configuration is freed only after its last connection ends.
+
 - **HTTPS and TLS:** [`http.serve_tls`](docs/stdlib.md#http-an-http11-server) serves HTTPS, and the new [`tls`](docs/stdlib.md#tls-encrypted-connections) module makes encrypted client and server connections (TLS 1.2 and 1.3), always checking certificates, with clear reasons when one is refused. It's mbedTLS 3.6 LTS, built in: programs stay single files, and those that don't use TLS don't include it. [`net.connect`](docs/stdlib.md#net-tcp) makes TCP client connections, and on Linux BinX looks up host names itself, so static programs resolve names on Alpine and in `scratch` containers too.
 - **Smaller programs:** only the functions `main` can reach are compiled, so unused parts of the standard library and packages no longer end up in the program (the JSON web server went from 128 KB to 111 KB).
 

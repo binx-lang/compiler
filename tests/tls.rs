@@ -55,6 +55,7 @@ fn build(dir: &Path, name: &str, src: &str) -> PathBuf {
 }
 
 const PROGRAM: &str = r#"import http
+import net
 import tls
 import time
 
@@ -119,6 +120,58 @@ fn ask(host: String, port: Int, ca: String, msg: String) -> String {
   }
 }
 
+# Closing twice, and using a closed connection, are harmless; binary data
+# goes through unchanged.
+fn after_close(port: Int, ca: String) -> String {
+  match tls.connect_with("localhost", port, ca) {
+    ok(c) -> {
+      let raw = Bytes.from_list([0, 255, 10, 13, 128]) ?? "".to_bytes()
+      c.write_bytes(raw)
+      let back = c.read_bytes() ?? "".to_bytes()
+      c.close()
+      c.close()
+      let again = c.read() ?? "none"
+      let again_bytes = (c.read_bytes() ?? "x".to_bytes()).hex()
+      "{back.hex()}, then {again} {again_bytes} {c.write("x")} {c.write_bytes(raw)}"
+    }
+    err(e) -> "error: {e.message}"
+  }
+}
+
+# tls.upgrade: TLS on a connection opened with net.connect.
+fn upgraded(port: Int, ca: String) -> String {
+  match net.connect("localhost", port) {
+    err(e) -> "error: {e.message}"
+    ok(tcp) -> {
+      match tls.upgrade_with(tcp, "localhost", ca) {
+        err(e) -> "error: {e.message}"
+        ok(c) -> {
+          c.write("upgraded")
+          let answer = c.read() ?? "(nothing)"
+          c.close()
+          answer
+        }
+      }
+    }
+  }
+}
+
+fn upgrade_error(port: Int, ca: String) -> String {
+  match net.connect("localhost", port) {
+    err(e) -> "error: {e.message}"
+    ok(tcp) -> {
+      let r = if ca == "system" { tls.upgrade(tcp, "localhost") } else { tls.upgrade_with(tcp, "localhost", ca) }
+      match r {
+        err(e) -> "error: {e.message}"
+        ok(c) -> {
+          c.close()
+          "no error"
+        }
+      }
+    }
+  }
+}
+
 fn start(port: Int, cert: String, key: String) -> Bool {
   match tls.listen(port, cert, key) {
     ok(l) -> {
@@ -173,6 +226,11 @@ fn main() {
   print("refused: " + ask("localhost", ports[7], ca, "hi"))
   print("no ca: " + ask("localhost", ports[0], "{d}/missing.pem", "hi"))
   print("empty ca: " + ask("localhost", ports[0], "", "hi"))
+  print("closed: " + after_close(ports[0], ca))
+  print("upgrade: " + upgraded(ports[0], ca))
+  print("upgrade system: " + upgrade_error(ports[0], "system"))
+  print("upgrade empty: " + upgrade_error(ports[0], ""))
+  print("upgrade missing: " + upgrade_error(ports[0], "FIXTURES/missing.pem"))
 
   # Servers that can't start, and why.
   start(ports[4], "{d}/missing.pem", "{d}/server.key")
@@ -254,6 +312,11 @@ system: the certificate of "localhost" was refused: it isn't signed by a trusted
 refused: error: could not connect to localhost:{refused_port}: connection refused (nothing is listening on that port)
 no ca: error: could not read the certificate authorities "<d>/missing.pem": no such file
 empty ca: error: connect_with needs a file of certificate authorities (use `connect` for the system's)
+closed: 6563686f3a2000ff0a0d80, then none 78 false false
+upgrade: echo: upgraded
+upgrade system: error: the certificate of "localhost" was refused: it isn't signed by a trusted certificate authority
+upgrade empty: error: upgrade_with needs a file of certificate authorities (use `upgrade` for the system's)
+upgrade missing: error: could not read the certificate authorities "<d>/missing.pem": no such file
 listen error: could not read the certificate "<d>/missing.pem": no such file
 listen error: could not read the private key "<d>/missing.key": no such file
 listen error: the private key "<d>/server-rsa.key" doesn't belong to the certificate "<d>/server.pem"

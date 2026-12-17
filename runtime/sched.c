@@ -133,13 +133,16 @@ static int q_wait(int q, QEvent *evs, int cap, const struct timespec *timeout) {
 }
 
 // Returns how many processes it woke.
+static void socket_closed(int64_t fd);
 static int q_handle(int q, QEvent *evs, int n) {
     (void)q;
     int woke = 0;
     for (int i = 0; i < n; i++) {
         if (evs[i].filter == EVFILT_USER) continue;
         if (evs[i].udata == NULL) { // a registered socket
-            woke += socket_ready((int64_t)evs[i].ident, evs[i].filter == EVFILT_WRITE);
+            int write = evs[i].filter == EVFILT_WRITE;
+            if (!write && (evs[i].flags & (EV_EOF | EV_ERROR))) socket_closed((int64_t)evs[i].ident);
+            woke += socket_ready((int64_t)evs[i].ident, write);
             continue;
         }
         add_io(-1); // one-shot wait or timer
@@ -196,7 +199,7 @@ static void q_watch(int q, int fd, int dir, int bits) {
     int op = bits == (1 << dir) ? EPOLL_CTL_ADD : EPOLL_CTL_MOD;
     for (int tries = 0; tries < 4; tries++) {
         struct epoll_event ev = {
-            .events = EPOLLET | (bits & 1 ? EPOLLIN : 0) | (bits & 2 ? EPOLLOUT : 0),
+            .events = EPOLLET | (bits & 1 ? EPOLLIN | EPOLLRDHUP : 0) | (bits & 2 ? EPOLLOUT : 0),
             .data.u64 = (uint64_t)fd,
         };
         if (epoll_ctl(q, op, fd, &ev) == 0) return;
@@ -240,6 +243,7 @@ static int q_wait(int q, QEvent *evs, int cap, const struct timespec *timeout) {
     return epoll_wait(q, evs, cap, ms_of(timeout));
 }
 
+static void socket_closed(int64_t fd);
 static int q_handle(int q, QEvent *evs, int n) {
     int woke = 0;
     for (int i = 0; i < n; i++) {
@@ -247,6 +251,7 @@ static int q_handle(int q, QEvent *evs, int n) {
         uint32_t e = evs[i].events;
         if (d == WAKE_TAG) continue;
         if (d < (uint64_t)nfds) { // a registered socket; an error or hang-up wakes both sides
+            if (e & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) socket_closed((int64_t)d);
             if (e & (EPOLLIN | EPOLLERR | EPOLLHUP | EPOLLRDHUP)) woke += socket_ready((int64_t)d, 0);
             if (e & (EPOLLOUT | EPOLLERR | EPOLLHUP)) woke += socket_ready((int64_t)d, 1);
             continue;
@@ -422,6 +427,11 @@ typedef struct {
     int drained; // the last read emptied it (only its owner reads this)
     BxProc *owner; // the process that last read or wrote it (closed if that one crashes)
     _Atomic int stopped; // a listener told to stop accepting (bx_fd_stop)
+    // The other side closed (or the connection failed). Its event may come
+    // with the last data, and be used up by the read that takes that data:
+    // so a read never waits for another event after this, it reads (and
+    // gets the end).
+    _Atomic int closed;
 } FdSlot;
 
 static FdSlot *fds;
@@ -444,6 +454,7 @@ int64_t bx_fd_register(int64_t fd) {
     atomic_store(&s->ready[1], 0);
     atomic_store(&s->reg, 0);
     atomic_store(&s->stopped, 0);
+    atomic_store(&s->closed, 0);
     s->drained = 0;
     s->owner = bx_tls_worker ? bx_tls_worker->current : NULL;
     int64_t hi = atomic_load(&fd_hi);
@@ -460,6 +471,7 @@ void bx_fd_forget(int64_t fd) {
         atomic_store(&fds[fd].ready[d], 0);
     }
     atomic_store(&fds[fd].reg, 0);
+    atomic_store(&fds[fd].closed, 0);
     fds[fd].drained = 0;
     fds[fd].owner = NULL;
 }
@@ -474,7 +486,7 @@ int64_t bx_fd_before_read(int64_t fd) {
     s->owner = bx_tls_worker->current;
     if (s->drained) {
         s->drained = 0;
-        if (bx_fd_wait(fd, 0)) return 1;
+        if (!atomic_load(&s->closed) && bx_fd_wait(fd, 0)) return 1;
     }
     // Events from now on mean data that this read may not see.
     atomic_store(&s->ready[0], 0);
@@ -509,6 +521,10 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     }
     p->io_wait = 1;
     return 1;
+}
+
+static void socket_closed(int64_t fd) {
+    if (fd >= 0 && fd < nfds) atomic_store(&fds[fd].closed, 1);
 }
 
 static int socket_ready(int64_t fd, int dir) {
@@ -644,6 +660,12 @@ void bx_wake(BxProc *p) {
 }
 
 static void commit_park(BxProc *p) {
+    // The process has parked: any wait it registered was for this park. A
+    // flag left set (a runtime call returned "wait", and its caller parked
+    // without asking bx_io_wait_needed()) would make its next read or
+    // write park again with nothing to wake it. p isn't running here, and
+    // nothing can resume it before the state below changes.
+    p->io_wait = 0;
     int s = ST_RUNNING;
     if (atomic_compare_exchange_strong(&p->state, &s, ST_WAITING)) {
         add_active(-1);

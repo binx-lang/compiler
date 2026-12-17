@@ -1,0 +1,206 @@
+//! std/net.bx: clients and servers in one program, timing cases included.
+//! A hang here is a scheduler bug, so the program runs with a time limit.
+
+use std::fs;
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn free_ports(n: usize) -> Vec<u16> {
+    let ls: Vec<TcpListener> = (0..n)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    ls.iter().map(|l| l.local_addr().unwrap().port()).collect()
+}
+
+const PROGRAM: &str = r#"import net
+import time
+
+# Reads the first message, answers, and (when `close_now`) closes at once:
+# the answer and the end of the connection then reach the client together.
+fn server(l: net.Listener, answer: String, close_now: Bool) {
+  match l.accept() {
+    none -> print("accept failed")
+    some(c) -> {
+      let got = c.read() ?? "(nothing)"
+      c.write("{answer} to {got}")
+      if close_now {
+        c.close()
+      } else {
+        time.sleep(300)
+        c.close()
+      }
+    }
+  }
+}
+
+fn client(port: Int, delay: Int) -> String {
+  match net.connect("127.0.0.1", port) {
+    err(e) -> e.message
+    ok(c) -> {
+      if delay > 0 {
+        time.sleep(delay)
+      }
+      c.write("ping")
+      let first = c.read() ?? "(none)"
+      let second = c.read() ?? "(none)"
+      c.close()
+      "{first}, then {second}"
+    }
+  }
+}
+
+fn case(port: Int, answer: String, close_now: Bool, delay: Int) -> String {
+  match net.listen(port) {
+    none -> "port taken"
+    some(l) -> {
+      spawn server(l, answer, close_now)
+      let r = client(port, delay)
+      l.close_listener()
+      r
+    }
+  }
+}
+
+# Binary data both ways, every byte value.
+fn binary(port: Int) -> String {
+  match net.listen(port) {
+    none -> "port taken"
+    some(l) -> {
+      spawn bytes_echo(l)
+      match net.connect("127.0.0.1", port) {
+        err(e) -> e.message
+        ok(c) -> {
+          var all: List[Int] = []
+          for i in 0..256 {
+            all.push(i)
+          }
+          let sent = Bytes.from_list(all) ?? "".to_bytes()
+          c.write_bytes(sent)
+          var back = "".to_bytes()
+          while back.len() < 256 {
+            match c.read_bytes() {
+              some(b) -> back = back + b
+              none -> break
+            }
+          }
+          c.close()
+          l.close_listener()
+          "{back.len()} bytes, same: {back == sent}"
+        }
+      }
+    }
+  }
+}
+
+fn bytes_echo(l: net.Listener) {
+  match l.accept() {
+    none -> {}
+    some(c) -> {
+      var got = "".to_bytes()
+      while got.len() < 256 {
+        match c.read_bytes() {
+          some(b) -> got = got + b
+          none -> break
+        }
+      }
+      c.write_bytes(got)
+      c.read_bytes()
+      c.close()
+    }
+  }
+}
+
+# A server that closes without a word.
+fn silent(port: Int) -> String {
+  match net.listen(port) {
+    none -> "port taken"
+    some(l) -> {
+      spawn hang_up(l)
+      match net.connect("127.0.0.1", port) {
+        err(e) -> e.message
+        ok(c) -> {
+          let r = c.read() ?? "(none)"
+          let rb = c.read_bytes() ?? "x".to_bytes()
+          c.close()
+          l.close_listener()
+          "{r} {rb.hex()}"
+        }
+      }
+    }
+  }
+}
+
+fn hang_up(l: net.Listener) {
+  match l.accept() {
+    none -> {}
+    some(c) -> c.close()
+  }
+}
+
+fn main() {
+  let ports = [PORTS]
+  # The client writes before the server's accept() returns: the first read
+  # after accept must still see it.
+  print("early data: " + case(ports[0], "pong", false, 0))
+  print("late data: " + case(ports[1], "pong", false, 100))
+  # Data and the end of the connection arrive together: the second read
+  # must end, not wait for an event that already came.
+  print("data then close: " + case(ports[2], "bye", true, 0))
+  print("binary: " + binary(ports[3]))
+  print("silent: " + silent(ports[4]))
+}
+"#;
+
+#[test]
+fn clients_and_servers_in_one_program() {
+    let dir = std::env::temp_dir().join(format!("binx-net-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let ports = free_ports(5);
+    let list: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
+    let src = PROGRAM.replace("PORTS", &list.join(", "));
+    let file = dir.join("net_test.bx");
+    fs::write(&file, src).unwrap();
+    let exe = dir.join("net_test");
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build"])
+        .arg(&file)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut child = Command::new(&exe)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "the program hung; it printed:\n{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "early data: pong to ping, then (none)
+late data: pong to ping, then (none)
+data then close: bye to ping, then (none)
+binary: 256 bytes, same: true
+silent: (none) 78
+"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

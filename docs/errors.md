@@ -5045,6 +5045,66 @@ error: this code never runs
 1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
 ```
 
+### this code never runs
+
+```binx
+fn first_even(xs: List[Int]) -> Int {
+  var i = 0
+  while true {
+    if xs[i] % 2 == 0 {
+      return xs[i]
+    }
+    i += 1
+  }
+  -1
+}
+
+fn main() {
+  print(first_even([1, 2]))
+}
+```
+
+```text
+error: this code never runs
+ --> app.bx:9:3
+  |
+9 |   -1
+  |   ^^
+  = help: it comes after the `while true` loop above it, which has no `break` (only `return` leaves it): remove it, or move it before (`binx check --fix` removes it)
+
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### `first_even` must return Int, but its body can finish without a value
+
+```binx
+fn first_even(xs: List[Int]) -> Int {
+  var i = 0
+  while true {
+    if xs[i] % 2 == 0 {
+      return xs[i]
+    }
+    if i > 10 {
+      break
+    }
+    i += 1
+  }
+}
+
+fn main() {
+  print(first_even([1, 2]))
+}
+```
+
+```text
+error: `first_even` must return Int, but its body can finish without a value
+ --> app.bx:3:3
+  |
+3 |   while true {
+  |   ^^^^^^^^^^^^
+  = help: the last expression of a function is its result; every `if` used as a result needs an `else`
+```
+
 ### BinX has no `elseif`
 
 ```binx

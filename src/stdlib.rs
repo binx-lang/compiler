@@ -6,6 +6,8 @@ pub const STD: &[(&str, &str)] = &[
     ("json", include_str!("../std/json.bx")),
     ("http", include_str!("../std/http.bx")),
     ("tls", include_str!("../std/tls.bx")),
+    ("crypto", include_str!("../std/crypto.bx")),
+    ("base64", include_str!("../std/base64.bx")),
     ("math", include_str!("../std/math.bx")),
     ("testing", include_str!("../std/testing.bx")),
     ("fs", include_str!("../std/fs.bx")),

@@ -247,7 +247,9 @@ fn main() {
 | `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
 | `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
-| `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp), encrypted. `close` tells the other side, as TLS asks. |
+| `tls.upgrade(tcp, host) -> tls.Conn!`, `tls.upgrade_with(tcp, host, ca_file)` | TLS on a connection opened with `net.connect`, for protocols that start in plain text and then switch (PostgreSQL, SMTP's STARTTLS). On an error, `tcp` is closed. |
+| `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp), encrypted. `close` tells the other side, as TLS asks. Closing twice, or using a closed connection, is harmless: reads give `none`, writes `false`. |
+| `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary data. |
 | `listener.close_listener()` | Stops listening. |
 
 **The certificate is always checked**, and there is no way to turn that off. It must be for the name you connected to (or the IP address), unexpired, and signed by a trusted authority. When it isn't, the error says which:
@@ -261,6 +263,37 @@ the certificate of "localhost" was refused: it isn't signed by a trusted certifi
 The trusted authorities are the system's: `/etc/ssl/cert.pem` on macOS and Alpine, `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu, `/etc/pki/tls/certs/ca-bundle.crt` on Fedora and RHEL. Set `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` to use others, as OpenSSL and Go programs do. A `scratch` container has none: copy a CA bundle in and point `SSL_CERT_FILE` at it.
 
 What's on: ECDHE key exchange only (X25519, P-256, P-384), so past traffic stays secret even if a key leaks later; AES-GCM and ChaCha20-Poly1305; RSA and ECDSA certificates. What's off: TLS 1.0 and 1.1, renegotiation, static RSA key exchange, and old ciphers.
+
+## `crypto`: hashing, MACs and secure random bytes
+
+```
+import crypto
+
+let digest = crypto.sha256("hello".to_bytes()).hex()
+let token = crypto.random_bytes(32)
+let signature = crypto.hmac_sha256(secret, body.to_bytes())
+if not crypto.equal(signature, claimed) {
+  print("bad signature")
+}
+```
+
+| Function | Gives |
+|---|---|
+| `crypto.sha256(data) -> Bytes` | The SHA-256 hash: 32 bytes. |
+| `crypto.hmac_sha256(key, msg) -> Bytes` | HMAC-SHA-256: 32 bytes only someone with the key can make (webhook signatures, tokens). |
+| `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. |
+| `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
+| `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
+| `crypto.md5(data) -> Bytes` | MD5: **broken**, only for old protocols and file formats that require it. |
+
+All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS: BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`). More is planned (BLAKE3, AES-GCM and ChaCha20-Poly1305, Ed25519 and X25519, Argon2): see the [roadmap](roadmap.md).
+
+## `base64`
+
+| Function | Gives |
+|---|---|
+| `base64.encode(data: Bytes) -> String` | Base64 text with `=` padding (RFC 4648): `"TW9udHLDqWFs"` for `"Montréal"`. |
+| `base64.decode(text) -> Bytes?` | The bytes, or `none` if `text` isn't base64. |
 
 ## `json`
 
@@ -367,6 +400,7 @@ fn main() {
 | `listener.accept() -> net.Conn?` | Waits for the next client |
 | `conn.read() -> String?` | Up to 64 KB of what the client sent. `none` once the client closed the connection, or on error. |
 | `conn.write(data) -> Bool` | Sends all of `data`. `false` if the connection is broken. |
+| `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary protocols (database drivers, file formats): any byte values. |
 | `conn.close()` | Closes the connection |
 | `listener.close_listener()` | Stops listening |
 

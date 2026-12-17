@@ -7,9 +7,7 @@
 
 use std::collections::HashSet;
 
-use crate::ast::{
-    Arm, Block, Expr, ExprKind, ForIter, Func, InterpPart, Pattern, StmtKind, TypeExpr,
-};
+use crate::ast::{Arm, Block, Expr, ExprKind, ForIter, Func, Pattern, StmtKind, TypeExpr};
 use crate::check::{self, Callee, Checked, Type};
 use crate::diag::Span;
 use crate::Loaded;
@@ -47,88 +45,7 @@ fn contains(s: Span, at: usize) -> bool {
     s.start <= at && at <= s.end
 }
 
-/// Every expression of a block, outermost first.
-pub fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
-    for s in b {
-        match &s.kind {
-            StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => {
-                expr(value, f)
-            }
-            StmtKind::Return(v) => {
-                if let Some(v) = v {
-                    expr(v, f)
-                }
-            }
-            StmtKind::Assign { target, value } => {
-                expr(target, f);
-                expr(value, f);
-            }
-            StmtKind::While { cond, body } => {
-                expr(cond, f);
-                each_expr(body, f);
-            }
-            StmtKind::For { iter, body, .. } => {
-                match iter {
-                    ForIter::List(x) => expr(x, f),
-                    ForIter::Range(a, b) => {
-                        expr(a, f);
-                        expr(b, f);
-                    }
-                }
-                each_expr(body, f);
-            }
-            StmtKind::Break | StmtKind::Continue => {}
-        }
-    }
-    fn expr<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
-        f(e);
-        match &e.kind {
-            ExprKind::Interp(parts) => {
-                for p in parts {
-                    if let InterpPart::Expr(x) = p {
-                        expr(x, f);
-                    }
-                }
-            }
-            ExprKind::List(items) => items.iter().for_each(|x| expr(x, f)),
-            ExprKind::Map(entries) => {
-                for (k, v) in entries {
-                    expr(k, f);
-                    expr(v, f);
-                }
-            }
-            ExprKind::Unary(_, x) | ExprKind::Try(x) => expr(x, f),
-            ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
-                expr(l, f);
-                expr(r, f);
-            }
-            ExprKind::Call { args, .. } => args.iter().for_each(|a| expr(&a.value, f)),
-            ExprKind::Method { recv, args, .. } => {
-                expr(recv, f);
-                args.iter().for_each(|a| expr(&a.value, f));
-            }
-            ExprKind::Field { base, .. } => expr(base, f),
-            ExprKind::Index { base, index } => {
-                expr(base, f);
-                expr(index, f);
-            }
-            ExprKind::If { cond, then, els } => {
-                expr(cond, f);
-                each_expr(then, f);
-                if let Some(b) = els {
-                    each_expr(b, f);
-                }
-            }
-            ExprKind::Match { scrut, arms } => {
-                expr(scrut, f);
-                for a in arms {
-                    each_expr(&a.body, f);
-                }
-            }
-            _ => {}
-        }
-    }
-}
+pub use crate::ast::each_expr;
 
 /// The function whose text holds `at`, if any (of your code: not the
 /// standard library's).

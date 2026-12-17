@@ -20,7 +20,7 @@ BinX's plan for the next stretch, in this order. Each phase is pushed when it's 
 
 ~~**Phase 3: COBOL replacement**~~ ✅: the [`cobol` package](https://github.com/binx-lang/cobol) (copybooks, COMP-3 packed decimals, binary and zoned numbers, EBCDIC) and the 2 GB benchmark: BinX 0.28 s with every check on (0.24 s tuned, Rust's time), GnuCOBOL 10.90 s, with the same totals ([bench/cobol](../bench/cobol/README.md)). It needed a new `Bytes` type in the language.
 
-**Phase 4: what makes people stay**: the language server (item 46 ✅), HTTPS (✅ [`tls`](stdlib.md#tls-encrypted-connections) and `http.serve_tls`), a PostgreSQL driver and a package registry.
+**Phase 4: what makes people stay**: the language server (item 46 ✅), HTTPS (✅ [`tls`](stdlib.md#tls-encrypted-connections) and `http.serve_tls`), a PostgreSQL driver (✅ the [`postgres` package](https://github.com/binx-lang/postgres)) and a package registry.
 
 ### Also next
 
@@ -90,7 +90,7 @@ BinX's plan for the next stretch, in this order. Each phase is pushed when it's 
 
     Like everything in BinX, a GPU build is a choice you can see in the code, and the program still runs, more slowly, on a computer without a GPU.
 43. **A Redis-style server in the showcase**: an in-memory key-value server speaking Redis's protocol (RESP), with GET, SET, DEL, INCR and key expiry. One process owns the map and connection processes send it commands over channels, as Redis runs every command on one thread; a sharded version spreads keys over one store process per CPU core. Benchmarked with `redis-benchmark` against Redis and Dragonfly on Linux. Saving to disk waits for file support (item 21).
-44. **Cryptography**: a `crypto` module for hashing (SHA-256, BLAKE3), authenticated encryption (AES-GCM, ChaCha20-Poly1305), signatures and key exchange (Ed25519, X25519), password hashing (Argon2), and secure random numbers from the operating system. Production algorithms come from an audited library (such as libsodium or BoringSSL) behind a safe BinX API, never written from scratch: crypto code must also run in constant time and resist side channels, which takes years of expert review. BinX's part is what surrounds it: memory freed the moment it's unused, so secrets can be wiped at once (no garbage collector keeping copies); processes that share nothing, so one connection can't read another's keys; and crash isolation. Needs item 27 (bit operators, fixed-size and wrapping integers) and the ARM and x86 crypto instructions, which make AES and SHA several times faster.
+44. **Cryptography** (started: ✅ [`crypto`](stdlib.md#crypto-hashing-macs-and-secure-random-bytes) has SHA-256, HMAC, PBKDF2, secure random bytes and constant-time comparison, and [`base64`](stdlib.md#base64), on mbedTLS): a `crypto` module for hashing (SHA-256, BLAKE3), authenticated encryption (AES-GCM, ChaCha20-Poly1305), signatures and key exchange (Ed25519, X25519), password hashing (Argon2), and secure random numbers from the operating system. Production algorithms come from an audited library (such as libsodium or BoringSSL) behind a safe BinX API, never written from scratch: crypto code must also run in constant time and resist side channels, which takes years of expert review. BinX's part is what surrounds it: memory freed the moment it's unused, so secrets can be wiped at once (no garbage collector keeping copies); processes that share nothing, so one connection can't read another's keys; and crash isolation. Needs item 27 (bit operators, fixed-size and wrapping integers) and the ARM and x86 crypto instructions, which make AES and SHA several times faster.
 50. **`--glibc=2.28`**: build a `--system-libc` program for an older glibc from any build machine, so it runs on older servers without building on an old Linux (Zig's `cc` does this with glibc stubs).
 51. **Compression formats**, as importable packages: gzip first (with Files), then zstd, bzip2, xz and zip, for reading and writing.
 52. **Data-format packages**: `protobuf` (messages from `.proto` files) and `xml` (reading and writing), imported only by programs that use them, like `json` today.
@@ -190,7 +190,7 @@ Devices, sensors and microcontrollers.
 
 Each layer is useful alone, and the next is built on it:
 
-1. **Drivers**: PostgreSQL first (Phase 4), then MySQL and SQLite. Plain SQL with parameters (never string-built queries, so no SQL injection), connection pools shared by processes, transactions.
+1. **Drivers**: PostgreSQL first (✅ the [`postgres` package](https://github.com/binx-lang/postgres): SCRAM, MD5 and password logins, TLS always verified, values sent apart from the SQL, errors with their SQLSTATE), then MySQL and SQLite. Plain SQL with parameters (never string-built queries, so no SQL injection), connection pools shared by processes, transactions.
 2. **Typed rows, checked by the compiler**: `db.query[User]("select id, name from users where city = $1", "Montreal")` gives a `List[User]!`, with the columns checked against `User`'s fields, as Rust's sqlx and Go's sqlc do. A typo in a column name is a compile error, not a crash in production.
 3. **A query builder, migrations and models**: in the Laravel-like framework package below, on the first two.
 

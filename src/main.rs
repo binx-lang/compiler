@@ -49,6 +49,7 @@ use std::{env, fs};
 const MBEDTLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mbedtls_files.rs"));
 const TLS_GLUE: &[(&str, &str)] = &[
     ("tls.c", include_str!("../runtime/tls.c")),
+    ("crypto.c", include_str!("../runtime/crypto.c")),
     ("tls_config.h", include_str!("../runtime/tls_config.h")),
     ("bx.h", include_str!("../runtime/bx.h")),
 ];
@@ -1360,8 +1361,9 @@ fn link(prog: &Compiled, out: &Path) {
         }
     }
     cmd.args(runtime_objects(&dir));
-    // TLS only for programs that use it (std/tls.bx calls `bx_ssl_*`).
-    if prog.asm.contains("bx_ssl_") {
+    // mbedTLS only for programs that use it: std/tls.bx calls `bx_ssl_*`,
+    // std/crypto.bx and std/base64.bx call `bx_crypto_*`.
+    if prog.asm.contains("bx_ssl_") || prog.asm.contains("bx_crypto_") {
         cmd.args(tls_objects(&dir));
     }
     if target::LINUX {

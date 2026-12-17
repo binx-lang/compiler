@@ -102,7 +102,61 @@ typedef struct {
     mbedtls_x509_crt cert; // server: its certificate chain; client: trusted roots
     mbedtls_pk_context key;
     int client;
+    _Atomic int64_t refs; // its handle, and each session made with it
 } Config;
+
+// ---------------------------------------------------------------- handles
+//
+// BinX code holds a number, never a pointer: an index into this table and a
+// generation, which changes each time the slot is freed. A closed or freed
+// handle then finds nothing (no use after free, no double free) even if
+// BinX code keeps a copy and uses it again.
+
+static void **slot_ptr;
+static uint32_t *slot_gen;
+static int64_t slot_count, slot_cap, slot_free = -1; // free slots chain through slot_ptr
+static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int64_t handle_new(void *p) {
+    pthread_mutex_lock(&slot_lock);
+    int64_t i;
+    if (slot_free >= 0) {
+        i = slot_free;
+        slot_free = (int64_t)(intptr_t)slot_ptr[i] - 1;
+        slot_gen[i] &= 0x7fffffff;
+    } else {
+        if (slot_count == slot_cap) {
+            slot_cap = slot_cap ? slot_cap * 2 : 64;
+            slot_ptr = realloc(slot_ptr, (size_t)slot_cap * sizeof *slot_ptr);
+            slot_gen = realloc(slot_gen, (size_t)slot_cap * sizeof *slot_gen);
+            if (!slot_ptr || !slot_gen) bx_fatal("out of memory");
+        }
+        i = slot_count++;
+        slot_gen[i] = 0;
+    }
+    slot_ptr[i] = p;
+    int64_t h = ((int64_t)(slot_gen[i] & 0x7fffffff) << 32) | (i + 1);
+    pthread_mutex_unlock(&slot_lock);
+    return h;
+}
+
+// The pointer behind `h`, or NULL if it was freed. `take` frees the handle.
+static void *handle_get(int64_t h, int take) {
+    int64_t i = (h & 0xffffffff) - 1;
+    uint32_t gen = (uint32_t)(h >> 32);
+    void *p = NULL;
+    pthread_mutex_lock(&slot_lock);
+    if (h > 0 && i < slot_count && (slot_gen[i] & 0x7fffffff) == gen && !(slot_gen[i] & 0x80000000)) {
+        p = slot_ptr[i];
+        if (take) {
+            slot_gen[i] = (slot_gen[i] + 1) | 0x80000000; // free, and a new generation
+            slot_ptr[i] = (void *)(intptr_t)(slot_free + 1);
+            slot_free = i;
+        }
+    }
+    pthread_mutex_unlock(&slot_lock);
+    return p;
+}
 
 static Config *config_new(int endpoint) {
     Config *c = calloc(1, sizeof *c);
@@ -115,10 +169,12 @@ static Config *config_new(int endpoint) {
     mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &drbg);
     // TLS 1.2 at least: 1.0 and 1.1 are broken and switched off everywhere.
     mbedtls_ssl_conf_min_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    c->refs = 1;
     return c;
 }
 
 static void config_free(Config *c) {
+    if (--c->refs > 0) return; // sessions still use it: the last one frees it
     mbedtls_ssl_config_free(&c->conf);
     mbedtls_x509_crt_free(&c->cert);
     mbedtls_pk_free(&c->key);
@@ -166,11 +222,12 @@ int64_t bx_ssl_server(const BxStr *cert_path, const BxStr *key_path) {
         config_free(c);
         return 0;
     }
-    return (int64_t)(intptr_t)c;
+    return handle_new(c);
 }
 
 void bx_ssl_server_free(int64_t cfg) {
-    if (cfg) config_free((Config *)(intptr_t)cfg);
+    Config *c = handle_get(cfg, 1);
+    if (c) config_free(c);
 }
 
 // Where systems keep their trusted root certificates (one PEM file each).
@@ -183,6 +240,7 @@ static const char *const ROOT_FILES[] = {
 };
 
 static Config *system_client;
+static int64_t system_handle; // never freed
 static pthread_mutex_t system_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static Config *client_config(const char *ca_file) {
@@ -228,19 +286,23 @@ int64_t bx_ssl_client(const BxStr *ca_file) {
     if (ca_file->len > 0) {
         char p[1024];
         Config *c = client_config(cstr(ca_file, p, sizeof p));
-        return (int64_t)(intptr_t)c;
+        return c ? handle_new(c) : 0;
     }
     pthread_mutex_lock(&system_lock);
-    if (!system_client) system_client = client_config(NULL);
-    Config *c = system_client;
+    if (!system_client) {
+        system_client = client_config(NULL);
+        if (system_client) system_handle = handle_new(system_client);
+    }
+    int64_t h = system_handle;
     pthread_mutex_unlock(&system_lock);
-    return (int64_t)(intptr_t)c;
+    return h;
 }
 
 // Frees a client configuration made for a CA file (the system one stays).
 void bx_ssl_client_free(int64_t cfg) {
-    Config *c = (Config *)(intptr_t)cfg;
-    if (c && c != system_client) config_free(c);
+    if (cfg == 0 || cfg == system_handle) return;
+    Config *c = handle_get(cfg, 1);
+    if (c) config_free(c);
 }
 
 // ---------------------------------------------------------------- sessions
@@ -249,6 +311,7 @@ typedef struct {
     mbedtls_ssl_context ssl;
     int64_t fd;
     int client;
+    Config *cfg; // holds a reference to it
     char host[256];
 } Session;
 
@@ -283,8 +346,11 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
 // A TLS session on a connected socket. `host`: for a client, the name the
 // server's certificate must be for (also sent as SNI). 0 on failure.
 int64_t bx_ssl_session(int64_t cfg, int64_t fd, const BxStr *host) {
-    Config *c = (Config *)(intptr_t)cfg;
-    if (!c) return 0;
+    Config *c = handle_get(cfg, 0);
+    if (!c) {
+        set_err("the TLS configuration was already freed");
+        return 0;
+    }
     Session *s = calloc(1, sizeof *s);
     if (!s) bx_fatal("out of memory");
     s->fd = fd;
@@ -300,8 +366,10 @@ int64_t bx_ssl_session(int64_t cfg, int64_t fd, const BxStr *host) {
         free(s);
         return 0;
     }
+    c->refs++;
+    s->cfg = c;
     mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
-    return (int64_t)(intptr_t)s;
+    return handle_new(s);
 }
 
 // Why a certificate wasn't accepted, in words.
@@ -324,7 +392,11 @@ static void verify_err(Session *s) {
 // The handshake: 0 when done, -2 when the caller must park and call again,
 // -1 on failure.
 int64_t bx_ssl_handshake(int64_t sess) {
-    Session *s = (Session *)(intptr_t)sess;
+    Session *s = handle_get(sess, 0);
+    if (!s) {
+        set_err("the connection is closed");
+        return -1;
+    }
     bx_fd_own(s->fd);
     int r = mbedtls_ssl_handshake(&s->ssl);
     if (r == 0) return 0;
@@ -349,7 +421,8 @@ static _Thread_local unsigned char read_buf[65536];
 // Up to `max` bytes as a String?; none at the end of the stream, on error,
 // or when the caller must park and retry (bx_io_wait_needed() tells which).
 void *bx_ssl_read(int64_t sess, int64_t max) {
-    Session *s = (Session *)(intptr_t)sess;
+    Session *s = handle_get(sess, 0);
+    if (!s) return NULL; // closed
     bx_fd_own(s->fd);
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
@@ -366,7 +439,8 @@ void *bx_ssl_read(int64_t sess, int64_t max) {
 // parks and retries when bx_io_wait_needed()), or -1 if the connection is
 // broken.
 int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
-    Session *s = (Session *)(intptr_t)sess;
+    Session *s = handle_get(sess, 0);
+    if (!s) return -1; // closed
     bx_fd_own(s->fd);
     int64_t done = from;
     while (done < data->len) {
@@ -396,12 +470,18 @@ static int bio_recv_never(void *ctx, unsigned char *buf, size_t len) {
 
 // Says goodbye (best effort: never waits), frees the session and closes
 // the socket.
+// Closing twice, or a handle already closed, does nothing.
 void bx_ssl_close(int64_t sess) {
-    Session *s = (Session *)(intptr_t)sess;
+    Session *s = handle_get(sess, 1);
     if (!s) return;
     mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_never, NULL);
     mbedtls_ssl_close_notify(&s->ssl);
     mbedtls_ssl_free(&s->ssl);
     bx_net_close(s->fd);
+    config_free(s->cfg);
     free(s);
 }
+
+// The same, for tls's read_bytes and write_bytes (binary data).
+void *bx_ssl_read_bytes(int64_t session, int64_t max) { return bx_ssl_read(session, max); }
+int64_t bx_ssl_write_bytes(int64_t session, const BxStr *data, int64_t from) { return bx_ssl_write(session, data, from); }

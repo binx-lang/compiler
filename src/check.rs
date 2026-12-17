@@ -1712,6 +1712,7 @@ impl Checker {
                     StmtKind::Return(_) => "the `return` above it",
                     StmtKind::Break => "the `break` above it",
                     StmtKind::Continue => "the `continue` above it",
+                    StmtKind::While { .. } => "the `while true` loop above it, which has no `break` (only `return` leaves it)",
                     StmtKind::Expr(e) if matches!(&e.kind, ExprKind::Call { name, .. } if name == "panic") => {
                         "the `panic` above it"
                     }
@@ -1861,7 +1862,13 @@ impl Checker {
                 self.loops += 1;
                 self.block(body, false)?;
                 self.loops -= 1;
-                Ok(Type::Unit)
+                // `while true` without a `break` never finishes: only a
+                // `return` (or a panic) leaves it, so nothing is needed after it.
+                if matches!(cond.kind, ExprKind::Bool(true)) && !crate::ast::may_break(body) {
+                    Ok(Type::Never)
+                } else {
+                    Ok(Type::Unit)
+                }
             }
             StmtKind::For {
                 var,

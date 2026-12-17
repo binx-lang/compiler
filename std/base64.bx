@@ -1,0 +1,23 @@
+# base64: binary data as text (RFC 4648), for email, JSON, data URLs and
+# protocols.
+#
+#   import base64
+#
+#   let text = base64.encode("Montréal".to_bytes())     # "TW9udHLDqWFs"
+#   match base64.decode(text) {
+#     some(b) -> print(b.to_string() ?? "")
+#     none -> print("not base64")
+#   }
+
+extern fn bx_crypto_base64(data: Bytes) -> String
+extern fn bx_crypto_from_base64(text: String) -> Bytes?
+
+# `data` as base64 text, with `=` padding.
+fn encode(data: Bytes) -> String {
+  bx_crypto_base64(data)
+}
+
+# The bytes in base64 `text`; none if it isn't valid base64.
+fn decode(text: String) -> Bytes? {
+  bx_crypto_from_base64(text)
+}

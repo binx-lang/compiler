@@ -1,0 +1,18 @@
+sha256(abc)  ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+sha256()     e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+hmac         b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7
+pbkdf2       55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783
+md5()        d41d8cd98f00b204e9800998ecf8427e
+base64 "" = ""
+base64 "f" = "Zg=="
+base64 "fo" = "Zm8="
+base64 "foo" = "Zm9v"
+base64 "foob" = "Zm9vYg=="
+base64 "fooba" = "Zm9vYmE="
+base64 "foobar" = "Zm9vYmFy"
+foobar
+not base64: none
+TW9udHLDqWFs
+random: 32 bytes, different each time: true
+empty random: 0
+equal: true false false

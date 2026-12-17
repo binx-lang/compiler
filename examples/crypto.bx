@@ -1,0 +1,26 @@
+# Hashing, HMAC, PBKDF2 and base64, checked against their published test
+# vectors (FIPS 180-2, RFC 4231, RFC 7914, RFC 1321, RFC 4648).
+import base64
+import crypto
+
+fn main() {
+  print("sha256(abc)  {crypto.sha256("abc".to_bytes()).hex()}")
+  print("sha256()     {crypto.sha256("".to_bytes()).hex()}")
+  let key = Bytes.from_list([11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11]) ?? "".to_bytes()
+  print("hmac         {crypto.hmac_sha256(key, "Hi There".to_bytes()).hex()}")
+  print("pbkdf2       {crypto.pbkdf2_sha256("passwd".to_bytes(), "salt".to_bytes(), 1, 64).hex()}")
+  print("md5()        {crypto.md5("".to_bytes()).hex()}")
+  for t in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+    print("base64 \"{t}\" = \"{base64.encode(t.to_bytes())}\"")
+  }
+  print((base64.decode("Zm9vYmFy") ?? "".to_bytes()).to_string() ?? "?")
+  match base64.decode("not base64!") {
+    some(_) -> print("decoded?!")
+    none -> print("not base64: none")
+  }
+  print(base64.encode("Montréal".to_bytes()))
+  let token = crypto.random_bytes(32)
+  print("random: {token.len()} bytes, different each time: {token != crypto.random_bytes(32)}")
+  print("empty random: {crypto.random_bytes(0).len()}")
+  print("equal: {crypto.equal("abc".to_bytes(), "abc".to_bytes())} {crypto.equal("abc".to_bytes(), "abd".to_bytes())} {crypto.equal("abc".to_bytes(), "ab".to_bytes())}")
+}
