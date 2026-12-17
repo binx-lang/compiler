@@ -2,7 +2,7 @@
 
 What's done, what's being worked on, and what's planned. Struck-through items with ✅ are finished; the rest are planned, roughly in order within each group. Ideas that aren't on the roadmap yet live in [IDEAS.md](../IDEAS.md).
 
-## Next up: four phases
+## Next up: five phases
 
 BinX's plan for the next stretch, in this order. Each phase is pushed when it's done, and everything in it has tests.
 
@@ -21,6 +21,24 @@ BinX's plan for the next stretch, in this order. Each phase is pushed when it's 
 ~~**Phase 3: COBOL replacement**~~ ✅: the [`cobol` package](https://github.com/binx-lang/cobol) (copybooks, COMP-3 packed decimals, binary and zoned numbers, EBCDIC) and the 2 GB benchmark: BinX 0.28 s with every check on (0.24 s tuned, Rust's time), GnuCOBOL 10.90 s, with the same totals ([bench/cobol](../bench/cobol/README.md)). It needed a new `Bytes` type in the language.
 
 **Phase 4: what makes people stay**: the language server (item 46 ✅), HTTPS (✅ [`tls`](stdlib.md#tls-encrypted-connections) and `http.serve_tls`), a PostgreSQL driver (✅ the [`postgres` package](https://github.com/binx-lang/postgres)) and a package registry.
+
+**Phase 5: let it crash, and heal**: Erlang's reliability with BinX's speed and types. Two kinds of failure, and nobody writes `if err != nil` again:
+
+- **Expected failures are values:** a missing order, a wrong password, an invalid form. You handle them where they happen with `??`, or hand them up with `return NotFound("order {id}")`.
+- **Everything else stops only the process that hit it**, with the exact line, and whoever is responsible (a supervisor, the web server, `main`) reports it and carries on. You write nothing for these.
+
+In order:
+
+65. **Monitors and links**: a process can watch another and learn when it stopped, and why.
+66. **Supervisors**: restart crashed processes, with a limit (5 crashes in 10 seconds by default) after which the supervisor gives up and tells the level above, instead of looping forever.
+67. **Guaranteed cleanup**: when a process stops, every file, socket, lock and database connection it held is released, with a test for each.
+68. **Timeouts on every wait**: channels, sockets and `receive` take a time limit, so a stuck process is noticed, not forgotten.
+69. **Process names**: find a service by name (`"mailer"`), so after a restart everyone reaches the new process.
+70. **Failure kinds**: a built-in `Failure` enum (`NotFound`, `Invalid`, `Unauthorized`, `Forbidden`, `Conflict`, `Unavailable`, `Failed`) that every function can return, and your own enums for your own kinds. The web server turns them into the right status (404, 422, 401, 403, 409, 503, 500) with no code from you; a command-line program prints them and exits with a matching status. Today's `error("...")` becomes `Failed("...")`, so nothing breaks.
+71. **`catch`, and failures passed on for you**: the compiler works out what each function can fail with and passes it up, so `?` is no longer needed on every line; `catch NotFound { ... }` handles a kind where you choose. `fn main() -> !` becomes possible.
+72. **`binx check --failures`**: lists, per function, what can fail, what is handled and what can stop the program; `--since v1.2` shows what a release added, and CI can refuse a program where something stops it without anyone handling it. The same information appears when you hover a function in the editor.
+73. **Memory limits per process and bounded channels**: a runaway process is stopped before it takes the server's memory, and a slow reader can't pile up millions of messages (Erlang's best-known weak spot).
+74. **`binx top`**: every live process, its memory and its waiting messages.
 
 ### Also next
 
@@ -110,7 +128,7 @@ The path to running systems at Erlang's scale (as at WhatsApp or Discord).
     - **Intel and AMD (x86-64):** ✅ on Linux (item 55).
     - **Cross-compiling**: `binx build --target linux-arm64` on a Mac, to build Linux programs without a Linux machine.
     - ~~**TLS/HTTPS**~~ ✅: [`tls`](stdlib.md#tls-encrypted-connections) (clients and servers, TLS 1.2 and 1.3, on mbedTLS 3.6 LTS) and `http.serve_tls`, with `net.connect` and BinX's own DNS resolver on Linux. Next: an HTTP client (`http.get`), HTTP/2, reloading a renewed certificate without a restart, and **choosing the TLS library**: BinX code reaches TLS only through about 10 runtime functions (`bx_ssl_*`), so a `"tls"` setting in binx.json can swap mbedTLS (the default: one self-contained file) for `"system"` (the computer's OpenSSL or LibreSSL: its security updates, but it must be installed where the program runs) or a package's own backend in C or assembly (once C and assembly packages exist). Every backend must pass the same TLS test suite.
-16. **Supervisors, links and monitors**, as in Erlang/OTP: a process can watch another and learn when it dies, and supervisors restart crashed processes automatically, in trees with restart strategies ("let it crash, and heal"). Builds on the crash isolation that already exists.
+16. **Supervisors, links and monitors**, as in Erlang/OTP: a process can watch another and learn when it dies, and supervisors restart crashed processes automatically, in trees with restart strategies ("let it crash, and heal"). Builds on the crash isolation that already exists. Scheduled as Phase 5 (items 65 to 74).
 17. **Distribution**: processes on different machines send each other messages as if they were local, with node discovery and failure detection.
 18. **Hot code reloading**: deploy new code to a running server without dropping its connections.
 19. **Observability**: inspect a live system: process counts, mailboxes, memory per process, tracing of messages and calls, metrics export.
