@@ -103,7 +103,7 @@ fn main() {
   print(f())
 }
 
-# case: `f` does not return a value
+# case: `f` returns a value, but its first line doesn't say what type
 fn f() {
   return 1
 }
@@ -118,7 +118,7 @@ fn main() {
   print(n)
 }
 
-# case: this value might be none: unwrap it with `match` or give a default with `??`
+# case: `m["a"]` might be none: give a default, `m["a"] ?? 0`
 fn main() {
   let m = {"a": 1}
   let n: Int = m["a"]
@@ -283,7 +283,7 @@ fn main() {
   let _ = process.wait(3)
 }
 
-# case: `_` is not declared
+# case: `_` is not a BinX name
 fn main() {
   let _ = 1
   print(_)

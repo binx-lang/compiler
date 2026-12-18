@@ -29,7 +29,7 @@ fn main() {
   print(x?)
 }
 
-# case: this can fail, and its error is ignored
+# case: `save()` can fail, and nothing here handles that
 fn save() -> ! {
   print("x")
 }
@@ -38,7 +38,7 @@ fn main() {
   save()
 }
 
-# case: this gives Int!, a value or an error, and both are ignored
+# case: `f()` gives a value or a failure, and both are thrown away
 fn f() -> Int! {
   5
 }

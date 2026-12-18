@@ -1245,6 +1245,9 @@ struct Checker {
     scopes: Vec<HashMap<String, Local>>,
     ret: Type,
     fn_name: String,
+    /// `fn greet(name: String)`: the current function's first line, without
+    /// its result type, for helps that show how to write it.
+    fn_head: String,
     loops: usize,
     /// The type the next block's last expression must have, when known
     /// (a function body's result), for expressions typed by their use.
@@ -1293,6 +1296,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         scopes: Vec::new(),
         ret: Type::Unit,
         fn_name: String::new(),
+        fn_head: String::new(),
         loops: 0,
         tail_want: None,
     };
@@ -1909,6 +1913,13 @@ impl Checker {
         let sig = &self.sigs[&qualify(&f.module, &f.name)];
         self.ret = sig.ret.clone();
         self.fn_name = f.name.clone();
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .zip(sig.params.iter())
+            .map(|(p, t)| format!("{}: {}", p.name, self.tn(t)))
+            .collect();
+        self.fn_head = format!("fn {}({})", f.name, params.join(", "));
         self.fn_tails.clear();
         tails(&f.body, &mut self.fn_tails);
         let mut scope = HashMap::new();
@@ -2333,13 +2344,18 @@ impl Checker {
                     }
                     Some(v) => {
                         if self.ret == Type::Unit {
+                            let shown = match self.expr(v, true) {
+                                Ok(t) if !matches!(t, Type::Unit | Type::Never) => self.tn(&t),
+                                _ => "Int".into(),
+                            };
                             return Err(Diag::new(
-                                format!("`{}` does not return a value", self.fn_name),
+                                format!(
+                                    "`{}` returns a value, but its first line doesn't say what type",
+                                    self.fn_name
+                                ),
                                 v.span,
                             )
-                            .help(
-                                "declare the result type in the signature, e.g. `fn name() -> Int`",
-                            ));
+                            .help(format!("write `{} -> {shown} {{`", self.fn_head)));
                         }
                         let ret = self.ret.clone();
                         self.coerce(v, &ret, "the return value")?;
@@ -2369,25 +2385,35 @@ impl Checker {
     /// A `T!` result used as a statement: its error would be lost.
     fn ignored_result(&self, e: &Expr, t: &Type) -> Diag {
         let in_result = self.result_of(&self.ret).is_some();
+        let call = call_text(e);
+        let gives_value = self.result_of(t) != Some(&Type::Unit);
         let d = Diag::new(
-            if self.result_of(t) == Some(&Type::Unit) {
-                "this can fail, and its error is ignored".to_string()
+            if gives_value {
+                format!("`{call}` gives a value or a failure, and both are thrown away")
             } else {
-                format!(
-                    "this gives {}, a value or an error, and both are ignored",
-                    self.tn(t)
-                )
+                format!("`{call}` can fail, and nothing here handles that")
             },
             e.span,
         );
         if in_result {
-            d.help("add `?` to pass the error on to the caller (`save(order)?`), or handle it: `match save(order) { ok -> ...  err(e) -> ... }`")
+            d.help(format!(
+                "pass the failure on with `?`: `{call}?`; or handle it here: `{call} catch e {{ print(e.message) }}`"
+            ))
         } else {
             d.help(format!(
-                "handle it with `match ... {{ ok{} -> ...  err(e) -> print(e.message) }}`, or make `{}` return a result (`-> !`) and add `?`",
-                if self.result_of(t) == Some(&Type::Unit) { "" } else { "(value)" },
-                self.fn_name
+                "simplest: change `{} {{` to `{}` and write `{call}?`; or handle it here: `{call} catch e {{ print(e.message) }}`",
+                self.fn_head,
+                self.with_failure_head()
             ))
+        }
+    }
+
+    /// The current function's first line declared so it can fail:
+    /// `fn main() -> ! {`, `fn total(xs: List[Int]) -> Int! {`.
+    fn with_failure_head(&self) -> String {
+        match &self.ret {
+            Type::Unit => format!("{} -> ! {{", self.fn_head),
+            t => format!("{} -> {}! {{", self.fn_head, self.tn(t)),
         }
     }
 
@@ -2500,10 +2526,14 @@ impl Checker {
                     ),
                     e.span,
                 );
+                let call = call_text(e);
+                let default = default_for(want)
+                    .map(|v| format!("`{call} ?? {v}`"))
+                    .unwrap_or_else(|| format!("`{call} ?? ...`"));
                 Err(if self.result_of(&self.ret).is_some() {
-                    d.help("add `?` to get the value and pass any error on (`load(id)?`), give a default with `??`, or handle the error with `match`")
+                    d.help(format!("`{call}?` gives the value and passes a failure on to the caller; or give a default: {default}"))
                 } else {
-                    d.help("give a default with `??` (`load(id) ?? guest`), or handle the error with `match ... { ok(v) -> ...  err(e) -> ... }`")
+                    d.help(format!("give a default for when it fails: {default}; or handle the failure: `{call} catch e {{ ... }}`"))
                 })
             }
             None => {
@@ -2514,11 +2544,25 @@ impl Checker {
                         self.tn(&t)
                     ),
                     e.span,
-                ).help("BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `\"{n}\"` for text), or change the declared type");
-                Err(match (&t, want) {
-                    (Type::Opt(_), _) => d.help("this value might be none: unwrap it with `match` or give a default with `??`"),
-                    _ => d,
-                })
+                );
+                let x = short_text(e).unwrap_or_else(|| "value".into());
+                let literal_text = matches!(e.kind, ExprKind::Str(_));
+                let help = match (&t, want) {
+                    (Type::Opt(inner), w) if **inner == *w => match default_for(w) {
+                        Some(v) => format!("`{x}` might be none: give a default, `{x} ?? {v}`, or check it with `match {x} {{ some(v) -> ...  none -> ... }}`"),
+                        None => format!("`{x}` might be none: check it with `match {x} {{ some(v) -> ...  none -> ... }}`"),
+                    },
+                    (Type::Opt(_), _) => "this value might be none: give a default with `??`, or check it with `match`".into(),
+                    (Type::Int | Type::Float | Type::Decimal | Type::Bool, Type::Str) => format!("turn it into text: `\"{{{x}}}\"`"),
+                    (Type::Str, Type::Int) if literal_text => "remove the quotes to write a number: `5`, not `\"5\"`".into(),
+                    (Type::Str, Type::Int) => format!("read a number from the text: `{x}.to_int() ?? 0`"),
+                    (Type::Str, Type::Float) => format!("read a number from the text: `{x}.to_float() ?? 0.0`"),
+                    (Type::Float, Type::Int) => format!("`{x}.to_int() ?? 0` (it drops the decimals), or declare it as Float"),
+                    (Type::Int, Type::Float) => format!("`{x}.to_float()`"),
+                    (Type::Int, Type::Decimal) => format!("`{x}.to_decimal()`"),
+                    _ => format!("BinX never converts types on its own: convert the value, or change the declared type to {}", self.tn(&t)),
+                };
+                Err(d.help(help))
             }
         }
     }
@@ -2736,6 +2780,27 @@ impl Checker {
                     }
                     let locals: Vec<String> =
                         self.scopes.iter().flat_map(|s| s.keys().cloned()).collect();
+                    if crate::stdlib::STD.iter().any(|(m, _)| *m == name) {
+                        return Err(
+                            Diag::new(format!("module `{name}` is not imported"), e.span)
+                                .help(format!("add `import {name}` at the top of the file")),
+                        );
+                    }
+                    let known = match name.as_str() {
+                        "True" => Some("BinX writes `true` in lowercase"),
+                        "False" => Some("BinX writes `false` in lowercase"),
+                        "undefined" | "nil" | "None" | "NULL" | "Null" => {
+                            Some("a missing value is `none`, and only optional types (like `String?`) can hold it")
+                        }
+                        "_" => Some("`_` throws a value away, so it can't be read: give it a name, like `let result = ...`"),
+                        "this" | "self" => Some("BinX has no `this`: a function gets the value as its first parameter, like `fn describe(c: City) -> String`, called as `city.describe()`"),
+                        _ => None,
+                    };
+                    if let Some(help) = known {
+                        return Err(
+                            Diag::new(format!("`{name}` is not a BinX name"), e.span).help(help)
+                        );
+                    }
                     let help = match did_you_mean(name, locals.iter().map(String::as_str)) {
                         Some(close) => format!("did you mean `{close}`?"),
                         None => format!("declare it before using it: `let {name} = ...`"),
@@ -2773,7 +2838,7 @@ impl Checker {
                             let help = if t == Type::Bytes {
                                 "Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? \"?\"}`"
                             } else {
-                                "only Int, Float, Decimal, Bool and String values can be interpolated for now"
+                                "only numbers, Bool and String values can go inside text; for a List of String: `{names.join(\", \")}`; for your own type, one field at a time: `{user.name}`"
                             };
                             return Err(Diag::new(
                                 format!("cannot put {} into a string", self.tn(&t)),
@@ -3101,12 +3166,17 @@ impl Checker {
                         format!("`?` passes the error on to the caller, but `{}` doesn't return a result", self.fn_name),
                         e.span,
                     );
+                    let call = match &e.kind {
+                        ExprKind::Try(inner) => call_text(inner),
+                        _ => "...".into(),
+                    };
                     return Err(if self.fn_name == "main" {
-                        d.help("handle the error here: `match ... { ok(v) -> ...  err(e) -> panic(e.message) }`")
-                    } else if self.ret == Type::Unit {
-                        d.help(format!("make it return one: `fn {}(...) -> !` (nothing, or an error), or handle the error here with `match`", self.fn_name))
+                        d.help(format!("change `fn main() {{` to `fn main() -> ! {{`, so a failure stops the program with its message; or handle it here: `{call} catch e {{ print(e.message) }}`"))
                     } else {
-                        d.help(format!("make it return one: `-> {}!`, or handle the error here with `match` or `??`", self.tn(&self.ret)))
+                        d.help(format!(
+                            "change the first line to `{}`, so the failure goes to the caller; or handle it here: `{call} catch e {{ ... }}`",
+                            self.with_failure_head()
+                        ))
                     });
                 }
                 inner
@@ -3254,8 +3324,17 @@ impl Checker {
                                 | Type::Str
                                 | Type::Never
                         ) {
-                            return Err(Diag::new(format!("cannot print {}", self.tn(&t)), a.value.span)
-                                .help("print Int, Float, Decimal, Bool or String values, e.g. print(\"{user.name}\")"));
+                            let what = short_text(&a.value).unwrap_or_else(|| "...".into());
+                            let help = match &t {
+                                Type::List(item) if **item == Type::Str => format!("to show it: `print({what}.join(\", \"))`; to look at it while debugging: `dump({what})`"),
+                                Type::Struct(_) => format!("print one field: `print({what}.name)`, or put several in a string: `print(\"{{{what}.name}}\")`; to see it all while debugging: `dump({what})`"),
+                                _ => format!("to look at it while debugging: `dump({what})`"),
+                            };
+                            return Err(Diag::new(
+                                format!("a {} can't be printed directly", self.tn(&t)),
+                                a.value.span,
+                            )
+                            .help(help));
                         }
                     }
                     return Ok(Type::Unit);
@@ -3610,7 +3689,10 @@ impl Checker {
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 ),
-                                Type::List(_) => "List methods: len, push".to_string(),
+                                Type::List(_) => {
+                                    "List methods: len, push, and join (for a List of String)"
+                                        .to_string()
+                                }
                                 Type::Map(..) => {
                                     "Map methods: len, has, remove, keys, values".to_string()
                                 }
@@ -3622,6 +3704,12 @@ impl Checker {
                                     "define `fn {name}(value: {}, ...)` to call it like this",
                                     self.tn(&rt)
                                 ),
+                            };
+                            let help = match method_alias(&rt, name) {
+                                Some(m) => {
+                                    format!("did you mean `{m}`? It's written `.{m}(...)` in BinX")
+                                }
+                                None => help,
                             };
                             return Err(Diag::new(
                                 format!("{} has no method `{name}`", self.tn(&rt)),
@@ -3684,7 +3772,13 @@ impl Checker {
                                 "unwrap it first: `match x` with `some(v) -> ...` and `none -> ...`, or use `??`",
                             )))
                     }
-                    _ => return Err(Diag::new(format!("{} has no fields", self.tn(&bt)), *name_span).help("only your own types (declared with `type`) have fields")),
+                    _ => {
+                        let help = match method_alias(&bt, name).or(if is_builtin_method(&bt, name) { Some(name.as_str()) } else { None }) {
+                            Some(m) => format!("`{m}` is a method, so it needs parentheses: `.{m}()`"),
+                            None => "only your own types (declared with `type`) have fields".into(),
+                        };
+                        return Err(Diag::new(format!("{} has no field `{name}`", self.tn(&bt)), *name_span).help(help));
+                    }
                 }
             }
             ExprKind::Index { base, index } => {
@@ -3788,12 +3882,40 @@ impl Checker {
                 })
                 .filter(|n| !n.starts_with("bx_"))
                 .collect();
-            let help = match did_you_mean(bare, names.into_iter()) {
-                Some(close) => format!("did you mean `{close}`?"),
-                None if module.is_empty() => format!(
+            let other_language = match (module.is_empty(), bare) {
+                (true, "len" | "count" | "strlen" | "sizeof" | "length") => {
+                    Some("length is a method: `cities.len()`, `name.len()`".to_string())
+                }
+                (true, "str" | "strval" | "String" | "toString") => {
+                    Some("to turn a value into text, put it in a string: `\"{n}\"`".into())
+                }
+                (true, "int" | "intval" | "parseInt" | "Int") => {
+                    Some("to read a whole number from text: `\"42\".to_int() ?? 0`; from a Float: `x.to_int() ?? 0`".into())
+                }
+                (true, "float" | "floatval" | "parseFloat" | "Float") => {
+                    Some("to read a number from text: `\"4.5\".to_float() ?? 0.0`; from an Int: `n.to_float()`".into())
+                }
+                (true, "range") => Some("loop over numbers with `for i in 0..10 {`".into()),
+                (true, "var_dump" | "print_r" | "dd" | "pprint" | "repr") => {
+                    Some("to look at any value while debugging: `dump(value)`".into())
+                }
+                (true, "die" | "exit") => {
+                    Some("to stop with a message: `panic(\"what went wrong\")`; to stop quietly, `return` from `main`".into())
+                }
+                (true, "isset") => Some("a value that may be missing has an optional type (`String?`): give a default with `x ?? \"\"`, or `match` it".into()),
+                (true, "empty") => Some("for text or a list: `x.len() == 0`, or `x ?: \"default\"`".into()),
+                (true, "sprintf" | "format") => Some("put values straight into the text: `\"{name} is {age}\"`".into()),
+                (true, "implode" | "join") => Some("joining is a method of the list: `names.join(\", \")`".into()),
+                (true, "explode" | "split") => Some("splitting is a method of the text: `line.split(\",\")`".into()),
+                _ => None,
+            };
+            let help = match (other_language, did_you_mean(bare, names.into_iter())) {
+                (Some(h), _) => h,
+                (None, Some(close)) => format!("did you mean `{close}`?"),
+                (None, None) if module.is_empty() => format!(
                     "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`"
                 ),
-                None => format!("docs/stdlib.md lists what `{module}` offers"),
+                (None, None) => format!("docs/stdlib.md lists what `{module}` offers"),
             };
             return Err(
                 Diag::new(format!("function `{shown}` is not defined"), name_span).help(help),
@@ -4279,6 +4401,116 @@ pub fn tails(b: &Block, out: &mut HashSet<usize>) {
 pub fn tail_id(b: &Block) -> Option<usize> {
     match b.last().map(|s| &s.kind) {
         Some(StmtKind::Expr(e)) => Some(e.id),
+        _ => None,
+    }
+}
+
+/// A built-in method that this type really has.
+fn is_builtin_method(t: &Type, name: &str) -> bool {
+    match t {
+        Type::Str => name == "len" || STR_METHODS.iter().any(|m| m.name == name),
+        Type::List(_) => matches!(name, "len" | "push" | "join"),
+        Type::Map(..) => matches!(name, "len" | "has" | "remove" | "keys" | "values"),
+        Type::Int | Type::Float | Type::Decimal | Type::Bytes => {
+            (name == "len" && *t == Type::Bytes) || builtin_table(t).iter().any(|m| m.name == name)
+        }
+        _ => false,
+    }
+}
+
+/// What other languages call a method that BinX has under another name:
+/// `length` → `len`, `toUpperCase` → `upper`, `append` → `push`.
+fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
+    let candidates: &[&'static str] = match name {
+        "length" | "size" | "count" | "strlen" | "Length" | "Count" => &["len"],
+        "toUpperCase" | "upcase" | "strtoupper" | "uppercase" | "to_upper" | "ToUpper" => {
+            &["upper"]
+        }
+        "toLowerCase" | "downcase" | "strtolower" | "lowercase" | "to_lower" | "ToLower" => {
+            &["lower"]
+        }
+        "strip" | "trimmed" | "Trim" => &["trim"],
+        "substr" | "substring" | "Substring" => &["slice"],
+        "includes" | "Contains" | "str_contains" => &["contains"],
+        "indexOf" | "index" | "strpos" | "IndexOf" => &["find"],
+        "startsWith" | "startswith" | "StartsWith" | "str_starts_with" => &["starts_with"],
+        "endsWith" | "endswith" | "EndsWith" | "str_ends_with" => &["ends_with"],
+        "replaceAll" | "str_replace" | "Replace" => &["replace"],
+        "append" | "add" | "Add" | "array_push" => &["push"],
+        "has_key" | "containsKey" | "ContainsKey" | "key_exists" | "array_key_exists"
+        | "hasOwnProperty" => &["has"],
+        "delete" | "unset" | "Remove" => &["remove"],
+        "implode" | "Join" => &["join"],
+        "explode" | "Split" => &["split"],
+        "toString" | "to_s" | "ToString" | "__str__" => &[],
+        _ => &[],
+    };
+    candidates.iter().copied().find(|m| is_builtin_method(t, m))
+}
+
+/// The code of a small expression, for messages that show the fix with
+/// the user's own words: `cities`, `m["a"]`, `fs.write("notes.txt", text)`.
+/// `None` when it's too big or not simple.
+fn short_text(e: &Expr) -> Option<String> {
+    let t = match &e.kind {
+        ExprKind::Var(n) => n.clone(),
+        ExprKind::Int(i) => i.to_string(),
+        ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Str(t) if t.len() <= 30 && !t.contains(['"', '\\', '\n', '{', '}']) => {
+            format!("\"{t}\"")
+        }
+        ExprKind::Field { base, name, .. } => format!("{}.{name}", short_text(base)?),
+        ExprKind::Index { base, index } => {
+            format!("{}[{}]", short_text(base)?, short_text(index)?)
+        }
+        ExprKind::List(items) if items.len() <= 4 => {
+            let parts: Option<Vec<String>> = items.iter().map(short_text).collect();
+            format!("[{}]", parts?.join(", "))
+        }
+        ExprKind::Call { name, args, .. } => format!("{name}({})", args_text(args)),
+        ExprKind::Method {
+            recv, name, args, ..
+        } => format!("{}.{name}({})", short_text(recv)?, args_text(args)),
+        _ => return None,
+    };
+    (t.len() <= 60).then_some(t)
+}
+
+fn args_text(args: &[Arg]) -> String {
+    let parts: Option<Vec<String>> = args
+        .iter()
+        .map(|a| match &a.name {
+            None => short_text(&a.value),
+            Some(_) => None,
+        })
+        .collect();
+    match parts {
+        Some(p) => p.join(", "),
+        None => "...".into(),
+    }
+}
+
+/// A short text for a call, for messages: `fs.write("notes.txt", text)`,
+/// `save(order)`, or `save(...)` when the arguments are long.
+fn call_text(e: &Expr) -> String {
+    if let Some(t) = short_text(e) {
+        return t;
+    }
+    match &e.kind {
+        ExprKind::Call { name, .. } => format!("{name}(...)"),
+        ExprKind::Method { name, .. } => format!("{name}(...)"),
+        _ => "this".into(),
+    }
+}
+
+/// A natural default for a type, for `?? default` suggestions.
+fn default_for(t: &Type) -> Option<&'static str> {
+    match t {
+        Type::Int => Some("0"),
+        Type::Float => Some("0.0"),
+        Type::Str => Some("\"\""),
+        Type::Bool => Some("false"),
+        Type::List(_) => Some("[]"),
         _ => None,
     }
 }

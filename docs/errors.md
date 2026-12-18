@@ -1229,7 +1229,7 @@ error: cannot put List[Int] into a string
   |
 3 |   print("items: {xs}")
   |                  ^^
-  = help: only Int, Float, Decimal, Bool and String values can be interpolated for now
+  = help: only numbers, Bool and String values can go inside text; for a List of String: `{names.join(", ")}`; for your own type, one field at a time: `{user.name}`
 ```
 
 ### this produces no value to put in a Map
@@ -1577,7 +1577,7 @@ error: `dump` does not take named arguments
   = help: pass the values in order: dump(user, cities)
 ```
 
-### cannot print List[Int]
+### a List[Int] can't be printed directly
 
 ```binx
 fn main() {
@@ -1586,12 +1586,12 @@ fn main() {
 ```
 
 ```text
-error: cannot print List[Int]
+error: a List[Int] can't be printed directly
  --> app.bx:2:9
   |
 2 |   print([1, 2])
   |         ^^^^^^
-  = help: print Int, Float, Decimal, Bool or String values, e.g. print("{user.name}")
+  = help: to look at it while debugging: `dump([1, 2])`
 ```
 
 ### `channel` takes at most one argument: how many messages it holds
@@ -1627,7 +1627,7 @@ error: a channel's size must be Int, but this is String
   |
 2 |   let c: Channel[Int] = channel("5")
   |                                 ^^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: remove the quotes to write a number: `5`, not `"5"`
 ```
 
 ### `f` takes 1 argument(s), but 2 were given
@@ -1884,7 +1884,7 @@ error: List[Int] has no method `shout`
   |
 2 |   print([1].shout())
   |             ^^^^^
-  = help: List methods: len, push
+  = help: List methods: len, push, and join (for a List of String)
 ```
 
 ### Map[String, Int] has no method `shout`
@@ -2003,7 +2003,7 @@ error: this value might be none (User?)
   = help: unwrap it first: `match x` with `some(v) -> ...` and `none -> ...`, or use `??`
 ```
 
-### Int has no fields
+### Int has no field `size`
 
 ```binx
 fn main() {
@@ -2013,7 +2013,7 @@ fn main() {
 ```
 
 ```text
-error: Int has no fields
+error: Int has no field `size`
  --> app.bx:3:11
   |
 3 |   print(n.size)
@@ -2685,7 +2685,7 @@ error: the separator must be String, but this is Int
   |
 2 |   print(["a", "b"].join(1))
   |                         ^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: turn it into text: `"{1}"`
 ```
 
 ### `String` has no function `from_list`
@@ -2739,7 +2739,7 @@ error: the bytes must be List[Int], but this is String
   |
 2 |   let s = String.from_bytes("Hi")
   |                             ^^^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: BinX never converts types on its own: convert the value, or change the declared type to String
 ```
 
 ### `&` cannot be used with Bool and Bool
@@ -2959,7 +2959,7 @@ error: the default after `?:` must be String, but this is Int
   |
 3 |   print(name ?: 3)
   |                 ^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: turn it into text: `"{3}"`
 ```
 
 ### cannot put Bytes into a string
@@ -3067,7 +3067,7 @@ error: the value of `s` must be String, but this is Bytes
   |
 2 |   let s: String = "hi".to_bytes()
   |                   ^^^^^^^^^^^^^^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: BinX never converts types on its own: convert the value, or change the declared type to Bytes
 ```
 
 ### `+%` cannot be used with Float and Float
@@ -3088,9 +3088,226 @@ error: `+%` cannot be used with Float and Float
   = help: `+%` wraps around on overflow, which only Int values do: for other numbers write `+`
 ```
 
+### module `math` is not imported
+
+```binx
+fn main() {
+  print(math.sqrt(4.0))
+}
+```
+
+```text
+error: module `math` is not imported
+ --> app.bx:2:9
+  |
+2 |   print(math.sqrt(4.0))
+  |         ^^^^
+  = help: add `import math` at the top of the file
+```
+
+### `True` is not a BinX name
+
+```binx
+fn main() {
+  let ok = True
+  print(ok)
+}
+```
+
+```text
+error: `True` is not a BinX name
+ --> app.bx:2:12
+  |
+2 |   let ok = True
+  |            ^^^^
+  = help: BinX writes `true` in lowercase
+```
+
+### `undefined` is not a BinX name
+
+```binx
+fn main() {
+  let x = undefined
+  print(x)
+}
+```
+
+```text
+error: `undefined` is not a BinX name
+ --> app.bx:2:11
+  |
+2 |   let x = undefined
+  |           ^^^^^^^^^
+  = help: a missing value is `none`, and only optional types (like `String?`) can hold it
+```
+
+### function `len` is not defined
+
+```binx
+fn main() {
+  let cities = ["Montreal", "Laval"]
+  print(len(cities))
+}
+```
+
+```text
+error: function `len` is not defined
+ --> app.bx:3:9
+  |
+3 |   print(len(cities))
+  |         ^^^
+  = help: length is a method: `cities.len()`, `name.len()`
+```
+
+### function `str` is not defined
+
+```binx
+fn main() {
+  print(str(5))
+}
+```
+
+```text
+error: function `str` is not defined
+ --> app.bx:2:9
+  |
+2 |   print(str(5))
+  |         ^^^
+  = help: to turn a value into text, put it in a string: `"{n}"`
+```
+
+### function `range` is not defined
+
+```binx
+fn main() {
+  for i in range(10) {
+    print(i)
+  }
+}
+```
+
+```text
+error: function `range` is not defined
+ --> app.bx:2:12
+  |
+2 |   for i in range(10) {
+  |            ^^^^^
+  = help: loop over numbers with `for i in 0..10 {`
+```
+
+### function `var_dump` is not defined
+
+```binx
+fn main() {
+  var_dump(5)
+}
+```
+
+```text
+error: function `var_dump` is not defined
+ --> app.bx:2:3
+  |
+2 |   var_dump(5)
+  |   ^^^^^^^^
+  = help: to look at any value while debugging: `dump(value)`
+```
+
+### `greet` returns a value, but its first line doesn't say what type
+
+```binx
+fn greet(name: String) {
+  return "Bonjour {name}"
+}
+
+fn main() {
+  greet("Ana")
+}
+```
+
+```text
+error: `greet` returns a value, but its first line doesn't say what type
+ --> app.bx:2:10
+  |
+2 |   return "Bonjour {name}"
+  |          ^^^^^^^^^^^^^^^^
+  = help: write `fn greet(name: String) -> String {`
+```
+
+### a List[Int] can't be printed directly
+
+```binx
+fn main() {
+  let xs = [1, 2]
+  print(xs)
+}
+```
+
+```text
+error: a List[Int] can't be printed directly
+ --> app.bx:3:9
+  |
+3 |   print(xs)
+  |         ^^
+  = help: to look at it while debugging: `dump(xs)`
+```
+
+### String has no field `length`
+
+```binx
+fn main() {
+  let city = "Montreal"
+  print(city.length)
+}
+```
+
+```text
+error: String has no field `length`
+ --> app.bx:3:14
+  |
+3 |   print(city.length)
+  |              ^^^^^^
+  = help: `len` is a method, so it needs parentheses: `.len()`
+```
+
+### List[String] has no method `append`
+
+```binx
+fn main() {
+  var cities = ["Montreal"]
+  cities.append("Laval")
+}
+```
+
+```text
+error: List[String] has no method `append`
+ --> app.bx:3:10
+  |
+3 |   cities.append("Laval")
+  |          ^^^^^^
+  = help: did you mean `push`? It's written `.push(...)` in BinX
+```
+
+### String has no method `toUpperCase`
+
+```binx
+fn main() {
+  let city = "Montreal"
+  print(city.toUpperCase())
+}
+```
+
+```text
+error: String has no method `toUpperCase`
+ --> app.bx:3:14
+  |
+3 |   print(city.toUpperCase())
+  |              ^^^^^^^^^^^
+  = help: did you mean `upper`? It's written `.upper(...)` in BinX
+```
+
 ## files
 
-### this can fail, and its error is ignored
+### `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
 
 ```binx
 import fs
@@ -3101,15 +3318,15 @@ fn main() {
 ```
 
 ```text
-error: this can fail, and its error is ignored
+error: `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
  --> app.bx:4:3
   |
 4 |   fs.write("notes.txt", "Montreal")
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  = help: handle it with `match ... { ok -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+  = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `fs.write("notes.txt", "Montreal")?`; or handle it here: `fs.write("notes.txt", "Montreal") catch e { print(e.message) }`
 ```
 
-### this gives String!, a value or an error, and both are ignored
+### `fs.read("notes.txt")` gives a value or a failure, and both are thrown away
 
 ```binx
 import fs
@@ -3120,12 +3337,12 @@ fn main() {
 ```
 
 ```text
-error: this gives String!, a value or an error, and both are ignored
+error: `fs.read("notes.txt")` gives a value or a failure, and both are thrown away
  --> app.bx:4:3
   |
 4 |   fs.read("notes.txt")
   |   ^^^^^^^^^^^^^^^^^^^^
-  = help: handle it with `match ... { ok(value) -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+  = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `fs.read("notes.txt")?`; or handle it here: `fs.read("notes.txt") catch e { print(e.message) }`
 ```
 
 ### `?` passes the error on to the caller, but `main` doesn't return a result
@@ -3145,7 +3362,7 @@ error: `?` passes the error on to the caller, but `main` doesn't return a result
   |
 4 |   let text = fs.read("notes.txt")?
   |              ^^^^^^^^^^^^^^^^^^^^^
-  = help: handle the error here: `match ... { ok(v) -> ...  err(e) -> panic(e.message) }`
+  = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle it here: `fs.read("notes.txt") catch e { print(e.message) }`
 ```
 
 ### the value of `text` must be String, but this is String!, which can be an error
@@ -3165,7 +3382,7 @@ error: the value of `text` must be String, but this is String!, which can be an 
   |
 4 |   let text: String = fs.read("notes.txt")
   |                      ^^^^^^^^^^^^^^^^^^^^
-  = help: give a default with `??` (`load(id) ?? guest`), or handle the error with `match ... { ok(v) -> ...  err(e) -> ... }`
+  = help: give a default for when it fails: `fs.read("notes.txt") ?? ""`; or handle the failure: `fs.read("notes.txt") catch e { ... }`
 ```
 
 ### function `fs.read_file` is not defined
@@ -3204,7 +3421,7 @@ error: the value of `url` must be String, but this is String?
   |
 4 |   let url: String = env.get("DATABASE_URL")
   |                     ^^^^^^^^^^^^^^^^^^^^^^^
-  = help: this value might be none: unwrap it with `match` or give a default with `??`
+  = help: `env.get("DATABASE_URL")` might be none: give a default, `env.get("DATABASE_URL") ?? ""`, or check it with `match env.get("DATABASE_URL") { some(v) -> ...  none -> ... }`
 ```
 
 ### `?` needs a result (`T!`) on its left, but this is String?
@@ -3230,7 +3447,7 @@ error: `?` needs a result (`T!`) on its left, but this is String?
   = help: this is an optional: give a default with `??`, or handle none with `match`
 ```
 
-### this can fail, and its error is ignored
+### `env.load()` can fail, and nothing here handles that
 
 ```binx
 import env
@@ -3241,12 +3458,12 @@ fn main() {
 ```
 
 ```text
-error: this can fail, and its error is ignored
+error: `env.load()` can fail, and nothing here handles that
  --> app.bx:4:3
   |
 4 |   env.load()
   |   ^^^^^^^^^^
-  = help: handle it with `match ... { ok -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+  = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `env.load()?`; or handle it here: `env.load() catch e { print(e.message) }`
 ```
 
 ## Characters, numbers and strings
@@ -3806,7 +4023,7 @@ error: `--` can't be used inside an expression
   = help: `i++` is a statement of its own: put it on its own line, then use `i`
 ```
 
-### expected end of line, found number `2`
+### there's an extra number `2` after number `1`
 
 ```binx
 fn main() {
@@ -3815,12 +4032,220 @@ fn main() {
 ```
 
 ```text
-error: expected end of line, found number `2`
+error: there's an extra number `2` after number `1`
  --> app.bx:2:13
   |
 2 |   let x = 1 2
   |             ^
-  = help: put each statement on its own line
+  = help: each statement ends at the end of its line: remove it, put it on a line of its own, or join the two with an operator, like `1 + 2`
+```
+
+### `print` is missing its parentheses
+
+```binx
+fn main() {
+  print "Montreal"
+}
+```
+
+```text
+error: `print` is missing its parentheses
+ --> app.bx:2:9
+  |
+2 |   print "Montreal"
+  |         ^^^^^^^^^^
+  = help: to call it, put what it's given in parentheses: `print("Montreal")`
+```
+
+### `time.zone` is missing its parentheses
+
+```binx
+import time
+
+fn main() {
+  let z = time.zone "America/Montreal"
+  print(z.name)
+}
+```
+
+```text
+error: `time.zone` is missing its parentheses
+ --> app.bx:4:21
+  |
+4 |   let z = time.zone "America/Montreal"
+  |                     ^^^^^^^^^^^^^^^^^^
+  = help: to call it, put what it's given in parentheses: `time.zone("America/Montreal")`
+```
+
+### `cities.push` is missing its parentheses
+
+```binx
+fn main() {
+  var cities = ["Montreal"]
+  cities.push "Laval"
+  print(cities.len())
+}
+```
+
+```text
+error: `cities.push` is missing its parentheses
+ --> app.bx:3:15
+  |
+3 |   cities.push "Laval"
+  |               ^^^^^^^
+  = help: to call it, put what it's given in parentheses: `cities.push("Laval")`
+```
+
+### `time.zone` is missing its parentheses
+
+```binx
+import time
+
+fn main() {
+  print(time.zone "UTC")
+}
+```
+
+```text
+error: `time.zone` is missing its parentheses
+ --> app.bx:4:19
+  |
+4 |   print(time.zone "UTC")
+  |                   ^^^^^
+  = help: to call it, put what it's given in parentheses: `time.zone("UTC")`
+```
+
+### `show` is missing its parentheses
+
+```binx
+fn show(n: Int) {
+  print(n)
+}
+
+fn main() {
+  show 42
+}
+```
+
+```text
+error: `show` is missing its parentheses
+ --> app.bx:6:8
+  |
+6 |   show 42
+  |        ^^
+  = help: to call it, put what it's given in parentheses: `show(42)`
+```
+
+### BinX has no `echo`
+
+```binx
+fn main() {
+  echo "Montreal"
+}
+```
+
+```text
+error: BinX has no `echo`
+ --> app.bx:2:8
+  |
+2 |   echo "Montreal"
+  |        ^^^^^^^^^^
+  = help: to show text, write `print("Montreal")`
+```
+
+### BinX has no `function`
+
+```binx
+function add(a: Int, b: Int) -> Int {
+  a + b
+}
+```
+
+```text
+error: BinX has no `function`
+ --> app.bx:1:1
+  |
+1 | function add(a: Int, b: Int) -> Int {
+  | ^^^^^^^^
+  = help: functions start with `fn`: `fn add(...) {`
+```
+
+### BinX has no `new`
+
+```binx
+type City {
+  name: String
+}
+
+fn main() {
+  let c = new City("Laval")
+  print(c.name)
+}
+```
+
+```text
+error: BinX has no `new`
+ --> app.bx:6:15
+  |
+6 |   let c = new City("Laval")
+  |               ^^^^
+  = help: make a value by calling its type: `City(...)`
+```
+
+### BinX has no `throw`
+
+```binx
+fn main() {
+  throw error("no")
+}
+```
+
+```text
+error: BinX has no `throw`
+ --> app.bx:2:9
+  |
+2 |   throw error("no")
+  |         ^^^^^
+  = help: to fail, return an error: `return error("what went wrong")`, from a function declared `-> T!`
+```
+
+### BinX has no `switch`
+
+```binx
+fn main() {
+  let n = 2
+  switch n {
+    _ -> print(n)
+  }
+}
+```
+
+```text
+error: BinX has no `switch`
+ --> app.bx:3:10
+  |
+3 |   switch n {
+  |          ^
+  = help: use `match`: `match n { 1 -> ...  _ -> ... }`
+```
+
+### BinX has no `try` blocks
+
+```binx
+fn main() {
+  try {
+    print("Montreal")
+  }
+}
+```
+
+```text
+error: BinX has no `try` blocks
+ --> app.bx:2:7
+  |
+2 |   try {
+  |       ^
+  = help: handle a failure where it happens: `fs.read(path) catch e { ... }`, or pass it up with `fs.read(path)?` from a function declared `-> T!`
 ```
 
 ### expected `{` to start function `main`, found `let`
@@ -4318,7 +4743,7 @@ error: `?` passes the error on to the caller, but `main` doesn't return a result
   |
 6 |   let x = f()?
   |           ^^^^
-  = help: handle the error here: `match ... { ok(v) -> ...  err(e) -> panic(e.message) }`
+  = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle it here: `f() catch e { print(e.message) }`
 ```
 
 ### `?` passes the error on to the caller, but `g` doesn't return a result
@@ -4343,7 +4768,7 @@ error: `?` passes the error on to the caller, but `g` doesn't return a result
   |
 6 |   f()?
   |   ^^^^
-  = help: make it return one: `-> Int!`, or handle the error here with `match` or `??`
+  = help: change the first line to `fn g() -> Int! {`, so the failure goes to the caller; or handle it here: `f() catch e { ... }`
 ```
 
 ### `?` needs a result (`T!`) on its left, but this is Int?
@@ -4364,7 +4789,7 @@ error: `?` needs a result (`T!`) on its left, but this is Int?
   = help: this is an optional: give a default with `??`, or handle none with `match`
 ```
 
-### this can fail, and its error is ignored
+### `save()` can fail, and nothing here handles that
 
 ```binx
 fn save() -> ! {
@@ -4377,15 +4802,15 @@ fn main() {
 ```
 
 ```text
-error: this can fail, and its error is ignored
+error: `save()` can fail, and nothing here handles that
  --> app.bx:6:3
   |
 6 |   save()
   |   ^^^^^^
-  = help: handle it with `match ... { ok -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+  = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `save()?`; or handle it here: `save() catch e { print(e.message) }`
 ```
 
-### this gives Int!, a value or an error, and both are ignored
+### `f()` gives a value or a failure, and both are thrown away
 
 ```binx
 fn f() -> Int! {
@@ -4399,12 +4824,12 @@ fn main() {
 ```
 
 ```text
-error: this gives Int!, a value or an error, and both are ignored
+error: `f()` gives a value or a failure, and both are thrown away
  --> app.bx:6:3
   |
 6 |   f()
   |   ^^^
-  = help: handle it with `match ... { ok(value) -> ...  err(e) -> print(e.message) }`, or make `main` return a result (`-> !`) and add `?`
+  = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `f()?`; or handle it here: `f() catch e { print(e.message) }`
 ```
 
 ### the value of `n` must be Int, but this is Int!, which can be an error
@@ -4426,7 +4851,7 @@ error: the value of `n` must be Int, but this is Int!, which can be an error
   |
 6 |   let n: Int = f()
   |                ^^^
-  = help: give a default with `??` (`load(id) ?? guest`), or handle the error with `match ... { ok(v) -> ...  err(e) -> ... }`
+  = help: give a default for when it fails: `f() ?? 0`; or handle the failure: `f() catch e { ... }`
 ```
 
 ### `error(...)` makes the error of a result, so it can't be stored on its own
@@ -4504,7 +4929,7 @@ error: the message of `error` must be String, but this is Int
   |
 2 |   error(404)
   |         ^^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: turn it into text: `"{404}"`
 ```
 
 ### this `match` does not handle every possible value
@@ -4631,7 +5056,7 @@ error: the return value must be Int!, but this is String
   |
 2 |   return "five"
   |          ^^^^^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: BinX never converts types on its own: convert the value, or change the declared type to String
 ```
 
 ### `Error` is a built-in type
@@ -4743,7 +5168,7 @@ error: the message of `Invalid` must be String, but this is Int
   |
 2 |   return Invalid(42)
   |                  ^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: turn it into text: `"{42}"`
 ```
 
 ### the fields of `Invalid` must be Map[String, String], but this is List[String]
@@ -4767,7 +5192,7 @@ error: the fields of `Invalid` must be Map[String, String], but this is List[Str
   |
 2 |   return Invalid("check the form", ["email"])
   |                                    ^^^^^^^^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: BinX never converts types on its own: convert the value, or change the declared type to List[String]
 ```
 
 ### `Missing` is not a case of `Failure`
@@ -5225,7 +5650,7 @@ error: `f` must return Int, but this `return` has no value
   = help: give the `return` a value: `return 0`
 ```
 
-### `f` does not return a value
+### `f` returns a value, but its first line doesn't say what type
 
 ```binx
 fn f() {
@@ -5238,12 +5663,12 @@ fn main() {
 ```
 
 ```text
-error: `f` does not return a value
+error: `f` returns a value, but its first line doesn't say what type
  --> app.bx:2:10
   |
 2 |   return 1
   |          ^
-  = help: declare the result type in the signature, e.g. `fn name() -> Int`
+  = help: write `fn f() -> Int {`
 ```
 
 ### the value of `n` must be Int, but this is String
@@ -5261,7 +5686,7 @@ error: the value of `n` must be Int, but this is String
   |
 2 |   let n: Int = "one"
   |                ^^^^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: remove the quotes to write a number: `5`, not `"5"`
 ```
 
 ### the value of `n` must be Int, but this is Int?
@@ -5280,7 +5705,7 @@ error: the value of `n` must be Int, but this is Int?
   |
 3 |   let n: Int = m["a"]
   |                ^^^^^^
-  = help: this value might be none: unwrap it with `match` or give a default with `??`
+  = help: `m["a"]` might be none: give a default, `m["a"] ?? 0`, or check it with `match m["a"] { some(v) -> ...  none -> ... }`
 ```
 
 ### this value might be none (City?)
@@ -5652,10 +6077,10 @@ error: argument 1 of `process.wait` must be Process, but this is Int
   |
 4 |   let _ = process.wait(3)
   |                        ^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: BinX never converts types on its own: convert the value, or change the declared type to Int
 ```
 
-### `_` is not declared
+### `_` is not a BinX name
 
 ```binx
 fn main() {
@@ -5665,12 +6090,12 @@ fn main() {
 ```
 
 ```text
-error: `_` is not declared
+error: `_` is not a BinX name
  --> app.bx:3:9
   |
 3 |   print(_)
   |         ^
-  = help: declare it before using it: `let _ = ...`
+  = help: `_` throws a value away, so it can't be read: give it a name, like `let result = ...`
 ```
 
 ### the time limit (milliseconds) must be Int, but this is String
@@ -5688,7 +6113,7 @@ error: the time limit (milliseconds) must be Int, but this is String
   |
 3 |   let _ = c.receive_within("5 seconds")
   |                            ^^^^^^^^^^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: remove the quotes to write a number: `5`, not `"5"`
 ```
 
 ### `receive_within` takes 1 argument(s)
@@ -5759,7 +6184,7 @@ error: the channel's name must be String, but this is Int
   |
 2 |   let c: Channel[Int] = channel_named(42)
   |                                       ^^
-  = help: BinX never converts types silently: convert the value (`n.to_float()`, `x.to_int()`, `"{n}"` for text), or change the declared type
+  = help: turn it into text: `"{42}"`
 ```
 
 ### `channel_named` is a built-in function and cannot be redefined

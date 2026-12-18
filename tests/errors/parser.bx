@@ -36,9 +36,85 @@ fn main() {
   let j = i--
 }
 
-# case: expected end of line, found number `2`
+# case: there's an extra number `2` after number `1`
 fn main() {
   let x = 1 2
+}
+
+# case: `print` is missing its parentheses
+fn main() {
+  print "Montreal"
+}
+
+# case: `time.zone` is missing its parentheses
+import time
+
+fn main() {
+  let z = time.zone "America/Montreal"
+  print(z.name)
+}
+
+# case: `cities.push` is missing its parentheses
+fn main() {
+  var cities = ["Montreal"]
+  cities.push "Laval"
+  print(cities.len())
+}
+
+# case: `time.zone` is missing its parentheses
+import time
+
+fn main() {
+  print(time.zone "UTC")
+}
+
+# case: `show` is missing its parentheses
+fn show(n: Int) {
+  print(n)
+}
+
+fn main() {
+  show 42
+}
+
+# case: BinX has no `echo`
+fn main() {
+  echo "Montreal"
+}
+
+# case: BinX has no `function`
+function add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+# case: BinX has no `new`
+type City {
+  name: String
+}
+
+fn main() {
+  let c = new City("Laval")
+  print(c.name)
+}
+
+# case: BinX has no `throw`
+fn main() {
+  throw error("no")
+}
+
+# case: BinX has no `switch`
+fn main() {
+  let n = 2
+  switch n {
+    _ -> print(n)
+  }
+}
+
+# case: BinX has no `try` blocks
+fn main() {
+  try {
+    print("Montreal")
+  }
 }
 
 # case: expected `{` to start function `main`, found `let`

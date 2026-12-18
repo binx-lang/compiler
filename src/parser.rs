@@ -93,6 +93,11 @@ impl Parser {
         if self.at(&t) {
             Ok(self.advance())
         } else {
+            if matches!(t, Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Comma) {
+                if let Some(d) = self.misread_value() {
+                    return Err(d);
+                }
+            }
             let help = match t {
                 Tok::RParen => {
                     "every `(` needs a matching `)`: add the missing `)`, or a `,` between values"
@@ -319,12 +324,120 @@ impl Parser {
                 Err(Diag::new(format!("BinX has no `{w}`"), self.span())
                     .help("write `} else if condition {`, with a space between `else` and `if`"))
             }
-            other => Err(Diag::new(
-                format!("expected end of line, found {}", other.describe()),
-                self.span(),
-            )
-            .help("put each statement on its own line")),
+            other => {
+                if let Some(d) = self.misread_value() {
+                    return Err(d);
+                }
+                let after = match &self.toks[self.pos.saturating_sub(1)].tok {
+                    Tok::Newline | Tok::LBrace => String::new(),
+                    t => format!(" after {}", t.describe()),
+                };
+                Err(Diag::new(
+                    format!("there's an extra {}{after}", other.describe()),
+                    self.span(),
+                )
+                .help(
+                    "each statement ends at the end of its line: remove it, put it on a line of its own, or join the two with an operator, like `1 + 2`",
+                ))
+            }
         }
+    }
+
+    /// A value right after a name on the same line, where BinX expects an
+    /// operator, a `,` or the end of the line. Almost always a call written
+    /// without parentheses (`print "hi"`, `time.zone "UTC"`, `xs.push 5`), or
+    /// a word from another language (`echo`, `function`, `new`, `throw`).
+    fn misread_value(&self) -> Option<Diag> {
+        let last = self.pos.checked_sub(1)?;
+        let Tok::Ident(_) = self.toks[last].tok else {
+            return None;
+        };
+        // The whole name: `print`, `time.zone`, `user.address.city`.
+        let mut first = last;
+        while first >= 2
+            && self.toks[first - 1].tok == Tok::Dot
+            && matches!(self.toks[first - 2].tok, Tok::Ident(_))
+        {
+            first -= 2;
+        }
+        if first >= 1 && self.toks[first - 1].tok == Tok::Dot {
+            return None; // `f().name "x"`: not a plain name
+        }
+        let name: String = self.toks[first..=last]
+            .iter()
+            .map(|t| match &t.tok {
+                Tok::Ident(n) => n.as_str(),
+                _ => ".",
+            })
+            .collect();
+        let alone = first == 0
+            || matches!(
+                self.toks[first - 1].tok,
+                Tok::Newline | Tok::LBrace | Tok::RBrace
+            );
+        let arg = match self.peek() {
+            Tok::Str(t) if t.len() <= 40 && !t.contains(['"', '\\', '\n', '{', '}']) => {
+                format!("\"{t}\"")
+            }
+            Tok::Int(v) => v.to_string(),
+            Tok::Ident(n) => n.clone(),
+            Tok::True => "true".into(),
+            Tok::False => "false".into(),
+            Tok::Str(_) | Tok::Interp(_) | Tok::Float(_) | Tok::BigInt => "...".into(),
+            Tok::LBrace if alone && matches!(name.as_str(), "try" | "do") => String::new(),
+            Tok::LParen | Tok::LBracket if alone => String::new(),
+            _ => return None,
+        };
+        let d = |msg: String, help: String| Some(Diag::new(msg, self.span()).help(help));
+        if first == last && (alone || name == "new") {
+            match name.as_str() {
+                "echo" | "puts" | "printf" | "console" => {
+                    let a = if arg.is_empty() { "..." } else { &arg };
+                    return d(
+                        format!("BinX has no `{name}`"),
+                        format!("to show text, write `print({a})`"),
+                    );
+                }
+                "function" | "func" | "def" | "fun" => {
+                    return d(
+                        format!("BinX has no `{name}`"),
+                        format!("functions start with `fn`: `fn {arg}(...) {{`"),
+                    );
+                }
+                "new" => {
+                    return d(
+                        "BinX has no `new`".into(),
+                        format!("make a value by calling its type: `{arg}(...)`"),
+                    );
+                }
+                "throw" | "raise" => {
+                    return d(format!("BinX has no `{name}`"), "to fail, return an error: `return error(\"what went wrong\")`, from a function declared `-> T!`".into());
+                }
+                "switch" => {
+                    return d(
+                        "BinX has no `switch`".into(),
+                        format!("use `match`: `match {arg} {{ 1 -> ...  _ -> ... }}`"),
+                    );
+                }
+                "try" => {
+                    return d("BinX has no `try` blocks".into(), "handle a failure where it happens: `fs.read(path) catch e { ... }`, or pass it up with `fs.read(path)?` from a function declared `-> T!`".into());
+                }
+                "foreach" => {
+                    return d(
+                        "BinX has no `foreach`".into(),
+                        "write `for item in list {`".into(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if arg.is_empty() {
+            return None;
+        }
+        d(
+            format!("`{name}` is missing its parentheses"),
+            format!("to call it, put what it's given in parentheses: `{name}({arg})`"),
+        )
     }
 
     /// The `{` that opens the body of `what`: on the same line, or the next.
@@ -425,14 +538,36 @@ impl Parser {
                     self.end_of_statement()?;
                 }
                 other => {
-                    return Err(Diag::new(
-                        format!(
-                            "expected `fn`, `type` or `import` at the top level, found {}",
-                            other.describe()
+                    let word = match other {
+                        Tok::Ident(w) => w.as_str(),
+                        _ => "",
+                    };
+                    let next = match &self.toks.get(self.pos + 1).map(|t| &t.tok) {
+                        Some(Tok::Ident(n)) => n.clone(),
+                        _ => "name".into(),
+                    };
+                    let (msg, help) = match word {
+                        "function" | "func" | "def" | "fun" => (
+                            format!("BinX has no `{word}`"),
+                            format!("functions start with `fn`: `fn {next}(...) {{`"),
                         ),
-                        self.span(),
-                    )
-                    .help("code runs inside functions: put it in `fn main() {` ... `}`"))
+                        "class" | "struct" | "interface" => (
+                            format!("BinX has no `{word}`"),
+                            format!("declare the data with `type {next} {{ name: String }}`, and write functions that take a `{next}`: `fn describe(x: {next}) -> String`, called as `x.describe()`"),
+                        ),
+                        "const" | "define" => (
+                            format!("BinX has no top-level `{word}`"),
+                            "inside a function, `let` names a value that never changes: `let max = 5`".into(),
+                        ),
+                        _ => (
+                            format!(
+                                "expected `fn`, `type` or `import` at the top level, found {}",
+                                other.describe()
+                            ),
+                            "code runs inside functions: put it in `fn main() {` ... `}`".into(),
+                        ),
+                    };
+                    return Err(Diag::new(msg, self.span()).help(help));
                 }
             }
         }

@@ -4,6 +4,15 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Error messages
+
+- **Friendlier errors:** every error was reviewed, and 83 were rewritten to say what's wrong in plain words and show the fix with your own code. Examples:
+  - `print "aa"` and `time.zone "UTC"` say the parentheses are missing, and show `time.zone("UTC")`.
+  - A failing call nothing handles shows `fn main() -> ! {` and `fs.write("notes.txt", text)?`, or `catch`.
+  - A mismatched type suggests the right conversion for your variable, such as `"{n}"` or `age.to_int() ?? 0`.
+  - A function that returns a value without saying its type shows its first line with the type added.
+- **Habits from other languages are recognised:** `echo`, `function`, `class`, `new`, `throw`, `switch`, `try`, `foreach`, `len(x)`, `str(x)`, `range(10)`, `var_dump`, `True`, `undefined`, `this`, `s.length`, `s.toUpperCase()`, `xs.append(x)`, and a module used without `import`. Each says what BinX writes instead. All 320 errors are listed with an example in [docs/errors.md](docs/errors.md).
+
 ### Standard library
 
 - **Dates and times:** `time.now()` gives a `time.Time` in UTC, with the date (`t.year()`, `t.weekday()`...), arithmetic (`t.add_days(30)`, `t.add_months(1)`, `time.between(a, b)`), durations (`time.minutes(15)`, `d.in_seconds()`, `d.text()` like Go's `1h30m0s`), ISO 8601 text (`t.iso()`, `time.parse("2026-12-17T09:30:00-05:00")`) and layouts (`t.format("D MMMM YYYY [at] HH:mm")`, `time.parse_format`). JSON writes and reads a `time.Time` as ISO text, as Go and JavaScript do. Every calendar result was checked against Go's `time` package. Laravel-style helpers come with it, each giving what Carbon 3 gives: `time.today()`, `t.is_weekend()`, `t.start_of_week()`, `t.end_of_month()`, `t.add_weekdays(5)`, `t.next(time.Monday)`, `t.next_month()` (January 31 gives February 28), `t.diff_in_months(u)` and `t.ago()` ("3 hours ago"). A program only contains the ones it calls. **Named time zones:** `time.zone("America/Montreal")` reads the system's time zone files (the IANA database), and `t.in_zone(z)`, `time.date_time_in(z, ...)`, `t.zone_abbr()` (`EST`/`EDT`) and every helper follow daylight saving time by themselves: `is_today()` means today in Montreal, and `add_days(1)` keeps the time of day across a change. Text with an offset keeps it, as in Go, and JSON writes it. Every result, across 9 zones including half-hour and 45-minute offsets, the southern hemisphere, far-future dates and the nights the clocks change, is the same as Go's. See [`time`](docs/stdlib.md#time-dates-durations-and-waiting).

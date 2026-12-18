@@ -173,7 +173,7 @@ fn main() {
   dump(value: total)
 }
 
-# case: cannot print List[Int]
+# case: a List[Int] can't be printed directly
 fn main() {
   print([1, 2])
 }
@@ -323,7 +323,7 @@ fn main() {
   print(u.name)
 }
 
-# case: Int has no fields
+# case: Int has no field `size`
 fn main() {
   let n = 1
   print(n.size)
@@ -722,4 +722,77 @@ fn main() {
 fn main() {
   let x = 1.5 +% 2.0
   print(x)
+}
+
+# case: module `math` is not imported
+fn main() {
+  print(math.sqrt(4.0))
+}
+
+# case: `True` is not a BinX name
+fn main() {
+  let ok = True
+  print(ok)
+}
+
+# case: `undefined` is not a BinX name
+fn main() {
+  let x = undefined
+  print(x)
+}
+
+# case: function `len` is not defined
+fn main() {
+  let cities = ["Montreal", "Laval"]
+  print(len(cities))
+}
+
+# case: function `str` is not defined
+fn main() {
+  print(str(5))
+}
+
+# case: function `range` is not defined
+fn main() {
+  for i in range(10) {
+    print(i)
+  }
+}
+
+# case: function `var_dump` is not defined
+fn main() {
+  var_dump(5)
+}
+
+# case: `greet` returns a value, but its first line doesn't say what type
+fn greet(name: String) {
+  return "Bonjour {name}"
+}
+
+fn main() {
+  greet("Ana")
+}
+
+# case: a List[Int] can't be printed directly
+fn main() {
+  let xs = [1, 2]
+  print(xs)
+}
+
+# case: String has no field `length`
+fn main() {
+  let city = "Montreal"
+  print(city.length)
+}
+
+# case: List[String] has no method `append`
+fn main() {
+  var cities = ["Montreal"]
+  cities.append("Laval")
+}
+
+# case: String has no method `toUpperCase`
+fn main() {
+  let city = "Montreal"
+  print(city.toUpperCase())
 }

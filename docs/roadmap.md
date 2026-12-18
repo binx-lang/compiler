@@ -53,6 +53,8 @@ In order:
 83. **Live updates** (Server-Sent Events, item 36) and **`select`** (item 38).
 84. **Cryptography** (item 44): bcrypt, ECDSA, RSA and certificates, AES-GCM, HKDF and ECDH, for passwords, app-store receipts and web push.
 85. **The rest**: sorting with a comparison, random numbers, regular expressions (item 35), constants at the top level, and files built into the program.
+86. **List methods**: today a List has `len`, `push` and `join`. Add `contains`, `find`, `slice`, `pop`, `insert`, `remove`, `reverse`, `sort`, `first`, `last` and `is_empty`, the ones people reach for from PHP, JavaScript and Python.
+87. **Reading from the keyboard**: `io.read_line()` and friends, for command-line programs that ask questions (PHP's `fgets(STDIN)`, Python's `input()`).
 
 ### Also next
 
