@@ -1486,3 +1486,91 @@ fn bench_runs_and_compares() {
     assert!(out(&run(&["bench"])).contains("no benchmarks"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `binx profile`: the time goes to the right functions, memory is credited
+/// to the function that allocated it, and the flame graph is written.
+#[test]
+fn profile_finds_the_hot_functions() {
+    let dir = temp("profile");
+    let home = dir.join("home");
+    fs::write(
+        dir.join("app.bx"),
+        "fn fib(n: Int) -> Int {\n  if n < 2 {\n    return n\n  }\n  fib(n - 1) + fib(n - 2)\n}\n\nfn build(rows: Int) -> Int {\n  var lines: List[String] = []\n  for i in 0..rows {\n    lines.push(\"Montreal,{i}\")\n  }\n  lines.len()\n}\n\nfn main() {\n  print(fib(34))\n  var n = 0\n  for _ in 0..10 {\n    n += build(50000)\n  }\n  print(n)\n}\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["profile", "--no-open", "app.bx"])
+        .current_dir(&dir)
+        .env("BINX_HOME", &home)
+        .output()
+        .unwrap();
+    let text = err(&o);
+    assert!(o.status.success(), "{text}");
+    assert_eq!(out(&o), "5702887\n500000\n");
+    assert!(text.contains("Time: "), "{text}");
+    // fib is where most of the time goes, and it shows by its BinX name.
+    let fib_line = text
+        .lines()
+        .find(|l| l.ends_with("   fib"))
+        .unwrap_or_else(|| panic!("{text}"));
+    let own: f64 = fib_line.split('%').next().unwrap().trim().parse().unwrap();
+    assert!(own > 40.0, "fib only {own}%:\n{text}");
+    assert!(text.contains("Memory allocated: about"), "{text}");
+    assert!(text.lines().any(|l| l.contains("%   build")), "{text}");
+    let pages: Vec<_> = fs::read_dir(home.join("profiles"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(pages.len(), 1);
+    let html = fs::read_to_string(pages[0].path()).unwrap();
+    assert!(
+        html.contains("binx profile: app") && html.contains("\"fib\""),
+        "{html:.300}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Signals arriving all the time while a process computes: the program
+/// still finishes with the right answer. (Signal handlers run on a stack of
+/// their own, bx_alt_stack: a process's stack starts at 256 bytes and the
+/// kernel's signal frame is bigger. `binx profile`'s 1000 signals a second
+/// crashed without it; this flood of SIGHUPs guards the shutdown handlers.)
+#[test]
+fn signals_during_work_are_safe() {
+    let dir = temp("sigwork");
+    fs::write(
+        dir.join("busy.bx"),
+        "import os\n\nfn busy(n: Int) -> Int {\n  if n < 2 {\n    return n\n  }\n  busy(n - 1) + busy(n - 2)\n}\n\nfn main() {\n  let _ = os.signals()\n  print(\"ready\")\n  var total = 0\n  for _ in 0..30 {\n    total += busy(28)\n  }\n  print(total)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&dir, &["build", "busy.bx", "-o", "busy"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let mut child = Command::new(dir.join("busy"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Signals are sent once it listens for them.
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut stdout, &mut first).unwrap();
+    assert_eq!(first, "ready\n");
+    let pid = child.id().to_string();
+    // As many signals as a shell can send (its built-in kill), until the
+    // program ends.
+    let sender = std::thread::spawn(move || {
+        let _ = Command::new("sh")
+            .args([
+                "-c",
+                &format!("while kill -HUP {pid} 2>/dev/null; do :; done"),
+            ])
+            .status();
+    });
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+    let o = child.wait_with_output().unwrap();
+    sender.join().unwrap();
+    assert!(o.status.success(), "{:?} {}", o.status, err(&o));
+    assert_eq!(rest, format!("{}\n", 30 * 317811));
+    let _ = fs::remove_dir_all(&dir);
+}

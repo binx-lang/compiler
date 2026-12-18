@@ -242,7 +242,20 @@ static __attribute__((noinline)) void *small_refill(size_t size) {
     return span;
 }
 
+#ifdef BX_PROFILING
+// binx profile: one sample every 64 KB allocated, standing for those bytes.
+enum { PROF_EVERY = 64 << 10 };
+static _Thread_local int64_t prof_left = PROF_EVERY;
+#endif
+
 void *bx_alloc(size_t size) {
+#ifdef BX_PROFILING
+    if (bx_prof_on && (prof_left -= (int64_t)size) < 0) {
+        int64_t bytes = PROF_EVERY - prof_left;
+        prof_left = PROF_EVERY;
+        bx_profile_alloc(bytes);
+    }
+#endif
     if (__builtin_expect(size - 1 < SMALL_MAX, 1)) {
         unsigned c = (unsigned)((size - 1) >> 4);
         SmallCache *k = arena_lo ? cache_get() : NULL;

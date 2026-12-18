@@ -86,7 +86,7 @@ int64_t bx_os_sig_listen(int64_t mask) {
             struct sigaction sa;
             memset(&sa, 0, sizeof sa);
             sa.sa_handler = on_signal;
-            sa.sa_flags = SA_RESTART;
+            sa.sa_flags = SA_RESTART | SA_ONSTACK; // see bx_alt_stack
             sigemptyset(&sa.sa_mask);
             sigaction(SIGS[i], &sa, NULL);
             installed |= bit;

@@ -65,7 +65,7 @@ In order:
 92. ✅ **`binx run --watch`** (done, see [the command line](cli.md#binx-run---watch)) (`cargo watch`, Go's `air`, `deno run --watch`): rebuilds and restarts the program when a file changes.
 93. ✅ **`binx new <template>`** (done, see [the command line](cli.md#binx-new)): `none`, `web`, `cli` and `lib`, each with passing tests; without a kind, it asks which. More templates (a worker with a queue, a database app) come with the database pool.
 94. ✅ **`binx bench`** (done, see [Benchmarks](testing.md#benchmarks-binx-bench)): `fn bench_...()` next to the tests, timed in batches, compared with the last run; speed flags time that build.
-95. **`binx profile`** (Go's `pprof`, `cargo flamegraph`): where a program spends its time and memory, as a flame graph in the browser.
+95. ✅ **`binx profile`** (done, see [Measuring speed](speed.md)): where a program spends its time and allocates memory, as a summary and a flame graph in the browser; Ctrl-C ends a server and shows its profile.
 96. **Building for another system** (`GOOS=linux go build`, Zig): `binx build --target linux-x86_64` on a Mac gives the server's program directly.
 97. **`binx outdated`** (Composer, npm, Cargo): the packages with newer versions.
 98. **`binx deps --tree` and `binx why <package>`** (`npm ls`, `go mod why`): what a project's packages are, and why each is there.

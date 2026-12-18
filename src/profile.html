@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fbfaf8; --fg: #1d1b19; --muted: #6b665f; --line: #e4e0da; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161514; --fg: #ece8e2; --muted: #9a948c; --line: #2c2a27; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); }
+  header { padding: 20px 24px 8px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0; color: var(--muted); }
+  nav { display: flex; gap: 8px; padding: 8px 24px; align-items: center; flex-wrap: wrap; }
+  button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  #crumbs { color: var(--muted); margin-left: 8px; }
+  #chart { position: relative; margin: 8px 24px; }
+  .f { position: absolute; height: 20px; overflow: hidden; white-space: nowrap; font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace;
+       padding: 0 4px; border-right: 1px solid var(--bg); border-bottom: 1px solid var(--bg); cursor: pointer; color: #1d1b19; }
+  .f:hover { filter: brightness(1.12); }
+  #tip { position: fixed; pointer-events: none; background: var(--fg); color: var(--bg); padding: 4px 8px; border-radius: 4px; font-size: 12px; display: none; max-width: 60ch; }
+  details { margin: 16px 24px 32px; }
+  pre { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-x: auto; color: var(--fg); }
+  .empty { color: var(--muted); padding: 16px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>__TITLE__</h1>
+  <p>Each bar is a function; below it, what it called. Its width is its share of the time (or memory). Click a bar to zoom in, click the top bar to zoom out. Orange: your code. Grey: the runtime and the system.</p>
+</header>
+<nav>
+  <button id="cpu" aria-pressed="true">Time</button>
+  <button id="mem" aria-pressed="false">Memory allocated</button>
+  <span id="crumbs"></span>
+</nav>
+<div id="chart"></div>
+<div id="tip"></div>
+<details><summary>Summary</summary><pre>__SUMMARY__</pre></details>
+<script>
+const data = { cpu: __CPU__, mem: __MEM__ };
+let kind = "cpu", root = data.cpu;
+const chart = document.getElementById("chart"), tip = document.getElementById("tip");
+
+function color(name) {
+  if (name.startsWith("[") || name === "all" || name === "?") return "#c9c4bc";
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `hsl(${20 + (h % 30)}, ${70 + (h % 20)}%, ${62 + (h % 12)}%)`;
+}
+function unit(v) {
+  if (kind === "cpu") return v < 1000000 ? `${(v / 1000).toFixed(1)} ms of CPU` : `${(v / 1000000).toFixed(2)} s of CPU`;
+  if (v < 1024) return `${v} B`;
+  if (v < 1048576) return `${(v / 1024).toFixed(1)} KB`;
+  if (v < 1073741824) return `${(v / 1048576).toFixed(1)} MB`;
+  return `${(v / 1073741824).toFixed(2)} GB`;
+}
+function find(node, path) {
+  for (const n of path) { node = node[2].find(k => k[0] === n); if (!node) return null; }
+  return node;
+}
+let path = [];
+function draw() {
+  chart.textContent = "";
+  root = find(data[kind], path) || data[kind];
+  const total = root[1];
+  document.getElementById("crumbs").textContent = path.length ? "zoomed into " + path.join(" › ") : "";
+  if (!total) { chart.innerHTML = '<div class="empty">Nothing was recorded here.</div>'; chart.style.height = "auto"; return; }
+  const width = chart.clientWidth;
+  let depth = 0;
+  function place(node, x, d, trail) {
+    const w = node[1] / total * width;
+    if (w < 1) return;
+    depth = Math.max(depth, d);
+    const el = document.createElement("div");
+    el.className = "f";
+    el.style.left = x + "px"; el.style.top = d * 21 + "px"; el.style.width = w + "px";
+    el.style.background = color(node[0]);
+    el.textContent = w > 30 ? node[0] : "";
+    const pct = (node[1] / data[kind][1] * 100).toFixed(1);
+    el.onmousemove = e => {
+      tip.style.display = "block";
+      tip.textContent = `${node[0]}: ${pct}% of everything, ${unit(node[1])}`;
+      tip.style.left = Math.min(e.clientX + 12, innerWidth - 320) + "px"; tip.style.top = e.clientY + 14 + "px";
+    };
+    el.onmouseleave = () => { tip.style.display = "none"; };
+    el.onclick = () => { path = d === 0 ? path.slice(0, -1) : path.concat(trail); draw(); };
+    chart.appendChild(el);
+    let cx = x;
+    for (const k of node[2].slice().sort((a, b) => b[1] - a[1])) { place(k, cx, d + 1, trail.concat([k[0]])); cx += k[1] / total * width; }
+  }
+  place(root, 0, 0, []);
+  chart.style.height = (depth + 1) * 21 + "px";
+}
+for (const k of ["cpu", "mem"]) {
+  document.getElementById(k).onclick = () => {
+    kind = k; path = [];
+    for (const b of ["cpu", "mem"]) document.getElementById(b).setAttribute("aria-pressed", String(b === k));
+    draw();
+  };
+}
+addEventListener("resize", draw);
+draw();
+</script>
+</body>
+</html>

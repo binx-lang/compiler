@@ -31,6 +31,7 @@ mod outline;
 mod parser;
 mod peephole;
 mod pkg;
+mod profile;
 mod records;
 mod regprio;
 mod repl;
@@ -79,6 +80,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("fs.c", include_str!("../runtime/fs.c")),
     ("dns.c", include_str!("../runtime/dns.c")),
     ("signal.c", include_str!("../runtime/signal.c")),
+    ("profile.c", include_str!("../runtime/profile.c")),
     SWITCH,
 ];
 
@@ -112,6 +114,8 @@ usage:
   binx upgrade --fix [--yes] [file.bx]                        make those changes (shown first)
   binx self-update [--check]                                  install the newest binx (--check:
                                                               only say whether there's one)
+  binx profile [--no-open] [options] <file.bx> [args...]      where the time and memory go, as a
+                                                              flame graph in the browser
   binx repl                                                   type BinX and see the results at once
   binx explain <error message>                                an error explained: a program that
                                                               causes it, what binx prints, the fix
@@ -282,6 +286,8 @@ struct Opts {
     top: Option<bool>,
     /// Without either: `binx run` includes it, `build` and `test` don't.
     top_default: bool,
+    /// `binx profile`: build for sampling.
+    profiling: bool,
 }
 
 impl Opts {
@@ -330,6 +336,12 @@ struct Compiled {
     /// The settings it was built with, for the note every program carries
     /// (`binx report ./app` reads it): empty for the defaults.
     flags: String,
+    /// `binx profile`: the runtime samples, and every function keeps a
+    /// frame pointer.
+    profiling: bool,
+    /// Your functions' symbols and their BinX names (`bx_money__split`,
+    /// `money.split`), for `binx profile`.
+    names: Vec<(String, String)>,
 }
 
 impl Compiled {
@@ -601,8 +613,27 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             c_overflow: opts.bare_metal,
             std_modules: &std_names,
         };
-        llvm::generate(&prog, &checked, &sm, &compute, &outlined, &o)
+        let ir = llvm::generate(&prog, &checked, &sm, &compute, &outlined, &o);
+        if opts.profiling {
+            // Leaf functions too, so a sample in one finds its caller.
+            ir.replace(
+                "\"frame-pointer\"=\"non-leaf\"",
+                "\"frame-pointer\"=\"all\"",
+            )
+        } else {
+            ir
+        }
     });
+    let names = prog
+        .funcs
+        .iter()
+        .filter(|f| !f.is_extern)
+        .map(|f| {
+            let sym = check::symbol(&f.module, &f.name, false);
+            let shown = check::qualify(&f.module, &f.name).replace('$', ".");
+            (sym.trim_start_matches('_').to_string(), shown)
+        })
+        .collect();
     let mut flags: Vec<String> = Vec::new();
     for (on, name) in [
         (opts.bare_metal, "--bare-metal"),
@@ -630,6 +661,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         has_unchecked,
         profile,
         flags: flags.join(", "),
+        profiling: opts.profiling,
+        names,
     }
 }
 
@@ -1314,7 +1347,12 @@ const RUNTIME_CFLAGS: &[&str] = if target::X86_64 {
 /// first only links. The hash covers the runtime's source, the flags and
 /// the C compiler's version, so a change in any of them compiles it again.
 /// If the cache can't be written, it is compiled into `scratch` instead.
-fn runtime_objects(scratch: &Path) -> Vec<PathBuf> {
+fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
+    // `binx profile` gets its own runtime, which samples allocations.
+    let mut cflags = RUNTIME_CFLAGS.to_vec();
+    if profiling {
+        cflags.push("-DBX_PROFILING");
+    }
     let cc_version = Command::new("cc")
         .arg("--version")
         .output()
@@ -1325,7 +1363,7 @@ fn runtime_objects(scratch: &Path) -> Vec<PathBuf> {
         h.update(name.as_bytes());
         h.update(text.as_bytes());
     }
-    h.update(RUNTIME_CFLAGS.join(" ").as_bytes());
+    h.update(cflags.join(" ").as_bytes());
     h.update(&cc_version);
     let key = h.hex();
     let objects = |dir: &Path| -> Vec<PathBuf> {
@@ -1364,7 +1402,7 @@ fn runtime_objects(scratch: &Path) -> Vec<PathBuf> {
         fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
         if !name.ends_with(".h") {
             let child = Command::new("cc")
-                .args(RUNTIME_CFLAGS)
+                .args(&cflags)
                 .arg("-c")
                 .arg("-o")
                 .arg(p.with_extension("o"))
@@ -1676,7 +1714,7 @@ fn link(prog: &Compiled, out: &Path) {
             None => fail("compute functions need clang to compile (this is a compiler bug: they should have been left out)"),
         }
     }
-    cmd.args(runtime_objects(&dir));
+    cmd.args(runtime_objects(&dir, prog.profiling));
     // mbedTLS only for programs that use it: std/tls.bx calls `bx_ssl_*`,
     // std/crypto.bx and std/base64.bx call `bx_crypto_*`.
     if prog.asm.contains("bx_ssl_") || prog.asm.contains("bx_crypto_") {
@@ -1797,6 +1835,7 @@ fn main() {
         "fmt" => fmt_cmd(&args[1..]),
         "test" => testrun::test_cmd(&args[1..]),
         "bench" => bench::bench_cmd(&args[1..]),
+        "profile" => profile::profile_cmd(&args[1..]),
         "packages" => {
             if let Err(e) = pkg::packages(&args[1..]) {
                 fail(e);

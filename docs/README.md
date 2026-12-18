@@ -12,6 +12,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |
 | [Testing](testing.md) | `binx test`, `assert`, `assert_eq` and `panic` |
+| [Measuring speed](speed.md) | `binx bench` (how fast is it), `binx profile` (where the time and memory go, as a flame graph) and the speed settings |
 | [Error messages](errors.md) | Every error BinX reports, with a program that causes it and how to fix it |
 | [Packages](packages.md) | `binx.json`, `binx add`, versions, `binx.lock`, and making your own package |
 | [Deploying](deploying.md) | Copying a program to a server or a container, what the server needs, `--system-libc`, and the errors you can see when a program won't start |

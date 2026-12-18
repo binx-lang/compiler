@@ -216,6 +216,14 @@ void bx_err_put(BxProc *p, void *s);
 
 // Memory per process (runtime.c). A worker thread counts the bytes it
 // allocates and frees; each turn's difference goes to the process that ran.
+// binx profile (profile.c): sampling starts when BINX_PROFILE is set.
+extern int bx_prof_on;
+void bx_profile_init(void);
+void bx_profile_thread(void);
+void bx_profile_alloc(int64_t bytes);
+// A stack for signal handlers, for this thread (profile.c).
+void bx_alt_stack(void);
+
 void bx_turn_begin(int64_t budget); // budget: bytes it may grow by, or INT64_MAX
 int64_t bx_turn_end(void);          // bytes the turn added (may be negative)
 int64_t bx_turn_used(void);         // so far in this turn

@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`binx profile`:** runs a program and shows where its time and memory go: own and total time per function, memory by the function that allocated it, and a flame graph in the browser. See [Measuring speed](docs/speed.md).
 - **`binx bench`:** times every `fn bench_...()` (in `*_test.bx` or `*_bench.bx` files), shows the time per call and how steady it was, and says how it changed since the last run. `binx bench --unchecked` times that build, kept apart. See [Benchmarks](docs/testing.md#benchmarks-binx-bench).
 - **`binx new <name>`:** a new project in its own folder. It asks which kind (`none`, `web`, `cli` or `lib`), or take it directly: `binx new web shop`. Each is ready to run, with tests that pass and a README. See [`binx new`](docs/cli.md#binx-new).
 - **`binx run --watch`:** rebuilds and restarts the program on every save. A save with a mistake shows the error and the last good version keeps running; stopping the watch stops the program. See [`binx run --watch`](docs/cli.md#binx-run---watch).
@@ -101,6 +102,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Fixes
 
+- **Signal handlers run on a stack of their own.** A process's stack starts at 256 bytes, smaller than the frame the kernel writes for a signal; `binx profile`'s signals crashed a program without this. The handlers for `os.signals()` and graceful shutdown use it too, as a safeguard.
 - **Compiling got much faster for programs that import `time`, `http` or `process`:** a pass that looks for constants (for fast `records` loops) re-walked nested `if`/`else if` blocks at every level, so its time grew exponentially with nesting, and it ran on every function of an imported module, used or not. Checking a program that sleeps with `time.sleep` took 9 seconds and now takes 0.25; a test keeps a 60-branch `else if` chain under a second.
 
 - **A memory leak when copying an empty list:** a copy of a shared `[]` (copy-on-write, or a list sent to another process) didn't know yet that its items were references, so every struct pushed into it was never freed. It showed up as `http.Response.with_header` leaking about 70 bytes per request.

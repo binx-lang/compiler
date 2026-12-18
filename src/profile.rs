@@ -1,0 +1,477 @@
+//! `binx profile`: where a program spends its time and allocates memory,
+//! like Go's pprof or `cargo flamegraph`.
+//!
+//! The program is built as `binx run` would (with frame pointers in every
+//! function) and run with BINX_PROFILE set, so its runtime samples it
+//! (runtime/profile.c). Afterwards the sampled addresses become function
+//! names (from the program's symbol table, read with `nm`): a summary is
+//! printed, and a flame graph is written as one HTML file and opened in the
+//! browser.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::{compile, fail, link, pkg, report, temp_dir, Opts};
+
+/// One sample: what kind, its weight (microseconds of CPU, or bytes), and its frames,
+/// innermost first, as names.
+struct Sample {
+    alloc: bool,
+    weight: u64,
+    frames: Vec<String>,
+}
+
+extern "C" fn ignore(_: i32) {}
+
+extern "C" {
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+}
+
+/// The program's symbols, sorted by address: (address, name, is code).
+/// Data symbols are kept to mark where the code ends.
+fn symbols(exe: &Path) -> Vec<(u64, String, bool)> {
+    let out = Command::new("nm")
+        .arg("-n")
+        .arg(exe)
+        .output()
+        .unwrap_or_else(|e| fail(format!("cannot read the program's names with `nm`: {e}")));
+    let mut syms = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut it = line.split_whitespace();
+        let (Some(addr), Some(kind), Some(name)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        let code = matches!(kind, "t" | "T");
+        if !code && !matches!(kind, "d" | "D" | "b" | "B" | "s" | "S" | "r" | "R") {
+            continue;
+        }
+        let Ok(a) = u64::from_str_radix(addr, 16) else {
+            continue;
+        };
+        let name = name.strip_prefix('_').unwrap_or(name);
+        if is_label(name) {
+            continue;
+        }
+        syms.push((a, name.to_string(), code));
+    }
+    syms.sort_by_key(|s| s.0);
+    syms
+}
+
+/// A label inside a function, not a function: the assembler's own
+/// (`ltmp0`, `.L5`) and BinX's (`Lendif3`, `Lstk7`), which Linux keeps in
+/// the symbol table.
+fn is_label(name: &str) -> bool {
+    name.starts_with("ltmp")
+        || name.starts_with(".L")
+        || (name.starts_with('L')
+            && name[1..].starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && name.ends_with(|c: char| c.is_ascii_digit()))
+}
+
+/// What a symbol means to someone reading BinX: `bx_money__split` is
+/// `money.split`; the runtime's and the system's own are marked.
+fn shown(sym: &str, names: &HashMap<String, String>) -> String {
+    if let Some(n) = names.get(sym) {
+        return n.clone();
+    }
+    // A loop or closure made from a function: `bx_report__parse$loop0`.
+    if let Some((base, _)) = sym.split_once('$') {
+        if let Some(n) = names.get(base) {
+            return format!("{n} (inner part)");
+        }
+    }
+    if let Some(r) = sym.strip_prefix("bx_") {
+        return format!("[runtime] {r}");
+    }
+    format!("[system] {sym}")
+}
+
+fn read_samples(path: &Path, exe: &Path, names: &HashMap<String, String>) -> (Vec<Sample>, u64) {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let mut lines = text.lines();
+    if lines.next() != Some("binx-profile 1") {
+        return (Vec::new(), 0);
+    }
+    let mut anchor = 0u64;
+    let mut dropped = 0u64;
+    let syms = symbols(exe);
+    let anchor_sym = syms
+        .iter()
+        .find(|(_, n, _)| n == "bx_profile_alloc")
+        .map_or(0, |s| s.0);
+    let mut cache: HashMap<u64, String> = HashMap::new();
+    let mut out = Vec::new();
+    for line in lines {
+        let mut it = line.split(' ');
+        let Some(kind) = it.next() else { continue };
+        match kind {
+            "anchor" => {
+                anchor = it
+                    .next()
+                    .and_then(|v| u64::from_str_radix(v, 16).ok())
+                    .unwrap_or(0)
+            }
+            "dropped" => {
+                dropped = it
+                    .next()
+                    .and_then(|v| u64::from_str_radix(v, 16).ok())
+                    .unwrap_or(0)
+            }
+            "t" | "a" => {
+                let weight = it
+                    .next()
+                    .and_then(|v| u64::from_str_radix(v, 16).ok())
+                    .unwrap_or(0);
+                // Where the program was loaded, against where nm says.
+                let slide = anchor.wrapping_sub(anchor_sym);
+                let mut frames = Vec::new();
+                for pc in it.filter_map(|v| u64::from_str_radix(v, 16).ok()) {
+                    let name = cache.entry(pc).or_insert_with(|| {
+                        let a = pc.wrapping_sub(slide);
+                        let i = syms.partition_point(|s| s.0 <= a);
+                        // Not in the program's code: a system library
+                        // (macOS loads them apart from the program).
+                        if i == 0 || !syms[i - 1].2 {
+                            "[system] library code".to_string()
+                        } else {
+                            shown(&syms[i - 1].1, names)
+                        }
+                    });
+                    frames.push(name.clone());
+                }
+                // The scheduler and the code that starts a process sit under
+                // every stack: they say nothing.
+                while frames.last().is_some_and(|f| {
+                    f.starts_with("[system]")
+                        || f == "?"
+                        || f.contains("worker_loop")
+                        || f.contains("proc_start")
+                        || f.contains("proc_entry")
+                        || f.contains("[runtime] main")
+                }) {
+                    frames.pop();
+                }
+                if !frames.is_empty() {
+                    out.push(Sample {
+                        alloc: kind == "a",
+                        weight,
+                        frames,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    (out, dropped)
+}
+
+fn bytes(n: u64) -> String {
+    let n = n as f64;
+    if n < 1024.0 {
+        format!("{n} B")
+    } else if n < 1024.0 * 1024.0 {
+        format!("{:.1} KB", n / 1024.0)
+    } else if n < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} MB", n / 1024.0 / 1024.0)
+    } else {
+        format!("{:.2} GB", n / 1024.0 / 1024.0 / 1024.0)
+    }
+}
+
+fn is_yours(f: &str) -> bool {
+    !f.starts_with('[') && f != "?"
+}
+
+/// The printed summary.
+fn summary(samples: &[Sample]) -> String {
+    let mut s = String::new();
+    let ticks: Vec<&Sample> = samples.iter().filter(|x| !x.alloc).collect();
+    let total = ticks.iter().map(|t| t.weight).sum::<u64>().max(1) as f64;
+    if ticks.is_empty() {
+        s.push_str(
+            "No time samples: the program used too little CPU to measure (under a few ms).\n",
+        );
+    } else {
+        let _ = writeln!(
+            s,
+            "Time: {} samples, about {:.2} s of CPU",
+            ticks.len(),
+            total / 1e6
+        );
+        let mut own: HashMap<&str, u64> = HashMap::new();
+        let mut with: HashMap<&str, u64> = HashMap::new();
+        for t in &ticks {
+            *own.entry(t.frames[0].as_str()).or_default() += t.weight;
+            let mut seen: Vec<&str> = Vec::new();
+            for f in &t.frames {
+                if !seen.contains(&f.as_str()) {
+                    seen.push(f);
+                    *with.entry(f.as_str()).or_default() += t.weight;
+                }
+            }
+        }
+        let mut rows: Vec<(&str, u64)> = own.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        s.push_str("     own   with calls   function\n");
+        for (name, n) in rows.iter().take(12) {
+            let w = with.get(name).copied().unwrap_or(*n);
+            let _ = writeln!(
+                s,
+                "  {:>5.1}%   {:>8.1}%   {name}",
+                *n as f64 * 100.0 / total,
+                w as f64 * 100.0 / total
+            );
+        }
+        // Your functions with the most time including what they call.
+        let mut yours: Vec<(&str, u64)> = with
+            .into_iter()
+            .filter(|(f, _)| is_yours(f) && *f != "main")
+            .collect();
+        yours.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        if !yours.is_empty() {
+            s.push_str("Your functions, with what they call:\n");
+            for (name, n) in yours.iter().take(5) {
+                let _ = writeln!(s, "  {:>5.1}%   {name}", *n as f64 * 100.0 / total);
+            }
+        }
+    }
+    let allocs: Vec<&Sample> = samples.iter().filter(|x| x.alloc).collect();
+    if !allocs.is_empty() {
+        let all: u64 = allocs.iter().map(|a| a.weight).sum();
+        let _ = writeln!(
+            s,
+            "Memory allocated: about {} (where: the first of your functions in the call)",
+            bytes(all)
+        );
+        let mut by: HashMap<&str, u64> = HashMap::new();
+        for a in &allocs {
+            let place = a
+                .frames
+                .iter()
+                .find(|f| is_yours(f))
+                .map_or("[runtime]", |f| f.as_str());
+            *by.entry(place).or_default() += a.weight;
+        }
+        let mut rows: Vec<(&str, u64)> = by.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        for (name, n) in rows.iter().take(8) {
+            let _ = writeln!(
+                s,
+                "  {:>9}  {:>5.1}%   {name}",
+                bytes(*n),
+                *n as f64 * 100.0 / all.max(1) as f64
+            );
+        }
+    }
+    s
+}
+
+/// A tree of calls, outermost first, as JSON: `["name", value, [children]]`.
+fn tree_json(samples: &[Sample], alloc: bool) -> String {
+    #[derive(Default)]
+    struct Node {
+        value: u64,
+        kids: Vec<(String, Node)>,
+    }
+    let mut root = Node::default();
+    for x in samples.iter().filter(|x| x.alloc == alloc) {
+        let mut at = &mut root;
+        at.value += x.weight;
+        for f in x.frames.iter().rev() {
+            let i = match at.kids.iter().position(|(n, _)| n == f) {
+                Some(i) => i,
+                None => {
+                    at.kids.push((f.clone(), Node::default()));
+                    at.kids.len() - 1
+                }
+            };
+            at = &mut at.kids[i].1;
+            at.value += x.weight;
+        }
+    }
+    fn write(out: &mut String, name: &str, n: &Node) {
+        out.push_str("[\"");
+        for c in name.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '<' => out.push_str("\\u003c"),
+                c => out.push(c),
+            }
+        }
+        let _ = write!(out, "\",{},[", n.value);
+        let mut kids: Vec<&(String, Node)> = n.kids.iter().collect();
+        kids.sort_by(|a, b| a.0.cmp(&b.0));
+        for (i, (k, c)) in kids.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            write(out, k, c);
+        }
+        out.push_str("]]");
+    }
+    let mut out = String::new();
+    write(&mut out, "all", &root);
+    out
+}
+
+const PAGE: &str = include_str!("profile.html");
+
+fn page(title: &str, samples: &[Sample], summary: &str) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    PAGE.replace("__TITLE__", &esc(title))
+        .replace("__SUMMARY__", &esc(summary))
+        .replace("__CPU__", &tree_json(samples, false))
+        .replace("__MEM__", &tree_json(samples, true))
+}
+
+pub fn profile_cmd(args: &[String]) {
+    let mut opts = Opts {
+        top_default: true,
+        profiling: true,
+        ..Opts::default()
+    };
+    let mut no_open = false;
+    let mut rest = args;
+    while let Some(a) = rest.first() {
+        if a == "--no-open" {
+            no_open = true;
+        } else if !opts.take(a) {
+            break;
+        }
+        rest = &rest[1..];
+    }
+    let file = PathBuf::from(rest.first().unwrap_or_else(|| {
+        fail("usage: binx profile [--no-open] [options] <file.bx> [program arguments...]")
+    }));
+    let prog_args = &rest[1..];
+    let prog = compile(&file, opts);
+    let dir = temp_dir();
+    let exe = dir.join(file.file_stem().unwrap_or_default());
+    link(&prog, &exe);
+    let samples_path = dir.join("samples.txt");
+    eprintln!(
+        "binx: profiling {} (Ctrl-C ends a server and shows the profile)",
+        file.display()
+    );
+    // Ctrl-C goes to the program; binx waits for it and then reports.
+    for sig in [2, 15] {
+        // SAFETY: the handler does nothing.
+        unsafe {
+            signal(sig, ignore);
+        }
+    }
+    let status = Command::new(&exe)
+        .args(prog_args)
+        .env("BINX_PROFILE", &samples_path)
+        .status()
+        .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
+    let (samples, dropped) =
+        read_samples(&samples_path, &exe, &prog.names.iter().cloned().collect());
+    let _ = fs::remove_dir_all(&dir);
+    if samples.is_empty() {
+        eprintln!("binx: no samples: the program ended before using measurable CPU time, or was stopped without a chance to write them");
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    let text = summary(&samples);
+    eprintln!();
+    eprint!("{text}");
+    if dropped > 0 {
+        eprintln!(
+            "({dropped} samples were left out: the program ran long enough to fill the buffer)"
+        );
+    }
+    let stem = file
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let out_dir = pkg::home().join("profiles");
+    let _ = fs::create_dir_all(&out_dir);
+    let html = out_dir.join(format!("{stem}-{secs}.html"));
+    match fs::write(
+        &html,
+        page(&format!("binx profile: {stem}"), &samples, &text),
+    ) {
+        Ok(()) => {
+            let opened = !no_open
+                && report::cannot_open_browser().is_none()
+                && report::open(&html.display().to_string());
+            eprintln!(
+                "Flame graph: {}{}",
+                html.display(),
+                if opened {
+                    " (opened in your browser)"
+                } else {
+                    ""
+                }
+            );
+        }
+        Err(e) => eprintln!(
+            "binx: cannot write the flame graph to {}: {e}",
+            html.display()
+        ),
+    }
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_read_like_binx() {
+        let names: HashMap<String, String> = [
+            ("bx_money__split".to_string(), "money.split".to_string()),
+            ("bx_fib".to_string(), "fib".to_string()),
+        ]
+        .into();
+        assert_eq!(shown("bx_money__split", &names), "money.split");
+        assert_eq!(shown("bx_fib$loop0", &names), "fib (inner part)");
+        assert_eq!(shown("bx_str_concat", &names), "[runtime] str_concat");
+        assert_eq!(shown("memcpy", &names), "[system] memcpy");
+        assert!(is_label("Lendif3") && is_label("Lstk7") && is_label("ltmp0") && is_label(".L12"));
+        assert!(!is_label("bx_fib") && !is_label("Lock") && !is_label("main"));
+    }
+
+    #[test]
+    fn summary_counts_own_and_total_time() {
+        let s = |frames: &[&str]| Sample {
+            alloc: false,
+            weight: 1000,
+            frames: frames.iter().map(|f| f.to_string()).collect(),
+        };
+        let samples = vec![
+            s(&["fib", "fib", "main"]),
+            s(&["fib", "main"]),
+            s(&["[runtime] str_concat", "report", "main"]),
+            s(&["report", "main"]),
+            Sample {
+                alloc: true,
+                weight: 2048,
+                frames: vec!["[runtime] alloc".into(), "report".into(), "main".into()],
+            },
+        ];
+        let text = summary(&samples);
+        assert!(text.contains("4 samples"), "{text}");
+        assert!(text.contains(" 50.0%       50.0%   fib"), "{text}");
+        assert!(text.contains("2.0 KB  100.0%   report"), "{text}");
+        let json = tree_json(&samples, false);
+        assert!(
+            json.starts_with("[\"all\",4000,[[\"main\",4000,["),
+            "{json}"
+        );
+    }
+}

@@ -694,6 +694,18 @@ binx bench --no-save            # don't keep this run's results
 ```
 
 The exit status is 1 if a benchmark failed (it panicked or ran over 2 minutes).
+
+## `binx profile`
+
+Runs a program and shows where it spends its time and allocates memory: a summary in the terminal and a flame graph in your browser. See [Measuring speed](speed.md#where-does-the-time-go-binx-profile).
+
+```sh
+binx profile app.bx                  # run it, then the summary and the flame graph
+binx profile app.bx sales.csv        # arguments go to the program, as with binx run
+binx profile --no-open server.bx     # write the flame graph without opening it
+```
+
+For a server, send it traffic, then press Ctrl-C. The flame graph is kept in `~/.binx/profiles`.
 ## Packages: `binx init`, `add`, `remove`, `update`
 
 These work on the `binx.json` and `binx.lock` of the project you're in (the nearest folder at or above the current one with a `binx.json`). See [Packages](packages.md) for the whole story.

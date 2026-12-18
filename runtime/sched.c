@@ -1258,12 +1258,6 @@ static void bare_crash(int sig) {
     _exit(1);
 }
 
-static void bare_signal_stack(void) {
-    if (!bx_opt_bare_metal) return;
-    stack_t ss = {.ss_sp = malloc(64 << 10), .ss_size = 64 << 10, .ss_flags = 0};
-    if (ss.ss_sp) sigaltstack(&ss, NULL);
-}
-
 static void bare_signals(void) {
     if (!bx_opt_bare_metal) return;
     struct sigaction sa;
@@ -1380,7 +1374,8 @@ static void proc_ended(BxProc *p);
 static void *worker_loop(void *arg) {
     BxWorker *w = arg;
     bx_tls_worker = w;
-    bare_signal_stack();
+    bx_alt_stack();
+    bx_profile_thread();
     for (;;) {
         // A busy worker still collects I/O and timer events now and then, so
         // a full run queue can't starve the processes waiting on them.
@@ -2713,6 +2708,7 @@ int main(int argc, char **argv) {
     // of a long-running server.
     setvbuf(stdout, NULL, _IOLBF, 1 << 16);
     bx_cov_init();
+    bx_profile_init();
     bare_signals();
 
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);

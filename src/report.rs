@@ -136,7 +136,7 @@ pub fn run(args: &[String]) {
 }
 
 /// Why no browser can open here (a remote shell, no display), if so.
-fn cannot_open_browser() -> Option<&'static str> {
+pub(crate) fn cannot_open_browser() -> Option<&'static str> {
     if env::var_os("SSH_CONNECTION").is_some() || env::var_os("SSH_TTY").is_some() {
         return Some("This is a remote shell");
     }
@@ -147,7 +147,7 @@ fn cannot_open_browser() -> Option<&'static str> {
     None
 }
 
-fn open(url: &str) -> bool {
+pub(crate) fn open(url: &str) -> bool {
     let cmd = if target::LINUX { "xdg-open" } else { "open" };
     Command::new(cmd)
         .arg(url)
