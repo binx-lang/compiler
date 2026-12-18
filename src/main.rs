@@ -13,6 +13,7 @@ mod codegen;
 mod decimal;
 mod diag;
 mod edition;
+mod explain;
 mod failures;
 mod fmt;
 mod frontend;
@@ -105,6 +106,8 @@ usage:
   binx upgrade --fix [--yes] [file.bx]                        make those changes (shown first)
   binx self-update [--check]                                  install the newest binx (--check:
                                                               only say whether there's one)
+  binx explain <error message>                                an error explained: a program that
+                                                              causes it, what binx prints, the fix
   binx report [--info] [program]                              open a bug report on GitHub with your
                                                               binx, system and project filled in
                                                               (--info: print it instead; a program:
@@ -230,7 +233,12 @@ fn reserved_diag(u: &edition::Use, ed: &str, to: &str) -> diag::Diag {
 }
 
 fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
-    eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));
+    let terminal = std::io::stderr().is_terminal();
+    eprint!("{}", sm.render(&d, terminal));
+    // For a person (not a script): where the long explanation is.
+    if terminal && explain::has_entry(&d.msg) {
+        eprintln!("  = more: binx explain \"{}\"", d.msg.replace('"', "\\\""));
+    }
     exit(1);
 }
 
@@ -1710,6 +1718,7 @@ fn main() {
     match cmd.as_str() {
         "self-update" => update::self_update(&args[1..]),
         "report" => report::run(&args[1..]),
+        "explain" => explain::run(&args[1..]),
         "__update-check" => update::background_check(),
         "--version" | "-V" => {
             println!(

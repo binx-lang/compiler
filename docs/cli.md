@@ -386,6 +386,29 @@ note: binx 0.2.0 is out (you have 0.1.0): run `binx self-update`
 
 It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`.
 
+## `binx explain`
+
+Every error comes with a short `help:` line. For more, ask binx to explain it: you get a small program that causes the same error, exactly what binx prints for it, and the fix. It's the entry from the [errors page](errors.md), built into binx, so it works offline.
+
+```
+$ binx explain "a closure can't change"
+a closure can't change total: it works on its own copy, made when the closure was created (Closures)
+
+This program:
+
+    fn main() {
+      var total = 0
+      let add = fn(x: Int) {
+        total = total + x
+      }
+    ...
+```
+
+- **Paste the whole message or a few words of it.** Names in backquotes are yours (a variable, a type), so `` a closure can't change `count` `` finds the entry written with `total`. A leading `error:` is fine.
+- **In your terminal, every error ends with the exact command** to run, on a `= more:` line. Scripts and editors don't get that line.
+- When several entries are close, it shows the best one and lists the others to choose from.
+- `binx explain --list` lists every error, grouped as on the [errors page](errors.md).
+
 ## `binx report`
 
 Found a bug? Run `binx report` in your project's folder. It opens a new issue on GitHub, in your browser, with everything a bug report needs already filled in:

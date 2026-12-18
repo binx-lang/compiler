@@ -104,6 +104,7 @@ Other commands:
 | `binx fmt --check` | Show what formatting would change, and exit 1 if anything would |
 | `binx upgrade [--fix] [--yes]` | What moving to the newest edition changes (today: names that use a reserved word), and make the changes |
 | `binx self-update [--check]` | Install the newest binx (`--check`: only say whether there is one) |
+| `binx explain <error message>` | An error explained: a program that causes it, what binx prints, the fix (`--list`: every error) |
 | `binx report [--info] [program]` | Open a bug report with your setup filled in (`--info`: print it; a program: how it was built) |
 | `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |

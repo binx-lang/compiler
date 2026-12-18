@@ -1149,3 +1149,59 @@ fn report_info_and_build_notes() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `binx explain`: an error from the errors page, by its message or part of it.
+#[test]
+fn explain_errors() {
+    let dir = temp("explain");
+    let out = |args: &[&str]| {
+        let o = binx(&dir, args);
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            err(&o),
+        )
+    };
+    // The whole message, with your own name in it: the page's example.
+    let (code, text, _) = out(&["explain", "error: a closure can't change `count`: it works on its own copy, made when the closure was created"]);
+    assert_eq!(code, Some(0));
+    assert!(text.starts_with("a closure can't change total"), "{text}");
+    assert!(
+        text.contains("This program:") && text.contains("gives:") && text.contains("= help:"),
+        "{text}"
+    );
+    // A name typed without backquotes picks that entry.
+    let (_, text, _) = out(&[
+        "explain",
+        "time.zone",
+        "is",
+        "missing",
+        "its",
+        "parentheses",
+    ]);
+    assert!(
+        text.starts_with("time.zone is missing its parentheses"),
+        "{text}"
+    );
+    assert!(text.contains("Also close"), "{text}");
+    // Every entry, by group.
+    let (code, text, _) = out(&["explain", "--list"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        text.contains("\nClosures\n") && text.lines().count() > 300,
+        "{}",
+        text.lines().count()
+    );
+    // Nothing like it, and nothing asked.
+    let (code, _, e) = out(&["explain", "flux capacitor"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        e.contains("no error matches \"flux capacitor\"") && e.contains("--list"),
+        "{e}"
+    );
+    fails_with(&binx(&dir, &["explain"]), 1, "needs an error message");
+    // Errors in a pipe or a file don't get the hint (it's for people).
+    fs::write(dir.join("c.bx"), "fn main() {\n  print \"a\"\n}\n").unwrap();
+    assert!(!err(&binx(&dir, &["check", "c.bx"])).contains("binx explain"));
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -4,6 +4,8 @@ Every error BinX reports when it checks your code, with a small program that cau
 
 This page is generated from the compiler's tests (`tests/errors/`), so it always matches what BinX prints. Errors that happen while a program runs (like a list index out of range) are described in [Safety and security](security.md).
 
+The same explanations are built into binx, so they work offline: `binx explain` with an error message, or a few words of it, shows its entry here (`binx explain "a closure can't change"`), and an error in your terminal ends with the exact command. `binx explain --list` lists them all.
+
 ## Closures
 
 ### a closure can't change `total`: it works on its own copy, made when the closure was created
