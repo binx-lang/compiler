@@ -33,6 +33,10 @@ GitHub runs the whole suite and the coverage check on macOS and Linux for every 
 
 [Developing BinX](docs/development.md) explains how the compiler is put together, the test directives, and how to check for memory leaks.
 
+## License of contributions
+
+BinX is licensed under the [Apache License, Version 2.0](LICENSE). By sending a pull request, you agree that your contribution is licensed the same way (section 5 of the license), including its patent grant. Only send code you wrote yourself, or code whose license allows it to be included.
+
 ## Security problems
 
 Please don't open a public issue or pull request for a vulnerability: email **security@binx-lang.org**. See [SECURITY.md](SECURITY.md).

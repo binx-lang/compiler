@@ -1,5 +1,6 @@
 [package]
 name = "binx"
+license = "Apache-2.0"
 version = "0.1.0"
 edition = "2021"
 description = "The BinX compiler: a simple, safe, fast language that compiles to native code"

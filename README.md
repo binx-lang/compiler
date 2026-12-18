@@ -94,6 +94,10 @@ BinX is young: version **0.1.0-dev**. It runs on Apple Silicon Macs and on Linux
 
 Every change comes with a test, and the whole existing suite must still pass; GitHub checks both on every pull request. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## License
+
+BinX is licensed under the [Apache License, Version 2.0](LICENSE): free to use, change and share, including in commercial and closed-source products, with a patent grant from every contributor. See [NOTICE](NOTICE).
+
 ## Third-party code
 
 BinX's TLS (HTTPS) is [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6, unchanged, under the Apache-2.0 license: see [`runtime/mbedtls`](runtime/mbedtls) for its license, version and checksum. It's compiled only into programs that use TLS.
