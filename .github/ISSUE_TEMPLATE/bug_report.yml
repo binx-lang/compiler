@@ -39,6 +39,15 @@ body:
       required: true
 
   - type: textarea
+    id: report
+    attributes:
+      label: Your setup
+      description: Filled in for you when you start this issue with `binx report`. Otherwise, paste the output of `binx report --info` (or `binx report --info ./your-program` for a built program).
+      render: markdown
+    validations:
+      required: false
+
+  - type: textarea
     id: program
     attributes:
       label: The smallest program that shows it
@@ -61,14 +70,5 @@ body:
       label: What it printed
       description: The full output, including any error message.
       render: text
-    validations:
-      required: false
-
-  - type: textarea
-    id: report
-    attributes:
-      label: Your setup
-      description: Filled in for you when you start this issue with `binx report`. Otherwise, paste the output of `binx report --info` (or `binx report --info ./your-program` for a built program).
-      render: markdown
     validations:
       required: false
