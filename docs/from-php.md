@@ -249,6 +249,9 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `var_dump($user, $cities);` / `dump(...)` | `dump(user, cities)` |
 | `dd($user);` | `dd(user)` |
 | `echo "hi";` / `print_r(...)` | `print("hi")` |
+| `php artisan tinker` / `php -a` | `binx repl` (see [`binx repl`](cli.md#binx-repl)) |
+| Reading an error you don't understand | `binx explain "the error message"` |
+| Filing a bug with your setup | `binx report` |
 
 `binx build` refuses any leftover `dd` or `dump`, so they never reach production. See [Debugging with `dump` and `dd`](language.md#debugging-with-dump-and-dd).
 

@@ -1205,3 +1205,53 @@ fn explain_errors() {
     assert!(!err(&binx(&dir, &["check", "c.bx"])).contains("binx explain"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `binx repl` fed from a pipe: values, statements, declarations, errors
+/// that leave the session as it was, and commands.
+#[test]
+fn repl_session() {
+    use std::io::Write as _;
+    let dir = temp("repl");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("repl")
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = "1 + 2 * 3\nlet cities = [\"Montreal\", \"Laval\"]\nfor c in cities {\n  print(c.upper())\n}\ncities.len()\nfn double(x: Int) -> Int {\n  x * 2\n}\ndouble(21)\nlet n: Int = \"no\"\nn\n:nope\n:show\n:quit\nprint(\"never\")\n";
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    let want_in_order = [
+        "7\n",
+        "MONTREAL\nLAVAL\n",
+        "2\n",
+        "ok: fn double\n",
+        "42\n",
+        "error: the value of `n` must be Int, but this is String",
+        "error: `n` is not declared",
+        "error: there's no `:nope`",
+        "let cities = [\"Montreal\", \"Laval\"]\nfor c in cities {\n  print(c.upper())\n}\n",
+    ];
+    let mut at = 0;
+    for w in want_in_order {
+        let Some(i) = out[at..].find(w) else {
+            panic!("expected {w:?} after byte {at} in:\n{out}")
+        };
+        at += i + w.len();
+    }
+    // The loop's output isn't shown again on later lines.
+    assert_eq!(out.matches("MONTREAL").count(), 1, "{out}");
+    assert!(!out.contains("never"), "{out}");
+    fails_with(&binx(&dir, &["repl", "extra"]), 1, "takes nothing");
+    let _ = fs::remove_dir_all(&dir);
+}

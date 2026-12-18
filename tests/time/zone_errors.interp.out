@@ -1,5 +1,5 @@
 ../../etc/passwd: not a time zone name: "../../etc/passwd" (like "America/Montreal")
-Nowhere/Atlantis: no time zone files here (the playground has none): only "UTC" works; build the program with `binx build` to use "Nowhere/Atlantis"
+Nowhere/Atlantis: no time zone files here (the playground and `binx repl` have none): only "UTC" works; `binx run` or `binx build` to use "Nowhere/Atlantis"
 America/Montreal x: not a time zone name: "America/Montreal x" (like "America/Montreal")
 2026-12-17T00:00:00Z
-no time zone files here (the playground has none): only "UTC" works; build the program with `binx build` to use "America/Montreal"
+no time zone files here (the playground and `binx repl` have none): only "UTC" works; `binx run` or `binx build` to use "America/Montreal"

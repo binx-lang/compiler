@@ -200,6 +200,42 @@ Flags must come **before** the file name here, because everything after the file
 
 A program started by `binx run` can be watched with [`binx top`](#binx-top) (it costs nothing that matters while developing); add `--no-top` to leave that out.
 
+## `binx repl`
+
+Type BinX and see the result at once, without a file: to try a method, check what an expression gives, or explore a standard module. It's like `php artisan tinker`, or typing `python` or `node`.
+
+```
+$ binx repl
+BinX 0.1.0 repl: type BinX and press Enter (:help for help, Ctrl-D to leave)
+binx> let cities = ["Montreal", "Laval", "Quebec"]
+binx> cities.len()
+3
+binx> for c in cities {
+  ...   print(c.upper())
+  ... }
+MONTREAL
+LAVAL
+QUEBEC
+binx> fn double(x: Int) -> Int {
+  ...   x * 2
+  ... }
+ok: fn double
+binx> double(cities.len())
+6
+binx> let n: Int = "no"
+error: the value of `n` must be Int, but this is String
+...
+```
+
+- **An expression shows its value.** A statement (`let`, `var`, a loop, a call like `print(...)`) joins the session. `fn`, `type`, `enum` and `import` add a declaration.
+- **An unfinished line continues:** while a `{`, `(` or `[` is open, the prompt becomes `...`.
+- **A line with an error is left out,** so the session stays as it was. The errors are the compiler's own, with the same `help:` lines.
+- **Commands:** `:show` prints what you've typed so far (the lines that worked, ready to paste into a file), `:reset` starts over, `:help`, and `:quit` or Ctrl-D to leave.
+
+How it works: the session is a program, checked as a whole on every line and run again from the start on the interpreter the [playground](https://binx-lang.org/playground) uses; only the new output is shown. So something random, or the clock, can give a different value the second time, and a line that runs for more than 10 seconds is stopped.
+
+What it can't do yet, like the playground: no files (`fs`), no named time zones (only `"UTC"`), no network servers and no HTTPS. Those need the operating system: put the code in a file and use `binx run`.
+
 ## `binx check`
 
 Type-checks a program and everything it imports without producing any code. It prints `ok: <file>`, or the errors. It's quick, so it works well in an editor's save hook.

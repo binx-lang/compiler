@@ -31,6 +31,7 @@ mod peephole;
 mod pkg;
 mod records;
 mod regprio;
+mod repl;
 mod report;
 mod sha256;
 mod skills;
@@ -106,6 +107,7 @@ usage:
   binx upgrade --fix [--yes] [file.bx]                        make those changes (shown first)
   binx self-update [--check]                                  install the newest binx (--check:
                                                               only say whether there's one)
+  binx repl                                                   type BinX and see the results at once
   binx explain <error message>                                an error explained: a program that
                                                               causes it, what binx prints, the fix
   binx report [--info] [program]                              open a bug report on GitHub with your
@@ -1719,6 +1721,7 @@ fn main() {
         "self-update" => update::self_update(&args[1..]),
         "report" => report::run(&args[1..]),
         "explain" => explain::run(&args[1..]),
+        "repl" => repl::run(&args[1..]),
         "__update-check" => update::background_check(),
         "--version" | "-V" => {
             println!(

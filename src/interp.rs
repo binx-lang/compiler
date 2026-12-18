@@ -1526,7 +1526,7 @@ impl Vm {
                 Ok(Stop::Go)
             }
             Some(Native::Unavailable(m)) => Err(format!(
-                "the `{m}` module can't run in the browser: it needs the operating system (build the program with `binx build` to run it)"
+                "the `{m}` module can't run in the playground or `binx repl`: it needs the operating system (`binx run` or `binx build` the program to use it)"
             )),
         }
     }

@@ -639,7 +639,7 @@ What to take from it:
 |---|---|
 | `not a time zone name: "..." (like "America/Montreal")` (`Invalid`) | The name has characters a zone name can't (spaces, `..`, a leading `/`). Usually user input: check it before using it |
 | `no time zone "..." in this system's time zone files` (`NotFound`) | A misspelling, or a zone the computer doesn't have: install `tzdata`, copy the files in, or set `ZONEINFO` |
-| `no time zone files here (the playground has none)` (`NotFound`) | In the playground: build the program with `binx build` to use named zones |
+| `no time zone files here (the playground and `binx repl` have none)` (`NotFound`) | In the playground or `binx repl`: `binx run` or `binx build` the program to use named zones |
 
 Since these are ordinary failures, a name from a database or a form can fall back: `let z = time.zone(user.tz) ?? time.zone("UTC")?`.
 

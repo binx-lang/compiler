@@ -265,7 +265,7 @@ fn zone(name: String) -> Zone! {
     return Invalid("not a time zone name: \"{name}\" (like \"America/Montreal\")")
   }
   if not bx_time_zone_files() {
-    return NotFound("no time zone files here (the playground has none): only \"UTC\" works; build the program with `binx build` to use \"{name}\"")
+    return NotFound("no time zone files here (the playground and `binx repl` have none): only \"UTC\" works; `binx run` or `binx build` to use \"{name}\"")
   }
   if low == "local" {
     let tz = env.get("TZ") ?? ""
