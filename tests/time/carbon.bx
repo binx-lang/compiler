@@ -1,0 +1,54 @@
+# Laravel-style helpers: every line below is what Carbon 3 gives for the
+# same dates (diffForHumans, startOfWeek, addWeekdays, next, diffInMonths...).
+import time
+
+fn d(s: String) -> time.Time {
+  time.parse(s) ?? time.from_unix(0)
+}
+
+fn f(t: time.Time) -> String {
+  t.format("YYYY-MM-DD[T]HH:mm:ss")
+}
+
+fn b(x: Bool) -> String {
+  if x { "true" } else { "false" }
+}
+
+fn wd(k: Int) -> time.Weekday {
+  match k {
+    1 -> time.Monday
+    2 -> time.Tuesday
+    3 -> time.Wednesday
+    4 -> time.Thursday
+    5 -> time.Friday
+    6 -> time.Saturday
+    _ -> time.Sunday
+  }
+}
+
+fn main() {
+  let o = d("2026-12-17 12:00:00")
+  for s in ["2026-12-17 12:00:00", "2026-12-17 11:59:59", "2026-12-17 11:59:01", "2026-12-17 11:58:59", "2026-12-17 09:00:00", "2026-12-16 12:00:01", "2026-12-10 12:00:00", "2026-12-03 12:00:00", "2026-11-17 12:00:01", "2026-11-17 12:00:00", "2025-12-17 12:00:00", "2024-01-01 00:00:00", "2026-12-24 12:00:00", "2027-01-17 12:00:00", "2030-06-01 00:00:00"] {
+    print("human {s} => {d(s).relative_to(o)}")
+  }
+  for s in ["2026-12-14 10:30:00", "2026-12-17 10:30:00", "2026-12-19 23:00:00", "2026-12-20 00:00:00", "2024-02-29 08:15:00", "2026-01-31 18:45:00", "2025-12-31 23:59:59", "2026-03-01 00:00:00"] {
+    let t = d(s)
+    print("day {s}")
+    print("  sow {f(t.start_of_week())} eow {f(t.end_of_week())}")
+    print("  eod {f(t.end_of_day())} eom {f(t.end_of_month())} soy {f(t.start_of_year())} eoy {f(t.end_of_year())} soh {f(t.start_of_hour())}")
+    print("  weekend {b(t.is_weekend())} weekday {b(t.is_weekday())} leap {b(t.in_leap_year())} dim {t.days_in_its_month()}")
+    print("  nm {f(t.next_month())} pm {f(t.previous_month())} ny {f(t.next_year())} py {f(t.previous_year())}")
+    for n in [1, 2, 3, 5, 7, 10, -1, -3, -6] {
+      print("  wd{n} {f(t.add_weekdays(n))}")
+    }
+    for k in [1, 3, 5, 6, 7] {
+      print("  next{k} {f(t.next(wd(k)))} prev{k} {f(t.previous(wd(k)))}")
+    }
+  }
+  let pairs = [["2026-01-31 00:00:00", "2026-02-28 00:00:00"], ["2026-01-31 00:00:00", "2026-03-31 00:00:00"], ["2026-01-15 10:00:00", "2026-03-15 09:59:59"], ["2026-01-15 10:00:00", "2026-03-15 10:00:00"], ["2024-02-29 00:00:00", "2025-02-28 00:00:00"], ["2024-02-29 00:00:00", "2028-02-29 00:00:00"], ["2026-12-17 12:00:00", "2026-12-10 11:00:00"], ["2026-12-17 12:00:00", "2020-01-01 00:00:00"], ["2026-12-17 12:00:00", "2026-12-18 11:59:59"]]
+  for p in pairs {
+    let x = d(p[0])
+    let y = d(p[1])
+    print("diff {p[0]} {p[1]}: s={x.diff_in_seconds(y)} m={x.diff_in_minutes(y)} h={x.diff_in_hours(y)} d={x.diff_in_days(y)} w={x.diff_in_weeks(y)} mo={x.diff_in_months(y)} y={x.diff_in_years(y)}")
+  }
+}

@@ -787,3 +787,319 @@ fn month_of_days(days: Int) -> Int {
 fn day_of_days(days: Int) -> Int {
   civil(days)[2]
 }
+
+# ---------------------------------------------------------------- Laravel-style helpers
+# Like Carbon's. Everything is in UTC until named time zones arrive: "today"
+# is today in UTC.
+
+enum Weekday {
+  Monday
+  Tuesday
+  Wednesday
+  Thursday
+  Friday
+  Saturday
+  Sunday
+}
+
+# 1 for Monday to 7 for Sunday, as `t.weekday()` gives.
+fn number(w: Weekday) -> Int {
+  match w {
+    Monday -> 1
+    Tuesday -> 2
+    Wednesday -> 3
+    Thursday -> 4
+    Friday -> 5
+    Saturday -> 6
+    Sunday -> 7
+  }
+}
+
+# Midnight UTC today, tomorrow and yesterday.
+fn today() -> Time {
+  start_of_day(now())
+}
+
+fn tomorrow() -> Time {
+  add_days(today(), 1)
+}
+
+fn yesterday() -> Time {
+  add_days(today(), -1)
+}
+
+# ---- questions
+
+fn is_today(t: Time) -> Bool {
+  is_same_day(t, now())
+}
+
+fn is_tomorrow(t: Time) -> Bool {
+  is_same_day(t, add_days(now(), 1))
+}
+
+fn is_yesterday(t: Time) -> Bool {
+  is_same_day(t, add_days(now(), -1))
+}
+
+fn is_past(t: Time) -> Bool {
+  t.ns < bx_time_wall_ns()
+}
+
+fn is_future(t: Time) -> Bool {
+  t.ns > bx_time_wall_ns()
+}
+
+# Saturday or Sunday.
+fn is_weekend(t: Time) -> Bool {
+  weekday(t) >= 6
+}
+
+# Monday to Friday.
+fn is_weekday(t: Time) -> Bool {
+  weekday(t) <= 5
+}
+
+fn is_same_day(t: Time, other: Time) -> Bool {
+  floor_div(t.ns, 86400000000000) == floor_div(other.ns, 86400000000000)
+}
+
+fn is_same_month(t: Time, other: Time) -> Bool {
+  year(t) == year(other) and month(t) == month(other)
+}
+
+fn is_same_year(t: Time, other: Time) -> Bool {
+  year(t) == year(other)
+}
+
+# From `a` to `b`, both included (in either order).
+fn is_between(t: Time, a: Time, b: Time) -> Bool {
+  let low = if a.ns <= b.ns { a.ns } else { b.ns }
+  let high = if a.ns <= b.ns { b.ns } else { a.ns }
+  t.ns >= low and t.ns <= high
+}
+
+# Is it February 29th's year?
+fn in_leap_year(t: Time) -> Bool {
+  is_leap_year(year(t))
+}
+
+# ---- edges
+
+# The last nanosecond of the day: 23:59:59.999999999.
+fn end_of_day(t: Time) -> Time {
+  Time(start_of_day(t).ns + 86400000000000 - 1)
+}
+
+fn start_of_hour(t: Time) -> Time {
+  Time(t.ns - floor_mod(t.ns, 3600000000000))
+}
+
+fn end_of_hour(t: Time) -> Time {
+  Time(start_of_hour(t).ns + 3600000000000 - 1)
+}
+
+# Monday at midnight (weeks start on Monday, as in ISO 8601).
+fn start_of_week(t: Time) -> Time {
+  add_days(start_of_day(t), 1 - weekday(t))
+}
+
+# Sunday at 23:59:59.999999999.
+fn end_of_week(t: Time) -> Time {
+  end_of_day(add_days(start_of_week(t), 6))
+}
+
+fn end_of_month(t: Time) -> Time {
+  Time(add_months(start_of_month(t), 1).ns - 1)
+}
+
+fn start_of_year(t: Time) -> Time {
+  date(year(t), 1, 1)
+}
+
+fn end_of_year(t: Time) -> Time {
+  Time(date(year(t) + 1, 1, 1).ns - 1)
+}
+
+# 1 to 31: how many days the month of `t` has.
+fn days_in_its_month(t: Time) -> Int {
+  days_in_month(year(t), month(t))
+}
+
+# ---- moving
+
+fn add_weeks(t: Time, n: Int) -> Time {
+  add_days(t, n * 7)
+}
+
+# Monday to Friday only: Friday plus one weekday is Monday, and from a
+# weekend the first weekday counts as one (Saturday plus one is Monday), as
+# Carbon's addWeekdays. The time of day stays.
+fn add_weekdays(t: Time, n: Int) -> Time {
+  var r = t
+  var left = if n < 0 { 0 - n } else { n }
+  let step = if n < 0 { -1 } else { 1 }
+  # Off a weekend first: five weekdays are then exactly a week.
+  while left > 0 and is_weekend(r) {
+    r = add_days(r, step)
+    if is_weekday(r) {
+      left = left - 1
+    }
+  }
+  r = add_days(r, step * (left / 5) * 7)
+  left = left % 5
+  while left > 0 {
+    r = add_days(r, step)
+    if is_weekday(r) {
+      left = left - 1
+    }
+  }
+  r
+}
+
+# Calendar months without carrying a day past the month's end: January 31
+# plus one month is February 28 (29 in a leap year).
+fn add_months_no_overflow(t: Time, n: Int) -> Time {
+  let first = add_months(start_of_month(t), n)
+  let last = days_in_month(year(first), month(first))
+  let d = if day(t) > last { last } else { day(t) }
+  Time(first.ns + (d - 1) * 86400000000000 + floor_mod(t.ns, 86400000000000))
+}
+
+fn next_day(t: Time) -> Time {
+  add_days(t, 1)
+}
+
+fn previous_day(t: Time) -> Time {
+  add_days(t, -1)
+}
+
+fn next_week(t: Time) -> Time {
+  add_days(t, 7)
+}
+
+fn previous_week(t: Time) -> Time {
+  add_days(t, -7)
+}
+
+# The same day next month, or its last day if it's shorter (January 31 gives
+# February 28).
+fn next_month(t: Time) -> Time {
+  add_months_no_overflow(t, 1)
+}
+
+fn previous_month(t: Time) -> Time {
+  add_months_no_overflow(t, -1)
+}
+
+# February 29 gives February 28 the year after.
+fn next_year(t: Time) -> Time {
+  add_months_no_overflow(t, 12)
+}
+
+fn previous_year(t: Time) -> Time {
+  add_months_no_overflow(t, -12)
+}
+
+# The next Monday (or other day) after `t`'s day, at midnight: a week later
+# when `t` is already one, as Carbon's next(). `t.next(time.Monday)`.
+fn next(t: Time, w: Weekday) -> Time {
+  let ahead = floor_mod(number(w) - weekday(t) - 1, 7) + 1
+  add_days(start_of_day(t), ahead)
+}
+
+# The Monday (or other day) before `t`'s day, at midnight.
+fn previous(t: Time, w: Weekday) -> Time {
+  let back = floor_mod(weekday(t) - number(w) - 1, 7) + 1
+  add_days(start_of_day(t), 0 - back)
+}
+
+# ---- differences: whole units from `t` to `other`, negative when `other`
+# is earlier, toward zero (Carbon's diffIn... cut to a whole number).
+
+fn diff_in_seconds(t: Time, other: Time) -> Int {
+  (other.ns - t.ns) / 1000000000
+}
+
+fn diff_in_minutes(t: Time, other: Time) -> Int {
+  (other.ns - t.ns) / 60000000000
+}
+
+fn diff_in_hours(t: Time, other: Time) -> Int {
+  (other.ns - t.ns) / 3600000000000
+}
+
+fn diff_in_days(t: Time, other: Time) -> Int {
+  (other.ns - t.ns) / 86400000000000
+}
+
+fn diff_in_weeks(t: Time, other: Time) -> Int {
+  (other.ns - t.ns) / 604800000000000
+}
+
+# Calendar months: from January 31 to February 28 is 0 months, to March 31 is 2.
+fn diff_in_months(t: Time, other: Time) -> Int {
+  if other.ns < t.ns {
+    return 0 - diff_in_months(other, t)
+  }
+  var m = (year(other) - year(t)) * 12 + month(other) - month(t)
+  # Not a whole month yet if `other` is earlier in its month than `t` is in its.
+  if m > 0 and in_month_ns(other) < in_month_ns(t) {
+    m = m - 1
+  }
+  m
+}
+
+fn diff_in_years(t: Time, other: Time) -> Int {
+  diff_in_months(t, other) / 12
+}
+
+# How far into its month `t` is, in ns.
+fn in_month_ns(t: Time) -> Int {
+  t.ns - start_of_month(t).ns
+}
+
+# ---- for people
+
+# "3 hours ago", "2 days from now", "just now": like Carbon's diffForHumans().
+fn ago(t: Time) -> String {
+  relative_to(t, now())
+}
+
+# As `ago`, measured from `other` instead of now.
+fn relative_to(t: Time, other: Time) -> String {
+  let past = t.ns <= other.ns
+  let a = if past { t } else { other }
+  let b = if past { other } else { t }
+  let words = largest_unit(a, b)
+  if past { "{words} ago" } else { "{words} from now" }
+}
+
+# From `a` to a later `b`, in the largest unit that counts at least one.
+fn largest_unit(a: Time, b: Time) -> String {
+  let months = diff_in_months(a, b)
+  if months >= 12 {
+    return plural(months / 12, "year")
+  }
+  if months >= 1 {
+    return plural(months, "month")
+  }
+  let secs = diff_in_seconds(a, b)
+  if secs >= 604800 {
+    return plural(secs / 604800, "week")
+  }
+  if secs >= 86400 {
+    return plural(secs / 86400, "day")
+  }
+  if secs >= 3600 {
+    return plural(secs / 3600, "hour")
+  }
+  if secs >= 60 {
+    return plural(secs / 60, "minute")
+  }
+  plural(secs, "second")
+}
+
+fn plural(n: Int, unit: String) -> String {
+  if n == 1 { "1 {unit}" } else { "{n} {unit}s" }
+}

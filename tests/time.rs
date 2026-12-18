@@ -48,6 +48,16 @@ fn json_writes_and_reads_iso_text() {
 }
 
 #[test]
+fn helpers_match_carbon() {
+    check("carbon");
+}
+
+#[test]
+fn helpers_that_read_the_clock() {
+    check("clock");
+}
+
+#[test]
 fn now_is_the_computers_clock() {
     let dir = std::env::temp_dir().join(format!("binx-time-now-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

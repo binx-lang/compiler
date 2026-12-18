@@ -1,0 +1,16 @@
+import time
+
+fn main() {
+  let now = time.now()
+  print(now.is_today())
+  print(time.today().is_today())
+  print(time.tomorrow().is_tomorrow())
+  print(time.yesterday().is_yesterday())
+  print(time.today().same(now.start_of_day()))
+  print(now.add_hours(-3).ago())
+  print(now.add_days(2).add_minutes(1).ago())
+  print(now.add_minutes(-1).is_past())
+  print(now.add_minutes(1).is_future())
+  print(now.is_between(now.add_seconds(-1), now.add_seconds(1)))
+  print(time.tomorrow().is_today())
+}

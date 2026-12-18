@@ -570,6 +570,21 @@ A `time.Time` is a moment in **UTC**, stored as nanoseconds since 1970 (the fiel
 | `t.start_of_day()`, `t.start_of_month()` | Midnight UTC of that day, or of the 1st |
 | `t.truncate(d)` | Rounded down to a multiple of `d`: `t.truncate(time.minutes(15))` |
 
+**Laravel-style helpers**, like Carbon's (every one gives what Carbon 3 gives for the same dates; the tests check it). For now they work in UTC: "today" is today in UTC.
+
+| Kind | Functions and methods |
+|---|---|
+| Shortcuts | `time.today()`, `time.tomorrow()`, `time.yesterday()`: midnight UTC |
+| Questions | `t.is_today()`, `is_tomorrow()`, `is_yesterday()`, `is_past()`, `is_future()`, `is_weekend()`, `is_weekday()`, `is_same_day(u)`, `is_same_month(u)`, `is_same_year(u)`, `is_between(a, b)` (both included), `in_leap_year()` |
+| Edges | `t.start_of_hour()`, `end_of_hour()`, `end_of_day()`, `start_of_week()` (Monday), `end_of_week()` (Sunday), `end_of_month()`, `start_of_year()`, `end_of_year()`; an end is the last nanosecond (23:59:59.999999999) |
+| Moving | `t.add_weeks(n)`, `t.add_weekdays(n)` (Monday to Friday only), `next_day()`, `previous_day()`, `next_week()`, `previous_week()`, `next_month()`, `previous_month()`, `next_year()`, `previous_year()` |
+| A weekday | `t.next(time.Monday)` and `t.previous(time.Friday)`: that day after or before `t`'s day, at midnight (a week away when `t` is already one). `time.Weekday` is an enum, `Monday` to `Sunday` |
+| Differences | `t.diff_in_seconds(u)`, `diff_in_minutes`, `diff_in_hours`, `diff_in_days`, `diff_in_weeks`, `diff_in_months`, `diff_in_years`: whole units from `t` to `u`, negative when `u` is earlier. Months count the calendar: from January 31 to February 28 is 0 months |
+| For people | `t.ago()`: `"3 hours ago"`, `"2 days from now"`, `"0 seconds ago"`; `t.relative_to(u)` measures from `u` instead of now |
+| Month lengths | `t.days_in_its_month()`, and `time.days_in_month(year, month)`, `time.is_leap_year(year)` |
+
+`next_month()` and `next_year()` stay in the month they reach: January 31 gives February 28, and February 29 gives February 28 the year after (Carbon's `addMonthNoOverflow`). `add_months(1)` carries over instead, as Go and PHP do: January 31 gives March 3. `add_months_no_overflow(n)` is the first kind for any `n`.
+
 **Durations**
 
 | Function or method | Gives |

@@ -6,7 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
-- **Dates and times:** `time.now()` gives a `time.Time` in UTC, with the date (`t.year()`, `t.weekday()`...), arithmetic (`t.add_days(30)`, `t.add_months(1)`, `time.between(a, b)`), durations (`time.minutes(15)`, `d.in_seconds()`, `d.text()` like Go's `1h30m0s`), ISO 8601 text (`t.iso()`, `time.parse("2026-12-17T09:30:00-05:00")`) and layouts (`t.format("D MMMM YYYY [at] HH:mm")`, `time.parse_format`). JSON writes and reads a `time.Time` as ISO text, as Go and JavaScript do. Every calendar result was checked against Go's `time` package. Named time zones come later. See [`time`](docs/stdlib.md#time-dates-durations-and-waiting).
+- **Dates and times:** `time.now()` gives a `time.Time` in UTC, with the date (`t.year()`, `t.weekday()`...), arithmetic (`t.add_days(30)`, `t.add_months(1)`, `time.between(a, b)`), durations (`time.minutes(15)`, `d.in_seconds()`, `d.text()` like Go's `1h30m0s`), ISO 8601 text (`t.iso()`, `time.parse("2026-12-17T09:30:00-05:00")`) and layouts (`t.format("D MMMM YYYY [at] HH:mm")`, `time.parse_format`). JSON writes and reads a `time.Time` as ISO text, as Go and JavaScript do. Every calendar result was checked against Go's `time` package. Laravel-style helpers come with it, each giving what Carbon 3 gives: `time.today()`, `t.is_weekend()`, `t.start_of_week()`, `t.end_of_month()`, `t.add_weekdays(5)`, `t.next(time.Monday)`, `t.next_month()` (January 31 gives February 28), `t.diff_in_months(u)` and `t.ago()` ("3 hours ago"). A program only contains the ones it calls. Named time zones come later. See [`time`](docs/stdlib.md#time-dates-durations-and-waiting).
 
 ### Tools
 
