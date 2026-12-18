@@ -527,23 +527,44 @@ import time
 
 let now = time.now()                              # this moment, in UTC
 print(now.iso())                                  # 2026-12-17T14:30:05Z
-print(now.format("D MMMM YYYY [at] HH:mm"))       # 17 December 2026 at 14:30
-let due = now.add_days(30)                        # or now.add(time.days(30))
-let flight = time.parse("2026-12-17T09:30:00-05:00") catch e { return e }
+let montreal = time.zone("America/Montreal")?     # load a zone once, keep it
+let here = now.in_zone(montreal)                  # the same moment, seen from Montreal
+print(here.format("D MMMM YYYY [at] HH:mm z"))    # 17 December 2026 at 09:30 EST
+let due = here.add_days(30)                       # 30 calendar days, same time of day
+let flight = time.parse("2026-12-17T09:30:00-05:00")?
 if time.since(started).in_seconds() > 5 { print("slow") }
 ```
 
-A `time.Time` is a moment in **UTC**, stored as nanoseconds since 1970 (the field `t.ns`), covering the years 1678 to 2261. Text with an offset (`-05:00`) is converted to UTC when it's read. Named time zones (`America/Montreal`) aren't there yet. A `time.Duration` is a length of time in nanoseconds (`d.ns`), negative when it goes backwards. Every calendar result is the same as Go's `time` package gives (the tests check it).
+A `time.Time` is a moment (the field `t.ns`: nanoseconds since 1970 UTC, covering the years 1678 to 2261) plus where it's seen from:
+- **UTC**, the default: `time.now()`, `time.date(...)`;
+- **a fixed offset**, kept from text like `2026-12-17T09:30:00-05:00` (`t.offset` is in seconds east of UTC);
+- **a named zone**, like `America/Montreal`, whose offset follows daylight saving time by itself.
+
+The date, the time of day, `iso()`, `format` and every calendar helper use that view, so `here.hour()` is 9 in Montreal while `now.hour()` is 14 in UTC: the same moment. Comparisons and durations use the moment. A `time.Duration` is a length of time in nanoseconds (`d.ns`), negative when it goes backwards. Every calendar and zone result is the same as Go's `time` package gives (the tests check it), and the Laravel-style helpers give what Carbon gives.
+
+**Time zones**
+
+| Function or method | Gives |
+|---|---|
+| `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database Go, PHP and Linux use): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
+| `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset |
+| `time.now_in(z)`, `time.today_in(z)` | Now, or midnight today, in a zone |
+| `time.date_in(z, y, m, d)`, `time.date_time_in(z, y, m, d, h, min, s)` | A local date and time in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)` |
+| `t.zone_name()`, `t.zone_abbr()`, `t.is_dst()` | `"America/Montreal"`, `"EST"` or `"EDT"`, and whether daylight saving time is in effect |
+
+Around a daylight saving change, a local time that doesn't exist (2:30 on the night clocks jump to 3:00) or that happens twice (1:30 on the night they go back) is resolved exactly as Go does. `t.add_days(1)` keeps the time of day across the change (that day lasts 23 or 25 hours), while `t.add(time.hours(24))` adds exactly 24 hours.
+
+The files come from the operating system: they're on macOS and almost every Linux server (the `tzdata` package). A minimal container (`FROM scratch`, distroless) may not have them: copy `/usr/share/zoneinfo` into it, or point `ZONEINFO` to a folder with them. The playground has no zone files, so only `"UTC"` works there.
 
 **Making a Time**
 
 | Function | Gives |
 |---|---|
 | `time.now() -> Time` | The computer's clock |
-| `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` |
+| `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` (`time.date_in` for a zone) |
 | `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over, as in Go: month 13 is January of the next year, day 0 the last day of the month before |
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
-| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`. Without an offset it's UTC. Anything else fails with `Invalid` |
+| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid` |
 | `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970 |
 
 **Reading a Time**
@@ -556,7 +577,7 @@ A `time.Time` is a moment in **UTC**, stored as nanoseconds since 1970 (the fiel
 | `t.year_day()` | 1 for January 1st, up to 366 |
 | `t.month_name()`, `t.weekday_name()` | `"December"`, `"Thursday"` |
 | `t.unix()`, `t.unix_ms()` | Seconds or milliseconds since 1970 |
-| `t.iso()` | `2026-12-17T14:30:05Z`, with a fraction only when there is one: the text JSON writes |
+| `t.iso()` | `2026-12-17T14:30:05Z` in UTC, `2026-12-17T09:30:05-05:00` elsewhere, with a fraction only when there is one: the text JSON writes |
 | `t.format(layout)` | See the tokens below |
 | `t.before(u)`, `t.after(u)`, `t.same(u)` | Comparisons (`t.ns < u.ns` works too) |
 
@@ -565,16 +586,17 @@ A `time.Time` is a moment in **UTC**, stored as nanoseconds since 1970 (the fiel
 | Method | Gives |
 |---|---|
 | `t.add(d)`, `t.subtract(d)` | Plus or minus a Duration |
-| `t.add_seconds(n)`, `add_minutes`, `add_hours`, `add_days` | Plus `n` of them (negative goes back) |
+| `t.add_seconds(n)`, `add_minutes`, `add_hours` | Plus `n` of them, exactly (negative goes back) |
+| `t.add_days(n)` | `n` calendar days later, at the same time of day (in a zone, across a daylight saving change too) |
 | `t.add_months(n)`, `t.add_years(n)`, `t.add_date(years, months, days)` | Calendar arithmetic. A day past the month's end carries over, as in Go and PHP: January 31 plus a month is March 3 (March 2 in a leap year) |
-| `t.start_of_day()`, `t.start_of_month()` | Midnight UTC of that day, or of the 1st |
+| `t.start_of_day()`, `t.start_of_month()` | Midnight of that day, or of the 1st, where `t` is seen from |
 | `t.truncate(d)` | Rounded down to a multiple of `d`: `t.truncate(time.minutes(15))` |
 
-**Laravel-style helpers**, like Carbon's (every one gives what Carbon 3 gives for the same dates; the tests check it). For now they work in UTC: "today" is today in UTC.
+**Laravel-style helpers**, like Carbon's (every one gives what Carbon 3 gives for the same dates; the tests check it). They work where `t` is seen from: for a Time in Montreal's zone, `is_today()` means today in Montreal.
 
 | Kind | Functions and methods |
 |---|---|
-| Shortcuts | `time.today()`, `time.tomorrow()`, `time.yesterday()`: midnight UTC |
+| Shortcuts | `time.today()`, `time.tomorrow()`, `time.yesterday()`: midnight UTC; `time.today_in(z)` for a zone |
 | Questions | `t.is_today()`, `is_tomorrow()`, `is_yesterday()`, `is_past()`, `is_future()`, `is_weekend()`, `is_weekday()`, `is_same_day(u)`, `is_same_month(u)`, `is_same_year(u)`, `is_between(a, b)` (both included), `in_leap_year()` |
 | Edges | `t.start_of_hour()`, `end_of_hour()`, `end_of_day()`, `start_of_week()` (Monday), `end_of_week()` (Sunday), `end_of_month()`, `start_of_year()`, `end_of_year()`; an end is the last nanosecond (23:59:59.999999999) |
 | Moving | `t.add_weeks(n)`, `t.add_weekdays(n)` (Monday to Friday only), `next_day()`, `previous_day()`, `next_week()`, `previous_week()`, `next_month()`, `previous_month()`, `next_year()`, `previous_year()` |
@@ -589,7 +611,7 @@ A `time.Time` is a moment in **UTC**, stored as nanoseconds since 1970 (the fiel
 
 | Function or method | Gives |
 |---|---|
-| `time.nanoseconds(n)`, `microseconds`, `milliseconds`, `seconds`, `minutes`, `hours`, `days` | A Duration (a day is 24 hours, since Times are UTC) |
+| `time.nanoseconds(n)`, `microseconds`, `milliseconds`, `seconds`, `minutes`, `hours`, `days` | A Duration (`time.days(1)` is exactly 24 hours; `t.add_days(1)` is a calendar day) |
 | `time.since(t)`, `time.until(t)` | From `t` to now, from now to `t` |
 | `time.between(a, b)` | From `a` to `b`: positive when `b` is later |
 | `d.in_ms()`, `in_seconds()`, `in_minutes()`, `in_hours()`, `in_days()` | Whole units, toward zero |
@@ -607,11 +629,12 @@ A `time.Time` is a moment in **UTC**, stored as nanoseconds since 1970 (the fiel
 | `MM` / `M` | 12 / 12 (no zero) | `mm` | 05 |
 | `DD` / `D` | 07 / 7 | `ss` | 03 |
 | `dddd` / `ddd` | Thursday / Thu | `SSS` / `SSSSSS` / `SSSSSSSSS` | milliseconds / microseconds / nanoseconds |
-| `Z` | `+00:00` | `[text]` | `text`, as written |
+| `Z` / `ZZ` | `-05:00` / `-0500` | `z` | `EST`, the zone's abbreviation |
+| `[text]` | `text`, as written | | |
 
 Anything else is copied. Put words in brackets so their letters aren't read as tokens: `"D MMMM [at] HH:mm"` gives `17 December at 14:30`. (These are the tokens of Moment.js, Day.js and Carbon's `isoFormat`; Go's `"2006-01-02"` becomes `"YYYY-MM-DD"`, PHP's `"Y-m-d H:i:s"` becomes `"YYYY-MM-DD HH:mm:ss"`.)
 
-**In JSON,** a `time.Time` field is written as `t.iso()` writes it and read from any text `time.parse` accepts, as Go and JavaScript do. Text that isn't a date makes `json.decode` give `none`.
+**In JSON,** a `time.Time` field is written as `t.iso()` writes it, with its offset (`"2026-12-17T09:30:00-05:00"`), and read from any text `time.parse` accepts, keeping its offset, as Go and JavaScript do. Text that isn't a date makes `json.decode` give `none`.
 
 **Measuring and waiting**
 

@@ -130,73 +130,122 @@ struct Lower<'a> {
 /// The names in `f` that are always the same number: an immutable `let`
 /// of a number literal, the only thing in `f` with that name.
 fn consts(f: &Func) -> HashMap<String, i64> {
-    let mut seen: HashMap<String, (usize, Option<i64>)> = HashMap::new();
+    // Every name bound anywhere in the function, counted once per binding;
+    // a name bound exactly once, by `let` to a whole number, is a constant.
+    // Each block is visited once (no copies), so nesting costs nothing extra.
+    type Seen = HashMap<String, (usize, Option<i64>)>;
+    let mut seen: Seen = HashMap::new();
     for p in &f.params {
         seen.insert(p.name.clone(), (1, None));
     }
-    fn block(b: &Block, seen: &mut HashMap<String, (usize, Option<i64>)>) {
+    fn name(seen: &mut Seen, n: &str, v: Option<i64>) {
+        let e = seen.entry(n.to_string()).or_insert((0, None));
+        e.0 += 1;
+        e.1 = v;
+    }
+    fn block(b: &Block, seen: &mut Seen) {
         for s in b {
-            let mut name = |n: &str, v: Option<i64>| {
-                let e = seen.entry(n.to_string()).or_insert((0, None));
-                e.0 += 1;
-                e.1 = v;
-            };
             match &s.kind {
                 StmtKind::Let {
                     name: n,
                     mutable,
                     value,
                     ..
-                } => match value.kind {
-                    ExprKind::Int(v) if !mutable => name(n, Some(v)),
-                    _ => name(n, None),
-                },
-                StmtKind::For { var, .. } => name(var, None),
-                _ => {}
+                } => {
+                    match value.kind {
+                        ExprKind::Int(v) if !mutable => name(seen, n, Some(v)),
+                        _ => name(seen, n, None),
+                    }
+                    expr(value, seen);
+                }
+                StmtKind::Spawn(value) | StmtKind::Expr(value) => expr(value, seen),
+                StmtKind::Return(v) => {
+                    if let Some(v) = v {
+                        expr(v, seen);
+                    }
+                }
+                StmtKind::Assign { target, value } => {
+                    expr(target, seen);
+                    expr(value, seen);
+                }
+                StmtKind::While { cond, body } => {
+                    expr(cond, seen);
+                    block(body, seen);
+                }
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
+                    name(seen, var, None);
+                    match iter {
+                        ForIter::List(x) => expr(x, seen),
+                        ForIter::Range(a, b) => {
+                            expr(a, seen);
+                            expr(b, seen);
+                        }
+                    }
+                    block(body, seen);
+                }
+                StmtKind::Break | StmtKind::Continue => {}
             }
-            let mut c = s.clone();
-            let (xs, bs) = stmt_children_mut(&mut c);
-            for x in xs {
-                // Blocks inside expressions (`if`, `match`): their names count.
-                let mut inner: Vec<Block> = Vec::new();
-                walk_mut(x, &mut |e| match &e.kind {
-                    ExprKind::If { then, els, .. } => {
-                        inner.push(then.clone());
-                        if let Some(b) = els {
-                            inner.push(b.clone());
-                        }
+        }
+    }
+    fn expr(e: &Expr, seen: &mut Seen) {
+        match &e.kind {
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(x) = p {
+                        expr(x, seen);
                     }
-                    ExprKind::Match { arms, .. } => {
-                        for a in arms {
-                            let mut b = a.body.clone();
-                            if let Pattern::Some(n) = &a.pat {
-                                b.push(Stmt {
-                                    kind: StmtKind::Let {
-                                        name: n.clone(),
-                                        name_span: a.pat_span,
-                                        mutable: true,
-                                        ty: None,
-                                        value: Expr {
-                                            id: 0,
-                                            kind: ExprKind::None,
-                                            span: a.pat_span,
-                                        },
-                                    },
-                                    span: a.pat_span,
-                                });
-                            }
-                            inner.push(b);
-                        }
-                    }
-                    _ => {}
-                });
-                for b in &inner {
+                }
+            }
+            ExprKind::List(items) => items.iter().for_each(|x| expr(x, seen)),
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    expr(k, seen);
+                    expr(v, seen);
+                }
+            }
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => expr(x, seen),
+            ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
+                expr(l, seen);
+                expr(r, seen);
+            }
+            ExprKind::Call { args, .. } => args.iter().for_each(|a| expr(&a.value, seen)),
+            ExprKind::Method { recv, args, .. } => {
+                expr(recv, seen);
+                args.iter().for_each(|a| expr(&a.value, seen));
+            }
+            ExprKind::Field { base, .. } => expr(base, seen),
+            ExprKind::Index { base, index } => {
+                expr(base, seen);
+                expr(index, seen);
+            }
+            ExprKind::If { cond, then, els } => {
+                expr(cond, seen);
+                block(then, seen);
+                if let Some(b) = els {
                     block(b, seen);
                 }
             }
-            for b in bs {
-                block(b, seen);
+            ExprKind::Match { scrut, arms } => {
+                expr(scrut, seen);
+                for a in arms {
+                    if let Pattern::Some(n) = &a.pat {
+                        name(seen, n, None);
+                    }
+                    block(&a.body, seen);
+                }
             }
+            ExprKind::Catch {
+                value, bind, body, ..
+            } => {
+                expr(value, seen);
+                if let Some((n, _)) = bind {
+                    name(seen, n, None);
+                }
+                block(body, seen);
+            }
+            _ => {}
         }
     }
     block(&f.body, &mut seen);

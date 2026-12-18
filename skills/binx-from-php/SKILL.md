@@ -123,7 +123,7 @@ fn main() {
 | Queues and jobs (`dispatch`, Horizon) | Processes and channels: `spawn worker(jobs)` reading from `channel_named("emails")`; `process.supervise` restarts crashed workers |
 | `php artisan queue:work --memory=128` | `process.limit_memory("128 MB")`, or `binx.json` `"processes": {"memory": "128 MB"}` |
 | Scheduled tasks | A process with a loop and `time.sleep(ms)` |
-| Carbon / `date()` / `strtotime` | `time.now()`, `t.add_days(30)`, `t.format("YYYY-MM-DD HH:mm:ss")` (PHP's `"Y-m-d H:i:s"`), `time.parse("2026-12-17T09:30:00-05:00")?`; Carbon's helpers have the same names in snake_case: `t.is_weekend()`, `t.start_of_week()`, `t.next(time.Monday)`, `t.diff_in_days(u)`, `t.ago()`; always UTC |
+| Carbon / `date()` / `strtotime` | `time.now()`, `t.add_days(30)`, `t.format("YYYY-MM-DD HH:mm:ss")` (PHP's `"Y-m-d H:i:s"`), `time.parse("2026-12-17T09:30:00-05:00")?`; Carbon's helpers have the same names in snake_case: `t.is_weekend()`, `t.start_of_week()`, `t.next(time.Monday)`, `t.diff_in_days(u)`, `t.ago()`; zones with `time.zone("America/Montreal")?` and `t.in_zone(z)` |
 | Eloquent / PDO | The `postgres` package (`binx add github.com/binx-lang/postgres`): `db.query("select ... where id = $1", [id])?` with parameters, never string building |
 | Collections (`->map()->filter()`) | A `for` loop building a new list (no closures yet) |
 | `config/*.php`, `.env` | `env.load()?` and `env.get("NAME")`; project settings in `binx.json` |

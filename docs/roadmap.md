@@ -44,7 +44,7 @@ In order:
 
 **Phase 6: what a real backend needs.** Found by checking a real 40,000-line Go game backend (an airline manager) for what BinX lacks: once these exist, it gets a second backend in BinX, to compare CPU, memory and speed with Go on the same database. In order:
 
-77. ✅ **Dates and times** ([`time`](stdlib.md#time-dates-durations-and-waiting)): `time.now()`, calendar fields and arithmetic, durations, ISO 8601 and layouts, `time.Time` in JSON as text, all checked against Go's results, and Laravel-style helpers (`is_weekend()`, `start_of_week()`, `next(time.Monday)`, `ago()`...) checked against Carbon's. Named time zones (`America/Montreal`, from the system's time zone files) come next.
+77. ✅ **Dates and times** ([`time`](stdlib.md#time-dates-durations-and-waiting)): `time.now()`, calendar fields and arithmetic, durations, ISO 8601 and layouts, `time.Time` in JSON as text, all checked against Go's results, and Laravel-style helpers (`is_weekend()`, `start_of_week()`, `next(time.Monday)`, `ago()`...) checked against Carbon's. Named time zones (`time.zone("America/Montreal")`, from the system's time zone files) follow daylight saving time, checked against Go. Next: an option to build the zone data into a program, for containers without zone files (like Go's `time/tzdata`).
 78. **Closures** (item 48): the backend passes functions with their context 312 times (middleware, transactions, handlers).
 79. **A PostgreSQL connection pool, and rows read into types** (the second database layer below).
 80. **A flexible JSON value**, for answers that aren't one fixed type (`map[string]any` in Go, 442 uses).

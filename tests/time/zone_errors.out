@@ -1,0 +1,8 @@
+../../etc/passwd: not a time zone name: "../../etc/passwd" (like "America/Montreal")
+Nowhere/Atlantis: no time zone "Nowhere/Atlantis" in this system's time zone files (/usr/share/zoneinfo)
+America/Montreal x: not a time zone name: "America/Montreal x" (like "America/Montreal")
+2026-12-17T00:00:00Z
+{"title":"Standup","at":"2026-12-17T09:30:00-05:00"}
+America/Montreal EST false 2026-12-17T14:30:00Z 9:30 AM EST (-0500)
+EDT true 2026-07-01T09:30:00-04:00
+2026-12-17T15:30:00+01:00

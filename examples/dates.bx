@@ -1,4 +1,5 @@
-# Dates and times: a flight from Montreal, in UTC.
+# Dates and times: a flight from Montreal. The time read from the text keeps
+# its offset (-05:00, Montreal in winter); .utc() gives the same moment in UTC.
 import time
 
 type Flight {
@@ -14,8 +15,8 @@ fn main() {
   }
   let f = Flight("YUL-GRU", departs, time.hours(9).plus(time.minutes(50)))
   let lands = f.departs.add(f.duration)
-  print("{f.code} departs {f.departs.format("dddd D MMMM [at] HH:mm")} UTC")
-  print("lands {lands.iso()}, after {f.duration.text()}")
+  print("{f.code} departs {f.departs.format("dddd D MMMM [at] HH:mm (Z)")}")
+  print("lands {lands.utc().iso()}, after {f.duration.text()}")
   print("booking closes {f.departs.subtract(time.days(1)).start_of_day().format("YYYY-MM-DD")}")
   print("next month: {f.departs.add_months(1).format("D MMM YYYY")}")
   print(summary(f))

@@ -1,7 +1,9 @@
 //! The `time` module (std/time.bx): calendar arithmetic, durations, parsing
 //! and formatting give the same results as Go's time package (the expected
 //! output was checked against it), in every back end; JSON writes and reads
-//! a `time.Time` as ISO 8601 text; `time.now()` is the computer's clock.
+//! a `time.Time` as ISO 8601 text with its offset; named time zones, read
+//! from the system's files, give what Go gives; `time.now()` is the
+//! computer's clock.
 
 use std::path::Path;
 use std::process::Command;
@@ -21,6 +23,13 @@ fn binx(args: &[&str]) -> String {
 }
 
 fn check(name: &str) {
+    check_modes(name, true);
+}
+
+/// `name.bx` gives `name.out` natively (checked, unchecked, the c profile)
+/// and, with `interp`, in the playground's interpreter too (or
+/// `name.interp.out` when it differs there).
+fn check_modes(name: &str, interp: bool) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/time");
     let file = dir.join(format!("{name}.bx"));
     let file = file.to_str().unwrap();
@@ -29,12 +38,67 @@ fn check(name: &str) {
         &["run"][..],
         &["run", "--unchecked"],
         &["run", "--profile", "c"],
-        &["interp"],
     ] {
         let mut args = mode.to_vec();
         args.push(file);
         assert_eq!(binx(&args), want, "{name}.bx with {mode:?}");
     }
+    if interp {
+        let want = std::fs::read_to_string(dir.join(format!("{name}.interp.out"))).unwrap_or(want);
+        assert_eq!(
+            binx(&["interp", file]),
+            want,
+            "{name}.bx in the interpreter"
+        );
+    }
+}
+
+/// The system's time zone files are there (they are on macOS and in the
+/// Linux test images; a minimal container may lack them).
+fn have_zone_files() -> bool {
+    Path::new("/usr/share/zoneinfo/America/Toronto").exists()
+}
+
+#[test]
+fn zones_match_go() {
+    if have_zone_files() {
+        check_modes("zones", false);
+    }
+}
+
+#[test]
+fn zone_names_json_and_the_playground() {
+    if have_zone_files() {
+        check_modes("zone_errors", true);
+    }
+}
+
+#[test]
+fn the_local_zone_follows_tz() {
+    if !have_zone_files() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("binx-time-local-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("local.bx");
+    std::fs::write(
+        &file,
+        "import time\n\nfn main() -> ! {\n  let z = time.zone(\"Local\")\n  print(time.date(2026, 7, 1).in_zone(z).iso())\n}\n",
+    )
+    .unwrap();
+    for (tz, want) in [
+        ("America/Sao_Paulo", "2026-06-30T21:00:00-03:00"),
+        (":Asia/Kolkata", "2026-07-01T05:30:00+05:30"),
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", file.to_str().unwrap()])
+            .env("NO_COLOR", "1")
+            .env("TZ", tz)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), want, "TZ={tz}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

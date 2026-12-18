@@ -227,7 +227,7 @@ Each request runs in its own process, so one slow or crashing request never bloc
 
 ## Dates and times
 
-`import time`. A `time.Time` is a moment in UTC (named time zones aren't there yet); JSON writes it as ISO text.
+`import time`. A `time.Time` is a moment seen from UTC (the default), a fixed offset, or a zone: `time.zone("America/Montreal")?` loads one (keep it), `t.in_zone(z)` converts, and the date, time of day and helpers follow the zone. JSON writes it as ISO text with its offset.
 
 ```binx
 import time
@@ -241,7 +241,8 @@ fn main() {
     print(e.message)
     return
   }
-  print(t.iso())                                    # 2026-12-17T14:30:00Z
+  print(t.iso())                                    # 2026-12-17T09:30:00-05:00
+  print(t.utc().iso())                              # 2026-12-17T14:30:00Z
 }
 ```
 

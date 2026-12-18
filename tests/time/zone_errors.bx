@@ -1,0 +1,31 @@
+import json
+import time
+
+type Meeting {
+  title: String
+  at: time.Time
+}
+
+fn main() {
+  for name in ["../../etc/passwd", "Nowhere/Atlantis", "America/Montreal x"] {
+    match time.zone(name) {
+      ok(z) -> print("{name}: loaded {z.name}")
+      err(e) -> print("{name}: {e.message}")
+    }
+  }
+  let utc = time.zone("Etc/UTC") catch e {
+    print(e.message)
+    return
+  }
+  print(time.date(2026, 12, 17).in_zone(utc).iso())
+  let montreal = time.zone("America/Montreal") catch e {
+    print(e.message)
+    return
+  }
+  let m = Meeting("Standup", time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0))
+  print(json.encode(m))
+  print("{m.at.zone_name()} {m.at.zone_abbr()} {m.at.is_dst()} {m.at.utc().iso()} {m.at.format("h:mm A z (ZZ)")}")
+  let summer = time.date_time_in(montreal, 2026, 7, 1, 9, 30, 0)
+  print("{summer.zone_abbr()} {summer.is_dst()} {summer.iso()}")
+  print(m.at.with_offset(3600).iso())
+}

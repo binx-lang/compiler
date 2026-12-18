@@ -107,7 +107,10 @@ static int64_t days_from_civil(int64_t y, int64_t m, int64_t d) {
     return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
 }
 
-static void put_time(Buf *b, int64_t ns) {
+// `ns` since 1970 UTC, seen `off` seconds east of UTC: local date and time,
+// then Z or the offset (+05:30), as std/time.bx's iso() writes it.
+static void put_time(Buf *b, int64_t ns, int64_t off) {
+    ns += off * 1000000000;
     int64_t days = time_fdiv(ns, 86400000000000LL), rest = ns - days * 86400000000000LL;
     int64_t z = days + 719468, era = time_fdiv(z, 146097), doe = z - era * 146097;
     int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
@@ -115,7 +118,7 @@ static void put_time(Buf *b, int64_t ns) {
     int64_t d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
     int64_t y = yoe + era * 400 + (m <= 2);
     int64_t secs = rest / 1000000000, frac = rest % 1000000000;
-    char buf[48];
+    char buf[64];
     int n = snprintf(buf, sizeof buf, "\"%04lld-%02lld-%02lldT%02lld:%02lld:%02lld", (long long)y, (long long)m,
                      (long long)d, (long long)(secs / 3600), (long long)(secs / 60 % 60), (long long)(secs % 60));
     if (frac) {
@@ -123,7 +126,12 @@ static void put_time(Buf *b, int64_t ns) {
         while (frac % 10 == 0) { frac /= 10; w--; }
         n += snprintf(buf + n, sizeof buf - (size_t)n, ".%0*lld", w, (long long)frac);
     }
-    buf[n++] = 'Z';
+    if (off == 0) buf[n++] = 'Z';
+    else {
+        int64_t a = off < 0 ? -off : off;
+        n += snprintf(buf + n, sizeof buf - (size_t)n, "%c%02lld:%02lld", off < 0 ? '-' : '+', (long long)(a / 3600),
+                      (long long)(a / 60 % 60));
+    }
     buf[n++] = '"';
     put(b, buf, n);
 }
@@ -138,7 +146,7 @@ static int num(const char *s, int at, int len, int64_t *v) {
 }
 
 // The text of time.parse: 2026-12-17, 2026-12-17T14:30[:05[.123]][Z|-05:00].
-static int parse_time(const char *s, int n, int64_t *out) {
+static int parse_time(const char *s, int n, int64_t *out, int64_t *out_off) {
     int64_t y, mo, d, h = 0, mi = 0, sec = 0, frac = 0, off = 0;
     if (n < 10 || s[4] != '-' || s[7] != '-' || !num(s, 0, 4, &y) || !num(s, 5, 2, &mo) || !num(s, 8, 2, &d)) return 0;
     static const int mdays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
@@ -173,6 +181,7 @@ static int parse_time(const char *s, int n, int64_t *out) {
     }
     *out = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
     *out = *out * 1000000000 + frac;
+    *out_off = off;
     return 1;
 }
 
@@ -189,7 +198,7 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
         return;
     }
     case 2: put_str(b, (const BxStr *)v); return;
-    case 14: put_time(b, ((const int64_t *)v)[2]); return; // a time.Time
+    case 14: put_time(b, ((const int64_t *)v)[2], ((const int64_t *)v)[3]); return; // a time.Time
     case 9: { // exact: 19.90 stays 19.90
         char buf[48];
         put(b, buf, bx_dec_fmt(buf, (const void *)v));
@@ -547,12 +556,15 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
     case 14: { // a time.Time, from ISO 8601 text
         Buf b;
         buf_init(&b);
-        int64_t ns;
-        int ok = read_str(r, &b) && parse_time(b.p, (int)b.len, &ns);
+        int64_t ns, off;
+        int ok = read_str(r, &b) && parse_time(b.p, (int)b.len, &ns, &off);
         buf_free(&b);
         if (!ok) return 0;
         BxStruct *s = bx_struct_new((const BxDesc *)d[1]);
+        // ns, offset, zone: read with the text's fixed offset, no named zone.
         ((int64_t *)s)[2] = ns;
+        ((int64_t *)s)[3] = off;
+        ((int64_t *)s)[4] = 0;
         *out = (int64_t)s;
         return 1;
     }

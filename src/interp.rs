@@ -197,6 +197,8 @@ enum Native {
     NowMs,
     /// time.now(): the wall clock in ns.
     WallNs,
+    /// time.zone(): no time zone files here.
+    NoZoneFiles,
     /// An `extern fn` of std/http.bx, done in Rust (src/interp_http.rs).
     Http(String),
     /// An `extern fn` of std/math.bx.
@@ -1046,6 +1048,8 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
     for f in &prog.funcs {
         let native = if f.is_extern && f.module == "time" && f.name == "bx_time_wall_ns" {
             Some(Native::WallNs)
+        } else if f.is_extern && f.module == "time" && f.name == "bx_time_zone_files" {
+            Some(Native::NoZoneFiles)
         } else if f.is_extern && f.module == "http" {
             Some(Native::Http(f.name.clone()))
         } else if f.is_extern && f.module == "math" {
@@ -1360,6 +1364,10 @@ impl Vm {
                     return Err("stack overflow (is there a function that calls itself forever?)".into());
                 }
                 self.enter(pid, f, args);
+                Ok(Stop::Go)
+            }
+            Some(Native::NoZoneFiles) => {
+                self.procs[pid].as_mut().unwrap().stack.push(V::Bool(false));
                 Ok(Stop::Go)
             }
             Some(Native::WallNs) => {
@@ -3019,11 +3027,11 @@ fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
             out.push('}');
         }
         (Type::Struct(sid), V::Struct(fields)) if check::is_time_struct(&structs[*sid].0) => {
-            let V::Int(ns) = fields[0] else {
+            let (V::Int(ns), V::Int(off)) = (&fields[0], &fields[1]) else {
                 unreachable!()
             };
             out.push('"');
-            out.push_str(&time_iso(ns));
+            out.push_str(&time_iso(*ns, *off));
             out.push('"');
         }
         (Type::Struct(sid), V::Struct(fields)) => {
@@ -3288,7 +3296,8 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// A time.Time as std/time.bx's `iso()` writes it.
-fn time_iso(ns: i64) -> String {
+fn time_iso(ns: i64, off: i64) -> String {
+    let ns = ns + off * 1_000_000_000;
     let days = fdiv(ns, 86_400_000_000_000);
     let rest = ns - days * 86_400_000_000_000;
     let z = days + 719468;
@@ -3316,12 +3325,22 @@ fn time_iso(ns: i64) -> String {
         }
         s.push_str(&format!(".{frac:0w$}"));
     }
-    s.push('Z');
+    if off == 0 {
+        s.push('Z');
+    } else {
+        let a = off.abs();
+        s.push_str(&format!(
+            "{}{:02}:{:02}",
+            if off < 0 { '-' } else { '+' },
+            a / 3600,
+            a / 60 % 60
+        ));
+    }
     s
 }
 
-/// The text `time.parse` reads, in ns since 1970 UTC.
-fn time_parse(s: &str) -> Option<i64> {
+/// The text `time.parse` reads: ns since 1970 UTC, and its offset in seconds.
+fn time_parse(s: &str) -> Option<(i64, i64)> {
     let b = s.as_bytes();
     let n = b.len();
     let num = |at: usize, len: usize| -> Option<i64> {
@@ -3396,7 +3415,7 @@ fn time_parse(s: &str) -> Option<i64> {
         }
     }
     let secs = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
-    secs.checked_mul(1_000_000_000)?.checked_add(frac)
+    Some((secs.checked_mul(1_000_000_000)?.checked_add(frac)?, off))
 }
 
 fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
@@ -3419,7 +3438,8 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
         Type::Str => r.string().map(|s| V::Str(s.into())),
         Type::Struct(sid) if check::is_time_struct(&structs[*sid].0) => {
             let s = r.string()?;
-            time_parse(&s).map(|ns| V::Struct(Rc::new(vec![V::Int(ns)])))
+            time_parse(&s)
+                .map(|(ns, off)| V::Struct(Rc::new(vec![V::Int(ns), V::Int(off), V::None])))
         }
         Type::Opt(inner) => {
             if r.lit("null") {

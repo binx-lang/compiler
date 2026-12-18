@@ -1471,6 +1471,11 @@ int64_t bx_time_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+// time.zone() reads the system's time zone files (the playground can't).
+int64_t bx_time_zone_files(void) {
+    return 1;
+}
+
 // The wall clock: nanoseconds since 1970-01-01 UTC (time.now()).
 int64_t bx_time_wall_ns(void) {
     struct timespec ts;

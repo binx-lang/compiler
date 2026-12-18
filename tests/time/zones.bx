@@ -1,0 +1,27 @@
+# Time zones, checked against Go's time package (LoadLocation, In, Date,
+# AddDate) for the same zones and moments: every line is what Go prints.
+import time
+
+fn iso(t: time.Time) -> String {
+  t.format("YYYY-MM-DD[T]HH:mm:ss") + if t.offset == 0 { "Z" } else { t.format("Z") }
+}
+
+fn main() -> ! {
+  let names = ["America/Toronto", "America/Sao_Paulo", "Europe/Paris", "Asia/Kolkata", "Australia/Sydney", "America/St_Johns", "Pacific/Chatham", "Asia/Tokyo", "Europe/London"]
+  let moments = [0, 1709164800, 1710054000, 1710057600, 1730613600, 1730617200, 1797548400, 2208988800, 2524608000, 4102444800, -1000000000]
+  for n in names {
+    let z = time.zone(n)
+    for u in moments {
+      let t = time.from_unix(u).in_zone(z)
+      print("{n} {u} {iso(t)} {t.zone_abbr()} {t.offset}")
+    }
+    for c in [[2026, 3, 8, 2, 30, 0], [2026, 11, 1, 1, 30, 0], [2026, 3, 29, 2, 30, 0], [2026, 10, 25, 2, 30, 0], [2026, 12, 17, 9, 30, 0], [2050, 7, 1, 12, 0, 0]] {
+      let t = time.date_time_in(z, c[0], c[1], c[2], c[3], c[4], c[5])
+      print("{n} date [{c[0]} {c[1]} {c[2]} {c[3]} {c[4]} {c[5]}] -> {iso(t)}")
+    }
+    let t = time.date_time_in(z, 2026, 3, 7, 12, 0, 0)
+    print("{n} adddate {iso(t.add_days(1))} {iso(t.add_days(2))} {iso(t.add(time.hours(48)))}")
+    let sod = time.date_time_in(z, 2026, 11, 1, 15, 0, 0).start_of_day()
+    print("{n} day {iso(sod)} {sod.end_of_day().iso()} {time.between(sod, sod.add_days(1)).text()}")
+  }
+}
