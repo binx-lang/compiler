@@ -4,6 +4,8 @@
 # test it was asked for. You don't need to import this module yourself.
 
 extern fn bx_test_selected() -> Int
+extern fn bx_bench_now_ns() -> Int
+extern fn bx_bench_keep(x: Int)
 
 # Which test function this run is for, counted from 0, or -1.
 fn selected() -> Int {
@@ -16,4 +18,42 @@ fn no_test() {
   if selected() >= 0 {
     panic("binx test: no such test")
   }
+}
+
+# `binx bench`: times `f`. First finds how many calls take about 25 ms,
+# then times 10 batches of that many and prints `binx-bench <calls> <ns>`
+# for each.
+fn bench(f: fn() -> Int) {
+  var n = 1
+  while true {
+    let t = batch(f, n)
+    if t >= 20000000 or n >= 1000000000 {
+      break
+    }
+    var next = if t <= 0 { n * 100 } else { n * 25000000 / t + 1 }
+    if next < n * 2 {
+      next = n * 2
+    }
+    if next > n * 100 {
+      next = n * 100
+    }
+    n = next
+  }
+  for _ in 0..10 {
+    print("binx-bench {n} {batch(f, n)}")
+  }
+}
+
+# The time `n` calls of `f` take, in nanoseconds.
+fn batch(f: fn() -> Int, n: Int) -> Int {
+  var sum = 0
+  var i = 0
+  let start = bx_bench_now_ns()
+  while i < n {
+    sum = sum +% f()
+    i += 1
+  }
+  let took = bx_bench_now_ns() - start
+  bx_bench_keep(sum)
+  took
 }

@@ -7,6 +7,7 @@
 //!   binx packages | vendor                     the shared store, and vendoring
 
 mod ast;
+mod bench;
 mod check;
 mod closures;
 mod codegen;
@@ -135,6 +136,9 @@ usage:
                                                               this folder and below)
       --coverage / --min <percent>                            show which lines of your code the
                                                               tests ran / fail below a minimum
+  binx bench [files or folders...] [--filter text] [options] time every `fn bench_...()` in
+                                                              *_test.bx and *_bench.bx files, and
+                                                              compare with the last run
 
 packages (binx.json and binx.lock, in your project's folder):
   binx init [name]                                            start a project: create binx.json
@@ -1792,6 +1796,7 @@ fn main() {
         }
         "fmt" => fmt_cmd(&args[1..]),
         "test" => testrun::test_cmd(&args[1..]),
+        "bench" => bench::bench_cmd(&args[1..]),
         "packages" => {
             if let Err(e) = pkg::packages(&args[1..]) {
                 fail(e);

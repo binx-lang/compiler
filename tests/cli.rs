@@ -1411,3 +1411,78 @@ fn new_projects() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `binx bench`: times each `bench_...`, compares with the last run, keeps
+/// speed-flag results apart, and checks the functions' shapes.
+#[test]
+fn bench_runs_and_compares() {
+    let dir = temp("bench");
+    let home = dir.join("home");
+    fs::write(
+        dir.join("calc_test.bx"),
+        "fn add(a: Int, b: Int) -> Int {\n  a + b\n}\n\nfn test_add() {\n  assert_eq(add(2, 3), 5)\n}\n\nfn bench_add() -> Int {\n  add(2, 3)\n}\n\nfn bench_join() {\n  let _ = \"Mont\" + \"real\"\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(args)
+            .current_dir(&dir)
+            .env("BINX_HOME", &home)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap()
+    };
+    let o = run(&["bench"]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let text = out(&o);
+    assert!(text.contains("calc_test.bx"), "{text}");
+    assert!(
+        text.contains("  add ") && text.contains("  join "),
+        "{text}"
+    );
+    assert!(text.contains("/call") && text.contains(" calls"), "{text}");
+    assert!(!text.contains("last time"), "{text}");
+    let o = run(&["bench", "--filter", "add"]);
+    let text = out(&o);
+    assert!(text.contains("last time"), "{text}");
+    assert!(!text.contains("  join "), "{text}");
+    // Another build is another series.
+    let o = run(&["bench", "--unchecked", "--filter", "add"]);
+    assert!(
+        out(&o).contains("(--unchecked)") && !out(&o).contains("last time"),
+        "{}",
+        out(&o)
+    );
+    // binx test runs only the tests.
+    let o = run(&["test"]);
+    assert!(out(&o).contains("1 passed"), "{}", out(&o));
+    // Shapes that can't be timed.
+    fs::write(dir.join("bad_bench.bx"), "fn bench_with(n: Int) {\n}\n").unwrap();
+    fails_with(&run(&["bench", "bad_bench.bx"]), 1, "must take nothing");
+    fs::write(
+        dir.join("bad_bench.bx"),
+        "fn bench_text() -> String {\n  \"x\"\n}\n",
+    )
+    .unwrap();
+    fails_with(
+        &run(&["bench", "bad_bench.bx"]),
+        1,
+        "must return nothing or an Int",
+    );
+    fs::write(
+        dir.join("bad_bench.bx"),
+        "fn bench_boom() {\n  panic(\"no Laval today\")\n}\n",
+    )
+    .unwrap();
+    let o = run(&["bench", "bad_bench.bx"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        out(&o).contains("failed:") && out(&o).contains("no Laval today"),
+        "{}",
+        out(&o)
+    );
+    fs::remove_file(dir.join("bad_bench.bx")).unwrap();
+    fs::remove_file(dir.join("calc_test.bx")).unwrap();
+    assert!(out(&run(&["bench"])).contains("no benchmarks"));
+    let _ = fs::remove_dir_all(&dir);
+}

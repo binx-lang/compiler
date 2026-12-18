@@ -110,6 +110,46 @@ Coverage
 - **`--min 80`** fails the run (exit status 1) when the total is below 80%, even if every test passed. Put it in CI to keep coverage from slipping. It turns `--coverage` on by itself.
 - **Speed:** a coverage build marks each statement as it runs and takes every function through BinX's own back end, so tests run a little slower than usual. Normal builds don't change at all.
 
+## Benchmarks: `binx bench`
+
+A benchmark answers "how fast is this?". Write a function named `bench_...` next to your tests (in a `*_test.bx` file), or in its own `*_bench.bx` file, and run `binx bench`. It's BinX's `go test -bench` or `cargo bench`.
+
+```
+# money_test.bx
+import money
+
+fn bench_split_bill() -> Int {
+  let parts = money.split(1000.00, 3)
+  parts.len()
+}
+
+fn bench_sum_to_1000() -> Int {
+  money.sum_to(1000)
+}
+```
+
+```
+$ binx bench
+money_test.bx
+  split bill     86.4 ns/call  ±1%    2,893,200 calls
+  sum to 1000   333.8 ns/call  ±0%    661,730 calls
+```
+
+Change your code and run it again, and each line says how it moved since the last run:
+
+```
+  sum to 1000   298.1 ns/call  ±1%    743,900 calls  (last time 333.8 ns: 11% faster)
+```
+
+- **A benchmark** takes nothing and returns nothing or an `Int`. **Return a result from the work** (a count, a sum, a length): a fast compiler drops work whose result nobody uses, and then you'd be timing nothing. The returned number is kept where the compiler can't see it's unused.
+- **How it's measured:** binx finds how many calls take about 25 ms, then times 10 batches of that many and shows the middle one, per call. `±` is how far the batches were from each other: a large one (over 10%) means something else was using the computer, so run it again.
+- **"No real change"** means the difference is within that spread (or under 3%), so it's noise, not your change.
+- **Built like `binx build`**, so the numbers are what your program will get. Add a speed setting to time that build: `binx bench --unchecked`, or a profile in `binx.json`. Each build's results are kept apart, so `--unchecked` is compared with the last `--unchecked` run.
+- **One at a time:** benchmarks never run in parallel, so they don't slow each other down. Close other heavy programs for steady numbers.
+- **Options:** `--filter text` runs only benchmarks or files whose name contains it; `--no-save` doesn't keep this run's results.
+- **The last results** are kept in `~/.binx/cache/bench` (or `BINX_HOME/cache/bench`), never in your project.
+- `binx test` ignores `bench_` functions, and `binx bench` ignores `test_` ones.
+
 ## How it works
 
 - **Each test runs as its own program, in its own process.** A test that crashes, panics or never ends fails on its own; it can't stop or slow down the others, or leave anything behind for the next test.

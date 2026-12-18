@@ -106,6 +106,7 @@ Other commands:
 | `binx self-update [--check]` | Install the newest binx (`--check`: only say whether there is one) |
 | `binx new [none\|web\|cli\|lib] <name>` | A new project in its own folder (without a kind, it asks which); `--list` shows the templates |
 | `binx run --watch <file.bx>` | Rebuild and restart on every save; a mistake keeps the last good version running |
+| `binx bench [files] [--filter text] [--no-save]` | Time every `bench_...` function and compare with the last run; speed flags time that build |
 | `binx repl` | Type BinX and see the results at once (`:show`, `:reset`, `:help`, `:quit`) |
 | `binx explain <error message>` | An error explained: a program that causes it, what binx prints, the fix (`--list`: every error) |
 | `binx report [--info] [program]` | Open a bug report with your setup filled in (`--info`: print it; a program: how it was built) |
@@ -169,7 +170,7 @@ For the compiler:
 
 | Variable | What it sets |
 |---|---|
-| `BINX_HOME=path` | Where packages, the compiled runtime and the update check are kept (default `~/.binx`) |
+| `BINX_HOME=path` | Where packages, the compiled runtime, the update check and the last `binx bench` results are kept (default `~/.binx`) |
 | `BINX_CLANG=path` | Which clang compiles the number-crunching code |
 | `BINX_LLVM=0` | Compile everything with BinX's own back end, without LLVM |
 | `BINX_NO_UPDATE_CHECK=1` / `BINX_UPDATE_CHECK=1` | Never / always show the "newer version" note |

@@ -680,6 +680,20 @@ A test also fails if it prints something different in the two builds. Running tw
 
 **`--no-compare` skips the default build**, for a test suite too slow to run twice. That's a deliberate risk: a test that only passes because a check is off goes unnoticed, so a boxed warning is printed before the tests start and again at the end. A good middle ground is `--no-compare` while you work and the full comparison before a release, for example in CI.
 
+
+## `binx bench`
+
+Times every `fn bench_...()` in `*_test.bx` and `*_bench.bx` files, one at a time, and says how each changed since the last run. See [Benchmarks](testing.md#benchmarks-binx-bench).
+
+```sh
+binx bench                      # every benchmark in this folder and below
+binx bench money_test.bx        # these files and folders
+binx bench --filter taxes       # only benchmarks or files whose name contains "taxes"
+binx bench --unchecked          # time that build (compared with the last --unchecked run)
+binx bench --no-save            # don't keep this run's results
+```
+
+The exit status is 1 if a benchmark failed (it panicked or ran over 2 minutes).
 ## Packages: `binx init`, `add`, `remove`, `update`
 
 These work on the `binx.json` and `binx.lock` of the project you're in (the nearest folder at or above the current one with a `binx.json`). See [Packages](packages.md) for the whole story.

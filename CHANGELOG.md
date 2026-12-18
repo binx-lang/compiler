@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`binx bench`:** times every `fn bench_...()` (in `*_test.bx` or `*_bench.bx` files), shows the time per call and how steady it was, and says how it changed since the last run. `binx bench --unchecked` times that build, kept apart. See [Benchmarks](docs/testing.md#benchmarks-binx-bench).
 - **`binx new <name>`:** a new project in its own folder. It asks which kind (`none`, `web`, `cli` or `lib`), or take it directly: `binx new web shop`. Each is ready to run, with tests that pass and a README. See [`binx new`](docs/cli.md#binx-new).
 - **`binx run --watch`:** rebuilds and restarts the program on every save. A save with a mistake shows the error and the last good version keeps running; stopping the watch stops the program. See [`binx run --watch`](docs/cli.md#binx-run---watch).
 - **`binx repl`:** type BinX and see the result at once, like `php artisan tinker` or Python: expressions show their value, statements and declarations join the session, a line with an error is left out, and `:show` prints what worked. See [`binx repl`](docs/cli.md#binx-repl).

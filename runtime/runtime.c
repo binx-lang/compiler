@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <pthread.h>
 #ifdef __APPLE__
@@ -1312,6 +1313,18 @@ int64_t bx_test_selected(void) {
     const char *e = getenv("BINX_TEST");
     return e && *e ? strtoll(e, NULL, 10) : -1;
 }
+
+/* `binx bench`: a clock that only goes forward, in nanoseconds. */
+int64_t bx_bench_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+/* `binx bench`: a result the compiler must assume is used, so the work
+   that made it can't be skipped. */
+volatile int64_t bx_bench_sink;
+void bx_bench_keep(int64_t x) { bx_bench_sink = x; }
 
 void bx_fatal(const char *msg) {
     fflush(stdout);
