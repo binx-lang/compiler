@@ -62,7 +62,7 @@ In order:
 89. ✅ **The binx version a project needs** (done, see [Packages](packages.md#binxjson)): `"binx": ">= 0.2"` in `binx.json` (like Rust's `rust-version` and Composer's `"php"`), so an older compiler says "this project needs binx 0.2 or newer; run `binx self-update`" instead of a confusing error. `binx init` writes it, and `binx add` warns about a package that needs a newer one.
 90. ✅ **`binx explain <error>`** (done, see [the command line](cli.md#binx-explain)) (Rust's `rustc --explain`): the long explanation of an error, with examples, from [the errors page](errors.md); each error says how to see it.
 91. ✅ **`binx repl`** (done, see [the command line](cli.md#binx-repl); files, time zones and HTTPS in it are next) (Python, `php artisan tinker`, Node): type BinX lines and see the results at once, on the interpreter the playground uses.
-92. **`binx run --watch`** (`cargo watch`, Go's `air`, `deno run --watch`): rebuilds and restarts the program when a file changes.
+92. ✅ **`binx run --watch`** (done, see [the command line](cli.md#binx-run---watch)) (`cargo watch`, Go's `air`, `deno run --watch`): rebuilds and restarts the program when a file changes.
 93. **`binx new <template>`** (`laravel new`, `npm create`): a ready project, such as `binx new web-api`, `binx new cli` or `binx new worker`, with tests and a README.
 94. **`binx bench`** (`go test -bench`, `cargo bench`): `fn bench_...()` next to the tests, run with statistics and compared with the last run.
 95. **`binx profile`** (Go's `pprof`, `cargo flamegraph`): where a program spends its time and memory, as a flame graph in the browser.

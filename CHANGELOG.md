@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`binx run --watch`:** rebuilds and restarts the program on every save. A save with a mistake shows the error and the last good version keeps running; stopping the watch stops the program. See [`binx run --watch`](docs/cli.md#binx-run---watch).
 - **`binx repl`:** type BinX and see the result at once, like `php artisan tinker` or Python: expressions show their value, statements and declarations join the session, a line with an error is left out, and `:show` prints what worked. See [`binx repl`](docs/cli.md#binx-repl).
 - **`binx explain`:** an error explained, from the errors page built into binx: a program that causes it, what binx prints, and the fix. Paste the message or a few words of it; in a terminal, every error ends with the exact command. See [`binx explain`](docs/cli.md#binx-explain).
 - **`binx report`:** opens a bug report on GitHub in your browser with your binx version and commit, system, C toolchain, project settings and packages already filled in, like Go's `go bug`. `--info` prints it instead. Every built program now carries a one-line note saying how it was built, and `binx report ./app` reads it. See [`binx report`](docs/cli.md#binx-report).

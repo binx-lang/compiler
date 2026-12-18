@@ -13,7 +13,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 2. Check it: `binx check app.bx` (or the `binx_check` tool of the BinX MCP server, `binx mcp`). It type-checks without building. Fix every error, using the `help:` line it prints; when that isn't enough, `binx explain "<the error message>"` shows a program with the same error and its fix.
 3. Format it: `binx fmt app.bx`.
 4. Run it: `binx run app.bx`. Test it: `binx test` (files ending in `_test.bx`, functions named `test_...`).
-5. Before you claim something works, run it. To try one expression or method quickly, pipe lines into `binx repl` (it prints each expression's value). Don't guess at a standard-library function: check `references/stdlib.md`, or ask the compiler (an unknown method lists the ones that exist).
+5. Before you claim something works, run it. To try one expression or method quickly, pipe lines into `binx repl` (it prints each expression's value). Don't start `binx run --watch` yourself: it never ends on its own; it's for people editing by hand. Don't guess at a standard-library function: check `references/stdlib.md`, or ask the compiler (an unknown method lists the ones that exist).
 
 `binx check --fix` removes unused variables and imports after showing the change. `binx check --failures` lists, per function, what can fail and where each failure is handled.
 

@@ -1255,3 +1255,100 @@ fn repl_session() {
     fails_with(&binx(&dir, &["repl", "extra"]), 1, "takes nothing");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `binx run --watch`: a save rebuilds and reruns, a save with a mistake
+/// shows the error and keeps watching, and stopping the watch ends it.
+#[test]
+fn run_watch() {
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+    let dir = temp("watch");
+    let app = dir.join("app.bx");
+    fs::write(&app, "fn main() {\n  print(\"version 1\")\n}\n").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "--watch", "app.bx"])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait_for = |path: &Path, needle: &str| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
+            if fs::read_to_string(path)
+                .unwrap_or_default()
+                .contains(needle)
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{needle:?} never appeared");
+    };
+    // The program's output goes to the pipe; read it on a thread into a file.
+    let log = dir.join("out.txt");
+    let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let (l1, l2) = (log.clone(), log.clone());
+    let t1 = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = out.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&l1)
+                .unwrap();
+            std::io::Write::write_all(&mut f, &buf[..n]).unwrap();
+        }
+    });
+    let t2 = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = err.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&l2)
+                .unwrap();
+            std::io::Write::write_all(&mut f, &buf[..n]).unwrap();
+        }
+    });
+    wait_for(&log, "version 1");
+    wait_for(&log, "the program ended; waiting for a change");
+    std::thread::sleep(Duration::from_millis(1100));
+    fs::write(&app, "fn main() {\n  print(\"version 2\")\n}\n").unwrap();
+    wait_for(&log, "version 2");
+    std::thread::sleep(Duration::from_millis(1100));
+    fs::write(&app, "fn main() {\n  print(version 3)\n}\n").unwrap();
+    wait_for(&log, "the watch goes on");
+    std::thread::sleep(Duration::from_millis(1100));
+    fs::write(&app, "fn main() {\n  print(\"version 3\")\n}\n").unwrap();
+    wait_for(&log, "version 3");
+    // Asked to stop, it stops.
+    Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the watch didn't stop"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    t1.join().unwrap();
+    t2.join().unwrap();
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.contains("app.bx changed: rebuilding"), "{text}");
+    let _ = fs::remove_dir_all(&dir);
+}

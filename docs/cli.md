@@ -200,6 +200,26 @@ Flags must come **before** the file name here, because everything after the file
 
 A program started by `binx run` can be watched with [`binx top`](#binx-top) (it costs nothing that matters while developing); add `--no-top` to leave that out.
 
+## `binx run --watch`
+
+Rebuilds and restarts your program every time you save, like `npm run dev`, `cargo watch` or Go's `air`. Made for web servers and anything you're changing and trying again and again.
+
+```
+$ binx run --watch app.bx
+binx: watching 4 files in . (Ctrl-C to stop)
+listening on 8080
+
+binx: app.bx changed: rebuilding
+listening on 8080
+```
+
+- **What it watches:** every `.bx` file and `binx.json` in the project's folder (where `binx.json` is, or the file's own folder), including subfolders. Hidden folders, `target`, `vendor` and `node_modules` are skipped.
+- **A save with a mistake:** binx shows the error and keeps watching. A server keeps running the last version that built, so it still answers while you fix it.
+- **Restarting:** the old program is asked to stop with SIGTERM, so a BinX server finishes the requests it's handling (see [graceful shutdown](stdlib.md#stopping-graceful-shutdown)). After 3 seconds it's stopped for good.
+- **A program that ends on its own** (a script, not a server): binx says so and waits for the next save to run it again.
+- **Stopping:** Ctrl-C, closing the terminal, or `kill` stop the watch and the program together, so no server is left behind on its port.
+- **Options and arguments:** everything `binx run` takes works the same: `binx run --watch --unchecked app.bx --port 9000`.
+
 ## `binx repl`
 
 Type BinX and see the result at once, without a file: to try a method, check what an expression gives, or explore a standard module. It's like `php artisan tinker`, or typing `python` or `node`.

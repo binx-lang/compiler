@@ -42,6 +42,7 @@ mod textdiff;
 mod top;
 mod update;
 mod upgrade;
+mod watch;
 mod x86;
 
 use std::collections::{HashMap, HashSet};
@@ -97,6 +98,7 @@ fn usage() -> ! {
 usage:
   binx build <file.bx> [-o <output>] [--emit-asm] [options]   compile to a native executable
   binx run   [options] <file.bx> [args...]                    compile and run
+  binx run --watch [options] <file.bx> [args...]             rebuild and restart on every change
   binx check <file.bx>                                        type-check only
   binx check --fix [--yes] <file.bx>                          show how to remove unused
                                                               code, and apply it if you agree
@@ -1813,6 +1815,20 @@ fn main() {
         // Runs a program with the playground's interpreter (for testing it
         // against the native compiler); not in the usage text.
         "interp" => interp_cmd(&args[1..]),
+        // For `binx run --watch`: build as `binx run` would, to this file.
+        "__build-run" => {
+            let mut opts = Opts {
+                top_default: true,
+                ..Opts::default()
+            };
+            let mut rest = &args[1..];
+            while rest.first().is_some_and(|a| opts.take(a)) {
+                rest = &rest[1..];
+            }
+            let [file, out] = rest else { usage() };
+            let prog = compile(Path::new(file), opts);
+            link(&prog, Path::new(out));
+        }
         "build" => {
             let mut file = None;
             let mut out = None;
@@ -1885,11 +1901,23 @@ fn main() {
                 ..Opts::default()
             };
             let mut rest = &args[1..];
-            while rest.first().is_some_and(|a| opts.take(a)) {
+            let mut watching = false;
+            let mut typed: Vec<String> = Vec::new();
+            while let Some(a) = rest.first() {
+                if a == "--watch" {
+                    watching = true;
+                } else if opts.take(a) {
+                    typed.push(a.clone());
+                } else {
+                    break;
+                }
                 rest = &rest[1..];
             }
             let file = PathBuf::from(rest.first().unwrap_or_else(|| usage()));
             let prog_args = &rest[1..];
+            if watching {
+                watch::run(&typed, &file, prog_args);
+            }
             let prog = compile(&file, opts);
             let dir = temp_dir();
             let exe = dir.join("program");
