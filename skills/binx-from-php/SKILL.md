@@ -25,7 +25,8 @@ BinX was designed to feel familiar to PHP developers, but it is compiled and typ
 | `null`, `?string`, `$user?->name ?? ''` | `none`, `String?`, and a `match` with a `some(u) -> u.name` arm and a `none -> ""` arm |
 | `match($status) { 1 => 'a', default => 'b' }` | `match status {`, then one arm per line: `1 -> "a"`, `_ -> "b"`, then `}` |
 | `function add(int $a, int $b): int { return $a + $b; }` | `fn add(a: Int, b: Int) -> Int { a + b }` |
-| `fn ($x) => $x * 2`, `array_map` | a named function passed by name; a `for` loop (no closures yet) |
+| `fn ($x) => $x * 2` | `fn(x: Int) => x * 2`; types can be left out where they're known: `keep(users, fn(u) => u.active)` |
+| `function ($x) use ($rate) { ... }` | `fn(x: Int) -> Int { ... }`: it copies `rate` by itself. `use (&$total)` has no equivalent: a closure can't change outside variables, so return the new value |
 | `str_contains`, `explode`, `trim`, `strtolower` | `s.contains(t)`, `s.split(sep)`, `s.trim()`, `s.lower()` |
 | `intval("42")` | `"42".to_int() ?? 0` (an optional: the text might not be a number) |
 | `var_dump($x)`, `dd($x)` | `dump(x)`, `dd(x)` (a build refuses leftovers) |
@@ -125,7 +126,7 @@ fn main() {
 | Scheduled tasks | A process with a loop and `time.sleep(ms)` |
 | Carbon / `date()` / `strtotime` | `time.now()`, `t.add_days(30)`, `t.format("YYYY-MM-DD HH:mm:ss")` (PHP's `"Y-m-d H:i:s"`), `time.parse("2026-12-17T09:30:00-05:00")?`; Carbon's helpers have the same names in snake_case: `t.is_weekend()`, `t.start_of_week()`, `t.next(time.Monday)`, `t.diff_in_days(u)`, `t.ago()`; zones with `time.zone("America/Montreal")?` and `t.in_zone(z)` |
 | Eloquent / PDO | The `postgres` package (`binx add github.com/binx-lang/postgres`): `db.query("select ... where id = $1", [id])?` with parameters, never string building |
-| Collections (`->map()->filter()`) | A `for` loop building a new list (no closures yet) |
+| Collections (`->map()->filter()`) | A `for` loop building a new list, or your own `fn keep(xs: List[T], wanted: fn(T) -> Bool)` called with a closure (list methods like `filter` are planned) |
 | `config/*.php`, `.env` | `env.load()?` and `env.get("NAME")`; project settings in `binx.json` |
 | PHPUnit / Pest | `binx test`: `test_...` functions in `*_test.bx` files with `assert` and `assert_eq` |
 | PHP-FPM + nginx | Nothing: `binx build` gives one executable that serves HTTP (and HTTPS with `http.serve_tls`) |

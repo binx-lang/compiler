@@ -106,7 +106,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     }
     // As in the compiler: `catch` and failures passed up by themselves.
     let failure_report = failures::analyze(&prog, &checked, &sm);
-    if check::lower_failures(&mut prog, &checked, &mut next_id) {
+    // Closures become functions; failures are rewritten too.
+    let closures = crate::closures::lower(&mut prog, &checked, &mut next_id);
+    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
             Ok(c) => c,

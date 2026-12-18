@@ -4,6 +4,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Language
+
+- **Closures:** functions written where they're used, `fn(x: Int) => x * 2` or `fn(x: Int) -> Int { ... }`. Passed to a function, stored with its type, put in a typed list or returned, a closure takes its parameter types from there: `keep(flights, fn(f) => f.seats_left > 0)`. A closure copies the variables it uses when it's made, so it can't change them (that's an error that says to return the new value), it can be sent to another process, and it's freed after its last use with no garbage collector. One that uses nothing from outside costs the same as a named function. See [closures](docs/language.md#closures).
+
 ### Error messages
 
 - **Friendlier errors:** every error was reviewed, and 83 were rewritten to say what's wrong in plain words and show the fix with your own code. Examples:

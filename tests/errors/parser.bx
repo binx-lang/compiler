@@ -161,7 +161,7 @@ fn main() {
   }
 }
 
-# case: functions and types are declared at the top level
+# case: `fn inner` declares a function, which goes at the top level
 fn main() {
   fn inner() {
   }

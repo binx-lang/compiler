@@ -1,0 +1,54 @@
+# Closures in structs and lists, sent to another process, returning
+# errors, and made in a loop (each one freed after its last use).
+
+type Rule {
+  name: String
+  test: fn(Int) -> Bool
+}
+
+fn worker(f: fn(String) -> String, out: Channel[String]) {
+  out.send(f("Laval"))
+}
+
+fn parse_all(xs: List[String], conv: fn(String) -> Int!) -> Int! {
+  var total = 0
+  for x in xs {
+    total = total + conv(x)?
+  }
+  total
+}
+
+fn main() {
+  let greeting = "Bonjour"
+  var total = 0
+  for i in 0..100000 {
+    let name = "user{i % 10}"
+    let f = fn(x: Int) => name.len() + x + greeting.len()
+    total = total + f(i % 3)
+  }
+  print(total)
+  let min = 10
+  let rules = [Rule("big", fn(x) => x > min * 10), Rule("small", fn(x) => x < min)]
+  for r in rules {
+    let test = r.test
+    print("{r.name}: {test(150)} {test(5)}")
+  }
+  let fs: List[fn(Int) -> Int] = [fn(x) => x + 1, fn(x) => x * min]
+  let times = fs[1]
+  print(times(7))
+  let out: Channel[String] = channel()
+  let suffix = ", Quebec"
+  spawn worker(fn(s) => s + suffix, out)
+  print(out.receive() ?? "nothing")
+  let n = parse_all(["1", "2", "40", "x"], fn(s: String) -> Int! {
+    let v = s.to_int() ?? -1
+    if v < 0 {
+      return error("not a number: {s}")
+    }
+    v
+  }) catch e {
+    print(e.message)
+    0
+  }
+  print(n)
+}

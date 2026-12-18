@@ -1,0 +1,72 @@
+# Closures: small functions written where they're used.
+#
+# `fn(x: Int) => x * 2` is a function value, like a named function passed
+# by name. It can use the variables around it: it copies them when it's
+# created, so it can't change them, and later changes don't reach it.
+
+type Flight {
+  code: String
+  from: String
+  seats_left: Int
+  price: Int
+}
+
+# Takes a function: which flights to keep is up to the caller.
+fn keep(flights: List[Flight], wanted: fn(Flight) -> Bool) -> List[Flight] {
+  var out: List[Flight] = []
+  for f in flights {
+    if wanted(f) {
+      out.push(f)
+    }
+  }
+  out
+}
+
+fn each_price(flights: List[Flight], show: fn(Int) -> String) -> List[String] {
+  var out: List[String] = []
+  for f in flights {
+    out.push("{f.code}: {show(f.price)}")
+  }
+  out
+}
+
+# Returns a function: each call makes a new one with its own `percent`.
+fn discount(percent: Int) -> fn(Int) -> Int {
+  fn(price) => price - price * percent / 100
+}
+
+fn main() {
+  let flights = [
+    Flight("AC870", "Montreal", 4, 650),
+    Flight("TS112", "Quebec", 0, 420),
+    Flight("WS325", "Montreal", 12, 380),
+  ]
+
+  # Parameter types come from `keep`'s signature; `city` is copied in.
+  let city = "Montreal"
+  let open = keep(flights, fn(f) => f.from == city and f.seats_left > 0)
+  print("open from {city}: {open.len()}")
+
+  # A block body, for more than one line.
+  let currency = "CAD"
+  let lines = each_price(open, fn(amount) {
+    let with_tax = amount * 115 / 100
+    "{with_tax} {currency} with taxes"
+  })
+  print(lines.join(", "))
+
+  # Functions that make functions.
+  let summer = discount(15)
+  let staff = discount(40)
+  print("summer: {summer(400)}, staff: {staff(400)}")
+
+  # Stored in a variable, with its type written out.
+  let cheap: fn(Flight) -> Bool = fn(f) => f.price < 500
+  print("cheap: {keep(flights, cheap).len()}")
+
+  # A copy: changing `city` afterwards doesn't change the closure.
+  var from = "Quebec"
+  let from_there = fn(f: Flight) => f.from == from
+  from = "Montreal"
+  print("from Quebec: {keep(flights, from_there).len()}, now {from}")
+}

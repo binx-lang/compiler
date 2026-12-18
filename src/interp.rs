@@ -568,6 +568,15 @@ impl<'a> Comp<'a> {
 
     fn expr_inner(&mut self, e: &Expr) {
         match &e.kind {
+            // The captured values (a struct whose first field is the code).
+            ExprKind::AsFunc(inner, _) => self.expr(inner),
+            // A closure's code: the function itself.
+            ExprKind::CodeAddr(_) => {
+                let sym = self.chk.fnrefs[e.id].clone().expect("checked: a function");
+                let f = self.func(&sym);
+                self.emit(Op::Push(V::Func(f)));
+            }
+            ExprKind::Closure { .. } => unreachable!("closures::lower makes closures functions"),
             ExprKind::Int(n) => {
                 self.emit(Op::Push(V::Int(*n)));
             }
@@ -1800,10 +1809,9 @@ impl Vm {
                 return self.call(pid, g, args);
             }
             Op::CallInd(argc) => {
-                let V::Func(g) = st.pop().unwrap() else {
-                    unreachable!()
-                };
-                let args = st.split_off(st.len() - argc as usize);
+                let f = st.pop().unwrap();
+                let mut args = st.split_off(st.len() - argc as usize);
+                let g = func_of(&f, &mut args);
                 return self.call(pid, g, args);
             }
             Op::Ret => {
@@ -2257,10 +2265,9 @@ impl Vm {
                 }
             }
             Op::SpawnInd(argc) => {
-                let V::Func(g) = st.pop().unwrap() else {
-                    unreachable!()
-                };
-                let args = st.split_off(st.len() - argc as usize);
+                let f = st.pop().unwrap();
+                let mut args = st.split_off(st.len() - argc as usize);
+                let g = func_of(&f, &mut args);
                 self.spawn(g, args, false);
             }
             Op::JsonEnc(t) => {
@@ -3587,5 +3594,22 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
             Some(V::Struct(Rc::new(out)))
         }
         _ => None,
+    }
+}
+
+/// The function a function value calls. Every call through a value passes
+/// the value itself last (closures::lower): a closure reads what it copied
+/// from it, and a named function doesn't take it.
+fn func_of(f: &V, args: &mut Vec<V>) -> u32 {
+    match f {
+        V::Func(g) => {
+            args.pop();
+            *g
+        }
+        V::Struct(fields) => match fields[0] {
+            V::Func(g) => g,
+            _ => unreachable!("a closure starts with its code"),
+        },
+        _ => unreachable!("a function value"),
     }
 }

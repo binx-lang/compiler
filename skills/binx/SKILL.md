@@ -36,7 +36,7 @@ These are the mistakes code written from habit (PHP, JavaScript, Go, Rust, Pytho
 | `if count { ... }` (truthy) | `if count > 0 { ... }`: conditions must be `Bool` |
 | `xs == ys` on lists, printing a list or an enum | compare or print item by item; `match` on enums |
 | `elseif` | `else if` |
-| `fn (x) => x * 2` | a named function passed by name (no closures yet) |
+| `(x) => x * 2`, `lambda x:` | `fn(x: Int) => x * 2`. It copies the variables it uses, so it can't change them: return the new value instead |
 | comments: anything | `#`, `//` and `/* */` all work; `#[` is reserved |
 
 More:
@@ -99,6 +99,43 @@ fn main() -> ! {                                  # a failure not handled here e
   }
 }
 ```
+
+## Closures
+
+```binx
+fn keep(xs: List[Int], wanted: fn(Int) -> Bool) -> List[Int] {
+  var out: List[Int] = []
+  for x in xs {
+    if wanted(x) {
+      out.push(x)
+    }
+  }
+  out
+}
+
+fn discount(percent: Int) -> fn(Int) -> Int {
+  fn(price) => price - price * percent / 100
+}
+
+fn main() {
+  let min = 10
+  let big = keep([5, 20, 40], fn(x) => x > min)
+  let summer = discount(15)
+  let label = fn(n: Int) -> String {
+    if n == 0 {
+      return "none"
+    }
+    "{n} items"
+  }
+  print("{label(big.len())}, {summer(400)}")
+}
+```
+
+- `fn(x: Int) => expr`, or a block `fn(x: Int) -> Int { ... }`. Parameter types can be left out when the closure goes to a parameter, a typed `let`, a typed list or a function's result: `keep(xs, fn(x) => x > min)`. Elsewhere write them.
+- It **copies** the variables it uses when it's made. Changing them inside (`total += x`, `xs.push(x)`) is an error: return the new value instead. Later changes outside don't reach it.
+- A `return` inside needs the result type written: `fn(n: Int) -> String { ... }`.
+- A function in a field or list is called through a variable: `let test = rule.test`, then `test(5)` (not `rule.test(5)` or `checks[0](5)`, not supported yet).
+- Closures can go to other processes (`spawn worker(fn(s) => s + suffix, out)`): the copies go with them.
 
 ## Types, enums, optionals and methods
 

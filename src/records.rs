@@ -634,8 +634,11 @@ impl Lower<'_> {
             ExprKind::Map(entries) => entries
                 .iter()
                 .all(|(a, b)| self.expr_ok(a, name) && self.expr_ok(b, name)),
-            ExprKind::Spawn(_) => false,
-            ExprKind::Unary(_, x) | ExprKind::Try(x) => self.expr_ok(x, name),
+            ExprKind::Spawn(_) | ExprKind::Closure { .. } => false,
+            ExprKind::CodeAddr(_) => true,
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::AsFunc(x, _) => {
+                self.expr_ok(x, name)
+            }
             ExprKind::Binary(_, a, b) | ExprKind::Coalesce(a, b) | ExprKind::Elvis(a, b) => {
                 self.expr_ok(a, name) && self.expr_ok(b, name)
             }
@@ -878,7 +881,12 @@ impl Lower<'_> {
                     self.subst(b, name, v);
                 }
             }
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => self.subst(x, name, v),
+            ExprKind::Unary(_, x)
+            | ExprKind::Try(x)
+            | ExprKind::Spawn(x)
+            | ExprKind::AsFunc(x, _) => self.subst(x, name, v),
+            // Closures are functions by now (closures::lower runs first).
+            ExprKind::Closure { .. } | ExprKind::CodeAddr(_) => {}
             ExprKind::Binary(_, a, b) | ExprKind::Coalesce(a, b) | ExprKind::Elvis(a, b) => {
                 self.subst(a, name, v);
                 self.subst(b, name, v);
@@ -1009,7 +1017,11 @@ fn children_mut(e: &mut Expr) -> (Vec<&mut Expr>, Vec<&mut Block>) {
                 xs.push(b);
             }
         }
-        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => xs.push(x),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => {
+            xs.push(x)
+        }
+        ExprKind::Closure { body, .. } => bs.push(body),
+        ExprKind::CodeAddr(_) => {}
         ExprKind::Binary(_, a, b) | ExprKind::Coalesce(a, b) | ExprKind::Elvis(a, b) => {
             xs.push(a);
             xs.push(b);

@@ -57,6 +57,9 @@ pub fn is_ref(t: &Type) -> bool {
     matches!(
         t,
         Type::Str
+            // A function value points to an object: a closure's copies of
+            // what it uses, or an immortal one for a named function.
+            | Type::Func(..)
             | Type::Bytes
             | Type::Decimal
             | Type::Struct(_)
@@ -697,6 +700,8 @@ pub struct Checked {
     pub callees: Vec<Option<Callee>>,
     /// Expressions that name a function used as a value: its symbol.
     pub fnrefs: Vec<Option<String>>,
+    /// Each closure (by expression): its types and the variables it copies.
+    pub closures: HashMap<usize, ClosureInfo>,
     /// Arguments passed to a `Json` parameter: the type to encode.
     pub json: Vec<Option<Type>>,
     /// Unused variables and imports (errors, reported after checking).
@@ -1252,6 +1257,32 @@ struct Checker {
     /// The type the next block's last expression must have, when known
     /// (a function body's result), for expressions typed by their use.
     tail_want: Option<Type>,
+    closures: HashMap<usize, ClosureInfo>,
+    /// The closures being checked, innermost last.
+    frames: std::cell::RefCell<Vec<Frame>>,
+    /// The function type a closure is given to (from `coerce`), which gives
+    /// the types of parameters written without one.
+    closure_want: Option<Type>,
+    /// In a closure whose result type is worked out from its body.
+    closure_infer: bool,
+    /// The function type of a list literal's items, for closures in it.
+    item_want: Option<Type>,
+}
+
+/// What the checker knows about a closure, for `closures::lower`.
+#[derive(Clone, Debug)]
+pub struct ClosureInfo {
+    pub module: String,
+    pub params: Vec<Type>,
+    pub ret: Type,
+    /// The variables from outside it uses, in the order first used.
+    pub captures: Vec<(String, Type)>,
+}
+
+/// A closure being checked: variables in scopes below `floor` are outside it.
+struct Frame {
+    floor: usize,
+    captures: Vec<(String, Type)>,
 }
 
 type R<T> = Result<T, Diag>;
@@ -1287,6 +1318,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         named_chans: Vec::new(),
         callees: vec![None; nexprs],
         fnrefs: vec![None; nexprs],
+        closures: HashMap::new(),
+        frames: std::cell::RefCell::new(Vec::new()),
+        closure_want: None,
+        closure_infer: false,
+        item_want: None,
         json: vec![None; nexprs],
         imports: prog.imports.clone(),
         aliases: prog.aliases.clone(),
@@ -1609,6 +1645,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         structs: c.structs,
         callees: c.callees,
         fnrefs: c.fnrefs,
+        closures: c.closures,
         json: c.json,
         unused,
         float_lits: c.float_lits,
@@ -1815,6 +1852,7 @@ impl Checker {
                 };
                 Ok(self.result_type(t))
             }
+            TypeExpr::Known(t, _) => Ok(t.clone()),
             TypeExpr::Fn(params, ret, _) => {
                 let ps = params
                     .iter()
@@ -1942,6 +1980,25 @@ impl Checker {
         let body_ty = self.block(&f.body, need_value)?;
         self.end_scope();
 
+        self.finish_body(
+            &f.body,
+            &format!("`{}`", f.name),
+            f.name_span,
+            body_ty,
+            need_value,
+        )
+    }
+
+    /// Checks that a function's (or closure's) body ends with what it
+    /// promises to return. `name` is how messages refer to it.
+    fn finish_body(
+        &mut self,
+        body: &Block,
+        name: &str,
+        name_span: Span,
+        body_ty: Type,
+        need_value: bool,
+    ) -> R<()> {
         if self.result_of(&self.ret) == Some(&Type::Unit) {
             // `-> !`: the body may end with nothing (success), or with a
             // result of this type, which is returned.
@@ -1952,7 +2009,7 @@ impl Checker {
             // failure passes up and its value is dropped, so
             // `db.run("commit")` can end a `-> !` function.
             let dropped = !ok
-                && match f.body.last().map(|s| &s.kind) {
+                && match body.last().map(|s| &s.kind) {
                     Some(StmtKind::Expr(e))
                         if matches!(
                             e.kind,
@@ -1971,11 +2028,11 @@ impl Checker {
                     _ => false,
                 };
             if !ok && !dropped {
-                let span = f.body.last().map(|s| s.span).unwrap_or(f.name_span);
+                let span = body.last().map(|s| s.span).unwrap_or(name_span);
                 return Err(Diag::new(
                     format!(
-                        "`{}` returns `!` (nothing, or an error), but its body ends with {}",
-                        f.name,
+                        "{} returns `!` (nothing, or an error), but its body ends with {}",
+                        name,
                         self.tn(&body_ty)
                     ),
                     span,
@@ -1986,30 +2043,30 @@ impl Checker {
                     "a `-> !` function gives no value: remove the last expression, or declare `-> T!` to return it"
                 }));
             }
-        } else if need_value && self.fit_result(&body_ty, &self.ret.clone(), tail_id(&f.body)) {
+        } else if need_value && self.fit_result(&body_ty, &self.ret.clone(), tail_id(body)) {
             // A value, or an error, for a `T!` result.
         } else if need_value {
             let ret = self.ret.clone();
             match compat(&body_ty, &ret) {
                 Some(w) => {
                     if w {
-                        if let Some(id) = tail_id(&f.body) {
+                        if let Some(id) = tail_id(body) {
                             self.wrap[id] = true;
                         }
                     }
                 }
                 None => {
-                    let span = f.body.last().map(|s| s.span).unwrap_or(f.name_span);
+                    let span = body.last().map(|s| s.span).unwrap_or(name_span);
                     let msg = if body_ty == Type::Unit {
                         format!(
-                            "`{}` must return {}, but its body can finish without a value",
-                            f.name,
+                            "{} must return {}, but its body can finish without a value",
+                            name,
                             self.tn(&ret)
                         )
                     } else {
                         format!(
-                            "`{}` must return {}, but its body ends with a value of type {}",
-                            f.name,
+                            "{} must return {}, but its body ends with a value of type {}",
+                            name,
                             self.tn(&ret),
                             self.tn(&body_ty)
                         )
@@ -2028,8 +2085,175 @@ impl Checker {
         let l = self.lookup_quiet(name);
         if let Some(l) = l {
             l.used.set(true);
+            self.note_capture(name, &l.ty);
         }
         l
+    }
+
+    /// A variable from outside the closures being checked: each of them
+    /// copies it when it's created.
+    fn note_capture(&self, name: &str, ty: &Type) {
+        let mut frames = self.frames.borrow_mut();
+        if frames.is_empty() {
+            return;
+        }
+        let Some(at) = self.scopes.iter().rposition(|s| s.contains_key(name)) else {
+            return;
+        };
+        for f in frames.iter_mut() {
+            if at < f.floor && !f.captures.iter().any(|(n, _)| n == name) {
+                f.captures.push((name.to_string(), ty.clone()));
+            }
+        }
+    }
+
+    /// Whether `name` is a variable from outside the closure being checked.
+    fn captured(&self, name: &str) -> bool {
+        let Some(floor) = self.frames.borrow().last().map(|f| f.floor) else {
+            return false;
+        };
+        self.scopes
+            .iter()
+            .rposition(|s| s.contains_key(name))
+            .is_some_and(|at| at < floor)
+    }
+
+    fn captured_change(&self, name: &str, span: Span) -> Diag {
+        Diag::new(
+            format!("a closure can't change `{name}`: it works on its own copy, made when the closure was created"),
+            span,
+        )
+        .help(format!(
+            "have the closure return the new value, and store it outside: `{name} = update({name})`"
+        ))
+    }
+
+    /// `fn(x: Int) => x * 2`: checks the body with its own parameters, and
+    /// notes which variables from outside it copies.
+    fn closure(
+        &mut self,
+        e: &Expr,
+        params: &[ClosureParam],
+        ret: Option<&TypeExpr>,
+        body: &Block,
+    ) -> R<Type> {
+        let want = self.closure_want.take();
+        let (wp, wr) = match &want {
+            Some(Type::Func(p, r)) => (Some(p.clone()), Some((**r).clone())),
+            _ => (None, None),
+        };
+        if let (Some(wp), Some(w)) = (&wp, &want) {
+            if wp.len() != params.len() {
+                return Err(Diag::new(
+                    format!(
+                        "this closure takes {} value(s), but {} is expected here",
+                        params.len(),
+                        self.tn(w)
+                    ),
+                    e.span,
+                )
+                .help("give it exactly the parameters that type lists, in order"));
+            }
+        }
+        let mut ptys = Vec::new();
+        let mut scope = HashMap::new();
+        for (i, p) in params.iter().enumerate() {
+            let expected = wp.as_ref().and_then(|w| w.get(i)).cloned();
+            let t = match (&p.ty, &expected) {
+                (Some(t), _) => {
+                    let t = self.resolve(t)?;
+                    if let Some(x) = &expected {
+                        if *x != t {
+                            return Err(Diag::new(
+                                format!(
+                                    "parameter `{}` is {}, but {} is expected here",
+                                    p.name,
+                                    self.tn(&t),
+                                    self.tn(x)
+                                ),
+                                p.span,
+                            )
+                            .help(format!(
+                                "write `{}: {}`, or leave the type out",
+                                p.name,
+                                self.tn(x)
+                            )));
+                        }
+                    }
+                    t
+                }
+                (None, Some(x)) => x.clone(),
+                (None, None) => {
+                    return Err(
+                        Diag::new(format!("parameter `{}` needs a type", p.name), p.span).help(
+                            format!(
+                                "nothing here says what it is, so write it: `fn({}: Int) => ...`",
+                                p.name
+                            ),
+                        ),
+                    )
+                }
+            };
+            if scope.contains_key(&p.name) {
+                return Err(
+                    Diag::new(format!("parameter `{}` is declared twice", p.name), p.span)
+                        .help("give each parameter its own name"),
+                );
+            }
+            scope.insert(p.name.clone(), Local::new(t.clone(), false, None));
+            ptys.push(t);
+        }
+        let declared = match ret {
+            Some(r) => Some(self.resolve(r)?),
+            None => wr,
+        };
+        let need_value = match &declared {
+            Some(t) => *t != Type::Unit,
+            None => matches!(body.last().map(|s| &s.kind), Some(StmtKind::Expr(_))),
+        };
+        let saved_ret = std::mem::replace(&mut self.ret, declared.clone().unwrap_or(Type::Unit));
+        let saved_tail = std::mem::replace(
+            &mut self.tail_want,
+            declared.clone().filter(|t| *t != Type::Unit),
+        );
+        let saved_loops = std::mem::take(&mut self.loops);
+        let saved_tails = std::mem::take(&mut self.fn_tails);
+        let saved_name = std::mem::replace(&mut self.fn_name, "the closure".into());
+        let saved_infer = std::mem::replace(&mut self.closure_infer, declared.is_none());
+        tails(body, &mut self.fn_tails);
+        self.frames.borrow_mut().push(Frame {
+            floor: self.scopes.len(),
+            captures: Vec::new(),
+        });
+        self.scopes.push(scope);
+        let body_ty = self.block(body, need_value)?;
+        self.end_scope();
+        let ret = match &declared {
+            Some(d) => {
+                let d = d.clone();
+                self.finish_body(body, "the closure", e.span, body_ty, need_value)?;
+                d
+            }
+            None if body_ty == Type::Never => Type::Unit,
+            None => body_ty,
+        };
+        let captures = self.frames.borrow_mut().pop().expect("a frame").captures;
+        self.ret = saved_ret;
+        self.tail_want = saved_tail;
+        self.loops = saved_loops;
+        self.fn_tails = saved_tails;
+        self.fn_name = saved_name;
+        self.closure_infer = saved_infer;
+        self.closures.insert(
+            e.id,
+            ClosureInfo {
+                module: self.module.clone(),
+                params: ptys.clone(),
+                ret: ret.clone(),
+                captures,
+            },
+        );
+        Ok(Type::Func(ptys, Box::new(ret)))
     }
 
     /// Finds a variable without counting it as used (assigning to it).
@@ -2098,6 +2322,10 @@ impl Checker {
         for (i, stmt) in block.iter().enumerate() {
             let last = i + 1 == block.len();
             if let (true, Some(w), StmtKind::Expr(e)) = (last, &want, &stmt.kind) {
+                // A closure returned by a function returning a function.
+                if matches!(e.kind, ExprKind::Closure { .. }) && matches!(w, Type::Func(..)) {
+                    self.closure_want = Some(w.clone());
+                }
                 if let Some(args) = self.json_decode_call(e) {
                     self.json_decode(e, args, w, "the result")?;
                     result = w.clone();
@@ -2216,6 +2444,9 @@ impl Checker {
             }
             StmtKind::Assign { target, value } => {
                 let place = as_place(target).expect("parser only builds assignments to places");
+                if self.captured(place.root) {
+                    return Err(self.captured_change(place.root, place.root_span));
+                }
                 match self.lookup_quiet(place.root) {
                     None => {
                         return Err(Diag::new(
@@ -2327,6 +2558,13 @@ impl Checker {
                 Ok(Type::Never)
             }
             StmtKind::Return(value) => {
+                if self.closure_infer {
+                    return Err(Diag::new(
+                        "a `return` in a closure needs the closure's result type written",
+                        s.span,
+                    )
+                    .help("write it after the parameters: `fn(x: Int) -> Int { ... }`"));
+                }
                 match value {
                     None => {
                         let unit_result = self.result_of(&self.ret) == Some(&Type::Unit);
@@ -2442,6 +2680,15 @@ impl Checker {
     }
 
     fn coerce(&mut self, e: &Expr, want: &Type, what: &str) -> R<()> {
+        if matches!(e.kind, ExprKind::Closure { .. }) && matches!(want, Type::Func(..)) {
+            self.closure_want = Some(want.clone());
+        }
+        // `let checks: List[fn(Int) -> Bool] = [fn(x) => x > 0, ...]`.
+        if let (ExprKind::List(_), Type::List(item)) = (&e.kind, want) {
+            if matches!(**item, Type::Func(..)) {
+                self.item_want = Some((**item).clone());
+            }
+        }
         if let Some(args) = self.json_decode_call(e) {
             return self.json_decode(e, args, want, what);
         }
@@ -2891,7 +3138,11 @@ impl Checker {
             }
             ExprKind::List(items) => {
                 let mut branches = Vec::new();
+                let item_want = self.item_want.take();
                 for it in items {
+                    if matches!(it.kind, ExprKind::Closure { .. }) {
+                        self.closure_want = item_want.clone();
+                    }
                     let t = self.expr(it, true)?;
                     if t == Type::Unit {
                         return Err(Diag::new(
@@ -3067,6 +3318,18 @@ impl Checker {
                         Type::Bool
                     }
                 }
+            }
+            ExprKind::Closure {
+                params, ret, body, ..
+            } => return self.closure(e, params, ret.as_ref(), body),
+            ExprKind::CodeAddr(name) => {
+                let sig = &self.sigs[&qualify(&self.module, name)];
+                self.fnrefs[e.id] = Some(sig.sym.clone());
+                Type::Int
+            }
+            ExprKind::AsFunc(inner, t) => {
+                self.expr(inner, true)?;
+                self.resolve(t)?
             }
             ExprKind::Spawn(call) => {
                 self.expr_result(call, true)?;
@@ -3391,6 +3654,15 @@ impl Checker {
                 }) = self.lookup(name)
                 {
                     let (params, ret) = (params.clone(), (**ret).clone());
+                    // closures::lower passes the function value itself last:
+                    // a closure reads what it copied from it.
+                    let args = match args.last() {
+                        Some(a) if a.name.as_ref().is_some_and(|(n, _)| n == "$env") => {
+                            self.expr(&a.value, true)?;
+                            &args[..args.len() - 1]
+                        }
+                        _ => &args[..],
+                    };
                     no_named(args)?;
                     if args.len() != params.len() {
                         return Err(Diag::new(
@@ -3489,6 +3761,9 @@ impl Checker {
                                     recv.span,
                                 ).help("store the Map in a variable first: `var m = make()`, then `m.remove(key)`"));
                             };
+                            if self.captured(place.root) {
+                                return Err(self.captured_change(place.root, place.root_span));
+                            }
                             match self.lookup(place.root) {
                                 Some(l) if l.mutable => {}
                                 _ => {
@@ -3537,6 +3812,9 @@ impl Checker {
                                 recv.span,
                             ).help("store the list in a variable first: `var xs = make()`, then `xs.push(item)`"));
                         };
+                        if self.captured(place.root) {
+                            return Err(self.captured_change(place.root, place.root_span));
+                        }
                         match self.lookup(place.root) {
                             Some(l) if l.mutable => {}
                             _ => {
@@ -3711,6 +3989,23 @@ impl Checker {
                                 }
                                 None => help,
                             };
+                            // `rule.test(5)`, `test` being a field holding a function.
+                            if let Type::Struct(sid) = &rt {
+                                let field_fn = self.structs[*sid]
+                                    .fields
+                                    .iter()
+                                    .any(|(n, t)| n == name && matches!(t, Type::Func(..)));
+                                if field_fn {
+                                    let owner = short_text(recv).unwrap_or_else(|| "value".into());
+                                    return Err(Diag::new(
+                                        format!("`{name}` is a field holding a function, which can't be called directly yet"),
+                                        *name_span,
+                                    )
+                                    .help(format!(
+                                        "store it in a variable first, then call that: `let {name} = {owner}.{name}`, then `{name}(...)`"
+                                    )));
+                                }
+                            }
                             return Err(Diag::new(
                                 format!("{} has no method `{name}`", self.tn(&rt)),
                                 *name_span,

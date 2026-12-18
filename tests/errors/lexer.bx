@@ -105,7 +105,7 @@ fn main() {
   let x = §1
 }
 
-# case: BinX has no `=>`
+# case: BinX uses `=>` only in closures, like `fn(x: Int) => x * 2`
 fn main() {
   let age = 18
   if age => 18 {

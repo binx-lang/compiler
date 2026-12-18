@@ -13,6 +13,8 @@
 mod ast;
 #[path = "../../src/check.rs"]
 mod check;
+#[path = "../../src/closures.rs"]
+mod closures;
 #[path = "../../src/decimal.rs"]
 mod decimal;
 #[path = "../../src/diag.rs"]

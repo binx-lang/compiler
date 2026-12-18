@@ -8,6 +8,7 @@
 
 mod ast;
 mod check;
+mod closures;
 mod codegen;
 mod decimal;
 mod diag;
@@ -813,7 +814,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     let failure_report = failures::analyze(&prog, &checked, &sm);
     // `catch`, and failures passed up by themselves: rewritten into
     // `match` and `?`, then checked again, keeping the first warnings.
-    if check::lower_failures(&mut prog, &checked, &mut next_id) {
+    // Closures become functions and structs (closures.rs).
+    let closures = closures::lower(&mut prog, &checked, &mut next_id);
+    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
             Ok(c) => c,

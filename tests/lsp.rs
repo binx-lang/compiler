@@ -433,7 +433,7 @@ fn files_that_dont_compile_yet() {
         ),
     );
     let m = lsp.diagnostics(&uri);
-    assert!(m.contains("BinX has no `=>`"), "{m}");
+    assert!(m.contains("BinX uses `=>` only in closures"), "{m}");
     assert!(m.contains("\"line\": 1,"), "{m}");
     // Nothing compiled yet: completion offers keywords, hover nothing.
     let c = lsp.request(

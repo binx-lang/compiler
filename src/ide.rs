@@ -671,6 +671,7 @@ fn type_ref_at(l: &Loaded, at: usize) -> Option<Span> {
                 .iter()
                 .find_map(|p| find(p, at))
                 .or_else(|| r.as_ref().and_then(|r| find(r, at))),
+            TypeExpr::Known(..) => None,
         }
     }
     let mut exprs: Vec<&TypeExpr> = Vec::new();

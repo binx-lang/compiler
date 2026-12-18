@@ -4,6 +4,217 @@ Every error BinX reports when it checks your code, with a small program that cau
 
 This page is generated from the compiler's tests (`tests/errors/`), so it always matches what BinX prints. Errors that happen while a program runs (like a list index out of range) are described in [Safety and security](security.md).
 
+## Closures
+
+### a closure can't change `total`: it works on its own copy, made when the closure was created
+
+```binx
+fn main() {
+  var total = 0
+  let add = fn(x: Int) {
+    total = total + x
+  }
+  add(5)
+  print(total)
+}
+```
+
+```text
+error: a closure can't change `total`: it works on its own copy, made when the closure was created
+ --> app.bx:4:5
+  |
+4 |     total = total + x
+  |     ^^^^^
+  = help: have the closure return the new value, and store it outside: `total = update(total)`
+```
+
+### a closure can't change `cities`: it works on its own copy, made when the closure was created
+
+```binx
+fn main() {
+  var cities: List[String] = []
+  let remember = fn(city: String) {
+    cities.push(city)
+  }
+  remember("Laval")
+  print(cities.len())
+}
+```
+
+```text
+error: a closure can't change `cities`: it works on its own copy, made when the closure was created
+ --> app.bx:4:5
+  |
+4 |     cities.push(city)
+  |     ^^^^^^
+  = help: have the closure return the new value, and store it outside: `cities = update(cities)`
+```
+
+### after `=>` comes the closure's result, which can't be an assignment
+
+```binx
+fn main() {
+  var total = 0
+  let add = fn(x: Int) => total = total + x
+  add(5)
+  print(total)
+}
+```
+
+```text
+error: after `=>` comes the closure's result, which can't be an assignment
+ --> app.bx:3:33
+  |
+3 |   let add = fn(x: Int) => total = total + x
+  |                                 ^
+  = help: a closure can't change variables from outside it: have it return the new value instead, like `fn(x: Int) => total + x`
+```
+
+### parameter `price` needs a type
+
+```binx
+fn main() {
+  let with_tax = fn(price) => price * 115 / 100
+  print(with_tax(200))
+}
+```
+
+```text
+error: parameter `price` needs a type
+ --> app.bx:2:21
+  |
+2 |   let with_tax = fn(price) => price * 115 / 100
+  |                     ^^^^^
+  = help: nothing here says what it is, so write it: `fn(price: Int) => ...`
+```
+
+### a `return` in a closure needs the closure's result type written
+
+```binx
+fn main() {
+  let size = fn(n: Int) {
+    if n > 100 {
+      return "big"
+    }
+    "small"
+  }
+  print(size(5))
+}
+```
+
+```text
+error: a `return` in a closure needs the closure's result type written
+ --> app.bx:4:7
+  |
+4 |       return "big"
+  |       ^^^^^^^^^^^^
+  = help: write it after the parameters: `fn(x: Int) -> Int { ... }`
+```
+
+### this closure takes 2 value(s), but fn(Int) -> Int is expected here
+
+```binx
+fn apply(f: fn(Int) -> Int) -> Int {
+  f(10)
+}
+
+fn main() {
+  print(apply(fn(a, b) => a + b))
+}
+```
+
+```text
+error: this closure takes 2 value(s), but fn(Int) -> Int is expected here
+ --> app.bx:6:15
+  |
+6 |   print(apply(fn(a, b) => a + b))
+  |               ^^^^^^^^^^^^^^^^^
+  = help: give it exactly the parameters that type lists, in order
+```
+
+### parameter `name` is String, but Int is expected here
+
+```binx
+fn apply(f: fn(Int) -> Int) -> Int {
+  f(10)
+}
+
+fn main() {
+  print(apply(fn(name: String) => name.len()))
+}
+```
+
+```text
+error: parameter `name` is String, but Int is expected here
+ --> app.bx:6:18
+  |
+6 |   print(apply(fn(name: String) => name.len()))
+  |                  ^^^^
+  = help: write `name: Int`, or leave the type out
+```
+
+### the closure must return Int, but its body ends with a value of type String
+
+```binx
+fn apply(f: fn(Int) -> Int) -> Int {
+  f(10)
+}
+
+fn main() {
+  print(apply(fn(n) => "#{n}"))
+}
+```
+
+```text
+error: the closure must return Int, but its body ends with a value of type String
+ --> app.bx:6:24
+  |
+6 |   print(apply(fn(n) => "#{n}"))
+  |                        ^^^^^^
+  = help: the last expression of a function is its result; every `if` used as a result needs an `else`
+```
+
+### a function taken from a list, or returned by a call, can't be called directly yet
+
+```binx
+fn main() {
+  let checks = [fn(n: Int) => n > 0, fn(n: Int) => n < 100]
+  print(checks[0](5))
+}
+```
+
+```text
+error: a function taken from a list, or returned by a call, can't be called directly yet
+ --> app.bx:3:18
+  |
+3 |   print(checks[0](5))
+  |                  ^
+  = help: store it in a variable first, then call that: `let check = rules[0]`, then `check(5)`
+```
+
+### `test` is a field holding a function, which can't be called directly yet
+
+```binx
+type Rule {
+  name: String
+  test: fn(Int) -> Bool
+}
+
+fn main() {
+  let adult = Rule("adult", fn(age) => age >= 18)
+  print(adult.test(20))
+}
+```
+
+```text
+error: `test` is a field holding a function, which can't be called directly yet
+ --> app.bx:8:15
+  |
+8 |   print(adult.test(20))
+  |               ^^^^
+  = help: store it in a variable first, then call that: `let test = adult.test`, then `test(...)`
+```
+
 ## Types and functions
 
 ### this number doesn't fit in a Decimal
@@ -3825,7 +4036,7 @@ error: unexpected character `§`
   = help: this character isn't part of BinX code: it can only appear inside a string or a comment
 ```
 
-### BinX has no `=>`
+### BinX uses `=>` only in closures, like `fn(x: Int) => x * 2`
 
 ```binx
 fn main() {
@@ -3837,7 +4048,7 @@ fn main() {
 ```
 
 ```text
-error: BinX has no `=>`
+error: BinX uses `=>` only in closures, like `fn(x: Int) => x * 2`
  --> app.bx:3:10
   |
 3 |   if age => 18 {
@@ -4424,7 +4635,7 @@ error: `else` without `if`
   = help: `else` follows the `}` of an `if`: `} else {`
 ```
 
-### functions and types are declared at the top level
+### `fn inner` declares a function, which goes at the top level
 
 ```binx
 fn main() {
@@ -4434,12 +4645,12 @@ fn main() {
 ```
 
 ```text
-error: functions and types are declared at the top level
+error: `fn inner` declares a function, which goes at the top level
  --> app.bx:2:3
   |
 2 |   fn inner() {
-  |   ^^
-  = help: is a `}` missing above this line?
+  |   ^^^^^^^^
+  = help: move `fn inner(...)` outside, before or after `fn main`; or, for a function value here, write a closure with no name: `let inner = fn(x: Int) => x * 2`
 ```
 
 ### `spawn` needs a function call

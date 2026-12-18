@@ -65,6 +65,8 @@ pub enum Tok {
     Comma,
     Colon,
     Arrow,
+    /// `=>`, only between a closure's parameters and its body.
+    FatArrow,
     Plus,
     Minus,
     Star,
@@ -255,6 +257,7 @@ impl Tok {
             Comma => "`,`".into(),
             Colon => "`:`".into(),
             Arrow => "`->`".into(),
+            FatArrow => "`=>`".into(),
             Plus => "`+`".into(),
             Minus => "`-`".into(),
             Star => "`*`".into(),
@@ -713,11 +716,6 @@ fn lex_range(
                 let (two, three) = (ascii(2), ascii(3));
                 // `=>` and `=<`: `>=` and `<=` with the signs swapped, or PHP's
                 // `=>` for arrays and `match`.
-                if two == "=>" {
-                    return Err(Diag::new("BinX has no `=>`", Span::new(i, i + 2)).help(
-                        "to compare, the `>` comes first: `if age >= 18 {`. A map is written `{\"a\": 1}` and a `match` case `18 -> ...`",
-                    ));
-                }
                 if two == "=<" {
                     return Err(Diag::new("BinX has no `=<`", Span::new(i, i + 2))
                         .help("to compare, the `<` comes first: `if age <= 18 {`"));
@@ -737,6 +735,9 @@ fn lex_range(
                         "|=" => (Tok::PipeAssign, 2),
                         "^=" => (Tok::CaretAssign, 2),
                         "->" => (Tok::Arrow, 2),
+                        // A closure's body: `fn(x) => x * 2`. Anywhere else
+                        // the parser explains (`>=`, a map, a match case).
+                        "=>" => (Tok::FatArrow, 2),
                         "==" => (Tok::EqEq, 2),
                         "!=" => (Tok::NotEq, 2),
                         "<=" => (Tok::Le, 2),

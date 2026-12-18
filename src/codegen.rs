@@ -134,6 +134,7 @@ pub fn generate(
         json_descs: HashMap::new(),
         dump_descs: HashMap::new(),
         json_data: String::new(),
+        fn_objs: Vec::new(),
         frames: String::new(),
         frame_data: String::new(),
         nframes: 0,
@@ -201,6 +202,11 @@ pub fn generate(
     // relocatable section.
     data.push_str(".section __DATA,__const\n");
     data.push_str(&g.json_data);
+    // A function value is an object whose first field is the code: rc -1
+    // (immortal: never freed, and copied as is to other processes).
+    for (i, sym) in g.fn_objs.iter().enumerate() {
+        let _ = writeln!(data, ".p2align 3\nLfnobj{i}:\n    .quad -1, 0, {sym}");
+    }
     // Frame table: lets the runtime release a crashed process's references
     // (runtime/runtime.c, crash_process): {start, end, ref slots, name}.
     let _ = writeln!(
@@ -377,6 +383,9 @@ struct Gen<'a> {
     /// `dd`/`dump` shape descriptors, one per type (see `dump_desc`).
     dump_descs: HashMap<Type, String>,
     json_data: String,
+    /// Functions used as values: each gets an immortal object holding its
+    /// address (label `Lfnobj{i}`), the same shape as a closure.
+    fn_objs: Vec<String>,
 }
 
 /// Calls C function `sym` on the worker's stack (x27 keeps the process sp;
@@ -2595,9 +2604,21 @@ impl<'a> Gen<'a> {
     /// used; only matters for `if`/`match`, whose branches otherwise discard.
     fn expr(&mut self, e: &Expr, want: bool) {
         if let Some(sym) = &self.chk.fnrefs[e.id] {
-            // A function used as a value: its address.
             let sym = sym.clone();
-            self.load_addr("x0", &sym);
+            if matches!(e.kind, ExprKind::CodeAddr(_)) {
+                // A closure's code: the function's address itself.
+                self.load_addr("x0", &sym);
+            } else {
+                // A function used as a value: its immortal object.
+                let i = match self.fn_objs.iter().position(|s| *s == sym) {
+                    Some(i) => i,
+                    None => {
+                        self.fn_objs.push(sym);
+                        self.fn_objs.len() - 1
+                    }
+                };
+                self.load_addr("x0", &format!("Lfnobj{i}"));
+            }
             return;
         }
         self.expr_inner(e, want);
@@ -2728,6 +2749,11 @@ impl<'a> Gen<'a> {
 
     fn expr_inner(&mut self, e: &Expr, want: bool) {
         match &e.kind {
+            // The captured values' struct, already the function value.
+            ExprKind::AsFunc(inner, _) => self.expr(inner, true),
+            ExprKind::Closure { .. } | ExprKind::CodeAddr(_) => {
+                unreachable!("closures::lower makes closures functions")
+            }
             ExprKind::Int(v) => self.load_imm("x0", *v),
             ExprKind::Float(bits) => self.load_imm("x0", *bits as i64),
             ExprKind::BigInt => unreachable!("checked: became a Decimal"),
@@ -3708,7 +3734,9 @@ impl<'a> Gen<'a> {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.args_to_regs(&all);
                 let slot = self.lookup(name);
+                // A function value is an object; its first field is the code.
                 self.slot_op("ldr", "x16", slot);
+                self.emit("ldr x16, [x16, #16]");
                 self.emit("blr x16");
                 let site = self.call_site();
                 self.body.push_str(&site);
@@ -4268,7 +4296,8 @@ fn param_is_ref(t: &TypeExpr) -> bool {
         | TypeExpr::Chan(..)
         | TypeExpr::Opt(..)
         | TypeExpr::Res(..) => true,
-        TypeExpr::Fn(..) => false,
+        TypeExpr::Fn(..) => true,
+        TypeExpr::Known(t, _) => is_ref(t),
     }
 }
 
@@ -4412,7 +4441,11 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         }),
         ExprKind::List(items) => items.iter().all(ok),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| ok(k) && ok(v)),
-        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => ok(x),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => {
+            ok(x)
+        }
+        ExprKind::CodeAddr(_) => true,
+        ExprKind::Closure { .. } => false,
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
             ok(l) && ok(r)
         }

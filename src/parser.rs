@@ -92,6 +92,8 @@ impl Parser {
     fn expect(&mut self, t: Tok, ctx: &str) -> R<Token> {
         if self.at(&t) {
             Ok(self.advance())
+        } else if let Some(d) = self.fat_arrow() {
+            Err(d)
         } else {
             if matches!(t, Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Comma) {
                 if let Some(d) = self.misread_value() {
@@ -300,7 +302,20 @@ impl Parser {
 
     /// After a statement: a newline, or a following `}` / EOF (or `,` after
     /// a one-line match arm).
+    /// `=>` outside a closure: `>=` with the signs swapped, or PHP's `=>`
+    /// for arrays and `match`.
+    fn fat_arrow(&self) -> Option<Diag> {
+        self.at(&Tok::FatArrow).then(|| {
+            Diag::new("BinX uses `=>` only in closures, like `fn(x: Int) => x * 2`", self.span()).help(
+                "to compare, the `>` comes first: `if age >= 18 {`. A map is written `{\"a\": 1}` and a `match` case `18 -> ...`",
+            )
+        })
+    }
+
     fn end_of_statement(&mut self) -> R<()> {
+        if let Some(d) = self.fat_arrow() {
+            return Err(d);
+        }
         match self.peek() {
             Tok::Newline => {
                 self.advance();
@@ -461,6 +476,9 @@ impl Parser {
 
     /// The `{` that opens the body of `what`: on the same line, or the next.
     fn open_block(&mut self, what: &str) -> R<Span> {
+        if let Some(d) = self.fat_arrow() {
+            return Err(d);
+        }
         if self.at(&Tok::Newline) && self.peek_past_newlines() == &Tok::LBrace {
             self.skip_newlines();
         }
@@ -946,6 +964,16 @@ impl Parser {
                     return Err(Diag::new("`else` without `if`", self.span())
                         .help("`else` follows the `}` of an `if`: `} else {`"))
                 }
+                // `fn(x: Int) => ...` starts a closure, a value.
+                // (`fn helper() {` here: closure() says where it goes.)
+                Tok::Fn
+                    if matches!(
+                        self.toks.get(self.pos + 1).map(|t| &t.tok),
+                        Some(Tok::LParen | Tok::Ident(_))
+                    ) =>
+                {
+                    stmts.push(self.stmt()?)
+                }
                 Tok::Fn | Tok::Type | Tok::Enum | Tok::Import | Tok::Extern => {
                     return Err(Diag::new(
                         "functions and types are declared at the top level",
@@ -1407,6 +1435,18 @@ impl Parser {
     fn postfix_expr(&mut self) -> R<Expr> {
         let mut e = self.primary()?;
         loop {
+            if self.at(&Tok::LParen)
+                && matches!(
+                    e.kind,
+                    ExprKind::Index { .. } | ExprKind::Call { .. } | ExprKind::Method { .. }
+                )
+            {
+                return Err(Diag::new(
+                    "a function taken from a list, or returned by a call, can't be called directly yet",
+                    self.span(),
+                )
+                .help("store it in a variable first, then call that: `let check = rules[0]`, then `check(5)`"));
+            }
             if self.eat(&Tok::Dot) {
                 let (name, name_span) = self.ident("after `.`")?;
                 if self.eat(&Tok::LParen) {
@@ -1626,6 +1666,7 @@ impl Parser {
             }
             Tok::If => return self.if_rest(t.span),
             Tok::Match => return self.match_rest(t.span),
+            Tok::Fn => return self.closure(t.span),
             other => {
                 return Err(Diag::new(
                     format!("expected an expression, found {}", other.describe()),
@@ -1635,6 +1676,78 @@ impl Parser {
             }
         };
         Ok(self.node(kind, t.span))
+    }
+
+    /// A closure, after `fn`: `fn(x: Int) => x * 2`, or with a block,
+    /// `fn(order: Order) -> Bool { ... }`. Parameter types may be left out
+    /// where the function type it's given to says them (the checker decides).
+    fn closure(&mut self, start: Span) -> R<Expr> {
+        if let Tok::Ident(name) = self.peek().clone() {
+            return Err(Diag::new(
+                format!("`fn {name}` declares a function, which goes at the top level"),
+                start.to(self.span()),
+            )
+            .help(format!(
+                "move `fn {name}(...)` outside, before or after `fn main`; or, for a function value here, write a closure with no name: `let {name} = fn(x: Int) => x * 2`"
+            )));
+        }
+        self.expect(Tok::LParen, "after `fn` in a closure")?;
+        let mut params = Vec::new();
+        while !self.at(&Tok::RParen) {
+            let (name, span) = self.ident("for the parameter")?;
+            let ty = if self.eat(&Tok::Colon) {
+                Some(self.type_expr()?)
+            } else if matches!(self.peek(), Tok::Ident(_)) {
+                // Go's `x Int`: says to write `x: Int`.
+                self.type_colon("parameter", &name)?;
+                None
+            } else {
+                None
+            };
+            params.push(ClosureParam { name, span, ty });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "to close the closure's parameters")?;
+        let ret = if self.eat(&Tok::Arrow) {
+            Some(self.type_expr()?)
+        } else {
+            None
+        };
+        let body = if self.eat(&Tok::FatArrow) {
+            if self.at(&Tok::Newline) {
+                self.skip_newlines();
+            }
+            let e = self.expr()?;
+            if matches!(
+                self.peek(),
+                Tok::Assign | Tok::PlusAssign | Tok::MinusAssign
+            ) {
+                return Err(Diag::new(
+                    "after `=>` comes the closure's result, which can't be an assignment",
+                    self.span(),
+                )
+                .help("a closure can't change variables from outside it: have it return the new value instead, like `fn(x: Int) => total + x`"));
+            }
+            let span = e.span;
+            vec![Stmt {
+                kind: StmtKind::Expr(e),
+                span,
+            }]
+        } else if self.at(&Tok::LBrace)
+            || (self.at(&Tok::Newline) && self.peek_past_newlines() == &Tok::LBrace)
+        {
+            self.braced_block("the closure")?
+        } else {
+            return Err(Diag::new(
+                format!("expected the closure's body, found {}", self.peek().describe()),
+                self.span(),
+            )
+            .help("after the parameters comes `=> value`, like `fn(x: Int) => x * 2`, or a block: `fn(x: Int) -> Int { ... }`"));
+        };
+        let span = start.to(self.prev_span());
+        Ok(self.node(ExprKind::Closure { params, ret, body }, span))
     }
 
     /// Parses the rest of an `if` after the keyword:

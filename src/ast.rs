@@ -115,6 +115,8 @@ pub enum TypeExpr {
     Res(Option<Box<TypeExpr>>, Span),
     /// A function type: `fn(Int, String) -> Bool`.
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
+    /// A type already worked out by the checker (closures::lower).
+    Known(crate::check::Type, Span),
 }
 
 impl TypeExpr {
@@ -126,12 +128,20 @@ impl TypeExpr {
             | TypeExpr::Chan(_, s)
             | TypeExpr::Opt(_, s)
             | TypeExpr::Res(_, s)
-            | TypeExpr::Fn(_, _, s) => *s,
+            | TypeExpr::Fn(_, _, s)
+            | TypeExpr::Known(_, s) => *s,
         }
     }
 }
 
 pub type Block = Vec<Stmt>;
+
+#[derive(Clone)]
+pub struct ClosureParam {
+    pub name: String,
+    pub span: Span,
+    pub ty: Option<TypeExpr>,
+}
 
 #[derive(Clone)]
 pub struct Stmt {
@@ -257,6 +267,21 @@ pub enum ExprKind {
         bind: Option<(String, Span)>,
         body: Block,
     },
+    /// A closure: `fn(x: Int) => x * 2`, or `fn(order: Order) -> Bool { ... }`.
+    /// Parameter types may be left out where the expected function type
+    /// gives them. It copies the variables it uses when it's created
+    /// (`check::lower_closures` makes it a function and a value).
+    Closure {
+        params: Vec<ClosureParam>,
+        ret: Option<TypeExpr>,
+        body: Block,
+    },
+    /// Written only by `closures::lower`: the machine address of a
+    /// function (an Int), stored in a closure's first field.
+    CodeAddr(String),
+    /// Written only by `closures::lower`: a closure's captured values (a
+    /// struct whose first field is a `CodeAddr`), used as a function value.
+    AsFunc(Box<Expr>, TypeExpr),
     /// `spawn f(args)` used as a value: starts the process and gives its
     /// `Process` handle (see std/process.bx).
     Spawn(Box<Expr>),
@@ -409,6 +434,13 @@ pub fn as_place(e: &Expr) -> Option<Place<'_>> {
 
 /// Calls `f` on every expression of every function, outermost first.
 pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
+    for func in &mut prog.funcs {
+        each_expr_in_mut(&mut func.body, f);
+    }
+}
+
+/// Every expression in a block, outer ones first.
+pub fn each_expr_in_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
     fn block(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
         for s in b {
             match &mut s.kind {
@@ -467,7 +499,11 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
                     expr(v, f);
                 }
             }
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => expr(x, f),
+            ExprKind::Unary(_, x)
+            | ExprKind::Try(x)
+            | ExprKind::Spawn(x)
+            | ExprKind::AsFunc(x, _) => expr(x, f),
+            ExprKind::CodeAddr(_) => {}
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
                 expr(l, f);
                 expr(r, f);
@@ -499,11 +535,10 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
                 expr(value, f);
                 block(body, f);
             }
+            ExprKind::Closure { body, .. } => block(body, f),
         }
     }
-    for func in &mut prog.funcs {
-        block(&mut func.body, f);
-    }
+    block(b, f);
 }
 
 /// Every expression of a block, outermost first.
@@ -556,7 +591,11 @@ pub fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
                     expr(v, f);
                 }
             }
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => expr(x, f),
+            ExprKind::Unary(_, x)
+            | ExprKind::Try(x)
+            | ExprKind::Spawn(x)
+            | ExprKind::AsFunc(x, _) => expr(x, f),
+            ExprKind::CodeAddr(_) => {}
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
                 expr(l, f);
                 expr(r, f);
@@ -588,6 +627,7 @@ pub fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
                 expr(value, f);
                 each_expr(body, f);
             }
+            ExprKind::Closure { body, .. } => each_expr(body, f),
             _ => {}
         }
     }
@@ -620,7 +660,12 @@ pub fn may_break(body: &Block) -> bool {
                 .any(|p| matches!(p, InterpPart::Expr(x) if expr(x))),
             ExprKind::List(items) => items.iter().any(expr),
             ExprKind::Map(entries) => entries.iter().any(|(k, v)| expr(k) || expr(v)),
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => expr(x),
+            ExprKind::Unary(_, x)
+            | ExprKind::Try(x)
+            | ExprKind::Spawn(x)
+            | ExprKind::AsFunc(x, _) => expr(x),
+            // A `break` in a closure's body leaves a loop inside it.
+            ExprKind::Closure { .. } | ExprKind::CodeAddr(_) => false,
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
                 expr(l) || expr(r)
             }

@@ -1007,7 +1007,76 @@ print(twice(inc, 5))          # 7
 http.serve(8080, route)       # the web server takes your handler this way
 ```
 
-There are no anonymous functions (lambdas) or closures yet.
+### Closures
+
+A closure is a function written right where it's used, without a name. It's a value, like a named function passed by name:
+
+```
+let with_tax = fn(price: Int) => price * 115 / 100
+print(with_tax(200))          # 230
+```
+
+After `=>` comes one expression, the result. For more than one line, use a block, and the last expression is the result, as in any function:
+
+```
+let label = fn(seats: Int) -> String {
+  if seats == 0 {
+    return "full"
+  }
+  "{seats} seats left"
+}
+```
+
+**Types can come from where it's used.** When a closure is passed to a parameter, stored with its type written, put in a typed list or returned by a function, its parameter and result types come from there, so you can leave them out:
+
+```
+fn keep(flights: List[Flight], wanted: fn(Flight) -> Bool) -> List[Flight] { ... }
+
+let open = keep(flights, fn(f) => f.seats_left > 0)     # f is a Flight
+let cheap: fn(Flight) -> Bool = fn(f) => f.price < 500
+```
+
+Anywhere else, write the parameter types (`fn(x: Int) => ...`); BinX says so if one is missing. The result type is worked out from the body; write it (`-> Int`) when the body uses `return`.
+
+**A closure copies the variables it uses** when it's created, the way passing them to a function would:
+
+```
+let city = "Montreal"
+let from_here = fn(f: Flight) => f.from == city    # has its own copy of city
+```
+
+So a closure can't change a variable from outside it: `total = total + x` or `cities.push(x)` inside one is an error, which says to return the new value instead. And changing a variable after the closure was made doesn't change the closure's copy. Copying keeps BinX's promises: a closure can be sent to another process (`spawn worker(fn(x) => x + offset)`) with no data shared, and since a closure never refers to itself, reference counting frees it as soon as it's no longer used, with no garbage collector.
+
+To build up a result, let the function that calls the closure collect it, or have the closure return the new value:
+
+```
+var total = 0
+let add_tax = fn(price: Int) => price * 115 / 100
+for p in prices {
+  total = total + add_tax(p)
+}
+```
+
+**Functions that make functions:**
+
+```
+fn discount(percent: Int) -> fn(Int) -> Int {
+  fn(price) => price - price * percent / 100
+}
+
+let summer = discount(15)
+print(summer(400))            # 340
+```
+
+**In types and lists:** a field or a list item can hold a function (`test: fn(Int) -> Bool`, `List[fn(Int) -> Int]`). To call it, put it in a variable first: `let test = rule.test`, then `test(5)`. (Calling `rule.test(5)` or `checks[0](5)` directly is planned.)
+
+**What a closure costs:** one that uses nothing from outside costs exactly what a named function costs. One that copies variables makes one small object when it's created (the copies, plus where its code is), freed after its last use; each call then costs one extra memory read. A web handler written as a closure (`http.serve(8080, fn(req) => ...)`) is made once, when the server starts.
+
+| PHP | JavaScript | BinX |
+|---|---|---|
+| `fn($x) => $x * 2` | `x => x * 2` | `fn(x: Int) => x * 2` |
+| `function ($x) use ($rate) { ... }` | `function (x) { ... }` | `fn(x: Int) -> Int { ... }` (uses `rate` by itself) |
+| `use (&$total)` (by reference) | changing an outer `let` | not possible: return the new value |
 
 ## Processes and channels
 

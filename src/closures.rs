@@ -1,0 +1,191 @@
+//! Closures become ordinary functions, after checking.
+//!
+//! `fn(x: Int) => x * rate` in `main` becomes a function
+//! `closure$1(x: Int, $env: closure$1$env) -> Int`, and the closure
+//! expression becomes a value of the struct `closure$1$env`: the function's
+//! address, then a copy of each variable it uses (`rate`). The function
+//! starts by reading those copies back (`let rate = $env.rate`), so its
+//! body is the closure's body, unchanged. A closure that uses nothing from
+//! outside is just the function.
+//!
+//! Every function value is an object whose first field is the code: a
+//! closure's struct, or an immortal object for a named function
+//! (codegen.rs, `Lfnobj`). A call through a value passes the value itself
+//! last (`$env`); a named function has no parameter for it and ignores it.
+//! So the back ends see only functions, structs and calls, and copying a
+//! closure to another process copies what it captured, like any struct.
+//!
+//! Capturing copies (by value): a closure can't change a variable from
+//! outside (check.rs refuses it), so no closure can ever refer to itself,
+//! and reference counting frees everything.
+
+use crate::ast::*;
+use crate::check::{Callee, Checked, ClosureInfo, Type};
+use crate::diag::Span;
+
+/// Rewrites the program's closures and calls through function values.
+/// Returns whether anything changed (the program is then checked again).
+pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
+    let mut changed = false;
+    // Calls through a value: pass the value last.
+    each_expr_mut(prog, &mut |e| {
+        if !matches!(chk.callees.get(e.id), Some(Some(Callee::Indirect))) {
+            return;
+        }
+        if let ExprKind::Call {
+            name,
+            name_span,
+            args,
+        } = &mut e.kind
+        {
+            let id = *next_id;
+            *next_id += 1;
+            args.push(Arg {
+                name: Some(("$env".into(), *name_span)),
+                value: Expr {
+                    id,
+                    kind: ExprKind::Var(name.clone()),
+                    span: *name_span,
+                },
+            });
+            changed = true;
+        }
+    });
+    if chk.closures.is_empty() {
+        return changed;
+    }
+    let mut count = 0;
+    // A closure's body moves into its function, closures inside it
+    // included: those are lowered on the next round.
+    loop {
+        let mut new_funcs = Vec::new();
+        let mut new_types = Vec::new();
+        for f in &mut prog.funcs {
+            let host = f.name.clone();
+            each_expr_in_mut(&mut f.body, &mut |e| {
+                let ExprKind::Closure { .. } = &e.kind else {
+                    return;
+                };
+                let info = &chk.closures[&e.id];
+                count += 1;
+                let name = format!("{host}$closure{count}");
+                let kind = std::mem::replace(&mut e.kind, ExprKind::None);
+                let ExprKind::Closure { params, body, .. } = kind else {
+                    unreachable!()
+                };
+                let (func, decl, value) = build(&name, params, body, info, e.span, next_id);
+                e.kind = value;
+                new_funcs.push(func);
+                new_types.extend(decl);
+            });
+        }
+        if new_funcs.is_empty() {
+            break;
+        }
+        prog.funcs.append(&mut new_funcs);
+        prog.types.append(&mut new_types);
+    }
+    true
+}
+
+/// The function a closure becomes, the struct of what it copies (if it
+/// copies anything), and the expression that now stands for the closure.
+fn build(
+    name: &str,
+    params: Vec<ClosureParam>,
+    body: Block,
+    info: &ClosureInfo,
+    span: Span,
+    next_id: &mut usize,
+) -> (Func, Option<TypeDecl>, ExprKind) {
+    let mut fresh = |kind: ExprKind| {
+        let id = *next_id;
+        *next_id += 1;
+        Expr { id, kind, span }
+    };
+    let known = |t: &Type| TypeExpr::Known(t.clone(), span);
+    let mut fparams: Vec<Param> = params
+        .iter()
+        .zip(&info.params)
+        .map(|(p, t)| Param {
+            name: p.name.clone(),
+            span: p.span,
+            ty: known(t),
+        })
+        .collect();
+    let mut fbody = Vec::new();
+    let mut decl = None;
+    let value = if info.captures.is_empty() {
+        ExprKind::Var(name.to_string())
+    } else {
+        let env_type = format!("{name}$env");
+        let mut fields = vec![FieldDecl {
+            name: "$code".into(),
+            span,
+            ty: TypeExpr::Named("Int".into(), span),
+        }];
+        let mut args = vec![Arg {
+            name: None,
+            value: fresh(ExprKind::CodeAddr(name.to_string())),
+        }];
+        for (v, t) in &info.captures {
+            fields.push(FieldDecl {
+                name: v.clone(),
+                span,
+                ty: known(t),
+            });
+            args.push(Arg {
+                name: None,
+                value: fresh(ExprKind::Var(v.clone())),
+            });
+            // `let rate = $env.rate`, first thing in the function.
+            let base = fresh(ExprKind::Var("$env".into()));
+            let read = fresh(ExprKind::Field {
+                base: Box::new(base),
+                name: v.clone(),
+                name_span: span,
+            });
+            fbody.push(Stmt {
+                kind: StmtKind::Let {
+                    name: v.clone(),
+                    name_span: span,
+                    mutable: false,
+                    ty: None,
+                    value: read,
+                },
+                span,
+            });
+        }
+        fparams.push(Param {
+            name: "$env".into(),
+            span,
+            ty: TypeExpr::Named(env_type.clone(), span),
+        });
+        decl = Some(TypeDecl {
+            module: info.module.clone(),
+            name: env_type.clone(),
+            name_span: span,
+            fields,
+            cases: None,
+        });
+        let ctor = fresh(ExprKind::Call {
+            name: env_type,
+            name_span: span,
+            args,
+        });
+        let fty = Type::Func(info.params.clone(), Box::new(info.ret.clone()));
+        ExprKind::AsFunc(Box::new(ctor), known(&fty))
+    };
+    fbody.extend(body);
+    let func = Func {
+        module: info.module.clone(),
+        is_extern: false,
+        name: name.to_string(),
+        name_span: span,
+        params: fparams,
+        ret: (info.ret != Type::Unit).then(|| known(&info.ret)),
+        body: fbody,
+        attrs: Vec::new(),
+    };
+    (func, decl, value)
+}

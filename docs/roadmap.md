@@ -45,7 +45,7 @@ In order:
 **Phase 6: what a real backend needs.** Found by checking a real 40,000-line Go game backend (an airline manager) for what BinX lacks: once these exist, it gets a second backend in BinX, to compare CPU, memory and speed with Go on the same database. In order:
 
 77. ✅ **Dates and times** ([`time`](stdlib.md#time-dates-durations-and-waiting)): `time.now()`, calendar fields and arithmetic, durations, ISO 8601 and layouts, `time.Time` in JSON as text, all checked against Go's results, and Laravel-style helpers (`is_weekend()`, `start_of_week()`, `next(time.Monday)`, `ago()`...) checked against Carbon's. Named time zones (`time.zone("America/Montreal")`, from the system's time zone files) follow daylight saving time, checked against Go. Next: an option to build the zone data into a program, for containers without zone files (like Go's `time/tzdata`).
-78. **Closures** (item 48): the backend passes functions with their context 312 times (middleware, transactions, handlers).
+78. ~~**Closures**~~ ✅ (item 48): the backend passes functions with their context 312 times (middleware, transactions, handlers).
 79. **A PostgreSQL connection pool, and rows read into types** (the second database layer below).
 80. **A flexible JSON value**, for answers that aren't one fixed type (`map[string]any` in Go, 442 uses).
 81. **Routes with parameters**: `GET /airline/{id}`, and query strings read into values.
@@ -56,12 +56,29 @@ In order:
 86. **List methods**: today a List has `len`, `push` and `join`. Add `contains`, `find`, `slice`, `pop`, `insert`, `remove`, `reverse`, `sort`, `first`, `last` and `is_empty`, the ones people reach for from PHP, JavaScript and Python.
 87. **Reading from the keyboard**: `io.read_line()` and friends, for command-line programs that ask questions (PHP's `fgets(STDIN)`, Python's `input()`).
 
+**Next: tools from other languages** (decided 2026-12-17, to build right after closures):
+
+88. **`binx report`**: opens a GitHub issue in the browser with everything a bug report needs already filled in (the binx version and the commit it was built from, the edition, the system, the C library, the project's settings and packages), as Go's `go bug` does; you describe the problem and press Submit, after seeing exactly what's included (never your code or the values of environment variables). `binx report --info` only prints it. `binx report ./app` reads, from a program, the compiler version and options it was built with (a small note every build carries).
+89. **The binx version a project needs**: `"binx": ">= 0.2"` in `binx.json` (like Rust's `rust-version` and Composer's `"php"`), so an older compiler says "this project needs binx 0.2 or newer; run `binx self-update`" instead of a confusing error. `binx init` writes it, and `binx add` warns about a package that needs a newer one.
+90. **`binx explain <error>`** (Rust's `rustc --explain`): the long explanation of an error, with examples, from [the errors page](errors.md); each error says how to see it.
+91. **`binx repl`** (Python, `php artisan tinker`, Node): type BinX lines and see the results at once, on the interpreter the playground uses.
+92. **`binx run --watch`** (`cargo watch`, Go's `air`, `deno run --watch`): rebuilds and restarts the program when a file changes.
+93. **`binx new <template>`** (`laravel new`, `npm create`): a ready project, such as `binx new web-api`, `binx new cli` or `binx new worker`, with tests and a README.
+94. **`binx bench`** (`go test -bench`, `cargo bench`): `fn bench_...()` next to the tests, run with statistics and compared with the last run.
+95. **`binx profile`** (Go's `pprof`, `cargo flamegraph`): where a program spends its time and memory, as a flame graph in the browser.
+96. **Building for another system** (`GOOS=linux go build`, Zig): `binx build --target linux-x86_64` on a Mac gives the server's program directly.
+97. **`binx outdated`** (Composer, npm, Cargo): the packages with newer versions.
+98. **`binx deps --tree` and `binx why <package>`** (`npm ls`, `go mod why`): what a project's packages are, and why each is there.
+99. **`binx audit`** (`npm audit`, `cargo audit`, `govulncheck`): warns about packages with known security problems, from a public list of advisories.
+100. **Project scripts** (Composer and npm `scripts`, `deno task`): `"scripts": {"deploy": "..."}` in `binx.json`, run with `binx task deploy`.
+101. **Docs: sections and better search**: the docs split into sections with subpages, and a search that finds words inside pages (typos and partial words included), running in the browser with no search server.
+
 ### Also next
 
 45. ~~**Enums with data**~~ ✅ (see [the language guide](language.md#enums)): `enum Shape { ... }` with one case per line, like `Circle(radius: Float)`, and `match` over the cases, with the compiler checking that every case is handled. The safe, fast kind of polymorphism Rust uses. It's the base for [error results](language.md#errors-t-catch-and-failure-kinds), for parsers and state machines, and for a self-hosted compiler.
 46. ~~**A language server**~~ ✅ ([`binx lsp`](cli.md#binx-lsp)): errors as you type, go to definition, hover for types, completion and formatting, in VS Code ([the extension](https://github.com/binx-lang/editors/tree/main/vscode)) and any editor that speaks the Language Server Protocol. It reuses the compiler's own parser and type checker, so the editor and `binx check` always agree. Next: rename, find all uses, and signature help while typing a call's arguments.
 47. **x86-64**: Intel and AMD processors. ✅ Linux (item 55); next macOS on Intel, then Windows. How it works: the code generator's ARM64 assembly is translated instruction by instruction (`src/x86.rs`), so one code generator serves both processors, and the LLVM-compiled compute functions are compiled for x86-64 directly.
-48. **Closures, captured by value**: functions without a name, like PHP's `fn($u) => $u->name`. A closure takes a copy of the variables it uses when it's created, exactly like passing them to a function, and can't change the variables outside it (`count += 1` inside one is an error that suggests returning the new value). This is what keeps BinX free of reference cycles: a closure can't hold itself, since it doesn't exist yet when its copies are taken. PHP's `fn() =>` captures by value too.
+48. ~~**Closures, captured by value**~~ ✅ (see [the language guide](language.md#closures)): `fn(x: Int) => x * 2` and `fn(x: Int) -> Int { ... }`, with types taken from where they're used. Next: calling a function stored in a field or a list directly (`rule.test(5)`, `checks[0](5)`); today it goes through a variable. Was planned as:: functions without a name, like PHP's `fn($u) => $u->name`. A closure takes a copy of the variables it uses when it's created, exactly like passing them to a function, and can't change the variables outside it (`count += 1` inside one is an error that suggests returning the new value). This is what keeps BinX free of reference cycles: a closure can't hold itself, since it doesn't exist yet when its copies are taken. PHP's `fn() =>` captures by value too.
 49. **A warning for copies inside loops**: `binx check` warns when a loop changes a list or Map while an older copy of it is still alive, so every pass copies the whole thing. It warns only when it's sure, never on a guess: a warning that's often wrong is worse than none.
 
 **A design rule for what comes later:** everything stays a value. Future classes (methods inside a `type`, with `self`) change your copy, never a shared object, unlike PHP's objects. That keeps memory free of cycles, with no garbage collector needed.
