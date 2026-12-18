@@ -130,7 +130,7 @@ error: unexpected character `$`
 
 ## Your editor
 
-Install the [BinX extension for VS Code](https://github.com/binx-lang/editors/tree/master/vscode): highlighting, errors as you type, the type of anything you hover, go to definition, completion and formatting. Other editors (Neovim, Helix, Zed, Sublime Text, JetBrains) use the same language server, `binx lsp`: [setup for each](https://github.com/binx-lang/editors#other-editors).
+Install the [BinX extension for VS Code](https://github.com/binx-lang/editors/tree/master/vscode): highlighting, errors as you type, the type of anything you hover, go to definition, completion and formatting. Other editors (Neovim, Helix, Zed, Sublime Text, JetBrains) use the same language server, `binx lsp`: [setup for each](editors.md#setting-it-up). [Editors and autocomplete](editors.md) explains what the editor suggests and warns about.
 
 ## Where next
 

@@ -1,0 +1,34 @@
+name: 🤔 Confusing error message
+description: An error that was correct but didn't help you fix your program
+title: "[Error message]: "
+labels: ["error message"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every BinX error should say what's wrong and how to fix it. If one didn't, that's a bug in the message, and we want to know.
+
+  - type: textarea
+    id: program
+    attributes:
+      label: The program
+      description: A short program that gives the message.
+      render: binx
+    validations:
+      required: true
+
+  - type: textarea
+    id: message
+    attributes:
+      label: The message you got
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What would have helped?
+      description: What was the real problem, and what should the message have said?
+    validations:
+      required: true

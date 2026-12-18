@@ -25,6 +25,8 @@ mod failures;
 mod fmt;
 #[path = "../../src/frontend.rs"]
 mod frontend;
+#[path = "../../src/ide.rs"]
+mod ide;
 #[path = "../../src/interp.rs"]
 mod interp;
 #[path = "../../src/interp_http.rs"]
@@ -55,6 +57,9 @@ extern "C" {
 thread_local! {
     static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static VM: RefCell<Option<interp::Vm>> = const { RefCell::new(None) };
+    /// The last program that compiled, and its text: completion reads the
+    /// names from it while the current text is half-typed.
+    static GOOD: RefCell<Option<(frontend::Loaded, String)>> = const { RefCell::new(None) };
 }
 
 #[no_mangle]
@@ -149,9 +154,18 @@ fn load(src: &str) -> Result<frontend::Loaded, String> {
 #[no_mangle]
 pub unsafe extern "C" fn binx_check(p: *const u8, n: usize) -> *const u8 {
     let src = input(p, n);
-    let ds = match load(&src) {
-        Ok(_) => "[]".to_string(),
-        Err(ds) => ds,
+    let ds = match frontend::load(FILE, &src) {
+        Ok(l) if l.unused.is_empty() => {
+            GOOD.with(|g| *g.borrow_mut() = Some((l, src.clone())));
+            "[]".to_string()
+        }
+        Ok(l) => {
+            // Unused names are reported, but the program compiled.
+            let ds: Vec<String> = l.unused.iter().map(|u| diag_json(&l.sm, &src, &u.diag, "unused")).collect();
+            GOOD.with(|g| *g.borrow_mut() = Some((l, src.clone())));
+            format!("[{}]", ds.join(","))
+        }
+        Err(_) => load(&src).err().unwrap_or_else(|| "[]".to_string()),
     };
     result(format!("{{\"diagnostics\":{ds}}}"))
 }
@@ -215,4 +229,45 @@ pub extern "C" fn binx_run_step(budget: u32) -> *const u8 {
         format!("{{\"state\":\"{state}\",\"wait\":{wait},\"code\":{code},\"out\":{},\"err\":{}}}", esc(&out), esc(&err))
     });
     result(json)
+}
+
+/// What can be written at `at` (a UTF-16 position, as the editor counts) in
+/// `src`: `{"from": ..., "items": [{"label", "kind", "detail"}]}`, where
+/// `from` is where the text being replaced starts: the word being typed,
+/// or the text inside quotes (`time.zone("Amer`). The same suggestions as the
+/// language server (`binx lsp`) gives editors: the same code makes them.
+#[no_mangle]
+pub unsafe extern "C" fn binx_complete(p: *const u8, n: usize, at: usize) -> *const u8 {
+    let src = input(p, n);
+    let mut here = 0;
+    let mut units = 0;
+    for (i, c) in src.char_indices() {
+        if units >= at {
+            break;
+        }
+        units += c.len_utf16();
+        here = i + c.len_utf8();
+    }
+    let done = GOOD.with(|g| {
+        let g = g.borrow();
+        match g.as_ref() {
+            Some((l, old)) => {
+                let base = l.sm.files.iter().find(|f| f.path == FILE).map_or(0, |f| f.base);
+                let v = ide::Loaded {
+                    sm: &l.sm,
+                    prog: &l.prog,
+                    checked: &l.checked,
+                    failures: &l.failures,
+                };
+                ide::complete_text(Some((&v, old.as_str(), base)), &src, here)
+            }
+            None => ide::complete_text(None, &src, here),
+        }
+    });
+    let json: Vec<String> = done
+        .items
+        .iter()
+        .map(|i| format!("{{\"label\":{},\"kind\":{},\"detail\":{}}}", esc(&i.label), i.kind, esc(&i.detail)))
+        .collect();
+    result(format!("{{\"from\":{},\"items\":[{}]}}", utf16(&src, done.from), json.join(",")))
 }

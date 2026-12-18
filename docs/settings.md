@@ -155,6 +155,8 @@ For a compiled program, where it runs:
 | `BINX_WORKERS=N` | Worker threads that run processes (1 to 256; default: one per CPU core) |
 | `BINX_SYSTEM_MALLOC=1` | Use the system's `malloc` (slower; for memory tools like `leaks`) |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Which certificate authorities HTTPS trusts, instead of the system's ([TLS](stdlib.md)) |
+| `TZ=America/Montreal` | The zone `time.zone("Local")` gives (default: the computer's, from `/etc/localtime`) |
+| `ZONEINFO=path` | A folder of time zone files, looked in first (for a container without `/usr/share/zoneinfo`) |
 
 For the compiler:
 
@@ -166,6 +168,7 @@ For the compiler:
 | `BINX_NO_UPDATE_CHECK=1` / `BINX_UPDATE_CHECK=1` | Never / always show the "newer version" note |
 | `BINX_RELEASES_URL=url` | Where `self-update` looks for releases (a company mirror) |
 | `BINX_IR_FILE=path` | For compiler work: link this LLVM file instead of the generated one |
+| `ZONEINFO=path` | Where editors (`binx lsp`) find the time zone names they complete and check, as programs do |
 
 Details: [Environment variables](cli.md#environment-variables-for-the-compiler).
 

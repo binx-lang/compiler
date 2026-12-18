@@ -251,7 +251,7 @@ pub enum BT {
 }
 
 impl BT {
-    fn ty(self) -> Type {
+    pub fn ty(self) -> Type {
         match self {
             BT::Int => Type::Int,
             BT::Float => Type::Float,

@@ -546,7 +546,7 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 
 | Function or method | Gives |
 |---|---|
-| `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database Go, PHP and Linux use): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
+| `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database Go, PHP and Linux use): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Capitals don't matter (`"america/sao_paulo"` works, as in PHP), and `zone_name()` gives the official spelling, `America/Sao_Paulo`, on every system. Editors complete the names inside the quotes and warn about one your computer doesn't have. Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
 | `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset |
 | `time.now_in(z)`, `time.today_in(z)` | Now, or midnight today, in a zone |
 | `time.date_in(z, y, m, d)`, `time.date_time_in(z, y, m, d, h, min, s)` | A local date and time in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)` |
@@ -555,6 +555,93 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 Around a daylight saving change, a local time that doesn't exist (2:30 on the night clocks jump to 3:00) or that happens twice (1:30 on the night they go back) is resolved exactly as Go does. `t.add_days(1)` keeps the time of day across the change (that day lasts 23 or 25 hours), while `t.add(time.hours(24))` adds exactly 24 hours.
 
 The files come from the operating system: they're on macOS and almost every Linux server (the `tzdata` package). A minimal container (`FROM scratch`, distroless) may not have them: copy `/usr/share/zoneinfo` into it, or point `ZONEINFO` to a folder with them. The playground has no zone files, so only `"UTC"` works there.
+
+**Time zones, step by step**
+
+A flight from Montreal to São Paulo, written with the zones it touches:
+
+```binx
+import time
+
+type Flight {
+  code: String
+  departs: time.Time
+  minutes: Int
+}
+
+fn main() -> ! {
+  let montreal = time.zone("America/Montreal")?
+  let sao_paulo = time.zone("america/sao_paulo")?
+
+  # A local time in a zone: 22:05 in Montreal, on 17 December.
+  let departs = time.date_time_in(montreal, 2026, 12, 17, 22, 5, 0)
+  let f = Flight("YUL-GRU", departs, 590)
+  let lands = f.departs.add_minutes(f.minutes).in_zone(sao_paulo)
+  print("departs {f.departs.format("ddd D MMM HH:mm z")}")
+  print("lands   {lands.format("ddd D MMM HH:mm z")} ({lands.zone_name()})")
+  print("in UTC  {lands.utc().iso()}")
+
+  # The night the clocks go back in Montreal (1 November 2026): a 25-hour day.
+  let sat = time.date_time_in(montreal, 2026, 10, 31, 12, 0, 0)
+  print("next day, same time: {sat.add_days(1).format("ddd HH:mm z")}")
+  print("24 hours later:      {sat.add(time.hours(24)).format("ddd HH:mm z")}")
+  print("that day lasts {time.between(sat.add_days(1).start_of_day(), sat.add_days(2).start_of_day()).text()}")
+
+  # Text with an offset keeps it; JSON writes it back the same way.
+  let t = time.parse("2026-12-17T09:30:00-05:00")?
+  print("{t.iso()} is {t.utc().iso()}")
+  print("weekday in Montreal: {t.in_zone(montreal).weekday_name()}, is_weekend: {t.in_zone(montreal).is_weekend()}")
+}
+```
+
+It prints:
+
+```
+departs Thu 17 Dec 22:05 EST
+lands   Fri 18 Dec 09:55 -03 (America/Sao_Paulo)
+in UTC  2026-12-18T12:55:00Z
+next day, same time: Sun 12:00 EST
+24 hours later:      Sun 11:00 EST
+that day lasts 25h0m0s
+2026-12-17T09:30:00-05:00 is 2026-12-17T14:30:00Z
+weekday in Montreal: Thursday, is_weekend: false
+```
+
+What to take from it:
+
+1. **Load a zone once and keep it.** `time.zone(...)` reads a file; pass the `Zone` around (or keep it in a struct) instead of loading it again for every date.
+2. **A `Time` is one moment.** `f.departs.add_minutes(590)` is the same instant wherever it's seen from; `.in_zone(sao_paulo)` only changes how it reads (09:55 in São Paulo is 12:55 UTC). Comparisons (`before`, `same`) and `time.between` use the moment, so a Montreal time and a São Paulo time compare correctly.
+3. **Calendar days and hours aren't the same thing.** On the night the clocks go back, `add_days(1)` keeps the time of day (12:00 to 12:00, 25 hours later), and `add(time.hours(24))` adds exactly 24 hours (11:00). Use `add_days`, `add_months` and the `next_*` helpers for calendar steps, and `add`/`add_hours` for durations.
+4. **The abbreviation is the zone's own.** `z` shows what the zone files call it: `EST`/`EDT` for Montreal, `-03` for São Paulo (Brazil has no official abbreviation, so the database writes the offset). Use `Z` (`-03:00`) when you want a number every time.
+5. **Text keeps its offset.** `time.parse("...-05:00")` gives a Time at -05:00 (as Go does); JSON writes it back with that offset. Call `.utc()` or `.in_zone(z)` to see it from somewhere else.
+6. **Store moments in UTC, show them in the user's zone.** Save `t.utc().iso()` (or `t.unix_ms()`) in the database, keep each user's zone name (`"America/Montreal"`) next to their profile, and convert when showing: `stored.in_zone(user_zone)`.
+
+**Zone names**
+
+- They're the IANA names every system uses (Linux, macOS, PHP, Go, Java, JavaScript): `Continent/City`, like `America/Montreal`, `America/Sao_Paulo`, `Europe/Paris`, `Asia/Kolkata`, plus `UTC`. `binx` reads the operating system's copy, so a server follows its own `tzdata` updates; PHP uses a copy built into PHP instead.
+- Capitals don't matter: `"america/sao_paulo"` works and `zone_name()` gives `America/Sao_Paulo`, the same on macOS (whose file names ignore capitals) and Linux (whose don't).
+- Some names are old aliases: `America/Montreal` points to `America/Toronto` (the same rules since 1970), and `US/Eastern`, `Brazil/East` or `Canada/Eastern` still work on most systems. Newer Linux distributions can move old aliases to a separate package (Debian's `tzdata-legacy`), so prefer the main name (`America/Toronto`) for a server you don't control.
+- Editors complete the names inside the quotes from your computer's list, and warn about one it doesn't have, with the closest names ("did you mean \"America/Montreal\"?"). See [Editors and autocomplete](editors.md#time-zone-names).
+
+**Where the zone files come from**
+
+| Where | Zones |
+|---|---|
+| macOS, and Linux with `tzdata` (almost every server and image: Debian, Ubuntu, Fedora, Alpine with `tzdata` installed) | All of them, from `/usr/share/zoneinfo` |
+| A minimal container (`FROM scratch`, distroless) | None until you copy them in: `COPY --from=debian:bookworm /usr/share/zoneinfo /usr/share/zoneinfo`, or put them anywhere and set `ZONEINFO=/that/folder` |
+| The playground | Only `"UTC"`: `time.zone` with another name fails with `NotFound` |
+
+`time.zone("Local")` is the computer's own zone: the `TZ` environment variable when it's set (`TZ=America/Montreal ./app`), otherwise `/etc/localtime`. On a server, prefer a named zone: a server's own zone is usually UTC and can change when it's moved.
+
+**When something fails**
+
+| Message | Why, and what to do |
+|---|---|
+| `not a time zone name: "..." (like "America/Montreal")` (`Invalid`) | The name has characters a zone name can't (spaces, `..`, a leading `/`). Usually user input: check it before using it |
+| `no time zone "..." in this system's time zone files` (`NotFound`) | A misspelling, or a zone the computer doesn't have: install `tzdata`, copy the files in, or set `ZONEINFO` |
+| `no time zone files here (the playground has none)` (`NotFound`) | In the playground: build the program with `binx build` to use named zones |
+
+Since these are ordinary failures, a name from a database or a form can fall back: `let z = time.zone(user.tz) ?? time.zone("UTC")?`.
 
 **Making a Time**
 

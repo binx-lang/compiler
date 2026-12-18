@@ -1,0 +1,8 @@
+america/montreal -> America/Montreal
+AMERICA/SAO_PAULO -> America/Sao_Paulo
+America/Sao_Paulo -> America/Sao_Paulo
+utc -> UTC
+Etc/Utc -> UTC
+europe/paris -> Europe/Paris
+America -> no time zone "America" in this system's time zone files (/usr/share/zoneinfo)
+America/Nowhere -> no time zone "America/Nowhere" in this system's time zone files (/usr/share/zoneinfo)

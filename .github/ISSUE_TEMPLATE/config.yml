@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💡 Share an idea (with voting)
+    url: https://github.com/orgs/binx-lang/discussions/categories/ideas
+    about: Open-ended ideas for BinX, its packages and tools, which others can upvote. One board for the whole project.
+  - name: 🙋 Ask a question
+    url: https://github.com/orgs/binx-lang/discussions/categories/q-a
+    about: Help writing, building or deploying BinX programs.
+  - name: 📖 Read the documentation
+    url: https://github.com/binx-lang/compiler/tree/master/docs
+    about: The language, the standard library, every setting and every error message, with examples.
+  - name: 🔒 Report a security problem privately
+    url: https://github.com/binx-lang/compiler/blob/master/SECURITY.md
+    about: Please don't open a public issue for a vulnerability; email security@binx-lang.org.

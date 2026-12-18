@@ -467,10 +467,13 @@ What it gives the editor:
 | **Errors as you type** | The same errors `binx check` gives, on the unsaved text, before you save. Unused variables and imports show faded. An error in another file of the program shows on that file. |
 | **Hover** | The type of any expression or variable (`ana: User`), and a function's signature with the comment above it. |
 | **Go to definition** | Functions, types, enum cases, fields, variables and parameters, in your files, your packages and the standard library (copied to `~/.binx/std/<version>/` so the editor can open it). |
-| **Completion** | The names in scope, a value's fields and methods after a `.`, and a module's functions and types after `http.`. |
+| **Completion** | The names in scope, a value's fields and methods after a `.` (with their signatures, `upper() -> String`), and a module's functions and types after `http.`. Inside `time.zone("...")`, the time zones of your computer: type `amer` or `montreal` and pick `America/Montreal`. |
+| **Warnings** | A zone name written in the code that your computer doesn't have (`time.zone("America/Montreall")`), with the closest names: "did you mean \"America/Montreal\"?". Only a warning: the server the program runs on may have other zone files. |
 | **Format document** | `binx fmt`. |
 
 It uses the compiler itself, so the editor and `binx check` always agree. A module (a file without `fn main`) is checked as part of the program that imports it: an open file with a `main` in the same project, or the project's `main.bx`. While a file has an error, hover, definitions and completion answer from the last version that compiled, so they keep working as you type.
+
+[Editors and autocomplete](editors.md) has the setup for each editor and everything completion offers. The [playground](https://binx-lang.org/playground) gives the same completion, made by the same code, compiled to WebAssembly. It has no time zone files, so inside `time.zone("...")` it offers only `"UTC"`.
 
 ## `binx fmt`
 

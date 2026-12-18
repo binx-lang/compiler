@@ -257,7 +257,8 @@ fn is_dst(t: Time) -> Bool {
 # ZONEINFO). Fails with NotFound for an unknown name; the playground has no
 # zone files, so only "UTC" works there.
 fn zone(name: String) -> Zone! {
-  if name == "UTC" or name == "Etc/UTC" or name == "Z" {
+  let low = name.lower()
+  if low == "utc" or low == "etc/utc" or low == "z" {
     return utc_zone()
   }
   if not valid_zone_name(name) {
@@ -266,7 +267,7 @@ fn zone(name: String) -> Zone! {
   if not bx_time_zone_files() {
     return NotFound("no time zone files here (the playground has none): only \"UTC\" works; build the program with `binx build` to use \"{name}\"")
   }
-  if name == "Local" {
+  if low == "local" {
     let tz = env.get("TZ") ?? ""
     if tz != "" {
       let n = if tz.starts_with(":") { tz.slice(1, tz.len()) } else { tz }
@@ -276,11 +277,49 @@ fn zone(name: String) -> Zone! {
   }
   let custom = env.get("ZONEINFO") ?? ""
   for dir in [custom, "/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo"] {
-    if dir != "" and fs.exists("{dir}/{name}") and not fs.is_dir("{dir}/{name}") {
-      return zone_from_file(name, "{dir}/{name}")
+    if dir != "" {
+      match official_name(dir, name) {
+        some(real) -> return zone_from_file(real, "{dir}/{real}")
+        none -> {}
+      }
     }
   }
   return NotFound("no time zone \"{name}\" in this system's time zone files (/usr/share/zoneinfo)")
+}
+
+# The name as the zone files spell it, found one folder at a time with any
+# capitals ("america/sao_paulo" is "America/Sao_Paulo"), so a name works,
+# and comes back the same, on every system: macOS ignores capitals in file
+# names, Linux doesn't. An exact match wins when two differ only in capitals.
+fn official_name(dir: String, name: String) -> String? {
+  var path = dir
+  var real = ""
+  let parts = name.split("/")
+  for i in 0..parts.len() {
+    let part = parts[i]
+    let entries = fs.list(path) catch {
+      return none
+    }
+    var found = ""
+    for e in entries {
+      if e == part {
+        found = e
+        break
+      }
+      if found == "" and e.lower() == part.lower() {
+        found = e
+      }
+    }
+    if found == "" {
+      return none
+    }
+    path = "{path}/{found}"
+    real = if real == "" { found } else { "{real}/{found}" }
+    if (i < parts.len() - 1) != fs.is_dir(path) {
+      return none
+    }
+  }
+  real
 }
 
 fn utc_zone() -> Zone {

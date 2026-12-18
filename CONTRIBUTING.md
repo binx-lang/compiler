@@ -22,6 +22,21 @@ Thank you for helping. The rules are short, and they're the same ones PHP, Rust 
 
 GitHub runs the whole suite and the coverage check on macOS and Linux for every pull request (`.github/workflows/test.yml`). A pull request is merged only when it's green.
 
+## Before you open an issue
+
+- **Questions and open-ended ideas** go to the [discussions board](https://github.com/orgs/binx-lang/discussions), one for the whole project, where others can answer and vote. Issues are for bugs and concrete changes.
+- **Search first:** the [issues](https://github.com/binx-lang/compiler/issues) and pull requests may already have it, or a fix in progress.
+- **Make it small:** for a bug, the shortest program that shows it, the command you ran and `binx --version`. The issue forms ask for exactly that.
+- **Use the right form:** a bug, a **confusing error message** (correct, but it didn't help you fix your program: those count as bugs here), or a feature request. A security problem goes to **security@binx-lang.org**, never a public issue.
+- **For a feature, show the code you'd like to write.** A language change is easiest to judge from an example, and from how other languages solve the same thing.
+- **Be kind.** Everyone here gives their time. Disagree with ideas, never with people, and accept that not every suggestion fits BinX's goals (simple, safe, fast).
+
+## Before you open a pull request
+
+- For anything bigger than a fix, open an issue first, so the design can be agreed before you spend time on code.
+- One pull request per change: two features are two pull requests.
+- The pull request form has the checklist below. CODEOWNERS asks the maintainer to review every pull request.
+
 ## Where tests go
 
 | What you changed | Add a test as |

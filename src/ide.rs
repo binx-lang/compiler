@@ -7,10 +7,20 @@
 
 use std::collections::HashSet;
 
+use crate::ast::Program;
 use crate::ast::{Arm, Block, Expr, ExprKind, ForIter, Func, Pattern, StmtKind, TypeExpr};
 use crate::check::{self, Callee, Checked, Type};
-use crate::diag::Span;
-use crate::Loaded;
+use crate::diag::{SourceMap, Span};
+
+/// A checked program, as the editor tools read it: the language server
+/// (`binx lsp`) and the playground each make one from their own loaded
+/// program, so both give exactly the same answers.
+pub struct Loaded<'p> {
+    pub sm: &'p SourceMap,
+    pub prog: &'p Program,
+    pub checked: &'p Checked,
+    pub failures: &'p [crate::failures::FnReport],
+}
 
 /// A type as BinX code writes it.
 pub fn type_name(c: &Checked, t: &Type) -> String {
@@ -50,7 +60,7 @@ pub use crate::ast::each_expr;
 
 /// The function whose text holds `at`, if any (of your code: not the
 /// standard library's).
-fn func_at(l: &Loaded, at: usize) -> Option<&Func> {
+fn func_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Func> {
     let file = l.sm.file_at(at);
     let end = file.base + file.text.len();
     l.prog.funcs.iter().find(|f| {
@@ -67,7 +77,7 @@ fn func_at(l: &Loaded, at: usize) -> Option<&Func> {
 }
 
 /// The innermost expression holding `at`.
-fn expr_at(l: &Loaded, at: usize) -> Option<&Expr> {
+fn expr_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Expr> {
     let f = func_at(l, at)?;
     let mut best: Option<&Expr> = None;
     each_expr(&f.body, &mut |e| {
@@ -130,7 +140,7 @@ fn block(l: &Loaded, b: &Block, at: usize, st: &mut Vec<Binding>) -> bool {
                 let t = l.checked.types.get(value.id).cloned();
                 let shown = match ty {
                     Some(te) => l.sm.text(te.span()).to_string(),
-                    None => t.as_ref().map_or("?".into(), |t| type_name(&l.checked, t)),
+                    None => t.as_ref().map_or("?".into(), |t| type_name(l.checked, t)),
                 };
                 let kw = if *mutable { "var" } else { "let" };
                 if name.starts_with("_$") {
@@ -171,7 +181,7 @@ fn block(l: &Loaded, b: &Block, at: usize, st: &mut Vec<Binding>) -> bool {
                         span: *var_span,
                         detail: format!(
                             "{var}: {}",
-                            t.as_ref().map_or("?".into(), |t| type_name(&l.checked, t))
+                            t.as_ref().map_or("?".into(), |t| type_name(l.checked, t))
                         ),
                         ty: t,
                     });
@@ -280,7 +290,7 @@ fn bind_pattern(l: &Loaded, scrut: &Expr, a: &Arm, st: &mut Vec<Binding>) {
             span: a.pat_span,
             detail: format!(
                 "{name}: {}",
-                ty.as_ref().map_or("?".into(), |t| type_name(&l.checked, t))
+                ty.as_ref().map_or("?".into(), |t| type_name(l.checked, t))
             ),
             ty,
         });
@@ -313,7 +323,7 @@ fn bind_pattern(l: &Loaded, scrut: &Expr, a: &Arm, st: &mut Vec<Binding>) {
 }
 
 /// The function a callee resolves to.
-fn callee_func<'a>(l: &'a Loaded, c: &Callee) -> Option<&'a Func> {
+fn callee_func<'p>(l: &Loaded<'p>, c: &Callee) -> Option<&'p Func> {
     match c {
         Callee::Func { sym, .. } => l
             .prog
@@ -409,7 +419,7 @@ fn with_doc(code: String, doc: String) -> String {
     }
 }
 
-fn type_decl<'a>(l: &'a Loaded, name: &str) -> Option<&'a crate::ast::TypeDecl> {
+fn type_decl<'p>(l: &Loaded<'p>, name: &str) -> Option<&'p crate::ast::TypeDecl> {
     l.prog
         .types
         .iter()
@@ -479,7 +489,7 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
         }
     }
     let e = expr_at(l, at)?;
-    let ty = |e: &Expr| l.checked.types.get(e.id).map(|t| type_name(&l.checked, t));
+    let ty = |e: &Expr| l.checked.types.get(e.id).map(|t| type_name(l.checked, t));
     match &e.kind {
         ExprKind::Call { name_span, .. } | ExprKind::Method { name_span, .. }
             if contains(*name_span, at) =>
@@ -500,7 +510,7 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
                     let fields: Vec<String> = s
                         .fields
                         .iter()
-                        .map(|(n, t)| format!("{n}: {}", type_name(&l.checked, t)))
+                        .map(|(n, t)| format!("{n}: {}", type_name(l.checked, t)))
                         .collect();
                     Some((
                         *name_span,
@@ -810,7 +820,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 named_type(l, l.sm.text(p.ty.span()))
             });
         if let Some(t) = ty {
-            members(l, &t, &mut out);
+            members(l, &t, &module, &mut out);
         }
         return out;
     }
@@ -892,7 +902,7 @@ fn named_type(l: &Loaded, name: &str) -> Option<Type> {
 }
 
 /// Fields and methods of a value of type `t`.
-fn members(l: &Loaded, t: &Type, out: &mut Vec<Item>) {
+fn members(l: &Loaded, t: &Type, module: &str, out: &mut Vec<Item>) {
     let c = &l.checked;
     let method = |out: &mut Vec<Item>, name: &str, detail: String| {
         out.push(Item {
@@ -944,13 +954,27 @@ fn members(l: &Loaded, t: &Type, out: &mut Vec<Item>) {
         method(out, "len", "len() -> Int".into());
     }
     for m in check::builtin_table(t) {
-        method(out, m.name, format!("{}(...)", m.name));
+        let ps: Vec<String> = m.params.iter().map(|p| type_name(c, &p.ty())).collect();
+        method(
+            out,
+            m.name,
+            format!(
+                "{}({}) -> {}",
+                m.name,
+                ps.join(", "),
+                type_name(c, &m.ret.ty())
+            ),
+        );
     }
-    // Functions of a module whose first parameter is this type: `conn.write(x)`.
+    // Functions whose first parameter is this type: `conn.write(x)` for a
+    // module's own type, and your own functions for any type. A module's
+    // helpers on plain values (`time.floor_div(n, d)`) aren't methods of
+    // every number.
     let tn = type_name(c, t);
     let short = tn.rsplit('.').next().unwrap_or(&tn).to_string();
+    let own_type = tn.contains('.');
     for g in &l.prog.funcs {
-        if g.is_extern || g.name.starts_with('_') {
+        if g.is_extern || g.name.starts_with('_') || (!own_type && g.module != module) {
             continue;
         }
         if let Some(p) = g.params.first() {
@@ -976,4 +1000,432 @@ fn module_of_file(l: &Loaded, at: usize) -> String {
         .find(|f| f.name_span.start >= file.base && f.name_span.start <= end)
         .map(|f| f.module.clone())
         .unwrap_or_default()
+}
+
+/// Completion while typing at byte `here` of `text`, the file as it is now.
+/// `good` is the last version of the file that compiled, with where that
+/// file starts in its source map: the names come from it, found at the same
+/// place (the same line, the same column) as the cursor now. Nothing
+/// compiled yet: the keywords.
+pub fn complete_text(good: Option<(&Loaded, &str, usize)>, text: &str, here: usize) -> Completions {
+    let mut here = here.min(text.len());
+    while !text.is_char_boundary(here) {
+        here -= 1;
+    }
+    let before = &text[..here];
+    // Inside text: values for the parameters that take known names
+    // (`time.zone("Amer`), and nothing elsewhere.
+    let line = &before[before.rfind('\n').map_or(0, |p| p + 1)..];
+    if let Some(open) = open_quote(line) {
+        let start = here - (line.len() - open - 1);
+        return Completions {
+            from: start,
+            items: text_values(&line[..open], &before[start..]),
+        };
+    }
+    let items = complete_names(good, text, before);
+    let from = before
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |p| p + 1);
+    Completions { from, items }
+}
+
+/// What completion offers, and where the text it replaces starts (a byte
+/// offset): the word being typed, or the text inside quotes.
+pub struct Completions {
+    pub from: usize,
+    pub items: Vec<Item>,
+}
+
+/// Where the text the cursor is in starts on this line (its opening quote),
+/// if it's inside quotes.
+fn open_quote(line: &str) -> Option<usize> {
+    let mut open = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && open.is_some() {
+            escaped = true;
+        } else if c == '"' {
+            open = if open.is_some() { None } else { Some(i) };
+        } else if c == '#' && open.is_none() {
+            return None; // a comment
+        }
+    }
+    open
+}
+
+/// Text parameters whose values completion knows: the function (as
+/// written after its module's name) and which argument.
+const TEXT_PARAMS: &[(&str, &str)] = &[("zone", "time zone name")];
+
+/// The values offered inside quotes: `code` is the line before the opening
+/// quote, `typed` what's written inside so far.
+fn text_values(code: &str, typed: &str) -> Vec<Item> {
+    let code = code.trim_end();
+    let Some(call) = code.strip_suffix('(') else {
+        return Vec::new();
+    };
+    let name = call
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    if !TEXT_PARAMS.iter().any(|(f, _)| *f == name)
+        || !call[..call.len() - name.len()].ends_with('.')
+    {
+        return Vec::new();
+    }
+    let low = typed.to_lowercase();
+    let mut out: Vec<Item> = zone_names()
+        .into_iter()
+        .filter(|z| {
+            z.to_lowercase().starts_with(&low)
+                || (low.len() >= 3 && z.to_lowercase().contains(&low))
+        })
+        .map(|z| Item {
+            label: z,
+            kind: 12,
+            detail: "time zone".into(),
+        })
+        .collect();
+    out.truncate(500);
+    out
+}
+
+/// The time zones of this computer (its zone files, as `time.zone` reads
+/// them), sorted; just "UTC" where there are none (the playground).
+pub fn zone_names() -> Vec<String> {
+    let mut out = vec!["UTC".to_string()];
+    let custom = std::env::var("ZONEINFO").unwrap_or_default();
+    for dir in [
+        custom.as_str(),
+        "/usr/share/zoneinfo",
+        "/usr/lib/zoneinfo",
+        "/usr/share/lib/zoneinfo",
+    ] {
+        if dir.is_empty() || !std::path::Path::new(dir).join("UTC").exists() {
+            continue;
+        }
+        fn walk(dir: &std::path::Path, prefix: &str, out: &mut Vec<String>) {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                // Zone names start with a capital ("posix", "right" and
+                // the index files don't); `Etc/GMT+5`-style names stay.
+                if !name.starts_with(|c: char| c.is_ascii_uppercase()) || name.contains('.') {
+                    continue;
+                }
+                let full = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                let path = e.path();
+                if path.is_dir() {
+                    walk(&path, &full, out);
+                } else if std::fs::read(&path).is_ok_and(|b| b.starts_with(b"TZif")) {
+                    out.push(full);
+                }
+            }
+        }
+        walk(std::path::Path::new(dir), "", &mut out);
+        break;
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Warnings for zone names written in the code (`time.zone("Amrica/X")`)
+/// that this computer's zone files don't have: shown by editors before the
+/// program runs. Nothing where there are no zone files.
+pub fn zone_warnings(l: &Loaded) -> Vec<crate::diag::Diag> {
+    let zones = zone_names();
+    if zones.len() < 2 {
+        return Vec::new();
+    }
+    let lower: HashSet<String> = zones.iter().map(|z| z.to_lowercase()).collect();
+    let mut out = Vec::new();
+    for f in &l.prog.funcs {
+        if l.sm.file_at(f.name_span.start).path.starts_with("<std>/") {
+            continue;
+        }
+        each_expr(&f.body, &mut |e| {
+            // `time.zone(x)` is a call through the module's name.
+            let args = match &e.kind {
+                ExprKind::Call { args, .. } | ExprKind::Method { args, .. } => args,
+                _ => return,
+            };
+            let Some(g) = l
+                .checked
+                .callees
+                .get(e.id)
+                .and_then(|c| c.as_ref())
+                .and_then(|c| callee_func(l, c))
+            else {
+                return;
+            };
+            if g.module != "time" || g.name != "zone" {
+                return;
+            }
+            let Some(ExprKind::Str(name)) = args.first().map(|a| &a.value.kind) else {
+                return;
+            };
+            let low = name.to_lowercase();
+            if matches!(low.as_str(), "utc" | "etc/utc" | "z" | "local") || lower.contains(&low) {
+                return;
+            }
+            // The closest names: fewest letters to change, then the same
+            // city in another region (`Europe/Montreal`).
+            let last = low.rsplit('/').next().unwrap_or(&low).to_string();
+            let mut ranked: Vec<(usize, &String)> = zones
+                .iter()
+                .map(|z| {
+                    let zl = z.to_lowercase();
+                    let d = edit_distance(&zl, &low);
+                    let same_city = zl.rsplit('/').next() == Some(last.as_str());
+                    (if same_city { d.min(1) } else { d }, z)
+                })
+                .filter(|(d, _)| *d <= 3.max(low.len() / 5))
+                .collect();
+            ranked.sort();
+            let close: Vec<&String> = ranked.into_iter().take(3).map(|(_, z)| z).collect();
+            let mut d = crate::diag::Diag::new(
+                format!("this computer has no time zone \"{name}\""),
+                args[0].value.span,
+            );
+            d.help = Some(if close.is_empty() {
+                "zone names look like \"America/Montreal\" or \"Europe/Paris\"; `time.zone` will fail with NotFound".into()
+            } else {
+                let c: Vec<String> = close.iter().map(|z| format!("\"{z}\"")).collect();
+                format!("did you mean {}?", c.join(" or "))
+            });
+            out.push(d);
+        });
+    }
+    out
+}
+
+/// How many letters to add, remove or change to turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for j in 0..b.len() {
+            let cur = row[j + 1];
+            row[j + 1] = if ca == b[j] {
+                prev
+            } else {
+                1 + prev.min(row[j]).min(row[j + 1])
+            };
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// Names and keywords (not inside text).
+fn complete_names(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str) -> Vec<Item> {
+    let word = |b: &str| {
+        b.rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .map_or(0, |p| p + 1)
+    };
+    let word_start = word(before);
+    let recv = before[..word_start]
+        .strip_suffix('.')
+        .map(|b| b[word(b)..].to_string());
+    let Some((l, old, base)) = good else {
+        return KEYWORDS
+            .iter()
+            .map(|k| Item {
+                label: k.to_string(),
+                kind: 14,
+                detail: String::new(),
+            })
+            .collect();
+    };
+    // Where the cursor is in the last text that compiled. On a line that
+    // was there already (completing inside it), the same line and column;
+    // on a new line, right after the last line above it that hasn't
+    // changed, so the names in scope are the ones there.
+    let line = before[..word_start].matches('\n').count();
+    let line_start = before[..word_start].rfind('\n').map_or(0, |p| p + 1);
+    let typed = &text[line_start..word_start];
+    let new_lines: Vec<&str> = text.split('\n').collect();
+    let mut starts = vec![0];
+    for (i, c) in old.char_indices() {
+        if c == '\n' {
+            starts.push(i + 1);
+        }
+    }
+    let old_line = |i: usize| -> &str {
+        let a = starts[i];
+        let e = starts.get(i + 1).map_or(old.len(), |n| n - 1);
+        &old[a..e]
+    };
+    let same = (0..line.min(starts.len()))
+        .take_while(|&i| old_line(i) == new_lines[i])
+        .count();
+    let at = if same == line && line < starts.len() && old_line(line).starts_with(typed) {
+        starts[line] + typed.len()
+    } else if same > 0 {
+        starts[same - 1] + old_line(same - 1).len()
+    } else {
+        0
+    };
+    completions(l, base + at, recv.as_deref().filter(|r| !r.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The labels offered with the cursor at `|` in `now`, after `good`
+    /// compiled.
+    fn offered(good: &str, now: &str) -> Vec<String> {
+        let Ok(l) = crate::frontend::load("main.bx", good) else {
+            panic!("the program should compile")
+        };
+        let v = Loaded {
+            sm: &l.sm,
+            prog: &l.prog,
+            checked: &l.checked,
+            failures: &l.failures,
+        };
+        let base =
+            l.sm.files
+                .iter()
+                .find(|f| f.path == "main.bx")
+                .unwrap()
+                .base;
+        let at = now.find('|').unwrap();
+        let text = now.replace('|', "");
+        complete_text(Some((&v, good, base)), &text, at)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    }
+
+    const GOOD: &str = "import time\n\ntype Flight {\n  code: String\n  seats: Int\n}\n\nfn main() {\n  let city = \"Montreal\"\n  let f = Flight(\"YUL-GRU\", 180)\n  let n = 3\n  print(city)\n}\n";
+
+    #[test]
+    fn a_new_line_sees_the_names_above_it() {
+        let now = GOOD.replace("  print(city)\n}", "  print(city)\n  ci|\n}");
+        assert!(offered(GOOD, &now).contains(&"city".to_string()));
+        let now = GOOD.replace("  print(city)\n}", "  print(city)\n  city.up|\n}");
+        let got = offered(GOOD, &now);
+        assert!(got.contains(&"upper".to_string()), "{got:?}");
+    }
+
+    #[test]
+    fn a_dot_offers_what_the_value_has() {
+        for (typed, want) in [
+            ("f.", "seats"),
+            ("n.", "to_float"),
+            ("time.", "zone"),
+            ("time.now().", "is_weekend"),
+        ] {
+            let now = GOOD.replace(
+                "  print(city)\n}",
+                &format!("  print(city)\n  {typed}|\n}}"),
+            );
+            let got = offered(GOOD, &now);
+            if typed == "time.now()." {
+                // A call's result isn't a name: nothing yet, but no crash.
+                let _ = got;
+                continue;
+            }
+            assert!(got.contains(&want.to_string()), "{typed}: {got:?}");
+            if typed == "n." {
+                assert!(!got.contains(&"floor_div".to_string()), "{got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn editing_a_line_that_was_there() {
+        let now = GOOD.replace("  print(city)", "  print(ci|ty)");
+        assert!(offered(GOOD, &now).contains(&"city".to_string()));
+        // Above everything that compiled: the names of the file still come.
+        let now = format!("ma|{GOOD}");
+        assert!(offered(GOOD, &now).contains(&"main".to_string()));
+    }
+
+    #[test]
+    fn before_anything_compiled_the_keywords() {
+        let got: Vec<String> = complete_text(None, "fn main() {\n  re", 16)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert!(got.contains(&"return".to_string()));
+    }
+
+    #[test]
+    fn zone_names_inside_quotes() {
+        let have = std::path::Path::new("/usr/share/zoneinfo/America/Toronto").exists();
+        let text = "fn main() {\n  let z = time.zone(\"america/mon";
+        let done = complete_text(None, text, text.len());
+        assert_eq!(&text[done.from..], "america/mon");
+        let labels: Vec<String> = done.items.into_iter().map(|i| i.label).collect();
+        if have {
+            assert!(
+                labels.contains(&"America/Montreal".to_string()),
+                "{labels:?}"
+            );
+            assert!(!labels.contains(&"posix/America/Montreal".to_string()));
+        } else {
+            assert!(labels.is_empty());
+        }
+        // Other text gets nothing: not even keywords.
+        let text = "fn main() {\n  print(\"re";
+        assert!(complete_text(None, text, text.len()).items.is_empty());
+        // After the text is closed, names again.
+        let text = "fn main() {\n  print(\"a\" + re";
+        assert!(!complete_text(None, text, text.len()).items.is_empty());
+    }
+
+    #[test]
+    fn a_zone_this_computer_lacks_is_a_warning() {
+        if !std::path::Path::new("/usr/share/zoneinfo/America/Toronto").exists() {
+            return;
+        }
+        let src = "import time\n\nfn main() {\n  let a = time.zone(\"America/Montreall\")?\n  let b = time.zone(\"america/toronto\")?\n  let c = time.zone(\"UTC\")?\n  print(\"{a.name} {b.name} {c.name}\")\n}\n";
+        let src = src.replace("fn main() {", "fn main() -> ! {");
+        let Ok(l) = crate::frontend::load("main.bx", &src) else {
+            panic!("the program should compile")
+        };
+        let v = Loaded {
+            sm: &l.sm,
+            prog: &l.prog,
+            checked: &l.checked,
+            failures: &l.failures,
+        };
+        let ws = zone_warnings(&v);
+        assert_eq!(
+            ws.len(),
+            1,
+            "{:?}",
+            ws.iter().map(|d| &d.msg).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            ws[0].msg,
+            "this computer has no time zone \"America/Montreall\""
+        );
+        assert!(
+            ws[0]
+                .help
+                .as_deref()
+                .unwrap_or("")
+                .contains("America/Montreal"),
+            "{:?}",
+            ws[0].help
+        );
+    }
 }

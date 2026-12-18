@@ -74,6 +74,13 @@ fn zone_names_json_and_the_playground() {
 }
 
 #[test]
+fn zone_names_ignore_capitals_everywhere() {
+    if have_zone_files() {
+        check_modes("zone_caps", false);
+    }
+}
+
+#[test]
 fn the_local_zone_follows_tz() {
     if !have_zone_files() {
         return;

@@ -1,0 +1,16 @@
+# Zone names work with any capitals and come back as the zone files spell
+# them, on every system (macOS file names ignore capitals, Linux ones don't).
+import time
+
+fn show(name: String) {
+  match time.zone(name) {
+    ok(z) -> print("{name} -> {time.date_time_in(z, 2026, 12, 17, 9, 30, 0).zone_name()}")
+    err(e) -> print("{name} -> {e.message}")
+  }
+}
+
+fn main() {
+  for n in ["america/montreal", "AMERICA/SAO_PAULO", "America/Sao_Paulo", "utc", "Etc/Utc", "europe/paris", "America", "America/Nowhere"] {
+    show(n)
+  }
+}

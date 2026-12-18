@@ -1,0 +1,65 @@
+name: 🐞 Bug report
+description: "Something BinX does wrong: a crash, a wrong result, a program that should compile and doesn't"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! A short program that shows the problem is the most useful thing you can give. For a confusing error message (the program is wrong, but the message didn't help), use the **Confusing error message** form instead.
+
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where does it happen?
+      multiple: true
+      options:
+        - macOS (Apple Silicon)
+        - Linux (ARM64)
+        - Linux (x86-64)
+        - The playground (browser)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: binx version
+      description: The output of `binx --version`.
+      placeholder: "binx 0.1.0 (editions 2026, 2027)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: program
+    attributes:
+      label: The smallest program that shows it
+      description: Paste a short .bx program. The smaller, the faster it gets fixed.
+      render: binx
+    validations:
+      required: true
+
+  - type: input
+    id: command
+    attributes:
+      label: The command you ran
+      placeholder: "binx run main.bx --profile rust"
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: What it printed
+      description: The full output, including any error message.
+      render: text
+    validations:
+      required: false

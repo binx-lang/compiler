@@ -69,6 +69,13 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - Together, on statistics for a 318 MB FASTQ file (one million reads: GC content, mean quality and every 11-base k-mer), a normal checked build went from 3.6 s to about 1.15 s. In CPU cycles, it's 5% above C, level with Rust's noodles library and 6% faster than Rust's standard library, while still checking overflow and bounds, which they don't. `--unchecked` is 3% above C and faster than both Rust versions. See [bench/bio](bench/bio/README.md).
 - **Fixed: some builds took seconds in LLVM.** Loops nested four deep (the Game of Life example) took 7 s to build with `--no-preempt`, because an unrolling hint made LLVM copy the outer loops' bodies dozens of times. The hint now goes only where it pays off; that build takes 0.14 s, and no benchmark got slower.
 
+### Editors and the playground
+
+- **Autocomplete in the playground:** the same suggestions editors get from `binx lsp`, made by the same compiler code (now shared), so the two always agree.
+- **Better suggestions everywhere:** a new line now sees the names declared above it (it used to look at the old line with the same number, often a closing `}`, and offer nothing); built-in methods show their signatures (`upper() -> String`); after a number or text, only functions you can call that way are offered, not every standard-library helper that takes a number.
+- **Time zone names:** inside `time.zone("...")`, editors list the zones of your computer (`amer` or `montreal` finds `America/Montreal`), and a name it doesn't have is a warning with the closest ones ("did you mean \"America/Montreal\"?").
+- **`time.zone` ignores capitals:** `"america/sao_paulo"` works on every system and comes back as `America/Sao_Paulo` (macOS file names ignore capitals, Linux ones don't, so the same program used to behave differently).
+
 ### Fixes
 
 - **Compiling got much faster for programs that import `time`, `http` or `process`:** a pass that looks for constants (for fast `records` loops) re-walked nested `if`/`else if` blocks at every level, so its time grew exponentially with nesting, and it ran on every function of an imported module, used or not. Checking a program that sleeps with `time.sleep` took 9 seconds and now takes 0.25; a test keeps a 60-branch `else if` chain under a second.

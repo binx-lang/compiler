@@ -211,7 +211,8 @@ impl Server {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_load(&path, &edits)));
         // (file uri → diagnostics)
         let mut by_file: HashMap<String, Vec<J>> = HashMap::new();
-        let mut add = |sm: &SourceMap, d: &diag::Diag, unused: bool| {
+        // kind: 0 an error, 1 an unused name, 2 a warning.
+        let mut add = |sm: &SourceMap, d: &diag::Diag, kind: u8| {
             let f = sm.file_at(d.span.start);
             if f.path.starts_with("<std>/") {
                 return;
@@ -232,11 +233,11 @@ impl Server {
                         ),
                     ]),
                 ),
-                ("severity", n(1)),
+                ("severity", n(if kind == 2 { 2 } else { 1 })),
                 ("source", s("binx")),
                 ("message", s(msg)),
             ];
-            if unused {
+            if kind == 1 {
                 kv.push(("tags", J::Arr(vec![n(1)])));
             }
             by_file.entry(file_uri).or_default().push(obj(kv));
@@ -244,7 +245,10 @@ impl Server {
         match result {
             Ok(Ok(l)) => {
                 for u in &l.unused {
-                    add(&l.sm, &u.diag, true);
+                    add(&l.sm, &u.diag, 1);
+                }
+                for d in ide::zone_warnings(&view(&l)) {
+                    add(&l.sm, &d, 2);
                 }
                 // Every open file of the program can now answer questions.
                 let l = Rc::new(l);
@@ -255,23 +259,23 @@ impl Server {
                     }
                 }
             }
-            Ok(Err(LoadError::Diag(sm, d))) => add(&sm, &d, false),
+            Ok(Err(LoadError::Diag(sm, d))) => add(&sm, &d, 0),
             Ok(Err(LoadError::Reserved(sm, uses, ed))) => {
                 for u in &uses {
                     let d = crate::reserved_diag(u, ed, &format!("{}_", u.word));
-                    add(&sm, &d, false);
+                    add(&sm, &d, 0);
                 }
             }
             Ok(Err(LoadError::Message(m))) => {
                 let mut sm = SourceMap::default();
                 sm.add(path.display().to_string(), text.clone());
-                add(&sm, &diag::Diag::new(m, Span::new(0, 0)), false);
+                add(&sm, &diag::Diag::new(m, Span::new(0, 0)), 0);
             }
             Err(_) => {
                 let mut sm = SourceMap::default();
                 sm.add(path.display().to_string(), text.clone());
                 let d = diag::Diag::new("the compiler stopped unexpectedly on this file (a bug in BinX: please report it)", Span::new(0, 0));
-                add(&sm, &d, false);
+                add(&sm, &d, 0);
             }
         }
         let now: HashSet<String> = by_file.keys().cloned().collect();
@@ -415,7 +419,7 @@ impl Server {
             }
             "textDocument/hover" => {
                 let r = self.at(&params).and_then(|(l, at, _)| {
-                    let (span, md) = ide::hover(l, at)?;
+                    let (span, md) = ide::hover(&view(l), at)?;
                     let range = location(&l.sm, span)?.get("range")?.clone();
                     Some(obj(vec![
                         (
@@ -432,7 +436,7 @@ impl Server {
             "textDocument/definition" => {
                 let r = self
                     .at(&params)
-                    .and_then(|(l, at, _)| location(&l.sm, ide::definition(l, at)?));
+                    .and_then(|(l, at, _)| location(&l.sm, ide::definition(&view(l), at)?));
                 if let Some(id) = id {
                     self.reply(&id, r.unwrap_or(J::Null));
                 }
@@ -510,46 +514,53 @@ impl Server {
         ) else {
             return Vec::new();
         };
-        // What's being typed, from the current text: `use` or `user.na`.
         let here = offset_of(text, line, ch);
-        let before = &text[..here];
-        let word_start = before
+        let path = uri_to_path(uri).display().to_string();
+        let good = self.good.get(uri).and_then(|(l, old)| {
+            let file = l.sm.files.iter().find(|f| f.path == path)?;
+            Some((view(l), old.as_str(), file.base))
+        });
+        let done = match &good {
+            Some((v, old, base)) => ide::complete_text(Some((v, old, *base)), text, here),
+            None if self.good.contains_key(uri) => return Vec::new(),
+            None => ide::complete_text(None, text, here),
+        };
+        // Text inside quotes ("America/Mon") isn't one word to an editor:
+        // each suggestion says exactly what it replaces.
+        let word_start = text[..here]
             .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
             .map_or(0, |p| p + 1);
-        let recv = before[..word_start].strip_suffix('.').map(|b| {
-            let start = b
-                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .map_or(0, |p| p + 1);
-            b[start..].to_string()
-        });
-        let Some((l, old)) = self.good.get(uri) else {
-            // Nothing has compiled yet: keywords only.
-            return ide::KEYWORDS
-                .iter()
-                .map(|k| obj(vec![("label", s(*k)), ("kind", n(14))]))
-                .collect();
-        };
-        // The same line in the last text that compiled.
-        let path = uri_to_path(uri).display().to_string();
-        let Some(file) = l.sm.files.iter().find(|f| f.path == path) else {
-            return Vec::new();
-        };
-        let at = file.base
-            + offset_of(
-                old,
-                line,
-                word_start - text[..word_start].rfind('\n').map_or(0, |p| p + 1),
-            );
-        ide::completions(l, at, recv.as_deref().filter(|r| !r.is_empty()))
+        let range = obj(vec![
+            ("start", position(text, done.from)),
+            ("end", position(text, here)),
+        ]);
+        done.items
             .into_iter()
             .map(|i| {
-                obj(vec![
-                    ("label", s(i.label)),
-                    ("kind", n(i.kind as usize)),
-                    ("detail", s(i.detail)),
-                ])
+                let mut f = vec![("label", s(i.label.clone())), ("kind", n(i.kind as usize))];
+                if !i.detail.is_empty() {
+                    f.push(("detail", s(i.detail)));
+                }
+                if done.from != word_start {
+                    f.push(("filterText", s(i.label.clone())));
+                    f.push((
+                        "textEdit",
+                        obj(vec![("range", range.clone()), ("newText", s(i.label))]),
+                    ));
+                }
+                obj(f)
             })
             .collect()
+    }
+}
+
+/// The program as the editor tools read it.
+fn view(l: &crate::Loaded) -> ide::Loaded<'_> {
+    ide::Loaded {
+        sm: &l.sm,
+        prog: &l.prog,
+        checked: &l.checked,
+        failures: &l.failures,
     }
 }
 

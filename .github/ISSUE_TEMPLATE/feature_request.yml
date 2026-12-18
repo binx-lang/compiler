@@ -1,0 +1,34 @@
+name: 💡 Feature request
+description: Suggest something new or an improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping shape BinX! Show the code you'd like to write: it's the clearest way to describe a language feature. For an open-ended idea, the [Ideas board](https://github.com/orgs/binx-lang/discussions/categories/ideas) lets others vote on it.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The program or task, and where BinX falls short today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: example
+    attributes:
+      label: The BinX code you'd like to write
+      description: How it would look if BinX had it.
+      render: binx
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: How do you do it today, or in other languages?
+      description: A workaround, or how PHP, Go, Rust or another language does it.
+    validations:
+      required: false
