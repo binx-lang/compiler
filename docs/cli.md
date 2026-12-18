@@ -695,6 +695,16 @@ binx bench --no-save            # don't keep this run's results
 
 The exit status is 1 if a benchmark failed (it panicked or ran over 2 minutes).
 
+## `binx outdated`, `binx deps` and `binx why`
+
+What the project's packages are, why each is there, and which have newer versions. See [Packages](packages.md#whats-in-my-project-and-whats-new).
+
+```sh
+binx outdated        # packages with newer versions (asks each repository)
+binx deps            # every package, as a tree
+binx why fmtx        # every chain of packages that brings fmtx in
+```
+
 ## `binx profile`
 
 Runs a program and shows where it spends its time and allocates memory: a summary in the terminal and a flame graph in your browser. See [Measuring speed](speed.md#where-does-the-time-go-binx-profile).

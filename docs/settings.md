@@ -107,6 +107,8 @@ Other commands:
 | `binx new [none\|web\|cli\|lib] <name>` | A new project in its own folder (without a kind, it asks which); `--list` shows the templates |
 | `binx run --watch <file.bx>` | Rebuild and restart on every save; a mistake keeps the last good version running |
 | `binx bench [files] [--filter text] [--no-save]` | Time every `bench_...` function and compare with the last run; speed flags time that build |
+| `binx outdated` | Packages with newer versions: the same major version (`binx update` gives it) and a newer major version |
+| `binx deps` / `binx why <package>` | The project's packages as a tree / every chain that brings one in |
 | `binx profile [--no-open] <file.bx> [args]` | Where the time and memory go: a summary and a flame graph in the browser |
 | `binx repl` | Type BinX and see the results at once (`:show`, `:reset`, `:help`, `:quit`) |
 | `binx explain <error message>` | An error explained: a program that causes it, what binx prints, the fix (`--list`: every error) |

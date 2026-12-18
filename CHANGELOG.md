@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`binx outdated`, `binx deps` and `binx why`:** which packages have newer versions (same major version, or a new one to adopt yourself), every package as a tree, and every chain of packages that brings one in. See [Packages](docs/packages.md#whats-in-my-project-and-whats-new).
 - **`binx profile`:** runs a program and shows where its time and memory go: own and total time per function, memory by the function that allocated it, and a flame graph in the browser. See [Measuring speed](docs/speed.md).
 - **`binx bench`:** times every `fn bench_...()` (in `*_test.bx` or `*_bench.bx` files), shows the time per call and how steady it was, and says how it changed since the last run. `binx bench --unchecked` times that build, kept apart. See [Benchmarks](docs/testing.md#benchmarks-binx-bench).
 - **`binx new <name>`:** a new project in its own folder. It asks which kind (`none`, `web`, `cli` or `lib`), or take it directly: `binx new web shop`. Each is ready to run, with tests that pass and a README. See [`binx new`](docs/cli.md#binx-new).

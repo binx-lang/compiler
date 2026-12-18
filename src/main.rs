@@ -151,6 +151,9 @@ packages (binx.json and binx.lock, in your project's folder):
   binx remove <name>                                          remove a package
   binx update [name]                                          newest versions with the same
                                                               major version
+  binx outdated                                               packages that have newer versions
+  binx deps                                                   the project's packages, as a tree
+  binx why <name>                                             why a package is in the project
   binx vendor                                                 copy the project's packages into
                                                               vendor/, to build without downloading
   binx packages                                               list the downloaded packages, shared
@@ -1843,6 +1846,17 @@ fn main() {
         }
         "vendor" => {
             if let Err(e) = pkg::vendor(&args[1..]) {
+                fail(e);
+            }
+        }
+        "outdated" | "deps" | "why" => {
+            let rest = &args[1..];
+            let r = match args[0].as_str() {
+                "outdated" => pkg::outdated(rest),
+                "deps" => pkg::deps(rest),
+                _ => pkg::why(rest),
+            };
+            if let Err(e) = r {
                 fail(e);
             }
         }

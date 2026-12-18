@@ -67,8 +67,8 @@ In order:
 94. ✅ **`binx bench`** (done, see [Benchmarks](testing.md#benchmarks-binx-bench)): `fn bench_...()` next to the tests, timed in batches, compared with the last run; speed flags time that build.
 95. ✅ **`binx profile`** (done, see [Measuring speed](speed.md)): where a program spends its time and allocates memory, as a summary and a flame graph in the browser; Ctrl-C ends a server and shows its profile.
 96. **Building for another system** (`GOOS=linux go build`, Zig): `binx build --target linux-x86_64` on a Mac gives the server's program directly.
-97. **`binx outdated`** (Composer, npm, Cargo): the packages with newer versions.
-98. **`binx deps --tree` and `binx why <package>`** (`npm ls`, `go mod why`): what a project's packages are, and why each is there.
+97. ✅ **`binx outdated`** (done, see [Packages](packages.md#whats-in-my-project-and-whats-new)): the packages with newer versions, same major and newer major, and branches with new commits.
+98. ✅ **`binx deps` and `binx why <package>`** (done, see [Packages](packages.md#whats-in-my-project-and-whats-new)): the project's packages as a tree, and every chain of packages that brings one in.
 99. **`binx audit`** (`npm audit`, `cargo audit`, `govulncheck`): warns about packages with known security problems, from a public list of advisories.
 100. **Project scripts** (Composer and npm `scripts`, `deno task`): `"scripts": {"deploy": "..."}` in `binx.json`, run with `binx task deploy`.
 101. **Docs: sections and better search**: the docs split into sections with subpages, and a search that finds words inside pages (typos and partial words included), running in the browser with no search server.

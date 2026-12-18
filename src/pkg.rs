@@ -23,7 +23,7 @@ use crate::edition;
 use crate::jsonv::{self, J};
 use crate::sha256::Sha256;
 use crate::stdlib::STD;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1579,6 +1579,296 @@ fn copy_package(from: &Path, to: &Path) -> Result<(), String> {
         } else {
             fs::copy(&src, &dst).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
         }
+    }
+    Ok(())
+}
+
+// ------------------------------------------- outdated, deps and why: the graph
+
+/// The project's packages as a graph: who needs whom, at what version.
+struct Graph {
+    /// The project's name (from binx.json).
+    name: String,
+    /// Package key -> what was chosen.
+    chosen: BTreeMap<String, Chosen>,
+    /// Package key -> where it comes from.
+    sources: BTreeMap<String, Source>,
+    /// "" for the project, or a package key -> (import name, key, requirement as written).
+    edges: BTreeMap<String, Vec<(String, String, String)>>,
+}
+
+fn graph(root: &Path) -> Result<Graph, String> {
+    let (manifest, chosen) = resolve(root, Mode::Locked)?;
+    let mut sources = BTreeMap::new();
+    let mut edges = BTreeMap::new();
+    let mut add = |from: String, m: &Manifest, base: &Path| -> Result<(), String> {
+        let mut out = Vec::new();
+        for (alias, text) in &m.deps {
+            let spec = parse_spec(text, base)?;
+            let key = spec.src.key();
+            let req = match &spec.req {
+                Some(Req::Min(v)) => format!("{} or newer", v.show()),
+                Some(Req::Exact(r)) => r.clone(),
+                None => "its folder".into(),
+            };
+            sources.insert(key.clone(), spec.src);
+            out.push((alias.clone(), key, req));
+        }
+        edges.insert(from, out);
+        Ok(())
+    };
+    add(String::new(), &manifest, root)?;
+    for (key, c) in &chosen {
+        add(key.clone(), &c.manifest, &c.dir)?;
+    }
+    Ok(Graph {
+        name: manifest.name.clone(),
+        chosen,
+        sources,
+        edges,
+    })
+}
+
+impl Graph {
+    /// "v1.2.0", "main (3f2a9c1)", or "local folder".
+    fn version(&self, key: &str) -> String {
+        match self.chosen.get(key).and_then(|c| c.lock.as_ref()) {
+            Some(l) if Ver::parse(&l.version).is_some() => l.version.clone(),
+            Some(l) => format!("{} ({})", l.version, &l.commit[..l.commit.len().min(7)]),
+            None => "local folder".into(),
+        }
+    }
+
+    /// Every path from the project to `key`, as import names.
+    fn paths_to(&self, key: &str) -> Vec<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        let mut stack: Vec<(String, Vec<(String, String)>)> = vec![(String::new(), Vec::new())];
+        while let Some((at, path)) = stack.pop() {
+            for (alias, to, req) in self.edges.get(&at).into_iter().flatten() {
+                if path.iter().any(|(_, k)| k == to) {
+                    continue; // a cycle: already on this path
+                }
+                let mut p = path.clone();
+                p.push((format!("{alias}|{req}"), to.clone()));
+                if to == key {
+                    out.push(p);
+                } else if out.len() < 50 {
+                    stack.push((to.clone(), p));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// `binx deps`: the project's packages as a tree.
+pub fn deps(args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.iter().find(|a| *a != "--tree") {
+        return Err(format!(
+            "binx deps: unknown option `{a}` (try: binx deps, binx why <package>)"
+        ));
+    }
+    let root = project_root()?;
+    let g = graph(&root)?;
+    println!("{}", g.name);
+    if g.edges.get("").is_none_or(|e| e.is_empty()) {
+        println!("(no packages)");
+        return Ok(());
+    }
+    let mut shown = HashSet::new();
+    fn walk(g: &Graph, at: &str, prefix: &str, shown: &mut HashSet<String>, depth: usize) {
+        let kids = g.edges.get(at).cloned().unwrap_or_default();
+        for (i, (alias, key, _)) in kids.iter().enumerate() {
+            let last = i + 1 == kids.len();
+            let has_kids = g.edges.get(key).is_some_and(|e| !e.is_empty());
+            let again = has_kids && !shown.insert(key.clone());
+            println!(
+                "{prefix}{} {alias} {} ({key}){}",
+                if last { "└──" } else { "├──" },
+                g.version(key),
+                if again {
+                    ", its packages are shown above"
+                } else {
+                    ""
+                }
+            );
+            if has_kids && !again && depth < 32 {
+                let next = format!("{prefix}{}", if last { "    " } else { "│   " });
+                walk(g, key, &next, shown, depth + 1);
+            }
+        }
+    }
+    walk(&g, "", "", &mut shown, 0);
+    Ok(())
+}
+
+/// `binx why <package>`: every chain of packages that brings it in.
+pub fn why(args: &[String]) -> Result<(), String> {
+    let [wanted] = args else {
+        return Err("usage: binx why <package> (its import name, like money, or its address, like github.com/acme/money)".into());
+    };
+    let root = project_root()?;
+    let g = graph(&root)?;
+    let wanted_key = wanted.trim_end_matches('/');
+    let mut keys: Vec<&String> = g
+        .sources
+        .keys()
+        .filter(|k| {
+            *k == wanted_key
+                || g.edges
+                    .values()
+                    .flatten()
+                    .any(|(a, kk, _)| a == wanted && kk == *k)
+                || g.chosen.get(*k).is_some_and(|c| c.manifest.name == *wanted)
+        })
+        .collect();
+    keys.dedup();
+    if keys.is_empty() {
+        let mut names: Vec<String> = g
+            .edges
+            .values()
+            .flatten()
+            .map(|(a, _, _)| a.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        return Err(format!(
+            "`{wanted}` isn't one of this project's packages{}",
+            if names.is_empty() {
+                " (it has none)".to_string()
+            } else {
+                format!(" (they are: {})", names.join(", "))
+            }
+        ));
+    }
+    for key in keys {
+        println!("{key} {} is used because:", g.version(key));
+        for path in g.paths_to(key) {
+            let mut line = g.name.clone();
+            for (i, (label, _)) in path.iter().enumerate() {
+                let (alias, req) = label.split_once('|').unwrap_or((label, ""));
+                if i + 1 == path.len() {
+                    line.push_str(&format!(" → {alias} (wants {req})"));
+                } else {
+                    line.push_str(&format!(" → {alias}"));
+                }
+            }
+            println!("  {line}");
+        }
+    }
+    Ok(())
+}
+
+/// `binx outdated`: packages with newer versions.
+pub fn outdated(args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.first() {
+        return Err(format!("binx outdated: unknown option `{a}`"));
+    }
+    let root = project_root()?;
+    let g = graph(&root)?;
+    let direct: HashMap<&String, &String> = g
+        .edges
+        .get("")
+        .into_iter()
+        .flatten()
+        .map(|(alias, key, _)| (key, alias))
+        .collect();
+    // package, using, newest that binx update can pick, newest of all
+    let mut rows: Vec<[String; 4]> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for (key, c) in &g.chosen {
+        let (Some(lock), Some(Source::Git { url, .. })) = (&c.lock, g.sources.get(key)) else {
+            continue; // a local folder: always its current files
+        };
+        let name = direct.get(key).map_or_else(
+            || format!("{key} (via a package)"),
+            |a| format!("{a} ({key})"),
+        );
+        match Ver::parse(&lock.version) {
+            Some(using) => {
+                let all = tags(url)?;
+                let fits = all.iter().rfind(|(v, _, _)| v.0 == using.0);
+                let newest = all.last();
+                let fits_newer = fits.filter(|(v, _, _)| *v > using);
+                let newest_newer = newest.filter(|(v, _, _)| v.0 > using.0);
+                if fits_newer.is_none() && newest_newer.is_none() {
+                    continue;
+                }
+                rows.push([
+                    name,
+                    lock.version.clone(),
+                    fits_newer.map_or("-".into(), |(_, t, _)| t.clone()),
+                    newest_newer.map_or("-".into(), |(_, t, _)| t.clone()),
+                ]);
+                if let (Some((v, _, _)), Some(alias)) = (newest_newer, direct.get(key)) {
+                    notes.push(format!(
+                        "{alias} {} changes its major version, which can break your code: read its changes, then `binx add {}@{}`",
+                        v.show(),
+                        url.strip_prefix("https://").unwrap_or(url),
+                        v.show()
+                    ));
+                }
+            }
+            None => {
+                let now = ref_commit(url, &lock.version)?;
+                if now != lock.commit {
+                    rows.push([
+                        name,
+                        format!(
+                            "{} ({})",
+                            lock.version,
+                            &lock.commit[..lock.commit.len().min(7)]
+                        ),
+                        format!("{} ({})", lock.version, &now[..now.len().min(7)]),
+                        "-".into(),
+                    ]);
+                }
+            }
+        }
+    }
+    if rows.is_empty() {
+        println!("everything is up to date");
+        return Ok(());
+    }
+    let head = [
+        "package",
+        "using",
+        "newer, same major",
+        "newer major version",
+    ];
+    let w: Vec<usize> = (0..4)
+        .map(|i| {
+            rows.iter()
+                .map(|r| r[i].chars().count())
+                .chain([head[i].len()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |r: [&str; 4]| {
+        let mut s = String::new();
+        for i in 0..4 {
+            s.push_str(&format!("{:<width$}  ", r[i], width = w[i]));
+        }
+        println!("{}", s.trim_end());
+    };
+    line(head);
+    for r in &rows {
+        line([&r[0], &r[1], &r[2], &r[3]]);
+    }
+    println!();
+    if rows
+        .iter()
+        .any(|r| r[2] != "-" && !r[0].ends_with("(via a package)"))
+    {
+        println!("`binx update` moves your packages to the \"same major\" versions: nothing should break.");
+    }
+    if rows.iter().any(|r| r[0].ends_with("(via a package)")) {
+        println!("A package marked \"via a package\" stays at the version the package that needs it asks for (`binx why` shows which); to use a newer one, add it yourself: `binx add <address>@<version>`.");
+    }
+    for n in notes {
+        println!("{n}");
     }
     Ok(())
 }

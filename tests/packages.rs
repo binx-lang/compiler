@@ -621,3 +621,137 @@ fn minimum_binx_version() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn outdated_deps_and_why() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-outdated-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let f = |text: &str| format!("fn money(c: Int) -> String {{\n  \"{text} {{c}}\"\n}}\n");
+    let fmtx = repo(
+        &root,
+        "fmtx",
+        &[
+            (
+                "v1.0.0",
+                &[("binx.json", r#"{"name": "fmtx"}"#), ("fmtx.bx", &f("one"))],
+            ),
+            ("v1.1.0", &[("fmtx.bx", &f("one.one"))]),
+            ("v2.0.0", &[("fmtx.bx", &f("two"))]),
+        ],
+    );
+    let money_json = format!(r#"{{"name": "money", "dependencies": {{"fmtx": "{fmtx}@1.0.0"}}}}"#);
+    let show = "import fmtx\n\nfn show(c: Int) -> String {\n  fmtx.money(c)\n}\n";
+    let money = repo(
+        &root,
+        "money",
+        &[
+            (
+                "v1.0.0",
+                &[("binx.json", money_json.as_str()), ("money.bx", show)],
+            ),
+            ("v1.1.0", &[("README.md", "money\n")]),
+        ],
+    );
+    let tools = repo(
+        &root,
+        "tools",
+        &[(
+            "v0.1.0",
+            &[
+                ("binx.json", r#"{"name": "tools"}"#),
+                ("tools.bx", "fn one() -> Int {\n  1\n}\n"),
+            ],
+        )],
+    );
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        app.join("main.bx"),
+        "import money\nimport tools\n\nfn main() {\n  print(money.show(tools.one()))\n}\n",
+    )
+    .unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    let text = |o: Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert!(env.binx(&["init"]).status.success());
+    assert!(env
+        .binx(&["add", &format!("{money}@1.0.0")])
+        .status
+        .success());
+    assert!(env
+        .binx(&["add", &format!("{tools}@main")])
+        .status
+        .success());
+    assert_eq!(env.run("main.bx"), "one 1\n");
+
+    let k = |url: &str| url.trim_start_matches("file://").to_string();
+    let tree = text(env.binx(&["deps"]));
+    let lines: Vec<&str> = tree.lines().collect();
+    assert_eq!(lines[0], "app", "{tree}");
+    assert!(
+        lines[1].starts_with("├── money v1.0.0 (")
+            && lines[1].contains(k(&money).trim_end_matches(".git")),
+        "{tree}"
+    );
+    assert!(lines[2].starts_with("│   └── fmtx v1.0.0 ("), "{tree}");
+    assert!(lines[3].starts_with("└── tools main ("), "{tree}");
+    assert_eq!(lines.len(), 4, "{tree}");
+
+    let why = text(env.binx(&["why", "fmtx"]));
+    assert!(why.contains("v1.0.0 is used because:"), "{why}");
+    assert!(
+        why.contains("app → money → fmtx (wants 1.0.0 or newer)"),
+        "{why}"
+    );
+    let o = env.binx(&["why", "nothing"]);
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("they are: fmtx, money, tools"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+
+    // Up to date for tools until its branch moves.
+    let out = text(env.binx(&["outdated"]));
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("money (") && l.contains("v1.0.0") && l.contains("v1.1.0")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.contains("(via a package)") && l.contains("v1.1.0") && l.contains("v2.0.0")),
+        "{out}"
+    );
+    assert!(!out.contains("tools ("), "{out}");
+    assert!(out.contains("`binx update` moves your packages"), "{out}");
+    let src = root.join("src").join("tools");
+    fs::write(
+        src.join("tools.bx"),
+        "fn one() -> Int {\n  1\n}\n\nfn two() -> Int {\n  2\n}\n",
+    )
+    .unwrap();
+    git(&src, &["commit", "-qam", "two"]);
+    git(&src, &["push", "-q", &k(&tools), "main"]);
+    let out = text(env.binx(&["outdated"]));
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("tools (") && l.matches("main (").count() == 2),
+        "{out}"
+    );
+
+    // After binx update only the newer major version is left.
+    assert!(env.binx(&["update"]).status.success());
+    let out = text(env.binx(&["outdated"]));
+    assert!(
+        !out.lines()
+            .any(|l| l.starts_with("money (") || l.starts_with("tools (")),
+        "{out}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

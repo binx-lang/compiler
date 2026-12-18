@@ -13,6 +13,9 @@ binx add github.com/acme/money --as cash    # import it as `cash`
 binx update                                 # newest versions, same major version
 binx update money                           # only that one
 binx remove money
+binx outdated                               # which packages have newer versions
+binx deps                                   # every package, as a tree
+binx why fmtx                               # why a package is in the project
 ```
 
 Then import it like any module:
@@ -107,6 +110,45 @@ Versions are git tags: `v1.2.0` or `1.2.0`, with three numbers (major, minor, pa
 - **When several packages need the same package, the highest of their minimums is used**. If your app asks for `fmtx@1.0.0` and a package you use asks for `fmtx@1.2.0`, both get 1.2.0. BinX never picks a newer version than someone asked for, so you get the versions that were tested (this is Go's *minimal version selection*). Two different major versions of one package can't be mixed in one program; the build says so.
 - `binx add` without a version uses the newest one and writes it into `binx.json`.
 - `binx update` moves each dependency to its newest version with the same major version.
+
+## What's in my project, and what's new
+
+**`binx deps`** shows every package the project uses, as a tree: your packages first, and below each, the packages it uses.
+
+```
+$ binx deps
+shop
+├── money v1.0.0 (github.com/acme/money)
+│   └── fmtx v1.0.0 (github.com/acme/fmtx)
+└── tools main (6ea86d5) (github.com/acme/tools)
+```
+
+A version like `main (6ea86d5)` is a branch, with the commit the lock holds. A package that appears twice is expanded once; the second time says its packages are shown above.
+
+**`binx why <package>`** answers "where does this come from?": every chain of packages from your project to it, and the version each one asks for. Give the import name (`fmtx`) or the address (`github.com/acme/fmtx`).
+
+```
+$ binx why fmtx
+github.com/acme/fmtx v1.0.0 is used because:
+  shop → money → fmtx (wants 1.0.0 or newer)
+```
+
+**`binx outdated`** lists the packages that have newer versions, after asking each repository for its tags:
+
+```
+$ binx outdated
+package                               using           newer, same major  newer major version
+github.com/acme/fmtx (via a package)  v1.0.0          v1.1.0             v2.0.0
+money (github.com/acme/money)         v1.0.0          v1.1.0             -
+tools (github.com/acme/tools)         main (6ea86d5)  main (91c03be)     -
+
+`binx update` moves your packages to the "same major" versions: nothing should break.
+A package marked "via a package" stays at the version the package that needs it asks for (`binx why` shows which); to use a newer one, add it yourself: `binx add <address>@<version>`.
+```
+
+- **newer, same major** is what `binx update` gives you. For a branch, it means the branch has new commits.
+- **newer major version** may change how the package works, so it's never chosen for you. Read the package's changes, then raise the version yourself with `binx add <address>@2.0.0`; the line under the table shows the exact command for your own packages.
+- Packages from a folder (`binx add ../money`) are never outdated: they always use the folder's current files.
 
 ## `binx.lock`
 

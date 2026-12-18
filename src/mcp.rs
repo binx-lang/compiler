@@ -44,6 +44,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/cli.md"),
     ),
     (
+        "speed",
+        "Measuring speed: binx bench, binx profile (time and memory per function) and when to use the speed settings",
+        include_str!("../docs/speed.md"),
+    ),
+    (
         "testing",
         "binx test: test files, assertions, coverage",
         include_str!("../docs/testing.md"),
