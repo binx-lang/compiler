@@ -366,6 +366,9 @@ mod tests {
         assert!(n.starts_with(NOTE_MARK));
         assert!(n.contains(VERSION) && n.ends_with("; --unchecked"));
         let asm = note_asm(&n);
-        assert!(asm.contains(&n) && (asm.contains(".asciz") || asm.contains(".ident")), "{asm}");
+        assert!(
+            asm.contains(&n) && (asm.contains(".asciz") || asm.contains(".ident")),
+            "{asm}"
+        );
     }
 }

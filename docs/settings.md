@@ -20,6 +20,7 @@ Three rules hold for all of them:
 {
   "name": "shop",
   "edition": "2027",
+  "binx": ">= 0.1",
   "dependencies": {
     "money": "github.com/acme/money@1.2.0"
   },
@@ -38,6 +39,7 @@ Three rules hold for all of them:
 |---|---|---|---|---|
 | `name` | The project's name; for a package, the name it's imported by | lowercase letters, digits, `_` | required | [Packages](packages.md#binxjson) |
 | `edition` | The language rules the code is written in | `"2027"` | `"2027"` | [Editions](language.md#editions) |
+| `binx` | The oldest binx the project builds with: an older one stops with "this needs binx 0.2 or newer" before anything else | `">= 0.2"`, `">= 0.2.1"` | none (`binx init` writes the version it is) | [Packages](packages.md#binxjson) |
 | `dependencies` | Packages: the name you `import` → where it comes from | `"github.com/acme/money@1.2.0"`, a URL, a branch, `"../folder"` | none | [Packages](packages.md#binxjson) |
 | `build.profile` | Which checks to turn off in your code, as another language's fast build does | `"safe"`, `"go"`, `"rust"`, `"c"` | `"safe"` | [Profiles](cli.md#profiles-another-languages-trade-offs) |
 | `build.top` | Whether [`binx top`](cli.md#binx-top) can watch the built program | `true`, `false` | `false` for `binx build`, `true` for `binx run` | [`binx top`](cli.md#binx-top) |

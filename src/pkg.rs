@@ -297,11 +297,67 @@ fn edition_of(json: &J, path: &Path) -> Result<&'static str, String> {
     }
 }
 
+/// `"binx": ">= 0.2"`: the oldest binx the project builds with, as
+/// [major, minor, patch].
+fn binx_needed(json: &J, path: &Path) -> Result<Option<[u64; 3]>, String> {
+    let Some(v) = json.get("binx") else {
+        return Ok(None);
+    };
+    let bad = || {
+        format!(
+            "{}: \"binx\" is the oldest binx the project needs, like \">= 0.2\" or \">= 0.2.1\"",
+            path.display()
+        )
+    };
+    let text = v.str().ok_or_else(bad)?;
+    parse_min_version(text).map(Some).ok_or_else(bad)
+}
+
+/// `">= 0.2"`, `">=0.2.1"` or `"0.2"` (also a minimum) → [0, 2, 0].
+pub fn parse_min_version(text: &str) -> Option<[u64; 3]> {
+    let v = text.trim().strip_prefix(">=").unwrap_or(text.trim()).trim();
+    let parts: Vec<u64> = v
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let mut out = [0; 3];
+    out[..parts.len()].copy_from_slice(&parts);
+    Some(out)
+}
+
+/// This binx's version as [major, minor, patch] (`0.1.0-dev` counts as 0.1.0).
+pub fn this_version() -> [u64; 3] {
+    let base = crate::VERSION.split(['-', '+']).next().unwrap_or("0");
+    parse_min_version(base).unwrap_or([0; 3])
+}
+
+fn show_version(v: [u64; 3]) -> String {
+    if v[2] == 0 {
+        format!("{}.{}", v[0], v[1])
+    } else {
+        format!("{}.{}.{}", v[0], v[1], v[2])
+    }
+}
+
 fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let path = dir.join(MANIFEST);
     let text =
         fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let json = jsonv::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    // First: an older binx can't be trusted to understand the rest.
+    if let Some(need) = binx_needed(&json, &path)? {
+        if this_version() < need {
+            return Err(format!(
+                "{}: this needs binx {} or newer, and this is binx {}: run `binx self-update` to get the newest",
+                path.display(),
+                show_version(need),
+                crate::VERSION
+            ));
+        }
+    }
     let name = json.get("name").and_then(J::str).unwrap_or("").to_string();
     if !is_ident(&name) {
         return Err(format!(
@@ -1027,6 +1083,16 @@ pub fn init(args: &[String]) -> Result<(), String> {
     let json = J::Obj(vec![
         ("name".into(), J::Str(name.clone())),
         ("edition".into(), J::Str(edition::LATEST.into())),
+        (
+            "binx".into(),
+            J::Str(format!(
+                ">= {}",
+                show_version({
+                    let v = this_version();
+                    [v[0], v[1], 0]
+                })
+            )),
+        ),
         ("dependencies".into(), J::Obj(Vec::new())),
         (
             "build".into(),

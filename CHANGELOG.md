@@ -11,6 +11,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Tools
 
 - **`binx report`:** opens a bug report on GitHub in your browser with your binx version and commit, system, C toolchain, project settings and packages already filled in, like Go's `go bug`. `--info` prints it instead. Every built program now carries a one-line note saying how it was built, and `binx report ./app` reads it. See [`binx report`](docs/cli.md#binx-report).
+- **The binx a project needs:** `"binx": ">= 0.2"` in `binx.json`. An older binx stops at once with "this needs binx 0.2 or newer: run `binx self-update`", instead of an error about something it doesn't know yet. `binx init` writes it, and packages can have one too. See [`binx.json`](docs/packages.md#binxjson).
 
 ### Error messages
 

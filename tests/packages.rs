@@ -542,3 +542,82 @@ fn shared_store_and_vendor() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// `"binx": ">= X.Y"`: a project or package that needs a newer binx says so
+/// first, before anything it might not understand.
+#[test]
+fn minimum_binx_version() {
+    let root = std::env::temp_dir().join(format!("binx-minver-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+
+    // `binx init` writes the version it is (major.minor).
+    assert!(env.binx(&["init", "shop"]).status.success());
+    let manifest = fs::read_to_string(app.join("binx.json")).unwrap();
+    let parts: Vec<&str> = env!("CARGO_PKG_VERSION").split('.').collect();
+    assert!(
+        manifest.contains(&format!("\"binx\": \">= {}.{}\"", parts[0], parts[1])),
+        "{manifest}"
+    );
+    fs::write(app.join("main.bx"), "fn main() {\n  print(\"ok\")\n}\n").unwrap();
+    assert_eq!(env.run("main.bx"), "ok\n");
+
+    let set = |v: &str| {
+        let m = fs::read_to_string(app.join("binx.json")).unwrap();
+        let start = m.find("\"binx\": \"").unwrap() + 9;
+        let end = start + m[start..].find('"').unwrap();
+        fs::write(
+            app.join("binx.json"),
+            format!("{}{v}{}", &m[..start], &m[end..]),
+        )
+        .unwrap();
+    };
+    // Older or equal: fine, in any of the accepted forms.
+    for ok in [">= 0.0.1", ">=0.1", "0.1.0", ">= 0"] {
+        set(ok);
+        assert_eq!(env.run("main.bx"), "ok\n", "\"binx\": {ok:?}");
+    }
+    // Newer: one clear message, also from `check`, before reading the rest.
+    set(">= 99.1");
+    for cmd in ["run", "check"] {
+        let o = env.binx(&[cmd, "main.bx"]);
+        assert!(!o.status.success());
+        let e = err(&o);
+        assert!(
+            e.contains("this needs binx 99.1 or newer, and this is binx ")
+                && e.contains("binx self-update"),
+            "{e}"
+        );
+    }
+    // Not a version.
+    set("latest");
+    let e = err(&env.binx(&["run", "main.bx"]));
+    assert!(
+        e.contains("\"binx\" is the oldest binx the project needs"),
+        "{e}"
+    );
+
+    // A package that needs a newer binx: named in the message.
+    set(">= 0.1");
+    let pkg = root.join("money");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(
+        pkg.join("binx.json"),
+        "{\n  \"name\": \"money\",\n  \"binx\": \">= 99.0.3\"\n}\n",
+    )
+    .unwrap();
+    fs::write(pkg.join("money.bx"), "fn cents() -> Int {\n  100\n}\n").unwrap();
+    let o = env.binx(&["add", "../money"]);
+    let e = err(&o);
+    assert!(
+        !o.status.success() && e.contains("needs binx 99.0.3 or newer"),
+        "{e}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

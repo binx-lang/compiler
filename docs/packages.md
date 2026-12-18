@@ -77,6 +77,13 @@ copies the project's packages into a `vendor/` folder inside it. When `vendor/` 
 
 - **`name`**: the project's name, in lowercase letters, digits and `_`. For a package, it's also the name people import it by.
 - **`edition`**: the rules its code is written in, like `"2027"` (see [Editions](language.md#editions)). Without it, `"2027"`, the first. Each package is read in its own edition, so packages of different editions work together; `binx upgrade` moves a project to the newest.
+- **`binx`**: the oldest binx the project builds with, like `">= 0.2"` or `">= 0.2.1"` (as Rust's `rust-version` and Composer's `"php"` do). With an older binx, the build stops at once with one clear message, instead of a confusing error about a word or a function it doesn't know yet:
+
+  ```
+  binx: binx.json: this needs binx 0.2 or newer, and this is binx 0.1.3: run `binx self-update` to get the newest
+  ```
+
+  `binx init` writes the version you have. A package can have one too: then `binx add` and every build name the package that needs a newer binx. Raise it when you start using something a newer binx added.
 - **`dependencies`**: the name you `import` → where the package comes from. The name can't be a standard module's (`json`, `http`, ...).
 - **`processes`**: settings for the program's processes, except `main`. `"processes": {"memory": "256 MB"}` gives each a memory limit, with no code; `{"memory": {"each": "256 MB", "together": "2 GB"}}` also gives them one limit they share (see [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped)).
 - **`build`**: `"profile": "rust"` (or `"safe"`, `"go"`, `"c"`) turns off what that language's fast build turns off, in your code (see [Profiles](cli.md#profiles-another-languages-trade-offs)); `"allow_unchecked": ["cobol"]` lets those packages' `@unchecked` apply (see [Safety](#safety)).
