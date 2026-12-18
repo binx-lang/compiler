@@ -77,11 +77,16 @@ From edition 2027 (see [Editions](#editions)), these words can't name your varia
 | `where` | conditions on shared behavior | Rust and Swift |
 | `yield` | generators | Rust, PHP, Python and JavaScript |
 
-They stay allowed where they can't be mistaken for a keyword: as field names (`select: Int` in a type, `Job(select: 2)`) and after a dot (`job.select`, or `lib.select()` from a package still on edition 2026), as JavaScript allows `obj.class`. Not reserved, on purpose: the words of features BinX doesn't want (`class`, `try`, `null`, `async`, `goto`), and common names that would break a lot of code for little gain (`test`, `default`, `case`, `loop`).
+They stay allowed where they can't be mistaken for a keyword: as field names (`select: Int` in a type, `Job(select: 2)`) and after a dot (`job.select`, `lib.select()`), as JavaScript allows `obj.class`. Not reserved, on purpose: the words of features BinX doesn't want (`class`, `try`, `null`, `async`, `goto`), and common names that would break a lot of code for little gain (`test`, `default`, `case`, `loop`).
 
 ## Editions
 
-An edition is the set of rules your code is written in. It's not the compiler's version: the compiler (`binx 1.4.2`) changes often and never breaks your code; an edition (`2027`) changes rarely, and only when something has to change in a way that would break existing code. One compiler knows every edition so far, and reads each module in its own: your project in 2027 can use a package still on 2026, in one program.
+An edition is the set of rules your code is written in. It's not the compiler's version:
+
+- **New compiler versions** (0.2, 0.3, later 1.1, 1.2) bring new functions, new syntax, better messages and faster code, and never break your code.
+- **A new edition** comes only with a change that would break existing code, such as a word becoming a keyword or an operator changing what it does. Such changes are collected and released together, every few years, as Rust does (2015, 2018, 2021, 2024).
+
+BinX starts with one edition, **2027**, the year of its first release. One compiler will know every edition and read each module in its own, so a project on a future edition can use a package still on 2027, in one program, and 2027 code keeps compiling unchanged with every newer compiler. Where a rule differs between editions, code in the older edition is translated to the newest form as the compiler reads it, so everything after that knows only the newest language: older editions never slow down the compiler's work or your program, and each difference is tested in both editions.
 
 Your project names its edition in [`binx.json`](packages.md#binxjson):
 
@@ -90,18 +95,17 @@ Your project names its edition in [`binx.json`](packages.md#binxjson):
 ```
 
 - `binx init` starts new projects on the newest edition.
-- A `binx.json` without `"edition"` is on 2026, the first: every project from before editions keeps compiling unchanged.
+- A `binx.json` without `"edition"` is on 2027, the first.
 - A file outside any project, the standard library and the playground use the newest edition.
-- `binx --version` lists the editions the compiler knows: `binx 0.1.0 (editions 2026, 2027)`.
+- `binx --version` lists the editions the compiler knows: `binx 0.1.0 (edition 2027)`.
 
-To move a project up, [`binx upgrade`](cli.md#binx-upgrade) lists what would change and why, and `binx upgrade --fix` makes the changes and sets the new edition, showing them first. This is how Rust has changed since 2015 without breaking old code.
+When a new edition comes, moving a project up is its own choice: [`binx upgrade`](cli.md#binx-upgrade) lists what would change and why, and `binx upgrade --fix` makes the changes and sets the new edition, showing them first. Today it renames names that use a [reserved word](#reserved-words), for code pasted in from elsewhere.
 
 What each edition changed:
 
 | Edition | Changes |
 |---|---|
-| 2026 | The first. |
-| 2027 | The [reserved words](#reserved-words) can't name what you declare. |
+| 2027 | The first. The [reserved words](#reserved-words) can't name what you declare. |
 
 ## Comments and lines
 

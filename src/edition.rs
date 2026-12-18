@@ -8,22 +8,32 @@
 //! is read with its own binx.json's edition. A file outside any project, the
 //! standard library and the playground use the newest edition.
 //!
-//! What changed in each edition:
-//! - 2026: the first.
-//! - 2027: the words in `RESERVED` can't name what you declare (variables,
+//! How a later edition's changes are made (the rule for every one of them):
+//! - Each edition is described here, as data, in one place: the rest of the
+//!   compiler never compares years.
+//! - Code in an older edition is translated to the newest form as it is read
+//!   (if 2030 changes `/`, a 2027 file's `a / b` becomes an explicit
+//!   `divide_toward_zero(a, b)`), so the checker, the optimizer and the code
+//!   generators know only the newest language. A program gets exactly the
+//!   instructions its edition means, with no check left in it.
+//! - Every difference is tested in both editions.
+//!
+//! BinX launches with one edition, 2027; a second comes only with the first
+//! change that would break existing code. What each edition holds:
+//! - 2027: the first. The words in `RESERVED` can't name what you declare (variables,
 //!   parameters, functions, types, enum cases), so features to come can use
 //!   them as keywords without breaking anyone. They stay allowed after a dot
-//!   (`p.select`, `queue.select()`, a 2026 package's `pkg.select()`) and as
+//!   (`p.select`, `queue.select()`, `pkg.select()`) and as
 //!   field names (`select: Int` in a type, `User(select: 1)`), as JavaScript
 //!   allows `obj.class`: there they can't be confused with a keyword.
 
 use crate::diag::Span;
 use crate::lexer::{IPart, Tok, Token};
 
-pub const EDITIONS: &[&str] = &["2026", "2027"];
+pub const EDITIONS: &[&str] = &["2027"];
 pub const LATEST: &str = "2027";
-/// A binx.json without `"edition"` predates editions.
-pub const FIRST: &str = "2026";
+/// What a binx.json without `"edition"` is read in.
+pub const FIRST: &str = "2027";
 
 /// Words edition 2027 keeps for features to come: (word, what it's for,
 /// the languages it's taken from).
@@ -200,8 +210,8 @@ mod tests {
 
     #[test]
     fn editions_reserve_from_2027() {
-        assert!(!reserves("2026"));
         assert!(reserves("2027"));
+        assert_eq!(FIRST, "2027");
         assert_eq!(LATEST, *EDITIONS.last().unwrap());
     }
 }

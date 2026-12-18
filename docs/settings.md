@@ -37,7 +37,7 @@ Three rules hold for all of them:
 | Key | What it sets | Values | Default | Details |
 |---|---|---|---|---|
 | `name` | The project's name; for a package, the name it's imported by | lowercase letters, digits, `_` | required | [Packages](packages.md#binxjson) |
-| `edition` | The language rules the code is written in | `"2026"`, `"2027"` | `"2026"` | [Editions](language.md#editions) |
+| `edition` | The language rules the code is written in | `"2027"` | `"2027"` | [Editions](language.md#editions) |
 | `dependencies` | Packages: the name you `import` → where it comes from | `"github.com/acme/money@1.2.0"`, a URL, a branch, `"../folder"` | none | [Packages](packages.md#binxjson) |
 | `build.profile` | Which checks to turn off in your code, as another language's fast build does | `"safe"`, `"go"`, `"rust"`, `"c"` | `"safe"` | [Profiles](cli.md#profiles-another-languages-trade-offs) |
 | `build.top` | Whether [`binx top`](cli.md#binx-top) can watch the built program | `true`, `false` | `false` for `binx build`, `true` for `binx run` | [`binx top`](cli.md#binx-top) |
@@ -100,7 +100,7 @@ Other commands:
 | `binx check --fix [--yes]` | Show how to remove unused code, and apply it (`--yes`: without asking) |
 | `binx check --failures [--strict] [--since <rev>]` | Where every failure goes; `--strict` exits 1 if something can stop the program; `--since` shows what's new since a git revision |
 | `binx fmt --check` | Show what formatting would change, and exit 1 if anything would |
-| `binx upgrade [--fix] [--yes]` | What moving to the newest edition changes, and make the changes |
+| `binx upgrade [--fix] [--yes]` | What moving to the newest edition changes (today: names that use a reserved word), and make the changes |
 | `binx self-update [--check]` | Install the newest binx (`--check`: only say whether there is one) |
 | `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |

@@ -317,13 +317,13 @@ Removing one variable can leave another unused (`b` was the only reader of `a` a
 
 ## `binx upgrade`
 
-Shows what moving your project to the newest [edition](language.md#editions) changes in your code, and why, without changing anything. Run it in your project's folder (or give a file of it); it reads every `.bx` file of the project:
+Shows what moving your project to the newest [edition](language.md#editions) changes in your code, and why, without changing anything. BinX has one edition today, 2027, so for now it finds names that use a [reserved word](language.md#reserved-words) (in code pasted in from elsewhere, say) and renames them. Run it in your project's folder (or give a file of it); it reads every `.bx` file of the project:
 
 ```
 $ binx upgrade
-`shop` is on edition 2026; the newest is 2027.
+`shop` is on edition 2027, the newest.
 
-Moving to 2027 changes 7 places in 2 files:
+Renaming reserved words changes 7 places in 2 files:
 
 error: `where` is a reserved word in edition 2027
  --> helper.bx:2:4
@@ -334,8 +334,10 @@ error: `where` is a reserved word in edition 2027
 ...
 and 1 call from other files to what's renamed (like `helper.where(...)`), renamed with it
 
-Run `binx upgrade --fix` to see these changes as a diff and apply them, with "edition": "2027" in binx.json.
+Run `binx upgrade --fix` to see these changes as a diff and apply them.
 ```
+
+When a newer edition exists and your project is on an older one, the same report starts with `` `shop` is on edition 2027; the newest is 2030. ``, lists what moving up changes, and `--fix` also sets the new edition in `binx.json`.
 
 ### `--fix`: make the changes
 
@@ -344,27 +346,19 @@ binx upgrade --fix         # show the changes as a diff, then ask
 binx upgrade --fix --yes   # apply without asking (scripts, CI)
 ```
 
-`--fix` makes every change the report lists, everywhere it's needed (a renamed function is renamed where other files call it, and inside strings' `{...}`), and sets `"edition"` in `binx.json`. Before showing you anything, it checks that every program of the project (each file with a `fn main()`) still compiles under the new rules. It then shows the changes as a diff, like `binx check --fix`, and writes them only if you answer `y`:
+`--fix` makes every change the report lists, everywhere it's needed (a renamed function is renamed where other files call it, and inside strings' `{...}`). Before showing you anything, it checks that every program of the project (each file with a `fn main()`) still compiles under the new rules. It then shows the changes as a diff, like `binx check --fix`, and writes them only if you answer `y`:
 
 ```
---- binx.json
-+++ binx.json (after)
-@@ line 1 @@
-  {
-    "name": "shop",
-+   "edition": "2027",
-    "dependencies": {}
-  }
 --- main.bx
 +++ main.bx (after)
 @@ line 13 @@
 - let where = helper.where("Montreal, Quebec", "Quebec")
 + let where_ = helper.where_("Montreal, Quebec", "Quebec")
 ...
-upgraded `shop` to edition 2027: 7 changes in your code, and binx.json
+renamed 7 names
 ```
 
-A new name never takes one already used in the project: if `where_` exists, it becomes `where_2`. Fields and names after a dot keep their names (see [reserved words](language.md#reserved-words)). On a project already on the newest edition it says `ok: ... the newest`. A file outside any project is always read in the newest edition, so `binx upgrade --fix app.bx` renames what it refuses (`binx run` points there too). Packages your project uses aren't changed: each package moves up on its own, and works with your project in either edition.
+A new name never takes one already used in the project: if `where_` exists, it becomes `where_2`. Fields and names after a dot keep their names (see [reserved words](language.md#reserved-words)). When nothing needs to change it says `ok: nothing in it needs to change`. A file outside any project is read in the newest edition, so `binx upgrade --fix app.bx` works on it too (`binx run` points there). Once a later edition exists, `--fix` also sets `"edition"` in `binx.json`, and packages your project uses aren't changed: each moves up on its own, and works with your project in either edition.
 
 ## `binx self-update`
 

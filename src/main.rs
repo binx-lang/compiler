@@ -1672,7 +1672,15 @@ fn main() {
         "self-update" => update::self_update(&args[1..]),
         "__update-check" => update::background_check(),
         "--version" | "-V" => {
-            println!("binx {VERSION} (editions {})", edition::EDITIONS.join(", "))
+            println!(
+                "binx {VERSION} (edition{} {})",
+                if edition::EDITIONS.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                edition::EDITIONS.join(", ")
+            )
         }
         "upgrade" => upgrade::upgrade_cmd(&args[1..]),
         "lsp" => lsp::serve(&args[1..]),

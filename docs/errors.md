@@ -4260,7 +4260,7 @@ error: expected `{` to start function `main`, found `let`
   |
 1 | fn main() let x = 1
   |           ^^^
-  = help: a block is written in braces: `if total > 0 {` ... `}`
+  = help: a function's body is written in braces: `fn main() {` ... `}`
 ```
 
 ### expected `{` to start the `if`, found end of line
@@ -4357,7 +4357,7 @@ error: a type can only be optional once
   = help: `Int?` can already be none: write the `?` once
 ```
 
-### expected `:` after the field name (fields need a type, like `age: Int`), found end of line
+### field `name` needs a type
 
 ```binx
 type User {
@@ -4366,15 +4366,15 @@ type User {
 ```
 
 ```text
-error: expected `:` after the field name (fields need a type, like `age: Int`), found end of line
+error: field `name` needs a type
  --> app.bx:2:7
   |
 2 |   name
   |       ^
-  = help: a name and its type are written with `:` between them, like `age: Int`
+  = help: write `name: String` (or String, Int, Float, Bool, your own type...)
 ```
 
-### expected `:` after the parameter name (parameters need a type, like `n: Int`), found `)`
+### parameter `n` needs a type
 
 ```binx
 fn f(n) {
@@ -4382,12 +4382,12 @@ fn f(n) {
 ```
 
 ```text
-error: expected `:` after the parameter name (parameters need a type, like `n: Int`), found `)`
+error: parameter `n` needs a type
  --> app.bx:1:7
   |
 1 | fn f(n) {
   |       ^
-  = help: a name and its type are written with `:` between them, like `age: Int`
+  = help: write `n: Int` (or String, Int, Float, Bool, your own type...)
 ```
 
 ### this `{` is never closed
@@ -4720,6 +4720,79 @@ error: `spawn` needs a function call
 2 |   let p = spawn 42
   |                 ^^
   = help: e.g. `let worker = spawn work(jobs)`
+```
+
+### put `:` between `n` and its type
+
+```binx
+fn double(n Int) -> Int {
+  n * 2
+}
+```
+
+```text
+error: put `:` between `n` and its type
+ --> app.bx:1:13
+  |
+1 | fn double(n Int) -> Int {
+  |             ^^^
+  = help: write `n: Int`
+```
+
+### BinX writes the result type after `->`
+
+```binx
+fn add(a: Int, b: Int): Int {
+  a + b
+}
+```
+
+```text
+error: BinX writes the result type after `->`
+ --> app.bx:1:23
+  |
+1 | fn add(a: Int, b: Int): Int {
+  |                       ^
+  = help: write `-> Int {` instead of `: Int {`
+```
+
+### blocks use braces in BinX, not `:`
+
+```binx
+fn main() {
+  let n = 2
+  if n > 1:
+    print(n)
+}
+```
+
+```text
+error: blocks use braces in BinX, not `:`
+ --> app.bx:3:11
+  |
+3 |   if n > 1:
+  |           ^
+  = help: end the line with `{` instead of `:`, and close the `if` with `}`
+```
+
+### `=` stores a value; to compare, write `==`
+
+```binx
+fn main() {
+  let n = 2
+  if n = 5 {
+    print(n)
+  }
+}
+```
+
+```text
+error: `=` stores a value; to compare, write `==`
+ --> app.bx:3:8
+  |
+3 |   if n = 5 {
+  |        ^
+  = help: `n == 5`
 ```
 
 ## results

@@ -76,7 +76,7 @@ copies the project's packages into a `vendor/` folder inside it. When `vendor/` 
 ```
 
 - **`name`**: the project's name, in lowercase letters, digits and `_`. For a package, it's also the name people import it by.
-- **`edition`**: the rules its code is written in, like `"2027"` (see [Editions](language.md#editions)). Without it, `"2026"`. Each package is read in its own edition, so packages of different editions work together; `binx upgrade` moves a project to the newest.
+- **`edition`**: the rules its code is written in, like `"2027"` (see [Editions](language.md#editions)). Without it, `"2027"`, the first. Each package is read in its own edition, so packages of different editions work together; `binx upgrade` moves a project to the newest.
 - **`dependencies`**: the name you `import` → where the package comes from. The name can't be a standard module's (`json`, `http`, ...).
 - **`processes`**: settings for the program's processes, except `main`. `"processes": {"memory": "256 MB"}` gives each a memory limit, with no code; `{"memory": {"each": "256 MB", "together": "2 GB"}}` also gives them one limit they share (see [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped)).
 - **`build`**: `"profile": "rust"` (or `"safe"`, `"go"`, `"c"`) turns off what that language's fast build turns off, in your code (see [Profiles](cli.md#profiles-another-languages-trade-offs)); `"allow_unchecked": ["cobol"]` lets those packages' `@unchecked` apply (see [Safety](#safety)).

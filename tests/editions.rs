@@ -65,22 +65,24 @@ fn main() {
 const OUTPUT: &str = "found at 10, job pack picks 2\n12\n";
 
 #[test]
-fn upgrade_moves_a_project_to_2027() {
+fn upgrade_renames_reserved_words_in_a_project() {
     let d = temp("upgrade");
     let home = d.join("home");
     let app = d.join("app");
     fs::create_dir_all(&app).unwrap();
-    // A project from before editions: no "edition" means 2026.
-    let manifest = "{\n  \"name\": \"shop\",\n  \"dependencies\": {}\n}\n";
+    // Code that names things with reserved words (pasted in from elsewhere,
+    // say): it doesn't compile, and `binx upgrade` renames them.
+    let manifest =
+        "{\n  \"name\": \"shop\",\n  \"edition\": \"2027\",\n  \"dependencies\": {}\n}\n";
     fs::write(app.join("binx.json"), manifest).unwrap();
     fs::write(app.join("helper.bx"), HELPER).unwrap();
     fs::write(app.join("main.bx"), MAIN).unwrap();
     let run = binx(&app, &home, &["run", "main.bx"]);
-    ok(&run);
-    assert_eq!(
-        out(&run),
-        OUTPUT,
-        "2026 code with reserved names still runs"
+    assert_eq!(run.status.code(), Some(1));
+    assert!(
+        err(&run).contains("is a reserved word in edition 2027"),
+        "{}",
+        err(&run)
     );
 
     // The report: every place, why, and nothing written.
@@ -88,8 +90,8 @@ fn upgrade_moves_a_project_to_2027() {
     ok(&r);
     let e = err(&r);
     for want in [
-        "`shop` is on edition 2026; the newest is 2027.",
-        "Moving to 2027 changes 7 places in 2 files:",
+        "`shop` is on edition 2027, the newest.",
+        "Renaming reserved words changes 7 places in 2 files:",
         "error: `where` is a reserved word in edition 2027\n --> helper.bx:2:4",
         "--> main.bx:8:10",
         "--> main.bx:15:20",
@@ -111,25 +113,17 @@ fn upgrade_moves_a_project_to_2027() {
         "{}",
         err(&r)
     );
+    assert!(out(&r).contains("- fn where(text"), "{}", out(&r));
     assert!(
-        out(&r).contains("+   \"edition\": \"2027\","),
-        "{}",
+        !out(&r).contains("binx.json"),
+        "the edition stays: {}",
         out(&r)
     );
-    assert!(out(&r).contains("- fn where(text"), "{}", out(&r));
-    assert_eq!(fs::read_to_string(app.join("binx.json")).unwrap(), manifest);
 
     let r = binx(&app, &home, &["upgrade", "--fix", "--yes"]);
     ok(&r);
-    assert!(
-        err(&r).contains("upgraded `shop` to edition 2027: 7 changes in your code, and binx.json"),
-        "{}",
-        err(&r)
-    );
-    assert_eq!(
-        fs::read_to_string(app.join("binx.json")).unwrap(),
-        "{\n  \"name\": \"shop\",\n  \"edition\": \"2027\",\n  \"dependencies\": {}\n}\n"
-    );
+    assert!(err(&r).contains("renamed 7 names"), "{}", err(&r));
+    assert_eq!(fs::read_to_string(app.join("binx.json")).unwrap(), manifest);
     assert_eq!(
         fs::read_to_string(app.join("helper.bx")).unwrap(),
         HELPER.replace("fn where(", "fn where_(")
@@ -144,11 +138,11 @@ fn upgrade_moves_a_project_to_2027() {
     );
     let run = binx(&app, &home, &["run", "main.bx"]);
     ok(&run);
-    assert_eq!(out(&run), OUTPUT, "the same program after the move");
+    assert_eq!(out(&run), OUTPUT, "the program runs after the renames");
     let r = binx(&app, &home, &["upgrade"]);
     ok(&r);
     assert!(
-        err(&r).contains("ok: `shop` is on edition 2027, the newest"),
+        err(&r).contains("ok: nothing in it needs to change"),
         "{}",
         err(&r)
     );
@@ -211,19 +205,9 @@ fn edition_2027_refuses_reserved_names() {
 }
 
 #[test]
-fn editions_mix_and_are_checked() {
+fn editions_are_checked() {
     let d = temp("mix");
     let home = d.join("home");
-    // A package still on 2026 names a function `select`...
-    let lib = d.join("lib");
-    fs::create_dir_all(&lib).unwrap();
-    fs::write(lib.join("binx.json"), "{\"name\": \"lib\"}\n").unwrap();
-    fs::write(
-        lib.join("lib.bx"),
-        "fn select(n: Int) -> Int {\n  n * 2\n}\n",
-    )
-    .unwrap();
-    // ...and a 2027 project calls it: after a dot, that's allowed.
     let app = d.join("app");
     fs::create_dir_all(&app).unwrap();
     let r = binx(&app, &home, &["init", "app"]);
@@ -240,39 +224,54 @@ fn editions_mix_and_are_checked() {
     assert!(
         String::from_utf8_lossy(&r.stdout).contains("\"profile\": \"safe\" keeps every check on")
     );
+    // A package without "edition" is read in the first one, 2027: a
+    // reserved word can't name its function, but works after a dot.
+    let lib = d.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("binx.json"), "{\"name\": \"lib\"}\n").unwrap();
+    fs::write(
+        lib.join("lib.bx"),
+        "fn double(n: Int) -> Int {\n  n * 2\n}\n",
+    )
+    .unwrap();
     ok(&binx(&app, &home, &["add", "../lib"]));
     fs::write(
         app.join("main.bx"),
-        "import lib\n\nfn main() {\n  print(lib.select(21))\n}\n",
+        "import lib\n\nfn main() {\n  print(lib.double(21))\n}\n",
     )
     .unwrap();
     let r = binx(&app, &home, &["run", "main.bx"]);
     ok(&r);
     assert_eq!(out(&r), "42\n");
-    // `binx interp` reads a file in its project's edition too.
     fs::write(
         lib.join("try.bx"),
         "fn main() {\n  let where = 3\n  print(where)\n}\n",
     )
     .unwrap();
     let r = binx(&lib, &home, &["interp", "try.bx"]);
-    ok(&r);
-    assert_eq!(out(&r), "3\n");
-
-    // An edition this binx doesn't know.
-    fs::write(
-        lib.join("binx.json"),
-        "{\"name\": \"lib\", \"edition\": \"2099\"}\n",
-    )
-    .unwrap();
-    let r = binx(&lib, &home, &["run", "try.bx"]);
     assert_eq!(r.status.code(), Some(1));
     assert!(
-        err(&r).contains("\"edition\" must be one of \"2026\", \"2027\" (this binx knows up to 2027; a newer edition needs a newer binx)"),
+        err(&r).contains("`where` is a reserved word in edition 2027"),
         "{}",
         err(&r)
     );
+
+    // Editions this binx doesn't know: one from before launch, and a newer one.
+    for ed in ["2026", "2099"] {
+        fs::write(
+            lib.join("binx.json"),
+            format!("{{\"name\": \"lib\", \"edition\": \"{ed}\"}}\n"),
+        )
+        .unwrap();
+        let r = binx(&lib, &home, &["run", "try.bx"]);
+        assert_eq!(r.status.code(), Some(1));
+        assert!(
+            err(&r).contains("\"edition\" must be one of \"2027\" (this binx knows up to 2027; a newer edition needs a newer binx)"),
+            "{}",
+            err(&r)
+        );
+    }
     let v = binx(&d, &home, &["--version"]);
-    assert!(out(&v).contains("(editions 2026, 2027)"), "{}", out(&v));
+    assert!(out(&v).contains("(edition 2027)"), "{}", out(&v));
     let _ = fs::remove_dir_all(&d);
 }

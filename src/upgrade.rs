@@ -75,11 +75,11 @@ pub fn upgrade_cmd(args: &[String]) {
                 .map(|n| format!("`{n}`"))
         })
         .unwrap_or_else(|| "this project".to_string());
+    // Moving to a newer edition, or only renaming what the newest one
+    // reserves (code pasted in, or written before the word was reserved).
+    let moving = matches!(from, Some(ed) if ed != to);
     match from {
-        Some(ed) if ed == to => {
-            eprintln!("ok: {name} is on edition {to}, the newest");
-            return;
-        }
+        Some(_) if !moving => eprintln!("{name} is on edition {to}, the newest."),
         Some(ed) => eprintln!("{name} is on edition {ed}; the newest is {to}."),
         None => eprintln!(
             "{} isn't in a project (no binx.json), so it's read in the newest edition, {to}.",
@@ -103,7 +103,12 @@ pub fn upgrade_cmd(args: &[String]) {
     if n > 0 {
         let nf = changes.values().filter(|c| !c.uses.is_empty()).count();
         eprintln!(
-            "\nMoving to {to} changes {} place{} in {nf} file{}{}",
+            "\n{} {} place{} in {nf} file{}{}",
+            if moving {
+                format!("Moving to {to} changes")
+            } else {
+                "Renaming reserved words changes".to_string()
+            },
             n + calls,
             if n + calls == 1 { "" } else { "s" },
             if nf == 1 { "" } else { "s" },
@@ -123,7 +128,7 @@ pub fn upgrade_cmd(args: &[String]) {
                 if calls == 1 { "" } else { "s" }
             );
         }
-    } else if from.is_some() {
+    } else if moving {
         eprintln!("\nNothing in your code changes: only binx.json's \"edition\".");
     } else {
         eprintln!("ok: nothing in it needs to change");
@@ -132,7 +137,7 @@ pub fn upgrade_cmd(args: &[String]) {
     if !fix {
         eprintln!(
             "\nRun `binx upgrade --fix` to see these changes as a diff and apply them{}.",
-            if from.is_some() {
+            if moving {
                 format!(", with \"edition\": \"{to}\" in binx.json")
             } else {
                 String::new()
@@ -155,7 +160,7 @@ pub fn upgrade_cmd(args: &[String]) {
             edited.insert(path.clone(), apply(&c.text, &c.edits));
         }
     }
-    if let Some(r) = &root {
+    if let Some(r) = root.as_ref().filter(|_| moving) {
         let mpath = r.join("binx.json");
         let old = fs::read_to_string(&mpath).unwrap_or_else(|e| fail(e.to_string()));
         edited.insert(mpath, set_edition(&old, to));
@@ -209,7 +214,7 @@ pub fn upgrade_cmd(args: &[String]) {
         fs::write(path, new)
             .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
     }
-    if from.is_some() {
+    if moving {
         eprintln!(
             "upgraded {name} to edition {to}: {} change{} in your code, and binx.json",
             n + calls,

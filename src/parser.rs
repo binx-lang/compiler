@@ -440,6 +440,25 @@ impl Parser {
         )
     }
 
+    /// The `:` between a parameter's or field's name and its type.
+    fn type_colon(&mut self, kind: &str, name: &str) -> R<()> {
+        if self.eat(&Tok::Colon) {
+            return Ok(());
+        }
+        let example = if kind == "field" { "String" } else { "Int" };
+        Err(match self.peek() {
+            // Go's `x Int`.
+            Tok::Ident(t) => Diag::new(
+                format!("put `:` between `{name}` and its type"),
+                self.span(),
+            )
+            .help(format!("write `{name}: {t}`")),
+            _ => Diag::new(format!("{kind} `{name}` needs a type"), self.span()).help(format!(
+                "write `{name}: {example}` (or String, Int, Float, Bool, your own type...)"
+            )),
+        })
+    }
+
     /// The `{` that opens the body of `what`: on the same line, or the next.
     fn open_block(&mut self, what: &str) -> R<Span> {
         if self.at(&Tok::Newline) && self.peek_past_newlines() == &Tok::LBrace {
@@ -448,14 +467,46 @@ impl Parser {
         if self.at(&Tok::LBrace) {
             return Ok(self.advance().span);
         }
-        Err(Diag::new(
-            format!(
-                "expected `{{` to start {what}, found {}",
-                self.peek().describe()
+        let is_fn = what.starts_with("function");
+        let next = match self.toks.get(self.pos + 1).map(|t| &t.tok) {
+            Some(Tok::Ident(n)) => n.clone(),
+            _ => "Int".into(),
+        };
+        let prev = match &self.toks[self.pos.saturating_sub(1)].tok {
+            Tok::Ident(n) => n.clone(),
+            _ => "x".into(),
+        };
+        Err(match self.peek() {
+            // TypeScript and Python's `fn add(a: Int): Int {`.
+            Tok::Colon if is_fn => Diag::new("BinX writes the result type after `->`", self.span())
+                .help(format!("write `-> {next} {{` instead of `: {next} {{`")),
+            // Python's `if x > 1:`.
+            Tok::Colon => Diag::new("blocks use braces in BinX, not `:`", self.span()).help(
+                format!("end the line with `{{` instead of `:`, and close {what} with `}}`"),
             ),
-            self.span(),
-        )
-        .help("a block is written in braces: `if total > 0 {` ... `}`"))
+            // `if x = 5 {`
+            Tok::Assign => {
+                let value = match self.toks.get(self.pos + 1).map(|t| &t.tok) {
+                    Some(Tok::Int(v)) => v.to_string(),
+                    Some(Tok::Ident(n)) => n.clone(),
+                    Some(Tok::True) => "true".into(),
+                    Some(Tok::False) => "false".into(),
+                    Some(Tok::Str(t)) if !t.contains(['"', '\\', '{', '}']) => format!("\"{t}\""),
+                    _ => "...".into(),
+                };
+                Diag::new("`=` stores a value; to compare, write `==`", self.span())
+                    .help(format!("`{prev} == {value}`"))
+            }
+            other => Diag::new(
+                format!("expected `{{` to start {what}, found {}", other.describe()),
+                self.span(),
+            )
+            .help(if is_fn {
+                "a function's body is written in braces: `fn main() {` ... `}`"
+            } else {
+                "a block is written in braces: `if total > 0 {` ... `}`"
+            }),
+        })
     }
 
     /// `{ statements }`: the body of `what`.
@@ -685,10 +736,7 @@ impl Parser {
                 return Err(unclosed(d, open, &format!("the fields of `{name}`")));
             }
             let (fname, fspan) = self.ident("for the field (or `}` to finish the type)")?;
-            self.expect(
-                Tok::Colon,
-                "after the field name (fields need a type, like `age: Int`)",
-            )?;
+            self.type_colon("field", &fname)?;
             let ty = self.type_expr()?;
             fields.push(FieldDecl {
                 name: fname,
@@ -852,10 +900,7 @@ impl Parser {
         let mut params = Vec::new();
         while !self.at(&Tok::RParen) {
             let (pname, pspan) = self.ident("for the parameter")?;
-            self.expect(
-                Tok::Colon,
-                "after the parameter name (parameters need a type, like `n: Int`)",
-            )?;
+            self.type_colon("parameter", &pname)?;
             let ty = self.type_expr()?;
             params.push(Param {
                 name: pname,

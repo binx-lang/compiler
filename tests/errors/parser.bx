@@ -142,12 +142,12 @@ fn f(x: Int[String]) {
 fn f(x: Int? ?) {
 }
 
-# case: after the field name (fields need a type, like `age: Int`)
+# case: field `name` needs a type
 type User {
   name
 }
 
-# case: after the parameter name (parameters need a type, like `n: Int`)
+# case: parameter `n` needs a type
 fn f(n) {
 }
 
@@ -253,4 +253,29 @@ fn main() {
 # case: `spawn` needs a function call
 fn main() {
   let p = spawn 42
+}
+
+# case: put `:` between `n` and its type
+fn double(n Int) -> Int {
+  n * 2
+}
+
+# case: BinX writes the result type after `->`
+fn add(a: Int, b: Int): Int {
+  a + b
+}
+
+# case: blocks use braces in BinX, not `:`
+fn main() {
+  let n = 2
+  if n > 1:
+    print(n)
+}
+
+# case: `=` stores a value; to compare, write `==`
+fn main() {
+  let n = 2
+  if n = 5 {
+    print(n)
+  }
 }

@@ -62,7 +62,7 @@ impl Fake {
         let file = rel.join(&a);
         fs::write(
             &file,
-            format!("#!/bin/sh\necho \"binx {version} (editions 2026, 2027)\"\n"),
+            format!("#!/bin/sh\necho \"binx {version} (edition 2027)\"\n"),
         )
         .unwrap();
         fs::write(
@@ -174,7 +174,7 @@ fn self_update_replaces_binx_after_checking_it() {
     let v = f.run(&f.bin, &["--version"], &[]);
     assert_eq!(
         String::from_utf8_lossy(&v.stdout),
-        "binx 99.0.0 (editions 2026, 2027)\n"
+        "binx 99.0.0 (edition 2027)\n"
     );
     let _ = fs::remove_dir_all(&f.dir);
 }
