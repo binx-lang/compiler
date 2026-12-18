@@ -375,7 +375,7 @@ $ binx self-update
 binx 0.2.0 is out (you have 0.1.0)
 downloading https://github.com/binx-lang/compiler/releases/download/v0.2.0/binx-macos-arm64
 updated binx 0.1.0 → 0.2.0 (/usr/local/bin/binx)
-what's new: https://github.com/binx-lang/compiler/blob/master/CHANGELOG.md
+what's new: https://github.com/binx-lang/compiler/blob/main/CHANGELOG.md
 ```
 
 `binx self-update --check` only says whether there's a newer one. BinX is one file (the runtime and the standard library are inside), so updating replaces one file. Before replacing it, the download must match the release's SHA-256 checksum and must run and say the version it's released as; if anything fails, the binx you have stays as it was. A new version never breaks your code: changes that would are kept for a new [edition](language.md#editions), which you move to when you choose, with [`binx upgrade`](#binx-upgrade).
@@ -458,7 +458,7 @@ To watch a server in production, build it with `--with-top` and copy `binx` to t
 binx lsp
 ```
 
-The language server: what an editor talks to for BinX. It speaks the Language Server Protocol over stdin and stdout, so it works in VS Code (the [BinX extension](https://github.com/binx-lang/editors/tree/master/vscode)), Neovim, Helix, Zed, Sublime Text and JetBrains IDEs ([setup for each](https://github.com/binx-lang/editors#other-editors)). You don't run it yourself: the editor starts it.
+The language server: what an editor talks to for BinX. It speaks the Language Server Protocol over stdin and stdout, so it works in VS Code (the [BinX extension](https://github.com/binx-lang/editors/tree/main/vscode)), Neovim, Helix, Zed, Sublime Text and JetBrains IDEs ([setup for each](https://github.com/binx-lang/editors#other-editors)). You don't run it yourself: the editor starts it.
 
 What it gives the editor:
 

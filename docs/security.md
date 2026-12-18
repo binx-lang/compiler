@@ -49,7 +49,7 @@ The compiler leaves out checks it can prove are unnecessary, so safety costs les
 
 ## Network-facing code
 
-TLS (`tls`, and HTTPS with `http.serve_tls`) uses [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited library, unchanged ([`runtime/mbedtls`](https://github.com/binx-lang/compiler/tree/master/runtime/mbedtls), with its version and checksum). BinX doesn't implement any cryptography itself. A TLS client always checks the server's certificate (name, dates, trusted authority) and can't be told not to; only TLS 1.2 and 1.3 with forward-secret key exchange are allowed. See [`tls`](stdlib.md#tls-encrypted-connections).
+TLS (`tls`, and HTTPS with `http.serve_tls`) uses [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited library, unchanged ([`runtime/mbedtls`](https://github.com/binx-lang/compiler/tree/main/runtime/mbedtls), with its version and checksum). BinX doesn't implement any cryptography itself. A TLS client always checks the server's certificate (name, dates, trusted authority) and can't be told not to; only TLS 1.2 and 1.3 with forward-secret key exchange are allowed. See [`tls`](stdlib.md#tls-encrypted-connections).
 
 The `http` server protects your handler from malformed or oversized input:
 

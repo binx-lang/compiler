@@ -17,7 +17,7 @@ BinX's editor support comes from the compiler itself: `binx lsp` is a language s
 
 First install binx and check that `binx --version` works in a terminal.
 
-**VS Code**: install the BinX extension ([`editors/vscode`](https://github.com/binx-lang/editors/tree/master/vscode)). If `binx` isn't on your `PATH`, set **`binx.path`** in the settings to its full path. After updating binx, run **BinX: Restart the language server** from the command palette.
+**VS Code**: install the BinX extension ([`editors/vscode`](https://github.com/binx-lang/editors/tree/main/vscode)). If `binx` isn't on your `PATH`, set **`binx.path`** in the settings to its full path. After updating binx, run **BinX: Restart the language server** from the command palette.
 
 **Neovim** (0.11 or later):
 

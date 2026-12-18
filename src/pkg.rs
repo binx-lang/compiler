@@ -441,6 +441,16 @@ fn git(args: &[&str]) -> Result<String, String> {
 }
 
 /// Version tags of a repository: (version, tag, commit), oldest first.
+/// The branch a repository's HEAD points to (`master`, `main`...), if git
+/// can tell.
+fn default_branch(url: &str) -> Option<String> {
+    let text = git(&["ls-remote", "--symref", url, "HEAD"]).ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("ref: refs/heads/"))
+        .and_then(|l| l.split('\t').next())
+        .map(str::to_string)
+}
+
 fn tags(url: &str) -> Result<Vec<(Ver, String, String)>, String> {
     let text =
         git(&["ls-remote", "--tags", url]).map_err(|e| format!("cannot reach {url}: {e}"))?;
@@ -1055,9 +1065,10 @@ pub fn add(args: &[String]) -> Result<(), String> {
             match all.last() {
                 Some((v, _, _)) => Some(Req::Min(v.clone())),
                 None => {
+                    let branch = default_branch(url).unwrap_or_else(|| "main".into());
                     return Err(format!(
-                        "{key} has no version tags (like v1.0.0); add a branch or commit: binx add {text}@main"
-                    ))
+                        "{key} has no version tags (like v1.0.0) yet; its author can tag one (`git tag v0.1.0 && git push --tags`), or add a branch or commit: binx add {text}@{branch}"
+                    ));
                 }
             }
         }

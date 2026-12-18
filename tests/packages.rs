@@ -306,6 +306,24 @@ fn package_commands_and_errors() {
     git(&untagged, &["commit", "-qm", "first"]);
     let untagged_url = format!("file://{}", untagged.display());
     c.fails(&["add", &untagged_url], "has no version tags (like v1.0.0)");
+    // The hint names the repository's own branch.
+    c.fails(
+        &["add", &untagged_url],
+        &format!("binx add {untagged_url}@main"),
+    );
+    let on_master = root.join("src").join("on_master");
+    fs::create_dir_all(&on_master).unwrap();
+    git(&on_master, &["init", "-q", "-b", "master"]);
+    for (f, t) in lib("on_master") {
+        fs::write(on_master.join(f), t).unwrap();
+    }
+    git(&on_master, &["add", "-A"]);
+    git(&on_master, &["commit", "-qm", "first"]);
+    let master_url = format!("file://{}", on_master.display());
+    c.fails(
+        &["add", &master_url],
+        &format!("binx add {master_url}@master"),
+    );
     // A failed add leaves binx.json as it was.
     assert!(!fs::read_to_string(c.app.join("binx.json"))
         .unwrap()

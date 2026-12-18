@@ -7,8 +7,8 @@ contact_links:
     url: https://github.com/orgs/binx-lang/discussions/categories/q-a
     about: Help writing, building or deploying BinX programs.
   - name: 📖 Read the documentation
-    url: https://github.com/binx-lang/compiler/tree/master/docs
+    url: https://github.com/binx-lang/compiler/tree/main/docs
     about: The language, the standard library, every setting and every error message, with examples.
   - name: 🔒 Report a security problem privately
-    url: https://github.com/binx-lang/compiler/blob/master/SECURITY.md
+    url: https://github.com/binx-lang/compiler/blob/main/SECURITY.md
     about: Please don't open a public issue for a vulnerability; email security@binx-lang.org.

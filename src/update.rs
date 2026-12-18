@@ -209,7 +209,7 @@ pub fn self_update(args: &[String]) {
         ))
     });
     eprintln!("updated binx {VERSION} → {} ({})", r.version, exe.display());
-    eprintln!("what's new: https://github.com/binx-lang/compiler/blob/master/CHANGELOG.md");
+    eprintln!("what's new: https://github.com/binx-lang/compiler/blob/main/CHANGELOG.md");
 }
 
 fn cache() -> PathBuf {
