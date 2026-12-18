@@ -1,0 +1,13 @@
+import greet
+
+fn test_greets_by_name() {
+  assert_eq(greet.hello("Montreal"), "Bonjour, Montreal!")
+}
+
+fn test_spaces_are_trimmed() {
+  assert_eq(greet.hello("  Laval "), "Bonjour, Laval!")
+}
+
+fn test_an_empty_name() {
+  assert_eq(greet.hello(""), "Bonjour!")
+}

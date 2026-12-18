@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`binx new <name>`:** a new project in its own folder. It asks which kind (`none`, `web`, `cli` or `lib`), or take it directly: `binx new web shop`. Each is ready to run, with tests that pass and a README. See [`binx new`](docs/cli.md#binx-new).
 - **`binx run --watch`:** rebuilds and restarts the program on every save. A save with a mistake shows the error and the last good version keeps running; stopping the watch stops the program. See [`binx run --watch`](docs/cli.md#binx-run---watch).
 - **`binx repl`:** type BinX and see the result at once, like `php artisan tinker` or Python: expressions show their value, statements and declarations join the session, a line with an error is left out, and `:show` prints what worked. See [`binx repl`](docs/cli.md#binx-repl).
 - **`binx explain`:** an error explained, from the errors page built into binx: a program that causes it, what binx prints, and the fix. Paste the message or a few words of it; in a terminal, every error ends with the exact command. See [`binx explain`](docs/cli.md#binx-explain).

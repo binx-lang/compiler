@@ -104,6 +104,7 @@ Other commands:
 | `binx fmt --check` | Show what formatting would change, and exit 1 if anything would |
 | `binx upgrade [--fix] [--yes]` | What moving to the newest edition changes (today: names that use a reserved word), and make the changes |
 | `binx self-update [--check]` | Install the newest binx (`--check`: only say whether there is one) |
+| `binx new [none\|web\|cli\|lib] <name>` | A new project in its own folder (without a kind, it asks which); `--list` shows the templates |
 | `binx run --watch <file.bx>` | Rebuild and restart on every save; a mistake keeps the last good version running |
 | `binx repl` | Type BinX and see the results at once (`:show`, `:reset`, `:help`, `:quit`) |
 | `binx explain <error message>` | An error explained: a program that causes it, what binx prints, the fix (`--list`: every error) |

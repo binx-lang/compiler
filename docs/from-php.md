@@ -249,6 +249,7 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `var_dump($user, $cities);` / `dump(...)` | `dump(user, cities)` |
 | `dd($user);` | `dd(user)` |
 | `echo "hi";` / `print_r(...)` | `print("hi")` |
+| `laravel new shop` / `composer create-project` | `binx new web shop` |
 | `php artisan serve` (reloads on each request) | `binx run --watch app.bx` |
 | `php artisan tinker` / `php -a` | `binx repl` (see [`binx repl`](cli.md#binx-repl)) |
 | Reading an error you don't understand | `binx explain "the error message"` |

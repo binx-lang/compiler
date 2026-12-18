@@ -1,0 +1,14 @@
+# A command-line tool: `{{name}} Montreal Laval` greets each city.
+import os
+import greet
+
+fn main() {
+  let args = os.args()
+  if args.len() == 0 {
+    print("usage: {{name}} <name> [more names...]")
+    os.exit(1)
+  }
+  for who in args {
+    print(greet.hello(who))
+  }
+}

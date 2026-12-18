@@ -1,0 +1,16 @@
+# What the server answers. Kept apart from main.bx so the tests can call it
+# directly, without starting a server.
+import http
+
+type Greeting {
+  message: String
+  city: String
+}
+
+fn handle(req: http.Request) -> http.Response {
+  match req.path {
+    "/" -> http.json(Greeting("Bonjour from {{name}}!", "Montreal"))
+    "/health" -> http.text("ok")
+    _ -> http.text("not found: {req.path}").status(404)
+  }
+}

@@ -30,6 +30,7 @@ BinX was designed to feel familiar to PHP developers, but it is compiled and typ
 | `str_contains`, `explode`, `trim`, `strtolower` | `s.contains(t)`, `s.split(sep)`, `s.trim()`, `s.lower()` |
 | `intval("42")` | `"42".to_int() ?? 0` (an optional: the text might not be a number) |
 | `var_dump($x)`, `dd($x)` | `dump(x)`, `dd(x)` (a build refuses leftovers) |
+| `laravel new shop` | `binx new web shop` (also `cli`, `lib`) |
 | `php artisan tinker` | `binx repl` |
 | `require 'shapes.php';` | `import shapes` |
 | `json_encode($user)`, `json_decode($text)` | `json.encode(user)`, `let u: User? = json.decode(text)` |

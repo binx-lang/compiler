@@ -5,6 +5,7 @@ binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt]
 binx run   [--unchecked] [--no-preempt] <file.bx> [program arguments...]
 binx check [--fix [--yes]] <file.bx>
 binx fmt [--check] <files or folders...>
+binx new [none|web|cli|lib] <name>
 binx init [name]
 binx add <repository or folder>[@version] [--as name]
 binx remove <name>
@@ -185,6 +186,46 @@ This is what Go does by default. C and Rust need the system's C library unless y
 **The processor still has to match.** BinX builds for the processor it runs on: ARM64 (Apple Silicon, AWS Graviton, Raspberry Pi 4 and 5) or, on Linux, Intel/AMD (x86-64). To build for an x86-64 server from an ARM Mac, build in an x86-64 Linux container: `docker run --platform linux/amd64 ...`.
 
 A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again, which takes about half a second. Deleting `~/.binx/cache` is always safe.
+
+## `binx new`
+
+Starts a new project in its own folder, ready to run and test, like `laravel new`, `cargo new` or `npm create`.
+
+```
+$ binx new web shop
+created shop/: a web server with routes, JSON and tests
+next:
+  cd shop
+  binx run --watch main.bx
+  binx test
+```
+
+Or leave the kind out, and it asks:
+
+```
+$ binx new shop
+Which kind of project?
+  1) none  just a program that prints a line: start from nothing
+  2) web   a web server with routes, JSON and tests
+  3) cli   a command-line tool that reads its arguments, with tests
+  4) lib   a package for other projects to `binx add`, with tests
+Choose 1-4 [1]: 2
+```
+
+Type a number or a name; Enter picks `none`. `binx new` alone asks for the name first. Without a terminal (a script, CI) nobody can answer, so there `binx new shop` stops and shows the command with the kind in it.
+
+| Template | What you get |
+|---|---|
+| `none` | Just `main.bx`, a program that prints a line, to start from nothing |
+| `web` | A web server: `routes.bx` (what each address answers, as JSON or text), `main.bx` (starts it on `PORT`, 8080 by default) and `routes_test.bx` (tests that call the routes directly, without starting a server) |
+| `cli` | A command-line tool: `greet.bx` (its work), `main.bx` (reads the arguments) and `greet_test.bx` |
+| `lib` | A package for other projects to `binx add`: `shop.bx` (named after the package, as packages need) and `shop_test.bx` |
+
+Every project also gets a `binx.json` (the same one `binx init` writes), a `README.md` with the commands, and for programs a `.gitignore` for the built executable. The tests pass and the code is formatted from the start, so `binx test` and `binx fmt --check` are green before you change anything.
+
+- **The name** becomes the folder and the package: lowercase letters, digits, `_` or `-`, starting with a letter. In code, `-` becomes `_` (`tax-report` is `import tax_report`).
+- **An existing folder** is never touched: `binx new` stops. To add BinX to a folder you have, use `binx init` inside it.
+- `binx new --list` shows the templates.
 
 ## `binx run`
 

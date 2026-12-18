@@ -16,6 +16,10 @@ fn binx(dir: &Path, args: &[&str]) -> Output {
         .expect("binx runs")
 }
 
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
 fn err(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
@@ -1350,5 +1354,60 @@ fn run_watch() {
     t2.join().unwrap();
     let text = fs::read_to_string(&log).unwrap();
     assert!(text.contains("app.bx changed: rebuilding"), "{text}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `binx new`: each template is a project whose tests pass and that runs.
+#[test]
+fn new_projects() {
+    let dir = temp("new");
+    for t in ["none", "web", "cli", "lib"] {
+        let name = format!("my-{t}");
+        let o = binx(&dir, &["new", t, &name]);
+        assert!(o.status.success(), "{}", err(&o));
+        let p = dir.join(&name);
+        let manifest = fs::read_to_string(p.join("binx.json")).unwrap();
+        assert!(
+            manifest.contains(&format!("\"name\": \"my_{t}\"")),
+            "{manifest}"
+        );
+        let o = binx(&p, &["test"]);
+        assert!(o.status.success(), "{t}: {}{}", out(&o), err(&o));
+        if t != "none" {
+            assert!(out(&o).contains("passed"), "{}", out(&o));
+        }
+        let o = binx(&p, &["fmt", "--check", "."]);
+        assert!(
+            o.status.success(),
+            "{t} isn't formatted: {}{}",
+            out(&o),
+            err(&o)
+        );
+    }
+    assert!(dir.join("my-lib/my_lib.bx").is_file());
+    let o = binx(&dir.join("my-cli"), &["run", "main.bx", "Montreal"]);
+    assert_eq!(out(&o), "Bonjour, Montreal!\n");
+    let o = binx(&dir.join("my-web"), &["check", "main.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    fails_with(&binx(&dir, &["new", "web", "my-web"]), 1, "already exists");
+    fails_with(
+        &binx(&dir, &["new", "rust", "x"]),
+        1,
+        "there's no template `rust`",
+    );
+    fails_with(&binx(&dir, &["new", "web"]), 1, "needs a name");
+    // Without a terminal there's no one to ask.
+    fails_with(
+        &binx(&dir, &["new", "shop"]),
+        1,
+        "asks which kind of project in a terminal",
+    );
+    let o = binx(&dir.join("my-none"), &["run", "main.bx"]);
+    assert_eq!(out(&o), "Bonjour from my_none!\n");
+    fails_with(
+        &binx(&dir, &["new", "web", "9lives"]),
+        1,
+        "can't be a project name",
+    );
     let _ = fs::remove_dir_all(&dir);
 }

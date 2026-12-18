@@ -1,0 +1,9 @@
+import {{name}}
+
+fn test_taxes_are_added() {
+  assert_eq({{name}}.with_taxes(10.00), 11.50)
+}
+
+fn test_nothing_costs_nothing() {
+  assert_eq({{name}}.with_taxes(0.00), 0.00)
+}

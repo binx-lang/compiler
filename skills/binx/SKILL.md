@@ -306,7 +306,7 @@ Put tests in `name_test.bx`, usually importing the module they test. `binx test`
 
 ## Projects and settings
 
-- `binx init` creates `binx.json`; `binx add github.com/owner/pkg` adds a package. `"binx": ">= 0.2"` in it is the oldest binx the project builds with: when a project starts using something new in binx, raise it, and if a build says "this needs binx X or newer", the fix is `binx self-update`, not a code change.
+- To start a project from nothing, `binx new web|cli|lib|none <name>` (always give the kind: without one it asks, and you have no terminal to answer) (files, passing tests, a README); in an existing folder, `binx init` creates `binx.json`; `binx add github.com/owner/pkg` adds a package. `"binx": ">= 0.2"` in it is the oldest binx the project builds with: when a project starts using something new in binx, raise it, and if a build says "this needs binx X or newer", the fix is `binx self-update`, not a code change.
 - When the compiler itself seems wrong (a crash, a wrong result from a correct program), suggest `binx report`: it opens a GitHub issue with the binx version, system and project filled in. `binx report --info ./app` says how a built program was built (compiler commit, flags, profile), from a note every build carries.
 - `binx.json` holds project settings too, for example `"processes": {"memory": {"each": "256 MB", "together": "2 GB"}}`. Every build lists the settings it applied under `settings:`.
 - Every setting BinX has (binx.json keys, flags, `@` settings, run-time limits, environment variables) is listed in `references/settings.md`. Never invent one: an unknown key stops the build.

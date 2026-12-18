@@ -99,6 +99,19 @@ One limit shows up here: a string inside `{...}` isn't allowed (`{u.email ?? "no
     print("{u.name} ({u.age}): {email}")
 ```
 
+## Starting a real project
+
+`binx new` makes a project with its files, tests and a README, ready to run:
+
+```sh
+binx new web shop        # a web server; also `cli` (a command-line tool) and `lib` (a package)
+cd shop
+binx run --watch main.bx # open http://localhost:8080; every save restarts it
+binx test
+```
+
+See [`binx new`](cli.md#binx-new) for what each template contains.
+
 ## Coming from PHP
 
 For the full side-by-side guide, see [BinX for PHP developers](from-php.md). The short version:

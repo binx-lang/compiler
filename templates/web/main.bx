@@ -1,0 +1,11 @@
+# Starts the server. Run it with `binx run --watch main.bx` while you work:
+# every save rebuilds and restarts it.
+import env
+import http
+import routes
+
+fn main() {
+  let port = (env.get("PORT") ?? "8080").to_int() ?? 8080
+  print("{{name}}: listening on http://localhost:{port}")
+  http.serve(port, routes.handle)
+}

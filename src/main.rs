@@ -25,6 +25,7 @@ mod lexer;
 mod llvm;
 mod lsp;
 mod mcp;
+mod new;
 mod outline;
 mod parser;
 mod peephole;
@@ -98,6 +99,7 @@ fn usage() -> ! {
 usage:
   binx build <file.bx> [-o <output>] [--emit-asm] [options]   compile to a native executable
   binx run   [options] <file.bx> [args...]                    compile and run
+  binx new [none|web|cli|lib] <name>                          a new project (asks which kind if left out)
   binx run --watch [options] <file.bx> [args...]             rebuild and restart on every change
   binx check <file.bx>                                        type-check only
   binx check --fix [--yes] <file.bx>                          show how to remove unused
@@ -1798,6 +1800,11 @@ fn main() {
         "vendor" => {
             if let Err(e) = pkg::vendor(&args[1..]) {
                 fail(e);
+            }
+        }
+        "new" => {
+            if let Err(e) = new::run(&args[1..]) {
+                fail(e)
             }
         }
         "init" | "add" | "remove" | "update" => {

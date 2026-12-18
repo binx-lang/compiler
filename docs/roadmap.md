@@ -63,7 +63,7 @@ In order:
 90. ✅ **`binx explain <error>`** (done, see [the command line](cli.md#binx-explain)) (Rust's `rustc --explain`): the long explanation of an error, with examples, from [the errors page](errors.md); each error says how to see it.
 91. ✅ **`binx repl`** (done, see [the command line](cli.md#binx-repl); files, time zones and HTTPS in it are next) (Python, `php artisan tinker`, Node): type BinX lines and see the results at once, on the interpreter the playground uses.
 92. ✅ **`binx run --watch`** (done, see [the command line](cli.md#binx-run---watch)) (`cargo watch`, Go's `air`, `deno run --watch`): rebuilds and restarts the program when a file changes.
-93. **`binx new <template>`** (`laravel new`, `npm create`): a ready project, such as `binx new web-api`, `binx new cli` or `binx new worker`, with tests and a README.
+93. ✅ **`binx new <template>`** (done, see [the command line](cli.md#binx-new)): `none`, `web`, `cli` and `lib`, each with passing tests; without a kind, it asks which. More templates (a worker with a queue, a database app) come with the database pool.
 94. **`binx bench`** (`go test -bench`, `cargo bench`): `fn bench_...()` next to the tests, run with statistics and compared with the last run.
 95. **`binx profile`** (Go's `pprof`, `cargo flamegraph`): where a program spends its time and memory, as a flame graph in the browser.
 96. **Building for another system** (`GOOS=linux go build`, Zig): `binx build --target linux-x86_64` on a Mac gives the server's program directly.

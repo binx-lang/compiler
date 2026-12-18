@@ -261,7 +261,7 @@ fn relative(p: &Path, base: &Path) -> String {
     p.display().to_string()
 }
 
-fn is_ident(s: &str) -> bool {
+pub fn is_ident(s: &str) -> bool {
     let mut b = s.bytes();
     matches!(b.next(), Some(b'a'..=b'z'))
         && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
@@ -1080,8 +1080,18 @@ pub fn init(args: &[String]) -> Result<(), String> {
             "`{name}` can't be a package name: use lowercase letters, digits and _"
         ));
     }
+    fs::write(cwd.join(MANIFEST), new_manifest(&name)).map_err(|e| e.to_string())?;
+    println!("created {MANIFEST} for `{name}`");
+    println!(
+        "  \"profile\": \"safe\" keeps every check on; \"go\", \"rust\" and \"c\" turn off the checks those languages skip (see the settings page of the docs)"
+    );
+    Ok(())
+}
+
+/// The binx.json of a new project (`binx init`, `binx new`).
+pub fn new_manifest(name: &str) -> String {
     let json = J::Obj(vec![
-        ("name".into(), J::Str(name.clone())),
+        ("name".into(), J::Str(name.to_string())),
         ("edition".into(), J::Str(edition::LATEST.into())),
         (
             "binx".into(),
@@ -1099,12 +1109,7 @@ pub fn init(args: &[String]) -> Result<(), String> {
             J::Obj(vec![("profile".into(), J::Str("safe".into()))]),
         ),
     ]);
-    fs::write(cwd.join(MANIFEST), json.pretty()).map_err(|e| e.to_string())?;
-    println!("created {MANIFEST} for `{name}`");
-    println!(
-        "  \"profile\": \"safe\" keeps every check on; \"go\", \"rust\" and \"c\" turn off the checks those languages skip (see the settings page of the docs)"
-    );
-    Ok(())
+    json.pretty()
 }
 
 /// `binx add <source>[@version] [--as name]`.
