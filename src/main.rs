@@ -30,6 +30,7 @@ mod peephole;
 mod pkg;
 mod records;
 mod regprio;
+mod report;
 mod sha256;
 mod skills;
 mod stdlib;
@@ -104,6 +105,10 @@ usage:
   binx upgrade --fix [--yes] [file.bx]                        make those changes (shown first)
   binx self-update [--check]                                  install the newest binx (--check:
                                                               only say whether there's one)
+  binx report [--info] [program]                              open a bug report on GitHub with your
+                                                              binx, system and project filled in
+                                                              (--info: print it instead; a program:
+                                                              also how that program was built)
   binx lsp                                                    the language server, for editors
                                                               (errors as you type, hover, go to
                                                               definition, completion, formatting)
@@ -304,6 +309,9 @@ struct Compiled {
     has_unchecked: bool,
     /// The profile that turned checks off (not `safe`, not under `--strict`).
     profile: Option<&'static str>,
+    /// The settings it was built with, for the note every program carries
+    /// (`binx report ./app` reads it): empty for the defaults.
+    flags: String,
 }
 
 impl Compiled {
@@ -486,6 +494,13 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         print_settings(&l, opts.strict, profile);
     }
     let profile = profile.filter(|p| *p != "safe" && !opts.strict);
+    // Your own `@unchecked` settings, before the profile adds its own (for
+    // the note the program carries).
+    let own_unchecked = !opts.strict
+        && l.prog
+            .funcs
+            .iter()
+            .any(|f| f.attr("unchecked").is_some() && !STD.iter().any(|(n, _)| *n == f.module));
     apply_profile(&mut l, profile, &mut opts);
     let has_unchecked = l
         .prog
@@ -570,6 +585,25 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         };
         llvm::generate(&prog, &checked, &sm, &compute, &outlined, &o)
     });
+    let mut flags: Vec<String> = Vec::new();
+    for (on, name) in [
+        (opts.bare_metal, "--bare-metal"),
+        (opts.unchecked && !opts.bare_metal, "--unchecked"),
+        (opts.no_preempt && !opts.bare_metal, "--no-preempt"),
+        (opts.system_libc, "--system-libc"),
+        (opts.strict, "--strict"),
+        (opts.coverage, "--coverage"),
+    ] {
+        if on {
+            flags.push(name.to_string());
+        }
+    }
+    if let Some(p) = profile {
+        flags.push(format!("profile {p}"));
+    }
+    if own_unchecked {
+        flags.push("@unchecked in the code".to_string());
+    }
     Compiled {
         asm,
         ir,
@@ -577,6 +611,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         static_link: target::LINUX && !opts.system_libc,
         has_unchecked,
         profile,
+        flags: flags.join(", "),
     }
 }
 
@@ -1567,6 +1602,7 @@ fn link(prog: &Compiled, out: &Path) {
     } else {
         prog.asm.clone()
     };
+    let asm = asm + &report::note_asm(&report::build_note(&prog.flags));
     fs::write(&asm_path, asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
     let mut cmd = Command::new("cc");
     cmd.arg("-O2");
@@ -1673,6 +1709,7 @@ fn main() {
     }
     match cmd.as_str() {
         "self-update" => update::self_update(&args[1..]),
+        "report" => report::run(&args[1..]),
         "__update-check" => update::background_check(),
         "--version" | "-V" => {
             println!(

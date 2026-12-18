@@ -38,5 +38,34 @@ fn main() {
     code.push_str("]\n");
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("mbedtls_files.rs");
     fs::write(out, code).unwrap();
+
+    // The commit this compiler is built from, and its date, for `binx
+    // report` and the note in every program it builds. "+changes" when the
+    // files differ from that commit. Empty outside a git checkout.
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    };
+    let mut commit = git(&["rev-parse", "--short=9", "HEAD"]);
+    if !commit.is_empty() && !git(&["status", "--porcelain", "--untracked-files=no"]).is_empty() {
+        commit.push_str("+changes");
+    }
+    println!("cargo:rustc-env=BINX_COMMIT={commit}");
+    println!(
+        "cargo:rustc-env=BINX_COMMIT_DATE={}",
+        git(&["log", "-1", "--format=%cs"])
+    );
+    // Also on edits, for "+changes" (git status is quick).
+    for f in [".git/HEAD", ".git/index", "src", "runtime", "std"] {
+        if Path::new(env!("CARGO_MANIFEST_DIR")).join(f).exists() {
+            println!("cargo:rerun-if-changed={f}");
+        }
+    }
     println!("cargo:rerun-if-changed=runtime/mbedtls");
 }

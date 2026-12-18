@@ -1068,3 +1068,84 @@ fn check_a_module_or_a_test_file_without_main() {
     fails_with(&o, 1, "math");
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `binx report`: the setup for a bug report, and the note every built
+/// program carries about how it was built.
+#[test]
+fn report_info_and_build_notes() {
+    let dir = temp("report");
+    fs::write(
+        dir.join("binx.json"),
+        "{\n  \"name\": \"shop\",\n  \"edition\": \"2027\",\n  \"build\": {\"profile\": \"rust\"}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.bx"),
+        "fn main() {\n  print(\"Bonjour Montreal\")\n}\n",
+    )
+    .unwrap();
+
+    let o = binx(&dir, &["report", "--info"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    for want in [
+        "- binx: binx ",
+        "edition 2027",
+        "- system: ",
+        "- C compiler (cc): ",
+        "- project: shop, edition 2027, build {\"profile\":\"rust\"}",
+    ] {
+        assert!(text.contains(want), "expected {want:?} in:\n{text}");
+    }
+    // The home folder is written as `~`.
+    if let Ok(home) = std::env::var("HOME") {
+        assert!(!text.contains(&format!("{home}/")), "{text}");
+    }
+
+    // A program built with the defaults, and one with other settings.
+    assert!(binx(
+        &dir,
+        &["build", "--profile", "safe", "main.bx", "-o", "plain"]
+    )
+    .status
+    .success());
+    assert!(
+        binx(&dir, &["build", "--unchecked", "main.bx", "-o", "fast"])
+            .status
+            .success()
+    );
+    let note = |p: &str| {
+        let o = binx(&dir, &["report", "--info", p]);
+        assert!(o.status.success(), "{}", err(&o));
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .last()
+            .unwrap_or("")
+            .to_string()
+    };
+    let plain = note("plain");
+    assert!(
+        plain.starts_with("- program plain: built by binx "),
+        "{plain}"
+    );
+    assert!(!plain.contains("--unchecked"), "{plain}");
+    let fast = note("fast");
+    assert!(
+        fast.contains("--unchecked") && fast.contains("profile rust"),
+        "{fast}"
+    );
+    // The note doesn't change what the program does.
+    let run = Command::new(dir.join("plain")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "Bonjour Montreal\n");
+
+    // A file binx didn't build, and wrong arguments.
+    fs::write(dir.join("other"), "not a program").unwrap();
+    assert!(note("other").contains("no binx note"));
+    fails_with(&binx(&dir, &["report", "--nope"]), 1, "takes `--info`");
+    fails_with(
+        &binx(&dir, &["report", "--info", "missing"]),
+        1,
+        "cannot read missing",
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

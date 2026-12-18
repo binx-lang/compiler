@@ -102,6 +102,7 @@ Other commands:
 | `binx fmt --check` | Show what formatting would change, and exit 1 if anything would |
 | `binx upgrade [--fix] [--yes]` | What moving to the newest edition changes (today: names that use a reserved word), and make the changes |
 | `binx self-update [--check]` | Install the newest binx (`--check`: only say whether there is one) |
+| `binx report [--info] [program]` | Open a bug report with your setup filled in (`--info`: print it; a program: how it was built) |
 | `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |
 | `binx add <repo>[@version] [--as <name>]` | Add a package, under another name with `--as` |
@@ -169,6 +170,7 @@ For the compiler:
 | `BINX_RELEASES_URL=url` | Where `self-update` looks for releases (a company mirror) |
 | `BINX_IR_FILE=path` | For compiler work: link this LLVM file instead of the generated one |
 | `ZONEINFO=path` | Where editors (`binx lsp`) find the time zone names they complete and check, as programs do |
+| `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY`, `WAYLAND_DISPLAY` | Read by `binx report` to tell whether a browser can open here: over SSH, or on Linux with no screen, it prints the issue's link instead ([`binx report`](cli.md#binx-report)) |
 
 Details: [Environment variables](cli.md#environment-variables-for-the-compiler).
 

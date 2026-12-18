@@ -386,6 +386,48 @@ note: binx 0.2.0 is out (you have 0.1.0): run `binx self-update`
 
 It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`.
 
+## `binx report`
+
+Found a bug? Run `binx report` in your project's folder. It opens a new issue on GitHub, in your browser, with everything a bug report needs already filled in:
+
+```
+$ binx report
+ok: opened a new issue in your browser, with this filled in:
+
+- binx: binx 0.1.0 (commit 3f2a1c9e0, 2026-12-18) for macos-arm64, edition 2027
+- system: macOS 15.2 (arm64)
+- C compiler (cc): Apple clang version 17.0.0 (clang-1700.3.19.1)
+- LLVM (compute functions): the same clang as cc
+- project: shop, edition 2027, build {"profile":"rust"}
+- packages: github.com/binx-lang/postgres@main (f7864d1cf)
+
+Add what happened and the smallest program that shows it, then submit it.
+```
+
+You add what happened and the program, and press **Submit**. Nothing is sent until you do: binx only opens the page. What's filled in is exactly what's printed above. It never includes your code, and your home folder is written as `~`. It also leaves out the values of environment variables (it names the `BINX_*` ones that are set, which change how binx builds).
+
+| Command | What it does |
+|---|---|
+| `binx report` | opens the issue in your browser (the quickest way, and the one to use) |
+| `binx report --info` | prints the same lines, to paste into a chat, an email or an existing issue |
+| `binx report ./app` | also says how a built program was built (see below) |
+
+On a server over SSH, or on Linux with no screen, there's no browser to open: `binx report` prints the lines and the link to open on your own computer.
+
+### How a program was built
+
+Every program BinX builds carries a one-line note: the compiler's version and commit, the system it was built for, and the settings that weren't the defaults. It's a few dozen bytes of text that is never run, and doesn't change what the program does or how fast it runs. So when a program misbehaves on a server, you can find out exactly what built it, even if that server has no binx, or a different one:
+
+```
+$ binx report --info ./app
+...
+- program ./app: built by binx 0.1.0 (commit 3f2a1c9e0, 2026-12-18); linux-arm64; --unchecked, profile rust
+```
+
+The settings it lists are `--bare-metal`, `--unchecked`, `--no-preempt`, `--system-libc`, `--strict`, `--coverage`, the [profile](#profiles-another-languages-trade-offs), and `@unchecked in the code` when your own functions turn checks off. A program built with none of them lists none. A file binx didn't build says so: `no binx note`.
+
+The commit ends in `+changes` for a binx built from source with uncommitted changes: that build isn't exactly any published version.
+
 ## `binx mcp` and `binx skills`
 
 ```
