@@ -2,7 +2,7 @@
 //! `npm audit`, `cargo audit` and `govulncheck`.
 //!
 //! The advisories are one public file, `advisories.json` in the
-//! binx-lang/packages repository, where anyone can report a problem
+//! binx-packages/packages repository, where anyone can report a problem
 //! (packages/README.md says how). `binx audit` downloads it, keeps a copy
 //! in ~/.binx/cache for when there's no network, and checks every package
 //! in binx.lock, the ones that come through other packages too.
@@ -32,7 +32,7 @@ use std::process::exit;
 use crate::jsonv::{self, J};
 use crate::{fail, pkg, update};
 
-const LIST: &str = "https://raw.githubusercontent.com/binx-lang/packages/main/advisories.json";
+const LIST: &str = "https://raw.githubusercontent.com/binx-packages/packages/main/advisories.json";
 
 struct Advisory {
     id: String,

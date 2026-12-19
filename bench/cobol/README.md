@@ -1,6 +1,6 @@
 # COBOL vs BinX: mainframe records
 
-The job COBOL is still used for every night: read a large file of fixed-size mainframe records and total them. The same job is written in GnuCOBOL; in BinX with the [`cobol` package](https://github.com/binx-lang/cobol); in Rust and Java, today's usual replacements for COBOL; and in C as a floor. All run on the same machine and the same file.
+The job COBOL is still used for every night: read a large file of fixed-size mainframe records and total them. The same job is written in GnuCOBOL; in BinX with the [`cobol` package](https://github.com/binx-packages/cobol); in Rust and Java, today's usual replacements for COBOL; and in C as a floor. All run on the same machine and the same file.
 
 ## The data
 
@@ -28,7 +28,7 @@ Each one prints the number of records, the sum of the balances in cents, how man
 | Program | File | Build |
 |---|---|---|
 | GnuCOBOL 3.2 | `totals.cbl` | `cobc -x -O2 totals.cbl -o totals_cobol` |
-| BinX with the `cobol` package | `bench/totals.bx` in [binx-lang/cobol](https://github.com/binx-lang/cobol) | `binx build totals.bx -o totals_binx` (add `--unchecked` for that row) |
+| BinX with the `cobol` package | `bench/totals.bx` in [binx-packages/cobol](https://github.com/binx-packages/cobol) | `binx build totals.bx -o totals_binx` (add `--unchecked` for that row) |
 | BinX, tuned | `bench/totals_tuned.bx` in the `cobol` package | `binx build totals_tuned.bx -o totals_tuned` |
 | Rust 1.100 | `totals.rs`, `totals_threads.rs` | `rustc -C opt-level=3 totals.rs -o totals_rs` |
 | Java 21 (OpenJDK) | `Totals.java` | `javac Totals.java`, run with `java Totals` |
@@ -88,7 +88,7 @@ What this doesn't measure: IBM's own Enterprise COBOL on a mainframe is much fas
 python3 make_data.py --out /tmp/cobol_benchmark.dat
 cobc -x -O2 totals.cbl -o /tmp/totals_cobol
 cc -O2 totals.c -o /tmp/totals_c
-(cd path/to/binx-lang/cobol/bench && binx build totals.bx -o /tmp/totals_binx)
+(cd path/to/binx-packages/cobol/bench && binx build totals.bx -o /tmp/totals_binx)
 for p in totals_cobol totals_binx totals_c; do /usr/bin/time -l /tmp/$p /tmp/cobol_benchmark.dat; done
 cat /tmp/cobol_benchmark.dat.expected.json
 ```

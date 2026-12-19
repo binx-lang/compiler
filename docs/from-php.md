@@ -318,7 +318,7 @@ These are planned (see the [roadmap](roadmap.md)); until then, here's what to us
 | `try`/`catch` with exception types | `T!` results carry a message (`e.message`); custom error types with more fields are planned |
 | `&&`, `\|\|`, `!` | `and`, `or`, `not` |
 | `preg_match` | String methods (`contains`, `find`, `split`); regex is planned |
-| A database driver (PDO) | PostgreSQL: the [`postgres` package](https://github.com/binx-lang/postgres), with parameters; MySQL and SQLite are planned |
+| A database driver (PDO) | PostgreSQL: the [`postgres` package](https://github.com/binx-packages/postgres), with parameters; MySQL and SQLite are planned |
 | Laravel itself | A Laravel-like framework is planned |
 
 When you write something BinX doesn't have, the compiler usually recognises the PHP habit and explains the BinX way: `$x = 1;`, `null`, `&&` and `elseif` all get a message pointing to the replacement.

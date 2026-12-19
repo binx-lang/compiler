@@ -7,7 +7,7 @@
 # generated here, so the example runs anywhere; one in five ends with the
 # Illumina sequencing adapter, and the counts find it. To count the reads
 # of a real FASTQ or FASTA file, use the `bio` package
-# (github.com/binx-lang/bio): `bio.next_fastq` and `bio.kmer_codes`.
+# (github.com/binx-packages/bio): `bio.next_fastq` and `bio.kmer_codes`.
 
 fn base_code(b: String) -> Int {
   match b {

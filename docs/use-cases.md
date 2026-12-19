@@ -42,7 +42,7 @@ Much of bioinformatics is a good match for BinX's design:
 
 They generate their data so they run anywhere without downloads, but BinX reads files too, including gzip (`.fastq.gz`), with the `fs` module. `Float`, exact `Decimal` and `Map` are built in as well.
 
-**The `bio` package** ([github.com/binx-lang/bio](https://github.com/binx-lang/bio)) has the DNA-specific tools, outside the language, as a package you `import`: FASTQ and FASTA readers (plain or gzip, one read at a time so memory stays flat), reverse complement, GC content, Phred qualities and 2-bit k-mer codes. It's plain BinX, tested to 100% coverage, and only the functions you call end up in your program.
+**The `bio` package** ([github.com/binx-packages/bio](https://github.com/binx-packages/bio)) has the DNA-specific tools, outside the language, as a package you `import`: FASTQ and FASTA readers (plain or gzip, one read at a time so memory stays flat), reverse complement, GC content, Phred qualities and 2-bit k-mer codes. It's plain BinX, tested to 100% coverage, and only the functions you call end up in your program.
 
 How fast: statistics over one million FASTQ reads (318 MB: GC content, mean quality and every 11-base k-mer) take about 1.15 s in a normal, checked BinX build. Measured in CPU cycles, that's level with Rust's noodles library, 6% faster than Rust's standard library and 5% above C, all in the same 35 MB of memory, and BinX still checks overflow and bounds where they don't. With `--unchecked` BinX is 3% above C. See [bench/bio](../bench/bio/README.md).
 

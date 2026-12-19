@@ -188,7 +188,7 @@ For the compiler:
 | `BINX_KITS=yes` / `BINX_KITS=no` | `--target` downloads a missing kit without asking (CI) / never downloads |
 | `BINX_KITS_URL=url-or-folder` | Where kits are downloaded from: a mirror, or a folder of kit files (offline computers) |
 | `BINX_KITS_SUMS=path` | A `SHA256SUMS` file to check kits against instead of the checksums inside BinX, for kits you build yourself with `kits/build.sh` |
-| `BINX_ADVISORIES_URL=url-or-file` | Where `binx audit` reads the advisories list: a mirror's address, or a file. Default: `advisories.json` in binx-lang/packages |
+| `BINX_ADVISORIES_URL=url-or-file` | Where `binx audit` reads the advisories list: a mirror's address, or a file. Default: `advisories.json` in binx-packages/packages |
 | `PATH` | `binx task` runs commands with binx's own folder first on it, so `binx` in a task is the binx running it. Tasks also get `BINX_TASK`, the running task's name |
 | `BINX_LLD=path` | A linker of your own (`ld.lld`) for `--target`, instead of the kit's |
 | `BINX_LLVM=0` | Compile everything with BinX's own back end, without LLVM |

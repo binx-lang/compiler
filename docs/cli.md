@@ -214,14 +214,14 @@ money 1.1.0 (github.com/acme/money): BINX-2027-0001
   fixed in 1.2.3: run `binx update money`
   https://github.com/acme/money/security/advisories/1
 
-1 known problem in 1 of 4 packages (advisories: https://raw.githubusercontent.com/binx-lang/packages/main/advisories.json)
+1 known problem in 1 of 4 packages (advisories: https://raw.githubusercontent.com/binx-packages/packages/main/advisories.json)
 ```
 
 - **Every package in `binx.lock` is checked**, the ones that come through other packages too: those say `(via a package)`, and `binx why <package>` shows which of yours brings it in.
 - **The worst problems come first** (critical, high, medium, low), each with the fix: `binx update` when the fixed version has the same major version, `binx add ...@<version>` when it's a new one (read its changes first), or that there's no fix yet.
 - **It exits with 1 when it finds a problem**, so a CI step or a `deploy` [task](#binx-task) can stop: `"deploy": ["binx audit", "binx test", ...]`.
 - **A package used from a branch** is checked by commit when an advisory lists `commits`; otherwise it says `not checked` and suggests using a version.
-- **The advisories** are one public list, `advisories.json` in [binx-lang/packages](https://github.com/binx-lang/packages), where anyone can report a problem with a pull request (its README says how). `binx audit` keeps a copy in `~/.binx/cache`, and uses it, saying how old it is, when there's no network. `BINX_ADVISORIES_URL` reads the list from elsewhere: a company mirror, or a file.
+- **The advisories** are one public list, `advisories.json` in [binx-packages/packages](https://github.com/binx-packages/packages), where anyone can report a problem with a pull request (its README says how). `binx audit` keeps a copy in `~/.binx/cache`, and uses it, saying how old it is, when there's no network. `BINX_ADVISORIES_URL` reads the list from elsewhere: a company mirror, or a file.
 - Packages from local folders (`"../greet"`) have no versions, and aren't checked.
 
 ## `binx task`
@@ -600,7 +600,7 @@ ok: opened a new issue in your browser, with this filled in:
 - C compiler (cc): Apple clang version 17.0.0 (clang-1700.3.19.1)
 - LLVM (compute functions): the same clang as cc
 - project: shop, edition 2027, build {"profile":"rust"}
-- packages: github.com/binx-lang/postgres@main (f7864d1cf)
+- packages: github.com/binx-packages/postgres@main (f7864d1cf)
 
 Add what happened and the smallest program that shows it, then submit it.
 ```

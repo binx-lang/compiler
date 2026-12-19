@@ -65,7 +65,7 @@ copies the project's packages into a `vendor/` folder inside it. When `vendor/` 
 
 ## Security: `binx audit`
 
-`binx audit` checks every package in `binx.lock` against a public list of known security problems, and says how to fix each one; it exits with 1 when it finds one, so CI can stop. See [`binx audit`](cli.md#binx-audit). To report a problem in a package, see [binx-lang/packages](https://github.com/binx-lang/packages#reporting-a-problem).
+`binx audit` checks every package in `binx.lock` against a public list of known security problems, and says how to fix each one; it exits with 1 when it finds one, so CI can stop. See [`binx audit`](cli.md#binx-audit). To report a problem in a package, see [binx-packages/packages](https://github.com/binx-packages/packages#reporting-a-problem).
 
 ## `binx.json`
 
