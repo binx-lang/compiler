@@ -165,6 +165,67 @@ A package marked "via a package" stays at the version the package that needs it 
 - **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked.
 - **Changed files stop the build.** Before using a package, BinX checks its files against the checksum in the lock. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
 
+## Signed packages
+
+`binx.lock` proves a package's files didn't change after you locked them. A signature proves something else: that **its author** published the version, not someone who took over the repository. That's what security teams ask for before they let a package into a payments system.
+
+**For a package's author**, one command per release:
+
+```
+$ binx sign 1.2.0
+signed v1.2.0 with the key SHA256:JX8TULpFWEOVSO2U30lDEws1ij3C657BaI/Ia3kg2NI
+  publish it:   git push origin v1.2.0
+  users can require your key in their binx.json:
+    "signers": {"github.com/acme/money": ["SHA256:JX8TULpFWEOVSO2U30lDEws1ij3C657BaI/Ia3kg2NI"]}
+  (publish that fingerprint where they can trust it: your README, your website)
+```
+
+It makes the tag `v1.2.0` and signs it with your SSH key: `--key file`, else git's `user.signingkey`, else `~/.ssh/id_ed25519.pub`. These are git's own SSH signatures, the ones GitHub marks "Verified", so `git tag -s v1.2.0` (with `gpg.format=ssh`) works too. `binx sign` refuses to sign over uncommitted changes, never reuses an existing tag, and checks the signature it just made. If anything goes wrong, it deletes the tag again.
+
+**For a package's user**, nothing to do. When BinX downloads a version, it checks its tag's signature with the system's `ssh-keygen` (OpenSSH 8.1 or newer, on every Mac and Linux). The first time, it records the signer in `binx.lock` and says so, the way SSH remembers a server's key:
+
+```
+binx: github.com/acme/money v1.2.0 is signed by SHA256:JX8TULpFWEOVSO2U30lDEws1ij3C657BaI/Ia3kg2NI; binx.lock now records it, and a version signed by another key will be refused
+```
+
+From then on:
+
+| What happens | What BinX does |
+|---|---|
+| A new version, signed by the same key | Used |
+| A new version signed by **another key** | Refused: someone else may have published it. If the author really changed keys, they'll say so somewhere you trust; then you add the new key to `"signers"` |
+| A new version **not signed**, after signed ones | Refused, for the same reason |
+| A tag changed after it was signed | Refused: the signature no longer matches, so these may not be the author's files. Nothing of it stays in the download cache |
+| `binx update` meets one of these | Stops, and leaves `binx.json` and `binx.lock` as they were |
+
+**Stricter rules**, in `binx.json`:
+
+```json
+"signatures": "required",
+"signers": {
+  "github.com/binx-packages/postgres": ["SHA256:JX8TULpFWEOVSO2U30lDEws1ij3C657BaI/Ia3kg2NI"]
+}
+```
+
+- `"signatures": "checked"` is the default: unsigned packages are allowed, signed ones keep their signer.
+- `"signatures": "required"`: every downloaded package must be signed.
+- `"signatures": "pinned"`: every downloaded package must be signed by a key listed for it in `"signers"`. This is the strictest: nothing is trusted on first use.
+- `"signers"` lists, for each package, the keys allowed to sign it, by fingerprint. A listed package must be signed by one of them, whatever `"signatures"` says. Listing two keys lets an author move to a new key.
+
+**Seeing it all:** `binx verify` lists each package with its signer, and where that trust comes from:
+
+```
+$ binx verify
+signatures: checked: a signer, once seen, can't change
+  github.com/acme/money v1.2.0: signed by SHA256:JX8TULpFWEOVSO2U30lDEws1ij3C657BaI/Ia3kg2NI (recorded in binx.lock)
+  github.com/acme/dates v0.4.1: not signed
+```
+
+`binx sbom` includes each package's signer too (`binx:signer`), for supply-chain tools.
+
+- **What's checked:** the signature over the version's tag, which names its commit. The commit, in turn, names every file, and `binx.lock` checks those files too.
+- **What isn't:** branches and bare commits (`@main`, `@a1b2c3`) have no tag, so they count as not signed. GPG-signed tags count as not signed for now: BinX checks SSH signatures only.
+
 ## Safety
 
 - **Packages can't call the operating system themselves.** Only the standard library can declare `extern` functions (C functions), so a package reaches files, the network or other programs only through the standard library's checked functions. A package that tries is rejected when it's compiled.
@@ -236,7 +297,7 @@ money/
 - The entry file is named after the package.
 - Its other `.bx` files are modules only it can import.
 - Its own dependencies go in its `binx.json`, the same way as for an app.
-- Publish a version by pushing a tag: `git tag v1.0.0 && git push --tags`.
+- Publish a version by pushing a tag: `git tag v1.0.0 && git push --tags`. Better, sign it: `binx sign 1.0.0 && git push origin v1.0.0` ([Signed packages](#signed-packages)).
 
 Everything the package declares can be used by whoever imports it, and only the functions a program actually calls end up in its executable.
 

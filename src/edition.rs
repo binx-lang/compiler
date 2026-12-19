@@ -109,7 +109,8 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 }
             }
             Tok::LParen => {
-                // `fn name(` or `fn Type.name(`: a parameter list.
+                // `fn name(`: a parameter list. (`fn Type.name(` isn't BinX, and
+                // the parser says so; its names are still treated as parameters.)
                 let params = matches!(kind(i, 1), Some(Tok::Ident(_)))
                     && (matches!(kind(i, 2), Some(Tok::Fn))
                         || (matches!(kind(i, 2), Some(Tok::Dot))

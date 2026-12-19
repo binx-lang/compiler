@@ -184,14 +184,21 @@ pub fn build(root: &Path) -> Result<String, String> {
                 s("a local folder (no version: its files as they are now)"),
             )),
         }
+        let mut props = Vec::new();
         if let Some(commit) = &p.commit {
-            c.push((
-                "properties".into(),
-                J::Arr(vec![J::Obj(vec![
-                    ("name".into(), s("binx:commit")),
-                    ("value".into(), s(commit)),
-                ])]),
-            ));
+            props.push(J::Obj(vec![
+                ("name".into(), s("binx:commit")),
+                ("value".into(), s(commit)),
+            ]));
+        }
+        if let Some(fp) = &p.signer {
+            props.push(J::Obj(vec![
+                ("name".into(), s("binx:signer")),
+                ("value".into(), s(fp)),
+            ]));
+        }
+        if !props.is_empty() {
+            c.push(("properties".into(), J::Arr(props)));
         }
         components.push(J::Obj(c));
         deps.push(J::Obj(vec![

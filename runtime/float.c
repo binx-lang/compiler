@@ -74,8 +74,8 @@ static int round_away_ok(double x, const char *sci, int nd) {
 }
 
 // How a Float is written: the shortest digits that read back as the same
-// number, positional when the exponent is in [-5, 16) ("0.1", "1.0",
-// "123.456", "0.0001"), otherwise scientific ("1e16", "1.5e-7"); "NaN",
+// number, positional when 1e-4 <= |x| < 1e16 ("0.1", "1.0", "123.456",
+// "0.0001"), otherwise scientific ("1e16", "1e-5", "1.5e-7"); "NaN",
 // "inf", "-inf" for the rest. (Rust's `{:?}` rule, which the interpreter uses.)
 // `out` needs 32 bytes. Returns the length.
 int bx_fmt_float(char *out, double x) {

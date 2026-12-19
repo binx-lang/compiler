@@ -358,3 +358,27 @@ class City {
 function total(n) {
   return n
 }
+
+// case: `panic` is a built-in function and cannot be redefined
+fn panic(m: String) {
+  print(m)
+}
+
+fn main() {
+}
+
+// case: `assert_eq` is a built-in function and cannot be redefined
+fn assert_eq(a: Int, b: Int) {
+  print(a == b)
+}
+
+fn main() {
+}
+
+// case: functions with more than 8 parameters are not supported yet
+fn address(street: String, number: Int, unit: Int, city: String, province: String, postal: String, country: String, floor: Int, door: String) -> String {
+  "{number} {street}, {city}"
+}
+
+fn main() {
+}

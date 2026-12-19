@@ -106,6 +106,69 @@ fn a_seed_replays_the_same_run() {
     let _ = fs::remove_dir_all(&d);
 }
 
+const BUSY: &str = r#"// Two processes compute, with nothing sent between their prints: where
+// each is interrupted shows in how their lines interleave.
+fn work(name: String, done: Channel[Int]) {
+  var total = 0
+  for round in 0..6 {
+    for i in 0..300000 {
+      total += i % 7
+    }
+    print("{name} round {round}")
+  }
+  done.send(total)
+}
+
+fn main() {
+  let done: Channel[Int] = channel()
+  spawn work("a", done)
+  spawn work("b", done)
+  let x = done.receive() ?? 0
+  let y = done.receive() ?? 0
+  print("sum {x + y}")
+}
+"#;
+
+/// Time slices are counted in work under a seed, not timed: a process that
+/// computes is interrupted at the same place every run, however busy the
+/// machine is, in both back ends.
+#[test]
+fn a_seed_replays_where_busy_processes_are_interrupted() {
+    let d = temp("busy");
+    fs::write(d.join("busy.bx"), BUSY).unwrap();
+    for (exe, llvm) in [("llvm", "1"), ("own", "0")] {
+        let built = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["build", "busy.bx", "-o", exe])
+            .current_dir(&d)
+            .env("BINX_LLVM", llvm)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{}", text(&built));
+        let exe = d.join(exe);
+        let mut orders = std::collections::BTreeSet::new();
+        for seed in ["1", "2", "3", "4"] {
+            let first = run(&exe, seed);
+            assert!(first.ends_with("sum 10799964\n"), "{first}");
+            // Four machines' worth of load can't move the interruptions.
+            let again: Vec<std::thread::JoinHandle<String>> = (0..4)
+                .map(|_| {
+                    let exe = exe.clone();
+                    std::thread::spawn(move || run(&exe, seed))
+                })
+                .collect();
+            for h in again {
+                assert_eq!(h.join().unwrap(), first, "seed {seed}");
+            }
+            orders.insert(first);
+        }
+        // And the processes really are interrupted: the lines interleave,
+        // in more than one way across seeds.
+        assert!(orders.len() >= 2, "{orders:?}");
+        assert!(orders.iter().all(|o| !o.starts_with("a round 0\na round 1\na round 2\na round 3")), "{orders:?}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 const LOST_UPDATE: &str = r#"// A counter kept by one process. Clients read it, then write it back
 // plus one: two clients at once can both read 0 and both write 1.
 

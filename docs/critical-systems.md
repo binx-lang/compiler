@@ -14,8 +14,10 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 | Can urgent work go first? | Yes: `process.set_priority(process.High)`. [Priorities](concurrency.md#priorities-urgent-work-first) |
 | Do I know every way a function can fail? | Yes: failures are values the compiler tracks, and `binx check --failures --strict` fails CI when one can stop the program. [Failures](cli.md#--failures-where-every-failure-goes) |
 | Can I replay a race between processes? | Yes: `binx test --seeds 1000` finds one, `--seed 17` replays it exactly, on a virtual clock. [Races](#races-you-can-replay) |
+| Can I test what happens when the network fails? | Yes: `binx test --seeds 1000 --faults all` runs every test on a simulated network that delays, splits, drops and refuses, by the seed, and replays a failure exactly. [Network failures](#network-failures-you-can-replay) |
 | Do I know what each package can do? | Yes: `binx check --permissions`, and binx.json can forbid the rest. [Permissions](packages.md#permissions-what-a-package-can-reach) |
 | Can I prove which code is inside a build? | Yes: builds are reproducible byte for byte, and `binx sbom` lists every component with its checksum. [Supply chain](#supply-chain) |
+| Can I prove who published a package? | Yes: signed releases (`binx sign`), checked on every download, with the signer recorded and pinned. [Signed packages](packages.md#signed-packages) |
 | Will my code still compile in 10 years? | Yes: [the compatibility promise](#the-compatibility-promise). |
 | Is it hard real-time? | No, and it doesn't claim to be. [Real-time](#real-time) |
 
@@ -46,6 +48,7 @@ BinX code can't corrupt memory: indexes, overflow, missing values and stack dept
 - **Only the standard library can call C.** A package or your program can't declare an `extern` function, so the only C inside a BinX program is BinX's own runtime and the libraries it builds in ([Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/), for TLS). Each is listed by [`binx sbom`](cli.md#binx-sbom).
 - **What C may do is limited to what the standard library offers**, through functions that check their arguments. That's also what makes [package permissions](packages.md#permissions-what-a-package-can-reach) possible: there's no other way to reach the network or files.
 - **A crash in C says so.** If C code touches memory it doesn't own, the program stops with a message that BinX code can't cause it and how to report it, instead of a bare "segmentation fault".
+- **A sandbox the system enforces.** With `"sandbox"` in `binx.json`, the program asks Linux (Landlock and seccomp) or macOS to stop it, from its first line, from doing more than it declared: the network or not, which folders, never starting other programs. A bug in C code that's exploited (a crafted certificate, say) then can't read your SSH keys, write outside the program's folders or start a shell. `BINX_SANDBOX_CHECK=1 ./app` proves it holds. [The sandbox](sandbox.md)
 - **The limit:** processes isolate crashes in BinX code, not in C code. A memory error in C stops the whole program, as it would in Erlang or Go, because it may have damaged memory any process uses. For that case, run the service under a supervisor of the operating system (systemd, Kubernetes) that restarts it, as you would any service.
 
 When packages may include C code ([roadmap](roadmap.md#production-readiness), item 57), they'll need the `"c"` [permission](packages.md#permissions-what-a-package-can-reach), so you'll see and approve every package that brings it.
@@ -62,6 +65,7 @@ When packages may include C code ([roadmap](roadmap.md#production-readiness), it
 | Risk | What BinX does |
 |---|---|
 | A package's code changes under the same version | `binx.lock` records the SHA-256 of each package's files and the build stops if they differ. [binx.lock](packages.md#binxlock) |
+| Someone else publishing a version of a package (a hijacked repository or account) | Releases are signed with the author's SSH key (`binx sign`); BinX checks the signature on download, records the signer in `binx.lock`, and refuses a version signed by another key, or not signed after signed ones. `"signatures": "pinned"` trusts only the keys binx.json lists. [Signed packages](packages.md#signed-packages) |
 | A package with a known vulnerability | `binx audit` checks every package against the security advisories. [binx audit](cli.md#binx-audit) |
 | A package doing more than it should | `binx check --permissions` shows what each reaches; binx.json's `"permissions"` forbids the rest at build time. [Permissions](packages.md#permissions-what-a-package-can-reach) |
 | Not knowing what's inside a release | `binx sbom` writes a CycloneDX bill of materials: every package's version, commit, checksum and license, plus the runtime and Mbed TLS. [binx sbom](cli.md#binx-sbom) |
@@ -70,7 +74,11 @@ When packages may include C code ([roadmap](roadmap.md#production-readiness), it
 
 ## Races you can replay
 
-A race between processes is the bug critical systems fear most: it passes every test, then fails once a month in production. `binx test --seeds 1000` runs each test under a thousand different orders of its processes, each chosen by a seed, and names the seed of the first failure; `binx test --seed 17` then replays that exact order, every time, until it's fixed. Under a seed the clock is virtual: a 10-minute timeout is tested in a millisecond, and dates are the same in every run. The idea comes from FoundationDB and TigerBeetle, which test this way; BinX can offer it to every program because it owns its scheduler. See [Races](testing.md#races---seeds-and---seed) for what a seed controls and what stays real (the network).
+A race between processes is the bug critical systems fear most: it passes every test, then fails once a month in production. `binx test --seeds 1000` runs each test under a thousand different orders of its processes, each chosen by a seed, and names the seed of the first failure; `binx test --seed 17` then replays that exact order, every time, until it's fixed. Under a seed the clock is virtual: a 10-minute timeout is tested in a millisecond, and dates are the same in every run. The idea comes from FoundationDB and TigerBeetle, which test this way; BinX can offer it to every program because it owns its scheduler. See [Races](testing.md#races---seeds-and---seed) for what a seed controls.
+
+## Network failures you can replay
+
+Payments and telecom are distributed systems: the costly bugs happen on the network. A gateway's answer arrives five seconds late, a message comes in two pieces, a connection drops in the middle of a transaction. `binx test --seeds 1000 --faults all` runs each test a thousand times on a simulated network, in memory, which delays messages, splits reads, breaks connections, refuses them and pauses long enough for time limits to run out, every decision taken from the seed. A failure names its seed and faults, and replays exactly: `binx test --seed 212 --faults all`. Ten thousand network failures take seconds, because the waits are on the virtual clock. Your code doesn't change: `net`, `tls` and `http` use the simulated network by themselves. See [Network failures you can replay](network-faults.md).
 
 ## How BinX itself is tested
 
@@ -86,13 +94,13 @@ A race between processes is the bug critical systems fear most: it passes every 
 - **Code that compiles today keeps compiling.** A program written for edition 2027 compiles, unchanged, with every future BinX. A change that would break code goes into a new edition, which a project opts into; `binx upgrade` moves code to it and fixes what it can. [Editions](language.md#editions)
 - **Editions mix.** One program can use packages written in different editions.
 - **Behaviour doesn't change silently.** A check, a failure kind or a library function keeps its meaning within an edition.
-- **What defines the language:** the [language reference](language.md) and [standard library reference](stdlib.md), and the conformance suite that enforces them: every example program with its expected output, and every error message with the program that triggers it. Another implementation of BinX would be correct when it passes them.
+- **What defines the language:** the [specification](spec.md) (its [grammar](spec-grammar.md) and [semantics](spec-semantics.md), precise enough to write a second compiler from), the [standard library reference](stdlib.md), and the conformance suite that enforces them: every example program with its expected output, and every error message with the program that triggers it. Every example in the specification is itself a test, run by the native build and by the interpreter, so the two can't drift apart. Another implementation of BinX would be correct when it passes them.
 
 ## What BinX doesn't offer yet
 
 Being honest about the gaps is part of being trustworthy:
 
-- **A formal specification.** The reference and the conformance suite define the language today; a written specification precise enough to build a second compiler from is planned (roadmap item 103).
-- **A simulated network.** `binx test --seeds` already replays the order of processes and the clock from a seed ([Races](testing.md#races---seeds-and---seed)); the network stays real. Simulating it too, with injected delays, lost packets and crashed peers, as FoundationDB and TigerBeetle do, is planned (roadmap item 102).
+- **A machine-checked proof** of the specification (as for CompCert or seL4). The [specification](spec.md) is written in precise prose and EBNF, and every example in it is tested, but nothing proves the compiler correct for every possible program.
+- **Simulating other machines.** The simulated network covers a program's connections to itself ([Network failures](network-faults.md)); a connection to another host, such as a database, stays real. Simulating a whole cluster of BinX programs, each crashing and restarting by the seed, comes with distributed processes (roadmap item 102).
 - **Certification** for safety standards (DO-178C, IEC 62304, ISO 26262).
 - **Hard real-time** guarantees, and microcontrollers without an operating system ([planned](roadmap.md#hardware-and-iot)).

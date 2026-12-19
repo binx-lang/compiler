@@ -22,8 +22,9 @@
 use crate::edition;
 use crate::jsonv::{self, J};
 use crate::sha256::Sha256;
+use crate::signing::Signer;
 use crate::stdlib::STD;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,6 +57,9 @@ pub struct Project {
     /// use (src/permissions.rs). None: anything, as listed by `binx check
     /// --permissions`.
     pub permissions: Option<HashMap<String, Vec<String>>>,
+    /// `"sandbox"`: what the program may do, enforced by the operating
+    /// system from its first instruction (runtime/sandbox.c).
+    pub sandbox: Option<Sandbox>,
     /// `"processes": {"channels": "sized"}`: every channel needs a size.
     pub sized_channels: bool,
 }
@@ -422,6 +426,9 @@ struct Locked {
     version: String,
     commit: String,
     sha256: String,
+    /// The fingerprint of the key that signed this version's tag, if it
+    /// was signed (src/signing.rs).
+    signer: Option<String>,
 }
 
 fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
@@ -441,6 +448,7 @@ fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
                         version,
                         commit,
                         sha256,
+                        signer: field("signer"),
                     },
                 );
             }
@@ -461,11 +469,17 @@ fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String>
         .map(|(k, l)| {
             (
                 k.clone(),
-                J::Obj(vec![
-                    ("version".into(), J::Str(l.version.clone())),
-                    ("commit".into(), J::Str(l.commit.clone())),
-                    ("sha256".into(), J::Str(l.sha256.clone())),
-                ]),
+                J::Obj({
+                    let mut f = vec![
+                        ("version".into(), J::Str(l.version.clone())),
+                        ("commit".into(), J::Str(l.commit.clone())),
+                        ("sha256".into(), J::Str(l.sha256.clone())),
+                    ];
+                    if let Some(s) = &l.signer {
+                        f.push(("signer".into(), J::Str(s.clone())));
+                    }
+                    f
+                }),
             )
         })
         .collect();
@@ -615,23 +629,28 @@ fn store_path(key: &str, commit: &str) -> Result<PathBuf, String> {
 /// The package's files at `commit`: from the project's `vendor/` if
 /// `binx vendor` put them there, else from the shared store, downloading
 /// them into it if needed. `version` is recorded for `binx packages`.
+/// Also who signed that version's tag, checked when it was downloaded.
 fn fetch(
     root: Option<&Path>,
     key: &str,
     url: &str,
     version: &str,
     commit: &str,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, Signer), String> {
     let rel = store_path(key, commit)?;
     if let Some(r) = root {
         let v = r.join("vendor").join(&rel);
         if v.join(MANIFEST).is_file() {
-            return Ok(v);
+            return Ok((v, Signer::FromLock));
         }
     }
     let dir = home().join("packages").join(&rel);
     if dir.join(".binx-complete").exists() {
-        return Ok(dir);
+        if let Ok(s) = fs::read_to_string(dir.join(".binx-signer")) {
+            return Ok((dir, Signer::from_file(&s)));
+        }
+        // Downloaded by a binx that didn't check signatures: again.
+        let _ = fs::remove_dir_all(&dir);
     }
     eprintln!(
         "binx: downloading {key} ({})",
@@ -655,15 +674,20 @@ fn fetch(
             head.trim()
         ));
     }
+    let signer = crate::signing::signer(&tmp, commit, version, key);
     let _ = fs::remove_dir_all(tmp.join(".git"));
+    let signer = signer.inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp);
+    })?;
     let info = format!("{key}\n{version}\n{commit}\n");
     fs::write(tmp.join(".binx-info"), info).map_err(|e| e.to_string())?;
+    fs::write(tmp.join(".binx-signer"), signer.to_file()).map_err(|e| e.to_string())?;
     fs::write(tmp.join(".binx-complete"), commit).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir.parent().expect("has parent")).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&dir);
     fs::rename(&tmp, &dir)
         .map_err(|e| format!("cannot move the download into {}: {e}", dir.display()))?;
-    Ok(dir)
+    Ok((dir, signer))
 }
 
 // ---------------------------------------------------------------- resolving
@@ -743,11 +767,16 @@ fn choose(
 /// missing and rewrites binx.lock if the choice changed.
 fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen>), String> {
     let manifest = read_manifest(root)?;
+    let policy = crate::signing::policy(&manifest.json, &root.join(MANIFEST))?;
+    // Who signed each package before: kept even when choosing versions
+    // again (`binx update`), so a new version can't drop its signature.
+    let history = read_lock(root)?;
     let lock = if mode == Mode::Locked {
-        read_lock(root)?
+        history.clone()
     } else {
         BTreeMap::new()
     };
+    let mut first_signed: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut chosen: BTreeMap<String, Chosen> = BTreeMap::new();
     // Repeat until the choice is stable: each round collects the
     // requirements of the project and of the packages chosen so far.
@@ -796,8 +825,13 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     // What the last round chose, else binx.lock, if it still fits.
                     let old = chosen.get(key).and_then(|c| c.lock.clone());
                     let (version, commit) = choose(key, url, req, old.as_ref().or(lock.get(key)))?;
-                    let dir = fetch(Some(root), key, url, &version, &commit)?;
+                    let (dir, got) = fetch(Some(root), key, url, &version, &commit)?;
                     let sum = checksum(&dir)?;
+                    let seen = history.get(key).and_then(|l| l.signer.as_deref());
+                    let signer = crate::signing::decide(key, &version, &got, seen, &policy)?;
+                    if let (Some(fp), None) = (&signer, seen) {
+                        first_signed.insert((key.clone(), version.clone(), fp.clone()));
+                    }
                     if let Some(l) = lock.get(key) {
                         if l.commit == commit && l.sha256 != sum {
                             let fix = if dir.starts_with(root.join("vendor")) {
@@ -821,6 +855,7 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                             version,
                             commit,
                             sha256: sum,
+                            signer,
                         }),
                     }
                 }
@@ -863,6 +898,15 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                 .collect();
             if new_lock != read_lock(root).unwrap_or_default() {
                 write_lock(root, &new_lock)?;
+            }
+            // A package signed for the first time: say whose key it is now
+            // bound to, as SSH does for a new server.
+            for (key, version, fp) in &first_signed {
+                if chosen.get(key).and_then(|c| c.lock.as_ref()).and_then(|l| l.signer.as_ref()) == Some(fp) {
+                    eprintln!(
+                        "binx: {key} {version} is signed by {fp}; binx.lock now records it, and a version signed by another key will be refused"
+                    );
+                }
             }
             return Ok((manifest, chosen));
         }
@@ -1060,7 +1104,12 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
             }
         }
     }
+    let sandbox = match manifest.json.get("sandbox") {
+        None => None,
+        Some(v) => sandbox(v, &root.join(MANIFEST))?,
+    };
     Ok(Some(Project {
+        sandbox,
         edition: manifest.edition,
         deps,
         pkgs,
@@ -1205,7 +1254,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
         Source::Path(p) => read_manifest(p)?.name,
         Source::Git { key, url } => {
             let (version, commit) = choose(key, url, req.as_ref().expect("set above"), None)?;
-            read_manifest(&fetch(None, key, url, &version, &commit)?)
+            read_manifest(&fetch(None, key, url, &version, &commit)?.0)
                 .map_err(|e| format!("package {key}: {e}"))?
                 .name
         }
@@ -1294,13 +1343,21 @@ pub fn update(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    // If the new versions can't be used (a signer changed, a package
+    // can't be downloaded), binx.json goes back as it was.
+    let before = fs::read(root.join(MANIFEST)).ok();
     write_manifest(&root, &m)?;
     let mode = if only.is_some() {
         Mode::Locked
     } else {
         Mode::Fresh
     };
-    resolve(&root, mode)?;
+    if let Err(e) = resolve(&root, mode) {
+        if let Some(b) = before {
+            let _ = fs::write(root.join(MANIFEST), b);
+        }
+        return Err(e);
+    }
     let new_lock = read_lock(&root)?;
     let mut changed = 0;
     for (k, l) in &new_lock {
@@ -1718,6 +1775,40 @@ impl Graph {
 }
 
 /// `binx deps`: the project's packages as a tree.
+/// `binx verify`: who signed each package's version, checked again
+/// against the project's rules.
+pub fn verify(args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.first() {
+        return Err(format!("binx verify: unknown option `{a}` (it takes none)"));
+    }
+    let root = project_root()?;
+    let (manifest, chosen) = resolve(&root, Mode::Locked)?;
+    let policy = crate::signing::policy(&manifest.json, &root.join(MANIFEST))?;
+    let rule = match policy.rule {
+        crate::signing::Rule::Checked => "checked: a signer, once seen, can't change",
+        crate::signing::Rule::Required => "required: every package must be signed",
+        crate::signing::Rule::Pinned => "pinned: every package must be signed by a key listed in binx.json",
+    };
+    println!("signatures: {rule}");
+    let mut any = false;
+    for (key, c) in &chosen {
+        let Some(l) = &c.lock else { continue };
+        any = true;
+        let how = match &l.signer {
+            Some(fp) if policy.signers.get(key).is_some_and(|s| s.contains(fp)) => {
+                format!("signed by {fp} (a signer binx.json lists)")
+            }
+            Some(fp) => format!("signed by {fp} (recorded in binx.lock)"),
+            None => "not signed".to_string(),
+        };
+        println!("  {key} {}: {how}", l.version);
+    }
+    if !any {
+        println!("  (no downloaded packages)");
+    }
+    Ok(())
+}
+
 pub fn deps(args: &[String]) -> Result<(), String> {
     if let Some(a) = args.iter().find(|a| *a != "--tree") {
         return Err(format!(
@@ -1866,6 +1957,8 @@ pub struct SbomPkg {
     pub commit: Option<String>,
     /// SHA-256 of its files, as binx.lock records it.
     pub sha256: Option<String>,
+    /// The fingerprint of the key that signed its version, if signed.
+    pub signer: Option<String>,
     pub dir: PathBuf,
     /// Its binx.json's "license", if it says.
     pub license: Option<String>,
@@ -1901,6 +1994,7 @@ pub fn sbom_pkgs(root: &Path) -> Result<(String, Vec<SbomPkg>, Vec<String>), Str
             version: c.lock.as_ref().map(|l| l.version.clone()),
             commit: c.lock.as_ref().map(|l| l.commit.clone()),
             sha256: c.lock.as_ref().map(|l| l.sha256.clone()),
+            signer: c.lock.as_ref().and_then(|l| l.signer.clone()),
             dir: c.dir.clone(),
             license: c
                 .manifest
@@ -2032,4 +2126,93 @@ pub fn outdated(args: &[String]) -> Result<(), String> {
         println!("{n}");
     }
     Ok(())
+}
+
+/// binx.json's `"sandbox"`: what the operating system lets the program do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sandbox {
+    /// May it use the network?
+    pub network: bool,
+    /// Folders (or files) it may read, relative to where it runs.
+    pub read: Vec<String>,
+    /// Folders (or files) it may read and write.
+    pub write: Vec<String>,
+    /// Where the system can't enforce it: start anyway, with a warning
+    /// (`"unsupported": "warn"`), instead of refusing (the default).
+    pub warn: bool,
+}
+
+impl Sandbox {
+    /// What the runtime reads (runtime/sandbox.c, bx_opt_sandbox).
+    pub fn encode(&self) -> String {
+        let mut s = format!("net {}\nmiss {}\n", self.network as u8, if self.warn { "warn" } else { "refuse" });
+        for p in &self.read {
+            s += &format!("r {p}\n");
+        }
+        for p in &self.write {
+            s += &format!("w {p}\n");
+        }
+        s
+    }
+}
+
+/// `"sandbox": true` (nothing: no network, no files), `false` (none), or
+/// `{"network": true, "read": ["config"], "write": ["data"], "unsupported": "warn"}`.
+pub fn sandbox(v: &J, file: &Path) -> Result<Option<Sandbox>, String> {
+    let shape = format!(
+        "{}: \"sandbox\" is true, false, or like {{\"network\": true, \"read\": [\"config\"], \"write\": [\"data\"]}}",
+        file.display()
+    );
+    let mut sb = Sandbox { network: false, read: Vec::new(), write: Vec::new(), warn: false };
+    let kv = match v {
+        J::Bool(false) => return Ok(None),
+        J::Bool(true) => return Ok(Some(sb)),
+        J::Obj(kv) => kv,
+        _ => return Err(shape),
+    };
+    for (k, v) in kv {
+        match (k.as_str(), v) {
+            ("network", J::Bool(b)) => sb.network = *b,
+            ("network", _) => {
+                return Err(format!("{}: \"sandbox\": \"network\" is true or false", file.display()))
+            }
+            ("read" | "write", J::Arr(items)) => {
+                for item in items {
+                    let p = match item.str() {
+                        Some(p) if !p.trim().is_empty() && !p.contains('\n') && !p.contains('\0') => p.trim().to_string(),
+                        _ => {
+                            return Err(format!(
+                                "{}: \"sandbox\": \"{k}\" lists folders, like [\"data\", \"/var/log/app\"]",
+                                file.display()
+                            ))
+                        }
+                    };
+                    if k == "read" { sb.read.push(p) } else { sb.write.push(p) }
+                }
+            }
+            ("read" | "write", _) => {
+                return Err(format!(
+                    "{}: \"sandbox\": \"{k}\" lists folders, like [\"data\", \"/var/log/app\"]",
+                    file.display()
+                ))
+            }
+            ("unsupported", J::Str(s)) if s == "refuse" || s == "warn" => sb.warn = s == "warn",
+            ("unsupported", _) => {
+                return Err(format!(
+                    "{}: \"sandbox\": \"unsupported\" is \"refuse\" (the default: a system that can't enforce the sandbox doesn't run the program) or \"warn\"",
+                    file.display()
+                ))
+            }
+            _ => {
+                return Err(format!(
+                    "{}: \"sandbox\" doesn't know \"{k}\" (it has \"network\", \"read\", \"write\" and \"unsupported\")",
+                    file.display()
+                ))
+            }
+        }
+    }
+    if sb.read.len() + sb.write.len() > 48 {
+        return Err(format!("{}: \"sandbox\" lists more than 48 folders: list their parent instead", file.display()));
+    }
+    Ok(Some(sb))
 }

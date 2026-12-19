@@ -1,0 +1,1538 @@
+# Specification: semantics
+
+Edition 2027. Compiler version 0.1.0.
+
+This part of the specification defines what a BinX program means: which programs are accepted (static semantics) and what an accepted program does when it runs (dynamic semantics). The lexical and syntactic grammar is defined in [the grammar part](spec-grammar.md); how the parts fit together is in [the specification's overview](spec.md). This part refers to syntactic forms by their usual written shape (`let x = e`, `a + b`, `match e { ... }`).
+
+## 0. Conventions
+
+- **Must** states a requirement on programs: a program that breaks it is rejected by the compiler with an error.
+- **Is**, **does** and **never** state a guarantee that every conforming implementation gives.
+- **Unspecified** means the implementation may choose, and need not document or keep its choice. Programs must not depend on it.
+- **Implementation-defined** means the implementation chooses and documents its choice.
+- A **panic** is a run-time stop of the current process (section 4.12).
+- A **compile error** is a diagnostic that stops the build. Every compile error has a message and a `help:` line. The messages quoted in this part are those of the reference compiler; a second compiler need not use the same wording.
+- The reference implementation is the compiler in `src/` (type checker `src/check.rs`), the native runtime in `runtime/*.c`, and the interpreter `src/interp.rs` (used by the playground and `binx interp`). The native build and the interpreter give the same results for everything this part defines; `tests/spec.rs` and `tests/evaluation.rs` check it.
+
+Every example in a ```binx block is a complete file accepted by `binx check`. An example ending in `// prints:` prints exactly the lines that follow. An example ending in `// panics:` stops with a failure exit status and that text on standard error. A ```binx-error block is rejected, with the quoted text in the error.
+
+---
+
+## 1. Programs and modules
+
+### 1.1 Programs
+
+A **program** is a set of modules. One of them is the **root module**: the file given to the compiler (`binx run app.bx`, `binx build app.bx`). The other modules are those the root module imports, directly or through other modules.
+
+A module is one `.bx` file. At its top level it holds only `import` declarations, `type` declarations (records), `enum` declarations and `fn` declarations. Order does not matter: a function or type can be used before the line that declares it, in the same module or in another one.
+
+The root module must declare a function named `main`. It must take no parameters. Its result must be either nothing (`fn main()`) or a unit result (`fn main() -> !`, see 2.11). Any other form is an error:
+
+```binx-error
+// error: `main` takes no parameters and returns no value
+fn main() -> Int {
+  0
+}
+```
+
+A program without `main` in its root module is rejected with `this program has no `main` function`. A function named `main` in an imported module is an ordinary function.
+
+Running a program runs `main` in a new process (section 5). The program ends when `main` ends. Processes still running at that moment are stopped. The exit status is:
+
+| How `main` ends | Exit status |
+|---|---|
+| It returns normally (or `-> !` and succeeds) | 0 |
+| `-> !` and a failure reaches its end | depends on the failure kind (table in 2.11) |
+| It panics, or is stopped through a link, or goes over its memory limit | 101 |
+| `dd(...)` is called anywhere | 1 |
+| A deadlock is detected (5.9) | 101 |
+
+### 1.2 Modules and `import`
+
+`import name` makes module `name` available in the importing module. The name is looked up in this order:
+
+1. A standard module (1.5).
+2. A package named `name` in the dependencies of the project or package that contains the importing file (`binx.json`, 1.6).
+3. The file `name.bx` in the same folder as the importing file.
+
+If none exists, the import is an error: `module `name` not found`. It is also an error when a dependency and a file `name.bx` beside the importing file both exist.
+
+Rules:
+
+- Each module is loaded once per program, however many modules import it.
+- Imports may form cycles (`a` imports `b` and `b` imports `a`). Every declaration of every module is known before any body is checked, so cycles need no special treatment.
+- Imports are per module. A module sees another module's declarations only if it imports that module itself. Importing a module does not make that module's own imports visible.
+- An import that the module never uses is an error in your own files: `module `json` is imported but never used`. It is not reported for the standard library or for packages.
+- There is no import of single names and no wildcard import. Every use of another module's declaration is qualified by the module's name.
+
+### 1.3 Name resolution
+
+Each module has one namespace for its top-level declarations: functions, record types, enum types and enum cases share it. Declaring the same name twice in a module is an error (`function `f` is defined twice`, `type `T` is defined twice`, `` `Circle` is already the name of a type or a case``). There is no overloading.
+
+Inside a function body, a plain name is resolved as follows:
+
+1. A local variable or parameter of an enclosing block, innermost first.
+2. A function of the current module (used as a value, 2.12).
+3. An enum case of the current module with no fields (`Cash`).
+4. Otherwise, the name is an error. If it is the name of a standard module that is not imported, the message is `module `json` is not imported`.
+
+A call `f(args)` is resolved as follows:
+
+1. If `f` is one of the built-in names `error`, `panic`, `print`, `dump`, `dd`, `channel`, `channel_named`, it is that built-in (but see the failure kinds below). `assert` and `assert_eq` are always the built-ins.
+2. If a local variable `f` of a function type is in scope, the call goes through that value. A local variable of another type makes the call an error: `` `f` is a value, not a function``.
+3. Otherwise a record type, an enum case or a function `f` of the current module.
+
+The failure kinds (`NotFound`, `Invalid`, `Unauthorized`, `Forbidden`, `Conflict`, `Unavailable`, `Failed`, see 2.11) are used as built-ins only when the current module has no local variable, function, type or enum case with that name. A program's own declaration always wins.
+
+Qualified names `m.x` refer to declaration `x` of an imported module `m`: `m.f(args)` calls a function, `m.T(args)` creates a record or an enum case, `m.f` (without a call) is a function value or a field-less enum case, and `m.T` in a type position names a type. A local variable named `m` hides the module: `m.x` then reads a field or calls a method of the variable.
+
+Built-in type names (`Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Error`) cannot be declared again: `` `String` is a built-in type``. The names `print`, `channel`, `channel_named`, `dump`, `dd`, `error`, `panic`, `assert` and `assert_eq` cannot name a function: `` `print` is a built-in function and cannot be redefined``.
+
+```binx-error
+// error: `panic` is a built-in function and cannot be redefined
+fn panic(m: String) {
+  print(m)
+}
+
+fn main() {
+}
+```
+
+**Method-call syntax.** `x.f(a, b)` means `f(x, a, b)` when `f` is not a built-in method of `x`'s type (sections 2.3 to 2.9). The function is searched:
+
+1. in the module that declares the type of `x` (for a record or enum value), then
+2. in the current module.
+
+It is found only if its first parameter accepts the type of `x`. For a `Process` value, the `process` module is searched first when the current module imports it (`p.wait()`).
+
+```binx
+type City {
+  name: String
+  people: Int
+}
+
+fn describe(c: City, unit: String) -> String {
+  "{c.name}: {c.people} {unit}"
+}
+
+fn main() {
+  let c = City("Laval", 438366)
+  print(c.describe("people"))
+  print(describe(c, "people"))
+}
+
+// prints:
+// Laval: 438366 people
+// Laval: 438366 people
+```
+
+### 1.4 Visibility
+
+Every top-level declaration of a module is visible to every module that imports it. There is no `pub` and no private declaration. (The word `pub` is reserved, 1.7.)
+
+The one exception: an `extern fn` (a function implemented in C) may be declared only in the standard library, and it may be called only from its own module: `` `bx_x` is internal to the `json` module``. Code outside the standard library reaches the operating system only through the standard modules' BinX functions.
+
+### 1.5 Standard modules
+
+The standard modules are `base64`, `crypto`, `env`, `fs`, `http`, `json`, `math`, `net`, `os`, `process`, `testing`, `time` and `tls`. They are written in BinX (`std/*.bx`), built into the compiler, and always read in the newest edition. Their contents are specified in the standard-library part. Some functions there are used by the language itself:
+
+- `json.decode(text)` takes the type it reads from the place its value goes (2.13).
+- The `process` module supplies the methods of `Process` values (`wait`, `stop`, ...) and the `Exit` enum (`Finished`, `Crashed(message)`, `Stopped(reason)`).
+
+### 1.6 Packages
+
+A **project** is a folder with a `binx.json` file. A source file belongs to the project of the nearest folder above it that has one. `binx.json` lists dependencies (packages), each with its own `binx.json`, resolved and pinned in `binx.lock`. A package's main file is `<name>.bx` in its folder, and it is imported as `import <name>` (or under the alias the dependency list gives it). Inside a package, `import x` looks first at that package's own dependencies, then at `x.bx` in the package's folder; such modules belong to the package.
+
+Differences between your own modules and package modules:
+
+- Unused variables, unused imports and unreachable code are errors only in your own modules.
+- An `@unchecked` setting in a package is ignored (and the build says so) unless the project's `binx.json` lists that package in `"build": {"allow_unchecked": [...]}`.
+- A project may restrict which standard modules each package may import (`"permissions"`); a forbidden import is a build error.
+
+The package format, resolution and signing are specified in the packages part.
+
+### 1.7 Editions
+
+An **edition** is a named set of language rules. The compiler knows a list of editions (today only `2027`) and reads each module in the rules of its own edition. Modules of different editions can be part of one program.
+
+A module's edition is decided as follows:
+
+| Module | Edition |
+|---|---|
+| A standard module | the newest the compiler knows |
+| A file of a project | the `"edition"` of the project's `binx.json`; `2027` (the first) when the key is absent |
+| A file of a package | the `"edition"` of the package's own `binx.json` |
+| A file outside any project | the newest |
+| A playground program | the newest |
+
+An `"edition"` the compiler does not know is an error.
+
+What an edition may change: only rules that would break existing code (a word becoming a keyword, an operator changing meaning). Everything else (new functions, new syntax that was an error before) is added to every edition. A module in an older edition is translated to the newest form as it is read, so the rest of the compiler sees one language.
+
+Edition 2027 reserves these words: `as`, `const`, `defer`, `impl`, `interface`, `is`, `macro`, `pub`, `select`, `trait`, `unsafe`, `where`, `yield`. A reserved word cannot name a variable, parameter, function, type, enum case or module. It may still be a field name (in a type declaration and in a named argument) and may follow a dot.
+
+```binx-error
+// error: `select` is a reserved word in edition 2027
+fn main() {
+  let select = 3
+  print(select)
+}
+```
+
+```binx
+type Job {
+  select: Int
+}
+
+fn main() {
+  let j = Job(select: 2)
+  print(j.select)
+}
+
+// prints:
+// 2
+```
+
+---
+
+## 2. Types and values
+
+### 2.1 Overview
+
+| Type | Values | `==` | Ordering `<` | In `"{...}"` and `print` | Map key | JSON |
+|---|---|---|---|---|---|---|
+| `Int` | 64-bit two's complement integers | yes | yes | yes | yes | yes |
+| `Float` | IEEE 754 binary64 | yes | yes | yes | no | yes |
+| `Decimal` | exact decimals, at most 38 digits | yes | yes | yes | no | yes |
+| `Bool` | `true`, `false` | yes | no | yes | no | yes |
+| `String` | immutable valid UTF-8 text | yes | no | yes | yes | yes |
+| `Bytes` | immutable byte sequences | yes | no | no | no | no |
+| `List[T]` | ordered sequences | no | no | no | no | if `T` is |
+| `Map[K, V]` | insertion-ordered maps | no | no | no | no | if `V` is |
+| `T?` | a `T`, or `none` | no | no | no | no | if `T` is |
+| `T!`, `!` | a `T` (nothing for `!`), or an `Error` | no | no | no | no | no |
+| `Channel[T]` | a shared channel | no | no | no | no | no |
+| `Process` | a shared process handle | no | no | no | no | no |
+| `fn(A, B) -> R` | functions and closures | no | no | no | no | no |
+| record `type` | records with named fields | no | no | no | no | if every field is |
+| `enum` | one of several cases | no | no | no | no | no |
+| `Error`, `Failure` | built-in record and enum (2.11) | no | no | no | no | no |
+| `Json` | only as a parameter type (2.13) | | | | | |
+
+There are no user-defined generic types or functions. The generic forms are exactly `List[T]`, `Map[K, V]`, `Channel[T]`, `T?`, `T!` and function types.
+
+**No implicit conversions.** A value of one type is never used as another type, with these exceptions only:
+
+1. A value of type `T` is accepted where `T?` is expected (it becomes "some").
+2. A value of type `T` is accepted where `T!` is expected (it becomes the success case), and an `Error` value is accepted where a result is returned (2.11).
+3. An integer literal is accepted where a `Float` is expected, if its magnitude is at most 2^53 (so the conversion is exact). This covers a typed `let`, an argument, the other operand of an arithmetic or comparison operator whose one operand is a `Float`, and an item of a list or map literal whose other items are `Float`.
+4. A number literal (integer or decimal, of any size up to 38 digits) is accepted where a `Decimal` is expected, in the same positions, and is read exactly from its digits.
+
+Only literals convert. A variable always needs an explicit conversion method:
+
+```binx-error
+// error: the value of `y` must be Float, but this is Int
+fn main() {
+  let x: Int = 3
+  let y: Float = x
+  print(y)
+}
+```
+
+```binx
+fn half(x: Float) -> Float {
+  x / 2
+}
+
+fn main() {
+  print(half(3))
+  let price: Decimal = 19.90
+  print(price * 3)
+}
+
+// prints:
+// 1.5
+// 59.70
+```
+
+### 2.2 Value semantics
+
+Every BinX value behaves as a value, never as a reference to a shared, changeable object. Assigning a value to a variable, passing it as an argument, storing it in a list, map or record, capturing it in a closure, returning it, sending it on a channel and passing it to `spawn` all give the receiver a value that is logically a separate copy: a later change through one name is never seen through another.
+
+Implementations are expected to share memory and copy on the first change (copy-on-write, section 6), but that is not observable.
+
+The only exceptions are `Channel[T]` and `Process`: copies of these refer to the same channel or process. They are the only way two processes can affect each other.
+
+```binx
+type City {
+  name: String
+  people: Int
+}
+
+fn main() {
+  var a = City("Montreal", 1762949)
+  var b = a
+  b.people = 0
+  var xs = ["Quebec"]
+  var ys = xs
+  ys.push("Gatineau")
+  print(a.people)
+  print(xs.len(), " ", ys.len())
+}
+
+// prints:
+// 1762949
+// 1 2
+```
+
+### 2.3 `Int`
+
+`Int` is a 64-bit signed integer in two's complement: from -9223372036854775808 to 9223372036854775807.
+
+- `+`, `-`, `*`, unary `-` and `/` **panic** with `integer overflow` when the exact result is outside that range (including `-9223372036854775808 / -1` and `-(-9223372036854775808)`). This holds in every build mode except where overflow checks are turned off (below).
+- `+%`, `-%`, `*%` compute the result modulo 2^64 (wrap around). They never panic.
+- `/` truncates toward zero. `%` gives the remainder with the sign of the left operand: `a == (a / b) * b + a % b` always. `x % -1` is 0 for every `x`, including the smallest `Int`.
+- `/` and `%` by zero **panic** with `division by zero`, in every build mode, checks on or off.
+- `&`, `|`, `^`, `~` act on the 64 bits. `~x` is `-x - 1`.
+- `a << n` and `a >> n` need `0 <= n <= 63`. A literal count outside that range is a compile error (`shifting by 64 is out of range`). A computed count outside it panics with `shift out of range`. `<<` does not check bits shifted out at the top (`1 << 63` is the smallest `Int`). `>>` is arithmetic: it copies the sign bit (`-16 >> 2` is `-4`).
+- An integer literal larger than the largest `Int` is a compile error (`number is too large for Int`), unless it is used as a `Decimal` (2.5).
+
+**Overflow checks turned off.** `@unchecked(overflow)` on a function, `@unchecked` (both), the `go`, `rust` and `c` build profiles, and the `--unchecked` command-line flag turn off the overflow check in the code they cover. There, `+`, `-` and `*` wrap around modulo 2^64. Unary `-` and `/` of the smallest `Int` by -1 wrap too (both give the smallest `Int`), and a shift count is taken modulo 64 (`1 << 65` is 2). Division by zero always panics.
+
+```binx
+@unchecked(overflow)
+fn edges(min: Int, k: Int) {
+  print(-min)
+  print(min / -1)
+  print(1 << (64 + k))
+}
+
+fn main() {
+  edges(-9223372036854775807 - 1, 1)
+}
+
+// prints:
+// -9223372036854775808
+// -9223372036854775808
+// 2
+```
+
+```binx
+fn main() {
+  let big = 9223372036854775807
+  print(big +% 1)
+  print(-7 / 2, " ", -7 % 2, " ", 7 % -2)
+  print(-16 >> 2, " ", 1 << 63, " ", ~5)
+  print(0xFF & 0b1010, " ", 6 | 1, " ", 6 ^ 3)
+}
+
+// prints:
+// -9223372036854775808
+// -3 -1 1
+// -4 -9223372036854775808 -6
+// 10 7 5
+```
+
+```binx
+fn main() {
+  let big = 9223372036854775807
+  print(big + 1)
+}
+
+// panics:
+// integer overflow
+```
+
+```binx
+fn main() {
+  var zero = 0
+  zero += 0
+  print(10 / zero)
+}
+
+// panics:
+// division by zero
+```
+
+Methods: `n.to_float()` (exact up to 2^53, otherwise the nearest `Float`) and `n.to_decimal()` (exact).
+
+### 2.4 `Float`
+
+`Float` is an IEEE 754 binary64 number. `+`, `-`, `*`, `/` follow IEEE 754 with round-to-nearest-even, and never panic: `1.0 / 0.0` is `inf`, `0.0 / 0.0` is `NaN`. `%` is not defined on `Float` (compile error). `==` is IEEE equality: `NaN == NaN` is `false`, `-0.0 == 0.0` is `true`. The ordering operators are IEEE comparisons (`false` when either side is `NaN`).
+
+A `Float` is written as text (by `print`, in `"{x}"`, by `dump`) as the shortest decimal that reads back as the same number. It is positional when 1e-4 <= |x| < 1e16 (and for zero), always with at least one digit after the point (`2.0`, `1000000000000000.0`), and scientific otherwise (`1e16`, `1e-5`, `1.5e-7`). The special values are written `NaN`, `inf` and `-inf`; negative zero is `-0.0`.
+
+Conversions: `x.to_int()` is `Int?`, truncating toward zero, `none` for `NaN`, infinities and values outside the `Int` range. `x.to_decimal()` is `Decimal?`, from the shortest text of `x`, `none` for `NaN` and infinities. Other methods (`round`, `floor`, `ceil`, `trunc`, `abs`, `sqrt`, `min`, `max`, `is_nan`, `fixed`) are listed in the standard-library part. `round` rounds halves away from zero; `fixed(n)` rounds half to even.
+
+```binx
+fn main() {
+  let nan = 0.0 / 0.0
+  print(nan == nan, " ", nan.is_nan())
+  print(1e15, " ", 1e16, " ", 0.0001, " ", 0.00001)
+  print(0.1 + 0.2)
+  print((-7.9).to_int() ?? 0, " ", 2.5.round(), " ", 0.125.fixed(2))
+  print(1.0 / 0.0, " ", -1.0 / 0.0, " ", nan)
+}
+
+// prints:
+// false true
+// 1000000000000000.0 1e16 0.0001 1e-5
+// 0.30000000000000004
+// -7 3.0 0.12
+// inf -inf NaN
+```
+
+### 2.5 `Decimal`
+
+A `Decimal` is an exact decimal number: a coefficient `c` with |c| < 10^38 (at most 38 digits) and a scale `s` from 0 to 38 (digits after the point). Its value is c × 10^-s. Values are immutable.
+
+- **Literals.** A number literal becomes a `Decimal` only where a `Decimal` is expected (2.1). `let x = 19.99` alone is a `Float`. The literal's scale is the number of digits written after the point: `19.90` has scale 2.
+- `+` and `-` are exact; the result's scale is the larger of the two scales. `*` is exact; the result's scale is the sum of the scales.
+- `/` gives the exact quotient when it has at most 38 significant digits, with the smallest scale that represents it exactly (`10 / 4` is `2.5`). Otherwise it keeps 38 significant digits, rounded half to even (`2 / 3` is `0.66666666666666666666666666666666666667`).
+- A result whose coefficient would need more than 38 digits, or whose scale would exceed 38, **panics** with `Decimal overflow`. This is never turned off by any setting.
+- Division by zero panics with `division by zero`.
+- `%` is not defined on `Decimal` (compile error).
+- Comparison (`==`, `<`, ...) compares numeric values, ignoring the scale: `1.50 == 1.5`. Printing keeps the scale: `1.50` prints as `1.50`.
+- Methods: `round(n)` (half away from zero), `round_even(n)`, `trunc(n)`, `floor(n)`, `ceil(n)` (each to `n` places, padding with zeros), `abs()`, `places()` (the scale), `to_float()` (nearest), `to_int()` (`Int?`, toward zero).
+- `Decimal` never mixes with `Int` or `Float` variables: `price * qty` with `qty: Int` is an error; write `qty.to_decimal()`.
+
+```binx
+fn main() {
+  let a: Decimal = 1.10
+  let ten: Decimal = 10
+  let two: Decimal = 2
+  print(a * a, " ", ten / 4, " ", ten - 10.00)
+  print(two / 3)
+  let x: Decimal = 2.345
+  print(x.round(2), " ", x.round_even(2), " ", (-x).round(2))
+  let y: Decimal = 1.50
+  print(y == 1.5, " ", y, " ", y.places())
+}
+
+// prints:
+// 1.2100 2.5 0.00
+// 0.66666666666666666666666666666666666667
+// 2.35 2.34 -2.35
+// true 1.50 2
+```
+
+```binx
+fn main() {
+  let a: Decimal = 99999999999999999999999999999999999999
+  print(a + 1)
+}
+
+// panics:
+// Decimal overflow
+```
+
+### 2.6 `Bool`
+
+`true` and `false`. `and`, `or` and `not` take only `Bool` operands. Conditions of `if`, `while` and the short `if` (`c ? a : b`) must be `Bool`: there is no "truthy" value.
+
+```binx-error
+// error: an `if` condition must be Bool, but this is Int
+fn main() {
+  let n = 3
+  if n {
+    print(n)
+  }
+}
+```
+
+### 2.7 `String` and `Bytes`
+
+A `String` is an immutable sequence of bytes that is always valid UTF-8. Every operation that could produce invalid UTF-8 either returns an optional (`String.from_bytes(list)`, `b.to_string()`) or panics (`slice`).
+
+- `s.len()` is the length in **bytes**. `s.byte(i)` is the byte at byte index `i` (0 to 255); an index outside `0 .. len()-1` panics.
+- `s.slice(a, b)` is bytes `a` up to (not including) `b`. It panics with `string slice out of range` when not `0 <= a <= b <= len()`, and with `string slice would cut a character in half` when `a` or `b` is not at a character boundary. These checks are never turned off.
+- `s.find(t)` gives `Int?`, a byte position.
+- Strings cannot be indexed with `[]`.
+- `==` and `!=` compare bytes. `<`, `>`, `<=`, `>=` are not defined on strings.
+- `+` joins two strings. A string never joins with a non-string: `"total: " + 5` is an error; use interpolation.
+- `"...{e}..."` (interpolation) puts the text of `e` into the string. `e` must be `Int`, `Float`, `Decimal`, `Bool` or `String`. Numbers are written as `print` writes them. Other types are an error (`cannot put List[Int] into a string`).
+- `lower()` and `upper()` change ASCII letters only.
+
+`Bytes` is an immutable sequence of bytes, not necessarily text. It has `len()`, `byte(i)`, `slice(a, b)` (any positions), fixed-width integer reads (`int32_be(at)`, ...), `records(size)`, `find`, `to_string()` (`String?`), `hex()`. `+` joins two `Bytes`, `==` compares them. `Bytes` cannot be interpolated or printed. `"text".to_bytes()` and `Bytes.from_list(list)` (`Bytes?`, `none` if an item is outside 0 to 255) make them.
+
+```binx
+fn main() {
+  let s = "Québec"
+  print(s.len(), " ", s.byte(0), " ", s.slice(0, 1))
+  print(s.find("bec") ?? -1)
+  let b = "Hi".to_bytes()
+  print(b.hex(), " ", b == "Hi".to_bytes())
+  print(String.from_bytes([81, 67]) ?? "?")
+}
+
+// prints:
+// 7 81 Q
+// 4
+// 4869 true
+// QC
+```
+
+```binx
+fn main() {
+  let s = "Québec"
+  print(s.slice(0, 3))
+}
+
+// panics:
+// string slice would cut a character in half
+```
+
+### 2.8 `List[T]`
+
+A list is an ordered sequence of values of one type `T`. Indexes start at 0.
+
+- `xs[i]` with `i` outside `0 .. len()-1` **panics** with `list index out of bounds: the index is I, but the list has N items ...`. Under `@unchecked(bounds)`, `@unchecked`, the `c` profile or `--unchecked`, the check is removed and an out-of-range index has undefined behaviour (it may read or write unrelated memory).
+- `xs.len()`, `xs.push(x)` (appends; needs a `var`, 3.3), `xs.join(sep)` (only for `List[String]`), and `List.filled(n, v)` (a new list of `n` copies of `v`; panics if `n < 0`).
+- `xs[i] = v` and compound assignments on items need the list's root variable to be a `var`.
+- `[]` alone has no item type: it needs a type from context (`var xs: List[Int] = []`).
+- Lists have no `==`.
+
+```binx
+fn main() {
+  var xs = [3, 1, 2]
+  xs.push(4)
+  xs[1] = 10
+  xs[0] *= 2
+  print(xs.len(), " ", xs[0], " ", xs[1])
+  let cities = ["Montreal", "Quebec", "Laval"]
+  print(cities.join(", "))
+  let marks = List.filled(3, true)
+  print(marks.len())
+}
+
+// prints:
+// 4 6 10
+// Montreal, Quebec, Laval
+// 3
+```
+
+```binx
+fn main() {
+  let xs = [1, 2, 3]
+  var i = 2
+  i += 3
+  print(xs[i])
+}
+
+// panics:
+// list index out of bounds: the index is 5, but the list has 3 items
+```
+
+### 2.9 `Map[K, V]`
+
+A map associates keys with values.
+
+- The key type `K` must be `Int` or `String` (`a Map key can't be Float`).
+- The value type `V` must not be an optional (`a Map can't hold optional values`): a missing key already reads as `none`.
+- `m[k]` (reading) has type `V?`: `none` when the key is absent. It never panics.
+- `m[k] = v` adds or replaces (needs a `var`). `m.remove(k)` removes and gives `Bool` (whether it was present; needs a `var`). `m.has(k)`, `m.len()`, `m.keys()` (`List[K]`), `m.values()` (`List[V]`).
+- **Iteration order is guaranteed**: `keys()` and `values()` list entries in the order their keys were first added. Replacing a value keeps its position. Removing a key and adding it again moves it to the end. A map literal with a repeated key keeps the first position and the last value.
+- Keys are hashed with a seed chosen at random when the program starts. The seed never affects the iteration order or any other observable result, only speed.
+- A `for` loop cannot iterate over a map directly; iterate `m.keys()` or `m.values()`.
+- `m["a"]["b"] = 1` is an error: `m["a"]` is an optional. Read the inner map, change it, store it back.
+- `{}` alone needs a type from context. Maps have no `==`.
+
+```binx
+fn main() {
+  var population = {"Montreal": 1762949, "Laval": 438366}
+  population["Gatineau"] = 291041
+  population["Montreal"] = 1800000
+  let removed = population.remove("Laval")
+  population["Laval"] = 440000
+  for city in population.keys() {
+    print(city, " ", population[city] ?? 0)
+  }
+  print(removed, " ", population["Toronto"] ?? -1)
+}
+
+// prints:
+// Montreal 1800000
+// Gatineau 291041
+// Laval 440000
+// true -1
+```
+
+### 2.10 Optionals: `T?` and `none`
+
+`T?` holds a `T` or the value `none`. `T` can be any type except an optional (`Int??` is an error: `a type can only be optional once`), a result, or "nothing".
+
+- A `T` is accepted where `T?` is expected.
+- The value inside can be used only after it is checked: with `match` (`some(v)` / `none`), with `??` (a default), or by passing the optional on. Fields, methods, arithmetic and comparison on a `T?` are errors (`this value might be none (Int?)`, `` `+` cannot be used with Int? and Int``).
+- `none` alone has no type: `let x = none` is an error; write `let x: Int? = none`.
+- Optionals have no `==`: `x == none` is an error. Use `match`.
+
+```binx
+fn find(cities: List[String], wanted: String) -> Int? {
+  var i = 0
+  for c in cities {
+    if c == wanted {
+      return i
+    }
+    i += 1
+  }
+  none
+}
+
+fn main() {
+  let cities = ["Montreal", "Quebec"]
+  match find(cities, "Quebec") {
+    some(i) -> print("found at {i}")
+    none -> print("missing")
+  }
+  print(find(cities, "Laval") ?? -1)
+}
+
+// prints:
+// found at 1
+// -1
+```
+
+### 2.11 Results: `T!`, `!`, `Error` and failure kinds
+
+`T!` (a **result**) holds either a `T` (success) or an `Error` (failure). `!` alone is the unit result: success with no value, or an `Error`. `T?!` (an optional inside a result) is allowed. `T!?` and `T!!` are not types (`` `!` must come last in a type``).
+
+A result is an enum with two cases, `ok` (field `value: T`; no field for `!`) and `err` (field `error: Error`). All result types share the same `err` case.
+
+`Error` is a built-in record with fields `message: String`, `kind: Failure` and `fields: Map[String, String]`. `Failure` is a built-in enum with cases, in this order: `NotFound`, `Invalid`, `Unauthorized`, `Forbidden`, `Conflict`, `Unavailable`, `Failed`.
+
+Making a failure:
+
+| Expression | `kind` | `fields` |
+|---|---|---|
+| `error(message)` | `Failed` | empty |
+| `NotFound(message)` (and every other kind) | that kind | empty |
+| `Invalid(message, fields)` (any kind, two arguments) | that kind | `fields` (`Map[String, String]`) |
+
+These expressions have a special type ("an error") that fits any result type. They are allowed only where their value becomes a result: in `return`, as the value a function returns (its last expression, or the last expression of an `if` or `match` arm that is), or where a result is expected. Anywhere else, the error is a compile error, because it would be dropped (`this makes an error and drops it: ...`). An error cannot be stored on its own in a variable (`` `error(...)` makes the error of a result, so it can't be stored on its own``).
+
+**Handling a result.** An expression of type `T!` is handled when it is:
+
+1. followed by `?` (passes the failure to the caller; the value is the `T`),
+2. the left side of `??` (the default replaces any failure; not allowed for `!`),
+3. the left side of `catch` (below),
+4. the scrutinee of a `match` with `ok(v)` / `err(e)` arms,
+5. stored where a result type is expected (`let r: Int! = f()`, an argument of type `Int!`, a list of results), or
+6. returned as the function's result.
+
+**Automatic propagation.** In a function whose return type is a result (`-> T!` or `-> !`), every expression of a result type that is not handled as above passes its failure up by itself, exactly as if `?` were written after it. Its value is then the `T`.
+
+In a function whose return type is not a result (including `fn main()`), an unhandled result is a compile error:
+
+- as a statement: `` `half(4)` gives a value or a failure, and both are thrown away`` (or `` `save(u)` can fail, and nothing here handles that`` for `!`);
+- where a plain value is wanted: `the value of `h` must be Int, but this is Int!, which can be an error`;
+- `?` there: `` `?` passes the error on to the caller, but `main` doesn't return a result``.
+
+**`catch`.** `e catch x`, `e catch name { block }`, `e catch Kind { block }` and `e catch Kind(name) { block }`:
+
+- `e` must be a result. `catch` on anything else is an error.
+- When `e` succeeds, the value is its `T`, and the block is not run.
+- When `e` fails, `catch x` gives `x`; a block runs with the `Error` bound to `name` (if given), and the block's value is used instead. The block may leave with `return`.
+- `catch Kind` handles only failures of that kind; other failures pass up, so it is allowed only in a function that returns a result. `Kind` must be one of the seven kinds.
+- For a `!` result the block gives nothing.
+- Inside a function that returns a result, `return e` (or any `Error` value returned) passes that error up unchanged: same kind, message and fields.
+
+**`fn main() -> !`.** A failure that reaches the end of `main` prints `error: <message>` on standard error, flushes open files and exits with a status chosen by its kind:
+
+| Kind | Exit status |
+|---|---|
+| `NotFound` | 66 |
+| `Invalid` | 65 |
+| `Unauthorized`, `Forbidden` | 77 |
+| `Conflict` | 75 |
+| `Unavailable` | 69 |
+| `Failed` (and `error(...)`) | 1 |
+
+A `-> !` function may end with any call or method call whose value is discarded; its failure still passes up.
+
+**A spawned function's failure.** When a process runs a function that returns a result (`spawn f(x)` with `f` returning `T!`), the result is discarded when the process ends, success or failure, and the process counts as `Finished`. (This is the reference implementation's behaviour; the documentation does not state it.)
+
+```binx
+fn find(id: Int) -> String! {
+  if id <= 0 {
+    return Invalid("ids are positive", {"id": "must be positive"})
+  }
+  if id > 100 {
+    return NotFound("no city {id}")
+  }
+  "Quebec"
+}
+
+fn twice(id: Int) -> String! {
+  let a = find(id)
+  "{a} {a}"
+}
+
+fn main() {
+  print(find(5) ?? "none")
+  let c = find(-1) catch e {
+    print(e.message, ": ", e.fields["id"] ?? "")
+    "fallback"
+  }
+  print(c)
+  match twice(200) {
+    ok(v) -> print(v)
+    err(e) -> match e.kind {
+      NotFound -> print("not found: {e.message}")
+      _ -> print("other")
+    }
+  }
+  print(twice(3) catch "x")
+}
+
+// prints:
+// Quebec
+// ids are positive: must be positive
+// fallback
+// not found: no city 200
+// Quebec Quebec
+```
+
+```binx
+fn half(n: Int) -> Int! {
+  if n % 2 != 0 {
+    return Invalid("{n} is odd")
+  }
+  n / 2
+}
+
+fn keep(n: Int) -> Int! {
+  let r = half(n) catch e {
+    print("cleaning up after: {e.message}")
+    return e
+  }
+  r
+}
+
+fn main() {
+  match keep(5) {
+    ok(v) -> print(v)
+    err(e) -> match e.kind {
+      Invalid -> print("still Invalid")
+      _ -> print("changed")
+    }
+  }
+}
+
+// prints:
+// cleaning up after: 5 is odd
+// still Invalid
+```
+
+```binx-error
+// error: gives a value or a failure, and both are thrown away
+fn half(n: Int) -> Int! {
+  n / 2
+}
+
+fn main() {
+  half(4)
+}
+```
+
+### 2.12 Function types and closures
+
+`fn(A, B) -> R` is the type of a function value taking `A` and `B` and giving `R`. `fn(A)` (no arrow) gives nothing. Function values are made by naming a function (`inc`, `module.inc`) or by a closure expression:
+
+- `fn(x: Int) => expr` (one expression), or `fn(x: Int) -> R { block }`.
+- Parameter types may be left out when the closure is written where a function type is expected: an argument, a typed `let`, an item of a typed list, the returned value of a function whose result is a function type. Elsewhere they are required (`parameter `x` needs a type`).
+- The result type is inferred from the body when not written. A closure whose result type is inferred may not use `return` (`a `return` in a closure needs the closure's result type written`).
+
+**Capture.** A closure captures every outer variable it reads, by copying its value **when the closure is created**. Later changes to the outer variable are not seen by the closure. A closure must not assign to, `push` to or `remove` from a captured variable (`a closure can't change `total`: ...`). A closure cannot refer to itself, so it cannot be recursive; named functions can.
+
+Calling: a variable or parameter of function type is called like a function, `f(x)`. A function stored in a record field or list item cannot be called directly yet (`rule.test(5)` is an error); copy it into a variable first. Named functions implemented in C (`extern`) and functions with a `Json` parameter cannot be used as values. Named arguments are not allowed in calls through a function value.
+
+Function values cannot be compared, printed or encoded. They can be stored, passed, returned, sent on channels and passed to `spawn`; sending a closure copies what it captured.
+
+```binx
+fn discount(percent: Int) -> fn(Int) -> Int {
+  fn(price) => price - price * percent / 100
+}
+
+fn twice(f: fn(Int) -> Int, x: Int) -> Int {
+  f(f(x))
+}
+
+fn main() {
+  var rate = 10
+  let times_rate = fn(x: Int) => x * rate
+  rate = 20
+  print(times_rate(2), " ", rate)
+  let summer = discount(15)
+  print(summer(400))
+  print(twice(fn(n) => n + 1, 5))
+}
+
+// prints:
+// 20 20
+// 340
+// 7
+```
+
+```binx-error
+// error: a closure can't change `total`
+fn main() {
+  var total = 0
+  let add = fn(x: Int) -> Int {
+    total = total + x
+    total
+  }
+  print(add(1))
+}
+```
+
+### 2.13 Records (`type`), enums and `Json`
+
+**Records.** `type Name { field: Type ... }` declares a record with named fields (at most 64). A value is made with all fields given, either all positionally, in declaration order (`City("Laval", 438366)`), or all by name in any order (`City(people: 438366, name: "Laval")`). Mixing is an error. `r.field` reads a field. `r.field = v` and compound assignments need the root variable to be a `var`. A record type must not contain itself through non-optional record fields (`type `Node` contains itself, so it could never be created`); `next: Node?` and `children: List[Node]` are allowed.
+
+**Enums.** `enum Name { Case ... Case(field: Type, ...) }` declares a type whose values are one of its cases. A case with fields is made like a record (`Card("4242", 1250)`, or with names). A case without fields is written as a bare name (`Cash`, or `module.Cash`). Case names share the module's namespace with types and functions. An enum may refer to itself in a case's fields, as long as at least one of its cases can be made without a value of the enum (directly or through records): otherwise no value could ever be created, and it is an error (`` every case of `Chain` needs a `Chain` value, so none could ever be created``).
+
+```binx-error
+// error: every case of `Chain` needs a `Chain` value
+enum Chain {
+  Link(next: Chain)
+}
+
+fn main() {
+}
+```
+
+Enums have no `==` and cannot be interpolated or encoded to JSON; use `match`.
+
+**`Json`.** `Json` may only be the type of a function parameter. Such a parameter accepts any value of an encodable type (`Int`, `Float`, `Decimal`, `Bool`, `String`, lists, maps and optionals of those, and records made only of those); the caller converts the argument to JSON text, and inside the function the parameter is a `String`. `json.decode(text)` reads the type expected where its value goes, which must be an optional (`let u: User? = json.decode(text)`); it gives `none` for text that does not fit.
+
+```binx
+enum Payment {
+  Cash
+  Card(last4: String, cents: Int)
+  Transfer(bank: String, cents: Int)
+}
+
+fn describe(p: Payment) -> String {
+  match p {
+    Cash -> "cash"
+    Card(last4, _) -> "card ending {last4}"
+    Transfer(bank, cents) -> "{cents} cents from {bank}"
+  }
+}
+
+fn main() {
+  print(describe(Cash))
+  print(describe(Card("4242", 1250)))
+  print(describe(Transfer(cents: 9900, bank: "Desjardins")))
+}
+
+// prints:
+// cash
+// card ending 4242
+// 9900 cents from Desjardins
+```
+
+### 2.14 `Channel[T]` and `Process`
+
+`Channel[T]` carries values of type `T` between processes (section 5). `channel()` and `channel(n)` take their item type from where the value goes (`let ch: Channel[Int] = channel()`). `channel_named(name)` does the same and must have its type written where it is kept. A `Process` is the handle `spawn` gives when used as a value. Both are shared handles: copies refer to the same channel or process.
+
+---
+
+## 3. Static rules
+
+### 3.1 Type inference
+
+Types are checked function by function. Every function parameter has a written type. A function's result type is written after `->`; without it, the function gives nothing.
+
+A `let` or `var` without a type takes the type of its value. The value must have a complete type: `[]`, `{}`, `none` and `channel()` alone (or a list of them) do not, and the declaration is an error (`cannot tell what type `xs` should have`). A value that gives nothing cannot be stored (`this expression produces no value to store`). With a written type, the value must fit that type (2.1).
+
+There is no inference from later uses: the type of a variable is fixed by its declaration.
+
+Branches that give a value (`if`/`else`, `match` arms, the value and the `catch` block) must give one type. Their joined type is that type, with these extensions: `none` in one branch and `T` in another give `T?`; `T` and `T?` give `T?`; an error (`error(...)`) and `T` give `T!`; a branch that never finishes (`return`, `panic`, `break`, `continue`) fits any type.
+
+### 3.2 Declarations and scope
+
+- Every variable is declared with a starting value; there is no uninitialized variable, so definite assignment is always satisfied.
+- A block opens a scope. A name cannot be declared twice in the same block (`` `x` is already declared in this block``). An inner block may declare a name that hides an outer one until the inner block ends.
+- Function parameters are immutable. `for` loop variables and the names bound by `match` patterns and `catch` are immutable.
+- A local variable hides a function of the same name.
+
+### 3.3 Mutability
+
+- `let` declares an immutable variable; `var` a mutable one.
+- Assigning to a variable (`x = v`, `x += v`, `x++`) needs `var` (`cannot change `x`: it was declared with `let``).
+- Changing part of a value needs its **root variable** to be a `var`: `r.f = v`, `xs[i] = v`, `m[k] = v`, `xs.push(v)`, `m.remove(k)`, compound assignments on fields and items (`cannot modify `xs`: it was declared with `let``). `push` and `remove` need a variable as receiver, not an arbitrary expression.
+- `++` and `--` are statements, never expressions.
+
+```binx-error
+// error: cannot modify `xs`: it was declared with `let`
+fn main() {
+  let xs = [1, 2]
+  xs.push(3)
+  print(xs.len())
+}
+```
+
+### 3.4 Unused and unreachable code
+
+In your own modules (not the standard library or packages) these are **errors** that stop the build:
+
+- A `let` or `var` whose value is never read: `` `x` is declared but never used``, or `` `x` is assigned but its value is never used`` when it is only assigned. Plain assignment does not count as use; `x += 1` does (it reads `x`). Names starting with `_`, and `let _ = e`, are exempt. Parameters, `for` variables and pattern bindings are exempt.
+- An `import` never used (1.2).
+- A statement after a `return`, `break`, `continue`, `panic(...)`, an `if`/`match` whose every branch never finishes, or a `while true` loop with no `break`: `this code never runs`.
+
+`dd(...)` does not count as never finishing.
+
+```binx-error
+// error: `x` is declared but never used
+fn main() {
+  let x = 1
+}
+```
+
+```binx-error
+// error: this code never runs
+fn main() {
+  return
+  print(1)
+}
+```
+
+### 3.5 Functions and returns
+
+- A function with a result type must give a value on every path: its body's last expression is its value, and every `if` used as that value needs an `else` (`` `f` must return Int, but its body can finish without a value``).
+- `return v` in a function without a result type is an error; `return` without a value in a function with one is an error (except `-> !`).
+- A function body that ends in `while true { ... }` without `break` needs nothing after it.
+- A function has at most 8 parameters (`functions with more than 8 parameters are not supported yet`, reported where it is declared).
+- Recursion, direct and mutual, is allowed. Its depth is limited only by the stack (4.12).
+- A call must give exactly as many arguments as there are parameters. Arguments are positional: named arguments are allowed only when creating a record or enum case (`named arguments are only used when creating a type's value`).
+
+### 3.6 `match`
+
+`match e { pattern -> body ... }` checks each arm's pattern against the type of `e`:
+
+| Pattern | Allowed when `e` is |
+|---|---|
+| `_` | any type |
+| an integer literal (`42`, `-1`) | `Int` |
+| a string literal | `String` |
+| `true`, `false` | `Bool` |
+| `some(name)`, `some(_)`, `none` | `T?` |
+| `Case`, `Case(a, _, b)` | an enum (including results: `ok(v)`, `err(e)`, and `Failure`) |
+
+A case pattern with names must name every field, in order (`_` skips one), or none. There are no patterns for `Float`, `Decimal`, records or lists, and no nested patterns.
+
+**Exhaustiveness.** A `match` must handle every possible value: an optional needs `some(...)` and `none`; a `Bool` needs `true` and `false`; an enum needs every case; any other type needs `_`. A `_` arm makes any match exhaustive. Otherwise the error is `this `match` does not handle every possible value`, listing missing enum cases. An arm whose pattern repeats an earlier one is allowed and is never reached, because arms are tried in order (4.5). A `match` on `none` itself is an error (`this value is always none`).
+
+```binx-error
+// error: this `match` does not handle every possible value
+fn main() {
+  let n = 3
+  match n {
+    1 -> print("one")
+  }
+}
+```
+
+### 3.7 Operators: operand types
+
+| Operators | Operands | Result |
+|---|---|---|
+| `+ - * /` | two `Int`, two `Float` or two `Decimal` | the same type |
+| `%` | two `Int` | `Int` |
+| `+% -% *%` | two `Int` | `Int` |
+| `+` | two `String`, or two `Bytes` | the same type |
+| `& \| ^ << >>`, unary `~` | `Int` | `Int` |
+| unary `-` | `Int`, `Float` or `Decimal` | the same type |
+| `== !=` | two of `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, the same type | `Bool` |
+| `< <= > >=` | two of `Int`, `Float`, `Decimal`, the same type | `Bool` |
+| `and or`, `not` | `Bool` | `Bool` |
+| `a ?? b` | `a: T?` or `a: T!` (not `!`), `b: T` | `T` |
+| `a ?: b` | `a: String`, `Bytes`, `List[T]` or `Map[K, V]`; `b` the same type | that type |
+| `c ? a : b` | `c: Bool`; `a`, `b` joined (3.1) | the joined type |
+| `e?` | `e: T!` in a function returning a result | `T` |
+
+Comparisons do not chain (`1 < 2 < 3` is an error: `comparisons cannot be chained`). Mixing operand types is always an error (`` `*` cannot be used with Float and Int``), except for the literal conversions of 2.1.
+
+### 3.8 Function settings
+
+A function may be preceded by settings, one per line:
+
+| Setting | Effect on meaning |
+|---|---|
+| `@inline`, `@noinline`, `@cold` | none (speed hints only) |
+| `@unchecked(overflow)` | `+ - *` on `Int` wrap instead of panicking in this function (2.3) |
+| `@unchecked(bounds)` | list index and byte position checks are removed in this function; a bad index is undefined behaviour |
+| `@unchecked` | both |
+| `@checked` | every check stays on in this function, whatever the build profile turns off |
+
+An unknown setting, an unknown argument, a repeated setting, `@inline` with `@noinline` and `@checked` with `@unchecked` are errors. Every setting in effect is listed on standard error by `binx build`, `run`, `test` and `check`. `--strict` removes every `@unchecked`. A package's `@unchecked` is ignored unless allowed (1.6). Settings never change a program that does not overflow or index out of range.
+
+```binx
+@unchecked(overflow)
+fn hash_step(h: Int, b: Int) -> Int {
+  (h ^ b) * 1099511628211
+}
+
+fn main() {
+  print(hash_step(1469598103934665603, 77))
+}
+
+// prints:
+// 4953245820025403146
+```
+
+---
+
+## 4. Evaluation
+
+### 4.1 Order of evaluation
+
+Evaluation is strict and sequential within a process.
+
+- Statements of a block run in order.
+- The operands of a binary operator are evaluated left to right, then the operator is applied (except `and`, `or`, `??`, `?:` and `c ? a : b`, below).
+- The arguments of a call are evaluated left to right, then the call is made. For `x.f(a)`, `x` is evaluated first.
+- The arguments of a record or enum-case construction are evaluated in the order written, also when they are named in another order than the fields.
+- List and map literals evaluate their items (key, then value) left to right.
+- The parts of an interpolated string are evaluated left to right.
+- In an assignment `place = value`, the index expressions in `place` are evaluated first, left to right, then `value`. Each is evaluated **once**, also in `place += value` and `place++`, which read and write the same item. The variable at the root of `place` is not an expression with effects.
+
+```binx
+fn say(s: String, v: Int) -> Int {
+  print(s)
+  v
+}
+
+fn add3(a: Int, b: Int, c: Int) -> Int {
+  a + b + c
+}
+
+fn main() {
+  let x = say("left", 1) - say("right", 2)
+  print(add3(say("a", 1), say("b", 2), say("c", 3)) + x)
+}
+
+// prints:
+// left
+// right
+// a
+// b
+// c
+// 5
+```
+
+```binx
+fn say(s: String, v: Int) -> Int {
+  print(s)
+  v
+}
+
+fn main() {
+  var grid = [[0, 0], [0, 0]]
+  grid[say("row", 1)][say("col", 0)] = say("value", 5)
+  grid[say("row", 1)][say("col", 0)] += say("added", 4)
+  print(grid[1][0])
+}
+
+// prints:
+// row
+// col
+// value
+// row
+// col
+// added
+// 9
+```
+
+### 4.2 Short-circuit and conditional operators
+
+- `a and b`: `b` is evaluated only if `a` is `true`. `a or b`: `b` only if `a` is `false`.
+- `a ?? b`: `b` is evaluated only if `a` is `none` (or a failure).
+- `a ?: b`: `b` is evaluated only if `a` is empty (`""`, empty `Bytes`, `[]`, `{}`).
+- `c ? a : b` and `if c { a } else { b }`: only the chosen branch is evaluated.
+
+```binx
+fn loud(s: String) -> Bool {
+  print(s)
+  true
+}
+
+fn main() {
+  let a = loud("p") or loud("q")
+  let b = not loud("r") and loud("s")
+  print(a, " ", b)
+  let name = ""
+  print(name ?: "Anonymous")
+}
+
+// prints:
+// p
+// r
+// true false
+// Anonymous
+```
+
+### 4.3 Arithmetic
+
+As defined in 2.3 to 2.5. Summary of run-time failures:
+
+| Operation | Run-time behaviour |
+|---|---|
+| `Int` `+ - *`, unary `-`, `/` overflow | panic `integer overflow` (unless turned off, 2.3) |
+| `Int` `/` or `%` by zero | panic `division by zero`, always |
+| `Int` shift count outside 0..63 | panic `shift out of range` (with overflow checks off: the count modulo 64) |
+| `+% -% *%` | wrap, never panic |
+| `Float` anything | IEEE 754, never panic |
+| `Decimal` result over 38 digits or 38 places | panic `Decimal overflow`, always |
+| `Decimal` `/` by zero | panic `division by zero`, always |
+
+### 4.4 Comparisons
+
+`==` on `Int`, `Bool` compares values; on `String` and `Bytes`, the bytes; on `Float`, IEEE equality; on `Decimal`, numeric value. `<`, `<=`, `>`, `>=` compare numbers of one type. There is no ordering of strings and no comparison of structured values.
+
+### 4.5 Control flow
+
+- `if c { ... } else { ... }`: `c` is evaluated once.
+- `while c { ... }`: `c` is evaluated before each turn.
+- `for x in a..b`: `a` and `b` are evaluated once, before the first turn. `x` takes `a, a+1, ..., b-1`; nothing happens when `b <= a`. Changing a variable used in `b` inside the loop does not change the number of turns.
+- `for x in xs` (a list): iterates the value `xs` had when the loop started. Changes to the variable `xs` inside the loop are not seen by the loop.
+- `for x in ch` (a channel): receives until the channel is closed and empty (5.3).
+- `break` leaves the innermost loop; `continue` starts its next turn. Both are errors outside a loop.
+- `match`: the scrutinee is evaluated once; arms are tried from top to bottom and the first that matches runs.
+- `return` leaves the function.
+
+```binx
+fn main() {
+  var xs = [1, 2, 3]
+  for x in xs {
+    xs.push(x * 10)
+  }
+  var n = 3
+  var count = 0
+  for i in 0..n {
+    n = 10
+    count += i
+  }
+  print(xs.len(), " ", count, " ", n)
+  match 1 {
+    1 -> print("first arm")
+    1 -> print("second arm")
+    _ -> print("other")
+  }
+}
+
+// prints:
+// 6 3 10
+// first arm
+```
+
+### 4.6 String interpolation and printing
+
+`"a{e}b"` evaluates `e` and inserts its text. `print(a, b, ...)` writes the text of each argument with no separator, then a newline, to standard output; `print()` writes an empty line. The text of a value:
+
+| Type | Text |
+|---|---|
+| `Int` | decimal, with `-` for negatives |
+| `Float` | as in 2.4 |
+| `Decimal` | digits with exactly its scale after the point (`2.50`) |
+| `Bool` | `true` or `false` |
+| `String` | itself |
+
+`dump(...)` and `dd(...)` write any values in a readable form to standard error; the form is implementation-defined. `dd` then ends the program with exit status 1. `binx build` rejects programs that contain them.
+
+### 4.7 Indexing
+
+`xs[i]` on a list: panics outside `0 .. len()-1` (2.8). `m[k]` on a map: `V?`, `none` when missing, never panics. `s.byte(i)` and `b.byte(i)`: panic outside the string or bytes.
+
+### 4.8 Calls and argument passing
+
+Arguments are passed by value (2.2). A function cannot change a caller's variable. A function's parameters are immutable; to change a copy, declare a `var` from it.
+
+```binx
+type City {
+  name: String
+  people: Int
+}
+
+fn grow(c: City) -> City {
+  var d = c
+  d.people += 1
+  d
+}
+
+fn main() {
+  let a = City("Sherbrooke", 172950)
+  let b = grow(a)
+  print(a.people, " ", b.people)
+}
+
+// prints:
+// 172950 172951
+```
+
+### 4.9 Optionals at run time
+
+`a ?? b` gives the value inside `a`, or `b` when `a` is `none`. `match` binds the value inside with `some(v)`. Wrapping a `T` into `T?` happens where 2.1 allows it.
+
+### 4.10 Results at run time
+
+`e?` and automatic propagation: when `e` is a failure, the current function returns that same `Error` immediately (no later statement of the function runs); otherwise the value is the success value. `catch` and `??` as in 2.11.
+
+### 4.11 `assert` and `assert_eq`
+
+- `assert(c)` panics with `assertion failed` when `c` is `false`. `assert(c, message)` panics with `message`.
+- `assert_eq(actual, expected)` evaluates each argument once, compares them with `==` (so they must be of a type `==` accepts), and panics with `assert_eq failed: got A, expected E` when they differ.
+- A user function named `assert` or `assert_eq` is accepted but never called: these names always mean the built-ins.
+
+```binx
+fn main() {
+  assert_eq(1 + 1, 3)
+}
+
+// panics:
+// assert_eq failed: got 2, expected 3
+```
+
+### 4.12 Panics
+
+A **panic** stops the current process. It is caused by `panic(message)`, a failed `assert`, or a failed run-time check: integer overflow, division by zero, shift out of range, list index out of bounds, a byte position outside a string or bytes, a bad string slice, `Decimal overflow`, sending on a closed channel, a channel size below 1, a stack that would grow past its limit (`stack overflow (is there a function that calls itself forever?)`), a named channel used with another item type, a memory limit (5.7), or a deadlock (5.9).
+
+`panic(message)` has no value ("never"), so it fits anywhere a value is expected: `let user = find(23) ?? panic("not found")`.
+
+When a process panics:
+
+1. The message is written to standard error, starting with `panic: ` and the message, with the source position when known.
+2. The process stops. Its values are released, its stack is freed, its sockets are closed, its open files are flushed and closed, its timers are dropped.
+3. Other processes are not affected, except processes linked to it (5.6), which are stopped, and processes waiting for it, which see `Crashed(message)`.
+4. If the process is `main`, the whole program ends with exit status 101.
+
+A panic is not a failure (2.11): `catch` and `?` never see a panic.
+
+```binx
+fn main() {
+  panic("stop at Montreal")
+}
+
+// panics:
+// panic: stop at Montreal
+```
+
+```binx
+fn depth(n: Int) -> Int {
+  depth(n + 1) + 1
+}
+
+fn main() {
+  print(depth(0))
+}
+
+// panics:
+// stack overflow
+```
+
+---
+
+## 5. Processes and channels
+
+### 5.1 Processes
+
+A **process** is a sequential thread of BinX evaluation with its own values. `main` runs in the first process. `spawn f(a, b)` starts a new process that runs `f(a, b)`:
+
+- `f` must be a named function of the program (not a built-in, not an `extern` function, not a function value or closure variable): `only your own functions can be spawned`. `f` may give a value, which is discarded when the process ends. If `f` returns a result and it is a **failure**, nothing can handle it any more, so the process crashes (5.4) with the message `a failure nothing handled: ` followed by the failure's message.
+- The arguments are evaluated in the spawning process, left to right, then **deep-copied** into the new process. After `spawn`, the two processes share no value. Channels and `Process` handles in the arguments are shared, not copied.
+- `spawn` returns immediately. Whether the new process starts running before, after or at the same time as the spawner's next statement is unspecified.
+- As a statement, `spawn f(...)` keeps no handle. As an expression, it gives a `Process`.
+- When `main` ends, every other process stops.
+
+Processes run concurrently, possibly in parallel on several threads.
+
+### 5.2 Channels
+
+A channel is a shared FIFO queue of messages of one type.
+
+| Operation | Meaning |
+|---|---|
+| `channel()` | a new channel with no size limit |
+| `channel(n)` | a new channel holding at most `n` messages; `n < 1` panics (`a channel's size must be at least 1`) |
+| `channel_named(name)` | the program's one channel with that name, made on first use; every later call from any process gives the same channel |
+| `ch.send(x)` | adds a deep copy of `x` at the end |
+| `ch.receive()` | `T?`: takes the first message, waiting while the channel is open and empty; `none` once it is closed and empty |
+| `ch.receive_within(ms)` | as `receive`, but waits at most `ms` milliseconds; `none` if nothing came in time (`ms <= 0` takes only what is already there) |
+| `ch.close()` | closes the channel; closing a closed channel does nothing |
+| `for x in ch` | receives until `receive` would give `none` |
+
+Rules:
+
+- **Send on an unsized channel never waits.** On `channel(n)`, a sender waits while `n` messages are waiting; waiting senders resume in the order they began to wait.
+- **Send on a closed channel panics** (`send on a closed channel`), including a sender that was waiting for room when the channel was closed.
+- **Messages are copied.** The receiver gets its own copy. Channels and `Process` handles inside a message are shared.
+- **Order.** Messages are received in the order they were added to the channel. Messages sent by one process to one channel are therefore received in the order that process sent them. The relative order of messages sent concurrently by different processes is unspecified. Each message is received by exactly one receiver. When several processes wait to receive on one channel, which one gets the next message is unspecified (the reference runtime serves them in the order they began to wait).
+- **Closed channels.** Messages sent before `close` are still received. After the last one, every `receive` gives `none` at once, and waiting receivers wake with `none`.
+- **No lost message.** A message that arrives as a `receive_within` times out is either returned by it or stays in the channel.
+- **Named channels.** All users of a name must use one item type. A process that asks for an existing name with another item type panics (`the channel named "mailer" carries another type of message`). A named channel lives as long as the program.
+
+```binx
+fn squares(input: Channel[Int], output: Channel[Int]) {
+  for n in input {
+    output.send(n * n)
+  }
+  output.close()
+}
+
+fn main() {
+  let input: Channel[Int] = channel()
+  let output: Channel[Int] = channel(2)
+  spawn squares(input, output)
+  for n in 1..5 {
+    input.send(n)
+  }
+  input.close()
+  for sq in output {
+    print(sq)
+  }
+  print(output.receive() ?? -1)
+}
+
+// prints:
+// 1
+// 4
+// 9
+// 16
+// -1
+```
+
+```binx
+fn worker(inbox: Channel[List[String]], done: Channel[Int]) {
+  var cities = inbox.receive() ?? []
+  cities.push("Laval")
+  done.send(cities.len())
+}
+
+fn main() {
+  let inbox: Channel[List[String]] = channel()
+  let done: Channel[Int] = channel()
+  var cities = ["Montreal", "Quebec"]
+  inbox.send(cities)
+  cities.push("Gatineau")
+  cities.push("Sherbrooke")
+  spawn worker(inbox, done)
+  print(done.receive() ?? 0, " ", cities.len())
+}
+
+// prints:
+// 3 4
+```
+
+```binx
+fn main() {
+  let ch: Channel[Int] = channel()
+  ch.close()
+  ch.send(1)
+}
+
+// panics:
+// send on a closed channel
+```
+
+```binx
+fn main() {
+  let quotes: Channel[String] = channel()
+  match quotes.receive_within(20) {
+    some(q) -> print(q)
+    none -> print("no quote within 20 ms")
+  }
+}
+
+// prints:
+// no quote within 20 ms
+```
+
+### 5.3 Waiting
+
+A process waits (is parked) in `receive`, `receive_within`, a `send` on a full sized channel, `time.sleep`, `Process.wait`, and network operations. A parked process uses no CPU; other processes run meanwhile. Every wait looks blocking to the code; there is no `async`.
+
+### 5.4 Crashes
+
+A panic stops only its own process (4.12), as does a failure returned by a spawned function (5.1). The program goes on.
+
+```binx
+import process
+
+fn check(n: Int) -> ! {
+  if n < 0 {
+    return Invalid("negative: {n}")
+  }
+}
+
+fn main() {
+  let p = spawn check(-5)
+  match p.wait() {
+    Crashed(why) -> print(why)
+    _ -> print("no crash")
+  }
+}
+
+// prints:
+// a failure nothing handled: negative: -5
+```
+
+If a crashed process was expected to send something, its receivers may wait forever, which the deadlock detector (5.9) or a time limit catches.
+
+### 5.5 `Process` values (`import process`)
+
+| Operation | Meaning |
+|---|---|
+| `p.wait()` | waits until `p` ends; gives `Finished`, `Crashed(message)` or `Stopped(reason)` (`process.Exit`). Any number of processes may wait; a process that ended long ago answers at once |
+| `p.wait_within(ms)` | as `wait`, or `none` after `ms` milliseconds (the process keeps running) |
+| `p.watch(ch)` | sends the `Exit` on `ch` once `p` ends |
+| `p.stop()`, `p.stop_with(reason)` | asks `p` to stop; `wait` then gives `Stopped(reason)` (`asked to stop` by default). Stopping an ended process does nothing |
+| `process.current()` | the calling process |
+| `process.link(p)` | links the caller and `p`: if either crashes or is stopped, the other is stopped with `a linked process crashed: ...`; a normal finish stops nobody |
+| `process.supervise(children)` | restarts crashed children with their original arguments; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
+| `process.register(p, name)`, `named(name)`, `unregister(name)` | process names, removed when the process ends |
+| `process.set_priority(level)` | `High`, `Normal` (default) or `Low` for the calling process |
+| `process.limit_memory(size)`, `share_memory(size)` | memory limits (5.7) |
+
+**When a stop takes effect.** A process asked to stop:
+
+- while running: stops at its next function call or loop turn (a **preemption point**);
+- while waiting on a channel, on another process or in `time.sleep`: stops at once;
+- while waiting on a socket: stops when that wait ends.
+
+A stopped process is released like a crashed one, without printing a panic.
+
+```binx
+import process
+
+fn spin() {
+  var n = 0
+  while true {
+    n = n +% 1
+  }
+}
+
+fn work(xs: List[Int], n: Int) {
+  print("item {xs[n]}")
+}
+
+fn main() {
+  let p = spawn spin()
+  p.stop_with("no longer needed")
+  match p.wait() {
+    Stopped(r) -> print("stopped: {r}")
+    _ -> print("other")
+  }
+  let q = spawn work([1, 2, 3], 1)
+  match q.wait() {
+    Finished -> print("finished")
+    _ -> print("other")
+  }
+}
+
+// prints:
+// stopped: no longer needed
+// item 2
+// finished
+```
+
+```binx
+import process
+
+fn work(xs: List[Int], n: Int) {
+  print("item {xs[n]}")
+}
+
+fn main() {
+  let q = spawn work([1, 2, 3], 9)
+  match q.wait() {
+    Crashed(m) -> print("crashed: {m.starts_with("list index out of bounds")}")
+    _ -> print("other")
+  }
+  print("main goes on")
+}
+
+// prints:
+// crashed: true
+// main goes on
+```
+
+### 5.6 Scheduling, fairness and preemption
+
+What is **guaranteed**:
+
+- Processes of the same priority that are ready to run take turns: a process that runs for a time slice (10 ms in the reference runtime) without waiting is made to yield at its next preemption point (a function call or a loop turn), so one busy process cannot keep others of its priority from running. Exception: with `--no-preempt` (or the `rust` and `c` profiles), a process switches only when it waits or ends.
+- A ready `High` process runs before ready `Normal` and `Low` ones; when one becomes ready, a lower-priority process running on its thread yields at its next preemption point.
+- A ready `Low` process is never starved by `Normal` ones: it runs when no higher process is ready, and also periodically among normal ones (in the reference runtime, after every 8 normal turns).
+- Within one process, everything happens in program order (4.1).
+- Channel order as in 5.2.
+
+What is **unspecified**:
+
+- Which ready process runs next, how processes are spread over threads, and how many run in parallel.
+- The interleaving of the output of different processes (each `print` call writes its line whole).
+- When a spawned process first runs.
+- The order in which concurrent senders' messages enter a channel.
+
+Priorities are not real-time guarantees: the operating system schedules the runtime's threads.
+
+### 5.7 Memory limits
+
+`process.limit_memory(size)` sets a limit on the memory the calling process holds, and on processes it starts afterwards. `process.share_memory(size)` puts the caller and the processes it starts afterwards in a group with a shared limit. `binx.json`'s `"processes": {"memory": ...}` sets them for every process but `main`. A process over its own limit is stopped (as by `stop`) at its next preemption point, with the reason `it used more than <size>, its memory limit`. When a group is over its limit, the process of the group holding the most memory is stopped. If the process is `main`, the program ends with exit status 101. The exact amount by which a process may go over its limit before it is stopped is implementation-defined. What counts is the values a process holds; a message counts for the process that holds it.
+
+### 5.8 No sharing
+
+Processes never share a changeable value. Spawn arguments and messages are deep-copied (5.1, 5.2). The only shared objects are channels and `Process` handles, whose operations are atomic with respect to each other. Therefore BinX programs have no data races, and no locks are needed or available.
+
+### 5.9 Deadlock detection
+
+When every process of the program is waiting on a channel or on another process, and no timer, time-limited wait or socket can wake any of them, the program ends with `panic: deadlock: every process is waiting on a channel, and nothing can wake them` and exit status 101. A process in `receive_within` or `time.sleep` is not stuck: its time limit will wake it.
+
+```binx
+fn main() {
+  let ch: Channel[Int] = channel()
+  print(ch.receive() ?? 0)
+}
+
+// panics:
+// deadlock: every process is waiting on a channel
+```
+
+---
+
+## 6. Memory model
+
+- **Reference counting.** Every heap value counts its users and is freed the moment the count reaches zero: when the last variable holding it goes out of scope, is overwritten, or the last value containing it is freed. There is no garbage collector and no pause. Freeing a value frees what it contains, so dropping a large value costs time proportional to its size, at that point in the code.
+- **Copy-on-write.** Assigning or passing a value shares its memory. Changing a value whose memory is shared (count above one) first copies the outer level (a list's items, a record's fields, a map's entries are then shared one level down). Changing an unshared value happens in place. Observable behaviour is that of 2.2: copies are independent.
+- **No cycles.** A cycle needs two values that refer to each other. A value can only contain copies of other values, never a reference to a changeable value; a closure copies what it captures and cannot refer to itself; a record cannot contain itself except through `T?` or `List[T]`, which hold copies. Channels and processes are shared, but a channel's messages are copies and a process handle holds the process's arguments as copies, so no chain of references returns to its start. Therefore reference counting frees every value.
+- **Per process.** Each value belongs to one process. Its count is changed by one thread at a time and needs no atomic instructions. Channels and process handles are the only objects shared between processes, and they are synchronized.
+- **When a process ends** (normally, by a panic or by being stopped), everything it holds is released: values, stack, sockets, TLS state, unread messages it had received, timers. Files it was the last to use are flushed and closed.
+- **No manual memory management.** There is no pointer, no address-of, no `free`. Use after free and double free cannot happen in programs that keep their checks (that is, outside `@unchecked(bounds)` and the other unchecked modes, where an out-of-range index is undefined behaviour).
+
+---
+
+## 7. Guaranteed, implementation-defined and unspecified
+
+**Guaranteed** (every conforming implementation):
+
+- The results of all `Int`, `Decimal`, `Bool`, `String` and `Bytes` operations, including every panic of 2.3 to 2.8.
+- `Float` arithmetic is IEEE 754 binary64 with round-to-nearest-even, bit for bit, and its text form (2.4).
+- Evaluation order within a process (4.1).
+- Map iteration order (2.9).
+- Channel FIFO order and per-sender order (5.2).
+- Exit statuses (1.1, 2.11).
+- Value semantics (2.2) and the absence of sharing between processes (5.8).
+
+**Implementation-defined:**
+
+- The exact text of compile errors, help lines and panic messages beyond the leading message, and the form of `dump`/`dd` output.
+- The time-slice length, the number of worker threads (`BINX_WORKERS`), the initial and maximum stack size (reference: 256 bytes growing to 1 GB), and how exactly memory limits are measured.
+- The seeded deterministic mode (`binx test --seed N`, environment `BINX_SEED`): one thread, scheduling chosen by the seed, a virtual clock starting at 2027-01-01T00:00:00Z.
+
+**Unspecified:**
+
+- Scheduling order, thread placement and parallelism (5.6); when a spawned process starts; the interleaving of output from several processes.
+- The order of messages sent concurrently by different processes to one channel; which of several waiting receivers gets a message.
+- The map hash seed (never observable through results).
+- Behaviour after an out-of-range index under `@unchecked(bounds)` or `--unchecked` (undefined).
+

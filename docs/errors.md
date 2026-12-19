@@ -1119,6 +1119,66 @@ error: BinX has no `function`
   = help: functions start with `fn`: `fn total(...) {`
 ```
 
+### `panic` is a built-in function and cannot be redefined
+
+```binx
+fn panic(m: String) {
+  print(m)
+}
+
+fn main() {
+}
+```
+
+```text
+error: `panic` is a built-in function and cannot be redefined
+ --> app.bx:1:4
+  |
+1 | fn panic(m: String) {
+  |    ^^^^^
+  = help: pick another name, like `my_panic`
+```
+
+### `assert_eq` is a built-in function and cannot be redefined
+
+```binx
+fn assert_eq(a: Int, b: Int) {
+  print(a == b)
+}
+
+fn main() {
+}
+```
+
+```text
+error: `assert_eq` is a built-in function and cannot be redefined
+ --> app.bx:1:4
+  |
+1 | fn assert_eq(a: Int, b: Int) {
+  |    ^^^^^^^^^
+  = help: pick another name, like `my_assert_eq`
+```
+
+### functions with more than 8 parameters are not supported yet
+
+```binx
+fn address(street: String, number: Int, unit: Int, city: String, province: String, postal: String, country: String, floor: Int, door: String) -> String {
+  "{number} {street}, {city}"
+}
+
+fn main() {
+}
+```
+
+```text
+error: functions with more than 8 parameters are not supported yet
+ --> app.bx:1:4
+  |
+1 | fn address(street: String, number: Int, unit: Int, city: String, province: String, postal: String, country: String, floor: Int, door: String) -> String {
+  |    ^^^^^^^
+  = help: group related values into a type (`type Options { ... }`) and pass one value of it
+```
+
 ## enums
 
 ### this `match` does not handle every possible value
@@ -1399,6 +1459,51 @@ error: `==` cannot be used with Light and Light
 7 |   print(Red == Green)
   |         ^^^^^^^^^^^^
   = help: to check which case a value is, use `match`, like `match shape { Circle(_) -> ...  _ -> ... }`
+```
+
+### every case of `Chain` needs a `Chain` value, so none could ever be created
+
+```binx
+enum Chain {
+  Link(next: Chain)
+}
+
+fn main() {
+}
+```
+
+```text
+error: every case of `Chain` needs a `Chain` value, so none could ever be created
+ --> app.bx:1:6
+  |
+1 | enum Chain {
+  |      ^^^^^
+  = help: give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list
+```
+
+### every case of `Route` needs a `Route` value, so none could ever be created
+
+```binx
+enum Route {
+  Hop(stop: Stop)
+}
+
+type Stop {
+  city: String
+  next: Route
+}
+
+fn main() {
+}
+```
+
+```text
+error: every case of `Route` needs a `Route` value, so none could ever be created
+ --> app.bx:1:6
+  |
+1 | enum Route {
+  |      ^^^^^
+  = help: give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list
 ```
 
 ## Values, operators and calls
@@ -2455,10 +2560,10 @@ fn main() {
 
 ```text
 error: functions with more than 8 parameters are not supported yet
- --> app.bx:5:3
+ --> app.bx:1:4
   |
-5 |   f(1, 2, 3, 4, 5, 6, 7, 8, 9)
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+1 | fn f(a: Int, b: Int, c: Int, d: Int, e: Int, g: Int, h: Int, i: Int, j: Int) {
+  |    ^
   = help: group related values into a type (`type Options { ... }`) and pass one value of it
 ```
 
@@ -4971,14 +5076,14 @@ error: `extern` functions can only be declared in the standard library
   = help: BinX code calls the system through safe standard-library modules, like `import net`
 ```
 
-### expected `fn`, `type` or `import` at the top level, found `let`
+### expected `fn`, `type`, `enum` or `import` at the top level, found `let`
 
 ```binx
 let x = 1
 ```
 
 ```text
-error: expected `fn`, `type` or `import` at the top level, found `let`
+error: expected `fn`, `type`, `enum` or `import` at the top level, found `let`
  --> app.bx:1:1
   |
 1 | let x = 1

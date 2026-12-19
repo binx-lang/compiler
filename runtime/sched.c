@@ -86,15 +86,24 @@ static const int share_at = 8;
 //     microsecond at each turn and each time it's read, and jumps to the
 //     next timer when every process is waiting, so a 10-minute timeout
 //     takes no time at all.
-// Two things stay real, so they aren't replayed: the network (a program
-// talking to it is only as repeatable as the network; while a process waits
-// on a socket, real time passes), and time slicing (a process computing for
-// more than 10 ms without sending or receiving is still interrupted by the
-// real clock, and the virtual clock moves by that slice). Not for production: a seeded program is slower, on one thread.
+// The program's connections to itself are simulated (simnet.c): in memory,
+// by the seed, with faults if asked. Time slices are counted in work
+// (sim_tick): a process computing without sending or receiving is
+// interrupted after the same number of calls and loop turns every time,
+// and the virtual clock moves 10 ms per slice. One thing stays real, so it
+// isn't replayed: connections to other machines (a program talking to the
+// outside is only as repeatable as the network; while a process waits on
+// one, real time passes). Not for production: a seeded program is slower, on one thread.
 static int sim_on;
 static uint64_t sim_rng;
 static int64_t sim_ns; // virtual nanoseconds since the start
-static _Atomic int64_t sim_slices; // time slices the real clock ended (the monitor)
+// Time slices are counted in work, not measured: every function call and
+// loop turn traps into the runtime (the limit stays at -1), which counts
+// them and ends the slice after SIM_SLICE of them. Where a process is
+// interrupted then depends on what it did, never on how loaded the
+// machine is, and each slice moves the virtual clock by TIME_SLICE_MS.
+static int64_t sim_budget;
+#define SIM_SLICE 100000
 #define sim_now (sim_ns / 1000000)
 #define SIM_EPOCH_NS ((int64_t)1798761600 * 1000000000) // 2027-01-01T00:00:00Z
 
@@ -131,8 +140,33 @@ static void sim_maybe_yield(void) {
     __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
 }
 
+// Seeded runs: count `weight` checks against the slice; 1 when it's over
+// (the process yields, and the virtual clock moves by a slice).
+#define LLVM_CHUNK 4096 // loop turns between two checks in LLVM code (src/llvm.rs CHUNK)
+extern const int64_t bx_opt_no_preempt;
+static inline int sim_tick(int64_t weight) {
+    if (!sim_on || bx_opt_no_preempt) return 0;
+    sim_budget -= weight;
+    if (sim_budget > 0) return 0;
+    sim_budget = SIM_SLICE;
+    sim_ns += (int64_t)TIME_SLICE_MS * 1000000;
+    return 1;
+}
+
 static int sim_fire(int64_t upto);
 static int64_t sim_deadlines(void);
+static void io_limit_arm(BxProc *p, int64_t fd, int64_t dir);
+
+// The simulated network (simnet.c) and its waiting processes.
+static int64_t sim_net_waits;
+void bx_simnet_init(int seeded);
+void bx_sandbox_apply(void);
+int64_t bx_simnet_next(void);
+int bx_simnet_fire(int64_t upto);
+int bx_simnet_take(int64_t fd, int64_t dir, BxProc *p);
+int bx_simnet_is(int64_t fd);
+void bx_simnet_stop(int64_t fd);
+int64_t bx_simnet_stopped(int64_t fd);
 
 // ---------------------------------------------------------------- the poller
 //
@@ -751,12 +785,14 @@ static int socket_ready(int64_t fd, int dir) {
 // Tells a listening socket to stop: accept() now gives -1, and a process
 // waiting in it wakes up to see that.
 void bx_fd_stop(int64_t fd) {
+    if (bx_simnet_is(fd)) return bx_simnet_stop(fd);
     if (fd < 0 || fd >= nfds) return;
     atomic_store(&fds[fd].stopped, 1);
     socket_ready(fd, 0);
 }
 
 int64_t bx_fd_stopped(int64_t fd) {
+    if (bx_simnet_is(fd)) return bx_simnet_stopped(fd);
     return fd >= 0 && fd < nfds && atomic_load(&fds[fd].stopped);
 }
 
@@ -812,8 +848,17 @@ static const int spin_rounds = 0, max_spinners = -1;
 // its chance; otherwise the clock jumps to the next timer or deadline.
 static int sim_idle(BxWorker *w) {
     if (poll_io(w, &NO_WAIT) > 0) return 1;
-    int64_t sockets = atomic_load(&w->n_io) - sim_ntimers - sim_deadlines();
-    if (sockets <= 0) return sim_fire(-1) > 0;
+    int64_t sockets = atomic_load(&w->n_io) - sim_ntimers - sim_deadlines() - sim_net_waits;
+    if (sockets <= 0) {
+        if (sim_fire(-1) > 0) return 1;
+        if (sim_net_waits && !sim_ntimers && !sim_deadlines() && sockets == 0) {
+            fflush(stdout);
+            fprintf(stderr, "panic: deadlock: every process is waiting on a simulated connection, and nothing can "
+                            "wake them\n");
+            exit(101);
+        }
+        return 0;
+    }
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int woke = poll_io(w, &IDLE_WAIT);
@@ -825,7 +870,7 @@ static int sim_idle(BxWorker *w) {
 static BxProc *find_work(BxWorker *w) {
     if (sim_on) {
         int64_t was = sim_now;
-        sim_ns += 1000 + atomic_exchange(&sim_slices, 0) * (int64_t)TIME_SLICE_MS * 1000000;
+        sim_ns += 1000;
         if (sim_now != was) sim_fire(sim_now);
     }
     BxProc *p = dequeue(w);
@@ -964,6 +1009,34 @@ static void commit_park(BxProc *p) {
     }
 }
 
+// For simnet.c: the seed's random numbers, the virtual clock, waiting on a
+// simulated socket and waking from one.
+int bx_sim_on(void) { return sim_on; }
+uint64_t bx_sim_rand(void) { return sim_next(); }
+int64_t bx_sim_ms(void) { return sim_now; }
+void bx_sim_yield(void) { sim_maybe_yield(); }
+
+void bx_sim_park(BxProc **slot, int64_t fd, int64_t dir) {
+    BxProc *p = bx_current();
+    if (stop_asked(p)) stop_now();
+    add_io(1);
+    sim_net_waits++;
+    *slot = p;
+    p->io_wait = 1;
+    p->waiting_on = 2;
+    if (p->crefs) io_limit_arm(p, fd, dir);
+}
+
+int bx_sim_unpark(BxProc **slot) {
+    BxProc *p = *slot;
+    if (!p) return 0;
+    *slot = NULL;
+    add_io(-1);
+    sim_net_waits--;
+    bx_wake(p);
+    return 1;
+}
+
 // Did the last runtime call register a wait? Clears the flag. (std library)
 int64_t bx_io_wait_needed(void) {
     BxProc *p = bx_current();
@@ -992,10 +1065,11 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     }
     // Is this a preemption (the monitor's "yield soon")? Then yield after.
     int yield = atomic_exchange_explicit(&w->preempt, 0, memory_order_relaxed) != 0;
+    if (sim_tick(1)) yield = 1;
     w->scratch[11] = yield;
     if (sp - need - (yield ? YIELD_ROOM : 0) >= p->stack_lo + RED_ZONE) {
         // The stack is big enough: only the limit was moved.
-        __atomic_store_n(&w->limit, stopping ? (int64_t)-1 : (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
+        __atomic_store_n(&w->limit, stopping || sim_on ? (int64_t)-1 : (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
         return 0;
     }
     need += YIELD_ROOM;
@@ -1017,7 +1091,7 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     bx_free(p->stack_lo);
     p->stack_lo = lo;
     p->stack_hi = hi;
-    __atomic_store_n(&w->limit, stopping ? (int64_t)-1 : (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
+    __atomic_store_n(&w->limit, stopping || sim_on ? (int64_t)-1 : (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
     return delta;
 }
 
@@ -1056,7 +1130,8 @@ static int64_t cstack_limit(const BxProc *p) { return (int64_t)(p->cstack - CSTA
 
 static int64_t proc_limit(const BxProc *p) {
     // Asked to stop: fail the next stack check, which then stops it.
-    if (stop_asked(p)) return -1;
+    // Seeded runs: every check, to count them (sim_tick).
+    if (stop_asked(p) || sim_on) return -1;
     return p->cstack ? cstack_limit(p) : (int64_t)(p->stack_lo + RED_ZONE);
 }
 
@@ -1066,7 +1141,8 @@ int64_t bx_compute_check(BxWorker *w, char *sp) {
     BxProc *p = w->current;
     if (stop_asked(p)) stop_now();
     int yield = atomic_exchange_explicit(&w->preempt, 0, memory_order_relaxed) != 0;
-    __atomic_store_n(&w->limit, cstack_limit(p), __ATOMIC_RELAXED);
+    if (sim_tick(LLVM_CHUNK)) yield = 1; // a compute check stands for its loop's turns
+    __atomic_store_n(&w->limit, sim_on ? -1 : cstack_limit(p), __ATOMIC_RELAXED);
     if ((int64_t)sp < cstack_limit(p)) bx_panic_msg("stack overflow (is there a function that calls itself forever?)");
     return yield;
 }
@@ -1528,6 +1604,22 @@ static BxProc *new_proc(void *fn) {
     return p;
 }
 
+// A spawned function returned (r: its value). If it returned a failure
+// (ret_ref 2: its type is a result) that nothing handled, the process
+// crashes with its message: a failure is never lost. Called on the
+// worker's C stack by bx_proc_entry (switch.s).
+extern void *const bx_err_desc_p;
+
+void *bx_proc_returned(void *r) {
+    BxProc *p = bx_tls_worker->current;
+    if (p->ret_ref != 2 || !r || ((void **)r)[1] != bx_err_desc_p) return r;
+    BxStr *m = ((BxStr **)((void **)r)[2])[2]; // err(error: Error), Error.message
+    char buf[700];
+    int n = snprintf(buf, sizeof buf, "a failure nothing handled: %.*s", (int)(m->len > 600 ? 600 : m->len), m->data);
+    bx_crash_own(r, NULL);
+    bx_crash(buf, (size_t)n, NULL);
+}
+
 // `spawn f(args)`. `stack` points at the arguments pushed by compiled code
 // (16 bytes apart, last one at the lowest address); `refmask` says which are
 // references. They are deep-copied for the new process, then released.
@@ -1898,6 +1990,16 @@ static int deadlines_fire(void) {
         BxCRefs *c = p->crefs;
         dremove(0);
         add_io(-1);
+        if (c->t_fd >= 0 && bx_simnet_is(c->t_fd)) { // a simulated socket's wait
+            if (bx_simnet_take(c->t_fd, c->t_dir, p)) {
+                sim_net_waits--;
+                atomic_store(&c->t_armed, 2);
+                add_io(-1);
+                bx_wake(p);
+                woke++;
+            }
+            continue;
+        }
         if (c->t_fd >= 0) {
             // A socket wait: wake it only if it's still in the socket's
             // slot (taking it out); else the socket is waking it already.
@@ -1932,6 +2034,8 @@ static int sim_fire(int64_t upto) {
         bx_lock(&dlock);
         if (dlen && dheap[0].at < next) next = dheap[0].at;
         bx_unlock(&dlock);
+        int64_t net = bx_simnet_next();
+        if (net < next) next = net;
         if (next == INT64_MAX) return 0;
         if (next > sim_now) sim_ns = next * 1000000;
         upto = sim_now;
@@ -1949,7 +2053,7 @@ static int sim_fire(int64_t upto) {
         }
     }
     sim_ntimers = kept;
-    return woke + deadlines_fire();
+    return woke + bx_simnet_fire(upto) + deadlines_fire();
 }
 
 // May a channel wake waiter `p`? No if its time ran out: the timer woke it.
@@ -2724,11 +2828,10 @@ static void *monitor(void *arg) {
             if (atomic_load_explicit(&w->sleeping, memory_order_relaxed)) continue;
             busy = 1;
             uint64_t t = atomic_load_explicit(&w->turns, memory_order_relaxed);
-            if (t == seen[i] && !bx_opt_no_preempt) {
+            if (t == seen[i] && !bx_opt_no_preempt && !sim_on) { // seeded runs count their slices
                 // The same process ran for the whole slice.
                 atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
                 __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
-                if (sim_on) atomic_fetch_add(&sim_slices, 1);
             }
             seen[i] = t;
             // Work waited in this queue for a whole slice: this worker can't
@@ -3003,8 +3106,13 @@ int main(int argc, char **argv) {
         if (*end) bx_fatal("BINX_SEED must be a whole number, like BINX_SEED=42");
         sim_on = 1;
         sim_rng = v;
+        sim_budget = SIM_SLICE;
         nworkers = 1;
     }
+    bx_simnet_init(sim_on);
+    // binx.json's "sandbox", before any other thread starts, so the
+    // system's rules cover them all (runtime/sandbox.c).
+    bx_sandbox_apply();
     if (nworkers < 1) nworkers = 1;
     if (nworkers > 256) nworkers = 256;
     workers = aligned_alloc(_Alignof(BxWorker), sizeof(BxWorker) * (size_t)nworkers);

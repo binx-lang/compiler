@@ -110,6 +110,13 @@ _bx_proc_entry:
     ldp x6, x7, [x19, #48]
     add sp, sp, #64         // the argument slots are free again
     blr x20
+    // A failure it returned, that nothing handled, crashes the process
+    // (bx_proc_returned, on the worker's C stack; x29 is 0 again here).
+    mov x27, sp
+    ldr x16, [x28, #16]
+    mov sp, x16
+    bl _bx_proc_returned
+    mov sp, x27
     b _bx_proc_finish
 
 // Called from a function prologue when the process stack is too small, or

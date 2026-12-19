@@ -321,7 +321,10 @@ A test that calls functions that can fail is written `-> !`: the first failure f
 - When the compiler itself seems wrong (a crash, a wrong result from a correct program), suggest `binx report`: it opens a GitHub issue with the binx version, system and project filled in. `binx report --info ./app` says how a built program was built (compiler commit, flags, profile), from a note every build carries.
 - `binx.json` holds project settings too, for example `"processes": {"memory": {"each": "256 MB", "together": "2 GB"}, "channels": "sized"}`. Every build lists the settings it applied under `settings:`.
 - **Before adding a package, and after updating one, run `binx check --permissions main.bx`**: it lists what each package reaches (network, files, environment) through which import. If the project has a `"permissions"` list in binx.json, a package reaching beyond it is a build error at its import line: tell the user what it wants to reach and why before adding it to the list, never add it silently. `binx sbom -o sbom.json` writes the bill of materials (CycloneDX) when someone asks what's inside a program.
+- **Signed packages:** `binx verify` shows who signed each package. If a build says a package "is signed by ..., but binx.lock says its earlier versions were signed by ...", or "isn't signed, but ...", stop and tell the user: someone else may have published that version. Never edit binx.lock or add a key to `"signers"` to make it pass; only the user decides that, after checking with the package's author. When releasing a package, `binx sign 1.2.0` then `git push origin v1.2.0` (the user's key and their decision to publish).
 - **Code with several processes talking to each other gets a race test:** run `binx test --seeds 200` (more in CI). A failure names its seed; replay it with `binx test --seed N` while fixing, and keep running `--seeds` after. A read-then-write through messages (read a value, then send back value + 1) is the usual race: make it one message that does the change.
+- **A service gets a sandbox:** add `"sandbox"` to `binx.json` with only what it needs, like `{"network": true, "read": ["config"], "write": ["data"]}`. The system then refuses everything else, even to an exploited bug. The build says when code needs more; prefer a narrower folder over a wider one. Details: `references/sandbox.md`.
+- **Code that talks over the network gets a fault test:** `binx test --seeds 200 --faults all` runs it on a simulated network that delays, splits reads, drops and refuses connections, by the seed. The usual bugs it finds: assuming one `net.read` is one whole message (keep reading until the message is complete), no time limit on a wait (use `read_within`/`connect_within`), and taking a successful write for a delivery. Never loosen a test to make it pass under faults: fix the code. Details: `references/network-faults.md`.
 - For a service that must stay up (payments, control, telecom), read `references/critical-systems.md`: limit each process's memory, give every channel a size (`"channels": "sized"`), put a time limit on every wait, give the urgent process `process.High`, supervise the rest, and run `binx check --failures --strict` in CI.
 - Every setting BinX has (binx.json keys, flags, `@` settings, run-time limits, environment variables) is listed in `references/settings.md`. Never invent one: an unknown key stops the build.
 - For speed settings (profiles, `@unchecked`, `@checked`, `--no-preempt`, `+%`, memory limits), use the `binx-tuning` skill. Coming from PHP or Laravel: the `binx-from-php` skill.
@@ -333,6 +336,7 @@ The complete documentation is in `references/`, one file per topic:
 | File | What's in it |
 |---|---|
 | `references/language.md` | The whole language, with every rule |
+| `references/spec.md`, `references/spec-grammar.md`, `references/spec-semantics.md` | The exact definition: the grammar in EBNF, evaluation order, overflow, what's guaranteed and what's unspecified. Read it when the guide doesn't settle a question |
 | `references/stdlib.md` | Every standard module and function |
 | `references/concurrency.md` | Processes, channels, supervisors, limits |
 | `references/errors.md` | Every compiler error, with the code that causes it |
@@ -346,5 +350,7 @@ The complete documentation is in `references/`, one file per topic:
 | `references/security.md` | What BinX checks, and what the unchecked modes give up |
 | `references/critical-systems.md` | Services that must stay up: real-time, priorities, permissions, SBOM, reproducible builds, compatibility |
 | `references/memory.md` | How memory works without a garbage collector, and what it costs |
+| `references/sandbox.md` | Limiting what a program may do through the operating system (`"sandbox"` in binx.json) |
+| `references/network-faults.md` | Testing network code under delays, split reads, dropped and refused connections (`--faults`) |
 
 Read the relevant file before using a feature you're not sure of.

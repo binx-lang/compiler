@@ -79,6 +79,7 @@ pub fn generate(
     top: bool,
     proc_memory: i64,
     proc_together: i64,
+    sandbox: &str,
     coverage: Option<&mut Vec<usize>>,
 ) -> String {
     let want_cov = coverage.is_some();
@@ -249,6 +250,19 @@ pub fn generate(
     let _ = writeln!(
         data,
         ".globl _bx_opt_proc_together\n_bx_opt_proc_together:\n    .quad {proc_together}"
+    );
+    // The descriptor of a result's `err` case, for runtime/sched.c
+    // (bx_proc_returned): a spawned function's unhandled failure.
+    let _ = writeln!(
+        data,
+        ".p2align 3\n.globl _bx_err_desc_p\n_bx_err_desc_p:\n    .quad Ldesc{}",
+        chk.err_sid
+    );
+    // binx.json's `"sandbox"`, for runtime/sandbox.c (empty: none).
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_sandbox\n_bx_opt_sandbox:\n    .asciz \"{}\"\n.p2align 3",
+        escape(sandbox)
     );
     // `binx test --coverage`: one byte per counted statement, written out by
     // the runtime at exit (runtime/runtime.c, bx_cov_init).
@@ -3865,7 +3879,10 @@ impl<'a> Gen<'a> {
                 mask |= 1 << i;
             }
         }
-        let ret_ref = is_ref(self.ty(call)) as u8;
+        // 2: a result, whose failure crashes the process if nothing handled
+        // it (bx_proc_returned, runtime/sched.c).
+        let is_result = matches!(self.ty(call), Type::Enum(e) if self.chk.enums[*e].cases.get(1) == Some(&self.chk.err_sid));
+        let ret_ref = if is_result { 2 } else { is_ref(self.ty(call)) as u8 };
         self.load_addr("x0", &sym);
         self.load_imm("x1", args.len() as i64);
         self.load_imm("x2", mask);

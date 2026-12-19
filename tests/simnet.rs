@@ -1,0 +1,431 @@
+//! The simulated network of seeded runs (runtime/simnet.c): a program's
+//! connections to itself run in memory, by the seed, with faults when asked
+//! (BINX_FAULTS, `binx test --faults`), and a seed replays them exactly.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-simnet-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn binx(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("BINX_SEED")
+        .env_remove("BINX_FAULTS")
+        .env_remove("BINX_NET")
+        .output()
+        .unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn build(d: &Path, name: &str, src: &str) -> PathBuf {
+    fs::write(d.join(format!("{name}.bx")), src).unwrap();
+    let o = binx(d, &["build", &format!("{name}.bx"), "-o", name]);
+    assert!(o.status.success(), "{}", text(&o));
+    d.join(name)
+}
+
+/// Runs `exe` with these settings (seed, faults, network).
+fn run(exe: &Path, env: &[(&str, &str)]) -> Output {
+    let mut c = Command::new(exe);
+    c.env_remove("BINX_SEED")
+        .env_remove("BINX_FAULTS")
+        .env_remove("BINX_NET");
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.output().unwrap()
+}
+
+fn out(exe: &Path, env: &[(&str, &str)]) -> String {
+    let o = run(exe, env);
+    assert!(o.status.success(), "{env:?}: {}", text(&o));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+const ECHO: &str = r#"import net
+import time
+
+fn serve(l: net.Listener) {
+  while true {
+    match net.accept(l) {
+      some(c) -> spawn handle(c)
+      none -> return
+    }
+  }
+}
+
+fn handle(c: net.Conn) {
+  while true {
+    match net.read(c) {
+      some(data) -> {
+        if not net.write(c, data) {
+          return
+        }
+      }
+      none -> {
+        net.close(c)
+        return
+      }
+    }
+  }
+}
+
+fn main() {
+  let l = net.listen(47170) ?? panic("no port")
+  spawn serve(l)
+  let start = time.now_ms()
+  match net.connect("localhost", 47170) {
+    ok(c) -> {
+      net.write(c, "hello from Montreal")
+      var got = ""
+      while got.len() < 19 {
+        match net.read_within(c, 5000) {
+          some(d) -> got = got + d
+          none -> {
+            print("closed or timed out after {got.len()} bytes")
+            return
+          }
+        }
+      }
+      print("echo: {got}")
+      net.close(c)
+    }
+    err(e) -> print("connect failed: {e.message}")
+  }
+  print("virtual ms: {time.now_ms() - start}")
+}
+"#;
+
+#[test]
+fn a_seed_replays_the_network_exactly() {
+    let d = temp("echo");
+    let exe = build(&d, "echo", ECHO);
+
+    // Without faults, the simulated network gives what the real one does.
+    let plain = out(&exe, &[]);
+    assert!(plain.starts_with("echo: hello from Montreal\n"), "{plain}");
+    let seeded = out(&exe, &[("BINX_SEED", "1")]);
+    assert_eq!(seeded, "echo: hello from Montreal\nvirtual ms: 0\n");
+
+    // With faults: the same seed, the same run, every time.
+    for seed in ["1", "5", "17"] {
+        let env = [("BINX_SEED", seed), ("BINX_FAULTS", "all")];
+        let first = out(&exe, &env);
+        for _ in 0..3 {
+            assert_eq!(out(&exe, &env), first, "seed {seed}");
+        }
+    }
+
+    // Delays move the virtual clock; different seeds, different delays.
+    let times: std::collections::BTreeSet<String> = (1..=8)
+        .map(|s| out(&exe, &[("BINX_SEED", &s.to_string()), ("BINX_FAULTS", "delay:100")]))
+        .collect();
+    assert!(times.len() >= 4, "{times:?}");
+    assert!(times.iter().all(|t| t.starts_with("echo: hello from Montreal\n")));
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn each_fault_does_what_it_says() {
+    let d = temp("faults");
+    let exe = build(&d, "echo", ECHO);
+
+    // refuse: the connection is refused, saying it's simulated.
+    let refused = out(&exe, &[("BINX_SEED", "1"), ("BINX_FAULTS", "refuse:100")]);
+    assert!(
+        refused.contains("connect failed: could not connect to localhost:47170: connection refused (a simulated fault: --faults refuse)"),
+        "{refused}"
+    );
+
+    // reset: the connection breaks.
+    let reset = out(&exe, &[("BINX_SEED", "1"), ("BINX_FAULTS", "reset:100")]);
+    assert!(reset.starts_with("closed or timed out after 0 bytes"), "{reset}");
+
+    // stall: the network pauses for seconds, so a 5-second time limit runs
+    // out; on the virtual clock, so the run takes no real time.
+    let started = Instant::now();
+    let stalled = out(&exe, &[("BINX_SEED", "2"), ("BINX_FAULTS", "stall:100")]);
+    assert!(stalled.starts_with("closed or timed out after 0 bytes"), "{stalled}");
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+
+    // split: reads get pieces, so a client that reads once gets part.
+    let once = build(
+        &d,
+        "once",
+        &ECHO.replace("while got.len() < 19 {", "while got.len() < 1 {"),
+    );
+    let pieces: Vec<String> = (1..=30)
+        .map(|s| out(&once, &[("BINX_SEED", &s.to_string()), ("BINX_FAULTS", "split:100")]))
+        .collect();
+    assert!(
+        pieces.iter().any(|p| !p.starts_with("echo: hello from Montreal\n")),
+        "{pieces:?}"
+    );
+    // Without split, one read gets it all.
+    for s in 1..=10 {
+        let whole = out(&once, &[("BINX_SEED", &s.to_string())]);
+        assert!(whole.starts_with("echo: hello from Montreal\n"), "{whole}");
+    }
+
+    // none, and 0%: no faults.
+    for f in ["none", "all:0"] {
+        let calm = out(&exe, &[("BINX_SEED", "3"), ("BINX_FAULTS", f)]);
+        assert_eq!(calm, "echo: hello from Montreal\nvirtual ms: 0\n", "{f}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+const EDGES: &str = r#"import net
+
+fn main() {
+  // The same port twice: the second listen gets none.
+  let l = net.listen(47171) ?? panic("no port")
+  match net.listen(47171) {
+    some(_) -> print("taken: false")
+    none -> print("taken: true")
+  }
+
+  // A client whose connection nobody accepts sees it closed when the
+  // listener closes.
+  let waiting = net.connect("127.0.0.1", 47171) ?? panic("no connection")
+  net.close_listener(l)
+  print("unaccepted: {net.read(waiting) ?? "none"}")
+  net.close(waiting)
+
+  // A closed port refuses, and the port is free again.
+  match net.connect("localhost", 47171) {
+    ok(_) -> print("refused: false")
+    err(e) -> print("refused: {e.message}")
+  }
+  let l2 = net.listen(47171) ?? panic("port not freed")
+
+  // Writing to a connection the other end closed fails; reading what was
+  // sent before the close still works, then the end.
+  let c = net.connect("::1", 47171) ?? panic("no connection")
+  let s = net.accept(l2) ?? panic("no accept")
+  print("write: {net.write(s, "last words")}")
+  net.close(s)
+  print("read: {net.read(c) ?? "none"}, then {net.read(c) ?? "none"}")
+  print("write after close: {net.write(c, "anyone?")}")
+  net.close(c)
+  net.close_listener(l2)
+
+  // A local port the program doesn't listen on: a real connection (refused).
+  match net.connect("localhost", 1) {
+    ok(_) -> print("real: connected")
+    err(e) -> print("real: {e.message}")
+  }
+}
+"#;
+
+#[test]
+fn the_simulated_network_behaves_as_the_real_one() {
+    let d = temp("edges");
+    let exe = build(&d, "edges", EDGES);
+    let expected = "taken: true\nunaccepted: none\nrefused: could not connect to localhost:47171: connection refused (nothing is listening on that port)\nwrite: true\nread: last words, then none\nwrite after close: ?\nreal: could not connect to localhost:1: connection refused (nothing is listening on that port)\n";
+    // The first write after the other end closed: TCP may take it (the
+    // bytes are lost) or refuse it, so the simulation does either, by the
+    // seed. Everything else is the same everywhere.
+    let same = |o: String| {
+        let late = if o.contains("write after close: true\n") { "true" } else { "false" };
+        (o.replace("write after close: true\n", "write after close: ?\n")
+            .replace("write after close: false\n", "write after close: ?\n"), late.to_string())
+    };
+    let mut lates = std::collections::BTreeSet::new();
+    for seed in 1..=12 {
+        let (o, late) = same(out(&exe, &[("BINX_SEED", &seed.to_string())]));
+        assert_eq!(o, expected, "seed {seed}");
+        assert_eq!(same(out(&exe, &[("BINX_SEED", &seed.to_string())])).1, late, "replayed");
+        lates.insert(late);
+    }
+    assert_eq!(lates.len(), 2, "both ways, by the seed");
+    // The real network, as a check that the simulation is faithful.
+    assert_eq!(same(out(&exe, &[("BINX_SEED", "1"), ("BINX_NET", "real")])).0, expected);
+    assert_eq!(same(out(&exe, &[])).0, expected);
+    let _ = fs::remove_dir_all(&d);
+}
+
+const STUCK: &str = r#"import net
+
+fn main() {
+  let l = net.listen(47172) ?? panic("no port")
+  let c = net.connect("localhost", 47172) ?? panic("no connection")
+  let s = net.accept(l) ?? panic("no accept")
+  // Both ends read; nobody writes.
+  spawn net.read(s)
+  print("{net.read(c) ?? "none"}")
+}
+"#;
+
+#[test]
+fn waiting_forever_on_a_simulated_connection_is_a_deadlock() {
+    let d = temp("stuck");
+    let exe = build(&d, "stuck", STUCK);
+    let o = run(&exe, &[("BINX_SEED", "1")]);
+    assert_eq!(o.status.code(), Some(101), "{}", text(&o));
+    assert!(
+        text(&o).contains(
+            "panic: deadlock: every process is waiting on a simulated connection, and nothing can wake them"
+        ),
+        "{}",
+        text(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_settings_are_checked() {
+    let d = temp("settings");
+    // Its own port: this test also runs on the real network, at the same
+    // time as the others.
+    let exe = build(&d, "echo", &ECHO.replace("47170", "47174"));
+    for (env, msg) in [
+        (
+            vec![("BINX_FAULTS", "all")],
+            "BINX_FAULTS needs BINX_SEED: faults are injected only in seeded runs, like BINX_SEED=1 BINX_FAULTS=all",
+        ),
+        (
+            vec![("BINX_NET", "sim")],
+            "BINX_NET=sim needs BINX_SEED: the network is simulated only in seeded runs",
+        ),
+        (
+            vec![("BINX_SEED", "1"), ("BINX_NET", "fake")],
+            "BINX_NET must be sim or real, like BINX_NET=real",
+        ),
+        (
+            vec![("BINX_SEED", "1"), ("BINX_FAULTS", "lag")],
+            "BINX_FAULTS: unknown fault \"lag\": the faults are delay, split, reset, refuse and stall (or all)",
+        ),
+        (
+            vec![("BINX_SEED", "1"), ("BINX_FAULTS", "reset:101")],
+            "BINX_FAULTS: a fault's percentage is a whole number from 0 to 100, like reset:10",
+        ),
+        (
+            vec![("BINX_SEED", "1"), ("BINX_FAULTS", "reset:")],
+            "BINX_FAULTS: a fault's percentage is a whole number from 0 to 100, like reset:10",
+        ),
+        (
+            vec![("BINX_SEED", "1"), ("BINX_NET", "real"), ("BINX_FAULTS", "all")],
+            "BINX_FAULTS needs the simulated network: leave BINX_NET unset, or set it to sim",
+        ),
+    ] {
+        let o = run(&exe, &env);
+        assert_eq!(o.status.code(), Some(101), "{env:?}: {}", text(&o));
+        assert!(text(&o).contains(msg), "{env:?}: {}", text(&o));
+    }
+    // Real network, seeded: works (the port is really bound).
+    let real = out(&exe, &[("BINX_SEED", "1"), ("BINX_NET", "real")]);
+    assert!(real.starts_with("echo: hello from Montreal\n"), "{real}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+const READ_ONCE_TEST: &str = r#"import net
+
+fn serve(l: net.Listener) {
+  let c = net.accept(l) ?? panic("no client")
+  net.write(c, "PING 1234567890")
+  net.close(c)
+}
+
+// The bug: one read is assumed to bring the whole message.
+fn test_reads_the_whole_message() {
+  let l = net.listen(47173) ?? panic("no port")
+  spawn serve(l)
+  let c = net.connect("localhost", 47173) ?? panic("no connection")
+  let got = net.read(c) ?? ""
+  assert_eq(got, "PING 1234567890")
+}
+"#;
+
+#[test]
+fn faults_find_a_network_bug_and_replay_it() {
+    let d = temp("bug");
+    fs::write(d.join("read_test.bx"), READ_ONCE_TEST).unwrap();
+
+    // Plain, and seeded without faults: passes (the bug hides).
+    let plain = binx(&d, &["test", "read_test.bx"]);
+    assert!(plain.status.success(), "{}", text(&plain));
+    let calm = binx(&d, &["test", "--seeds", "20", "read_test.bx"]);
+    assert!(calm.status.success(), "{}", text(&calm));
+
+    // With faults, a seed splits the read, and the failure names the seed
+    // and the faults to replay it with.
+    let found = binx(&d, &["test", "--seeds", "200", "--faults", "split", "read_test.bx"]);
+    let o = text(&found);
+    assert!(!found.status.success(), "{o}");
+    let at = o.find("failed with --seed ").expect("names the seed") + "failed with --seed ".len();
+    let seed: String = o[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    assert!(
+        o.contains(&format!(
+            "replay it exactly with `binx test --seed {seed} --faults split`"
+        )),
+        "{o}"
+    );
+    for _ in 0..3 {
+        let again = binx(&d, &["test", "--seed", &seed, "--faults", "split", "read_test.bx"]);
+        assert!(!again.status.success(), "{}", text(&again));
+    }
+
+    // --net real under seeds: the real network, which doesn't split here.
+    let real = binx(&d, &["test", "--seeds", "5", "--net", "real", "read_test.bx"]);
+    assert!(real.status.success(), "{}", text(&real));
+
+    // Mistakes in the flags (a flag missing its value goes last).
+    for (args, msg) in [
+        (
+            vec!["--faults", "all"],
+            "--faults works in seeded runs: add --seeds, like `binx test --seeds 1000 --faults all`",
+        ),
+        (
+            vec!["--net", "real"],
+            "--net works in seeded runs: add --seeds, like `binx test --seeds 1000 --net real`",
+        ),
+        (
+            vec!["--seeds", "2", "--faults", "lag"],
+            "--faults: unknown fault \"lag\": the faults are delay, split, reset, refuse and stall (or all)",
+        ),
+        (
+            vec!["--seeds", "2", "--faults", "reset:x"],
+            "--faults reset:x: a fault's percentage is a whole number from 0 to 100, like reset:10",
+        ),
+        (
+            vec!["--seeds", "2", "--net", "fake"],
+            "--net fake: expected sim or real",
+        ),
+        (
+            vec!["--seeds", "2", "--faults", "all", "--net", "real"],
+            "--faults needs the simulated network: leave out --net real",
+        ),
+        (
+            vec!["--seeds", "2", "--faults"],
+            "--faults needs which faults, like --faults all or --faults reset,split",
+        ),
+        (
+            vec!["--seeds", "2", "--net"],
+            "--net needs sim or real, like --net real",
+        ),
+    ] {
+        let mut all = vec!["test", "read_test.bx"];
+        all.extend(args);
+        let o = binx(&d, &all);
+        assert!(!o.status.success(), "{all:?}");
+        assert!(text(&o).contains(msg), "{all:?}: {}", text(&o));
+    }
+    let _ = fs::remove_dir_all(&d);
+}

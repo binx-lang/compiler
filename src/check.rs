@@ -45,7 +45,8 @@ pub enum Type {
     /// like a channel: at run time it is the channel closed when it ends.
     Proc,
     Opt(Box<Type>),
-    /// A function value: a plain code pointer (BinX has no closures).
+    /// A function value: a function, or a closure with the values it copied
+    /// (src/closures.rs).
     Func(Vec<Type>, Box<Type>),
     /// Only as a parameter type: accepts any value, which the caller converts
     /// to JSON text. Inside the function the parameter is a String.
@@ -1537,14 +1538,68 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             .help("make the field optional (like `next: Node?`) or a list"));
         }
     }
+    // An enum whose every case needs a value of the enum itself (or of
+    // something that does) could never be created either: which values can
+    // be built, found by growing the set until it stops growing.
+    let mut built_s = vec![false; c.structs.len()];
+    let mut built_e = vec![false; c.enums.len()];
+    loop {
+        let mut grew = false;
+        for sid in 0..c.structs.len() {
+            if built_s[sid] {
+                continue;
+            }
+            let ok = c.structs[sid].fields.iter().all(|(_, t)| match t {
+                Type::Struct(j) => built_s[*j],
+                Type::Enum(e) => built_e[*e],
+                _ => true,
+            });
+            if ok {
+                built_s[sid] = true;
+                grew = true;
+            }
+        }
+        for eid in 0..c.enums.len() {
+            if !built_e[eid] && c.enums[eid].cases.iter().any(|&sid| built_s[sid]) {
+                built_e[eid] = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for t in &prog.types {
+        let key = qualify(&t.module, &t.name);
+        let never = match c.enum_ids.get(&key) {
+            Some(&eid) => !built_e[eid],
+            None => c.struct_ids.get(&key).is_some_and(|&sid| !built_s[sid]),
+        };
+        if never {
+            let msg = if t.cases.is_some() {
+                format!("every case of `{}` needs a `{}` value, so none could ever be created", t.name, t.name)
+            } else {
+                format!("type `{}` has a field whose value could never be created", t.name)
+            };
+            return Err(Diag::new(msg, t.name_span)
+                .help("give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list"));
+        }
+    }
 
     // Function signatures, so functions can call each other in any order.
     for f in &prog.funcs {
         c.module = f.module.clone();
         let key = qualify(&f.module, &f.name);
+        // Said where the function is written, not only where it's called.
+        if f.params.len() > 8 {
+            return Err(Diag::new(
+                "functions with more than 8 parameters are not supported yet",
+                f.name_span,
+            ).help("group related values into a type (`type Options { ... }`) and pass one value of it"));
+        }
         if matches!(
             f.name.as_str(),
-            "print" | "channel" | "channel_named" | "dump" | "dd" | "error"
+            "print" | "channel" | "channel_named" | "dump" | "dd" | "error" | "panic" | "assert" | "assert_eq"
         ) {
             return Err(Diag::new(
                 format!(

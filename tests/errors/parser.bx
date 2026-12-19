@@ -127,7 +127,7 @@ fn main() {
 // case: `extern` functions can only be declared in the standard library
 extern fn system(cmd: String) -> Int
 
-// case: expected `fn`, `type` or `import` at the top level, found `let`
+// case: expected `fn`, `type`, `enum` or `import` at the top level, found `let`
 let x = 1
 
 // case: a function type cannot be optional

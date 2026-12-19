@@ -135,3 +135,24 @@ enum Light {
 fn main() {
   print(Red == Green)
 }
+
+// case: every case of `Chain` needs a `Chain` value, so none could ever be created
+enum Chain {
+  Link(next: Chain)
+}
+
+fn main() {
+}
+
+// case: every case of `Route` needs a `Route` value, so none could ever be created
+enum Route {
+  Hop(stop: Stop)
+}
+
+type Stop {
+  city: String
+  next: Route
+}
+
+fn main() {
+}

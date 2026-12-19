@@ -25,7 +25,12 @@
 
 // ---------------------------------------------------------------- errors
 
+int bx_sandbox_on(void);
+
 static const char *reason(int e) {
+    // Refused by binx.json's sandbox (Linux says EACCES, macOS EPERM).
+    if ((e == EACCES || e == EPERM) && bx_sandbox_on())
+        return "not allowed (by binx.json's \"sandbox\": list its folder in \"read\" or \"write\")";
     switch (e) {
     case ENOENT: return "no such file or folder";
     case EACCES: return "permission denied";

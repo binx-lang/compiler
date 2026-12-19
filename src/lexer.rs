@@ -165,6 +165,9 @@ impl Tok {
         matches!(
             self,
             Plus | Minus
+                | PlusWrap
+                | MinusWrap
+                | StarWrap
                 | Star
                 | Slash
                 | Percent

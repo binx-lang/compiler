@@ -12,16 +12,21 @@ For an overview aimed at critical systems (memory model, real-time, supply chain
 | **No type juggling** | Types never convert silently. `"1" == 1`, `"5" + 3` and `if 0` are compile errors. |
 | **No forgotten cases** | A `match` must handle every possible value, and a function must return its value on every path. |
 | **No accidental changes** | Variables are immutable unless declared with `var`. Values are copied, not shared, so changing a copy never changes data someone else holds. |
-| **No ignored failures** | Operations that can fail return an optional or a `Bool`: `net.listen`, `conn.read`, `"x".to_int()`, `json.decode`. You have to deal with the failure case. |
+| **No ignored failures** | Operations that can fail return a result (`T!`, like `fs.read` and `net.listen`) or an optional (`"x".to_int()`, `json.decode`). You have to deal with the failure: handle it, pass it on with `?`, or give a default with `??`. A failure that a spawned process returns and nothing handled crashes that process, so it's never lost. |
 | **No raw system access** | Your code can't declare `extern` functions, use pointers or make system calls. Only the standard library can, through C functions that are private to it, and you reach the operating system only through its safe wrappers. |
 
 ## What is checked while the program runs
 
 | Check | Stops with | Off under `--unchecked`? |
 |---|---|---|
-| Integer overflow (`+`, `-`, `*`, negation) | `integer overflow` | **Yes**, in your code |
+| Integer overflow (`+`, `-`, `*`, negation, and the smallest `Int` divided by -1) | `integer overflow` | **Yes**, in your code (it wraps around) |
+| A shift by a count outside 0 to 63 | `shift out of range` | **Yes**, in your code (the count is taken modulo 64) |
 | List index out of bounds | `list index out of bounds` | **Yes**, in your code |
+| Reading bytes outside a `Bytes` (`b.byte(i)`, `b.int32_be(i)`, ...) | `byte index out of bounds` | **Yes**, in your code |
 | Division or remainder by zero | `division by zero` | No |
+| A `Decimal` result over 38 digits | `Decimal overflow` | No |
+| Bytes slice out of range | `bytes slice out of range` | No |
+| A channel with a size below 1 (`channel(0)`) | `a channel's size must be at least 1` | No |
 | String slice out of range, or cutting a character in half | `string slice out of range` / `string slice would cut a character in half` | No |
 | Runaway recursion | `stack overflow (...)` | No |
 | Sending on a closed channel | `send on a closed channel` | No |

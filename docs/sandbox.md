@@ -1,0 +1,131 @@
+# The sandbox: what a program may do
+
+BinX code can't corrupt memory. But every program also carries C code: BinX's runtime and [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/), which handles TLS and cryptography. A memory bug in that C code could be exploited, for example by a malicious server sending a crafted certificate.
+
+The sandbox limits the damage. With `"sandbox"` in `binx.json`, the program asks the operating system, before its first line runs, to stop it from doing more than it declared. From then on the system refuses anything else, whatever the code asks for: BinX code, a package, or C code that was taken over.
+
+```json
+{
+  "name": "invoices",
+  "edition": "2027",
+  "sandbox": {
+    "network": true,
+    "read": ["config", "templates"],
+    "write": ["data", "/var/log/invoices"]
+  }
+}
+```
+
+This program may use the network, read two folders, and read and write two others. It can't read anything else (not `~/.ssh`, not `/etc/passwd`), can't write anywhere else, and can never start another program.
+
+## The settings
+
+| Key | What it allows | Default |
+|---|---|---|
+| `"network"` | Connecting and listening on the network | `false` |
+| `"read"` | Reading files in these folders (or these files) | none |
+| `"write"` | Reading **and** writing in these folders | none |
+| `"unsupported"` | What happens on a system that can't enforce the sandbox: `"refuse"` doesn't run the program, `"warn"` runs it unprotected with a warning | `"refuse"` |
+
+- **`"sandbox": true`** is the strictest: no network, no files.
+- **`"sandbox": false`**, or leaving it out, means no sandbox.
+- **Relative folders** are taken from where the program runs (its working directory), so `"data"` is `./data`. A folder that doesn't exist yet can't be allowed: create it before the program starts.
+- **Up to 48 folders.** For more, list their parent folder instead.
+- **Never allowed:** starting other programs or a copy of this one (`fork`, `exec`), and attaching to other processes (`ptrace`). BinX has no way to do these, so only an exploited bug would try.
+
+## What the program can still reach
+
+The runtime needs a few system files to do its job, and these stay readable:
+
+- **TLS:** the system's root certificates (`/etc/ssl`, `/etc/pki` and similar).
+- **Time zones:** `/usr/share/zoneinfo`, `/etc/localtime`.
+- **Names on the network:** `/etc/hosts`, `/etc/resolv.conf`.
+- **The system's libraries** (`/usr/lib`), and random numbers (`/dev/urandom`).
+
+They're only readable, never writable.
+
+It also reaches, when they apply:
+
+- **A `.env` file** in the folder where the program runs, for [`env`](stdlib.md#env).
+- **`binx top`'s socket**, in `/tmp/binx-<user>`, when the program was built with it ([`binx top`](cli.md#binx-top)).
+- **The coverage and profile files** of `binx test --coverage` and `binx profile`.
+
+## The build checks it first
+
+Code that needs what the sandbox denies would only fail when it runs, so the build refuses it, at the `import`:
+
+```
+error: this program uses the network (`import net`), which binx.json's sandbox doesn't allow
+ --> main.bx:1:8
+  |
+1 | import net
+  |        ^^^
+  = help: if it should, allow it in binx.json: "sandbox": {"network": true}
+```
+
+The same goes for packages: a package that imports `net` in a project whose sandbox has no network is a build error, naming the package. That's on top of [package permissions](packages.md#permissions-what-a-package-can-reach). Permissions limit what each package's code may *ask for*. The sandbox limits what the whole program *can do*, enforced by the system.
+
+`binx build` lists the sandbox with the other settings:
+
+```
+settings:
+  sandboxed by the system: the network, reading config, templates, writing data, /var/log/invoices, never starting other programs (binx.json "sandbox")
+```
+
+## When something is refused
+
+A file outside the listed folders fails like any other file error, and the message says why:
+
+```
+could not write "elsewhere.txt": not allowed (by binx.json's "sandbox": list its folder in "read" or "write")
+```
+
+## Proving it holds: `BINX_SANDBOX_CHECK`
+
+An auditor, or a CI job, can ask a built program to show what its sandbox stops:
+
+```
+$ BINX_SANDBOX_CHECK=1 ./invoices
+sandbox: on
+  network:                allowed
+  reading /etc/passwd:    blocked
+  writing a file in /tmp: blocked
+  starting a process:     blocked
+```
+
+The program really tries each one, inside its sandbox, reports what the system answered, and exits without running `main`. Without a sandbox, every line says `allowed`.
+
+## How it works, and where
+
+| System | Files | Network, other programs |
+|---|---|---|
+| **Linux** (5.13 or newer) | [Landlock](https://docs.kernel.org/userspace-api/landlock.html) | [seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html) filters |
+| **macOS** | The system sandbox (the one App Store apps run in) | The same |
+| Others | Not supported: the program refuses to start, or warns, as `"unsupported"` says | |
+
+It applies before any thread starts, so it covers all of them, and a program can't turn it off once it's on. It costs nothing while the program runs: the checks happen in the system, only on system calls such as opening a file.
+
+**Where Linux can't enforce it** (a kernel before 5.13, Landlock turned off, or an emulator such as QEMU), the program stops at once:
+
+```
+panic: the sandbox binx.json asks for can't be enforced on this system: it has no Landlock (Linux 5.13 or newer, with Landlock turned on). Run it on a system that supports it, or set "sandbox": {"unsupported": "warn"} to start without it
+```
+
+A sandbox that silently does nothing would be worse than none, so this is the default.
+
+## What it doesn't do
+
+- **It doesn't limit which hosts the program connects to.** The network is on or off. To allow only some hosts, use a firewall (or a Kubernetes network policy) as well.
+- **It isn't a separate process.** A bug in C code can still crash the program, or read memory inside it (its own secrets, such as a database password it was given). The sandbox makes sure it can't reach anything *outside* the program. For an outside view of the program's own data, keep secrets only in the services that need them.
+- **It doesn't apply to `binx interp`, the playground or `binx repl`**, which run code inside the `binx` tool itself. `binx run`, `binx test` and built programs use it.
+
+## Compared with other languages
+
+| | Sandbox the program asks for itself | Declared where |
+|---|---|---|
+| **BinX** | Yes, Linux and macOS | `binx.json` |
+| **Deno** | Yes, in its runtime (`--allow-net`, `--allow-read`) | Command-line flags |
+| **OpenBSD's `pledge`/`unveil`** | Yes, OpenBSD only | In the C code |
+| **Go, Rust, Node** | No: up to the container or systemd | Outside the program |
+
+See also: [Built for critical systems](critical-systems.md), [Security](security.md).

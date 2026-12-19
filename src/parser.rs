@@ -1,8 +1,10 @@
 //! Recursive-descent parser.
 //!
-//! Precedence, lowest to highest:
-//!   ??  <  or  <  and  <  not  <  comparisons (non-chaining)  <  + -  <  * / %
-//!   <  unary -  <  postfix (.field, .method(), [index])  <  literals / calls
+//! Precedence, lowest to highest (docs/spec-grammar.md, section 9.1):
+//!   short if `c ? a : b`  <  catch  <  ?? and ?: (one level)  <  or  <  and
+//!   <  not  <  comparisons (non-chaining)  <  |  <  ^  <  &  <  << >>
+//!   <  + - +% -%  <  * / % *%  <  unary - ~  <  postfix (.field, .method(),
+//!   [index], ?)  <  literals, names, calls, if, match, closures, spawn
 
 use crate::ast::*;
 use crate::diag::{Diag, Span};
@@ -24,6 +26,11 @@ pub struct Parser {
     in_arm: bool,
     /// The span of every expression, for runtime error messages.
     spans: Vec<Span>,
+    /// `let`s to put before the statement just parsed: the index expressions
+    /// of an assignment's target, evaluated once (see `hoist_indexes`). A
+    /// statement takes only those it added (from its mark on): a statement
+    /// nested in its value, like a `match` arm, leaves the outer ones alone.
+    hoisted: Vec<Stmt>,
 }
 
 /// Parses one file of `module`. Expression ids start at `first_id`; returns
@@ -44,6 +51,7 @@ pub fn parse(
         no_map: false,
         in_arm: false,
         spans: Vec::new(),
+        hoisted: Vec::new(),
     };
     let m = p.module()?;
     Ok((m, p.next_id))
@@ -630,7 +638,7 @@ impl Parser {
                         ),
                         _ => (
                             format!(
-                                "expected `fn`, `type` or `import` at the top level, found {}",
+                                "expected `fn`, `type`, `enum` or `import` at the top level, found {}",
                                 other.describe()
                             ),
                             "code runs inside functions: put it in `fn main() {` ... `}`".into(),
@@ -972,7 +980,10 @@ impl Parser {
                         Some(Tok::LParen | Tok::Ident(_))
                     ) =>
                 {
-                    stmts.push(self.stmt()?)
+                    let mark = self.hoisted.len();
+                    let st = self.stmt()?;
+                    stmts.extend(self.hoisted.drain(mark..));
+                    stmts.push(st)
                 }
                 Tok::Fn | Tok::Type | Tok::Enum | Tok::Import | Tok::Extern => {
                     return Err(Diag::new(
@@ -981,10 +992,60 @@ impl Parser {
                     )
                     .help("is a `}` missing above this line?"))
                 }
-                _ => stmts.push(self.stmt()?),
+                _ => {
+                    let mark = self.hoisted.len();
+                    let st = self.stmt()?;
+                    stmts.extend(self.hoisted.drain(mark..));
+                    stmts.push(st)
+                }
             }
         }
         Ok(stmts)
+    }
+
+    /// An assignment's target, like `grid[row(a)][col(b)]`: every index that
+    /// could do something (a call, arithmetic that may panic) is evaluated
+    /// once, into a hidden `let` before the assignment, in order. So
+    /// `xs[f()] += 1` calls `f` once, not once to read and once to write, and
+    /// every assignment evaluates its target's indexes, then its value, the
+    /// same in every back end (docs/spec-semantics.md, 4.1).
+    fn hoist_indexes(&mut self, place: &mut Expr) {
+        fn simple(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Var(_)
+                | ExprKind::Int(_)
+                | ExprKind::Float(_)
+                | ExprKind::Bool(_)
+                | ExprKind::Str(_) => true,
+                ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_)),
+                ExprKind::Field { base, .. } => simple(base),
+                _ => false,
+            }
+        }
+        match &mut place.kind {
+            ExprKind::Field { base, .. } => self.hoist_indexes(base),
+            ExprKind::Index { base, index } => {
+                self.hoist_indexes(base);
+                if simple(index) {
+                    return;
+                }
+                let span = index.span;
+                let name = format!("_$ix{}", self.next_id);
+                let var = self.node(ExprKind::Var(name.clone()), span);
+                let value = std::mem::replace(&mut **index, var);
+                self.hoisted.push(Stmt {
+                    kind: StmtKind::Let {
+                        name,
+                        name_span: span,
+                        mutable: false,
+                        ty: None,
+                        value,
+                    },
+                    span,
+                });
+            }
+            _ => {}
+        }
     }
 
     fn stmt(&mut self) -> R<Stmt> {
@@ -1090,6 +1151,8 @@ impl Parser {
                             return Err(Diag::new(format!("cannot use `{text}` here"), e.span)
                                 .help("`++` and `--` work on a variable, a field or a list item: `i++`, `xs[0]--`"));
                         }
+                        let mut e = e;
+                        self.hoist_indexes(&mut e);
                         let one = self.node(ExprKind::Int(1), op_span);
                         let span = e.span.to(op_span);
                         let value = self.node(
@@ -1111,6 +1174,8 @@ impl Parser {
                             return Err(Diag::new("cannot assign to this expression", e.span)
                                 .help("you can assign to a variable, a field (`user.age = 3`) or a list item (`xs[0] = 3`)"));
                         }
+                        let mut e = e;
+                        self.hoist_indexes(&mut e);
                         let rhs = self.expr()?;
                         let value = match op {
                             None => rhs,
@@ -1571,6 +1636,7 @@ impl Parser {
                                 no_map: false,
                                 in_arm: false,
                                 spans: Vec::new(),
+                                hoisted: Vec::new(),
                             };
                             let e = sub.expr().map_err(|mut d| {
                                 d.msg = d.msg.replace("found end of file", "found `}`");
@@ -1832,9 +1898,12 @@ impl Parser {
                 b
             } else {
                 (self.no_map, self.in_arm) = (false, true);
+                let mark = self.hoisted.len();
                 let s = self.stmt();
                 self.in_arm = false;
-                vec![s?]
+                let mut body: Vec<Stmt> = self.hoisted.drain(mark..).collect();
+                body.push(s?);
+                body
             };
             self.eat(&Tok::Comma);
             arms.push(Arm {

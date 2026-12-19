@@ -8,12 +8,15 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [BinX for PHP developers](from-php.md) | PHP on the left, BinX on the right: variables, strings, arrays, classes, `null`, errors, debugging and a web endpoint |
 | [FAQ](faq.md) | Why BinX has no classes, no `null`, no `try`/`catch` and no garbage collector, how fast it really is, and other questions |
 | [Language reference](language.md) | Every keyword, type, operator and statement, with examples |
+| [Specification](spec.md) | The exact definition of BinX, precise enough to write a second compiler from: the [grammar](spec-grammar.md) and the [semantics](spec-semantics.md), every example tested |
 | [Standard library](stdlib.md) | `net`, `http`, `json` and `time` |
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |
 | [For systems that can't fail](critical-systems.md) | What BinX guarantees for payment, control, telecom or medical software: memory, real-time, the boundary with C, supply chain, compatibility, and the gaps |
 | [How memory works](memory.md) | No garbage collector: reference counting, copy-on-write, what it costs, and how it compares with Rust, Swift, Go and Erlang |
 | [Testing](testing.md) | `binx test`, `assert`, `assert_eq` and `panic` |
+| [The sandbox](sandbox.md) | `"sandbox"` in `binx.json`: the operating system stops the program from doing more than it declared (other files, the network, starting other programs) |
+| [Network failures you can replay](network-faults.md) | `binx test --seeds --faults`: a simulated network that delays, splits, drops and refuses, by a seed, so network bugs are found and replayed exactly |
 | [Measuring speed](speed.md) | `binx bench` (how fast is it), `binx profile` (where the time and memory go, as a flame graph) and the speed settings |
 | [Error messages](errors.md) | Every error BinX reports, with a program that causes it and how to fix it |
 | [Packages](packages.md) | `binx.json`, `binx add`, versions, `binx.lock`, and making your own package |

@@ -26,8 +26,8 @@
 A BinX file ends in `.bx` and is UTF-8 text. At the top level a file holds only:
 
 - `import name` lines
-- `type` declarations
-- `fn` declarations
+- `type` and `enum` declarations
+- `fn` declarations, each optionally preceded by settings like `@unchecked`
 
 A program starts at `fn main()`, which takes no parameters and returns nothing. Functions and types can be used before they're declared.
 
@@ -53,7 +53,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 | `spawn` | Runs a function call as a new lightweight process. |
 | `extern` | Declares a function implemented in C. Allowed only in the standard library. |
 
-Not keywords, but special names: `some`, `ok` and `err` in `match` patterns; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel`, `Json` and `Error`.
+Not keywords, but special names: `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel`, `Json` and `Error`.
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch` (see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
@@ -127,7 +127,7 @@ let tax = total * 15 / 100 /* or inside a line */
 - `binx fmt` keeps every comment, and the lines inside a `/* */` exactly as written.
 - The comments right above a function or a type are its documentation: an editor shows them when you hover its name, whichever kind they are. A common style is `/* */` for a long explanation (a file's header, a note with an example in it) and `#` for a short note; the [postgres package](https://github.com/binx-packages/postgres/blob/main/postgres.bx) is written that way.
 
-Each statement sits on its own line, and no semicolons are needed. A long expression can continue on the next line when the line ends with an operator or a comma, or when it's inside `(...)` or `[...]`:
+Each statement sits on its own line, and no semicolons are needed. A long expression can continue on the next line when the line ends with an operator (like `+`, `+%`, `and`, `??` or `=`) or a comma, or when it's inside `(...)` or `[...]`. A line that ends with `.`, `->` or `:` doesn't continue: the [grammar](spec-grammar.md#31-when-the-lexer-emits-nl) lists every case.
 
 ```
 let total = 1_000_000 * 3 +
@@ -214,7 +214,7 @@ fn sign(n: Int) -> Int {
 
 - Parameters always have types; the return type follows `->`.
 - A function with a return type must produce a value on every path. If the last expression is an `if`, it needs an `else`. The compiler rejects a function that can reach its end without a value.
-- At most 8 parameters for now.
+- At most 8 parameters for now (the compiler says so where the function is written); for more, group them into a `type`.
 - Function names must be unique in a module: there's no overloading.
 - Calls can name their arguments only when creating a value of your own type: `User(name: "Ana", age: 31)`.
 
@@ -243,7 +243,7 @@ fn checksum(data: Bytes) -> Int {
 | `@inline` | Asks to copy the function into every place that calls it (no call cost; checks often fold away there) | none lost |
 | `@noinline` | Asks never to do that (keeps a rarely used function out of a hot loop) | none lost |
 | `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none lost |
-| `@unchecked(overflow)` | Integer `+ - *` aren't checked in this function: an overflow wraps around instead of stopping the program. As in Rust's release builds and C | a wrong number instead of a stop |
+| `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked in this function: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. As in Rust's release builds and C | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked in this function. As in C | a bad index reads or writes outside the list |
 | `@unchecked` | Both | both |
 | `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere (for code handling money or outside input) | none lost: it adds safety |
@@ -415,7 +415,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 
 **Int literals** are written in decimal (`1_000_000`), hexadecimal (`0xFF`, `0x7FFF_FFFF`) or binary (`0b1010`, `0b1111_0000`). Underscores group digits anywhere. A literal larger than the biggest `Int` (`0x7FFF_FFFF_FFFF_FFFF`) is a compile error; for the top bit alone, write `1 << 63`.
 
-**Float literals** have a point with digits on both sides, an exponent, or both: `1.0`, `0.5`, `2e9`, `6.02e23`, `1.5e-7`, `1_000.25`. `1.` and `.5` aren't numbers. `x.5` would be a method call.
+**Float literals** have a point with digits on both sides, an exponent, or both: `1.0`, `0.5`, `2e9`, `6.02e23`, `1.5e-7`, `1_000.25`. `1.` and `.5` aren't numbers, and `x.5` is an error (a name must follow `.`).
 
 **Arithmetic** is IEEE 754, the same as C, Rust and Go, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. `%` works only on `Int`.
 
@@ -489,7 +489,7 @@ let raw = '{"name": "Ana"}'                                // single quotes: no 
 let both = greeting + " Welcome."                          // join with +
 ```
 
-**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
+**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
 
@@ -913,7 +913,7 @@ match user {
 | `Cash`, `Card` | A case of an enum, without reading its fields |
 | `_` | Anything |
 
-A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an enum, every case. For an Int or String, finish with `_`. Like `if`, `match` can produce a value. Its arms go between braces, one per line: `pattern -> statement`, or `pattern -> { ... }` for several lines.
+A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an enum, every case. For an Int or String, finish with `_`. Like `if`, `match` can produce a value. Its arms go between braces, one per line: `pattern -> statement`, or `pattern -> { ... }` for several lines. Short arms may also share a line, separated by commas: `match n { 0 -> "none", 1 -> "one", _ -> "many" }`.
 
 ## Operators
 
@@ -922,8 +922,8 @@ From lowest to highest precedence:
 | Operators | Meaning | Works on |
 |---|---|---|
 | `c ? a : b` | The short `if`: `a` when `c` is true, else `b` (right-associative; a space before `?`) | `Bool` condition; `a` and `b` of one type |
-| `??` | Value or default (right-associative) | `T?` or `T!` on the left, `T` on the right |
-| `?:` | Value, or default when empty (right-associative) | `String`, `List`, `Map`; both sides one type |
+| `x catch { ... }`, `x catch Kind e { ... }` | Handle a failure of `x` here | `T!` |
+| `??` `?:` | One level, right-associative: `??` gives a value or a default (`T?`, or `T!` with a value, on the left); `?:` a value, or a default when empty (`String`, `List`, `Map`, both sides one type). `a ?: b ?? c` is `a ?: (b ?? c)` | see left |
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |
@@ -937,6 +937,7 @@ From lowest to highest precedence:
 | | Statements, not expressions: `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` `++` `--` | |
 | `-x` `~x` | Negate; flip every bit (`~x` is `-x - 1`) | `-`: `Int`, `Float`, `Decimal`; `~`: `Int` |
 | `.` `[]` `()` `?` | Field or method, index, call; `?` stuck to a value passes on an error | `?`: `T!` |
+| `spawn f(x)` | Runs the call in a new process; as a value it gives the `Process` | a call to one of your functions |
 
 Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`, `Decimal` with `Decimal`.
 
@@ -1158,7 +1159,7 @@ A parameter of type `Json` accepts any encodable value and receives its JSON tex
 | `dump(a, b, ...)` | Debugging: prints any values readably, then the program goes on. See below. |
 | `dd(a, b, ...)` | Debugging: prints like `dump`, then stops the whole program ("dump and die", from Laravel). |
 
-Their names can't be reused for your own functions.
+Their names can't be reused for your own functions: `fn panic(...)` is a compile error.
 
 ### Debugging with `dump` and `dd`
 

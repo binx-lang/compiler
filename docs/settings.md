@@ -37,6 +37,11 @@ Three rules hold for all of them:
     "memory": {"each": "256 MB", "together": "2 GB"},
     "channels": "sized"
   },
+  "sandbox": {
+    "network": true,
+    "read": ["config"],
+    "write": ["data"]
+  },
   "tasks": {
     "dev": "binx run --watch server.bx",
     "check": ["binx fmt --check", "binx test"]
@@ -57,6 +62,9 @@ Three rules hold for all of them:
 | `tasks` | The project's commands, run with `binx task <name>`: one command, or a list run in order (`@name` runs another task) | `"binx test"`, `["binx fmt --check", "binx test"]` | none (`binx new` adds a few) | [`binx task`](cli.md#binx-task) |
 | `processes.memory.together` | One limit the processes share (all but `main`) | a size, `"2 GB"` | none | [A limit they share](concurrency.md#a-limit-they-share-together) |
 | `processes.channels` | `"sized"`: every `channel()` in your code must have a size, so no queue can grow without end; one without is a build error at its line | `"sized"`, `"any"` | `"any"` | [Channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer) |
+| `signatures` | How strict package signatures are | `"checked"`: a signer, once seen, can't change; `"required"`: every package signed; `"pinned"`: signed by a key listed in `signers` | `"checked"` | [Signed packages](packages.md#signed-packages) |
+| `signers` | The keys allowed to sign each package, by fingerprint | `{"github.com/acme/money": ["SHA256:..."]}` | none: the first signer seen is recorded in binx.lock | [Signed packages](packages.md#signed-packages) |
+| `sandbox` | What the operating system lets the program do, from its first line: the network or not, which folders it reads and writes, never starting other programs. Code that needs more is a build error at its `import` | `true` (nothing), `{"network": true, "read": [...], "write": [...], "unsupported": "warn"}` | none | [The sandbox](sandbox.md) |
 | `permissions` | What each package may reach: the network, files, environment variables, C code. A package reaching more, or one the list doesn't name, is a build error at its `import` line | `{"postgres": ["network"], "money": []}`; kinds `"network"`, `"files"`, `"environment"`, `"c"` | none: packages may reach anything (`binx check --permissions` lists what they do) | [Permissions](packages.md#permissions-what-a-package-can-reach) |
 
 Sizes are written as text: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
@@ -108,6 +116,8 @@ For `binx test` only:
 | `--no-compare` | With a speed setting, skip the run with every check on (a deliberate risk: a warning box says so) | [`binx test`](cli.md#binx-test) |
 | `--seeds <n>` | Run each test under seeds 1 to n, which decide the order processes run in, and name the seed of the first failure | [Races](testing.md#races---seeds-and---seed) |
 | `--seed <n>` | Run under one seed: the same order every time, on a virtual clock | [Races](testing.md#races---seeds-and---seed) |
+| `--faults <list>` | With a seed: make the simulated network fail on purpose: `all`, or a list of delay, split, reset, refuse, stall, each with an optional `:percent` | [Network failures](network-faults.md#the-faults) |
+| `--net sim` or `real` | With a seed: the simulated network (the default) or the real one | [Network failures](network-faults.md#whats-simulated-and-what-stays-real) |
 
 Other commands:
 
@@ -182,7 +192,10 @@ For a compiled program, where it runs:
 | Variable | What it sets |
 |---|---|
 | `BINX_WORKERS=N` | Worker threads that run processes (1 to 256; default: one per CPU core) |
-| `BINX_SEED=N` | Run with processes in an order chosen by the seed, on a virtual clock, to replay a race ([details](testing.md#races---seeds-and---seed)) |
+| `BINX_SEED=N` | Run with processes in an order chosen by the seed, on a virtual clock and a simulated network, to replay a race ([details](testing.md#races---seeds-and---seed)) |
+| `BINX_FAULTS=list` | With `BINX_SEED`: the faults the simulated network injects (`all`, `none`, or `split,reset:10`) ([details](network-faults.md#the-faults)) |
+| `BINX_NET=sim` or `real` | With `BINX_SEED`: the simulated network (the default) or the real one ([details](network-faults.md#outside-binx-test)) |
+| `BINX_SANDBOX_CHECK=1` | A built program tries what its sandbox should stop (the network, files outside its folders, starting a process), says what happened to each, and exits without running `main` ([details](sandbox.md#proving-it-holds-binx_sandbox_check)) |
 | `BINX_SYSTEM_MALLOC=1` | Use the system's `malloc` (slower; for memory tools like `leaks`) |
 | `BINX_PROFILE=path` | Sample where the program spends its time and memory, written to `path` at exit (what `binx profile` sets; use `binx profile` rather than this) |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Which certificate authorities HTTPS trusts, instead of the system's ([TLS](stdlib.md)) |

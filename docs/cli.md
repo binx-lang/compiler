@@ -241,6 +241,16 @@ It lists:
 
 It has no date and no random serial number, so the same project gives exactly the same file: an auditor can compare two of them, or keep one with each release. It reads only `binx.lock`, so it needs no network. A package's license comes from its binx.json's `"license"` (`"MIT"`), or else from its LICENSE file.
 
+## `binx sign` and `binx verify`
+
+```sh
+binx sign 1.2.0                      # in a package: tag v1.2.0, signed with your SSH key
+binx sign 1.2.0 --key ~/.ssh/work.pub
+binx verify                          # in a project: who signed each package
+```
+
+`binx sign` makes a release tag signed with your SSH key (`--key`, else git's `user.signingkey`, else `~/.ssh/id_ed25519.pub`), checks it, and prints the fingerprint users can require. It refuses uncommitted changes and existing tags, and leaves no tag behind if signing fails. `binx verify` lists each package's version and signer, and says whether binx.json lists that key or binx.lock recorded it the first time. Downloads check signatures by themselves; see [Signed packages](packages.md#signed-packages) for the rules, and `"signatures"` and `"signers"` in binx.json.
+
 ## `binx task`
 
 The project's own commands, kept in `binx.json` so everyone on the team runs them the same way, like Composer's and npm's `scripts` or `deno task`:
@@ -771,6 +781,7 @@ binx test --coverage           # report which lines of your code ran, file by fi
 binx test --min 80             # fail when coverage is below 80%
 binx test --seeds 1000         # run each test under seeds 1 to 1000, to find a race
 binx test --seed 42            # run under one seed: the same order every time
+binx test --seeds 1000 --faults all   # and on a simulated network that delays, splits and drops
 ```
 
 Each test runs as its own program, in parallel with the others. A failed test shows what it printed and the error with its line. The exit status is 0 if every test passed and 1 otherwise.
@@ -784,7 +795,9 @@ Each test runs as its own program, in parallel with the others. A failed test sh
       It passes with --unchecked only because --unchecked turns off the check that caught this, so the result there is wrong.
 ```
 
-**`--seeds N` hunts for races** between processes: each test runs under seeds 1 to N, which decide the order processes run in, and the first failure names its seed: `failed with --seed 3: replay it exactly with binx test --seed 3`. Under a seed the clock is virtual, so sleeps and time limits take no real time. See [Races](testing.md#races---seeds-and---seed) for what a seed controls and what stays real (the network).
+**`--seeds N` hunts for races** between processes: each test runs under seeds 1 to N, which decide the order processes run in, and the first failure names its seed: `failed with --seed 3: replay it exactly with binx test --seed 3`. Under a seed the clock is virtual, so sleeps and time limits take no real time. See [Races](testing.md#races---seeds-and---seed) for what a seed controls.
+
+**`--faults` makes the network fail on purpose.** Under a seed, a program's connections to itself go through a simulated network in memory; `--faults all` (or a list: `split,reset:10`) makes it delay messages, split reads, drop connections, refuse them and stall, each chosen by the seed, so a failure replays exactly: `failed with --seed 3 --faults split: replay it exactly with binx test --seed 3 --faults split`. `--net real` uses the real network instead. See [Network failures you can replay](network-faults.md).
 
 A test also fails if it prints something different in the two builds. Running twice takes about twice as long. If you ship with a speed flag, run your tests with the same flag.
 
@@ -882,7 +895,10 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 |---|---|
 | `BINX_SYSTEM_MALLOC=1` | Set when running a compiled program: every allocation goes to the system's `malloc` instead of BinX's small-block pools. Slower; for memory tools such as macOS's `leaks`. |
 | `BINX_WORKERS=N` | Number of worker threads running processes (1 to 256). The default is the number of CPU cores. `BINX_WORKERS=1` runs everything on one thread, which is handy for checking that a program doesn't depend on parallel timing. |
-| `BINX_SEED=N` | Runs the program the way `binx test --seed N` does: one thread, processes in an order chosen by the seed (the same every time), a virtual clock starting at 2027-01-01 00:00 UTC where sleeps take no real time. For replaying a race, not for production. See [Races](testing.md#races---seeds-and---seed). |
+| `BINX_SEED=N` | Runs the program the way `binx test --seed N` does: one thread, processes in an order chosen by the seed (the same every time), a virtual clock starting at 2027-01-01 00:00 UTC where sleeps take no real time, and the program's connections to itself on a simulated network. For replaying a race, not for production. See [Races](testing.md#races---seeds-and---seed). |
+| `BINX_FAULTS=list` | With `BINX_SEED`: the faults the simulated network injects, `all`, `none` or a list like `split,reset:10` (delay, split, reset, refuse, stall, each with an optional percentage). See [Network failures](network-faults.md#the-faults). |
+| `BINX_NET=sim` or `real` | With `BINX_SEED`: the simulated network (the default) or the real one. |
+| `BINX_SANDBOX_CHECK=1` | A built program tries what its [sandbox](sandbox.md) should stop and reports each (`blocked` or `allowed`), then exits without running `main`. |
 
 ## Error output
 

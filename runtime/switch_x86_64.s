@@ -119,6 +119,14 @@ bx_proc_entry:
     mov [r15 + 320], rax
     add rsp, 64             # the argument slots are free again
     call r12
+    # A failure it returned, that nothing handled, crashes the process
+    # (bx_proc_returned, on the worker's C stack, with no frame chain).
+    mov r12, rsp
+    xor ebp, ebp
+    mov rsp, [r15 + 16]
+    call bx_proc_returned
+    mov rsp, r12
+    mov rdi, rax
     jmp bx_proc_finish
 
 # Called from a function prologue when the process stack is too small, or

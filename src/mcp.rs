@@ -84,6 +84,31 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/critical-systems.md"),
     ),
     (
+        "spec",
+        "The specification: what defines BinX exactly, how its parts fit together, and the words with a fixed meaning (must, unspecified, implementation-defined)",
+        include_str!("../docs/spec.md"),
+    ),
+    (
+        "spec-grammar",
+        "The specification's grammar: source text, comments, line breaks and when a line continues, tokens, the syntax in EBNF, precedence, and every ambiguity and how it's resolved",
+        include_str!("../docs/spec-grammar.md"),
+    ),
+    (
+        "spec-semantics",
+        "The specification's semantics: name resolution, every type's exact rules (overflow, rounding, indexing), static rules, evaluation order, processes and channels, memory, and what's guaranteed or unspecified",
+        include_str!("../docs/spec-semantics.md"),
+    ),
+    (
+        "sandbox",
+        "The sandbox: binx.json's \"sandbox\" limits a program, through the operating system, to the network or not, the folders it lists, and never starting other programs",
+        include_str!("../docs/sandbox.md"),
+    ),
+    (
+        "network-faults",
+        "Network failures you can replay: binx test --seeds --faults, a simulated network that delays, splits, drops and refuses by a seed",
+        include_str!("../docs/network-faults.md"),
+    ),
+    (
         "memory",
         "How memory works without a garbage collector: reference counting, copy-on-write, costs, comparison with other languages",
         include_str!("../docs/memory.md"),

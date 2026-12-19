@@ -783,8 +783,20 @@ void *bx_str_to_int(const BxStr *s) {
 
 static void set_nonblocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
 
+// The simulated network of seeded runs (simnet.c): its sockets have
+// numbers no real one has, so each function below checks first.
+int bx_simnet_active(void);
+int bx_simnet_is(int64_t fd);
+int64_t bx_simnet_listen(int64_t port);
+int64_t bx_simnet_accept(int64_t fd);
+int64_t bx_simnet_connect(const BxStr *host, int64_t port);
+int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max);
+int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
+void bx_simnet_close(int64_t fd);
+
 int64_t bx_net_listen(int64_t port) {
     if (port < 0 || port > 65535) return -1;
+    if (bx_simnet_active()) return bx_simnet_listen(port);
     signal(SIGPIPE, SIG_IGN); // a client hanging up must not kill the server
     int fd = socket(AF_INET6, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -809,6 +821,7 @@ int64_t bx_net_listen(int64_t port) {
 int64_t bx_fd_stopped(int64_t fd);
 
 int64_t bx_net_accept(int64_t fd) {
+    if (bx_simnet_is(fd)) return bx_simnet_accept(fd);
     for (;;) {
         if (bx_fd_stopped(fd)) return -1;
 #if defined(__linux__)
@@ -844,6 +857,10 @@ static _Thread_local char read_buf[65536]; // per worker thread, reused
 void *bx_net_read(int64_t fd, int64_t max) {
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
+    if (bx_simnet_is(fd)) {
+        int64_t n = bx_simnet_recv(fd, read_buf, max);
+        return n > 0 ? bx_str_from(read_buf, n) : NULL;
+    }
     for (;;) {
         if (bx_fd_before_read(fd)) return NULL; // known empty: wait for data
         // recv/send, not read/write: Linux's socket calls skip the generic file layer.
@@ -867,6 +884,11 @@ int64_t bx_net_write_bytes(int64_t fd, const BxStr *data, int64_t from) { return
 // Writes `data` from byte `from` on. Returns how far it got (the caller parks
 // and retries when bx_io_wait_needed()), or -1 if the connection is broken.
 int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
+    if (bx_simnet_is(fd)) {
+        if (from >= data->len) return data->len;
+        int64_t n = bx_simnet_send(fd, data->data + from, data->len - from);
+        return n < 0 ? -1 : from + n;
+    }
     bx_fd_own(fd);
     int64_t done = from;
     while (done < data->len) {
@@ -922,6 +944,8 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
         net_err(h, port, "the port must be between 1 and 65535");
         return -1;
     }
+    int64_t sim = bx_simnet_connect(host, port);
+    if (sim != -3) return sim;
     signal(SIGPIPE, SIG_IGN);
     struct sockaddr_storage addrs[16];
     socklen_t lens[16];
@@ -960,6 +984,7 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
 // 0 once `fd` is connected, -2 when the caller must park and ask again,
 // -1 if connecting failed (the socket is then closed).
 int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
+    if (bx_simnet_is(fd)) return 0; // connected as soon as it was made
     bx_fd_own(fd);
     int e = 0;
     socklen_t len = sizeof e;
@@ -997,6 +1022,7 @@ int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
 
 void bx_net_close(int64_t fd) {
     if (fd < 0) return;
+    if (bx_simnet_is(fd)) return bx_simnet_close(fd);
     bx_fd_forget(fd);
     close((int)fd);
 }

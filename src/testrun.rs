@@ -56,6 +56,24 @@ fn flag_names(o: &Opts) -> String {
     v.join(" ")
 }
 
+/// The simulated network of seeded runs: `--faults` (BINX_FAULTS) and
+/// `--net` (BINX_NET), as given, for every seeded test run.
+static SIM_NET: std::sync::OnceLock<(Option<String>, Option<String>)> = std::sync::OnceLock::new();
+
+/// `--faults reset,split --net real`, as typed, for replay messages.
+fn sim_flags() -> String {
+    let mut v = String::new();
+    if let Some((faults, net)) = SIM_NET.get() {
+        if let Some(f) = faults {
+            v.push_str(&format!(" --faults {f}"));
+        }
+        if let Some(n) = net {
+            v.push_str(&format!(" --net {n}"));
+        }
+    }
+    v
+}
+
 pub fn test_cmd(args: &[String]) {
     let mut opts = Opts::default();
     let mut filter: Option<String> = None;
@@ -65,6 +83,8 @@ pub fn test_cmd(args: &[String]) {
     // Seeded runs (BINX_SEED): one seed, or seeds 1 to n, each test tried
     // with every one until it fails.
     let mut seeds: Option<(u64, u64)> = None;
+    let mut faults: Option<String> = None;
+    let mut net: Option<String> = None;
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -107,6 +127,22 @@ pub fn test_cmd(args: &[String]) {
                 }
                 seeds = Some(if many { (1, n) } else { (n, 1) });
             }
+            "--faults" => {
+                let f = it.next().unwrap_or_else(|| {
+                    fail("--faults needs which faults, like --faults all or --faults reset,split")
+                });
+                check_faults(f);
+                faults = Some(f.clone());
+            }
+            "--net" => {
+                let n = it
+                    .next()
+                    .unwrap_or_else(|| fail("--net needs sim or real, like --net real"));
+                if n != "sim" && n != "real" {
+                    fail(format!("--net {n}: expected sim or real"));
+                }
+                net = Some(n.clone());
+            }
             "--min" => {
                 let s = it
                     .next()
@@ -123,6 +159,17 @@ pub fn test_cmd(args: &[String]) {
             _ => roots.push(PathBuf::from(a)),
         }
     }
+    if seeds.is_none() && (faults.is_some() || net.is_some()) {
+        let which = if faults.is_some() { "--faults" } else { "--net" };
+        fail(format!(
+            "{which} works in seeded runs: add --seeds, like `binx test --seeds 1000 {which} {}`",
+            if faults.is_some() { "all" } else { "real" }
+        ));
+    }
+    if faults.is_some() && net.as_deref() == Some("real") {
+        fail("--faults needs the simulated network: leave out --net real");
+    }
+    let _ = SIM_NET.set((faults, net));
     if roots.is_empty() {
         roots.push(PathBuf::from("."));
     }
@@ -660,6 +707,34 @@ pub(crate) fn with_main(src: &str, names: &[(String, Option<String>, bool)]) -> 
     s
 }
 
+/// The faults `--faults` accepts (the runtime checks them too, in simnet.c):
+/// delay, split, reset, refuse, stall or all, each with an optional
+/// `:percent`.
+fn check_faults(list: &str) {
+    const NAMES: [&str; 6] = ["delay", "split", "reset", "refuse", "stall", "all"];
+    if list == "none" {
+        return;
+    }
+    for part in list.split(',') {
+        let (name, pct) = match part.split_once(':') {
+            Some((n, p)) => (n, Some(p)),
+            None => (part, None),
+        };
+        if !NAMES.contains(&name) {
+            fail(format!(
+                "--faults: unknown fault \"{name}\": the faults are delay, split, reset, refuse and stall (or all)"
+            ));
+        }
+        if let Some(p) = pct {
+            if !matches!(p.parse::<u32>(), Ok(0..=100)) {
+                fail(format!(
+                    "--faults {part}: a fault's percentage is a whole number from 0 to 100, like reset:10"
+                ));
+            }
+        }
+    }
+}
+
 /// `--seed`/`--seeds`: runs the test with each seed until one fails, and
 /// says which, so it can be replayed. All passing gives the first seed's run.
 fn run_seeded(
@@ -676,7 +751,8 @@ fn run_seeded(
     for seed in first..first.saturating_add(count) {
         let ran = run_one(exe, index, timeout, cov_file, Some(seed));
         let replay = |what: &str| {
-            format!("{what} with --seed {seed}: replay it exactly with `binx test --seed {seed}`")
+            let more = sim_flags();
+            format!("{what} with --seed {seed}{more}: replay it exactly with `binx test --seed {seed}{more}`")
         };
         match ran.outcome {
             Outcome::Pass(_) => {
@@ -719,6 +795,15 @@ fn run_one(
         Some(s) => cmd.env("BINX_SEED", s.to_string()),
         None => cmd.env_remove("BINX_SEED"),
     };
+    cmd.env_remove("BINX_FAULTS").env_remove("BINX_NET");
+    if let (Some(_), Some((faults, net))) = (seed, SIM_NET.get()) {
+        if let Some(f) = faults {
+            cmd.env("BINX_FAULTS", f);
+        }
+        if let Some(n) = net {
+            cmd.env("BINX_NET", n);
+        }
+    }
     let child = cmd
         .env("BINX_TEST", index.to_string())
         .stdin(Stdio::null())

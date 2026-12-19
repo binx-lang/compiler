@@ -125,6 +125,11 @@ enum Op {
     Pop,
     Bin(BinOp, u32),
     Neg(u32),
+    /// With overflow checks off (`@unchecked(overflow)`), as compiled code
+    /// does: Int `/` of the smallest Int by -1 wraps, shifts take their
+    /// count modulo 64, and `-` wraps. Division by zero still stops.
+    BinWrap(BinOp, u32),
+    NegWrap,
     Not,
     BitNot,
     Jmp(u32),
@@ -211,6 +216,9 @@ enum Native {
 
 struct FnCode {
     name: String,
+    /// It returns a result: run by `spawn`, a failure it returns that
+    /// nothing handled crashes its process (as runtime/sched.c does).
+    fails: bool,
     nlocals: u32,
     code: Vec<Op>,
     native: Option<Native>,
@@ -633,6 +641,7 @@ impl<'a> Comp<'a> {
             ExprKind::Unary(op, x) => {
                 self.expr(x);
                 match op {
+                    UnOp::Neg if self.wrap && self.chk.types[x.id] == Type::Int => self.emit(Op::NegWrap),
                     UnOp::Neg => self.emit(Op::Neg(e.span.start as u32)),
                     UnOp::Not => self.emit(Op::Not),
                     UnOp::BitNot => self.emit(Op::BitNot),
@@ -657,6 +666,10 @@ impl<'a> Comp<'a> {
                             BinOp::Add if self.wrap && int => BinOp::WrapAdd,
                             BinOp::Sub if self.wrap && int => BinOp::WrapSub,
                             BinOp::Mul if self.wrap && int => BinOp::WrapMul,
+                            BinOp::Div | BinOp::Shl | BinOp::Shr if self.wrap && int => {
+                                self.emit(Op::BinWrap(*op, e.span.start as u32));
+                                return;
+                            }
                             other => *other,
                         };
                         self.emit(Op::Bin(op, e.span.start as u32));
@@ -1105,7 +1118,13 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             }
             c.emit(Op::Ret);
         }
+        let fails = match &f.ret {
+            Some(TypeExpr::Res(..)) => true,
+            Some(TypeExpr::Known(Type::Enum(e), _)) => chk.enums[*e].cases.get(1) == Some(&chk.err_sid),
+            _ => false,
+        };
         funcs.push(FnCode {
+            fails,
             name: f.name.clone(),
             nlocals: c.nlocals.max(f.params.len() as u32),
             code: c.code,
@@ -1765,6 +1784,22 @@ impl Vm {
                 };
                 self.procs[pid].as_mut().unwrap().stack.push(v);
             }
+            Op::NegWrap => {
+                let V::Int(x) = st.pop().unwrap() else { unreachable!() };
+                st.push(V::Int(x.wrapping_neg()));
+            }
+            Op::BinWrap(op, pos) => {
+                let (V::Int(b), V::Int(a)) = (st.pop().unwrap(), st.pop().unwrap()) else { unreachable!() };
+                let v = match op {
+                    BinOp::Div if b == 0 => {
+                        return Err(format!("division by zero{}", self.at(pos, "division by zero")))
+                    }
+                    BinOp::Div => a.wrapping_div(b),
+                    BinOp::Shl => a.wrapping_shl((b & 63) as u32),
+                    _ => a.wrapping_shr((b & 63) as u32),
+                };
+                st.push(V::Int(v));
+            }
             Op::Neg(pos) => match st.pop().unwrap() {
                 V::Float(f) => st.push(V::Float(-f)),
                 V::Dec(d) => st.push(V::Dec(d.neg())),
@@ -1861,6 +1896,15 @@ impl Vm {
                 let fr = p.frames.pop().unwrap();
                 st.truncate(fr.base as usize);
                 if p.frames.is_empty() {
+                    if !p.main && self.p.funcs[fr.f as usize].fails {
+                        if let V::Struct(r) = &v {
+                            if let (V::Int(1), Some(V::Struct(e))) = (&r[0], r.get(1)) {
+                                if let Some(V::Str(m)) = e.first() {
+                                    return Err(format!("a failure nothing handled: {m}"));
+                                }
+                            }
+                        }
+                    }
                     return Ok(Stop::Exit);
                 }
                 st.push(v);

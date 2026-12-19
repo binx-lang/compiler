@@ -336,6 +336,24 @@ https: HTTP/1.1 200 OK {{"message":"Bonjour de Montréal"}}
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.status.success());
+
+    // The same program on the simulated network of seeded runs: the same
+    // answers, also when messages arrive late and in pieces.
+    for (seed, faults) in [("1", "none"), ("2", "delay,split"), ("3", "delay,split")] {
+        let sim = Command::new(&exe)
+            .env("BINX_SEED", seed)
+            .env("BINX_FAULTS", faults)
+            .output()
+            .unwrap();
+        let sim_text =
+            String::from_utf8_lossy(&sim.stdout).replace(&fixtures().display().to_string(), "<d>");
+        assert_eq!(
+            sim_text,
+            want,
+            "seed {seed}, faults {faults}: {}",
+            String::from_utf8_lossy(&sim.stderr)
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

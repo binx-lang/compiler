@@ -41,6 +41,7 @@ mod repl;
 mod report;
 mod sbom;
 mod sha256;
+mod signing;
 mod skills;
 mod stdlib;
 mod target;
@@ -85,6 +86,8 @@ const RUNTIME: &[(&str, &str)] = &[
     ("fs.c", include_str!("../runtime/fs.c")),
     ("dns.c", include_str!("../runtime/dns.c")),
     ("signal.c", include_str!("../runtime/signal.c")),
+    ("simnet.c", include_str!("../runtime/simnet.c")),
+    ("sandbox.c", include_str!("../runtime/sandbox.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
 ];
 
@@ -171,6 +174,9 @@ packages (binx.json and binx.lock, in your project's folder):
   binx audit                                                  packages with known security problems
   binx sbom [-o file]                                         everything inside the program, for
                                                               supply-chain tools (CycloneDX)
+  binx sign <version> [--key file]                            tag a package release, signed
+                                                              with your SSH key
+  binx verify                                                 who signed each package
   binx deps                                                   the project's packages, as a tree
   binx why <name>                                             why a package is in the project
   binx task [name] [args...]                                  run one of the project's tasks
@@ -412,6 +418,8 @@ struct Loaded {
     allowed: Option<HashMap<String, Vec<String>>>,
     /// binx.json's `"processes": {"channels": "sized"}`.
     sized_channels: bool,
+    /// binx.json's `"sandbox"`.
+    sandbox: Option<pkg::Sandbox>,
 }
 
 /// binx.json's rules about what the program may do: packages reaching
@@ -472,6 +480,36 @@ fn enforce_rules(l: &Loaded) {
             }
             let d = diag::Diag::new("this channel has no size, and binx.json asks every channel to have one", *span)
                 .help("give it the most messages it may hold: `channel(1000)` makes a sender wait while 1000 are waiting, so memory stays bounded (binx.json: \"processes\": {\"channels\": \"sized\"})");
+            eprint!("{}", l.sm.render(&d, color));
+            errors += 1;
+        }
+    }
+    // The sandbox: code that needs what it denies would only fail when it
+    // runs, so the build refuses it here, at the import.
+    if let Some(sb) = &l.sandbox {
+        let mut seen: Vec<(String, &str)> = Vec::new();
+        for u in &l.uses {
+            let denied = match u.kind {
+                "network" => !sb.network,
+                "files" => sb.read.is_empty() && sb.write.is_empty(),
+                _ => false,
+            };
+            let (file, line) = l.sm.file_line(u.span.start);
+            if !denied || seen.contains(&(format!("{file}:{line}"), u.kind)) {
+                continue;
+            }
+            seen.push((format!("{file}:{line}"), u.kind));
+            let who = u.owner.as_deref().map_or("this program".to_string(), |o| format!("the package {o}"));
+            let (what, help) = if u.kind == "network" {
+                ("the network", "if it should, allow it in binx.json: \"sandbox\": {\"network\": true}")
+            } else {
+                ("files", "list the folders it may use in binx.json: \"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}")
+            };
+            let d = diag::Diag::new(
+                format!("{who} uses {what} (`import {}`), which binx.json's sandbox doesn't allow", u.import),
+                u.span,
+            )
+            .help(help.to_string());
             eprint!("{}", l.sm.render(&d, color));
             errors += 1;
         }
@@ -607,6 +645,22 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             ));
         }
     }
+    if let Some(sb) = &l.sandbox {
+        let mut can = vec![if sb.network { "the network" } else { "no network" }.to_string()];
+        if !sb.read.is_empty() {
+            can.push(format!("reading {}", sb.read.join(", ")));
+        }
+        if !sb.write.is_empty() {
+            can.push(format!("writing {}", sb.write.join(", ")));
+        }
+        if sb.read.is_empty() && sb.write.is_empty() {
+            can.push("no files".to_string());
+        }
+        lines.push(format!(
+            "  sandboxed by the system: {}, never starting other programs (binx.json \"sandbox\")",
+            can.join(", ")
+        ));
+    }
     for (span, pkg) in &l.ignored {
         let (file, line) = l.sm.file_line(span.start);
         lines.push(format!(
@@ -729,6 +783,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         checked,
         proc_memory,
         proc_together,
+        sandbox,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not.
@@ -769,6 +824,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         top,
         proc_memory.map_or(0, |(b, _)| b),
         proc_together.map_or(0, |(b, _)| b),
+        &sandbox.as_ref().map_or(String::new(), |s| s.encode()),
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -1137,6 +1193,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         uses,
         allowed: project.as_ref().and_then(|p| p.permissions.clone()),
         sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
+        sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
     })
 }
 
@@ -2151,6 +2208,16 @@ fn main() {
         "task" => task::command(&args[1..]),
         "audit" => audit::command(&args[1..]),
         "sbom" => sbom::command(&args[1..]),
+        "sign" => {
+            if let Err(e) = signing::sign_cmd(&args[1..]) {
+                fail(e);
+            }
+        }
+        "verify" => {
+            if let Err(e) = pkg::verify(&args[1..]) {
+                fail(e);
+            }
+        }
         "outdated" | "deps" | "why" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {
