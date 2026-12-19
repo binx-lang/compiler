@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: stopping `binx run` stops its program.** A TERM sent to `binx run` (`kill`, `docker stop`, systemd, a CI time limit) used to end binx and leave the program running, still holding its port. It now goes on to the program, which can finish its work, and binx ends with its exit code (128 + the signal if a signal ended it, as shells report). On Linux the program also stops if binx is killed outright. See [`binx run`](docs/cli.md#binx-run).
 - **ALPN in `tls`**: `tls.connect_alpn`, `tls.listen_alpn` and `c.alpn()`, for HTTP/2 and gRPC over TLS (`["h2"]`). Checked against `openssl` as client and as server.
 - **Binary HTTP bodies**: `http.bytes(data, content_type)` answers with any bytes (images, gzip, protobuf), and `req.body_bytes()` reads an upload's exact bytes.
 - **Fixed: `net.connect` tries every address of a name.** When the first address refused (`localhost` resolving to `::1` first, with the server on IPv4 only), the connection failed instead of trying the next one, as Go and Rust do.

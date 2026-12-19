@@ -2399,15 +2399,90 @@ fn main() {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            let status = Command::new(&exe)
-                .arg0(&name)
-                .args(prog_args)
-                .status()
-                .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
+            let code = run_child(&exe, &name, prog_args);
             let _ = fs::remove_dir_all(&dir);
-            exit(status.code().unwrap_or(1));
+            exit(code);
         }
         _ => usage(),
+    }
+}
+
+/// The program `binx run` started, for the signal handler.
+static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+extern "C" fn forward_signal(sig: i32) {
+    let pid = CHILD.load(std::sync::atomic::Ordering::SeqCst);
+    if pid > 0 {
+        unsafe {
+            kill(pid, sig);
+        }
+    }
+}
+
+extern "C" fn leave_to_program(_: i32) {}
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+    #[cfg(target_os = "linux")]
+    fn getppid() -> i32;
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    #[cfg(target_os = "linux")]
+    fn prctl(option: i32, ...) -> i32;
+}
+
+/*
+  Runs `binx run`'s program and gives its exit code (128 + the signal, as
+  a shell does, if a signal ended it).
+
+  It stops with binx: a TERM sent to `binx run` (by `kill`, `docker stop`,
+  systemd or a CI time limit) goes on to the program, which can then finish
+  its work as it would on its own. INT, QUIT and HUP from the terminal
+  reach the program directly (it shares the terminal), so binx only waits
+  for it, instead of leaving it running, or passing them twice. On Linux,
+  the program also gets TERM if binx itself is killed outright.
+*/
+fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    const SIGHUP: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIGQUIT: i32 = 3;
+    const SIGTERM: i32 = 15;
+    let mut cmd = Command::new(exe);
+    cmd.arg0(name).args(args);
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id() as i32;
+        unsafe {
+            cmd.pre_exec(move || {
+                // PR_SET_PDEATHSIG: TERM when binx goes. Had it gone
+                // already, the program stops at once.
+                prctl(1, SIGTERM);
+                if getppid() != parent {
+                    return Err(std::io::Error::other("binx run stopped"));
+                }
+                Ok(())
+            });
+        }
+    }
+    // Handlers, not "ignore": an ignored signal would stay ignored in the
+    // program too.
+    unsafe {
+        signal(SIGTERM, forward_signal);
+        signal(SIGINT, leave_to_program);
+        signal(SIGQUIT, leave_to_program);
+        signal(SIGHUP, leave_to_program);
+    }
+    let mut child = cmd
+        .spawn()
+        .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
+    CHILD.store(child.id() as i32, std::sync::atomic::Ordering::SeqCst);
+    let status = child
+        .wait()
+        .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
+    match (status.code(), status.signal()) {
+        (Some(c), _) => c,
+        (None, Some(sig)) => 128 + sig,
+        _ => 1,
     }
 }
 
