@@ -216,3 +216,73 @@ fn a_full_channel_nobody_reads_is_a_deadlock_and_size_zero_is_refused() {
         );
     }
 }
+
+/// Many processes waiting on one channel: each one that waits, or stops
+/// waiting, used to scan the whole list of waiters, so 200,000 senders on
+/// a full channel took minutes (a million never finished). Now each wait
+/// costs the same however many there are.
+#[test]
+fn many_waiting_senders_and_receivers_stay_fast() {
+    let f = file(
+        "crowd",
+        r#"fn sender(out: Channel[Int]) {
+  out.send(1)
+}
+
+fn receiver(inp: Channel[Int], done: Channel[Int]) {
+  done.send(inp.receive_within(60000) ?? 0)
+}
+
+fn main() {
+  // 200,000 senders on a channel with room for 10, all waiting at once.
+  let full: Channel[Int] = channel(10)
+  var i = 0
+  while i < 200000 {
+    spawn sender(full)
+    i += 1
+  }
+  var got = 0
+  while got < 200000 {
+    got += full.receive() ?? 0
+  }
+  print("senders {got}")
+
+  // 200,000 receivers with a time limit, waiting on one empty channel.
+  let empty: Channel[Int] = channel()
+  let done: Channel[Int] = channel()
+  i = 0
+  while i < 200000 {
+    spawn receiver(empty, done)
+    i += 1
+  }
+  i = 0
+  while i < 200000 {
+    empty.send(1)
+    i += 1
+  }
+  got = 0
+  i = 0
+  while i < 200000 {
+    got += done.receive() ?? 0
+    i += 1
+  }
+  print("receivers {got}")
+}
+"#,
+    );
+    let exe = build(&f);
+    for workers in ["1", "8"] {
+        let started = std::time::Instant::now();
+        let o = Command::new(&exe)
+            .env("BINX_WORKERS", workers)
+            .output()
+            .unwrap();
+        let (out, err) = text(&o);
+        assert_eq!(out, "senders 200000\nreceivers 200000\n", "{err}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{workers} worker(s): {:?}",
+            started.elapsed()
+        );
+    }
+}

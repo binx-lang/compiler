@@ -117,7 +117,14 @@ fn with_top_shows_the_processes() {
     assert!(o.status.success(), "{}", text(&o));
     let p = start(&d.join("app"));
     let pid = p.0.id();
-    let t = snapshot(&d, pid);
+    // The workers may still be on their way to sleep when "started" is
+    // printed: look again until they're all there (a busy machine).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut t = snapshot(&d, pid);
+    while !(t.contains("6 sleeping") && t.contains("1 receiving")) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        t = snapshot(&d, pid);
+    }
     assert!(t.contains(&format!("app (pid {pid})")), "{t}");
     assert!(t.contains("7 processes"), "{t}");
     assert!(t.contains("6 sleeping") && t.contains("1 receiving"), "{t}");

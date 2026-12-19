@@ -2106,6 +2106,8 @@ static inline int claim_wake(BxProc *p) {
 
 // With c locked: take `p` out of c's waiting senders.
 static void unwait_sender(BxChan *c, BxProc *p) {
+    if (!p->in_swait) return;
+    p->in_swait = 0;
     int64_t k = 0;
     for (int64_t i = 0; i < c->nswait; i++) {
         BxProc *w = c->swait[(c->shead + i) % c->swcap];
@@ -2130,6 +2132,7 @@ static void wait_for_room(BxChan *c) {
     }
     c->swait[(c->shead + c->nswait) % c->swcap] = cur;
     c->nswait++;
+    cur->in_swait = 1;
     cur->chan_wait = 1;
 }
 
@@ -2140,6 +2143,7 @@ static void room_made(BxChan *c) {
         BxProc *w = c->swait[c->shead];
         c->shead = (c->shead + 1) % c->swcap;
         c->nswait--;
+        w->in_swait = 0;
         if (!stop_asked(w)) {
             bx_wake(w);
             return;
@@ -2222,6 +2226,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         BxProc *w = c->waiters[c->whead];
         c->whead = (c->whead + 1) % c->wcap;
         c->nwait--;
+        w->in_rwait = 0;
         // Woken before unlocking: a waiter that process.stop woke early must
         // take this lock before it can end, so it's never gone by now.
         // One whose time ran out is already awake: wake the next one.
@@ -2244,7 +2249,8 @@ typedef struct {
 // wakes it after it's gone.
 static __attribute__((noinline)) void unwait_if_stopping(BxChan *c) {
     BxProc *cur = bx_current();
-    if (!stop_asked(cur)) return;
+    if (!stop_asked(cur) || !cur->in_rwait) return;
+    cur->in_rwait = 0;
     int64_t k = 0;
     for (int64_t i = 0; i < c->nwait; i++) {
         BxProc *w = c->waiters[(c->whead + i) % c->wcap];
@@ -2303,6 +2309,7 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     }
     c->waiters[(c->whead + c->nwait) % c->wcap] = cur;
     c->nwait++;
+    cur->in_rwait = 1;
     cur->chan_wait = 1;
     bx_unlock(&c->lock);
     r.status = 1;
@@ -2311,6 +2318,8 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
 
 // With c locked: take `p` out of c's waiters.
 static void unwait(BxChan *c, BxProc *p) {
+    if (!p->in_rwait) return;
+    p->in_rwait = 0;
     int64_t k = 0;
     for (int64_t i = 0; i < c->nwait; i++) {
         BxProc *w = c->waiters[(c->whead + i) % c->wcap];
@@ -2415,13 +2424,17 @@ void bx_chan_close(BxChan *c) {
     // send on a closed channel does).
     for (int64_t i = 0; i < c->nswait; i++) {
         BxProc *w = c->swait[(c->shead + i) % c->swcap];
+        w->in_swait = 0;
         if (!stop_asked(w)) bx_wake(w);
     }
     c->nswait = 0;
     // Woken before the lock is let go: a waiter that process.stop woke early
     // takes this lock before it can end (bx_chan_recv), so it's still there.
-    for (int64_t i = 0; i < n; i++)
-        if (claim_wake(ws[(h + i) % cap])) bx_wake(ws[(h + i) % cap]);
+    for (int64_t i = 0; i < n; i++) {
+        BxProc *w = ws[(h + i) % cap];
+        w->in_rwait = 0;
+        if (claim_wake(w)) bx_wake(w);
+    }
     bx_unlock(&c->lock);
     free(ws);
 }

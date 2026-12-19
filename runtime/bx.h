@@ -215,6 +215,11 @@ typedef struct BxProc {
     int32_t top_list;
     uint8_t waiting_on; // what it parked for, for binx top: 1 time.sleep, 2 a socket
     uint8_t prio;       // PRIO_NORMAL (0), PRIO_HIGH or PRIO_LOW: process.set_priority
+    // It's in a channel's list of senders waiting for room (in_swait) or of
+    // receivers waiting for a message (in_rwait). Taking itself out of the
+    // list scans it, so it's done only then: with a million processes
+    // waiting on one channel, scanning on every wait was quadratic.
+    uint8_t in_swait, in_rwait;
 } BxProc;
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.
