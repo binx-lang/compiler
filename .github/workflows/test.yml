@@ -14,12 +14,12 @@ jobs:
     name: macOS (Apple Silicon)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
       - run: ci/coverage.sh target/coverage/macos.lcov
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage-macos
           path: target/coverage/macos.lcov
@@ -28,14 +28,14 @@ jobs:
     name: Linux (ARM64)
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, llvm-tools-preview
       - run: cargo fmt --check
       - run: sudo apt-get update && sudo apt-get install -y clang
       - run: ulimit -n "$(ulimit -Hn)" && ci/coverage.sh target/coverage/linux.lcov
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage-linux
           path: target/coverage/linux.lcov
@@ -44,13 +44,13 @@ jobs:
     name: Linux (x86-64)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
       - run: sudo apt-get update && sudo apt-get install -y clang
       - run: ulimit -n "$(ulimit -Hn)" && ci/coverage.sh target/coverage/linux-x86.lcov
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage-linux-x86
           path: target/coverage/linux-x86.lcov
@@ -60,8 +60,8 @@ jobs:
     needs: [macos, linux, linux-x86]
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: coverage-*
           merge-multiple: true

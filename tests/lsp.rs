@@ -465,3 +465,179 @@ fn files_that_dont_compile_yet() {
     assert!(lsp.child.wait().unwrap().success());
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Every kind of code, and every position in it: hover, definition and
+/// completion answer everywhere (or say nothing), never crash, and get the
+/// constructs right that a simple program doesn't have.
+#[test]
+fn every_position_of_every_construct() {
+    const SRC: &str = r#"import time
+
+type Point {
+  x: Int
+  y: Int
+}
+
+enum Shape {
+  Circle(r: Float)
+  Rect(w: Int, h: Int)
+  Dot
+}
+
+fn area(s: Shape) -> Float {
+  match s {
+    Circle(r) -> 3.14 * r * r
+    Rect(w, h) -> (w * h).to_float()
+    Dot -> 0.0
+  }
+}
+
+fn parse(text: String) -> Int! {
+  let n = text.to_int() ?? -1
+  if n < 0 {
+    return Invalid("not a number: {text}")
+  }
+  n
+}
+
+fn shift(p: Point, by: Int) -> Point {
+  Point(x: p.x + by, y: p.y + by)
+}
+
+fn worker(jobs: Channel[Int], done: Channel[Int]) {
+  var sum = 0
+  while true {
+    let job = jobs.receive() ?? -1
+    if job < 0 {
+      break
+    }
+    sum += job
+  }
+  done.send(sum)
+}
+
+fn main() {
+  let shapes = [Circle(1.5), Rect(2, 3), Dot]
+  var total = 0.0
+  for s in shapes {
+    total = total + area(s)
+  }
+  var ages: Map[String, Int] = {"Ana": 31, "Rui": 25}
+  ages["Zoe"] = 40
+  let rate = 2
+  let double = fn(n: Int) => n * rate
+  let n = parse("42") catch e {
+    0
+  }
+  let p = shift(Point(x: 1, y: 2), double(n))
+  let label = if p.x > 10 { "far" } else { "near" }
+  let jobs: Channel[Int] = channel()
+  let done: Channel[Int] = channel()
+  spawn worker(jobs, done)
+  jobs.send(3)
+  jobs.close()
+  let t = time.now()
+  print("{total} {ages.len()} {p.y} {label} {done.receive() ?? 0} {t.year()}")
+}
+"#;
+    let d = temp("positions");
+    let app = d.join("app");
+    fs::write(
+        app.join("binx.json"),
+        "{\"name\": \"shop\", \"edition\": \"2027\"}\n",
+    )
+    .unwrap();
+    fs::write(app.join("main.bx"), SRC).unwrap();
+    let uri = format!("file://{}", app.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+    let at = |line: usize, col: usize| {
+        format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{col}}}}}"#
+        )
+    };
+    // Every word's first and middle character, on every line.
+    let mut asked = 0;
+    for (li, line) in SRC.lines().enumerate() {
+        let b = line.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i].is_ascii_alphanumeric() || b[i] == b'_' {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                for col in [start, (start + i) / 2] {
+                    for method in [
+                        "textDocument/hover",
+                        "textDocument/definition",
+                        "textDocument/completion",
+                    ] {
+                        let r = lsp.request(method, &at(li, col));
+                        assert!(r.contains("\"result\""), "{method} at {li}:{col}: {r}");
+                        asked += 1;
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    assert!(asked > 600, "{asked}");
+    let find = |has: &str, word: &str| -> (usize, usize) {
+        let (li, l) = SRC
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(has))
+            .unwrap();
+        (li, l.find(word).unwrap() + 1)
+    };
+    // A case's field, bound by `match`.
+    let (l, c) = find("Circle(r) ->", "r * r");
+    let h = lsp.request("textDocument/hover", &at(l, c));
+    assert!(h.contains("Float"), "{h}");
+    // An enum, a case, a struct's field, a closure.
+    let (l, c) = find("fn area(s: Shape)", "Shape");
+    let h = lsp.request("textDocument/hover", &at(l, c));
+    assert!(h.contains("Shape"), "{h}");
+    let (l, c) = find("Circle(1.5)", "Rect");
+    let r = lsp.request("textDocument/definition", &at(l, c));
+    assert!(
+        r.contains("\"line\": 9"),
+        "Rect is declared on line 10: {r}"
+    );
+    let (l, c) = find("shift(Point(x: 1", "double");
+    let h = lsp.request("textDocument/hover", &at(l, c));
+    assert!(h.contains("fn(Int) -> Int"), "{h}");
+    let (l, c) = find("Point(x: p.x + by", "x + by");
+    let r = lsp.request("textDocument/definition", &at(l, c));
+    assert!(r.contains("\"line\": 3"), "x is declared on line 4: {r}");
+    // After a dot: an enum value's methods, a Map's, a channel's, a module's.
+    for (has, word, want) in [
+        ("{ages.len()}", "len()}", "\"keys\""),
+        ("jobs.send(3)", "send", "\"close\""),
+        ("let t = time.now()", "now", "\"now\""),
+        ("let job = jobs.receive()", "receive", "\"receive\""),
+    ] {
+        let (l, c) = find(has, word);
+        let r = lsp.request("textDocument/completion", &at(l, c - 1));
+        assert!(r.contains(want), "{has}: {r}");
+    }
+    // Inside a match arm and a catch block: their names are offered.
+    let (l, _) = find("Rect(w, h) ->", "Rect");
+    let r = lsp.request("textDocument/completion", &at(l, 18));
+    assert!(r.contains("\"w\"") && r.contains("\"h\""), "{r}");
+    lsp.request("shutdown", "null");
+    lsp.notify("exit", "null");
+    assert!(lsp.child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(&d);
+}

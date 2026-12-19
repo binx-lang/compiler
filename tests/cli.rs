@@ -1508,7 +1508,7 @@ fn profile_finds_the_hot_functions() {
     let home = dir.join("home");
     fs::write(
         dir.join("app.bx"),
-        "fn fib(n: Int) -> Int {\n  if n < 2 {\n    return n\n  }\n  fib(n - 1) + fib(n - 2)\n}\n\nfn build(rows: Int) -> Int {\n  var lines: List[String] = []\n  for i in 0..rows {\n    lines.push(\"Montreal,{i}\")\n  }\n  lines.len()\n}\n\nfn main() {\n  print(fib(34))\n  var n = 0\n  for _ in 0..10 {\n    n += build(50000)\n  }\n  print(n)\n}\n",
+        "fn fib(n: Int) -> Int {\n  if n < 2 {\n    return n\n  }\n  fib(n - 1) + fib(n - 2)\n}\n\nfn build(rows: Int) -> Int {\n  var lines: List[String] = []\n  for i in 0..rows {\n    lines.push(\"Montreal,{i}\")\n  }\n  lines.len()\n}\n\nfn main() {\n  print(fib(38))\n  var n = 0\n  for _ in 0..10 {\n    n += build(50000)\n  }\n  print(n)\n}\n",
     )
     .unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_binx"))
@@ -1519,11 +1519,12 @@ fn profile_finds_the_hot_functions() {
         .unwrap();
     let text = err(&o);
     assert!(o.status.success(), "{text}");
-    assert_eq!(out(&o), "5702887\n500000\n");
+    assert_eq!(out(&o), "39088169\n500000\n");
     assert!(text.contains("Time: "), "{text}");
     // fib is where most of the time goes (the first line, by its own
     // time), and it shows by its BinX name. Not a fixed share: on a busy
-    // machine the sampler runs less often and the shares move.
+    // machine the sampler runs less often and the shares move. fib(38)
+    // runs long enough (a few hundred samples) to come first even then.
     let first = text
         .lines()
         .skip_while(|l| !l.contains("own   with calls"))
@@ -1588,4 +1589,47 @@ fn signals_during_work_are_safe() {
     assert!(o.status.success(), "{:?} {}", o.status, err(&o));
     assert_eq!(rest, format!("{}\n", 30 * 317811));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// `binx test` and `binx upgrade` say what's wrong with what they're given.
+#[test]
+fn test_and_upgrade_mistakes() {
+    let d = temp("mistakes");
+    for (args, want) in [
+        (&["test", "--filter"][..], "--filter needs some text"),
+        (&["test", "--timeout"], "--timeout needs a number of seconds"),
+        (&["test", "--timeout", "x"], "--timeout x: expected a whole number of seconds"),
+        (&["test", "--min"], "--min needs a percentage, like --min 80"),
+        (&["test", "--min", "abc"], "--min abc: expected a percentage"),
+        (&["test", "nothere.bx"], "nothere.bx not found"),
+        (
+            &["upgrade"],
+            "no binx.json here or in a folder above: give the file to upgrade, like `binx upgrade app.bx`",
+        ),
+    ] {
+        fails_with(&binx(&d, args), 1, want);
+    }
+    // A project that doesn't name its edition is on the newest, and stays
+    // as it is.
+    let p = d.join("plain");
+    fs::create_dir_all(&p).unwrap();
+    fs::write(p.join("binx.json"), "{\n  \"name\": \"plain\"\n}\n").unwrap();
+    fs::write(p.join("main.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let r = binx(&p, &["upgrade", "--fix", "--yes"]);
+    assert!(r.status.success(), "{}", err(&r));
+    assert!(
+        err(&r).contains("`plain` is on edition 2027, the newest."),
+        "{}",
+        err(&r)
+    );
+    assert!(
+        err(&r).contains("ok: nothing in it needs to change"),
+        "{}",
+        err(&r)
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("binx.json")).unwrap(),
+        "{\n  \"name\": \"plain\"\n}\n"
+    );
+    let _ = fs::remove_dir_all(&d);
 }

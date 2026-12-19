@@ -1,0 +1,13 @@
+registered: true
+again: true
+found it, ended: false
+nobody: none
+total: 15
+counter: finished
+unregistered
+sleeper: still running after 30 ms
+sleeper: stopped (not needed)
+nothing within 20 ms: -1
+crasher: crashed
+restarted: crashed
+current: finished

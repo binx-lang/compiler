@@ -457,6 +457,35 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
                 ),
             ));
         }
+        // A type written in the signature: `s: Shape`, `-> Point`.
+        let typed = f
+            .params
+            .iter()
+            .map(|p| p.ty.span())
+            .chain(f.ret.as_ref().map(|t| t.span()));
+        for span in typed {
+            if !contains(span, at) {
+                continue;
+            }
+            let text = l.sm.text(span);
+            let i = at.saturating_sub(span.start).min(text.len());
+            let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let start = text[..i].rfind(|c: char| !is_word(c)).map_or(0, |k| k + 1);
+            let end = text[i..]
+                .find(|c: char| !is_word(c))
+                .map_or(text.len(), |k| i + k);
+            let word = &text[start..end];
+            let decl = l
+                .prog
+                .types
+                .iter()
+                .filter(|t| t.name == word)
+                .min_by_key(|t| t.module != f.module);
+            if let Some(t) = decl {
+                let ws = Span::new(span.start + start, span.start + end);
+                return Some((ws, with_doc(type_text(l, t), doc_above(l, t.name_span))));
+            }
+        }
         for p in &f.params {
             if contains(p.span, at) {
                 return Some((
@@ -818,7 +847,15 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             .or_else(|| {
                 let st = f?;
                 let p = st.params.iter().find(|p| p.name == r)?;
-                named_type(l, l.sm.text(p.ty.span()))
+                // A parameter: its type where the body uses it (any type,
+                // `Channel[Int]` too), else the type's name as written.
+                let mut used = None;
+                crate::ast::each_expr(&st.body, &mut |e| {
+                    if used.is_none() && matches!(&e.kind, ExprKind::Var(n) if n == r) {
+                        used = l.checked.types.get(e.id).cloned();
+                    }
+                });
+                used.or_else(|| named_type(l, l.sm.text(p.ty.span())))
             });
         if let Some(t) = ty {
             members(l, &t, &module, &mut out);
@@ -1039,22 +1076,39 @@ pub struct Completions {
 }
 
 /// Where the text the cursor is in starts on this line (its opening quote),
-/// if it's inside quotes.
+/// if it's inside quotes. Inside `{...}` in a string it's code again
+/// (`"{ages.` completes `ages`'s methods), strings in there included.
 fn open_quote(line: &str) -> Option<usize> {
-    let mut open = None;
+    // Each open string, with how many `{` deep its code is (0: in the text).
+    let mut open: Vec<(usize, usize)> = Vec::new();
     let mut escaped = false;
     for (i, c) in line.char_indices() {
+        let in_text = matches!(open.last(), Some((_, 0)));
         if escaped {
             escaped = false;
-        } else if c == '\\' && open.is_some() {
-            escaped = true;
-        } else if c == '"' {
-            open = if open.is_some() { None } else { Some(i) };
-        } else if c == '#' && open.is_none() {
-            return None; // a comment
+        } else if in_text {
+            match c {
+                '\\' => escaped = true,
+                '"' => {
+                    open.pop();
+                }
+                '{' => open.last_mut().unwrap().1 = 1,
+                _ => {}
+            }
+        } else {
+            match c {
+                '"' => open.push((i, 0)),
+                '#' if open.is_empty() => return None, // a comment
+                '{' if !open.is_empty() => open.last_mut().unwrap().1 += 1,
+                '}' if !open.is_empty() => open.last_mut().unwrap().1 -= 1,
+                _ => {}
+            }
         }
     }
-    open
+    match open.last() {
+        Some((i, 0)) => Some(*i),
+        _ => None,
+    }
 }
 
 /// Text parameters whose values completion knows: the function (as
@@ -1284,6 +1338,19 @@ fn complete_names(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn quotes_and_interpolation() {
+        assert_eq!(open_quote(r#"time.zone("Amer"#), Some(10));
+        assert_eq!(open_quote(r#"print("{ages."#), None);
+        assert_eq!(open_quote(r#"print("{ages.len()} and "#), Some(6));
+        assert_eq!(open_quote(r#"print("{m["#), None);
+        assert_eq!(open_quote(r#"print("{m["Mon"#), Some(10));
+        assert_eq!(open_quote(r#"let s = "a \" b"#), Some(8));
+        assert_eq!(open_quote(r#"x # "comment"#), None);
+        assert_eq!(open_quote(r#"print("done") "#), None);
+    }
+
     use super::*;
 
     /// The labels offered with the cursor at `|` in `now`, after `good`

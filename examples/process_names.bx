@@ -1,0 +1,76 @@
+# Named processes, restarts, stops with a reason, and waiting with a time limit.
+
+import process
+
+fn counter(start: Int, jobs: Channel[Int], out: Channel[Int]) {
+  var total = start
+  while true {
+    let n = jobs.receive() ?? -1
+    if n < 0 {
+      break
+    }
+    total += n
+  }
+  out.send(total)
+}
+
+fn sleeper(wake: Channel[Int]) {
+  let _ = wake.receive()
+}
+
+fn crasher(n: Int) {
+  if n > 0 {
+    panic("crashed with {n}")
+  }
+}
+
+fn show(label: String, e: process.Exit) {
+  match e {
+    Finished -> print("{label}: finished")
+    Crashed(m) -> print("{label}: crashed")
+    Stopped(r) -> print("{label}: stopped ({r})")
+  }
+}
+
+fn main() {
+  let jobs: Channel[Int] = channel()
+  let out: Channel[Int] = channel()
+  let c = spawn counter(10, jobs, out)
+  print("registered: {process.register(c, "counter")}")
+  print("again: {process.register(c, "counter")}")
+  match process.named("counter") {
+    some(p) -> print("found it, ended: {process.ended(p)}")
+    none -> print("not found")
+  }
+  match process.named("nobody") {
+    some(p) -> print("found nobody?")
+    none -> print("nobody: none")
+  }
+  jobs.send(5)
+  jobs.send(-1)
+  print("total: {out.receive() ?? 0}")
+  show("counter", c.wait())
+  process.unregister("counter")
+  match process.named("counter") {
+    some(p) -> print("still named")
+    none -> print("unregistered")
+  }
+
+  # Waiting with a limit: nothing arrives within 30 ms.
+  let wake: Channel[Int] = channel()
+  let s = spawn sleeper(wake)
+  match process.wait_within(s, 30) {
+    some(e) -> show("sleeper early", e)
+    none -> print("sleeper: still running after 30 ms")
+  }
+  process.stop_with(s, "not needed")
+  show("sleeper", s.wait())
+  print("nothing within 20 ms: {wake.receive_within(20) ?? -1}")
+
+  # A crash, then the same function started again.
+  let k = spawn crasher(1)
+  show("crasher", k.wait())
+  let again = process.restart(k)
+  show("restarted", again.wait())
+  show("current", process.Finished)
+}

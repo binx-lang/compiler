@@ -1,0 +1,70 @@
+# Corners of formatting: dump of every kind of value, JSON escapes,
+# comparisons of Decimals and Floats, and time zones behind UTC.
+
+import json
+import process
+import time
+
+type Empty {}
+
+type Row {
+  id: Int
+  note: String
+}
+
+enum Light {
+  Red
+  Green
+  Blink(ms: Int)
+}
+
+fn twice(n: Int) -> Int {
+  n * 2
+}
+
+fn idle() {}
+
+fn nobody_by_id() -> Map[Int, String] {
+  {}
+}
+
+fn main() {
+  let jobs: Channel[Int] = channel()
+  let p = spawn idle()
+  let f = twice
+  let by_id: Map[Int, String] = {3: "trois", 1: "un", 2: "deux"}
+  let long: List[Row] = [Row(1, "a fairly long note about Montreal"), Row(2, "another long note, about Quebec City"), Row(3, "x")]
+  dump(jobs, p, f, Empty(), true, false, Blink(250), Red, by_id, long)
+  let none_yet: List[Int] = []
+  let nobody: Map[String, Int] = {}
+  dump(none_yet, nobody, "tab\tquote\"back\\slash\nnew\rret")
+  let _ = p.wait()
+
+  # JSON: every escape, both ways.
+  let text = "tab\tline\nret\rquote\"back\\slash/ctl\0end é"
+  let enc = json.encode(text)
+  print(enc)
+  let back: String? = json.decode(enc)
+  print((back ?? "") == text)
+  let raw: String? = json.decode("\"\\b\\f\\n\\r\\t\\/\\\\\\\"\\u00e9\"")
+  print(json.encode(raw ?? "?"))
+  let ints: Map[Int, String]? = json.decode('{"1": "un", "2": "deux"}')
+  print(json.encode(ints ?? nobody_by_id()))
+  for bad in ['"\\x"', '"\\u12"', '[1 2]', '{"a" 1}', 'tru', '-', '01', '"open', '[', '{'] {
+    let v: List[Int]? = json.decode(bad)
+    print("{bad}: {json.encode(v ?? [-1])}")
+  }
+
+  # Comparisons.
+  let a = 1.50
+  let b = 2.25
+  print("{a <= b} {a >= b} {b >= b} {a < b}")
+  let x = 1.5
+  print("{x >= 1.5} {x <= 1.0}")
+
+  # Behind UTC: offsets with a minus sign.
+  let t = time.from_unix(1767225600)
+  print(t.with_offset(-18000).iso())
+  print(t.with_offset(19800).iso())
+  print(t.with_offset(-12600).iso())
+}

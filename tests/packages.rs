@@ -896,3 +896,132 @@ fn audit_finds_known_problems() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The list itself: downloaded (here from a `file://` address, through the
+/// same download as a real one) and kept, the saved copy when the download
+/// fails, entries that aren't complete, and the command's own mistakes.
+#[test]
+fn audit_list_download_and_mistakes() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-auditlist-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let tools = repo(
+        &root,
+        "tools",
+        &[(
+            "v1.0.0",
+            &[
+                ("binx.json", r#"{"name": "tools"}"#),
+                ("tools.bx", "fn one() -> Int {\n  1\n}\n"),
+            ],
+        )],
+    );
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("main.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    assert!(env.binx(&["init"]).status.success());
+    let audit = |url: &str, args: &[&str]| -> (Option<i32>, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .arg("audit")
+            .args(args)
+            .current_dir(&app)
+            .env("BINX_HOME", &env.home)
+            .env("BINX_ADVISORIES_URL", url)
+            .output()
+            .unwrap();
+        (
+            o.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        )
+    };
+    let list = root.join("advisories.json");
+    let url = format!("file://{}", list.display());
+    fs::write(&list, r#"{"advisories": []}"#).unwrap();
+
+    // No packages: nothing to check, and the list isn't needed.
+    let (code, text) = audit(&url, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("uses no packages from git, so there's nothing to check"),
+        "{text}"
+    );
+    let (code, text) = audit(&url, &["--json"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("binx audit: unknown option `--json` (it takes none)"),
+        "{text}"
+    );
+
+    let o = env.binx(&["add", &format!("{tools}@1.0.0")]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    // Downloaded, and a copy kept.
+    fs::write(
+        &list,
+        format!(
+            r#"{{"advisories": [
+              {{"id": "A-1", "package": "{tools}", "affected": "<= 1.0.0", "severity": "low", "summary": "small"}},
+              {{"id": "A-2", "package": "{tools}", "affected": ["> 0.9.0"], "severity": "unusual", "summary": "odd severity"}},
+              {{"id": "A-3", "package": "{tools}", "affected": [">= 2.0.0"], "severity": "critical", "summary": "not this one"}},
+              {{"id": "A-4", "package": "{tools}", "affected": ["about 1"], "summary": "bad range"}},
+              {{"id": "A-5", "affected": ["< 1.0.0"]}}
+            ]}}"#
+        ),
+    )
+    .unwrap();
+    let (code, text) = audit(&url, &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("A-1") && text.contains("A-2"), "{text}");
+    assert!(
+        text.find("A-1").unwrap() < text.find("A-2").unwrap(),
+        "low before an unknown severity: {text}"
+    );
+    assert!(!text.contains("A-3:"), "{text}");
+    assert!(
+        text.contains("A-4: \"affected\" ranges are like \">= 1.0.0, < 1.2.3\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("A-5: needs \"package\" and \"summary\""),
+        "{text}"
+    );
+    let saved = env.home.join("cache").join("advisories.json");
+    assert!(
+        saved.exists(),
+        "the list is kept for when there's no network"
+    );
+
+    // The download fails: the saved copy, and when it's from.
+    let gone = format!("file://{}", root.join("nowhere.json").display());
+    let (code, text) = audit(&gone, &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("checking with the copy downloaded today"),
+        "{text}"
+    );
+    assert!(text.contains("A-1"), "{text}");
+    let _ = fs::remove_file(&saved);
+    let (code, text) = audit(&gone, &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("binx audit needs the advisories list once; after that it keeps a copy"),
+        "{text}"
+    );
+
+    // A list that isn't one.
+    fs::write(&list, r#"{"problems": []}"#).unwrap();
+    let (code, text) = audit(&url, &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("the advisories list has no \"advisories\" list"),
+        "{text}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
