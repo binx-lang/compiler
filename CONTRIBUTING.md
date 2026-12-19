@@ -21,6 +21,10 @@ Thank you for helping. The rules are short, and they're the same ones PHP, Rust 
    ci/coverage-check.py --update target/coverage/darwin.lcov   # after adding tests: raise the floor
    ```
 
+   Code that can't run isn't tested: delete it. The one exception is a safety net for a case you can show is impossible but would rather not trust blindly: put `// can't happen: <why>` on the line that opens its block. The checker leaves that block out and prints how many lines it left out, so these stay visible and rare.
+
+   A runtime path is easiest to test with a small program in `tests/runtime/`: `name.bx` with its expected output in `name.out` (and its stderr in `name.err`, if it writes any). They run like the examples, natively (with and without LLVM, checked and `--unchecked`) and in the interpreter.
+
 GitHub runs the whole suite and the coverage check on macOS and Linux for every pull request (`.github/workflows/test.yml`). A pull request is merged only when it's green.
 
 ## Before you open an issue

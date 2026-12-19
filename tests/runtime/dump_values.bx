@@ -1,0 +1,50 @@
+// dump() of every kind of value: control characters in a string, missing
+// and present optionals, enum cases with and without fields, Floats,
+// Decimals, Bytes (short and long), maps, channels and functions.
+
+enum Shape {
+  Dot
+  Circle(r: Int)
+}
+
+type Box {
+  label: String
+  size: Int?
+  note: String?
+  shape: Shape
+  price: Decimal
+  weight: Float
+}
+
+type Empty {
+}
+
+type Order {
+  city: String
+  lines: List[Int]
+}
+
+fn twice(n: Int) -> Int {
+  n * 2
+}
+
+fn main() {
+  let raw = Bytes.from_list([72, 1, 127, 9]) ?? "H".to_bytes()
+  let odd = raw.to_string() ?? "?"
+  dump(odd)
+  dump(Box("a\tb\r\n", none, none, Dot, 1.25, 0.5))
+  dump(Box("x", 3, "Quebec", Circle(2), 0.10, 1e20))
+  dump(Bytes.from_list([1]) ?? raw)
+  dump("Montreal, Quebec, Laval, Gatineau, Sherbrooke".to_bytes())
+  dump(none, true)
+  let empty: Map[String, Int] = {}
+  dump(empty, {"Montreal": 1.5})
+  let c: Channel[Int] = channel()
+  dump(c)
+  dump(twice)
+  dump("say \"hi\" \\ bye")
+  let ids: Map[Int, String] = {7: "Laval"}
+  let none_yet: List[Int] = []
+  dump(ids, Empty(), none_yet, [1, 2, 3])
+  dump(Order("Sherbrooke", [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130]))
+}

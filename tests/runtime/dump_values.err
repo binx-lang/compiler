@@ -1,0 +1,46 @@
+dump at dump_values.bx:34
+  odd = "H\u{1}\u{7f}\t"
+dump at dump_values.bx:35
+  Box("a\tb\r\n", none, none, Dot, 1.25, 0.5) = Box {
+    label: "a\tb\r\n",
+    size: none,
+    note: none,
+    shape: Dot,
+    price: 1.25,
+    weight: 0.5,
+  }
+dump at dump_values.bx:36
+  Box("x", 3, "Quebec", Circle(2), 0.10, 1e20) = Box {
+    label: "x",
+    size: 3,
+    note: "Quebec",
+    shape: Circle { r: 2 },
+    price: 0.10,
+    weight: 1e20,
+  }
+dump at dump_values.bx:37
+  Bytes.from_list([1]) ?? raw = <1 byte: 01>
+dump at dump_values.bx:38
+  "Montreal, Quebec, Laval, Gatineau, Sherbrooke".to_bytes() = <45 bytes: 4d 6f 6e 74 72 65 61 6c 2c 20 51 75 65 62 65 63 2c 20 4c 61 76 61 6c 2c 20 47 61 74 69 6e 65 61 … 13 more>
+dump at dump_values.bx:39
+  none = none
+  true = true
+dump at dump_values.bx:41
+  empty = {}
+  {"Montreal": 1.5} = {"Montreal": 1.5}
+dump at dump_values.bx:43
+  c = <channel>
+dump at dump_values.bx:44
+  twice = <function>
+dump at dump_values.bx:45
+  "say \"hi\" \\ bye" = "say \"hi\" \\ bye"
+dump at dump_values.bx:48
+  ids = {7: "Laval"}
+  Empty() = Empty {}
+  none_yet = []
+  [1, 2, 3] = [1, 2, 3]
+dump at dump_values.bx:49
+  Order("Sherbrooke", [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130]) = Order {
+    city: "Sherbrooke",
+    lines: [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130],
+  }

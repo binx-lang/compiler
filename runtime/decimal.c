@@ -210,10 +210,9 @@ void *bx_dec_div(const BxDec *a, const BxDec *b) {
     // Next digits: while the scale is negative (they are whole-number
     // digits), or there is a remainder and room for more digits.
     while (s < 0 || (r != 0 && ndigits(q) < 38 && s < 38)) {
-        if (q > (LIMIT - 1) / 10) {
-            if (s < 0) return NULL;
-            break;
-        }
+        // Another digit would make 39. (Only while s < 0: otherwise q has
+        // fewer than 38 digits, so it is at most 10^37 - 1.)
+        if (q > (LIMIT - 1) / 10) return NULL;
         // d = floor(10r / B), r = 10r - dB, in 256 bits (10r can exceed 2^128).
         u256 r10 = mul128(r, 10), dB;
         unsigned d = 9;
@@ -231,7 +230,11 @@ void *bx_dec_div(const BxDec *a, const BxDec *b) {
         int c = cmp256(r2, bb);
         if (c > 0 || (c == 0 && (q & 1))) {
             q++;
-            if (q >= LIMIT) { // 99..9 + 1: one digit fewer after the point
+            // 99..9 + 1 would need a / b within half a unit of a power of
+            // ten in its 38th digit without being exact: more precision
+            // than a and b hold with 38 digits (a search of 2 million
+            // divisions found none). Kept as a safety net.
+            if (q >= LIMIT) { // can't happen: see above
                 if (s == 0) return NULL;
                 q /= 10;
                 s--;

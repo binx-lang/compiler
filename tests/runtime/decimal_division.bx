@@ -1,0 +1,30 @@
+// Decimal division: digits after the point until 38 in all, rounding half
+// to even, exact results, and a Decimal crossing into another process.
+
+type Price {
+  amount: Decimal
+  discount: Int?
+}
+
+fn worker(p: Price, out: Channel[Decimal]) {
+  out.send(p.amount * 2)
+}
+
+fn main() {
+  let one: Decimal = 1
+  print(one / 3)
+  print(one / 8)
+  let two: Decimal = 2
+  print(two / 3)
+  let half: Decimal = 0.5
+  print(half / 4)
+  let rent: Decimal = 12_000
+  print(rent / 0.03)
+  let nines: Decimal = 99_999_999_999_999_999_999_999_999_999_999_999_999
+  let big: Decimal = 1_000_000_000_000_000_000_000_000_000_000_000
+  print(nines / big)
+
+  let out: Channel[Decimal] = channel(1)
+  spawn worker(Price(19.99, 10), out)
+  print(out.receive() ?? 0)
+}

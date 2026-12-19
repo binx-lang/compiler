@@ -48,7 +48,9 @@ static int round_away_ok(double x, const char *sci, int nd) {
         if (*r == '.') continue;
         if (*r != d[k++]) return 0; // printf already took the candidate away from zero
     }
-    // The candidate one unit up in the last digit, read back.
+    // The candidate one unit up in the last digit, read back. In a tie
+    // printf kept the even digit, so the last digit is at most 8 and goes
+    // up without a carry.
     char up[40];
     int i = 0, neg = sci[0] == '-';
     char digs[20];
@@ -56,14 +58,8 @@ static int round_away_ok(double x, const char *sci, int nd) {
     const char *q = sci + neg;
     for (; *q != 'e'; q++)
         if (*q != '.') digs[ndig++] = *q;
-    int exp = atoi(q + 1), k = ndig - 1;
-    while (k >= 0 && digs[k] == '9') digs[k--] = '0';
-    if (k >= 0) digs[k]++;
-    else {
-        memmove(digs + 1, digs, (size_t)ndig);
-        digs[0] = '1';
-        exp++;
-    }
+    int exp = atoi(q + 1);
+    digs[ndig - 1]++;
     if (neg) up[i++] = '-';
     up[i++] = digs[0];
     up[i++] = '.';
@@ -99,17 +95,8 @@ int bx_fmt_float(char *out, double x) {
     // halfway between two shortest candidates, take the one farther from
     // zero if it also reads back as x (the choice Rust makes, so the
     // playground prints the same text).
-    if (round_away_ok(x, sci, nd)) {
-        int k = nd - 1;
-        while (k >= 0 && digits[k] == '9') digits[k--] = '0';
-        if (k >= 0) {
-            digits[k]++;
-        } else {
-            memmove(digits + 1, digits, (size_t)nd);
-            digits[0] = '1';
-            exp++;
-        }
-    }
+    // (printf kept the even digit, at most 8: no carry.)
+    if (round_away_ok(x, sci, nd)) digits[nd - 1]++;
     while (nd > 1 && digits[nd - 1] == '0') nd--;
     int n = 0;
     if (neg) out[n++] = '-';

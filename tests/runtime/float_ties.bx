@@ -1,0 +1,10 @@
+// Floats exactly halfway between two shortest texts: both read back as
+// the same number, and BinX takes the one farther from zero, as Rust does
+// (printf alone would take the even digit).
+
+fn main() {
+  print(1.0 / 33554432.0)
+  print(5.0 / 8388608.0)
+  print(-21.0 / 8388608.0)
+  print(29.0 / 8388608.0)
+}

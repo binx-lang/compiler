@@ -6,6 +6,10 @@
   ci/coverage-check.py --runtime runtime-macos.lcov ...      the C runtime,
                                                   against ci/coverage-floor-runtime
 
+A block whose first line has a `// can't happen: <reason>` comment (a
+safety net for a case the code proves impossible) isn't counted, up to the
+`}` that closes it; the report says how many lines were left out that way.
+
 Several lcov files (one per system) are merged: a line counts as covered if
 the tests ran it on any system, so code that only exists for macOS or Linux
 is covered by that system's run. The check fails when coverage drops below
@@ -33,8 +37,33 @@ def name(f):
     return f
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MARK = "// can't happen:"
+SKIPPED = set()
+
+
+def excluded(f):
+    """The lines of `f` (src/x.rs, runtime/x.c) inside can't-happen blocks."""
+    try:
+        lines = open(os.path.join(ROOT, f)).read().split("\n")
+    except OSError:
+        return set()
+    out = set()
+    for i, line in enumerate(lines):
+        if MARK not in line:
+            continue
+        depth = 0
+        for j in range(i, len(lines)):
+            out.add(j + 1)
+            depth += lines[j].split("//")[0].count("{") - lines[j].split("//")[0].count("}")
+            if depth <= 0:
+                break
+    return out
+
+
 def read(paths):
     lines = {}  # (file, line) -> covered?
+    skip = {}
     for path in paths:
         f = None
         for row in open(path):
@@ -43,6 +72,11 @@ def read(paths):
                 f = name(row[3:])
             elif row.startswith("DA:") and f:
                 n, hits = row[3:].split(",")[:2]
+                if f not in skip:
+                    skip[f] = excluded(f)
+                if int(n) in skip[f]:
+                    SKIPPED.add((f, int(n)))
+                    continue
                 key = (f, int(n))
                 lines[key] = lines.get(key, False) or int(hits) > 0
     return lines
@@ -69,6 +103,8 @@ def main():
     pct = 100 * hit / len(lines)
     floor = float(open(floor_file).read().strip())
     print(f"\ntotal {pct:.2f}% of {len(lines)} lines (floor {floor:.2f}%)")
+    if SKIPPED:
+        print(f"left out: {len(SKIPPED)} lines in can't-happen blocks (`{MARK} ...`)")
     if update:
         if pct > floor:
             open(floor_file, "w").write(f"{pct:.2f}\n")

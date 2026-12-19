@@ -1,0 +1,8 @@
+// A whole-number part that grows past 38 digits while dividing stops the
+// program with a clear message.
+// test-panic: Decimal overflow
+
+fn main() {
+  let big: Decimal = 90_000_000_000_000_000_000_000_000_000_000_000_000
+  print(big / 0.1)
+}

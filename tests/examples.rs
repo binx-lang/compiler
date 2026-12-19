@@ -80,6 +80,16 @@ fn examples_produce_expected_output() {
             let out = child.wait_with_output().unwrap();
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert_eq!(stdout, expected, "output of {}{mode}", path.display());
+            // A `.err` file next to it: what the program writes to stderr
+            // (`dump`, warnings), exactly.
+            if let Ok(err) = fs::read_to_string(path.with_extension("err")) {
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stderr),
+                    err,
+                    "stderr of {}{mode}",
+                    path.display()
+                );
+            }
 
             // Programs that are meant to panic say so in their name, or with a
             // `# test-panic: message` line naming the error they must stop with.
@@ -112,7 +122,8 @@ fn examples_produce_expected_output() {
 /// The example programs (with a `main`; modules imported by others have none).
 fn example_programs() -> Vec<std::path::PathBuf> {
     let mut all = Vec::new();
-    for dir in ["examples", "examples/science", "examples/math"] {
+    // tests/runtime: small programs that run the runtime's rarer paths.
+    for dir in ["examples", "examples/science", "examples/math", "tests/runtime"] {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().and_then(|e| e.to_str()) == Some("bx")
@@ -165,6 +176,14 @@ fn interpreter_matches_native() {
             "interpreter output of {}",
             path.display()
         );
+        if let Ok(err) = fs::read_to_string(path.with_extension("err")) {
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                err,
+                "interpreter stderr of {}",
+                path.display()
+            );
+        }
         let panic_msg = src
             .lines()
             .find_map(|l| l.strip_prefix("# test-panic: "))
@@ -194,7 +213,7 @@ fn interpreter_matches_native() {
 fn everything_is_formatted() {
     let binx = env!("CARGO_BIN_EXE_binx");
     let out = std::process::Command::new(binx)
-        .args(["fmt", "--check", "examples", "bench", "std"])
+        .args(["fmt", "--check", "examples", "bench", "std", "tests/runtime"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("run binx fmt");

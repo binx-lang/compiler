@@ -75,6 +75,28 @@ static void dquote(DBuf *b, const char *s, int64_t n) {
 
 static void dstr(DBuf *b, const BxStr *s) { dput(b, s->data, (size_t)s->len); }
 
+static void dfloat(DBuf *b, int64_t v) {
+    double x;
+    memcpy(&x, &v, 8);
+    char buf[32];
+    dput(b, buf, (size_t)bx_fmt_float(buf, x));
+}
+
+static void ddec(DBuf *b, int64_t v) {
+    char buf[48];
+    dput(b, buf, (size_t)bx_dec_fmt(buf, (const void *)v));
+}
+
+// Bytes: <3 bytes: 48 69 21>, the first 32 (as src/interp.rs).
+static void dbytes(DBuf *b, const BxStr *s) {
+    char buf[64];
+    dput(b, buf, (size_t)snprintf(buf, sizeof buf, "<%lld byte%s", (long long)s->len, s->len == 1 ? "" : "s"));
+    for (int64_t i = 0; i < s->len && i < 32; i++)
+        dput(b, buf, (size_t)snprintf(buf, sizeof buf, "%s%02x", i ? " " : ": ", (unsigned char)s->data[i]));
+    if (s->len > 32) dput(b, buf, (size_t)snprintf(buf, sizeof buf, " \u2026 %lld more", (long long)(s->len - 32)));
+    dputs(b, ">");
+}
+
 static int composite(const int64_t *d) { return d[0] == 3 || d[0] == 4 || d[0] == 10; }
 
 static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact);
@@ -149,19 +171,8 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
     case 0: dint(b, v); return;
     case 1: dputs(b, v ? "true" : "false"); return;
     case 2: dquote(b, ((const BxStr *)v)->data, ((const BxStr *)v)->len); return;
-    case 8: {
-        double x;
-        memcpy(&x, &v, 8);
-        char buf[32];
-        dput(b, buf, (size_t)bx_fmt_float(buf, x));
-        return;
-    }
-    case 9: {
-        char buf[48];
-        dput(b, buf, (size_t)bx_dec_fmt(buf, (const void *)v));
-        return;
-    }
-    case 7: dputs(b, "none"); return;
+    case 8: dfloat(b, v); return;
+    case 9: ddec(b, v); return;
     case 5:
         if (!v) dputs(b, "none");
         else fmt(b, v, (const int64_t *)d[1], indent, compact);
@@ -171,25 +182,16 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
         else fmt(b, ((const BxBox *)v)->v, (const int64_t *)d[1], indent, compact);
         return;
     case 11: dstr(b, (const BxStr *)d[1]); return;
-    case 13: { // Bytes: <3 bytes: 48 69 21>, the first 32 (as src/interp.rs)
-        const BxStr *s = (const BxStr *)v;
-        char buf[64];
-        dput(b, buf, (size_t)snprintf(buf, sizeof buf, "<%lld byte%s", (long long)s->len, s->len == 1 ? "" : "s"));
-        for (int64_t i = 0; i < s->len && i < 32; i++)
-            dput(b, buf, (size_t)snprintf(buf, sizeof buf, "%s%02x", i ? " " : ": ", (unsigned char)s->data[i]));
-        if (s->len > 32) dput(b, buf, (size_t)snprintf(buf, sizeof buf, " \u2026 %lld more", (long long)(s->len - 32)));
-        dputs(b, ">");
-        return;
-    }
+    case 13: dbytes(b, (const BxStr *)v); return;
     case 12: // an enum: find the case by the value's own descriptor
-        for (int64_t i = 0; i < d[1]; i++) {
+        // (it is always one of the enum's cases: the checker sees to that)
+        for (int64_t i = 0;; i++) {
             if (((const int64_t *)v)[1] != d[2 + 2 * i]) continue;
             const int64_t *cd = (const int64_t *)d[3 + 2 * i];
             if (cd[2] == 0) dstr(b, (const BxStr *)cd[1]); // a case with no fields
             else fmt(b, v, cd, indent, compact);
             return;
         }
-        return;
     default: break;
     }
     if (!composite(d)) return;
