@@ -253,3 +253,75 @@ fn main() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A name with several addresses: when the first refuses, the next one is
+/// tried, as Go and Rust do. `localhost` is often ::1 first, then
+/// 127.0.0.1; a server listening on IPv4 only must still be reached by
+/// that name, with `connect` and with `connect_within`, many times at once.
+#[test]
+fn every_address_of_a_name_is_tried() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            drop(c);
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("binx-net-addresses-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = r#"import net
+
+fn try_one(port: Int, within: Bool, out: Channel[String]) {
+  let r = if within { net.connect_within("localhost", port, 5000) } else { net.connect("localhost", port) }
+  match r {
+    ok(c) -> {
+      c.close()
+      out.send("connected")
+    }
+    err(e) -> out.send(e.message)
+  }
+}
+
+fn main() {
+  let out: Channel[String] = channel()
+  for i in 0..200 {
+    spawn try_one(PORT, i % 2 == 0, out)
+  }
+  var seen: Map[String, Int] = {}
+  for _ in 0..200 {
+    let m = out.receive() ?? "?"
+    seen[m] = (seen[m] ?? 0) + 1
+  }
+  for k in seen.keys() {
+    print("{seen[k] ?? 0} {k}")
+  }
+  // A port nothing listens on, on any address: still refused, once.
+  match net.connect("localhost", 1) {
+    ok(_) -> print("connected?")
+    err(e) -> print(e.message)
+  }
+}
+"#
+    .replace("PORT", &port.to_string());
+    let file = dir.join("main.bx");
+    fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "main.bx"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "200 connected", "{text}");
+    assert!(
+        lines[1].starts_with("could not connect to localhost:1: connection refused"),
+        "{text}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

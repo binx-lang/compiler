@@ -240,6 +240,10 @@ void *bx_http_header_pairs(const BxStr *head) {
     return l;
 }
 
+// http.bytes: binary data as a response body, as it is (a body is only
+// ever written out, never read as text). Shared, not copied.
+BxStr *bx_http_raw(const BxStr *data) { return bx_retain((void *)data); }
+
 // The whole response in one allocation.
 BxStr *bx_http_response(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
                         const BxStr *extra, int64_t keep_alive) {

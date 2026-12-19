@@ -185,6 +185,7 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `req.query` | `String` | Everything after `?`, or `""` |
 | `req.version` | `String` | `"HTTP/1.1"` or `"HTTP/1.0"` |
 | `req.body` | `String` | The request body (by `Content-Length`) |
+| `req.body_bytes()` | `Bytes` | The same body as `Bytes`, for binary uploads (images, protobuf, gzipped data): the exact bytes, not copied |
 | `req.header(name)` | `String?` | A header's value; the name is case-insensitive |
 | `req.headers()` | `List[http.Header]` | Every header (`name` lowercased, `value`) |
 
@@ -195,6 +196,7 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `http.json(value)` | 200, `application/json`. `value` is any encodable value (see `json`). |
 | `http.text(body)` | 200, `text/plain; charset=utf-8` |
 | `http.html(body)` | 200, `text/html; charset=utf-8` |
+| `http.bytes(data, content_type)` | 200 with binary data as the body (`Bytes`): an image, a download, gzipped or protobuf data. `http.bytes(gzip.compress(page.to_bytes()), "text/html").with_header("Content-Encoding", "gzip")` |
 | `res.status(code)` | The same response with another status code |
 | `res.with_header(name, value)` | The same response with an extra header |
 
@@ -281,7 +283,10 @@ fn main() {
 |---|---|
 | `tls.connect(host, port) -> tls.Conn!` | Connects and checks the server's certificate against the certificate authorities this computer trusts. |
 | `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
+| `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. Go calls this `NextProtos`. |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
+| `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins, as in Go). A client offering only others is refused; one offering none gets in. |
+| `c.alpn() -> String` | The protocol ALPN agreed on (`"h2"`, `"http/1.1"`...), or `""` if none was (the other side doesn't do ALPN). |
 | `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
 | `tls.upgrade(tcp, host) -> tls.Conn!`, `tls.upgrade_with(tcp, host, ca_file)` | TLS on a connection opened with `net.connect`, for protocols that start in plain text and then switch (PostgreSQL, SMTP's STARTTLS). On an error, `tcp` is closed. |
 | `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp), encrypted. `close` tells the other side, as TLS asks. Closing twice, or using a closed connection, is harmless: reads give `none`, writes `false`. |
@@ -476,7 +481,7 @@ fn main() {
 | Function | Meaning |
 |---|---|
 | `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. |
-| `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). |
+| `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. A name with several addresses (`localhost` is often `::1`, then `127.0.0.1`) has each tried in turn until one answers, as in Go and Rust. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). |
 | `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `listener.accept() -> net.Conn?` | Waits for the next client |
 | `conn.read() -> String?` | Up to 64 KB of what the client sent. `none` once the client closed the connection, or on error. |

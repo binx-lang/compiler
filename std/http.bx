@@ -34,6 +34,7 @@ import tls
 extern fn bx_http_head_end(data: String) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
 extern fn bx_http_bytes(data: String, from: Int, to: Int) -> String
+extern fn bx_http_raw(data: Bytes) -> String
 extern fn bx_http_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
@@ -83,6 +84,12 @@ fn header(req: Request, name: String) -> String? {
   bx_http_header(req.head, name)
 }
 
+// The request body as Bytes: for binary uploads (images, protobuf,
+// gzipped data). The same bytes as `req.body`, not copied.
+fn body_bytes(req: Request) -> Bytes {
+  req.body.to_bytes()
+}
+
 // Every header, names lowercased.
 fn headers(req: Request) -> List[Header] {
   let pairs = bx_http_header_pairs(req.head)
@@ -103,6 +110,16 @@ fn json(value: Json) -> Response {
 }
 
 // 200 with plain text.
+/*
+  200 with binary data as the body, of `content_type`: an image, a
+  download, gzipped or protobuf data.
+
+    http.bytes(gzip.compress(page.to_bytes()), "text/html").with_header("Content-Encoding", "gzip")
+*/
+fn bytes(data: Bytes, content_type: String) -> Response {
+  Response(200, content_type, bx_http_raw(data), [])
+}
+
 fn text(body: String) -> Response {
   Response(200, "text/plain; charset=utf-8", body, [])
 }

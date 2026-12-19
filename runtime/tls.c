@@ -102,6 +102,10 @@ typedef struct {
     mbedtls_pk_context key;
     int client;
     _Atomic int64_t refs; // its handle, and each session made with it
+    // ALPN: the protocols offered (client) or accepted (server), in order of
+    // preference; their names live in alpn_buf.
+    char alpn_buf[256];
+    const char *alpn[9];
 } Config;
 
 // ---------------------------------------------------------------- handles
@@ -298,6 +302,61 @@ int64_t bx_ssl_client(const BxStr *ca_file) {
     int64_t h = system_handle;
     pthread_mutex_unlock(&system_lock);
     return h;
+}
+
+// A client configuration of its own, never the shared one: for settings
+// that belong to one connection, like ALPN. `ca_file` "" means the
+// system's certificate authorities. 0 on failure.
+int64_t bx_ssl_client_own(const BxStr *ca_file) {
+    if (!ready()) return 0;
+    char p[1024];
+    Config *c = client_config(ca_file->len > 0 ? cstr(ca_file, p, sizeof p) : NULL);
+    return c ? handle_new(c, 0) : 0;
+}
+
+/*
+  Sets the ALPN protocols of a configuration of its own (client or server):
+  `list` is their names, comma-separated, most wanted first ("h2,http/1.1").
+  0 on success; -1 with the error set if the list isn't valid.
+*/
+int64_t bx_ssl_set_alpn(int64_t cfg, const BxStr *list) {
+    if (cfg == system_handle) {
+        set_err("ALPN needs a configuration of its own");
+        return -1;
+    }
+    Config *c = handle_get(cfg, 0);
+    if (!c) {
+        set_err("no such TLS configuration");
+        return -1;
+    }
+    if (list->len == 0 || list->len >= (int64_t)sizeof c->alpn_buf) {
+        set_err("give between 1 and 8 ALPN protocols, %d bytes in all at most", (int)sizeof c->alpn_buf - 1);
+        return -1;
+    }
+    memcpy(c->alpn_buf, list->data, (size_t)list->len);
+    c->alpn_buf[list->len] = 0;
+    int n = 0;
+    char *start = c->alpn_buf;
+    for (char *q = c->alpn_buf;; q++) {
+        if (*q == ',' || *q == 0) {
+            int end = *q == 0;
+            *q = 0;
+            size_t len = strlen(start);
+            if (len == 0 || len > 255 || n == 8) {
+                set_err("give between 1 and 8 ALPN protocols, none of them empty");
+                return -1;
+            }
+            c->alpn[n++] = start;
+            start = q + 1;
+            if (end) break;
+        }
+    }
+    c->alpn[n] = NULL;
+    if (mbedtls_ssl_conf_alpn_protocols(&c->conf, c->alpn) != 0) {
+        set_err("Mbed TLS refused the ALPN protocols");
+        return -1;
+    }
+    return 0;
 }
 
 // Frees a client configuration made for a CA file (the system one stays).
@@ -503,6 +562,13 @@ void bx_ssl_close(int64_t sess) {
     bx_net_close(s->fd);
     config_free(s->cfg);
     free(s);
+}
+
+// The protocol ALPN agreed on for a session ("" if none was).
+BxStr *bx_ssl_alpn(int64_t sess) {
+    Session *s = handle_get(sess, 0);
+    const char *p = s ? mbedtls_ssl_get_alpn_protocol(&s->ssl) : NULL;
+    return bx_str_from(p ? p : "", p ? (int64_t)strlen(p) : 0);
 }
 
 // Process `p` crashed or was stopped: close the TLS sessions on sockets it

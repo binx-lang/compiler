@@ -935,6 +935,66 @@ static const char *connect_reason(int e) {
 
 // A socket connecting to host:port (-1 on failure). bx_net_connected says
 // when it's done.
+/*
+  The addresses a connection hasn't tried yet. A name often has several
+  (localhost: ::1 and 127.0.0.1); a non-blocking connect learns only later
+  that the first one refused, and then the next one is tried, on the same
+  descriptor number, as Go and Rust try each in turn.
+*/
+typedef struct Pending {
+    int64_t fd;
+    int next, n;
+    struct sockaddr_storage addrs[16];
+    socklen_t lens[16];
+    struct Pending *link;
+} Pending;
+
+static Pending *pending;
+static pthread_mutex_t pending_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void pending_put(int64_t fd, struct sockaddr_storage *addrs, socklen_t *lens, int from, int n) {
+    Pending *p = calloc(1, sizeof *p);
+    if (!p) bx_fatal("out of memory");
+    p->fd = fd;
+    p->next = 0;
+    p->n = n - from;
+    memcpy(p->addrs, addrs + from, sizeof *addrs * (size_t)p->n);
+    memcpy(p->lens, lens + from, sizeof *lens * (size_t)p->n);
+    pthread_mutex_lock(&pending_lock);
+    p->link = pending;
+    pending = p;
+    pthread_mutex_unlock(&pending_lock);
+}
+
+// Takes the addresses left for `fd` (NULL if none): the caller frees them.
+static Pending *pending_take(int64_t fd) {
+    pthread_mutex_lock(&pending_lock);
+    Pending **at = &pending;
+    while (*at && (*at)->fd != fd) at = &(*at)->link;
+    Pending *p = *at;
+    if (p) *at = p->link;
+    pthread_mutex_unlock(&pending_lock);
+    return p;
+}
+
+// A socket for one address, its connect started. -1 (errno set) if it
+// failed at once.
+static int start_connect(struct sockaddr_storage *addr, socklen_t len) {
+    int fd = socket(addr->ss_family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    set_nonblocking(fd);
+    int on = 1;
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    if (connect(fd, (struct sockaddr *)addr, len) == 0 || errno == EINPROGRESS) return fd;
+    int e = errno;
+    close(fd);
+    errno = e;
+    return -1;
+}
+
 int64_t bx_net_connect(const BxStr *host, int64_t port) {
     char h[256];
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
@@ -955,30 +1015,53 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
         net_err(h, port, why);
         return -1;
     }
-    int fd = -1, err = 0;
-    for (int i = 0; i < naddrs; i++) {
-        fd = socket(addrs[i].ss_family, SOCK_STREAM, 0);
-        if (fd < 0) {
-            err = errno;
-            continue;
-        }
-        set_nonblocking(fd);
-        int on = 1;
-#ifdef SO_NOSIGPIPE
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-#endif
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
-        if (connect(fd, (struct sockaddr *)&addrs[i], lens[i]) == 0 || errno == EINPROGRESS) break;
+    int fd = -1, err = 0, i = 0;
+    for (; i < naddrs; i++) {
+        fd = start_connect(&addrs[i], lens[i]);
+        if (fd >= 0) break;
         err = errno;
-        close(fd);
-        fd = -1;
     }
     if (fd < 0) {
         net_err(h, port, connect_reason(err));
         return -1;
     }
     bx_fd_register(fd);
+    if (i + 1 < naddrs) pending_put(fd, addrs, lens, i + 1, naddrs);
     return fd;
+}
+
+/*
+  The connection on `fd` failed: starts the next address it has, on the
+  same descriptor number. 1 if one started; 0 if none is left (or all of
+  them failed at once), with `*e` the last reason.
+*/
+static int next_address(int64_t fd, int *e) {
+    Pending *p = pending_take(fd);
+    if (!p) return 0;
+    while (p->next < p->n) {
+        int other = start_connect(&p->addrs[p->next], p->lens[p->next]);
+        p->next++;
+        if (other < 0) {
+            *e = errno;
+            continue;
+        }
+        // The new socket takes the old one's number: BinX code holds it.
+        bx_fd_forget(fd);
+        dup2(other, (int)fd);
+        close(other);
+        bx_fd_register(fd);
+        if (p->next < p->n) {
+            pthread_mutex_lock(&pending_lock);
+            p->link = pending;
+            pending = p;
+            pthread_mutex_unlock(&pending_lock);
+        } else {
+            free(p);
+        }
+        return 1;
+    }
+    free(p);
+    return 0;
 }
 
 // 0 once `fd` is connected, -2 when the caller must park and ask again,
@@ -993,7 +1076,10 @@ int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
         // Writable means connected; not writable yet means still trying.
         struct sockaddr_storage peer;
         socklen_t pl = sizeof peer;
-        if (getpeername((int)fd, (struct sockaddr *)&peer, &pl) == 0) return 0;
+        if (getpeername((int)fd, (struct sockaddr *)&peer, &pl) == 0) {
+            free(pending_take(fd));
+            return 0;
+        }
         if (errno != ENOTCONN) {
             // A connection that has just failed: macOS answers EINVAL here,
             // under load, instead of the reason. Reading one byte gives the
@@ -1011,6 +1097,8 @@ int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
         bx_current()->io_wait = 0;
         return -2;
     }
+    // This address refused or can't be reached: the next one, if any.
+    if (next_address(fd, &e)) return bx_net_connected(fd, host, port);
     char h[256];
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
     memcpy(h, host->data, n);
@@ -1023,6 +1111,7 @@ int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
 void bx_net_close(int64_t fd) {
     if (fd < 0) return;
     if (bx_simnet_is(fd)) return bx_simnet_close(fd);
+    free(pending_take(fd));
     bx_fd_forget(fd);
     close((int)fd);
 }

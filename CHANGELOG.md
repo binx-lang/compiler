@@ -6,6 +6,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **ALPN in `tls`**: `tls.connect_alpn`, `tls.listen_alpn` and `c.alpn()`, for HTTP/2 and gRPC over TLS (`["h2"]`). Checked against `openssl` as client and as server.
+- **Binary HTTP bodies**: `http.bytes(data, content_type)` answers with any bytes (images, gzip, protobuf), and `req.body_bytes()` reads an upload's exact bytes.
+- **Fixed: `net.connect` tries every address of a name.** When the first address refused (`localhost` resolving to `::1` first, with the server on IPv4 only), the connection failed instead of trying the next one, as Go and Rust do.
 - **`gzip`**: `gzip.compress`, `gzip.compress_level` and `gzip.decompress`, in memory. Standard gzip, as small as zlib's at the default level, the same bytes for the same data, and nothing to install.
 - **What the program runs on**: `os.hostname()`, `os.pid()`, `os.system()`, `os.arch()`, `os.executable()`, `os.binx_version()`, and `os.usage()` for CPU time, memory, open files and the start time. For logs, health pages and Prometheus's `process_*` metrics.
 - **Random numbers:** `math.random()` (0.0 up to 1.0) and `math.random_int(lo, hi)` (both ends included, every value as likely). Under a seed they give the same numbers in every run, so `binx test --seed` replays a test that uses them. Fast and not for secrets: keys and tokens still come from `crypto.random_bytes`. See [random numbers](docs/stdlib.md#random-numbers).

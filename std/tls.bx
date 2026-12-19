@@ -32,6 +32,9 @@ extern fn bx_ssl_server(cert: String, key: String) -> Int
 extern fn bx_ssl_server_free(config: Int)
 extern fn bx_ssl_client(ca_file: String) -> Int
 extern fn bx_ssl_client_free(config: Int)
+extern fn bx_ssl_client_own(ca_file: String) -> Int
+extern fn bx_ssl_set_alpn(config: Int, list: String) -> Int
+extern fn bx_ssl_alpn(session: Int) -> String
 extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
 extern fn bx_ssl_handshake(session: Int) -> Int
 extern fn bx_ssl_read(session: Int, max: Int) -> String?
@@ -118,6 +121,62 @@ fn connect_with(host: String, port: Int, ca_file: String) -> Conn! {
     return error(bx_os_take_error())
   }
   start(host, port, config, config)
+}
+
+/*
+  `connect` that also offers `protocols` with ALPN, most wanted first, as
+  HTTP/2 and gRPC need (["h2"]). `ca_file` is a file of certificate
+  authorities, or "" for the system's. `c.alpn()` then says which one the
+  server chose ("" if it doesn't do ALPN). Go calls this NextProtos.
+*/
+fn connect_alpn(host: String, port: Int, protocols: List[String], ca_file: String) -> Conn! {
+  let list = alpn_list(protocols)?
+  let config = bx_ssl_client_own(ca_file)
+  if config == 0 {
+    return error(bx_os_take_error())
+  }
+  if bx_ssl_set_alpn(config, list) != 0 {
+    let why = bx_os_take_error()
+    bx_ssl_client_free(config)
+    return error(why)
+  }
+  start(host, port, config, config)
+}
+
+/*
+  `listen` that agrees on one of `protocols` with clients that offer ALPN:
+  the first in this list that the client offers too (the server's order
+  wins, as in Go). A client offering only others is refused; one offering
+  none gets in, with `c.alpn()` "".
+*/
+fn listen_alpn(port: Int, cert: String, key: String, protocols: List[String]) -> Listener! {
+  let list = alpn_list(protocols)?
+  let l = listen(port, cert, key)?
+  if bx_ssl_set_alpn(l.config, list) != 0 {
+    let why = bx_os_take_error()
+    l.close_listener()
+    return error(why)
+  }
+  l
+}
+
+// The protocol ALPN agreed on ("h2", "http/1.1"...), or "" if none was.
+fn alpn(c: Conn) -> String {
+  bx_ssl_alpn(c.session)
+}
+
+// ALPN's protocol names as the runtime takes them: 1 to 8, none empty,
+// none with a comma, each at most 255 bytes.
+fn alpn_list(protocols: List[String]) -> String! {
+  if protocols.len() == 0 or protocols.len() > 8 {
+    return error("give between 1 and 8 ALPN protocols")
+  }
+  for p in protocols {
+    if p.len() == 0 or p.len() > 255 or p.contains(",") {
+      return error("an ALPN protocol is 1 to 255 bytes, without a comma: \"{p}\" isn't")
+    }
+  }
+  protocols.join(",")
 }
 
 // Turns an open TCP connection into a TLS client connection to `host`,
