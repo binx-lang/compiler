@@ -27,8 +27,13 @@ typedef os_unfair_lock bx_lock_t;
 static inline void bx_lock(bx_lock_t *l) { os_unfair_lock_lock(l); }
 static inline void bx_unlock(bx_lock_t *l) { os_unfair_lock_unlock(l); }
 #elif defined(__linux__)
-#include <linux/futex.h>
 #include <sys/syscall.h>
+// The kernel's futex operations (stable ABI), written here so the runtime
+// needs only the C library's headers, not the kernel's.
+#ifndef FUTEX_WAIT_PRIVATE
+#define FUTEX_WAIT_PRIVATE 128
+#define FUTEX_WAKE_PRIVATE 129
+#endif
 #include <unistd.h>
 typedef _Atomic uint32_t bx_lock_t;
 #define BX_LOCK_INIT 0

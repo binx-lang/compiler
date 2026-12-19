@@ -41,12 +41,7 @@ pub fn version_line() -> String {
 
 /// The processor and system this compiler builds for: `macos-arm64`.
 pub fn target_name() -> &'static str {
-    match (target::LINUX, target::X86_64) {
-        (true, true) => "linux-x86_64",
-        (true, false) => "linux-arm64",
-        (false, true) => "macos-x86_64",
-        (false, false) => "macos-arm64",
-    }
+    target::get().name()
 }
 
 /// The note a program carries: the compiler that built it, for which
@@ -64,7 +59,7 @@ pub fn build_note(flags: &str) -> String {
 /// keeps (it is never run or loaded as code: a few dozen bytes of text).
 pub fn note_asm(note: &str) -> String {
     let text = note.replace('\\', "\\\\").replace('"', "\\\"");
-    if target::LINUX {
+    if target::linux() {
         // `.ident` is how compilers sign ELF files (it goes in `.comment`,
         // which linkers keep, and every assembler knows it).
         format!("\n\t.ident \"{text}\"\n")
@@ -140,7 +135,9 @@ pub(crate) fn cannot_open_browser() -> Option<&'static str> {
     if env::var_os("SSH_CONNECTION").is_some() || env::var_os("SSH_TTY").is_some() {
         return Some("This is a remote shell");
     }
-    if target::LINUX && env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none()
+    if target::HOST_LINUX
+        && env::var_os("DISPLAY").is_none()
+        && env::var_os("WAYLAND_DISPLAY").is_none()
     {
         return Some("There is no screen here");
     }
@@ -148,7 +145,11 @@ pub(crate) fn cannot_open_browser() -> Option<&'static str> {
 }
 
 pub(crate) fn open(url: &str) -> bool {
-    let cmd = if target::LINUX { "xdg-open" } else { "open" };
+    let cmd = if target::HOST_LINUX {
+        "xdg-open"
+    } else {
+        "open"
+    };
     Command::new(cmd)
         .arg(url)
         .stdout(std::process::Stdio::null())
@@ -238,7 +239,7 @@ pub fn gather(program: Option<&str>) -> String {
 /// `macOS 15.2 (arm64)`, `Ubuntu 24.04.1 LTS (aarch64, Linux 6.8.0)`.
 fn system() -> String {
     let arch = first_line("uname", &["-m"]).unwrap_or_default();
-    if target::LINUX {
+    if target::HOST_LINUX {
         let name = fs::read_to_string("/etc/os-release")
             .ok()
             .and_then(|t| {
@@ -258,7 +259,7 @@ fn system() -> String {
 /// On Linux: the system's C library (programs build it in by default; with
 /// `--system-libc` they use this one).
 fn c_library() -> Option<String> {
-    if !target::LINUX {
+    if !target::HOST_LINUX {
         return None;
     }
     let out = Command::new("ldd").arg("--version").output().ok()?;

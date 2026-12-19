@@ -13,6 +13,9 @@ image=binx-linux-dev
 docker build --platform "linux/$arch" -q -t "$image" ci/linux >/dev/null
 [ "${1:-}" = "--no-clang" ] && image=rust:1.99-bookworm
 shift $(( $# > 0 ? 1 : 0 )) 2>/dev/null || true
-exec docker run --rm --platform "linux/$arch" --ulimit nofile=65536:65536 \
+# BINX_TEST_KITS=<folder of kits>: also test `--target` with real kits.
+kits=""
+[ -z "${BINX_TEST_KITS:-}" ] || kits="-v $BINX_TEST_KITS:/kits:ro -e BINX_TEST_KITS=/kits"
+exec docker run --rm --platform "linux/$arch" --ulimit nofile=65536:65536 $kits \
   -v "$PWD":/src:ro -v "binx-linux-$arch-target":/target -e CARGO_TARGET_DIR=/target -w /src \
   "$image" cargo test --release "$@"

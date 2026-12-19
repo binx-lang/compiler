@@ -1508,13 +1508,15 @@ fn profile_finds_the_hot_functions() {
     assert!(o.status.success(), "{text}");
     assert_eq!(out(&o), "5702887\n500000\n");
     assert!(text.contains("Time: "), "{text}");
-    // fib is where most of the time goes, and it shows by its BinX name.
-    let fib_line = text
+    // fib is where most of the time goes (the first line, by its own
+    // time), and it shows by its BinX name. Not a fixed share: on a busy
+    // machine the sampler runs less often and the shares move.
+    let first = text
         .lines()
-        .find(|l| l.ends_with("   fib"))
+        .skip_while(|l| !l.contains("own   with calls"))
+        .nth(1)
         .unwrap_or_else(|| panic!("{text}"));
-    let own: f64 = fib_line.split('%').next().unwrap().trim().parse().unwrap();
-    assert!(own > 40.0, "fib only {own}%:\n{text}");
+    assert!(first.ends_with("   fib"), "fib isn't first:\n{text}");
     assert!(text.contains("Memory allocated: about"), "{text}");
     assert!(text.lines().any(|l| l.contains("%   build")), "{text}");
     let pages: Vec<_> = fs::read_dir(home.join("profiles"))

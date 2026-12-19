@@ -187,6 +187,35 @@ This is what Go does by default. C and Rust need the system's C library unless y
 
 A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again, which takes about half a second. Deleting `~/.binx/cache` is always safe.
 
+### Building for another system: `--target`
+
+```sh
+binx build --target linux-x86_64 server.bx -o server
+binx build --target linux-arm64 server.bx -o server
+```
+
+Builds a program for another system or processor than this computer's: a Linux server's program from your Mac. The targets are `macos-arm64`, `linux-arm64` and `linux-x86_64` (other spellings work too: `linux-amd64`, `x86_64-linux`, `aarch64-linux-musl`).
+
+The first build for a target asks before downloading what it needs (a linker and that system's C library, about 18 MB in all), once. A script or CI run isn't asked: the build stops and says to run `binx toolchain add <target>` first, or to set `BINX_KITS=yes`. Every detail, including offline computers: [Deploying: building on your Mac for a Linux server](deploying.md#building-on-your-mac-for-a-linux-server---target).
+
+Not with `binx run` or `binx test`, since the program can't run here, nor with `--system-libc`, which needs the Linux computer's own C library.
+
+## `binx toolchain`
+
+```sh
+binx toolchain list                          # the targets, and which are ready
+binx toolchain add linux-x86_64 linux-arm64  # download their kits now (CI, offline computers)
+binx toolchain remove linux-x86_64           # delete one (or --all)
+```
+
+The kits `--target` uses, kept in `~/.binx/toolchains`. `list` prints:
+
+```
+macos-arm64    this computer
+linux-arm64    downloads 1 MB on first use
+linux-x86_64   ready
+```
+
 ## `binx new`
 
 Starts a new project in its own folder, ready to run and test, like `laravel new`, `cargo new` or `npm create`.

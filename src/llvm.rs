@@ -2510,7 +2510,7 @@ pub fn generate(
             .replace(
                 "#FEATURES",
                 // ARM: x27 (sp during C calls) and x28 (the worker) stay ours.
-                if crate::target::X86_64 {
+                if crate::target::x86_64() {
                     ""
                 } else {
                     "\"target-features\"=\"+reserve-x27,+reserve-x28\""
@@ -2760,7 +2760,7 @@ impl Fg<'_> {
         let f = self.tmp();
         self.ins(format!(
             "{f} = call i64 asm sideeffect \"{}\", \"=r,~{{cc}}\"() #4",
-            if crate::target::X86_64 {
+            if crate::target::x86_64() {
                 // The worker from the thread (x86 has no register to spare
                 // for it); sbb gives -1 when sp is below its limit.
                 "movq %fs:bx_tls_worker@tpoff, $0\\0A\\09cmpq ($0), %rsp\\0A\\09sbbq $0, $0"

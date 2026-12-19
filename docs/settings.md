@@ -109,6 +109,8 @@ Other commands:
 | `binx bench [files] [--filter text] [--no-save]` | Time every `bench_...` function and compare with the last run; speed flags time that build |
 | `binx outdated` | Packages with newer versions: the same major version (`binx update` gives it) and a newer major version |
 | `binx deps` / `binx why <package>` | The project's packages as a tree / every chain that brings one in |
+| `binx build --target linux-x86_64 <file.bx>` | Build for another system: a Linux server's program from your Mac ([deploying](deploying.md#building-on-your-mac-for-a-linux-server---target)) |
+| `binx toolchain list` / `add <target>` / `remove <target>` | The kits `--target` downloads: which are ready, download now (CI, offline), delete |
 | `binx profile [--no-open] <file.bx> [args]` | Where the time and memory go: a summary and a flame graph in the browser |
 | `binx repl` | Type BinX and see the results at once (`:show`, `:reset`, `:help`, `:quit`) |
 | `binx explain <error message>` | An error explained: a program that causes it, what binx prints, the fix (`--list`: every error) |
@@ -175,7 +177,11 @@ For the compiler:
 | Variable | What it sets |
 |---|---|
 | `BINX_HOME=path` | Where packages, the compiled runtime, the update check, the last `binx bench` results and `binx profile`'s flame graphs are kept (default `~/.binx`) |
-| `BINX_CLANG=path` | Which clang compiles the number-crunching code |
+| `BINX_CLANG=path` | Which clang compiles the number-crunching code (and, with `--target`, everything) |
+| `BINX_KITS=yes` / `BINX_KITS=no` | `--target` downloads a missing kit without asking (CI) / never downloads |
+| `BINX_KITS_URL=url-or-folder` | Where kits are downloaded from: a mirror, or a folder of kit files (offline computers) |
+| `BINX_KITS_SUMS=path` | A `SHA256SUMS` file to check kits against instead of the checksums inside BinX, for kits you build yourself with `kits/build.sh` |
+| `BINX_LLD=path` | A linker of your own (`ld.lld`) for `--target`, instead of the kit's |
 | `BINX_LLVM=0` | Compile everything with BinX's own back end, without LLVM |
 | `BINX_NO_UPDATE_CHECK=1` / `BINX_UPDATE_CHECK=1` | Never / always show the "newer version" note |
 | `BINX_RELEASES_URL=url` | Where `self-update` looks for releases (a company mirror) |

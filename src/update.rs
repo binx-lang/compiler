@@ -60,7 +60,7 @@ fn newer(latest: &str, current: &str) -> bool {
     }
 }
 
-fn fetch(url: &str, out: Option<&Path>, timeout: u32) -> Result<Vec<u8>, String> {
+pub fn fetch(url: &str, out: Option<&Path>, timeout: u32) -> Result<Vec<u8>, String> {
     let mut c = Command::new("curl");
     c.args(["-fsSL", "--max-time", &timeout.to_string()])
         .args(["-H", "Accept: application/vnd.github+json"])

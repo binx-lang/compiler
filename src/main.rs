@@ -22,6 +22,7 @@ mod ide;
 mod interp;
 mod interp_http;
 mod jsonv;
+mod kits;
 mod lexer;
 mod llvm;
 mod lsp;
@@ -81,18 +82,26 @@ const RUNTIME: &[(&str, &str)] = &[
     ("dns.c", include_str!("../runtime/dns.c")),
     ("signal.c", include_str!("../runtime/signal.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
-    SWITCH,
 ];
 
+/// The runtime's files for this build's target.
+fn runtime_files() -> Vec<(&'static str, &'static str)> {
+    let mut v = RUNTIME.to_vec();
+    v.push(switch());
+    v
+}
+
 /// Switching between processes: assembly, one file per processor.
-const SWITCH: (&str, &str) = if target::X86_64 {
-    (
-        "switch_x86_64.s",
-        include_str!("../runtime/switch_x86_64.s"),
-    )
-} else {
-    ("switch.s", include_str!("../runtime/switch.s"))
-};
+fn switch() -> (&'static str, &'static str) {
+    if target::x86_64() {
+        (
+            "switch_x86_64.s",
+            include_str!("../runtime/switch_x86_64.s"),
+        )
+    } else {
+        ("switch.s", include_str!("../runtime/switch.s"))
+    }
+}
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage() -> ! {
@@ -101,6 +110,9 @@ fn usage() -> ! {
 
 usage:
   binx build <file.bx> [-o <output>] [--emit-asm] [options]   compile to a native executable
+  binx build --target linux-x86_64 <file.bx>                  build for another system (linux-arm64,
+                                                              linux-x86_64; asks before downloading
+                                                              what that needs, once)
   binx run   [options] <file.bx> [args...]                    compile and run
   binx new [none|web|cli|lib] <name>                          a new project (asks which kind if left out)
   binx run --watch [options] <file.bx> [args...]             rebuild and restart on every change
@@ -154,6 +166,10 @@ packages (binx.json and binx.lock, in your project's folder):
   binx outdated                                               packages that have newer versions
   binx deps                                                   the project's packages, as a tree
   binx why <name>                                             why a package is in the project
+  binx toolchain list                                         the targets, and which are ready
+  binx toolchain add <target>                                 download what building for <target>
+                                                              needs (for CI and offline computers)
+  binx toolchain remove <target> | --all                      delete downloaded kits
   binx vendor                                                 copy the project's packages into
                                                               vendor/, to build without downloading
   binx packages                                               list the downloaded packages, shared
@@ -308,6 +324,9 @@ impl Opts {
                 self.unchecked = true;
                 self.no_preempt = true;
             }
+            _ if a.starts_with("--target=") => fail(
+                "`--target` is for `binx build`: a program built for another system can't run here",
+            ),
             _ if a.starts_with("--profile=") => {
                 let name = &a["--profile=".len()..];
                 self.profile = Some(pkg::profile_name(name).unwrap_or_else(|| {
@@ -350,7 +369,7 @@ struct Compiled {
 impl Compiled {
     /// A Linux build that loads the system's C library (`--system-libc`).
     fn uses_system_libc(&self) -> bool {
-        target::LINUX && !self.static_link
+        target::linux() && !self.static_link
     }
 }
 
@@ -660,7 +679,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         asm,
         ir,
         cov_lines,
-        static_link: target::LINUX && !opts.system_libc,
+        static_link: target::linux() && !opts.system_libc,
         has_unchecked,
         profile,
         flags: flags.join(", "),
@@ -1297,7 +1316,7 @@ fn ir_compiler() -> Option<PathBuf> {
         if let Some(c) = env::var("BINX_CLANG").ok().filter(|c| !c.is_empty()) {
             return Some(PathBuf::from(c));
         }
-        if !target::LINUX {
+        if !target::linux() {
             return Some(PathBuf::from("cc"));
         }
         let new_clang = |cmd: &str| {
@@ -1321,29 +1340,76 @@ fn ir_compiler() -> Option<PathBuf> {
     .clone()
 }
 
+/// The C compiler for this build: `cc`, or, building for another system,
+/// clang told the target and given the kit's C library.
+fn c_compiler() -> Command {
+    match kits::active() {
+        None => Command::new("cc"),
+        Some(k) => {
+            let mut c = Command::new(&k.clang);
+            c.arg(format!("--target={}", target::get().triple()))
+                .arg(format!("--sysroot={}", k.sysroot.display()))
+                .args(["-Wno-unused-command-line-argument", "-nostdinc", "-isystem"])
+                .arg(k.sysroot.join("include"))
+                .args(["-isystem"])
+                .arg(clang_headers(&k.clang));
+            c
+        }
+    }
+}
+
+/// clang's own headers (stddef.h, stdarg.h, arm_neon.h...), which
+/// `-nostdinc` leaves out with the system's.
+fn clang_headers(clang: &Path) -> PathBuf {
+    let dir = Command::new(clang)
+        .arg("-print-resource-dir")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    PathBuf::from(dir).join("include")
+}
+
+/// What the compiled runtime depends on, for its cache: the C compiler's
+/// version, and the target (and kit) it compiles for.
+fn c_compiler_id() -> Vec<u8> {
+    let mut id = c_compiler()
+        .arg("--version")
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    id.extend(target::get().name().as_bytes());
+    if let Some(k) = kits::active() {
+        id.extend(k.sysroot.display().to_string().as_bytes());
+    }
+    id
+}
+
 /// Assemble and link `asm` with the runtime into the executable `out`.
 /// Flags for compiling the runtime's C: unused functions are dropped per
 /// section on Linux (macOS drops them per symbol with -dead_strip).
-const RUNTIME_CFLAGS: &[&str] = if target::X86_64 {
-    // Frame pointers kept: a panic walks the frames from C back into the
-    // process (bx_crash), and on x86-64 GCC otherwise uses rbp freely.
-    &[
-        "-O2",
-        "-D_GNU_SOURCE",
-        "-ffunction-sections",
-        "-fdata-sections",
-        "-fno-omit-frame-pointer",
-    ]
-} else if target::LINUX {
-    &[
-        "-O2",
-        "-D_GNU_SOURCE",
-        "-ffunction-sections",
-        "-fdata-sections",
-    ]
-} else {
-    &["-O2"]
-};
+fn runtime_cflags() -> &'static [&'static str] {
+    if target::x86_64() {
+        // Frame pointers kept: a panic walks the frames from C back into the
+        // process (bx_crash), and on x86-64 GCC otherwise uses rbp freely.
+        &[
+            "-O2",
+            "-D_GNU_SOURCE",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-fno-omit-frame-pointer",
+        ]
+    } else if target::linux() {
+        &[
+            "-O2",
+            "-D_GNU_SOURCE",
+            "-ffunction-sections",
+            "-fdata-sections",
+        ]
+    } else {
+        &["-O2"]
+    }
+}
 
 /// The runtime, compiled. It only changes when BinX does, so it is compiled
 /// once and kept in `~/.binx/cache/runtime-<hash>`: every build after the
@@ -1352,17 +1418,13 @@ const RUNTIME_CFLAGS: &[&str] = if target::X86_64 {
 /// If the cache can't be written, it is compiled into `scratch` instead.
 fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     // `binx profile` gets its own runtime, which samples allocations.
-    let mut cflags = RUNTIME_CFLAGS.to_vec();
+    let mut cflags = runtime_cflags().to_vec();
     if profiling {
         cflags.push("-DBX_PROFILING");
     }
-    let cc_version = Command::new("cc")
-        .arg("--version")
-        .output()
-        .map(|o| o.stdout)
-        .unwrap_or_default();
+    let cc_version = c_compiler_id();
     let mut h = sha256::Sha256::new();
-    for (name, text) in RUNTIME {
+    for (name, text) in runtime_files() {
         h.update(name.as_bytes());
         h.update(text.as_bytes());
     }
@@ -1370,8 +1432,8 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     h.update(&cc_version);
     let key = h.hex();
     let objects = |dir: &Path| -> Vec<PathBuf> {
-        RUNTIME
-            .iter()
+        runtime_files()
+            .into_iter()
             .filter(|(n, _)| !n.ends_with(".h"))
             .map(|(n, _)| dir.join(n).with_extension("o"))
             .collect()
@@ -1395,16 +1457,16 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
         scratch.to_path_buf()
     };
     let mut jobs = Vec::new();
-    for (name, text) in RUNTIME {
+    for (name, text) in runtime_files() {
         let p = dir.join(name);
-        let text = if target::LINUX && *name == "switch.s" {
+        let text = if target::linux() && name == "switch.s" {
             target::elf_asm(text)
         } else {
             text.to_string()
         };
         fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
         if !name.ends_with(".h") {
-            let child = Command::new("cc")
+            let child = c_compiler()
                 .args(&cflags)
                 .arg("-c")
                 .arg("-o")
@@ -1482,7 +1544,7 @@ fn reachable_only(prog: &mut ast::Program, chk: &check::Checked) {
 /// and kept in ~/.binx/cache like the runtime's.
 fn tls_objects(scratch: &Path) -> Vec<PathBuf> {
     let files: Vec<(&str, &str)> = MBEDTLS.iter().chain(TLS_GLUE).copied().collect();
-    let mut flags: Vec<&str> = RUNTIME_CFLAGS.to_vec();
+    let mut flags: Vec<&str> = runtime_cflags().to_vec();
     flags.extend([
         "-Imbedtls/include",
         "-Imbedtls/library",
@@ -1502,11 +1564,7 @@ fn cached_objects(
     flags: &[&str],
     scratch: &Path,
 ) -> Vec<PathBuf> {
-    let cc_version = Command::new("cc")
-        .arg("--version")
-        .output()
-        .map(|o| o.stdout)
-        .unwrap_or_default();
+    let cc_version = c_compiler_id();
     let mut h = sha256::Sha256::new();
     for (name, text) in files {
         h.update(name.as_bytes());
@@ -1556,7 +1614,7 @@ fn cached_objects(
         let jobs: Vec<_> = batch
             .iter()
             .map(|n| {
-                Command::new("cc")
+                c_compiler()
                     .current_dir(&dir)
                     .args(flags)
                     .arg("-c")
@@ -1649,28 +1707,56 @@ fn system_libc_note(bytes: &[u8]) -> String {
 }
 
 fn link(prog: &Compiled, out: &Path) {
-    if target::X86_64 && !target::LINUX {
+    if target::x86_64() && !target::linux() {
         fail("BinX builds for Intel and AMD processors on Linux only, so far (macOS on Intel is on the roadmap)");
     }
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
-    let asm = if target::X86_64 {
+    let asm = if target::x86_64() {
         x86::translate(&prog.asm)
-    } else if target::LINUX {
+    } else if target::linux() {
         target::elf_asm(&prog.asm)
     } else {
         prog.asm.clone()
     };
     let asm = asm + &report::note_asm(&report::build_note(&prog.flags));
     fs::write(&asm_path, asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
-    let mut cmd = Command::new("cc");
-    cmd.arg("-O2");
-    if target::LINUX {
-        cmd.arg("-Wl,--gc-sections");
-    } else {
-        cmd.args(["-Wno-override-module", "-Wl,-dead_strip"]);
-    }
-    cmd.arg("-o").arg(out).arg(&asm_path);
+    let kit = kits::active();
+    let mut cmd = match kit {
+        None => {
+            let mut c = Command::new("cc");
+            c.arg("-O2");
+            if target::linux() {
+                c.arg("-Wl,--gc-sections");
+            } else {
+                c.args(["-Wno-override-module", "-Wl,-dead_strip"]);
+            }
+            c.arg("-o").arg(out).arg(&asm_path);
+            c
+        }
+        // For another system: clang assembles, the kit's linker links
+        // with the kit's C library (always built in).
+        Some(k) => {
+            let obj = dir.join("program.o");
+            let ok = c_compiler()
+                .args(["-c", "-o"])
+                .arg(&obj)
+                .arg(&asm_path)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                fail(format!("assembling the program for {} failed (this is a compiler bug; please report it)", target::get().name()));
+            }
+            let lib = k.sysroot.join("lib");
+            let mut c = Command::new(&k.linker);
+            c.args(["-static", "--gc-sections", "-o"])
+                .arg(out)
+                .arg(lib.join("crt1.o"))
+                .arg(lib.join("crti.o"))
+                .arg(&obj);
+            c
+        }
+    };
     // For compiler work: link a hand-edited copy of the IR (from
     // `--emit-asm`) instead, to try an idea before teaching it to the
     // compiler. See docs/development.md.
@@ -1685,11 +1771,18 @@ fn link(prog: &Compiled, out: &Path) {
             Some(clang) => {
                 // To assembly first, for the rewrites in `peephole`.
                 let s_path = dir.join("compute.s");
-                let mut c = Command::new(&clang);
+                let clang_cmd = || {
+                    if kit.is_some() {
+                        c_compiler()
+                    } else {
+                        Command::new(&clang)
+                    }
+                };
+                let mut c = clang_cmd();
                 // A loop the optimizer was asked to unroll but couldn't is
                 // still correct: no warning for it.
                 c.args(["-O2", "-S", "-Wno-override-module", "-Wno-pass-failed"]);
-                if !target::LINUX {
+                if !target::linux() {
                     c.arg("-mmacosx-version-min=11.0");
                 }
                 let ok = c.arg("-o").arg(&s_path).arg(&p).status().is_ok_and(|s| s.success());
@@ -1697,13 +1790,13 @@ fn link(prog: &Compiled, out: &Path) {
                     fail(format!("compiling the compute functions with {} failed (this is a compiler bug; please report it)", clang.display()));
                 }
                 let text = fs::read_to_string(&s_path).unwrap_or_else(|e| fail(format!("cannot read assembly: {e}")));
-                let text = if target::X86_64 { text } else { peephole::swap_compares(&text) };
+                let text = if target::x86_64() { text } else { peephole::swap_compares(&text) };
                 fs::write(&s_path, text)
                     .unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
                 // Assembled by the same clang: on Linux `cc` is often GCC,
                 // whose assembler doesn't know clang's directives.
                 let obj = dir.join("compute.o");
-                let ok = Command::new(&clang)
+                let ok = clang_cmd()
                     .args(["-c", "-o"])
                     .arg(&obj)
                     .arg(&s_path)
@@ -1723,7 +1816,14 @@ fn link(prog: &Compiled, out: &Path) {
     if prog.asm.contains("bx_ssl_") || prog.asm.contains("bx_crypto_") {
         cmd.args(tls_objects(&dir));
     }
-    if target::LINUX {
+    if let Some(k) = kit {
+        let lib = k.sysroot.join("lib");
+        cmd.arg("--start-group")
+            .arg(lib.join("libc.a"))
+            .arg(lib.join("libclang_rt.builtins.a"))
+            .arg("--end-group")
+            .arg(lib.join("crtn.o"));
+    } else if target::linux() {
         cmd.args(["-lm", "-lpthread"]); // after the files that use them
         if prog.static_link {
             // One self-contained file: no C library needed where it runs
@@ -1731,9 +1831,12 @@ fn link(prog: &Compiled, out: &Path) {
             cmd.arg("-static");
         }
     }
-    let status = cmd
-        .status()
-        .unwrap_or_else(|e| fail(format!("cannot run the system linker `cc`: {e}")));
+    let status = cmd.status().unwrap_or_else(|e| {
+        fail(format!(
+            "cannot run the linker {:?}: {e}",
+            cmd.get_program()
+        ))
+    });
     let _ = fs::remove_dir_all(&dir);
     if !status.success() {
         fail(
@@ -1747,7 +1850,12 @@ fn main() {
     let mut args: Vec<String> = Vec::new();
     let mut raw = env::args().skip(1);
     while let Some(a) = raw.next() {
-        if a == "--profile" {
+        if a == "--target" {
+            match raw.next() {
+                Some(t) if !t.starts_with('-') => args.push(format!("--target={t}")),
+                _ => fail("`--target` needs a system: linux-arm64 or linux-x86_64 (`binx build --target linux-x86_64 app.bx`)"),
+            }
+        } else if a == "--profile" {
             match raw.next() {
                 Some(p) if !p.starts_with('-') => args.push(format!("--profile={p}")),
                 _ => fail(format!(
@@ -1849,6 +1957,7 @@ fn main() {
                 fail(e);
             }
         }
+        "toolchain" => kits::command(&args[1..]),
         "outdated" | "deps" | "why" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {
@@ -1907,6 +2016,20 @@ fn main() {
                 match a.as_str() {
                     "-o" => out = Some(PathBuf::from(it.next().unwrap_or_else(|| usage()))),
                     "--emit-asm" => emit_asm = true,
+                    _ if a.starts_with("--target=") => {
+                        let name = &a["--target=".len()..];
+                        let t = target::Target::parse(name).unwrap_or_else(|| {
+                            fail(format!(
+                                "there is no target `{name}`: the targets are {}",
+                                target::ALL
+                                    .iter()
+                                    .map(|t| t.0)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ))
+                        });
+                        target::choose(t);
+                    }
                     _ if opts.take(a) => {}
                     _ if file.is_none() => file = Some(PathBuf::from(a)),
                     _ => usage(),
@@ -1917,8 +2040,15 @@ fn main() {
             // Settings that weaken safety are always shown, so a production
             // build made with them never goes unnoticed.
             let (unchecked, no_preempt) = (opts.unchecked, opts.no_preempt);
+            if target::cross() {
+                if opts.system_libc {
+                    fail(format!("--system-libc needs the build to run on the Linux computer itself: a build for {} from here always builds the C library in", target::get().name()));
+                }
+                // Asks before downloading, if it must: before compiling.
+                kits::active();
+            }
             let prog = compile(&file, opts);
-            if opts.system_libc && !target::LINUX {
+            if opts.system_libc && !target::linux() {
                 eprintln!("note: --system-libc changes only Linux builds: on macOS every program uses the system's C library (libSystem), which every Mac has");
             }
             if opts.bare_metal {
@@ -1938,7 +2068,7 @@ fn main() {
             }
             if emit_asm {
                 let p = out.with_extension("s");
-                let asm = if target::X86_64 {
+                let asm = if target::x86_64() {
                     x86::translate(&prog.asm)
                 } else {
                     prog.asm.clone()

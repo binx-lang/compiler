@@ -63,6 +63,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Platforms
 
+- **Building for another system: `binx build --target linux-x86_64`** (or `linux-arm64`) on a Mac gives the Linux server's program directly, ready to copy, like `GOOS=linux go build`. The first build for a target asks before downloading what it needs, once: LLVM's linker and musl, a small C library (about 18 MB in all), built by BinX from the projects' own sources (`kits/build.sh`) and checked against checksums written inside BinX. `binx toolchain add` downloads them in advance for CI and offline computers; `binx toolchain list` and `remove` manage them. See [Deploying](docs/deploying.md#building-on-your-mac-for-a-linux-server---target).
 - **Intel and AMD processors (x86-64) on Linux:** most cloud servers and PCs. The code generator's ARM64 assembly is translated into x86-64 instruction by instruction, so both processors share one code generator; compute functions are compiled by LLVM for x86-64 directly. Processes, preemption, growable stacks, crash cleanup and graceful shutdown work as on ARM, and the whole test suite passes on x86-64 Linux (`ci/linux/test.sh --amd64`).
 
 ### Performance
@@ -103,6 +104,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Fixes
 
+- **`binx profile` on a busy Mac:** each sample now counts for the CPU time its thread used, as macOS measures it, instead of the clock time since the last one. On a busy computer the sampler sometimes waits for a core, and that wait used to count toward whatever happened to be running, skewing the percentages.
 - **Signal handlers run on a stack of their own.** A process's stack starts at 256 bytes, smaller than the frame the kernel writes for a signal; `binx profile`'s signals crashed a program without this. The handlers for `os.signals()` and graceful shutdown use it too, as a safeguard.
 - **Compiling got much faster for programs that import `time`, `http` or `process`:** a pass that looks for constants (for fast `records` loops) re-walked nested `if`/`else if` blocks at every level, so its time grew exponentially with nesting, and it ran on every function of an imported module, used or not. Checking a program that sleeps with `time.sleep` took 9 seconds and now takes 0.25; a test keeps a 60-branch `else if` chain under a second.
 

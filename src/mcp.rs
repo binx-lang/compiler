@@ -44,6 +44,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/cli.md"),
     ),
     (
+        "deploying",
+        "Shipping a program: what the server needs, the C library, building on a Mac for Linux (--target), containers",
+        include_str!("../docs/deploying.md"),
+    ),
+    (
         "speed",
         "Measuring speed: binx bench, binx profile (time and memory per function) and when to use the speed settings",
         include_str!("../docs/speed.md"),

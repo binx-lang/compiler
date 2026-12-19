@@ -14,8 +14,53 @@ ssh me@my-server /opt/app/server
 |---|---|---|
 | **Linux** | **Nothing.** The C library is built in, so it runs on any Linux: Ubuntu, Debian, Fedora, Amazon Linux, Alpine, old versions and empty `scratch` containers. | The system's C library (glibc), at least as new as the one it was built with. Ubuntu, Debian, Fedora and Amazon Linux have it; Alpine and `scratch` don't. |
 | **macOS** | `libSystem`, which every Mac has. | No difference (see below). |
+| **macOS, with `--target linux-...`** | **Nothing**, like a Linux build: musl is built in (see below). | Not available: build on the Linux computer for it. |
 
-**The processor has to match.** BinX builds for the processor it runs on: ARM64 (Apple Silicon Macs, AWS Graviton, Raspberry Pi 4 and 5, other ARM servers) or, on Linux, Intel/AMD (x86-64, most cloud servers). A program built on one kind doesn't run on the other. To build for an x86-64 server from an Apple Silicon Mac, build in an x86-64 Linux container (Docker Desktop and OrbStack run them): `docker run --platform linux/amd64 -v "$PWD":/app -w /app <an image with BinX> binx build server.bx -o server`.
+**The system and processor have to match.** A program runs on one system (Linux or macOS) and one kind of processor: ARM64 (Apple Silicon Macs, AWS Graviton, Raspberry Pi 4 and 5, other ARM servers) or Intel/AMD (x86-64, most cloud servers). `binx build` makes one for the computer it runs on. For another one, name it with `--target` (next section).
+
+## Building on your Mac for a Linux server: `--target`
+
+```sh
+binx build --target linux-x86_64 server.bx -o server   # most cloud servers (Intel/AMD)
+binx build --target linux-arm64 server.bx -o server    # AWS Graviton, Raspberry Pi, ARM servers
+```
+
+The file it writes is the Linux program, ready to copy to the server. It needs nothing installed there, like every default Linux build.
+
+**The first time, BinX asks to download what that needs**, once:
+
+```
+Building for linux-x86_64 needs binx-linker-macos-arm64 and binx-sysroot-linux-x86_64 (18 MB), downloaded once from
+  https://github.com/binx-lang/compiler/releases/download/kits-1
+and kept in /Users/you/.binx/toolchains/kits-1.
+Download now? [Y/n]
+```
+
+Your Mac can compile for any processor, but it has neither a linker that writes Linux programs nor Linux's C library. The download brings them, built by BinX from the projects' own sources ([kits/README.md](../kits/README.md)):
+
+| Kit | What's in it | Download |
+|---|---|---|
+| `binx-linker-<your computer>` | LLVM's linker (`lld`), for every target | 17 MB (43 MB unpacked), once for all targets |
+| `binx-sysroot-linux-x86_64`, `binx-sysroot-linux-arm64` | musl, a small C library, and compiler-rt's math helpers | under 1 MB each (4 MB unpacked) |
+
+Each kit's checksum is written inside BinX itself, so a damaged or altered download is refused, and nothing is installed. After that, building for that target works offline, forever, until a new BinX version needs a newer kit (it then asks again).
+
+**In CI and scripts**, nobody can answer the question, so BinX doesn't wait: the build stops and says what to do. Either download the kits in an earlier step, or allow downloads:
+
+```sh
+binx toolchain add linux-x86_64 linux-arm64   # downloads now
+BINX_KITS=yes binx build --target linux-x86_64 server.bx
+```
+
+**On a computer with no internet**, download the kits elsewhere (they're `.tar.gz` files on BinX's releases page), copy them to a folder, and point BinX at it: `BINX_KITS_URL=/path/to/kits binx toolchain add linux-x86_64`. The checksums still apply.
+
+**Good to know:**
+
+- **A program built with `--target` uses musl**, the C library Alpine Linux uses, instead of glibc. It runs on every Linux the same way. The only difference you might notice is memory-heavy programs that use the C library's allocator a lot: BinX's own allocator does most of the work, so it's rarely measurable.
+- **Building for Linux on Linux works too**, for the other processor (`--target linux-x86_64` on an ARM server). It needs clang installed (`apt install clang`), and uses `ld.lld` if the system has it.
+- **macOS programs can only be built on a Mac**: Apple's tools and C library only come with macOS.
+- **Windows** comes with Windows support itself ([roadmap](roadmap.md)).
+- **`binx toolchain list`** shows the targets and which are ready; **`binx toolchain remove linux-x86_64`** (or `--all`) deletes downloaded kits.
 
 ## What the C library (libc) does
 

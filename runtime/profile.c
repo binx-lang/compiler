@@ -95,17 +95,32 @@ void bx_alt_stack(void) {
 enum { MAX_THREADS = 256 };
 static thread_act_t threads[MAX_THREADS];
 static _Atomic int nthreads;
+// Each thread's CPU time (microseconds) at its last sample.
+static uint64_t last_cpu[MAX_THREADS];
 
 static int safe_read(uintptr_t at, uintptr_t out[2]) {
     vm_size_t got = 0;
     return vm_read_overwrite(mach_task_self(), (vm_address_t)at, 16, (vm_address_t)out, &got) == KERN_SUCCESS && got == 16;
 }
 
-static void sample_thread(thread_act_t t, uint64_t us) {
+// A sample counts for the CPU time the thread used since its last one, as
+// macOS measures it: not the clock time since the last round, which on a
+// busy computer (the sampler itself waiting for a core) would give one
+// sample a long stretch of time the thread didn't spend there.
+static void sample_thread(int i) {
+    thread_act_t t = threads[i];
     thread_basic_info_data_t info;
     mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
     if (thread_info(t, THREAD_BASIC_INFO, (thread_info_t)&info, &n) != KERN_SUCCESS) return;
-    if (info.run_state != TH_STATE_RUNNING) return;
+    uint64_t cpu = (uint64_t)(info.user_time.seconds + info.system_time.seconds) * 1000000 +
+                   (uint64_t)(info.user_time.microseconds + info.system_time.microseconds);
+    if (info.run_state != TH_STATE_RUNNING) {
+        last_cpu[i] = cpu; // what it used before waiting belongs to no sample
+        return;
+    }
+    uint64_t us = cpu > last_cpu[i] ? cpu - last_cpu[i] : 0;
+    last_cpu[i] = cpu;
+    if (!us) return;
     if (thread_suspend(t) != KERN_SUCCESS) return;
     uintptr_t pc = 0, fp = 0;
 #if defined(__aarch64__)
@@ -141,16 +156,11 @@ static void sample_thread(thread_act_t t, uint64_t us) {
 
 static void *sampler(void *arg) {
     (void)arg;
-    struct timespec ms = {0, 1000000}, before, now;
-    clock_gettime(CLOCK_MONOTONIC, &before);
+    struct timespec ms = {0, 1000000};
     for (;;) {
         nanosleep(&ms, NULL);
-        // Each sample stands for the time since the last round.
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        uint64_t us = (uint64_t)((now.tv_sec - before.tv_sec) * 1000000 + (now.tv_nsec - before.tv_nsec) / 1000);
-        before = now;
         int n = atomic_load(&nthreads);
-        for (int i = 0; i < n; i++) sample_thread(threads[i], us);
+        for (int i = 0; i < n; i++) sample_thread(i);
     }
     return NULL;
 }
