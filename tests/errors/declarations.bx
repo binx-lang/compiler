@@ -320,3 +320,41 @@ type trait {
 
 fn main() {
 }
+
+# case: type `City` is defined twice
+type City {
+  name: String
+}
+
+type City {
+  code: String
+}
+
+fn main() {}
+
+# case: field `name` is declared twice
+type City {
+  name: String
+  name: String
+}
+
+fn main() {}
+
+# case: parameter `n` is declared twice
+fn add(n: Int, n: Int) -> Int {
+  n
+}
+
+fn main() {
+  print(add(1, 2))
+}
+
+# case: BinX has no `class`
+class City {
+  name: String
+}
+
+# case: BinX has no `function`
+function total(n) {
+  return n
+}

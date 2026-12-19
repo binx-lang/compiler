@@ -101,6 +101,7 @@ pub fn generate(
         bounds: true,
         sm,
         strings: Vec::new(),
+        string_ids: HashMap::new(),
         decimals: Vec::new(),
         label_n: 0,
         body: String::new(),
@@ -169,7 +170,7 @@ pub fn generate(
     // JSON descriptors may add strings (field keys), so they go first.
     let json_data = std::mem::take(&mut g.json_data);
     for (i, s) in g.strings.iter().enumerate() {
-        emit_str(&format!("Lstr{i}"), s);
+        emit_str(&format!("lstr{i}"), s);
     }
     g.json_data = json_data;
     for (i, d) in g.decimals.iter().enumerate() {
@@ -290,6 +291,8 @@ struct Gen<'a> {
     chk: &'a Checked,
     sm: &'a SourceMap,
     strings: Vec<String>,
+    /// Where each text is in `strings`: a big program has tens of thousands.
+    string_ids: HashMap<String, usize>,
     /// Decimal literals: immortal objects in the binary (`Ldec{i}`).
     decimals: Vec<crate::decimal::Dec>,
     label_n: usize,
@@ -626,15 +629,22 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The label of a text in the program's data. Named `lstr…`, not
+    /// `Lstr…`: on macOS an `L` label is only a place in its section, and an
+    /// address is then "section + offset", with the offset limited to 8 MB;
+    /// an `l` label is a symbol of its own, reachable however much text the
+    /// program has (clang names its strings the same way).
     fn string_label(&mut self, s: &str) -> String {
-        let idx = match self.strings.iter().position(|x| x == s) {
-            Some(i) => i,
+        let idx = match self.string_ids.get(s) {
+            Some(&i) => i,
             None => {
                 self.strings.push(s.to_string());
+                self.string_ids
+                    .insert(s.to_string(), self.strings.len() - 1);
                 self.strings.len() - 1
             }
         };
-        format!("Lstr{idx}")
+        format!("lstr{idx}")
     }
 
     fn load_addr(&mut self, reg: &str, label: &str) {

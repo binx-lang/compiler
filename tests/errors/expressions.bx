@@ -796,3 +796,129 @@ fn main() {
   let city = "Montreal"
   print(city.toUpperCase())
 }
+
+# case: BinX writes `false` in lowercase
+fn main() {
+  let done = False
+  print(done)
+}
+
+# case: BinX has no `this`
+type City {
+  name: String
+}
+
+fn describe(c: City) -> String {
+  this.name
+}
+
+fn main() {
+  print(describe(City("Laval")))
+}
+
+# case: splitting is a method of the text
+fn main() {
+  let parts = explode(",", "a,b")
+  print(parts.len())
+}
+
+# case: joining is a method of the list
+fn main() {
+  print(implode(", ", ["a", "b"]))
+}
+
+# case: put values straight into the text
+fn main() {
+  print(sprintf("%s is %d", "Ana", 31))
+}
+
+# case: a value that may be missing has an optional type
+fn main() {
+  let name = "Ana"
+  print(isset(name))
+}
+
+# case: `"4.5".to_float() ?? 0.0`
+fn main() {
+  print(floatval("4.5"))
+}
+
+# case: to stop with a message
+fn main() {
+  die("bad")
+}
+
+# case: `channel_named` takes the channel's name
+fn main() {
+  let c: Channel[Int] = channel_named()
+  c.send(1)
+}
+
+# case: named arguments are only used when creating a type's value
+fn area(w: Int, h: Int) -> Int {
+  w * h
+}
+
+fn main() {
+  print(area(w: 2, h: 3))
+}
+
+# case: did you mean `trim`
+fn main() {
+  print(" a ".strip())
+}
+
+# case: did you mean `slice`
+fn main() {
+  print("Montreal".substr(0, 3))
+}
+
+# case: did you mean `starts_with`
+fn main() {
+  print("Montreal".startsWith("Mon"))
+}
+
+# case: did you mean `replace`
+fn main() {
+  print("a-b".str_replace("-", "+"))
+}
+
+# case: did you mean `remove`
+fn main() {
+  var ages = {"Ana": 31}
+  ages.unset("Ana")
+}
+
+# case: did you mean `has`
+fn main() {
+  let ages = {"Ana": 31}
+  print(ages.hasOwnProperty("Ana"))
+}
+
+# case: read a number from the text: `price.to_float() ?? 0.0`
+fn main() {
+  let price = "4.5"
+  let total: Float = price
+  print(total)
+}
+
+# case: `n.to_float()`
+fn main() {
+  let n = 3
+  let x: Float = n
+  print(x)
+}
+
+# case: `n.to_decimal()`
+fn main() {
+  let n = 3
+  let x: Decimal = n
+  print(x)
+}
+
+# case: (it drops the decimals), or declare it as Float
+fn main() {
+  let x = 2.5
+  let n: Int = x
+  print(n)
+}

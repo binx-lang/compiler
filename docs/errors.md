@@ -1021,6 +1021,104 @@ error: `trait` is a reserved word in edition 2027
 1 name uses a word reserved in edition 2027: `binx upgrade --fix` renames it
 ```
 
+### type `City` is defined twice
+
+```binx
+type City {
+  name: String
+}
+
+type City {
+  code: String
+}
+
+fn main() {}
+```
+
+```text
+error: type `City` is defined twice
+ --> app.bx:5:6
+  |
+5 | type City {
+  |      ^^^^
+  = help: rename one of them, or put all the fields in one `type City { ... }`
+```
+
+### field `name` is declared twice
+
+```binx
+type City {
+  name: String
+  name: String
+}
+
+fn main() {}
+```
+
+```text
+error: field `name` is declared twice
+ --> app.bx:3:3
+  |
+3 |   name: String
+  |   ^^^^
+  = help: remove one of them, or give it another name
+```
+
+### parameter `n` is declared twice
+
+```binx
+fn add(n: Int, n: Int) -> Int {
+  n
+}
+
+fn main() {
+  print(add(1, 2))
+}
+```
+
+```text
+error: parameter `n` is declared twice
+ --> app.bx:1:16
+  |
+1 | fn add(n: Int, n: Int) -> Int {
+  |                ^
+  = help: give each parameter its own name
+```
+
+### BinX has no `class`
+
+```binx
+class City {
+  name: String
+}
+```
+
+```text
+error: BinX has no `class`
+ --> app.bx:1:1
+  |
+1 | class City {
+  | ^^^^^
+  = help: declare the data with `type City { name: String }`, and write functions that take a `City`: `fn describe(x: City) -> String`, called as `x.describe()`
+```
+
+### BinX has no `function`
+
+```binx
+function total(n) {
+  return n
+}
+```
+
+```text
+error: BinX has no `function`
+ --> app.bx:1:1
+  |
+1 | function total(n) {
+  | ^^^^^^^^
+  = help: functions start with `fn`: `fn total(...) {`
+```
+
 ## enums
 
 ### this `match` does not handle every possible value
@@ -3518,6 +3616,372 @@ error: String has no method `toUpperCase`
   = help: did you mean `upper`? It's written `.upper(...)` in BinX
 ```
 
+### `False` is not a BinX name
+
+```binx
+fn main() {
+  let done = False
+  print(done)
+}
+```
+
+```text
+error: `False` is not a BinX name
+ --> app.bx:2:14
+  |
+2 |   let done = False
+  |              ^^^^^
+  = help: BinX writes `false` in lowercase
+```
+
+### `this` is not a BinX name
+
+```binx
+type City {
+  name: String
+}
+
+fn describe(c: City) -> String {
+  this.name
+}
+
+fn main() {
+  print(describe(City("Laval")))
+}
+```
+
+```text
+error: `this` is not a BinX name
+ --> app.bx:6:3
+  |
+6 |   this.name
+  |   ^^^^
+  = help: BinX has no `this`: a function gets the value as its first parameter, like `fn describe(c: City) -> String`, called as `city.describe()`
+```
+
+### function `explode` is not defined
+
+```binx
+fn main() {
+  let parts = explode(",", "a,b")
+  print(parts.len())
+}
+```
+
+```text
+error: function `explode` is not defined
+ --> app.bx:2:15
+  |
+2 |   let parts = explode(",", "a,b")
+  |               ^^^^^^^
+  = help: splitting is a method of the text: `line.split(",")`
+```
+
+### function `implode` is not defined
+
+```binx
+fn main() {
+  print(implode(", ", ["a", "b"]))
+}
+```
+
+```text
+error: function `implode` is not defined
+ --> app.bx:2:9
+  |
+2 |   print(implode(", ", ["a", "b"]))
+  |         ^^^^^^^
+  = help: joining is a method of the list: `names.join(", ")`
+```
+
+### function `sprintf` is not defined
+
+```binx
+fn main() {
+  print(sprintf("%s is %d", "Ana", 31))
+}
+```
+
+```text
+error: function `sprintf` is not defined
+ --> app.bx:2:9
+  |
+2 |   print(sprintf("%s is %d", "Ana", 31))
+  |         ^^^^^^^
+  = help: put values straight into the text: `"{name} is {age}"`
+```
+
+### function `isset` is not defined
+
+```binx
+fn main() {
+  let name = "Ana"
+  print(isset(name))
+}
+```
+
+```text
+error: function `isset` is not defined
+ --> app.bx:3:9
+  |
+3 |   print(isset(name))
+  |         ^^^^^
+  = help: a value that may be missing has an optional type (`String?`): give a default with `x ?? ""`, or `match` it
+```
+
+### function `floatval` is not defined
+
+```binx
+fn main() {
+  print(floatval("4.5"))
+}
+```
+
+```text
+error: function `floatval` is not defined
+ --> app.bx:2:9
+  |
+2 |   print(floatval("4.5"))
+  |         ^^^^^^^^
+  = help: to read a number from text: `"4.5".to_float() ?? 0.0`; from an Int: `n.to_float()`
+```
+
+### function `die` is not defined
+
+```binx
+fn main() {
+  die("bad")
+}
+```
+
+```text
+error: function `die` is not defined
+ --> app.bx:2:3
+  |
+2 |   die("bad")
+  |   ^^^
+  = help: to stop with a message: `panic("what went wrong")`; to stop quietly, `return` from `main`
+```
+
+### `channel_named` takes the channel's name
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel_named()
+  c.send(1)
+}
+```
+
+```text
+error: `channel_named` takes the channel's name
+ --> app.bx:2:25
+  |
+2 |   let c: Channel[Int] = channel_named()
+  |                         ^^^^^^^^^^^^^^^
+  = help: e.g. `let inbox: Channel[Email] = channel_named("mailer")`
+```
+
+### named arguments are only used when creating a type's value
+
+```binx
+fn area(w: Int, h: Int) -> Int {
+  w * h
+}
+
+fn main() {
+  print(area(w: 2, h: 3))
+}
+```
+
+```text
+error: named arguments are only used when creating a type's value
+ --> app.bx:6:14
+  |
+6 |   print(area(w: 2, h: 3))
+  |              ^
+  = help: pass the values in order, without names: names are for creating a value of a type, like User(name: "Ana")
+```
+
+### String has no method `strip`
+
+```binx
+fn main() {
+  print(" a ".strip())
+}
+```
+
+```text
+error: String has no method `strip`
+ --> app.bx:2:15
+  |
+2 |   print(" a ".strip())
+  |               ^^^^^
+  = help: did you mean `trim`? It's written `.trim(...)` in BinX
+```
+
+### String has no method `substr`
+
+```binx
+fn main() {
+  print("Montreal".substr(0, 3))
+}
+```
+
+```text
+error: String has no method `substr`
+ --> app.bx:2:20
+  |
+2 |   print("Montreal".substr(0, 3))
+  |                    ^^^^^^
+  = help: did you mean `slice`? It's written `.slice(...)` in BinX
+```
+
+### String has no method `startsWith`
+
+```binx
+fn main() {
+  print("Montreal".startsWith("Mon"))
+}
+```
+
+```text
+error: String has no method `startsWith`
+ --> app.bx:2:20
+  |
+2 |   print("Montreal".startsWith("Mon"))
+  |                    ^^^^^^^^^^
+  = help: did you mean `starts_with`? It's written `.starts_with(...)` in BinX
+```
+
+### String has no method `str_replace`
+
+```binx
+fn main() {
+  print("a-b".str_replace("-", "+"))
+}
+```
+
+```text
+error: String has no method `str_replace`
+ --> app.bx:2:15
+  |
+2 |   print("a-b".str_replace("-", "+"))
+  |               ^^^^^^^^^^^
+  = help: did you mean `replace`? It's written `.replace(...)` in BinX
+```
+
+### Map[String, Int] has no method `unset`
+
+```binx
+fn main() {
+  var ages = {"Ana": 31}
+  ages.unset("Ana")
+}
+```
+
+```text
+error: Map[String, Int] has no method `unset`
+ --> app.bx:3:8
+  |
+3 |   ages.unset("Ana")
+  |        ^^^^^
+  = help: did you mean `remove`? It's written `.remove(...)` in BinX
+```
+
+### Map[String, Int] has no method `hasOwnProperty`
+
+```binx
+fn main() {
+  let ages = {"Ana": 31}
+  print(ages.hasOwnProperty("Ana"))
+}
+```
+
+```text
+error: Map[String, Int] has no method `hasOwnProperty`
+ --> app.bx:3:14
+  |
+3 |   print(ages.hasOwnProperty("Ana"))
+  |              ^^^^^^^^^^^^^^
+  = help: did you mean `has`? It's written `.has(...)` in BinX
+```
+
+### the value of `total` must be Float, but this is String
+
+```binx
+fn main() {
+  let price = "4.5"
+  let total: Float = price
+  print(total)
+}
+```
+
+```text
+error: the value of `total` must be Float, but this is String
+ --> app.bx:3:22
+  |
+3 |   let total: Float = price
+  |                      ^^^^^
+  = help: read a number from the text: `price.to_float() ?? 0.0`
+```
+
+### the value of `x` must be Float, but this is Int
+
+```binx
+fn main() {
+  let n = 3
+  let x: Float = n
+  print(x)
+}
+```
+
+```text
+error: the value of `x` must be Float, but this is Int
+ --> app.bx:3:18
+  |
+3 |   let x: Float = n
+  |                  ^
+  = help: `n.to_float()`
+```
+
+### the value of `x` must be Decimal, but this is Int
+
+```binx
+fn main() {
+  let n = 3
+  let x: Decimal = n
+  print(x)
+}
+```
+
+```text
+error: the value of `x` must be Decimal, but this is Int
+ --> app.bx:3:20
+  |
+3 |   let x: Decimal = n
+  |                    ^
+  = help: `n.to_decimal()`
+```
+
+### the value of `n` must be Int, but this is Float
+
+```binx
+fn main() {
+  let x = 2.5
+  let n: Int = x
+  print(n)
+}
+```
+
+```text
+error: the value of `n` must be Int, but this is Float
+ --> app.bx:3:16
+  |
+3 |   let n: Int = x
+  |                ^
+  = help: `x.to_int() ?? 0` (it drops the decimals), or declare it as Float
+```
+
 ## files
 
 ### `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
@@ -5006,6 +5470,44 @@ error: `=` stores a value; to compare, write `==`
 3 |   if n = 5 {
   |        ^
   = help: `n == 5`
+```
+
+### BinX has no `foreach`
+
+```binx
+fn main() {
+  let xs = [1, 2]
+  foreach x in xs {
+    print(x)
+  }
+}
+```
+
+```text
+error: BinX has no `foreach`
+ --> app.bx:3:11
+  |
+3 |   foreach x in xs {
+  |           ^
+  = help: write `for item in list {`
+```
+
+### expected the closure's body, found `x`
+
+```binx
+fn main() {
+  let f = fn(x: Int) x * 2
+  print(f(1))
+}
+```
+
+```text
+error: expected the closure's body, found `x`
+ --> app.bx:2:22
+  |
+2 |   let f = fn(x: Int) x * 2
+  |                      ^
+  = help: after the parameters comes `=> value`, like `fn(x: Int) => x * 2`, or a block: `fn(x: Int) -> Int { ... }`
 ```
 
 ## results

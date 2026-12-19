@@ -1633,3 +1633,71 @@ fn test_and_upgrade_mistakes() {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Big programs build and run: over 8 MB of text (on macOS a string label
+/// must be a symbol of its own to be reached), a function longer than a
+/// conditional jump reaches (on ARM ±1 MB: the jumps are rewritten), and
+/// more local variables than a 4 KB frame holds.
+#[test]
+fn big_programs() {
+    let d = temp("big");
+    let mut text = String::from("fn main() {\n  var t = 0\n");
+    for i in 0..2000 {
+        text.push_str(&format!(
+            "  t += \"{i:05}{}\".len()\n",
+            "Montreal".repeat(560)
+        ));
+    }
+    text.push_str("  print(t)\n}\n");
+    fs::write(d.join("text.bx"), text).unwrap();
+    let o = binx(&d, &["run", "text.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), format!("{}\n", 2000 * (5 + 8 * 560)));
+
+    let mut long = String::from("fn big(n: Int) -> Int {\n  var x = 0\n  if n > 0 {\n");
+    let mut want = 0i64;
+    for i in 0..8000 {
+        long.push_str(&format!("    x = x * 3 % 1000003 + {} + n\n", i % 97));
+        want = want * 3 % 1000003 + i % 97 + 1;
+    }
+    long.push_str("  }\n  x\n}\n\nfn main() {\n  print(big(1))\n  print(big(0))\n}\n");
+    fs::write(d.join("long.bx"), long).unwrap();
+    // BinX's own back end: LLVM would place the jumps itself.
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "--emit-asm", "long.bx", "-o", "long"])
+        .current_dir(&d)
+        .env("BINX_LLVM", "0")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    if cfg!(target_arch = "aarch64") {
+        let asm = fs::read_to_string(d.join("long.s")).unwrap();
+        assert!(
+            asm.contains("Lfar"),
+            "the long function's jumps are far jumps"
+        );
+    }
+    let o = Command::new(d.join("long")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), format!("{want}\n0\n"));
+
+    let mut wide = String::from("fn wide(n: Int) -> Int {\n");
+    for i in 0..700 {
+        wide.push_str(&format!("  let v{i} = n + {i}\n"));
+    }
+    wide.push_str("  print(\"middle\")\n  var total = 0\n");
+    for i in 0..700 {
+        wide.push_str(&format!("  total += v{i}\n"));
+    }
+    wide.push_str("  total\n}\n\nfn main() {\n  print(wide(2))\n}\n");
+    fs::write(d.join("wide.bx"), wide).unwrap();
+    for llvm in ["1", "0"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", "wide.bx"])
+            .current_dir(&d)
+            .env("BINX_LLVM", llvm)
+            .output()
+            .unwrap();
+        assert_eq!(out(&o), "middle\n246050\n", "BINX_LLVM={llvm}: {}", err(&o));
+    }
+    let _ = fs::remove_dir_all(&d);
+}

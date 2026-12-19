@@ -41,7 +41,9 @@ impl Diag {
     }
 }
 
-/// 1-based line and column (in characters) of a byte offset.
+/// 1-based line and column (in characters) of a byte offset, by scanning:
+/// what `SourceFile::line_of` must agree with.
+#[cfg(test)]
 pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     let offset = offset.min(src.len());
     let before = &src[..offset];
@@ -52,6 +54,21 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
 }
 
 pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
+    let start = d.span.start.min(src.len());
+    let line_start = src[..start].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let line = src[..line_start].matches('\n').count() + 1;
+    render_at(d, path, src, line, line_start, color)
+}
+
+/// `render`, given the line `d` starts on and where that line starts.
+fn render_at(
+    d: &Diag,
+    path: &str,
+    src: &str,
+    line: usize,
+    line_start: usize,
+    color: bool,
+) -> String {
     let (red, blue, bold, reset) = if color {
         ("\x1b[1;31m", "\x1b[1;34m", "\x1b[1m", "\x1b[0m")
     } else {
@@ -60,8 +77,7 @@ pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
 
     let start = d.span.start.min(src.len());
     let end = d.span.end.min(src.len()).max(start);
-    let (line, col) = line_col(src, start);
-    let line_start = src[..start].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let col = src[line_start..start].chars().count() + 1;
     let line_text = src[line_start..].lines().next().unwrap_or("");
     let width = src[start..end]
         .chars()
@@ -111,6 +127,25 @@ pub struct SourceFile {
     pub path: String,
     pub text: String,
     pub base: usize,
+    /// Where each line starts (byte offsets in `text`), so finding the line
+    /// of a position is a binary search, not a scan from the top: a big
+    /// function asks for thousands of them.
+    line_starts: Vec<usize>,
+}
+
+impl SourceFile {
+    /// The 1-based line of a byte offset in this file.
+    pub fn line_of(&self, local: usize) -> usize {
+        self.line_starts
+            .partition_point(|&s| s <= local.min(self.text.len()))
+    }
+
+    /// `render` for a diagnostic in this file (spans relative to it),
+    /// without scanning the file for its line.
+    pub fn render(&self, d: &Diag, path: &str, color: bool) -> String {
+        let line = self.line_of(d.span.start);
+        render_at(d, path, &self.text, line, self.line_starts[line - 1], color)
+    }
 }
 
 #[derive(Default)]
@@ -129,7 +164,15 @@ impl SourceMap {
             .last()
             .map(|f| f.base + f.text.len() + 1)
             .unwrap_or(0);
-        self.files.push(SourceFile { path, text, base });
+        let line_starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        self.files.push(SourceFile {
+            path,
+            text,
+            base,
+            line_starts,
+        });
         base
     }
 
@@ -145,8 +188,7 @@ impl SourceMap {
     /// The full path of the file holding `offset`, and the line (from 1).
     pub fn file_line(&self, offset: usize) -> (String, usize) {
         let f = self.file_at(offset);
-        let (line, _) = line_col(&f.text, offset - f.base);
-        (f.path.clone(), line)
+        (f.path.clone(), f.line_of(offset - f.base))
     }
 
     /// The source text of `span` (for `dd`/`dump`, which show each expression).
@@ -158,7 +200,7 @@ impl SourceMap {
 
     pub fn location(&self, offset: usize) -> String {
         let f = self.file_at(offset);
-        let (line, _) = line_col(&f.text, offset - f.base);
+        let line = f.line_of(offset - f.base);
         let name = std::path::Path::new(&f.path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -190,7 +232,7 @@ impl SourceMap {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&f.path);
-        let text = render(&d, name, &f.text, false);
+        let text = f.render(&d, name, false);
         // Without the "error: ..." line: the runtime prints its own.
         text.split_once('\n')
             .map_or(text.clone(), |(_, rest)| rest.to_string())
@@ -248,6 +290,51 @@ impl SourceMap {
             span: Span::new(d.span.start - f.base, d.span.end.saturating_sub(f.base)),
             help: d.help.clone(),
         };
-        render(&local, &f.path, &f.text, color)
+        f.render(&local, &f.path, color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_of_agrees_with_line_col() {
+        let mut sm = SourceMap::default();
+        let texts = [
+            "fn main() {\n\n  print(\"Montréal ✓\")\n}\n",
+            "",
+            "x",
+            "\n\n\nend",
+        ];
+        for (i, t) in texts.iter().enumerate() {
+            sm.add(format!("f{i}.bx"), t.to_string());
+        }
+        for f in &sm.files {
+            for off in 0..=f.text.len() + 2 {
+                if off <= f.text.len() && !f.text.is_char_boundary(off) {
+                    continue;
+                }
+                let want = line_col(&f.text, off).0;
+                assert_eq!(f.line_of(off), want, "{} at {off}", f.path);
+            }
+        }
+        let f = &sm.files[0];
+        assert_eq!(sm.file_line(f.base + 14), ("f0.bx".to_string(), 3));
+        assert_eq!(sm.location(sm.files[3].base + 3), "f3.bx:4");
+        // Rendering with the line table gives exactly what scanning gives.
+        for f in &sm.files {
+            for off in 0..f.text.len() {
+                if !f.text.is_char_boundary(off) {
+                    continue;
+                }
+                let end = off + f.text[off..].chars().next().map_or(1, char::len_utf8);
+                let d = Diag::new("m", Span::new(off, end)).help("h");
+                assert_eq!(
+                    f.render(&d, "p.bx", false),
+                    render(&d, "p.bx", &f.text, false)
+                );
+            }
+        }
     }
 }

@@ -1,0 +1,94 @@
+# `for rec in b.records(size)`: the loop reads each record where it is,
+# whatever the loop's body looks like. Every shape below must give the same
+# result as copying each record.
+
+type Count {
+  code: Int
+  people: Int
+}
+
+enum Size {
+  Small
+  Big(people: Int)
+}
+
+fn sample() -> Bytes {
+  let rows = [
+    0x51, 0x43, 0x00, 0x1A, 0x2F, 0x72, 0x05, 0x00,
+    0x4D, 0x54, 0x00, 0x1F, 0x0E, 0x0B, 0x03, 0x01,
+    0x4C, 0x56, 0x00, 0x06, 0x7D, 0x2C, 0xFF, 0x00,
+  ]
+  Bytes.from_list(rows) ?? "".to_bytes()
+}
+
+fn size_of(people: Int) -> Size {
+  if people > 1000000 {
+    return Big(people)
+  }
+  Small
+}
+
+fn checked(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("negative: {n}")
+  }
+  n
+}
+
+fn main() {
+  let b = sample()
+
+  # A while loop, interpolation, a list, a map, a field and an index.
+  var lines: List[String] = []
+  var by_code: Map[Int, Int] = {}
+  for rec in b.records(8) {
+    var i = 0
+    var sum = 0
+    while i < 2 {
+      sum += rec.byte(i)
+      i += 1
+    }
+    let pair = [rec.byte(0), rec.byte(1)]
+    let one = {"people": rec.int32_be(2)}
+    let c = Count(sum, rec.int32_be(2))
+    by_code[c.code] = c.people
+    lines.push("{rec.byte(0)}-{rec.byte(1)}: {one["people"] ?? 0} {pair[1]} {-rec.byte(7)}")
+  }
+  print(lines.join(", "))
+  print(by_code.len())
+
+  # A match on a record's value, and a match that names something `rec`.
+  for rec in b.records(8) {
+    match size_of(rec.int32_be(2)) {
+      Big(people) -> print("big: {people} ({rec.uint16_le(6)})")
+      Small -> print("small: {rec.byte(0)}")
+    }
+    let maybe: Int? = rec.byte(7)
+    match maybe {
+      some(rec) -> print("last byte: {rec}")
+      none -> print("none")
+    }
+  }
+
+  # A catch, a closure and a spawn: the record is copied for these.
+  let results: Channel[Int] = channel()
+  var n = 0
+  for rec in b.records(8) {
+    let v = checked(rec.byte(6) - 4) catch e {
+      -1
+    }
+    let twice = fn(x: Int) => x * 2 + rec.len()
+    spawn send_len(rec, results)
+    print("{v} {twice(rec.byte(1))}")
+    n += 1
+  }
+  var total = 0
+  for _ in 0..n {
+    total += results.receive() ?? 0
+  }
+  print(total)
+}
+
+fn send_len(r: Bytes, out: Channel[Int]) {
+  out.send(r.len())
+}

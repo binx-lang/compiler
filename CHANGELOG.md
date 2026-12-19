@@ -106,6 +106,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Fixes
 
+- **Big programs:** a program with more than 8 MB of text failed to build on macOS ("addend too big for relocation"); now each string is a symbol of its own, as clang does. Very long functions built slowly: finding a line for each error message scanned the file from the top (24,000 statements took 25 s, now 11 s), and clang's optimizer took over ten minutes on 70,000; functions over 10,000 statements now use BinX's own back end (30 s). Tested with 9 MB of text, a function longer than a jump can reach, and 700 local variables.
 - **Editors:** hovering a type in a function's signature (`s: Shape`) shows the type; completion works inside `{...}` in a string (`"{ages.` offers `keys`, `len`...); and after a parameter of any type (`jobs: Channel[Int]` then `jobs.`). Found by a new test that asks the language server about every word of a program.
 - **`binx profile` on a busy Mac:** each sample now counts for the CPU time its thread used, as macOS measures it, instead of the clock time since the last one. On a busy computer the sampler sometimes waits for a core, and that wait used to count toward whatever happened to be running, skewing the percentages.
 - **Signal handlers run on a stack of their own.** A process's stack starts at 256 bytes, smaller than the frame the kernel writes for a signal; `binx profile`'s signals crashed a program without this. The handlers for `os.signals()` and graceful shutdown use it too, as a safeguard.

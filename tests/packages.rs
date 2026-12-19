@@ -1025,3 +1025,75 @@ fn audit_list_download_and_mistakes() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The package commands in a project with no packages, and their mistakes.
+#[test]
+fn package_commands_with_nothing_and_mistakes() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-empty-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("main.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    assert!(env.binx(&["init"]).status.success());
+    let text = |o: &Output| {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    };
+    for (args, ok, want) in [
+        (
+            &["packages", "list"][..],
+            true,
+            "no packages downloaded yet",
+        ),
+        (&["vendor"], true, "no packages from repositories to vendor"),
+        (&["deps"], true, "(no packages)"),
+        (&["outdated"], true, "everything is up to date"),
+        (
+            &["packages", "remove"],
+            false,
+            "binx packages remove needs a package: `binx packages remove money` or `money@1.2.0`",
+        ),
+        (
+            &["packages", "remove", "a", "b"],
+            false,
+            "unexpected `b`: remove one package at a time",
+        ),
+        (
+            &["packages", "clean", "x"],
+            false,
+            "unexpected `x`: `binx packages clean` removes everything",
+        ),
+        (
+            &["vendor", "x"],
+            false,
+            "unexpected `x`: `binx vendor` takes no arguments",
+        ),
+        (
+            &["deps", "--x"],
+            false,
+            "binx deps: unknown option `--x` (try: binx deps, binx why <package>)",
+        ),
+        (&["why"], false, "usage: binx why <package>"),
+        (
+            &["outdated", "--x"],
+            false,
+            "binx outdated: unknown option `--x`",
+        ),
+    ] {
+        let o = env.binx(args);
+        assert_eq!(o.status.success(), ok, "binx {args:?}: {}", text(&o));
+        assert!(text(&o).contains(want), "binx {args:?}: {}", text(&o));
+    }
+    assert!(
+        !app.join("vendor").exists(),
+        "nothing to vendor leaves no folder"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

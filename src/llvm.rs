@@ -791,6 +791,14 @@ fn scan<'a>(f: &Func, chk: &'a Checked, list_fns: &'a HashSet<String>) -> Option
     scan_with(f, chk, list_fns, &HashSet::new())
 }
 
+/// The most statements a function (or loop) can have and still go through
+/// LLVM. Measured on one function of arithmetic statements: 12,000 compile
+/// in about a second and 24,000 in about five, but 70,000 took over ten
+/// minutes, as clang's optimizer slows down faster than the code grows.
+/// Bigger code is machine-written (tables, generated parsers) and goes
+/// through BinX's own back end, whose time grows with the size.
+const MAX_LLVM_STMTS: usize = 10_000;
+
 /// `scan`, where the list parameters named in `muts` may have items written.
 fn scan_with<'a>(
     f: &Func,
@@ -798,6 +806,9 @@ fn scan_with<'a>(
     list_fns: &'a HashSet<String>,
     muts: &HashSet<String>,
 ) -> Option<Vec<String>> {
+    if stmt_count(&f.body) > MAX_LLVM_STMTS {
+        return None;
+    }
     let (params, ret) = signature(f)?;
     let mut top = HashMap::new();
     for (p, k) in f.params.iter().zip(&params) {

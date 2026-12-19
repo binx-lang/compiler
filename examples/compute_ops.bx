@@ -1,0 +1,102 @@
+# Loops of numbers, compiled through LLVM: negation of every number type,
+# every comparison of Floats, NaN, wrapping subtraction, bit flips and
+# filled lists. The same results as BinX's own back end and the playground.
+
+fn signs(n: Int) -> Int {
+  var total = 0
+  for i in 0..n {
+    let x = i - n / 2
+    total += -x * 3 + ~x
+  }
+  total
+}
+
+fn float_signs(n: Int) -> Float {
+  var total = 0.0
+  for i in 0..n {
+    let x = i.to_float() - 2.5
+    let y = -x
+    if y == 0.5 or y != y {
+      total = total + 100.0
+    }
+    if x < 0.0 {
+      total = total + y
+    }
+    if x <= -1.5 {
+      total = total + 1.0
+    }
+    if x > 1.0 {
+      total = total - x
+    }
+    if x >= 0.5 {
+      total = total + 0.25
+    }
+  }
+  total
+}
+
+fn money(n: Int) -> Decimal {
+  var total: Decimal = 0.00
+  for i in 0..n {
+    let price = i.to_decimal() * 1.25
+    total = total + -price
+  }
+  total
+}
+
+fn nans(n: Int) -> Int {
+  var count = 0
+  for i in 0..n {
+    let x = (i - 2).to_float()
+    let r = x / x
+    if r.is_nan() {
+      count += 1
+    }
+  }
+  count
+}
+
+fn wraps(n: Int) -> Int {
+  var x = 0
+  for i in 0..n {
+    x = x -% 9223372036854775807 -% i
+  }
+  x
+}
+
+fn filled(n: Int) -> Int {
+  let marks = List.filled(n, 3)
+  var total = 0
+  var i = 0
+  while i < marks.len() {
+    total += marks[i]
+    i += 1
+  }
+  total
+}
+
+fn compare(n: Int) -> Int {
+  var hits = 0
+  for i in 0..n {
+    if i != 3 {
+      hits += 1
+    }
+    if i <= 2 {
+      hits += 10
+    }
+    if i >= 7 {
+      hits += 100
+    }
+  }
+  hits
+}
+
+fn main() {
+  print(signs(10))
+  print(float_signs(6))
+  print(money(5))
+  print(nans(5))
+  print(wraps(3))
+  print(filled(7))
+  print(compare(9))
+}

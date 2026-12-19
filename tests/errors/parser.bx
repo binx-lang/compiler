@@ -279,3 +279,17 @@ fn main() {
     print(n)
   }
 }
+
+# case: BinX has no `foreach`
+fn main() {
+  let xs = [1, 2]
+  foreach x in xs {
+    print(x)
+  }
+}
+
+# case: expected the closure's body
+fn main() {
+  let f = fn(x: Int) x * 2
+  print(f(1))
+}
