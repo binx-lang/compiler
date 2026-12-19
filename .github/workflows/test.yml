@@ -40,9 +40,24 @@ jobs:
           name: coverage-linux
           path: target/coverage/linux.lcov
 
+  linux-x86:
+    name: Linux (x86-64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - run: sudo apt-get update && sudo apt-get install -y clang
+      - run: ulimit -n "$(ulimit -Hn)" && ci/coverage.sh target/coverage/linux-x86.lcov
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-linux-x86
+          path: target/coverage/linux-x86.lcov
+
   coverage:
     name: Coverage
-    needs: [macos, linux]
+    needs: [macos, linux, linux-x86]
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -51,4 +66,4 @@ jobs:
           pattern: coverage-*
           merge-multiple: true
           path: lcov
-      - run: ci/coverage-check.py lcov/macos.lcov lcov/linux.lcov
+      - run: ci/coverage-check.py lcov/macos.lcov lcov/linux.lcov lcov/linux-x86.lcov

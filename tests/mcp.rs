@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 struct Server {
     child: Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     next_id: u64,
 }
@@ -27,7 +27,7 @@ impl Server {
         let output = BufReader::new(child.stdout.take().unwrap());
         let mut s = Server {
             child,
-            input,
+            input: Some(input),
             output,
             next_id: 0,
         };
@@ -43,8 +43,9 @@ impl Server {
     }
 
     fn send_line(&mut self, line: &str) {
-        writeln!(self.input, "{line}").unwrap();
-        self.input.flush().unwrap();
+        let input = self.input.as_mut().unwrap();
+        writeln!(input, "{line}").unwrap();
+        input.flush().unwrap();
     }
 
     fn read_line(&mut self) -> String {
@@ -89,6 +90,16 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        // Closing its input is how a client ends `binx mcp`: it exits on its
+        // own (and writes its coverage data); killed only if it doesn't.
+        drop(self.input.take());
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(10) {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

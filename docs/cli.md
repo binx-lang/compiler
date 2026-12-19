@@ -183,7 +183,7 @@ This is what Go does by default. C and Rust need the system's C library unless y
 
 **Want a smaller file, and the C library's security patches from the system's updates?** Use `--system-libc`, on servers you know have glibc. [Deploying](deploying.md) explains when it fits, and what each error means if a program won't start. BinX doesn't use the parts of the C library that matter most there (it doesn't look up host names through it), so the built-in copy is a safe default.
 
-**The processor still has to match.** BinX builds for the processor it runs on: ARM64 (Apple Silicon, AWS Graviton, Raspberry Pi 4 and 5) or, on Linux, Intel/AMD (x86-64). To build for an x86-64 server from an ARM Mac, build in an x86-64 Linux container: `docker run --platform linux/amd64 ...`.
+**The processor still has to match.** BinX builds for the processor it runs on: ARM64 (Apple Silicon, AWS Graviton, Raspberry Pi 4 and 5) or, on Linux, Intel/AMD (x86-64). For another one, name it: `binx build --target linux-x86_64 server.bx` builds an Intel/AMD Linux program from an Apple Silicon Mac (see [building for another system](#building-for-another-system---target)).
 
 A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again, which takes about half a second. Deleting `~/.binx/cache` is always safe.
 

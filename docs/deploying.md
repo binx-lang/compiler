@@ -126,7 +126,7 @@ The program was built with `--system-libc` and the system has no glibc at all. *
 
 ### `cannot execute binary file: Exec format error`
 
-Also `exec format error` from Docker. The processor doesn't match: the program was built for ARM64 and the server is Intel or AMD (x86-64), or the other way around. Run `uname -m` on both machines: `aarch64` (or `arm64`) means ARM, `x86_64` means Intel/AMD. **Fix:** build on the same kind of processor as the server; from an Apple Silicon Mac, build in an x86-64 Linux container (`docker run --platform linux/amd64 ...`) for an Intel/AMD server.
+Also `exec format error` from Docker. The processor doesn't match: the program was built for ARM64 and the server is Intel or AMD (x86-64), or the other way around. Run `uname -m` on both machines: `aarch64` (or `arm64`) means ARM, `x86_64` means Intel/AMD. **Fix:** build for the server's processor: `binx build --target linux-x86_64` for an Intel/AMD server, `--target linux-arm64` for an ARM one (see [`--target`](#building-on-your-mac-for-a-linux-server---target)).
 
 ### `permission denied`
 
