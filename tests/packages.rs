@@ -1097,3 +1097,255 @@ fn package_commands_with_nothing_and_mistakes() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// What packages reach (network, files, environment), listed by `binx
+/// check --permissions` and limited by binx.json's "permissions"; and
+/// "processes": {"channels": "sized"}.
+#[test]
+fn permissions_and_sized_channels() {
+    let root = std::env::temp_dir().join(format!("binx-perms-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    let out = |o: &Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+
+    // Two local packages: one reads files and the environment, one
+    // reaches nothing.
+    let disk = root.join("disk");
+    fs::create_dir_all(&disk).unwrap();
+    fs::write(disk.join("binx.json"), "{\n  \"name\": \"disk\"\n}\n").unwrap();
+    fs::write(
+        disk.join("disk.bx"),
+        "import env\nimport fs\n\nfn here(path: String) -> Bool {\n  fs.exists(path) and (env.get(\"HOME\") ?? \"\") != \"\"\n}\n",
+    )
+    .unwrap();
+    let pure = root.join("pure");
+    fs::create_dir_all(&pure).unwrap();
+    fs::write(pure.join("binx.json"), "{\n  \"name\": \"pure\"\n}\n").unwrap();
+    fs::write(
+        pure.join("pure.bx"),
+        "fn twice(n: Int) -> Int {\n  n * 2\n}\n",
+    )
+    .unwrap();
+
+    assert!(env.binx(&["init", "app"]).status.success());
+    for p in ["../disk", "../pure"] {
+        let o = env.binx(&["add", p]);
+        assert!(o.status.success(), "{}", err(&o));
+    }
+    fs::write(
+        app.join("main.bx"),
+        "import disk\nimport net\nimport pure\n\nfn reaches() -> Bool {\n  match net.connect(\"127.0.0.1\", 1) {\n    ok(_) -> true\n    err(_) -> false\n  }\n}\n\nfn main() {\n  print(disk.here(\"main.bx\"))\n  print(pure.twice(21))\n  print(reaches())\n}\n",
+    )
+    .unwrap();
+
+    // The list: each owner, what it reaches, and through which import.
+    let o = env.binx(&["check", "--permissions", "main.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let list = out(&o);
+    assert!(
+        list.contains("your code: network\n  network      import net   main.bx:2"),
+        "{list}"
+    );
+    assert!(
+        list.contains("package disk: files, environment\n"),
+        "{list}"
+    );
+    assert!(
+        list.contains("import fs ") && list.contains("import env "),
+        "{list}"
+    );
+    assert!(!list.contains("package pure"), "{list}");
+    assert!(list.contains("binx.json has no \"permissions\""), "{list}");
+
+    let set = |extra: &str| {
+        let m = fs::read_to_string(app.join("binx.json")).unwrap();
+        // Drops what an earlier call added (the last key), then adds this.
+        let cut = [",\n  \"permissions\"", ",\n  \"processes\""]
+            .iter()
+            .filter_map(|k| m.find(k))
+            .min();
+        let base = match cut {
+            Some(i) => format!("{}\n}}\n", &m[..i]),
+            None => m.clone(),
+        };
+        let at = base.rfind('}').unwrap();
+        let body = base[..at].trim_end();
+        fs::write(app.join("binx.json"), format!("{body},\n{extra}\n}}\n")).unwrap();
+    };
+
+    // Allowed: builds and runs.
+    set("  \"permissions\": {\"disk\": [\"files\", \"environment\"], \"pure\": []}");
+    let o = env.binx(&["run", "main.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "true\n42\nfalse\n");
+    assert!(out(&env.binx(&["check", "--permissions", "main.bx"]))
+        .contains("binx.json allows: disk [files, environment]; pure []"));
+
+    // One missing: the error points at the package's import line.
+    set("  \"permissions\": {\"disk\": [\"files\"], \"pure\": []}");
+    for cmd in ["run", "build", "check"] {
+        let o = env.binx(&[cmd, "main.bx"]);
+        assert!(!o.status.success(), "{cmd}");
+        let e = err(&o);
+        assert!(
+            e.contains("the package disk uses environment variables and .env files (`import env`), which binx.json doesn't allow it")
+                && e.contains("disk.bx:1:8")
+                && e.contains("\"permissions\": {\"disk\": [\"files\", \"environment\"]}"),
+            "{cmd}: {e}"
+        );
+    }
+
+    // A package the list doesn't name may reach nothing.
+    set("  \"permissions\": {\"pure\": []}");
+    let e = err(&env.binx(&["check", "main.bx"]));
+    assert!(
+        e.contains("binx.json's \"permissions\" doesn't list disk; if it should reach files, add \"disk\": [\"files\"]"),
+        "{e}"
+    );
+
+    // Mistakes in binx.json.
+    set("  \"permissions\": {\"disk\": [\"internet\"]}");
+    let e = err(&env.binx(&["check", "main.bx"]));
+    assert!(
+        e.contains("\"permissions\": \"internet\" isn't a permission (they are \"network\", \"files\", \"environment\", \"c\")"),
+        "{e}"
+    );
+    set("  \"permissions\": [\"files\"]");
+    let e = err(&env.binx(&["check", "main.bx"]));
+    assert!(
+        e.contains("\"permissions\" must look like {\"postgres\": [\"network\"]"),
+        "{e}"
+    );
+    let o = env.binx(&["check", "--permissions", "--failures", "main.bx"]);
+    assert!(
+        err(&o).contains("`--permissions` goes alone"),
+        "{}",
+        err(&o)
+    );
+
+    // Sized channels: your own channel() without a size is refused; the
+    // standard library's own channels don't count.
+    set("  \"processes\": {\"channels\": \"sized\"}");
+    fs::write(
+        app.join("main.bx"),
+        "fn main() {\n  let a: Channel[Int] = channel(2)\n  a.send(1)\n  let b: Channel[Int] = channel()\n  b.send(2)\n  print((a.receive() ?? 0) + (b.receive() ?? 0))\n}\n",
+    )
+    .unwrap();
+    let e = err(&env.binx(&["run", "main.bx"]));
+    assert!(
+        e.contains("this channel has no size, and binx.json asks every channel to have one")
+            && e.contains("main.bx:4:25"),
+        "{e}"
+    );
+    fs::write(
+        app.join("main.bx"),
+        "import http\n\nfn main() {\n  let a: Channel[Int] = channel(2)\n  a.send(1)\n  print(a.receive() ?? 0)\n  print(http.reason(404))\n}\n",
+    )
+    .unwrap();
+    let o = env.binx(&["run", "main.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    set("  \"processes\": {\"channels\": \"any\"}");
+    assert!(env.binx(&["check", "main.bx"]).status.success());
+    set("  \"processes\": {\"channels\": \"small\"}");
+    let e = err(&env.binx(&["check", "main.bx"]));
+    assert!(e.contains("\"channels\" is \"sized\""), "{e}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `binx sbom`: every package with its version, commit and file checksum,
+/// plus the standard library and mbedTLS; the same file every time.
+#[test]
+fn sbom_lists_everything_inside() {
+    let root = std::env::temp_dir().join(format!("binx-sbom-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let money = repo(
+        &root,
+        "money",
+        &[(
+            "v1.4.0",
+            &[
+                ("binx.json", r#"{"name": "money", "license": "MIT"}"#),
+                ("money.bx", "fn cents(n: Int) -> Int {\n  n * 100\n}\n"),
+            ],
+        )],
+    );
+    let plain = root.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    fs::write(plain.join("binx.json"), "{\n  \"name\": \"plain\"\n}\n").unwrap();
+    fs::write(plain.join("plain.bx"), "fn one() -> Int {\n  1\n}\n").unwrap();
+    fs::write(
+        plain.join("LICENSE"),
+        "\n                                 Apache License\n                           Version 2.0, January 2004\n",
+    )
+    .unwrap();
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(env.binx(&["init", "shop"]).status.success());
+    for p in [format!("{money}@1.4.0"), "../plain".to_string()] {
+        let o = env.binx(&["add", &p]);
+        assert!(o.status.success(), "{}", err(&o));
+    }
+
+    let o = env.binx(&["sbom"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let bom = String::from_utf8_lossy(&o.stdout).into_owned();
+    let lock = fs::read_to_string(app.join("binx.lock")).unwrap();
+    let field = |f: &str| {
+        let at = lock.find(&format!("\"{f}\": \"")).unwrap() + f.len() + 5;
+        lock[at..at + lock[at..].find('"').unwrap()].to_string()
+    };
+    for want in [
+        "\"bomFormat\": \"CycloneDX\"",
+        "\"specVersion\": \"1.5\"",
+        "\"name\": \"shop\"",
+        "\"name\": \"binx standard library and runtime\"",
+        "\"name\": \"Mbed TLS\"",
+        "\"version\": \"3.6.8\"",
+        "\"name\": \"money\"",
+        "\"version\": \"1.4.0\"",
+        "\"id\": \"MIT\"",
+        "\"alg\": \"SHA-256\"",
+        "\"name\": \"plain\"",
+        "\"id\": \"Apache-2.0\"",
+        "a local folder",
+        "\"type\": \"vcs\"",
+    ] {
+        assert!(bom.contains(want), "{want} missing:\n{bom}");
+    }
+    // The checksum and commit are binx.lock's.
+    assert!(
+        bom.contains(&format!("\"content\": \"{}\"", field("sha256"))),
+        "{bom}"
+    );
+    assert!(
+        bom.contains(&format!("\"value\": \"{}\"", field("commit"))),
+        "{bom}"
+    );
+    // No date, no random number: the same project gives the same file.
+    assert_eq!(String::from_utf8_lossy(&env.binx(&["sbom"]).stdout), bom);
+    assert!(!bom.contains("timestamp") && !bom.contains("serialNumber"));
+
+    // To a file.
+    let o = env.binx(&["sbom", "-o", "sbom.json"]);
+    assert!(
+        o.status.success() && err(&o).contains("wrote sbom.json"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(fs::read_to_string(app.join("sbom.json")).unwrap(), bom);
+    // Mistakes.
+    assert!(err(&env.binx(&["sbom", "--xml"])).contains("binx sbom: unknown option `--xml`"));
+    assert!(err(&env.binx(&["sbom", "-o"])).contains("`-o` needs a file"));
+    let _ = fs::remove_dir_all(&root);
+}

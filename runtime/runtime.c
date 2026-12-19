@@ -108,6 +108,7 @@ static int take_batch(SmallCache *k, unsigned c) {
 // at start-up. Linux reaches a _Thread_local in one instruction.
 #ifdef __APPLE__
 static pthread_key_t small_key;
+static int small_keyed;  // small_key exists (also with BINX_SYSTEM_MALLOC)
 static int small_direct; // the direct read was checked and works
 static inline SmallCache *cache_get(void) {
     if (__builtin_expect(small_direct, 1)) {
@@ -115,9 +116,15 @@ static inline SmallCache *cache_get(void) {
         __asm__("mrs %0, TPIDRRO_EL0" : "=r"(tsd));
         return ((SmallCache **)(tsd & ~(uintptr_t)7))[small_key];
     }
-    return arena_lo ? pthread_getspecific(small_key) : NULL;
+    return small_keyed ? pthread_getspecific(small_key) : NULL;
 }
+static void arena_init(void);
 static SmallCache *cache_new(void) {
+    // The key must exist before a cache is stored under it, even when no
+    // small block was allocated yet, or with BINX_SYSTEM_MALLOC (once,
+    // every turn made a new cache, stored under a key never created).
+    pthread_once(&arena_once, arena_init);
+    if (!small_keyed) bx_fatal("cannot set up the allocator's per-thread key");
     SmallCache *k = calloc(1, sizeof(SmallCache));
     if (!k) bx_fatal("out of memory");
     k->budget = INT64_MAX;
@@ -136,6 +143,19 @@ static SmallCache *cache_new(void) {
 #endif
 
 static void arena_init(void) {
+#ifdef __APPLE__
+    // The per-thread key first: the memory counts use it in every mode.
+    if (pthread_key_create(&small_key, NULL) != 0) {
+        atomic_store(&arena_state, 2);
+        return;
+    }
+    small_keyed = 1;
+    static SmallCache probe;
+    pthread_setspecific(small_key, &probe);
+    small_direct = 1;
+    small_direct = cache_get() == &probe;
+    pthread_setspecific(small_key, NULL);
+#endif
     const char *e = getenv("BINX_SYSTEM_MALLOC");
     int off = e && *e && strcmp(e, "0") != 0;
     void *p = MAP_FAILED;
@@ -144,17 +164,6 @@ static void arena_init(void) {
         atomic_store(&arena_state, 2);
         return;
     }
-#ifdef __APPLE__
-    if (pthread_key_create(&small_key, NULL) != 0) {
-        atomic_store(&arena_state, 2);
-        return;
-    }
-    static SmallCache probe;
-    pthread_setspecific(small_key, &probe);
-    small_direct = 1;
-    small_direct = cache_get() == &probe;
-    pthread_setspecific(small_key, NULL);
-#endif
     arena_lo = (char *)(((uintptr_t)p + SPAN - 1) & ~(uintptr_t)(SPAN - 1));
     arena_hi = arena_lo + ARENA_SIZE;
     atomic_store(&arena_state, 1);
@@ -1050,7 +1059,12 @@ void bx_print_newline(void) {
 
 // Called by compiled code on overflow, division by zero, bad index, etc.
 // Exits with status 101 instead of continuing with a wrong result.
-void bx_panic(const BxStr *msg, const BxStr *where) { bx_crash(msg->data, (size_t)msg->len, where); }
+// `panic(message)`: compiled code hands over the message (owned), which
+// bx_crash releases once it has used it.
+void bx_panic(const BxStr *msg, const BxStr *where) {
+    bx_crash_own((void *)msg, NULL);
+    bx_crash(msg->data, (size_t)msg->len, where);
+}
 
 void bx_panic_msg(const char *msg) { bx_crash(msg, strlen(msg), NULL); }
 
@@ -1232,6 +1246,7 @@ void bx_compute_panic_read_bounds(const char *where, int64_t at, int64_t width, 
     char buf[200];
     int n = read_message(buf, sizeof buf, at, width, len);
     BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash_own(w, NULL);
     bx_crash(buf, (size_t)n, w);
 }
 
@@ -1300,6 +1315,7 @@ void bx_compute_panic_byte_bounds(const char *where, int64_t idx, int64_t len) {
     char buf[160];
     int n = byte_message(buf, sizeof buf, idx, len);
     BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash_own(w, NULL);
     bx_crash(buf, (size_t)n, w);
 }
 
@@ -1307,6 +1323,7 @@ void bx_compute_panic_bounds(const char *where, int64_t idx, int64_t len) {
     char buf[160];
     int n = bounds_message(buf, sizeof buf, idx, len);
     BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash_own(w, NULL);
     bx_crash(buf, (size_t)n, w);
 }
 

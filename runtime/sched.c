@@ -381,14 +381,56 @@ static void wake_idle(void) {
     }
 }
 
+// ---------------------------------------------------------------- priorities
+//
+// Each worker has three queues. High-priority processes always run first;
+// normal ones next; a low one runs when nothing else waits, and also after
+// every LOW_EVERY normal turns, so it is slowed but never stopped. A
+// high-priority process that becomes runnable while a lower one runs on
+// its worker asks it to yield, which it does at its next function call or
+// loop turn (the same mechanism as the time slice), not 10 ms later.
+#define LOW_EVERY 8
+
+static BxProc **queue_head(BxWorker *w, int prio) {
+    return prio == PRIO_HIGH ? &w->hi_head : prio == PRIO_LOW ? &w->lo_head : &w->head;
+}
+static BxProc **queue_tail(BxWorker *w, int prio) {
+    return prio == PRIO_HIGH ? &w->hi_tail : prio == PRIO_LOW ? &w->lo_tail : &w->tail;
+}
+
+// Anything waiting in `w`'s queues (a racy peek).
+static int has_queued(BxWorker *w) { return w->head || w->hi_head || w->lo_head; }
+
+// Takes the first process of one of `w`'s queues (under its lock).
+static BxProc *take_first(BxWorker *w, int prio) {
+    BxProc **h = queue_head(w, prio);
+    BxProc *p = *h;
+    if (p) {
+        *h = p->next;
+        if (!*h) *queue_tail(w, prio) = NULL;
+        w->qlen--;
+        p->next = NULL;
+    }
+    return p;
+}
+
 static void push(BxWorker *w, BxProc *p) {
     p->next = NULL;
     bx_lock(&w->lock);
     int64_t n = ++w->qlen;
-    if (w->tail) w->tail->next = p;
-    else w->head = p;
-    w->tail = p;
+    BxProc **t = queue_tail(w, p->prio);
+    if (*t) (*t)->next = p;
+    else *queue_head(w, p->prio) = p;
+    *t = p;
     bx_unlock(&w->lock);
+    // Urgent work behind a less urgent process: ask that one to yield.
+    if (p->prio == PRIO_HIGH) {
+        BxProc *cur = w->current;
+        if (cur && cur != p && cur->prio != PRIO_HIGH) {
+            atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
+            __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+        }
+    }
     if (w != bx_tls_worker) notify(w); // another worker's queue: make sure it runs
     else if (n >= share_at && atomic_load(&spinning) == 0) wake_idle(); // a backlog here: get help
 }
@@ -397,13 +439,16 @@ static void push(BxWorker *w, BxProc *p) {
 static void enqueue(BxProc *p) { push(bx_tls_worker, p); }
 
 static BxProc *dequeue(BxWorker *w) {
-    if (!w->head) return NULL; // racy peek; checked again under the lock
+    if (!has_queued(w)) return NULL; // racy peek; checked again under the lock
     bx_lock(&w->lock);
-    BxProc *p = w->head;
-    if (p) {
-        w->head = p->next;
-        if (!w->head) w->tail = NULL;
-        w->qlen--;
+    BxProc *p = take_first(w, PRIO_HIGH);
+    if (!p && w->lo_head && (!w->head || w->lo_wait >= LOW_EVERY)) {
+        p = take_first(w, PRIO_LOW);
+        w->lo_wait = 0;
+    }
+    if (!p) {
+        p = take_first(w, PRIO_NORMAL);
+        if (p && w->lo_head) w->lo_wait++;
     }
     bx_unlock(&w->lock);
     return p;
@@ -416,8 +461,16 @@ static BxProc *dequeue(BxWorker *w) {
 // Steals half of `v`'s queue (at least one process, at most STEAL_MAX) onto
 // `w`; returns one to run.
 static BxProc *steal(BxWorker *w, BxWorker *v) {
-    if (!v->head) return NULL;
+    if (!has_queued(v)) return NULL;
     bx_lock(&v->lock);
+    // High-priority work first, one process: it runs here at once. Low
+    // priority is taken only when the victim has nothing else.
+    BxProc *urgent = take_first(v, PRIO_HIGH);
+    if (!urgent && !v->head) urgent = take_first(v, PRIO_LOW);
+    if (urgent) {
+        bx_unlock(&v->lock);
+        return urgent;
+    }
     BxProc *first = v->head;
     if (!first) {
         bx_unlock(&v->lock);
@@ -452,7 +505,7 @@ static BxProc *steal(BxWorker *w, BxWorker *v) {
 
 static int any_queued(void) {
     for (int i = 0; i < nworkers; i++)
-        if (workers[i].head) return 1;
+        if (has_queued(&workers[i])) return 1;
     return 0;
 }
 
@@ -690,7 +743,7 @@ static BxProc *find_work(BxWorker *w) {
                 atomic_store(&w->sleeping, AWAKE);
                 woke = 0;
             }
-            if (woke == 0 && !w->head) {
+            if (woke == 0 && !has_queued(w)) {
                 atomic_store(&w->sleeping, SLEEPING);
                 check_deadlock();
                 atomic_store(&w->sleeping, AWAKE);
@@ -1207,6 +1260,15 @@ void bx_proc_share_memory(BxStr *text) {
     bx_turn_begin(run_budget(p));
 }
 
+// process.set_priority / process.priority: 0 normal, 1 high, 2 low (the
+// order of `enum Priority` in std/process.bx is Low, Normal, High; the
+// BinX side translates).
+void bx_proc_set_priority(int64_t prio) {
+    BxProc *p = bx_current();
+    p->prio = (uint8_t)(prio == PRIO_HIGH || prio == PRIO_LOW ? prio : PRIO_NORMAL);
+}
+int64_t bx_proc_priority(void) { return bx_current()->prio; }
+
 // process.memory(): bytes the running process holds now.
 int64_t bx_proc_memory(void) {
     BxProc *p = bx_current();
@@ -1216,6 +1278,7 @@ int64_t bx_proc_memory(void) {
 // A failed check in compute code: `where` is "file.bx:line".
 _Noreturn void bx_compute_panic(const char *msg, const char *where) {
     BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash_own(w, NULL);
     bx_crash(msg, strlen(msg), w);
 }
 
@@ -1243,27 +1306,61 @@ static void stack_new(BxProc *p) {
     p->stack_hi = p->stack_lo + INITIAL_STACK;
 }
 
-// A crash in a `--bare-metal` build (no checks are left to catch it first):
-// say what probably happened instead of dying silently. Runs on a small
-// stack of its own, since the process stack may be the thing that ran out.
-static void bare_crash(int sig) {
-    (void)sig;
-    static const char msg[] =
-        "crash: the program touched memory it doesn't own (built with --bare-metal)\n"
-        "  likely: a process ran out of its fixed 8 MB stack (very deep recursion),\n"
-        "  or a list index outside the list (--bare-metal doesn't check indexes)\n"
-        "  help: run it without --bare-metal to get the exact line\n";
-    ssize_t n = write(2, msg, sizeof msg - 1);
-    (void)n;
+// A memory error the checks didn't catch first: say what it means instead
+// of dying with a bare "segmentation fault". Async-signal-safe (write and
+// _exit only), on the worker's own signal stack (bx_alt_stack), since the
+// stack that ran out may be the cause.
+//
+// In a normal build, BinX code can't cause one: indexes, overflow, missing
+// values and stack depth are all checked first. So it comes from C code:
+// the runtime, a C library built in (mbedTLS), or the system. In a
+// `--bare-metal` build, it's most likely what that build stops checking.
+static void put(const char *s) {
+    size_t n = 0;
+    while (s[n]) n++;
+    ssize_t w = write(2, s, n);
+    (void)w;
+}
+
+static void put_hex(uintptr_t v) {
+    char b[19] = "0x";
+    int n = 2;
+    for (int shift = (int)(sizeof v * 8) - 4; shift >= 0; shift -= 4) {
+        int d = (int)((v >> shift) & 15);
+        if (n == 2 && d == 0 && shift > 0) continue; // no leading zeros
+        b[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+    }
+    b[n] = 0;
+    put(b);
+}
+
+static void on_crash(int sig, siginfo_t *info, void *ctx) {
+    (void)ctx;
+    if (bx_opt_bare_metal) {
+        put("crash: the program touched memory it doesn't own (built with --bare-metal)\n"
+            "  likely: a process ran out of its fixed 8 MB stack (very deep recursion),\n"
+            "  or a list index outside the list (--bare-metal doesn't check indexes)\n"
+            "  help: run it without --bare-metal to get the exact line\n");
+        _exit(1);
+    }
+    put("crash: a memory error inside C code (");
+    put(sig == SIGBUS ? "SIGBUS" : "SIGSEGV");
+    put(" at ");
+    put_hex((uintptr_t)(info ? info->si_addr : 0));
+    put(")\n"
+        "  BinX code can't cause this: its checks stop bad indexes, overflow and\n"
+        "  missing values first. It comes from BinX's runtime, a C library built\n"
+        "  in (Mbed TLS), or the system.\n"
+        "  help: please report it with `binx report`, which opens an issue with\n"
+        "  your system's details; a program that shows it is the best help\n");
     _exit(1);
 }
 
-static void bare_signals(void) {
-    if (!bx_opt_bare_metal) return;
+static void crash_signals(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
-    sa.sa_handler = bare_crash;
-    sa.sa_flags = SA_ONSTACK;
+    sa.sa_sigaction = on_crash;
+    sa.sa_flags = SA_ONSTACK | SA_SIGINFO;
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
 }
@@ -2325,6 +2422,22 @@ static int on_stack(BxProc *p, uint64_t *f) {
 // sockets it was using are closed, so a crash leaks nothing much (only
 // temporaries of the expression being evaluated). A panic in main ends the
 // program, as before.
+// Strings a panic owns (bx_panic's message, a compute check's location):
+// bx_crash uses them, then releases them before the process is cleaned up.
+static _Thread_local void *crash_owned[2];
+
+void bx_crash_own(void *a, void *b) {
+    crash_owned[0] = a;
+    crash_owned[1] = b;
+}
+
+static void bx_crash_release_owned(void) {
+    for (int i = 0; i < 2; i++) {
+        if (crash_owned[i]) bx_release(crash_owned[i]);
+        crash_owned[i] = NULL;
+    }
+}
+
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
@@ -2422,6 +2535,9 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         close((int)fd);
     }
     if (bx_fs_cleanup) bx_fs_cleanup(p);
+    // What the panic was handed and owns (its message, its location text):
+    // used above, so released now (the process never returns to do it).
+    bx_crash_release_owned();
     bx_proc_crash(w);
 }
 
@@ -2709,7 +2825,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 1 << 16);
     bx_cov_init();
     bx_profile_init();
-    bare_signals();
+    crash_signals();
 
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     const char *env = getenv("BINX_WORKERS");

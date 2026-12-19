@@ -224,6 +224,23 @@ money 1.1.0 (github.com/acme/money): BINX-2027-0001
 - **The advisories** are one public list, `advisories.json` in [binx-packages/packages](https://github.com/binx-packages/packages), where anyone can report a problem with a pull request (its README says how). `binx audit` keeps a copy in `~/.binx/cache`, and uses it, saying how old it is, when there's no network. `BINX_ADVISORIES_URL` reads the list from elsewhere: a company mirror, or a file.
 - Packages from local folders (`"../greet"`) have no versions, and aren't checked.
 
+## `binx sbom`
+
+The software bill of materials: everything that ends up inside a program built from the project, in the [CycloneDX](https://cyclonedx.org) 1.5 format that supply-chain tools read (Dependency-Track, Grype, GitHub's dependency graph).
+
+```sh
+binx sbom                 # prints it
+binx sbom -o sbom.json    # writes it to a file
+```
+
+It lists:
+
+- **every package**, including the ones packages use: its version, the git commit, the SHA-256 of its files (the same one [`binx.lock`](packages.md#binxlock) checks on every build), its license and where it comes from;
+- **BinX's standard library and runtime**, at the compiler's version;
+- **Mbed TLS**, the C library for TLS and cryptography that BinX builds in.
+
+It has no date and no random serial number, so the same project gives exactly the same file: an auditor can compare two of them, or keep one with each release. It reads only `binx.lock`, so it needs no network. A package's license comes from its binx.json's `"license"` (`"MIT"`), or else from its LICENSE file.
+
 ## `binx task`
 
 The project's own commands, kept in `binx.json` so everyone on the team runs them the same way, like Composer's and npm's `scripts` or `deno task`:
@@ -415,6 +432,14 @@ error: this code never runs
   |       ^^^^^^^^^^^^^^^^^^^
   = help: it comes after the `return` above it: remove it, or move it before (`binx check --fix` removes it)
 ```
+
+### `--permissions`: what each package can reach
+
+```sh
+binx check --permissions app.bx
+```
+
+Lists what your code and each package reach (the network, files, environment variables) and through which `import`, then what binx.json's `"permissions"` allows. See [Permissions](packages.md#permissions-what-a-package-can-reach).
 
 ### `--failures`: where every failure goes
 

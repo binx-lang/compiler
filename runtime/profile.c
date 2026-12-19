@@ -78,11 +78,21 @@ static void thread_bounds(void) {
 // when a function needs more), and the frame the kernel writes for a signal
 // takes about 1 KB on macOS and up to several on Linux, so a signal taken
 // on it would overwrite the memory below it.
+//
+// Each stays for the thread's life, which is the program's. They're listed
+// here so they stay reachable: leak checkers (macOS's `leaks`, run with
+// BINX_SYSTEM_MALLOC=1 by tests/leaks.rs) then report nothing.
+static void *alt_stacks[1024];
+static _Atomic int n_alt_stacks;
+
 void bx_alt_stack(void) {
     stack_t now;
     if (sigaltstack(NULL, &now) == 0 && !(now.ss_flags & SS_DISABLE)) return; // one is set
     stack_t ss = {.ss_sp = malloc(64 << 10), .ss_size = 64 << 10, .ss_flags = 0};
-    if (ss.ss_sp) sigaltstack(&ss, NULL);
+    if (!ss.ss_sp) return;
+    sigaltstack(&ss, NULL);
+    int i = atomic_fetch_add(&n_alt_stacks, 1);
+    if (i < 1024) alt_stacks[i] = ss.ss_sp;
 }
 
 #if defined(__APPLE__)

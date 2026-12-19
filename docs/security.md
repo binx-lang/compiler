@@ -2,6 +2,8 @@
 
 BinX is designed so that whole classes of bugs can't happen, or can't go unnoticed. Some guarantees come from the compiler, before the program runs. Others come from checks while it runs, which stop the faulty process instead of letting it continue with wrong data.
 
+For an overview aimed at critical systems (memory model, real-time, supply chain, compatibility, and what BinX doesn't offer yet), see [BinX for systems that can't fail](critical-systems.md).
+
 ## What the compiler guarantees
 
 | Guarantee | How |

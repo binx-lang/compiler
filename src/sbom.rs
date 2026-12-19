@@ -1,0 +1,267 @@
+//! `binx sbom`: the software bill of materials of a project, in the
+//! CycloneDX 1.5 JSON format that supply-chain tools read (Dependency-Track,
+//! Grype, GitHub's dependency graph...).
+//!
+//! It lists everything that ends up inside a program built from the
+//! project: its packages (version, commit, the SHA-256 of their files from
+//! binx.lock, license, where they come from), BinX's standard library and
+//! runtime, and the C libraries BinX builds in (mbedTLS). It has no date or
+//! random serial number, so the same project gives the same file, which is
+//! what an auditor compares.
+
+use crate::jsonv::J;
+use crate::pkg;
+use std::fs;
+use std::path::Path;
+
+/// The C library inside every BinX program that uses TLS.
+const MBEDTLS: &str = "3.6.8";
+
+pub fn command(args: &[String]) {
+    let mut out: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-o" => match it.next() {
+                Some(f) => out = Some(f.clone()),
+                None => crate::fail("`-o` needs a file: `binx sbom -o sbom.json`"),
+            },
+            _ => crate::fail(format!(
+                "binx sbom: unknown option `{a}` (it takes `-o file`; run it in a project folder)"
+            )),
+        }
+    }
+    let root = pkg::project_root().unwrap_or_else(|e| crate::fail(e));
+    let text = build(&root).unwrap_or_else(|e| crate::fail(e));
+    match out {
+        Some(f) => {
+            fs::write(&f, &text).unwrap_or_else(|e| crate::fail(format!("cannot write {f}: {e}")));
+            eprintln!("wrote {f}");
+        }
+        None => print!("{text}"),
+    }
+}
+
+/// A package URL (purl) for a package from GitHub; none for other hosts.
+fn purl(key: &str, version: &str) -> Option<String> {
+    let rest = key.strip_prefix("github.com/")?;
+    Some(format!("pkg:github/{rest}@{version}"))
+}
+
+/// The license a package states, or the one its LICENSE file is.
+fn license_of(p: &pkg::SbomPkg) -> Option<String> {
+    if let Some(l) = &p.license {
+        return Some(l.clone());
+    }
+    for name in ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"] {
+        let Ok(text) = fs::read_to_string(p.dir.join(name)) else {
+            continue;
+        };
+        let head: String = text.chars().take(600).collect();
+        let found = if head.contains("Apache License") && head.contains("Version 2.0") {
+            "Apache-2.0"
+        } else if head.contains("MIT License")
+            || head.contains("Permission is hereby granted, free of charge")
+        {
+            "MIT"
+        } else if head.contains("BSD 3-Clause") {
+            "BSD-3-Clause"
+        } else if head.contains("Mozilla Public License") && head.contains("2.0") {
+            "MPL-2.0"
+        } else {
+            continue;
+        };
+        return Some(found.to_string());
+    }
+    None
+}
+
+fn s(v: &str) -> J {
+    J::Str(v.to_string())
+}
+
+fn license(id: &str) -> J {
+    J::Arr(vec![J::Obj(vec![(
+        "license".into(),
+        J::Obj(vec![("id".into(), s(id))]),
+    )])])
+}
+
+pub fn build(root: &Path) -> Result<String, String> {
+    let (name, pkgs, direct) = pkg::sbom_pkgs(root)?;
+    let version = env!("CARGO_PKG_VERSION");
+    let app_ref = format!("app:{name}");
+    let std_ref = format!("binx-std@{version}");
+    let tls_ref = format!("mbedtls@{MBEDTLS}");
+
+    let mut components = vec![
+        J::Obj(vec![
+            ("bom-ref".into(), s(&std_ref)),
+            ("type".into(), s("library")),
+            ("name".into(), s("binx standard library and runtime")),
+            ("version".into(), s(version)),
+            ("licenses".into(), license("Apache-2.0")),
+            (
+                "purl".into(),
+                s(&format!("pkg:github/binx-lang/compiler@{version}")),
+            ),
+        ]),
+        J::Obj(vec![
+            ("bom-ref".into(), s(&tls_ref)),
+            ("type".into(), s("library")),
+            ("name".into(), s("Mbed TLS")),
+            ("version".into(), s(MBEDTLS)),
+            (
+                "description".into(),
+                s("TLS and cryptography, built into BinX programs (std/tls, std/http)"),
+            ),
+            ("licenses".into(), license("Apache-2.0")),
+            (
+                "purl".into(),
+                s(&format!("pkg:github/Mbed-TLS/mbedtls@v{MBEDTLS}")),
+            ),
+        ]),
+    ];
+    let mut deps = vec![
+        J::Obj(vec![
+            ("ref".into(), s(&app_ref)),
+            (
+                "dependsOn".into(),
+                J::Arr(
+                    std::iter::once(s(&std_ref))
+                        .chain(direct.iter().map(|k| s(&pkg_ref(&pkgs, k))))
+                        .collect(),
+                ),
+            ),
+        ]),
+        J::Obj(vec![
+            ("ref".into(), s(&std_ref)),
+            ("dependsOn".into(), J::Arr(vec![s(&tls_ref)])),
+        ]),
+    ];
+    for p in &pkgs {
+        let r = pkg_ref(&pkgs, &p.id);
+        let mut c = vec![
+            ("bom-ref".into(), s(&r)),
+            ("type".into(), s("library")),
+            ("name".into(), s(&p.name)),
+        ];
+        if let Some(v) = &p.version {
+            // `v1.4.0` (the git tag) is version 1.4.0; a branch stays as is.
+            let plain = match v.strip_prefix('v') {
+                Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest,
+                _ => v.as_str(),
+            };
+            c.push(("version".into(), s(plain)));
+        }
+        if let Some(h) = &p.sha256 {
+            c.push((
+                "hashes".into(),
+                J::Arr(vec![J::Obj(vec![
+                    ("alg".into(), s("SHA-256")),
+                    ("content".into(), s(h)),
+                ])]),
+            ));
+        }
+        if let Some(l) = license_of(p) {
+            c.push(("licenses".into(), license(&l)));
+        }
+        if let (Some(v), Some(_)) = (&p.version, &p.url) {
+            if let Some(u) = purl(&p.key, v) {
+                c.push(("purl".into(), s(&u)));
+            }
+        }
+        match &p.url {
+            Some(u) => c.push((
+                "externalReferences".into(),
+                J::Arr(vec![J::Obj(vec![
+                    ("type".into(), s("vcs")),
+                    ("url".into(), s(u)),
+                ])]),
+            )),
+            None => c.push((
+                "description".into(),
+                s("a local folder (no version: its files as they are now)"),
+            )),
+        }
+        if let Some(commit) = &p.commit {
+            c.push((
+                "properties".into(),
+                J::Arr(vec![J::Obj(vec![
+                    ("name".into(), s("binx:commit")),
+                    ("value".into(), s(commit)),
+                ])]),
+            ));
+        }
+        components.push(J::Obj(c));
+        deps.push(J::Obj(vec![
+            ("ref".into(), s(&r)),
+            (
+                "dependsOn".into(),
+                J::Arr(
+                    std::iter::once(s(&std_ref))
+                        .chain(p.uses.iter().map(|k| s(&pkg_ref(&pkgs, k))))
+                        .collect(),
+                ),
+            ),
+        ]));
+    }
+
+    let bom = J::Obj(vec![
+        ("bomFormat".into(), s("CycloneDX")),
+        ("specVersion".into(), s("1.5")),
+        ("version".into(), J::Num(1.0)),
+        (
+            "metadata".into(),
+            J::Obj(vec![
+                (
+                    "tools".into(),
+                    J::Obj(vec![(
+                        "components".into(),
+                        J::Arr(vec![J::Obj(vec![
+                            ("type".into(), s("application")),
+                            ("name".into(), s("binx")),
+                            ("version".into(), s(version)),
+                        ])]),
+                    )]),
+                ),
+                (
+                    "component".into(),
+                    J::Obj(vec![
+                        ("bom-ref".into(), s(&app_ref)),
+                        ("type".into(), s("application")),
+                        ("name".into(), s(&name)),
+                    ]),
+                ),
+            ]),
+        ),
+        ("components".into(), J::Arr(components)),
+        ("dependencies".into(), J::Arr(deps)),
+    ]);
+    Ok(bom.pretty() + "\n")
+}
+
+/// A package's id inside the file: its source and version.
+fn pkg_ref(pkgs: &[pkg::SbomPkg], key: &str) -> String {
+    let p = pkgs.iter().find(|p| p.id == key);
+    match p {
+        Some(p) => format!("{}@{}", p.key, p.version.as_deref().unwrap_or("local")),
+        None => key.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The version listed is the one built in.
+    #[test]
+    fn mbedtls_version_matches_the_copy_built_in() {
+        let h = include_str!("../runtime/mbedtls/include/mbedtls/build_info.h");
+        assert!(
+            h.contains(&format!(
+                "#define MBEDTLS_VERSION_STRING         \"{}\"",
+                super::MBEDTLS
+            )),
+            "update MBEDTLS in src/sbom.rs"
+        );
+    }
+}

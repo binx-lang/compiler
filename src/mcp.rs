@@ -78,6 +78,16 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         "What BinX checks, and what the unchecked modes give up",
         include_str!("../docs/security.md"),
     ),
+    (
+        "critical-systems",
+        "For systems that can't fail: memory, real-time, priorities, the boundary with C, package permissions, SBOM, reproducible builds, compatibility, and the gaps",
+        include_str!("../docs/critical-systems.md"),
+    ),
+    (
+        "memory",
+        "How memory works without a garbage collector: reference counting, copy-on-write, costs, comparison with other languages",
+        include_str!("../docs/memory.md"),
+    ),
 ];
 
 /// Longest tool output sent back, so a program printing in a loop can't

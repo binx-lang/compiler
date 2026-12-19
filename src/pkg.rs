@@ -52,6 +52,12 @@ pub struct Project {
     pub profile: Option<&'static str>,
     /// `"build": {"top": true}`: programs `binx top` can connect to.
     pub top: Option<bool>,
+    /// `"permissions": {"postgres": ["network"]}`: what each package may
+    /// use (src/permissions.rs). None: anything, as listed by `binx check
+    /// --permissions`.
+    pub permissions: Option<HashMap<String, Vec<String>>>,
+    /// `"processes": {"channels": "sized"}`: every channel needs a size.
+    pub sized_channels: bool,
 }
 
 /// The build profiles: the checks each language's usual fast build makes,
@@ -958,8 +964,39 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
             }
         }
     }
+    let mut permissions = None;
+    if let Some(p) = manifest.json.get("permissions") {
+        let file = root.join(MANIFEST);
+        let bad = || {
+            format!(
+                "{}: \"permissions\" must look like {{\"postgres\": [\"network\"], \"bio\": []}}: each package's name, and what it may use ({})",
+                file.display(),
+                crate::permissions::names()
+            )
+        };
+        let J::Obj(kv) = p else { return Err(bad()) };
+        let mut m = HashMap::new();
+        for (name, v) in kv {
+            let J::Arr(xs) = v else { return Err(bad()) };
+            let mut kinds = Vec::new();
+            for x in xs {
+                let k = x.str().ok_or_else(bad)?;
+                if !crate::permissions::KINDS.iter().any(|(n, _)| *n == k) {
+                    return Err(format!(
+                        "{}: \"permissions\": \"{k}\" isn't a permission (they are {})",
+                        file.display(),
+                        crate::permissions::names()
+                    ));
+                }
+                kinds.push(k.to_string());
+            }
+            m.insert(name.clone(), kinds);
+        }
+        permissions = Some(m);
+    }
     let mut proc_memory = None;
     let mut proc_together = None;
+    let mut sized_channels = false;
     if let Some(p) = manifest.json.get("processes") {
         let file = root.join(MANIFEST);
         let J::Obj(kv) = p else {
@@ -1004,9 +1041,19 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                         }
                     }
                 }
+                "channels" => match v.str() {
+                    Some("sized") => sized_channels = true,
+                    Some("any") => sized_channels = false,
+                    _ => {
+                        return Err(format!(
+                            "{}: \"processes\": \"channels\" is \"sized\" (every channel needs a size: `channel(100)`) or \"any\" (the default)",
+                            file.display()
+                        ))
+                    }
+                },
                 _ => {
                     return Err(format!(
-                        "{}: \"processes\" doesn't know \"{k}\" (it has \"memory\": the limit each process starts with, e.g. \"256 MB\")",
+                        "{}: \"processes\" doesn't know \"{k}\" (it has \"memory\": the limit each process starts with, e.g. \"256 MB\", and \"channels\": \"sized\" or \"any\")",
                         file.display()
                     ))
                 }
@@ -1022,6 +1069,8 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         proc_together,
         profile,
         top,
+        permissions,
+        sized_channels,
     }))
 }
 
@@ -1801,6 +1850,75 @@ pub fn locked(root: &Path) -> Result<Vec<LockedPkg>, String> {
         });
     }
     Ok(out)
+}
+
+/// One package for `binx sbom`.
+pub struct SbomPkg {
+    /// Its key in the package graph (what `uses` refers to).
+    pub id: String,
+    /// The name it's imported by (its binx.json's).
+    pub name: String,
+    /// Where it comes from: `github.com/acme/money`, or a local folder.
+    pub key: String,
+    /// A git URL to fetch it from; none for a local folder.
+    pub url: Option<String>,
+    pub version: Option<String>,
+    pub commit: Option<String>,
+    /// SHA-256 of its files, as binx.lock records it.
+    pub sha256: Option<String>,
+    pub dir: PathBuf,
+    /// Its binx.json's "license", if it says.
+    pub license: Option<String>,
+    /// The keys of the packages it uses.
+    pub uses: Vec<String>,
+}
+
+/// Every package the project builds with, from binx.lock: for `binx sbom`.
+pub fn sbom_pkgs(root: &Path) -> Result<(String, Vec<SbomPkg>, Vec<String>), String> {
+    let g = graph(root)?;
+    let mut out = Vec::new();
+    for (key, c) in &g.chosen {
+        let url = match g.sources.get(key) {
+            Some(Source::Git { url, .. }) => Some(url.clone()),
+            _ => None,
+        };
+        let uses = g
+            .edges
+            .get(key)
+            .into_iter()
+            .flatten()
+            .map(|(_, k, _)| k.clone())
+            .collect();
+        out.push(SbomPkg {
+            id: key.clone(),
+            name: c.manifest.name.clone(),
+            key: if url.is_some() {
+                key.clone()
+            } else {
+                c.dir.display().to_string()
+            },
+            url,
+            version: c.lock.as_ref().map(|l| l.version.clone()),
+            commit: c.lock.as_ref().map(|l| l.commit.clone()),
+            sha256: c.lock.as_ref().map(|l| l.sha256.clone()),
+            dir: c.dir.clone(),
+            license: c
+                .manifest
+                .json
+                .get("license")
+                .and_then(J::str)
+                .map(str::to_string),
+            uses,
+        });
+    }
+    let direct = g
+        .edges
+        .get("")
+        .into_iter()
+        .flatten()
+        .map(|(_, k, _)| k.clone())
+        .collect();
+    Ok((g.name, out, direct))
 }
 
 /// `binx outdated`: packages with newer versions.

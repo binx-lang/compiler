@@ -446,7 +446,7 @@ fn binx_json_process_settings_are_checked() {
         (
             "unknown",
             r#"{"mailbox": 10}"#,
-            r#""processes" doesn't know "mailbox" (it has "memory": the limit each process starts with, e.g. "256 MB")"#,
+            r#""processes" doesn't know "mailbox" (it has "memory": the limit each process starts with, e.g. "256 MB", and "channels": "sized" or "any")"#,
         ),
         (
             "shape",

@@ -1,0 +1,87 @@
+// test-env: BINX_WORKERS=1
+//
+// Process priorities: High runs before Normal, and Low after both, but a
+// Low process still gets a turn while normal ones keep the CPU busy.
+
+import process
+
+// Takes its priority, says it's ready, waits for the go-ahead, then says
+// who it is.
+fn report(name: String, level: process.Priority, ready: Channel[Int], go: Channel[Int], said: Channel[String]) {
+  process.set_priority(level)
+  ready.send(1)
+  let _ = go.receive()
+  said.send(name)
+}
+
+// Adds up `n` numbers, then says it's done.
+fn busy(name: String, level: process.Priority, n: Int, said: Channel[String]) {
+  process.set_priority(level)
+  var total = 0
+  for i in 0..n {
+    total += i % 7
+  }
+  said.send(if total >= 0 { name } else { "?" })
+}
+
+fn name_of(level: process.Priority) -> String {
+  match level {
+    Low -> "Low"
+    Normal -> "Normal"
+    High -> "High"
+  }
+}
+
+fn main() {
+  print("main starts {name_of(process.priority())}")
+
+  // ------------------------------------------------ who runs first
+
+  // Three processes wait for the same go-ahead, started low, normal, high.
+  let ready: Channel[Int] = channel()
+  let go: Channel[Int] = channel()
+  let said: Channel[String] = channel()
+  spawn report("low", process.Low, ready, go, said)
+  spawn report("normal", process.Normal, ready, go, said)
+  spawn report("high", process.High, ready, go, said)
+
+  // Once all three wait, wake them together: they run by priority.
+  for _ in 0..3 {
+    let _ = ready.receive()
+  }
+  for _ in 0..3 {
+    go.send(1)
+  }
+  for _ in 0..3 {
+    print(said.receive() ?? "?")
+  }
+
+  // ------------------------------------------------ low still runs
+
+  // Ten normal processes keep the one worker busy; the low one finishes
+  // anyway, before the last of them.
+  let done: Channel[String] = channel()
+  spawn busy("low", process.Low, 20000, done)
+  for i in 0..10 {
+    spawn busy("normal {i}", process.Normal, 200000, done)
+  }
+
+  var order: List[String] = []
+  for _ in 0..11 {
+    order.push(done.receive() ?? "?")
+  }
+  var low_at = -1
+  for i in 0..order.len() {
+    if order[i] == "low" {
+      low_at = i
+    }
+  }
+  print("low finished before the last normal: {low_at < 10}")
+
+  // ------------------------------------------------ setting and reading
+
+  process.set_priority(process.High)
+  print("main is now {name_of(process.priority())}")
+  process.set_priority(process.Normal)
+  print("main is back to {name_of(process.priority())}")
+}

@@ -32,12 +32,14 @@ mod new;
 mod outline;
 mod parser;
 mod peephole;
+mod permissions;
 mod pkg;
 mod profile;
 mod records;
 mod regprio;
 mod repl;
 mod report;
+mod sbom;
 mod sha256;
 mod skills;
 mod stdlib;
@@ -167,6 +169,8 @@ packages (binx.json and binx.lock, in your project's folder):
                                                               major version
   binx outdated                                               packages that have newer versions
   binx audit                                                  packages with known security problems
+  binx sbom [-o file]                                         everything inside the program, for
+                                                              supply-chain tools (CycloneDX)
   binx deps                                                   the project's packages, as a tree
   binx why <name>                                             why a package is in the project
   binx task [name] [args...]                                  run one of the project's tasks
@@ -402,6 +406,139 @@ struct Loaded {
     profile: Option<&'static str>,
     /// binx.json's `"build": {"top": ...}`.
     top: Option<bool>,
+    /// What your code and each package reach (src/permissions.rs).
+    uses: Vec<permissions::Use>,
+    /// binx.json's `"permissions"`: what each package may reach.
+    allowed: Option<HashMap<String, Vec<String>>>,
+    /// binx.json's `"processes": {"channels": "sized"}`.
+    sized_channels: bool,
+}
+
+/// binx.json's rules about what the program may do: packages reaching
+/// beyond their `"permissions"`, and channels without a size when every
+/// channel must have one. Each is an error pointing at the line; the build
+/// stops.
+fn enforce_rules(l: &Loaded) {
+    let color = std::io::stderr().is_terminal();
+    let mut errors = 0;
+    if let Some(allowed) = &l.allowed {
+        for u in &l.uses {
+            // Your own code may use anything: the list is about packages.
+            let Some(owner) = &u.owner else { continue };
+            let ok = allowed
+                .get(owner)
+                .is_some_and(|ks| ks.iter().any(|k| k == u.kind));
+            if ok {
+                continue;
+            }
+            let listed = allowed.get(owner).map_or(String::new(), |ks| {
+                ks.iter()
+                    .map(|k| format!("\"{k}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            let help = if allowed.contains_key(owner) {
+                format!(
+                    "if {owner} should reach {}, add it in binx.json: \"permissions\": {{\"{owner}\": [{}{}\"{}\"]}}",
+                    permissions::meaning(u.kind),
+                    listed,
+                    if listed.is_empty() { "" } else { ", " },
+                    u.kind
+                )
+            } else {
+                format!(
+                    "binx.json's \"permissions\" doesn't list {owner}; if it should reach {}, add \"{owner}\": [\"{}\"]",
+                    permissions::meaning(u.kind),
+                    u.kind
+                )
+            };
+            let d = diag::Diag::new(
+                format!(
+                    "the package {owner} uses {} (`import {}`), which binx.json doesn't allow it",
+                    permissions::meaning(u.kind),
+                    u.import
+                ),
+                u.span,
+            )
+            .help(help);
+            eprint!("{}", l.sm.render(&d, color));
+            errors += 1;
+        }
+    }
+    if l.sized_channels {
+        for (span, module) in &l.checked.unsized_chans {
+            if !l.own_modules.contains(module) {
+                continue;
+            }
+            let d = diag::Diag::new("this channel has no size, and binx.json asks every channel to have one", *span)
+                .help("give it the most messages it may hold: `channel(1000)` makes a sender wait while 1000 are waiting, so memory stays bounded (binx.json: \"processes\": {\"channels\": \"sized\"})");
+            eprint!("{}", l.sm.render(&d, color));
+            errors += 1;
+        }
+    }
+    if errors > 0 {
+        exit(1);
+    }
+}
+
+/// `binx check --permissions`: what your code and each package reach.
+fn permissions_report(l: &Loaded) {
+    let mut owners: Vec<Option<String>> = Vec::new();
+    for u in &l.uses {
+        if !owners.contains(&u.owner) {
+            owners.push(u.owner.clone());
+        }
+    }
+    owners.sort_by(|a, b| match (a, b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, _) => std::cmp::Ordering::Less,
+        (_, None) => std::cmp::Ordering::Greater,
+        (Some(a), Some(b)) => a.cmp(b),
+    });
+    if owners.is_empty() {
+        println!("Nothing reaches the network, files or the environment.");
+    }
+    for owner in &owners {
+        let who = owner
+            .as_deref()
+            .map_or("your code".to_string(), |o| format!("package {o}"));
+        let mut kinds: Vec<&str> = Vec::new();
+        for (k, _) in permissions::KINDS {
+            if l.uses.iter().any(|u| &u.owner == owner && u.kind == *k) {
+                kinds.push(k);
+            }
+        }
+        println!("{who}: {}", kinds.join(", "));
+        for k in &kinds {
+            let mut seen: Vec<String> = Vec::new();
+            for u in l.uses.iter().filter(|u| &u.owner == owner && u.kind == *k) {
+                let (file, line) = l.sm.file_line(u.span.start);
+                let at = format!("{file}:{line}");
+                if !seen.contains(&at) {
+                    println!("  {k:<12} import {:<5} {at}", u.import);
+                    seen.push(at);
+                }
+            }
+        }
+    }
+    if let Some(allowed) = &l.allowed {
+        let mut names: Vec<&String> = allowed.keys().collect();
+        names.sort();
+        let shown: Vec<String> = names
+            .iter()
+            .map(|n| format!("{n} [{}]", allowed[*n].join(", ")))
+            .collect();
+        println!(
+            "binx.json allows: {}",
+            if shown.is_empty() {
+                "nothing".to_string()
+            } else {
+                shown.join("; ")
+            }
+        );
+    } else {
+        println!("binx.json has no \"permissions\": packages may use anything (add one to make the build check it)");
+    }
 }
 
 /// The settings written in your code and its packages, as `build`, `run`,
@@ -570,6 +707,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             f.attrs.retain(|a| a.name != "unchecked");
         }
     }
+    enforce_rules(&l);
     if !l.unused.is_empty() {
         report_unused(&l, path);
     }
@@ -769,6 +907,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         None::<usize>,
     )];
     let mut next_id = 0;
+    // What your code and each package reach outside the program, from
+    // their imports (src/permissions.rs).
+    let mut uses: Vec<permissions::Use> = Vec::new();
 
     while let Some((name, shown, text, is_std, ctx)) = queue.pop() {
         let base = sm.add(shown, text.clone());
@@ -819,6 +960,20 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         };
         for (imp, span) in module.imports {
             spans.push((imp.clone(), span));
+            if !is_std && STD.iter().any(|(n, _)| *n == imp) {
+                if let Some(kind) = permissions::of_import(&imp) {
+                    let owner = match (ctx, &project) {
+                        (Some(i), Some(p)) => Some(p.pkgs[i].name.clone()),
+                        _ => None,
+                    };
+                    uses.push(permissions::Use {
+                        owner,
+                        kind,
+                        import: imp.clone(),
+                        span,
+                    });
+                }
+            }
             // Where `import imp` leads: (module name, file to read, its package).
             let target = if STD.iter().any(|(n, _)| *n == imp) {
                 None
@@ -979,6 +1134,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         proc_together: project.as_ref().and_then(|p| p.proc_together.clone()),
         profile: project.as_ref().and_then(|p| p.profile),
         top: project.as_ref().and_then(|p| p.top),
+        uses,
+        allowed: project.as_ref().and_then(|p| p.permissions.clone()),
+        sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
     })
 }
 
@@ -1733,11 +1891,26 @@ fn link(prog: &Compiled, out: &Path) {
             let mut c = Command::new("cc");
             c.arg("-O2");
             if target::linux() {
+                // Assembled first, to a fixed name: in one step, cc picks a
+                // random temporary name for the object file, which the
+                // linker records in the program, so two builds of the same
+                // code would differ (tests/reproducible.rs).
+                let obj = dir.join("program.o");
+                let ok = Command::new("cc")
+                    .args(["-c", "-o"])
+                    .arg(&obj)
+                    .arg(&asm_path)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    fail("cannot assemble the program (cc -c)");
+                }
                 c.arg("-Wl,--gc-sections");
+                c.arg("-o").arg(out).arg(&obj);
             } else {
                 c.args(["-Wno-override-module", "-Wl,-dead_strip"]);
+                c.arg("-o").arg(out).arg(&asm_path);
             }
-            c.arg("-o").arg(out).arg(&asm_path);
             c
         }
         // For another system: clang assembles, the kit's linker links
@@ -1907,6 +2080,7 @@ fn main() {
             let mut yes = false;
             let mut file = None;
             let mut show_failures = false;
+            let mut show_permissions = false;
             let mut strict = false;
             let mut since = None;
             let mut it = args[1..].iter();
@@ -1915,6 +2089,7 @@ fn main() {
                     "--fix" => fix = true,
                     "--yes" | "-y" => yes = true,
                     "--failures" => show_failures = true,
+                    "--permissions" => show_permissions = true,
                     "--strict" => strict = true,
                     "--since" => match it.next() {
                         Some(r) => since = Some(r.clone()),
@@ -1928,7 +2103,15 @@ fn main() {
             if (strict || since.is_some()) && !show_failures {
                 fail("`--strict` and `--since` go with `--failures`: `binx check --failures --strict main.bx`");
             }
-            if show_failures {
+            if show_permissions {
+                if show_failures || fix {
+                    fail("`--permissions` goes alone: `binx check --permissions main.bx`");
+                }
+                let (entry, edits) = check_entry(&file);
+                let l = load(&entry, &edits);
+                permissions_report(&l);
+                enforce_rules(&l);
+            } else if show_failures {
                 failures_cmd(&file, strict, since.as_deref());
             } else if fix {
                 check_fix(&file, yes);
@@ -1943,6 +2126,7 @@ fn main() {
                         .retain(|u| l.sm.file_line(u.diag.span.start).0 != wrapper);
                 }
                 print_settings(&l, false, l.profile);
+                enforce_rules(&l);
                 if !l.unused.is_empty() {
                     report_unused(&l, &file);
                 }
@@ -1966,6 +2150,7 @@ fn main() {
         "toolchain" => kits::command(&args[1..]),
         "task" => task::command(&args[1..]),
         "audit" => audit::command(&args[1..]),
+        "sbom" => sbom::command(&args[1..]),
         "outdated" | "deps" | "why" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {

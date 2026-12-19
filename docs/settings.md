@@ -29,8 +29,13 @@ Three rules hold for all of them:
     "top": true,
     "allow_unchecked": ["cobol"]
   },
+  "permissions": {
+    "money": [],
+    "postgres": ["network", "environment"]
+  },
   "processes": {
-    "memory": {"each": "256 MB", "together": "2 GB"}
+    "memory": {"each": "256 MB", "together": "2 GB"},
+    "channels": "sized"
   },
   "tasks": {
     "dev": "binx run --watch server.bx",
@@ -51,6 +56,8 @@ Three rules hold for all of them:
 | `processes.memory` | The memory limit each process starts with (all but `main`) | `"256 MB"`, or `{"each": ...}` | none | [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
 | `tasks` | The project's commands, run with `binx task <name>`: one command, or a list run in order (`@name` runs another task) | `"binx test"`, `["binx fmt --check", "binx test"]` | none (`binx new` adds a few) | [`binx task`](cli.md#binx-task) |
 | `processes.memory.together` | One limit the processes share (all but `main`) | a size, `"2 GB"` | none | [A limit they share](concurrency.md#a-limit-they-share-together) |
+| `processes.channels` | `"sized"`: every `channel()` in your code must have a size, so no queue can grow without end; one without is a build error at its line | `"sized"`, `"any"` | `"any"` | [Channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer) |
+| `permissions` | What each package may reach: the network, files, environment variables, C code. A package reaching more, or one the list doesn't name, is a build error at its `import` line | `{"postgres": ["network"], "money": []}`; kinds `"network"`, `"files"`, `"environment"`, `"c"` | none: packages may reach anything (`binx check --permissions` lists what they do) | [Permissions](packages.md#permissions-what-a-package-can-reach) |
 
 Sizes are written as text: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
 

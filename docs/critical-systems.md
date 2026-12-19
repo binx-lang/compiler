@@ -1,0 +1,93 @@
+# BinX for systems that can't fail
+
+What BinX guarantees, how, and where its limits are, for engineers deciding whether to trust it with a payment system, a control system, telecom or medical software. Every claim links to the page with the details and to the test that keeps it true.
+
+## At a glance
+
+| Question | Answer |
+|---|---|
+| Does it pause to collect garbage? | No. Memory is freed by reference counting at points visible in the code. [Memory](memory.md) |
+| Can memory leak through cycles? | No: values can't point at each other. Every example program ends with zero leaks under a leak checker, on every change. [Memory](memory.md#the-guarantees) |
+| Can one bug take down the server? | A panic stops only its process; a supervisor restarts it. [Crashes](concurrency.md#crashes-stay-inside-their-process) |
+| Can one process eat all the memory? | Not if it has a limit: it's stopped at the limit, the rest goes on. [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
+| Can a queue grow without end? | Channels with a size make writers wait; binx.json can require a size on every channel. [Sized channels](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer) |
+| Can urgent work go first? | Yes: `process.set_priority(process.High)`. [Priorities](concurrency.md#priorities-urgent-work-first) |
+| Do I know every way a function can fail? | Yes: failures are values the compiler tracks, and `binx check --failures --strict` fails CI when one can stop the program. [Failures](cli.md#--failures-where-every-failure-goes) |
+| Do I know what each package can do? | Yes: `binx check --permissions`, and binx.json can forbid the rest. [Permissions](packages.md#permissions-what-a-package-can-reach) |
+| Can I prove which code is inside a build? | Yes: builds are reproducible byte for byte, and `binx sbom` lists every component with its checksum. [Supply chain](#supply-chain) |
+| Will my code still compile in 10 years? | Yes: [the compatibility promise](#the-compatibility-promise). |
+| Is it hard real-time? | No, and it doesn't claim to be. [Real-time](#real-time) |
+
+## Memory without a garbage collector
+
+Reference counting with copy-on-write, and no value shared between processes: no pauses, no cycles, no data races, no use after free. The costs are the copy when a message is sent and the work of freeing a big value at the moment it's dropped, both visible in the code. The full explanation, with a comparison to Rust, Swift, Go, Erlang and C: [How BinX manages memory](memory.md).
+
+## Real-time
+
+BinX is a **soft real-time** system, like Erlang and Go: it keeps latency low and predictable under load, but it runs on Linux and macOS, whose schedulers decide when its threads run, so it can't promise a deadline in microseconds.
+
+What it does guarantee:
+
+- **No collector pauses.** Nothing stops every process to scan memory.
+- **No process can hog a thread.** Each runs at most 10 ms at a time; then it yields at its next function call or loop turn (number-crunching loops compiled by LLVM check every 4,096 turns). Those checks already exist for the stack, so preemption costs nothing extra. [How it works](concurrency.md#how-it-works)
+- **Urgent work first.** A `High` priority process runs before every normal one, and interrupts one at its next function call or loop turn instead of waiting for its slice to end. `Low` processes are slowed, never stopped. [Priorities](concurrency.md#priorities-urgent-work-first)
+- **Bounded queues.** Sized channels make a fast writer wait for a slow reader, so memory stays flat under overload. [Sized channels](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)
+- **Deadlines on every wait.** `receive_within`, `connect_within` and `read_within` give up after a time you choose. [Time limits](concurrency.md#time-limits-dont-wait-forever)
+
+**Calls into C code.** Files, DNS, TLS and other system calls run on the worker thread of the process that makes them. While one blocks, the other worker threads (one per CPU core by default) keep running every other process, and take over the waiting ones. Network sockets never block a thread: a process waiting on one is parked, and its thread runs others. With `BINX_WORKERS=1`, a blocking call does hold up everything, so keep several workers for a service.
+
+**For hard real-time** (brakes, pacemakers, flight control), use a real-time operating system and a language certified for it (Ada/SPARK, MISRA C). BinX on microcontrollers without an operating system is [on the roadmap](roadmap.md#hardware-and-iot), certification is not.
+
+## The boundary with C code
+
+BinX code can't corrupt memory: indexes, overflow, missing values and stack depth are checked, and there are no pointers. C code is a different world, so BinX keeps it small and fenced:
+
+- **Only the standard library can call C.** A package or your program can't declare an `extern` function, so the only C inside a BinX program is BinX's own runtime and the libraries it builds in ([Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/), for TLS). Each is listed by [`binx sbom`](cli.md#binx-sbom).
+- **What C may do is limited to what the standard library offers**, through functions that check their arguments. That's also what makes [package permissions](packages.md#permissions-what-a-package-can-reach) possible: there's no other way to reach the network or files.
+- **A crash in C says so.** If C code touches memory it doesn't own, the program stops with a message that BinX code can't cause it and how to report it, instead of a bare "segmentation fault".
+- **The limit:** processes isolate crashes in BinX code, not in C code. A memory error in C stops the whole program, as it would in Erlang or Go, because it may have damaged memory any process uses. For that case, run the service under a supervisor of the operating system (systemd, Kubernetes) that restarts it, as you would any service.
+
+When packages may include C code ([roadmap](roadmap.md#production-readiness), item 57), they'll need the `"c"` [permission](packages.md#permissions-what-a-package-can-reach), so you'll see and approve every package that brings it.
+
+## Failures you can see
+
+- **No `null`.** A missing value is an optional type (`String?`) the compiler makes you handle.
+- **No exceptions that fly unseen.** A function that can fail returns a result (`Int!`); the compiler knows every failure's kind (`NotFound`, `Invalid`, `Unauthorized`...) and where it goes.
+- **`binx check --failures`** lists, for every function, what it can fail with and where each failure is handled. `--strict` makes CI fail when a failure can stop the program; `--since v1.2` shows what changed since a release. [The report](cli.md#--failures-where-every-failure-goes)
+- **Checked arithmetic by default.** An overflow, a division by zero or a bad index stops the process with the line, instead of continuing with a wrong number.
+
+## Supply chain
+
+| Risk | What BinX does |
+|---|---|
+| A package's code changes under the same version | `binx.lock` records the SHA-256 of each package's files and the build stops if they differ. [binx.lock](packages.md#binxlock) |
+| A package with a known vulnerability | `binx audit` checks every package against the security advisories. [binx audit](cli.md#binx-audit) |
+| A package doing more than it should | `binx check --permissions` shows what each reaches; binx.json's `"permissions"` forbids the rest at build time. [Permissions](packages.md#permissions-what-a-package-can-reach) |
+| Not knowing what's inside a release | `binx sbom` writes a CycloneDX bill of materials: every package's version, commit, checksum and license, plus the runtime and Mbed TLS. [binx sbom](cli.md#binx-sbom) |
+| A binary that doesn't match its source | Builds are reproducible: the same code gives the same program byte for byte, in any folder, on macOS and Linux. Rebuild a release and compare checksums. [tests/reproducible.rs](../tests/reproducible.rs) |
+| Code you didn't review running unchecked | A package's `@unchecked` settings are ignored unless binx.json names the package. [Safety](packages.md#safety) |
+
+## How BinX itself is tested
+
+- **Every feature has a test before it ships**, and every test runs on macOS (Apple Silicon), Linux ARM64 and Linux x86-64 on every change.
+- **Every example runs four ways** (as built normally, on BinX's own code generator only, with `--unchecked`, and without preemption) and in the interpreter, and must print the same thing.
+- **Every error message** has a program that triggers it, checked on every change. [Error messages](errors.md)
+- **Leaks:** every example ends with zero leaks under macOS's `leaks` checker.
+- **Coverage** of the compiler is measured on every change, and the floor only rises, toward 100%.
+- **The packages BinX publishes** have 100% line coverage; the PostgreSQL driver is tested against PostgreSQL 14 to 18 every week.
+
+## The compatibility promise
+
+- **Code that compiles today keeps compiling.** A program written for edition 2027 compiles, unchanged, with every future BinX. A change that would break code goes into a new edition, which a project opts into; `binx upgrade` moves code to it and fixes what it can. [Editions](language.md#editions)
+- **Editions mix.** One program can use packages written in different editions.
+- **Behaviour doesn't change silently.** A check, a failure kind or a library function keeps its meaning within an edition.
+- **What defines the language:** the [language reference](language.md) and [standard library reference](stdlib.md), and the conformance suite that enforces them: every example program with its expected output, and every error message with the program that triggers it. Another implementation of BinX would be correct when it passes them.
+
+## What BinX doesn't offer yet
+
+Being honest about the gaps is part of being trustworthy:
+
+- **A formal specification.** The reference and the conformance suite define the language today; a written specification precise enough to build a second compiler from is planned (roadmap item 103).
+- **Deterministic simulation testing.** Running a whole system (scheduler, clock, network) from a seed, so a rare race can be replayed exactly, as FoundationDB and TigerBeetle do. BinX controls its scheduler, so it can. It's planned (roadmap item 102).
+- **Certification** for safety standards (DO-178C, IEC 62304, ISO 26262).
+- **Hard real-time** guarantees, and microcontrollers without an operating system ([planned](roadmap.md#hardware-and-iot)).

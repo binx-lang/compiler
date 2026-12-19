@@ -26,6 +26,8 @@ extern fn bx_proc_unregister(name: String)
 extern fn bx_proc_limit_memory(size: String)
 extern fn bx_proc_share_memory(size: String)
 extern fn bx_proc_memory() -> Int
+extern fn bx_proc_set_priority(prio: Int)
+extern fn bx_proc_priority() -> Int
 
 // How a process ended.
 enum Exit {
@@ -127,6 +129,51 @@ fn share_memory(size: String) {
 // Bytes of memory this process holds now.
 fn memory() -> Int {
   bx_proc_memory()
+}
+
+// ---------------------------------------------------------------- priorities
+
+// How urgent a process is. Every process starts Normal.
+enum Priority {
+  // Runs when nothing more urgent waits, and also after every 8 turns of
+  // normal processes, so it is slowed down but never stopped: logs,
+  // reports, clean-up.
+  Low
+  // The default.
+  Normal
+  // Always runs before normal and low processes, and interrupts one at its
+  // next function call or loop turn when it becomes ready: alarms, health
+  // checks, the part that must answer in time. Keep it short: a
+  // high-priority process that never waits keeps the others from running.
+  High
+}
+
+/*
+  Sets the priority of the process that calls it. Processes it starts
+  afterwards begin Normal, as in Erlang: urgency is chosen per process.
+
+    fn watchdog(alarms: Channel[String]) {
+      process.set_priority(High)
+      for alarm in alarms {
+        stop_the_line(alarm)
+      }
+    }
+*/
+fn set_priority(level: Priority) {
+  bx_proc_set_priority(match level {
+    Normal -> 0
+    High -> 1
+    Low -> 2
+  })
+}
+
+// The priority of the process that calls it.
+fn priority() -> Priority {
+  match bx_proc_priority() {
+    1 -> High
+    2 -> Low
+    _ -> Normal
+  }
 }
 
 // The process running this code, as a Process: to hand to others so they can

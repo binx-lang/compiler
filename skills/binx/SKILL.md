@@ -198,7 +198,7 @@ fn main() {
 
 ## Processes and channels
 
-`spawn f(args)` starts a lightweight process (a few hundred bytes; a million is normal). Arguments are copied: processes share nothing and talk through channels. A crash stops only its own process.
+`spawn f(args)` starts a lightweight process (a few hundred bytes; a million is normal). Arguments are copied: processes share nothing and talk through channels. A crash stops only its own process. A process that must answer in time calls `process.set_priority(process.High)` first (keep it short: it runs before everything else); background work can use `process.Low`.
 
 ```binx
 import process
@@ -319,7 +319,9 @@ A test that calls functions that can fail is written `-> !`: the first failure f
 
 - To start a project from nothing, `binx new web|cli|lib|none <name>` (always give the kind: without one it asks, and you have no terminal to answer) (files, passing tests, a README); in an existing folder, `binx init` creates `binx.json`; `binx add github.com/owner/pkg` adds a package. `binx deps` shows the packages as a tree, `binx why <name>` why one is there, and `binx outdated` which have newer versions. `binx audit` checks the packages for known security problems (run it after adding one, and before a deploy). A project's own commands live in `binx.json` under `"tasks"` (`binx task` lists them, `binx task deploy` runs one): use them rather than guessing how the project is built or deployed, and add one when you set up a repeatable command (`binx update` takes the same-major ones; a new major version is the user's decision). To build a Linux server's program on a Mac, `binx build --target linux-x86_64 app.bx -o app` (or `linux-arm64`); its first use downloads a kit after asking, and you have no terminal to answer, so run `binx toolchain add linux-x86_64` first (that's a download the user should agree to). `"binx": ">= 0.2"` in it is the oldest binx the project builds with: when a project starts using something new in binx, raise it, and if a build says "this needs binx X or newer", the fix is `binx self-update`, not a code change.
 - When the compiler itself seems wrong (a crash, a wrong result from a correct program), suggest `binx report`: it opens a GitHub issue with the binx version, system and project filled in. `binx report --info ./app` says how a built program was built (compiler commit, flags, profile), from a note every build carries.
-- `binx.json` holds project settings too, for example `"processes": {"memory": {"each": "256 MB", "together": "2 GB"}}`. Every build lists the settings it applied under `settings:`.
+- `binx.json` holds project settings too, for example `"processes": {"memory": {"each": "256 MB", "together": "2 GB"}, "channels": "sized"}`. Every build lists the settings it applied under `settings:`.
+- **Before adding a package, and after updating one, run `binx check --permissions main.bx`**: it lists what each package reaches (network, files, environment) through which import. If the project has a `"permissions"` list in binx.json, a package reaching beyond it is a build error at its import line: tell the user what it wants to reach and why before adding it to the list, never add it silently. `binx sbom -o sbom.json` writes the bill of materials (CycloneDX) when someone asks what's inside a program.
+- For a service that must stay up (payments, control, telecom), read `references/critical-systems.md`: limit each process's memory, give every channel a size (`"channels": "sized"`), put a time limit on every wait, give the urgent process `process.High`, supervise the rest, and run `binx check --failures --strict` in CI.
 - Every setting BinX has (binx.json keys, flags, `@` settings, run-time limits, environment variables) is listed in `references/settings.md`. Never invent one: an unknown key stops the build.
 - For speed settings (profiles, `@unchecked`, `@checked`, `--no-preempt`, `+%`, memory limits), use the `binx-tuning` skill. Coming from PHP or Laravel: the `binx-from-php` skill.
 
@@ -340,5 +342,8 @@ The complete documentation is in `references/`, one file per topic:
 | `references/packages.md` | `binx.json` and packages |
 | `references/settings.md` | Every setting: binx.json, flags, `@` settings, environment variables |
 | `references/from-php.md` | PHP side by side with BinX |
+| `references/security.md` | What BinX checks, and what the unchecked modes give up |
+| `references/critical-systems.md` | Services that must stay up: real-time, priorities, permissions, SBOM, reproducible builds, compatibility |
+| `references/memory.md` | How memory works without a garbage collector, and what it costs |
 
 Read the relevant file before using a feature you're not sure of.

@@ -1149,6 +1149,8 @@ struct Proc {
     done: Option<usize>,
     /// The deadline of the `receive_within` it's in.
     deadline: Option<i64>,
+    /// process.set_priority: 0 normal, 1 high, 2 low (as the runtime).
+    prio: u8,
 }
 
 struct Chan {
@@ -1181,6 +1183,8 @@ pub struct Vm {
     p: Program,
     procs: Vec<Option<Proc>>,
     ready: VecDeque<usize>,
+    /// Normal processes run since a low-priority one last did (as the runtime).
+    lo_wait: u32,
     chans: Vec<Chan>,
     /// (wake time, process), unordered.
     sleepers: Vec<(i64, usize)>,
@@ -1226,6 +1230,29 @@ fn fmt_v(v: &V, out: &mut String) {
 }
 
 impl Vm {
+    /// The next process to run, by priority as the runtime does: high
+    /// first; low when nothing else waits, or after every 8 normal turns.
+    fn pick(&mut self) -> Option<usize> {
+        let prio = |vm: &Vm, pid: usize| vm.procs[pid].as_ref().map_or(0, |p| p.prio);
+        let first = |vm: &Vm, want: u8| vm.ready.iter().position(|&p| prio(vm, p) == want);
+        if let Some(i) = first(self, 1) {
+            return self.ready.remove(i);
+        }
+        let low = first(self, 2);
+        let normal = first(self, 0);
+        if let Some(i) = low {
+            if normal.is_none() || self.lo_wait >= 8 {
+                self.lo_wait = 0;
+                return self.ready.remove(i);
+            }
+        }
+        let i = normal?;
+        if low.is_some() {
+            self.lo_wait += 1;
+        }
+        self.ready.remove(i)
+    }
+
     /// `now` gives a steady clock in ms (the browser's clock in the playground),
     /// `wall` the date and time in ns since 1970.
     pub fn new(p: Program, now: Box<dyn Fn() -> i64>, wall: Box<dyn Fn() -> i64>) -> Vm {
@@ -1235,11 +1262,13 @@ impl Vm {
             main: true,
             done: None,
             deadline: None,
+            prio: 0,
         };
         let mut vm = Vm {
             p,
             procs: vec![Some(main)],
             ready: VecDeque::from([0]),
+            lo_wait: 0,
             chans: Vec::new(),
             sleepers: Vec::new(),
             timers: Vec::new(),
@@ -1353,6 +1382,7 @@ impl Vm {
             main: false,
             done,
             deadline: None,
+            prio: 0,
         });
         self.call(pid, f, args).ok();
         if self.procs[pid].is_some() {
@@ -1414,6 +1444,21 @@ impl Vm {
                     "process.{} needs a compiled program: run it with `binx run`, which measures each process's memory",
                     name.trim_start_matches("bx_proc_")
                 ))
+            }
+            Some(Native::Proc(name)) if name == "bx_proc_set_priority" => {
+                let p = match args.first() {
+                    Some(V::Int(1)) => 1,
+                    Some(V::Int(2)) => 2,
+                    _ => 0,
+                };
+                self.procs[pid].as_mut().unwrap().prio = p;
+                self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
+                Ok(Stop::Go)
+            }
+            Some(Native::Proc(name)) if name == "bx_proc_priority" => {
+                let p = self.procs[pid].as_ref().unwrap().prio;
+                self.procs[pid].as_mut().unwrap().stack.push(V::Int(p as i64));
+                Ok(Stop::Go)
             }
             Some(Native::Proc(name)) if name == "bx_proc_self" => {
                 let c = match self.procs[pid].as_ref().unwrap().done {
@@ -1568,7 +1613,7 @@ impl Vm {
                     }
                 }
             }
-            let Some(pid) = self.ready.pop_front() else {
+            let Some(pid) = self.pick() else {
                 let next = self
                     .sleepers
                     .iter()

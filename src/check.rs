@@ -728,6 +728,9 @@ pub struct Checked {
     /// Where `dd` and `dump` are called: allowed by `binx run`, `binx test`
     /// and the playground, refused by `binx build`.
     pub debug_calls: Vec<Span>,
+    /// `channel()` with no size: (where, its module), for binx.json's
+    /// `"processes": {"channels": "sized"}`.
+    pub unsized_chans: Vec<(Span, String)>,
     pub enums: Vec<EnumInfo>,
     /// Cases with no fields written without parentheses (`Empty`,
     /// `shapes.Empty`): `literals` turns them into calls (`Empty()`).
@@ -1206,6 +1209,7 @@ struct Checker {
     float_lits: Vec<usize>,
     dec_lits: Vec<usize>,
     debug_calls: Vec<Span>,
+    unsized_chans: Vec<(Span, String)>,
     /// Whole-number literals too large for an Int (they must become Decimals).
     big_ints: Vec<(usize, Span)>,
     /// `channel_named(...)` calls: each must get its item type from where
@@ -1327,6 +1331,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         float_lits: Vec::new(),
         dec_lits: Vec::new(),
         debug_calls: Vec::new(),
+        unsized_chans: Vec::new(),
         big_ints: Vec::new(),
         named_chans: Vec::new(),
         callees: vec![None; nexprs],
@@ -1664,6 +1669,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         float_lits: c.float_lits,
         dec_lits: c.dec_lits,
         debug_calls: c.debug_calls,
+        unsized_chans: c.unsized_chans,
         enums: c.enums,
         case_values: c.case_values,
         proven: HashSet::new(),
@@ -3653,6 +3659,8 @@ impl Checker {
                     }
                     if let Some(a) = args.first() {
                         self.coerce(&a.value, &Type::Int, "a channel's size")?;
+                    } else {
+                        self.unsized_chans.push((e.span, self.module.clone()));
                     }
                     self.callees[e.id] = Some(Callee::ChanNew);
                     return Ok(Type::Chan(Box::new(Type::Never)));

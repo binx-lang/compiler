@@ -156,6 +156,8 @@ void bx_panic_msg(const char *msg);
 void bx_cov_init(void);
 _Noreturn void bx_fatal(const char *msg);
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where);
+// Strings the coming bx_crash owns: released once it has used them.
+void bx_crash_own(void *a, void *b);
 BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1
 BxStr *bx_str_from(const char *p, int64_t n);
 void *bx_list_new(int64_t refs, int64_t n);
@@ -212,7 +214,11 @@ typedef struct BxProc {
     struct BxProc *top_prev, *top_next;
     int32_t top_list;
     uint8_t waiting_on; // what it parked for, for binx top: 1 time.sleep, 2 a socket
+    uint8_t prio;       // PRIO_NORMAL (0), PRIO_HIGH or PRIO_LOW: process.set_priority
 } BxProc;
+
+// Priorities (process.set_priority). Normal is 0, what a new process has.
+enum { PRIO_NORMAL = 0, PRIO_HIGH = 1, PRIO_LOW = 2 };
 
 // Why the running process's last file or system call failed (a BxStr), or
 // NULL; bx_err_put replaces it (releasing the old one).
@@ -255,8 +261,11 @@ typedef struct BxWorker {
     // What other workers write (pushing, stealing, waking) has a cache line
     // of its own, away from what this worker writes on every switch.
     _Alignas(128) bx_lock_t lock;
-    BxProc *head, *tail; // run queue
-    int64_t qlen;        // its length (under `lock`)
+    BxProc *head, *tail; // run queue of normal-priority processes
+    BxProc *hi_head, *hi_tail; // high priority: always run first
+    BxProc *lo_head, *lo_tail; // low priority: when no other waits, or every LOW_EVERY turns
+    int64_t qlen;        // all three queues' length (under `lock`)
+    uint32_t lo_wait;    // normal processes run since a low one last did
     _Atomic int sleeping;    // blocked waiting for events; wake it through its queue
     _Alignas(128) _Atomic int64_t n_active; // per-worker parts of the deadlock-detection counts
     _Atomic int64_t n_io;

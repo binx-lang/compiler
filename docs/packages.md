@@ -91,6 +91,8 @@ copies the project's packages into a `vendor/` folder inside it. When `vendor/` 
   ```
 
   `binx init` writes the version you have. A package can have one too: then `binx add` and every build name the package that needs a newer binx. Raise it when you start using something a newer binx added.
+- **`license`**: for a package, its license as an [SPDX id](https://spdx.org/licenses/), like `"MIT"` or `"Apache-2.0"`. [`binx sbom`](cli.md#binx-sbom) lists it; without it, the package's LICENSE file is read.
+- **`permissions`**: what each package may reach (the network, files, environment variables). See [Permissions](#permissions-what-a-package-can-reach).
 - **`tasks`**: the project's own commands, like Composer's `scripts`: `"tasks": {"deploy": ["binx test", "binx build --target linux-x86_64 server.bx -o build/server"]}`, run with `binx task deploy`. See [`binx task`](cli.md#binx-task).
 - **`dependencies`**: the name you `import` → where the package comes from. The name can't be a standard module's (`json`, `http`, ...).
 - **`processes`**: settings for the program's processes, except `main`. `"processes": {"memory": "256 MB"}` gives each a memory limit, with no code; `{"memory": {"each": "256 MB", "together": "2 GB"}}` also gives them one limit they share (see [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped)).
@@ -169,6 +171,56 @@ A package marked "via a package" stays at the version the package that needs it 
 - **Packages get the same safety checks as your code**: overflow, list bounds, no `null`, no data races between processes. `--unchecked` applies to them too.
 - **A package can't break your build with unused code.** Unused imports and variables are errors only in your own files.
 - **No name clashes.** A package's own modules (its other `.bx` files) are private to it: your `util.bx` and a package's `util.bx` never meet. If a package and one of your files have the same name, the build says so instead of picking one.
+
+## Permissions: what a package can reach
+
+BinX code reaches the world only through the standard library, so the compiler knows exactly what each package can do from its imports: a package that never imports `net`, `tls` or `http` can't open a connection, whatever its code says.
+
+| Permission | Needed to import | Lets it |
+|---|---|---|
+| `network` | `net`, `tls`, `http` | open connections, listen, make HTTP requests |
+| `files` | `fs` | read and write files and folders |
+| `environment` | `env` | read environment variables and `.env` files |
+| `c` | (reserved for when packages may include C code: [roadmap](roadmap.md)) | call C functions |
+
+**See it:**
+
+```
+$ binx check --permissions main.bx
+your code: network, files
+  network      import http  main.bx:1
+  files        import fs    main.bx:2
+package money:
+package postgres: network, environment
+  network      import net   ~/.binx/packages/github.com/binx-packages/postgres@.../postgres.bx:42
+  network      import tls   ~/.binx/packages/github.com/binx-packages/postgres@.../postgres.bx:45
+binx.json has no "permissions": packages may use anything (add one to make the build check it)
+```
+
+**Limit it**, in `binx.json`:
+
+```json
+"permissions": {
+  "money": [],
+  "postgres": ["network", "environment"]
+}
+```
+
+From then on, `binx build`, `binx run`, `binx test` and `binx check` stop if a package reaches beyond its list, for example after an update that adds `import fs`:
+
+```
+error: the package money uses files (`import fs`), which binx.json doesn't allow it
+ --> ~/.binx/packages/github.com/acme/money@.../money.bx:3:8
+  |
+3 | import fs
+  |        ^^
+  = help: if money should reach files, add it in binx.json: "permissions": {"money": ["files"]}
+```
+
+- A package the list doesn't name may reach nothing.
+- Your own code isn't limited: the list is about code you didn't write.
+- It's decided when compiling, so it costs nothing when the program runs, and it can't be bypassed at run time: there is no other way to reach the network or files.
+- Combined with [`binx audit`](#security-binx-audit) and the checksums in [`binx.lock`](#binxlock), you know what each package does, that it has no known problems, and that its code is the code you reviewed.
 
 ## Making a package
 

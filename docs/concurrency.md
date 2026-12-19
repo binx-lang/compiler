@@ -101,6 +101,14 @@ for order in jobs {
 - A channel that's full while nobody will ever read it is a [deadlock](#deadlock-detection), reported as such.
 - `channel(0)` or a negative size stops the program: `a channel's size must be at least 1`.
 
+**Require a size everywhere.** For a service that must never grow without bound, binx.json can make a size mandatory in your code:
+
+```json
+"processes": {"channels": "sized"}
+```
+
+Then every `channel()` without one is a build error at its line, with the fix in the message. The standard library's and packages' own channels don't count.
+
 ## Memory limits: a runaway process is stopped
 
 A bug like a loop that never ends while adding to a list would take all of the server's memory. Give processes a limit and only the faulty one is stopped:
@@ -301,6 +309,31 @@ fn main() {
 - **When it gives up, it stops the other children too**, with the reason `its supervisor gave up`, so nothing is left running half-alone.
 - A child stopped on purpose (`stop`) isn't restarted: that was a decision, not a crash.
 - **Trees:** run a supervisor in a process of its own, and `panic` when it gives up, to have a supervisor above restart the whole group.
+
+## Priorities: urgent work first
+
+Every process starts at `Normal`. One that must answer in time, such as an alarm, a health check or a control loop, can ask to go first:
+
+```
+import process
+
+fn watchdog(alarms: Channel[String]) {
+  process.set_priority(process.High)
+  for alarm in alarms {
+    stop_the_line(alarm)
+  }
+}
+```
+
+| Priority | Runs |
+|---|---|
+| `High` | Before every normal and low process. When it becomes ready (a message arrives, a timer ends) while a less urgent process runs on its thread, that process yields at its next function call or loop turn (every 4,096 turns in a loop compiled by LLVM), not at the end of its 10 ms slice. |
+| `Normal` | The default. Processes take turns, each for up to 10 ms at a time. |
+| `Low` | When nothing more urgent waits, and also after every 8 turns of normal processes, so it's slowed down but never stopped: logs, reports, clean-up. |
+
+- **Keep high-priority work short.** A high-priority process that never waits keeps the others from running, as in Erlang. Do the urgent part at high priority, and hand the rest to a normal process.
+- **It's per process.** Processes it starts begin at `Normal`. Each one chooses for itself, usually as its first line.
+- **What it's not:** a hard real-time guarantee. BinX runs on Linux and macOS, whose own schedulers decide when its threads run. Priorities decide the order among BinX's processes; for microsecond deadlines on dedicated hardware, see [real-time](critical-systems.md#real-time).
 
 ## Names: find a service after it restarts
 
