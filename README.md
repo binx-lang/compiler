@@ -104,7 +104,7 @@ BinX's TLS (HTTPS) is [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-t
 
 ## Security
 
-Please report vulnerabilities privately to **security@binx-lang.org**, not in a public issue. See [SECURITY.md](SECURITY.md).
+Please report vulnerabilities privately with GitHub's [Report a vulnerability](https://github.com/binx-lang/compiler/security/advisories/new) form, not in a public issue. See [SECURITY.md](SECURITY.md).
 
 ## The name
 

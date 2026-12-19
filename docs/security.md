@@ -118,4 +118,4 @@ Instead of `--unchecked` on the whole program, a [setting](language.md#settings-
 
 ## Reporting a security problem
 
-If you find a way to break these guarantees without `--unchecked`, such as reading memory out of bounds, crashing the whole server from a request, or a type confusion, please report it privately: email **security@binx-lang.org**. [SECURITY.md](../SECURITY.md) explains what to include and what counts as a security problem. Please don't open a public issue for it.
+If you find a way to break these guarantees without `--unchecked`, such as reading memory out of bounds, crashing the whole server from a request, or a type confusion, please report it privately with GitHub's [Report a vulnerability](https://github.com/binx-lang/compiler/security/advisories/new) form. [SECURITY.md](../SECURITY.md) explains what to include and what counts as a security problem. Please don't open a public issue for it.

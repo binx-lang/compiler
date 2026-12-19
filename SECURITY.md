@@ -4,7 +4,9 @@ BinX is built around safety guarantees: no memory corruption, no null, no data r
 
 ## Reporting a vulnerability
 
-Email **security@binx-lang.org**. Please don't open a public issue for a vulnerability.
+Use GitHub's private reporting: open the [Security tab](https://github.com/binx-lang/compiler/security) and click **Report a vulnerability** (or go straight to [the form](https://github.com/binx-lang/compiler/security/advisories/new)). Only you and the BinX maintainers can see the report. Please don't open a public issue for a vulnerability.
+
+For a problem in a package (`bio`, `cobol`, `postgres`, or anyone's), use the same button on that package's repository; see [binx-lang/packages](https://github.com/binx-lang/packages#reporting-a-problem) for adding it to the list `binx audit` reads, once it's fixed.
 
 Include, if you can:
 
