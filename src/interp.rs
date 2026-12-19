@@ -1232,6 +1232,8 @@ pub struct Vm {
     pub err: String,
     done: Option<i32>,
     now: Box<dyn Fn() -> i64>,
+    /// math.random's generator (splitmix64), started from the wall clock.
+    rng: u64,
     /// The wall clock in ns since 1970 (time.now()).
     wall: Box<dyn Fn() -> i64>,
 }
@@ -1317,8 +1319,10 @@ impl Vm {
             done: None,
             now,
             wall,
+            rng: 0,
         };
         vm.started_at = (vm.now)();
+        vm.rng = ((vm.wall)() as u64) ^ 0x6a09_e667_f3bc_c909;
         let m = vm.p.main;
         vm.enter(0, m, Vec::new());
         vm
@@ -1627,6 +1631,15 @@ impl Vm {
                     _ => return Err(format!("`{name}` isn't available in the browser")),
                 };
                 self.procs[pid].as_mut().unwrap().stack.push(v);
+                Ok(Stop::Go)
+            }
+            Some(Native::Math(name)) if name == "bx_math_random" => {
+                self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = self.rng;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                let r = (z ^ (z >> 31)) as i64;
+                self.procs[pid].as_mut().unwrap().stack.push(V::Int(r));
                 Ok(Stop::Go)
             }
             Some(Native::Math(name)) => {

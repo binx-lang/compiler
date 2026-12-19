@@ -19,6 +19,7 @@ extern fn bx_math_ln(x: Float) -> Float
 extern fn bx_math_log10(x: Float) -> Float
 extern fn bx_math_log2(x: Float) -> Float
 extern fn bx_math_pow(x: Float, y: Float) -> Float
+extern fn bx_math_random() -> Int
 
 // π, the ratio of a circle's circumference to its diameter.
 fn pi() -> Float {
@@ -93,4 +94,56 @@ fn log2(x: Float) -> Float {
 // `x` raised to `y`.
 fn pow(x: Float, y: Float) -> Float {
   bx_math_pow(x, y)
+}
+
+// ---------------------------------------------------------------- random numbers
+
+/*
+  A random number from 0.0 up to (not including) 1.0. Fast, and different
+  in every run, except under a seed (`binx test --seed 3`, BINX_SEED=3),
+  where the same seed gives the same numbers, so a test replays exactly.
+  Not for secrets (keys, tokens, passwords): use crypto.random_bytes.
+
+    if math.random() < 0.1 {
+      print("one time in ten")
+    }
+*/
+fn random() -> Float {
+  // The top 53 bits: as many as a Float holds exactly.
+  let bits = (bx_math_random() >> 11) & 9007199254740991
+  bits.to_float() / 9007199254740992.0
+}
+
+/*
+  A random whole number from `lo` to `hi`, both included, every one as
+  likely: `math.random_int(1, 6)` rolls a die. Stops the program if `lo` is
+  greater than `hi`. Like random(), the same under a seed in every run.
+*/
+fn random_int(lo: Int, hi: Int) -> Int {
+  if lo > hi {
+    panic("math.random_int: lo ({lo}) is greater than hi ({hi})")
+  }
+  // How many values, as a count from 0; 0 means all 2^64 of them.
+  let span = hi -% lo +% 1
+  if span == 0 {
+    return bx_math_random()
+  }
+  if span < 0 {
+    // More than half of all Ints: draw until one falls inside.
+    while true {
+      let x = bx_math_random()
+      if x >= lo and x <= hi {
+        return x
+      }
+    }
+  }
+  // Drop the few draws past the last whole multiple of `span`, so no
+  // value comes up more often than another.
+  let top = 9223372036854775807 - (9223372036854775807 % span + 1) % span
+  while true {
+    let x = bx_math_random() & 9223372036854775807
+    if x <= top {
+      return lo +% x % span
+    }
+  }
 }

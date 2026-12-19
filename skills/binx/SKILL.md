@@ -238,6 +238,7 @@ fn main() {
 - With `import process`: `p.wait()`, `p.stop()`, `process.link(p)`, `process.supervise([spawn a(), spawn b()])` restarts what crashes, `process.limit_memory("256 MB")`, `process.share_memory("2 GB")`.
 - `channel_named("mailer")` is one channel for the whole program, so a restarted service keeps its inbox.
 - `process.put("request_id", id)` gives the running process a value every process it starts afterwards gets a copy of; read it with `process.get("request_id")` (gives `String?`). Use it for request ids and traces instead of adding a parameter to every function. `process.stats()` gives the whole program's counts (processes, started, crashed, stopped, ready, waiting, workers, memory, uptime_ms): for health checks and metrics. For Prometheus and OpenTelemetry, use the `observe` package (github.com/binx-packages/observe), not your own exporter.
+- Random numbers: `math.random()` (0.0 to 1.0) and `math.random_int(lo, hi)` (both ends included). They replay under `--seed`. Never for secrets: use `crypto.random_bytes(n)` for tokens and keys.
 
 ## A web server
 

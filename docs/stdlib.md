@@ -403,6 +403,29 @@ let dist = 2.0 * 6371.0 * math.asin(math.sin(dlat * rad / 2).sqrt())
 
 The results come from the system's math library, which is correct to within one unit in the last digit. A different machine (or the playground in your browser) can occasionally differ in that last digit. Print with `x.fixed(n)` when output must match exactly across machines. In compute-only functions (the LLVM back end), the calls go straight to the C library, so `math.sin` in a loop runs at C speed.
 
+### Random numbers
+
+| Function | Result |
+|---|---|
+| `math.random()` | A `Float` from 0.0 up to (not including) 1.0 |
+| `math.random_int(lo, hi)` | An `Int` from `lo` to `hi`, **both included**, every value as likely: `math.random_int(1, 6)` rolls a die. Stops the program if `lo` is greater than `hi` |
+
+```
+import math
+
+if math.random() < 0.1 {
+  print("one time in ten")
+}
+let seat = math.random_int(1, 180)
+```
+
+- **Different in every run**, from the operating system's random bytes at start.
+- **The same under a seed.** With `binx test --seed 3` (or `BINX_SEED=3 ./app`), the same seed gives the same numbers in the same order, so a test that uses them replays exactly, like the order of processes and the simulated network ([Testing](testing.md)).
+- **Fast**: a few nanoseconds, no lock (each worker thread has its own generator, splitmix64).
+- **Not for secrets.** Its numbers can be predicted from earlier ones. For keys, tokens, session ids and passwords use `crypto.random_bytes(n)`, which always comes from the operating system's secure generator, seed or no seed.
+
+The same as Go's `math/rand` and Rust's `rand` (with PHP's `random_int` meaning for the range: both ends included).
+
 ## `net`: TCP
 
 ```

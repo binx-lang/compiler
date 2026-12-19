@@ -30,6 +30,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/timerfd.h>
+#include <sys/random.h> // getrandom (math.random's start)
 #endif
 #include <sys/resource.h>
 #include <time.h>
@@ -96,6 +97,7 @@ static const int share_at = 8;
 // one, real time passes). Not for production: a seeded program is slower, on one thread.
 static int sim_on;
 static uint64_t sim_rng;
+static uint64_t sim_seed; // BINX_SEED itself (math.random starts from it)
 static int64_t sim_ns; // virtual nanoseconds since the start
 // Time slices are counted in work, not measured: every function call and
 // loop turn traps into the runtime (the limit stays at -1), which counts
@@ -1037,6 +1039,39 @@ static void commit_park(BxProc *p) {
 // simulated socket and waking from one.
 int bx_sim_on(void) { return sim_on; }
 uint64_t bx_sim_rand(void) { return sim_next(); }
+
+// ---------------------------------------------------------------- math.random
+
+// math.random's generator: splitmix64, one per worker thread, so drawing a
+// number takes no lock. It starts from the operating system's random bytes,
+// or, under a seed, from the seed (one worker then runs every process, so
+// the numbers come in the same order in every run). Fast, not secret: for
+// keys and tokens there's crypto.random_bytes.
+static _Thread_local uint64_t rnd_state;
+static _Thread_local int rnd_ready;
+
+int64_t bx_math_random(void) {
+    if (!rnd_ready) {
+        if (sim_on) {
+            rnd_state = sim_seed ^ 0x6a09e667f3bcc909ull; // its own stream: not the faults'
+        } else {
+#if defined(__APPLE__)
+            arc4random_buf(&rnd_state, sizeof rnd_state);
+#else
+            if (getrandom(&rnd_state, sizeof rnd_state, 0) != (ssize_t)sizeof rnd_state) {
+                struct timespec t;
+                clock_gettime(CLOCK_REALTIME, &t);
+                rnd_state = (uint64_t)t.tv_nsec ^ ((uint64_t)t.tv_sec << 32) ^ (uint64_t)getpid();
+            }
+#endif
+        }
+        rnd_ready = 1;
+    }
+    uint64_t z = (rnd_state += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return (int64_t)(z ^ (z >> 31));
+}
 int64_t bx_sim_ms(void) { return sim_now; }
 void bx_sim_yield(void) { sim_maybe_yield(); }
 
@@ -3213,6 +3248,7 @@ int main(int argc, char **argv) {
         if (*end) bx_fatal("BINX_SEED must be a whole number, like BINX_SEED=42");
         sim_on = 1;
         sim_rng = v;
+        sim_seed = v;
         sim_budget = SIM_SLICE;
         nworkers = 1;
     }

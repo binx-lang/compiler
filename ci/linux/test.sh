@@ -12,7 +12,9 @@ image=binx-linux-dev
 [ "$arch" = amd64 ] && image=binx-linux-amd64-dev
 docker build --platform "linux/$arch" -q -t "$image" ci/linux >/dev/null
 [ "${1:-}" = "--no-clang" ] && image=rust:1.99-bookworm
-shift $(( $# > 0 ? 1 : 0 )) 2>/dev/null || true
+# The rest goes to `cargo test` (like `--test random`): drop only this
+# script's own option.
+case "${1:-}" in --amd64 | --no-clang) shift ;; esac
 # BINX_TEST_KITS=<folder of kits>: also test `--target` with real kits.
 kits=""
 [ -z "${BINX_TEST_KITS:-}" ] || kits="-v $BINX_TEST_KITS:/kits:ro -e BINX_TEST_KITS=/kits"
