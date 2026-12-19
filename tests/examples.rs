@@ -132,12 +132,17 @@ fn interpreter_matches_native() {
     for path in example_programs() {
         let src = fs::read_to_string(&path).unwrap();
         // The playground runs one file, with no files or environment:
-        // examples importing their own modules (a file next to them), or
+        // examples importing their own modules (a file next to them that
+        // isn't in the standard library), or
         // marked `# test-native-only`, are skipped.
         let dir = path.parent().unwrap();
         let local_import = src.lines().any(|l| {
-            l.strip_prefix("import ")
-                .is_some_and(|m| dir.join(format!("{}.bx", m.trim())).is_file())
+            l.strip_prefix("import ").is_some_and(|m| {
+                let file = format!("{}.bx", m.trim());
+                // A standard library module isn't local, even when an
+                // example shares its name (examples/json.bx).
+                dir.join(&file).is_file() && !Path::new("std").join(&file).is_file()
+            })
         });
         if local_import || src.contains("# test-native-only") {
             continue;

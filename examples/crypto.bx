@@ -1,5 +1,6 @@
 # Hashing, HMAC, PBKDF2 and base64, checked against their published test
 # vectors (FIPS 180-2, RFC 4231, RFC 7914, RFC 1321, RFC 4648).
+# test-native-only: hashing runs in the C runtime, which the playground has none of
 import base64
 import crypto
 

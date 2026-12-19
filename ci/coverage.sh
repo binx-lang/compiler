@@ -17,7 +17,10 @@ fi
 rm -rf "$dir/prof" && mkdir -p "$dir/prof"
 export CARGO_TARGET_DIR=$dir/build
 export RUSTFLAGS="-C instrument-coverage"
-export LLVM_PROFILE_FILE="$PWD/$dir/prof/%p-%m.profraw"
+# %8m: every run merges into one of 8 files per program (with file locks),
+# instead of a file per process id, which a later process with the same
+# (reused) id would overwrite, losing a test's coverage at random.
+export LLVM_PROFILE_FILE="$PWD/$dir/prof/%8m.profraw"
 cargo test --release --quiet
 "$tools/llvm-profdata" merge -sparse "$dir"/prof/*.profraw -o "$dir/all.profdata"
 # Every binary the tests ran: the compiler itself, and the one holding its
