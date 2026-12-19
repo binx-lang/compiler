@@ -277,6 +277,25 @@ fn main() {
 
 Each request runs in its own process, so one slow or crashing request never blocks the others.
 
+**Metrics, traces and logs** come from the `observe` package (`binx add github.com/binx-packages/observe`), not the standard library. When a service must be visible in Grafana, Jaeger or Datadog:
+
+```
+import http
+import observe
+
+fn main() {
+  observe.serve_metrics(9464)           // Prometheus scrapes :9464/metrics
+  observe.from_env()                    // traces, metrics, logs to OTEL_EXPORTER_OTLP_ENDPOINT
+  http.serve(8080, observe.wrap(route)) // a span and request metrics for every request
+}
+```
+
+- Your own metrics: `observe.count_with("orders_total", ["city", "montreal"], 1)`, `observe.set("queue_depth", 4.0)`, `observe.record("payment_seconds", 0.042)` (seconds, as Prometheus expects).
+- A span: `let s = observe.span("charge card").attr("city", "montreal")`, then `s.end()` (or `s.fail_with(e)` for a failure). It's the current span until it ends, in every process started meanwhile.
+- Logs: `observe.info("order shipped")`, `observe.warn(...)`, `observe.log_with("error", "card declined", [observe.text("city", "montreal")])`, `observe.log_failure(e)`. Inside a span, a record carries its trace. There's no `observe.error`: `error` is built in.
+- Before the program ends, `observe.flush()`, or the last seconds are lost.
+- The package's README lists every function and environment variable.
+
 ## Dates and times
 
 `import time`. A `time.Time` is a moment seen from UTC (the default), a fixed offset, or a zone: `time.zone("America/Montreal")?` loads one (keep it), `t.in_zone(z)` converts, and the date, time of day and helpers follow the zone. JSON writes it as ISO text with its offset.

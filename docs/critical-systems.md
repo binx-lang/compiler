@@ -18,7 +18,7 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 | Do I know what each package can do? | Yes: `binx check --permissions`, and binx.json can forbid the rest. [Permissions](packages.md#permissions-what-a-package-can-reach) |
 | Can I prove which code is inside a build? | Yes: builds are reproducible byte for byte, and `binx sbom` lists every component with its checksum. [Supply chain](#supply-chain) |
 | Can I prove who published a package? | Yes: signed releases (`binx sign`), checked on every download, with the signer recorded and pinned. [Signed packages](packages.md#signed-packages) |
-| Can SRE see it in Grafana and follow a request across services? | Yes: the [observe](https://github.com/binx-packages/observe) package gives Prometheus metrics (including processes started, crashed and waiting, from the scheduler) and OpenTelemetry traces that follow a request into every process it starts. [Production visibility](#production-visibility) |
+| Can SRE see it in Grafana and follow a request across services? | Yes: the [observe](https://github.com/binx-packages/observe) package gives Prometheus metrics (including processes started, crashed and waiting, from the scheduler), OpenTelemetry traces that follow a request into every process it starts, and OpenTelemetry metrics and logs, with every log line linked to its trace. [Production visibility](#production-visibility) |
 | Will my code still compile in 10 years? | Yes: [the compatibility promise](#the-compatibility-promise). |
 | Is it hard real-time? | No, and it doesn't claim to be. [Real-time](#real-time) |
 
@@ -103,7 +103,7 @@ A service doesn't reach production until the team that runs it can see it in the
 
 ```
 observe.serve_metrics(9464)          // Prometheus scrapes :9464/metrics
-observe.trace_from_env()             // OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
+observe.from_env()                   // traces, metrics, logs: OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
 http.serve(8080, observe.wrap(app))  // a span and request metrics for every request
 ```
 
@@ -112,7 +112,9 @@ The language gives the package two general pieces that any library can use:
 - **[`process.stats()`](concurrency.md#how-the-whole-program-is-doing)**: processes alive, started, crashed and stopped, processes waiting for a turn, memory. It reads counters the scheduler keeps anyway, so it costs nothing until it's called (measured: a million processes start and finish in the same time with and without them). Alert on crashes, or on work piling up, without an agent.
 - **[Process values](concurrency.md#values-that-follow-the-work)**: a few named strings a process carries, copied into every process it starts. A trace id, a request id or a tenant reaches all the work a request starts, with no parameter added to any function (Go needs a `context` argument everywhere for this).
 
-The package is tested the way this page describes: every line run, the same tests under 50 orders of their processes and on a network that fails, then against a real OpenTelemetry Collector and Prometheus's `promtool`.
+It covers what Go's and Rust's OpenTelemetry and Prometheus libraries do: all three OpenTelemetry signals (traces, metrics with cumulative or delta temporality, logs) over OTLP's protobuf, JSON and gRPC, gzipped, over TLS, with OpenTelemetry's environment variables, batching, retries and limits; Prometheus's counters, gauges, classic and native histograms, summaries and exemplars in its three formats, and the Pushgateway; spans for the [postgres](https://github.com/binx-packages/postgres) package's statements.
+
+The package is tested the way this page describes: every line run, the same tests under 50 orders of their processes and on a network that fails, then against a real OpenTelemetry Collector, Prometheus, a Pushgateway and PostgreSQL.
 
 ## What BinX doesn't offer yet
 
