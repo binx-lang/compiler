@@ -1,0 +1,13 @@
+// Constants and methods from another file: `units.NAME`, `m.method()`.
+
+import units
+
+let LABEL = "{units.CURRENCY} with {units.TAX_PERCENT}% tax"
+let DOUBLE_TAX = units.TAX_PERCENT * 2
+
+fn main() {
+  var m = units.Money(1999).with_tax()
+  print("{LABEL}: {m.shown()}")
+  m.round()
+  print("rounded: {m.shown()} ({DOUBLE_TAX})")
+}

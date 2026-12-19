@@ -5,10 +5,10 @@
 type Point {
   x: Int
   y: Int
-}
 
-fn total(p: Point) -> Int {
-  p.x + p.y
+  fn total(self) -> Int {
+    self.x + self.y
+  }
 }
 
 fn main() {
@@ -36,7 +36,7 @@ fn main() {
   var sums: List[Int] = []
   for k in 0..3 {
     p.x = p.x + 10
-    sums.push(total(p))
+    sums.push(p.total())
   }
   print("sums: ", sums[0], " ", sums[1], " ", sums[2])
 

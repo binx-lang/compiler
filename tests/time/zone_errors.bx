@@ -22,10 +22,10 @@ fn main() {
     print(e.message)
     return
   }
-  let m = Meeting("Standup", time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0))
+  let m = Meeting("Standup", montreal.date_time_in(2026, 12, 17, 9, 30, 0))
   print(json.encode(m))
   print("{m.at.zone_name()} {m.at.zone_abbr()} {m.at.is_dst()} {m.at.utc().iso()} {m.at.format("h:mm A z (ZZ)")}")
-  let summer = time.date_time_in(montreal, 2026, 7, 1, 9, 30, 0)
+  let summer = montreal.date_time_in(2026, 7, 1, 9, 30, 0)
   print("{summer.zone_abbr()} {summer.is_dst()} {summer.iso()}")
   print(m.at.with_offset(3600).iso())
 }

@@ -41,7 +41,7 @@ fn main() {
   }
   let a = time.date(2026, 1, 1)
   let b = time.date_time(2026, 1, 2, 6, 0, 0)
-  let d = time.between(a, b)
+  let d = a.between(b)
   print("{d.in_hours()} {d.in_minutes()} {d.exact_seconds()} {d.text()} {a.before(b)} {a.after(b)} {a.same(a)}")
   print(time.date_time(2026, 12, 17, 14, 37, 12).truncate(time.minutes(15)).iso())
   print(time.date_time(2026, 12, 17, 14, 37, 12).start_of_day().iso())

@@ -44,6 +44,83 @@ extern fn bx_os_take_error() -> String
 type File {
   fd: Int
   path: String
+
+  // The next line, without its line ending; none at the end of the file.
+  fn read_line(self) -> String?! {
+    match bx_fs_read_line(self.fd) {
+      some(line) -> line
+      none -> {
+        if bx_os_failed() {
+          return error(bx_os_take_error())
+        }
+        none
+      }
+    }
+  }
+
+  // Up to `max` bytes; none at the end of the file.
+  fn read_chunk(self, max: Int) -> String?! {
+    match bx_fs_read_chunk(self.fd, max) {
+      some(chunk) -> chunk
+      none -> {
+        if bx_os_failed() {
+          return error(bx_os_take_error())
+        }
+        none
+      }
+    }
+  }
+
+  // The next `count` bytes: exactly `count`, fewer only at the end of the
+  // file; none at the end. Records of a fixed size are read one at a time
+  // (or many at once) this way.
+  fn read_block(self, count: Int) -> Bytes?! {
+    match bx_fs_read_bytes(self.fd, count) {
+      some(data) -> data
+      none -> {
+        if bx_os_failed() {
+          return error(bx_os_take_error())
+        }
+        none
+      }
+    }
+  }
+
+  // Writes these bytes (buffered, like `write_text`): records of a fixed
+  // size, or any data that isn't text.
+  fn write_block(self, data: Bytes) -> ! {
+    if not bx_fs_write_bytes_to(self.fd, data) {
+      return error(bx_os_take_error())
+    }
+  }
+
+  // Writes `text` (buffered: it reaches the disk by `close` at the latest).
+  fn write_text(self, text: String) -> ! {
+    if not bx_fs_write_to(self.fd, text) {
+      return error(bx_os_take_error())
+    }
+  }
+
+  // Writes `line` and a line ending.
+  fn write_line(self, line: String) -> ! {
+    self.write_text(line + "\n")
+  }
+
+  // Writes what is left and closes the file.
+  // Moves to `pos` bytes from the file's start: the next read starts there.
+  // For reading one part of a big file, in a process of its own for each
+  // part. Not for gzip files, which can only be read from their start.
+  fn seek(self, pos: Int) -> ! {
+    if not bx_fs_seek(self.fd, pos) {
+      return error(bx_os_take_error())
+    }
+  }
+
+  fn close(self) -> ! {
+    if not bx_fs_close(self.fd) {
+      return error(bx_os_take_error())
+    }
+  }
 }
 
 // The whole file as text, decompressed if it is gzip.
@@ -75,12 +152,12 @@ fn lines(path: String) -> List[String]! {
   let f = open(path)?
   var all: List[String] = []
   while true {
-    match read_line(f)? {
+    match f.read_line()? {
       some(line) -> all.push(line)
       none -> break
     }
   }
-  close(f)?
+  f.close()?
   all
 }
 
@@ -169,81 +246,4 @@ fn create(path: String) -> File! {
 // Opens a file to add to its end, creating it if needed.
 fn open_append(path: String) -> File! {
   opened(path, 2)
-}
-
-// The next line, without its line ending; none at the end of the file.
-fn read_line(f: File) -> String?! {
-  match bx_fs_read_line(f.fd) {
-    some(line) -> line
-    none -> {
-      if bx_os_failed() {
-        return error(bx_os_take_error())
-      }
-      none
-    }
-  }
-}
-
-// Up to `max` bytes; none at the end of the file.
-fn read_chunk(f: File, max: Int) -> String?! {
-  match bx_fs_read_chunk(f.fd, max) {
-    some(chunk) -> chunk
-    none -> {
-      if bx_os_failed() {
-        return error(bx_os_take_error())
-      }
-      none
-    }
-  }
-}
-
-// The next `count` bytes: exactly `count`, fewer only at the end of the
-// file; none at the end. Records of a fixed size are read one at a time
-// (or many at once) this way.
-fn read_block(f: File, count: Int) -> Bytes?! {
-  match bx_fs_read_bytes(f.fd, count) {
-    some(data) -> data
-    none -> {
-      if bx_os_failed() {
-        return error(bx_os_take_error())
-      }
-      none
-    }
-  }
-}
-
-// Writes these bytes (buffered, like `write_text`): records of a fixed
-// size, or any data that isn't text.
-fn write_block(f: File, data: Bytes) -> ! {
-  if not bx_fs_write_bytes_to(f.fd, data) {
-    return error(bx_os_take_error())
-  }
-}
-
-// Writes `text` (buffered: it reaches the disk by `close` at the latest).
-fn write_text(f: File, text: String) -> ! {
-  if not bx_fs_write_to(f.fd, text) {
-    return error(bx_os_take_error())
-  }
-}
-
-// Writes `line` and a line ending.
-fn write_line(f: File, line: String) -> ! {
-  write_text(f, line + "\n")
-}
-
-// Writes what is left and closes the file.
-// Moves to `pos` bytes from the file's start: the next read starts there.
-// For reading one part of a big file, in a process of its own for each
-// part. Not for gzip files, which can only be read from their start.
-fn seek(f: File, pos: Int) -> ! {
-  if not bx_fs_seek(f.fd, pos) {
-    return error(bx_os_take_error())
-  }
-}
-
-fn close(f: File) -> ! {
-  if not bx_fs_close(f.fd) {
-    return error(bx_os_take_error())
-  }
 }

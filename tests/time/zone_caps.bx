@@ -4,7 +4,7 @@ import time
 
 fn show(name: String) {
   match time.zone(name) {
-    ok(z) -> print("{name} -> {time.date_time_in(z, 2026, 12, 17, 9, 30, 0).zone_name()}")
+    ok(z) -> print("{name} -> {z.date_time_in(2026, 12, 17, 9, 30, 0).zone_name()}")
     err(e) -> print("{name} -> {e.message}")
   }
 }

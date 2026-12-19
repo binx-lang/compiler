@@ -1,0 +1,222 @@
+# Calling other servers: the HTTP client
+
+`http.get(url)` and its siblings call APIs, webhooks and other services over HTTP and HTTPS. It reads like Laravel's HTTP client: you chain the settings you need, and the request is sent only when you name its verb (`get`, `post`, `put`, `patch`, `delete`, `head` or `send`).
+
+```
+import http
+import json
+
+type City {
+  name: String
+  population: Int
+}
+
+fn main() -> ! {
+  let r = http.get("https://api.example.com/cities/montreal")?
+  let city: City? = json.decode(r.body)
+  print("{r.code}: {(city ?? City("?", 0)).name}")
+}
+```
+
+It's part of the standard library (`import http`, the same module as the [server](stdlib.md#http-an-http11-server)): no package to add.
+
+## The basics
+
+**Settings first, the verb last.** A request is the verb alone, `http.get(url)`, or settings chained in front of it. Nothing goes over the network before the verb:
+
+```
+let r = http.with_token(token)
+  .accept_json()
+  .timeout(5_000)
+  .get("https://api.example.com/orders")?
+```
+
+Every setting and every verb exists both ways: `http.timeout(5_000)` starts a request, and `.timeout(5_000)` adds to one, exactly as `Http::timeout(5)` and `->timeout(5)` do in Laravel. To build a request in steps, start from an empty one:
+
+```
+var r = http.request()
+if signed {
+  r = r.with_token(token)
+}
+let answer = r.get(url)?
+```
+
+A chain is a plain value. Keep one with the settings you always use, and add to it for each request. Adding never changes the original:
+
+```
+let api = http.base_url("https://api.example.com").with_token(token).timeout(5_000)
+
+let orders = api.get("/orders")?
+let one = api.with_query({"expand": "lines"}).get("/orders/7")?
+```
+
+**Sending data.** `post`, `put` and `patch` take any value and send it as JSON, like `http.json` does for a server's answers:
+
+```
+let r = api.post("/orders", Order("Laval", 3))?
+```
+
+For other bodies, set it, then use `send` with the verb:
+
+```
+api.with_form({"city": "Québec", "qty": "2"}).send("POST", "/orders")?    // a form
+api.with_body("<order/>", "application/xml").send("POST", "/orders")?      // any text
+api.with_bytes(png, "image/png").send("PUT", "/photos/7")?                  // binary data
+```
+
+**The answer** is an `http.Response`, the same type a server answers with:
+
+| | |
+|---|---|
+| `r.code` | The status: `200`, `404`... |
+| `r.body` | The body, as text. Binary bodies keep every byte: `r.body.to_bytes()` |
+| `r.content_type` | Its `Content-Type` |
+| `r.header_of(name)` | A header, in any case: `r.header_of("etag") ?? ""` |
+| `r.successful()` | 2xx |
+| `r.failed()` | 4xx or 5xx |
+| `r.client_error()`, `r.server_error()`, `r.redirect()` | 4xx, 5xx, 3xx |
+| `r.or_fail()` | The answer, or a failure when it's 4xx or 5xx (below) |
+
+## When things go wrong
+
+An answer with an error status (404, 500...) is still an answer: the request worked, the server said no. It comes back as a Response, so you can look at its code and body. A request that didn't get an answer at all (no connection, time out, a broken answer) is a failure.
+
+```
+let r = api.get("/orders/7")?           // fails only when there's no answer
+if r.code == 404 {
+  return NotFound("no order 7")
+}
+```
+
+When any error status should be a failure, add `.or_fail()`. The status becomes the [failure kind](language.md#errors) you already know:
+
+| Status | Kind |
+|---|---|
+| 400, 422 | `Invalid` |
+| 401 | `Unauthorized` |
+| 403 | `Forbidden` |
+| 404 | `NotFound` |
+| 409 | `Conflict` |
+| 5xx | `Unavailable` |
+| other 4xx | a plain failure |
+
+```
+let order = api.get("/orders/7")?.or_fail()?     // a 404 here fails with NotFound
+```
+
+Failures without an answer are `Unavailable` (can't connect, the time ran out, the server closed the connection mid-answer) or `Invalid` (the answer was malformed, or larger than allowed).
+
+## Settings
+
+| Setting | What it does |
+|---|---|
+| `base_url(url)` | Paths like `"/orders"` go after it. Full URLs in a verb ignore it |
+| `with_headers({"X-Name": "value"})` | Adds headers. Line breaks in values are removed, so a value can never add a header of its own |
+| `with_token(token)` | `Authorization: Bearer token` |
+| `with_basic_auth(user, password)` | `Authorization: Basic ...` |
+| `accept(type)`, `accept_json()` | The `Accept` header |
+| `with_query({"q": "Trois-Rivières"})` | Adds to the URL's query, encoded for you |
+| `with_body(text, type)`, `with_bytes(bytes, type)`, `with_json(value)`, `with_form(map)` | The body, for `send` |
+| `timeout(ms)` | The whole request, answer included, must finish in this time. Default 30 seconds |
+| `connect_timeout(ms)` | Connecting (and the TLS handshake) must finish in this time. Default 10 seconds |
+| `retry(times, wait_ms)` | Tries again, `times` more times, waiting between tries, when the server is unreachable or answers 429 or 5xx |
+| `without_redirecting()`, `max_redirects(n)` | Redirects are followed, up to 5 by default |
+| `max_size(bytes)` | Larger answers fail with `Invalid`, so a huge answer can't fill the memory. Default 64 MB |
+| `with_cert(cert_file, key_file)` | A client certificate, for servers that ask for one (mutual TLS, below) |
+| `with_ca(file)` | Trust this certificate authority for the server's certificate, instead of the system's |
+
+Every request also sends `User-Agent: binx/<version>` (replace it with `with_headers`) and `Accept-Encoding: gzip`. Gzipped answers are unpacked for you.
+
+## Redirects
+
+301, 302, 303, 307 and 308 are followed. A 303, or a 301 or 302 after a `POST`, continues as a `GET` without the body, as browsers do. A redirect to **another host** drops the `Authorization` and `Cookie` headers, so a token for your API never reaches a site it redirects to. After `max_redirects`, the last redirect comes back as the answer.
+
+## Connections are kept and reused
+
+A connection to a server stays open after its answer and is reused by the next request to the same server, from any process of the program, which avoids a new TCP connection and TLS handshake every time. A connection unused for 50 seconds is closed. If a kept connection turns out to be closed by the server, the request goes again on a new one, by itself.
+
+## Several requests at once: `http.pool`
+
+`http.pool` sends a list of requests at the same time, each in its own process, and gives the results in the same order. Build each one with `call` instead of a verb:
+
+```
+let results = http.pool([
+  api.call("GET", "/orders"),
+  api.call("GET", "/customers"),
+  api.with_body("ping", "text/plain").call("POST", "/health"),
+])
+
+for r in results {
+  match r {
+    ok(answer) -> print(answer.code)
+    err(e) -> print("failed: {e.message}")
+  }
+}
+```
+
+One request failing doesn't stop the others.
+
+## HTTPS and mutual TLS
+
+`https://` URLs use TLS, and the server's certificate is checked against the system's certificate authorities (on macOS, the same ones Safari trusts). For a private authority, add `with_ca("ca.pem")`.
+
+**Mutual TLS** (mTLS), common with banks, payment networks and Open Finance APIs, is when the server also asks for the client's certificate. Give yours with `with_cert`:
+
+```
+let bank = http.base_url("https://api.bank.example")
+  .with_cert("client.pem", "client.key")
+  .with_ca("bank-ca.pem")
+
+let balance = bank.get("/accounts/123/balance")?.or_fail()?
+```
+
+## Proxies
+
+The `HTTP_PROXY` and `HTTPS_PROXY` environment variables (or lowercase) send requests through a proxy, `https://` ones through a tunnel (`CONNECT`), so the proxy never sees what's inside. `NO_PROXY` lists hosts to reach directly: `NO_PROXY=localhost,.internal.example`.
+
+## Tracing follows every request
+
+When the process has a trace (from the [observe](https://github.com/binx-packages/observe) package, or set by hand with `process.put("trace.id", ...)`), every request sends a W3C `traceparent` header with a new span of its own, plus `baggage` and `tracestate` when the process has them. The service you call then joins the same trace, without anything to add to your code.
+
+With `trace.report` set to `"1"` (observe does this), each request also reports a `ClientSpan` (method, URL without its query, status, start and end) on the channel `binx.http.client`, which observe turns into client spans and the `http.client.request.duration` metric.
+
+## Tests: faking requests
+
+In tests, `http.fake` answers requests without the network. Give it patterns and the answers; `*` matches any text:
+
+```
+fn test_shows_the_city() {
+  http.fake({
+    "api.example.com/cities/*": http.json(City("Montreal", 1_762_949)),
+    "api.example.com/down": http.text("down").status(503),
+  })
+
+  assert_eq(city_name("montreal"), "Montreal")
+
+  http.assert_sent(fn(s: http.Sent) => s.url.ends_with("/cities/montreal"))
+  http.assert_not_sent(fn(s: http.Sent) => s.method == "DELETE")
+  http.stop_faking()
+}
+```
+
+- A request matching no pattern **fails** ("http.fake has no response for ..."), so a test never calls a real server by accident.
+- Fakes cover the process that called `http.fake` and every process it starts.
+- `http.sent()` lists every faked request (`method`, `url`, `headers`, `body`), oldest first.
+
+The real client is tested in the compiler's `tests/http_client.rs`: against BinX's own server, a hand-written server (chunks, kept connections, closed connections), HTTPS with a client certificate, a proxy, and the [simulated failing network](network-faults.md).
+
+## Laravel and the BinX client
+
+| Laravel | BinX |
+|---|---|
+| `Http::get($url)` | `http.get(url)?` |
+| `Http::withToken($t)->get($url)` | `http.with_token(t).get(url)?` |
+| `Http::post($url, [...])` | `http.post(url, value)?` |
+| `Http::asForm()->post($url, [...])` | `http.with_form({...}).send("POST", url)?` |
+| `Http::timeout(5)` | `.timeout(5_000)` (milliseconds) |
+| `Http::retry(3, 100)` | `.retry(3, 100)` |
+| `Http::withOptions(['cert' => ...])` | `.with_cert(cert, key)` |
+| `$response->json()` | `json.decode(r.body)` into a type |
+| `$response->throw()` | `r.or_fail()?` |
+| `Http::pool(fn ($pool) => [...])` | `http.pool([...])` |
+| `Http::fake([...])`, `Http::assertSent(...)` | `http.fake({...})`, `http.assert_sent(...)` |

@@ -56,6 +56,28 @@ extern fn bx_io_unlimit()
 type Listener {
   tcp: net.Listener
   config: Int
+
+  // Waits for the next client. The handshake happens on the first read or
+  // write, in the process that handles the connection, so a slow client
+  // never holds up `accept`. none if accepting failed.
+  fn accept(self) -> Conn? {
+    match self.tcp.accept() {
+      some(c) -> wrap(c, self.config)
+      none -> none
+    }
+  }
+
+  // Stops listening, and frees the certificate and key.
+  fn close_listener(self) {
+    self.tcp.close_listener()
+    self.free_config()
+  }
+
+  // Frees the certificate and key, for when the TCP listener was closed on
+  // its own (`l.tcp.close_listener()`) and every connection has finished.
+  fn free_config(self) {
+    bx_ssl_server_free(self.config)
+  }
 }
 
 // One encrypted connection.
@@ -63,6 +85,110 @@ type Conn {
   session: Int
   // A client configuration of its own (`connect_with`), freed on close.
   config: Int
+
+  // The protocol ALPN agreed on ("h2", "http/1.1"...), or "" if none was.
+  fn alpn(self) -> String {
+    bx_ssl_alpn(self.session)
+  }
+
+  // Reads what the other side has sent (decrypted), up to 64 KB. none when it
+  // has closed the connection, or on error.
+  fn read(self) -> String? {
+    while true {
+      let data = bx_ssl_read(self.session, 65536)
+      if not bx_io_wait_needed() {
+        return data
+      }
+      bx_park()
+    }
+    none
+  }
+
+  // As `read`, but waits at most `ms` milliseconds for data: none if nothing
+  // came in time (the connection stays open; read again, or close it).
+  fn read_within(self, ms: Int) -> String? {
+    bx_io_limit(ms)
+    while true {
+      let data = bx_ssl_read(self.session, 65536)
+      if not bx_io_wait_needed() {
+        bx_io_unlimit()
+        return data
+      }
+      bx_park()
+      if bx_io_timed_out() {
+        return none
+      }
+    }
+    none
+  }
+
+  // Sends all of `data`, encrypted. false if the connection is broken.
+  fn write(self, data: String) -> Bool {
+    var done = 0
+    while done < data.len() {
+      done = bx_ssl_write(self.session, data, done)
+      if done < 0 {
+        return false
+      }
+      if bx_io_wait_needed() {
+        bx_park()
+      }
+    }
+    true
+  }
+
+  // `read` for binary protocols: what arrived (decrypted), up to 64 KB.
+  fn read_bytes(self) -> Bytes? {
+    while true {
+      let data = bx_ssl_read_bytes(self.session, 65536)
+      if not bx_io_wait_needed() {
+        return data
+      }
+      bx_park()
+    }
+    none
+  }
+
+  // As `read_bytes`, but waits at most `ms` milliseconds: none when the other
+  // side closed the connection, Unavailable when nothing came in time (the
+  // connection stays open: read again, or close it).
+  fn read_bytes_within(self, ms: Int) -> Bytes?! {
+    bx_io_limit(ms)
+    while true {
+      let data = bx_ssl_read_bytes(self.session, 65536)
+      if not bx_io_wait_needed() {
+        bx_io_unlimit()
+        return data
+      }
+
+      bx_park()
+      if bx_io_timed_out() {
+        return Unavailable("nothing arrived within {ms} ms")
+      }
+    }
+    none
+  }
+
+  // `write` for binary protocols: sends all of `data`, encrypted.
+  fn write_bytes(self, data: Bytes) -> Bool {
+    var done = 0
+    while done < data.len() {
+      done = bx_ssl_write_bytes(self.session, data, done)
+      if done < 0 {
+        return false
+      }
+      if bx_io_wait_needed() {
+        bx_park()
+      }
+    }
+    true
+  }
+
+  // Closes the connection (telling the other side, as TLS asks).
+  fn close(self) {
+    bx_ssl_close(self.session)
+    bx_ssl_client_free(self.config)
+  }
 }
 
 // Starts listening for TLS connections on `port`, with the certificate
@@ -95,16 +221,6 @@ fn listen_clients(port: Int, cert: String, key: String, client_ca: String) -> Li
     return error(why)
   }
   l
-}
-
-// Waits for the next client. The handshake happens on the first read or
-// write, in the process that handles the connection, so a slow client
-// never holds up `accept`. none if accepting failed.
-fn accept(l: Listener) -> Conn? {
-  match l.tcp.accept() {
-    some(c) -> wrap(c, l.config)
-    none -> none
-  }
 }
 
 // A TLS server connection on an accepted TCP connection, with a listener's
@@ -178,11 +294,6 @@ fn listen_alpn(port: Int, cert: String, key: String, protocols: List[String]) ->
   l
 }
 
-// The protocol ALPN agreed on ("h2", "http/1.1"...), or "" if none was.
-fn alpn(c: Conn) -> String {
-  bx_ssl_alpn(c.session)
-}
-
 // ALPN's protocol names as the runtime takes them: 1 to 8, none empty,
 // none with a comma, each at most 255 bytes.
 fn alpn_list(protocols: List[String]) -> String! {
@@ -217,44 +328,44 @@ type Client {
   cert: String
   key: String
   protocols: List[String]
+
+  // A configuration for `c`, freed with the connection. The shared system
+  // one when there's nothing to set.
+  fn configure(self) -> Int! {
+    if self.cert == "" and self.key == "" and self.protocols.len() == 0 {
+      let config = bx_ssl_client(self.ca_file)
+      if config == 0 {
+        return error(bx_os_take_error())
+      }
+      return config
+    }
+    // Both or neither: ALPN alone needs no certificate.
+    if (self.cert == "") != (self.key == "") {
+      return error("a client certificate needs both its file and its private key's file")
+    }
+    let list = if self.protocols.len() > 0 { alpn_list(self.protocols)? } else { "" }
+    let config = bx_ssl_client_own(self.ca_file)
+    if config == 0 {
+      return error(bx_os_take_error())
+    }
+    if list != "" and bx_ssl_set_alpn(config, list) != 0 {
+      let why = bx_os_take_error()
+      bx_ssl_client_free(config)
+      return error(why)
+    }
+    if self.cert != "" and bx_ssl_client_cert(config, self.cert, self.key) != 0 {
+      let why = bx_os_take_error()
+      bx_ssl_client_free(config)
+      return error(why)
+    }
+    config
+  }
 }
 
 // The defaults: the system's certificate authorities, no client
 // certificate, no ALPN.
 fn client() -> Client {
   Client("", "", "", [])
-}
-
-// A configuration for `c`, freed with the connection. The shared system
-// one when there's nothing to set.
-fn configure(c: Client) -> Int! {
-  if c.cert == "" and c.key == "" and c.protocols.len() == 0 {
-    let config = bx_ssl_client(c.ca_file)
-    if config == 0 {
-      return error(bx_os_take_error())
-    }
-    return config
-  }
-  // Both or neither: ALPN alone needs no certificate.
-  if (c.cert == "") != (c.key == "") {
-    return error("a client certificate needs both its file and its private key's file")
-  }
-  let list = if c.protocols.len() > 0 { alpn_list(c.protocols)? } else { "" }
-  let config = bx_ssl_client_own(c.ca_file)
-  if config == 0 {
-    return error(bx_os_take_error())
-  }
-  if list != "" and bx_ssl_set_alpn(config, list) != 0 {
-    let why = bx_os_take_error()
-    bx_ssl_client_free(config)
-    return error(why)
-  }
-  if c.cert != "" and bx_ssl_client_cert(config, c.cert, c.key) != 0 {
-    let why = bx_os_take_error()
-    bx_ssl_client_free(config)
-    return error(why)
-  }
-  config
 }
 
 /*
@@ -265,7 +376,7 @@ fn configure(c: Client) -> Int! {
 */
 fn connect_using(host: String, port: Int, c: Client, ms: Int) -> Conn! {
   let deadline = time.now_ms() + ms
-  let config = configure(c)?
+  let config = c.configure()?
   let tcp = net.connect_within(host, port, ms) catch e {
     bx_ssl_client_free(config)
     return error(e.message)
@@ -276,7 +387,7 @@ fn connect_using(host: String, port: Int, c: Client, ms: Int) -> Conn! {
 // `upgrade` with the settings in `c`, the handshake done by `deadline`
 // (time.now_ms()). On an error, `tcp` is closed.
 fn upgrade_using(tcp: net.Conn, host: String, c: Client, deadline: Int) -> Conn! {
-  let config = configure(c) catch e {
+  let config = c.configure() catch e {
     tcp.close()
     return error(e.message)
   }
@@ -379,115 +490,4 @@ fn handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn! {
     bx_park()
   }
   error("unreachable")
-}
-
-// Reads what the other side has sent (decrypted), up to 64 KB. none when it
-// has closed the connection, or on error.
-fn read(c: Conn) -> String? {
-  while true {
-    let data = bx_ssl_read(c.session, 65536)
-    if not bx_io_wait_needed() {
-      return data
-    }
-    bx_park()
-  }
-  none
-}
-
-// As `read`, but waits at most `ms` milliseconds for data: none if nothing
-// came in time (the connection stays open; read again, or close it).
-fn read_within(c: Conn, ms: Int) -> String? {
-  bx_io_limit(ms)
-  while true {
-    let data = bx_ssl_read(c.session, 65536)
-    if not bx_io_wait_needed() {
-      bx_io_unlimit()
-      return data
-    }
-    bx_park()
-    if bx_io_timed_out() {
-      return none
-    }
-  }
-  none
-}
-
-// Sends all of `data`, encrypted. false if the connection is broken.
-fn write(c: Conn, data: String) -> Bool {
-  var done = 0
-  while done < data.len() {
-    done = bx_ssl_write(c.session, data, done)
-    if done < 0 {
-      return false
-    }
-    if bx_io_wait_needed() {
-      bx_park()
-    }
-  }
-  true
-}
-
-// `read` for binary protocols: what arrived (decrypted), up to 64 KB.
-fn read_bytes(c: Conn) -> Bytes? {
-  while true {
-    let data = bx_ssl_read_bytes(c.session, 65536)
-    if not bx_io_wait_needed() {
-      return data
-    }
-    bx_park()
-  }
-  none
-}
-
-// As `read_bytes`, but waits at most `ms` milliseconds: none when the other
-// side closed the connection, Unavailable when nothing came in time (the
-// connection stays open: read again, or close it).
-fn read_bytes_within(c: Conn, ms: Int) -> Bytes?! {
-  bx_io_limit(ms)
-  while true {
-    let data = bx_ssl_read_bytes(c.session, 65536)
-    if not bx_io_wait_needed() {
-      bx_io_unlimit()
-      return data
-    }
-
-    bx_park()
-    if bx_io_timed_out() {
-      return Unavailable("nothing arrived within {ms} ms")
-    }
-  }
-  none
-}
-
-// `write` for binary protocols: sends all of `data`, encrypted.
-fn write_bytes(c: Conn, data: Bytes) -> Bool {
-  var done = 0
-  while done < data.len() {
-    done = bx_ssl_write_bytes(c.session, data, done)
-    if done < 0 {
-      return false
-    }
-    if bx_io_wait_needed() {
-      bx_park()
-    }
-  }
-  true
-}
-
-// Closes the connection (telling the other side, as TLS asks).
-fn close(c: Conn) {
-  bx_ssl_close(c.session)
-  bx_ssl_client_free(c.config)
-}
-
-// Stops listening, and frees the certificate and key.
-fn close_listener(l: Listener) {
-  l.tcp.close_listener()
-  l.free_config()
-}
-
-// Frees the certificate and key, for when the TCP listener was closed on
-// its own (`l.tcp.close_listener()`) and every connection has finished.
-fn free_config(l: Listener) {
-  bx_ssl_server_free(l.config)
 }

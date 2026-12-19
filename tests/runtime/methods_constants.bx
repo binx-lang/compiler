@@ -1,0 +1,141 @@
+// Methods and constants, every form, on every back end.
+
+// ---------------------------------------------------------------- constants
+
+let CITY = "Montreal"
+let MAX_LINES = 3
+let NEGATIVE = -7
+let RATE = 14.975
+let PRICE: Decimal = 9.99
+let HALF = 0.5
+let BIG = 1 << 40
+let ON = not false
+let BOTH = ON and MAX_LINES > 2
+let EITHER = false or BOTH
+let SAME = CITY == "Montreal"
+let GREETING = "Bonjour from {CITY}, {MAX_LINES} lines"
+let PROVINCES = ["QC", "ON", "NB"]
+let NOTHING: List[Int] = []
+let CODES = {"QC": 24, "ON": 35}
+let EMPTY: Map[String, Int] = {}
+let DAY = 24 * 60 * 60
+let WITH_LETTER = 'b'
+
+// ---------------------------------------------------------------- a type
+
+type Line {
+  name: String
+  cents: Int
+}
+
+type Order {
+  city: String
+  lines: List[Line]
+  notes: List[String]
+
+  fn total(self) -> Int {
+    var sum = 0
+    for l in self.lines {
+      sum += l.cents
+    }
+    sum
+  }
+
+  fn with_city(self, city: String) -> Order {
+    var o = self
+    o.city = city
+    o
+  }
+
+  // Changes the order: returns early, changes a field, calls another.
+  var fn add(self, line: Line) {
+    if self.is_full() {
+      self.note("full: {line.name}")
+      return
+    }
+    self.lines.push(line)
+  }
+
+  var fn note(self, text: String) {
+    self.notes.push(text)
+  }
+
+  // A closure inside a `var fn` returns its own value, not `self`.
+  var fn add_all(self, names: List[String]) {
+    let price = fn(n: String) -> Int {
+      if n == "free" {
+        return 0
+      }
+      n.len() * 100
+    }
+    for n in names {
+      self.add(Line(n, price(n)))
+    }
+  }
+
+  var fn clear(self) {
+    self.lines = []
+  }
+
+  private fn is_full(self) -> Bool {
+    self.lines.len() >= MAX_LINES
+  }
+}
+
+// A type inside another: a `var fn` reached through a field.
+type Shop {
+  name: String
+  order: Order
+}
+
+// ---------------------------------------------------------------- an enum
+
+enum Payment {
+  Cash
+  Card(last4: String, cents: Int)
+
+  fn describe(self) -> String {
+    match self {
+      Cash -> "cash"
+      Card(last4, cents) -> "card {last4}: {cents}"
+    }
+  }
+
+  fn is_card(self) -> Bool {
+    match self {
+      Card -> true
+      _ -> false
+    }
+  }
+}
+
+// A plain function next to methods of the same name.
+fn total(xs: List[Int]) -> Int {
+  var sum = 0
+  for x in xs {
+    sum += x
+  }
+  sum
+}
+
+fn main() {
+  print(GREETING)
+  print("{NEGATIVE} {RATE} {PRICE} {HALF} {BIG} {ON} {BOTH} {EITHER} {SAME}")
+  print("{PROVINCES.join(",")} {NOTHING.len()} {CODES["QC"] ?? 0} {EMPTY.len()} {DAY} {PROVINCES[2]} {WITH_LETTER}")
+
+  var o = Order(CITY, [], [])
+  o.add(Line("pain", 350))
+  o.add_all(["café", "free", "fromage", "too many"])
+  print("{o.lines.len()} lines, {o.total()} cents, notes: {o.notes.join("; ")}")
+  let laval = o.with_city("Laval")
+  print("{laval.city} {o.city} {total([1, 2, 3])}")
+
+  var shop = Shop("Marché", o)
+  shop.order.clear()
+  shop.order.add(Line("pomme", 80))
+  print("{shop.order.total()} {o.total()}")
+
+  for p in [Cash, Card("4242", 1250)] {
+    print("{p.describe()} {p.is_card()}")
+  }
+}

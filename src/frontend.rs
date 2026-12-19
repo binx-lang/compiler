@@ -37,6 +37,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     let mut prog = Program {
         types: Vec::new(),
         funcs: Vec::new(),
+        consts: Vec::new(),
         imports: HashMap::new(),
         import_spans: HashMap::new(),
         aliases: HashMap::new(),
@@ -94,8 +95,13 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         prog.import_spans.insert(module, spans);
         prog.types.extend(m.types);
         prog.funcs.extend(m.funcs);
+        prog.consts.extend(m.consts);
         prog.twins.extend(m.twins);
         sm.add_spans(&m.spans);
+    }
+    // As in the compiler: constants (consts.rs).
+    if let Err(d) = crate::consts::prepare(&mut prog) {
+        return Err((sm, d));
     }
     let mut checked = match check::check(&prog, next_id) {
         Ok(c) => c,

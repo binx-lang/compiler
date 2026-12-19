@@ -117,6 +117,8 @@ fn main() {
 
 ## `http`: an HTTP/1.1 server
 
+To call other servers, see [the HTTP client](http-client.md): `http.with_token(t).get(url)`.
+
 ```
 import http
 
@@ -723,7 +725,7 @@ fn main() -> ! {
   let sao_paulo = time.zone("america/sao_paulo")?
 
   // A local time in a zone: 22:05 in Montreal, on 17 December.
-  let departs = time.date_time_in(montreal, 2026, 12, 17, 22, 5, 0)
+  let departs = montreal.date_time_in(2026, 12, 17, 22, 5, 0)
   let f = Flight("YUL-GRU", departs, 590)
   let lands = f.departs.add_minutes(f.minutes).in_zone(sao_paulo)
   print("departs {f.departs.format("ddd D MMM HH:mm z")}")
@@ -731,10 +733,10 @@ fn main() -> ! {
   print("in UTC  {lands.utc().iso()}")
 
   // The night the clocks go back in Montreal (1 November 2026): a 25-hour day.
-  let sat = time.date_time_in(montreal, 2026, 10, 31, 12, 0, 0)
+  let sat = montreal.date_time_in(2026, 10, 31, 12, 0, 0)
   print("next day, same time: {sat.add_days(1).format("ddd HH:mm z")}")
   print("24 hours later:      {sat.add(time.hours(24)).format("ddd HH:mm z")}")
-  print("that day lasts {time.between(sat.add_days(1).start_of_day(), sat.add_days(2).start_of_day()).text()}")
+  print("that day lasts {sat.add_days(1).start_of_day().between(sat.add_days(2).start_of_day()).text()}")
 
   // Text with an offset keeps it; JSON writes it back the same way.
   let t = time.parse("2026-12-17T09:30:00-05:00")?

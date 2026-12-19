@@ -336,21 +336,43 @@ fn callee_func<'p>(l: &Loaded<'p>, c: &Callee) -> Option<&'p Func> {
 
 /// `fn name(a: Int) -> Int`, as written.
 fn signature(l: &Loaded, f: &Func) -> String {
+    // A constant, kept as a hidden function (consts.rs).
+    if let Some(name) = f.name.strip_suffix("$let") {
+        let module = if f.module.is_empty() || f.module.contains('$') { String::new() } else { format!("{}.", f.module) };
+        return format!("let {module}{name}: {}", f.ret.as_ref().map_or(String::new(), |r| r.written()));
+    }
+    let method = f.method.as_ref();
     let ps: Vec<String> = f
         .params
         .iter()
-        .map(|p| format!("{}: {}", p.name, l.sm.text(p.ty.span())))
+        .enumerate()
+        .map(|(i, p)| {
+            // A method's `self` has no type written.
+            if i == 0 && method.is_some() {
+                "self".to_string()
+            } else {
+                format!("{}: {}", p.name, l.sm.text(p.ty.span()))
+            }
+        })
         .collect();
-    let ret = f
-        .ret
-        .as_ref()
-        .map_or(String::new(), |r| format!(" -> {}", l.sm.text(r.span())));
+    // A `var fn` returns its changed `self` only inside the compiler.
+    let ret = match (&f.ret, method) {
+        (_, Some(m)) if m.var => String::new(),
+        (Some(r), _) => format!(" -> {}", l.sm.text(r.span())),
+        (None, _) => String::new(),
+    };
     let module = if f.module.is_empty() || f.module.contains('$') {
         String::new()
     } else {
         format!("{}.", f.module)
     };
-    format!("fn {module}{}({}){ret}", f.name, ps.join(", "))
+    let head = match method {
+        Some(m) if m.private && m.var => "private var fn",
+        Some(m) if m.private => "private fn",
+        Some(m) if m.var => "var fn",
+        _ => "fn",
+    };
+    format!("{head} {module}{}({}){ret}", f.shown(), ps.join(", "))
 }
 
 /// The comments right above `span`'s line: its documentation. `#` and `//`
@@ -846,12 +868,8 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 .cloned()
                 .unwrap_or_else(|| r.to_string());
             for g in &l.prog.funcs {
-                if g.module == real && !g.is_extern && !g.name.starts_with('_') {
-                    out.push(Item {
-                        label: g.name.clone(),
-                        kind: 3,
-                        detail: signature(l, g),
-                    });
+                if g.module == real && !g.is_extern && !g.name.starts_with('_') && g.method.is_none() {
+                    out.push(name_item(l, g));
                 }
             }
             for t in &l.prog.types {
@@ -882,10 +900,16 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                         used = l.checked.types.get(e.id).cloned();
                     }
                 });
-                used.or_else(|| named_type(l, l.sm.text(p.ty.span())))
+                // A method's `self` has no type written: it's the method's type.
+                let written = match (&st.method, p.name == "self") {
+                    (Some(m), true) => m.owner.clone(),
+                    _ => l.sm.text(p.ty.span()).to_string(),
+                };
+                used.or_else(|| named_type(l, &written))
             });
         if let Some(t) = ty {
-            members(l, &t, &module, &mut out);
+            let inside = f.and_then(|st| st.method.as_ref()).map(|m| (st_module(f), m.owner.as_str()));
+            members(l, &t, inside, &mut out);
         }
         return out;
     }
@@ -900,12 +924,8 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
         }
     }
     for g in &l.prog.funcs {
-        if g.module == module && seen.insert(g.name.clone()) {
-            out.push(Item {
-                label: g.name.clone(),
-                kind: 3,
-                detail: signature(l, g),
-            });
+        if g.module == module && g.method.is_none() && seen.insert(g.name.clone()) {
+            out.push(name_item(l, g));
         }
     }
     for t in &l.prog.types {
@@ -966,8 +986,32 @@ fn named_type(l: &Loaded, name: &str) -> Option<Type> {
     }
 }
 
+/// A function of a module as completion offers it, or a constant (kept
+/// as a hidden function, consts.rs) under its own name.
+fn name_item(l: &Loaded, g: &Func) -> Item {
+    match g.name.strip_suffix("$let") {
+        Some(name) => Item {
+            label: name.to_string(),
+            kind: 21,
+            detail: format!("let {name}: {}", g.ret.as_ref().map_or(String::new(), |r| r.written())),
+        },
+        None => Item {
+            label: g.name.clone(),
+            kind: 3,
+            detail: signature(l, g),
+        },
+    }
+}
+
 /// Fields and methods of a value of type `t`.
-fn members(l: &Loaded, t: &Type, module: &str, out: &mut Vec<Item>) {
+/// The module of the function the cursor is in.
+fn st_module(f: Option<&Func>) -> &str {
+    f.map_or("", |f| f.module.as_str())
+}
+
+/// Fields and methods of a value of type `t`; `inside` is the type whose
+/// method the cursor is in (module, name): its private methods show there.
+fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, out: &mut Vec<Item>) {
     let c = &l.checked;
     let method = |out: &mut Vec<Item>, name: &str, detail: String| {
         out.push(Item {
@@ -1031,27 +1075,29 @@ fn members(l: &Loaded, t: &Type, module: &str, out: &mut Vec<Item>) {
             ),
         );
     }
-    // Functions whose first parameter is this type: `conn.write(x)` for a
-    // module's own type, and your own functions for any type. A module's
-    // helpers on plain values (`time.floor_div(n, d)`) aren't methods of
-    // every number.
-    let tn = type_name(c, t);
-    let short = tn.rsplit('.').next().unwrap_or(&tn).to_string();
-    let own_type = tn.contains('.');
+    // The type's own methods (its `private fn`s only inside the type), and
+    // for a process the `process` module's functions.
+    let owner = match t {
+        Type::Struct(sid) if c.structs[*sid].case_of.is_none() => Some((&c.structs[*sid].module, &c.structs[*sid].name)),
+        Type::Enum(eid) => Some((&c.enums[*eid].module, &c.enums[*eid].name)),
+        _ => None,
+    };
     for g in &l.prog.funcs {
-        if g.is_extern || g.name.starts_with('_') || (!own_type && g.module != module) {
+        let Some(m) = &g.method else {
+            if *t == Type::Proc && g.module == "process" && !g.is_extern && !g.name.starts_with('_') {
+                method(out, &g.name, signature(l, g));
+            }
+            continue;
+        };
+        let Some((tm, tn)) = owner else { continue };
+        let short = tn.rsplit('.').next().unwrap_or(tn);
+        if &g.module != tm || m.owner != short {
             continue;
         }
-        if let Some(p) = g.params.first() {
-            let pt = l.sm.text(p.ty.span());
-            if pt == tn || (pt == short && tn.starts_with(&format!("{}.", g.module))) {
-                out.push(Item {
-                    label: g.name.clone(),
-                    kind: 2,
-                    detail: signature(l, g),
-                });
-            }
+        if m.private && inside != Some((tm.as_str(), short)) {
+            continue;
         }
+        method(out, &m.name, signature(l, g));
     }
 }
 

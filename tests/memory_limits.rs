@@ -559,12 +559,12 @@ type H {
 type R {
   status: Int
   headers: List[H]
-}
 
-fn with(res: R, name: String) -> R {
-  var r = res
-  r.headers.push(H(name, "v"))
-  r
+  fn with(self, name: String) -> R {
+    var r = self
+    r.headers.push(H(name, "v"))
+    r
+  }
 }
 
 fn grow(xs: List[H], done: Channel[Int]) {
@@ -577,7 +577,7 @@ fn main() {
   let before = process.memory()
   var n = 0
   for i in 0..200000 {
-    let r = with(R(200, []), "x")
+    let r = R(200, []).with("x")
     n += r.headers.len()
     var hs: List[H] = []
     var copy = hs

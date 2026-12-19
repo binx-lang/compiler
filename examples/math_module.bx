@@ -9,7 +9,7 @@ fn distance_km(lat1: Float, lon1: Float, lat2: Float, lon2: Float) -> Float {
   let rad = math.pi() / 180.0
   let dlat = (lat2 - lat1) * rad
   let dlon = (lon2 - lon1) * rad
-  let a = math.sin(dlat / 2).pow2() + math.cos(lat1 * rad) * math.cos(lat2 * rad) * math.sin(dlon / 2).pow2()
+  let a = pow2(math.sin(dlat / 2)) + math.cos(lat1 * rad) * math.cos(lat2 * rad) * pow2(math.sin(dlon / 2))
   2 * r * math.atan2(a.sqrt(), (1.0 - a).sqrt())
 }
 
@@ -43,7 +43,7 @@ fn main() {
   print("logs:    {math.ln(math.e()).fixed(6)} {math.log10(1000.0).fixed(6)} {math.log2(1024.0).fixed(6)} {math.exp(1.0).fixed(6)}")
   print("powers:  {math.pow(2.0, 10.0)} {math.pow(9.0, 0.5)} {math.pow(2.0, -1.0)}")
   print("edges:   {math.ln(0.0)} {math.ln(-1.0)} {math.asin(2.0)} {math.pow(0.0, 0.0)}")
-  print("identity sin^2 + cos^2 = {(math.sin(0.7).pow2() + math.cos(0.7).pow2()).fixed(12)}")
+  print("identity sin^2 + cos^2 = {(pow2(math.sin(0.7)) + pow2(math.cos(0.7))).fixed(12)}")
   print("integral of sin over [0, pi]: {integrate_sin(1_000_000).fixed(9)}")
   print("Montreal to Quebec City: {distance_km(45.5019, -73.5674, 46.8139, -71.2080).fixed(1)} km")
   print("Montreal to Sao Paulo:   {distance_km(45.5019, -73.5674, -23.5505, -46.6333).fixed(0)} km")

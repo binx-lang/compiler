@@ -3,14 +3,14 @@
 type Rect {
   width: Int
   height: Int
-}
 
-fn area(r: Rect) -> Int {
-  r.width * r.height
-}
+  fn area(self) -> Int {
+    self.width * self.height
+  }
 
-fn describe(r: Rect) -> String {
-  "{r.width}x{r.height}"
+  fn describe(self) -> String {
+    "{self.width}x{self.height}"
+  }
 }
 
 fn square(side: Int) -> Rect {

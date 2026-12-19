@@ -4,10 +4,10 @@
 type Price {
   amount: Decimal
   discount: Int?
-}
 
-fn worker(p: Price, out: Channel[Decimal]) {
-  out.send(p.amount * 2)
+  fn worker(self, out: Channel[Decimal]) {
+    out.send(self.amount * 2)
+  }
 }
 
 fn main() {
@@ -25,6 +25,6 @@ fn main() {
   print(nines / big)
 
   let out: Channel[Decimal] = channel(1)
-  spawn worker(Price(19.99, 10), out)
+  spawn Price(19.99, 10).worker(out)
   print(out.receive() ?? 0)
 }

@@ -6,6 +6,10 @@ type Flight {
   code: String
   departs: time.Time
   duration: time.Duration
+
+  fn summary(self) -> String {
+    "{self.code} at {self.departs.unix()} ({self.departs.weekday_name()}, day {self.departs.year_day()} of the year)"
+  }
 }
 
 fn main() {
@@ -19,9 +23,5 @@ fn main() {
   print("lands {lands.utc().iso()}, after {f.duration.text()}")
   print("booking closes {f.departs.subtract(time.days(1)).start_of_day().format("YYYY-MM-DD")}")
   print("next month: {f.departs.add_months(1).format("D MMM YYYY")}")
-  print(summary(f))
-}
-
-fn summary(f: Flight) -> String {
-  "{f.code} at {f.departs.unix()} ({f.departs.weekday_name()}, day {f.departs.year_day()} of the year)"
+  print(f.summary())
 }

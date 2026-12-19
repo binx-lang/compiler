@@ -687,6 +687,10 @@ pub fn is_time_struct(name: &str) -> bool {
 }
 
 pub struct Checked {
+    /// `x.m(...)` calls of `var fn`s, to become `x = x.m(...)`.
+    pub var_calls: Vec<usize>,
+    /// Uses of constants, to become calls of their hidden functions.
+    pub const_uses: Vec<usize>,
     /// Expressions that pass their failure up by themselves, and `catch`
     /// expressions (whether what they handle is `!`): `lower_failures`
     /// rewrites both, and the program is checked again.
@@ -860,8 +864,63 @@ fn lower_main(prog: &mut Program, next_id: &mut usize) -> bool {
 ///   matches `e.kind`, and any other kind is returned unchanged.
 ///
 /// False when there was nothing to rewrite.
+/// `x.m(...)` of a `var fn` becomes `x = x.m(...)`; a constant's name
+/// becomes a call of its hidden function (consts.rs). True if any changed.
+fn lower_methods_and_consts(prog: &mut Program, checked: &Checked, next_id: &mut usize) -> bool {
+    if checked.var_calls.is_empty() && checked.const_uses.is_empty() {
+        return false;
+    }
+    let consts: HashSet<usize> = checked.const_uses.iter().copied().collect();
+    let mut fresh = |kind: ExprKind, span: Span| {
+        let id = *next_id;
+        *next_id += 1;
+        Expr { id, kind, span }
+    };
+    crate::ast::each_expr_mut(prog, &mut |e| {
+        if !consts.contains(&e.id) {
+            return;
+        }
+        let span = e.span;
+        e.kind = match std::mem::replace(&mut e.kind, ExprKind::None) {
+            ExprKind::Var(name) => ExprKind::Call {
+                name: crate::consts::hidden(&name),
+                name_span: span,
+                args: Vec::new(),
+            },
+            ExprKind::Field { base, name, name_span } => ExprKind::Method {
+                recv: base,
+                name: crate::consts::hidden(&name),
+                name_span,
+                args: Vec::new(),
+            },
+            other => other,
+        };
+        // A new id: the call gets its own entries when checked again.
+        e.id = fresh(ExprKind::None, span).id;
+    });
+    let calls: HashSet<usize> = checked.var_calls.iter().copied().collect();
+    if !calls.is_empty() {
+        for f in &mut prog.funcs {
+            crate::ast::each_block_mut(&mut f.body, true, &mut |b| {
+                for s in b.iter_mut() {
+                    let StmtKind::Expr(e) = &mut s.kind else { continue };
+                    if !calls.contains(&e.id) {
+                        continue;
+                    }
+                    let ExprKind::Method { recv, .. } = &e.kind else { continue };
+                    let target = (**recv).clone();
+                    let value = std::mem::replace(e, Expr { id: e.id, kind: ExprKind::None, span: e.span });
+                    s.kind = StmtKind::Assign { target, value };
+                }
+            });
+        }
+    }
+    true
+}
+
 pub fn lower_failures(prog: &mut Program, checked: &Checked, next_id: &mut usize) -> bool {
-    let failing_main = lower_main(prog, next_id);
+    let methods = lower_methods_and_consts(prog, checked, next_id);
+    let failing_main = lower_main(prog, next_id) | methods;
     if checked.auto_try.is_empty() && checked.catches.is_empty() && checked.drop_tails.is_empty() {
         return failing_main;
     }
@@ -1111,6 +1170,11 @@ fn method_example(name: &str) -> &'static str {
     }
 }
 
+/// A type's name without its module: `net.Conn` -> `Conn`.
+fn bare(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
 pub fn qualify(module: &str, name: &str) -> String {
     if module.is_empty() {
         name.to_string()
@@ -1139,6 +1203,10 @@ struct Sig {
     ext: bool,
     /// Module that declares it: `extern fn`s are private to it.
     module: String,
+    /// A method: its type, and whether it's `private` or a `var fn`.
+    method: Option<crate::ast::Method>,
+    /// Where it comes in the program, to list methods in written order.
+    order: usize,
 }
 
 struct Local {
@@ -1285,6 +1353,18 @@ struct Checker {
     closure_infer: bool,
     /// The function type of a list literal's items, for closures in it.
     item_want: Option<Type>,
+    /// In a method: its type (`module.Owner`), for `private` methods.
+    method_owner: Option<String>,
+    /// The expression of the statement being checked, when the statement
+    /// is just an expression: the only place a `var fn` call can be.
+    stmt_expr: Option<usize>,
+    /// `x.m(...)` calls of `var fn`s: lowered to `x = x.m(...)`.
+    var_calls: Vec<usize>,
+    /// Uses of constants (`MAX`, `http.MAX`): lowered to calls of their
+    /// hidden functions (consts.rs).
+    const_uses: Vec<usize>,
+    /// Constants, by (module, name).
+    consts: HashSet<(String, String)>,
 }
 
 /// What the checker knows about a closure, for `closures::lower`.
@@ -1351,6 +1431,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         scopes: Vec::new(),
         ret: Type::Unit,
         fn_name: String::new(),
+        method_owner: None,
+        stmt_expr: None,
+        var_calls: Vec::new(),
+        const_uses: Vec::new(),
+        consts: prog.consts.iter().map(|c| (c.module.clone(), c.name.clone())).collect(),
         fn_head: String::new(),
         loops: 0,
         tail_want: None,
@@ -1633,7 +1718,24 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 f.name_span,
             ).help("functions and types share one set of names: rename the function (function names are lowercase by convention, like `make_user`)"));
         }
-        if c.sigs.contains_key(&key) {
+        if let Some(m) = &f.method {
+            if c.sigs.contains_key(&key) {
+                return Err(Diag::new(
+                    format!("method `{}.{}` is defined twice", m.owner, m.name),
+                    f.name_span,
+                ).help(format!("rename one of them: each method name is used once in `{}`", m.owner)));
+            }
+            // `p.timeout` must mean one thing: a field or a method, not both.
+            let tkey = qualify(&f.module, &m.owner);
+            if let Some(&sid) = c.struct_ids.get(&tkey) {
+                if c.structs[sid].fields.iter().any(|(n, _)| *n == m.name) {
+                    return Err(Diag::new(
+                        format!("`{}` has a field named `{}` already", m.owner, m.name),
+                        f.name_span,
+                    ).help("a field and a method can't share a name, or `x.{0}` would mean two things: rename one (a method that sets it is often `with_{0}`)".replace("{0}", &m.name)));
+                }
+            }
+        } else if c.sigs.contains_key(&key) {
             return Err(Diag::new(
                 format!("function `{}` is defined twice", f.name),
                 f.name_span,
@@ -1649,6 +1751,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             None => Type::Unit,
         };
         let sym = symbol(&f.module, &f.name, f.is_extern);
+        let order = c.sigs.len();
         c.sigs.insert(
             key,
             Sig {
@@ -1657,6 +1760,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 sym,
                 ext: f.is_extern,
                 module: f.module.clone(),
+                method: f.method.clone(),
+                order,
             },
         );
     }
@@ -1720,6 +1825,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
+        var_calls: std::mem::take(&mut c.var_calls),
+        const_uses: std::mem::take(&mut c.const_uses),
         auto_try: std::mem::take(&mut c.auto_try),
         drop_tails: std::mem::take(&mut c.drop_tails),
         catches: std::mem::take(&mut c.catches),
@@ -1905,6 +2012,104 @@ impl Checker {
         )
     }
 
+    /// A local name can't be a constant's: one name, one meaning.
+    fn not_a_constant(&self, name: &str, span: Span) -> R<()> {
+        if self.consts.contains(&(self.module.clone(), name.to_string())) {
+            return Err(Diag::new(format!("`{name}` is a constant of this file"), span)
+                .help(format!("a variable can't have a constant's name, or `{name}` would mean two things here: pick another name")));
+        }
+        Ok(())
+    }
+
+    /// `x.m(...)` where `m` is a `var fn`: allowed only as a statement of
+    /// its own, on a `var` (or its fields), never through an index.
+    fn var_call(&mut self, e: &Expr, recv: &Expr, m: &crate::ast::Method) -> R<()> {
+        let call = format!("{}.{}", short_text(recv).unwrap_or_else(|| "value".into()), m.name);
+        if self.stmt_expr != Some(e.id) {
+            return Err(Diag::new(format!("`{}` changes its value and returns nothing, so it can't be used as a value", m.name), e.span)
+                .help(format!("call it on a line of its own: `{call}(...)`")));
+        }
+        let place = crate::ast::as_place(recv);
+        let Some(place) = place else {
+            return Err(Diag::new(format!("`{}` changes the value it's called on, so it needs a variable", m.name), recv.span)
+                .help(format!("put the value in a `var` first: `var x = ...`, then `x.{}(...)`", m.name)));
+        };
+        if place.steps.iter().any(|s| matches!(s, crate::ast::Step::Index { .. })) {
+            return Err(Diag::new(format!("`{}` changes the value it's called on, and can't be called on a list or map item directly", m.name), recv.span)
+                .help(format!("take the item out, change it, put it back: `var item = xs[i]`, `item.{}(...)`, `xs[i] = item`", m.name)));
+        }
+        match self.lookup(place.root) {
+            Some(l) if l.mutable => {}
+            Some(_) if place.root == "self" => {
+                return Err(Diag::new(format!("`{}` changes `self`, which only a `var fn` can do", m.name), recv.span)
+                    .help("make this method a `var fn` too, or call it on a copy: `var copy = self`"));
+            }
+            Some(_) => {
+                return Err(Diag::new(format!("`{}` changes `{}`, which is a `let`", m.name, place.root), recv.span)
+                    .help(format!("declare it with `var {}` to let it change", place.root)));
+            }
+            None => {}
+        }
+        self.var_calls.push(e.id);
+        Ok(())
+    }
+
+    /// The methods of a struct or enum type, by name, in the order written.
+    fn methods_of(&self, t: &Type) -> Vec<String> {
+        let (module, name) = match t {
+            Type::Struct(sid) => (&self.structs[*sid].module, bare(&self.structs[*sid].name)),
+            Type::Enum(eid) => (&self.enums[*eid].module, bare(&self.enums[*eid].name)),
+            _ => return Vec::new(),
+        };
+        let prefix = qualify(module, &format!("{name}$"));
+        let mut found: Vec<(&String, &Sig)> = self
+            .sigs
+            .iter()
+            .filter(|(k, s)| k.starts_with(&prefix) && !s.method.as_ref().is_some_and(|m| m.private))
+            .collect();
+        found.sort_by_key(|(_, s)| s.order);
+        found.into_iter().map(|(k, _)| k[prefix.len()..].to_string()).collect()
+    }
+
+    /// Help for `x.name()` when x's type has no such method: what it has.
+    fn no_method_help(&self, t: &Type, name: &str) -> String {
+        let methods = self.methods_of(t);
+        let fields: Vec<String> = match t {
+            Type::Struct(sid) => self.structs[*sid].fields.iter().map(|(n, _)| n.clone()).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(close) = did_you_mean(name, methods.iter().map(String::as_str)) {
+            return format!("did you mean `{close}`?");
+        }
+        if fields.iter().any(|f| f == name) {
+            return format!("`{name}` is a field: read it without `()`, as `.{name}`");
+        }
+        let tn = self.tn(t);
+        match (methods.is_empty(), fields.is_empty()) {
+            (false, false) => format!("{tn}'s methods: {}; its fields: {}", methods.join(", "), fields.join(", ")),
+            (false, true) => format!("{tn}'s methods: {}", methods.join(", ")),
+            _ => format!("write it inside `type {}`: `fn {name}(self) {{`", bare(&tn)),
+        }
+    }
+
+    /// For `x.name()` that isn't a method: a function `name` taking x's
+    /// type first, here or in the type's module, as it would be called.
+    fn plain_fn_for(&self, t: &Type, name: &str) -> Option<String> {
+        let takes = |k: &str| {
+            self.sigs.get(k).is_some_and(|s| s.method.is_none() && s.params.first().is_some_and(|p| compat(t, p).is_some()))
+        };
+        if takes(&qualify(&self.module, name)) {
+            return Some(name.to_string());
+        }
+        let module = match t {
+            Type::Struct(sid) => &self.structs[*sid].module,
+            Type::Enum(eid) => &self.enums[*eid].module,
+            _ => return None,
+        };
+        (module != &self.module && takes(&qualify(module, name)))
+            .then(|| format!("{}.{name}", module.rsplit('$').next().unwrap_or(module)))
+    }
+
     /// Does the current module import `m`? Counts the import as used.
     fn imports_module(&self, m: &str) -> bool {
         let yes = self
@@ -2048,14 +2253,15 @@ impl Checker {
         self.module = f.module.clone();
         let sig = &self.sigs[&qualify(&f.module, &f.name)];
         self.ret = sig.ret.clone();
-        self.fn_name = f.name.clone();
+        self.fn_name = f.shown();
+        self.method_owner = f.method.as_ref().map(|m| qualify(&f.module, &m.owner));
         let params: Vec<String> = f
             .params
             .iter()
             .zip(sig.params.iter())
             .map(|(p, t)| format!("{}: {}", p.name, self.tn(t)))
             .collect();
-        self.fn_head = format!("fn {}({})", f.name, params.join(", "));
+        self.fn_head = format!("fn {}({})", f.shown(), params.join(", "));
         self.fn_tails.clear();
         tails(&f.body, &mut self.fn_tails);
         let mut scope = HashMap::new();
@@ -2068,7 +2274,10 @@ impl Checker {
             }
             // A `Json` parameter holds the JSON text of whatever was passed.
             let ty = if ty == Type::Json { Type::Str } else { ty };
-            scope.insert(p.name.clone(), Local::new(ty, false, None));
+            self.not_a_constant(&p.name, p.span)?;
+            // `self` changes only in a `var fn`.
+            let mutable = p.name == "self" && f.method.as_ref().is_some_and(|m| m.var);
+            scope.insert(p.name.clone(), Local::new(ty, mutable, None));
         }
         self.scopes.push(scope);
         let need_value = self.ret != Type::Unit;
@@ -2080,7 +2289,10 @@ impl Checker {
 
         self.finish_body(
             &f.body,
-            &format!("`{}`", f.name),
+            &match f.name.strip_suffix("$let") {
+                Some(c) => format!("the constant `{c}`"),
+                None => format!("`{}`", f.shown()),
+            },
             f.name_span,
             body_ty,
             need_value,
@@ -2143,6 +2355,12 @@ impl Checker {
             }
         } else if need_value && self.fit_result(&body_ty, &self.ret.clone(), tail_id(body)) {
             // A value, or an error, for a `T!` result.
+        } else if need_value
+            && self.ret == Type::Decimal
+            && matches!(body.last().map(|s| &s.kind), Some(StmtKind::Expr(e)) if self.lit_as_decimal(e))
+        {
+            // `fn price() -> Decimal { 9.99 }`: read exactly, as in
+            // `let d: Decimal = 9.99`.
         } else if need_value {
             let ret = self.ret.clone();
             match compat(&body_ty, &ret) {
@@ -2298,6 +2516,7 @@ impl Checker {
                         .help("give each parameter its own name"),
                 );
             }
+            self.not_a_constant(&p.name, p.span)?;
             scope.insert(p.name.clone(), Local::new(t.clone(), false, None));
             ptys.push(t);
         }
@@ -2470,6 +2689,7 @@ impl Checker {
     /// `warn`: warn if it is never used (`let` / `var`; names starting
     /// with `_` are exempt).
     fn declare_as(&mut self, name: &str, span: Span, ty: Type, mutable: bool, warn: bool) -> R<()> {
+        self.not_a_constant(name, span)?;
         let scope = self.scopes.last_mut().unwrap();
         if scope.contains_key(name) {
             return Err(
@@ -2541,9 +2761,21 @@ impl Checker {
                 Ok(if diverges { Type::Never } else { Type::Unit })
             }
             StmtKind::Assign { target, value } => {
+                // `x = x.m(...)` written by the lowering of a `var fn` call
+                // (its target is the receiver itself, same id): still the
+                // call's own statement.
+                if let ExprKind::Method { recv, .. } = &value.kind {
+                    if recv.id == target.id {
+                        self.stmt_expr = Some(value.id);
+                    }
+                }
                 let place = as_place(target).expect("parser only builds assignments to places");
                 if self.captured(place.root) {
                     return Err(self.captured_change(place.root, place.root_span));
+                }
+                if self.lookup_quiet(place.root).is_none() && self.consts.contains(&(self.module.clone(), place.root.to_string())) {
+                    return Err(Diag::new(format!("`{}` is a constant, and constants never change", place.root), place.root_span)
+                        .help(format!("for a value that changes, use a variable inside the function: `var count = {}`", place.root)));
                 }
                 match self.lookup_quiet(place.root) {
                     None => {
@@ -2552,6 +2784,13 @@ impl Checker {
                             place.root_span,
                         )
                         .help(format!("declare it first: `var {} = ...`", place.root)))
+                    }
+                    Some(l) if !l.mutable && place.root == "self" && self.method_owner.is_some() => {
+                        return Err(Diag::new(
+                            "`self` can't change in a plain method",
+                            place.root_span,
+                        )
+                        .help("make it a `var fn` to change the value it's called on, or change a copy and return it: `var copy = self`, then `copy.x = ...` and `copy`"));
                     }
                     Some(l) if !l.mutable => {
                         let what = if place.steps.is_empty() {
@@ -2700,7 +2939,14 @@ impl Checker {
                 Ok(Type::Never)
             }
             StmtKind::Expr(e) => {
-                let t = self.expr(e, need_value)?;
+                let outer = self.stmt_expr.replace(e.id);
+                let t = self.expr(e, need_value);
+                self.stmt_expr = outer;
+                let t = t?;
+                // A `var fn` gives its changed value to the lowering only.
+                if self.var_calls.last() == Some(&e.id) {
+                    return Ok(Type::Unit);
+                }
                 if !need_value && self.result_of(&t).is_some() {
                     return Err(self.ignored_result(e, &t));
                 }
@@ -3116,6 +3362,11 @@ impl Checker {
             ExprKind::Var(name) => match self.lookup(name) {
                 Some(l) => l.ty.clone(),
                 None => {
+                    // A constant of this file (consts.rs).
+                    if self.consts.contains(&(self.module.clone(), name.clone())) {
+                        self.const_uses.push(e.id);
+                        return Ok(self.sigs[&qualify(&self.module, &crate::consts::hidden(name))].ret.clone());
+                    }
                     let key = qualify(&self.module, name);
                     if self.sigs.contains_key(&key) {
                         return self.fn_value(e, &key, name);
@@ -4025,27 +4276,26 @@ impl Checker {
                         )))
                     }
                     _ => {
-                        // `x.f(args)` = `f(x, args)`, looking in the module of x's type, then here.
-                        let mut candidates = Vec::new();
-                        match &rt {
+                        // `x.f(args)`: a method of x's type, written inside
+                        // it, and nothing else (no function of any module),
+                        // so adding a method never changes what other code
+                        // calls. `worker.wait()`: Process's own methods, in
+                        // std/process.bx.
+                        let found = match &rt {
                             Type::Struct(sid) => {
-                                candidates.push(qualify(&self.structs[*sid].module, name))
+                                let st = &self.structs[*sid];
+                                Some(qualify(&st.module, &format!("{}${name}", bare(&st.name))))
                             }
                             Type::Enum(eid) => {
-                                candidates.push(qualify(&self.enums[*eid].module, name))
+                                let en = &self.enums[*eid];
+                                Some(qualify(&en.module, &format!("{}${name}", bare(&en.name))))
                             }
-                            // `worker.wait()`: std/process.bx, once imported.
-                            Type::Proc if self.imports_module("process") => {
-                                candidates.push(qualify("process", name))
+                            Type::Proc if self.module == "process" || self.imports_module("process") => {
+                                Some(qualify("process", name))
                             }
-                            _ => {}
+                            _ => None,
                         }
-                        candidates.push(qualify(&self.module, name));
-                        let found = candidates.into_iter().find(|k| {
-                            self.sigs.get(k).is_some_and(|s| {
-                                s.params.first().is_some_and(|p| compat(&rt, p).is_some())
-                            })
-                        });
+                        .filter(|k| self.sigs.contains_key(k));
                         let Some(key) = found else {
                             let help = match rt {
                                 Type::Str => format!(
@@ -4078,10 +4328,26 @@ impl Checker {
                                     "Channel methods: send, receive, close".to_string()
                                 }
                                 Type::Proc => "`import process` for `wait` and `watch`".to_string(),
-                                _ => format!(
-                                    "define `fn {name}(value: {}, ...)` to call it like this",
-                                    self.tn(&rt)
-                                ),
+                                _ => self.no_method_help(&rt, name),
+                            };
+                            // A function of this name, which a dot doesn't reach.
+                            let help = match self.plain_fn_for(&rt, name) {
+                                Some(shown) => {
+                                    let first = short_text(recv).unwrap_or_else(|| "value".into());
+                                    let call = if args.is_empty() { format!("{shown}({first})") } else { format!("{shown}({first}, ...)") };
+                                    // The type is written here: it can have the method.
+                                    let own = match &rt {
+                                        Type::Struct(sid) => self.structs[*sid].module == self.module && self.structs[*sid].case_of.is_none(),
+                                        Type::Enum(eid) => self.enums[*eid].module == self.module,
+                                        _ => false,
+                                    };
+                                    if own {
+                                        format!("`{name}` is a function, not a method: call it as `{call}`, or move it inside `type {}` as `fn {name}(self, ...)` to call it `{first}.{name}(...)`", bare(&self.tn(&rt)))
+                                    } else {
+                                        format!("`{name}` is a function, not a method of {}: call it as `{call}`", self.tn(&rt))
+                                    }
+                                }
+                                None => help,
                             };
                             let help = match method_alias(&rt, name) {
                                 Some(m) => {
@@ -4112,7 +4378,21 @@ impl Checker {
                             )
                             .help(help));
                         };
-                        self.call_key(e, &key, name, *name_span, Some(recv), args)?
+                        let method = self.sigs[&key].method.clone();
+                        if let Some(m) = &method {
+                            let owner = qualify(&self.sigs[&key].module, &m.owner);
+                            if m.private && self.method_owner.as_deref() != Some(owner.as_str()) {
+                                return Err(Diag::new(
+                                    format!("`{}` is a private method of `{}`", m.name, m.owner),
+                                    *name_span,
+                                ).help(format!("only `{}`'s own methods can call it", m.owner)));
+                            }
+                        }
+                        let t = self.call_key(e, &key, name, *name_span, Some(recv), args)?;
+                        if let Some(m) = method.filter(|m| m.var) {
+                            self.var_call(e, recv, &m)?;
+                        }
+                        t
                     }
                 }
             }
@@ -4130,6 +4410,11 @@ impl Checker {
                         .flatten()
                     {
                         let key = qualify(&target, name);
+                        // `http.MAX`: a constant of that module.
+                        if self.consts.contains(&(target.clone(), name.clone())) {
+                            self.const_uses.push(e.id);
+                            return Ok(self.sigs[&qualify(&target, &crate::consts::hidden(name))].ret.clone());
+                        }
                         if self.sigs.contains_key(&key) {
                             return self.fn_value(e, &key, &qualify(m, name));
                         }
@@ -4265,11 +4550,24 @@ impl Checker {
         let Some(sig) = self.sigs.get(key) else {
             // A typo of a function in the same module (or of a type)?
             let (module, bare) = key.rsplit_once('.').unwrap_or(("", key));
+            // `total(order)` where `total` is a method: called on its value.
+            let suffix = format!("${bare}");
+            let owner = self.sigs.iter().find_map(|(k, s)| {
+                let m = s.method.as_ref()?;
+                (s.module == module && k.ends_with(&suffix) && !m.private).then(|| m.owner.clone())
+            });
+            if let Some(owner) = owner {
+                let first = args.first().and_then(|a| short_text(&a.value)).unwrap_or_else(|| owner.to_lowercase());
+                let rest = if args.len() > 1 { "..." } else { "" };
+                return Err(Diag::new(format!("`{bare}` is a method of `{owner}`, not a function"), name_span)
+                    .help(format!("call it on a `{owner}`: `{first}.{bare}({rest})`")));
+            }
             let names: Vec<&str> = self
                 .sigs
                 .keys()
                 .chain(self.struct_ids.keys())
                 .chain(self.case_ids.keys())
+                .filter(|k| !k.contains('$'))
                 .filter_map(|k| match k.rsplit_once('.') {
                     Some((m, n)) if m == module => Some(n),
                     None if module.is_empty() => Some(k.as_str()),
@@ -4332,6 +4630,17 @@ impl Checker {
         });
         let given = args.len() + recv.is_some() as usize;
         if params.len() != given {
+            // A method counts what's in its parentheses, not `self`.
+            if let Some(m) = &sig.method {
+                let shown = format!("{}.{}", m.owner, m.name);
+                let mut ps = vec!["self".to_string()];
+                ps.extend(params[1..].iter().map(|p| self.tn(p)));
+                return Err(Diag::new(
+                    format!("`{shown}` takes {} argument(s), but {} were given", params.len() - 1, given - 1),
+                    e.span,
+                )
+                .help(format!("it is declared as `fn {shown}({})`", ps.join(", "))));
+            }
             return Err(Diag::new(
                 format!(
                     "`{shown}` takes {} argument(s), but {given} were given",

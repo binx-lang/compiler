@@ -14,6 +14,8 @@ use crate::diag::Span;
 pub struct Program {
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
+    /// `let NAME = value` written outside functions: fixed values.
+    pub consts: Vec<ConstDecl>,
     /// For each module, the modules it imports.
     pub imports: HashMap<String, Vec<String>>,
     /// The same, with where each `import` is written (for warnings).
@@ -31,11 +33,25 @@ pub struct Module {
     pub imports: Vec<(String, Span)>,
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
+    pub consts: Vec<ConstDecl>,
     /// (copy, original): literals the parser copied (for `assert_eq`'s message),
     /// which must take the type their original gets (`100.00` as a Decimal).
     pub twins: Vec<(usize, usize)>,
     /// The span of every expression, for runtime error messages.
     pub spans: Vec<Span>,
+}
+
+/// `let NAME = value` outside functions: a value fixed when the program
+/// compiles (numbers, text, true/false, and arithmetic on them), usable
+/// anywhere in its module and as `module.NAME` elsewhere.
+#[derive(Clone)]
+pub struct ConstDecl {
+    pub module: String,
+    pub name: String,
+    pub span: Span,
+    /// `let MAX: Int = 5`: the type, when written.
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
 }
 
 pub struct TypeDecl {
@@ -72,6 +88,34 @@ pub struct Func {
     pub body: Block,
     /// Settings written before it: `@inline`, `@unchecked(overflow)`, ...
     pub attrs: Vec<Attr>,
+    /// A method: written inside `type Owner { ... }` (or an enum). Its
+    /// `name` is then `Owner$method` (`$` can't appear in BinX names, so it
+    /// never clashes with a function of the module), its first parameter
+    /// is `self`, and it's called only as `value.method(...)`.
+    pub method: Option<Method>,
+}
+
+/// What makes a function a method.
+#[derive(Clone, Debug)]
+pub struct Method {
+    /// The type it belongs to, as named in its module (`Order`).
+    pub owner: String,
+    /// The name after the dot (`total`).
+    pub name: String,
+    /// `private fn`: only the type's own methods can call it.
+    pub private: bool,
+    /// `var fn`: may change `self`; called only on a `var`; returns nothing.
+    pub var: bool,
+}
+
+impl Func {
+    /// The name as written in BinX: `total` for a function, `Order.total` for a method.
+    pub fn shown(&self) -> String {
+        match &self.method {
+            Some(m) => format!("{}.{}", m.owner, m.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// A setting on a function: `@name` or `@name(arg, arg)`.
@@ -120,6 +164,28 @@ pub enum TypeExpr {
 }
 
 impl TypeExpr {
+    /// The type as it would be written, built from its parts (types the
+    /// compiler inferred have no source text of their own).
+    pub fn written(&self) -> String {
+        match self {
+            TypeExpr::Named(n, _) => n.clone(),
+            TypeExpr::List(x, _) => format!("List[{}]", x.written()),
+            TypeExpr::Map(k, v, _) => format!("Map[{}, {}]", k.written(), v.written()),
+            TypeExpr::Chan(x, _) => format!("Channel[{}]", x.written()),
+            TypeExpr::Opt(x, _) => format!("{}?", x.written()),
+            TypeExpr::Res(Some(x), _) => format!("{}!", x.written()),
+            TypeExpr::Res(None, _) => "!".into(),
+            TypeExpr::Fn(ps, r, _) => {
+                let ps: Vec<String> = ps.iter().map(|p| p.written()).collect();
+                match r {
+                    Some(r) => format!("fn({}) -> {}", ps.join(", "), r.written()),
+                    None => format!("fn({})", ps.join(", ")),
+                }
+            }
+            TypeExpr::Known(t, _) => format!("{t:?}"),
+        }
+    }
+
     pub fn span(&self) -> Span {
         match self {
             TypeExpr::Named(_, s)
@@ -539,6 +605,109 @@ pub fn each_expr_in_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
         }
     }
     block(b, f);
+}
+
+/// Calls `f` on `b` and every block inside it, outermost first: bodies
+/// of loops, `if`, `match` and `catch`, and of closures when
+/// `into_closures` (a closure's `return` is its own, not the function's).
+pub fn each_block_mut(b: &mut Block, into_closures: bool, f: &mut impl FnMut(&mut Block)) {
+    fn block(b: &mut Block, c: bool, f: &mut impl FnMut(&mut Block)) {
+        f(b);
+        for s in b.iter_mut() {
+            match &mut s.kind {
+                StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => expr(value, c, f),
+                StmtKind::Return(v) => {
+                    if let Some(v) = v {
+                        expr(v, c, f);
+                    }
+                }
+                StmtKind::Assign { target, value } => {
+                    expr(target, c, f);
+                    expr(value, c, f);
+                }
+                StmtKind::While { cond, body } => {
+                    expr(cond, c, f);
+                    block(body, c, f);
+                }
+                StmtKind::For { iter, body, .. } => {
+                    match iter {
+                        ForIter::List(x) => expr(x, c, f),
+                        ForIter::Range(a, b) => {
+                            expr(a, c, f);
+                            expr(b, c, f);
+                        }
+                    }
+                    block(body, c, f);
+                }
+                StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+    fn expr(e: &mut Expr, c: bool, f: &mut impl FnMut(&mut Block)) {
+        match &mut e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Decimal(_)
+            | ExprKind::BigInt
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::None
+            | ExprKind::Var(_)
+            | ExprKind::CodeAddr(_) => {}
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(x) = p {
+                        expr(x, c, f);
+                    }
+                }
+            }
+            ExprKind::List(items) => items.iter_mut().for_each(|x| expr(x, c, f)),
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    expr(k, c, f);
+                    expr(v, c, f);
+                }
+            }
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => expr(x, c, f),
+            ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
+                expr(l, c, f);
+                expr(r, c, f);
+            }
+            ExprKind::Call { args, .. } => args.iter_mut().for_each(|a| expr(&mut a.value, c, f)),
+            ExprKind::Method { recv, args, .. } => {
+                expr(recv, c, f);
+                args.iter_mut().for_each(|a| expr(&mut a.value, c, f));
+            }
+            ExprKind::Field { base, .. } => expr(base, c, f),
+            ExprKind::Index { base, index } => {
+                expr(base, c, f);
+                expr(index, c, f);
+            }
+            ExprKind::If { cond, then, els } => {
+                expr(cond, c, f);
+                block(then, c, f);
+                if let Some(b) = els {
+                    block(b, c, f);
+                }
+            }
+            ExprKind::Match { scrut, arms } => {
+                expr(scrut, c, f);
+                for a in arms {
+                    block(&mut a.body, c, f);
+                }
+            }
+            ExprKind::Catch { value, body, .. } => {
+                expr(value, c, f);
+                block(body, c, f);
+            }
+            ExprKind::Closure { body, .. } => {
+                if c {
+                    block(body, c, f)
+                }
+            }
+        }
+    }
+    block(b, into_closures, f);
 }
 
 /// Every expression of a block, outermost first.

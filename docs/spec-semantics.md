@@ -98,32 +98,78 @@ fn main() {
 }
 ```
 
-**Method-call syntax.** `x.f(a, b)` means `f(x, a, b)` when `f` is not a built-in method of `x`'s type (sections 2.3 to 2.9). The function is searched:
+**Methods.** A method is a function written inside a `type` or `enum`,
+after its fields or cases, taking `self` first. Inside the type `T` declared
+in module `m`, method `f` is distinct from every function and from methods of
+other types: `T.f` and `U.f` may both exist, and so may a function `f`.
 
-1. in the module that declares the type of `x` (for a record or enum value), then
-2. in the current module.
+`x.f(a, b)` is a method call. It finds, in this order:
 
-It is found only if its first parameter accepts the type of `x`. For a `Process` value, the `process` module is searched first when the current module imports it (`p.wait()`).
+1. a built-in method of `x`'s type (sections 2.3 to 2.9), then
+2. a method `f` of `x`'s type, for a record or enum value, then
+3. for a `Process` value, the function `f` of the `process` module, when the
+   current module is `process` or imports it (`p.wait()`).
+
+Nothing else is searched: a function `f` whose first parameter accepts `x`
+is never found by `x.f(...)`, and a method is never found by `f(x, ...)`. Both
+are errors that name the other spelling. Adding a function or method anywhere
+therefore never changes which one an existing call reaches.
+
+- A method can't share its name with a field of its type.
+- In a plain method `self` is immutable.
+- A `private fn` method may be called only from methods of the same type.
+- A `var fn` method may assign to `self`. It returns nothing; it may be
+  called only as a statement of its own, on a place rooted at a `var` local
+  (or `self` in another `var fn`), through fields but no index. `x.f(a)`
+  then stores the changed value back: it means `x = x.f'(a)`, where `f'` is
+  `f` returning its `self`.
 
 ```binx
 type City {
   name: String
   people: Int
-}
 
-fn describe(c: City, unit: String) -> String {
-  "{c.name}: {c.people} {unit}"
+  fn describe(self, unit: String) -> String {
+    "{self.name}: {self.people} {unit}"
+  }
+
+  var fn grow(self, n: Int) {
+    self.people += n
+  }
 }
 
 fn main() {
-  let c = City("Laval", 438366)
+  var c = City("Laval", 438366)
   print(c.describe("people"))
-  print(describe(c, "people"))
+  c.grow(1000)
+  print(c.describe("people"))
 }
 
 // prints:
 // Laval: 438366 people
-// Laval: 438366 people
+// Laval: 439366 people
+```
+
+**Constants.** `let NAME = value` at the top level declares a constant of
+the module, used as `NAME` in it and as `m.NAME` elsewhere. Its value is
+restricted to literals, other constants, lists and maps of them, string
+interpolation of them, and unary and binary operators; its type is written,
+or read from the value (an empty list or map, and whole numbers too large
+for an `Int`, need it written). Constants form no cycle. No local, parameter,
+loop variable or binding of the module may take a constant's name, and a
+constant can't be assigned. Each use evaluates the value where it appears
+(the compiler folds it).
+
+```binx
+let CITY = "Montreal"
+let LIMIT = 2 * 50
+
+fn main() {
+  print("{CITY}: {LIMIT}")
+}
+
+// prints:
+// Montreal: 100
 ```
 
 ### 1.4 Visibility
@@ -810,20 +856,20 @@ enum Payment {
   Cash
   Card(last4: String, cents: Int)
   Transfer(bank: String, cents: Int)
-}
 
-fn describe(p: Payment) -> String {
-  match p {
-    Cash -> "cash"
-    Card(last4, _) -> "card ending {last4}"
-    Transfer(bank, cents) -> "{cents} cents from {bank}"
+  fn describe(self) -> String {
+    match self {
+      Cash -> "cash"
+      Card(last4, _) -> "card ending {last4}"
+      Transfer(bank, cents) -> "{cents} cents from {bank}"
+    }
   }
 }
 
 fn main() {
-  print(describe(Cash))
-  print(describe(Card("4242", 1250)))
-  print(describe(Transfer(cents: 9900, bank: "Desjardins")))
+  print(Cash.describe())
+  print(Card("4242", 1250).describe())
+  print(Transfer(cents: 9900, bank: "Desjardins").describe())
 }
 
 // prints:
@@ -1153,17 +1199,17 @@ Arguments are passed by value (2.2). A function cannot change a caller's variabl
 type City {
   name: String
   people: Int
-}
 
-fn grow(c: City) -> City {
-  var d = c
-  d.people += 1
-  d
+  fn grow(self) -> City {
+    var d = self
+    d.people += 1
+    d
+  }
 }
 
 fn main() {
   let a = City("Sherbrooke", 172950)
-  let b = grow(a)
+  let b = a.grow()
   print(a.people, " ", b.people)
 }
 

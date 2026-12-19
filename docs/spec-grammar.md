@@ -112,7 +112,7 @@ fn main() {}
 ```
 
 ```binx-error
-// error: expected `fn`, `type`, `enum` or `import` at the top level, found `still`
+// error: expected `fn`, `type`, `enum`, `let` or `import` at the top level, found `still`
 /* outer /* inner */ still outside */
 fn main() {}
 ```
@@ -630,7 +630,7 @@ arguments, function-type parameters) accepts one trailing comma.
 
 ```
 Module    = { NL } { TopItem { NL } } EOF ;
-TopItem   = Import | Function | TypeDecl | EnumDecl | Extern ;
+TopItem   = Import | Function | TypeDecl | EnumDecl | Constant | Extern ;
 
 Import    = "import" IDENT Term ;
 Function  = { Setting } FnSig Block Term ;
@@ -638,14 +638,23 @@ Extern    = "extern" FnSig Term ;      (* standard library modules only *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
 Param     = IDENT ":" Type ;
 Setting   = "@" IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] Term { NL } ;
-TypeDecl  = "type" IDENT Open { { NL } Field Term } { NL } "}" Term ;
+TypeDecl  = "type" IDENT Open { { NL } Field Term } { { NL } Method } { NL } "}" Term ;
 Field     = IDENT ":" Type ;
-EnumDecl  = "enum" IDENT Open { { NL } Case Term } { NL } "}" Term ;
+EnumDecl  = "enum" IDENT Open { { NL } Case Term } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
+Method    = { Setting } [ "private" ] [ "var" ] "fn" IDENT
+            "(" "self" { "," Param } [ "," ] ")" [ "->" Type ] Block Term ;
+Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 ```
 
+`private` is a word only in front of a method's `fn`; elsewhere it is an
+ordinary name. A field or case after the first method is an error ("a field
+comes after a method"). A `var fn` has no `->` part. A `var` at the top level
+is an error ("a `var` outside functions would be one value shared by the
+whole program").
+
 Only these items may appear at the top level. Anything else is an error
-("expected `fn`, `type`, `enum` or `import` at the top level, found ..."), with
+("expected `fn`, `type`, `enum`, `let` or `import` at the top level, found ..."), with
 specific hints for `function`, `def`, `class`, `struct`, `const` and similar
 words. Declarations may appear in any order and may be used before they are
 declared.
@@ -1423,12 +1432,12 @@ runs.
 enum Payment {
   Cash
   Card(last4: String, cents: Int)
-}
 
-fn describe(p: Payment) -> String {
-  match p {
-    Cash -> "cash"
-    Card(last4, _) -> "card ending {last4}"
+  fn describe(self) -> String {
+    match self {
+      Cash -> "cash"
+      Card(last4, _) -> "card ending {last4}"
+    }
   }
 }
 
@@ -1450,7 +1459,7 @@ fn main() {
     'Laval' -> 450
     _ -> 0
   }
-  print(code, " ", describe(Card("4242", 1250)))
+  print(code, " ", Card("4242", 1250).describe())
 }
 // prints:
 // minus one

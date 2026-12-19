@@ -23,7 +23,7 @@ fn stats(path: String) -> ! {
   codes[84] = 3
   let f = fs.open(path)?
   while true {
-    let text = match fs.read_line(f)? {
+    let text = match f.read_line()? {
       some(t) -> t
       none -> break
     }
@@ -56,7 +56,7 @@ fn stats(path: String) -> ! {
       }
     }
   }
-  fs.close(f)?
+  f.close()?
   var distinct = 0
   var top = 0
   for c in counts {

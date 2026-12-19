@@ -1,0 +1,29 @@
+// A module for module_constants.bx: constants, and a type with methods.
+
+let TAX_PERCENT = 15
+let CURRENCY = "CAD"
+let ROUNDING = 5
+
+type Money {
+  cents: Int
+
+  fn with_tax(self) -> Money {
+    Money(self.cents + self.cents * TAX_PERCENT / 100)
+  }
+
+  var fn round(self) {
+    self.cents = (self.cents + ROUNDING / 2) / ROUNDING * ROUNDING
+  }
+
+  fn shown(self) -> String {
+    "{self.cents / 100}.{self.pad()} {CURRENCY}"
+  }
+
+  private fn pad(self) -> String {
+    let c = self.cents % 100
+    if c < 10 {
+      return "0{c}"
+    }
+    "{c}"
+  }
+}

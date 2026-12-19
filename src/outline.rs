@@ -302,6 +302,8 @@ fn try_loop(
             body.push(s.clone());
             body
         },
+        // The loop's own function, whatever it came from.
+        method: None,
     };
     Some((func, caps))
 }

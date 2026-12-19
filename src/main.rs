@@ -11,6 +11,7 @@ mod audit;
 mod bench;
 mod check;
 mod closures;
+mod consts;
 mod codegen;
 mod decimal;
 mod diag;
@@ -606,13 +607,14 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         }
     }
     for f in &l.prog.funcs {
-        if f.attrs.is_empty() || STD.iter().any(|(n, _)| *n == f.module) {
+        // A constant's hidden function is BinX's, not a setting you wrote.
+        if f.attrs.is_empty() || STD.iter().any(|(n, _)| *n == f.module) || consts::is_hidden(&f.name) {
             continue;
         }
         let name = if f.module.is_empty() {
-            f.name.clone()
+            f.shown()
         } else {
-            format!("{}.{}", f.module.replace('$', "."), f.name)
+            format!("{}.{}", f.module.replace('$', "."), f.shown())
         };
         for a in &f.attrs {
             let args = if a.args.is_empty() {
@@ -955,6 +957,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     let mut prog = ast::Program {
         types: Vec::new(),
         funcs: Vec::new(),
+        consts: Vec::new(),
         imports: HashMap::new(),
         import_spans: HashMap::new(),
         aliases: HashMap::new(),
@@ -1138,9 +1141,14 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         prog.import_spans.insert(name, spans);
         prog.types.extend(module.types);
         prog.funcs.extend(module.funcs);
+        prog.consts.extend(module.consts);
         prog.twins.extend(module.twins);
     }
 
+    // `let NAME = value` outside functions (consts.rs).
+    if let Err(d) = consts::prepare(&mut prog) {
+        return Err(LoadError::Diag(sm, d));
+    }
     let mut checked = match check::check(&prog, next_id) {
         Ok(c) => c,
         Err(d) => return Err(LoadError::Diag(sm, d)),

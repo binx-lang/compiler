@@ -16,12 +16,12 @@ fn main() -> ! {
       print("{n} {u} {iso(t)} {t.zone_abbr()} {t.offset}")
     }
     for c in [[2026, 3, 8, 2, 30, 0], [2026, 11, 1, 1, 30, 0], [2026, 3, 29, 2, 30, 0], [2026, 10, 25, 2, 30, 0], [2026, 12, 17, 9, 30, 0], [2050, 7, 1, 12, 0, 0]] {
-      let t = time.date_time_in(z, c[0], c[1], c[2], c[3], c[4], c[5])
+      let t = z.date_time_in(c[0], c[1], c[2], c[3], c[4], c[5])
       print("{n} date [{c[0]} {c[1]} {c[2]} {c[3]} {c[4]} {c[5]}] -> {iso(t)}")
     }
-    let t = time.date_time_in(z, 2026, 3, 7, 12, 0, 0)
+    let t = z.date_time_in(2026, 3, 7, 12, 0, 0)
     print("{n} adddate {iso(t.add_days(1))} {iso(t.add_days(2))} {iso(t.add(time.hours(48)))}")
-    let sod = time.date_time_in(z, 2026, 11, 1, 15, 0, 0).start_of_day()
-    print("{n} day {iso(sod)} {sod.end_of_day().iso()} {time.between(sod, sod.add_days(1)).text()}")
+    let sod = z.date_time_in(2026, 11, 1, 15, 0, 0).start_of_day()
+    print("{n} day {iso(sod)} {sod.end_of_day().iso()} {sod.between(sod.add_days(1)).text()}")
   }
 }

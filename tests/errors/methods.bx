@@ -1,0 +1,243 @@
+// Mistakes with methods (functions written inside a type) and constants
+// (`let` outside functions).
+
+// case: `P` has a field named `timeout` already
+type P {
+  timeout: Int
+
+  fn timeout(self, ms: Int) -> P {
+    self
+  }
+}
+
+fn main() {
+}
+
+// case: method `P.a` is defined twice
+type P {
+  n: Int
+
+  fn a(self) -> Int {
+    1
+  }
+
+  fn a(self) -> Int {
+    2
+  }
+}
+
+fn main() {
+}
+
+// case: the method `make` must take `self` first
+type P {
+  n: Int
+
+  fn make() -> P {
+    P(1)
+  }
+}
+
+fn main() {
+}
+
+// case: a field comes after a method
+type P {
+  n: Int
+
+  fn a(self) -> Int {
+    1
+  }
+
+  m: Int
+}
+
+fn main() {
+}
+
+// case: `secret` is a private method of `P`
+type P {
+  n: Int
+
+  private fn secret(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  print(P(1).secret())
+}
+
+// case: `bump` changes its value and returns nothing, so it can't be used as a value
+type P {
+  n: Int
+
+  var fn bump(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  var p = P(1)
+  let x = p.bump()
+}
+
+// case: `bump` changes `p`, which is a `let`
+type P {
+  n: Int
+
+  var fn bump(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  let p = P(1)
+  p.bump()
+}
+
+// case: `bump` changes the value it's called on, and can't be called on a list or map item directly
+type P {
+  n: Int
+
+  var fn bump(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  var ps = [P(1)]
+  ps[0].bump()
+}
+
+// case: `self` can't change in a plain method
+type P {
+  n: Int
+
+  fn bump(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+}
+
+// case: a `var fn` changes its value and returns nothing, but `bump` returns something
+type P {
+  n: Int
+
+  var fn bump(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: P has no method `double`
+type P {
+  n: Int
+}
+
+fn double(p: P) -> Int {
+  p.n * 2
+}
+
+fn main() {
+  print(P(1).double())
+}
+
+// case: Float has no method `pow2`
+fn pow2(x: Float) -> Float {
+  x * x
+}
+
+fn main() {
+  print(2.0.pow2())
+}
+
+// case: `double` is a method of `P`, not a function
+type P {
+  n: Int
+
+  fn double(self) -> Int {
+    self.n * 2
+  }
+}
+
+fn main() {
+  print(double(P(1)))
+}
+
+// case: P has no method `dubble`
+type P {
+  n: Int
+
+  fn double(self) -> Int {
+    self.n * 2
+  }
+}
+
+fn main() {
+  print(P(1).dubble())
+}
+
+// case: a constant's value must be known when the program compiles, and calling `now` isn't
+import time
+
+let STARTED = time.now()
+
+fn main() {
+}
+
+// case: `MAX` is a constant of this file
+let MAX = 5
+
+fn main() {
+  let MAX = 3
+  print(MAX)
+}
+
+// case: constant `A` is defined through itself
+let A = B + 1
+let B = A * 2
+
+fn main() {
+}
+
+// case: `main` is already the name of a function
+let main = 5
+
+fn main() {
+}
+
+// case: a `var` outside functions would be one value shared by the whole program
+var COUNT = 0
+
+fn main() {
+}
+
+// case: `MAX` is a constant, and constants never change
+let MAX = 5
+
+fn main() {
+  MAX = 6
+}
+
+// case: can't tell the type of this constant from an empty list
+let NAMES = []
+
+fn main() {
+}
+
+// case: `self` has no type to write
+type P {
+  n: Int
+
+  fn a(self: P) -> Int {
+    1
+  }
+}
+
+fn main() {
+}

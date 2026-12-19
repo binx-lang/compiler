@@ -8,7 +8,7 @@ import process
 // Takes its priority, says it's ready, waits for the go-ahead, then says
 // who it is.
 fn report(name: String, level: process.Priority, ready: Channel[Int], go: Channel[Int], said: Channel[String]) {
-  process.set_priority(level)
+  level.set_priority()
   ready.send(1)
   let _ = go.receive()
   said.send(name)
@@ -16,7 +16,7 @@ fn report(name: String, level: process.Priority, ready: Channel[Int], go: Channe
 
 // Adds up `n` numbers, then says it's done.
 fn busy(name: String, level: process.Priority, n: Int, said: Channel[String]) {
-  process.set_priority(level)
+  level.set_priority()
   var total = 0
   for i in 0..n {
     total += i % 7
@@ -80,8 +80,8 @@ fn main() {
 
   // ------------------------------------------------ setting and reading
 
-  process.set_priority(process.High)
+  process.High.set_priority()
   print("main is now {name_of(process.priority())}")
-  process.set_priority(process.Normal)
+  process.Normal.set_priority()
   print("main is back to {name_of(process.priority())}")
 }

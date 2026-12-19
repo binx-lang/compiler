@@ -5,6 +5,15 @@ type User {
   email: String
   age: Int
   tags: List[String]
+
+  fn describe(self) -> String {
+    let kind = if self.age >= 18 {
+      "adult"
+    } else {
+      "minor"
+    }
+    "{self.name} <{self.email}>, {self.age} ({kind}), {self.tags.len()} tag(s)"
+  }
 }
 
 fn find(users: List[User], email: String) -> User? {
@@ -14,15 +23,6 @@ fn find(users: List[User], email: String) -> User? {
     }
   }
   none
-}
-
-fn describe(u: User) -> String {
-  let kind = if u.age >= 18 {
-    "adult"
-  } else {
-    "minor"
-  }
-  "{u.name} <{u.email}>, {u.age} ({kind}), {u.tags.len()} tag(s)"
 }
 
 fn first_even(xs: List[Int]) -> Int? {
@@ -42,7 +42,7 @@ fn main() {
   users.push(User("Bia", "bia@mail.com", 25, ["design"]))
 
   for u in users {
-    print(describe(u))
+    print(u.describe())
   }
 
   // Optionals must be checked before use.

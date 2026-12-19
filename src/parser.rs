@@ -579,11 +579,17 @@ impl Parser {
         let mut funcs = Vec::new();
         let mut types = Vec::new();
         let mut imports = Vec::new();
+        let mut consts = Vec::new();
         loop {
             self.skip_newlines();
             match self.peek() {
                 Tok::Eof => break,
                 Tok::Fn => funcs.push(self.func()?),
+                Tok::Let => consts.push(self.const_decl()?),
+                Tok::Var => {
+                    return Err(Diag::new("a `var` outside functions would be one value shared by the whole program", self.span())
+                        .help("BinX runs many processes at once, and a value they all change is a data race. For a fixed value, write `let NAME = value`; for a value that changes, give it one owner: a process, or `process.put` for values that follow the work"));
+                }
                 Tok::At => {
                     let attrs = self.attrs()?;
                     if !self.at(&Tok::Fn) {
@@ -597,8 +603,16 @@ impl Parser {
                     f.attrs = attrs;
                     funcs.push(f);
                 }
-                Tok::Type => types.push(self.type_decl()?),
-                Tok::Enum => types.push(self.enum_decl()?),
+                Tok::Type => {
+                    let (t, methods) = self.type_decl()?;
+                    types.push(t);
+                    funcs.extend(methods);
+                }
+                Tok::Enum => {
+                    let (t, methods) = self.enum_decl()?;
+                    types.push(t);
+                    funcs.extend(methods);
+                }
                 Tok::Import => {
                     self.advance();
                     imports.push(self.ident("of the module to import")?);
@@ -630,15 +644,15 @@ impl Parser {
                         ),
                         "class" | "struct" | "interface" => (
                             format!("BinX has no `{word}`"),
-                            format!("declare the data with `type {next} {{ name: String }}`, and write functions that take a `{next}`: `fn describe(x: {next}) -> String`, called as `x.describe()`"),
+                            format!("declare the data and its methods with `type`: `type {next} {{ name: String }}`, with methods inside: `fn describe(self) -> String {{ ... }}`, called as `x.describe()`"),
                         ),
                         "const" | "define" => (
-                            format!("BinX has no top-level `{word}`"),
-                            "inside a function, `let` names a value that never changes: `let max = 5`".into(),
+                            format!("BinX has no `{word}`"),
+                            "a fixed value is written with `let`, here too: `let MAX = 5`".into(),
                         ),
                         _ => (
                             format!(
-                                "expected `fn`, `type`, `enum` or `import` at the top level, found {}",
+                                "expected `fn`, `type`, `enum`, `let` or `import` at the top level, found {}",
                                 other.describe()
                             ),
                             "code runs inside functions: put it in `fn main() {` ... `}`".into(),
@@ -652,6 +666,7 @@ impl Parser {
             imports,
             types,
             funcs,
+            consts,
             twins: std::mem::take(&mut self.twins),
             spans: std::mem::take(&mut self.spans),
         })
@@ -747,11 +762,12 @@ impl Parser {
         Ok(t)
     }
 
-    fn type_decl(&mut self) -> R<TypeDecl> {
+    fn type_decl(&mut self) -> R<(TypeDecl, Vec<Func>)> {
         self.expect(Tok::Type, "")?;
         let (name, name_span) = self.ident("for the type")?;
         let open = self.open_block(&format!("the fields of `{name}`"))?;
         let mut fields = Vec::new();
+        let mut methods = Vec::new();
         loop {
             self.skip_newlines();
             if self.eat(&Tok::RBrace) {
@@ -761,7 +777,16 @@ impl Parser {
                 let d = Diag::new("unexpected end of file", self.span());
                 return Err(unclosed(d, open, &format!("the fields of `{name}`")));
             }
-            let (fname, fspan) = self.ident("for the field (or `}` to finish the type)")?;
+            if self.starts_method() {
+                methods.push(self.method(&name)?);
+                continue;
+            }
+            if let Some(first) = methods.first() {
+                let first: &Func = first;
+                return Err(Diag::new("a field comes after a method", self.span())
+                    .help(format!("in a type, the fields come first, then the methods: move this field above `fn {}`", first.method.as_ref().map(|m| m.name.as_str()).unwrap_or(""))));
+            }
+            let (fname, fspan) = self.ident("for the field, or `fn` for a method (or `}` to finish the type)")?;
             self.type_colon("field", &fname)?;
             let ty = self.type_expr()?;
             fields.push(FieldDecl {
@@ -772,23 +797,154 @@ impl Parser {
             self.end_of_statement()?;
         }
         self.end_of_statement()?;
-        Ok(TypeDecl {
+        Ok((
+            TypeDecl {
+                module: self.module.clone(),
+                name,
+                name_span,
+                fields,
+                cases: None,
+            },
+            methods,
+        ))
+    }
+
+    /// At `fn`, `private fn`, `var fn` or `@setting` inside a type.
+    fn starts_method(&self) -> bool {
+        let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
+        match self.peek() {
+            Tok::Fn | Tok::At => true,
+            Tok::Var => matches!(next, Some(Tok::Fn)),
+            Tok::Ident(w) => w == "private" && matches!(next, Some(Tok::Fn | Tok::Var)),
+            _ => false,
+        }
+    }
+
+    /// A method inside `type Owner { ... }`: `fn name(self, ...)`, with
+    /// `private` and/or `var` before `fn`, and settings above.
+    fn method(&mut self, owner: &str) -> R<Func> {
+        let attrs = if self.at(&Tok::At) { self.attrs()? } else { Vec::new() };
+        let mut private = false;
+        if matches!(self.peek(), Tok::Ident(w) if w == "private") {
+            self.advance();
+            private = true;
+        }
+        let var = self.eat(&Tok::Var);
+        if !self.at(&Tok::Fn) {
+            return Err(Diag::new(format!("expected `fn` for a method, found {}", self.peek().describe()), self.span())
+                .help("a method is written `fn name(self) {`, `private fn name(self) {` or `var fn name(self) {`"));
+        }
+        self.expect(Tok::Fn, "")?;
+        let (mname, name_span) = self.ident("for the method")?;
+        self.expect(Tok::LParen, "after the method name")?;
+        // `self` first: the value the method is called on.
+        let self_span = self.span();
+        match self.peek() {
+            Tok::Ident(w) if w == "self" => {
+                self.advance();
+            }
+            _ => {
+                return Err(Diag::new(format!("the method `{mname}` must take `self` first"), self_span).help(format!(
+                    "write `fn {mname}(self, ...)`: `self` is the `{owner}` it's called on. A function that doesn't need one belongs outside the type"
+                )));
+            }
+        }
+        if self.at(&Tok::Colon) {
+            return Err(Diag::new("`self` has no type to write", self.span())
+                .help(format!("it's always the `{owner}` the method is called on: write just `self`")));
+        }
+        let mut params = vec![Param {
+            name: "self".into(),
+            span: self_span,
+            ty: TypeExpr::Named(owner.to_string(), self_span),
+        }];
+        while self.eat(&Tok::Comma) {
+            if self.at(&Tok::RParen) {
+                break;
+            }
+            let (pname, pspan) = self.ident("for the parameter")?;
+            if pname == "self" {
+                return Err(Diag::new("`self` is written once, first", pspan));
+            }
+            self.type_colon("parameter", &pname)?;
+            let ty = self.type_expr()?;
+            params.push(Param { name: pname, span: pspan, ty });
+        }
+        self.expect(Tok::RParen, "to close the parameter list")?;
+        let ret = if self.eat(&Tok::Arrow) {
+            Some(self.type_expr()?)
+        } else {
+            None
+        };
+        if var {
+            if let Some(r) = &ret {
+                return Err(Diag::new(format!("a `var fn` changes its value and returns nothing, but `{mname}` returns something"), r.span())
+                    .help("remove `-> ...`; to give back a value too, make it a plain `fn` that returns a changed copy"));
+            }
+        }
+        let mut body = self.braced_block(&format!("method `{owner}.{mname}`"))?;
+        self.end_of_statement()?;
+        // A `var fn` gives its changed `self` back: the checker turns each
+        // call `x.m(...)` into `x = x.m(...)`. Its `return`s (not those of
+        // closures inside it) give `self` too, and so does its end.
+        let ret = if var {
+            let span = name_span;
+            let me = |p: &mut Self| p.node(ExprKind::Var("self".into()), span);
+            let mut ids = Vec::new();
+            each_block_mut(&mut body, false, &mut |b| {
+                for s in b.iter_mut() {
+                    if matches!(s.kind, StmtKind::Return(None)) {
+                        ids.push(s.span);
+                    }
+                }
+            });
+            let mut fill: Vec<Expr> = ids.iter().map(|_| me(self)).collect();
+            each_block_mut(&mut body, false, &mut |b| {
+                for s in b.iter_mut() {
+                    if matches!(s.kind, StmtKind::Return(None)) {
+                        s.kind = StmtKind::Return(fill.pop());
+                    }
+                }
+            });
+            let tail = me(self);
+            body.push(Stmt { kind: StmtKind::Expr(tail), span });
+            Some(TypeExpr::Named(owner.to_string(), span))
+        } else {
+            ret
+        };
+        Ok(Func {
             module: self.module.clone(),
-            name,
+            is_extern: false,
+            name: format!("{owner}${mname}"),
             name_span,
-            fields,
-            cases: None,
+            params,
+            ret,
+            body,
+            attrs,
+            method: Some(Method { owner: owner.to_string(), name: mname, private, var }),
         })
+    }
+
+    /// `let NAME = value` outside functions.
+    fn const_decl(&mut self) -> R<ConstDecl> {
+        self.expect(Tok::Let, "")?;
+        let (name, span) = self.ident("for the constant")?;
+        let ty = if self.eat(&Tok::Colon) { Some(self.type_expr()?) } else { None };
+        self.expect(Tok::Assign, "(a constant needs its value: `let MAX = 5`)")?;
+        let value = self.expr()?;
+        self.end_of_statement()?;
+        Ok(ConstDecl { module: self.module.clone(), name, span, ty, value })
     }
 
     /// `enum Shape { Circle(radius: Float)  Square(side: Float)  Empty }`,
     /// one case per line.
-    fn enum_decl(&mut self) -> R<TypeDecl> {
+    fn enum_decl(&mut self) -> R<(TypeDecl, Vec<Func>)> {
         self.expect(Tok::Enum, "")?;
         let (name, name_span) = self.ident("for the enum")?;
         let what = format!("the cases of `{name}`");
         let open = self.open_block(&what)?;
         let mut cases = Vec::new();
+        let mut methods: Vec<Func> = Vec::new();
         loop {
             self.skip_newlines();
             if self.eat(&Tok::RBrace) {
@@ -798,7 +954,15 @@ impl Parser {
                 let d = Diag::new("unexpected end of file", self.span());
                 return Err(unclosed(d, open, &what));
             }
-            let (cname, cspan) = self.ident("for the case (or `}` to finish the enum)")?;
+            if self.starts_method() {
+                methods.push(self.method(&name)?);
+                continue;
+            }
+            if let Some(first) = methods.first() {
+                return Err(Diag::new("a case comes after a method", self.span())
+                    .help(format!("in an enum, the cases come first, then the methods: move this case above `fn {}`", first.method.as_ref().map(|m| m.name.as_str()).unwrap_or(""))));
+            }
+            let (cname, cspan) = self.ident("for the case, or `fn` for a method (or `}` to finish the enum)")?;
             let mut fields = Vec::new();
             if self.eat(&Tok::LParen) {
                 while !self.at(&Tok::RParen) {
@@ -839,13 +1003,16 @@ impl Parser {
                 "list its cases between the braces, one per line, like `Circle(radius: Float)`",
             ));
         }
-        Ok(TypeDecl {
-            module: self.module.clone(),
-            name,
-            name_span,
-            fields: Vec::new(),
-            cases: Some(cases),
-        })
+        Ok((
+            TypeDecl {
+                module: self.module.clone(),
+                name,
+                name_span,
+                fields: Vec::new(),
+                cases: Some(cases),
+            },
+            methods,
+        ))
     }
 
     /// The settings before a function: `@name` or `@name(arg, arg)`, one
@@ -952,6 +1119,7 @@ impl Parser {
             ret,
             attrs: Vec::new(),
             body: Vec::new(),
+            method: None,
         })
     }
 

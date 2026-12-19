@@ -61,6 +61,22 @@ jobs:
           name: coverage-linux-x86
           path: target/coverage/linux-x86.lcov
 
+  # The website's playground runs the compiler as WebAssembly, built from
+  # the same source files: it must build, run a program and complete code.
+  playground:
+    name: Playground (WebAssembly)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: cd wasm && cargo build --release --target wasm32-unknown-unknown
+      - run: node wasm/smoke.mjs wasm/target/wasm32-unknown-unknown/release/binx_wasm.wasm
+
   coverage:
     name: Coverage
     needs: [macos, linux, linux-x86]

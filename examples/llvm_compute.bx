@@ -110,7 +110,7 @@ fn main() {
   print(classify(8), classify(9), classify(-5), classify(6), classify(-6))
   print(both(true, true), both(true, false), both(false, true))
   print(is_even(10), " ", is_odd(7), " ", is_even(7))
-  print(21.double(), " ", double(-4))
+  print(double(21), " ", double(-4))
   early(1)
   early(-1)
   print(divs(7, 2), " ", divs(-7, 2), " ", divs(7, -2), " ", divs(-7, -2))

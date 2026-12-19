@@ -63,7 +63,7 @@ import time
 
 fn serve(l: net.Listener) {
   while true {
-    match net.accept(l) {
+    match l.accept() {
       some(c) -> spawn handle(c)
       none -> return
     }
@@ -72,14 +72,14 @@ fn serve(l: net.Listener) {
 
 fn handle(c: net.Conn) {
   while true {
-    match net.read(c) {
+    match c.read() {
       some(data) -> {
-        if not net.write(c, data) {
+        if not c.write(data) {
           return
         }
       }
       none -> {
-        net.close(c)
+        c.close()
         return
       }
     }
@@ -92,10 +92,10 @@ fn main() {
   let start = time.now_ms()
   match net.connect("localhost", 47170) {
     ok(c) -> {
-      net.write(c, "hello from Montreal")
+      c.write("hello from Montreal")
       var got = ""
       while got.len() < 19 {
-        match net.read_within(c, 5000) {
+        match c.read_within(5000) {
           some(d) -> got = got + d
           none -> {
             print("closed or timed out after {got.len()} bytes")
@@ -104,7 +104,7 @@ fn main() {
         }
       }
       print("echo: {got}")
-      net.close(c)
+      c.close()
     }
     err(e) -> print("connect failed: {e.message}")
   }
@@ -228,9 +228,9 @@ fn main() {
   // A client whose connection nobody accepts sees it closed when the
   // listener closes.
   let waiting = net.connect("127.0.0.1", 47171) ?? panic("no connection")
-  net.close_listener(l)
-  print("unaccepted: {net.read(waiting) ?? "none"}")
-  net.close(waiting)
+  l.close_listener()
+  print("unaccepted: {waiting.read() ?? "none"}")
+  waiting.close()
 
   // A closed port refuses, and the port is free again.
   match net.connect("localhost", 47171) {
@@ -242,13 +242,13 @@ fn main() {
   // Writing to a connection the other end closed fails; reading what was
   // sent before the close still works, then the end.
   let c = net.connect("::1", 47171) ?? panic("no connection")
-  let s = net.accept(l2) ?? panic("no accept")
-  print("write: {net.write(s, "last words")}")
-  net.close(s)
-  print("read: {net.read(c) ?? "none"}, then {net.read(c) ?? "none"}")
-  print("write after close: {net.write(c, "anyone?")}")
-  net.close(c)
-  net.close_listener(l2)
+  let s = l2.accept() ?? panic("no accept")
+  print("write: {s.write("last words")}")
+  s.close()
+  print("read: {c.read() ?? "none"}, then {c.read() ?? "none"}")
+  print("write after close: {c.write("anyone?")}")
+  c.close()
+  l2.close_listener()
 
   // A local port the program doesn't listen on: a real connection (refused).
   match net.connect("localhost", 1) {
@@ -304,10 +304,10 @@ const STUCK: &str = r#"import net
 fn main() {
   let l = net.listen(47172) ?? panic("no port")
   let c = net.connect("localhost", 47172) ?? panic("no connection")
-  let s = net.accept(l) ?? panic("no accept")
+  let s = l.accept() ?? panic("no accept")
   // Both ends read; nobody writes.
-  spawn net.read(s)
-  print("{net.read(c) ?? "none"}")
+  spawn s.read()
+  print("{c.read() ?? "none"}")
 }
 "#;
 
@@ -376,9 +376,9 @@ fn the_settings_are_checked() {
 const READ_ONCE_TEST: &str = r#"import net
 
 fn serve(l: net.Listener) {
-  let c = net.accept(l) ?? panic("no client")
-  net.write(c, "PING 1234567890")
-  net.close(c)
+  let c = l.accept() ?? panic("no client")
+  c.write("PING 1234567890")
+  c.close()
 }
 
 // The bug: one read is assumed to bring the whole message.
@@ -386,7 +386,7 @@ fn test_reads_the_whole_message() {
   let l = net.listen(47173) ?? panic("no port")
   spawn serve(l)
   let c = net.connect("localhost", 47173) ?? panic("no connection")
-  let got = net.read(c) ?? ""
+  let got = c.read() ?? ""
   assert_eq(got, "PING 1234567890")
 }
 "#;

@@ -10,6 +10,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [Language reference](language.md) | Every keyword, type, operator and statement, with examples |
 | [Specification](spec.md) | The exact definition of BinX, precise enough to write a second compiler from: the [grammar](spec-grammar.md) and the [semantics](spec-semantics.md), every example tested |
 | [Standard library](stdlib.md) | `net`, `http`, `json` and `time` |
+| [Calling other servers: the HTTP client](http-client.md) | `http.get(url)`: tokens, JSON, forms, time limits, retries, redirects, kept connections, several requests at once, mutual TLS, proxies, tracing, and fakes for tests, like Laravel's client |
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |
 | [For systems that can't fail](critical-systems.md) | What BinX guarantees for payment, control, telecom or medical software: memory, real-time, the boundary with C, supply chain, compatibility, and the gaps |

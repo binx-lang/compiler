@@ -8,11 +8,13 @@ Short answers to the questions people ask most about BinX, and why it was design
 
 Because most of what classes give you, BinX already gives you more simply, and the parts it leaves out are the ones that cause trouble.
 
-- **Data and behaviour still go together.** A `type` holds the data, and any function can be called as a method of its first parameter, so `user.is_adult()` works just like PHP's `$user->isAdult()`. See [Methods](language.md#methods).
+- **Data and behaviour still go together.** A `type` holds its fields and its methods, written inside it with `self`, so `user.is_adult()` works just like PHP's `$user->isAdult()`. `private fn` hides a type's inner steps, and `var fn` changes the value it's called on. See [Methods](language.md#methods).
 - **No inheritance, on purpose.** Deep class hierarchies are hard to change: a change to a base class can break every class below it (the "fragile base class" problem). Go and Rust left inheritance out for the same reason. BinX reuses code by composition (a type that contains another type), and [enums](language.md#enums) cover the "one of several kinds" cases that hierarchies are often used for, with the compiler checking that every kind is handled.
 - **No shared, changeable objects.** In PHP, an object is a reference: pass `$user` to a function and it can change your `$user`. In BinX every value is a copy (a cheap one, see below), so a function can never change your data behind your back. This also keeps memory free of reference cycles, which is why BinX doesn't need a garbage collector.
 
-Classes may still come, in a BinX way: methods written inside a `type`, with `self`, so code reads like a PHP class. Like everything else in BinX they would stay values, with interfaces for shared behaviour and still no inheritance. See [IDEAS.md](../IDEAS.md).
+- **No type-level variables** (PHP's `static $count`). Millions of processes changing one value at once is a data race; a value that changes has one owner instead, a process. Fixed values are constants: `let MAX = 50` at the top of the file.
+
+So `type` is BinX's class: fields, public and private methods, no inheritance, no shared state. Interfaces, for behaviour shared by several types, may come later: see [IDEAS.md](../IDEAS.md).
 
 ### Why is there no `null`?
 

@@ -3,15 +3,15 @@
 type City {
   name: String
   people: Int
-}
 
-fn size(c: City) -> String {
-  if (c.people > 1_000_000) {
-    return "big"
-  } else if c.people > 100_000 {
-    return "medium"
+  fn size(self) -> String {
+    if (self.people > 1_000_000) {
+      return "big"
+    } else if self.people > 100_000 {
+      return "medium"
+    }
+    "small"
   }
-  "small"
 }
 
 // A one-line `if` gives a value; `return` from every branch ends the function.
@@ -43,7 +43,7 @@ fn or_zero(n: Int?) -> Int {
 fn main() {
   let cities = [City("Montreal", 1_762_949), City("Laval", 438_366), City("Sherbrooke", 172_950)]
   for c in cities {
-    print("{c.name}: {size(c)}")
+    print("{c.name}: {c.size()}")
   }
   let population = {
     "Montreal": 1_762_949,

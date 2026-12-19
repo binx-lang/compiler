@@ -268,6 +268,14 @@ enum Priority {
   // checks, the part that must answer in time. Keep it short: a
   // high-priority process that never waits keeps the others from running.
   High
+
+  fn set_priority(self) {
+    bx_proc_set_priority(match self {
+      Normal -> 0
+      High -> 1
+      Low -> 2
+    })
+  }
 }
 
 /*
@@ -281,13 +289,6 @@ enum Priority {
       }
     }
 */
-fn set_priority(level: Priority) {
-  bx_proc_set_priority(match level {
-    Normal -> 0
-    High -> 1
-    Low -> 2
-  })
-}
 
 // The priority of the process that calls it.
 fn priority() -> Priority {

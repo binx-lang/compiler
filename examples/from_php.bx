@@ -11,20 +11,20 @@ type User {
   name: String
   age: Int
   email: String?
+
+  fn is_adult(self) -> Bool {
+    self.age >= 18
+  }
+
+  fn birthday(self) -> User {
+    var older = self
+    older.age += 1
+    older
+  }
 }
 
 fn full_name(first: String, last: String) -> String {
   "{first} {last}"
-}
-
-fn is_adult(u: User) -> Bool {
-  u.age >= 18
-}
-
-fn birthday(u: User) -> User {
-  var older = u
-  older.age += 1
-  older
 }
 
 fn find_user(users: List[User], name: String) -> User? {
@@ -56,12 +56,12 @@ fn grade(score: Int) -> String {
 enum Status {
   Active
   Banned(reason: String)
-}
 
-fn status_label(s: Status) -> String {
-  match s {
-    Active -> "active"
-    Banned(reason) -> "banned: {reason}"
+  fn status_label(self) -> String {
+    match self {
+      Active -> "active"
+      Banned(reason) -> "banned: {reason}"
+    }
   }
 }
 
@@ -141,6 +141,6 @@ fn main() {
   print((parsed ?? Address("", "")).city)
 
   // Enums
-  print(status_label(Banned("spam")))
-  print(status_label(Active))
+  print(Banned("spam").status_label())
+  print(Active.status_label())
 }

@@ -186,6 +186,7 @@ fn build(
         ret: (info.ret != Type::Unit).then(|| known(&info.ret)),
         body: fbody,
         attrs: Vec::new(),
+        method: None,
     };
     (func, decl, value)
 }

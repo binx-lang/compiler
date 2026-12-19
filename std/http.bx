@@ -1,4 +1,5 @@
-// http: an HTTP/1.1 server.
+// http: an HTTP/1.1 server, and a client for calling other servers (at
+// the end of this file: `http.request().get(url)`).
 //
 //   import http
 //
@@ -25,9 +26,14 @@
 // at most), and `serve` returns. `serve_with` picks another limit, or
 // `http.Immediate` to stop at once. A second Ctrl+C always stops at once.
 
+import base64
+import crypto
+import env
+import gzip
 import json
 import net
 import os
+import process
 import time
 import tls
 
@@ -68,6 +74,29 @@ type Request {
   // The raw request line and headers; read them with `header` or `headers`.
   head: String
   body: String
+
+  // The value of header `name` (any case), or none.
+  fn header(self, name: String) -> String? {
+    bx_http_header(self.head, name)
+  }
+
+  // The request body as Bytes: for binary uploads (images, protobuf,
+  // gzipped data). The same bytes as `req.body`, not copied.
+  fn body_bytes(self) -> Bytes {
+    self.body.to_bytes()
+  }
+
+  // Every header, names lowercased.
+  fn headers(self) -> List[Header] {
+    let pairs = bx_http_header_pairs(self.head)
+    var out: List[Header] = []
+    var i = 0
+    while i + 1 < pairs.len() {
+      out.push(Header(pairs[i], pairs[i + 1]))
+      i += 2
+    }
+    out
+  }
 }
 
 type Response {
@@ -75,32 +104,83 @@ type Response {
   content_type: String
   body: String
   headers: List[Header]
+
+  // The same response with another status code: `http.text("gone").status(410)`.
+  fn status(self, code: Int) -> Response {
+    var r = self
+    r.code = code
+    r
+  }
+
+  // The same response with an extra header.
+  fn with_header(self, name: String, value: String) -> Response {
+    var r = self
+    r.headers.push(Header(name, value))
+    r
+  }
+
+  fn encode_response(self, keep_alive: Bool) -> String {
+    var extra = ""
+    for h in self.headers {
+      extra = extra + "{h.name}: {h.value}\r\n"
+    }
+    bx_http_response(self.code, reason(self.code), self.content_type, self.body, extra, keep_alive)
+  }
+
+  // 200 to 299.
+  fn successful(self) -> Bool {
+    self.code >= 200 and self.code < 300
+  }
+
+  // 400 or more.
+  fn failed(self) -> Bool {
+    self.code >= 400
+  }
+
+  // 400 to 499: the request was wrong.
+  fn client_error(self) -> Bool {
+    self.code >= 400 and self.code < 500
+  }
+
+  // 500 or more: the server failed.
+  fn server_error(self) -> Bool {
+    self.code >= 500
+  }
+
+  // 300 to 399 (seen only with `without_redirecting`).
+  fn redirect(self) -> Bool {
+    self.code >= 300 and self.code < 400
+  }
+
+  // A header of the answer (any case), or none.
+  fn header_of(self, name: String) -> String? {
+    let want = name.lower()
+    for h in self.headers {
+      if h.name.lower() == want {
+        return h.value
+      }
+    }
+    none
+  }
+
+  fn or_fail(self) -> Response! {
+    if self.code < 400 {
+      return self
+    }
+    let what = "HTTP {self.code} {reason(self.code)}"
+    match self.code {
+      400 -> Invalid(what)
+      422 -> Invalid(what)
+      401 -> Unauthorized(what)
+      403 -> Forbidden(what)
+      404 -> NotFound(what)
+      409 -> Conflict(what)
+      _ -> if self.code >= 500 { Unavailable(what) } else { error(what) }
+    }
+  }
 }
 
 // ---------------------------------------------------------------- requests
-
-// The value of header `name` (any case), or none.
-fn header(req: Request, name: String) -> String? {
-  bx_http_header(req.head, name)
-}
-
-// The request body as Bytes: for binary uploads (images, protobuf,
-// gzipped data). The same bytes as `req.body`, not copied.
-fn body_bytes(req: Request) -> Bytes {
-  req.body.to_bytes()
-}
-
-// Every header, names lowercased.
-fn headers(req: Request) -> List[Header] {
-  let pairs = bx_http_header_pairs(req.head)
-  var out: List[Header] = []
-  var i = 0
-  while i + 1 < pairs.len() {
-    out.push(Header(pairs[i], pairs[i + 1]))
-    i += 2
-  }
-  out
-}
 
 // ---------------------------------------------------------------- responses
 
@@ -127,20 +207,6 @@ fn text(body: String) -> Response {
 // 200 with HTML.
 fn html(body: String) -> Response {
   Response(200, "text/html; charset=utf-8", body, [])
-}
-
-// The same response with another status code: `http.text("gone").status(410)`.
-fn status(res: Response, code: Int) -> Response {
-  var r = res
-  r.code = code
-  r
-}
-
-// The same response with an extra header.
-fn with_header(res: Response, name: String, value: String) -> Response {
-  var r = res
-  r.headers.push(Header(name, value))
-  r
 }
 
 fn reason(code: Int) -> String {
@@ -222,16 +288,8 @@ fn answer(result: Response!) -> Response {
   }
 }
 
-fn encode_response(res: Response, keep_alive: Bool) -> String {
-  var extra = ""
-  for h in res.headers {
-    extra = extra + "{h.name}: {h.value}\r\n"
-  }
-  bx_http_response(res.code, reason(res.code), res.content_type, res.body, extra, keep_alive)
-}
-
 fn error_response(code: Int) -> String {
-  encode_response(text(reason(code)).status(code), false)
+  text(reason(code)).status(code).encode_response(false)
 }
 
 // ---------------------------------------------------------------- testing
@@ -254,7 +312,7 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
         return error_response(400)
       }
       let req = Request(parts[0], parts[1], parts[2], parts[3], raw, bx_http_bytes(raw, head_end, head_end + length))
-      encode_response(handler(req), meta % 2 == 1)
+      handler(req).encode_response(meta % 2 == 1)
     }
   }
 }
@@ -467,7 +525,7 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
         // Decided after the handler: if a shutdown began meanwhile, this
         // answer closes the connection.
         let keep_alive = meta % 2 == 1 and not bx_http_draining()
-        out = out + encode_response(res, keep_alive)
+        out = out + res.encode_response(keep_alive)
         if not keep_alive {
           write(conn, out)
           break
@@ -486,4 +544,1357 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
     bx_http_busy(-1)
   }
   close(conn)
+}
+
+// ================================================================ client
+
+/*
+  Calling other servers, in the style of Laravel's HTTP client: settings
+  are chained on a pending request, and nothing is sent until a verb
+  (get, post, put, patch, delete, head, send):
+
+    let r = http.request()
+      .with_token(token)
+      .accept_json()
+      .timeout(5_000)
+      .get("https://api.example.com/orders/7")?
+
+    if r.successful() {
+      let order: Order? = json.decode(r.body)
+    }
+
+  A request that gets an answer is ok, whatever its status: 404 and 500
+  are answers, as in Go and Laravel (`r.or_fail()` turns them into
+  failures). Not getting one (no connection, a timeout, a broken TLS
+  certificate, an answer too large) is a failure: Unavailable or Invalid.
+
+  Connections are kept and reused (keep-alive), shared by every process of
+  the program; HTTPS checks certificates always. Redirects are followed
+  (up to 5), gzip answers are unpacked, HTTP_PROXY / HTTPS_PROXY /
+  NO_PROXY are honoured, and the trace a process belongs to (W3C
+  traceparent, tracestate, baggage) goes with every request.
+*/
+
+// The settings of a request not sent yet. Change them with the functions
+// below; each returns a new Pending, so one can be a starting point for
+// many (`let api = http.request().base_url(...).with_token(...)`).
+type Pending {
+  base: String
+  headers: Map[String, String]
+  query: Map[String, String]
+  body: Bytes
+  body_type: String
+  timeout_ms: Int
+  connect_ms: Int
+  retries: Int
+  retry_ms: Int
+  redirects: Int
+  max_bytes: Int
+  security: tls.Client
+
+  // Prepended to every URL that doesn't start with http:// or https://.
+  fn base_url(self, url: String) -> Pending {
+    var q = self
+    q.base = url
+    q
+  }
+
+  // Adds these headers (a header already set is replaced).
+  fn with_headers(self, headers: Map[String, String]) -> Pending {
+    var q = self
+    for name in headers.keys() {
+      q.headers = set_header(q.headers, name, headers[name] ?? "")
+    }
+    q
+  }
+
+  // Authorization: Bearer `token`.
+  fn with_token(self, token: String) -> Pending {
+    self.with_headers({"Authorization": "Bearer {token}"})
+  }
+
+  // Authorization: Basic, from a user name and password.
+  fn with_basic_auth(self, user: String, password: String) -> Pending {
+    self.with_headers({"Authorization": "Basic {base64.encode("{user}:{password}".to_bytes())}"})
+  }
+
+  // What kind of answer to ask for (the Accept header).
+  fn accept(self, content_type: String) -> Pending {
+    self.with_headers({"Accept": content_type})
+  }
+
+  // Accept: application/json.
+  fn accept_json(self) -> Pending {
+    self.accept("application/json")
+  }
+
+  // Adds these to the URL's query (`?page=2&city=Laval`), encoded.
+  fn with_query(self, values: Map[String, String]) -> Pending {
+    var q = self
+    for name in values.keys() {
+      q.query[name] = values[name] ?? ""
+    }
+    q
+  }
+
+  // The body, as text of this content type (for `send`, `post`...).
+  fn with_body(self, body: String, content_type: String) -> Pending {
+    self.with_bytes(body.to_bytes(), content_type)
+  }
+
+  // The body, as bytes of this content type.
+  fn with_bytes(self, body: Bytes, content_type: String) -> Pending {
+    var q = self
+    q.body = body
+    q.body_type = content_type
+    q
+  }
+
+  // The body, as JSON: any value JSON can hold.
+  fn with_json(self, data: Json) -> Pending {
+    // A Json value is already the JSON text.
+    self.with_body(data, "application/json")
+  }
+
+  // The body, as a form (application/x-www-form-urlencoded).
+  fn with_form(self, fields: Map[String, String]) -> Pending {
+    self.with_body(form_encode(fields), "application/x-www-form-urlencoded")
+  }
+
+  // At most `ms` milliseconds for the whole request: connecting, sending and
+  // the whole answer (each retry and redirect gets its own).
+  fn timeout(self, ms: Int) -> Pending {
+    var q = self
+    q.timeout_ms = ms
+    q
+  }
+
+  // At most `ms` milliseconds to connect (and finish the TLS handshake).
+  fn connect_timeout(self, ms: Int) -> Pending {
+    var q = self
+    q.connect_ms = ms
+    q
+  }
+
+  // Tries again up to `times` more times, `sleep_ms` apart, when there's no
+  // answer or the answer is 429 or 5xx. Other answers are final.
+  fn retry(self, times: Int, sleep_ms: Int) -> Pending {
+    var q = self
+    q.retries = times
+    q.retry_ms = sleep_ms
+    q
+  }
+
+  // Gives redirects (3xx) back as answers instead of following them.
+  fn without_redirecting(self) -> Pending {
+    self.max_redirects(0)
+  }
+
+  // Follows at most `n` redirects in a row (5 by default).
+  fn max_redirects(self, n: Int) -> Pending {
+    var q = self
+    q.redirects = n
+    q
+  }
+
+  // Fails (Invalid) when an answer's body is larger than `bytes` (64 MB by
+  // default): a server can't make the program run out of memory.
+  fn max_size(self, bytes: Int) -> Pending {
+    var q = self
+    q.max_bytes = bytes
+    q
+  }
+
+  // Mutual TLS: shows this certificate (PEM, with its chain) and its
+  // private key to HTTPS servers that ask for one.
+  fn with_cert(self, cert: String, key: String) -> Pending {
+    var q = self
+    q.security.cert = cert
+    q.security.key = key
+    q
+  }
+
+  // Trusts the certificate authorities in this PEM file instead of the
+  // system's: for a private or self-made authority.
+  fn with_ca(self, ca_file: String) -> Pending {
+    var q = self
+    q.security.ca_file = ca_file
+    q
+  }
+
+  fn get(self, url: String) -> Response! {
+    self.send("GET", url)
+  }
+
+  fn head(self, url: String) -> Response! {
+    self.send("HEAD", url)
+  }
+
+  fn delete(self, url: String) -> Response! {
+    self.send("DELETE", url)
+  }
+
+  // POST with `data` as JSON (`with_form` and `send` for other bodies).
+  fn post(self, url: String, data: Json) -> Response! {
+    // A Json value is already the JSON text.
+    self.with_body(data, "application/json").send("POST", url)
+  }
+
+  fn put(self, url: String, data: Json) -> Response! {
+    // A Json value is already the JSON text.
+    self.with_body(data, "application/json").send("PUT", url)
+  }
+
+  fn patch(self, url: String, data: Json) -> Response! {
+    // A Json value is already the JSON text.
+    self.with_body(data, "application/json").send("PATCH", url)
+  }
+
+  // Any method, with the body set by `with_body`, `with_form`, `with_json`
+  // or `with_bytes` (if any).
+  fn send(self, method: String, url: String) -> Response! {
+    let full = self.full_url(url)?
+    var tries = 0
+    while true {
+      let r: Response! = self.follow(method.upper(), full)
+      let again = match r {
+        ok(res) -> res.code == 429 or res.code >= 500
+        err(e) -> unavailable(e)
+      }
+      if not again or tries >= self.retries {
+        return r
+      }
+      tries += 1
+      time.sleep(self.retry_ms)
+    }
+    error("unreachable")
+  }
+
+  // A request to make later, in `pool`.
+  fn call(self, method: String, url: String) -> Call {
+    Call(self, method, url)
+  }
+
+  // One request, following redirects.
+  private fn follow(self, method: String, url: String) -> Response! {
+    var m = method
+    var at = url
+    var q = self
+    var hops = 0
+    while true {
+      let r = q.once(m, at, q.headers, q.body)?
+      if r.code < 300 or r.code >= 400 or r.code == 304 or hops >= self.redirects {
+        return r
+      }
+      let next = match r.header_of("location") {
+        some(l) -> resolve(at, l)
+        none -> return r
+      }
+      // 303, and 301/302 after anything but GET and HEAD, become a GET
+      // without a body (as browsers, Go and curl do).
+      if r.code == 303 or (r.code == 301 or r.code == 302) and m != "GET" and m != "HEAD" {
+        m = "GET"
+        q.body = "".to_bytes()
+        q.body_type = ""
+        q.headers = without_header(q.headers, "Content-Type")
+      }
+      // Credentials stay with the host they were meant for.
+      if origin_of(next) != origin_of(at) {
+        q.headers = without_header(without_header(q.headers, "Authorization"), "Cookie")
+      }
+      at = next
+      hops += 1
+    }
+    error("unreachable")
+  }
+
+  // One request and its answer, on a kept connection or a new one.
+  private fn once(self, method: String, url: String, headers: Map[String, String], body: Bytes) -> Response! {
+    let started = time.now().ns
+    var out = with_trace(headers)
+    let span = out["traceparent"] ?? ""
+    match faked(method, url, out, body)? {
+      some(r) -> return r
+      none -> {}
+    }
+    let u = parse_url(url)?
+    let result: Response! = self.exchange(method, u, out, body)
+    report_span(span, method, url, started, result)
+    result
+  }
+
+  // The URL with the base and the query added.
+  private fn full_url(self, url: String) -> String! {
+    var full = url
+    // A full URL (any scheme: parse_url refuses those that aren't HTTP), or
+    // a path to put after the base.
+    if not url.contains("://") {
+      if self.base == "" {
+        return Invalid("{url} isn't a full URL, and no base_url was set")
+      }
+      let base = if self.base.ends_with("/") { self.base.slice(0, self.base.len() - 1) } else { self.base }
+      let path = if url.starts_with("/") or url == "" { url } else { "/" + url }
+      full = base + path
+    }
+    if self.query.len() > 0 {
+      full = full + if full.contains("?") { "&" } else { "?" } + form_encode(self.query)
+    }
+    full
+  }
+
+  // A new connection, through the proxy when one is set for this host.
+  private fn dial(self, u: Url, key: String) -> Link! {
+    let proxy = u.proxy_for()
+    let ms = if self.connect_ms < self.timeout_ms { self.connect_ms } else { self.timeout_ms }
+    let deadline = time.now_ms() + ms
+    if proxy == "" {
+      if u.https {
+        let c = tls.connect_using(u.host, u.port, self.security, ms) catch e {
+          return Unavailable(e.message)
+        }
+        return Link(none, c, key, 0)
+      }
+      let c = net.connect_within(u.host, u.port, ms) catch e {
+        return Unavailable(e.message)
+      }
+      return Link(c, none, key, 0)
+    }
+    let via = parse_url(proxy) catch e {
+      return Invalid("the proxy setting isn't a URL: {proxy}")
+    }
+    let tcp = net.connect_within(via.host, via.port, ms) catch e {
+      return Unavailable("can't connect to the proxy {via.host}:{via.port}: {e.message}")
+    }
+    if not u.https {
+      // Plain HTTP goes to the proxy, which forwards it (see `target_for`).
+      return Link(tcp, none, key + "|proxy", 0)
+    }
+    // HTTPS: a tunnel through the proxy, then TLS with the server itself.
+    let hello = "CONNECT {u.host}:{u.port} HTTP/1.1\r\nHost: {u.host}:{u.port}\r\n\r\n"
+    if not tcp.write(hello) {
+      tcp.close()
+      return Unavailable("the proxy {via.host}:{via.port} closed the connection")
+    }
+    let link = Link(tcp, none, key, 0)
+    let answer = link.read_answer("CONNECT", deadline, 64 * 1024) catch e {
+      tcp.close()
+      return Unavailable("the proxy {via.host}:{via.port} didn't answer: {e.message}")
+    }
+    if answer.code != 200 {
+      tcp.close()
+      return Unavailable("the proxy {via.host}:{via.port} refused the tunnel: HTTP {answer.code}")
+    }
+    let c = tls.upgrade_using(tcp, u.host, self.security, deadline) catch e {
+      return Unavailable("can't connect to {u.host}:{u.port} through the proxy: {e.message}")
+    }
+    Link(none, c, key, 0)
+  }
+
+  private fn exchange(self, method: String, u: Url, headers: Map[String, String], body: Bytes) -> Response! {
+    let key = u.pool_key(self.security)
+    let deadline = time.now_ms() + self.timeout_ms
+    // A kept connection the server may have closed meanwhile: if it fails
+    // before any answer, the request goes again on a new one (once).
+    match take_idle(key) {
+      some(l) -> {
+        match self.on_link(l, method, u, headers, body, deadline) {
+          Done(r) -> return r
+          Stale -> {}
+        }
+      }
+      none -> {}
+    }
+    let l = self.dial(u, key)?
+    match self.on_link(l, method, u, headers, body, deadline) {
+      Done(r) -> r
+      Stale -> Unavailable("{u.host}:{u.port} closed the connection without answering")
+    }
+  }
+
+  private fn on_link(self, l: Link, method: String, u: Url, headers: Map[String, String], body: Bytes, deadline: Int) -> Tried {
+    let request = request_bytes(method, u, headers, body, l.key.ends_with("|proxy"), self.body_type)
+    if not l.link_write(request) {
+      l.link_close()
+      return Stale
+    }
+    match l.read_answer(method, deadline, self.max_bytes) {
+      ok(a) -> {
+        if a.reusable {
+          l.keep()
+        } else {
+          l.link_close()
+        }
+        Done(a.response())
+      }
+      err(e) -> {
+        l.link_close()
+        if unavailable(e) and e.message == "closed" {
+          return Stale
+        }
+        Done(e)
+      }
+    }
+  }
+}
+
+// A request ready to go, for `pool`: what `call` makes.
+type Call {
+  pending: Pending
+  method: String
+  url: String
+
+  fn pool_one(self, index: Int, out: Channel[Numbered]) {
+    out.send(Numbered(index, self.pending.send(self.method, self.url)))
+  }
+}
+
+// One request seen by `fake` (for `sent` and `assert_sent`).
+type Sent {
+  method: String
+  url: String
+  headers: Map[String, String]
+  body: String
+}
+
+// An empty request with the default settings: 30 s in all, 10 s to
+// connect, up to 5 redirects, answers up to 64 MB, the system's
+// certificate authorities. Most code starts with `http.get(url)` or
+// `http.with_token(t)` instead; this is for building one in steps:
+// `var r = http.request()`, then `if signed { r = r.with_token(t) }`.
+fn request() -> Pending {
+  Pending(
+    base: "",
+    headers: {},
+    query: {},
+    body: "".to_bytes(),
+    body_type: "",
+    timeout_ms: 30_000,
+    connect_ms: 10_000,
+    retries: 0,
+    retry_ms: 0,
+    redirects: 5,
+    max_bytes: 64 * 1024 * 1024,
+    security: tls.client(),
+  )
+}
+
+// ---------------------------------------------------------------- starting a request
+//
+// `http.get(url)`, `http.with_token(t).get(url)`: each starts an empty
+// request and calls the method of the same name on it. Nothing is sent
+// until get, post, put, patch, delete, head or send.
+
+fn base_url(url: String) -> Pending {
+  request().base_url(url)
+}
+
+fn with_headers(headers: Map[String, String]) -> Pending {
+  request().with_headers(headers)
+}
+
+fn with_token(token: String) -> Pending {
+  request().with_token(token)
+}
+
+fn with_basic_auth(user: String, password: String) -> Pending {
+  request().with_basic_auth(user, password)
+}
+
+fn accept(content_type: String) -> Pending {
+  request().accept(content_type)
+}
+
+fn accept_json() -> Pending {
+  request().accept_json()
+}
+
+fn with_query(values: Map[String, String]) -> Pending {
+  request().with_query(values)
+}
+
+fn with_body(body: String, content_type: String) -> Pending {
+  request().with_body(body, content_type)
+}
+
+fn with_bytes(body: Bytes, content_type: String) -> Pending {
+  request().with_bytes(body, content_type)
+}
+
+fn with_json(data: Json) -> Pending {
+  request().with_json(data)
+}
+
+fn with_form(fields: Map[String, String]) -> Pending {
+  request().with_form(fields)
+}
+
+fn timeout(ms: Int) -> Pending {
+  request().timeout(ms)
+}
+
+fn connect_timeout(ms: Int) -> Pending {
+  request().connect_timeout(ms)
+}
+
+fn retry(times: Int, sleep_ms: Int) -> Pending {
+  request().retry(times, sleep_ms)
+}
+
+fn without_redirecting() -> Pending {
+  request().without_redirecting()
+}
+
+fn max_redirects(n: Int) -> Pending {
+  request().max_redirects(n)
+}
+
+fn max_size(bytes: Int) -> Pending {
+  request().max_size(bytes)
+}
+
+fn with_cert(cert: String, key: String) -> Pending {
+  request().with_cert(cert, key)
+}
+
+fn with_ca(ca_file: String) -> Pending {
+  request().with_ca(ca_file)
+}
+
+fn get(url: String) -> Response! {
+  request().get(url)
+}
+
+fn head(url: String) -> Response! {
+  request().head(url)
+}
+
+fn delete(url: String) -> Response! {
+  request().delete(url)
+}
+
+fn post(url: String, data: Json) -> Response! {
+  request().post(url, data)
+}
+
+fn put(url: String, data: Json) -> Response! {
+  request().put(url, data)
+}
+
+fn patch(url: String, data: Json) -> Response! {
+  request().patch(url, data)
+}
+
+fn send(method: String, url: String) -> Response! {
+  request().send(method, url)
+}
+
+// ---------------------------------------------------------------- settings
+
+// ---------------------------------------------------------------- verbs
+
+// No answer came (a retry may get one).
+fn unavailable(e: Error) -> Bool {
+  match e.kind {
+    Unavailable -> true
+    _ -> false
+  }
+}
+
+/*
+  Sends these requests at the same time, each in its own process, and gives
+  their results in the same order (like Laravel's Http::pool and
+  JavaScript's Promise.all):
+
+    let answers = http.pool([
+      api.call("GET", "/orders"),
+      api.call("GET", "/users"),
+    ])
+    let orders = answers[0]?
+*/
+fn pool(calls: List[Call]) -> List[Response!] {
+  let answers: Channel[Numbered] = channel()
+  var i = 0
+  for c in calls {
+    spawn c.pool_one(i, answers)
+    i += 1
+  }
+  var got: Map[Int, Response!] = {}
+  for _ in calls {
+    let n = answers.receive() ?? Numbered(-1, error("a request of the pool stopped"))
+    got[n.index] = n.result
+  }
+  var out: List[Response!] = []
+  var j = 0
+  while j < calls.len() {
+    out.push(got[j] ?? error("a request of the pool stopped"))
+    j += 1
+  }
+  out
+}
+
+type Numbered {
+  index: Int
+  result: Response!
+}
+
+// ---------------------------------------------------------------- answers
+
+/*
+  The answer itself if it's successful (below 400), or a failure of the
+  matching kind: 400 and 422 Invalid, 401 Unauthorized, 403 Forbidden,
+  404 NotFound, 409 Conflict, 5xx Unavailable, any other Failed.
+
+    let r = api.get("/orders/7")?.or_fail()?
+*/
+
+// ---------------------------------------------------------------- testing
+
+/*
+  Answers requests with these responses instead of sending them, in this
+  process and every process it starts afterwards. Keys are URL patterns
+  without the scheme, `*` matching anything: "api.example.com/orders/*",
+  or "*" for every request. The first pattern that matches answers; a
+  request nothing matches fails (NotFound), so a test never reaches a real
+  server by accident.
+
+    http.fake({
+      "api.example.com/orders/*": http.json(order),
+      "api.example.com/*": http.text("down").status(503),
+    })
+*/
+fn fake(responses: Map[String, Response]) {
+  let name = "binx.http.fake.{time.now().ns}"
+  let book: Channel[FakeAsk] = channel_named(name)
+  spawn fake_book(responses, book)
+  process.put("http.fake", name)
+}
+
+// Back to real requests, in this process (and those it starts later).
+fn stop_faking() {
+  match process.get("http.fake") {
+    some(name) -> {
+      let book: Channel[FakeAsk] = channel_named(name)
+      book.close()
+      process.remove("http.fake")
+    }
+    none -> {}
+  }
+}
+
+// Every request answered by `fake` so far, in order.
+fn sent() -> List[Sent] {
+  match process.get("http.fake") {
+    some(name) -> {
+      let book: Channel[FakeAsk] = channel_named(name)
+      let reply: Channel[List[Sent]] = channel()
+      book.send(FakeAsk(none, reply, none))
+      reply.receive() ?? []
+    }
+    none -> []
+  }
+}
+
+// Panics (failing the test) unless a request `check` accepts was sent.
+fn assert_sent(check: fn(Sent) -> Bool) {
+  for s in sent() {
+    if check(s) {
+      return
+    }
+  }
+  panic("no request like that was sent; sent: {sent_list()}")
+}
+
+// Panics (failing the test) if a request `check` accepts was sent.
+fn assert_not_sent(check: fn(Sent) -> Bool) {
+  for s in sent() {
+    if check(s) {
+      panic("a request like that was sent: {s.method} {s.url}")
+    }
+  }
+}
+
+fn sent_list() -> String {
+  var out = ""
+  for s in sent() {
+    out = out + if out == "" { "" } else { ", " } + "{s.method} {s.url}"
+  }
+  if out == "" { "nothing" } else { out }
+}
+
+// A question to the fake's process: answer this request, or list them.
+type FakeAsk {
+  request: Sent?
+  list_to: Channel[List[Sent]]
+  answer_to: Channel[Response?]?
+}
+
+fn fake_book(responses: Map[String, Response], book: Channel[FakeAsk]) {
+  var seen: List[Sent] = []
+  for ask in book {
+    match ask.request {
+      some(s) -> {
+        seen.push(s)
+        match ask.answer_to {
+          some(to) -> to.send(fake_answer(responses, s.url))
+          none -> {}
+        }
+      }
+      none -> ask.list_to.send(seen)
+    }
+  }
+}
+
+fn fake_answer(responses: Map[String, Response], url: String) -> Response? {
+  let bare = without_scheme(url)
+  for pattern in responses.keys() {
+    if matches(pattern, bare) {
+      return responses[pattern]
+    }
+  }
+  none
+}
+
+fn without_scheme(url: String) -> String {
+  match url.find("://") {
+    some(i) -> url.slice(i + 3, url.len())
+    none -> url
+  }
+}
+
+// `pattern` with `*` matching any text (including none).
+fn matches(pattern: String, text: String) -> Bool {
+  let parts = pattern.split("*")
+  if parts.len() == 1 {
+    return pattern == text
+  }
+  if not text.starts_with(parts[0]) {
+    return false
+  }
+  var at = parts[0].len()
+  var i = 1
+  while i < parts.len() - 1 {
+    match text.slice(at, text.len()).find(parts[i]) {
+      some(k) -> at = at + k + parts[i].len()
+      none -> return false
+    }
+    i += 1
+  }
+  let last = parts[parts.len() - 1]
+  text.len() - at >= last.len() and text.ends_with(last)
+}
+
+// The fake's answer to this request, when faking; none otherwise.
+fn faked(method: String, url: String, headers: Map[String, String], body: Bytes) -> Response?! {
+  let name = process.get("http.fake") ?? ""
+  if name == "" {
+    return none
+  }
+  let book: Channel[FakeAsk] = channel_named(name)
+  let reply: Channel[Response?] = channel()
+  let s = Sent(method, url, headers, body.to_string() ?? "")
+  let unused: Channel[List[Sent]] = channel()
+  book.send(FakeAsk(s, unused, reply))
+  match reply.receive() {
+    some(r) -> r
+    none -> NotFound("http.fake has no response for {method} {url}")
+  }
+}
+
+// ---------------------------------------------------------------- sending
+
+// A URL taken apart.
+type Url {
+  https: Bool
+  host: String
+  port: Int
+  // The path and query: "/orders?page=2".
+  target: String
+
+  // The kept connections for one server and its TLS settings.
+  fn pool_key(self, s: tls.Client) -> String {
+    let scheme = if self.https { "https" } else { "http" }
+    "binx.http.idle:{scheme}://{self.host}:{self.port}|{s.ca_file}|{s.cert}"
+  }
+
+  // HTTP_PROXY or HTTPS_PROXY (either case) for this URL, unless NO_PROXY
+  // lists its host: "" for none.
+  fn proxy_for(self) -> String {
+    let name = if self.https { "HTTPS_PROXY" } else { "HTTP_PROXY" }
+    let proxy = env.get(name) ?? env.get(name.lower()) ?? ""
+    if proxy == "" {
+      return ""
+    }
+    let skip = env.get("NO_PROXY") ?? env.get("no_proxy") ?? ""
+    for entry in skip.split(",") {
+      let e = entry.trim().lower()
+      if e == "*" {
+        return ""
+      }
+      if e != "" {
+        let bare = if e.starts_with(".") { e.slice(1, e.len()) } else { e }
+        if self.host == bare or self.host.ends_with(".{bare}") {
+          return ""
+        }
+      }
+    }
+    if proxy.starts_with("http://") or proxy.starts_with("https://") { proxy } else { "http://{proxy}" }
+  }
+
+  // The request line's target: the path, or the whole URL for a proxy.
+  fn target_for(self, through_proxy: Bool) -> String {
+    if not through_proxy {
+      return self.target
+    }
+    let default = if self.https { 443 } else { 80 }
+    let port = if self.port == default { "" } else { ":{self.port}" }
+    "http://{self.host}{port}{self.target}"
+  }
+}
+
+fn parse_url(url: String) -> Url! {
+  let https = url.starts_with("https://")
+  if not https and not url.starts_with("http://") {
+    return Invalid("not an http:// or https:// URL: {url}")
+  }
+  let rest = url.slice(if https { 8 } else { 7 }, url.len())
+  let cut = rest.find("/") ?? rest.len()
+  let ask = rest.find("?") ?? rest.len()
+  let end = if ask < cut { ask } else { cut }
+  var authority = rest.slice(0, end)
+  if authority.contains("@") {
+    return Invalid("put credentials in with_basic_auth, not in the URL: {url}")
+  }
+  var target = rest.slice(end, rest.len())
+  if target == "" or target.starts_with("?") {
+    target = "/" + target
+  }
+  let hash = target.find("#") ?? target.len()
+  target = target.slice(0, hash)
+  var host = authority
+  var port = if https { 443 } else { 80 }
+  // [::1]:8080, host:8080
+  let colon = if authority.starts_with("[") {
+    match authority.find("]:") {
+      some(i) -> i + 1
+      none -> -1
+    }
+  } else {
+    authority.find(":") ?? -1
+  }
+  if colon >= 0 {
+    host = authority.slice(0, colon)
+    port = authority.slice(colon + 1, authority.len()).to_int() ?? -1
+    if port < 1 or port > 65535 {
+      return Invalid("the port in {url} isn't a number from 1 to 65535")
+    }
+  }
+  if host.starts_with("[") and host.ends_with("]") {
+    host = host.slice(1, host.len() - 1)
+  }
+  if host == "" {
+    return Invalid("no host in {url}")
+  }
+  Url(https, host.lower(), port, target)
+}
+
+// Where a redirect's Location points, from the URL it came from.
+fn resolve(from: String, location: String) -> String {
+  if location.starts_with("http://") or location.starts_with("https://") {
+    return location
+  }
+  let origin = origin_of(from)
+  if location.starts_with("//") {
+    let scheme = from.slice(0, from.find("://") ?? 0)
+    return "{scheme}:{location}"
+  }
+  if location.starts_with("/") {
+    return origin + location
+  }
+  // Relative to the current path's folder.
+  let path = from.slice(origin.len(), from.len())
+  let clean = path.slice(0, path.find("?") ?? path.len())
+  var dir = "/"
+  var i = clean.len() - 1
+  while i >= 0 {
+    if clean.byte(i) == 47 {
+      dir = clean.slice(0, i + 1)
+      break
+    }
+    i -= 1
+  }
+  origin + dir + location
+}
+
+// "https://api.example.com:8443" of a URL.
+fn origin_of(url: String) -> String {
+  let start = (url.find("://") ?? -3) + 3
+  let rest = url.slice(start, url.len())
+  let end = rest.find("/") ?? rest.len()
+  let ask = rest.find("?") ?? rest.len()
+  url.slice(0, start + if ask < end { ask } else { end }).lower()
+}
+
+// ---------------------------------------------------------------- the wire
+
+// A connection to a server: plain or TLS, and when it was last used.
+type Link {
+  plain: net.Conn?
+  secure: tls.Conn?
+  key: String
+  idle_since: Int
+
+  fn link_write(self, data: Bytes) -> Bool {
+    match self.secure {
+      some(c) -> c.write_bytes(data)
+      none -> match self.plain {
+        some(c) -> c.write_bytes(data)
+        none -> false
+      }
+    }
+  }
+
+  // Data, none when the connection closed or nothing came in `ms`. `late`
+  // tells the two apart.
+  fn link_read(self, ms: Int) -> Bytes? {
+    match self.secure {
+      some(c) -> {
+        let r = c.read_bytes_within(ms) catch e {
+          return none
+        }
+        r
+      }
+      none -> match self.plain {
+        some(c) -> {
+          let r = c.read_bytes_within(ms) catch e {
+            return none
+          }
+          r
+        }
+        none -> none
+      }
+    }
+  }
+
+  fn link_close(self) {
+    match self.secure {
+      some(c) -> c.close()
+      none -> match self.plain {
+        some(c) -> c.close()
+        none -> {}
+      }
+    }
+  }
+
+  fn keep(self) {
+    let idle: Channel[Link] = channel_named(self.key)
+    var kept = self
+    kept.idle_since = time.now_ms()
+    idle.send(kept)
+  }
+
+  fn read_answer(self, method: String, deadline: Int, max: Int) -> Answer! {
+    var data = "".to_bytes()
+    var split = -1
+    // The head (skipping 100 Continue and other 1xx answers).
+    while split < 0 {
+      // Read more only when what's here holds no complete head: after a
+      // 1xx, the real answer may already be in `data`.
+      if (data.find("\r\n\r\n".to_bytes()) ?? -1) < 0 {
+        let part = self.more(deadline)?
+        match part {
+          some(b) -> data = data + b
+          none -> {
+            if data.len() == 0 {
+              return Unavailable("closed")
+            }
+            return Unavailable("the server closed the connection in the middle of its answer")
+          }
+        }
+      }
+      match data.find("\r\n\r\n".to_bytes()) {
+        some(i) -> {
+          let head = data.slice(0, i).to_string() ?? ""
+          let code = status_of_head(head)
+          if code >= 100 and code < 200 and code != 101 {
+            data = data.slice(i + 4, data.len())
+          } else {
+            split = i
+          }
+        }
+        none -> {
+          if data.len() > 64 * 1024 {
+            return Invalid("the answer's head is larger than 64 KB")
+          }
+        }
+      }
+    }
+    let head = data.slice(0, split).to_string() ?? ""
+    let code = status_of_head(head)
+    if code == 0 {
+      return Invalid("the server's answer isn't HTTP")
+    }
+    var rest = data.slice(split + 4, data.len())
+    let keep_alive = not (bx_http_header(head, "connection") ?? "").lower().contains("close") and head.starts_with("HTTP/1.1")
+    var body = "".to_bytes()
+    var reusable = keep_alive
+    let encoding = (bx_http_header(head, "transfer-encoding") ?? "").lower()
+    if method == "HEAD" or code == 204 or code == 304 or method == "CONNECT" and code == 200 {
+      body = "".to_bytes()
+    } else if encoding.contains("chunked") {
+      let got = self.chunked(rest, deadline, max)?
+      body = got
+    } else {
+      match (bx_http_header(head, "content-length") ?? "").to_int() {
+        some(size) -> {
+          if size > max {
+            return Invalid("the answer is {size} bytes, more than the {max} allowed (max_size)")
+          }
+          while rest.len() < size {
+            match self.more(deadline)? {
+              some(b) -> rest = rest + b
+              none -> return Unavailable("the server closed the connection in the middle of its answer")
+            }
+          }
+          body = rest.slice(0, size)
+        }
+        none -> {
+          // No length: the body ends when the server closes.
+          reusable = false
+          while true {
+            if rest.len() > max {
+              return Invalid("the answer is more than the {max} bytes allowed (max_size)")
+            }
+            match self.more(deadline)? {
+              some(b) -> rest = rest + b
+              none -> break
+            }
+          }
+          body = rest
+        }
+      }
+    }
+    if (bx_http_header(head, "content-encoding") ?? "").lower() == "gzip" and body.len() > 0 {
+      let plain = gzip.decompress(body) catch e {
+        return Invalid("the answer says gzip, but isn't: {e.message}")
+      }
+      if plain.len() > max {
+        return Invalid("the answer unpacks to more than the {max} bytes allowed (max_size)")
+      }
+      body = plain
+    }
+    Answer(code, head, body, reusable)
+  }
+
+  // The next bytes, none when the server closed; a failure past `deadline`.
+  fn more(self, deadline: Int) -> Bytes?! {
+    let left = deadline - time.now_ms()
+    if left <= 0 {
+      return Unavailable("no complete answer in time (timeout)")
+    }
+    match self.link_read(left) {
+      some(b) -> b
+      none -> {
+        if time.now_ms() >= deadline {
+          return Unavailable("no complete answer in time (timeout)")
+        }
+        none
+      }
+    }
+  }
+
+  // A chunked body: size in hex, CRLF, data, CRLF... until a 0 size.
+  fn chunked(self, start: Bytes, deadline: Int, max: Int) -> Bytes! {
+    var buf = start
+    var body = "".to_bytes()
+    let crlf = "\r\n".to_bytes()
+    while true {
+      var line_end = buf.find(crlf) ?? -1
+      while line_end < 0 {
+        match self.more(deadline)? {
+          some(b) -> buf = buf + b
+          none -> return Unavailable("the server closed the connection in the middle of its answer")
+        }
+        line_end = buf.find(crlf) ?? -1
+      }
+      let line = buf.slice(0, line_end).to_string() ?? ""
+      let size_text = line.slice(0, line.find(";") ?? line.len()).trim()
+      let size = hex_value(size_text)
+      if size < 0 {
+        return Invalid("a chunk's size isn't hexadecimal: {size_text}")
+      }
+      buf = buf.slice(line_end + 2, buf.len())
+      if size == 0 {
+        // Trailer lines, if any, then an empty line: read up to its end, so
+        // nothing of this answer is left for the next one on the connection.
+        while not trailers_done(buf) {
+          match self.more(deadline)? {
+            some(b) -> buf = buf + b
+            none -> return Unavailable("the server closed the connection in the middle of its answer")
+          }
+        }
+        return body
+      }
+      if body.len() + size > max {
+        return Invalid("the answer is more than the {max} bytes allowed (max_size)")
+      }
+      while buf.len() < size + 2 {
+        match self.more(deadline)? {
+          some(b) -> buf = buf + b
+          none -> return Unavailable("the server closed the connection in the middle of its answer")
+        }
+      }
+      body = body + buf.slice(0, size)
+      buf = buf.slice(size + 2, buf.len())
+    }
+    body
+  }
+}
+
+// A kept connection, unused for less than 50 s (servers close idle ones
+// after a minute or more; Go keeps them 90 s, nginx 75 s).
+fn take_idle(key: String) -> Link? {
+  let idle: Channel[Link] = channel_named(key)
+  while true {
+    match idle.receive_within(0) {
+      some(l) -> {
+        if time.now_ms() - l.idle_since < 50_000 {
+          return l
+        }
+        l.link_close()
+      }
+      none -> return none
+    }
+  }
+  none
+}
+
+enum Tried {
+  Done(result: Response!)
+  // Nothing came back on a kept connection: try a new one.
+  Stale
+}
+
+fn request_bytes(method: String, u: Url, headers: Map[String, String], body: Bytes, via_proxy: Bool, body_type: String) -> Bytes {
+  let default = if u.https { 443 } else { 80 }
+  let host = if u.host.contains(":") { "[{u.host}]" } else { u.host }
+  let port = if u.port == default { "" } else { ":{u.port}" }
+  var head = "{method} {u.target_for(via_proxy)} HTTP/1.1\r\nHost: {host}{port}\r\n"
+  var has_agent = false
+  var has_encoding = false
+  var has_type = false
+  for name in headers.keys() {
+    let lower = name.lower()
+    has_agent = has_agent or lower == "user-agent"
+    has_encoding = has_encoding or lower == "accept-encoding"
+    has_type = has_type or lower == "content-type"
+    if lower != "host" and lower != "content-length" and lower != "connection" and lower != "transfer-encoding" {
+      head = head + "{name}: {clean(headers[name] ?? "")}\r\n"
+    }
+  }
+  if not has_agent {
+    head = head + "User-Agent: binx/{os.binx_version()}\r\n"
+  }
+  if not has_encoding {
+    head = head + "Accept-Encoding: gzip\r\n"
+  }
+  if body_type != "" and not has_type {
+    head = head + "Content-Type: {body_type}\r\n"
+  }
+  if body.len() > 0 or method == "POST" or method == "PUT" or method == "PATCH" {
+    head = head + "Content-Length: {body.len()}\r\n"
+  }
+  (head + "\r\n").to_bytes() + body
+}
+
+// A header value without line breaks: a value can't add headers of its own.
+fn clean(value: String) -> String {
+  value.replace("\r", "").replace("\n", "")
+}
+
+// An answer as it comes off the wire.
+type Answer {
+  code: Int
+  head: String
+  body: Bytes
+  // The connection can carry another request.
+  reusable: Bool
+
+  fn response(self) -> Response {
+    let pairs = bx_http_header_pairs(self.head)
+    var list: List[Header] = []
+    var i = 0
+    while i + 1 < pairs.len() {
+      list.push(Header(pairs[i], pairs[i + 1]))
+      i += 2
+    }
+    let kind = bx_http_header(self.head, "content-type") ?? ""
+    // Bodies are text in Response; binary ones keep every byte (see bx_http_raw).
+    Response(self.code, kind, bx_http_raw(self.body), list)
+  }
+}
+
+/*
+  Reads one answer: the head, then the body by Content-Length, chunks, or
+  until the server closes; gzip unpacked. Fails Unavailable "closed" when
+  the connection closed before any byte (a kept connection gone stale),
+  Unavailable when the answer doesn't come by `deadline`, Invalid when
+  it's malformed or larger than `max`.
+*/
+
+// The trailer section is complete: an empty line alone (no trailers), or
+// trailer lines ending with an empty line.
+fn trailers_done(buf: Bytes) -> Bool {
+  if buf.len() >= 2 and buf.byte(0) == 13 and buf.byte(1) == 10 {
+    return true
+  }
+  (buf.find("\r\n\r\n".to_bytes()) ?? -1) >= 0
+}
+
+fn hex_value(text: String) -> Int {
+  if text == "" or text.len() > 15 {
+    return -1
+  }
+  var n = 0
+  var i = 0
+  while i < text.len() {
+    let c = text.byte(i)
+    let d = if c >= 48 and c <= 57 { c - 48 } else if c >= 97 and c <= 102 { c - 87 } else if c >= 65 and c <= 70 { c - 55 } else { -1 }
+    if d < 0 {
+      return -1
+    }
+    n = n * 16 + d
+    i += 1
+  }
+  n
+}
+
+// "HTTP/1.1 200 OK" -> 200; 0 if it isn't an HTTP answer.
+fn status_of_head(head: String) -> Int {
+  if not head.starts_with("HTTP/") {
+    return 0
+  }
+  match head.find(" ") {
+    some(i) -> if head.len() >= i + 4 { head.slice(i + 1, i + 4).to_int() ?? 0 } else { 0 }
+    none -> 0
+  }
+}
+
+// ---------------------------------------------------------------- encoding
+
+// name=value&... with both percent-encoded (spaces as %20).
+fn form_encode(fields: Map[String, String]) -> String {
+  var out = ""
+  for name in fields.keys() {
+    if out != "" {
+      out = out + "&"
+    }
+    out = out + "{url_encode(name)}={url_encode(fields[name] ?? "")}"
+  }
+  out
+}
+
+// Every byte but letters, digits and -._~ as %XX.
+fn url_encode(text: String) -> String {
+  let hex = "0123456789ABCDEF"
+  var out = ""
+  var i = 0
+  while i < text.len() {
+    let c = text.byte(i)
+    let plain = c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 45 or c == 46 or c == 95 or c == 126
+    if plain {
+      out = out + text.slice(i, i + 1)
+    } else {
+      out = out + "%" + hex.slice(c / 16, c / 16 + 1) + hex.slice(c % 16, c % 16 + 1)
+    }
+    i += 1
+  }
+  out
+}
+
+// The headers without `name` (in any case).
+fn without_header(headers: Map[String, String], name: String) -> Map[String, String] {
+  var out = headers
+  let lower = name.lower()
+  for k in headers.keys() {
+    if k.lower() == lower {
+      let _ = out.remove(k)
+    }
+  }
+  out
+}
+
+// Sets a header, replacing one of the same name in any case.
+fn set_header(headers: Map[String, String], name: String, value: String) -> Map[String, String] {
+  var out = without_header(headers, name)
+  out[name] = value
+  out
+}
+
+// ---------------------------------------------------------------- tracing
+
+/*
+  The trace this process belongs to, carried by process values (any
+  tracing package sets them): `trace.id` (32 hex digits), `trace.span`
+  (16), `trace.sampled` ("1" or "0"), `trace.state` and `trace.baggage`.
+  Each request gets a span of its own, a child of the process's span: its
+  traceparent names it, so the server's span hangs under it.
+*/
+fn with_trace(headers: Map[String, String]) -> Map[String, String] {
+  let id = process.get("trace.id") ?? ""
+  if id.len() != 32 {
+    return headers
+  }
+  var out = headers
+  let span = crypto.random_bytes(8).hex()
+  let flags = if (process.get("trace.sampled") ?? "1") == "1" { "01" } else { "00" }
+  out = set_header(out, "traceparent", "00-{id}-{span}-{flags}")
+  match process.get("trace.state") {
+    some(s) -> if s != "" {
+      out = set_header(out, "tracestate", s)
+    }
+    none -> {}
+  }
+  match process.get("trace.baggage") {
+    some(b) -> if b != "" {
+      out = set_header(out, "baggage", b)
+    }
+    none -> {}
+  }
+  out
+}
+
+/*
+  What a request did, for tracing packages: sent on the channel named
+  "binx.http.client" when the process value `trace.report` is "1" (a
+  package that wants client spans sets it and reads the channel).
+*/
+type ClientSpan {
+  // The request's traceparent ("" when untraced).
+  traceparent: String
+  // The span it's a child of.
+  parent: String
+  method: String
+  url: String
+  start_ns: Int
+  end_ns: Int
+  // 0 when there was no answer.
+  code: Int
+  // Why there was no answer, or "".
+  failure: String
+}
+
+fn report_span(traceparent: String, method: String, url: String, started: Int, result: Response!) {
+  if (process.get("trace.report") ?? "") != "1" {
+    return
+  }
+  var code = 0
+  var why = ""
+  match result {
+    ok(r) -> code = r.code
+    err(e) -> why = e.message
+  }
+  let spans: Channel[ClientSpan] = channel_named("binx.http.client")
+  // The URL without its query: queries can hold secrets.
+  let bare = url.slice(0, url.find("?") ?? url.len())
+  spans.send(ClientSpan(traceparent, process.get("trace.span") ?? "", method, bare, started, time.now().ns, code, why))
 }

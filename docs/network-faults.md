@@ -20,16 +20,16 @@ This client asks a server for a message and reads the answer once:
 import net
 
 fn serve(l: net.Listener) {
-  let c = net.accept(l) ?? panic("no client")
-  net.write(c, "PING 1234567890")
-  net.close(c)
+  let c = l.accept() ?? panic("no client")
+  c.write("PING 1234567890")
+  c.close()
 }
 
 fn test_reads_the_whole_message() {
   let l = net.listen(9000) ?? panic("no port")
   spawn serve(l)
   let c = net.connect("localhost", 9000) ?? panic("no connection")
-  let got = net.read(c) ?? ""
+  let got = c.read() ?? ""
   assert_eq(got, "PING 1234567890")
 }
 ```

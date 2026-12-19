@@ -38,9 +38,19 @@ BinX was designed to feel familiar to PHP developers, but it is compiled and typ
 | `file_get_contents($path)` | `fs.read(path)?` (a `String!`) |
 | `composer require vendor/pkg` | `binx add github.com/vendor/pkg` |
 
-## Classes become types and functions
+## Classes become types with methods
 
-There are no classes, inheritance or interfaces. A `type` holds data; functions take it as their first parameter and can be called like methods.
+A PHP class becomes a `type`: its fields first, then its methods, each taking `self` (PHP's `$this`). `private fn` is a private method. There's no inheritance, no interfaces yet, and no `static` properties; a PHP class constant becomes `let NAME = value` at the top of the file.
+
+| PHP | BinX |
+|---|---|
+| `class Order { public int $cents; }` | `type Order { cents: Int }` |
+| `public function total(): int` | `fn total(self) -> Int` inside the type |
+| `private function check(): bool` | `private fn check(self) -> Bool` |
+| `$this->paid = true;` in a method | `var fn mark_paid(self) { self.paid = true }`, called `order.mark_paid()` on a `var order` |
+| a method returning a changed copy | `fn with_city(self, c: String) -> Order { var o = self; o.city = c; o }` |
+| `const TAX = 0.15;` | `let TAX = 0.15` at the top of the file |
+| `Order::create(...)` (static method) | a plain function outside the type: `fn new_order(...) -> Order` |
 
 ```binx
 type Order {
@@ -48,27 +58,27 @@ type Order {
   customer: String
   cents: Int
   paid: Bool
-}
 
-fn is_free_shipping(o: Order) -> Bool {
-  o.cents >= 5000
-}
+  fn is_free_shipping(self) -> Bool {
+    self.cents >= 5000
+  }
 
-fn mark_paid(o: Order) -> Order {
-  var changed = o                  // values are copies: return the new one
-  changed.paid = true
-  changed
+  // Changes the order it's called on: `order.mark_paid()` on a `var`.
+  var fn mark_paid(self) {
+    self.paid = true
+  }
 }
 
 fn main() {
   let order = Order(id: 42, customer: "Ana", cents: 6400, paid: false)
-  let paid = order.mark_paid()
+  var paid = order                      // a copy
+  paid.mark_paid()
   print("{paid.customer}: paid {paid.paid}, free shipping {paid.is_free_shipping()}")
   print("the original is unchanged: paid {order.paid}")
 }
 ```
 
-- A PHP object is shared by reference; a BinX value is copied. Code that mutates an object passed in must **return the changed value** instead.
+- A PHP object is shared by reference; a BinX value is copied. A `var fn` changes the variable it's called on, and only that one; a function that receives a value and should change it **returns the changed value** instead.
 - PHP enums (`enum Status: string`) become BinX enums, written one case per line, and a case can carry data: `Card(last4: String)`.
 
 ## Exceptions become results
@@ -88,26 +98,26 @@ fn main() {
 type Signup {
   email: String
   age: Int
-}
 
-fn validate(s: Signup) -> Signup! {
-  if not s.email.contains("@") {
-    return Invalid("check the form", {"email": "must be an email address"})
+  fn validate(self) -> Signup! {
+    if not self.email.contains("@") {
+      return Invalid("check the form", {"email": "must be an email address"})
+    }
+    if self.age < 18 {
+      return Forbidden("you must be 18 or older")
+    }
+    self
   }
-  if s.age < 18 {
-    return Forbidden("you must be 18 or older")
-  }
-  s
-}
 
-fn register(s: Signup) -> String! {
-  let ok = validate(s)            // a failure passes up, like an exception
-  "welcome, {ok.email}"
+  fn register(self) -> String! {
+    let ok = self.validate()            // a failure passes up, like an exception
+    "welcome, {ok.email}"
+  }
 }
 
 fn main() {
-  print(register(Signup("ana@example.com", 31)) ?? "")
-  match register(Signup("not-an-email", 31)) {
+  print(Signup("ana@example.com", 31).register() ?? "")
+  match Signup("not-an-email", 31).register() {
     ok(msg) -> print(msg)
     err(e) -> print("{e.message}: {e.fields["email"] ?? ""}")
   }

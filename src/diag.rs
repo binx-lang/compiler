@@ -42,8 +42,9 @@ impl Diag {
 }
 
 /// 1-based line and column (in characters) of a byte offset, by scanning:
-/// what `SourceFile::line_of` must agree with.
-#[cfg(test)]
+/// what `SourceFile::line_of` must agree with. The playground's compiler
+/// (wasm/src/lib.rs) uses it too.
+#[allow(dead_code)]
 pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     let offset = offset.min(src.len());
     let before = &src[..offset];

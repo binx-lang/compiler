@@ -189,6 +189,29 @@ var found: User? = none
 - A name can't be declared twice in the same block. An inner block (inside `if`, `for` and so on) may declare a new variable with the same name; it hides the outer one until that block ends.
 - Function parameters are immutable.
 
+### Constants: `let` outside functions
+
+A `let` at the top of a file, outside every function, is a constant: a value fixed when the program compiles, used anywhere in that file, and from other files as `module.NAME`.
+
+```
+let MAX_LINES = 50
+let GREETING = "Bonjour"
+let TAX_RATE = 14.975                       // a Decimal
+let PROVINCES: List[String] = ["QC", "ON"]  // write the type when it can't be read from the value
+let SECONDS_PER_DAY = 24 * 60 * 60          // arithmetic on constants is fine
+
+fn main() {
+  print("{GREETING} from Montreal: {SECONDS_PER_DAY}s a day")
+}
+```
+
+- **One word for "a name that never changes"**: `let`, inside or outside functions. There's no `const` keyword, so two spellings can't drift apart.
+- **The value must be known when the program compiles:** numbers, text, `true`/`false`, lists and maps of them, other constants, and arithmetic on all of these. Calling a function (`time.now()`, `fs.read(...)`) is an error: a value that comes from running the program belongs in a function.
+- **No `var` outside functions.** BinX runs many processes at once, and one value they all change would be a data race. For a value that changes, give it one owner: a process, or `process.put` for values that follow the work (see [concurrency.md](concurrency.md)).
+- **A constant's name can't be reused** for a variable, parameter or loop variable in the same file: `MAX` always means the constant. The compiler says so if you try.
+- **Constants cost nothing:** the compiler writes the value in each place that uses it.
+- By convention, constants are written in capitals: `MAX_LINES`, `DEFAULT_CITY`.
+
 ## Functions
 
 ```
@@ -279,7 +302,7 @@ print(a.name)
 - Read fields with `.`. Change them with `.` on a `var`: `user.age += 1`.
 - A type can't contain itself directly (it could never be created), but `next: Node?` and `children: List[Node]` are fine.
 - Up to 64 fields.
-- Behaviour comes from functions, not classes: see [Methods](#methods).
+- A type can also have **methods**, written inside it after its fields: see [Methods](#methods).
 
 ## Enums
 
@@ -310,7 +333,7 @@ fn describe(p: Payment) -> String {
 - **`match` reads the fields**, in order: `Card(last4, cents)`. Use `_` for a field you don't need, or write just `Card` to match the case without reading its fields.
 - **`match` must handle every case** (or end with `_ -> ...`). Add a case to an enum later, and the compiler lists every `match` that doesn't handle it yet, with the cases it's missing.
 - **An enum can contain itself**, like an expression tree: `Add(left: Expr, right: Expr)`. One of its cases must not, or no value could ever be created.
-- **Methods work as for any type:** `fn is_card(p: Payment) -> Bool` can be called as `p.is_card()`.
+- **An enum can have methods**, written after its cases, exactly as in a type: see [Methods](#methods).
 - **Not yet:** `==` between enums (use `match`), putting an enum in a string with `{...}`, and converting enums to or from JSON.
 
 Enums cost little: a value is one pointer, the case is told apart by the value's own type descriptor (no extra tag field), and `match` checks the case with a single comparison. A full example is `examples/enums.bx`.
@@ -1000,10 +1023,14 @@ Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. D
 type Rect {
   w: Int
   h: Int
+
+  fn area(self) -> Int {
+    self.w * self.h
+  }
 }
 
-fn area(r: Rect) -> Int {
-  r.w * r.h
+fn square(side: Int) -> Rect {
+  Rect(side, side)
 }
 ```
 
@@ -1012,8 +1039,8 @@ fn area(r: Rect) -> Int {
 import shapes
 
 fn main() {
-  let r = shapes.Rect(3, 4)
-  print(shapes.area(r))   // or r.area()
+  let r = shapes.square(3)   // a function of the module: module.name
+  print(r.area())            // a method of the value: value.name
 }
 ```
 
@@ -1025,17 +1052,66 @@ fn main() {
 
 ## Methods
 
-BinX has no classes. Any function can be called as a method of its first parameter: `x.f(a, b)` means `f(x, a, b)`. The compiler looks for `f` first in the module that defines `x`'s type, then in the current module:
+BinX has no classes, but a type can have **methods**: functions written inside it, after its fields. A method takes `self` first, the value it's called on, and is called with a dot.
 
 ```
-fn full_name(u: User) -> String {
-  "{u.first} {u.last}"
+type Order {
+  city: String
+  lines: List[Line]
+
+  // A method that reads the order.
+  fn total(self) -> Int {
+    var sum = 0
+    for l in self.lines {
+      sum += l.cents
+    }
+    sum
+  }
+
+  // A method that gives back a changed copy.
+  fn with_city(self, city: String) -> Order {
+    var o = self
+    o.city = city
+    o
+  }
+
+  // A method that changes the order it's called on.
+  var fn add(self, line: Line) {
+    if self.is_full() {
+      return
+    }
+    self.lines.push(line)
+  }
+
+  // A method only Order's own methods can call.
+  private fn is_full(self) -> Bool {
+    self.lines.len() >= MAX_LINES
+  }
 }
 
-print(user.full_name())       // the same as full_name(user)
+fn main() {
+  var order = Order("Montreal", [])
+  order.add(Line("café", 275))                 // changes `order`
+  let laval = order.with_city("Laval")        // `order` is still in Montreal
+  print("{order.total()} cents, {laval.city}")
+}
 ```
 
-This is how the standard library reads: `conn.write("hi")`, `req.header("host")`, `http.text("x").status(404)`.
+The rules, all checked when the program compiles:
+
+- **Fields first, then methods.** Every method takes `self` first; you don't write its type.
+- **`x.name()` means one thing: a method of `x`'s type** (or a built-in one, like `text.len()`). It never finds a function of the same name somewhere else, so a new function in another file or package can't change what your code calls. A plain function is called with the value inside the parentheses: `double(n)`, `geo.area(shape)`.
+- **A method can't have the name of a field** of its type, so `order.city` is always the field and `order.total()` always the method.
+- **A plain `fn` can't change `self`.** To change a copy, write `var copy = self`, change it, and return it, as `with_city` does above. That's how the standard library's settings read: `http.with_token(t).timeout(5_000)`.
+- **`var fn` changes the value it's called on.** It returns nothing, and is called on a line of its own, on a `var`: `order.add(line)`. The compiler refuses it on a `let`, on a list item (`orders[0].add(line)`: take the item out, change it, put it back), or as a value.
+- **`private fn`** can be called only by the type's own methods. Use it for the steps a type needs inside, so they don't show up when you type a dot.
+- **Enums have methods too**, written after the cases. `match self { ... }` reads the case.
+- **Many types can use the same method name**: `Order.total()` and `Invoice.total()` are separate, and the compiler picks the one of the value's type.
+- **No type-level variables, no inheritance.** A type holds data and its methods; to share behaviour, put one type inside another, or write a function that takes either.
+
+Methods cost nothing extra: `order.total()` compiles to the same direct call as a plain function, with no table to look it up in.
+
+How this compares with PHP: `type` is a class without inheritance, `fn` inside it is a public method, `private fn` a private one, and values are copies, never shared objects. See [faq.md](faq.md#why-doesnt-binx-have-classes) for why.
 
 ## Functions as values
 

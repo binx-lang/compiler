@@ -33,6 +33,8 @@ These are the mistakes code written from habit (PHP, JavaScript, Go, Rust, Pytho
 |---|---|
 | `$name = "Ana";` | `let name = "Ana"` (no `$`, no `;`) |
 | `let x = 1` and later `x = 2` | `var x = 1`: `let` can't change |
+| `const MAX = 50;`, `static $count` | `let MAX = 50` at the top of the file; no `var` outside functions (one owner per changing value: a process) |
+| `class User { ... }` | `type User { fields, then fn methods(self) }`; `private fn`, `var fn`; no inheritance |
 | `if (a && b \|\| !c)` | `if a and b or not c` (no parentheses needed) |
 | `null`, `nil`, `None` | an optional type `T?`, and `none`; handle it with `??` or `match` |
 | `x != none` | `x ?? default`, or `match x { some(v) -> ...  none -> ... }` |
@@ -153,21 +155,21 @@ type User {
   name: String
   age: Int
   email: String?
+
+  fn is_adult(self) -> Bool {
+    self.age >= 18
+  }
 }
 
 enum Payment {
   Cash
   Card(last4: String, cents: Int)
-}
 
-fn is_adult(u: User) -> Bool {
-  u.age >= 18
-}
-
-fn describe(p: Payment) -> String {
-  match p {
-    Cash -> "cash"
-    Card(last4, cents) -> "card ending {last4}: {cents} cents"
+  fn describe(self) -> String {
+    match self {
+      Cash -> "cash"
+      Card(last4, cents) -> "card ending {last4}: {cents} cents"
+    }
   }
 }
 
@@ -187,7 +189,7 @@ fn main() {
     none -> print("nobody")
   }
   print(users[0].email ?? "no email")
-  print(describe(Card("4242", 1250)))
+  print(Card("4242", 1250).describe())
   var ages: Map[String, Int] = {}
   for u in users {
     ages[u.name] = u.age
@@ -195,6 +197,14 @@ fn main() {
   print(ages["Ana"] ?? 0)
 }
 ```
+
+Methods and constants, the rules the compiler enforces:
+- A type's fields come first, then its methods. Every method takes `self` first, with no type written. Enums take methods after their cases.
+- `x.f()` reaches only a method of `x`'s type (or a built-in one). A plain `fn f(x: T)` is called `f(x)`; a method is never called `f(x)`. Don't write helper functions to call with a dot on `Int`, `String` or `Float`: call them plainly.
+- A plain method can't change `self`: return a changed copy (`var o = self`, change `o`, return `o`). `var fn add(self, x: Int) { self.items.push(x) }` changes the value it's called on; it returns nothing, and is called on its own line, on a `var`: `order.add(3)`, never on `xs[i]`.
+- `private fn` inside a type: only that type's methods call it. Use it for inner steps.
+- A method can't share a field's name: a field `timeout` and a setter go as `timeout` and `with_timeout`.
+- No `var` and no `const` outside functions. A fixed value is `let MAX = 50` at the top of the file (numbers, text, lists, maps, arithmetic on them; no function calls), used as `MAX`, or `module.MAX` from another file. No variable may reuse a constant's name.
 
 ## Processes and channels
 
@@ -242,6 +252,7 @@ fn main() {
 - `tls.connect_alpn(host, port, ["h2"], ca_file_or_empty)`, `tls.listen_alpn(port, cert, key, ["h2"])`, `c.alpn()`: ALPN for HTTP/2 and gRPC. Server preference wins.
 - mTLS / client settings: `tls.connect_using(host, port, tls.Client(ca_file, cert, key, protocols), ms)` (`""`/`[]` = defaults; `ms` covers connect + handshake); `tls.listen_clients(port, cert, key, client_ca)` requires client certificates. macOS trusts the Keychain's roots; `SSL_CERT_FILE`/`SSL_CERT_DIR` override.
 - `http.bytes(data: Bytes, content_type)` for binary responses; `req.body_bytes()` for binary uploads.
+- HTTP client (docs/http-client.md): `http.get(url)`, or settings then a verb: `http.with_token(t).timeout(5_000).get(url)`; nothing is sent before the verb; `http.request()` is an empty one, for building in steps. `let api = http.base_url(u).with_token(t).timeout(5_000)`; `api.get("/x")?`, `api.post("/x", value)?` (JSON), `api.with_form(map).send("POST", "/x")?`, `with_body(text, type)`, `with_bytes`, `with_query(map)`, `with_headers(map)`, `accept_json()`, `retry(times, ms)`, `connect_timeout`, `max_size`, `without_redirecting()`, `with_cert(cert, key)` (mTLS), `with_ca`. A 4xx/5xx is a Response, not a failure: check `r.code`, or `r.or_fail()?` (404 NotFound, 401, 403, 409, 400/422 Invalid, 5xx Unavailable). `r.header_of(name)`, `r.successful()`. Several at once: `http.pool([api.call("GET", "/a"), ...]) -> List[Response!]`. Tests: `http.fake({"host/path/*": http.json(v)})`, `http.assert_sent(fn(s: http.Sent) => ...)`, `http.stop_faking()`; unmatched requests fail.
 - `import gzip`: `gzip.compress(bytes) -> Bytes`, `gzip.compress_level(bytes, 0..9)`, `gzip.decompress(bytes) -> Bytes!` (Invalid if not gzip or damaged). `.gz` files need no module: `fs.read` decompresses them.
 - `os.hostname()`, `os.pid()`, `os.system()`, `os.arch()`, `os.executable()`, `os.binx_version()`, `os.usage()` (CPU ns, memory, open files, start time; -1 when a sandbox hides one). Compiled programs only, not the playground.
 
@@ -308,7 +319,7 @@ fn main() {
   let starts = time.date_time(2026, 12, 17, 9, 30, 0)
   let ends = starts.add_hours(2).add_minutes(15)
   print(ends.format("D MMMM [at] HH:mm"))           // 17 December at 11:45
-  print(time.between(starts, ends).text())          // 2h15m0s
+  print(starts.between(ends).text())          // 2h15m0s
   let t = time.parse("2026-12-17T09:30:00-05:00") catch e {
     print(e.message)
     return

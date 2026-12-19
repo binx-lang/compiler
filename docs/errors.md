@@ -1099,7 +1099,7 @@ error: BinX has no `class`
   |
 1 | class City {
   | ^^^^^
-  = help: declare the data with `type City { name: String }`, and write functions that take a `City`: `fn describe(x: City) -> String`, called as `x.describe()`
+  = help: declare the data and its methods with `type`: `type City { name: String }`, with methods inside: `fn describe(self) -> String { ... }`, called as `x.describe()`
 ```
 
 ### BinX has no `function`
@@ -2352,7 +2352,7 @@ error: Bool has no method `shout`
   |
 2 |   print(true.shout())
   |              ^^^^^
-  = help: define `fn shout(value: Bool, ...)` to call it like this
+  = help: write it inside `type Bool`: `fn shout(self) {`
 ```
 
 ### module `math` has no function `nope`
@@ -4183,7 +4183,7 @@ error: function `fs.read_file` is not defined
   |
 4 |   print(fs.read_file("notes.txt") ?? "")
   |            ^^^^^^^^^
-  = help: did you mean `read_line`?
+  = help: docs/stdlib.md lists what `fs` offers
 ```
 
 ### the value of `url` must be String, but this is String?
@@ -4683,6 +4683,513 @@ error: `#[` is reserved for attributes
   = help: for a comment, put a space after `#`: `# [note]`. Settings on a function are written `@name` today, like `@unchecked`
 ```
 
+## methods
+
+### `P` has a field named `timeout` already
+
+```binx
+type P {
+  timeout: Int
+
+  fn timeout(self, ms: Int) -> P {
+    self
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `P` has a field named `timeout` already
+ --> app.bx:4:6
+  |
+4 |   fn timeout(self, ms: Int) -> P {
+  |      ^^^^^^^
+  = help: a field and a method can't share a name, or `x.timeout` would mean two things: rename one (a method that sets it is often `with_timeout`)
+```
+
+### method `P.a` is defined twice
+
+```binx
+type P {
+  n: Int
+
+  fn a(self) -> Int {
+    1
+  }
+
+  fn a(self) -> Int {
+    2
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: method `P.a` is defined twice
+ --> app.bx:8:6
+  |
+8 |   fn a(self) -> Int {
+  |      ^
+  = help: rename one of them: each method name is used once in `P`
+```
+
+### the method `make` must take `self` first
+
+```binx
+type P {
+  n: Int
+
+  fn make() -> P {
+    P(1)
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: the method `make` must take `self` first
+ --> app.bx:4:11
+  |
+4 |   fn make() -> P {
+  |           ^
+  = help: write `fn make(self, ...)`: `self` is the `P` it's called on. A function that doesn't need one belongs outside the type
+```
+
+### a field comes after a method
+
+```binx
+type P {
+  n: Int
+
+  fn a(self) -> Int {
+    1
+  }
+
+  m: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: a field comes after a method
+ --> app.bx:8:3
+  |
+8 |   m: Int
+  |   ^
+  = help: in a type, the fields come first, then the methods: move this field above `fn a`
+```
+
+### `secret` is a private method of `P`
+
+```binx
+type P {
+  n: Int
+
+  private fn secret(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  print(P(1).secret())
+}
+```
+
+```text
+error: `secret` is a private method of `P`
+  --> app.bx:10:14
+   |
+10 |   print(P(1).secret())
+   |              ^^^^^^
+   = help: only `P`'s own methods can call it
+```
+
+### `bump` changes its value and returns nothing, so it can't be used as a value
+
+```binx
+type P {
+  n: Int
+
+  var fn bump(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  var p = P(1)
+  let x = p.bump()
+}
+```
+
+```text
+error: `bump` changes its value and returns nothing, so it can't be used as a value
+  --> app.bx:11:11
+   |
+11 |   let x = p.bump()
+   |           ^^^^^^^^
+   = help: call it on a line of its own: `p.bump(...)`
+```
+
+### `bump` changes `p`, which is a `let`
+
+```binx
+type P {
+  n: Int
+
+  var fn bump(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  let p = P(1)
+  p.bump()
+}
+```
+
+```text
+error: `bump` changes `p`, which is a `let`
+  --> app.bx:11:3
+   |
+11 |   p.bump()
+   |   ^
+   = help: declare it with `var p` to let it change
+```
+
+### `bump` changes the value it's called on, and can't be called on a list or map item directly
+
+```binx
+type P {
+  n: Int
+
+  var fn bump(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  var ps = [P(1)]
+  ps[0].bump()
+}
+```
+
+```text
+error: `bump` changes the value it's called on, and can't be called on a list or map item directly
+  --> app.bx:11:3
+   |
+11 |   ps[0].bump()
+   |   ^^^^^
+   = help: take the item out, change it, put it back: `var item = xs[i]`, `item.bump(...)`, `xs[i] = item`
+```
+
+### `self` can't change in a plain method
+
+```binx
+type P {
+  n: Int
+
+  fn bump(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `self` can't change in a plain method
+ --> app.bx:5:5
+  |
+5 |     self.n += 1
+  |     ^^^^
+  = help: make it a `var fn` to change the value it's called on, or change a copy and return it: `var copy = self`, then `copy.x = ...` and `copy`
+```
+
+### a `var fn` changes its value and returns nothing, but `bump` returns something
+
+```binx
+type P {
+  n: Int
+
+  var fn bump(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: a `var fn` changes its value and returns nothing, but `bump` returns something
+ --> app.bx:4:24
+  |
+4 |   var fn bump(self) -> Int {
+  |                        ^^^
+  = help: remove `-> ...`; to give back a value too, make it a plain `fn` that returns a changed copy
+```
+
+### P has no method `double`
+
+```binx
+type P {
+  n: Int
+}
+
+fn double(p: P) -> Int {
+  p.n * 2
+}
+
+fn main() {
+  print(P(1).double())
+}
+```
+
+```text
+error: P has no method `double`
+  --> app.bx:10:14
+   |
+10 |   print(P(1).double())
+   |              ^^^^^^
+   = help: `double` is a function, not a method: call it as `double(P(1))`, or move it inside `type P` as `fn double(self, ...)` to call it `P(1).double(...)`
+```
+
+### Float has no method `pow2`
+
+```binx
+fn pow2(x: Float) -> Float {
+  x * x
+}
+
+fn main() {
+  print(2.0.pow2())
+}
+```
+
+```text
+error: Float has no method `pow2`
+ --> app.bx:6:13
+  |
+6 |   print(2.0.pow2())
+  |             ^^^^
+  = help: `pow2` is a function, not a method of Float: call it as `pow2(value)`
+```
+
+### `double` is a method of `P`, not a function
+
+```binx
+type P {
+  n: Int
+
+  fn double(self) -> Int {
+    self.n * 2
+  }
+}
+
+fn main() {
+  print(double(P(1)))
+}
+```
+
+```text
+error: `double` is a method of `P`, not a function
+  --> app.bx:10:9
+   |
+10 |   print(double(P(1)))
+   |         ^^^^^^
+   = help: call it on a `P`: `P(1).double()`
+```
+
+### P has no method `dubble`
+
+```binx
+type P {
+  n: Int
+
+  fn double(self) -> Int {
+    self.n * 2
+  }
+}
+
+fn main() {
+  print(P(1).dubble())
+}
+```
+
+```text
+error: P has no method `dubble`
+  --> app.bx:10:14
+   |
+10 |   print(P(1).dubble())
+   |              ^^^^^^
+   = help: did you mean `double`?
+```
+
+### a constant's value must be known when the program compiles, and calling `now` isn't
+
+```binx
+import time
+
+let STARTED = time.now()
+
+fn main() {
+}
+```
+
+```text
+error: a constant's value must be known when the program compiles, and calling `now` isn't
+ --> app.bx:3:15
+  |
+3 | let STARTED = time.now()
+  |               ^^^^^^^^^^
+  = help: constants hold numbers, text, true/false, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
+```
+
+### `MAX` is a constant of this file
+
+```binx
+let MAX = 5
+
+fn main() {
+  let MAX = 3
+  print(MAX)
+}
+```
+
+```text
+error: `MAX` is a constant of this file
+ --> app.bx:4:7
+  |
+4 |   let MAX = 3
+  |       ^^^
+  = help: a variable can't have a constant's name, or `MAX` would mean two things here: pick another name
+```
+
+### constant `A` is defined through itself
+
+```binx
+let A = B + 1
+let B = A * 2
+
+fn main() {
+}
+```
+
+```text
+error: constant `A` is defined through itself
+ --> app.bx:1:5
+  |
+1 | let A = B + 1
+  |     ^
+  = help: A uses B uses A: give one of them a value of its own
+```
+
+### `main` is already the name of a function
+
+```binx
+let main = 5
+
+fn main() {
+}
+```
+
+```text
+error: `main` is already the name of a function
+ --> app.bx:1:5
+  |
+1 | let main = 5
+  |     ^^^^
+  = help: each name means one thing in a file: rename the constant (constants are usually written in capitals, like `MAX_LINES`)
+```
+
+### a `var` outside functions would be one value shared by the whole program
+
+```binx
+var COUNT = 0
+
+fn main() {
+}
+```
+
+```text
+error: a `var` outside functions would be one value shared by the whole program
+ --> app.bx:1:1
+  |
+1 | var COUNT = 0
+  | ^^^
+  = help: BinX runs many processes at once, and a value they all change is a data race. For a fixed value, write `let NAME = value`; for a value that changes, give it one owner: a process, or `process.put` for values that follow the work
+```
+
+### `MAX` is a constant, and constants never change
+
+```binx
+let MAX = 5
+
+fn main() {
+  MAX = 6
+}
+```
+
+```text
+error: `MAX` is a constant, and constants never change
+ --> app.bx:4:3
+  |
+4 |   MAX = 6
+  |   ^^^
+  = help: for a value that changes, use a variable inside the function: `var count = MAX`
+```
+
+### can't tell the type of this constant from an empty list
+
+```binx
+let NAMES = []
+
+fn main() {
+}
+```
+
+```text
+error: can't tell the type of this constant from an empty list
+ --> app.bx:1:13
+  |
+1 | let NAMES = []
+  |             ^^
+  = help: write its type: `let NAME: Decimal = 9.99`, `let NAMES: List[String] = []`
+```
+
+### `self` has no type to write
+
+```binx
+type P {
+  n: Int
+
+  fn a(self: P) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `self` has no type to write
+ --> app.bx:4:12
+  |
+4 |   fn a(self: P) -> Int {
+  |            ^
+  = help: it's always the `P` the method is called on: write just `self`
+```
+
 ## Code structure
 
 ### expected `)` to close the argument list, found `}`
@@ -5076,18 +5583,18 @@ error: `extern` functions can only be declared in the standard library
   = help: BinX code calls the system through safe standard-library modules, like `import net`
 ```
 
-### expected `fn`, `type`, `enum` or `import` at the top level, found `let`
+### expected `fn`, `type`, `enum`, `let` or `import` at the top level, found `print`
 
 ```binx
-let x = 1
+print("hi")
 ```
 
 ```text
-error: expected `fn`, `type`, `enum` or `import` at the top level, found `let`
+error: expected `fn`, `type`, `enum`, `let` or `import` at the top level, found `print`
  --> app.bx:1:1
   |
-1 | let x = 1
-  | ^^^
+1 | print("hi")
+  | ^^^^^
   = help: code runs inside functions: put it in `fn main() {` ... `}`
 ```
 

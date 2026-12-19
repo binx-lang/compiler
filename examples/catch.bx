@@ -4,6 +4,12 @@ type Order {
   id: Int
   city: String
   total: Int
+
+  fn charge(self) -> ! {
+    if self.total > 2550 {
+      return Conflict("order {self.id} is already paid")
+    }
+  }
 }
 
 fn find_order(id: Int) -> Order! {
@@ -19,17 +25,11 @@ fn find_order(id: Int) -> Order! {
   Order(id, "Montreal", 2500 + id)
 }
 
-fn charge(o: Order) -> ! {
-  if o.total > 2550 {
-    return Conflict("order {o.id} is already paid")
-  }
-}
-
 // No `?` on every line: in a function that can fail (`-> Int!`), a
 // failure nobody handles passes up to the caller.
 fn checkout(id: Int) -> Int! {
   let order = find_order(id)
-  charge(order)
+  order.charge()
   order.total
 }
 
@@ -77,7 +77,7 @@ fn main() {
   print("total: {busy}")
 
   // After something that gives nothing (`-> !`), a catch just does something.
-  charge(Order(90, "Quebec", 9999)) catch e {
+  Order(90, "Quebec", 9999).charge() catch e {
     print("could not charge: {e.message}")
   }
   reserve(7) catch e { print("not reserved: {e.message}") }
