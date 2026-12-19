@@ -1,0 +1,79 @@
+# Float comparisons in every position: branching on them, keeping them as
+# Bools and picking a value with them, with NaN (which is neither less,
+# equal nor greater than anything, itself included) and infinities.
+fn branch(a: Float, b: Float) -> String {
+  var s = ""
+  if a < b {
+    s = s + "<"
+  }
+  if a <= b {
+    s = s + "<="
+  }
+  if a > b {
+    s = s + ">"
+  }
+  if a >= b {
+    s = s + ">="
+  }
+  if a == b {
+    s = s + "=="
+  }
+  if a != b {
+    s = s + "!="
+  }
+  if s == "" {
+    s = "none"
+  }
+  s
+}
+
+fn kept(a: Float, b: Float) -> String {
+  let lt = a < b
+  let le = a <= b
+  let gt = a > b
+  let ge = a >= b
+  let eq = a == b
+  let ne = a != b
+  "{lt} {le} {gt} {ge} {eq} {ne}"
+}
+
+fn picked(a: Float, b: Float) -> Int {
+  let x = a < b ? 1 : 0
+  let y = a <= b ? 2 : 0
+  let z = a > b ? 4 : 0
+  let w = a >= b ? 8 : 0
+  let v = a == b ? 16 : 0
+  let u = a != b ? 32 : 0
+  x + y + z + w + v + u
+}
+
+fn negated(a: Float, b: Float) -> String {
+  var s = ""
+  if not (a < b) {
+    s = s + "!<"
+  }
+  if not (a <= b) {
+    s = s + "!<="
+  }
+  if not (a > b) {
+    s = s + "!>"
+  }
+  if not (a >= b) {
+    s = s + "!>="
+  }
+  if not (a == b) {
+    s = s + "!=="
+  }
+  s
+}
+
+fn main() {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let pairs = [[1.5, 2.5], [2.5, 1.5], [2.0, 2.0], [-0.0, 0.0], [nan, 1.0], [1.0, nan], [nan, nan], [inf, 1.0e308], [-inf, inf]]
+  for p in pairs {
+    let a = p[0]
+    let b = p[1]
+    print("{a} vs {b}: {branch(a, b)} | {kept(a, b)} | {picked(a, b)} | {negated(a, b)}")
+  }
+}

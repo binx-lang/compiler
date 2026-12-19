@@ -1,0 +1,63 @@
+# The times BinX holds: from 1677-09-21T00:12:43.145224192Z to
+# 2262-04-11T23:47:16.854775807Z, in nanoseconds. Reading a time outside
+# that range is a failure (Invalid), never a crash or a wrong time.
+
+import json
+import time
+
+type Event {
+  name: String
+  at: time.Time
+}
+
+fn kind(e: Error) -> String {
+  match e.kind {
+    Invalid -> "Invalid"
+    _ -> "another kind"
+  }
+}
+
+fn read(text: String) -> String {
+  match time.parse(text) {
+    ok(t) -> t.iso()
+    err(e) -> "{kind(e)}: {e.message}"
+  }
+}
+
+fn read_as(text: String, layout: String) -> String {
+  match time.parse_format(text, layout) {
+    ok(t) -> t.iso()
+    err(e) -> "{kind(e)}: {e.message}"
+  }
+}
+
+fn decoded(body: String) -> String {
+  let e: Event? = json.decode(body)
+  match e {
+    some(x) -> "{x.name} {x.at.iso()}"
+    none -> "none"
+  }
+}
+
+fn main() {
+  # The first and last nanosecond, and one past each.
+  print(read("1677-09-21T00:12:43.145224192Z"))
+  print(read("1677-09-21T00:12:43.145224191Z"))
+  print(read("2262-04-11T23:47:16.854775807Z"))
+  print(read("2262-04-11T23:47:16.854775808Z"))
+
+  # An offset moves the moment: Montreal is five hours behind UTC.
+  print(read("2262-04-11T18:47:16-05:00"))
+  print(read("2262-04-11T19:47:16-05:00"))
+
+  # Founding dates and far futures.
+  print(read("1608-07-03"))
+  print(read("9999-12-31T23:59:59Z"))
+  print(read_as("03/07/1608", "DD/MM/YYYY"))
+  print(read_as("03/07/1908", "DD/MM/YYYY"))
+
+  # Reading JSON: a time that doesn't fit makes the whole value none.
+  print(decoded("\{\"name\":\"Quebec\",\"at\":\"1908-07-03T00:00:00Z\"\}"))
+  print(decoded("\{\"name\":\"Quebec\",\"at\":\"1608-07-03T00:00:00Z\"\}"))
+  print(decoded("\{\"name\":\"far\",\"at\":\"2262-04-11T23:47:16.854775808Z\"\}"))
+}

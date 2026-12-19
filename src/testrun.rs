@@ -207,7 +207,7 @@ pub fn test_cmd(args: &[String]) {
             fast_exes.push(dir.join(format!("fast{fi}")));
             compare_file.push(false);
         }
-        for (index, (name, panics)) in names.into_iter().enumerate() {
+        for (index, (name, panics, _)) in names.into_iter().enumerate() {
             let shown = shown(file);
             if filter
                 .as_ref()
@@ -556,8 +556,9 @@ fn expect_panic(r: Ran, want: &Option<String>) -> Ran {
 }
 
 /// The tests of a file, with the panic each one expects (`# test-panic:
-/// text` on the line above the `fn`), if any.
-pub(crate) fn test_names(file: &Path) -> Vec<(String, Option<String>)> {
+/// text` on the line above the `fn`), if any, and whether it can fail
+/// (`-> !`: a failure it returns fails the test).
+pub(crate) fn test_names(file: &Path) -> Vec<(String, Option<String>, bool)> {
     let src = fs::read_to_string(file)
         .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
     let mut sm = diag::SourceMap::default();
@@ -576,15 +577,16 @@ pub(crate) fn test_names(file: &Path) -> Vec<(String, Option<String>)> {
         if !f.name.starts_with("test_") {
             continue;
         }
-        if !f.params.is_empty() || f.ret.is_some() {
+        let can_fail = matches!(f.ret, Some(crate::ast::TypeExpr::Res(None, _)));
+        if !f.params.is_empty() || (f.ret.is_some() && !can_fail) {
             report(
                 &sm,
                 diag::Diag::new(
-                    format!("test `{}` must take nothing and return nothing", f.name),
+                    format!("test `{}` must take nothing and return nothing (or `!`)", f.name),
                     f.name_span,
                 )
                 .help(format!(
-                    "fn {}() {{ ... }}; rename it if it's a helper, not a test",
+                    "fn {}() {{ ... }}, or `-> !` when it can fail; rename it if it's a helper, not a test",
                     f.name
                 )),
             );
@@ -601,21 +603,28 @@ pub(crate) fn test_names(file: &Path) -> Vec<(String, Option<String>)> {
             .strip_prefix("# test-panic:")
             .map(|m| m.trim().to_string())
             .filter(|_| line_start > 0);
-        names.push((f.name.clone(), panics));
+        names.push((f.name.clone(), panics, can_fail));
     }
     names
 }
 
 /// The file's source with a `fn main()` at its end (so line numbers in
 /// messages stay the same) that runs the test chosen by BINX_TEST.
-pub(crate) fn with_main(src: &str, names: &[(String, Option<String>)]) -> String {
+pub(crate) fn with_main(src: &str, names: &[(String, Option<String>, bool)]) -> String {
     let mut s = src.to_string();
     if !s.ends_with('\n') {
         s.push('\n');
     }
     s.push_str("\nimport testing\n\nfn main() {\n  match testing.selected() {\n");
-    for (i, (n, _)) in names.iter().enumerate() {
-        s.push_str(&format!("    {i} -> {n}()\n"));
+    for (i, (n, _, can_fail)) in names.iter().enumerate() {
+        if *can_fail {
+            // A failure it returns fails the test, with its message.
+            s.push_str(&format!(
+                "    {i} -> {n}() catch e {{ testing.failed(e) }}\n"
+            ));
+        } else {
+            s.push_str(&format!("    {i} -> {n}()\n"));
+        }
     }
     s.push_str("    _ -> testing.no_test()\n  }\n}\n");
     s

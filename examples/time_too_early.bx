@@ -1,0 +1,12 @@
+# test-panic: 1608-07-03 is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+#
+# Building a date BinX can't hold stops the program with a clear message
+# (a constructor has no failure to return). Text read with time.parse
+# gives an Invalid failure instead: see time_limits.bx.
+
+import time
+
+fn main() {
+  print(time.date(1908, 7, 3).iso())
+  print(time.date(1608, 7, 3).iso())
+}

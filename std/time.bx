@@ -200,10 +200,46 @@ fn date_time_in(z: Zone, year: Int, month: Int, day: Int, hour: Int, minute: Int
 
 # A date and time as ns since 1970, as if in UTC (values carry over).
 fn civil_ns(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int {
+  let secs = civil_secs(year, month, day, hour, minute, second)
+  match ns_within(secs, 0) {
+    some(ns) -> ns
+    none -> panic("{year}-{pad(month, 2)}-{pad(day, 2)} is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
+  }
+}
+
+# The same in seconds, which an Int holds for any year.
+fn civil_secs(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int {
   let y = year + floor_div(month - 1, 12)
   let m = floor_mod(month - 1, 12) + 1
   let days = days_from_civil(y, m, 1) + day - 1
-  (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000000000
+  ((days * 24 + hour) * 60 + minute) * 60 + second
+}
+
+# Seconds and nanoseconds since 1970 as one Int of nanoseconds, or none
+# outside what an Int holds: 1677-09-21T00:12:43.145224192Z to
+# 2262-04-11T23:47:16.854775807Z.
+fn ns_within(secs: Int, frac: Int) -> Int? {
+  if secs < -9223372037 or secs > 9223372036 {
+    return none
+  }
+  if secs == -9223372037 and frac < 145224192 {
+    return none
+  }
+  if secs == 9223372036 and frac > 854775807 {
+    return none
+  }
+
+  # Below zero, one second less first, so the multiplication never
+  # passes the smallest Int on its way.
+  if secs < 0 {
+    return (secs + 1) * 1000000000 + (frac - 1000000000)
+  }
+  secs * 1000000000 + frac
+}
+
+# The failure for a time BinX can't hold.
+fn out_of_range(text: String) -> Time! {
+  Invalid("\"{text}\" is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
 }
 
 # ---------------------------------------------------------------- zones
@@ -1150,7 +1186,10 @@ fn parse(text: String) -> Time! {
     return Invalid("not a date: \"{text}\"")
   }
   if n == 10 {
-    return date(y, mo, d)
+    return match ns_within(civil_secs(y, mo, d, 0, 0, 0), 0) {
+      some(ns) -> utc_moment(ns)
+      none -> out_of_range(text)
+    }
   }
   let sep = s.byte(10)
   if (sep != 84 and sep != 116 and sep != 32) or n < 16 or s.byte(13) != 58 {
@@ -1206,7 +1245,10 @@ fn parse(text: String) -> Time! {
       return Invalid("unexpected text after the time: \"{text}\" (expected Z or an offset like -05:00)")
     }
   }
-  Time(civil_ns(y, mo, d, h, mi, sec) - offset * 1000000000 + frac, offset, none)
+  match ns_within(civil_secs(y, mo, d, h, mi, sec) - offset, frac) {
+    some(ns) -> Time(ns, offset, none)
+    none -> out_of_range(text)
+  }
 }
 
 # Reads text written with a layout (the tokens of `format`):
@@ -1339,7 +1381,10 @@ fn parse_format(text: String, layout: String) -> Time! {
   if mo < 1 or mo > 12 or d < 1 or d > days_in_month(y, mo) or h > 23 or mi > 59 or sec > 60 {
     return mismatch(text, layout)
   }
-  utc_moment(civil_ns(y, mo, d, h, mi, sec) + frac)
+  match ns_within(civil_secs(y, mo, d, h, mi, sec), frac) {
+    some(ns) -> utc_moment(ns)
+    none -> out_of_range(text)
+  }
 }
 
 fn mismatch(text: String, layout: String) -> Time! {
@@ -1380,8 +1425,11 @@ fn floor_div(a: Int, b: Int) -> Int {
   if (a % b != 0) and ((a < 0) != (b < 0)) { q - 1 } else { q }
 }
 
+# From the remainder, so the earliest time (the smallest Int) doesn't
+# overflow on the way, as `a - floor_div(a, b) * b` would.
 fn floor_mod(a: Int, b: Int) -> Int {
-  a - floor_div(a, b) * b
+  let r = a % b
+  if r != 0 and ((r < 0) != (b < 0)) { r + b } else { r }
 }
 
 # Days since 1970-01-01 of a date (Howard Hinnant's algorithm).

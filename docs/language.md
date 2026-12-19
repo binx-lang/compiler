@@ -678,6 +678,7 @@ Each call that can fail returns from `checkout` with its error when it fails, ex
 | `find(id) catch e { ... }` | Any failure, named `e` (an `Error`). The block gives the value to use instead, or leaves with `return`. |
 | `find(id) catch NotFound { ... }` | Only `NotFound`; every other kind passes up to the caller. `catch NotFound(e) { ... }` also names it. |
 | `save(order) catch e { log(e.message) }` | After something that gives nothing (`-> !`): just do something. |
+| `charge(card) catch e { release(seats); return e }` | Clean up, then pass **the same failure** up: kind, message and fields unchanged. |
 | `find(23) ?? guest` | Like `catch guest`. |
 | `match find(23) { ok(u) -> ...  err(e) -> ... }` | Handle both cases yourself. For `!`, the success case is `ok` with nothing to bind. |
 
@@ -694,6 +695,23 @@ save(order) catch e {
   print("could not save: {e.message}")
 }
 ```
+
+**Clean up, then pass the failure on.** Inside `catch e { ... }`, `return e` passes the caught failure up exactly as it came, so the caller (and a web server's `http.answer`) still sees its kind. It's how a transaction rolls back and a reservation is released without hiding why it failed:
+
+```
+fn checkout(cart: Cart) -> Receipt! {
+  reserve(cart.seats)
+
+  let paid = charge(cart) catch e {
+    release(cart.seats)            # undo the reservation...
+    return e                       # ...and fail with the card's own reason
+  }
+
+  confirm(cart.seats, paid)
+}
+```
+
+In a function that returns a result, any `Error` value returned this way becomes its failure: one kept from earlier, or received on a channel.
 
 `catch` is a word only after a value, so variables and functions named `catch` keep working.
 

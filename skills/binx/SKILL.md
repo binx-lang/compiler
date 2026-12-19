@@ -58,6 +58,7 @@ More:
 - `T!` is a `T` or an error; `!` alone is "nothing, or an error".
 - Inside a function that returns `T!` or `!`, **a failing call passes its error up by itself**: no `?` or `try` on every line.
 - Handle a failure where you choose: `x catch fallback`, `x catch e { ... }`, `x catch NotFound { ... }` (other kinds pass up), `x ?? fallback`, or `match x { ok(v) -> ...  err(e) -> ... }`.
+- Clean up and pass the same failure up: `x catch e { undo(); return e }`. The kind and fields stay, so a web server still answers with the right status. Use it for rollbacks and releases; never rebuild the error with `error(e.message)`, which turns every kind into `Failed`.
 - In a function that can't fail (a plain `fn main()`), the compiler makes you handle each failure. `fn main() -> !` prints `error: message` and exits with a code for the kind instead.
 - Failure kinds say what went wrong: `NotFound(msg)`, `Invalid(msg, fields)`, `Unauthorized`, `Forbidden`, `Conflict`, `Unavailable`, `Failed` (`error(msg)` is a `Failed`). A web server turns them into 404, 422, 401, 403, 409, 503, 500 through `http.answer`.
 - `panic("...")` is for bugs and impossible states: it stops only the current process.
@@ -303,6 +304,8 @@ fn test_taxes_never_lower_a_bill() {
 ```
 
 Put tests in `name_test.bx`, usually importing the module they test. `binx test` finds and runs them.
+
+A test that calls functions that can fail is written `-> !`: the first failure fails the test with its message, so there's no `match` around each call (`fn test_saves_an_order() -> ! { db.exec(...) }`). Don't use it to test that something fails: catch that failure and check its kind (`find(42) catch NotFound { ... }`).
 
 ## Projects and settings
 

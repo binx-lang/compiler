@@ -209,6 +209,106 @@ fn main() {
     assert_eq!(out, "timed out true\nenfin\n", "{err}");
 }
 
+/// `read_bytes_within` tells the three outcomes apart (data, closed, time
+/// up), on plain and TLS connections; `connect_within` gives up in time.
+#[test]
+fn byte_reads_and_connects_give_up_in_time() {
+    let port = free_port();
+    let tls_port = free_port();
+    let closed = free_port();
+    let d = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls");
+    let exe = build(
+        "bytes",
+        &r#"import net
+import time
+import tls
+
+# Says nothing for a while, then "hi", then closes.
+fn plain_server(l: net.Listener) {
+  let c = l.accept() ?? panic("accept")
+  time.sleep(300)
+  let _ = c.write_bytes("hi".to_bytes())
+  time.sleep(200)
+  c.close()
+}
+
+fn tls_server(l: tls.Listener) {
+  let c = l.accept() ?? panic("accept")
+  let _ = c.read()
+  time.sleep(300)
+  let _ = c.write_bytes("salut".to_bytes())
+  time.sleep(200)
+  c.close()
+}
+
+fn show(r: Bytes?!) -> String {
+  match r {
+    ok(b) -> match b {
+      some(x) -> x.to_string() ?? "?"
+      none -> "closed"
+    }
+    err(e) -> e.message
+  }
+}
+
+fn main() {
+  let l = net.listen(PORT) ?? panic("listen")
+  spawn plain_server(l)
+  match net.connect_within("127.0.0.1", PORT, 2000) {
+    ok(c) -> {
+      let t0 = time.now_ms()
+      print("plain: {show(c.read_bytes_within(50))} {time.now_ms() - t0 < 250}")
+      print("plain: {show(c.read_bytes_within(5000))}")
+      print("plain: {show(c.read_bytes_within(5000))}")
+      c.close()
+    }
+    err(e) -> panic(e.message)
+  }
+
+  let s = tls.listen(TLSPORT, "D/server.pem", "D/server.key") ?? panic("listen")
+  spawn tls_server(s)
+  match tls.connect_with("localhost", TLSPORT, "D/ca.pem") {
+    ok(c) -> {
+      let _ = c.write("allo")
+      let t0 = time.now_ms()
+      print("tls: {show(c.read_bytes_within(50))} {time.now_ms() - t0 < 250}")
+      print("tls: {show(c.read_bytes_within(5000))}")
+      print("tls: {show(c.read_bytes_within(5000))}")
+      c.close()
+    }
+    err(e) -> panic(e.message)
+  }
+
+  # Nobody listens there: refused at once, whatever the limit.
+  match net.connect_within("127.0.0.1", CLOSED, 2000) {
+    ok(_) -> print("refused: connected?")
+    err(e) -> print("refused: failed")
+  }
+
+  # 192.0.2.1 is reserved for documentation: nothing answers, so the
+  # limit decides (a network without a route fails sooner, which is fine).
+  let t1 = time.now_ms()
+  match net.connect_within("192.0.2.1", 9, 200) {
+    ok(_) -> print("silent: connected?")
+    err(e) -> print("silent: failed {time.now_ms() - t1 < 2000}")
+  }
+}
+"#
+        .replace("TLSPORT", &tls_port.to_string())
+        .replace("CLOSED", &closed.to_string())
+        .replace("PORT", &port.to_string())
+        .replace("D/", &format!("{d}/")),
+    );
+    let (out, err, _) = run(&exe, "4");
+    assert_eq!(
+        out,
+        "plain: nothing arrived within 50 ms true\nplain: hi\nplain: closed\n\
+         tls: nothing arrived within 50 ms true\ntls: salut\ntls: closed\n\
+         refused: failed\nsilent: failed true\n",
+        "{err}"
+    );
+}
+
 #[test]
 fn many_sleepers_are_cheap() {
     // Before the shared timer heap, each sleeping process had an OS timer of

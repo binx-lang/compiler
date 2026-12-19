@@ -240,6 +240,26 @@ fn read_bytes(c: Conn) -> Bytes? {
   none
 }
 
+# As `read_bytes`, but waits at most `ms` milliseconds: none when the other
+# side closed the connection, Unavailable when nothing came in time (the
+# connection stays open: read again, or close it).
+fn read_bytes_within(c: Conn, ms: Int) -> Bytes?! {
+  bx_io_limit(ms)
+  while true {
+    let data = bx_ssl_read_bytes(c.session, 65536)
+    if not bx_io_wait_needed() {
+      bx_io_unlimit()
+      return data
+    }
+
+    bx_park()
+    if bx_io_timed_out() {
+      return Unavailable("nothing arrived within {ms} ms")
+    }
+  }
+  none
+}
+
 # `write` for binary protocols: sends all of `data`, encrypted.
 fn write_bytes(c: Conn, data: Bytes) -> Bool {
   var done = 0

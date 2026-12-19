@@ -1,0 +1,13 @@
+1677-09-21T00:12:43.145224192Z
+Invalid: "1677-09-21T00:12:43.145224191Z" is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+2262-04-11T23:47:16.854775807Z
+Invalid: "2262-04-11T23:47:16.854775808Z" is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+2262-04-11T18:47:16-05:00
+Invalid: "2262-04-11T19:47:16-05:00" is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+Invalid: "1608-07-03" is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+Invalid: "9999-12-31T23:59:59Z" is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+Invalid: "03/07/1608" is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+1908-07-03T00:00:00Z
+Quebec 1908-07-03T00:00:00Z
+none
+none

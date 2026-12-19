@@ -204,3 +204,52 @@ silent: (none) 78
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Thousands of connections failing at once all say why: macOS used to
+/// answer "Invalid argument" for about one in fifty of them.
+#[test]
+fn many_refused_connections_all_say_refused() {
+    let port = free_ports(1)[0]; // nothing listens there once it's dropped
+    let dir = std::env::temp_dir().join(format!("binx-net-refused-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = r#"import net
+
+fn try_one(port: Int, out: Channel[String]) {
+  match net.connect("127.0.0.1", port) {
+    ok(c) -> out.send("connected")
+    err(e) -> out.send(e.message)
+  }
+}
+
+fn main() {
+  let out: Channel[String] = channel()
+  for _ in 0..2000 {
+    spawn try_one(PORT, out)
+  }
+  var seen: Map[String, Int] = {}
+  for _ in 0..2000 {
+    let m = out.receive() ?? "?"
+    seen[m] = (seen[m] ?? 0) + 1
+  }
+  for k in seen.keys() {
+    print("{seen[k] ?? 0} {k}")
+  }
+}
+"#
+    .replace("PORT", &port.to_string());
+    let file = dir.join("refused.bx");
+    fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("2000 could not connect to 127.0.0.1:{port}: connection refused (nothing is listening on that port)\n"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

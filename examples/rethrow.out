@@ -1,0 +1,18 @@
+checkout of 500:
+  reserve the seats
+  confirm the seats
+  paid 500
+checkout of 5000:
+  reserve the seats
+  release the seats
+  failed: the card was declined (Conflict, code)
+checkout of -1:
+  reserve the seats
+  release the seats
+  failed: check the amount (Invalid, amount)
+transaction that works:
+  write
+  commit
+transaction that fails:
+  roll back
+  failed: no such account (NotFound)

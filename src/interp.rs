@@ -1083,10 +1083,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             scopes: vec![HashMap::new()],
             nlocals: 0,
             loops: Vec::new(),
-            unit_ok: match f.ret {
-                Some(TypeExpr::Res(None, _)) => chk.unit_ok,
-                _ => None,
-            },
+            unit_ok: chk.unit_ok_of(&f.ret),
             wrap: f.unchecked("overflow"),
         };
         for p in &f.params {

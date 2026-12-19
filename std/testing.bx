@@ -6,6 +6,7 @@
 extern fn bx_test_selected() -> Int
 extern fn bx_bench_now_ns() -> Int
 extern fn bx_bench_keep(x: Int)
+extern fn bx_os_exit(code: Int)
 
 # Which test function this run is for, counted from 0, or -1.
 fn selected() -> Int {
@@ -18,6 +19,13 @@ fn no_test() {
   if selected() >= 0 {
     panic("binx test: no such test")
   }
+}
+
+# A test written `-> !` returned this failure: the test fails with its
+# message (and no source line: the failure happened where it was made).
+fn failed(e: Error) {
+  print("the test returned a failure: {e.message}")
+  bx_os_exit(1)
 }
 
 # `binx bench`: times `f`. First finds how many calls take about 25 ms,

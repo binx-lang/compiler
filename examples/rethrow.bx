@@ -1,0 +1,76 @@
+# Cleaning up, then passing the same failure up: `catch e { ...; return e }`.
+# The failure keeps its kind and fields, so a web server still answers with
+# the right status.
+
+# A step that can fail, with a kind and fields.
+fn charge(cents: Int) -> Int! {
+  if cents > 1000 {
+    return Conflict("the card was declined", {"code": "51"})
+  }
+  if cents <= 0 {
+    return Invalid("check the amount", {"amount": "must be positive"})
+  }
+  cents
+}
+
+# Undo something when a step fails, and let the caller see the same failure.
+fn checkout(cents: Int) -> Int! {
+  print("  reserve the seats")
+
+  let paid = charge(cents) catch e {
+    print("  release the seats")
+    return e
+  }
+
+  print("  confirm the seats")
+  paid
+}
+
+# The same in a function that gives nothing (`-> !`), around a closure.
+fn guarded(work: fn() -> !) -> ! {
+  work() catch e {
+    print("  roll back")
+    return e
+  }
+  print("  commit")
+}
+
+fn kind_of(e: Error) -> String {
+  match e.kind {
+    NotFound -> "NotFound"
+    Invalid -> "Invalid"
+    Unauthorized -> "Unauthorized"
+    Forbidden -> "Forbidden"
+    Conflict -> "Conflict"
+    Unavailable -> "Unavailable"
+    Failed -> "Failed"
+  }
+}
+
+fn show(cents: Int) {
+  print("checkout of {cents}:")
+  match checkout(cents) {
+    ok(n) -> print("  paid {n}")
+    err(e) -> print("  failed: {e.message} ({kind_of(e)}, {e.fields.keys().join(",")})")
+  }
+}
+
+fn main() {
+  show(500)
+  show(5000)
+  show(-1)
+
+  print("transaction that works:")
+  guarded(fn() -> ! {
+    print("  write")
+  }) catch e {
+    print("  failed: {e.message}")
+  }
+
+  print("transaction that fails:")
+  guarded(fn() -> ! {
+    return NotFound("no such account")
+  }) catch e {
+    print("  failed: {e.message} ({kind_of(e)})")
+  }
+}

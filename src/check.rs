@@ -661,6 +661,19 @@ pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
 }
 
 impl Checked {
+    /// The `ok` case to finish with when a function returns `!` and its body
+    /// ends without a result of its own: written `-> !`, or a closure
+    /// lowered into a function (whose `!` is already a type).
+    pub fn unit_ok_of(&self, ret: &Option<TypeExpr>) -> Option<usize> {
+        let ok = self.unit_ok?;
+        let unit = self.structs[ok].case_of.map(|(eid, _)| eid);
+        match ret {
+            Some(TypeExpr::Res(None, _)) => Some(ok),
+            Some(TypeExpr::Known(Type::Enum(eid), _)) if Some(*eid) == unit => Some(ok),
+            _ => None,
+        }
+    }
+
     /// Is this the standard library's `time.Time` (JSON writes it as text)?
     pub fn is_time(&self, sid: usize) -> bool {
         is_time_struct(&self.structs[sid].name)
@@ -1756,6 +1769,16 @@ impl Checker {
                 }
                 true
             }
+            // An `Error` caught earlier (`catch e { ...; return e }`) is
+            // the failure case: it passes up unchanged, kind and fields
+            // included. Every result shares that `err` case.
+            None if *t == Type::Struct(self.error_sid) => match id {
+                Some(id) => {
+                    self.okwrap[id] = Some(self.err_sid);
+                    true
+                }
+                None => false,
+            },
             None => false,
         }
     }

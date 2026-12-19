@@ -960,7 +960,15 @@ int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
         struct sockaddr_storage peer;
         socklen_t pl = sizeof peer;
         if (getpeername((int)fd, (struct sockaddr *)&peer, &pl) == 0) return 0;
-        if (errno != ENOTCONN) e = errno;
+        if (errno != ENOTCONN) {
+            // A connection that has just failed: macOS answers EINVAL here,
+            // under load, instead of the reason. Reading one byte gives the
+            // real one (connection refused...), as D. J. Bernstein describes
+            // for non-blocking connects.
+            e = errno;
+            char c;
+            if (read((int)fd, &c, 1) < 0 && errno != EAGAIN && errno != EWOULDBLOCK) e = errno;
+        }
     }
     if (e == 0 || e == EINPROGRESS || e == EALREADY) {
         if (!bx_fd_wait(fd, 1)) return bx_net_connected(fd, host, port);

@@ -287,6 +287,7 @@ fn main() {
 | `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp), encrypted. `close` tells the other side, as TLS asks. Closing twice, or using a closed connection, is harmless: reads give `none`, writes `false`. |
 | `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time. The connection stays open. |
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary data. |
+| `conn.read_bytes_within(ms: Int) -> Bytes?!` | As `read_bytes`, but waits at most `ms` milliseconds. It tells the three outcomes apart: the data, `none` when the other side closed the connection, or an `Unavailable` failure when nothing arrived in time (the connection stays open). |
 | `listener.close_listener()` | Stops listening. |
 
 **The certificate is always checked**, and there is no way to turn that off. It must be for the name you connected to (or the IP address), unexpired, and signed by a trusted authority. When it isn't, the error says which:
@@ -434,11 +435,13 @@ fn main() {
 |---|---|
 | `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. |
 | `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). |
+| `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `listener.accept() -> net.Conn?` | Waits for the next client |
 | `conn.read() -> String?` | Up to 64 KB of what the client sent. `none` once the client closed the connection, or on error. |
 | `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time (the connection stays open; read again, or close it). |
 | `conn.write(data) -> Bool` | Sends all of `data`. `false` if the connection is broken. |
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary protocols (database drivers, file formats): any byte values. |
+| `conn.read_bytes_within(ms: Int) -> Bytes?!` | As `read_bytes`, but waits at most `ms` milliseconds. It tells the three outcomes apart: the data, `none` when the other side closed the connection, or an `Unavailable` failure when nothing arrived in time (the connection stays open: read again, or close it). Database drivers use it for their time limits. |
 | `conn.close()` | Closes the connection |
 | `listener.close_listener()` | Stops listening |
 
@@ -535,7 +538,7 @@ let flight = time.parse("2026-12-17T09:30:00-05:00")?
 if time.since(started).in_seconds() > 5 { print("slow") }
 ```
 
-A `time.Time` is a moment (the field `t.ns`: nanoseconds since 1970 UTC, covering the years 1678 to 2261) plus where it's seen from:
+A `time.Time` is a moment (the field `t.ns`: nanoseconds since 1970 UTC, from 1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z, as in Go) plus where it's seen from:
 - **UTC**, the default: `time.now()`, `time.date(...)`;
 - **a fixed offset**, kept from text like `2026-12-17T09:30:00-05:00` (`t.offset` is in seconds east of UTC);
 - **a named zone**, like `America/Montreal`, whose offset follows daylight saving time by itself.
@@ -651,8 +654,8 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` (`time.date_in` for a zone) |
 | `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over, as in Go: month 13 is January of the next year, day 0 the last day of the month before |
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
-| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid` |
-| `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970 |
+| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
+| `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970. Outside the range above: `Invalid` |
 
 **Reading a Time**
 
@@ -721,7 +724,9 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 
 Anything else is copied. Put words in brackets so their letters aren't read as tokens: `"D MMMM [at] HH:mm"` gives `17 December at 14:30`. (These are the tokens of Moment.js, Day.js and Carbon's `isoFormat`; Go's `"2006-01-02"` becomes `"YYYY-MM-DD"`, PHP's `"Y-m-d H:i:s"` becomes `"YYYY-MM-DD HH:mm:ss"`.)
 
-**In JSON,** a `time.Time` field is written as `t.iso()` writes it, with its offset (`"2026-12-17T09:30:00-05:00"`), and read from any text `time.parse` accepts, keeping its offset, as Go and JavaScript do. Text that isn't a date makes `json.decode` give `none`.
+**In JSON,** a `time.Time` field is written as `t.iso()` writes it, with its offset (`"2026-12-17T09:30:00-05:00"`), and read from any text `time.parse` accepts, keeping its offset, as Go and JavaScript do. Text that isn't a date, or a date outside the range above, makes `json.decode` give `none`.
+
+**Outside the range,** reading text gives a failure, as above. Building a time from numbers (`time.date(1608, 7, 3)`, or `add_years` past 2262) stops the program with the message `1608-07-03 is outside the times BinX can hold (1677-09-21 to 2262-04-11)`, since a constructor has no failure to return. For older or later dates, keep the year, month and day as numbers or text.
 
 **Measuring and waiting**
 

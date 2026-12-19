@@ -1,0 +1,76 @@
+# Channels that carry results (`Channel[T!]`): a value, a failure, or an
+# Error kept from earlier, sent from any process. Each arrives whole.
+
+type Order {
+  city: String
+  cents: Int
+}
+
+fn show(r: Order!) -> String {
+  match r {
+    ok(o) -> "{o.city} {o.cents}"
+    err(e) -> "failed: {e.message}"
+  }
+}
+
+fn count(r: Int!) -> String {
+  match r {
+    ok(n) -> "{n}"
+    err(e) -> "failed: {e.message}"
+  }
+}
+
+# A worker that answers on a reply channel, as a pool or a cache does.
+fn worker(asks: Channel[Channel[Order!]]) {
+  for reply in asks {
+    var order = Order("Montreal", 1000)
+    order.cents += 499
+    reply.send(order)
+  }
+}
+
+fn lookup(id: Int) -> Order! {
+  if id > 9 {
+    return NotFound("no order {id}")
+  }
+  Order("Laval", id * 100)
+}
+
+fn main() {
+  # A variable, a changed variable, and a fresh value.
+  let orders: Channel[Order!] = channel()
+  let kept = Order("Quebec", 250)
+  var changed = Order("Gatineau", 10)
+  changed.cents = 20
+  orders.send(kept)
+  orders.send(changed)
+  orders.send(Order("Sherbrooke", 5))
+  for _ in 0..3 {
+    print(show(orders.receive() ?? Unavailable("closed")))
+  }
+
+  # Plain numbers, from a variable and a literal.
+  let counts: Channel[Int!] = channel()
+  let n = 42
+  counts.send(n)
+  counts.send(7)
+  print(count(counts.receive() ?? Unavailable("closed")))
+  print(count(counts.receive() ?? Unavailable("closed")))
+
+  # A failure caught earlier keeps its message on the way.
+  let failed = lookup(42) catch e {
+    orders.send(e)
+    Order("none", 0)
+  }
+  print("{failed.city}: {show(orders.receive() ?? Unavailable("closed"))}")
+
+  # From another process, three times.
+  let asks: Channel[Channel[Order!]] = channel()
+  spawn worker(asks)
+  for _ in 0..3 {
+    let reply: Channel[Order!] = channel()
+    asks.send(reply)
+    print(show(reply.receive() ?? Unavailable("closed")))
+  }
+  asks.close()
+}

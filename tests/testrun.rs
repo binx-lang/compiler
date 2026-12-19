@@ -165,6 +165,23 @@ fn test_uses_a_helper() {
         "{t}"
     );
 
+    // A test written `-> !` fails with the failure it returns, and nothing
+    // else: no source line, since the failure was made elsewhere.
+    fs::write(
+        root.join("more/bad_test.bx"),
+        "fn find(id: Int) -> Int! {\n  if id > 9 {\n    return NotFound(\"no order {id}\")\n  }\n  id\n}\n\nfn test_found() -> ! {\n  assert_eq(find(3), 3)\n}\n\nfn test_missing() -> ! {\n  assert_eq(find(42), 42)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&root, &["test", "more/bad_test.bx"]);
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{t}");
+    assert!(t.contains("  ✓ found"), "{t}");
+    assert!(
+        t.contains("  ✗ missing\n      the test returned a failure: no order 42\n"),
+        "{t}"
+    );
+    assert!(t.contains("1 passed, 1 failed"), "{t}");
+
     // `# test-panic: text`: passes only on a panic with that text, and
     // the panicking lines count for coverage.
     let _ = fs::remove_file(root.join("more/bad_test.bx"));

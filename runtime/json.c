@@ -179,8 +179,12 @@ static int parse_time(const char *s, int n, int64_t *out, int64_t *out_off) {
             } else return 0;
         }
     }
-    *out = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
-    *out = *out * 1000000000 + frac;
+    // Seconds fit any year; nanoseconds only 1677-09-21 to 2262-04-11.
+    int64_t secs = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
+    if (secs < -9223372037LL || secs > 9223372036LL) return 0;
+    if (secs == -9223372037LL && frac < 145224192) return 0;
+    if (secs == 9223372036LL && frac > 854775807) return 0;
+    *out = secs < 0 ? (secs + 1) * 1000000000 + (frac - 1000000000) : secs * 1000000000 + frac;
     *out_off = off;
     return 1;
 }

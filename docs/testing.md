@@ -43,7 +43,7 @@ money_test.bx
 ## Writing tests
 
 - **Test files** end in `_test.bx`, usually next to the file they test (`money_test.bx` beside `money.bx`). They import what they test like any other file.
-- **Tests** are functions named `test_...` that take nothing and return nothing. The name is the label: `test_poutine_for_three` shows as "poutine for three".
+- **Tests** are functions named `test_...` that take nothing and return nothing, or `!` (see below). The name is the label: `test_poutine_for_three` shows as "poutine for three".
 - **Other functions** in a test file are ordinary helpers you can call from tests.
 - **A test passes** if it finishes. It fails if an `assert` or `assert_eq` fails, if it panics for any other reason (a bad list index, an overflow, a division by zero), or if it runs longer than the time limit.
 - **Test files are never part of your program.** `binx build` only reads the files your program imports, so test code never ends up in the executable.
@@ -57,6 +57,25 @@ money_test.bx
 | `assert(condition, "message")` | Your message. It can use `{...}` like any string: `"a bill of 100.00 came to {bill}"` |
 | `assert_eq(actual, expected)` | `assert_eq failed: got 114.98, expected 100.00 (at money_test.bx:4)` |
 | `panic("message")` | Your message. Use it in your own code too, for situations that should never happen. |
+
+**A test that can fail.** Write a test `-> !` and the code inside it can call functions that can fail without handling each failure: the first one that happens fails the test, with its message. It's the shortest way to test code that talks to a database, a file or the network:
+
+```
+fn test_an_order_is_saved() -> ! {
+  let db = postgres.connect(TEST_DB)
+  db.exec("insert into orders (city) values ($1)", ["Montreal"])
+
+  let row = db.one("select count(*) as n from orders", [])
+  assert_eq(row.int("n") ?? 0, 1)
+}
+```
+
+```
+  ✗ an order is saved
+      the test returned a failure: postgres: relation "orders" does not exist (at character 13 of the SQL) [42P01]
+```
+
+The message is the failure's own, without a source line: the failure was made where it happened, not in the test. Rust tests do the same with `-> Result`.
 
 `assert_eq` compares with `==`, so it works with `Int`, `Float`, `Decimal`, `Bool` and `String` values, and it evaluates each side once. Write the value you got first and the value you expected second, so the message reads the right way round.
 

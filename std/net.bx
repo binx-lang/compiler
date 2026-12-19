@@ -74,6 +74,37 @@ fn connect(host: String, port: Int) -> Conn! {
   error("unreachable")
 }
 
+# As `connect`, but gives up after `ms` milliseconds, failing with
+# Unavailable (a server that never answers would otherwise keep the process
+# waiting for minutes, as the system decides). The name lookup isn't
+# limited: it waits on the thread, as in `connect`.
+fn connect_within(host: String, port: Int, ms: Int) -> Conn! {
+  let fd = bx_net_connect(host, port)
+  if fd < 0 {
+    return error(bx_os_take_error())
+  }
+
+  bx_io_limit(ms)
+  while true {
+    let r = bx_net_connected(fd, host, port)
+    if r == 0 {
+      bx_io_unlimit()
+      return Conn(fd)
+    }
+    if r == -1 {
+      bx_io_unlimit()
+      return error(bx_os_take_error())
+    }
+
+    bx_park()
+    if bx_io_timed_out() {
+      bx_net_close(fd)
+      return Unavailable("no connection to {host}:{port} within {ms} ms")
+    }
+  }
+  error("unreachable")
+}
+
 # Waits for the next client. none if accepting failed.
 fn accept(l: Listener) -> Conn? {
   while true {
@@ -143,6 +174,26 @@ fn read_bytes(c: Conn) -> Bytes? {
       return data
     }
     bx_park()
+  }
+  none
+}
+
+# As `read_bytes`, but waits at most `ms` milliseconds: none when the other
+# side closed the connection, Unavailable when nothing came in time (the
+# connection stays open: read again, or close it).
+fn read_bytes_within(c: Conn, ms: Int) -> Bytes?! {
+  bx_io_limit(ms)
+  while true {
+    let data = bx_net_read_bytes(c.fd, 65536)
+    if not bx_io_wait_needed() {
+      bx_io_unlimit()
+      return data
+    }
+
+    bx_park()
+    if bx_io_timed_out() {
+      return Unavailable("nothing arrived within {ms} ms")
+    }
   }
   none
 }

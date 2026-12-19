@@ -409,6 +409,16 @@ impl<'a> Gen<'a> {
         &self.chk.types[e.id]
     }
 
+    /// Is `e`'s value changed on its way (boxed as an optional, wrapped as a
+    /// result, turned into JSON, made a function object)? Then no shortcut
+    /// that loads a variable or constant as it is may be taken.
+    fn converted(&self, e: &Expr) -> bool {
+        self.chk.wrap[e.id]
+            || self.chk.okwrap[e.id].is_some()
+            || self.chk.json[e.id].is_some()
+            || self.chk.fnrefs[e.id].is_some()
+    }
+
     /// Does the value of `e` (after any optional-wrap) need reference counting?
     fn val_ref(&self, e: &Expr) -> bool {
         self.chk.wrap[e.id] || self.chk.okwrap[e.id].is_some() || is_ref(self.ty(e))
@@ -880,7 +890,7 @@ impl<'a> Gen<'a> {
     /// A pure Int/Bool operand that can be loaded straight into a register,
     /// with no evaluation and no stack traffic: a constant or a variable.
     fn simple(&self, e: &Expr) -> Option<Simple> {
-        if self.chk.wrap[e.id] || self.chk.json[e.id].is_some() || self.chk.fnrefs[e.id].is_some() {
+        if self.converted(e) {
             return None;
         }
         match &e.kind {
@@ -1066,7 +1076,7 @@ impl<'a> Gen<'a> {
     /// and variables only. (A failed overflow check calls panic, which never
     /// returns.)
     fn call_free(&self, e: &Expr) -> bool {
-        if self.chk.wrap[e.id] || self.chk.json[e.id].is_some() || self.chk.fnrefs[e.id].is_some() {
+        if self.converted(e) {
             return false;
         }
         match &e.kind {
@@ -1316,10 +1326,7 @@ impl<'a> Gen<'a> {
     /// released afterwards.
     fn base(&mut self, e: &Expr) -> bool {
         if let ExprKind::Var(name) = &e.kind {
-            if !self.chk.wrap[e.id]
-                && self.chk.json[e.id].is_none()
-                && self.chk.fnrefs[e.id].is_none()
-            {
+            if !self.converted(e) {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
                 return false;
@@ -1408,10 +1415,7 @@ impl<'a> Gen<'a> {
             let site = self.call_site();
             self.body.push_str(&site);
         } else {
-            self.unit_ok = match f.ret {
-                Some(TypeExpr::Res(None, _)) => self.chk.unit_ok,
-                _ => None,
-            };
+            self.unit_ok = self.chk.unit_ok_of(&f.ret);
             self.block(&f.body, want);
             if let Some(ok) = self.unit_ok {
                 // Finishing without a result of its own: success.

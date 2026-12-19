@@ -287,7 +287,10 @@ impl Scan<'_> {
     /// A new list this function will own: a literal of Ints or Bools, or
     /// the result of a compute function that returns one.
     fn fresh_list(&mut self, e: &Expr) -> bool {
-        if self.chk.wrap[e.id] || !matches!(self.chk.types[e.id], Type::List(_)) {
+        if self.chk.wrap[e.id]
+            || self.chk.okwrap[e.id].is_some()
+            || !matches!(self.chk.types[e.id], Type::List(_))
+        {
             return false;
         }
         match &e.kind {
@@ -421,7 +424,13 @@ impl Scan<'_> {
     }
 
     fn expr(&mut self, e: &Expr) -> bool {
-        if self.chk.wrap[e.id] || self.chk.json[e.id].is_some() || self.chk.fnrefs[e.id].is_some() {
+        // A value changed on its way (boxed, wrapped as a result...) is
+        // left to the native back end.
+        if self.chk.wrap[e.id]
+            || self.chk.okwrap[e.id].is_some()
+            || self.chk.json[e.id].is_some()
+            || self.chk.fnrefs[e.id].is_some()
+        {
             return false;
         }
         if !matches!(
