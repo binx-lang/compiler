@@ -1,6 +1,6 @@
-# Many processes run long LLVM-compiled loops at once. They are preempted
-# in the middle (every 10 ms) and may continue on another worker thread;
-# every result must still be right.
+// Many processes run long LLVM-compiled loops at once. They are preempted
+// in the middle (every 10 ms) and may continue on another worker thread;
+// every result must still be right.
 
 fn lcg(seed: Int, n: Int) -> Int {
   var x = seed

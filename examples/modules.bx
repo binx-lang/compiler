@@ -1,4 +1,4 @@
-# Modules and method-style calls.
+// Modules and method-style calls.
 import shapes
 
 fn double(n: Int) -> Int {
@@ -9,11 +9,11 @@ fn main() {
   let r = shapes.Rect(width: 3, height: 4)
   let s = shapes.square(5)
 
-  # `r.area()` calls `area(r)` from the module that defines Rect.
+  // `r.area()` calls `area(r)` from the module that defines Rect.
   print("{r.describe()} has area {r.area()}")
   print("{s.describe()} has area {s.area()}")
 
-  # Works for your own functions too: 21.double() is double(21).
+  // Works for your own functions too: 21.double() is double(21).
   let n = 21
   print("double: {n.double()}")
 }

@@ -1,9 +1,9 @@
-# DNA basics: base counts, GC content, reverse complement, transcription,
-# translation into a protein, and finding a motif.
-#
-# The genetic code is indexed by codon: T=0, C=1, A=2, G=3, so codon
-# "ATG" is 2*16 + 0*4 + 3 = 35, and letter 35 of the table in `translate`
-# is M (methionine, the "start" amino acid).
+// DNA basics: base counts, GC content, reverse complement, transcription,
+// translation into a protein, and finding a motif.
+//
+// The genetic code is indexed by codon: T=0, C=1, A=2, G=3, so codon
+// "ATG" is 2*16 + 0*4 + 3 = 35, and letter 35 of the table in `translate`
+// is M (methionine, the "start" amino acid).
 
 fn base_index(b: String) -> Int {
   match b {
@@ -35,7 +35,7 @@ fn reverse_complement(seq: String) -> String {
   out
 }
 
-# Percent with one decimal, using whole numbers only.
+// Percent with one decimal, using whole numbers only.
 fn percent(part: Int, total: Int) -> String {
   let per_mille = (part * 1000 + total / 2) / total
   "{per_mille / 10}.{per_mille % 10}%"

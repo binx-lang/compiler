@@ -25,7 +25,7 @@ Processes share nothing. They communicate by sending values through channels:
 
 ```
 fn square_all(input: Channel[Int], output: Channel[Int]) {
-  for n in input {              # until input is closed and empty
+  for n in input {              // until input is closed and empty
     output.send(n * n)
   }
   output.close()
@@ -40,7 +40,7 @@ fn main() {
   }
   input.close()
   for sq in output {
-    print(sq)                 # 1, 4, 9
+    print(sq)                 // 1, 4, 9
   }
 }
 ```
@@ -89,10 +89,10 @@ match quotes.receive_within(200) {
 On `channel()`, a writer faster than its reader makes messages pile up, and with enough of them the program runs out of memory. That is Erlang's best-known weak spot: a process's mailbox has no limit. Give the channel a size and the writer waits instead:
 
 ```
-let jobs: Channel[Order] = channel(1000)   # at most 1000 waiting
-spawn importer(jobs)                        # reads a file of millions of orders, sends each one
+let jobs: Channel[Order] = channel(1000)   // at most 1000 waiting
+spawn importer(jobs)                        // reads a file of millions of orders, sends each one
 for order in jobs {
-  save(order)                               # slower than reading: the importer waits for room
+  save(order)                               // slower than reading: the importer waits for room
 }
 ```
 
@@ -109,7 +109,7 @@ A bug like a loop that never ends while adding to a list would take all of the s
 import process
 
 fn main() {
-  process.limit_memory("256 MB")       # this process, and every one it starts from now on
+  process.limit_memory("256 MB")       // this process, and every one it starts from now on
   process.supervise([spawn mailer(config), spawn importer(config)])
 }
 ```
@@ -148,8 +148,8 @@ A limit for each process doesn't stop 100 workers at 256 MB each from using 25 G
 import process
 
 fn importer(files: List[String]) {
-  process.share_memory("2 GB")         # this process and the ones it starts from now on, together
-  process.limit_memory("256 MB")       # and none of them above 256 MB
+  process.share_memory("2 GB")         // this process and the ones it starts from now on, together
+  process.limit_memory("256 MB")       // and none of them above 256 MB
   for f in files {
     spawn import_file(f)
   }
@@ -309,7 +309,7 @@ A supervisor restarts a crashed service, but the new process is a new process: w
 **Named channels.** `channel_named("mailer")` gives the channel with that name, written like `channel()`:
 
 ```
-# The mailer reads its inbox by name...
+// The mailer reads its inbox by name...
 fn mailer() {
   let inbox: Channel[Email] = channel_named("mailer")
   for email in inbox {
@@ -317,7 +317,7 @@ fn mailer() {
   }
 }
 
-# ...and anyone can write to it, from anywhere, even before it starts.
+// ...and anyone can write to it, from anywhere, even before it starts.
 let mail: Channel[Email] = channel_named("mailer")
 mail.send(Email("ana@example.com", "Bienvenue"))
 ```

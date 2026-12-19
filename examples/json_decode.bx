@@ -1,4 +1,4 @@
-# json.decode: reading JSON into your own types.
+// json.decode: reading JSON into your own types.
 
 import json
 

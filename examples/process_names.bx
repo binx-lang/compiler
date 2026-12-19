@@ -1,4 +1,4 @@
-# Named processes, restarts, stops with a reason, and waiting with a time limit.
+// Named processes, restarts, stops with a reason, and waiting with a time limit.
 
 import process
 
@@ -56,7 +56,7 @@ fn main() {
     none -> print("unregistered")
   }
 
-  # Waiting with a limit: nothing arrives within 30 ms.
+  // Waiting with a limit: nothing arrives within 30 ms.
   let wake: Channel[Int] = channel()
   let s = spawn sleeper(wake)
   match process.wait_within(s, 30) {
@@ -67,7 +67,7 @@ fn main() {
   show("sleeper", s.wait())
   print("nothing within 20 ms: {wake.receive_within(20) ?? -1}")
 
-  # A crash, then the same function started again.
+  // A crash, then the same function started again.
   let k = spawn crasher(1)
   show("crasher", k.wait())
   let again = process.restart(k)

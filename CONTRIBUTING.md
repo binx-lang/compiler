@@ -42,7 +42,7 @@ GitHub runs the whole suite and the coverage check on macOS and Linux for every 
 
 | What you changed | Add a test as |
 |---|---|
-| The language, the compiler or the runtime | An example program `examples/<name>.bx` with its expected output in `examples/<name>.out`. It runs in four modes (normal, BinX's own back end, `--unchecked`, `--no-preempt`), and every mode must print the same thing. For an expected error, start the file with `# test-panic: <message>`. |
+| The language, the compiler or the runtime | An example program `examples/<name>.bx` with its expected output in `examples/<name>.out`. It runs in four modes (normal, BinX's own back end, `--unchecked`, `--no-preempt`), and every mode must print the same thing. For an expected error, start the file with `// test-panic: <message>`. |
 | The standard library (`std/`) | The same: an example that uses the module, with its expected output. |
 | A command (`binx test`, `binx add`, ...) | An integration test in `tests/`, like `tests/testrun.rs` and `tests/packages.rs`. |
 | Something speed-related | Also a benchmark in `bench/`, with numbers before and after in the pull request. |

@@ -1,8 +1,8 @@
-# Stopping processes: process.stop, links, and a supervisor that gives up
-# stopping the rest. Stopped processes end quietly; the crashes below are on
-# purpose and their panics go to stderr.
-# test-checked-only (it crashes on purpose through the checks)
-# test-needs-preempt (a busy loop is stopped at a loop turn)
+// Stopping processes: process.stop, links, and a supervisor that gives up
+// stopping the rest. Stopped processes end quietly; the crashes below are on
+// purpose and their panics go to stderr.
+// test-checked-only (it crashes on purpose through the checks)
+// test-needs-preempt (a busy loop is stopped at a loop turn)
 
 import process
 import time
@@ -70,7 +70,7 @@ fn main() {
   time.sleep(20)
   c.stop()
   show("sleeping", c.wait())
-  # A sleeping process stops at once, not when its minute is up.
+  // A sleeping process stops at once, not when its minute is up.
   print("stopped without waiting for the nap: {time.now_ms() - t0 < 5000}")
 
   let d = spawn me_stop()
@@ -82,14 +82,14 @@ fn main() {
   done.stop()
   show("stop after end", done.wait())
 
-  # A link: the crash of one stops the other.
+  // A link: the crash of one stops the other.
   let ready: Channel[Process] = channel()
   let p = spawn partner(ready)
   let q = spawn crashes_later(30)
   ready.send(q)
   show("linked partner", p.wait())
 
-  # A supervisor that gives up stops the rest.
+  // A supervisor that gives up stops the rest.
   let quiet: Channel[Int] = channel()
   let keeper = spawn listen(quiet)
   let r = process.supervise_with([keeper, spawn crashes_later(1)], 2, 60)

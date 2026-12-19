@@ -1,5 +1,5 @@
-# test-panic: integer overflow (at range_proofs_step.bx:9)
-# `while i < limit` bounds `i`, but not `i + step` when the step is huge.
+// test-panic: integer overflow (at range_proofs_step.bx:9)
+// `while i < limit` bounds `i`, but not `i + step` when the step is huge.
 
 fn walk(limit: Int, step: Int) -> Int {
   var i = 0

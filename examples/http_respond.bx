@@ -1,6 +1,6 @@
-# http.respond_to answers one raw request without a network: a way to test
-# handlers, and a check of the request parser (header lines, body length,
-# keep-alive) against malformed input.
+// http.respond_to answers one raw request without a network: a way to test
+// handlers, and a check of the request parser (header lines, body length,
+// keep-alive) against malformed input.
 import http
 
 type Echo {

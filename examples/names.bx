@@ -1,7 +1,7 @@
-# Named channels and process names: reach a service by its name, so a
-# restarted service gets the same inbox, and nothing sent while it was down
-# is lost. The crash below is on purpose (its panic goes to stderr).
-# test-checked-only (it crashes on purpose through the checks)
+// Named channels and process names: reach a service by its name, so a
+// restarted service gets the same inbox, and nothing sent while it was down
+// is lost. The crash below is on purpose (its panic goes to stderr).
+// test-checked-only (it crashes on purpose through the checks)
 
 import process
 import time
@@ -11,8 +11,8 @@ type Email {
   subject: String
 }
 
-# The mailer: reads its inbox by name, so a restarted mailer gets the same
-# inbox, with whatever was sent while it was down.
+// The mailer: reads its inbox by name, so a restarted mailer gets the same
+// inbox, with whatever was sent while it was down.
 fn mailer(crash_on: String, sent: Channel[String]) {
   let _ = process.register(process.current(), "mailer")
   let inbox: Channel[Email] = channel_named("mailer")
@@ -27,7 +27,7 @@ fn mailer(crash_on: String, sent: Channel[String]) {
 
 fn main() {
   let sent: Channel[String] = channel()
-  # Anyone can reach the mailer by name, even before it starts.
+  // Anyone can reach the mailer by name, even before it starts.
   let mail: Channel[Email] = channel_named("mailer")
   mail.send(Email("ana@example.com", "Bienvenue"))
   mail.send(Email("luc@example.com", "boom"))
@@ -35,7 +35,7 @@ fn main() {
 
   let m = spawn mailer("boom", sent)
   print(sent.receive() ?? "?")
-  # It crashed on "boom": restart it; the next email is still in the inbox.
+  // It crashed on "boom": restart it; the next email is still in the inbox.
   match m.wait() {
     Crashed(_) -> print("the mailer crashed: restarting it")
     _ -> print("?")

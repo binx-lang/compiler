@@ -1,10 +1,10 @@
-# Settings on functions, wrap-around arithmetic, and fixed-width reads.
-#
-# `@unchecked(overflow)` turns off one kind of check in one function; the
-# rest of the program keeps every check. `binx build` prints each setting,
-# and `binx run --strict` turns them all back off.
+// Settings on functions, wrap-around arithmetic, and fixed-width reads.
+//
+// `@unchecked(overflow)` turns off one kind of check in one function; the
+// rest of the program keeps every check. `binx build` prints each setting,
+// and `binx run --strict` turns them all back off.
 
-# A hash: wrapping around is the point, so `*%` and `^` say so.
+// A hash: wrapping around is the point, so `*%` and `^` say so.
 fn fnv(text: String) -> Int {
   var h = 1469598103934665603
   for i in 0..text.len() {
@@ -13,7 +13,7 @@ fn fnv(text: String) -> Int {
   h
 }
 
-# The same with a setting: `*` wraps in this function only.
+// The same with a setting: `*` wraps in this function only.
 @unchecked(overflow)
 fn fnv_setting(text: String) -> Int {
   var h = 1469598103934665603
@@ -23,7 +23,7 @@ fn fnv_setting(text: String) -> Int {
   h
 }
 
-# Speed hints for LLVM-compiled code; they change nothing else.
+// Speed hints for LLVM-compiled code; they change nothing else.
 @inline
 fn twice(n: Int) -> Int {
   n * 2
@@ -39,14 +39,14 @@ fn report(n: Int) {
   print("unusual: {n}")
 }
 
-# Indexes are still checked here: only overflow is off.
+// Indexes are still checked here: only overflow is off.
 @unchecked(bounds)
 fn first_plus_one(xs: List[Int]) -> Int {
   xs[0] + 1
 }
 
-# Numbers stored in bytes: 16, 32 or 64 bits, big-endian (most significant
-# byte first, as on mainframes and networks) or little-endian.
+// Numbers stored in bytes: 16, 32 or 64 bits, big-endian (most significant
+// byte first, as on mainframes and networks) or little-endian.
 fn reads() {
   let b = Bytes.from_list([0xFF, 0xFE, 0x00, 0x01, 0x80, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) ?? "".to_bytes()
   print("int16: {b.int16_be(0)} {b.int16_le(0)}")

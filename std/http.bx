@@ -1,29 +1,29 @@
-# http: an HTTP/1.1 server.
-#
-#   import http
-#
-#   type Hello {
-#     message: String
-#   }
-#
-#   fn route(req: http.Request) -> http.Response {
-#     match req.path {
-#       "/" -> http.json(Hello("Hello!"))
-#       _ -> http.text("not found").status(404)
-#     }
-#   }
-#
-#   fn main() {
-#     http.serve(8080, route)
-#   }
-#
-# Every connection runs in its own lightweight process, so a slow client
-# never holds up the others. Connections are kept alive between requests.
-#
-# On SIGTERM or Ctrl+C the server shuts down gracefully, like Go's: it stops
-# accepting connections, lets the requests in progress finish (30 seconds
-# at most), and `serve` returns. `serve_with` picks another limit, or
-# `http.Immediate` to stop at once. A second Ctrl+C always stops at once.
+// http: an HTTP/1.1 server.
+//
+//   import http
+//
+//   type Hello {
+//     message: String
+//   }
+//
+//   fn route(req: http.Request) -> http.Response {
+//     match req.path {
+//       "/" -> http.json(Hello("Hello!"))
+//       _ -> http.text("not found").status(404)
+//     }
+//   }
+//
+//   fn main() {
+//     http.serve(8080, route)
+//   }
+//
+// Every connection runs in its own lightweight process, so a slow client
+// never holds up the others. Connections are kept alive between requests.
+//
+// On SIGTERM or Ctrl+C the server shuts down gracefully, like Go's: it stops
+// accepting connections, lets the requests in progress finish (30 seconds
+// at most), and `serve` returns. `serve_with` picks another limit, or
+// `http.Immediate` to stop at once. A second Ctrl+C always stops at once.
 
 import json
 import net
@@ -44,12 +44,12 @@ extern fn bx_http_draining() -> Bool
 extern fn bx_http_drain(listener: Int)
 extern fn bx_http_log_err(line: String)
 
-# What `serve_with` does on SIGTERM or Ctrl+C.
+// What `serve_with` does on SIGTERM or Ctrl+C.
 enum Shutdown {
-  # Stop accepting, let requests in progress finish for up to `seconds`,
-  # then return from `serve_with`.
+  // Stop accepting, let requests in progress finish for up to `seconds`,
+  // then return from `serve_with`.
   Graceful(seconds: Int)
-  # Stop the whole program at once (exit status 128 + the signal number).
+  // Stop the whole program at once (exit status 128 + the signal number).
   Immediate
 }
 
@@ -61,10 +61,10 @@ type Header {
 type Request {
   method: String
   path: String
-  # The part of the URL after `?`, or "".
+  // The part of the URL after `?`, or "".
   query: String
   version: String
-  # The raw request line and headers; read them with `header` or `headers`.
+  // The raw request line and headers; read them with `header` or `headers`.
   head: String
   body: String
 }
@@ -76,14 +76,14 @@ type Response {
   headers: List[Header]
 }
 
-# ---------------------------------------------------------------- requests
+// ---------------------------------------------------------------- requests
 
-# The value of header `name` (any case), or none.
+// The value of header `name` (any case), or none.
 fn header(req: Request, name: String) -> String? {
   bx_http_header(req.head, name)
 }
 
-# Every header, names lowercased.
+// Every header, names lowercased.
 fn headers(req: Request) -> List[Header] {
   let pairs = bx_http_header_pairs(req.head)
   var out: List[Header] = []
@@ -95,31 +95,31 @@ fn headers(req: Request) -> List[Header] {
   out
 }
 
-# ---------------------------------------------------------------- responses
+// ---------------------------------------------------------------- responses
 
-# 200 with `value` as JSON: any Int, Bool, String, list, optional or your own type.
+// 200 with `value` as JSON: any Int, Bool, String, list, optional or your own type.
 fn json(value: Json) -> Response {
   Response(200, "application/json", value, [])
 }
 
-# 200 with plain text.
+// 200 with plain text.
 fn text(body: String) -> Response {
   Response(200, "text/plain; charset=utf-8", body, [])
 }
 
-# 200 with HTML.
+// 200 with HTML.
 fn html(body: String) -> Response {
   Response(200, "text/html; charset=utf-8", body, [])
 }
 
-# The same response with another status code: `http.text("gone").status(410)`.
+// The same response with another status code: `http.text("gone").status(410)`.
 fn status(res: Response, code: Int) -> Response {
   var r = res
   r.code = code
   r
 }
 
-# The same response with an extra header.
+// The same response with an extra header.
 fn with_header(res: Response, name: String, value: String) -> Response {
   var r = res
   r.headers.push(Header(name, value))
@@ -149,17 +149,17 @@ fn reason(code: Int) -> String {
   }
 }
 
-# ---------------------------------------------------------------- failures
-#
-#   fn show_order(req: http.Request) -> http.Response! {
-#     let order = find_order(id)         # NotFound("order 42 not found") passes up
-#     http.json(order)
-#   }
-#   fn route(req: http.Request) -> http.Response {
-#     http.answer(show_order(req))
-#   }
+// ---------------------------------------------------------------- failures
+//
+//   fn show_order(req: http.Request) -> http.Response! {
+//     let order = find_order(id)         # NotFound("order 42 not found") passes up
+//     http.json(order)
+//   }
+//   fn route(req: http.Request) -> http.Response {
+//     http.answer(show_order(req))
+//   }
 
-# The HTTP status for a kind of failure.
+// The HTTP status for a kind of failure.
 fn status_of(kind: Failure) -> Int {
   match kind {
     NotFound -> 404
@@ -172,12 +172,12 @@ fn status_of(kind: Failure) -> Int {
   }
 }
 
-# The response for a failure: its status, and a JSON body with the message
-# and the fields that are wrong, like
-# {"error":"check the form","fields":{"email":"required"}}.
-# A `Failed` (a 500) is a problem on the server's side: its message can
-# hold internal details, so it goes to the log (standard error) and the
-# client only sees "Internal Server Error".
+// The response for a failure: its status, and a JSON body with the message
+// and the fields that are wrong, like
+// {"error":"check the form","fields":{"email":"required"}}.
+// A `Failed` (a 500) is a problem on the server's side: its message can
+// hold internal details, so it goes to the log (standard error) and the
+// client only sees "Internal Server Error".
 fn failure(e: Error) -> Response {
   let code = status_of(e.kind)
   var message = e.message
@@ -196,8 +196,8 @@ fn failure(e: Error) -> Response {
   Response(code, "application/json", body, [])
 }
 
-# The response, or the response for its failure: lets a handler return
-# `Response!`, where anything that can fail passes up by itself.
+// The response, or the response for its failure: lets a handler return
+// `Response!`, where anything that can fail passes up by itself.
 fn answer(result: Response!) -> Response {
   match result {
     ok(res) -> res
@@ -217,12 +217,12 @@ fn error_response(code: Int) -> String {
   encode_response(text(reason(code)).status(code), false)
 }
 
-# ---------------------------------------------------------------- testing
+// ---------------------------------------------------------------- testing
 
-# The full response `handler` gives to one raw request (request line,
-# headers, blank line, body), as it would be sent: handy for testing a
-# handler without a network. A malformed request gets the error response
-# the server would send.
+// The full response `handler` gives to one raw request (request line,
+// headers, blank line, body), as it would be sent: handy for testing a
+// handler without a network. A malformed request gets the error response
+// the server would send.
 fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
   let head_end = bx_http_head_end(raw)
   if head_end < 0 {
@@ -242,16 +242,16 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
   }
 }
 
-# ---------------------------------------------------------------- server
+// ---------------------------------------------------------------- server
 
-# Serves HTTP on `port`, calling `handler` for every request, until a
-# SIGTERM or Ctrl+C: then it shuts down gracefully (30 seconds at most).
+// Serves HTTP on `port`, calling `handler` for every request, until a
+// SIGTERM or Ctrl+C: then it shuts down gracefully (30 seconds at most).
 fn serve(port: Int, handler: fn(Request) -> Response) {
   serve_with(port, handler, Graceful(30))
 }
 
-# `serve`, with your choice of shutdown: `http.Graceful(seconds)` or
-# `http.Immediate`.
+// `serve`, with your choice of shutdown: `http.Graceful(seconds)` or
+// `http.Immediate`.
 fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) {
   match net.listen(port) {
     none -> print("http: cannot listen on port {port}")
@@ -259,35 +259,35 @@ fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) {
   }
 }
 
-# HTTPS: `serve`, encrypted with TLS, with a certificate and its private
-# key (PEM files, from Let's Encrypt for example):
-#
-#   http.serve_tls(443, "cert.pem", "key.pem", route)
-#
-# If the certificate or key can't be used, it says why and returns.
+// HTTPS: `serve`, encrypted with TLS, with a certificate and its private
+// key (PEM files, from Let's Encrypt for example):
+//
+//   http.serve_tls(443, "cert.pem", "key.pem", route)
+//
+// If the certificate or key can't be used, it says why and returns.
 fn serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Response) {
   serve_tls_with(port, cert, key, handler, Graceful(30))
 }
 
-# `serve_tls`, with your choice of shutdown.
+// `serve_tls`, with your choice of shutdown.
 fn serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) {
   match tls.listen(port, cert, key) {
     err(e) -> print("https: {e.message}")
     ok(server) -> {
       serve_on(server.tcp, server.config, handler, shutdown, start_tls)
-      # Every connection has finished (or the time is up): the
-      # certificate and key can go.
+      // Every connection has finished (or the time is up): the
+      // certificate and key can go.
       server.free_config()
     }
   }
 }
 
-# The accept loop, and the graceful shutdown. `start` serves one accepted
-# connection (in a process of its own); `config` is passed to it (TLS).
-# The listening socket closes as soon as accepting stops, so new
-# connections are refused while the ones in progress finish.
+// The accept loop, and the graceful shutdown. `start` serves one accepted
+// connection (in a process of its own); `config` is passed to it (TLS).
+// The listening socket closes as soon as accepting stops, so new
+// connections are refused while the ones in progress finish.
 fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response)) {
-  # Listen for TERM (2) and INT (4); HUP keeps its usual meaning.
+  // Listen for TERM (2) and INT (4); HUP keeps its usual meaning.
   spawn watch_stop(os.listen_signals(6), server.fd, shutdown)
   while true {
     match server.accept() {
@@ -361,24 +361,24 @@ fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
   }
 }
 
-# One connection: reads requests and answers them until either side closes.
-# Requests that arrived together (pipelining: a client may send many before
-# reading any answer) get their answers in one write; whatever is waiting
-# is always sent before the server stops to read more.
+// One connection: reads requests and answers them until either side closes.
+// Requests that arrived together (pipelining: a client may send many before
+// reading any answer) get their answers in one write; whatever is waiting
+// is always sent before the server stops to read more.
 fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   serve_stream(conn.fd, plain_read, plain_write, plain_close, handler)
 }
 
-# One connection, plain or TLS: `read`, `write` and `close` act on `conn`.
+// One connection, plain or TLS: `read`, `write` and `close` act on `conn`.
 fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), handler: fn(Request) -> Response) {
   var buf = ""
   var out = ""
-  # Working on a request (counted, so a graceful shutdown waits for it).
+  // Working on a request (counted, so a graceful shutdown waits for it).
   var busy = false
   while true {
     let head_end = bx_http_head_end(buf)
     if head_end < 0 {
-      # Need more of the request head.
+      // Need more of the request head.
       if buf.len() > 65536 {
         write(conn, out + error_response(431))
         break
@@ -390,7 +390,7 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
         out = ""
       }
       if busy {
-        # Everything answered: idle until the next request.
+        // Everything answered: idle until the next request.
         busy = false
         bx_http_busy(-1)
       }
@@ -411,8 +411,8 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
         break
       }
       some(parts) -> {
-        # Header lines checked, and the body length and keep-alive found,
-        # in one pass: length * 2 + (1 to keep the connection open).
+        // Header lines checked, and the body length and keep-alive found,
+        // in one pass: length * 2 + (1 to keep the connection open).
         let meta = bx_http_meta(buf, head_end, parts[3])
         if meta < 0 {
           write(conn, out + error_response(400))
@@ -447,15 +447,15 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
         buf = bx_http_bytes(buf, head_end + length, buf.len())
 
         let res = handler(req)
-        # Decided after the handler: if a shutdown began meanwhile, this
-        # answer closes the connection.
+        // Decided after the handler: if a shutdown began meanwhile, this
+        // answer closes the connection.
         let keep_alive = meta % 2 == 1 and not bx_http_draining()
         out = out + encode_response(res, keep_alive)
         if not keep_alive {
           write(conn, out)
           break
         }
-        # Another whole request already here: answer it too before writing.
+        // Another whole request already here: answer it too before writing.
         if bx_http_head_end(buf) < 0 or out.len() > 65536 {
           if not write(conn, out) {
             break

@@ -127,7 +127,7 @@ fn is_adult(u: User) -> Bool {
 
 let ana = User(name: "Ana", age: 31, email: none)
 print(ana.name)
-print(ana.is_adult())       # the same as is_adult(ana)
+print(ana.is_adult())       // the same as is_adult(ana)
 ```
 
 - **`type` holds the data, functions hold the behaviour.** Any function can be called as a method of its first parameter, so `ana.is_adult()` reads like PHP's `$ana->isAdult()`.
@@ -142,7 +142,7 @@ fn birthday(u: User) -> User {
   older
 }
 
-let older = ana.birthday()   # ana.age is still 31; older.age is 32
+let older = ana.birthday()   // ana.age is still 31; older.age is 32
 ```
 
 ## Enums

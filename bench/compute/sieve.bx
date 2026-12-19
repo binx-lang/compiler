@@ -1,4 +1,4 @@
-# Sieve of Eratosthenes up to 20,000,000, ten times: list indexing.
+// Sieve of Eratosthenes up to 20,000,000, ten times: list indexing.
 
 fn sieve(limit: Int) -> Int {
   var marks: List[Bool] = []

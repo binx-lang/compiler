@@ -1,6 +1,6 @@
-# Loops of numbers, compiled through LLVM: negation of every number type,
-# every comparison of Floats, NaN, wrapping subtraction, bit flips and
-# filled lists. The same results as BinX's own back end and the playground.
+// Loops of numbers, compiled through LLVM: negation of every number type,
+// every comparison of Floats, NaN, wrapping subtraction, bit flips and
+// filled lists. The same results as BinX's own back end and the playground.
 
 fn signs(n: Int) -> Int {
   var total = 0

@@ -1,6 +1,6 @@
-# The Collatz conjecture: halve even numbers, turn odd n into 3n + 1, and
-# every start seems to reach 1. Which start below a million takes the most
-# steps? Remembering the lengths already found makes it fast.
+// The Collatz conjecture: halve even numbers, turn odd n into 3n + 1, and
+// every start seems to reach 1. Which start below a million takes the most
+// steps? Remembering the lengths already found makes it fast.
 
 fn main() {
   let limit = 1000000

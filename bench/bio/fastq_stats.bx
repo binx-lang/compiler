@@ -1,7 +1,7 @@
-# FASTQ statistics: reads, bases, GC content, mean quality, and counts of
-# every 11-base k-mer (4^11 = 4,194,304 of them, in a plain list).
-#
-#   binx build fastq_stats.bx -o fastq_stats && ./fastq_stats reads.fastq
+// FASTQ statistics: reads, bases, GC content, mean quality, and counts of
+// every 11-base k-mer (4^11 = 4,194,304 of them, in a plain list).
+//
+//   binx build fastq_stats.bx -o fastq_stats && ./fastq_stats reads.fastq
 
 import fs
 import os
@@ -15,7 +15,7 @@ fn stats(path: String) -> ! {
   var gc = 0
   var qual = 0
   var line_no = 0
-  # Base codes by byte value: A C G T are 0..3, everything else -1.
+  // Base codes by byte value: A C G T are 0..3, everything else -1.
   var codes = List.filled(256, -1)
   codes[65] = 0
   codes[67] = 1

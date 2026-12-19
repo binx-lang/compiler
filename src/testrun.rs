@@ -598,9 +598,10 @@ pub(crate) fn test_names(file: &Path) -> Vec<(String, Option<String>, bool)> {
             .rsplit('\n')
             .next()
             .unwrap_or("");
+        let above = above.trim();
         let panics = above
-            .trim()
-            .strip_prefix("# test-panic:")
+            .strip_prefix("// test-panic:")
+            .or_else(|| above.strip_prefix("# test-panic:"))
             .map(|m| m.trim().to_string())
             .filter(|_| line_start > 0);
         names.push((f.name.clone(), panics, can_fail));

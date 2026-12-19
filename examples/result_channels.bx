@@ -1,5 +1,5 @@
-# Channels that carry results (`Channel[T!]`): a value, a failure, or an
-# Error kept from earlier, sent from any process. Each arrives whole.
+// Channels that carry results (`Channel[T!]`): a value, a failure, or an
+// Error kept from earlier, sent from any process. Each arrives whole.
 
 type Order {
   city: String
@@ -20,7 +20,7 @@ fn count(r: Int!) -> String {
   }
 }
 
-# A worker that answers on a reply channel, as a pool or a cache does.
+// A worker that answers on a reply channel, as a pool or a cache does.
 fn worker(asks: Channel[Channel[Order!]]) {
   for reply in asks {
     var order = Order("Montreal", 1000)
@@ -37,7 +37,7 @@ fn lookup(id: Int) -> Order! {
 }
 
 fn main() {
-  # A variable, a changed variable, and a fresh value.
+  // A variable, a changed variable, and a fresh value.
   let orders: Channel[Order!] = channel()
   let kept = Order("Quebec", 250)
   var changed = Order("Gatineau", 10)
@@ -49,7 +49,7 @@ fn main() {
     print(show(orders.receive() ?? Unavailable("closed")))
   }
 
-  # Plain numbers, from a variable and a literal.
+  // Plain numbers, from a variable and a literal.
   let counts: Channel[Int!] = channel()
   let n = 42
   counts.send(n)
@@ -57,14 +57,14 @@ fn main() {
   print(count(counts.receive() ?? Unavailable("closed")))
   print(count(counts.receive() ?? Unavailable("closed")))
 
-  # A failure caught earlier keeps its message on the way.
+  // A failure caught earlier keeps its message on the way.
   let failed = lookup(42) catch e {
     orders.send(e)
     Order("none", 0)
   }
   print("{failed.city}: {show(orders.receive() ?? Unavailable("closed"))}")
 
-  # From another process, three times.
+  // From another process, three times.
   let asks: Channel[Channel[Order!]] = channel()
   spawn worker(asks)
   for _ in 0..3 {

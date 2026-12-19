@@ -1,17 +1,17 @@
-# An epidemic model (SIR: susceptible, infected, recovered) for several
-# cities at once, each simulated in its own process.
-#
-# BinX has no decimal numbers yet, so this uses fixed point: people are
-# counted in thousandths of a person, and rates in thousandths. (Rounding
-# to whole people would make small outbreaks die out by rounding alone.)
-# Overflow can't go unnoticed: BinX stops instead of wrapping around.
+// An epidemic model (SIR: susceptible, infected, recovered) for several
+// cities at once, each simulated in its own process.
+//
+// BinX has no decimal numbers yet, so this uses fixed point: people are
+// counted in thousandths of a person, and rates in thousandths. (Rounding
+// to whole people would make small outbreaks die out by rounding alone.)
+// Overflow can't go unnoticed: BinX stops instead of wrapping around.
 
 type City {
   name: String
   people: Int
-  # New infections per infected person per day, in thousandths.
+  // New infections per infected person per day, in thousandths.
   contact: Int
-  # Share of the infected who recover each day, in thousandths.
+  // Share of the infected who recover each day, in thousandths.
   recovery: Int
 }
 
@@ -41,7 +41,7 @@ fn simulate(index: Int, c: City, days: Int, out: Channel[Outcome]) {
       peak = i
       peak_day = day
     }
-    # One character every 10 days: how many are sick, on a scale of 0-8.
+    // One character every 10 days: how many are sick, on a scale of 0-8.
     if day % 10 == 0 {
       curve += " .:-=+*#%@".slice(i * 9 / total, i * 9 / total + 1)
     }
@@ -49,7 +49,7 @@ fn simulate(index: Int, c: City, days: Int, out: Channel[Outcome]) {
   out.send(Outcome(index, peak_day, peak / 1000, (total - s) / 1000, curve))
 }
 
-# Text padded with spaces to `width` characters, for table columns.
+// Text padded with spaces to `width` characters, for table columns.
 fn pad(text: String, width: Int) -> String {
   var out = text
   while out.len() < width {
@@ -70,7 +70,7 @@ fn main() {
     spawn simulate(n, cities[n], 200, results)
   }
 
-  # Results arrive in any order; keep them in the cities' order.
+  // Results arrive in any order; keep them in the cities' order.
   var outcomes: List[Outcome] = []
   for _n in 0..cities.len() {
     outcomes.push(Outcome(-1, 0, 0, 0, ""))

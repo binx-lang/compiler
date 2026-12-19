@@ -1,6 +1,6 @@
-# Mistakes with enums.
+// Mistakes with enums.
 
-# case: this `match` does not handle every possible value
+// case: this `match` does not handle every possible value
 enum Shape {
   Circle(radius: Float)
   Square(side: Float)
@@ -13,7 +13,7 @@ fn main() {
   }
 }
 
-# case: `Circel` is not a case of `Shape`
+// case: `Circel` is not a case of `Shape`
 enum Shape {
   Circle(radius: Float)
   Empty
@@ -26,7 +26,7 @@ fn main() {
   }
 }
 
-# case: `Circle` has 1 field(s), but the pattern names 2
+// case: `Circle` has 1 field(s), but the pattern names 2
 enum Shape {
   Circle(radius: Float)
   Empty
@@ -39,7 +39,7 @@ fn main() {
   }
 }
 
-# case: `Circle` needs a value for its fields
+// case: `Circle` needs a value for its fields
 enum Shape {
   Circle(radius: Float)
   Empty
@@ -50,7 +50,7 @@ fn main() {
   dump(s)
 }
 
-# case: `Shape` is an enum: create one of its cases
+// case: `Shape` is an enum: create one of its cases
 enum Shape {
   Circle(radius: Float)
   Empty
@@ -61,7 +61,7 @@ fn main() {
   dump(s)
 }
 
-# case: `Circle` cannot match a value of type Int
+// case: `Circle` cannot match a value of type Int
 enum Shape {
   Circle(radius: Float)
   Empty
@@ -74,7 +74,7 @@ fn main() {
   }
 }
 
-# case: `Circle` is a case of `Shape`, not a type
+// case: `Circle` is a case of `Shape`, not a type
 enum Shape {
   Circle(radius: Float)
   Empty
@@ -88,7 +88,7 @@ fn main() {
   print(area(Empty))
 }
 
-# case: enums can't be converted to JSON yet
+// case: enums can't be converted to JSON yet
 import json
 
 enum Shape {
@@ -99,7 +99,7 @@ fn main() {
   print(json.encode(Empty))
 }
 
-# case: cases are written one per line, without commas
+// case: cases are written one per line, without commas
 enum Light {
   Red, Green
 }
@@ -107,14 +107,14 @@ enum Light {
 fn main() {
 }
 
-# case: `Light` has no cases
+// case: `Light` has no cases
 enum Light {
 }
 
 fn main() {
 }
 
-# case: `Circle` is already the name of a type or a case
+// case: `Circle` is already the name of a type or a case
 enum Shape {
   Circle(radius: Float)
 }
@@ -126,7 +126,7 @@ type Circle {
 fn main() {
 }
 
-# case: to check which case a value is, use `match`
+// case: to check which case a value is, use `match`
 enum Light {
   Red
   Green

@@ -1,5 +1,5 @@
-# Corners of formatting: dump of every kind of value, JSON escapes,
-# comparisons of Decimals and Floats, and time zones behind UTC.
+// Corners of formatting: dump of every kind of value, JSON escapes,
+// comparisons of Decimals and Floats, and time zones behind UTC.
 
 import json
 import process
@@ -40,7 +40,7 @@ fn main() {
   dump(none_yet, nobody, "tab\tquote\"back\\slash\nnew\rret")
   let _ = p.wait()
 
-  # JSON: every escape, both ways.
+  // JSON: every escape, both ways.
   let text = "tab\tline\nret\rquote\"back\\slash/ctl\0end é"
   let enc = json.encode(text)
   print(enc)
@@ -55,14 +55,14 @@ fn main() {
     print("{bad}: {json.encode(v ?? [-1])}")
   }
 
-  # Comparisons.
+  // Comparisons.
   let a = 1.50
   let b = 2.25
   print("{a <= b} {a >= b} {b >= b} {a < b}")
   let x = 1.5
   print("{x >= 1.5} {x <= 1.0}")
 
-  # Behind UTC: offsets with a minus sign.
+  // Behind UTC: offsets with a minus sign.
   let t = time.from_unix(1767225600)
   print(t.with_offset(-18000).iso())
   print(t.with_offset(19800).iso())

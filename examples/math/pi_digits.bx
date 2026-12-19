@@ -1,6 +1,6 @@
-# The first 500 digits of pi, exactly, with whole numbers only: the
-# Rabinowitz-Wagon "spigot" algorithm, which lets the digits drip out
-# one at a time from a list of remainders.
+// The first 500 digits of pi, exactly, with whole numbers only: the
+// Rabinowitz-Wagon "spigot" algorithm, which lets the digits drip out
+// one at a time from a list of remainders.
 
 fn main() {
   let n = 500
@@ -45,7 +45,7 @@ fn main() {
   }
   digits += "{predigit}"
   print("pi = {digits.slice(0, 1)}.")
-  # 50 digits per line.
+  // 50 digits per line.
   var at = 1
   while at < digits.len() {
     var stop = at + 50

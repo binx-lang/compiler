@@ -1,19 +1,19 @@
-# net: TCP networking.
-#
-#   import net
-#
-#   match net.listen(8080) {
-#     some(server) -> {
-#       ...
-#     }
-#     none -> print("port 8080 is not available")
-#   }
-#
-# Every operation that can fail returns an optional or a result, so failures
-# can't be ignored. `net.connect(host, port)` makes a client connection.
-#
-# Operations look blocking, but only the calling process waits: while it does,
-# its thread runs other processes. Spawn one process per connection.
+// net: TCP networking.
+//
+//   import net
+//
+//   match net.listen(8080) {
+//     some(server) -> {
+//       ...
+//     }
+//     none -> print("port 8080 is not available")
+//   }
+//
+// Every operation that can fail returns an optional or a result, so failures
+// can't be ignored. `net.connect(host, port)` makes a client connection.
+//
+// Operations look blocking, but only the calling process waits: while it does,
+// its thread runs other processes. Spawn one process per connection.
 
 extern fn bx_net_listen(port: Int) -> Int
 extern fn bx_net_accept(fd: Int) -> Int
@@ -31,19 +31,19 @@ extern fn bx_io_limit(ms: Int)
 extern fn bx_io_timed_out() -> Bool
 extern fn bx_io_unlimit()
 
-# A socket waiting for connections.
+// A socket waiting for connections.
 type Listener {
   fd: Int
   port: Int
 }
 
-# One connection with a client.
+// One connection with a client.
 type Conn {
   fd: Int
 }
 
-# Starts listening for TCP connections on `port` (all interfaces).
-# none if the port is taken or not allowed.
+// Starts listening for TCP connections on `port` (all interfaces).
+// none if the port is taken or not allowed.
 fn listen(port: Int) -> Listener? {
   let fd = bx_net_listen(port)
   if fd < 0 {
@@ -53,9 +53,9 @@ fn listen(port: Int) -> Listener? {
   }
 }
 
-# Connects to `host` (a name or an IP address) on `port`. The error says
-# why it couldn't: no such host, connection refused, unreachable.
-# (Looking up the name waits on the thread, not just the process.)
+// Connects to `host` (a name or an IP address) on `port`. The error says
+// why it couldn't: no such host, connection refused, unreachable.
+// (Looking up the name waits on the thread, not just the process.)
 fn connect(host: String, port: Int) -> Conn! {
   let fd = bx_net_connect(host, port)
   if fd < 0 {
@@ -74,10 +74,10 @@ fn connect(host: String, port: Int) -> Conn! {
   error("unreachable")
 }
 
-# As `connect`, but gives up after `ms` milliseconds, failing with
-# Unavailable (a server that never answers would otherwise keep the process
-# waiting for minutes, as the system decides). The name lookup isn't
-# limited: it waits on the thread, as in `connect`.
+// As `connect`, but gives up after `ms` milliseconds, failing with
+// Unavailable (a server that never answers would otherwise keep the process
+// waiting for minutes, as the system decides). The name lookup isn't
+// limited: it waits on the thread, as in `connect`.
 fn connect_within(host: String, port: Int, ms: Int) -> Conn! {
   let fd = bx_net_connect(host, port)
   if fd < 0 {
@@ -105,7 +105,7 @@ fn connect_within(host: String, port: Int, ms: Int) -> Conn! {
   error("unreachable")
 }
 
-# Waits for the next client. none if accepting failed.
+// Waits for the next client. none if accepting failed.
 fn accept(l: Listener) -> Conn? {
   while true {
     let fd = bx_net_accept(l.fd)
@@ -120,8 +120,8 @@ fn accept(l: Listener) -> Conn? {
   none
 }
 
-# Reads what the client has sent, up to 64 KB. none when the client has
-# closed the connection, or on error.
+// Reads what the client has sent, up to 64 KB. none when the client has
+// closed the connection, or on error.
 fn read(c: Conn) -> String? {
   while true {
     let data = bx_net_read(c.fd, 65536)
@@ -133,8 +133,8 @@ fn read(c: Conn) -> String? {
   none
 }
 
-# As `read`, but waits at most `ms` milliseconds for data: none if nothing
-# came in time (the connection stays open; read again, or close it).
+// As `read`, but waits at most `ms` milliseconds for data: none if nothing
+// came in time (the connection stays open; read again, or close it).
 fn read_within(c: Conn, ms: Int) -> String? {
   bx_io_limit(ms)
   while true {
@@ -151,7 +151,7 @@ fn read_within(c: Conn, ms: Int) -> String? {
   none
 }
 
-# Sends all of `data`. false if the connection is broken.
+// Sends all of `data`. false if the connection is broken.
 fn write(c: Conn, data: String) -> Bool {
   var done = 0
   while done < data.len() {
@@ -166,7 +166,7 @@ fn write(c: Conn, data: String) -> Bool {
   true
 }
 
-# `read` for binary protocols: what arrived, up to 64 KB, as Bytes.
+// `read` for binary protocols: what arrived, up to 64 KB, as Bytes.
 fn read_bytes(c: Conn) -> Bytes? {
   while true {
     let data = bx_net_read_bytes(c.fd, 65536)
@@ -178,9 +178,9 @@ fn read_bytes(c: Conn) -> Bytes? {
   none
 }
 
-# As `read_bytes`, but waits at most `ms` milliseconds: none when the other
-# side closed the connection, Unavailable when nothing came in time (the
-# connection stays open: read again, or close it).
+// As `read_bytes`, but waits at most `ms` milliseconds: none when the other
+// side closed the connection, Unavailable when nothing came in time (the
+// connection stays open: read again, or close it).
 fn read_bytes_within(c: Conn, ms: Int) -> Bytes?! {
   bx_io_limit(ms)
   while true {
@@ -198,7 +198,7 @@ fn read_bytes_within(c: Conn, ms: Int) -> Bytes?! {
   none
 }
 
-# `write` for binary protocols: sends all of `data`.
+// `write` for binary protocols: sends all of `data`.
 fn write_bytes(c: Conn, data: Bytes) -> Bool {
   var done = 0
   while done < data.len() {

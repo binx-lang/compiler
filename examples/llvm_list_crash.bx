@@ -1,7 +1,7 @@
-# A process that crashes inside LLVM code while its compute functions hold
-# lists they created: the runtime releases them (the test is also checked
-# with macOS's `leaks`), and the other processes go on.
-# test-checked-only (it crashes on purpose through the checks)
+// A process that crashes inside LLVM code while its compute functions hold
+// lists they created: the runtime releases them (the test is also checked
+// with macOS's `leaks`), and the other processes go on.
+// test-checked-only (it crashes on purpose through the checks)
 
 import time
 
@@ -46,7 +46,7 @@ fn main() {
   for i in 0..5 {
     t += out.receive() ?? 0
   }
-  # Time for every crashing process to crash before the program ends.
+  // Time for every crashing process to crash before the program ends.
   time.sleep(300)
   print("good results: ", t)
 }

@@ -1,6 +1,6 @@
-# Closures: functions written where they're used, which copy what they use.
+// Closures: functions written where they're used, which copy what they use.
 
-# case: a closure can't change `total`: it works on its own copy, made when the closure was created
+// case: a closure can't change `total`: it works on its own copy, made when the closure was created
 fn main() {
   var total = 0
   let add = fn(x: Int) {
@@ -10,7 +10,7 @@ fn main() {
   print(total)
 }
 
-# case: a closure can't change `cities`: it works on its own copy, made when the closure was created
+// case: a closure can't change `cities`: it works on its own copy, made when the closure was created
 fn main() {
   var cities: List[String] = []
   let remember = fn(city: String) {
@@ -20,7 +20,7 @@ fn main() {
   print(cities.len())
 }
 
-# case: after `=>` comes the closure's result, which can't be an assignment
+// case: after `=>` comes the closure's result, which can't be an assignment
 fn main() {
   var total = 0
   let add = fn(x: Int) => total = total + x
@@ -28,13 +28,13 @@ fn main() {
   print(total)
 }
 
-# case: parameter `price` needs a type
+// case: parameter `price` needs a type
 fn main() {
   let with_tax = fn(price) => price * 115 / 100
   print(with_tax(200))
 }
 
-# case: a `return` in a closure needs the closure's result type written
+// case: a `return` in a closure needs the closure's result type written
 fn main() {
   let size = fn(n: Int) {
     if n > 100 {
@@ -45,7 +45,7 @@ fn main() {
   print(size(5))
 }
 
-# case: this closure takes 2 value(s), but fn(Int) -> Int is expected here
+// case: this closure takes 2 value(s), but fn(Int) -> Int is expected here
 fn apply(f: fn(Int) -> Int) -> Int {
   f(10)
 }
@@ -54,7 +54,7 @@ fn main() {
   print(apply(fn(a, b) => a + b))
 }
 
-# case: parameter `name` is String, but Int is expected here
+// case: parameter `name` is String, but Int is expected here
 fn apply(f: fn(Int) -> Int) -> Int {
   f(10)
 }
@@ -63,7 +63,7 @@ fn main() {
   print(apply(fn(name: String) => name.len()))
 }
 
-# case: the closure must return Int, but its body ends with a value of type String
+// case: the closure must return Int, but its body ends with a value of type String
 fn apply(f: fn(Int) -> Int) -> Int {
   f(10)
 }
@@ -72,13 +72,13 @@ fn main() {
   print(apply(fn(n) => "#{n}"))
 }
 
-# case: a function taken from a list, or returned by a call, can't be called directly yet
+// case: a function taken from a list, or returned by a call, can't be called directly yet
 fn main() {
   let checks = [fn(n: Int) => n > 0, fn(n: Int) => n < 100]
   print(checks[0](5))
 }
 
-# case: `test` is a field holding a function, which can't be called directly yet
+// case: `test` is a field holding a function, which can't be called directly yet
 type Rule {
   name: String
   test: fn(Int) -> Bool

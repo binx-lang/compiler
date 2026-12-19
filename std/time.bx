@@ -1,20 +1,20 @@
-# time: dates, clocks, time zones, durations and waiting.
-#
-#   import time
-#   let now = time.now()                        # this moment, in UTC
-#   print(now.iso())                            # 2026-12-17T14:30:05Z
-#   let montreal = time.zone("America/Montreal")?
-#   let here = now.in_zone(montreal)            # the same moment, in Montreal
-#   print(here.format("D MMMM YYYY [at] HH:mm z")) # 17 December 2026 at 09:30 EST
-#   let due = here.add_days(30)                 # 30 calendar days, same time of day
-#   let t = time.parse("2026-12-17T09:30:00-05:00")?
-#   if time.since(started).in_seconds() > 5 { ... }
-#   time.sleep(100)                             # this process waits 100 ms
-#
-# A Time is a moment plus where it's seen from: UTC (the default), a fixed
-# offset (from text like -05:00), or a named zone, whose offset follows
-# daylight saving time. The date, the time of day and every calendar
-# helper use that view; `ns` is the same moment everywhere.
+// time: dates, clocks, time zones, durations and waiting.
+//
+//   import time
+//   let now = time.now()                        # this moment, in UTC
+//   print(now.iso())                            # 2026-12-17T14:30:05Z
+//   let montreal = time.zone("America/Montreal")?
+//   let here = now.in_zone(montreal)            # the same moment, in Montreal
+//   print(here.format("D MMMM YYYY [at] HH:mm z")) # 17 December 2026 at 09:30 EST
+//   let due = here.add_days(30)                 # 30 calendar days, same time of day
+//   let t = time.parse("2026-12-17T09:30:00-05:00")?
+//   if time.since(started).in_seconds() > 5 { ... }
+//   time.sleep(100)                             # this process waits 100 ms
+//
+// A Time is a moment plus where it's seen from: UTC (the default), a fixed
+// offset (from text like -05:00), or a named zone, whose offset follows
+// daylight saving time. The date, the time of day and every calendar
+// helper use that view; `ns` is the same moment everywhere.
 
 import fs
 import env
@@ -26,40 +26,40 @@ extern fn bx_time_sleep_done()
 extern fn bx_park()
 extern fn bx_time_zone_files() -> Bool
 
-# A moment in time. `ns` is nanoseconds since 1970-01-01 00:00:00 UTC
-# (the years 1678 to 2261), `offset` the seconds east of UTC it is seen
-# with, and `zone` the named zone that offset comes from (none for UTC or a
-# fixed offset). Make one with time.now(), time.date(...), time.parse(...).
-# JSON writes it as ISO 8601 text with its offset.
+// A moment in time. `ns` is nanoseconds since 1970-01-01 00:00:00 UTC
+// (the years 1678 to 2261), `offset` the seconds east of UTC it is seen
+// with, and `zone` the named zone that offset comes from (none for UTC or a
+// fixed offset). Make one with time.now(), time.date(...), time.parse(...).
+// JSON writes it as ISO 8601 text with its offset.
 type Time {
   ns: Int
   offset: Int
   zone: Zone?
 }
 
-# A length of time in nanoseconds; negative when it goes backwards.
+// A length of time in nanoseconds; negative when it goes backwards.
 type Duration {
   ns: Int
 }
 
-# A named time zone, from the system's time zone files (the IANA database,
-# as Go and PHP read it). Load it once with time.zone(name) and keep it.
+// A named time zone, from the system's time zone files (the IANA database,
+// as Go and PHP read it). Load it once with time.zone(name) and keep it.
 type Zone {
   name: String
-  # The moments (Unix seconds) its offset changes, ascending, and which
-  # kind applies from each one.
+  // The moments (Unix seconds) its offset changes, ascending, and which
+  // kind applies from each one.
   changes: List[Int]
   kind_of: List[Int]
-  # Per kind: seconds east of UTC, daylight saving or not, abbreviation.
+  // Per kind: seconds east of UTC, daylight saving or not, abbreviation.
   offsets: List[Int]
   dst: List[Bool]
   abbrs: List[String]
-  # For moments after the last change: the zone's yearly rule.
+  // For moments after the last change: the zone's yearly rule.
   rule: Rule?
 }
 
-# A POSIX TZ rule, like EST5EDT,M3.2.0,M11.1.0: standard time, and
-# optionally daylight saving time between two days of each year.
+// A POSIX TZ rule, like EST5EDT,M3.2.0,M11.1.0: standard time, and
+// optionally daylight saving time between two days of each year.
 type Rule {
   std_abbr: String
   std_offset: Int
@@ -70,9 +70,9 @@ type Rule {
   end: RuleDay
 }
 
-# kind 0: Jn (day 1 to 365, February 29 never counted); 1: n (0 to 365);
-# 2: Mm.w.d (weekday d of week w of month m). `at` is the local time of day
-# in seconds when it happens.
+// kind 0: Jn (day 1 to 365, February 29 never counted); 1: n (0 to 365);
+// 2: Mm.w.d (weekday d of week w of month m). `at` is the local time of day
+// in seconds when it happens.
 type RuleDay {
   kind: Int
   a: Int
@@ -81,25 +81,25 @@ type RuleDay {
   at: Int
 }
 
-# ---------------------------------------------------------------- clocks
+// ---------------------------------------------------------------- clocks
 
-# This moment, from the computer's clock, in UTC.
+// This moment, from the computer's clock, in UTC.
 fn now() -> Time {
   Time(bx_time_wall_ns(), 0, none)
 }
 
-# This moment, seen from a zone: `time.now_in(montreal)`.
+// This moment, seen from a zone: `time.now_in(montreal)`.
 fn now_in(z: Zone) -> Time {
   in_zone(now(), z)
 }
 
-# Milliseconds from a fixed point in the past, never going backwards: for
-# measuring how long something takes (the wall clock can be changed).
+// Milliseconds from a fixed point in the past, never going backwards: for
+// measuring how long something takes (the wall clock can be changed).
 fn now_ms() -> Int {
   bx_time_now_ms()
 }
 
-# Pauses the calling process for `ms` milliseconds.
+// Pauses the calling process for `ms` milliseconds.
 fn sleep(ms: Int) {
   let deadline = bx_time_now_ms() + ms
   var left = ms
@@ -111,25 +111,25 @@ fn sleep(ms: Int) {
   }
 }
 
-# How long ago `t` was (negative if it's in the future).
+// How long ago `t` was (negative if it's in the future).
 fn since(t: Time) -> Duration {
   Duration(bx_time_wall_ns() - t.ns)
 }
 
-# How long until `t` (negative if it's in the past).
+// How long until `t` (negative if it's in the past).
 fn until(t: Time) -> Duration {
   Duration(t.ns - bx_time_wall_ns())
 }
 
-# How long from `a` to `b`: positive when `b` is later.
+// How long from `a` to `b`: positive when `b` is later.
 fn between(a: Time, b: Time) -> Duration {
   Duration(b.ns - a.ns)
 }
 
-# ---------------------------------------------------------------- making times
+// ---------------------------------------------------------------- making times
 
-# The moment `ns` (since 1970, UTC), seen as `like` is: in its zone, or with
-# its fixed offset.
+// The moment `ns` (since 1970, UTC), seen as `like` is: in its zone, or with
+// its fixed offset.
 fn moment(ns: Int, like: Time) -> Time {
   match like.zone {
     some(z) -> Time(ns, offset_at(z, floor_div(ns, 1000000000)), z)
@@ -137,11 +137,11 @@ fn moment(ns: Int, like: Time) -> Time {
   }
 }
 
-# The moment whose local date and time (in ns since 1970, as if in UTC) is
-# `local`, as `like` sees it. Near a daylight saving change, Go's choice: the
-# offset in effect at that local time read as UTC, unless the result falls
-# outside it (a time that doesn't exist when clocks go forward is moved by
-# the gap: 2:30 becomes 3:30; one that happens twice is the second).
+// The moment whose local date and time (in ns since 1970, as if in UTC) is
+// `local`, as `like` sees it. Near a daylight saving change, Go's choice: the
+// offset in effect at that local time read as UTC, unless the result falls
+// outside it (a time that doesn't exist when clocks go forward is moved by
+// the gap: 2:30 becomes 3:30; one that happens twice is the second).
 fn from_local(local: Int, like: Time) -> Time {
   match like.zone {
     some(z) -> {
@@ -158,7 +158,7 @@ fn from_local(local: Int, like: Time) -> Time {
   }
 }
 
-# The local date and time of `t`, in ns since 1970 as if in UTC.
+// The local date and time of `t`, in ns since 1970 as if in UTC.
 fn local_ns(t: Time) -> Int {
   t.ns + t.offset * 1000000000
 }
@@ -167,38 +167,38 @@ fn utc_moment(ns: Int) -> Time {
   Time(ns, 0, none)
 }
 
-# From seconds since 1970-01-01 UTC (a Unix timestamp).
+// From seconds since 1970-01-01 UTC (a Unix timestamp).
 fn from_unix(seconds: Int) -> Time {
   utc_moment(seconds * 1000000000)
 }
 
-# From milliseconds since 1970-01-01 UTC (JavaScript's Date.now()).
+// From milliseconds since 1970-01-01 UTC (JavaScript's Date.now()).
 fn from_unix_ms(ms: Int) -> Time {
   utc_moment(ms * 1000000)
 }
 
-# Midnight UTC of a day: `time.date(2026, 12, 17)`.
+// Midnight UTC of a day: `time.date(2026, 12, 17)`.
 fn date(year: Int, month: Int, day: Int) -> Time {
   date_time(year, month, day, 0, 0, 0)
 }
 
-# A moment in UTC. Values past their range carry over, as in Go:
-# month 13 is January of the next year, day 0 is the last day of the month before.
+// A moment in UTC. Values past their range carry over, as in Go:
+// month 13 is January of the next year, day 0 is the last day of the month before.
 fn date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time {
   utc_moment(civil_ns(year, month, day, hour, minute, second))
 }
 
-# Midnight of a day in a zone: `time.date_in(montreal, 2026, 12, 17)`.
+// Midnight of a day in a zone: `time.date_in(montreal, 2026, 12, 17)`.
 fn date_in(z: Zone, year: Int, month: Int, day: Int) -> Time {
   date_time_in(z, year, month, day, 0, 0, 0)
 }
 
-# A local date and time in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)`.
+// A local date and time in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)`.
 fn date_time_in(z: Zone, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time {
   from_local(civil_ns(year, month, day, hour, minute, second), Time(0, 0, z))
 }
 
-# A date and time as ns since 1970, as if in UTC (values carry over).
+// A date and time as ns since 1970, as if in UTC (values carry over).
 fn civil_ns(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int {
   let secs = civil_secs(year, month, day, hour, minute, second)
   match ns_within(secs, 0) {
@@ -207,7 +207,7 @@ fn civil_ns(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int
   }
 }
 
-# The same in seconds, which an Int holds for any year.
+// The same in seconds, which an Int holds for any year.
 fn civil_secs(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int {
   let y = year + floor_div(month - 1, 12)
   let m = floor_mod(month - 1, 12) + 1
@@ -215,9 +215,9 @@ fn civil_secs(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: I
   ((days * 24 + hour) * 60 + minute) * 60 + second
 }
 
-# Seconds and nanoseconds since 1970 as one Int of nanoseconds, or none
-# outside what an Int holds: 1677-09-21T00:12:43.145224192Z to
-# 2262-04-11T23:47:16.854775807Z.
+// Seconds and nanoseconds since 1970 as one Int of nanoseconds, or none
+// outside what an Int holds: 1677-09-21T00:12:43.145224192Z to
+// 2262-04-11T23:47:16.854775807Z.
 fn ns_within(secs: Int, frac: Int) -> Int? {
   if secs < -9223372037 or secs > 9223372036 {
     return none
@@ -229,22 +229,22 @@ fn ns_within(secs: Int, frac: Int) -> Int? {
     return none
   }
 
-  # Below zero, one second less first, so the multiplication never
-  # passes the smallest Int on its way.
+  // Below zero, one second less first, so the multiplication never
+  // passes the smallest Int on its way.
   if secs < 0 {
     return (secs + 1) * 1000000000 + (frac - 1000000000)
   }
   secs * 1000000000 + frac
 }
 
-# The failure for a time BinX can't hold.
+// The failure for a time BinX can't hold.
 fn out_of_range(text: String) -> Time! {
   Invalid("\"{text}\" is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
 }
 
-# ---------------------------------------------------------------- zones
+// ---------------------------------------------------------------- zones
 
-# The same moment, seen from a zone.
+// The same moment, seen from a zone.
 fn in_zone(t: Time, z: Zone) -> Time {
   if z.name == "UTC" {
     return utc(t)
@@ -252,18 +252,18 @@ fn in_zone(t: Time, z: Zone) -> Time {
   Time(t.ns, offset_at(z, floor_div(t.ns, 1000000000)), z)
 }
 
-# The same moment, in UTC.
+// The same moment, in UTC.
 fn utc(t: Time) -> Time {
   utc_moment(t.ns)
 }
 
-# The same moment, seen with a fixed offset in seconds east of UTC
-# (-18000 for -05:00).
+// The same moment, seen with a fixed offset in seconds east of UTC
+// (-18000 for -05:00).
 fn with_offset(t: Time, seconds: Int) -> Time {
   Time(t.ns, seconds, none)
 }
 
-# The zone's name ("America/Montreal"), "UTC", or the fixed offset ("-05:00").
+// The zone's name ("America/Montreal"), "UTC", or the fixed offset ("-05:00").
 fn zone_name(t: Time) -> String {
   match t.zone {
     some(z) -> z.name
@@ -271,7 +271,7 @@ fn zone_name(t: Time) -> String {
   }
 }
 
-# The abbreviation in use at `t`: "EST", "EDT", "UTC", or the offset.
+// The abbreviation in use at `t`: "EST", "EDT", "UTC", or the offset.
 fn zone_abbr(t: Time) -> String {
   match t.zone {
     some(z) -> abbr_at(z, floor_div(t.ns, 1000000000))
@@ -279,7 +279,7 @@ fn zone_abbr(t: Time) -> String {
   }
 }
 
-# Is daylight saving time in effect at `t`?
+// Is daylight saving time in effect at `t`?
 fn is_dst(t: Time) -> Bool {
   match t.zone {
     some(z) -> dst_at(z, floor_div(t.ns, 1000000000))
@@ -287,11 +287,11 @@ fn is_dst(t: Time) -> Bool {
   }
 }
 
-# A named zone: "America/Montreal", "Europe/Paris", "UTC", or "Local" (the
-# computer's own: the TZ environment variable, else /etc/localtime). Read from
-# the system's time zone files (/usr/share/zoneinfo, or the folder in
-# ZONEINFO). Fails with NotFound for an unknown name; the playground has no
-# zone files, so only "UTC" works there.
+// A named zone: "America/Montreal", "Europe/Paris", "UTC", or "Local" (the
+// computer's own: the TZ environment variable, else /etc/localtime). Read from
+// the system's time zone files (/usr/share/zoneinfo, or the folder in
+// ZONEINFO). Fails with NotFound for an unknown name; the playground has no
+// zone files, so only "UTC" works there.
 fn zone(name: String) -> Zone! {
   let low = name.lower()
   if low == "utc" or low == "etc/utc" or low == "z" {
@@ -323,10 +323,10 @@ fn zone(name: String) -> Zone! {
   return NotFound("no time zone \"{name}\" in this system's time zone files (/usr/share/zoneinfo)")
 }
 
-# The name as the zone files spell it, found one folder at a time with any
-# capitals ("america/sao_paulo" is "America/Sao_Paulo"), so a name works,
-# and comes back the same, on every system: macOS ignores capitals in file
-# names, Linux doesn't. An exact match wins when two differ only in capitals.
+// The name as the zone files spell it, found one folder at a time with any
+// capitals ("america/sao_paulo" is "America/Sao_Paulo"), so a name works,
+// and comes back the same, on every system: macOS ignores capitals in file
+// names, Linux doesn't. An exact match wins when two differ only in capitals.
 fn official_name(dir: String, name: String) -> String? {
   var path = dir
   var real = ""
@@ -384,13 +384,13 @@ fn zone_from_file(name: String, path: String) -> Zone! {
   }
 }
 
-# Reads a TZif file (RFC 8536), version 2 or later: 64-bit change times, and
-# the POSIX rule at the end for the years after the last change.
+// Reads a TZif file (RFC 8536), version 2 or later: 64-bit change times, and
+// the POSIX rule at the end for the years after the last change.
 fn read_tzif(name: String, b: Bytes) -> Zone? {
   if b.len() < 44 or b.slice(0, 4) != "TZif".to_bytes() {
     return none
   }
-  # Skip the version 1 block (32-bit times) to the version 2 header.
+  // Skip the version 1 block (32-bit times) to the version 2 header.
   var p = 0
   let isut1 = b.int32_be(20)
   let isstd1 = b.int32_be(24)
@@ -441,7 +441,7 @@ fn read_tzif(name: String, b: Bytes) -> Zone? {
     }
     abbrs.push(b.slice(cp + at, e).to_string() ?? "")
   }
-  # The footer: "\n<rule>\n".
+  // The footer: "\n<rule>\n".
   var rule: Rule? = none
   let fp = p + size
   if fp + 1 < b.len() and b.byte(fp) == 10 {
@@ -454,7 +454,7 @@ fn read_tzif(name: String, b: Bytes) -> Zone? {
   Zone(name, changes, kind_of, offsets, dst, abbrs, rule)
 }
 
-# The offset in use at Unix second `secs`, east of UTC.
+// The offset in use at Unix second `secs`, east of UTC.
 fn offset_at(z: Zone, secs: Int) -> Int {
   let k = kind_at(z, secs)
   if k >= 0 {
@@ -488,15 +488,15 @@ fn dst_at(z: Zone, secs: Int) -> Bool {
   }
 }
 
-# Which kind applies at `secs`, or -1 when the yearly rule decides (after the
-# last change, when there is a rule).
+// Which kind applies at `secs`, or -1 when the yearly rule decides (after the
+// last change, when there is a rule).
 fn kind_at(z: Zone, secs: Int) -> Int {
   let n = z.changes.len()
   if n == 0 {
     return if has_rule(z) { -1 } else { 0 }
   }
   if secs < z.changes[0] {
-    # Before the first change: the first standard-time kind.
+    // Before the first change: the first standard-time kind.
     for k in 0..z.dst.len() {
       if not z.dst[k] {
         return k
@@ -507,7 +507,7 @@ fn kind_at(z: Zone, secs: Int) -> Int {
   if secs >= z.changes[n - 1] and has_rule(z) {
     return -1
   }
-  # The last change at or before `secs`.
+  // The last change at or before `secs`.
   var lo = 0
   var hi = n - 1
   while lo < hi {
@@ -528,30 +528,30 @@ fn has_rule(z: Zone) -> Bool {
   }
 }
 
-# Is daylight saving time in effect at `secs` by the rule?
+// Is daylight saving time in effect at `secs` by the rule?
 fn rule_dst(r: Rule, secs: Int) -> Bool {
   if not r.has_dst {
     return false
   }
   let y = year_of_days(floor_div(secs + r.std_offset, 86400))
-  # Start and end, in UTC: the start is in standard local time, the end in
-  # daylight saving local time.
+  // Start and end, in UTC: the start is in standard local time, the end in
+  // daylight saving local time.
   let start = rule_local(r.start, y) - r.std_offset
   let end = rule_local(r.end, y) - r.dst_offset
   if start < end {
     secs >= start and secs < end
   } else {
-    # The southern hemisphere: DST spans the new year.
+    // The southern hemisphere: DST spans the new year.
     not (secs >= end and secs < start)
   }
 }
 
-# The local moment (Unix seconds, as if in UTC) of a rule day in a year.
+// The local moment (Unix seconds, as if in UTC) of a rule day in a year.
 fn rule_local(d: RuleDay, year: Int) -> Int {
   let jan1 = days_from_civil(year, 1, 1)
   var day = jan1
   if d.kind == 0 {
-    # Jn: 1 to 365, February 29 never counted.
+    // Jn: 1 to 365, February 29 never counted.
     day = jan1 + d.a - 1
     if is_leap_year(year) and d.a >= 60 {
       day = day + 1
@@ -559,7 +559,7 @@ fn rule_local(d: RuleDay, year: Int) -> Int {
   } else if d.kind == 1 {
     day = jan1 + d.a
   } else {
-    # Mm.w.d: the w-th weekday d (0 Sunday) of month m; w 5 is the last.
+    // Mm.w.d: the w-th weekday d (0 Sunday) of month m; w 5 is the last.
     let first = days_from_civil(year, d.a, 1)
     let first_wd = floor_mod(first + 4, 7)
     day = first + floor_mod(d.c - first_wd, 7) + (d.b - 1) * 7
@@ -571,7 +571,7 @@ fn rule_local(d: RuleDay, year: Int) -> Int {
   day * 86400 + d.at
 }
 
-# Reads a POSIX TZ rule: "EST5EDT,M3.2.0,M11.1.0", "<-03>3", "CET-1CEST,M3.5.0,M10.5.0/3".
+// Reads a POSIX TZ rule: "EST5EDT,M3.2.0,M11.1.0", "<-03>3", "CET-1CEST,M3.5.0,M10.5.0/3".
 fn parse_rule(s: String) -> Rule? {
   if s == "" {
     return none
@@ -588,7 +588,7 @@ fn parse_rule(s: String) -> Rule? {
     return none
   }
   p = std[0]
-  # POSIX offsets are west of UTC: EST5 is five hours behind.
+  // POSIX offsets are west of UTC: EST5 is five hours behind.
   let std_offset = 0 - std[1]
   let day0 = RuleDay(0, 0, 0, 0, 0)
   if p >= s.len() {
@@ -609,7 +609,7 @@ fn parse_rule(s: String) -> Rule? {
     p = d[0]
     dst_offset = 0 - d[1]
   }
-  # Without dates, the US rules of 2007 are the POSIX default.
+  // Without dates, the US rules of 2007 are the POSIX default.
   if p >= s.len() {
     return Rule(std_abbr, std_offset, dst_abbr, dst_offset, true, RuleDay(2, 3, 2, 0, 7200), RuleDay(2, 11, 1, 0, 7200))
   }
@@ -628,7 +628,7 @@ fn parse_rule(s: String) -> Rule? {
   Rule(std_abbr, std_offset, dst_abbr, dst_offset, true, start, end)
 }
 
-# Where an abbreviation starting at `p` ends: letters, or <...> with signs and digits.
+// Where an abbreviation starting at `p` ends: letters, or <...> with signs and digits.
 fn abbr_end(s: String, p: Int) -> Int? {
   if p >= s.len() {
     return none
@@ -654,7 +654,7 @@ fn abbr_text(s: String, from: Int, to: Int) -> String {
   if s.byte(from) == 60 { s.slice(from + 1, to - 1) } else { s.slice(from, to) }
 }
 
-# [+-]hh[:mm[:ss]] at `p`, in seconds: [where it ends, seconds], or none.
+// [+-]hh[:mm[:ss]] at `p`, in seconds: [where it ends, seconds], or none.
 fn posix_offset(s: String, p: Int) -> List[Int]? {
   var i = p
   var sign = 1
@@ -671,7 +671,7 @@ fn posix_offset(s: String, p: Int) -> List[Int]? {
   [t[0], sign * t[1]]
 }
 
-# hh[:mm[:ss]] at `p`: [where it ends, seconds], or none.
+// hh[:mm[:ss]] at `p`: [where it ends, seconds], or none.
 fn posix_time(s: String, p: Int) -> List[Int]? {
   var i = p
   var parts: List[Int] = []
@@ -702,7 +702,7 @@ fn posix_time(s: String, p: Int) -> List[Int]? {
   [i, secs]
 }
 
-# "M3.2.0", "M10.5.0/3", "J60", "59/-1": a RuleDay, or none.
+// "M3.2.0", "M10.5.0/3", "J60", "59/-1": a RuleDay, or none.
 fn parse_rule_day(s: String) -> RuleDay? {
   var day = s
   var at = 7200
@@ -744,7 +744,7 @@ fn parse_rule_day(s: String) -> RuleDay? {
   RuleDay(1, n, 0, 0, at)
 }
 
-# ---------------------------------------------------------------- durations
+// ---------------------------------------------------------------- durations
 
 fn nanoseconds(n: Int) -> Duration {
   Duration(n)
@@ -770,17 +770,17 @@ fn hours(n: Int) -> Duration {
   Duration(n * 3600000000000)
 }
 
-# 24 hours (Times are UTC, so a day is always 24 hours).
+// 24 hours (Times are UTC, so a day is always 24 hours).
 fn days(n: Int) -> Duration {
   Duration(n * 86400000000000)
 }
 
-# Whole milliseconds, toward zero.
+// Whole milliseconds, toward zero.
 fn in_ms(d: Duration) -> Int {
   d.ns / 1000000
 }
 
-# Whole seconds, toward zero.
+// Whole seconds, toward zero.
 fn in_seconds(d: Duration) -> Int {
   d.ns / 1000000000
 }
@@ -797,22 +797,22 @@ fn in_days(d: Duration) -> Int {
   d.ns / 86400000000000
 }
 
-# Seconds with their fraction: 1.5 for a second and a half.
+// Seconds with their fraction: 1.5 for a second and a half.
 fn exact_seconds(d: Duration) -> Float {
   d.ns.to_float() / 1000000000.0
 }
 
-# The sum of two durations.
+// The sum of two durations.
 fn plus(d: Duration, other: Duration) -> Duration {
   Duration(d.ns + other.ns)
 }
 
-# `d` repeated `n` times.
+// `d` repeated `n` times.
 fn times(d: Duration, n: Int) -> Duration {
   Duration(d.ns * n)
 }
 
-# Like Go: "1h30m0s", "2.5s", "350ms", "0s".
+// Like Go: "1h30m0s", "2.5s", "350ms", "0s".
 fn text(d: Duration) -> String {
   if d.ns == 0 {
     return "0s"
@@ -842,7 +842,7 @@ fn text(d: Duration) -> String {
   "{sign}{s}s"
 }
 
-# `n / unit` with its fraction, trailing zeros removed: 2500, 1000 -> "2.5".
+// `n / unit` with its fraction, trailing zeros removed: 2500, 1000 -> "2.5".
 fn decimal_text(n: Int, unit: Int) -> String {
   let whole = n / unit
   var frac = n % unit
@@ -863,10 +863,10 @@ fn decimal_text(n: Int, unit: Int) -> String {
   "{whole}.{pad(frac, width)}"
 }
 
-# ---------------------------------------------------------------- arithmetic
+// ---------------------------------------------------------------- arithmetic
 
-# Plus a Duration: exact time, so across a daylight saving change the clock
-# shows one hour more or less than you might expect (use add_days for days).
+// Plus a Duration: exact time, so across a daylight saving change the clock
+// shows one hour more or less than you might expect (use add_days for days).
 fn add(t: Time, d: Duration) -> Time {
   moment(t.ns + d.ns, t)
 }
@@ -887,14 +887,14 @@ fn add_hours(t: Time, n: Int) -> Time {
   moment(t.ns + n * 3600000000000, t)
 }
 
-# Calendar days: the same time of day `n` days later, even across a daylight
-# saving change (then the day lasts 23 or 25 hours), as Carbon and Go's AddDate.
+// Calendar days: the same time of day `n` days later, even across a daylight
+// saving change (then the day lasts 23 or 25 hours), as Carbon and Go's AddDate.
 fn add_days(t: Time, n: Int) -> Time {
   from_local(local_ns(t) + n * 86400000000000, t)
 }
 
-# Calendar months. Like Go and PHP, a day past the month's end carries over:
-# January 31 plus one month is March 3 (March 2 in a leap year).
+// Calendar months. Like Go and PHP, a day past the month's end carries over:
+// January 31 plus one month is March 3 (March 2 in a leap year).
 fn add_months(t: Time, n: Int) -> Time {
   add_date(t, 0, n, 0)
 }
@@ -903,7 +903,7 @@ fn add_years(t: Time, n: Int) -> Time {
   add_date(t, n, 0, 0)
 }
 
-# Years, months and days at once, like Go's AddDate.
+// Years, months and days at once, like Go's AddDate.
 fn add_date(t: Time, years: Int, months: Int, days: Int) -> Time {
   let local = local_ns(t)
   let day_ns = floor_mod(local, 86400000000000)
@@ -926,19 +926,19 @@ fn same(t: Time, other: Time) -> Bool {
   t.ns == other.ns
 }
 
-# Midnight of the same day (in `t`'s zone).
+// Midnight of the same day (in `t`'s zone).
 fn start_of_day(t: Time) -> Time {
   let local = local_ns(t)
   from_local(local - floor_mod(local, 86400000000000), t)
 }
 
-# The first moment of the month.
+// The first moment of the month.
 fn start_of_month(t: Time) -> Time {
   let d = floor_div(local_ns(t), 86400000000000)
   from_local(civil_ns(year_of_days(d), month_of_days(d), 1, 0, 0, 0), t)
 }
 
-# Rounded down to a multiple of `d` of the local clock: `t.truncate(time.minutes(15))`.
+// Rounded down to a multiple of `d` of the local clock: `t.truncate(time.minutes(15))`.
 fn truncate(t: Time, d: Duration) -> Time {
   if d.ns <= 0 {
     return t
@@ -947,14 +947,14 @@ fn truncate(t: Time, d: Duration) -> Time {
   from_local(local - floor_mod(local, d.ns), t)
 }
 
-# ---------------------------------------------------------------- reading a Time
+// ---------------------------------------------------------------- reading a Time
 
-# Whole seconds since 1970-01-01 UTC.
+// Whole seconds since 1970-01-01 UTC.
 fn unix(t: Time) -> Int {
   floor_div(t.ns, 1000000000)
 }
 
-# Whole milliseconds since 1970-01-01 UTC.
+// Whole milliseconds since 1970-01-01 UTC.
 fn unix_ms(t: Time) -> Int {
   floor_div(t.ns, 1000000)
 }
@@ -963,12 +963,12 @@ fn year(t: Time) -> Int {
   year_of_days(floor_div(local_ns(t), 86400000000000))
 }
 
-# 1 to 12.
+// 1 to 12.
 fn month(t: Time) -> Int {
   month_of_days(floor_div(local_ns(t), 86400000000000))
 }
 
-# Day of the month, 1 to 31.
+// Day of the month, 1 to 31.
 fn day(t: Time) -> Int {
   day_of_days(floor_div(local_ns(t), 86400000000000))
 }
@@ -985,18 +985,18 @@ fn second(t: Time) -> Int {
   floor_mod(local_ns(t), 60000000000) / 1000000000
 }
 
-# Nanoseconds within the second, 0 to 999999999.
+// Nanoseconds within the second, 0 to 999999999.
 fn nanosecond(t: Time) -> Int {
   floor_mod(t.ns, 1000000000)
 }
 
-# 1 is Monday, 7 is Sunday (ISO 8601, PHP's "N").
+// 1 is Monday, 7 is Sunday (ISO 8601, PHP's "N").
 fn weekday(t: Time) -> Int {
-  # 1970-01-01 was a Thursday.
+  // 1970-01-01 was a Thursday.
   floor_mod(floor_div(local_ns(t), 86400000000000) + 3, 7) + 1
 }
 
-# 1 for January 1st, up to 366.
+// 1 for January 1st, up to 366.
 fn year_day(t: Time) -> Int {
   let d = floor_div(local_ns(t), 86400000000000)
   d - days_from_civil(year_of_days(d), 1, 1) + 1
@@ -1018,11 +1018,11 @@ fn WEEKDAYS() -> List[String] {
   ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 }
 
-# ---------------------------------------------------------------- text
+// ---------------------------------------------------------------- text
 
-# ISO 8601 (RFC 3339): 2026-12-17T14:30:05Z in UTC, 2026-12-17T09:30:05-05:00
-# elsewhere, with a fraction only when there is one (14:30:05.25Z). The same
-# text JSON writes, and Go's RFC3339Nano.
+// ISO 8601 (RFC 3339): 2026-12-17T14:30:05Z in UTC, 2026-12-17T09:30:05-05:00
+// elsewhere, with a fraction only when there is one (14:30:05.25Z). The same
+// text JSON writes, and Go's RFC3339Nano.
 fn iso(t: Time) -> String {
   let frac = nanosecond(t)
   var s = format(t, "YYYY-MM-DD[T]HH:mm:ss")
@@ -1032,7 +1032,7 @@ fn iso(t: Time) -> String {
   if t.offset == 0 { s + "Z" } else { s + offset_text(t.offset, true) }
 }
 
-# "+05:30" or "-0500" (without the colon).
+// "+05:30" or "-0500" (without the colon).
 fn offset_text(seconds: Int, colon: Bool) -> String {
   let sign = if seconds < 0 { "-" } else { "+" }
   let a = if seconds < 0 { 0 - seconds } else { seconds }
@@ -1040,7 +1040,7 @@ fn offset_text(seconds: Int, colon: Bool) -> String {
   "{sign}{pad(a / 3600, 2)}{sep}{pad(a / 60 % 60, 2)}"
 }
 
-# Nanoseconds as a fraction without trailing zeros: 250000000 -> "25".
+// Nanoseconds as a fraction without trailing zeros: 250000000 -> "25".
 fn fraction_text(ns: Int) -> String {
   var f = ns
   var width = 9
@@ -1051,14 +1051,14 @@ fn fraction_text(ns: Int) -> String {
   pad(f, width)
 }
 
-# Writes `t` with a layout. Tokens:
-#   YYYY 2026   YY 26     MMMM December   MMM Dec   MM 12   M 12
-#   DD 07       D 7       dddd Thursday   ddd Thu
-#   HH 09       H 9       hh 09 (12-hour) h 9       A PM    a pm
-#   mm 05       ss 03     SSS milliseconds   SSSSSS microseconds   SSSSSSSSS nanoseconds
-#   Z -05:00   ZZ -0500   z EST (the zone's abbreviation)
-# Anything else is copied; put words in brackets so their letters aren't read
-# as tokens: "D MMMM [at] HH:mm" gives "17 December at 14:30".
+// Writes `t` with a layout. Tokens:
+//   YYYY 2026   YY 26     MMMM December   MMM Dec   MM 12   M 12
+//   DD 07       D 7       dddd Thursday   ddd Thu
+//   HH 09       H 9       hh 09 (12-hour) h 9       A PM    a pm
+//   mm 05       ss 03     SSS milliseconds   SSSSSS microseconds   SSSSSSSSS nanoseconds
+//   Z -05:00   ZZ -0500   z EST (the zone's abbreviation)
+// Anything else is copied; put words in brackets so their letters aren't read
+// as tokens: "D MMMM [at] HH:mm" gives "17 December at 14:30".
 fn format(t: Time, layout: String) -> String {
   var out = ""
   var i = 0
@@ -1066,7 +1066,7 @@ fn format(t: Time, layout: String) -> String {
   while i < n {
     let c = layout.byte(i)
     if c == 91 {
-      # [literal]
+      // [literal]
       let rest = layout.slice(i + 1, n)
       match rest.find("]") {
         some(j) -> {
@@ -1143,7 +1143,7 @@ fn hour12(t: Time) -> Int {
   if h == 0 { 12 } else { h }
 }
 
-# How many times the byte at `i` repeats from there.
+// How many times the byte at `i` repeats from there.
 fn run_length(s: String, i: Int) -> Int {
   let c = s.byte(i)
   var j = i + 1
@@ -1153,7 +1153,7 @@ fn run_length(s: String, i: Int) -> Int {
   j - i
 }
 
-# `n` with zeros in front up to `width` digits.
+// `n` with zeros in front up to `width` digits.
 fn pad(n: Int, width: Int) -> String {
   var s = "{n}"
   if n < 0 {
@@ -1165,14 +1165,14 @@ fn pad(n: Int, width: Int) -> String {
   s
 }
 
-# ---------------------------------------------------------------- reading text
+// ---------------------------------------------------------------- reading text
 
-# Reads ISO 8601 / RFC 3339 text:
-#   2026-12-17                    midnight UTC
-#   2026-12-17T14:30              (seconds optional; a space instead of T works)
-#   2026-12-17T14:30:05.123Z      (any fraction, up to nanoseconds)
-#   2026-12-17T09:30:00-05:00     kept at that offset: 9:30, the same moment as 14:30 UTC
-# Text without an offset is read as UTC. Fails with Invalid otherwise.
+// Reads ISO 8601 / RFC 3339 text:
+//   2026-12-17                    midnight UTC
+//   2026-12-17T14:30              (seconds optional; a space instead of T works)
+//   2026-12-17T14:30:05.123Z      (any fraction, up to nanoseconds)
+//   2026-12-17T09:30:00-05:00     kept at that offset: 9:30, the same moment as 14:30 UTC
+// Text without an offset is read as UTC. Fails with Invalid otherwise.
 fn parse(text: String) -> Time! {
   let s = text.trim()
   let n = s.len()
@@ -1251,9 +1251,9 @@ fn parse(text: String) -> Time! {
   }
 }
 
-# Reads text written with a layout (the tokens of `format`):
-# `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`.
-# Read as UTC; missing parts are 1 (month, day) or 0.
+// Reads text written with a layout (the tokens of `format`):
+// `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`.
+// Read as UTC; missing parts are 1 (month, day) or 0.
 fn parse_format(text: String, layout: String) -> Time! {
   var y = 1970
   var mo = 1
@@ -1317,7 +1317,7 @@ fn parse_format(text: String, layout: String) -> Time! {
     if tok == "Z" {
       continue
     }
-    # Numeric tokens: an exact width when doubled, 1 or 2 digits when single.
+    // Numeric tokens: an exact width when doubled, 1 or 2 digits when single.
     let width = if tok == "YYYY" {
       4
     } else if tok == "SSS" or tok == "SSSSSS" or tok == "SSSSSSSSS" {
@@ -1391,7 +1391,7 @@ fn mismatch(text: String, layout: String) -> Time! {
   return Invalid("\"{text}\" doesn't match the layout \"{layout}\"")
 }
 
-# The number made of `len` digits of `s` from `at`; none if any isn't a digit.
+// The number made of `len` digits of `s` from `at`; none if any isn't a digit.
 fn digits(s: String, at: Int, len: Int) -> Int? {
   if at + len > s.len() {
     return none
@@ -1407,7 +1407,7 @@ fn digits(s: String, at: Int, len: Int) -> Int? {
   v
 }
 
-# ---------------------------------------------------------------- calendar
+// ---------------------------------------------------------------- calendar
 
 fn is_leap_year(year: Int) -> Bool {
   (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
@@ -1425,14 +1425,14 @@ fn floor_div(a: Int, b: Int) -> Int {
   if (a % b != 0) and ((a < 0) != (b < 0)) { q - 1 } else { q }
 }
 
-# From the remainder, so the earliest time (the smallest Int) doesn't
-# overflow on the way, as `a - floor_div(a, b) * b` would.
+// From the remainder, so the earliest time (the smallest Int) doesn't
+// overflow on the way, as `a - floor_div(a, b) * b` would.
 fn floor_mod(a: Int, b: Int) -> Int {
   let r = a % b
   if r != 0 and ((r < 0) != (b < 0)) { r + b } else { r }
 }
 
-# Days since 1970-01-01 of a date (Howard Hinnant's algorithm).
+// Days since 1970-01-01 of a date (Howard Hinnant's algorithm).
 fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
   let y = if month <= 2 { year - 1 } else { year }
   let era = floor_div(y, 400)
@@ -1443,7 +1443,7 @@ fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
   era * 146097 + doe - 719468
 }
 
-# The date of a day number: year, month and day are each worked out alone.
+// The date of a day number: year, month and day are each worked out alone.
 fn civil(days: Int) -> List[Int] {
   let z = days + 719468
   let era = floor_div(z, 146097)
@@ -1469,9 +1469,9 @@ fn day_of_days(days: Int) -> Int {
   civil(days)[2]
 }
 
-# ---------------------------------------------------------------- Laravel-style helpers
-# Like Carbon's. Everything is in UTC until named time zones arrive: "today"
-# is today in UTC.
+// ---------------------------------------------------------------- Laravel-style helpers
+// Like Carbon's. Everything is in UTC until named time zones arrive: "today"
+// is today in UTC.
 
 enum Weekday {
   Monday
@@ -1483,7 +1483,7 @@ enum Weekday {
   Sunday
 }
 
-# 1 for Monday to 7 for Sunday, as `t.weekday()` gives.
+// 1 for Monday to 7 for Sunday, as `t.weekday()` gives.
 fn number(w: Weekday) -> Int {
   match w {
     Monday -> 1
@@ -1496,7 +1496,7 @@ fn number(w: Weekday) -> Int {
   }
 }
 
-# Midnight UTC today, tomorrow and yesterday (`time.today_in(montreal)` for a zone).
+// Midnight UTC today, tomorrow and yesterday (`time.today_in(montreal)` for a zone).
 fn today() -> Time {
   start_of_day(now())
 }
@@ -1513,9 +1513,9 @@ fn yesterday() -> Time {
   add_days(today(), -1)
 }
 
-# ---- questions
+// ---- questions
 
-# Today where `t` is seen from: in Montreal's zone, today in Montreal.
+// Today where `t` is seen from: in Montreal's zone, today in Montreal.
 fn is_today(t: Time) -> Bool {
   is_same_day(t, now())
 }
@@ -1536,17 +1536,17 @@ fn is_future(t: Time) -> Bool {
   t.ns > bx_time_wall_ns()
 }
 
-# Saturday or Sunday.
+// Saturday or Sunday.
 fn is_weekend(t: Time) -> Bool {
   weekday(t) >= 6
 }
 
-# Monday to Friday.
+// Monday to Friday.
 fn is_weekday(t: Time) -> Bool {
   weekday(t) <= 5
 }
 
-# The same day as `t` sees it (`other` is seen from `t`'s zone).
+// The same day as `t` sees it (`other` is seen from `t`'s zone).
 fn is_same_day(t: Time, other: Time) -> Bool {
   floor_div(local_ns(t), 86400000000000) == floor_div(local_ns(moment(other.ns, t)), 86400000000000)
 }
@@ -1560,21 +1560,21 @@ fn is_same_year(t: Time, other: Time) -> Bool {
   year(t) == year(moment(other.ns, t))
 }
 
-# From `a` to `b`, both included (in either order).
+// From `a` to `b`, both included (in either order).
 fn is_between(t: Time, a: Time, b: Time) -> Bool {
   let low = if a.ns <= b.ns { a.ns } else { b.ns }
   let high = if a.ns <= b.ns { b.ns } else { a.ns }
   t.ns >= low and t.ns <= high
 }
 
-# Is it February 29th's year?
+// Is it February 29th's year?
 fn in_leap_year(t: Time) -> Bool {
   is_leap_year(year(t))
 }
 
-# ---- edges
+// ---- edges
 
-# The last nanosecond of the day: 23:59:59.999999999.
+// The last nanosecond of the day: 23:59:59.999999999.
 fn end_of_day(t: Time) -> Time {
   moment(add_days(start_of_day(t), 1).ns - 1, t)
 }
@@ -1588,12 +1588,12 @@ fn end_of_hour(t: Time) -> Time {
   moment(start_of_hour(t).ns + 3600000000000 - 1, t)
 }
 
-# Monday at midnight (weeks start on Monday, as in ISO 8601).
+// Monday at midnight (weeks start on Monday, as in ISO 8601).
 fn start_of_week(t: Time) -> Time {
   add_days(start_of_day(t), 1 - weekday(t))
 }
 
-# Sunday at 23:59:59.999999999.
+// Sunday at 23:59:59.999999999.
 fn end_of_week(t: Time) -> Time {
   end_of_day(add_days(start_of_week(t), 6))
 }
@@ -1610,25 +1610,25 @@ fn end_of_year(t: Time) -> Time {
   moment(from_local(civil_ns(year(t) + 1, 1, 1, 0, 0, 0), t).ns - 1, t)
 }
 
-# 1 to 31: how many days the month of `t` has.
+// 1 to 31: how many days the month of `t` has.
 fn days_in_its_month(t: Time) -> Int {
   days_in_month(year(t), month(t))
 }
 
-# ---- moving
+// ---- moving
 
 fn add_weeks(t: Time, n: Int) -> Time {
   add_days(t, n * 7)
 }
 
-# Monday to Friday only: Friday plus one weekday is Monday, and from a
-# weekend the first weekday counts as one (Saturday plus one is Monday), as
-# Carbon's addWeekdays. The time of day stays.
+// Monday to Friday only: Friday plus one weekday is Monday, and from a
+// weekend the first weekday counts as one (Saturday plus one is Monday), as
+// Carbon's addWeekdays. The time of day stays.
 fn add_weekdays(t: Time, n: Int) -> Time {
   var r = t
   var left = if n < 0 { 0 - n } else { n }
   let step = if n < 0 { -1 } else { 1 }
-  # Off a weekend first: five weekdays are then exactly a week.
+  // Off a weekend first: five weekdays are then exactly a week.
   while left > 0 and is_weekend(r) {
     r = add_days(r, step)
     if is_weekday(r) {
@@ -1646,8 +1646,8 @@ fn add_weekdays(t: Time, n: Int) -> Time {
   r
 }
 
-# Calendar months without carrying a day past the month's end: January 31
-# plus one month is February 28 (29 in a leap year).
+// Calendar months without carrying a day past the month's end: January 31
+// plus one month is February 28 (29 in a leap year).
 fn add_months_no_overflow(t: Time, n: Int) -> Time {
   let first = add_months(start_of_month(t), n)
   let last = days_in_month(year(first), month(first))
@@ -1671,8 +1671,8 @@ fn previous_week(t: Time) -> Time {
   add_days(t, -7)
 }
 
-# The same day next month, or its last day if it's shorter (January 31 gives
-# February 28).
+// The same day next month, or its last day if it's shorter (January 31 gives
+// February 28).
 fn next_month(t: Time) -> Time {
   add_months_no_overflow(t, 1)
 }
@@ -1681,7 +1681,7 @@ fn previous_month(t: Time) -> Time {
   add_months_no_overflow(t, -1)
 }
 
-# February 29 gives February 28 the year after.
+// February 29 gives February 28 the year after.
 fn next_year(t: Time) -> Time {
   add_months_no_overflow(t, 12)
 }
@@ -1690,21 +1690,21 @@ fn previous_year(t: Time) -> Time {
   add_months_no_overflow(t, -12)
 }
 
-# The next Monday (or other day) after `t`'s day, at midnight: a week later
-# when `t` is already one, as Carbon's next(). `t.next(time.Monday)`.
+// The next Monday (or other day) after `t`'s day, at midnight: a week later
+// when `t` is already one, as Carbon's next(). `t.next(time.Monday)`.
 fn next(t: Time, w: Weekday) -> Time {
   let ahead = floor_mod(number(w) - weekday(t) - 1, 7) + 1
   add_days(start_of_day(t), ahead)
 }
 
-# The Monday (or other day) before `t`'s day, at midnight.
+// The Monday (or other day) before `t`'s day, at midnight.
 fn previous(t: Time, w: Weekday) -> Time {
   let back = floor_mod(weekday(t) - number(w) - 1, 7) + 1
   add_days(start_of_day(t), 0 - back)
 }
 
-# ---- differences: whole units from `t` to `other`, negative when `other`
-# is earlier, toward zero (Carbon's diffIn... cut to a whole number).
+// ---- differences: whole units from `t` to `other`, negative when `other`
+// is earlier, toward zero (Carbon's diffIn... cut to a whole number).
 
 fn diff_in_seconds(t: Time, other: Time) -> Int {
   (other.ns - t.ns) / 1000000000
@@ -1726,15 +1726,15 @@ fn diff_in_weeks(t: Time, other: Time) -> Int {
   (other.ns - t.ns) / 604800000000000
 }
 
-# Calendar months: from January 31 to February 28 is 0 months, to March 31 is 2.
+// Calendar months: from January 31 to February 28 is 0 months, to March 31 is 2.
 fn diff_in_months(t: Time, other_at: Time) -> Int {
-  # Both seen from `t`'s zone.
+  // Both seen from `t`'s zone.
   let other = moment(other_at.ns, t)
   if other.ns < t.ns {
     return 0 - diff_in_months(other, t)
   }
   var m = (year(other) - year(t)) * 12 + month(other) - month(t)
-  # Not a whole month yet if `other` is earlier in its month than `t` is in its.
+  // Not a whole month yet if `other` is earlier in its month than `t` is in its.
   if m > 0 and in_month_ns(other) < in_month_ns(t) {
     m = m - 1
   }
@@ -1745,20 +1745,20 @@ fn diff_in_years(t: Time, other: Time) -> Int {
   diff_in_months(t, other) / 12
 }
 
-# How far into its month `t` is, in ns.
+// How far into its month `t` is, in ns.
 fn in_month_ns(t: Time) -> Int {
   let local = local_ns(t)
   local - civil_ns(year(t), month(t), 1, 0, 0, 0)
 }
 
-# ---- for people
+// ---- for people
 
-# "3 hours ago", "2 days from now", "just now": like Carbon's diffForHumans().
+// "3 hours ago", "2 days from now", "just now": like Carbon's diffForHumans().
 fn ago(t: Time) -> String {
   relative_to(t, now())
 }
 
-# As `ago`, measured from `other` instead of now.
+// As `ago`, measured from `other` instead of now.
 fn relative_to(t: Time, other: Time) -> String {
   let past = t.ns <= other.ns
   let a = if past { t } else { other }
@@ -1767,7 +1767,7 @@ fn relative_to(t: Time, other: Time) -> String {
   if past { "{words} ago" } else { "{words} from now" }
 }
 
-# From `a` to a later `b`, in the largest unit that counts at least one.
+// From `a` to a later `b`, in the largest unit that counts at least one.
 fn largest_unit(a: Time, b: Time) -> String {
   let months = diff_in_months(a, b)
   if months >= 12 {

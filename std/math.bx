@@ -1,11 +1,11 @@
-# math: mathematical functions on Float.
-#
-#   import math
-#   let angle = math.atan2(y, x)
-#   let area = math.pi() * r * r
-#
-# Results come from the system's math library, which is accurate to within
-# one unit in the last digit; different machines can differ in that digit.
+// math: mathematical functions on Float.
+//
+//   import math
+//   let angle = math.atan2(y, x)
+//   let area = math.pi() * r * r
+//
+// Results come from the system's math library, which is accurate to within
+// one unit in the last digit; different machines can differ in that digit.
 
 extern fn bx_math_sin(x: Float) -> Float
 extern fn bx_math_cos(x: Float) -> Float
@@ -20,77 +20,77 @@ extern fn bx_math_log10(x: Float) -> Float
 extern fn bx_math_log2(x: Float) -> Float
 extern fn bx_math_pow(x: Float, y: Float) -> Float
 
-# π, the ratio of a circle's circumference to its diameter.
+// π, the ratio of a circle's circumference to its diameter.
 fn pi() -> Float {
   3.141592653589793
 }
 
-# τ = 2π, a full turn in radians.
+// τ = 2π, a full turn in radians.
 fn tau() -> Float {
   6.283185307179586
 }
 
-# e, the base of natural logarithms.
+// e, the base of natural logarithms.
 fn e() -> Float {
   2.718281828459045
 }
 
-# Sine of `x` radians.
+// Sine of `x` radians.
 fn sin(x: Float) -> Float {
   bx_math_sin(x)
 }
 
-# Cosine of `x` radians.
+// Cosine of `x` radians.
 fn cos(x: Float) -> Float {
   bx_math_cos(x)
 }
 
-# Tangent of `x` radians.
+// Tangent of `x` radians.
 fn tan(x: Float) -> Float {
   bx_math_tan(x)
 }
 
-# The angle (radians, -π/2 to π/2) whose sine is `x`; NaN outside -1..1.
+// The angle (radians, -π/2 to π/2) whose sine is `x`; NaN outside -1..1.
 fn asin(x: Float) -> Float {
   bx_math_asin(x)
 }
 
-# The angle (radians, 0 to π) whose cosine is `x`; NaN outside -1..1.
+// The angle (radians, 0 to π) whose cosine is `x`; NaN outside -1..1.
 fn acos(x: Float) -> Float {
   bx_math_acos(x)
 }
 
-# The angle (radians, -π/2 to π/2) whose tangent is `x`.
+// The angle (radians, -π/2 to π/2) whose tangent is `x`.
 fn atan(x: Float) -> Float {
   bx_math_atan(x)
 }
 
-# The angle (radians, -π to π) of the point (x, y): its direction from the origin.
+// The angle (radians, -π to π) of the point (x, y): its direction from the origin.
 fn atan2(y: Float, x: Float) -> Float {
   bx_math_atan2(y, x)
 }
 
-# e raised to `x`.
+// e raised to `x`.
 fn exp(x: Float) -> Float {
   bx_math_exp(x)
 }
 
-# Natural logarithm; NaN for negative numbers, -inf for 0.
+// Natural logarithm; NaN for negative numbers, -inf for 0.
 fn ln(x: Float) -> Float {
   bx_math_ln(x)
 }
 
-# Base-10 logarithm.
+// Base-10 logarithm.
 fn log10(x: Float) -> Float {
   bx_math_log10(x)
 }
 
-# Base-2 logarithm.
+// Base-2 logarithm.
 fn log2(x: Float) -> Float {
   bx_math_log2(x)
 }
 
-# `x` raised to `y`.
+// `x` raised to `y`.
 fn pow(x: Float, y: Float) -> Float {
   bx_math_pow(x, y)
 }

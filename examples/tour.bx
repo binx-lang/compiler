@@ -1,6 +1,6 @@
-# A tour of BinX milestone 1.
+// A tour of BinX milestone 1.
 
-# The last expression is the result: no `return` needed.
+// The last expression is the result: no `return` needed.
 fn max(a: Int, b: Int) -> Int {
   if a > b {
     a
@@ -9,7 +9,7 @@ fn max(a: Int, b: Int) -> Int {
   }
 }
 
-# `return` is there when you want to leave early.
+// `return` is there when you want to leave early.
 fn is_prime(n: Int) -> Bool {
   if n < 2 {
     return false
@@ -37,8 +37,8 @@ fn grade(score: Int) -> String {
 }
 
 fn main() {
-  let name = "BinX"          # types are inferred: name is a String
-  var count = 0              # `var` can change, `let` cannot
+  let name = "BinX"          // types are inferred: name is a String
+  var count = 0              // `var` can change, `let` cannot
 
   print("Welcome to ", name)
   print("max(3, 7) = ", max(3, 7))

@@ -1,6 +1,6 @@
-# Strings from bytes: `String.from_bytes(list)` is the other direction of
-# `s.byte(i)`. It gives `none` when an item isn't 0 to 255, or when the
-# bytes aren't valid UTF-8 text.
+// Strings from bytes: `String.from_bytes(list)` is the other direction of
+// `s.byte(i)`. It gives `none` when an item isn't 0 to 255, or when the
+// bytes aren't valid UTF-8 text.
 
 fn reverse_complement(dna: String) -> String {
   var out = List.filled(dna.len(), 0)

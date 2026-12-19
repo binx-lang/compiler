@@ -1,6 +1,6 @@
-# Float comparisons in every position: branching on them, keeping them as
-# Bools and picking a value with them, with NaN (which is neither less,
-# equal nor greater than anything, itself included) and infinities.
+// Float comparisons in every position: branching on them, keeping them as
+// Bools and picking a value with them, with NaN (which is neither less,
+// equal nor greater than anything, itself included) and infinities.
 fn branch(a: Float, b: Float) -> String {
   var s = ""
   if a < b {

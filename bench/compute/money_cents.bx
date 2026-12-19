@@ -1,5 +1,5 @@
-# money.bx written the way money.c is: whole cents in an Int, the tax rounded
-# by hand. Shows what exact Decimal costs over plain integers in BinX itself.
+// money.bx written the way money.c is: whole cents in an Int, the tax rounded
+// by hand. Shows what exact Decimal costs over plain integers in BinX itself.
 fn main() {
   var price = 1
   var total = 0

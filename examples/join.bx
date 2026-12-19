@@ -1,5 +1,5 @@
-# `xs.join(sep)`: the strings of a list with `sep` between them, built in
-# one go (adding strings with `+` in a loop copies the text each time).
+// `xs.join(sep)`: the strings of a list with `sep` between them, built in
+// one go (adding strings with `+` in a loop copies the text each time).
 
 fn main() {
   let cities = ["Montreal", "Quebec", "Laval", "Gatineau"]
@@ -10,7 +10,7 @@ fn main() {
   print("[{none_here.join(", ")}]")
   print(["alone"].join(", "))
   print(["", "", ""].join("-"))
-  # A long sequence from many short lines, as in a FASTA file.
+  // A long sequence from many short lines, as in a FASTA file.
   var lines: List[String] = []
   for i in 0..100000 {
     lines.push("ACGTACGTAC")

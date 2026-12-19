@@ -1,11 +1,11 @@
-# Supervisors: restart a process that crashes, as in Erlang, and give up
-# when it crashes too often. The crashes are on purpose; their panics go to
-# stderr.
-# test-checked-only (it crashes on purpose)
+// Supervisors: restart a process that crashes, as in Erlang, and give up
+// when it crashes too often. The crashes are on purpose; their panics go to
+// stderr.
+// test-checked-only (it crashes on purpose)
 
 import process
 
-# Crashes the first times it runs (counted through a channel), then works.
+// Crashes the first times it runs (counted through a channel), then works.
 fn flaky(name: String, tries: Channel[Int], out: Channel[String]) {
   let n = tries.receive() ?? 0
   tries.send(n + 1)

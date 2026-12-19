@@ -1,15 +1,15 @@
-# The short `if`: `condition ? value_if_true : value_if_false`. It is the
-# same as `if condition { value_if_true } else { value_if_false }`. The `?`
-# has spaces around it; a `?` stuck to a value (`load(path)?`) is the error
-# operator instead.
+// The short `if`: `condition ? value_if_true : value_if_false`. It is the
+// same as `if condition { value_if_true } else { value_if_false }`. The `?`
+// has spaces around it; a `?` stuck to a value (`load(path)?`) is the error
+// operator instead.
 
 fn sign(n: Int) -> String {
-  # Chained: read it as "if ... else if ... else".
+  // Chained: read it as "if ... else if ... else".
   return n > 0 ? "positive" : n < 0 ? "negative" : "zero"
 }
 
 fn shipping(total: Int) -> Int {
-  # A long one can be split over lines, with `?` and `:` leading.
+  // A long one can be split over lines, with `?` and `:` leading.
   return total >= 5000
     ? 0
     : 990
@@ -24,8 +24,8 @@ fn half(n: Int) -> Int! {
 }
 
 fn halves(n: Int) -> Int! {
-  # Both `?`s on one line: the error operator stuck to `half(n)`, and the
-  # short `if` with spaces.
+  // Both `?`s on one line: the error operator stuck to `half(n)`, and the
+  // short `if` with spaces.
   let h = half(n)?
   return h > 10 ? h : 0
 }
@@ -41,8 +41,8 @@ fn main() {
   print(first_or(["Montreal", "Laval"], "none"))
   print(first_or([], "none"))
   let city: String? = none
-  # With `??`: the short `if` is done last, so the condition here is
-  # `(city ?? "Quebec") == "Quebec"`.
+  // With `??`: the short `if` is done last, so the condition here is
+  // `(city ?? "Quebec") == "Quebec"`.
   print((city ?? "Quebec") == "Quebec" ? "default city" : "chosen city")
   let price = 1999
   print("{n} items: {n >= 3 ? price * n * 9 / 10 : price * n} cents")

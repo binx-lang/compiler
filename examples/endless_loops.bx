@@ -1,5 +1,5 @@
-# A `while true` loop without a `break` never finishes: only `return`
-# leaves it, so a function can end with one.
+// A `while true` loop without a `break` never finishes: only `return`
+// leaves it, so a function can end with one.
 
 fn first_free(seats: List[Bool]) -> Int {
   var i = 0
@@ -11,7 +11,7 @@ fn first_free(seats: List[Bool]) -> Int {
   }
 }
 
-# A `break` in a nested loop belongs to that loop.
+// A `break` in a nested loop belongs to that loop.
 fn first_pair_summing_to(xs: List[Int], want: Int) -> String {
   var i = 0
   while true {
@@ -27,7 +27,7 @@ fn first_pair_summing_to(xs: List[Int], want: Int) -> String {
   }
 }
 
-# With a `break`, the loop can finish: code after it runs.
+// With a `break`, the loop can finish: code after it runs.
 fn count_to(n: Int) -> Int {
   var i = 0
   while true {

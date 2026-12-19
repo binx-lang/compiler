@@ -1,4 +1,4 @@
-# Multiplies two 300x300 integer matrices, five times: list reads in nested loops.
+// Multiplies two 300x300 integer matrices, five times: list reads in nested loops.
 
 fn matmul(a: List[Int], b: List[Int], n: Int) -> List[Int] {
   var c: List[Int] = []

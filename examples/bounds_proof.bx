@@ -1,6 +1,6 @@
-# test-panic: list index out of bounds: the index is 3, but the list has 3 items (indexes 0 to 2) (at bounds_proof.bx:51)
-# `for i in 0..xs.len()` skips the bounds check on `xs[i]` only when the
-# loop can't change xs's length or i. Every other case keeps its check.
+// test-panic: list index out of bounds: the index is 3, but the list has 3 items (indexes 0 to 2) (at bounds_proof.bx:51)
+// `for i in 0..xs.len()` skips the bounds check on `xs[i]` only when the
+// loop can't change xs's length or i. Every other case keeps its check.
 
 fn sum(xs: List[Int]) -> Int {
   var t = 0
@@ -19,7 +19,7 @@ fn double_in_place(xs: List[Int]) -> List[Int] {
 }
 
 fn grows(n: Int) -> Int {
-  # Pushes inside the loop: the length changes, checks stay.
+  // Pushes inside the loop: the length changes, checks stay.
   var xs = [1, 2, 3]
   var t = 0
   for i in 0..xs.len() {

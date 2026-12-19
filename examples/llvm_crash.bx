@@ -1,10 +1,10 @@
-# Crashes inside LLVM-compiled functions stop only their own process (the
-# compute stack is given back), and runaway recursion is caught as a stack
-# overflow instead of corrupting memory.
-# test-checked-only (it crashes on purpose through the checks)
+// Crashes inside LLVM-compiled functions stop only their own process (the
+// compute stack is given back), and runaway recursion is caught as a stack
+// overflow instead of corrupting memory.
+// test-checked-only (it crashes on purpose through the checks)
 
-# (The loop keeps it on LLVM: checked recursion without loops stays on
-# BinX's own back end.)
+// (The loop keeps it on LLVM: checked recursion without loops stays on
+// BinX's own back end.)
 fn down(n: Int) -> Int {
   var step = 0
   for i in 0..2 {
@@ -53,7 +53,7 @@ fn main() {
     total += out.receive() ?? 0
   }
   print("20 processes finished: ", total)
-  # The crashed processes' compute stacks are reused.
+  // The crashed processes' compute stacks are reused.
   for i in 0..20 {
     spawn fine(out)
   }

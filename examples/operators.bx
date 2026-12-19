@@ -1,4 +1,4 @@
-# Compound assignment and ++ / --.
+// Compound assignment and ++ / --.
 
 type Counter {
   hits: Int

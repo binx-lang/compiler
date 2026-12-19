@@ -1,8 +1,8 @@
-# A small JSON API: reads JSON request bodies with json.decode.
-#
-#   binx run examples/servers/users_api.bx
-#   curl -X POST localhost:8081/users -d '{"name": "Ana", "age": 31}'
-#   curl -X POST localhost:8081/users -d '{"name": "Ana"}'          # 400: age missing
+// A small JSON API: reads JSON request bodies with json.decode.
+//
+//   binx run examples/servers/users_api.bx
+//   curl -X POST localhost:8081/users -d '{"name": "Ana", "age": 31}'
+//   curl -X POST localhost:8081/users -d '{"name": "Ana"}'          # 400: age missing
 
 import http
 import json

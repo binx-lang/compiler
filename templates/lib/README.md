@@ -16,7 +16,7 @@ binx add github.com/<you>/{{name}}
 import {{name}}
 
 fn main() {
-  print({{name}}.with_taxes(10.00))   # 11.50
+  print({{name}}.with_taxes(10.00))   // 11.50
 }
 ```
 

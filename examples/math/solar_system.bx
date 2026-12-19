@@ -1,29 +1,29 @@
-# How long is a year on each planet? Newton's law of gravity, simulated
-# hour by hour: each planet starts on a circular orbit around the Sun and
-# runs in its own process until it has gone all the way round.
-# Jupiter and Saturn come out slightly long: the model leaves out the
-# planets' own mass and their pull on each other, which matter for them.
-#
-# No decimal numbers yet, so the units are chosen to keep everything whole
-# and well inside 64 bits: positions in millimetres, distances in
-# kilometres, speeds in nanometres per second.
+// How long is a year on each planet? Newton's law of gravity, simulated
+// hour by hour: each planet starts on a circular orbit around the Sun and
+// runs in its own process until it has gone all the way round.
+// Jupiter and Saturn come out slightly long: the model leaves out the
+// planets' own mass and their pull on each other, which matter for them.
+//
+// No decimal numbers yet, so the units are chosen to keep everything whole
+// and well inside 64 bits: positions in millimetres, distances in
+// kilometres, speeds in nanometres per second.
 
 type Planet {
   name: String
-  # Distance from the Sun, in km.
+  // Distance from the Sun, in km.
   distance: Int
-  # The real length of its year, in tenths of a day.
+  // The real length of its year, in tenths of a day.
   real_year: Int
 }
 
 type Orbit {
   index: Int
-  # Measured length of the year, in tenths of a day.
+  // Measured length of the year, in tenths of a day.
   year: Int
   steps: Int
 }
 
-# Whole-number square root, by Newton's method from a starting guess.
+// Whole-number square root, by Newton's method from a starting guess.
 fn isqrt(n: Int, guess: Int) -> Int {
   var x = guess
   if x <= 0 {
@@ -45,11 +45,11 @@ fn isqrt(n: Int, guess: Int) -> Int {
 }
 
 fn orbit(index: Int, distance: Int, out: Channel[Orbit]) {
-  # The Sun's gravitational parameter, G times its mass, in km³/s².
+  // The Sun's gravitational parameter, G times its mass, in km³/s².
   let gm = 132712440018
   let dt = 3600
-  # Start at (distance, 0), moving along +y at the circular speed
-  # sqrt(gm / r), here in 1/10000 m/s and then in nm/s.
+  // Start at (distance, 0), moving along +y at the circular speed
+  // sqrt(gm / r), here in 1/10000 m/s and then in nm/s.
   var x = distance * 1000000
   var y = 0
   var vx = 0
@@ -61,7 +61,7 @@ fn orbit(index: Int, distance: Int, out: Channel[Orbit]) {
     let xk = x / 1000000
     let yk = y / 1000000
     r = isqrt(xk * xk + yk * yk, r)
-    # Acceleration towards the Sun, gm / r², in nm/s².
+    // Acceleration towards the Sun, gm / r², in nm/s².
     let a = gm * 1000 / r * 1000000000 / r
     vx -= a * xk / r * dt
     vy -= a * yk / r * dt
@@ -71,7 +71,7 @@ fn orbit(index: Int, distance: Int, out: Channel[Orbit]) {
     if y < 0 {
       below = true
     } else if below and x > 0 {
-      # Back where it started: one year, in tenths of a day.
+      // Back where it started: one year, in tenths of a day.
       out.send(Orbit(index, steps * dt * 10 / 86400, steps))
       return
     }

@@ -1,52 +1,52 @@
-# Mistakes the parser catches: code in the wrong shape.
+// Mistakes the parser catches: code in the wrong shape.
 
-# case: expected `)` to close the argument list, found `}`
+// case: expected `)` to close the argument list, found `}`
 fn main() {
   print(1
 }
 
-# case: expected a name for the parameter, found number `1`
+// case: expected a name for the parameter, found number `1`
 fn f(1: Int) {
 }
 
-# case: `assert` does not take named arguments
+// case: `assert` does not take named arguments
 fn main() {
   assert(ok: true)
 }
 
-# case: `assert` takes a condition and, optionally, a message
+// case: `assert` takes a condition and, optionally, a message
 fn main() {
   assert()
 }
 
-# case: `assert_eq` takes two values
+// case: `assert_eq` takes two values
 fn main() {
   assert_eq(1)
 }
 
-# case: `++` can't be used inside an expression
+// case: `++` can't be used inside an expression
 fn main() {
   var i = 0
   let j = i++
 }
 
-# case: `--` can't be used inside an expression
+// case: `--` can't be used inside an expression
 fn main() {
   var i = 0
   let j = i--
 }
 
-# case: there's an extra number `2` after number `1`
+// case: there's an extra number `2` after number `1`
 fn main() {
   let x = 1 2
 }
 
-# case: `print` is missing its parentheses
+// case: `print` is missing its parentheses
 fn main() {
   print "Montreal"
 }
 
-# case: `time.zone` is missing its parentheses
+// case: `time.zone` is missing its parentheses
 import time
 
 fn main() {
@@ -54,21 +54,21 @@ fn main() {
   print(z.name)
 }
 
-# case: `cities.push` is missing its parentheses
+// case: `cities.push` is missing its parentheses
 fn main() {
   var cities = ["Montreal"]
   cities.push "Laval"
   print(cities.len())
 }
 
-# case: `time.zone` is missing its parentheses
+// case: `time.zone` is missing its parentheses
 import time
 
 fn main() {
   print(time.zone "UTC")
 }
 
-# case: `show` is missing its parentheses
+// case: `show` is missing its parentheses
 fn show(n: Int) {
   print(n)
 }
@@ -77,17 +77,17 @@ fn main() {
   show 42
 }
 
-# case: BinX has no `echo`
+// case: BinX has no `echo`
 fn main() {
   echo "Montreal"
 }
 
-# case: BinX has no `function`
+// case: BinX has no `function`
 function add(a: Int, b: Int) -> Int {
   a + b
 }
 
-# case: BinX has no `new`
+// case: BinX has no `new`
 type City {
   name: String
 }
@@ -97,12 +97,12 @@ fn main() {
   print(c.name)
 }
 
-# case: BinX has no `throw`
+// case: BinX has no `throw`
 fn main() {
   throw error("no")
 }
 
-# case: BinX has no `switch`
+// case: BinX has no `switch`
 fn main() {
   let n = 2
   switch n {
@@ -110,169 +110,169 @@ fn main() {
   }
 }
 
-# case: BinX has no `try` blocks
+// case: BinX has no `try` blocks
 fn main() {
   try {
     print("Montreal")
   }
 }
 
-# case: expected `{` to start function `main`, found `let`
+// case: expected `{` to start function `main`, found `let`
 fn main() let x = 1
 
-# case: expected `{` to start the `if`, found end of line
+// case: expected `{` to start the `if`, found end of line
 fn main() {
   if true
 
-# case: `extern` functions can only be declared in the standard library
+// case: `extern` functions can only be declared in the standard library
 extern fn system(cmd: String) -> Int
 
-# case: expected `fn`, `type` or `import` at the top level, found `let`
+// case: expected `fn`, `type` or `import` at the top level, found `let`
 let x = 1
 
-# case: a function type cannot be optional
+// case: a function type cannot be optional
 fn f(g: fn(Int)?) {
 }
 
-# case: `Int` does not take a type argument
+// case: `Int` does not take a type argument
 fn f(x: Int[String]) {
 }
 
-# case: a type can only be optional once
+// case: a type can only be optional once
 fn f(x: Int? ?) {
 }
 
-# case: field `name` needs a type
+// case: field `name` needs a type
 type User {
   name
 }
 
-# case: parameter `n` needs a type
+// case: parameter `n` needs a type
 fn f(n) {
 }
 
-# case: this `{` is never closed
+// case: this `{` is never closed
 fn main() {
   print(1)
 
-# case: `else` without `if`
+// case: `else` without `if`
 fn main() {
   else {
   }
 }
 
-# case: `fn inner` declares a function, which goes at the top level
+// case: `fn inner` declares a function, which goes at the top level
 fn main() {
   fn inner() {
   }
 }
 
-# case: `spawn` needs a function call
+// case: `spawn` needs a function call
 fn main() {
   spawn 1 + 2
 }
 
-# case: cannot use `++` here
+// case: cannot use `++` here
 fn main() {
   (1 + 2)++
 }
 
-# case: cannot assign to this expression
+// case: cannot assign to this expression
 fn main() {
   1 + 2 = 3
 }
 
-# case: comparisons cannot be chained
+// case: comparisons cannot be chained
 fn main() {
   let ok = 1 < 2 < 3
 }
 
-# case: number is too large for Int
+// case: number is too large for Int
 fn main() {
   let x = 9223372036854775808
 }
 
-# case: expected `}` after the value, found number `2`
+// case: expected `}` after the value, found number `2`
 fn main() {
   print("a {1 2} b")
 }
 
-# case: a Map here needs parentheses
+// case: a Map here needs parentheses
 fn main() {
   for k in {"a": 1}.keys() {
   }
 }
 
-# case: expected an expression, found `)`
+// case: expected an expression, found `)`
 fn main() {
   let x = )
 }
 
-# case: `match` needs at least one arm
+// case: `match` needs at least one arm
 fn main() {
   match 1 {
   }
 }
 
-# case: this `{` is never closed
+// case: this `{` is never closed
 fn main() {
   match 1 {
     1 -> print(1)
 
-# case: expected the next arm, found number `2`
+// case: expected the next arm, found number `2`
 fn main() {
   match 1 {
     1 -> { print(1) } 2 -> print(2)
   }
 }
 
-# case: expected a number after `-`
+// case: expected a number after `-`
 fn main() {
   match 1 {
     -x -> print(1)
   }
 }
 
-# case: expected a pattern, found `(`
+// case: expected a pattern, found `(`
 fn main() {
   match 1 {
     (1) -> print(1)
   }
 }
 
-# case: add a `}` to close the fields of `User`
+// case: add a `}` to close the fields of `User`
 type User {
   name: String
 
-# case: a type can only be optional once
+// case: a type can only be optional once
 fn main() {
   let x: Int?? = none
   print(x ?? 0)
 }
 
-# case: `spawn` needs a function call
+// case: `spawn` needs a function call
 fn main() {
   let p = spawn 42
 }
 
-# case: put `:` between `n` and its type
+// case: put `:` between `n` and its type
 fn double(n Int) -> Int {
   n * 2
 }
 
-# case: BinX writes the result type after `->`
+// case: BinX writes the result type after `->`
 fn add(a: Int, b: Int): Int {
   a + b
 }
 
-# case: blocks use braces in BinX, not `:`
+// case: blocks use braces in BinX, not `:`
 fn main() {
   let n = 2
   if n > 1:
     print(n)
 }
 
-# case: `=` stores a value; to compare, write `==`
+// case: `=` stores a value; to compare, write `==`
 fn main() {
   let n = 2
   if n = 5 {
@@ -280,7 +280,7 @@ fn main() {
   }
 }
 
-# case: BinX has no `foreach`
+// case: BinX has no `foreach`
 fn main() {
   let xs = [1, 2]
   foreach x in xs {
@@ -288,7 +288,7 @@ fn main() {
   }
 }
 
-# case: expected the closure's body
+// case: expected the closure's body
 fn main() {
   let f = fn(x: Int) x * 2
   print(f(1))

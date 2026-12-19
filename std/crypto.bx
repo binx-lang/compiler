@@ -1,13 +1,13 @@
-# crypto: hashing, message authentication, key derivation and secure random
-# bytes.
-#
-#   import crypto
-#
-#   let digest = crypto.sha256("hello".to_bytes())
-#   print(digest.hex())
-#
-# Everything comes from mbedTLS, a widely audited library: BinX implements
-# no cryptography itself.
+// crypto: hashing, message authentication, key derivation and secure random
+// bytes.
+//
+//   import crypto
+//
+//   let digest = crypto.sha256("hello".to_bytes())
+//   print(digest.hex())
+//
+// Everything comes from mbedTLS, a widely audited library: BinX implements
+// no cryptography itself.
 
 extern fn bx_crypto_sha256(data: Bytes) -> Bytes
 extern fn bx_crypto_md5(data: Bytes) -> Bytes
@@ -16,20 +16,20 @@ extern fn bx_crypto_pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int,
 extern fn bx_crypto_random(n: Int) -> Bytes
 extern fn bx_crypto_equal(a: Bytes, b: Bytes) -> Bool
 
-# The SHA-256 hash of `data`: 32 bytes.
+// The SHA-256 hash of `data`: 32 bytes.
 fn sha256(data: Bytes) -> Bytes {
   bx_crypto_sha256(data)
 }
 
-# HMAC-SHA-256 of `msg` with `key`: 32 bytes that only someone with the key
-# can make (signing webhooks, tokens).
+// HMAC-SHA-256 of `msg` with `key`: 32 bytes that only someone with the key
+// can make (signing webhooks, tokens).
 fn hmac_sha256(key: Bytes, msg: Bytes) -> Bytes {
   bx_crypto_hmac_sha256(key, msg)
 }
 
-# PBKDF2 with HMAC-SHA-256: a key of `len` bytes (1 to 1024) from a
-# password and a salt, slowed down by `iterations` (at least 1; use 600000
-# or more to store passwords).
+// PBKDF2 with HMAC-SHA-256: a key of `len` bytes (1 to 1024) from a
+// password and a salt, slowed down by `iterations` (at least 1; use 600000
+// or more to store passwords).
 fn pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes {
   if iterations < 1 {
     panic("crypto.pbkdf2_sha256: iterations must be at least 1, got {iterations}")
@@ -40,14 +40,14 @@ fn pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Byt
   bx_crypto_pbkdf2_sha256(password, salt, iterations, len)
 }
 
-# The MD5 hash of `data`: 16 bytes. MD5 is broken: use it only where an old
-# protocol or file format requires it, never for security.
+// The MD5 hash of `data`: 16 bytes. MD5 is broken: use it only where an old
+// protocol or file format requires it, never for security.
 fn md5(data: Bytes) -> Bytes {
   bx_crypto_md5(data)
 }
 
-# `n` bytes (0 to 1 MB) from the operating system's secure random generator:
-# for keys, tokens, salts and nonces.
+// `n` bytes (0 to 1 MB) from the operating system's secure random generator:
+// for keys, tokens, salts and nonces.
 fn random_bytes(n: Int) -> Bytes {
   if n < 0 or n > 1_048_576 {
     panic("crypto.random_bytes: from 0 to 1048576 bytes, got {n}")
@@ -55,8 +55,8 @@ fn random_bytes(n: Int) -> Bytes {
   bx_crypto_random(n)
 }
 
-# Whether `a` and `b` are equal, in a time that doesn't depend on where they
-# differ: compare secrets (tokens, MACs) with this, not `==`.
+// Whether `a` and `b` are equal, in a time that doesn't depend on where they
+// differ: compare secrets (tokens, MACs) with this, not `==`.
 fn equal(a: Bytes, b: Bytes) -> Bool {
   bx_crypto_equal(a, b)
 }

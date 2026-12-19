@@ -1,8 +1,8 @@
-# test-checked-only
-# test-panic: integer overflow (at tally_overflow.bx:13)
-# The overflow check stays when a list isn't a tally list: here an item is
-# set to the largest Int before the loop, so `+= 1` overflows, and BinX
-# stops at that line instead of wrapping around to a negative count.
+// test-checked-only
+// test-panic: integer overflow (at tally_overflow.bx:13)
+// The overflow check stays when a list isn't a tally list: here an item is
+// set to the largest Int before the loop, so `+= 1` overflows, and BinX
+// stops at that line instead of wrapping around to a negative count.
 
 fn count(values: List[Int]) -> List[Int] {
   var counts = List.filled(4, 0)

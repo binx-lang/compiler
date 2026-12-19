@@ -1,4 +1,4 @@
-# The tool's work, kept apart from main.bx so the tests can call it.
+// The tool's work, kept apart from main.bx so the tests can call it.
 
 fn hello(who: String) -> String {
   let name = who.trim()

@@ -110,9 +110,9 @@ What each edition changed:
 ## Comments and lines
 
 ```
-# A comment runs to the end of the line.
-// So does this one.
-let total = price * quantity   # also after code
+// A comment runs to the end of the line.
+# So does this one.
+let total = price * quantity   // also after code
 
 /*
    A block comment, over as many lines as you like.
@@ -120,7 +120,8 @@ let total = price * quantity   # also after code
 let tax = total * 15 / 100 /* or inside a line */
 ```
 
-- `#`, `//` and `/* */` all work, so code from PHP, JavaScript, C or Python reads naturally. `/* */` comments don't nest, as in those languages.
+- `//`, `#` and `/* */` all work, so code from PHP, JavaScript, C or Python reads naturally. `/* */` comments don't nest, as in those languages.
+- **BinX's own code writes `//`**, as PHP, JavaScript, Go and Rust do, and keeps `#` for attributes (`#[...]`), so a comment and an attribute never look alike. `#` comments keep working.
 - A `/* */` comment over several lines ends a statement like a line break does (as in Go).
 - `#[` is reserved for attributes, which may come later in that form (as PHP 8 and Rust write them, like `#[Validate]`), so it can't start a comment: write `# [note]` with a space. Settings on a function are written `@name` today, like `@unchecked`.
 - `binx fmt` keeps every comment, and the lines inside a `/* */` exactly as written.
@@ -165,7 +166,7 @@ Blocks are written in curly braces, as in PHP, C, Rust and Go: `fn main() {` ...
 var a = User("Ana", 31)
 var b = a
 b.age = 40
-print(a.age)    # 31
+print(a.age)    // 31
 ```
 
 Copies are cheap: they share memory until one side changes (copy-on-write).
@@ -173,10 +174,10 @@ Copies are cheap: they share memory until one side changes (copy-on-write).
 ## Variables
 
 ```
-let name = "Ana"           # immutable; the type (String) is inferred
-var count = 0              # mutable
+let name = "Ana"           // immutable; the type (String) is inferred
+var count = 0              // mutable
 count += 1
-var ids: List[Int] = []    # a type annotation is needed when the value doesn't decide it
+var ids: List[Int] = []    // a type annotation is needed when the value doesn't decide it
 var found: User? = none
 ```
 
@@ -192,16 +193,16 @@ var found: User? = none
 
 ```
 fn add(a: Int, b: Int) -> Int {
-  a + b                       # the last expression is the result
+  a + b                       // the last expression is the result
 }
 
-fn greet(name: String) {        # no `->`: returns nothing
+fn greet(name: String) {        // no `->`: returns nothing
   print("Hello, {name}")
 }
 
 fn sign(n: Int) -> Int {
   if n < 0 {
-    return -1                 # `return` leaves early
+    return -1                 // `return` leaves early
   }
   if n == 0 {
     0
@@ -227,7 +228,7 @@ fn packed_digit(x: Int) -> Int {
   (x >> 4) * 10 + (x & 15)
 }
 
-@unchecked(overflow)            # overflow wraps around here; indexes are still checked
+@unchecked(overflow)            // overflow wraps around here; indexes are still checked
 fn checksum(data: Bytes) -> Int {
   var sum = 0
   for i in 0..data.len() {
@@ -269,8 +270,8 @@ type User {
   tags: List[String]
 }
 
-let a = User(name: "Ana", age: 31, email: none, tags: ["admin"])   # named
-let b = User("Rui", 17, "rui@mail.com", [])                       # positional
+let a = User(name: "Ana", age: 31, email: none, tags: ["admin"])   // named
+let b = User("Rui", 17, "rui@mail.com", [])                       // positional
 print(a.name)
 ```
 
@@ -291,9 +292,9 @@ enum Payment {
   Transfer(bank: String, reference: String, cents: Int)
 }
 
-let a = Card("4242", 1250)                                      # fields in order
-let b = Transfer(bank: "Desjardins", reference: "QC-17", cents: 9900)   # or by name
-let c = Cash                                                    # a case without fields
+let a = Card("4242", 1250)                                      // fields in order
+let b = Transfer(bank: "Desjardins", reference: "QC-17", cents: 9900)   // or by name
+let c = Cash                                                    // a case without fields
 
 fn describe(p: Payment) -> String {
   match p {
@@ -318,9 +319,9 @@ Enums cost little: a value is one pointer, the case is told apart by the value's
 
 ```
 var xs = [3, 1, 2]
-xs.push(4)                 # only on a `var`
-print(xs.len())            # 4
-print(xs[0])               # 3; indexes start at 0
+xs.push(4)                 // only on a `var`
+print(xs.len())            // 4
+print(xs[0])               // 3; indexes start at 0
 xs[1] = 10
 for x in xs {
   print(x)
@@ -337,8 +338,8 @@ for i in 0..xs.len() {
 **A list of many copies of one value**, made in one step:
 
 ```
-var marks = List.filled(20_000_000, true)    # 20 million `true`s
-var grid = List.filled(9, ".")               # [".", ".", ".", ...]
+var marks = List.filled(20_000_000, true)    // 20 million `true`s
+var grid = List.filled(9, ".")               // [".", ".", ".", ...]
 ```
 
 `List.filled(count, value)` allocates the whole list at once and fills it, like Rust's `vec![value; count]`, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/compute/sieve_tuned.bx`). A count below 0 stops the program with an error.
@@ -347,8 +348,8 @@ var grid = List.filled(9, ".")               # [".", ".", ".", ...]
 
 ```
 let cities = ["Montreal", "Quebec", "Laval"]
-print(cities.join(", "))        # Montreal, Quebec, Laval
-print(cities.join(""))          # MontrealQuebecLaval
+print(cities.join(", "))        // Montreal, Quebec, Laval
+print(cities.join(""))          // MontrealQuebecLaval
 ```
 
 It measures the result first and makes it in one step. Building a long text with `+` in a loop copies everything built so far on every pass, so collect the pieces in a list and join them once.
@@ -358,13 +359,13 @@ It measures the result first and makes it in one step. Building a long text with
 A `Map[K, V]` maps keys to values, like a PHP array with keys, a Python `dict` or a Go `map`. Keys are `Int` or `String`; values can be any type except an optional.
 
 ```
-var population = {"Montreal": 1_762_949, "Laval": 438_366}   # Map[String, Int]
-population["Gatineau"] = 291_041          # add (only on a `var`)
-population["Laval"] = 440_000             # replace
-print(population.len())                   # 3
-print(population["Montreal"] ?? 0)        # 1762949
-print(population["Toronto"] ?? 0)         # 0: reading gives an optional
-population.remove("Laval")                # true if it was there
+var population = {"Montreal": 1_762_949, "Laval": 438_366}   // Map[String, Int]
+population["Gatineau"] = 291_041          // add (only on a `var`)
+population["Laval"] = 440_000             // replace
+print(population.len())                   // 3
+print(population["Montreal"] ?? 0)        // 1762949
+print(population["Toronto"] ?? 0)         // 0: reading gives an optional
+population.remove("Laval")                // true if it was there
 for city in population.keys() {
   print("{city}: {population[city] ?? 0}")
 }
@@ -406,8 +407,8 @@ BinX has two number types: `Int` for whole numbers and `Float` for numbers with 
 ```
 let price = 19.99
 let qty = 3
-let total = price * qty.to_float()      # 59.97
-print("total: {total.fixed(2)}")        # total: 59.97
+let total = price * qty.to_float()      // 59.97
+print("total: {total.fixed(2)}")        // total: 59.97
 ```
 
 **`Int` and `Float` never mix silently.** `qty * price` is a compile error: convert one side, with `qty.to_float()` or `price.round().to_int()`. The exception is a whole number written directly in the code where a `Float` is expected (`half(3)`, `radius * 2`, `[1, 2.5]`). That conversion is exact, so the compiler does it for you.
@@ -444,10 +445,10 @@ Trigonometry, logarithms and powers are in the [`math`](stdlib.md#math) module.
 ```
 let price: Decimal = 19.90
 let qty = 3
-let subtotal = price * qty.to_decimal()        # 59.70
-let gst = (subtotal * 0.05).round(2)           # 2.99
-let qst = (subtotal * 0.09975).round(2)        # 5.96
-print("total: {subtotal + gst + qst}")         # total: 68.65
+let subtotal = price * qty.to_decimal()        // 59.70
+let gst = (subtotal * 0.05).round(2)           // 2.99
+let qst = (subtotal * 0.09975).round(2)        // 5.96
+print("total: {subtotal + gst + qst}")         // total: 68.65
 ```
 
 **Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, and `[9.99, 100]` as a `List[Decimal]`. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
@@ -483,9 +484,9 @@ print("total: {subtotal + gst + qst}")         # total: 68.65
 
 ```
 let name = "Ana"
-let greeting = "Hello, {name}! You are {age} years old."   # interpolation
-let raw = '{"name": "Ana"}'                                # single quotes: no interpolation
-let both = greeting + " Welcome."                          # join with +
+let greeting = "Hello, {name}! You are {age} years old."   // interpolation
+let raw = '{"name": "Ana"}'                                // single quotes: no interpolation
+let both = greeting + " Welcome."                          // join with +
 ```
 
 **Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal brace. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
@@ -522,11 +523,11 @@ fn reverse_complement(dna: String) -> String {
   var out = List.filled(n, 0)
   for i in 0..n {
     out[i] = match dna.byte(n - 1 - i) {
-      65 -> 84      # A -> T
-      84 -> 65      # T -> A
-      67 -> 71      # C -> G
-      71 -> 67      # G -> C
-      _ -> 78       # anything else -> N
+      65 -> 84      // A -> T
+      84 -> 65      // T -> A
+      67 -> 71      // C -> G
+      71 -> 67      // G -> C
+      _ -> 78       // anything else -> N
     }
   }
   String.from_bytes(out) ?? ""
@@ -539,7 +540,7 @@ fn reverse_complement(dna: String) -> String {
 var gc = 0
 for i in 0..dna.len() {
   let b = dna.byte(i)
-  if b == 71 or b == 67 {     # 'G' or 'C'
+  if b == 71 or b == 67 {     // 'G' or 'C'
     gc++
   }
 }
@@ -552,11 +553,11 @@ Strings compare with `==` and `!=`. `<`, `>` and the other ordering comparisons 
 `Bytes` holds raw data: any byte from 0 to 255, not necessarily text. Images, compressed data, network protocols and mainframe records (EBCDIC text, packed numbers) are Bytes. A `String` is always valid UTF-8 text, so BinX keeps the two apart: nothing turns one into the other without you asking.
 
 ```
-let hi = "Hi".to_bytes()                                       # text to Bytes: no copy
-let raw = Bytes.from_list([0xC3, 0xE4, 0x01, 0x2C]) ?? hi      # none if an item isn't 0 to 255
-print(raw.hex())                                               # c3e4012c
-print(raw.byte(2) << 8 | raw.byte(3))                          # 300
-print(raw.to_string() ?? "not text")                           # not text
+let hi = "Hi".to_bytes()                                       // text to Bytes: no copy
+let raw = Bytes.from_list([0xC3, 0xE4, 0x01, 0x2C]) ?? hi      // none if an item isn't 0 to 255
+print(raw.hex())                                               // c3e4012c
+print(raw.byte(2) << 8 | raw.byte(3))                          // 300
+print(raw.to_string() ?? "not text")                           // not text
 ```
 
 | Method | Gives | Example |
@@ -583,7 +584,7 @@ Data made of records of the same size (mainframe files, binary logs, sensor read
 
 ```
 for rec in b.records(100) {
-  cents += cobol.packed(rec, 10, 8)     # a field 10 bytes into the record
+  cents += cobol.packed(rec, 10, 8)     // a field 10 bytes into the record
   tx_count += rec.int32_be(18)
   if rec.byte(22) == a {
     type_a++
@@ -607,7 +608,7 @@ Only an optional type (`T?`) can be `none`. The compiler won't let you use the v
 fn find(users: List[User], name: String) -> User? {
   for u in users {
     if u.name == name {
-      return u              # a User becomes User? automatically
+      return u              // a User becomes User? automatically
     }
   }
   none
@@ -618,7 +619,7 @@ match find(users, "Ana") {
   none -> print("not found")
 }
 
-let age = "42".to_int() ?? 0      # ?? gives a default when the left side is none
+let age = "42".to_int() ?? 0      // ?? gives a default when the left side is none
 ```
 
 `find(users, "Ana").name` is a compile error: "this value might be none". `??` can be chained: `a ?? b ?? 0`.
@@ -642,17 +643,17 @@ fn find(id: Int) -> User! {
     return error("ids are never negative, got {id}")
   }
   match db_lookup(id) {
-    some(u) -> u                     # a User becomes User! automatically
+    some(u) -> u                     // a User becomes User! automatically
     none -> error("user {id} not found")
   }
 }
 
-fn save(u: User) -> ! {              # nothing, or an error
+fn save(u: User) -> ! {              // nothing, or an error
   if u.name == "" {
     return error("a name is required")
   }
-  write(u)?                          # stops here if write fails
-}                                    # reaching the end means success
+  write(u)?                          // stops here if write fails
+}                                    // reaching the end means success
 ```
 
 ### Failures pass up by themselves
@@ -661,8 +662,8 @@ In a function that returns a result, a failure nobody handles goes to the caller
 
 ```
 fn checkout(cart: Cart) -> Receipt! {
-  let customer = find_customer(cart.customer_id)    # NotFound passes up
-  let charge = payments.charge(customer, cart.total) # so does a declined card
+  let customer = find_customer(cart.customer_id)    // NotFound passes up
+  let charge = payments.charge(customer, cart.total) // so does a declined card
   save_receipt(charge)
 }
 ```
@@ -686,9 +687,9 @@ Each call that can fail returns from `checkout` with its error when it fails, ex
 ```
 fn show(id: Int) -> Page! {
   let order = find_order(id) catch NotFound {
-    return redirect("/orders")         # only this kind is handled here
+    return redirect("/orders")         // only this kind is handled here
   }
-  render(order)                        # any other failure passes up
+  render(order)                        // any other failure passes up
 }
 
 let rates = fetch_rates() catch cached_rates
@@ -704,8 +705,8 @@ fn checkout(cart: Cart) -> Receipt! {
   reserve(cart.seats)
 
   let paid = charge(cart) catch e {
-    release(cart.seats)            # undo the reservation...
-    return e                       # ...and fail with the card's own reason
+    release(cart.seats)            // undo the reservation...
+    return e                       // ...and fail with the card's own reason
   }
 
   confirm(cart.seats, paid)
@@ -722,7 +723,7 @@ In a function that returns a result, any `Error` value returned this way becomes
 
 ```
 fn main() -> ! {
-  let config = load_config("app.toml")   # error: could not open "app.toml": ...
+  let config = load_config("app.toml")   // error: could not open "app.toml": ...
   serve(config)
 }
 ```
@@ -819,15 +820,15 @@ if score >= 90 {
   print("try again")
 }
 
-let label = n > 0 ? "positive" : "not positive"     # the short `if`
+let label = n > 0 ? "positive" : "not positive"     // the short `if`
 
 while i < 10 {
   i += 1
 }
 
-for x in [1, 2, 3] { ... }     # each item of a list
-for i in 0..10 { ... }         # 0, 1, ..., 9: the end is excluded
-for msg in ch { ... }          # each message until the channel is closed and empty
+for x in [1, 2, 3] { ... }     // each item of a list
+for i in 0..10 { ... }         // 0, 1, ..., 9: the end is excluded
+for msg in ch { ... }          // each message until the channel is closed and empty
 ```
 
 `break` leaves the innermost loop, and `continue` goes to its next turn. A condition must be a `Bool`: there's no "truthy" `0` or `""`.
@@ -853,10 +854,10 @@ fn first_free(seats: List[Bool]) -> Int {
 ```
 let label = n > 0 ? "positive" : "not positive"
 let fee = total >= 5000 ? 0 : 990
-let sign = n > 0 ? "positive" : n < 0 ? "negative" : "zero"   # read as if / else if / else
+let sign = n > 0 ? "positive" : n < 0 ? "negative" : "zero"   // read as if / else if / else
 print("{n} items: {n >= 3 ? price * n * 9 / 10 : price * n} cents")
 
-let shipping = total >= 5000     # a long one can be split over lines
+let shipping = total >= 5000     // a long one can be split over lines
   ? 0
   : 990
 ```
@@ -873,8 +874,8 @@ let shipping = total >= 5000     # a long one can be split over lines
 ```
 let display = name ?: "Anonymous"
 let shown = tags ?: ["general"]
-let first = nickname ?: username ?: "guest"   # the first one that isn't empty
-let city = (form_city ?? "") ?: "Montreal"    # none or empty: `??` first
+let first = nickname ?: username ?: "guest"   // the first one that isn't empty
+let city = (form_city ?? "") ?: "Montreal"    // none or empty: `??` first
 ```
 
 - **Only text, Lists and Maps can be empty.** In PHP, `0`, `"0"` and `false` count as empty too, so `$qty ?: 1` silently turns a real quantity of 0 into 1. In BinX, `qty ?: 1` is a compile error that says to write the rule out: `qty > 0 ? qty : 1`.
@@ -892,8 +893,8 @@ match req.path {
 
 match user {
   some(u) -> {
-    print("hello {u.name}")      # an arm can have several lines,
-    count += 1                   # up to the next pattern
+    print("hello {u.name}")      // an arm can have several lines,
+    count += 1                   // up to the next pattern
   }
   none -> print("nobody")
 }
@@ -943,9 +944,9 @@ Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Fl
 
 ```
 let flags = 0b0101
-let has_read = flags & 0b0001 != 0       # true
-let packed = (r << 16) | (g << 8) | b    # three bytes in one Int
-let low = value & 0xFF                   # the lowest byte
+let has_read = flags & 0b0001 != 0       // true
+let packed = (r << 16) | (g << 8) | b    // three bytes in one Int
+let low = value & 0xFF                   // the lowest byte
 ```
 
 **Shifts** take a count from 0 to 63. A count outside that range stops the program ("shift out of range"), and a fixed one (`x << 64`) is a compile error. `--unchecked` takes the count modulo 64 instead, as the processor does. `<<` doesn't check whether bits are shifted out of the top: `1 << 63` is the smallest `Int`. `>>` copies the sign bit, so `-16 >> 2` is `-4`.
@@ -954,8 +955,8 @@ let low = value & 0xFF                   # the lowest byte
 
 ```
 let big = 9223372036854775807
-print(big +% 1)                      # -9223372036854775808
-var h = 1469598103934665603          # an FNV-1a hash of some text
+print(big +% 1)                      // -9223372036854775808
+var h = 1469598103934665603          // an FNV-1a hash of some text
 for i in 0..text.len() {
   h = (h ^ text.byte(i)) *% 1099511628211
 }
@@ -968,7 +969,7 @@ Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. D
 ## Modules and `import`
 
 ```
-# shapes.bx
+// shapes.bx
 type Rect {
   w: Int
   h: Int
@@ -980,12 +981,12 @@ fn area(r: Rect) -> Int {
 ```
 
 ```
-# main.bx
+// main.bx
 import shapes
 
 fn main() {
   let r = shapes.Rect(3, 4)
-  print(shapes.area(r))   # or r.area()
+  print(shapes.area(r))   // or r.area()
 }
 ```
 
@@ -1004,7 +1005,7 @@ fn full_name(u: User) -> String {
   "{u.first} {u.last}"
 }
 
-print(user.full_name())       # the same as full_name(user)
+print(user.full_name())       // the same as full_name(user)
 ```
 
 This is how the standard library reads: `conn.write("hi")`, `req.header("host")`, `http.text("x").status(404)`.
@@ -1022,8 +1023,8 @@ fn inc(n: Int) -> Int {
   n + 1
 }
 
-print(twice(inc, 5))          # 7
-http.serve(8080, route)       # the web server takes your handler this way
+print(twice(inc, 5))          // 7
+http.serve(8080, route)       // the web server takes your handler this way
 ```
 
 ### Closures
@@ -1032,7 +1033,7 @@ A closure is a function written right where it's used, without a name. It's a va
 
 ```
 let with_tax = fn(price: Int) => price * 115 / 100
-print(with_tax(200))          # 230
+print(with_tax(200))          // 230
 ```
 
 After `=>` comes one expression, the result. For more than one line, use a block, and the last expression is the result, as in any function:
@@ -1051,7 +1052,7 @@ let label = fn(seats: Int) -> String {
 ```
 fn keep(flights: List[Flight], wanted: fn(Flight) -> Bool) -> List[Flight] { ... }
 
-let open = keep(flights, fn(f) => f.seats_left > 0)     # f is a Flight
+let open = keep(flights, fn(f) => f.seats_left > 0)     // f is a Flight
 let cheap: fn(Flight) -> Bool = fn(f) => f.price < 500
 ```
 
@@ -1061,7 +1062,7 @@ Anywhere else, write the parameter types (`fn(x: Int) => ...`); BinX says so if 
 
 ```
 let city = "Montreal"
-let from_here = fn(f: Flight) => f.from == city    # has its own copy of city
+let from_here = fn(f: Flight) => f.from == city    // has its own copy of city
 ```
 
 So a closure can't change a variable from outside it: `total = total + x` or `cities.push(x)` inside one is an error, which says to return the new value instead. And changing a variable after the closure was made doesn't change the closure's copy. Copying keeps BinX's promises: a closure can be sent to another process (`spawn worker(fn(x) => x + offset)`) with no data shared, and since a closure never refers to itself, reference counting frees it as soon as it's no longer used, with no garbage collector.
@@ -1084,7 +1085,7 @@ fn discount(percent: Int) -> fn(Int) -> Int {
 }
 
 let summer = discount(15)
-print(summer(400))            # 340
+print(summer(400))            // 340
 ```
 
 **In types and lists:** a field or a list item can hold a function (`test: fn(Int) -> Bool`, `List[fn(Int) -> Int]`). To call it, put it in a variable first: `let test = rule.test`, then `test(5)`. (Calling `rule.test(5)` or `checks[0](5)` directly is planned.)
@@ -1138,8 +1139,8 @@ The [concurrency guide](concurrency.md) explains scheduling, crashes and deadloc
 ```
 import json
 
-let text = json.encode(User("Ana", 31, none))   # {"name":"Ana","age":31,"email":null}
-let user: User? = json.decode(text)              # none if the text doesn't fit the type
+let text = json.encode(User("Ana", 31, none))   // {"name":"Ana","age":31,"email":null}
+let user: User? = json.decode(text)              // none if the text doesn't fit the type
 ```
 
 A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Float`, `Decimal`, `Bool`, `String`, lists, Maps, optionals, and your own types made of those. A Map is a JSON object with its keys in order; `Int` keys are written as strings (`{"12": "x"}`), and decoding rejects keys that aren't whole numbers. A `Decimal` is written exactly, with its decimal places (`19.90`), and read exactly from any JSON number. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).

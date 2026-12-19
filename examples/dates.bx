@@ -1,5 +1,5 @@
-# Dates and times: a flight from Montreal. The time read from the text keeps
-# its offset (-05:00, Montreal in winter); .utc() gives the same moment in UTC.
+// Dates and times: a flight from Montreal. The time read from the text keeps
+// its offset (-05:00, Montreal in winter); .utc() gives the same moment in UTC.
 import time
 
 type Flight {

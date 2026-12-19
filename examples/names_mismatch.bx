@@ -1,6 +1,6 @@
-# test-panic: the channel named "orders" carries another type of message
+// test-panic: the channel named "orders" carries another type of message
 
-# Everyone using a name must agree on what the channel carries.
+// Everyone using a name must agree on what the channel carries.
 fn main() {
   let a: Channel[Int] = channel_named("orders")
   a.send(1)

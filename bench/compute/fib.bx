@@ -1,4 +1,4 @@
-# Recursive Fibonacci of 40: function calls.
+// Recursive Fibonacci of 40: function calls.
 
 fn fib(n: Int) -> Int {
   if n < 2 {

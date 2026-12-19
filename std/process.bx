@@ -1,15 +1,15 @@
-# process: know when a process ends, and why.
-#
-#   import process
-#
-#   let worker = spawn import_orders(file)    # `spawn` used as a value: a Process
-#   match worker.wait() {
-#     Finished -> print("done")
-#     Crashed(message) -> print("it crashed: {message}")
-#   }
-#
-#   # Keep processes running: restart any that crashes (a supervisor).
-#   process.supervise([spawn mailer(config), spawn importer(config)])
+// process: know when a process ends, and why.
+//
+//   import process
+//
+//   let worker = spawn import_orders(file)    # `spawn` used as a value: a Process
+//   match worker.wait() {
+//     Finished -> print("done")
+//     Crashed(message) -> print("it crashed: {message}")
+//   }
+//
+//   # Keep processes running: restart any that crashes (a supervisor).
+//   process.supervise([spawn mailer(config), spawn importer(config)])
 
 import time
 
@@ -27,19 +27,19 @@ extern fn bx_proc_limit_memory(size: String)
 extern fn bx_proc_share_memory(size: String)
 extern fn bx_proc_memory() -> Int
 
-# How a process ended.
+// How a process ended.
 enum Exit {
-  # It returned normally.
+  // It returned normally.
   Finished
-  # It stopped on a panic: the message, with the file and line.
+  // It stopped on a panic: the message, with the file and line.
   Crashed(message: String)
-  # It was stopped on purpose (`stop`, a link, or its supervisor), and why.
+  // It was stopped on purpose (`stop`, a link, or its supervisor), and why.
   Stopped(reason: String)
 }
 
-# Waits until the process has ended, then says how. Waiting for one that has
-# already ended returns at once, and any number of processes can wait for the
-# same one.
+// Waits until the process has ended, then says how. Waiting for one that has
+// already ended returns at once, and any number of processes can wait for the
+// same one.
 fn wait(p: Process) -> Exit {
   let done = bx_proc_chan(p)
   for _ in done {
@@ -50,8 +50,8 @@ fn wait(p: Process) -> Exit {
   }
 }
 
-# As `wait`, but gives up after `ms` milliseconds: none if the process is
-# still running then (it keeps running; `stop` it if it should end).
+// As `wait`, but gives up after `ms` milliseconds: none if the process is
+// still running then (it keeps running; `stop` it if it should end).
 fn wait_within(p: Process, ms: Int) -> Exit? {
   let _ = bx_proc_chan(p).receive_within(ms)
   if not bx_proc_ended(p) {
@@ -60,30 +60,30 @@ fn wait_within(p: Process, ms: Int) -> Exit? {
   p.wait()
 }
 
-# Gives the process a name others can find it by (`process.named`). false if
-# another running process has it. The name goes when the process ends, so a
-# restarted process registers again (usually first thing it does).
+// Gives the process a name others can find it by (`process.named`). false if
+// another running process has it. The name goes when the process ends, so a
+// restarted process registers again (usually first thing it does).
 fn register(p: Process, name: String) -> Bool {
   bx_proc_register(p, name)
 }
 
-# The running process registered as `name`, if any.
+// The running process registered as `name`, if any.
 fn named(name: String) -> Process? {
   bx_proc_named(name)
 }
 
-# Takes the name away (the process keeps running).
+// Takes the name away (the process keeps running).
 fn unregister(name: String) {
   bx_proc_unregister(name)
 }
 
-# Has the process ended (finished, crashed or been stopped)? Doesn't wait.
+// Has the process ended (finished, crashed or been stopped)? Doesn't wait.
 fn ended(p: Process) -> Bool {
   bx_proc_ended(p)
 }
 
-# Sends how the process ended to `exits`, once it has ended: a monitor, as in
-# Erlang. Watch any number of processes with the same channel.
+// Sends how the process ended to `exits`, once it has ended: a monitor, as in
+// Erlang. Watch any number of processes with the same channel.
 fn watch(p: Process, exits: Channel[Exit]) {
   spawn report(p, exits)
 }
@@ -92,60 +92,60 @@ fn report(p: Process, exits: Channel[Exit]) {
   exits.send(wait(p))
 }
 
-# Asks the process to stop. A running process stops at its next function
-# call or loop turn, one waiting on a channel at once, and one sleeping or
-# waiting on a socket when that wait ends. It's released like a crashed one
-# (nothing leaks), quietly: `wait` gives `Stopped("stopped")`. Stopping a
-# process that has already ended does nothing.
+// Asks the process to stop. A running process stops at its next function
+// call or loop turn, one waiting on a channel at once, and one sleeping or
+// waiting on a socket when that wait ends. It's released like a crashed one
+// (nothing leaks), quietly: `wait` gives `Stopped("stopped")`. Stopping a
+// process that has already ended does nothing.
 fn stop(p: Process) {
   bx_proc_stop(p, none)
 }
 
-# `stop`, with the reason `wait` will give: `Stopped(reason)`.
+// `stop`, with the reason `wait` will give: `Stopped(reason)`.
 fn stop_with(p: Process, reason: String) {
   bx_proc_stop(p, reason)
 }
 
-# Limits the memory this process may hold, e.g. "64 MB" (also KB, GB or B;
-# "64M" works too). Going over stops it, as `stop` does, with the reason
-# "it used more than 64 MB, its memory limit": a supervisor can restart it,
-# and the rest of the program keeps running. Processes it starts afterwards
-# get the same limit.
+// Limits the memory this process may hold, e.g. "64 MB" (also KB, GB or B;
+// "64M" works too). Going over stops it, as `stop` does, with the reason
+// "it used more than 64 MB, its memory limit": a supervisor can restart it,
+// and the rest of the program keeps running. Processes it starts afterwards
+// get the same limit.
 fn limit_memory(size: String) {
   bx_proc_limit_memory(size)
 }
 
-# Limits the memory this process and the ones it starts from now on may
-# hold together, e.g. "2 GB". When the group goes over, the one holding the
-# most memory is stopped (usually the one that leaks), with the reason "its
-# group went over 2 GB, the memory limit its processes share, and it held
-# the most (1.4 GB)". Each can still have its own limit (`limit_memory`).
+// Limits the memory this process and the ones it starts from now on may
+// hold together, e.g. "2 GB". When the group goes over, the one holding the
+// most memory is stopped (usually the one that leaks), with the reason "its
+// group went over 2 GB, the memory limit its processes share, and it held
+// the most (1.4 GB)". Each can still have its own limit (`limit_memory`).
 fn share_memory(size: String) {
   bx_proc_share_memory(size)
 }
 
-# Bytes of memory this process holds now.
+// Bytes of memory this process holds now.
 fn memory() -> Int {
   bx_proc_memory()
 }
 
-# The process running this code, as a Process: to hand to others so they can
-# watch or stop it. (It can't be restarted: it didn't come from `spawn`.)
+// The process running this code, as a Process: to hand to others so they can
+// watch or stop it. (It can't be restarted: it didn't come from `spawn`.)
 fn current() -> Process {
   bx_proc_self()
 }
 
-# Links the current process and `p`, as Erlang's links: if either crashes or
-# is stopped, the other is stopped too, with the reason. A process that
-# finishes normally doesn't stop the other. Use it for processes that only
-# make sense together (a connection and the process that writes to it).
+// Links the current process and `p`, as Erlang's links: if either crashes or
+// is stopped, the other is stopped too, with the reason. A process that
+// finishes normally doesn't stop the other. Use it for processes that only
+// make sense together (a connection and the process that writes to it).
 fn link(p: Process) {
   let me = current()
   spawn follow(p, me)
   spawn follow(me, p)
 }
 
-# Stops `other` when `p` crashes or is stopped.
+// Stops `other` when `p` crashes or is stopped.
 fn follow(p: Process, other: Process) {
   match wait(p) {
     Finished -> {}
@@ -154,26 +154,26 @@ fn follow(p: Process, other: Process) {
   }
 }
 
-# Starts the process again: the same function, with the arguments it was
-# first given (a Process keeps its own copy of them), as a new process.
+// Starts the process again: the same function, with the arguments it was
+// first given (a Process keeps its own copy of them), as a new process.
 fn restart(p: Process) -> Process {
   bx_proc_restart(p)
 }
 
-# Keeps processes running, as an Erlang supervisor does: when one crashes it
-# is started again, with the arguments it first had. Returns `Finished` once
-# every process has finished normally. If they crash too often (5 restarts
-# within 10 seconds), it stops restarting, stops the other processes, and
-# returns `Crashed` with the last crash: something is wrong that restarting
-# won't fix. A process stopped on purpose (`stop`) isn't restarted. Run it in a process
-# of its own to supervise in the background, or under another supervisor
-# (with `panic` on `Crashed`) to build a tree.
+// Keeps processes running, as an Erlang supervisor does: when one crashes it
+// is started again, with the arguments it first had. Returns `Finished` once
+// every process has finished normally. If they crash too often (5 restarts
+// within 10 seconds), it stops restarting, stops the other processes, and
+// returns `Crashed` with the last crash: something is wrong that restarting
+// won't fix. A process stopped on purpose (`stop`) isn't restarted. Run it in a process
+// of its own to supervise in the background, or under another supervisor
+// (with `panic` on `Crashed`) to build a tree.
 fn supervise(children: List[Process]) -> Exit {
   supervise_with(children, 5, 10)
 }
 
-# `supervise` with your own limit: at most `max_restarts` restarts within
-# `seconds` seconds.
+// `supervise` with your own limit: at most `max_restarts` restarts within
+// `seconds` seconds.
 fn supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> Exit {
   let ended: Channel[Ended] = channel()
   var kids = children
@@ -219,7 +219,7 @@ fn report_ended(p: Process, index: Int, out: Channel[Ended]) {
   out.send(Ended(index, wait(p)))
 }
 
-# The times (ms) at or after `from`.
+// The times (ms) at or after `from`.
 fn since(times: List[Int], from: Int) -> List[Int] {
   var out: List[Int] = []
   for t in times {

@@ -1,6 +1,6 @@
-# Decimals around the size where they stop fitting in the value itself
-# (2^56 in the last digit) and move to memory: every result must be the
-# same either way.
+// Decimals around the size where they stop fitting in the value itself
+// (2^56 in the last digit) and move to memory: every result must be the
+// same either way.
 
 fn main() {
   let big: Decimal = 72057594037927935

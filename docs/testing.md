@@ -3,9 +3,9 @@
 BinX has a test runner built in: `binx test`. There's nothing to install, no test classes and nothing to register. Write functions whose names start with `test_` in files ending in `_test.bx`, and run them.
 
 ```
-# money.bx
+// money.bx
 fn with_taxes(amount: Decimal) -> Decimal {
-  (amount * 1.14975).round(2)     # Quebec: GST 5% + QST 9.975%
+  (amount * 1.14975).round(2)     // Quebec: GST 5% + QST 9.975%
 }
 
 fn split(total: Decimal, people: Int) -> Decimal {
@@ -14,7 +14,7 @@ fn split(total: Decimal, people: Int) -> Decimal {
 ```
 
 ```
-# money_test.bx
+// money_test.bx
 import money
 
 fn test_taxes_are_rounded_to_the_cent() {
@@ -81,12 +81,12 @@ The message is the failure's own, without a source line: the failure was made wh
 
 `assert`, `assert_eq` and `panic` aren't only for tests. They work in any BinX program, and a failure stops only the process it happens in, like any other panic. An `assert` with a plain message inside a fast number-crunching function costs one comparison: the function keeps its full speed.
 
-### Testing that code stops: `# test-panic:`
+### Testing that code stops: `// test-panic:`
 
-Code that must refuse bad input with a panic (a packed decimal with a digit that isn't 0-9, a negative size) needs tests too. Put `# test-panic:` and part of the expected message on the line just above the test:
+Code that must refuse bad input with a panic (a packed decimal with a digit that isn't 0-9, a negative size) needs tests too. Put `// test-panic:` (or `# test-panic:`) and part of the expected message on the line just above the test:
 
 ```
-# test-panic: bad packed decimal: a digit isn't 0-9
+// test-panic: bad packed decimal: a digit isn't 0-9
 fn test_packed_stops_on_a_bad_digit() {
   print(cobol.packed(bytes([0x1A, 0x3C]), 0, 2))
 }
@@ -134,7 +134,7 @@ Coverage
 A benchmark answers "how fast is this?". Write a function named `bench_...` next to your tests (in a `*_test.bx` file), or in its own `*_bench.bx` file, and run `binx bench`. It's BinX's `go test -bench` or `cargo bench`.
 
 ```
-# money_test.bx
+// money_test.bx
 import money
 
 fn bench_split_bill() -> Int {

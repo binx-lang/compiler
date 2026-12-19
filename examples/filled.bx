@@ -1,6 +1,6 @@
-# List.filled(count, value): a list of many copies of one value, made in one
-# step instead of growing it with push. Here: a sieve of Eratosthenes, and a
-# small seating plan for a Montreal metro car.
+// List.filled(count, value): a list of many copies of one value, made in one
+// step instead of growing it with push. Here: a sieve of Eratosthenes, and a
+// small seating plan for a Montreal metro car.
 
 fn primes_below(limit: Int) -> Int {
   var marks = List.filled(limit, true)

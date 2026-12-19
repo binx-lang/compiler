@@ -1,6 +1,6 @@
-# Primes below 3 million with the sieve of Eratosthenes: how many there
-# are, the twin primes (pairs like 11 and 13), the largest gap between
-# neighbours, and how closely Gauss's estimate n / ln(n) predicts the count.
+// Primes below 3 million with the sieve of Eratosthenes: how many there
+// are, the twin primes (pairs like 11 and 13), the largest gap between
+// neighbours, and how closely Gauss's estimate n / ln(n) predicts the count.
 
 fn main() {
   let limit = 3000000
@@ -42,7 +42,7 @@ fn main() {
   print("{twins} twin prime pairs")
   print("largest prime: {last}")
   print("largest gap: {gap}, after {gap_after}")
-  # ln(3,000,000) is about 14.914; n / ln(n) undercounts primes.
+  // ln(3,000,000) is about 14.914; n / ln(n) undercounts primes.
   let estimate = limit * 1000 / 14914
   print("Gauss's estimate n / ln(n): {estimate}, {(count - estimate) * 1000 / count / 10}.{(count - estimate) * 1000 / count % 10}% too low")
 }

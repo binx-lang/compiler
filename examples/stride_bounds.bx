@@ -1,7 +1,7 @@
-# test-panic: list index out of bounds: the index is 10, but the list has 10 items (indexes 0 to 9) (at stride_bounds.bx:12)
-# A strided index that runs past the end partway through the loop: the
-# passes before it still run, and the program stops at the same line it
-# would without the up-front range check.
+// test-panic: list index out of bounds: the index is 10, but the list has 10 items (indexes 0 to 9) (at stride_bounds.bx:12)
+// A strided index that runs past the end partway through the loop: the
+// passes before it still run, and the program stops at the same line it
+// would without the up-front range check.
 
 fn main() {
   let s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]

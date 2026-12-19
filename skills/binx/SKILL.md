@@ -20,6 +20,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 - a blank line between blocks (setup, a loop, the result), and between functions;
 - in a long file, a section heading (`# ======== the pool`) and a table of contents at the top;
 - a comment above each function that isn't obvious from its name, saying what it gives and when it fails;
+- **`//` for comments, never `#`**: `#` is kept for attributes (`#[...]`), and a comment shouldn't look like one;
 - **`/* */` for a long explanation** (a file's header, a note of several paragraphs, an example inside a comment), **`#` for a short note** (a line or a few, above a function or inside code). Editor hovers show both.
 
 `binx check --fix` removes unused variables and imports after showing the change. `binx check --failures` lists, per function, what can fail and where each failure is handled.
@@ -44,7 +45,7 @@ These are the mistakes code written from habit (PHP, JavaScript, Go, Rust, Pytho
 | `xs == ys` on lists, printing a list or an enum | compare or print item by item; `match` on enums |
 | `elseif` | `else if` |
 | `(x) => x * 2`, `lambda x:` | `fn(x: Int) => x * 2`. It copies the variables it uses, so it can't change them: return the new value instead |
-| comments: anything | `#`, `//` and `/* */` all work; `#[` is reserved |
+| comments: anything | write `//` (and `/* */` for long ones); `#` works too, but BinX's own code keeps `#` for attributes (`#[` is reserved) |
 
 More:
 
@@ -90,17 +91,17 @@ fn find_order(id: Int) -> Order! {
 fn total(ids: List[Int]) -> Int! {
   var sum = 0
   for id in ids {
-    sum += find_order(id).cents      # a failure passes up by itself
+    sum += find_order(id).cents      // a failure passes up by itself
   }
   sum
 }
 
-fn main() -> ! {                                  # a failure not handled here ends the program
-  print(total([1, 2]) ?? 0)                       # 5198
+fn main() -> ! {                                  // a failure not handled here ends the program
+  print(total([1, 2]) ?? 0)                       // 5198
   let missing = find_order(404) catch NotFound {
     Order(id: 0, city: "none", cents: 0)
   }
-  print(missing.cents)                            # 0
+  print(missing.cents)                            // 0
   match total([1, -5]) {
     ok(sum) -> print("total {sum}")
     err(e) -> print("could not total: {e.message}")
@@ -209,7 +210,7 @@ fn worker(id: Int, jobs: Channel[Int], results: Channel[Int]) {
 }
 
 fn main() {
-  let jobs: Channel[Int] = channel(100)     # at most 100 waiting: a fast sender waits
+  let jobs: Channel[Int] = channel(100)     // at most 100 waiting: a fast sender waits
   let results: Channel[Int] = channel()
   for w in 0..4 {
     spawn worker(w, jobs, results)
@@ -222,7 +223,7 @@ fn main() {
   for i in 0..10 {
     sum += results.receive() ?? 0
   }
-  print(sum)                                # 385
+  print(sum)                                // 385
 
   let p = spawn worker(9, jobs, results)
   match p.wait() {
@@ -259,7 +260,7 @@ fn route(req: http.Request) -> http.Response {
   match req.path {
     "/" -> http.json(Hello(message: "Hello from BinX", version: 1))
     "/health" -> http.text("ok")
-    _ -> http.answer(show(req))          # a failure becomes its status
+    _ -> http.answer(show(req))          // a failure becomes its status
   }
 }
 
@@ -280,14 +281,14 @@ import time
 fn main() {
   let starts = time.date_time(2026, 12, 17, 9, 30, 0)
   let ends = starts.add_hours(2).add_minutes(15)
-  print(ends.format("D MMMM [at] HH:mm"))           # 17 December at 11:45
-  print(time.between(starts, ends).text())          # 2h15m0s
+  print(ends.format("D MMMM [at] HH:mm"))           // 17 December at 11:45
+  print(time.between(starts, ends).text())          // 2h15m0s
   let t = time.parse("2026-12-17T09:30:00-05:00") catch e {
     print(e.message)
     return
   }
-  print(t.iso())                                    # 2026-12-17T09:30:00-05:00
-  print(t.utc().iso())                              # 2026-12-17T14:30:00Z
+  print(t.iso())                                    // 2026-12-17T09:30:00-05:00
+  print(t.utc().iso())                              // 2026-12-17T14:30:00Z
 }
 ```
 
@@ -297,7 +298,7 @@ Layout tokens are `YYYY MM DD HH mm ss` (Moment/Day.js style, not Go's `2006-01-
 
 ```binx
 fn with_taxes(cents: Int) -> Int {
-  cents + cents * 14975 / 100000      # Quebec: GST 5% + QST 9.975%
+  cents + cents * 14975 / 100000      // Quebec: GST 5% + QST 9.975%
 }
 
 fn test_taxes_are_added() {

@@ -1,5 +1,5 @@
-# What the server answers. Kept apart from main.bx so the tests can call it
-# directly, without starting a server.
+// What the server answers. Kept apart from main.bx so the tests can call it
+// directly, without starting a server.
 import http
 
 type Greeting {

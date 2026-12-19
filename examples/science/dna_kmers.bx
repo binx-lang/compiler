@@ -1,13 +1,13 @@
-# Sequencing quality control: find adapter contamination by counting k-mers
-# (every substring of length K) across many reads, split over worker
-# processes that run on all CPU cores, as tools like FastQC do.
-#
-# Each k-mer is packed into a number, 2 bits per base (A=0 C=1 G=2 T=3),
-# so counting is a list update instead of a string lookup. The reads are
-# generated here, so the example runs anywhere; one in five ends with the
-# Illumina sequencing adapter, and the counts find it. To count the reads
-# of a real FASTQ or FASTA file, use the `bio` package
-# (github.com/binx-packages/bio): `bio.next_fastq` and `bio.kmer_codes`.
+// Sequencing quality control: find adapter contamination by counting k-mers
+// (every substring of length K) across many reads, split over worker
+// processes that run on all CPU cores, as tools like FastQC do.
+//
+// Each k-mer is packed into a number, 2 bits per base (A=0 C=1 G=2 T=3),
+// so counting is a list update instead of a string lookup. The reads are
+// generated here, so the example runs anywhere; one in five ends with the
+// Illumina sequencing adapter, and the counts find it. To count the reads
+// of a real FASTQ or FASTA file, use the `bio` package
+// (github.com/binx-packages/bio): `bio.next_fastq` and `bio.kmer_codes`.
 
 fn base_code(b: String) -> Int {
   match b {
@@ -39,7 +39,7 @@ fn kmer_text(code: Int, k: Int) -> String {
   text
 }
 
-# A pseudo-random read (the same for the same number, on every machine).
+// A pseudo-random read (the same for the same number, on every machine).
 fn make_read(n: Int, length: Int) -> String {
   let adapter = "AGATCGGAAGAGC"
   var x = n * 7919 + 1
@@ -60,7 +60,7 @@ fn make_read(n: Int, length: Int) -> String {
   read
 }
 
-# Counts the k-mers of reads first..first+count in one process.
+// Counts the k-mers of reads first..first+count in one process.
 fn count_reads(first: Int, count: Int, k: Int, out: Channel[List[Int]]) {
   var size = 1
   for _i in 0..k {
@@ -128,7 +128,7 @@ fn main() {
   print("expected per {k}-mer by chance: about {kmers / total.len()}")
   print("over-represented:")
 
-  # The five most frequent k-mers.
+  // The five most frequent k-mers.
   var taken: List[Bool] = []
   for _i in 0..total.len() {
     taken.push(false)

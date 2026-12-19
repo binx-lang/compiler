@@ -1,5 +1,5 @@
-# The BinX examples from docs/from-php.md ("BinX for PHP developers"),
-# in one program the test suite runs.
+// The BinX examples from docs/from-php.md ("BinX for PHP developers"),
+// in one program the test suite runs.
 import json
 
 type Address {
@@ -66,14 +66,14 @@ fn status_label(s: Status) -> String {
 }
 
 fn main() {
-  # Variables
+  // Variables
   let city = "Montreal"
   var visits = 0
   visits++
   visits += 10
   print("{city}: {visits} visits")
 
-  # Strings
+  // Strings
   let name = "Ana"
   print("Hello, {name}!")
   print('No {interpolation} here')
@@ -83,7 +83,7 @@ fn main() {
   print("Montreal".contains("real"), " ", "Montreal".replace("Mont", "Belle"))
   print("42".to_int() ?? 0)
 
-  # Lists
+  // Lists
   var cities = ["Montreal", "Quebec City"]
   cities.push("Laval")
   print(cities.len(), " ", cities[0])
@@ -94,7 +94,7 @@ fn main() {
     print("{i}: {cities[i]}")
   }
 
-  # Maps
+  // Maps
   var ages = {"Ana": 31, "Bruno": 45}
   ages["Carla"] = 28
   print(ages["Ana"] ?? 0, " ", ages["Zoe"] ?? 0, " ", ages.has("Bruno"))
@@ -102,7 +102,7 @@ fn main() {
     print("{person} is {ages[person] ?? 0}")
   }
 
-  # Types and methods
+  // Types and methods
   let ana = User(name: "Ana", age: 31, email: none)
   print(ana.name)
   print(ana.is_adult())
@@ -110,7 +110,7 @@ fn main() {
   print(ana.age, " -> ", older.age)
   print(full_name("Ana", "Silva"))
 
-  # Optionals instead of null
+  // Optionals instead of null
   let users = [ana, User("Bruno", 45, "bruno@mail.com")]
   match find_user(users, "Bruno") {
     some(u) -> print("found {u.name}, email {u.email ?? "none"}")
@@ -119,7 +119,7 @@ fn main() {
   let email = ana.email ?? "no email"
   print(email)
 
-  # Control flow
+  // Control flow
   print(grade(95), " ", grade(60), " ", grade(10))
   print(stock_label(0), ", ", stock_label(12))
   let label = if visits > 5 { "busy" } else { "quiet" }
@@ -135,12 +135,12 @@ fn main() {
   }
   print(n)
 
-  # JSON
+  // JSON
   print(json.encode(ana))
   let parsed: Address? = json.decode('{"street": "1 Rue Saint-Jean", "city": "Quebec City"}')
   print((parsed ?? Address("", "")).city)
 
-  # Enums
+  // Enums
   print(status_label(Banned("spam")))
   print(status_label(Active))
 }

@@ -1,6 +1,6 @@
-# A shift by more than 63 stops the program, in every back end.
-# test-checked-only
-# test-panic: shift out of range
+// A shift by more than 63 stops the program, in every back end.
+// test-checked-only
+// test-panic: shift out of range
 
 fn top_bit(bits: Int) -> Int {
   1 << bits

@@ -67,11 +67,11 @@ Directives in an example's comments control the test:
 
 | Directive | Effect |
 |---|---|
-| `# test-panic: <message>` | The program must exit with status 101, and stderr must contain `<message>`. It runs in checked mode only. |
-| `# test-env: NAME=value` | Sets an environment variable for the run, e.g. `BINX_WORKERS=1`. |
-| `# test-checked-only` | Doesn't run under `--unchecked`, for programs that rely on the checks (like `crash.bx`). |
-| `# test-needs-preempt` | Doesn't run under `--no-preempt`, for programs that rely on time slicing (like `fairness.bx`). |
-| `# test-native-only` | Doesn't run in the interpreter (`binx interp`, the playground's path), for programs that need files or the environment (like `files.bx`). Every other example must give the interpreter the same output as native code. |
+| `// test-panic: <message>` | The program must exit with status 101, and stderr must contain `<message>`. It runs in checked mode only. |
+| `// test-env: NAME=value` | Sets an environment variable for the run, e.g. `BINX_WORKERS=1`. |
+| `// test-checked-only` | Doesn't run under `--unchecked`, for programs that rely on the checks (like `crash.bx`). |
+| `// test-needs-preempt` | Doesn't run under `--no-preempt`, for programs that rely on time slicing (like `fairness.bx`). |
+| `// test-native-only` | Doesn't run in the interpreter (`binx interp`, the playground's path), for programs that need files or the environment (like `files.bx`). Every other example must give the interpreter the same output as native code. |
 
 Every change comes with a test, and every existing test must still pass: see [CONTRIBUTING.md](../CONTRIBUTING.md). To add a test, write `examples/thing.bx`, check its output by hand once, and save it:
 
@@ -155,7 +155,7 @@ Functions that can block must park the calling process (see `std/net.bx`, `std/t
 3. **Parser:** parse it in `stmt` or `primary`, with a helpful `Diag` and `.help(...)` for the likely mistakes.
 4. **Checker:** type it in `src/check.rs`, rejecting misuse with clear messages.
 5. **Code generator:** emit it in `src/codegen.rs`. If it introduces references, follow the ownership rule and make sure crash cleanup can see them (frame tables).
-6. **Tests:** an example covering the normal case and the edge cases, plus `# test-panic` examples for runtime errors.
+6. **Tests:** an example covering the normal case and the edge cases, plus `// test-panic` examples for runtime errors.
 7. **Docs:** `docs/language.md`, including the keyword table.
 
 ### Changing the syntax
@@ -166,7 +166,7 @@ Only the lexer and parser know how code looks. Everything after the AST is indep
 
 The goal is that every line of the compiler is run by a test. `ci/coverage.sh` builds an instrumented copy (in `target/coverage`, apart from your normal build), runs the whole suite, and writes an lcov file. `ci/coverage-check.py` reports each file's percentage with the lines no test runs, merging the lcov files of several systems: code only macOS or only Linux uses counts as covered when that system's run covers it. CI runs it on both systems for every pull request and fails if the total drops below `ci/coverage-floor`, which only goes up (`--update`) until it reaches 100%.
 
-Most uncovered lines are error paths. The cheapest way to cover one is an example program that makes that mistake, with the expected message in a `# test-error:` or `# test-panic:` line, or a small unit test next to the code.
+Most uncovered lines are error paths. The cheapest way to cover one is an example program that makes that mistake, with the expected message in a `// test-panic:` line, a `// case:` in `tests/errors/` for a compile error, or a small unit test next to the code.
 
 ## Conventions
 

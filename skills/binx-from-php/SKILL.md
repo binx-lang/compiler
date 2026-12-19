@@ -55,7 +55,7 @@ fn is_free_shipping(o: Order) -> Bool {
 }
 
 fn mark_paid(o: Order) -> Order {
-  var changed = o                  # values are copies: return the new one
+  var changed = o                  // values are copies: return the new one
   changed.paid = true
   changed
 }
@@ -101,7 +101,7 @@ fn validate(s: Signup) -> Signup! {
 }
 
 fn register(s: Signup) -> String! {
-  let ok = validate(s)            # a failure passes up, like an exception
+  let ok = validate(s)            // a failure passes up, like an exception
   "welcome, {ok.email}"
 }
 

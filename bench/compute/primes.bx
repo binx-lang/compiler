@@ -1,4 +1,4 @@
-# Counts the primes below 3,000,000 by trial division: loops and arithmetic.
+// Counts the primes below 3,000,000 by trial division: loops and arithmetic.
 
 fn is_prime(n: Int) -> Bool {
   if n < 2 {

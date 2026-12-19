@@ -1,8 +1,8 @@
-# Cleaning up, then passing the same failure up: `catch e { ...; return e }`.
-# The failure keeps its kind and fields, so a web server still answers with
-# the right status.
+// Cleaning up, then passing the same failure up: `catch e { ...; return e }`.
+// The failure keeps its kind and fields, so a web server still answers with
+// the right status.
 
-# A step that can fail, with a kind and fields.
+// A step that can fail, with a kind and fields.
 fn charge(cents: Int) -> Int! {
   if cents > 1000 {
     return Conflict("the card was declined", {"code": "51"})
@@ -13,7 +13,7 @@ fn charge(cents: Int) -> Int! {
   cents
 }
 
-# Undo something when a step fails, and let the caller see the same failure.
+// Undo something when a step fails, and let the caller see the same failure.
 fn checkout(cents: Int) -> Int! {
   print("  reserve the seats")
 
@@ -26,7 +26,7 @@ fn checkout(cents: Int) -> Int! {
   paid
 }
 
-# The same in a function that gives nothing (`-> !`), around a closure.
+// The same in a function that gives nothing (`-> !`), around a closure.
 fn guarded(work: fn() -> !) -> ! {
   work() catch e {
     print("  roll back")

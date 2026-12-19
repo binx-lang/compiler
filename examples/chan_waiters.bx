@@ -1,6 +1,6 @@
-# Many processes waiting on one channel: each value goes to exactly one of
-# them, waiting receivers queue up in order (their queue wraps around and
-# grows while in use), and after close every receive gets none.
+// Many processes waiting on one channel: each value goes to exactly one of
+// them, waiting receivers queue up in order (their queue wraps around and
+// grows while in use), and after close every receive gets none.
 import time
 
 fn taker(jobs: Channel[Int], results: Channel[Int]) {
@@ -15,7 +15,7 @@ fn main() {
   let results: Channel[Int] = channel()
   var sent = 0
   for round in 0..20 {
-    # More takers start waiting, then some (not all) of them get a value.
+    // More takers start waiting, then some (not all) of them get a value.
     for i in 0..(round * 7 + 5) {
       spawn taker(jobs, results)
     }
@@ -42,7 +42,7 @@ fn main() {
     }
     count += 1
   }
-  # Receiving from a closed, empty channel never waits.
+  // Receiving from a closed, empty channel never waits.
   for i in 0..3 {
     spawn taker(jobs, results)
   }

@@ -1,4 +1,4 @@
-# The brace syntax: every way a block can be written.
+// The brace syntax: every way a block can be written.
 
 type City {
   name: String
@@ -14,7 +14,7 @@ fn size(c: City) -> String {
   "small"
 }
 
-# A one-line `if` gives a value; `return` from every branch ends the function.
+// A one-line `if` gives a value; `return` from every branch ends the function.
 fn sign(n: Int) -> Int {
   if n < 0 {
     return -1

@@ -1,4 +1,4 @@
-# Failures pass up by themselves, and `catch` handles them where you choose.
+// Failures pass up by themselves, and `catch` handles them where you choose.
 
 type Order {
   id: Int
@@ -25,15 +25,15 @@ fn charge(o: Order) -> ! {
   }
 }
 
-# No `?` on every line: in a function that can fail (`-> Int!`), a
-# failure nobody handles passes up to the caller.
+// No `?` on every line: in a function that can fail (`-> Int!`), a
+// failure nobody handles passes up to the caller.
 fn checkout(id: Int) -> Int! {
   let order = find_order(id)
   charge(order)
   order.total
 }
 
-# One kind handled here; every other kind still passes up.
+// One kind handled here; every other kind still passes up.
 fn total_or_zero(id: Int) -> Int! {
   let order = find_order(id) catch NotFound {
     return 0
@@ -41,8 +41,8 @@ fn total_or_zero(id: Int) -> Int! {
   order.total
 }
 
-# A `-> !` function can end with a call that gives a value: as on every
-# other line, its failure passes up and its value is dropped.
+// A `-> !` function can end with a call that gives a value: as on every
+// other line, its failure passes up and its value is dropped.
 fn reserve(id: Int) -> ! {
   print("reserving {id}")
   checkout(id)
@@ -54,10 +54,10 @@ fn exchange_rate() -> Int! {
 
 fn main() {
   let cached_rate = 137
-  # A fallback value.
+  // A fallback value.
   print("rate: {exchange_rate() catch cached_rate}")
 
-  # Any failure, named `e`.
+  // Any failure, named `e`.
   let paid = checkout(5) catch e {
     print("checkout failed: {e.message}")
     -1
@@ -76,7 +76,7 @@ fn main() {
   }
   print("total: {busy}")
 
-  # After something that gives nothing (`-> !`), a catch just does something.
+  // After something that gives nothing (`-> !`), a catch just does something.
   charge(Order(90, "Quebec", 9999)) catch e {
     print("could not charge: {e.message}")
   }

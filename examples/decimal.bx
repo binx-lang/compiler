@@ -1,4 +1,4 @@
-# Decimal: exact base-10 numbers for money and business.
+// Decimal: exact base-10 numbers for money and business.
 import json
 
 type Item {
@@ -22,14 +22,14 @@ fn subtotal(items: List[Item]) -> Decimal {
   sum
 }
 
-# Quebec sales taxes: GST 5% and QST 9.975%, each rounded to the cent.
+// Quebec sales taxes: GST 5% and QST 9.975%, each rounded to the cent.
 fn with_taxes(amount: Decimal) -> Decimal {
   let gst = (amount * 0.05).round(2)
   let qst = (amount * 0.09975).round(2)
   amount + gst + qst
 }
 
-# A loan payment: P * r / (1 - (1 + r)^-n), computed exactly to 38 digits.
+// A loan payment: P * r / (1 - (1 + r)^-n), computed exactly to 38 digits.
 fn monthly_payment(principal: Decimal, yearly_rate: Decimal, months: Int) -> Decimal {
   let r = yearly_rate / 12
   var growth: Decimal = 1
@@ -41,18 +41,18 @@ fn monthly_payment(principal: Decimal, yearly_rate: Decimal, months: Int) -> Dec
 }
 
 fn main() {
-  # The classic: 0.1 + 0.2 is exactly 0.3, unlike Float.
+  // The classic: 0.1 + 0.2 is exactly 0.3, unlike Float.
   let a: Decimal = 0.1
   let b: Decimal = 0.2
   print("0.1 + 0.2 = {a + b}  (Float: {0.1 + 0.2})")
   print("equal to 0.3: {a + b == 0.3}")
 
-  # Scale is kept: 19.90 prints as 19.90.
+  // Scale is kept: 19.90 prints as 19.90.
   let price: Decimal = 19.90
   print("price {price}, x3 = {price * 3}, places = {price.places()}")
   print("negative: {-price}, abs: {(-price).abs()}")
 
-  # Rounding modes, to 2 places.
+  // Rounding modes, to 2 places.
   let x: Decimal = 2.345
   let y: Decimal = -2.345
   print("round {x.round(2)} {y.round(2)}  round_even {x.round_even(2)} {y.round_even(2)}")
@@ -60,19 +60,19 @@ fn main() {
   let five: Decimal = 5
   print("padding: {five.round(2)}")
 
-  # Division keeps up to 38 significant digits.
+  // Division keeps up to 38 significant digits.
   let one: Decimal = 1
   print("1 / 3 = {one / 3}")
   print("2 / 3 = {one * 2 / 3}")
   print("10 / 4 = {one * 10 / 4}")
   print("split 100.00 three ways: {(one * 100 / 3).round(2)} each")
 
-  # Comparisons ignore trailing zeros.
+  // Comparisons ignore trailing zeros.
   let p1: Decimal = 1.50
   let p2: Decimal = 1.5
   print("1.50 == 1.5: {p1 == p2}, 1.50 < 1.51: {p1 < 1.51}, max: {p1 > 1.49}")
 
-  # Conversions.
+  // Conversions.
   print("from Int: {42.to_decimal()}, to Int: {(price * 3).to_int() ?? 0}")
   print("to Float: {price.to_float()}")
   let parsed = "  1234.5600 ".to_decimal() ?? 0
@@ -80,7 +80,7 @@ fn main() {
   print("parsed: {parsed}, bad: {bad}")
   print("from Float 0.1: {0.1.to_decimal() ?? 0}, from 1e-7: {1.5e-7.to_decimal() ?? 0}")
 
-  # An invoice from Montreal.
+  // An invoice from Montreal.
   let items = [
     Item(name: "Poutine", price: 12.50, qty: 2),
     Item(name: "Bagel", price: 3.25, qty: 6),
@@ -89,7 +89,7 @@ fn main() {
   let sub = subtotal(items)
   print("subtotal {sub}, with GST + QST {with_taxes(sub)}")
 
-  # Many small amounts: exact, no drift.
+  // Many small amounts: exact, no drift.
   var cents: Decimal = 0
   for _ in 0..100_000 {
     cents = cents + 0.01
@@ -98,7 +98,7 @@ fn main() {
 
   print("mortgage 450000 at 4.89% over 25 years: {monthly_payment(450_000, 0.0489, 300)} / month")
 
-  # Lists and optionals.
+  // Lists and optionals.
   let prices: List[Decimal] = [9.99, 0.01, 100]
   var total: Decimal = 0
   for p in prices {
@@ -108,7 +108,7 @@ fn main() {
   let maybe: Decimal? = none
   print("optional: {maybe ?? 0.00}")
 
-  # JSON keeps every decimal place, both ways.
+  // JSON keeps every decimal place, both ways.
   let inv = Invoice(customer: "Café Olimpico", items: items, tax_rate: 0.14975, total: with_taxes(sub))
   let text = json.encode(inv)
   print(text)

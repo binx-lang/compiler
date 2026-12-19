@@ -1,20 +1,20 @@
-# Mistakes with files, folders and the environment (`fs`, `env`, `os`).
+// Mistakes with files, folders and the environment (`fs`, `env`, `os`).
 
-# case: `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
+// case: `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
 import fs
 
 fn main() {
   fs.write("notes.txt", "Montreal")
 }
 
-# case: `fs.read("notes.txt")` gives a value or a failure, and both are thrown away
+// case: `fs.read("notes.txt")` gives a value or a failure, and both are thrown away
 import fs
 
 fn main() {
   fs.read("notes.txt")
 }
 
-# case: `?` passes the error on to the caller, but `main` doesn't return a result
+// case: `?` passes the error on to the caller, but `main` doesn't return a result
 import fs
 
 fn main() {
@@ -22,7 +22,7 @@ fn main() {
   print(text)
 }
 
-# case: the value of `text` must be String, but this is String!, which can be an error
+// case: the value of `text` must be String, but this is String!, which can be an error
 import fs
 
 fn main() {
@@ -30,14 +30,14 @@ fn main() {
   print(text)
 }
 
-# case: function `fs.read_file` is not defined
+// case: function `fs.read_file` is not defined
 import fs
 
 fn main() {
   print(fs.read_file("notes.txt") ?? "")
 }
 
-# case: the value of `url` must be String, but this is String?
+// case: the value of `url` must be String, but this is String?
 import env
 
 fn main() {
@@ -45,7 +45,7 @@ fn main() {
   print(url)
 }
 
-# case: `?` needs a result (`T!`) on its left, but this is String?
+// case: `?` needs a result (`T!`) on its left, but this is String?
 import env
 
 fn load() -> String! {
@@ -56,7 +56,7 @@ fn main() {
   print(load() ?? "Laval")
 }
 
-# case: `env.load()` can fail, and nothing here handles that
+// case: `env.load()` can fail, and nothing here handles that
 import env
 
 fn main() {

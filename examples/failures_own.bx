@@ -1,4 +1,4 @@
-# Your own names win: a program can still have its own `NotFound`.
+// Your own names win: a program can still have its own `NotFound`.
 enum Lookup {
   Found(name: String)
   NotFound

@@ -1,6 +1,6 @@
-# Files of Bytes: fixed-size records written and read back without ever
-# being treated as text.
-# test-native-only: reads and writes files, which the playground has none of
+// Files of Bytes: fixed-size records written and read back without ever
+// being treated as text.
+// test-native-only: reads and writes files, which the playground has none of
 
 import fs
 import env
@@ -10,7 +10,7 @@ fn work_dir() -> String {
   "{base}/binx-bytes-example"
 }
 
-# Three 4-byte records: a type byte, then a 3-byte big-endian amount.
+// Three 4-byte records: a type byte, then a 3-byte big-endian amount.
 fn record(kind: Int, amount: Int) -> Bytes {
   Bytes.from_list([kind, (amount >> 16) & 255, (amount >> 8) & 255, amount & 255]) ?? "".to_bytes()
 }
@@ -23,7 +23,7 @@ fn write_records(path: String) -> ! {
   f.close()?
 }
 
-# Reads 4 bytes at a time: exactly one record per block.
+// Reads 4 bytes at a time: exactly one record per block.
 fn total(path: String) -> Int! {
   let f = fs.open(path)?
   var sum = 0
@@ -37,8 +37,8 @@ fn total(path: String) -> Int! {
   sum
 }
 
-# Every record kept: a block the program still holds is never refilled
-# (the file reuses a block only once nothing else holds it).
+// Every record kept: a block the program still holds is never refilled
+// (the file reuses a block only once nothing else holds it).
 fn kept(path: String) -> List[Bytes]! {
   let f = fs.open(path)?
   var all: List[Bytes] = []
@@ -52,7 +52,7 @@ fn kept(path: String) -> List[Bytes]! {
   all
 }
 
-# One block held across the next read, as `let` and as a match binding.
+// One block held across the next read, as `let` and as a match binding.
 fn held(path: String) -> ! {
   let f = fs.open(path)?
   let first = f.read_block(4)? ?? "".to_bytes()
@@ -83,7 +83,7 @@ fn run() -> ! {
   let all = fs.read_bytes(path)?
   print("{all.len()} bytes: {all.hex()}")
 
-  # Blocks bigger than what's left give the rest, then none.
+  // Blocks bigger than what's left give the rest, then none.
   let f = fs.open(path)?
   print((f.read_block(10)? ?? "".to_bytes()).len())
   print((f.read_block(10)? ?? "".to_bytes()).len())
@@ -95,7 +95,7 @@ fn run() -> ! {
     ok(_) -> print("no error")
     err(e) -> print(e.message)
   }
-  # From the second record on, then back to the start.
+  // From the second record on, then back to the start.
   f.seek(4)?
   print("from 4: {(f.read_block(4)? ?? "".to_bytes()).hex()}")
   f.seek(0)?

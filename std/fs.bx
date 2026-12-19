@@ -1,21 +1,21 @@
-# fs: files and folders.
-#
-#   import fs
-#
-#   let text = fs.read("notes.txt")?           # the whole file
-#   fs.write("report.txt", "total: 42\n")?     # create or replace a file
-#
-#   let f = fs.open("reads.fastq.gz")?         # gzip is read transparently
-#   while true {
-#     match f.read_line()? {
-#       some(line) -> count += 1
-#       none -> break                          # the end of the file
-#     }
-#   }
-#   f.close()?
-#
-# Everything that can fail returns a result (`T!` or `!`) whose error says
-# what went wrong: `could not open "notes.txt": no such file or folder`.
+// fs: files and folders.
+//
+//   import fs
+//
+//   let text = fs.read("notes.txt")?           # the whole file
+//   fs.write("report.txt", "total: 42\n")?     # create or replace a file
+//
+//   let f = fs.open("reads.fastq.gz")?         # gzip is read transparently
+//   while true {
+//     match f.read_line()? {
+//       some(line) -> count += 1
+//       none -> break                          # the end of the file
+//     }
+//   }
+//   f.close()?
+//
+// Everything that can fail returns a result (`T!` or `!`) whose error says
+// what went wrong: `could not open "notes.txt": no such file or folder`.
 
 extern fn bx_fs_read(path: String) -> String?
 extern fn bx_fs_write(path: String, data: String, append: Bool) -> Bool
@@ -39,14 +39,14 @@ extern fn bx_fs_write_bytes_to(fd: Int, data: Bytes) -> Bool
 extern fn bx_os_failed() -> Bool
 extern fn bx_os_take_error() -> String
 
-# An open file: from `open` (to read), `create` or `open_append` (to write).
-# Close it when you're done; a file being written is only complete then.
+// An open file: from `open` (to read), `create` or `open_append` (to write).
+// Close it when you're done; a file being written is only complete then.
 type File {
   fd: Int
   path: String
 }
 
-# The whole file as text, decompressed if it is gzip.
+// The whole file as text, decompressed if it is gzip.
 fn read(path: String) -> String! {
   match bx_fs_read(path) {
     some(text) -> text
@@ -54,8 +54,8 @@ fn read(path: String) -> String! {
   }
 }
 
-# The whole file as Bytes (decompressed if it is gzip): for data that
-# isn't text, like images or mainframe records.
+// The whole file as Bytes (decompressed if it is gzip): for data that
+// isn't text, like images or mainframe records.
 fn read_bytes(path: String) -> Bytes! {
   match bx_fs_read_bytes_all(path) {
     some(data) -> data
@@ -63,14 +63,14 @@ fn read_bytes(path: String) -> Bytes! {
   }
 }
 
-# Creates the file, or replaces what it holds, with these bytes.
+// Creates the file, or replaces what it holds, with these bytes.
 fn write_bytes(path: String, data: Bytes) -> ! {
   if not bx_fs_write_bytes(path, data) {
     return error(bx_os_take_error())
   }
 }
 
-# Every line of the file, without the line endings.
+// Every line of the file, without the line endings.
 fn lines(path: String) -> List[String]! {
   let f = open(path)?
   var all: List[String] = []
@@ -84,31 +84,31 @@ fn lines(path: String) -> List[String]! {
   all
 }
 
-# Creates the file, or replaces what it holds, with `text`.
+// Creates the file, or replaces what it holds, with `text`.
 fn write(path: String, text: String) -> ! {
   if not bx_fs_write(path, text, false) {
     return error(bx_os_take_error())
   }
 }
 
-# Adds `text` at the end of the file, creating it if needed.
+// Adds `text` at the end of the file, creating it if needed.
 fn append(path: String, text: String) -> ! {
   if not bx_fs_write(path, text, true) {
     return error(bx_os_take_error())
   }
 }
 
-# Whether a file or folder exists at `path`.
+// Whether a file or folder exists at `path`.
 fn exists(path: String) -> Bool {
   bx_fs_exists(path)
 }
 
-# Whether `path` is a folder.
+// Whether `path` is a folder.
 fn is_dir(path: String) -> Bool {
   bx_fs_is_dir(path)
 }
 
-# The file's size in bytes.
+// The file's size in bytes.
 fn size(path: String) -> Int! {
   let n = bx_fs_size(path)
   if n < 0 {
@@ -117,29 +117,29 @@ fn size(path: String) -> Int! {
   n
 }
 
-# Removes a file, or an empty folder.
+// Removes a file, or an empty folder.
 fn remove(path: String) -> ! {
   if not bx_fs_remove(path) {
     return error(bx_os_take_error())
   }
 }
 
-# Removes a file, or a folder and everything in it (like `rm -rf`).
-# Nothing at `path` is fine. Symbolic links are removed, not followed.
+// Removes a file, or a folder and everything in it (like `rm -rf`).
+// Nothing at `path` is fine. Symbolic links are removed, not followed.
 fn remove_all(path: String) -> ! {
   if not bx_fs_remove_all(path) {
     return error(bx_os_take_error())
   }
 }
 
-# Creates a folder, and any missing folders above it.
+// Creates a folder, and any missing folders above it.
 fn make_dir(path: String) -> ! {
   if not bx_fs_make_dir(path) {
     return error(bx_os_take_error())
   }
 }
 
-# The names of the files and folders in a folder, sorted.
+// The names of the files and folders in a folder, sorted.
 fn list(path: String) -> List[String]! {
   match bx_fs_list(path) {
     some(names) -> names
@@ -155,23 +155,23 @@ fn opened(path: String, mode: Int) -> File! {
   File(fd, path)
 }
 
-# Opens a file to read it, a line or a chunk at a time. A gzip file
-# (`.gz`, including bgzip) is decompressed as it is read.
+// Opens a file to read it, a line or a chunk at a time. A gzip file
+// (`.gz`, including bgzip) is decompressed as it is read.
 fn open(path: String) -> File! {
   opened(path, 0)
 }
 
-# Creates a file to write, or empties an existing one.
+// Creates a file to write, or empties an existing one.
 fn create(path: String) -> File! {
   opened(path, 1)
 }
 
-# Opens a file to add to its end, creating it if needed.
+// Opens a file to add to its end, creating it if needed.
 fn open_append(path: String) -> File! {
   opened(path, 2)
 }
 
-# The next line, without its line ending; none at the end of the file.
+// The next line, without its line ending; none at the end of the file.
 fn read_line(f: File) -> String?! {
   match bx_fs_read_line(f.fd) {
     some(line) -> line
@@ -184,7 +184,7 @@ fn read_line(f: File) -> String?! {
   }
 }
 
-# Up to `max` bytes; none at the end of the file.
+// Up to `max` bytes; none at the end of the file.
 fn read_chunk(f: File, max: Int) -> String?! {
   match bx_fs_read_chunk(f.fd, max) {
     some(chunk) -> chunk
@@ -197,9 +197,9 @@ fn read_chunk(f: File, max: Int) -> String?! {
   }
 }
 
-# The next `count` bytes: exactly `count`, fewer only at the end of the
-# file; none at the end. Records of a fixed size are read one at a time
-# (or many at once) this way.
+// The next `count` bytes: exactly `count`, fewer only at the end of the
+// file; none at the end. Records of a fixed size are read one at a time
+// (or many at once) this way.
 fn read_block(f: File, count: Int) -> Bytes?! {
   match bx_fs_read_bytes(f.fd, count) {
     some(data) -> data
@@ -212,30 +212,30 @@ fn read_block(f: File, count: Int) -> Bytes?! {
   }
 }
 
-# Writes these bytes (buffered, like `write_text`): records of a fixed
-# size, or any data that isn't text.
+// Writes these bytes (buffered, like `write_text`): records of a fixed
+// size, or any data that isn't text.
 fn write_block(f: File, data: Bytes) -> ! {
   if not bx_fs_write_bytes_to(f.fd, data) {
     return error(bx_os_take_error())
   }
 }
 
-# Writes `text` (buffered: it reaches the disk by `close` at the latest).
+// Writes `text` (buffered: it reaches the disk by `close` at the latest).
 fn write_text(f: File, text: String) -> ! {
   if not bx_fs_write_to(f.fd, text) {
     return error(bx_os_take_error())
   }
 }
 
-# Writes `line` and a line ending.
+// Writes `line` and a line ending.
 fn write_line(f: File, line: String) -> ! {
   write_text(f, line + "\n")
 }
 
-# Writes what is left and closes the file.
-# Moves to `pos` bytes from the file's start: the next read starts there.
-# For reading one part of a big file, in a process of its own for each
-# part. Not for gzip files, which can only be read from their start.
+// Writes what is left and closes the file.
+// Moves to `pos` bytes from the file's start: the next read starts there.
+// For reading one part of a big file, in a process of its own for each
+// part. Not for gzip files, which can only be read from their start.
 fn seek(f: File, pos: Int) -> ! {
   if not bx_fs_seek(f.fd, pos) {
     return error(bx_os_take_error())

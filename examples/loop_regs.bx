@@ -1,7 +1,7 @@
-# test-panic: division by zero (at loop_regs.bx:112)
-# Loops keep list lengths and items in registers, variables give their
-# registers back when their block ends, and divisors known to be >= 1 skip
-# the zero check. Each case here must still behave exactly like plain code.
+// test-panic: division by zero (at loop_regs.bx:112)
+// Loops keep list lengths and items in registers, variables give their
+// registers back when their block ends, and divisors known to be >= 1 skip
+// the zero check. Each case here must still behave exactly like plain code.
 
 fn total(xs: List[Int]) -> Int {
   var t = 0
@@ -20,7 +20,7 @@ fn sum_each(xs: List[Int]) -> Int {
 }
 
 fn grow(xs: List[Int]) -> Int {
-  # The list is replaced inside the loop: its length can't be kept.
+  // The list is replaced inside the loop: its length can't be kept.
   var ys = xs
   var seen = 0
   var i = 0
@@ -35,7 +35,7 @@ fn grow(xs: List[Int]) -> Int {
 }
 
 fn pushes_hidden(n: Int) -> Int {
-  # A push hidden inside an expression still counts as a push.
+  // A push hidden inside an expression still counts as a push.
   var xs: List[Int] = [0]
   var acc = 0
   for i in 0..n {
@@ -50,7 +50,7 @@ fn pushes_hidden(n: Int) -> Int {
 }
 
 fn copies(n: Int) -> Int {
-  # A list copied inside the loop: writes to the copy never touch it.
+  // A list copied inside the loop: writes to the copy never touch it.
   var xs = [1, 2, 3]
   var t = 0
   for i in 0..n {
@@ -62,7 +62,7 @@ fn copies(n: Int) -> Int {
 }
 
 fn many_vars() -> Int {
-  # More variables than registers, in sibling and nested blocks.
+  // More variables than registers, in sibling and nested blocks.
   var r = 0
   for a in 0..3 {
     let b = a + 1

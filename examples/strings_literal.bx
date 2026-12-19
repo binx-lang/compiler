@@ -1,5 +1,5 @@
-# Two kinds of strings: "..." interpolates {expressions}; '...' is taken
-# literally, as in PHP (only \' and \\ are escapes).
+// Two kinds of strings: "..." interpolates {expressions}; '...' is taken
+// literally, as in PHP (only \' and \\ are escapes).
 
 fn main() {
   let name = "Ana"

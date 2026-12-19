@@ -1,4 +1,4 @@
-# A command-line tool: `{{name}} Montreal Laval` greets each city.
+// A command-line tool: `{{name}} Montreal Laval` greets each city.
 import os
 import greet
 

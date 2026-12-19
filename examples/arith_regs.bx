@@ -1,6 +1,6 @@
-# test-panic: integer overflow (at arith_regs.bx:23)
-# Results of one operation fed straight into the next: products, quotients
-# and remainders must use their operands before overwriting anything.
+// test-panic: integer overflow (at arith_regs.bx:23)
+// Results of one operation fed straight into the next: products, quotients
+// and remainders must use their operands before overwriting anything.
 
 fn f(a: Int, b: Int, c: Int) -> Int {
   let p = (a * b) % c

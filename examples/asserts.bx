@@ -1,5 +1,5 @@
-# test-panic: assert_eq failed: got 114.98, expected 100.00 (at asserts.bx:43)
-# assert, assert_eq and panic: stop with a message saying what went wrong.
+// test-panic: assert_eq failed: got 114.98, expected 100.00 (at asserts.bx:43)
+// assert, assert_eq and panic: stop with a message saying what went wrong.
 
 fn total(xs: List[Int]) -> Int {
   var t = 0
@@ -13,7 +13,7 @@ fn with_taxes(amount: Decimal) -> Decimal {
   (amount * 1.14975).round(2)
 }
 
-# A fast compute function with a check inside: it stays on LLVM.
+// A fast compute function with a check inside: it stays on LLVM.
 fn half(x: Int) -> Int {
   assert(x % 2 == 0, "only even numbers can be halved")
   x / 2

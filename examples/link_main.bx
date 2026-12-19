@@ -1,6 +1,6 @@
-# A link to main: when the linked process crashes, main is stopped too
-# and the program ends with the reason.
-# test-panic: stopped: a linked process crashed
+// A link to main: when the linked process crashes, main is stopped too
+// and the program ends with the reason.
+// test-panic: stopped: a linked process crashed
 
 import process
 import time

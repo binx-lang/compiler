@@ -1,6 +1,6 @@
-# A bad index inside an LLVM-compiled function stops the program at the
-# right line, as in BinX's own back end.
-# test-panic: list index out of bounds: the index is 3, but the list has 3 items (indexes 0 to 2) (at llvm_bounds.bx:7)
+// A bad index inside an LLVM-compiled function stops the program at the
+// right line, as in BinX's own back end.
+// test-panic: list index out of bounds: the index is 3, but the list has 3 items (indexes 0 to 2) (at llvm_bounds.bx:7)
 
 fn last_plus_one(xs: List[Int]) -> Int {
   let n = xs.len()

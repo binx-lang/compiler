@@ -1,6 +1,6 @@
-# Dividing by a power of two (2, 4, ... 4096) compiles to shifts instead of
-# a division, as in C. It still rounds toward zero, like every `/` and `%`
-# in BinX: -9 / 4 is -2, and -9 % 4 is -1.
+// Dividing by a power of two (2, 4, ... 4096) compiles to shifts instead of
+// a division, as in C. It still rounds toward zero, like every `/` and `%`
+// in BinX: -9 / 4 is -2, and -9 % 4 is -1.
 
 fn main() {
   var total = 0

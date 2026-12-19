@@ -1,6 +1,6 @@
-# Decimal speed: 5 million invoice lines. Each line multiplies a price by a
-# quantity, adds Quebec sales tax (14.975%) rounded to the cent, and adds both
-# to the total. Exact to the cent, with no Float drift.
+// Decimal speed: 5 million invoice lines. Each line multiplies a price by a
+// quantity, adds Quebec sales tax (14.975%) rounded to the cent, and adds both
+// to the total. Exact to the cent, with no Float drift.
 fn main() {
   var price: Decimal = 0.01
   var total: Decimal = 0

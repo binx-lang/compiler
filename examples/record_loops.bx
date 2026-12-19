@@ -1,6 +1,6 @@
-# `for rec in b.records(size)`: the loop reads each record where it is,
-# whatever the loop's body looks like. Every shape below must give the same
-# result as copying each record.
+// `for rec in b.records(size)`: the loop reads each record where it is,
+// whatever the loop's body looks like. Every shape below must give the same
+// result as copying each record.
 
 type Count {
   code: Int
@@ -38,7 +38,7 @@ fn checked(n: Int) -> Int! {
 fn main() {
   let b = sample()
 
-  # A while loop, interpolation, a list, a map, a field and an index.
+  // A while loop, interpolation, a list, a map, a field and an index.
   var lines: List[String] = []
   var by_code: Map[Int, Int] = {}
   for rec in b.records(8) {
@@ -57,7 +57,7 @@ fn main() {
   print(lines.join(", "))
   print(by_code.len())
 
-  # A match on a record's value, and a match that names something `rec`.
+  // A match on a record's value, and a match that names something `rec`.
   for rec in b.records(8) {
     match size_of(rec.int32_be(2)) {
       Big(people) -> print("big: {people} ({rec.uint16_le(6)})")
@@ -70,7 +70,7 @@ fn main() {
     }
   }
 
-  # A catch, a closure and a spawn: the record is copied for these.
+  // A catch, a closure and a spawn: the record is copied for these.
   let results: Channel[Int] = channel()
   var n = 0
   for rec in b.records(8) {

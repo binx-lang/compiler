@@ -1,6 +1,6 @@
-# test-panic: Decimal overflow: the result needs more than 38 digits (at decimal_limits.bx:31)
-# Decimal at its limits: 38 digits, 38 decimal places, whole numbers too
-# large for an Int, and a result that doesn't fit (the program stops).
+// test-panic: Decimal overflow: the result needs more than 38 digits (at decimal_limits.bx:31)
+// Decimal at its limits: 38 digits, 38 decimal places, whole numbers too
+// large for an Int, and a result that doesn't fit (the program stops).
 
 fn d(x: Decimal) -> Decimal {
   x

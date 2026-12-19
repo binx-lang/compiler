@@ -1,9 +1,9 @@
-# The math module: trigonometry, logarithms and powers on Float.
-# Results are printed with fixed decimals: the math library may differ in
-# the very last digit from one machine to another.
+// The math module: trigonometry, logarithms and powers on Float.
+// Results are printed with fixed decimals: the math library may differ in
+// the very last digit from one machine to another.
 import math
 
-# Distance in km between two points on Earth (the haversine formula).
+// Distance in km between two points on Earth (the haversine formula).
 fn distance_km(lat1: Float, lon1: Float, lat2: Float, lon2: Float) -> Float {
   let r = 6371.0
   let rad = math.pi() / 180.0
@@ -17,7 +17,7 @@ fn pow2(x: Float) -> Float {
   x * x
 }
 
-# The integral of sin from 0 to pi is exactly 2 (midpoint rule).
+// The integral of sin from 0 to pi is exactly 2 (midpoint rule).
 fn integrate_sin(n: Int) -> Float {
   let h = math.pi() / n.to_float()
   var s = 0.0
@@ -27,7 +27,7 @@ fn integrate_sin(n: Int) -> Float {
   s * h
 }
 
-# Compound growth: 1000 at 5% a year for 10 years, two ways.
+// Compound growth: 1000 at 5% a year for 10 years, two ways.
 fn growth(years: Int) -> Float {
   var v = 1000.0
   for _ in 0..years {

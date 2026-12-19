@@ -1,8 +1,8 @@
-# Number crunching with Float: the n-body simulation (the Sun and the four
-# giant planets), Newton's square root, Simpson's rule and the Float
-# methods, printed in full so every back end must agree to the last bit.
-#
-# A body's state is 6 numbers in one list: x, y, z, vx, vy, vz.
+// Number crunching with Float: the n-body simulation (the Sun and the four
+// giant planets), Newton's square root, Simpson's rule and the Float
+// methods, printed in full so every back end must agree to the last bit.
+//
+// A body's state is 6 numbers in one list: x, y, z, vx, vy, vz.
 
 fn energy(m: List[Float], st: List[Float]) -> Float {
   var e = 0.0
@@ -22,7 +22,7 @@ fn energy(m: List[Float], st: List[Float]) -> Float {
 }
 
 fn advance(steps: Int, dt: Float, m: List[Float], start: List[Float]) -> List[Float] {
-  # A list parameter is read-only here: work on a copy.
+  // A list parameter is read-only here: work on a copy.
   var s = [0.0]
   for i in 0..start.len() {
     if i == 0 {
@@ -69,7 +69,7 @@ fn newton_sqrt(a: Float) -> Float {
 }
 
 fn simpson(n: Int) -> Float {
-  # The integral of 4 / (1 + x^2) from 0 to 1 is pi.
+  // The integral of 4 / (1 + x^2) from 0 to 1 is pi.
   let h = 1.0 / n.to_float()
   var s = 4.0 + 2.0
   for i in 1..n {

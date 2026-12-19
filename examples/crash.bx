@@ -1,7 +1,7 @@
-# Crash isolation: a panic stops only the process it happens in (as in
-# Erlang). Each of these processes crashes; main goes on. Their panics
-# go to stderr.
-# test-checked-only (it crashes on purpose through the checks)
+// Crash isolation: a panic stops only the process it happens in (as in
+// Erlang). Each of these processes crashes; main goes on. Their panics
+// go to stderr.
+// test-checked-only (it crashes on purpose through the checks)
 
 import time
 

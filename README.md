@@ -18,7 +18,7 @@ fn route(req: http.Request) -> http.Response {
 }
 
 fn main() {
-  http.serve(8080, route)    # one lightweight process per connection
+  http.serve(8080, route)    // one lightweight process per connection
 }
 ```
 

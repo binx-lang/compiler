@@ -16,7 +16,10 @@ fn examples_produce_expected_output() {
         let expected_path = path.with_extension("out");
         let expected = fs::read_to_string(&expected_path)
             .unwrap_or_else(|_| panic!("missing {}", expected_path.display()));
-        let src = fs::read_to_string(&path).unwrap();
+        // Directives are comments: `// test-...` or `# test-...`.
+        let src = fs::read_to_string(&path)
+            .unwrap()
+            .replace("// test-", "# test-");
         let panic_msg = src
             .lines()
             .find_map(|l| l.strip_prefix("# test-panic: "))
@@ -130,7 +133,10 @@ fn interpreter_matches_native() {
     let binx = env!("CARGO_BIN_EXE_binx");
     let mut checked = 0;
     for path in example_programs() {
-        let src = fs::read_to_string(&path).unwrap();
+        // Directives are comments: `// test-...` or `# test-...`.
+        let src = fs::read_to_string(&path)
+            .unwrap()
+            .replace("// test-", "# test-");
         // The playground runs one file, with no files or environment:
         // examples importing their own modules (a file next to them that
         // isn't in the standard library), or

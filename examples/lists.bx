@@ -1,5 +1,5 @@
-# Lists of Bool are stored one byte per item; this exercises every list
-# operation on them (and on a list of lists), copy-on-write included.
+// Lists of Bool are stored one byte per item; this exercises every list
+// operation on them (and on a list of lists), copy-on-write included.
 
 import json
 

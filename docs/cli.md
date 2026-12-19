@@ -70,7 +70,7 @@ or, for the whole project, in `binx.json`:
   ```
   @checked
   fn charge(cents: Int, quantity: Int) -> Int {
-    cents * quantity            # an overflow here still stops the program
+    cents * quantity            // an overflow here still stops the program
   }
   ```
 - **The build says which profile it used** and what it turned off, under `settings:`, so a fast build never goes unnoticed:

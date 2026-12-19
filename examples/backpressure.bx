@@ -1,5 +1,5 @@
-# A channel with a size: a fast writer waits for a slow reader, so messages
-# can't pile up. Only 3 orders are ever waiting here.
+// A channel with a size: a fast writer waits for a slow reader, so messages
+// can't pile up. Only 3 orders are ever waiting here.
 import time
 
 fn importer(orders: Channel[String], log: Channel[String]) {

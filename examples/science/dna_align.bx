@@ -1,6 +1,6 @@
-# Global sequence alignment (Needleman-Wunsch), the classic dynamic
-# programming algorithm behind comparing genes, and edit distance.
-# Scores: +1 for a match, -1 for a mismatch, -2 for a gap.
+// Global sequence alignment (Needleman-Wunsch), the classic dynamic
+// programming algorithm behind comparing genes, and edit distance.
+// Scores: +1 for a match, -1 for a mismatch, -2 for a gap.
 
 type Alignment {
   top: String
@@ -36,7 +36,7 @@ fn align(a: String, b: String) -> Alignment {
   let n = a.len()
   let m = b.len()
   let w = m + 1
-  # The score table, row by row: cell (i, j) is at i * w + j.
+  // The score table, row by row: cell (i, j) is at i * w + j.
   var t: List[Int] = []
   for i in 0..n + 1 {
     for j in 0..m + 1 {
@@ -55,7 +55,7 @@ fn align(a: String, b: String) -> Alignment {
     }
   }
 
-  # Walk back from the end to build the alignment.
+  // Walk back from the end to build the alignment.
   var top = ""
   var bars = ""
   var bottom = ""
@@ -87,7 +87,7 @@ fn align(a: String, b: String) -> Alignment {
   Alignment(top: top, bars: bars, bottom: bottom, score: t[n * w + m])
 }
 
-# The fewest single-base edits (insert, delete, change) from a to b.
+// The fewest single-base edits (insert, delete, change) from a to b.
 fn edit_distance(a: String, b: String) -> Int {
   var prev: List[Int] = []
   for j in 0..b.len() + 1 {

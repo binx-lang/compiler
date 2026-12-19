@@ -1,7 +1,7 @@
-# Perfect and amicable numbers below 100,000. A number is perfect when its
-# proper divisors add up to itself (6 = 1 + 2 + 3), and two numbers are
-# amicable when each one's divisors add up to the other (220 and 284).
-# Divisor sums for every number at once, like a sieve.
+// Perfect and amicable numbers below 100,000. A number is perfect when its
+// proper divisors add up to itself (6 = 1 + 2 + 3), and two numbers are
+// amicable when each one's divisors add up to the other (220 and 284).
+// Divisor sums for every number at once, like a sieve.
 
 fn main() {
   let limit = 100000

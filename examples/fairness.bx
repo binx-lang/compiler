@@ -1,8 +1,8 @@
-# Preemption: with a single worker thread (see the test-env line below), two
-# processes compute forever without ever waiting, and main still gets its
-# turns: a process that runs for a whole time slice is made to yield.
-# test-env: BINX_WORKERS=1
-# test-needs-preempt (with --no-preempt, the spinning processes keep the only thread)
+// Preemption: with a single worker thread (see the test-env line below), two
+// processes compute forever without ever waiting, and main still gets its
+// turns: a process that runs for a whole time slice is made to yield.
+// test-env: BINX_WORKERS=1
+// test-needs-preempt (with --no-preempt, the spinning processes keep the only thread)
 
 import time
 

@@ -1,8 +1,8 @@
-# Built normally, this program stops with "integer overflow" on line 7.
-# `binx run --unchecked` doesn't check: the result is unspecified, as in
-# C (here it usually prints -9223372036854775808). The test suite checks
-# the normal behaviour.
-# test-panic: integer overflow
+// Built normally, this program stops with "integer overflow" on line 7.
+// `binx run --unchecked` doesn't check: the result is unspecified, as in
+// C (here it usually prints -9223372036854775808). The test suite checks
+// the normal behaviour.
+// test-panic: integer overflow
 fn main() {
   let big = 9223372036854775807
   print(big + 1)

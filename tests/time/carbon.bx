@@ -1,5 +1,5 @@
-# Laravel-style helpers: every line below is what Carbon 3 gives for the
-# same dates (diffForHumans, startOfWeek, addWeekdays, next, diffInMonths...).
+// Laravel-style helpers: every line below is what Carbon 3 gives for the
+// same dates (diffForHumans, startOfWeek, addWeekdays, next, diffInMonths...).
 import time
 
 fn d(s: String) -> time.Time {

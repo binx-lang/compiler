@@ -1,6 +1,6 @@
-# Conway's Game of Life, a cellular automaton: each cell lives or dies by
-# how many of its 8 neighbours are alive. A "glider" travels across the
-# grid, which wraps around at the edges.
+// Conway's Game of Life, a cellular automaton: each cell lives or dies by
+// how many of its 8 neighbours are alive. A "glider" travels across the
+// grid, which wraps around at the edges.
 
 fn index(row: Int, col: Int, rows: Int, cols: Int) -> Int {
   ((row + rows) % rows) * cols + (col + cols) % cols
@@ -47,7 +47,7 @@ fn main() {
   for _i in 0..rows * cols {
     cells.push(false)
   }
-  # The glider.
+  // The glider.
   for p in [[0, 1], [1, 2], [2, 0], [2, 1], [2, 2]] {
     cells[p[0] * cols + p[1]] = true
   }

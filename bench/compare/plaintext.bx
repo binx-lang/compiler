@@ -1,5 +1,5 @@
-# TechEmpower's plaintext test: `GET /plaintext` answers `Hello, World!`.
-# Clients send 16 requests at a time on each connection (pipelining).
+// TechEmpower's plaintext test: `GET /plaintext` answers `Hello, World!`.
+// Clients send 16 requests at a time on each connection (pipelining).
 import http
 
 fn route(req: http.Request) -> http.Response {

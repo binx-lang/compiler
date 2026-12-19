@@ -1,6 +1,6 @@
-# Compute-only functions (Int/Bool in, Int/Bool out, no I/O) are compiled by
-# LLVM (src/llvm.rs). This exercises every construct it handles; the test
-# suite also runs it on BinX's own back end and both must print the same.
+// Compute-only functions (Int/Bool in, Int/Bool out, no I/O) are compiled by
+// LLVM (src/llvm.rs). This exercises every construct it handles; the test
+// suite also runs it on BinX's own back end and both must print the same.
 
 fn collatz(n: Int) -> Int {
   var steps = 0
@@ -16,7 +16,7 @@ fn collatz(n: Int) -> Int {
   steps
 }
 
-# More turns than one preemption chunk (4096), with break and continue.
+// More turns than one preemption chunk (4096), with break and continue.
 fn sum_skip(n: Int) -> Int {
   var s = 0
   for i in 0..n {

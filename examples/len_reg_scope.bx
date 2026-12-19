@@ -1,6 +1,6 @@
-# A list's length is kept in a register only inside the loop that writes it.
-# After the loop the list can be replaced or copied, and the length must be
-# read again.
+// A list's length is kept in a register only inside the loop that writes it.
+// After the loop the list can be replaced or copied, and the length must be
+// read again.
 
 fn main() {
   var xs: List[Int] = []

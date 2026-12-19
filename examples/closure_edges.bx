@@ -1,5 +1,5 @@
-# Closures in structs and lists, sent to another process, returning
-# errors, and made in a loop (each one freed after its last use).
+// Closures in structs and lists, sent to another process, returning
+// errors, and made in a loop (each one freed after its last use).
 
 type Rule {
   name: String

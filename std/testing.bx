@@ -1,36 +1,36 @@
-# testing: support for `binx test`.
-#
-# `binx test` adds a `fn main()` to each *_test.bx file that runs the one
-# test it was asked for. You don't need to import this module yourself.
+// testing: support for `binx test`.
+//
+// `binx test` adds a `fn main()` to each *_test.bx file that runs the one
+// test it was asked for. You don't need to import this module yourself.
 
 extern fn bx_test_selected() -> Int
 extern fn bx_bench_now_ns() -> Int
 extern fn bx_bench_keep(x: Int)
 extern fn bx_os_exit(code: Int)
 
-# Which test function this run is for, counted from 0, or -1.
+// Which test function this run is for, counted from 0, or -1.
 fn selected() -> Int {
   bx_test_selected()
 }
 
-# The program was run with no test chosen (binx test warms each test
-# program up once that way): do nothing. Any other number is a bug.
+// The program was run with no test chosen (binx test warms each test
+// program up once that way): do nothing. Any other number is a bug.
 fn no_test() {
   if selected() >= 0 {
     panic("binx test: no such test")
   }
 }
 
-# A test written `-> !` returned this failure: the test fails with its
-# message (and no source line: the failure happened where it was made).
+// A test written `-> !` returned this failure: the test fails with its
+// message (and no source line: the failure happened where it was made).
 fn failed(e: Error) {
   print("the test returned a failure: {e.message}")
   bx_os_exit(1)
 }
 
-# `binx bench`: times `f`. First finds how many calls take about 25 ms,
-# then times 10 batches of that many and prints `binx-bench <calls> <ns>`
-# for each.
+// `binx bench`: times `f`. First finds how many calls take about 25 ms,
+// then times 10 batches of that many and prints `binx-bench <calls> <ns>`
+// for each.
 fn bench(f: fn() -> Int) {
   var n = 1
   while true {
@@ -52,7 +52,7 @@ fn bench(f: fn() -> Int) {
   }
 }
 
-# The time `n` calls of `f` take, in nanoseconds.
+// The time `n` calls of `f` take, in nanoseconds.
 fn batch(f: fn() -> Int, n: Int) -> Int {
   var sum = 0
   var i = 0

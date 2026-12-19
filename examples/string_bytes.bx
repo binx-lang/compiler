@@ -1,4 +1,4 @@
-# Reading a string byte by byte: s.byte(i) is the byte's value, 0 to 255.
+// Reading a string byte by byte: s.byte(i) is the byte's value, 0 to 255.
 
 fn gc_count(dna: String) -> Int {
   var n = 0

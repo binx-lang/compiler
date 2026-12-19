@@ -68,7 +68,7 @@ Every program starts at `fn main()`. Code only runs inside functions: the top le
 type User {
   name: String
   age: Int
-  email: String?          # ? means "might be missing"
+  email: String?          // ? means "might be missing"
 }
 
 fn adults(users: List[User]) -> List[User] {
@@ -78,7 +78,7 @@ fn adults(users: List[User]) -> List[User] {
       out.push(u)
     }
   }
-  out                      # the last expression is the result
+  out                      // the last expression is the result
 }
 
 fn main() {

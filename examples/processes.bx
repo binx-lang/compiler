@@ -1,4 +1,4 @@
-# Lightweight processes and channels.
+// Lightweight processes and channels.
 
 type Job {
   id: Int
@@ -21,15 +21,15 @@ fn count_words(text: String) -> Int {
   n
 }
 
-# A worker takes jobs until the channel is closed.
+// A worker takes jobs until the channel is closed.
 fn worker(id: Int, jobs: Channel[Job], results: Channel[Result]) {
   for job in jobs {
     results.send(Result(id: job.id, words: count_words(job.text), by: id))
   }
 }
 
-# Recursion this deep needs a much bigger stack than the 2 KB a process
-# starts with: the stack grows automatically.
+// Recursion this deep needs a much bigger stack than the 2 KB a process
+// starts with: the stack grows automatically.
 fn depth(n: Int) -> Int {
   if n == 0 {
     0

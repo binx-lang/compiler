@@ -1,6 +1,6 @@
-# test-panic: integer overflow (at range_proofs_branch.bx:9)
-# In the `else` of `if x > 5`, x can still be the smallest Int: `x - 1`
-# must keep its check (only `if x < k` gives a lower bound in the `else`).
+// test-panic: integer overflow (at range_proofs_branch.bx:9)
+// In the `else` of `if x > 5`, x can still be the smallest Int: `x - 1`
+// must keep its check (only `if x < k` gives a lower bound in the `else`).
 
 fn below(x: Int) -> Int {
   if x > 5 {

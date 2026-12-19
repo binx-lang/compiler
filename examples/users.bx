@@ -1,4 +1,4 @@
-# Milestone 2: types, lists, optionals, match, string interpolation.
+// Milestone 2: types, lists, optionals, match, string interpolation.
 
 type User {
   name: String
@@ -45,7 +45,7 @@ fn main() {
     print(describe(u))
   }
 
-  # Optionals must be checked before use.
+  // Optionals must be checked before use.
   match find(users, "rui@mail.com") {
     some(u) -> print("found: {u.name}")
     none -> print("not found")
@@ -60,11 +60,11 @@ fn main() {
     }
   }
 
-  # `??` gives a default.
+  // `??` gives a default.
   print("first even: {first_even([3, 5, 8, 9]) ?? -1}")
   print("first even: {first_even([1, 3]) ?? -1}")
 
-  # Values, not references: changing a copy never changes the original.
+  // Values, not references: changing a copy never changes the original.
   var copy = users[0]
   copy.name = "Ana Maria"
   copy.tags.push("owner")
@@ -74,7 +74,7 @@ fn main() {
   users[1].age += 1
   print("{users[1].name} is now {users[1].age}")
 
-  # Ranges, break and continue.
+  // Ranges, break and continue.
   var total = 0
   for i in 0..100 {
     if i % 3 == 0 {
@@ -87,7 +87,7 @@ fn main() {
   }
   print("total = {total}")
 
-  # match on values.
+  // match on values.
   for code in [200, 404, 500] {
     let text = match code {
       200 -> "OK"

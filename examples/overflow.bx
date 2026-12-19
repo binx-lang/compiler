@@ -1,4 +1,4 @@
-# BinX never wraps around silently: overflow stops the program.
+// BinX never wraps around silently: overflow stops the program.
 
 fn main() {
   var x = 9_223_372_036_854_775_000

@@ -1,6 +1,6 @@
-# Enums with data: a value that is one of several cases, each with its own fields.
-# `match` must handle every case, so adding a case later points at every
-# place that needs updating.
+// Enums with data: a value that is one of several cases, each with its own fields.
+// `match` must handle every case, so adding a case later points at every
+// place that needs updating.
 
 enum Payment {
   Cash
@@ -14,7 +14,7 @@ enum Trip {
   Walk
 }
 
-# A recursive enum: an expression tree.
+// A recursive enum: an expression tree.
 enum Expr {
   Num(value: Int)
   Add(left: Expr, right: Expr)
@@ -82,7 +82,7 @@ fn main() {
   }
   print("paid by card: {cards}")
 
-  # Fields can be given by name, like any type.
+  // Fields can be given by name, like any type.
   let trips = [Metro(stations: 6), Bixi(minutes: 14), Walk]
   var total = 0
   for t in trips {
@@ -93,6 +93,6 @@ fn main() {
   let e = Add(Num(2), Mul(Num(3), Num(4)))
   print("{show(e)} = {eval(e)}")
 
-  # dump shows the case and its fields.
+  // dump shows the case and its fields.
   dump(orders[1].payment, trips[0])
 }

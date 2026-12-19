@@ -29,7 +29,10 @@ fn cases() -> Vec<Case> {
         let text = fs::read_to_string(&path).unwrap();
         let mut cur: Option<Case> = None;
         for (i, line) in text.lines().enumerate() {
-            if let Some(expect) = line.strip_prefix("# case: ") {
+            if let Some(expect) = line
+                .strip_prefix("// case: ")
+                .or_else(|| line.strip_prefix("# case: "))
+            {
                 out.extend(cur.take());
                 cur = Some(Case {
                     file: path.display().to_string(),

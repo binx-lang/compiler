@@ -1,8 +1,8 @@
-# {{name}}: a BinX package. Other projects use it with
-#   binx add <where it's published>
-#   import {{name}}
+// {{name}}: a BinX package. Other projects use it with
+//   binx add <where it's published>
+//   import {{name}}
 
-# The price with Quebec's taxes: GST 5% and QST 9.975%, to the cent.
+// The price with Quebec's taxes: GST 5% and QST 9.975%, to the cent.
 fn with_taxes(amount: Decimal) -> Decimal {
   (amount * 1.14975).round(2)
 }

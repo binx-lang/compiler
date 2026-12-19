@@ -1,7 +1,7 @@
-# Time limits: wait for a message, or a process, but not forever.
-#
-# `receive_within(ms)` and `wait_within(ms)` give none when the time is up,
-# so a stuck worker is noticed, not forgotten.
+// Time limits: wait for a message, or a process, but not forever.
+//
+// `receive_within(ms)` and `wait_within(ms)` give none when the time is up,
+// so a stuck worker is noticed, not forgotten.
 
 import process
 import time
@@ -16,7 +16,7 @@ fn main() {
   spawn quote("Montreal", 10, quotes)
   spawn quote("Quebec", 2000, quotes)
 
-  # Take the quotes that come within 200 ms; don't wait for the slow one.
+  // Take the quotes that come within 200 ms; don't wait for the slow one.
   var n = 0
   while n < 2 {
     match quotes.receive_within(200) {
@@ -29,7 +29,7 @@ fn main() {
     n += 1
   }
 
-  # A process that takes too long: give up on it, and stop it.
+  // A process that takes too long: give up on it, and stop it.
   let report = spawn quote("Laval", 60_000, quotes)
   match report.wait_within(100) {
     some(_) -> print("the report is done")

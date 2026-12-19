@@ -14,7 +14,7 @@ fn main() {
     spawn waiter(go, done, i)
   }
   let t1 = time.now_ms()
-  # Let every process reach its receive(), so all are alive and waiting.
+  // Let every process reach its receive(), so all are alive and waiting.
   time.sleep(500)
   go.close()
   var sum = 0

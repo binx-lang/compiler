@@ -1,6 +1,6 @@
-# Lists in LLVM-compiled functions: reading lists passed in, creating,
-# growing, writing and returning lists. The test suite also runs this on
-# BinX's own back end, and both must print the same.
+// Lists in LLVM-compiled functions: reading lists passed in, creating,
+// growing, writing and returning lists. The test suite also runs this on
+// BinX's own back end, and both must print the same.
 
 fn sum(xs: List[Int]) -> Int {
   var t = 0

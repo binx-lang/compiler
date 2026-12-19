@@ -1,4 +1,4 @@
-# A module: imported by modules.bx with `import shapes`.
+// A module: imported by modules.bx with `import shapes`.
 
 type Rect {
   width: Int

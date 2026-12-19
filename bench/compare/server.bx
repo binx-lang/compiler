@@ -1,4 +1,4 @@
-# The benchmark server: the same JSON as the other languages, via std http.
+// The benchmark server: the same JSON as the other languages, via std http.
 import http
 
 type Hello {

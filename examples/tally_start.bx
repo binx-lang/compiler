@@ -1,7 +1,7 @@
-# test-checked-only
-# test-panic: integer overflow (at tally_start.bx:10)
-# A list filled with a huge number isn't a tally list either (the rule
-# needs a start from 0 to 2^32): its `+= 1` keeps the overflow check.
+// test-checked-only
+// test-panic: integer overflow (at tally_start.bx:10)
+// A list filled with a huge number isn't a tally list either (the rule
+// needs a start from 0 to 2^32): its `+= 1` keeps the overflow check.
 
 fn count(values: List[Int]) -> List[Int] {
   var counts = List.filled(2, 9223372036854775807)

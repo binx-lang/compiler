@@ -1,6 +1,6 @@
-# The Mandelbrot set: for each point c of the plane, iterate z = z*z + c
-# and see whether z escapes. BinX has no decimal numbers yet, so this uses
-# fixed point: every value is a whole number of 1/65536ths.
+// The Mandelbrot set: for each point c of the plane, iterate z = z*z + c
+// and see whether z escapes. BinX has no decimal numbers yet, so this uses
+// fixed point: every value is a whole number of 1/65536ths.
 
 fn escape_time(cx: Int, cy: Int, limit: Int) -> Int {
   let one = 65536
@@ -31,7 +31,7 @@ fn main() {
   for row in 0..height {
     var line = ""
     for col in 0..width {
-      # x from -2.2 to 0.8, y from -1.2 to 1.2
+      // x from -2.2 to 0.8, y from -1.2 to 1.2
       let cx = -2 * one - one / 5 + col * 3 * one / width
       let cy = -one - one / 5 + (2 * row + 1) * 6 * one / 5 / height
       let n = escape_time(cx, cy, limit)

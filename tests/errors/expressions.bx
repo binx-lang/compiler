@@ -1,6 +1,6 @@
-# Mistakes in expressions: operators, calls, methods, fields, JSON.
+// Mistakes in expressions: operators, calls, methods, fields, JSON.
 
-# case: `json.decode` takes one argument: the JSON text
+// case: `json.decode` takes one argument: the JSON text
 import json
 
 type User {
@@ -12,7 +12,7 @@ fn main() {
   print(u == none)
 }
 
-# case: the value of `u` must be User, but `json.decode` gives an optional
+// case: the value of `u` must be User, but `json.decode` gives an optional
 import json
 
 type User {
@@ -24,7 +24,7 @@ fn main() {
   print(u.name)
 }
 
-# case: Channel[Int] cannot be read from JSON
+// case: Channel[Int] cannot be read from JSON
 import json
 
 fn main() {
@@ -32,31 +32,31 @@ fn main() {
   print(c == none)
 }
 
-# case: `json.decode` needs to know which type to read
+// case: `json.decode` needs to know which type to read
 import json
 
 fn main() {
   print(json.decode("1"))
 }
 
-# case: the branches of this `if` have different types: Int and String
+// case: the branches of this `if` have different types: Int and String
 fn main() {
   let x = if true { 1 } else { "one" }
   print(x)
 }
 
-# case: `nope` is not declared
+// case: `nope` is not declared
 fn main() {
   print(nope)
 }
 
-# case: cannot put List[Int] into a string
+// case: cannot put List[Int] into a string
 fn main() {
   let xs = [1, 2]
   print("items: {xs}")
 }
 
-# case: this produces no value to put in a Map
+// case: this produces no value to put in a Map
 fn nothing() {
 }
 
@@ -65,20 +65,20 @@ fn main() {
   print(m.len())
 }
 
-# case: a Map key can't be Bool
+// case: a Map key can't be Bool
 fn main() {
   let m = {true: 1}
   print(m.len())
 }
 
-# case: a Map can't hold optional values
+// case: a Map can't hold optional values
 fn main() {
   let n: Int? = none
   let m = {"a": n}
   print(m.len())
 }
 
-# case: this produces no value to put in a list
+// case: this produces no value to put in a list
 fn nothing() {
 }
 
@@ -87,53 +87,53 @@ fn main() {
   print(xs.len())
 }
 
-# case: for Float use `x - (x / y).trunc() * y`
+// case: for Float use `x - (x / y).trunc() * y`
 fn main() {
   print(5.5 % 2.0)
 }
 
-# case: for Decimal use `x - (x / y).trunc(0) * y`
+// case: for Decimal use `x - (x / y).trunc(0) * y`
 fn main() {
   let a: Decimal = 5.50
   print(a % a)
 }
 
-# case: BinX never mixes Decimal with Int or Float silently
+// case: BinX never mixes Decimal with Int or Float silently
 fn main() {
   let a: Decimal = 5.50
   let n = 1
   print(a + n)
 }
 
-# case: BinX never mixes Int and Float silently
+// case: BinX never mixes Int and Float silently
 fn main() {
   let n = 1
   let x = 2.5
   print(n + x)
 }
 
-# case: to combine text with other values, use interpolation
+// case: to combine text with other values, use interpolation
 fn main() {
   print("total: " + 5)
 }
 
-# case: an optional might be none: unwrap it with `match` or `??` first
+// case: an optional might be none: unwrap it with `match` or `??` first
 fn main() {
   let n: Int? = none
   print(n + 1)
 }
 
-# case: arithmetic works on Int values
+// case: arithmetic works on Int values
 fn main() {
   print(true + true)
 }
 
-# case: ordering comparisons work on two numbers of the same type
+// case: ordering comparisons work on two numbers of the same type
 fn main() {
   print("a" < 1)
 }
 
-# case: use `match` for
+// case: use `match` for
 type User {
   name: String
 }
@@ -142,55 +142,55 @@ fn main() {
   print(User("a") == User("b"))
 }
 
-# case: `"1" == 1` is always an error in BinX
+// case: `"1" == 1` is always an error in BinX
 fn main() {
   print("1" == 1)
 }
 
-# case: `and` / `or` work on Bool values
+// case: `and` / `or` work on Bool values
 fn main() {
   print(1 and 2)
 }
 
-# case: `??` needs an optional on its left, but this is Int
+// case: `??` needs an optional on its left, but this is Int
 fn main() {
   print(1 ?? 2)
 }
 
-# case: `panic` takes one message
+// case: `panic` takes one message
 fn main() {
   panic("a", "b")
 }
 
-# case: `print` does not take named arguments
+// case: `print` does not take named arguments
 fn main() {
   print(x: 1)
 }
 
-# case: `dump` does not take named arguments
+// case: `dump` does not take named arguments
 fn main() {
   let total = 42
   dump(value: total)
 }
 
-# case: a List[Int] can't be printed directly
+// case: a List[Int] can't be printed directly
 fn main() {
   print([1, 2])
 }
 
-# case: `channel` takes at most one argument: how many messages it holds
+// case: `channel` takes at most one argument: how many messages it holds
 fn main() {
   let c: Channel[Int] = channel(5, 10)
   c.close()
 }
 
-# case: a channel's size must be Int, but this is String
+// case: a channel's size must be Int, but this is String
 fn main() {
   let c: Channel[Int] = channel("5")
   c.close()
 }
 
-# case: `f` takes 1 argument(s), but 2 were given
+// case: `f` takes 1 argument(s), but 2 were given
 fn main() {
   let f: fn(Int) -> Int = double
   print(f(1, 2))
@@ -200,24 +200,24 @@ fn double(n: Int) -> Int {
   n * 2
 }
 
-# case: `n` is a value, not a function
+// case: `n` is a value, not a function
 fn main() {
   let n = 1
   print(n())
 }
 
-# case: `len()` takes no arguments
+// case: `len()` takes no arguments
 fn main() {
   print("abc".len(1))
 }
 
-# case: `has` takes 1 argument(s)
+// case: `has` takes 1 argument(s)
 fn main() {
   let m = {"a": 1}
   print(m.has())
 }
 
-# case: `remove` needs a Map stored in a `var`
+// case: `remove` needs a Map stored in a `var`
 fn make() -> Map[String, Int] {
   {"a": 1}
 }
@@ -226,13 +226,13 @@ fn main() {
   print(make().remove("a"))
 }
 
-# case: cannot modify `m`: it was declared with `let`
+// case: cannot modify `m`: it was declared with `let`
 fn main() {
   let m = {"a": 1}
   print(m.remove("a"))
 }
 
-# case: `push` needs a list stored in a `var`
+// case: `push` needs a list stored in a `var`
 fn make() -> List[Int] {
   [1]
 }
@@ -241,61 +241,61 @@ fn main() {
   make().push(2)
 }
 
-# case: cannot modify `xs`: it was declared with `let`
+// case: cannot modify `xs`: it was declared with `let`
 fn main() {
   let xs = [1]
   xs.push(2)
 }
 
-# case: `push` takes exactly one item
+// case: `push` takes exactly one item
 fn main() {
   var xs = [1]
   xs.push(2, 3)
 }
 
-# case: `send` takes 1 argument(s)
+// case: `send` takes 1 argument(s)
 fn main() {
   let c: Channel[Int] = channel()
   c.send()
 }
 
-# case: `replace` takes 2 argument(s), but 1 were given
+// case: `replace` takes 2 argument(s), but 1 were given
 fn main() {
   print("abc".replace("a"))
 }
 
-# case: String methods:
+// case: String methods:
 fn main() {
   print("abc".shout())
 }
 
-# case: Int methods:
+// case: Int methods:
 fn main() {
   print(5.shout())
 }
 
-# case: List methods: len, push
+// case: List methods: len, push
 fn main() {
   print([1].shout())
 }
 
-# case: Map methods: len, has, remove, keys, values
+// case: Map methods: len, has, remove, keys, values
 fn main() {
   print({"a": 1}.shout())
 }
 
-# case: Channel methods: send, receive, close
+// case: Channel methods: send, receive, close
 fn main() {
   let c: Channel[Int] = channel()
   c.shout()
 }
 
-# case: Bool has no method `shout`
+// case: Bool has no method `shout`
 fn main() {
   print(true.shout())
 }
 
-# case: module `math` has no function `nope`
+// case: module `math` has no function `nope`
 import math
 
 fn main() {
@@ -303,7 +303,7 @@ fn main() {
   f()
 }
 
-# case: `User` has no field `age`
+// case: `User` has no field `age`
 type User {
   name: String
 }
@@ -313,7 +313,7 @@ fn main() {
   print(u.age)
 }
 
-# case: this value might be none (User?)
+// case: this value might be none (User?)
 type User {
   name: String
 }
@@ -323,42 +323,42 @@ fn main() {
   print(u.name)
 }
 
-# case: Int has no field `size`
+// case: Int has no field `size`
 fn main() {
   let n = 1
   print(n.size)
 }
 
-# case: cannot index into Int
+// case: cannot index into Int
 fn main() {
   let n = 1
   print(n[0])
 }
 
-# case: read one byte with `b.byte(i)`
+// case: read one byte with `b.byte(i)`
 fn main() {
   let b = "abc".to_bytes()
   print(b[0])
 }
 
-# case: take a piece of text with `s.slice(from, to)`
+// case: take a piece of text with `s.slice(from, to)`
 fn main() {
   let s = "abc"
   print(s[0])
 }
 
-# case: reading a Map gives an optional: take the inner value out first
+// case: reading a Map gives an optional: take the inner value out first
 fn main() {
   let m = {"a": {"b": 1}}
   print(m["a"]["b"] ?? 0)
 }
 
-# case: function `nope` is not defined
+// case: function `nope` is not defined
 fn main() {
   nope()
 }
 
-# case: `f` takes 1 argument(s), but 0 were given
+// case: `f` takes 1 argument(s), but 0 were given
 fn f(n: Int) {
   print(n)
 }
@@ -367,7 +367,7 @@ fn main() {
   f()
 }
 
-# case: functions with more than 8 parameters are not supported yet
+// case: functions with more than 8 parameters are not supported yet
 fn f(a: Int, b: Int, c: Int, d: Int, e: Int, g: Int, h: Int, i: Int, j: Int) {
 }
 
@@ -375,7 +375,7 @@ fn main() {
   f(1, 2, 3, 4, 5, 6, 7, 8, 9)
 }
 
-# case: named arguments are only used when creating a type's value
+// case: named arguments are only used when creating a type's value
 fn f(n: Int) {
   print(n)
 }
@@ -384,7 +384,7 @@ fn main() {
   f(n: 1)
 }
 
-# case: fn() cannot be converted to JSON
+// case: fn() cannot be converted to JSON
 import json
 
 fn hi() {
@@ -394,7 +394,7 @@ fn main() {
   print(json.encode([hi]))
 }
 
-# case: this produces no value to convert to JSON
+// case: this produces no value to convert to JSON
 import json
 
 fn nothing() {
@@ -404,7 +404,7 @@ fn main() {
   print(json.encode(nothing()))
 }
 
-# case: use either all named arguments or none
+// case: use either all named arguments or none
 type User {
   name: String
   age: Int
@@ -415,7 +415,7 @@ fn main() {
   print(u.age)
 }
 
-# case: `User` has 2 field(s), but 1 value(s) were given
+// case: `User` has 2 field(s), but 1 value(s) were given
 type User {
   name: String
   age: Int
@@ -426,7 +426,7 @@ fn main() {
   print(u.age)
 }
 
-# case: `User` has no field `email`
+// case: `User` has no field `email`
 type User {
   name: String
 }
@@ -436,7 +436,7 @@ fn main() {
   print(u.name)
 }
 
-# case: field `name` is given twice
+// case: field `name` is given twice
 type User {
   name: String
   age: Int
@@ -447,14 +447,14 @@ fn main() {
   print(u.age)
 }
 
-# case: this value is always none
+// case: this value is always none
 fn main() {
   match none {
     _ -> print(1)
   }
 }
 
-# case: this pattern cannot match a value of type Int
+// case: this pattern cannot match a value of type Int
 fn main() {
   match 1 {
     none -> print(1)
@@ -462,7 +462,7 @@ fn main() {
   }
 }
 
-# case: `some(...)` and `none` match optional values
+// case: `some(...)` and `none` match optional values
 fn main() {
   match 1 {
     some(v) -> print(v)
@@ -470,7 +470,7 @@ fn main() {
   }
 }
 
-# case: handle both `some(value) -> ...` and `none -> ...`
+// case: handle both `some(value) -> ...` and `none -> ...`
 fn main() {
   let n: Int? = none
   match n {
@@ -478,28 +478,28 @@ fn main() {
   }
 }
 
-# case: handle both `true` and `false`
+// case: handle both `true` and `false`
 fn main() {
   match true {
     true -> print(1)
   }
 }
 
-# case: add `_ -> ...` to handle every other value
+// case: add `_ -> ...` to handle every other value
 fn main() {
   match 3 {
     1 -> print(1)
   }
 }
 
-# case: `time.bx_time_now_ms` is internal to the `time` module
+// case: `time.bx_time_now_ms` is internal to the `time` module
 import time
 
 fn main() {
   print(time.bx_time_now_ms())
 }
 
-# case: is implemented in C and cannot be used as a value
+// case: is implemented in C and cannot be used as a value
 import time
 
 fn main() {
@@ -507,7 +507,7 @@ fn main() {
   print(f())
 }
 
-# case: takes a `Json` parameter, so it cannot be used as a value
+// case: takes a `Json` parameter, so it cannot be used as a value
 import json
 
 fn main() {
@@ -515,13 +515,13 @@ fn main() {
   print(f(1))
 }
 
-# case: did you mean `total`?
+// case: did you mean `total`?
 fn main() {
   let total = 10
   print(totl)
 }
 
-# case: did you mean `average`?
+// case: did you mean `average`?
 fn average(a: Int, b: Int) -> Int {
   (a + b) / 2
 }
@@ -530,7 +530,7 @@ fn main() {
   print(avrage(1, 3))
 }
 
-# case: it is declared as `fn average(Int, Int)`
+// case: it is declared as `fn average(Int, Int)`
 fn average(a: Int, b: Int) -> Int {
   (a + b) / 2
 }
@@ -539,37 +539,37 @@ fn main() {
   print(average(1))
 }
 
-# case: did you mean `cos`?
+// case: did you mean `cos`?
 import math
 
 fn main() {
   print(math.coss(1.0))
 }
 
-# case: call it as `.replace(String, String)`
+// case: call it as `.replace(String, String)`
 fn main() {
   print("abc".replace("a"))
 }
 
-# case: `List` has no function `fill`
+// case: `List` has no function `fill`
 fn main() {
   let xs = List.fill(3, 0)
   print(xs.len())
 }
 
-# case: `List.filled` takes 2 arguments, but 1 were given
+// case: `List.filled` takes 2 arguments, but 1 were given
 fn main() {
   let xs = List.filled(3)
   print(xs.len())
 }
 
-# case: cannot tell the item type from none
+// case: cannot tell the item type from none
 fn main() {
   let xs = List.filled(3, none)
   print(xs.len())
 }
 
-# case: this produces no value to fill the list with
+// case: this produces no value to fill the list with
 fn nothing() {
 }
 
@@ -578,95 +578,95 @@ fn main() {
   print(xs.len())
 }
 
-# case: `join` takes 1 argument, but 0 were given
+// case: `join` takes 1 argument, but 0 were given
 fn main() {
   print(["a", "b"].join())
 }
 
-# case: the separator must be String, but this is Int
+// case: the separator must be String, but this is Int
 fn main() {
   print(["a", "b"].join(1))
 }
 
-# case: `String` has no function `from_list`
+// case: `String` has no function `from_list`
 fn main() {
   let s = String.from_list([72])
   print(s ?? "")
 }
 
-# case: `String.from_bytes` takes 1 argument, but 2 were given
+// case: `String.from_bytes` takes 1 argument, but 2 were given
 fn main() {
   let s = String.from_bytes([72], [105])
   print(s ?? "")
 }
 
-# case: the bytes must be List[Int], but this is String
+// case: the bytes must be List[Int], but this is String
 fn main() {
   let s = String.from_bytes("Hi")
   print(s ?? "")
 }
 
-# case: `&` cannot be used with Bool and Bool
+// case: `&` cannot be used with Bool and Bool
 fn main() {
   let ok = true & false
 }
 
-# case: `<<` cannot be used with Float and Int
+// case: `<<` cannot be used with Float and Int
 fn main() {
   let x = 1.5 << 2
 }
 
-# case: shifting by 64 is out of range
+// case: shifting by 64 is out of range
 fn main() {
   let x = 1 << 64
 }
 
-# case: `~` flips the bits of an Int
+// case: `~` flips the bits of an Int
 fn main() {
   let x = ~true
 }
 
-# case: a short `if` needs a space before its `?`
+// case: a short `if` needs a space before its `?`
 fn main() {
   let n = 5
   let label = n > 0? "positive" : "not positive"
   print(label)
 }
 
-# case: expected `:` in the short `if`, found end of line
+// case: expected `:` in the short `if`, found end of line
 fn main() {
   let n = 5
   let label = n > 0 ? "positive"
   print(label)
 }
 
-# case: the branches of this `if` have different types: String and Int
+// case: the branches of this `if` have different types: String and Int
 fn main() {
   let n = 5
   let label = n > 0 ? "positive" : 0
   print(label)
 }
 
-# case: an `if` condition must be Bool, but this is Int
+// case: an `if` condition must be Bool, but this is Int
 fn main() {
   let n = 5
   let label = n ? "positive" : "not positive"
   print(label)
 }
 
-# case: `?:` gives a default for empty text, Lists and Maps, but this is Int
+// case: `?:` gives a default for empty text, Lists and Maps, but this is Int
 fn main() {
   let qty = 0
   print(qty ?: 1)
 }
 
-# case: `?:` gives a default for empty text, Lists and Maps, but this is String?
+// case: `?:` gives a default for empty text, Lists and Maps, but this is String?
 fn main() {
   let city: String? = none
   print(city ?: "Montreal")
 }
 
-# case: `?:` gives a default for empty text, Lists and Maps, but this is User
+// case: `?:` gives a default for empty text, Lists and Maps, but this is User
 type User {
   name: String
 }
@@ -676,95 +676,95 @@ fn main() {
   print((u ?: User(name: "Anonymous")).name)
 }
 
-# case: the default after `?:` must be String, but this is Int
+// case: the default after `?:` must be String, but this is Int
 fn main() {
   let name = ""
   print(name ?: 3)
 }
 
-# case: cannot put Bytes into a string
+// case: cannot put Bytes into a string
 fn main() {
   let b = "hi".to_bytes()
   print("data: {b}")
 }
 
-# case: `+` cannot be used with Bytes and String
+// case: `+` cannot be used with Bytes and String
 fn main() {
   let b = "hi".to_bytes()
   print((b + "!").len())
 }
 
-# case: `Bytes` has no function `new`
+// case: `Bytes` has no function `new`
 fn main() {
   let b = Bytes.new(4)
   print(b.len())
 }
 
-# case: `Bytes.from_list` takes 1 argument, but 2 were given
+// case: `Bytes.from_list` takes 1 argument, but 2 were given
 fn main() {
   let b = Bytes.from_list([1], [2]) ?? "".to_bytes()
   print(b.len())
 }
 
-# case: Bytes has no method `upper`
+// case: Bytes has no method `upper`
 fn main() {
   let b = "hi".to_bytes()
   print(b.upper())
 }
 
-# case: the value of `s` must be String, but this is Bytes
+// case: the value of `s` must be String, but this is Bytes
 fn main() {
   let s: String = "hi".to_bytes()
   print(s)
 }
 
-# case: `+%` cannot be used with Float and Float
+// case: `+%` cannot be used with Float and Float
 fn main() {
   let x = 1.5 +% 2.0
   print(x)
 }
 
-# case: module `math` is not imported
+// case: module `math` is not imported
 fn main() {
   print(math.sqrt(4.0))
 }
 
-# case: `True` is not a BinX name
+// case: `True` is not a BinX name
 fn main() {
   let ok = True
   print(ok)
 }
 
-# case: `undefined` is not a BinX name
+// case: `undefined` is not a BinX name
 fn main() {
   let x = undefined
   print(x)
 }
 
-# case: function `len` is not defined
+// case: function `len` is not defined
 fn main() {
   let cities = ["Montreal", "Laval"]
   print(len(cities))
 }
 
-# case: function `str` is not defined
+// case: function `str` is not defined
 fn main() {
   print(str(5))
 }
 
-# case: function `range` is not defined
+// case: function `range` is not defined
 fn main() {
   for i in range(10) {
     print(i)
   }
 }
 
-# case: function `var_dump` is not defined
+// case: function `var_dump` is not defined
 fn main() {
   var_dump(5)
 }
 
-# case: `greet` returns a value, but its first line doesn't say what type
+// case: `greet` returns a value, but its first line doesn't say what type
 fn greet(name: String) {
   return "Bonjour {name}"
 }
@@ -773,37 +773,37 @@ fn main() {
   greet("Ana")
 }
 
-# case: a List[Int] can't be printed directly
+// case: a List[Int] can't be printed directly
 fn main() {
   let xs = [1, 2]
   print(xs)
 }
 
-# case: String has no field `length`
+// case: String has no field `length`
 fn main() {
   let city = "Montreal"
   print(city.length)
 }
 
-# case: List[String] has no method `append`
+// case: List[String] has no method `append`
 fn main() {
   var cities = ["Montreal"]
   cities.append("Laval")
 }
 
-# case: String has no method `toUpperCase`
+// case: String has no method `toUpperCase`
 fn main() {
   let city = "Montreal"
   print(city.toUpperCase())
 }
 
-# case: BinX writes `false` in lowercase
+// case: BinX writes `false` in lowercase
 fn main() {
   let done = False
   print(done)
 }
 
-# case: BinX has no `this`
+// case: BinX has no `this`
 type City {
   name: String
 }
@@ -816,45 +816,45 @@ fn main() {
   print(describe(City("Laval")))
 }
 
-# case: splitting is a method of the text
+// case: splitting is a method of the text
 fn main() {
   let parts = explode(",", "a,b")
   print(parts.len())
 }
 
-# case: joining is a method of the list
+// case: joining is a method of the list
 fn main() {
   print(implode(", ", ["a", "b"]))
 }
 
-# case: put values straight into the text
+// case: put values straight into the text
 fn main() {
   print(sprintf("%s is %d", "Ana", 31))
 }
 
-# case: a value that may be missing has an optional type
+// case: a value that may be missing has an optional type
 fn main() {
   let name = "Ana"
   print(isset(name))
 }
 
-# case: `"4.5".to_float() ?? 0.0`
+// case: `"4.5".to_float() ?? 0.0`
 fn main() {
   print(floatval("4.5"))
 }
 
-# case: to stop with a message
+// case: to stop with a message
 fn main() {
   die("bad")
 }
 
-# case: `channel_named` takes the channel's name
+// case: `channel_named` takes the channel's name
 fn main() {
   let c: Channel[Int] = channel_named()
   c.send(1)
 }
 
-# case: named arguments are only used when creating a type's value
+// case: named arguments are only used when creating a type's value
 fn area(w: Int, h: Int) -> Int {
   w * h
 }
@@ -863,60 +863,60 @@ fn main() {
   print(area(w: 2, h: 3))
 }
 
-# case: did you mean `trim`
+// case: did you mean `trim`
 fn main() {
   print(" a ".strip())
 }
 
-# case: did you mean `slice`
+// case: did you mean `slice`
 fn main() {
   print("Montreal".substr(0, 3))
 }
 
-# case: did you mean `starts_with`
+// case: did you mean `starts_with`
 fn main() {
   print("Montreal".startsWith("Mon"))
 }
 
-# case: did you mean `replace`
+// case: did you mean `replace`
 fn main() {
   print("a-b".str_replace("-", "+"))
 }
 
-# case: did you mean `remove`
+// case: did you mean `remove`
 fn main() {
   var ages = {"Ana": 31}
   ages.unset("Ana")
 }
 
-# case: did you mean `has`
+// case: did you mean `has`
 fn main() {
   let ages = {"Ana": 31}
   print(ages.hasOwnProperty("Ana"))
 }
 
-# case: read a number from the text: `price.to_float() ?? 0.0`
+// case: read a number from the text: `price.to_float() ?? 0.0`
 fn main() {
   let price = "4.5"
   let total: Float = price
   print(total)
 }
 
-# case: `n.to_float()`
+// case: `n.to_float()`
 fn main() {
   let n = 3
   let x: Float = n
   print(x)
 }
 
-# case: `n.to_decimal()`
+// case: `n.to_decimal()`
 fn main() {
   let n = 3
   let x: Decimal = n
   print(x)
 }
 
-# case: (it drops the decimals), or declare it as Float
+// case: (it drops the decimals), or declare it as Float
 fn main() {
   let x = 2.5
   let n: Int = x

@@ -53,7 +53,7 @@ So: big gains only for arithmetic on list items in tight loops; nothing for memo
 ## Settings on one function (preferred over flags)
 
 ```binx
-@unchecked(overflow)                 # overflow wraps here; indexes still checked
+@unchecked(overflow)                 // overflow wraps here; indexes still checked
 fn checksum(data: Bytes) -> Int {
   var sum = 0
   for i in 0..data.len() {
@@ -70,7 +70,7 @@ fn digit(x: Int) -> Int {
 fn fnv1a(text: String) -> Int {
   var h = 1469598103934665603
   for i in 0..text.len() {
-    h = (h ^ text.byte(i)) *% 1099511628211    # wraps on purpose: correct for a hash
+    h = (h ^ text.byte(i)) *% 1099511628211    // wraps on purpose: correct for a hash
   }
   h
 }

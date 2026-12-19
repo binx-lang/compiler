@@ -1,4 +1,4 @@
-# Converting values to JSON, and functions as values.
+// Converting values to JSON, and functions as values.
 
 import json
 
@@ -40,7 +40,7 @@ fn main() {
   print(json.encode([[1, 2], [], [-9223372036854775807 - 1]]))
   print(json.encode(true))
 
-  # Functions are values too.
+  // Functions are values too.
   print(twice(add_ten, 1))
   let f = shout
   print(f("hi"))

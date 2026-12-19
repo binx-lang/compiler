@@ -1,12 +1,12 @@
-# Mistakes in declarations: types, functions, `main`.
+// Mistakes in declarations: types, functions, `main`.
 
-# case: this number doesn't fit in a Decimal
+// case: this number doesn't fit in a Decimal
 fn main() {
   let d: Decimal = 1234567890123456789012345678901234567890.5
   print(d)
 }
 
-# case: `Int` is a built-in type
+// case: `Int` is a built-in type
 type Int {
   x: Int
 }
@@ -14,7 +14,7 @@ type Int {
 fn main() {
 }
 
-# case: type `User` is defined twice
+// case: type `User` is defined twice
 type User {
   name: String
 }
@@ -26,7 +26,7 @@ type User {
 fn main() {
 }
 
-# case: field `name` is declared twice
+// case: field `name` is declared twice
 type User {
   name: String
   name: String
@@ -35,7 +35,7 @@ type User {
 fn main() {
 }
 
-# case: type `Node` contains itself, so it could never be created
+// case: type `Node` contains itself, so it could never be created
 type Node {
   next: Node
 }
@@ -43,7 +43,7 @@ type Node {
 fn main() {
 }
 
-# case: type `A` contains itself
+// case: type `A` contains itself
 type A {
   b: B
 }
@@ -55,7 +55,7 @@ type B {
 fn main() {
 }
 
-# case: `dd` is a built-in function and cannot be redefined
+// case: `dd` is a built-in function and cannot be redefined
 fn dd(s: String) {
   print(s)
 }
@@ -64,14 +64,14 @@ fn main() {
   dd("Montreal")
 }
 
-# case: `print` is a built-in function and cannot be redefined
+// case: `print` is a built-in function and cannot be redefined
 fn print(s: String) {
 }
 
 fn main() {
 }
 
-# case: `User` is already the name of a type
+// case: `User` is already the name of a type
 type User {
   name: String
 }
@@ -82,7 +82,7 @@ fn User() {
 fn main() {
 }
 
-# case: function `f` is defined twice
+// case: function `f` is defined twice
 fn f() {
 }
 
@@ -92,39 +92,39 @@ fn f() {
 fn main() {
 }
 
-# case: this program has no `main` function
+// case: this program has no `main` function
 fn helper() {
 }
 
-# case: `main` takes no parameters and returns no value
+// case: `main` takes no parameters and returns no value
 fn main(x: Int) {
 }
 
-# case: `main` takes no parameters and returns no value
+// case: `main` takes no parameters and returns no value
 fn main() -> Int {
   1
 }
 
-# case: number is too large for Int
+// case: number is too large for Int
 fn main() {
   let x = -9223372036854775809
 }
 
-# case: a Map key can't be Bool
+// case: a Map key can't be Bool
 fn f(m: Map[Bool, Int]) {
 }
 
 fn main() {
 }
 
-# case: a Map can't hold optional values
+// case: a Map can't hold optional values
 fn f(m: Map[String, Int?]) {
 }
 
 fn main() {
 }
 
-# case: `Json` can only be the type of a function parameter
+// case: `Json` can only be the type of a function parameter
 fn f() -> Json {
   1
 }
@@ -132,70 +132,70 @@ fn f() -> Json {
 fn main() {
 }
 
-# case: `List` needs an item type
+// case: `List` needs an item type
 fn f(xs: List) {
 }
 
 fn main() {
 }
 
-# case: `Channel` needs a message type
+// case: `Channel` needs a message type
 fn f(c: Channel) {
 }
 
 fn main() {
 }
 
-# case: module `http` is not imported
+// case: module `http` is not imported
 fn f(r: http.Request) {
 }
 
 fn main() {
 }
 
-# case: did you mean `Int`?
+// case: did you mean `Int`?
 fn f(x: int) {
 }
 
 fn main() {
 }
 
-# case: did you mean `Bool`?
+// case: did you mean `Bool`?
 fn f(x: bool) {
 }
 
 fn main() {
 }
 
-# case: did you mean `String`?
+// case: did you mean `String`?
 fn f(x: string) {
 }
 
 fn main() {
 }
 
-# case: did you mean `List[...]`?
+// case: did you mean `List[...]`?
 fn f(x: array) {
 }
 
 fn main() {
 }
 
-# case: unknown type `Thing`
+// case: unknown type `Thing`
 fn f(x: Thing) {
 }
 
 fn main() {
 }
 
-# case: parameter `a` is declared twice
+// case: parameter `a` is declared twice
 fn f(a: Int, a: Int) {
 }
 
 fn main() {
 }
 
-# case: every `if` used as a result needs an `else`
+// case: every `if` used as a result needs an `else`
 fn f(n: Int) -> Int {
   if n > 0 {
     1
@@ -206,7 +206,7 @@ fn main() {
   print(f(1))
 }
 
-# case: `Bytes` is a built-in type
+// case: `Bytes` is a built-in type
 type Bytes {
   n: Int
 }
@@ -215,7 +215,7 @@ fn main() {
   print("hi")
 }
 
-# case: there is no setting `@fast`
+// case: there is no setting `@fast`
 @fast
 fn add(a: Int, b: Int) -> Int {
   a + b
@@ -225,7 +225,7 @@ fn main() {
   print(add(1, 2))
 }
 
-# case: `@unchecked` doesn't know `speed`
+// case: `@unchecked` doesn't know `speed`
 @unchecked(speed)
 fn add(a: Int, b: Int) -> Int {
   a + b
@@ -235,7 +235,7 @@ fn main() {
   print(add(1, 2))
 }
 
-# case: `@inline` doesn't know `always`
+// case: `@inline` doesn't know `always`
 @inline(always)
 fn add(a: Int, b: Int) -> Int {
   a + b
@@ -245,7 +245,7 @@ fn main() {
   print(add(1, 2))
 }
 
-# case: `@unchecked` is written twice
+// case: `@unchecked` is written twice
 @unchecked(overflow)
 @unchecked(bounds)
 fn add(a: Int, b: Int) -> Int {
@@ -256,7 +256,7 @@ fn main() {
   print(add(1, 2))
 }
 
-# case: `@inline` and `@noinline` contradict each other
+// case: `@inline` and `@noinline` contradict each other
 @noinline
 @inline
 fn add(a: Int, b: Int) -> Int {
@@ -267,7 +267,7 @@ fn main() {
   print(add(1, 2))
 }
 
-# case: `@checked` and `@unchecked` contradict each other
+// case: `@checked` and `@unchecked` contradict each other
 @unchecked(overflow)
 @checked
 fn add(a: Int, b: Int) -> Int {
@@ -278,7 +278,7 @@ fn main() {
   print(add(1, 2))
 }
 
-# case: `@checked` takes nothing in parentheses: write just `@checked`
+// case: `@checked` takes nothing in parentheses: write just `@checked`
 @checked(overflow)
 fn add(a: Int, b: Int) -> Int {
   a + b
@@ -288,7 +288,7 @@ fn main() {
   print(add(1, 2))
 }
 
-# case: a setting like `@inline` goes right before a function
+// case: a setting like `@inline` goes right before a function
 @inline
 type Point {
   x: Int
@@ -298,13 +298,13 @@ fn main() {
   print("hi")
 }
 
-# case: `select` is a reserved word in edition 2027
+// case: `select` is a reserved word in edition 2027
 fn main() {
   let select = 1
   print(select)
 }
 
-# case: `unsafe` is a reserved word in edition 2027
+// case: `unsafe` is a reserved word in edition 2027
 fn copy(unsafe: Int) -> Int {
   unsafe
 }
@@ -313,7 +313,7 @@ fn main() {
   print(copy(1))
 }
 
-# case: `trait` is a reserved word in edition 2027
+// case: `trait` is a reserved word in edition 2027
 type trait {
   name: String
 }
@@ -321,7 +321,7 @@ type trait {
 fn main() {
 }
 
-# case: type `City` is defined twice
+// case: type `City` is defined twice
 type City {
   name: String
 }
@@ -332,7 +332,7 @@ type City {
 
 fn main() {}
 
-# case: field `name` is declared twice
+// case: field `name` is declared twice
 type City {
   name: String
   name: String
@@ -340,7 +340,7 @@ type City {
 
 fn main() {}
 
-# case: parameter `n` is declared twice
+// case: parameter `n` is declared twice
 fn add(n: Int, n: Int) -> Int {
   n
 }
@@ -349,12 +349,12 @@ fn main() {
   print(add(1, 2))
 }
 
-# case: BinX has no `class`
+// case: BinX has no `class`
 class City {
   name: String
 }
 
-# case: BinX has no `function`
+// case: BinX has no `function`
 function total(n) {
   return n
 }

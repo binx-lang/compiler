@@ -1,6 +1,6 @@
-# Failure kinds: say what went wrong, and the web server picks the status.
-# NotFound -> 404, Invalid -> 422, Unauthorized -> 401, Forbidden -> 403,
-# Conflict -> 409, Unavailable -> 503, Failed (or error(...)) -> 500.
+// Failure kinds: say what went wrong, and the web server picks the status.
+// NotFound -> 404, Invalid -> 422, Unauthorized -> 401, Forbidden -> 403,
+// Conflict -> 409, Unavailable -> 503, Failed (or error(...)) -> 500.
 import http
 
 type Order {
@@ -26,7 +26,7 @@ fn find_order(id: Int) -> Order! {
 
 fn show_order(req: http.Request) -> http.Response! {
   let id = req.path.replace("/orders/", "").to_int() ?? 0
-  let order = find_order(id)        # a failure passes up by itself
+  let order = find_order(id)        // a failure passes up by itself
   http.json(order)
 }
 
@@ -34,7 +34,7 @@ fn route(req: http.Request) -> http.Response {
   http.answer(show_order(req))
 }
 
-# Outside a web server, match on the kind.
+// Outside a web server, match on the kind.
 fn explain(id: Int) -> String {
   match find_order(id) {
     ok(o) -> "order {o.id} ships to {o.city}"

@@ -1,11 +1,11 @@
-# The C server's shortcuts, in BinX (see server.c): whole responses,
-# headers and JSON, written in advance as text, and only the path read
-# from the request. It is not a real HTTP server: it never reads the
-# headers, assumes each request arrives in one read, and has no limits or
-# timeouts. It measures how fast BinX can go with nothing else to do.
+// The C server's shortcuts, in BinX (see server.c): whole responses,
+// headers and JSON, written in advance as text, and only the path read
+// from the request. It is not a real HTTP server: it never reads the
+// headers, assumes each request arrives in one read, and has no limits or
+// timeouts. It measures how fast BinX can go with nothing else to do.
 import net
 
-# Whether the bytes of `data` from `at` are `want`.
+// Whether the bytes of `data` from `at` are `want`.
 fn has_at(data: String, at: Int, want: String) -> Bool {
   if at + want.len() > data.len() {
     return false
@@ -18,8 +18,8 @@ fn has_at(data: String, at: Int, want: String) -> Bool {
   true
 }
 
-# The answer to one request: "GET /path HTTP/1.1", the path after the
-# first space. Each answer is a constant: nothing is built or allocated.
+// The answer to one request: "GET /path HTTP/1.1", the path after the
+// first space. Each answer is a constant: nothing is built or allocated.
 fn answer(data: String) -> String {
   let at = (data.find(" ") ?? -2) + 1
   if has_at(data, at, "/ ") {

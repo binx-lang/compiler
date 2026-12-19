@@ -1,4 +1,4 @@
-# Map: keys to values, kept in insertion order (like a PHP array).
+// Map: keys to values, kept in insertion order (like a PHP array).
 import json
 
 type City {
@@ -6,7 +6,7 @@ type City {
   population: Int
 }
 
-# Word count: the classic use of a Map.
+// Word count: the classic use of a Map.
 fn word_count(text: String) -> Map[String, Int] {
   var counts: Map[String, Int] = {}
   for word in text.split(" ") {
@@ -32,7 +32,7 @@ fn main() {
   let missing = population["Toronto"] ?? -1
   print("Toronto: {missing}")
 
-  # Add, replace, remove.
+  // Add, replace, remove.
   population["Gatineau"] = 291_041
   population["Laval"] = 440_000
   let removed = population.remove("Quebec City")
@@ -44,12 +44,12 @@ fn main() {
   population["Quebec City"] = 549_459
   print("order after re-adding: {population.keys()[population.len() - 1]}")
 
-  # A copy is a separate value: changing it leaves the original alone.
+  // A copy is a separate value: changing it leaves the original alone.
   var copy = population
   copy["Sherbrooke"] = 172_950
   print("original {population.len()}, copy {copy.len()}")
 
-  # Int keys.
+  // Int keys.
   var squares: Map[Int, Int] = {}
   for i in 0..1000 {
     squares[i] = i * i
@@ -57,7 +57,7 @@ fn main() {
   squares.remove(500)
   print("squares: {squares.len()}, 999 -> {squares[999] ?? 0}, 500 -> {squares[500] ?? -1}")
 
-  # Values of any type.
+  // Values of any type.
   var by_code: Map[String, City] = {}
   by_code["YUL"] = City(name: "Montreal", population: 1_762_949)
   by_code["YQB"] = City(name: "Quebec City", population: 549_459)
@@ -85,12 +85,12 @@ fn main() {
   }
   print("words: {total(counts)}")
 
-  # Floats and Decimals as values.
+  // Floats and Decimals as values.
   let prices: Map[String, Decimal] = {"poutine": 12.50, "bagel": 3.25}
   let grams = {"flour": 500.0, "sugar": 1}
   print("poutine {prices["poutine"] ?? 0}, sugar {grams["sugar"] ?? 0.0}")
 
-  # JSON: an object, keys in order.
+  // JSON: an object, keys in order.
   let text = json.encode(population)
   print(text)
   let back: Map[String, Int]? = json.decode(text)

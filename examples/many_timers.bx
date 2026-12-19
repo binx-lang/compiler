@@ -1,5 +1,5 @@
-# Thousands of processes sleeping at once, on every worker: each timer must
-# wake its process exactly once (on Linux all workers share one epoll set).
+// Thousands of processes sleeping at once, on every worker: each timer must
+// wake its process exactly once (on Linux all workers share one epoll set).
 
 import time
 

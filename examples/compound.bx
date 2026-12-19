@@ -1,6 +1,6 @@
-# test-panic: integer overflow (at compound.bx:50)
-# `place = place + v` finds the cell once; stores of Int values into lists
-# and fields keep the value in a register. Copies must stay independent.
+// test-panic: integer overflow (at compound.bx:50)
+// `place = place + v` finds the cell once; stores of Int values into lists
+// and fields keep the value in a register. Copies must stay independent.
 
 type Counter {
   hits: Int

@@ -1,4 +1,4 @@
-# String methods: the toolbox for parsing text like HTTP requests.
+// String methods: the toolbox for parsing text like HTTP requests.
 
 fn main() {
   let request = "GET /users/42?debug=1 HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\r\n"
@@ -15,7 +15,7 @@ fn main() {
   }
   print("path={path}")
 
-  # Headers: "Name: value" lines until the empty line.
+  // Headers: "Name: value" lines until the empty line.
   for line in lines {
     match line.find(":") {
       some(i) -> print("header {line.slice(0, i).lower()} = {line.slice(i + 1, line.len()).trim()}")

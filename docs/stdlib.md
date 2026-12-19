@@ -17,9 +17,9 @@ The modules keep their safety checks even when your program is built with `--unc
 import env
 
 fn main() {
-  match env.load() {                      # reads .env, if there is one
+  match env.load() {                      // reads .env, if there is one
     ok -> print("settings loaded")
-    err(e) -> print(e.message)            # e.g. ".env line 4: expected NAME=value"
+    err(e) -> print(e.message)            // e.g. ".env line 4: expected NAME=value"
   }
   let url = env.get("DATABASE_URL") ?? "postgres://localhost/montreal"
 }
@@ -50,12 +50,12 @@ A variable that is already set in the real environment keeps its value: the file
 import fs
 
 fn total_minutes(path: String) -> Int! {
-  let f = fs.open(path)?                  # gzip files are decompressed as they're read
+  let f = fs.open(path)?                  // gzip files are decompressed as they're read
   var total = 0
   while true {
-    match f.read_line()? {                # one line at a time: any file size works
+    match f.read_line()? {                // one line at a time: any file size works
       some(line) -> total += line.to_int() ?? 0
-      none -> break                       # the end of the file
+      none -> break                       // the end of the file
     }
   }
   f.close()?
@@ -65,7 +65,7 @@ fn total_minutes(path: String) -> Int! {
 fn main() {
   match total_minutes("trips.txt.gz") {
     ok(n) -> print("{n} minutes")
-    err(e) -> print(e.message)            # could not open "trips.txt.gz": no such file or folder
+    err(e) -> print(e.message)            // could not open "trips.txt.gz": no such file or folder
   }
 }
 ```
@@ -166,12 +166,12 @@ When the server gets `SIGTERM` (from `kill`, Docker, Kubernetes or a system shut
 
 ```
 fn main() {
-  http.serve(8080, route)                              # graceful, 30 seconds at most
-  print("bye")                                         # runs after the shutdown
+  http.serve(8080, route)                              // graceful, 30 seconds at most
+  print("bye")                                         // runs after the shutdown
 }
 
-http.serve_with(8080, route, http.Graceful(5))         # wait 5 seconds at most
-http.serve_with(8080, route, http.Immediate)           # stop everything at once (exit status 143, or 130 for Ctrl+C)
+http.serve_with(8080, route, http.Graceful(5))         // wait 5 seconds at most
+http.serve_with(8080, route, http.Immediate)           // stop everything at once (exit status 143, or 130 for Ctrl+C)
 ```
 
 A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second stop signal: stopping now`), so a shutdown that hangs never traps you. `SIGHUP` keeps its usual effect on a server. Docker and Kubernetes send `SIGTERM` and wait (10 and 30 seconds by default) before forcing a stop: keep your limit below theirs.
@@ -207,7 +207,7 @@ A handler can return `http.Response!`: anything in it that can fail passes up by
 ```
 fn show_order(req: http.Request) -> http.Response! {
   let id = req.path.replace("/orders/", "").to_int() ?? 0
-  let order = find_order(id)           # NotFound("order 42 not found") passes up
+  let order = find_order(id)           // NotFound("order 42 not found") passes up
   http.json(order)
 }
 
@@ -242,7 +242,7 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 
 ```
 let res = http.respond_to("GET /users?page=2 HTTP/1.1\r\nHost: example\r\n\r\n", route)
-print(res)    # HTTP/1.1 200 OK, headers, then the body
+print(res)    // HTTP/1.1 200 OK, headers, then the body
 ```
 
 ### Built-in protection
@@ -345,7 +345,7 @@ type User {
 }
 
 let text = json.encode(User("Ana", 31, none))
-# {"name":"Ana","age":31,"email":null}
+// {"name":"Ana","age":31,"email":null}
 
 let user: User? = json.decode('{"name": "Ana", "age": 31}')
 ```
@@ -455,7 +455,7 @@ Looking up a host name waits on the thread, not just the process (a few millisec
 import os
 
 fn main() {
-  let args = os.args()                    # `./report input.csv --verbose` gives ["input.csv", "--verbose"]
+  let args = os.args()                    // `./report input.csv --verbose` gives ["input.csv", "--verbose"]
   if args.len() == 0 {
     print("usage: report <file>")
     os.exit(2)
@@ -477,7 +477,7 @@ import os
 
 fn main() {
   let stop = os.signals()
-  spawn worker()                       # does the real work
+  spawn worker()                       // does the real work
   match stop.receive() {
     some(sig) -> print("got {sig}: finishing the current job")
     none -> {}
@@ -495,7 +495,7 @@ With `binx run`, everything after the file name goes to the program: `binx run r
 ```
 import process
 
-let worker = spawn import_orders(file)      # `spawn` used as a value: a Process
+let worker = spawn import_orders(file)      // `spawn` used as a value: a Process
 match worker.wait() {
   Finished -> print("done")
   Crashed(message) -> print("it crashed: {message}")
@@ -528,12 +528,12 @@ match worker.wait() {
 ```
 import time
 
-let now = time.now()                              # this moment, in UTC
-print(now.iso())                                  # 2026-12-17T14:30:05Z
-let montreal = time.zone("America/Montreal")?     # load a zone once, keep it
-let here = now.in_zone(montreal)                  # the same moment, seen from Montreal
-print(here.format("D MMMM YYYY [at] HH:mm z"))    # 17 December 2026 at 09:30 EST
-let due = here.add_days(30)                       # 30 calendar days, same time of day
+let now = time.now()                              // this moment, in UTC
+print(now.iso())                                  // 2026-12-17T14:30:05Z
+let montreal = time.zone("America/Montreal")?     // load a zone once, keep it
+let here = now.in_zone(montreal)                  // the same moment, seen from Montreal
+print(here.format("D MMMM YYYY [at] HH:mm z"))    // 17 December 2026 at 09:30 EST
+let due = here.add_days(30)                       // 30 calendar days, same time of day
 let flight = time.parse("2026-12-17T09:30:00-05:00")?
 if time.since(started).in_seconds() > 5 { print("slow") }
 ```
@@ -576,7 +576,7 @@ fn main() -> ! {
   let montreal = time.zone("America/Montreal")?
   let sao_paulo = time.zone("america/sao_paulo")?
 
-  # A local time in a zone: 22:05 in Montreal, on 17 December.
+  // A local time in a zone: 22:05 in Montreal, on 17 December.
   let departs = time.date_time_in(montreal, 2026, 12, 17, 22, 5, 0)
   let f = Flight("YUL-GRU", departs, 590)
   let lands = f.departs.add_minutes(f.minutes).in_zone(sao_paulo)
@@ -584,13 +584,13 @@ fn main() -> ! {
   print("lands   {lands.format("ddd D MMM HH:mm z")} ({lands.zone_name()})")
   print("in UTC  {lands.utc().iso()}")
 
-  # The night the clocks go back in Montreal (1 November 2026): a 25-hour day.
+  // The night the clocks go back in Montreal (1 November 2026): a 25-hour day.
   let sat = time.date_time_in(montreal, 2026, 10, 31, 12, 0, 0)
   print("next day, same time: {sat.add_days(1).format("ddd HH:mm z")}")
   print("24 hours later:      {sat.add(time.hours(24)).format("ddd HH:mm z")}")
   print("that day lasts {time.between(sat.add_days(1).start_of_day(), sat.add_days(2).start_of_day()).text()}")
 
-  # Text with an offset keeps it; JSON writes it back the same way.
+  // Text with an offset keeps it; JSON writes it back the same way.
   let t = time.parse("2026-12-17T09:30:00-05:00")?
   print("{t.iso()} is {t.utc().iso()}")
   print("weekday in Montreal: {t.in_zone(montreal).weekday_name()}, is_weekend: {t.in_zone(montreal).is_weekend()}")

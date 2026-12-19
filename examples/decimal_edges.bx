@@ -1,7 +1,7 @@
-# Decimal corner cases: results near the 38-digit limit, signs, and text
-# that isn't a number. Native code and the playground's interpreter must
-# agree on every line (the expected output was checked with Python's
-# decimal module).
+// Decimal corner cases: results near the 38-digit limit, signs, and text
+// that isn't a number. Native code and the playground's interpreter must
+// agree on every line (the expected output was checked with Python's
+// decimal module).
 
 fn show(text: String) {
   match text.to_decimal() {
@@ -11,17 +11,17 @@ fn show(text: String) {
 }
 
 fn main() {
-  # A product with more than 38 decimals keeps the exact value by dropping
-  # trailing zeros.
+  // A product with more than 38 decimals keeps the exact value by dropping
+  // trailing zeros.
   let tenth: Decimal = 0.10000000000000000000
   print(tenth * tenth)
 
-  # Comparing negative numbers with different numbers of decimals.
+  // Comparing negative numbers with different numbers of decimals.
   let a: Decimal = -1.5
   let b: Decimal = -1.25
   print(a < b, " ", b < a, " ", a == -1.50)
 
-  # Division: a small divisor, and a quotient that fills all 38 digits.
+  // Division: a small divisor, and a quotient that fills all 38 digits.
   let quarter: Decimal = 0.25
   print(100.to_decimal() / quarter)
   let big: Decimal = 99999999999999999999999999999999999999
@@ -29,12 +29,12 @@ fn main() {
   let third = 1.to_decimal() / 3.to_decimal()
   print(third, " ", third.places())
 
-  # Rounding past the existing decimals pads with zeros.
+  // Rounding past the existing decimals pads with zeros.
   let p: Decimal = 2.5
   print(p.round(3), " ", p.round_even(0), " ", (-p).round_even(0), " ", p.ceil(0), " ", (-p).floor(0))
   print(big.round(0) == big, " ", big.to_int() ?? -1)
 
-  # Text that is and isn't a Decimal.
+  // Text that is and isn't a Decimal.
   for t in ["1.", ".5", "-0.0", "+7", "1e3", "2.5E-2", "12e-40", "1e", "1e+", "1.2.3", "-", "", "abc", "1e2000", "123456789012345678901234567890123456789"] {
     show(t)
   }

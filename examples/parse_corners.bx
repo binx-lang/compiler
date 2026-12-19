@@ -1,4 +1,4 @@
-# Less common shapes the parser must get right.
+// Less common shapes the parser must get right.
 
 fn hello() {
   print("hello")
@@ -18,7 +18,7 @@ fn kind(n: Int) -> String {
 
 fn main() {
   twice(hello)
-  # A method call binds tighter than a leading minus: -(5.to_float()).
+  // A method call binds tighter than a leading minus: -(5.to_float()).
   print(-5.to_float(), -1.5.abs())
   let x = -2.5
   assert_eq(x, -2.5)

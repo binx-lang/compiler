@@ -1,4 +1,4 @@
-# Map speed: 1M Int keys (insert, 10M lookups, remove half), then 200k String keys.
+// Map speed: 1M Int keys (insert, 10M lookups, remove half), then 200k String keys.
 fn ints() -> Int {
   var m: Map[Int, Int] = {}
   var x = 1

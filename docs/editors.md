@@ -38,7 +38,7 @@ args = ["lsp"]
 name = "binx"
 scope = "source.binx"
 file-types = ["bx"]
-comment-token = "#"
+comment-token = "//"
 language-servers = ["binx"]
 ```
 

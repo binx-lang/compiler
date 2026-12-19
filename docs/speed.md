@@ -13,7 +13,7 @@ BinX is fast by default. When a part of your program isn't fast enough, don't gu
 Write a `bench_...` function next to your tests and run `binx bench`:
 
 ```
-# report_test.bx
+// report_test.bx
 import report
 
 fn bench_parse_a_line() -> Int {

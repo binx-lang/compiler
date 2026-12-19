@@ -1,5 +1,5 @@
-# `let _ = ...` runs an expression and ignores its value. A block can have
-# any number of them.
+// `let _ = ...` runs an expression and ignores its value. A block can have
+// any number of them.
 
 fn save(city: String) -> Int! {
   if city.len() == 0 {

@@ -1,6 +1,6 @@
-# Mistakes with error results (`T!`, `!`, `?`, `??`, `error(...)`).
+// Mistakes with error results (`T!`, `!`, `?`, `??`, `error(...)`).
 
-# case: `?` passes the error on to the caller, but `main` doesn't return a result
+// case: `?` passes the error on to the caller, but `main` doesn't return a result
 fn f() -> Int! {
   5
 }
@@ -10,7 +10,7 @@ fn main() {
   print(x)
 }
 
-# case: `?` passes the error on to the caller, but `g` doesn't return a result
+// case: `?` passes the error on to the caller, but `g` doesn't return a result
 fn f() -> Int! {
   5
 }
@@ -23,13 +23,13 @@ fn main() {
   print(g())
 }
 
-# case: `?` needs a result (`T!`) on its left, but this is Int?
+// case: `?` needs a result (`T!`) on its left, but this is Int?
 fn main() {
   let x: Int? = 5
   print(x?)
 }
 
-# case: `save()` can fail, and nothing here handles that
+// case: `save()` can fail, and nothing here handles that
 fn save() -> ! {
   print("x")
 }
@@ -38,7 +38,7 @@ fn main() {
   save()
 }
 
-# case: `f()` gives a value or a failure, and both are thrown away
+// case: `f()` gives a value or a failure, and both are thrown away
 fn f() -> Int! {
   5
 }
@@ -48,7 +48,7 @@ fn main() {
   print("x")
 }
 
-# case: the value of `n` must be Int, but this is Int!, which can be an error
+// case: the value of `n` must be Int, but this is Int!, which can be an error
 fn f() -> Int! {
   5
 }
@@ -58,19 +58,19 @@ fn main() {
   print(n)
 }
 
-# case: `error(...)` makes the error of a result, so it can't be stored on its own
+// case: `error(...)` makes the error of a result, so it can't be stored on its own
 fn main() {
   let e = error("x")
   print("x")
 }
 
-# case: `Invalid(...)` makes the error of a result, so it can't be stored on its own
+// case: `Invalid(...)` makes the error of a result, so it can't be stored on its own
 fn main() {
   let bad = Invalid("check the date")
   print("x")
 }
 
-# case: `error` takes one message
+// case: `error` takes one message
 fn f() -> Int! {
   error("a", "b")
 }
@@ -79,7 +79,7 @@ fn main() {
   print(f() ?? 0)
 }
 
-# case: the message of `error` must be String, but this is Int
+// case: the message of `error` must be String, but this is Int
 fn f() -> Int! {
   error(404)
 }
@@ -88,7 +88,7 @@ fn main() {
   print(f() ?? 0)
 }
 
-# case: add the missing case(s): err(error)
+// case: add the missing case(s): err(error)
 fn f() -> Int! {
   5
 }
@@ -99,12 +99,12 @@ fn main() {
   }
 }
 
-# case: `!` must come last in a type
+// case: `!` must come last in a type
 fn f() -> Int!? {
   5
 }
 
-# case: unexpected character `!`
+// case: unexpected character `!`
 fn main() {
   let a = true
   if !a {
@@ -112,7 +112,7 @@ fn main() {
   }
 }
 
-# case: `f` returns `!` (nothing, or an error), but its body ends with Int
+// case: `f` returns `!` (nothing, or an error), but its body ends with Int
 fn f() -> ! {
   5
 }
@@ -124,7 +124,7 @@ fn main() {
   }
 }
 
-# case: `??` needs an optional on its left, but this is !
+// case: `??` needs an optional on its left, but this is !
 fn f() -> ! {
   print(1)
 }
@@ -134,7 +134,7 @@ fn main() {
   print(x)
 }
 
-# case: the return value must be Int!, but this is String
+// case: the return value must be Int!, but this is String
 fn f() -> Int! {
   return "five"
 }
@@ -143,12 +143,12 @@ fn main() {
   print(f() ?? 0)
 }
 
-# case: `Error` is a built-in type
+// case: `Error` is a built-in type
 type Error {
   code: Int
 }
 
-# case: the arms of this `match` have different types: Int! and String!
+// case: the arms of this `match` have different types: Int! and String!
 fn a() -> Int! {
   1
 }
@@ -168,7 +168,7 @@ fn main() {
   print(pick(true) ?? 0)
 }
 
-# case: `error` is a built-in function and cannot be redefined
+// case: `error` is a built-in function and cannot be redefined
 fn error(msg: String) -> String {
   msg
 }
@@ -177,7 +177,7 @@ fn main() {
   print(error("x"))
 }
 
-# case: `NotFound` takes a message, and optionally the fields that are wrong
+// case: `NotFound` takes a message, and optionally the fields that are wrong
 fn find() -> Int! {
   return NotFound()
 }
@@ -186,7 +186,7 @@ fn main() {
   print(find() ?? 0)
 }
 
-# case: the message of `Invalid`
+// case: the message of `Invalid`
 fn check() -> ! {
   return Invalid(42)
 }
@@ -195,7 +195,7 @@ fn main() {
   print(check() ?? 0)
 }
 
-# case: the fields of `Invalid`
+// case: the fields of `Invalid`
 fn check() -> ! {
   return Invalid("check the form", ["email"])
 }
@@ -207,7 +207,7 @@ fn main() {
   }
 }
 
-# case: `Missing` is not a case of `Failure`
+// case: `Missing` is not a case of `Failure`
 fn find() -> Int! {
   return NotFound("gone")
 }
@@ -222,13 +222,13 @@ fn main() {
   }
 }
 
-# case: `catch` handles a failure, but this can't fail: it is Int
+// case: `catch` handles a failure, but this can't fail: it is Int
 fn main() {
   let n = 5 catch 0
   print(n)
 }
 
-# case: `Missing` is not a kind of failure
+// case: `Missing` is not a kind of failure
 fn find() -> Int! {
   return NotFound("gone")
 }
@@ -244,7 +244,7 @@ fn main() {
   print(total() ?? 0)
 }
 
-# case: `catch NotFound` passes other kinds of failure on to the caller, but `main` doesn't return a result
+// case: `catch NotFound` passes other kinds of failure on to the caller, but `main` doesn't return a result
 fn find() -> Int! {
   return NotFound("gone")
 }
@@ -256,7 +256,7 @@ fn main() {
   print(n)
 }
 
-# case: this can't give a value: what `catch` handles gives none, but this is Int
+// case: this can't give a value: what `catch` handles gives none, but this is Int
 fn save() -> ! {
   return Conflict("taken")
 }
@@ -267,7 +267,7 @@ fn main() {
   }
 }
 
-# case: the value and its `catch` have different types
+// case: the value and its `catch` have different types
 fn find() -> Int! {
   return NotFound("gone")
 }
@@ -277,7 +277,7 @@ fn main() {
   print(n)
 }
 
-# case: this makes an error and drops it: the function goes on as if nothing failed
+// case: this makes an error and drops it: the function goes on as if nothing failed
 fn save(x: Int) -> ! {
   if x == 0 {
     error("zero")

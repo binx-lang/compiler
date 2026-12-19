@@ -1,4 +1,4 @@
-# Recursive Fibonacci: the classic first benchmark.
+// Recursive Fibonacci: the classic first benchmark.
 
 fn fib(n: Int) -> Int {
   if n < 2 {

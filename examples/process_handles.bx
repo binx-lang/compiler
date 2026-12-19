@@ -1,7 +1,7 @@
-# Knowing when a process ends, and why: `spawn` used as a value gives a
-# Process, and the `process` module waits for it or watches it (a monitor,
-# as in Erlang). The crashes below are on purpose; their panics go to stderr.
-# test-checked-only (it crashes on purpose through the checks)
+// Knowing when a process ends, and why: `spawn` used as a value gives a
+// Process, and the `process` module waits for it or watches it (a monitor,
+// as in Erlang). The crashes below are on purpose; their panics go to stderr.
+// test-checked-only (it crashes on purpose through the checks)
 
 import process
 
@@ -22,17 +22,17 @@ fn describe(e: process.Exit) -> String {
 }
 
 fn main() {
-  # wait: until it ends, then how.
+  // wait: until it ends, then how.
   let good = spawn work(1)
   let bad = spawn work(7)
   print("good: {describe(good.wait())}")
   print("bad: {describe(bad.wait())}")
-  # Waiting again, or for one long gone, answers at once.
+  // Waiting again, or for one long gone, answers at once.
   print("bad again: {describe(process.wait(bad))}")
   let done = spawn quiet()
   print("quiet: {describe(done.wait())}")
 
-  # watch: one channel hears about every process it watches.
+  // watch: one channel hears about every process it watches.
   let exits: Channel[process.Exit] = channel()
   for i in 0..6 {
     let p = spawn work(i)
@@ -50,7 +50,7 @@ fn main() {
   }
   print("watched: {finished} finished, {crashed} crashed")
 
-  # Handles are values: keep them in a list, pass them to other processes.
+  // Handles are values: keep them in a list, pass them to other processes.
   var all: List[Process] = []
   for i in 0..3 {
     all.push(spawn work(i))

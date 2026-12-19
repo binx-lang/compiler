@@ -1,7 +1,7 @@
-# test-panic: integer overflow (at range_proofs_square.bx:9)
-# `while d * d <= n` near the top of Int: d reaches 3037000500, whose square
-# doesn't fit. The check must stay, because one caller passes such numbers
-# (the other passes only small ones, which alone would prove it away).
+// test-panic: integer overflow (at range_proofs_square.bx:9)
+// `while d * d <= n` near the top of Int: d reaches 3037000500, whose square
+// doesn't fit. The check must stay, because one caller passes such numbers
+// (the other passes only small ones, which alone would prove it away).
 
 fn first_square_above(n: Int, start: Int) -> Int {
   var d = start

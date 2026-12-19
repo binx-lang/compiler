@@ -1,6 +1,6 @@
-# Files: write, read, stream line by line, list folders, and handle
-# every failure with a result (`T!`), whose error says what went wrong.
-# test-native-only: reads and writes files, which the playground has none of
+// Files: write, read, stream line by line, list folders, and handle
+// every failure with a result (`T!`), whose error says what went wrong.
+// test-native-only: reads and writes files, which the playground has none of
 
 import fs
 import env
@@ -15,7 +15,7 @@ fn work_dir() -> String {
   "{base}/binx-files-example"
 }
 
-# Writes a CSV of Bixi trips, one line at a time.
+// Writes a CSV of Bixi trips, one line at a time.
 fn save_trips(path: String, trips: List[Trip]) -> ! {
   let f = fs.create(path)?
   f.write_line("station,minutes")?
@@ -25,7 +25,7 @@ fn save_trips(path: String, trips: List[Trip]) -> ! {
   f.close()?
 }
 
-# Reads it back, streaming: only one line is in memory at a time.
+// Reads it back, streaming: only one line is in memory at a time.
 fn total_minutes(path: String) -> Int! {
   let f = fs.open(path)?
   var total = 0
@@ -76,7 +76,7 @@ fn run() -> ! {
   }
   print("listing:{listing}")
 
-  # Failures are values: match them, or pass them up with `?`.
+  // Failures are values: match them, or pass them up with `?`.
   match fs.read("{dir}/missing.txt") {
     ok(text) -> print(text)
     err(e) -> print("expected error: {e.message.replace(dir, "<dir>")}")

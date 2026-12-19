@@ -1,11 +1,11 @@
-# Fixed-size records with `for rec in b.records(size)`: each `rec` is one
-# record's bytes. The compiler reads them where they are in the buffer, with
-# the same checks and errors as a copy. Here: 8-byte station readings, a
-# 2-letter code, a big-endian population (4 bytes), a little-endian count
-# (2 bytes), with a partial record at the end that `records` leaves out.
+// Fixed-size records with `for rec in b.records(size)`: each `rec` is one
+// record's bytes. The compiler reads them where they are in the buffer, with
+// the same checks and errors as a copy. Here: 8-byte station readings, a
+// 2-letter code, a big-endian population (4 bytes), a little-endian count
+// (2 bytes), with a partial record at the end that `records` leaves out.
 
-# The population field of a record, from a function: the compiler makes
-# this function read the record in place too.
+// The population field of a record, from a function: the compiler makes
+// this function read the record in place too.
 fn population(r: Bytes) -> Int {
   r.uint32_be(2)
 }
@@ -35,15 +35,15 @@ fn main() {
   print("population: {people}")
   print("counts: {counts}, last byte: {last}")
 
-  # A use the compiler can't do in place (a function that makes text):
-  # this loop copies each record, with the same result.
+  // A use the compiler can't do in place (a function that makes text):
+  // this loop copies each record, with the same result.
   var codes = ""
   for rec in b.records(8) {
     codes = "{codes}{code(rec)} "
   }
   print("codes: {codes}")
 
-  # `continue` and `break` work as in any loop.
+  // `continue` and `break` work as in any loop.
   var big = 0
   for rec in b.records(8) {
     if rec.uint32_be(2) < 1000000 {
@@ -56,7 +56,7 @@ fn main() {
   }
   print("over a million, up to MT: {big}")
 
-  # A size that isn't a number written in the code, and nested loops.
+  // A size that isn't a number written in the code, and nested loops.
   let half = 4
   var pairs = 0
   for rec in b.records(half * 2) {

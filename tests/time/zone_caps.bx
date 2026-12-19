@@ -1,5 +1,5 @@
-# Zone names work with any capitals and come back as the zone files spell
-# them, on every system (macOS file names ignore capitals, Linux ones don't).
+// Zone names work with any capitals and come back as the zone files spell
+// them, on every system (macOS file names ignore capitals, Linux ones don't).
 import time
 
 fn show(name: String) {

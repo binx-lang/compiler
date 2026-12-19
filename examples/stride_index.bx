@@ -1,7 +1,7 @@
-# Lists read with a stride inside loops (`let c = 6 * j` ... `s[c + 3]`),
-# fixed indexes (`s[b + 5]`) and parameters whose length is known from
-# every call: the compiler checks the whole range once before a loop and
-# runs it without per-pass checks when it fits.
+// Lists read with a stride inside loops (`let c = 6 * j` ... `s[c + 3]`),
+// fixed indexes (`s[b + 5]`) and parameters whose length is known from
+// every call: the compiler checks the whole range once before a loop and
+// runs it without per-pass checks when it fits.
 
 fn pair_sums(m: List[Int], s: List[Int]) -> List[Int] {
   var out: List[Int] = []

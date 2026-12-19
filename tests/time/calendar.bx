@@ -1,5 +1,5 @@
-# Checked against Go's time package: every date, weekday, duration text and
-# parsed offset below gives the same result there.
+// Checked against Go's time package: every date, weekday, duration text and
+// parsed offset below gives the same result there.
 
 import time
 

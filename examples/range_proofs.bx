@@ -1,7 +1,7 @@
-# The compiler drops an overflow check when it can prove the result fits:
-# from loop conditions (`while d * d <= n`, `while i < limit`), from the
-# values every caller passes, and from `if` conditions (`n - 1` in the
-# `else` of `if n < 2`). These programs must still give exact results.
+// The compiler drops an overflow check when it can prove the result fits:
+// from loop conditions (`while d * d <= n`, `while i < limit`), from the
+// values every caller passes, and from `if` conditions (`n - 1` in the
+// `else` of `if n < 2`). These programs must still give exact results.
 
 fn is_prime(n: Int) -> Bool {
   if n < 2 {
@@ -46,7 +46,7 @@ fn fib(n: Int) -> Int {
   }
 }
 
-# A step that isn't the loop's only change to `i`: no proof, still exact.
+// A step that isn't the loop's only change to `i`: no proof, still exact.
 fn wobble(limit: Int) -> Int {
   var i = 0
   var steps = 0
@@ -60,7 +60,7 @@ fn wobble(limit: Int) -> Int {
   steps
 }
 
-# Negative starting values are not bounded by `d * d <= n`.
+// Negative starting values are not bounded by `d * d <= n`.
 fn from_below(n: Int) -> Int {
   var d = -10
   var seen = 0

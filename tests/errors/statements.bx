@@ -1,12 +1,12 @@
-# Mistakes in statements: variables, assignments, loops, returns.
+// Mistakes in statements: variables, assignments, loops, returns.
 
-# case: `n` is assigned but its value is never used
+// case: `n` is assigned but its value is never used
 fn main() {
   var n = 1
   n = 2
 }
 
-# case: needs your decision
+// case: needs your decision
 fn one() -> Int {
   1
 }
@@ -16,14 +16,14 @@ fn main() {
   n = 2
 }
 
-# case: `x` is already declared in this block
+// case: `x` is already declared in this block
 fn main() {
   let x = 1
   let x = 2
   print(x)
 }
 
-# case: this expression produces no value to store
+// case: this expression produces no value to store
 fn nothing() {
 }
 
@@ -32,44 +32,44 @@ fn main() {
   print(x)
 }
 
-# case: cannot tell what type `xs` should have
+// case: cannot tell what type `xs` should have
 fn main() {
   var xs = []
   print(xs.len())
 }
 
-# case: write the type, e.g. `var m: Map[String, Int] = {}`
+// case: write the type, e.g. `var m: Map[String, Int] = {}`
 fn main() {
   var m = {}
   print(m.len())
 }
 
-# case: write the type, e.g. `let n: Int? = none`
+// case: write the type, e.g. `let n: Int? = none`
 fn main() {
   let n = none
   print(n ?? 0)
 }
 
-# case: `y` is not declared
+// case: `y` is not declared
 fn main() {
   y = 1
 }
 
-# case: cannot change `x`: it was declared with `let`
+// case: cannot change `x`: it was declared with `let`
 fn main() {
   let x = 1
   x = 2
   print(x)
 }
 
-# case: cannot modify `xs`: it was declared with `let`
+// case: cannot modify `xs`: it was declared with `let`
 fn main() {
   let xs = [1, 2]
   xs[0] = 3
   print(xs.len())
 }
 
-# case: cannot loop over a Map directly
+// case: cannot loop over a Map directly
 fn main() {
   let m = {"a": 1}
   for k in m {
@@ -77,24 +77,24 @@ fn main() {
   }
 }
 
-# case: cannot loop over Int
+// case: cannot loop over Int
 fn main() {
   for k in 5 {
     print(k)
   }
 }
 
-# case: only your own functions can be spawned
+// case: only your own functions can be spawned
 fn main() {
   spawn print("x")
 }
 
-# case: `break` and `continue` can only be used inside a loop
+// case: `break` and `continue` can only be used inside a loop
 fn main() {
   break
 }
 
-# case: `f` must return Int, but this `return` has no value
+// case: `f` must return Int, but this `return` has no value
 fn f() -> Int {
   return
 }
@@ -103,7 +103,7 @@ fn main() {
   print(f())
 }
 
-# case: `f` returns a value, but its first line doesn't say what type
+// case: `f` returns a value, but its first line doesn't say what type
 fn f() {
   return 1
 }
@@ -112,20 +112,20 @@ fn main() {
   f()
 }
 
-# case: the value of `n` must be Int, but this is String
+// case: the value of `n` must be Int, but this is String
 fn main() {
   let n: Int = "one"
   print(n)
 }
 
-# case: `m["a"]` might be none: give a default, `m["a"] ?? 0`
+// case: `m["a"]` might be none: give a default, `m["a"] ?? 0`
 fn main() {
   let m = {"a": 1}
   let n: Int = m["a"]
   print(n)
 }
 
-# case: a value inside a Map can't be changed in place: read it, change the copy
+// case: a value inside a Map can't be changed in place: read it, change the copy
 type City {
   people: Int
 }
@@ -135,19 +135,19 @@ fn main() {
   m["Laval"].people = 1
 }
 
-# case: a value inside a Map can't be changed in place
+// case: a value inside a Map can't be changed in place
 fn main() {
   var m: Map[String, List[Int]] = {}
   m["a"].push(1)
 }
 
-# case: unwrap it first with `match`, or give a default with `??`
+// case: unwrap it first with `match`, or give a default with `??`
 fn main() {
   let xs: List[Int]? = none
   print(xs.len())
 }
 
-# case: it comes after the `return` above it
+// case: it comes after the `return` above it
 fn first(xs: List[Int]) -> Int {
   return xs[0]
   print("done")
@@ -157,7 +157,7 @@ fn main() {
   print(first([1]))
 }
 
-# case: it comes after the `break` above it
+// case: it comes after the `break` above it
 fn main() {
   for i in 0..3 {
     break
@@ -165,13 +165,13 @@ fn main() {
   }
 }
 
-# case: it comes after the `panic` above it
+// case: it comes after the `panic` above it
 fn main() {
   panic("stop")
   print("after")
 }
 
-# case: which never finishes (every branch returns, breaks or panics)
+// case: which never finishes (every branch returns, breaks or panics)
 fn sign(n: Int) -> Int {
   if n < 0 {
     return -1
@@ -185,7 +185,7 @@ fn main() {
   print(sign(2))
 }
 
-# case: the `while true` loop above it, which has no `break` (only `return` leaves it)
+// case: the `while true` loop above it, which has no `break` (only `return` leaves it)
 fn first_even(xs: List[Int]) -> Int {
   var i = 0
   while true {
@@ -201,7 +201,7 @@ fn main() {
   print(first_even([1, 2]))
 }
 
-# case: but its body can finish without a value
+// case: but its body can finish without a value
 fn first_even(xs: List[Int]) -> Int {
   var i = 0
   while true {
@@ -219,7 +219,7 @@ fn main() {
   print(first_even([1, 2]))
 }
 
-# case: BinX has no `elseif`
+// case: BinX has no `elseif`
 fn main() {
   let x = 1
   if x > 0 {
@@ -229,7 +229,7 @@ fn main() {
   }
 }
 
-# case: BinX has no "truthy" numbers
+// case: BinX has no "truthy" numbers
 fn main() {
   let count = 3
   if count {
@@ -237,7 +237,7 @@ fn main() {
   }
 }
 
-# case: BinX has no "truthy" strings
+// case: BinX has no "truthy" strings
 fn main() {
   let name = "Ana"
   while name {
@@ -245,7 +245,7 @@ fn main() {
   }
 }
 
-# case: compare the length instead
+// case: compare the length instead
 fn main() {
   let items = [1, 2]
   if items {
@@ -253,7 +253,7 @@ fn main() {
   }
 }
 
-# case: to check for a value, use `match
+// case: to check for a value, use `match
 fn main() {
   let n: Int? = 3
   if n {
@@ -261,13 +261,13 @@ fn main() {
   }
 }
 
-# case: only your own functions can be spawned
+// case: only your own functions can be spawned
 fn main() {
   let p = spawn print("x")
   print("{p}")
 }
 
-# case: Process has no method `wait`
+// case: Process has no method `wait`
 fn w() {
 }
 
@@ -276,49 +276,49 @@ fn main() {
   let _ = p.wait()
 }
 
-# case: argument 1 of `process.wait` must be Process, but this is Int
+// case: argument 1 of `process.wait` must be Process, but this is Int
 import process
 
 fn main() {
   let _ = process.wait(3)
 }
 
-# case: `_` is not a BinX name
+// case: `_` is not a BinX name
 fn main() {
   let _ = 1
   print(_)
 }
 
-# case: the time limit (milliseconds) must be Int, but this is String
+// case: the time limit (milliseconds) must be Int, but this is String
 fn main() {
   let c: Channel[Int] = channel()
   let _ = c.receive_within("5 seconds")
 }
 
-# case: `receive_within` takes 1 argument(s)
+// case: `receive_within` takes 1 argument(s)
 fn main() {
   let c: Channel[Int] = channel()
   let _ = c.receive_within()
 }
 
-# case: cannot tell what this named channel carries
+// case: cannot tell what this named channel carries
 fn main() {
   channel_named("orders").close()
 }
 
-# case: cannot tell what type `c` should have
+// case: cannot tell what type `c` should have
 fn main() {
   let c = channel_named("orders")
   c.close()
 }
 
-# case: the channel's name must be String, but this is Int
+// case: the channel's name must be String, but this is Int
 fn main() {
   let c: Channel[Int] = channel_named(42)
   c.close()
 }
 
-# case: `channel_named` is a built-in function and cannot be redefined
+// case: `channel_named` is a built-in function and cannot be redefined
 fn channel_named(name: String) -> Int {
   1
 }

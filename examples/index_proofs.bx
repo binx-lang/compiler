@@ -1,7 +1,7 @@
-# Loops whose list indexes are checked once, before the loop (see
-# range_loop in src/llvm.rs), must behave exactly like checked loops:
-# same results, and a bad index still stops at the same pass.
-# test-panic: list index out of bounds: the index is 10, but the list has 10 items (indexes 0 to 9) (at index_proofs.bx:9)
+// Loops whose list indexes are checked once, before the loop (see
+// range_loop in src/llvm.rs), must behave exactly like checked loops:
+// same results, and a bad index still stops at the same pass.
+// test-panic: list index out of bounds: the index is 10, but the list has 10 items (indexes 0 to 9) (at index_proofs.bx:9)
 
 fn window(xs: List[Int], from: Int, n: Int) -> Int {
   var t = 0

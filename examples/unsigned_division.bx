@@ -1,8 +1,8 @@
-# Division and remainder where the compiler proves both sides are never
-# negative (it then divides unsigned, which is faster), next to cases
-# where it must not: a value that turns negative, a negative range, a
-# parameter that is sometimes negative. All results must follow BinX's
-# rules: the remainder takes the sign of the left side.
+// Division and remainder where the compiler proves both sides are never
+// negative (it then divides unsigned, which is faster), next to cases
+// where it must not: a value that turns negative, a negative range, a
+// parameter that is sometimes negative. All results must follow BinX's
+// rules: the remainder takes the sign of the left side.
 
 fn step(n: Int) -> Int {
   var size = 1
@@ -56,4 +56,4 @@ fn main() {
   print(mod(17, 5), " ", mod(-17, 5), " ", mod(17, -5), " ", mod(-17, -5))
   print(by_zero(0))
 }
-# test-panic: division by zero
+// test-panic: division by zero

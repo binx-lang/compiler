@@ -1,10 +1,10 @@
-# Decimals in loops: LLVM compiles these loops, keeping each Decimal as a
-# 128-bit number and its scale. Every result here must match the other
-# back ends exactly (tests/examples.rs runs each mode).
+// Decimals in loops: LLVM compiles these loops, keeping each Decimal as a
+// 128-bit number and its scale. Every result here must match the other
+// back ends exactly (tests/examples.rs runs each mode).
 
 fn main() {
-  # Invoices in Montreal: price × quantity, plus QST (9.975%) and GST (5%),
-  # each rounded to the cent.
+  // Invoices in Montreal: price × quantity, plus QST (9.975%) and GST (5%),
+  // each rounded to the cent.
   var price: Decimal = 0.01
   var total: Decimal = 0
   var taxes: Decimal = 0
@@ -21,7 +21,7 @@ fn main() {
   }
   print("total {total}, taxes {taxes}")
 
-  # Every rounding mode, on ties and on negative numbers.
+  // Every rounding mode, on ties and on negative numbers.
   var x: Decimal = -2.5
   var sums: Decimal = 0
   for i in 0..11 {
@@ -30,7 +30,7 @@ fn main() {
   }
   print("rounding sums {sums}")
 
-  # Mixed scales, comparisons at a common scale, abs and places.
+  // Mixed scales, comparisons at a common scale, abs and places.
   var a: Decimal = 1.50
   var b: Decimal = 1.5
   var equal = 0
@@ -45,7 +45,7 @@ fn main() {
   }
   print("equal {equal}, places {places}, a {a}, b {b}")
 
-  # Big numbers: products past 64 bits, padding, division.
+  // Big numbers: products past 64 bits, padding, division.
   var big: Decimal = 123456789012345678.9
   var q: Decimal = 0
   for i in 1..6 {

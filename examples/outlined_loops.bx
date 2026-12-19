@@ -1,7 +1,7 @@
-# Loops inside functions that also print are compiled by LLVM on their
-# own (src/outline.rs). This uses every kind of variable such a loop can
-# take from around it: numbers it changes (read back after), lists it
-# reads or writes in place, strings it reads byte by byte.
+// Loops inside functions that also print are compiled by LLVM on their
+// own (src/outline.rs). This uses every kind of variable such a loop can
+// take from around it: numbers it changes (read back after), lists it
+// reads or writes in place, strings it reads byte by byte.
 
 fn bases(dna: String) {
   var gc = 0
@@ -30,7 +30,7 @@ fn bases(dna: String) {
   print("gc {gc}, other {at}, longest GC run {longest}, has N {has_n}, weight {weight}")
 }
 
-# A list shared with another variable: the loop writes into its own copy.
+// A list shared with another variable: the loop writes into its own copy.
 fn histogram(text: String) {
   var counts = List.filled(256, 0)
   let before = counts
@@ -40,7 +40,7 @@ fn histogram(text: String) {
   print("e {counts[101]}, space {counts[32]}, before {before[101]}")
 }
 
-# Counting k-mers: a lookup table, a mask, a counter that restarts.
+// Counting k-mers: a lookup table, a mask, a counter that restarts.
 fn kmers(dna: String, k: Int) {
   let mask = (1 << (2 * k)) - 1
   var codes = List.filled(256, -1)
@@ -76,7 +76,7 @@ fn kmers(dna: String, k: Int) {
   print("{k}-mers: {distinct} distinct, the most common {top} times")
 }
 
-# A while loop with break and continue; a sum of bytes that can go down.
+// A while loop with break and continue; a sum of bytes that can go down.
 fn scan(text: String) {
   var i = 0
   var seen = 0
@@ -98,7 +98,7 @@ fn scan(text: String) {
   print("the 7th letter is at {i}, score {score}")
 }
 
-# Loops inside a loop, all outlined as one.
+// Loops inside a loop, all outlined as one.
 fn table(n: Int) {
   var grid = List.filled(n * n, 0)
   for r in 0..n {

@@ -1,6 +1,6 @@
-# Bit operators, hexadecimal and binary numbers.
+// Bit operators, hexadecimal and binary numbers.
 
-# Packs four DNA bases (A C G T = 0 1 2 3) into one Int, two bits each.
+// Packs four DNA bases (A C G T = 0 1 2 3) into one Int, two bits each.
 fn pack(codes: List[Int]) -> Int {
   var v = 0
   for c in codes {
@@ -17,7 +17,7 @@ fn popcount(n: Int) -> Int {
   count
 }
 
-# The checks, compiled by LLVM: a mask keeps the index in range.
+// The checks, compiled by LLVM: a mask keeps the index in range.
 fn histogram(xs: List[Int]) -> List[Int] {
   var h = List.filled(16, 0)
   for x in xs {
@@ -35,7 +35,7 @@ fn main() {
   print(12 & 10, " ", 12 | 10, " ", 12 ^ 10, " ", ~0, " ", ~5)
   print(1 << 10, " ", 1024 >> 3, " ", -16 >> 2, " ", 1 << 63)
   print(~(1 << 63) == 0x7FFF_FFFF_FFFF_FFFF)
-  # Precedence as in Rust: shifts before &, & before ^, ^ before |, all before comparisons.
+  // Precedence as in Rust: shifts before &, & before ^, ^ before |, all before comparisons.
   print(1 | 2 ^ 3 & 4 << 1, " ", 6 & 3 == 2, " ", 1 + 2 << 3)
   print(pack([0, 1, 2, 3]), " ", pack([3, 3, 3, 3]))
   print(popcount(0b1011_0110), " ", popcount(-1))
