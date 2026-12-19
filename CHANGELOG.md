@@ -52,6 +52,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Reliability
 
+- **A setting written twice is an error:** `binx.json` (and every JSON file BinX reads) with the same key twice in one object used to keep the first silently; it now stops with `line 4: "permissions" is written twice in the same object`.
 - **A memory error says what it means:** a crash in C code (the runtime, Mbed TLS or the system) used to end with a bare "segmentation fault". It now prints that BinX code can't cause it, where it happened, and how to report it (`binx report`). Every build, not only `--bare-metal`.
 - **Reproducible builds on Linux:** two builds of the same code are now identical byte for byte on Linux too (the C compiler's random temporary file name ended up in the program). [tests/reproducible.rs](tests/reproducible.rs) checks it on all three systems.
 - **No leaks, checked on every change:** every example program runs under macOS's `leaks` checker and must end with zero leaks ([tests/leaks.rs](tests/leaks.rs)). Fixed on the way: the message of a `panic` (and the location text of a check in LLVM-compiled code) was never freed when a process crashed; and with `BINX_SYSTEM_MALLOC=1` on macOS, each turn allocated a new per-thread record.

@@ -203,7 +203,17 @@ impl P<'_> {
                 }
                 loop {
                     self.ws();
+                    let at = self.i;
                     let k = self.string()?;
+                    // Written twice, only one would apply, and which one
+                    // isn't obvious: in binx.json, a "permissions" list
+                    // silently ignored. Refused instead.
+                    if kv.iter().any(|(seen, _)| *seen == k) {
+                        self.i = at;
+                        return Err(
+                            self.err(&format!("\"{k}\" is written twice in the same object"))
+                        );
+                    }
                     self.ws();
                     self.eat(b':')?;
                     self.ws();
@@ -335,6 +345,20 @@ mod tests {
         assert_eq!(v, again);
         assert!(parse("{\"a\": }").is_err());
         assert!(parse("{\"a\": 1} x").is_err());
+    }
+
+    #[test]
+    fn a_key_written_twice_is_refused() {
+        let e = parse(
+            "{\n  \"name\": \"app\",\n  \"permissions\": {},\n  \"permissions\": {\"pg\": []}\n}",
+        )
+        .unwrap_err();
+        assert_eq!(
+            e,
+            "line 4: \"permissions\" is written twice in the same object"
+        );
+        // The same key in different objects is fine.
+        assert!(parse("{\"a\": {\"x\": 1}, \"b\": {\"x\": 2}}").is_ok());
     }
 
     #[test]
