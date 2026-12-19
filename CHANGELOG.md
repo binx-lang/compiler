@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: HTTPS on macOS trusts what macOS trusts.** The runtime read `/etc/ssl/cert.pem`, an old copy Apple doesn't keep current, so sites with newer certificate authorities (example.com, many behind Cloudflare) were refused. It now reads the Keychain's trusted roots, as Go does (`SSL_CERT_FILE` and `SSL_CERT_DIR` still come first).
+- **Mutual TLS (mTLS)**: `tls.Client` with a client certificate and key (`tls.connect_using`, `tls.upgrade_using`), and `tls.listen_clients` for servers that require clients' certificates. Connecting and the handshake together respect a time limit. Checked against curl with and without a certificate. See [client settings and mutual TLS](docs/stdlib.md#tls-encrypted-connections).
 - **Fixed: stopping `binx run` stops its program.** A TERM sent to `binx run` (`kill`, `docker stop`, systemd, a CI time limit) used to end binx and leave the program running, still holding its port. It now goes on to the program, which can finish its work, and binx ends with its exit code (128 + the signal if a signal ended it, as shells report). On Linux the program also stops if binx is killed outright. See [`binx run`](docs/cli.md#binx-run).
 - **ALPN in `tls`**: `tls.connect_alpn`, `tls.listen_alpn` and `c.alpn()`, for HTTP/2 and gRPC over TLS (`["h2"]`). Checked against `openssl` as client and as server.
 - **Binary HTTP bodies**: `http.bytes(data, content_type)` answers with any bytes (images, gzip, protobuf), and `req.body_bytes()` reads an upload's exact bytes.

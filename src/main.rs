@@ -2087,6 +2087,10 @@ fn link(prog: &Compiled, out: &Path) {
     // std/crypto.bx and std/base64.bx call `bx_crypto_*`.
     if prog.asm.contains("bx_ssl_") || prog.asm.contains("bx_crypto_") {
         cmd.args(tls_objects(&dir));
+        // macOS: the trusted certificate authorities come from the Keychain.
+        if kit.is_none() && !target::linux() {
+            cmd.args(["-framework", "Security", "-framework", "CoreFoundation"]);
+        }
     }
     if let Some(k) = kit {
         let lib = k.sysroot.join("lib");

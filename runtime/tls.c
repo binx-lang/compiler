@@ -100,6 +100,9 @@ typedef struct {
     mbedtls_ssl_config conf;
     mbedtls_x509_crt cert; // server: its certificate chain; client: trusted roots
     mbedtls_pk_context key;
+    // mTLS: a client's own certificate chain (its key is `key`), or the
+    // certificate authorities a server trusts for its clients' certificates.
+    mbedtls_x509_crt other;
     int client;
     _Atomic int64_t refs; // its handle, and each session made with it
     // ALPN: the protocols offered (client) or accepted (server), in order of
@@ -171,6 +174,7 @@ static Config *config_new(int endpoint) {
     mbedtls_ssl_config_init(&c->conf);
     mbedtls_x509_crt_init(&c->cert);
     mbedtls_pk_init(&c->key);
+    mbedtls_x509_crt_init(&c->other);
     mbedtls_ssl_config_defaults(&c->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &drbg);
     // TLS 1.2 at least: 1.0 and 1.1 are broken and switched off everywhere.
@@ -184,26 +188,29 @@ static void config_free(Config *c) {
     mbedtls_ssl_config_free(&c->conf);
     mbedtls_x509_crt_free(&c->cert);
     mbedtls_pk_free(&c->key);
+    mbedtls_x509_crt_free(&c->other);
     free(c);
 }
 
 // A server configuration from a certificate file (PEM, the chain: the
 // server's certificate first) and its private key. 0 on failure.
-int64_t bx_ssl_server(const BxStr *cert_path, const BxStr *key_path) {
-    if (!ready()) return 0;
+/*
+  Reads a certificate chain (PEM, its own certificate first) into `crt` and
+  its private key into c->key, and makes them the certificate `c` shows the
+  other side. 0, or -1 with the error set.
+*/
+static int own_pair(Config *c, mbedtls_x509_crt *crt, const BxStr *cert_path, const BxStr *key_path) {
     char cp[1024], kp[1024], e[200];
     cstr(cert_path, cp, sizeof cp);
     cstr(key_path, kp, sizeof kp);
-    Config *c = config_new(MBEDTLS_SSL_IS_SERVER);
-    int r = mbedtls_x509_crt_parse_file(&c->cert, cp);
+    int r = mbedtls_x509_crt_parse_file(crt, cp);
     if (r != 0) {
         struct stat st;
         if (stat(cp, &st) != 0)
             set_err("could not read the certificate \"%s\": %s", cp, errno == ENOENT ? "no such file" : strerror(errno));
         else
             set_err("the certificate \"%s\" is not a valid PEM certificate (%s)", cp, why(r, e, sizeof e));
-        config_free(c);
-        return 0;
+        return -1;
     }
     r = mbedtls_pk_parse_keyfile(&c->key, kp, NULL, mbedtls_ctr_drbg_random, &drbg);
     if (r != 0) {
@@ -214,22 +221,52 @@ int64_t bx_ssl_server(const BxStr *cert_path, const BxStr *key_path) {
             set_err("the private key \"%s\" is encrypted with a password: give the key without one", kp);
         else
             set_err("the private key \"%s\" is not a valid PEM key (%s)", kp, why(r, e, sizeof e));
-        config_free(c);
-        return 0;
+        return -1;
     }
-    if (mbedtls_pk_check_pair(&c->cert.pk, &c->key, mbedtls_ctr_drbg_random, &drbg) != 0) {
+    if (mbedtls_pk_check_pair(&crt->pk, &c->key, mbedtls_ctr_drbg_random, &drbg) != 0) {
         set_err("the private key \"%s\" doesn't belong to the certificate \"%s\"", kp, cp);
-        config_free(c);
-        return 0;
+        return -1;
     }
-    r = mbedtls_ssl_conf_own_cert(&c->conf, &c->cert, &c->key);
-    if (r != 0) {
-        set_err("could not use the certificate \"%s\" (%s)", cp, why(r, e, sizeof e));
+    // (It can't refuse a pair that check_pair accepted: it only records them.)
+    mbedtls_ssl_conf_own_cert(&c->conf, crt, &c->key);
+    return 0;
+}
+
+int64_t bx_ssl_server(const BxStr *cert_path, const BxStr *key_path) {
+    if (!ready()) return 0;
+    Config *c = config_new(MBEDTLS_SSL_IS_SERVER);
+    if (own_pair(c, &c->cert, cert_path, key_path) != 0) {
         config_free(c);
         return 0;
     }
     return handle_new(c, 0);
 }
+
+/*
+  mTLS, a server's side: clients must show a certificate signed by one of
+  the certificate authorities in `ca_file` (PEM), or the handshake fails.
+  0 on success; -1 with the error set.
+*/
+int64_t bx_ssl_server_clients(int64_t cfg, const BxStr *ca_file) {
+    Config *c = handle_get(cfg, 0);
+    if (!c || c->client) {
+        set_err("no such TLS server configuration");
+        return -1;
+    }
+    char p[1024], e[200];
+    cstr(ca_file, p, sizeof p);
+    int r = mbedtls_x509_crt_parse_file(&c->other, p);
+    if (r < 0) {
+        struct stat st;
+        if (stat(p, &st) != 0) set_err("could not read the certificate authorities \"%s\": no such file", p);
+        else set_err("\"%s\" has no valid PEM certificates (%s)", p, why(r, e, sizeof e));
+        return -1;
+    }
+    mbedtls_ssl_conf_ca_chain(&c->conf, &c->other, NULL);
+    mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    return 0;
+}
+
 
 void bx_ssl_server_free(int64_t cfg) {
     Config *c = handle_get(cfg, 1);
@@ -244,6 +281,31 @@ static const char *const ROOT_FILES[] = {
     "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // RHEL 7+
     "/etc/ssl/ca-bundle.pem",                             // openSUSE
 };
+
+#ifdef __APPLE__
+#include <Security/Security.h>
+
+/*
+  macOS keeps the certificate authorities it trusts in the Keychain;
+  /etc/ssl/cert.pem is an old copy Apple doesn't keep current (it lacks
+  roots that Cloudflare's certificates use, for one). Go reads the
+  Keychain too. Adds them to `crt`; the number read.
+*/
+static int keychain_roots(mbedtls_x509_crt *crt) {
+    CFArrayRef anchors = NULL;
+    if (SecTrustCopyAnchorCertificates(&anchors) != errSecSuccess || !anchors) return 0;
+    int n = 0;
+    for (CFIndex i = 0; i < CFArrayGetCount(anchors); i++) {
+        SecCertificateRef cert = (SecCertificateRef)CFArrayGetValueAtIndex(anchors, i);
+        CFDataRef der = SecCertificateCopyData(cert);
+        if (!der) continue;
+        if (mbedtls_x509_crt_parse_der(crt, CFDataGetBytePtr(der), (size_t)CFDataGetLength(der)) == 0) n++;
+        CFRelease(der);
+    }
+    CFRelease(anchors);
+    return n;
+}
+#endif
 
 static Config *system_client;
 static int64_t system_handle; // never freed
@@ -271,6 +333,9 @@ static Config *client_config(const char *ca_file) {
         if (f && *f && mbedtls_x509_crt_parse_file(&c->cert, f) >= 0) loaded = 1;
         const char *d = getenv("SSL_CERT_DIR");
         if (!loaded && d && *d && mbedtls_x509_crt_parse_path(&c->cert, d) >= 0 && c->cert.version) loaded = 1;
+#ifdef __APPLE__
+        if (!loaded && keychain_roots(&c->cert) > 0) loaded = 1;
+#endif
         for (size_t i = 0; !loaded && i < sizeof ROOT_FILES / sizeof *ROOT_FILES; i++)
             if (mbedtls_x509_crt_parse_file(&c->cert, ROOT_FILES[i]) >= 0 && c->cert.version) loaded = 1;
         if (!loaded) {
@@ -312,6 +377,20 @@ int64_t bx_ssl_client_own(const BxStr *ca_file) {
     char p[1024];
     Config *c = client_config(ca_file->len > 0 ? cstr(ca_file, p, sizeof p) : NULL);
     return c ? handle_new(c, 0) : 0;
+}
+
+/*
+  mTLS, a client's side: the certificate (PEM chain) and private key this
+  client shows the server. On a configuration of its own
+  (bx_ssl_client_own). 0 on success; -1 with the error set.
+*/
+int64_t bx_ssl_client_cert(int64_t cfg, const BxStr *cert_path, const BxStr *key_path) {
+    Config *c = cfg == system_handle ? NULL : handle_get(cfg, 0);
+    if (!c || !c->client) {
+        set_err("a client certificate needs a client configuration of its own");
+        return -1;
+    }
+    return own_pair(c, &c->other, cert_path, key_path);
 }
 
 /*

@@ -27,12 +27,15 @@
 // Programs that don't use TLS don't include it.
 
 import net
+import time
 
 extern fn bx_ssl_server(cert: String, key: String) -> Int
 extern fn bx_ssl_server_free(config: Int)
 extern fn bx_ssl_client(ca_file: String) -> Int
 extern fn bx_ssl_client_free(config: Int)
 extern fn bx_ssl_client_own(ca_file: String) -> Int
+extern fn bx_ssl_client_cert(config: Int, cert: String, key: String) -> Int
+extern fn bx_ssl_server_clients(config: Int, ca_file: String) -> Int
 extern fn bx_ssl_set_alpn(config: Int, list: String) -> Int
 extern fn bx_ssl_alpn(session: Int) -> String
 extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
@@ -77,6 +80,21 @@ fn listen(port: Int, cert: String, key: String) -> Listener! {
       error("could not listen on port {port}: it is taken or not allowed")
     }
   }
+}
+
+/*
+  `listen` for mutual TLS (mTLS): clients must show a certificate signed by
+  one of the certificate authorities in `client_ca` (PEM). A client
+  without one, or with one signed by anyone else, fails the handshake.
+*/
+fn listen_clients(port: Int, cert: String, key: String, client_ca: String) -> Listener! {
+  let l = listen(port, cert, key)?
+  if bx_ssl_server_clients(l.config, client_ca) != 0 {
+    let why = bx_os_take_error()
+    l.close_listener()
+    return error(why)
+  }
+  l
 }
 
 // Waits for the next client. The handshake happens on the first read or
@@ -177,6 +195,128 @@ fn alpn_list(protocols: List[String]) -> String! {
     }
   }
   protocols.join(",")
+}
+
+// ---------------------------------------------------------------- client settings
+
+/*
+  How a client connects, beyond the defaults:
+
+    let c = tls.Client("", "client.pem", "client-key.pem", [])
+    let conn = tls.connect_using("bank.example", 443, c, 10_000)?
+
+  - `ca_file`: the certificate authorities to trust (PEM), or "" for the
+    system's.
+  - `cert`, `key`: the certificate (PEM chain) and private key this client
+    shows the server, for mutual TLS (mTLS), as Open Finance, PIX and many
+    bank APIs require; "" for none.
+  - `protocols`: ALPN protocols to offer, most wanted first; [] for none.
+*/
+type Client {
+  ca_file: String
+  cert: String
+  key: String
+  protocols: List[String]
+}
+
+// The defaults: the system's certificate authorities, no client
+// certificate, no ALPN.
+fn client() -> Client {
+  Client("", "", "", [])
+}
+
+// A configuration for `c`, freed with the connection. The shared system
+// one when there's nothing to set.
+fn configure(c: Client) -> Int! {
+  if c.cert == "" and c.key == "" and c.protocols.len() == 0 {
+    let config = bx_ssl_client(c.ca_file)
+    if config == 0 {
+      return error(bx_os_take_error())
+    }
+    return config
+  }
+  // Both or neither: ALPN alone needs no certificate.
+  if (c.cert == "") != (c.key == "") {
+    return error("a client certificate needs both its file and its private key's file")
+  }
+  let list = if c.protocols.len() > 0 { alpn_list(c.protocols)? } else { "" }
+  let config = bx_ssl_client_own(c.ca_file)
+  if config == 0 {
+    return error(bx_os_take_error())
+  }
+  if list != "" and bx_ssl_set_alpn(config, list) != 0 {
+    let why = bx_os_take_error()
+    bx_ssl_client_free(config)
+    return error(why)
+  }
+  if c.cert != "" and bx_ssl_client_cert(config, c.cert, c.key) != 0 {
+    let why = bx_os_take_error()
+    bx_ssl_client_free(config)
+    return error(why)
+  }
+  config
+}
+
+/*
+  Connects to `host` on `port` with the settings in `c`, in at most `ms`
+  milliseconds, connecting and handshake together: the error says which
+  part failed, and a server that doesn't finish its handshake in time is a
+  failure, not a wait forever.
+*/
+fn connect_using(host: String, port: Int, c: Client, ms: Int) -> Conn! {
+  let deadline = time.now_ms() + ms
+  let config = configure(c)?
+  let tcp = net.connect_within(host, port, ms) catch e {
+    bx_ssl_client_free(config)
+    return error(e.message)
+  }
+  handshake_until(tcp, host, config, deadline)
+}
+
+// `upgrade` with the settings in `c`, the handshake done by `deadline`
+// (time.now_ms()). On an error, `tcp` is closed.
+fn upgrade_using(tcp: net.Conn, host: String, c: Client, deadline: Int) -> Conn! {
+  let config = configure(c) catch e {
+    tcp.close()
+    return error(e.message)
+  }
+  handshake_until(tcp, host, config, deadline)
+}
+
+// `handshake`, given up at `deadline` (time.now_ms()). The configuration
+// goes with the connection (the shared system one is never freed).
+fn handshake_until(tcp: net.Conn, host: String, config: Int, deadline: Int) -> Conn! {
+  let own = config
+  let s = bx_ssl_session(config, tcp.fd, host)
+  if s == 0 {
+    tcp.close()
+    bx_ssl_client_free(own)
+    return error(bx_os_take_error())
+  }
+  while true {
+    // The limit is set before the handshake call: the socket wait it may
+    // need is registered during the call, with the deadline.
+    bx_io_limit(deadline - time.now_ms())
+    let r = bx_ssl_handshake(s)
+    if r == 0 {
+      bx_io_unlimit()
+      return Conn(s, own)
+    }
+    if r == -1 {
+      bx_io_unlimit()
+      let why = bx_os_take_error()
+      bx_ssl_close(s)
+      bx_ssl_client_free(own)
+      return error(why)
+    }
+    bx_park()
+    if bx_io_timed_out() {
+      bx_ssl_close(s)
+      bx_ssl_client_free(own)
+      return error("the TLS handshake with {host} took too long")
+    }
+  }
+  error("unreachable")
 }
 
 // Turns an open TCP connection into a TLS client connection to `host`,

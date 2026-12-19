@@ -295,6 +295,34 @@ fn main() {
 | `conn.read_bytes_within(ms: Int) -> Bytes?!` | As `read_bytes`, but waits at most `ms` milliseconds. It tells the three outcomes apart: the data, `none` when the other side closed the connection, or an `Unavailable` failure when nothing arrived in time (the connection stays open). |
 | `listener.close_listener()` | Stops listening. |
 
+**Client settings and mutual TLS (mTLS).** For more than the defaults, put the settings in a `tls.Client` and connect with `tls.connect_using`. Mutual TLS means the client shows a certificate too, so the server knows who is calling; payment networks, open banking and many partner APIs require it.
+
+```
+import tls
+
+fn main() {
+  // ca_file, cert, key, protocols: "" or [] for the defaults
+  let settings = tls.Client("", "certs/client.pem", "certs/client.key", [])
+  let conn = tls.connect_using("api.partner-bank.ca", 443, settings, 10_000) catch e {
+    print("couldn't connect: {e.message}")
+    return
+  }
+  conn.write("...")
+  conn.close()
+}
+```
+
+| Function | Meaning |
+|---|---|
+| `tls.Client(ca_file, cert, key, protocols)` | The settings: authorities to trust (`""`: the system's), a client certificate and its private key (both, or both `""`), ALPN protocols (`[]`: none). `tls.client()` is all defaults. |
+| `tls.connect_using(host, port, settings, ms) -> tls.Conn!` | Connects with `settings`. `ms` covers connecting **and** the handshake: a server that accepts the connection but never finishes the handshake is an error after `ms`, not a wait forever. |
+| `tls.upgrade_using(tcp, host, settings, deadline) -> tls.Conn!` | `upgrade` with settings; `deadline` is a `time.now_ms()` moment. |
+| `tls.listen_clients(port, cert, key, client_ca) -> tls.Listener!` | A server that **requires** each client's certificate, signed by an authority in `client_ca`. A client without one, or with one from another authority, is refused during the handshake. |
+
+The errors say what's wrong: only one of the certificate and key given, a file that can't be read, a key that doesn't belong to its certificate, or a handshake that took too long.
+
+**Which authorities "the system's" means.** On Linux, the distribution's bundle (`/etc/ssl/certs/...`). On macOS, the Keychain's trusted roots, the ones Safari uses, as Go does. `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` (a folder of them) replace them on both.
+
 **The certificate is always checked**, and there is no way to turn that off. It must be for the name you connected to (or the IP address), unexpired, and signed by a trusted authority. When it isn't, the error says which:
 
 ```
