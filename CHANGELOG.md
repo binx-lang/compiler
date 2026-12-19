@@ -106,6 +106,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Fixes
 
+- **Editors:** hovering a type in a function's signature (`s: Shape`) shows the type; completion works inside `{...}` in a string (`"{ages.` offers `keys`, `len`...); and after a parameter of any type (`jobs: Channel[Int]` then `jobs.`). Found by a new test that asks the language server about every word of a program.
 - **`binx profile` on a busy Mac:** each sample now counts for the CPU time its thread used, as macOS measures it, instead of the clock time since the last one. On a busy computer the sampler sometimes waits for a core, and that wait used to count toward whatever happened to be running, skewing the percentages.
 - **Signal handlers run on a stack of their own.** A process's stack starts at 256 bytes, smaller than the frame the kernel writes for a signal; `binx profile`'s signals crashed a program without this. The handlers for `os.signals()` and graceful shutdown use it too, as a safeguard.
 - **Compiling got much faster for programs that import `time`, `http` or `process`:** a pass that looks for constants (for fast `records` loops) re-walked nested `if`/`else if` blocks at every level, so its time grew exponentially with nesting, and it ran on every function of an imported module, used or not. Checking a program that sleeps with `time.sleep` took 9 seconds and now takes 0.25; a test keeps a 60-branch `else if` chain under a second.
