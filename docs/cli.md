@@ -138,20 +138,20 @@ For servers, these flags matter much less than you might expect. A web server sp
 
 Every language that compiles to machine code lets you trade something for speed. BinX's rule: **change one thing, in one place, visibly.** A setting on one function beats a flag on the whole program, and every setting is printed with the build.
 
-| What you want | C / C++ | Rust | Zig | Go | BinX |
+| What you want | BinX | C / C++ | Rust | Zig | Go |
 |---|---|---|---|---|---|
-| Optimize | `-O2`, `-O3` | `--release` | `ReleaseFast` | always | always (LLVM `-O2` for number-crunching code) |
-| One language's trade-offs, in one word | — | — | — | — | `--profile go`, `rust` or `c` ([profiles](#profiles-another-languages-trade-offs)) |
-| No overflow checks | never checked | release builds (`overflow-checks = false`) | `ReleaseFast` | never checked | `@unchecked(overflow)` on a function, or `--unchecked` |
-| Wrap around on purpose, one operation | `unsigned` math | `wrapping_add` | `+%` | default | `+%` `-%` `*%` |
-| No bounds checks | never checked | `unsafe { get_unchecked(i) }` | `ReleaseFast` | `-gcflags=-B` | `@unchecked(bounds)` on a function, or `--unchecked` |
-| Everything off, one block | — | `unsafe` | `@setRuntimeSafety(false)` | — | `@unchecked` on a function |
-| Inline / don't / rarely runs | `inline`, `__attribute__((noinline, cold))` | `#[inline]`, `#[inline(never)]`, `#[cold]` | `inline fn`, `@branchHint(.cold)` | `//go:noinline` | `@inline`, `@noinline`, `@cold` |
-| Read a fixed-width number from bytes | `memcpy` + `ntohl` | `i32::from_be_bytes` | `std.mem.readInt` | `binary.BigEndian.Uint32` | `b.int32_be(at)` |
-| Turn every check back on for an audit | sanitizers | debug build | `Debug` | — | `--strict` (and `binx test` compares automatically) |
-| Use this exact processor's newest instructions | `-march=native` | `-C target-cpu=native` | `-mcpu=native` | `GOAMD64=v3` | planned ([roadmap](roadmap.md), item 32) |
-| Optimize from a real run | PGO (`-fprofile-use`) | PGO | — | PGO (`default.pgo`) | planned (item 32) |
-| Whole-program optimization | LTO | LTO | always | always | always: the whole program, packages included, is one unit |
+| Optimize | always (LLVM `-O2` for number-crunching code) | `-O2`, `-O3` | `--release` | `ReleaseFast` | always |
+| One language's trade-offs, in one word | `--profile go`, `rust` or `c` ([profiles](#profiles-another-languages-trade-offs)) | — | — | — | — |
+| No overflow checks | `@unchecked(overflow)` on a function, or `--unchecked` | never checked | release builds (`overflow-checks = false`) | `ReleaseFast` | never checked |
+| Wrap around on purpose, one operation | `+%` `-%` `*%` | `unsigned` math | `wrapping_add` | `+%` | default |
+| No bounds checks | `@unchecked(bounds)` on a function, or `--unchecked` | never checked | `unsafe { get_unchecked(i) }` | `ReleaseFast` | `-gcflags=-B` |
+| Everything off, one block | `@unchecked` on a function | — | `unsafe` | `@setRuntimeSafety(false)` | — |
+| Inline / don't / rarely runs | `@inline`, `@noinline`, `@cold` | `inline`, `__attribute__((noinline, cold))` | `#[inline]`, `#[inline(never)]`, `#[cold]` | `inline fn`, `@branchHint(.cold)` | `//go:noinline` |
+| Read a fixed-width number from bytes | `b.int32_be(at)` | `memcpy` + `ntohl` | `i32::from_be_bytes` | `std.mem.readInt` | `binary.BigEndian.Uint32` |
+| Turn every check back on for an audit | `--strict` (and `binx test` compares automatically) | sanitizers | debug build | `Debug` | — |
+| Use this exact processor's newest instructions | planned ([roadmap](roadmap.md), item 32) | `-march=native` | `-C target-cpu=native` | `-mcpu=native` | `GOAMD64=v3` |
+| Optimize from a real run | planned (item 32) | PGO (`-fprofile-use`) | PGO | — | PGO (`default.pgo`) |
+| Whole-program optimization | always: the whole program, packages included, is one unit | LTO | LTO | always | always |
 
 **When each pays off**, from what we measured:
 
