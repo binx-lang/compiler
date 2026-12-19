@@ -755,3 +755,144 @@ fn outdated_deps_and_why() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// `binx audit`: advisories by version range and by commit, packages that
+/// come through others, branches it can't compare, and the saved copy.
+#[test]
+fn audit_finds_known_problems() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-audit-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let f = |text: &str| format!("fn money(c: Int) -> String {{\n  \"{text} {{c}}\"\n}}\n");
+    let fmtx = repo(
+        &root,
+        "fmtx",
+        &[
+            (
+                "v1.0.0",
+                &[("binx.json", r#"{"name": "fmtx"}"#), ("fmtx.bx", &f("one"))],
+            ),
+            ("v1.0.1", &[("fmtx.bx", &f("fixed"))]),
+        ],
+    );
+    let money_json = format!(r#"{{"name": "money", "dependencies": {{"fmtx": "{fmtx}@1.0.0"}}}}"#);
+    let money = repo(
+        &root,
+        "money",
+        &[
+            (
+                "v1.0.0",
+                &[
+                    ("binx.json", money_json.as_str()),
+                    (
+                        "money.bx",
+                        "import fmtx\n\nfn show(c: Int) -> String {\n  fmtx.money(c)\n}\n",
+                    ),
+                ],
+            ),
+            ("v2.0.0", &[("README.md", "two\n")]),
+        ],
+    );
+    let tools = repo(
+        &root,
+        "tools",
+        &[(
+            "v0.1.0",
+            &[
+                ("binx.json", r#"{"name": "tools"}"#),
+                ("tools.bx", "fn one() -> Int {\n  1\n}\n"),
+            ],
+        )],
+    );
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        app.join("main.bx"),
+        "import money\nimport tools\n\nfn main() {\n  print(money.show(tools.one()))\n}\n",
+    )
+    .unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    assert!(env.binx(&["init"]).status.success());
+    let o = env.binx(&["add", &format!("{money}@1.0.0")]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = env.binx(&["add", &format!("{tools}@main")]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let list = root.join("advisories.json");
+    let audit = |advisories: &str| -> (bool, String) {
+        fs::write(&list, advisories).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .arg("audit")
+            .current_dir(&app)
+            .env("BINX_HOME", &env.home)
+            .env("BINX_ADVISORIES_URL", &list)
+            .output()
+            .unwrap();
+        (
+            o.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        )
+    };
+    // Nothing known.
+    let (ok, text) = audit(r#"{"advisories": []}"#);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("ok: no known problems in 3 packages"),
+        "{text}"
+    );
+
+    // money 1.0.0 directly (fixed in another major), fmtx through money.
+    let (ok, text) = audit(&format!(
+        r#"{{"advisories": [
+          {{"id": "BINX-2027-0002", "package": "{fmtx}", "affected": ["< 1.0.1"], "fixed": "1.0.1", "severity": "medium", "summary": "rounds the wrong way"}},
+          {{"id": "BINX-2027-0001", "package": "{money}", "affected": [">= 1.0.0, < 2.0.0"], "fixed": "2.0.0", "severity": "high", "summary": "loses a cent", "url": "https://example.test/1"}},
+          {{"id": "BINX-2027-0003", "package": "{money}", "affected": [">= 3.0.0"], "severity": "critical", "summary": "not this version"}},
+          {{"id": "BINX-2027-0004", "package": "{tools}", "affected": ["< 1.0.0"], "severity": "low", "summary": "a branch"}},
+          {{"id": "broken", "package": "{tools}", "summary": "no versions"}}
+        ]}}"#
+    ));
+    assert!(!ok, "{text}");
+    // Worst first; the fix it can take, and the one it can't.
+    let high = text.find("BINX-2027-0001").unwrap();
+    let medium = text.find("BINX-2027-0002").unwrap();
+    assert!(high < medium, "{text}");
+    assert!(text.contains("  high: loses a cent\n"), "{text}");
+    assert!(
+        text.contains("fixed in 2.0.0, a new major version: read its changes, then `binx add"),
+        "{text}"
+    );
+    assert!(text.contains("https://example.test/1"), "{text}");
+    assert!(text.contains("(via a package)"), "{text}");
+    assert!(
+        text.contains("it comes through another package (`binx why"),
+        "{text}"
+    );
+    assert!(!text.contains("BINX-2027-0003"), "{text}");
+    assert!(text.contains("not checked: tools main"), "{text}");
+    assert!(
+        text.contains("an advisory was skipped, it isn't complete: broken"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2 known problems in 2 of 3 packages"),
+        "{text}"
+    );
+
+    // A branch named by its commit is found.
+    let lock = fs::read_to_string(app.join("binx.lock")).unwrap();
+    let at = lock.find("\"version\": \"main\"").unwrap();
+    let commit = &lock[at..].split("\"commit\": \"").nth(1).unwrap()[..12];
+    let (ok, text) = audit(&format!(
+        r#"{{"advisories": [{{"id": "BINX-2027-0005", "package": "{tools}", "commits": ["{commit}"], "severity": "high", "summary": "bad commit"}}]}}"#
+    ));
+    assert!(
+        !ok && text.contains("BINX-2027-0005") && text.contains("no fixed version yet"),
+        "{text}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

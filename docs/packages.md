@@ -63,6 +63,10 @@ binx vendor
 
 copies the project's packages into a `vendor/` folder inside it. When `vendor/` has the version in `binx.lock`, builds use it, and never the store or the network. Use it when a project must build on its own: offline, on a build server that can't reach GitHub, or to review the exact code you ship. Commit `vendor/` to keep it with the project, and run `binx vendor` again after `binx add`, `remove` or `update`. The lock's checksums still apply: a changed file in `vendor/` stops the build. Delete the folder to go back to the shared store.
 
+## Security: `binx audit`
+
+`binx audit` checks every package in `binx.lock` against a public list of known security problems, and says how to fix each one; it exits with 1 when it finds one, so CI can stop. See [`binx audit`](cli.md#binx-audit). To report a problem in a package, see [binx-lang/packages](https://github.com/binx-lang/packages#reporting-a-problem).
+
 ## `binx.json`
 
 ```json

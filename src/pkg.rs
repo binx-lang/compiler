@@ -1766,6 +1766,43 @@ pub fn why(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// One of the project's packages from git, as binx.lock has it.
+pub struct LockedPkg {
+    /// Where it comes from: `github.com/acme/money`.
+    pub key: String,
+    /// The name the project imports it by; none when it comes through
+    /// another package.
+    pub alias: Option<String>,
+    /// `1.2.0`, or a branch's name.
+    pub version: String,
+    pub commit: String,
+}
+
+/// The project's packages from git (local folders have no versions).
+pub fn locked(root: &Path) -> Result<Vec<LockedPkg>, String> {
+    let g = graph(root)?;
+    let direct: HashMap<&String, &String> = g
+        .edges
+        .get("")
+        .into_iter()
+        .flatten()
+        .map(|(alias, key, _)| (key, alias))
+        .collect();
+    let mut out = Vec::new();
+    for (key, c) in &g.chosen {
+        let (Some(lock), Some(Source::Git { .. })) = (&c.lock, g.sources.get(key)) else {
+            continue;
+        };
+        out.push(LockedPkg {
+            key: key.clone(),
+            alias: direct.get(key).map(|a| a.to_string()),
+            version: lock.version.clone(),
+            commit: lock.commit.clone(),
+        });
+    }
+    Ok(out)
+}
+
 /// `binx outdated`: packages with newer versions.
 pub fn outdated(args: &[String]) -> Result<(), String> {
     if let Some(a) = args.first() {

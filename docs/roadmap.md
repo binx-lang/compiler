@@ -69,7 +69,7 @@ In order:
 96. ✅ **Building for another system** (`GOOS=linux go build`, Zig): `binx build --target linux-x86_64` on a Mac gives the server's program directly. Done with downloaded kits (LLVM's linker and musl, built from source by `kits/build.sh`, asked for once). Next, after the launch: BinX's own linker in the compiler, and a Linux runtime that calls the kernel directly as Go does, so building for Linux needs no download at all.
 97. ✅ **`binx outdated`** (done, see [Packages](packages.md#whats-in-my-project-and-whats-new)): the packages with newer versions, same major and newer major, and branches with new commits.
 98. ✅ **`binx deps` and `binx why <package>`** (done, see [Packages](packages.md#whats-in-my-project-and-whats-new)): the project's packages as a tree, and every chain of packages that brings one in.
-99. **`binx audit`** (`npm audit`, `cargo audit`, `govulncheck`): warns about packages with known security problems, from a public list of advisories.
+99. ✅ **`binx audit`** (`npm audit`, `cargo audit`, `govulncheck`): warns about packages with known security problems, from a public list of advisories.
 100. ✅ **Project scripts** (Composer and npm `scripts`, `deno task`): `"tasks": {"deploy": "..."}` in `binx.json`, run with `binx task deploy`.
 101. **Docs: sections and better search**: the docs split into sections with subpages, and a search that finds words inside pages (typos and partial words included), running in the browser with no search server.
 

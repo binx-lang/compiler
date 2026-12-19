@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`binx audit`:** checks every package in `binx.lock` (the indirect ones too) against a public list of known security problems in [binx-lang/packages](https://github.com/binx-lang/packages), worst first, each with its fix; exits with 1 when it finds one, so CI can stop. Works offline with the last copy. See [`binx audit`](docs/cli.md#binx-audit).
 - **`binx task`:** the project's own commands, kept in `binx.json` under `"tasks"`, like Composer's and npm's `scripts`: `binx task deploy`. A task is a command or a list that stops at the first failure, `@name` runs another task, and words after the name go at the end of its command. `binx new` starts projects with `dev`, `test` and `build`. See [`binx task`](docs/cli.md#binx-task).
 - **`binx outdated`, `binx deps` and `binx why`:** which packages have newer versions (same major version, or a new one to adopt yourself), every package as a tree, and every chain of packages that brings one in. See [Packages](docs/packages.md#whats-in-my-project-and-whats-new).
 - **`binx profile`:** runs a program and shows where its time and memory go: own and total time per function, memory by the function that allocated it, and a flame graph in the browser. See [Measuring speed](docs/speed.md).

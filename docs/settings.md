@@ -115,6 +115,7 @@ Other commands:
 | `binx outdated` | Packages with newer versions: the same major version (`binx update` gives it) and a newer major version |
 | `binx deps` / `binx why <package>` | The project's packages as a tree / every chain that brings one in |
 | `binx build --target linux-x86_64 <file.bx>` | Build for another system: a Linux server's program from your Mac ([deploying](deploying.md#building-on-your-mac-for-a-linux-server---target)) |
+| `binx audit` | The project's packages with known security problems; exits with 1 when it finds one ([`binx audit`](cli.md#binx-audit)) |
 | `binx task [name] [args]` | Runs one of the project's tasks from `binx.json` (`binx task deploy`); without a name, lists them ([`binx task`](cli.md#binx-task)) |
 | `binx toolchain list` / `add <target>` / `remove <target>` | The kits `--target` downloads: which are ready, download now (CI, offline), delete |
 | `binx profile [--no-open] <file.bx> [args]` | Where the time and memory go: a summary and a flame graph in the browser |
@@ -187,6 +188,7 @@ For the compiler:
 | `BINX_KITS=yes` / `BINX_KITS=no` | `--target` downloads a missing kit without asking (CI) / never downloads |
 | `BINX_KITS_URL=url-or-folder` | Where kits are downloaded from: a mirror, or a folder of kit files (offline computers) |
 | `BINX_KITS_SUMS=path` | A `SHA256SUMS` file to check kits against instead of the checksums inside BinX, for kits you build yourself with `kits/build.sh` |
+| `BINX_ADVISORIES_URL=url-or-file` | Where `binx audit` reads the advisories list: a mirror's address, or a file. Default: `advisories.json` in binx-lang/packages |
 | `PATH` | `binx task` runs commands with binx's own folder first on it, so `binx` in a task is the binx running it. Tasks also get `BINX_TASK`, the running task's name |
 | `BINX_LLD=path` | A linker of your own (`ld.lld`) for `--target`, instead of the kit's |
 | `BINX_LLVM=0` | Compile everything with BinX's own back end, without LLVM |

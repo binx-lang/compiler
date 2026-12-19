@@ -22,7 +22,7 @@ A security problem is any way to break BinX's guarantees **without** `--unchecke
 - A type confusion: a value used as a different type than the compiler checked.
 - One process reading or changing another process's data.
 - A request to a server built with the standard library (`http`, `json`, `net`) that crashes or hangs the whole server, or leaks memory, instead of being refused.
-- A package (once the package manager exists) reaching the system other than through the standard library.
+- A package reaching the system other than through the standard library.
 - A miscompilation: the compiler producing code that does something different from the program.
 
 Not security problems: integer overflow wrapping or a bad index under `--unchecked` (that's what the flag does), and code inside `unsafe` blocks (planned).

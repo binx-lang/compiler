@@ -7,6 +7,7 @@
 //!   binx packages | vendor                     the shared store, and vendoring
 
 mod ast;
+mod audit;
 mod bench;
 mod check;
 mod closures;
@@ -165,6 +166,7 @@ packages (binx.json and binx.lock, in your project's folder):
   binx update [name]                                          newest versions with the same
                                                               major version
   binx outdated                                               packages that have newer versions
+  binx audit                                                  packages with known security problems
   binx deps                                                   the project's packages, as a tree
   binx why <name>                                             why a package is in the project
   binx task [name] [args...]                                  run one of the project's tasks
@@ -1963,6 +1965,7 @@ fn main() {
         }
         "toolchain" => kits::command(&args[1..]),
         "task" => task::command(&args[1..]),
+        "audit" => audit::command(&args[1..]),
         "outdated" | "deps" | "why" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {

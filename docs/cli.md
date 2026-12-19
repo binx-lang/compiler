@@ -200,6 +200,30 @@ The first build for a target asks before downloading what it needs (a linker and
 
 Not with `binx run` or `binx test`, since the program can't run here, nor with `--system-libc`, which needs the Linux computer's own C library.
 
+## `binx audit`
+
+Checks the project's packages for known security problems, like `npm audit`, `cargo audit` and Go's `govulncheck`:
+
+```sh
+binx audit
+```
+
+```
+money 1.1.0 (github.com/acme/money): BINX-2027-0001
+  high: split() can lose a cent on negative amounts
+  fixed in 1.2.3: run `binx update money`
+  https://github.com/acme/money/security/advisories/1
+
+1 known problem in 1 of 4 packages (advisories: https://raw.githubusercontent.com/binx-lang/packages/main/advisories.json)
+```
+
+- **Every package in `binx.lock` is checked**, the ones that come through other packages too: those say `(via a package)`, and `binx why <package>` shows which of yours brings it in.
+- **The worst problems come first** (critical, high, medium, low), each with the fix: `binx update` when the fixed version has the same major version, `binx add ...@<version>` when it's a new one (read its changes first), or that there's no fix yet.
+- **It exits with 1 when it finds a problem**, so a CI step or a `deploy` [task](#binx-task) can stop: `"deploy": ["binx audit", "binx test", ...]`.
+- **A package used from a branch** is checked by commit when an advisory lists `commits`; otherwise it says `not checked` and suggests using a version.
+- **The advisories** are one public list, `advisories.json` in [binx-lang/packages](https://github.com/binx-lang/packages), where anyone can report a problem with a pull request (its README says how). `binx audit` keeps a copy in `~/.binx/cache`, and uses it, saying how old it is, when there's no network. `BINX_ADVISORIES_URL` reads the list from elsewhere: a company mirror, or a file.
+- Packages from local folders (`"../greet"`) have no versions, and aren't checked.
+
 ## `binx task`
 
 The project's own commands, kept in `binx.json` so everyone on the team runs them the same way, like Composer's and npm's `scripts` or `deno task`:
