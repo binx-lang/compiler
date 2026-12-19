@@ -105,9 +105,62 @@ binx test --timeout 30         # allow 30 s per test instead of 10
 binx test --unchecked          # run the tests the way --unchecked builds run
 binx test --coverage           # also show which lines of your code the tests ran
 binx test --min 80             # fail if the tests run less than 80% of your code
+binx test --seeds 1000         # try 1,000 orders of your processes, to find a race
+binx test --seed 42            # replay one of them exactly
 ```
 
 The output lists each file, then each test with a ✓ or ✗ and how long it took. A failed test shows what it printed and the error, with the line it happened on. The exit status is 0 when every test passes and 1 otherwise, so `binx test` works as a CI step as it is.
+
+## Races: `--seeds` and `--seed`
+
+Processes run in an order that changes from run to run. Most of the time that doesn't matter; when it does, you have a race: a test that passes 99 times and fails the 100th, on a CI machine, and never on yours. `binx test --seeds N` hunts for those, and `binx test --seed N` replays one exactly.
+
+A seed is a number that decides every choice the scheduler makes: which waiting process runs next, and whether a process steps aside after it sends, receives or starts another. The same seed makes the same choices every time, so a failure found with seed 17 happens again with seed 17, as many times as you need to understand it.
+
+Here's a classic one. A counter lives in one process; clients read it, then write it back plus one:
+
+```binx
+fn client(inbox: Channel[Ask], done: Channel[Int]) {
+  let reply: Channel[Int] = channel()
+  inbox.send(Ask(-1, reply))            // read the value
+  let seen = reply.receive() ?? 0
+  inbox.send(Ask(seen + 1, reply))      // write it back, plus one
+  done.send(reply.receive() ?? 0)
+}
+
+fn test_two_clients_count_two() {
+  // ... starts the counter and two clients, then:
+  assert_eq(if a > b { a } else { b }, 2)
+}
+```
+
+Two clients can both read 0 and both write 1. A plain `binx test` usually passes, and fails only now and then. With seeds:
+
+```
+$ binx test --seeds 200
+counter_test.bx
+  ✗ two clients count two
+      panic: assert_eq failed: got 1, expected 2 (at counter_test.bx:35)
+      failed with --seed 3: replay it exactly with `binx test --seed 3`
+```
+
+`--seeds 200` runs each test with seeds 1 to 200 and stops at the first that fails. `--seed 3` then fails every time, so you can add a `print`, fix the code (here: one message that adds one, instead of a read and a write), and check the fix against the very order that broke it. Then run `--seeds` again with a larger number.
+
+**What a seed controls, and what it doesn't:**
+
+| Under a seed | |
+|---|---|
+| Which process runs next | Chosen by the seed |
+| A process stepping aside after a send, a receive or a `spawn` | Chosen by the seed |
+| The clock (`time.now()`, `time.now_ms()`) | Virtual: starts at 2027-01-01 00:00 UTC and only moves when the program runs, so dates in a test are the same every time |
+| `time.sleep`, `receive_within`, time limits | Take no real time: when every process is waiting, the clock jumps to the next one. A 10-minute timeout is tested in a millisecond |
+| Worker threads | One |
+| The network | **Real**: a test talking to a server is only as repeatable as the server. While a process waits on a socket, real time passes, so a time limit can't run out before the network answers |
+| A process computing for more than 10 ms without sending or receiving | Still interrupted by the real clock (the virtual clock moves by that 10 ms), so a long calculation's place in the order can vary |
+
+Without `--seed` or `--seeds`, nothing changes: tests run on every core with the real clock. The same works for any program: `BINX_SEED=3 ./app` runs it the way seed 3 does (see [the environment variables](cli.md#environment-variables)). It's for finding and replaying bugs, not for production: a seeded program runs on one thread.
+
+**In CI**, `binx test --seeds 100` on every push and a larger number nightly is a good habit for code with several processes talking to each other.
 
 ## Coverage
 

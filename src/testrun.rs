@@ -62,6 +62,9 @@ pub fn test_cmd(args: &[String]) {
     let mut timeout = Duration::from_secs(10);
     let mut min_cov: Option<f64> = None;
     let mut no_compare = false;
+    // Seeded runs (BINX_SEED): one seed, or seeds 1 to n, each test tried
+    // with every one until it fails.
+    let mut seeds: Option<(u64, u64)> = None;
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -84,6 +87,26 @@ pub fn test_cmd(args: &[String]) {
             }
             "--coverage" => opts.coverage = true,
             "--no-compare" => no_compare = true,
+            "--seed" | "--seeds" => {
+                let many = a == "--seeds";
+                let s = it.next().unwrap_or_else(|| {
+                    fail(if many {
+                        "--seeds needs how many seeds to try, like --seeds 1000"
+                    } else {
+                        "--seed needs a whole number, like --seed 42"
+                    })
+                });
+                let n: u64 = s
+                    .parse()
+                    .unwrap_or_else(|_| fail(format!("{a} {s}: expected a whole number")));
+                if seeds.is_some() {
+                    fail("give --seed or --seeds once");
+                }
+                if many && n == 0 {
+                    fail("--seeds 0 tries nothing: give how many seeds to try");
+                }
+                seeds = Some(if many { (1, n) } else { (n, 1) });
+            }
             "--min" => {
                 let s = it
                     .next()
@@ -257,10 +280,16 @@ pub fn test_cmd(args: &[String]) {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(c) = cases.get(i) else { break };
                 let cov_file = opts.coverage.then(|| dir.join(format!("cov{i}")));
-                let ran = run_one(&exes[c.file], c.index, timeout, cov_file.as_deref());
+                let ran = run_seeded(&exes[c.file], c.index, timeout, cov_file.as_deref(), seeds);
                 *results[i].lock().unwrap() = Some(ran);
                 if compare_file[c.file] {
-                    let ran = run_one(&fast_exes[c.file], c.index, timeout, None);
+                    let ran = run_one(
+                        &fast_exes[c.file],
+                        c.index,
+                        timeout,
+                        None,
+                        seeds.map(|s| s.0),
+                    );
                     *fast_results[i].lock().unwrap() = Some(ran);
                 }
             });
@@ -631,13 +660,65 @@ pub(crate) fn with_main(src: &str, names: &[(String, Option<String>, bool)]) -> 
     s
 }
 
+/// `--seed`/`--seeds`: runs the test with each seed until one fails, and
+/// says which, so it can be replayed. All passing gives the first seed's run.
+fn run_seeded(
+    exe: &Path,
+    index: usize,
+    timeout: Duration,
+    cov_file: Option<&Path>,
+    seeds: Option<(u64, u64)>,
+) -> Ran {
+    let Some((first, count)) = seeds else {
+        return run_one(exe, index, timeout, cov_file, None);
+    };
+    let mut kept = None;
+    for seed in first..first.saturating_add(count) {
+        let ran = run_one(exe, index, timeout, cov_file, Some(seed));
+        let replay = |what: &str| {
+            format!("{what} with --seed {seed}: replay it exactly with `binx test --seed {seed}`")
+        };
+        match ran.outcome {
+            Outcome::Pass(_) => {
+                if kept.is_none() {
+                    kept = Some(ran);
+                }
+            }
+            Outcome::Fail(out) if count > 1 => {
+                return Ran {
+                    outcome: Outcome::Fail(format!("{out}\n{}", replay("failed"))),
+                    time: ran.time,
+                }
+            }
+            Outcome::Timeout if count > 1 => {
+                return Ran {
+                    outcome: Outcome::Fail(replay("ran out of time")),
+                    time: ran.time,
+                }
+            }
+            _ => return ran,
+        }
+    }
+    kept.expect("at least one seed")
+}
+
 /// Runs test `index` of a compiled test file, with a time limit.
-fn run_one(exe: &Path, index: usize, timeout: Duration, cov_file: Option<&Path>) -> Ran {
+fn run_one(
+    exe: &Path,
+    index: usize,
+    timeout: Duration,
+    cov_file: Option<&Path>,
+    seed: Option<u64>,
+) -> Ran {
     let start = Instant::now();
     let mut cmd = Command::new(exe);
     if let Some(f) = cov_file {
         cmd.env("BINX_COVERAGE", f);
     }
+    match seed {
+        Some(s) => cmd.env("BINX_SEED", s.to_string()),
+        None => cmd.env_remove("BINX_SEED"),
+    };
     let child = cmd
         .env("BINX_TEST", index.to_string())
         .stdin(Stdio::null())

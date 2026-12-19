@@ -13,6 +13,7 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 | Can a queue grow without end? | Channels with a size make writers wait; binx.json can require a size on every channel. [Sized channels](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer) |
 | Can urgent work go first? | Yes: `process.set_priority(process.High)`. [Priorities](concurrency.md#priorities-urgent-work-first) |
 | Do I know every way a function can fail? | Yes: failures are values the compiler tracks, and `binx check --failures --strict` fails CI when one can stop the program. [Failures](cli.md#--failures-where-every-failure-goes) |
+| Can I replay a race between processes? | Yes: `binx test --seeds 1000` finds one, `--seed 17` replays it exactly, on a virtual clock. [Races](#races-you-can-replay) |
 | Do I know what each package can do? | Yes: `binx check --permissions`, and binx.json can forbid the rest. [Permissions](packages.md#permissions-what-a-package-can-reach) |
 | Can I prove which code is inside a build? | Yes: builds are reproducible byte for byte, and `binx sbom` lists every component with its checksum. [Supply chain](#supply-chain) |
 | Will my code still compile in 10 years? | Yes: [the compatibility promise](#the-compatibility-promise). |
@@ -67,6 +68,10 @@ When packages may include C code ([roadmap](roadmap.md#production-readiness), it
 | A binary that doesn't match its source | Builds are reproducible: the same code gives the same program byte for byte, in any folder, on macOS and Linux. Rebuild a release and compare checksums. [tests/reproducible.rs](../tests/reproducible.rs) |
 | Code you didn't review running unchecked | A package's `@unchecked` settings are ignored unless binx.json names the package. [Safety](packages.md#safety) |
 
+## Races you can replay
+
+A race between processes is the bug critical systems fear most: it passes every test, then fails once a month in production. `binx test --seeds 1000` runs each test under a thousand different orders of its processes, each chosen by a seed, and names the seed of the first failure; `binx test --seed 17` then replays that exact order, every time, until it's fixed. Under a seed the clock is virtual: a 10-minute timeout is tested in a millisecond, and dates are the same in every run. The idea comes from FoundationDB and TigerBeetle, which test this way; BinX can offer it to every program because it owns its scheduler. See [Races](testing.md#races---seeds-and---seed) for what a seed controls and what stays real (the network).
+
 ## How BinX itself is tested
 
 - **Every feature has a test before it ships**, and every test runs on macOS (Apple Silicon), Linux ARM64 and Linux x86-64 on every change.
@@ -88,6 +93,6 @@ When packages may include C code ([roadmap](roadmap.md#production-readiness), it
 Being honest about the gaps is part of being trustworthy:
 
 - **A formal specification.** The reference and the conformance suite define the language today; a written specification precise enough to build a second compiler from is planned (roadmap item 103).
-- **Deterministic simulation testing.** Running a whole system (scheduler, clock, network) from a seed, so a rare race can be replayed exactly, as FoundationDB and TigerBeetle do. BinX controls its scheduler, so it can. It's planned (roadmap item 102).
+- **A simulated network.** `binx test --seeds` already replays the order of processes and the clock from a seed ([Races](testing.md#races---seeds-and---seed)); the network stays real. Simulating it too, with injected delays, lost packets and crashed peers, as FoundationDB and TigerBeetle do, is planned (roadmap item 102).
 - **Certification** for safety standards (DO-178C, IEC 62304, ISO 26262).
 - **Hard real-time** guarantees, and microcontrollers without an operating system ([planned](roadmap.md#hardware-and-iot)).

@@ -12,6 +12,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`binx test --seeds N` and `--seed N`: races you can replay.** Each test runs under seeds 1 to N, which decide the order its processes run in; the first failure names its seed, and `--seed` replays that exact order every time. The clock is virtual under a seed (it starts at 2027-01-01 00:00 UTC, and sleeps and time limits take no real time). `BINX_SEED=N` does the same for any program. The network stays real. Every example program prints exactly its expected output under several seeds.
 - **`binx sbom`:** the project's software bill of materials in CycloneDX 1.5: every package with its version, commit, file checksum and license, plus BinX's runtime and Mbed TLS. No date or random number, so the same project always gives the same file. [`binx sbom`](docs/cli.md#binx-sbom).
 - **Package permissions:** `binx check --permissions` lists what your code and each package reach (the network, files, environment variables) and through which import. A `"permissions"` list in binx.json (`{"postgres": ["network"], "money": []}`) makes the build stop when a package reaches beyond it, at its import line. [Permissions](docs/packages.md#permissions-what-a-package-can-reach).
 - **Sized channels:** `"processes": {"channels": "sized"}` in binx.json makes every `channel()` in your code need a size, so no queue can grow without end.

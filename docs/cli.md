@@ -769,6 +769,8 @@ binx test --unchecked          # also --no-preempt, --bare-metal: test that buil
 binx test --unchecked --no-compare   # only that build, skipping the default one
 binx test --coverage           # report which lines of your code ran, file by file
 binx test --min 80             # fail when coverage is below 80%
+binx test --seeds 1000         # run each test under seeds 1 to 1000, to find a race
+binx test --seed 42            # run under one seed: the same order every time
 ```
 
 Each test runs as its own program, in parallel with the others. A failed test shows what it printed and the error with its line. The exit status is 0 if every test passed and 1 otherwise.
@@ -781,6 +783,8 @@ Each test runs as its own program, in parallel with the others. A failed test sh
       ...
       It passes with --unchecked only because --unchecked turns off the check that caught this, so the result there is wrong.
 ```
+
+**`--seeds N` hunts for races** between processes: each test runs under seeds 1 to N, which decide the order processes run in, and the first failure names its seed: `failed with --seed 3: replay it exactly with binx test --seed 3`. Under a seed the clock is virtual, so sleeps and time limits take no real time. See [Races](testing.md#races---seeds-and---seed) for what a seed controls and what stays real (the network).
 
 A test also fails if it prints something different in the two builds. Running twice takes about twice as long. If you ship with a speed flag, run your tests with the same flag.
 
@@ -878,6 +882,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 |---|---|
 | `BINX_SYSTEM_MALLOC=1` | Set when running a compiled program: every allocation goes to the system's `malloc` instead of BinX's small-block pools. Slower; for memory tools such as macOS's `leaks`. |
 | `BINX_WORKERS=N` | Number of worker threads running processes (1 to 256). The default is the number of CPU cores. `BINX_WORKERS=1` runs everything on one thread, which is handy for checking that a program doesn't depend on parallel timing. |
+| `BINX_SEED=N` | Runs the program the way `binx test --seed N` does: one thread, processes in an order chosen by the seed (the same every time), a virtual clock starting at 2027-01-01 00:00 UTC where sleeps take no real time. For replaying a race, not for production. See [Races](testing.md#races---seeds-and---seed). |
 
 ## Error output
 

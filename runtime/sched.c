@@ -74,6 +74,66 @@ static _Atomic int spinning; // workers actively looking for work
 // (the monitor still gets help for a queue that stays non-empty).
 static const int share_at = 8;
 
+// ---------------------------------------------------------------- seeded runs
+//
+// BINX_SEED=N (set by `binx test --seed N`): the program runs the same way
+// every time for the same seed, so a race between processes, once seen,
+// can be replayed exactly; different seeds try different orders. It runs
+// on one worker thread, and:
+//   - the next process to run is picked by the seed, among those waiting;
+//   - a process yields, by the seed, after a send, a receive or a spawn;
+//   - the clock is virtual: it starts at 2027-01-01 00:00 UTC, moves 1
+//     microsecond at each turn and each time it's read, and jumps to the
+//     next timer when every process is waiting, so a 10-minute timeout
+//     takes no time at all.
+// Two things stay real, so they aren't replayed: the network (a program
+// talking to it is only as repeatable as the network; while a process waits
+// on a socket, real time passes), and time slicing (a process computing for
+// more than 10 ms without sending or receiving is still interrupted by the
+// real clock, and the virtual clock moves by that slice). Not for production: a seeded program is slower, on one thread.
+static int sim_on;
+static uint64_t sim_rng;
+static int64_t sim_ns; // virtual nanoseconds since the start
+static _Atomic int64_t sim_slices; // time slices the real clock ended (the monitor)
+#define sim_now (sim_ns / 1000000)
+#define SIM_EPOCH_NS ((int64_t)1798761600 * 1000000000) // 2027-01-01T00:00:00Z
+
+typedef struct {
+    int64_t at;
+    BxProc *p;
+} SimTimer;
+static SimTimer *sim_timers; // in the order they were set
+static int64_t sim_ntimers, sim_cap;
+
+static uint64_t sim_next(void) { // splitmix64
+    uint64_t z = (sim_rng += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+static void sim_timer(int64_t ms, BxProc *p) {
+    if (sim_ntimers == sim_cap) {
+        sim_cap = sim_cap ? sim_cap * 2 : 64;
+        sim_timers = realloc(sim_timers, sizeof(SimTimer) * (size_t)sim_cap);
+        if (!sim_timers) bx_fatal("out of memory");
+    }
+    sim_timers[sim_ntimers++] = (SimTimer){sim_now + (ms < 0 ? 0 : ms), p};
+}
+
+// After a send, a receive or a spawn: yield, by the seed (one time in 3),
+// at the process's next function call or loop turn.
+static void sim_maybe_yield(void) {
+    if (!sim_on || sim_next() % 3) return;
+    BxWorker *w = bx_tls_worker;
+    if (!w) return;
+    atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
+    __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+}
+
+static int sim_fire(int64_t upto);
+static int64_t sim_deadlines(void);
+
 // ---------------------------------------------------------------- the poller
 //
 // The same few operations over kqueue (macOS) and epoll (Linux):
@@ -135,6 +195,7 @@ static void q_once(int q, int fd, int dir, BxProc *p) {
 }
 
 static void q_timer(int q, int64_t ms, BxProc *p) {
+    if (sim_on) return sim_timer(ms, p);
     struct kevent ev;
     EV_SET(&ev, (uintptr_t)p, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, ms < 0 ? 0 : ms, p);
     if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot start a timer (kevent failed)");
@@ -146,6 +207,7 @@ typedef struct kevent QEvent;
 // set to the earliest deadline.
 #define DEADLINE_IDENT ((uintptr_t)-2)
 static void q_deadline(int q, int64_t ms) {
+    if (sim_on) return; // sim_fire reads the deadline heap itself
     struct kevent ev;
     EV_SET(&ev, DEADLINE_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, ms < 0 ? 0 : ms, (void *)DEADLINE_IDENT);
     if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot start a timer (kevent failed)");
@@ -192,6 +254,7 @@ static int deadlines_fire(void);
 // The one timer behind every time-limited wait (bx_chan_recv_within): a
 // timerfd set to the earliest deadline.
 static void q_deadline(int q, int64_t ms) {
+    if (sim_on) return; // sim_fire reads the deadline heap itself
     if (deadline_fd < 0) {
         deadline_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
         if (deadline_fd < 0) bx_fatal("cannot start a timer (timerfd_create failed)");
@@ -266,6 +329,7 @@ static void q_once(int q, int fd, int dir, BxProc *p) {
 }
 
 static void q_timer(int q, int64_t ms, BxProc *p) {
+    if (sim_on) return sim_timer(ms, p);
     int t = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if (t < 0) bx_fatal("cannot start a timer (timerfd_create failed)");
     if (ms < 0) ms = 0;
@@ -438,9 +502,41 @@ static void push(BxWorker *w, BxProc *p) {
 // Runnable again: stays on this worker (its cache, its sockets' kqueue).
 static void enqueue(BxProc *p) { push(bx_tls_worker, p); }
 
+// Seeded runs: take a process chosen by the seed from one of the queues.
+static BxProc *take_seeded(BxWorker *w, int prio) {
+    int64_t n = 0;
+    for (BxProc *q = *queue_head(w, prio); q; q = q->next) n++;
+    if (n == 0) return NULL;
+    int64_t k = (int64_t)(sim_next() % (uint64_t)n);
+    BxProc **link = queue_head(w, prio), *prev = NULL;
+    while (k--) {
+        prev = *link;
+        link = &(*link)->next;
+    }
+    BxProc *p = *link;
+    *link = p->next;
+    if (*queue_tail(w, prio) == p) *queue_tail(w, prio) = prev;
+    w->qlen--;
+    p->next = NULL;
+    return p;
+}
+
 static BxProc *dequeue(BxWorker *w) {
     if (!has_queued(w)) return NULL; // racy peek; checked again under the lock
     bx_lock(&w->lock);
+    if (sim_on) {
+        BxProc *p = take_seeded(w, PRIO_HIGH);
+        if (!p && w->lo_head && (!w->head || w->lo_wait >= LOW_EVERY)) {
+            p = take_seeded(w, PRIO_LOW);
+            w->lo_wait = 0;
+        }
+        if (!p) {
+            p = take_seeded(w, PRIO_NORMAL);
+            if (p && w->lo_head) w->lo_wait++;
+        }
+        bx_unlock(&w->lock);
+        return p;
+    }
     BxProc *p = take_first(w, PRIO_HIGH);
     if (!p && w->lo_head && (!w->head || w->lo_wait >= LOW_EVERY)) {
         p = take_first(w, PRIO_LOW);
@@ -710,7 +806,28 @@ static BxProc *found(BxProc *p) {
 // then sleep. Spinning longer only burned CPU that busy threads needed.
 static const int spin_rounds = 0, max_spinners = -1;
 
+// Seeded runs, every process waiting: returns 1 if some woke. With a
+// process waiting on a real socket, real time passes (the virtual clock
+// moving with it), so a time limit can't run out before the network had
+// its chance; otherwise the clock jumps to the next timer or deadline.
+static int sim_idle(BxWorker *w) {
+    if (poll_io(w, &NO_WAIT) > 0) return 1;
+    int64_t sockets = atomic_load(&w->n_io) - sim_ntimers - sim_deadlines();
+    if (sockets <= 0) return sim_fire(-1) > 0;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int woke = poll_io(w, &IDLE_WAIT);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    sim_ns += (t1.tv_sec - t0.tv_sec) * 1000000000 + (t1.tv_nsec - t0.tv_nsec);
+    return woke > 0 || sim_fire(sim_now) > 0 || 1;
+}
+
 static BxProc *find_work(BxWorker *w) {
+    if (sim_on) {
+        int64_t was = sim_now;
+        sim_ns += 1000 + atomic_exchange(&sim_slices, 0) * (int64_t)TIME_SLICE_MS * 1000000;
+        if (sim_now != was) sim_fire(sim_now);
+    }
     BxProc *p = dequeue(w);
     if (p) return p;
     // At most half the workers search at once; the rest go to sleep at once.
@@ -735,6 +852,10 @@ static BxProc *find_work(BxWorker *w) {
         // kqueue, until an event, a wake-up from another worker, or the
         // idle timeout.
         int woke = 0;
+        if (sim_on && !any_queued() && sim_idle(w)) {
+            atomic_fetch_add(&spinning, 1);
+            continue;
+        }
         if (!any_queued()) {
             woke = poll_io(w, &IDLE_WAIT);
             if (woke < 0) {
@@ -1431,6 +1552,7 @@ void *bx_spawn_h(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t r
 }
 
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
+    sim_maybe_yield();
     p->ret_ref = (int)ret_ref;
     int64_t *args = (int64_t *)(p->stack_hi - 64);
     for (int64_t i = 0; i < n; i++) {
@@ -1558,6 +1680,7 @@ void bx_timer_register(int64_t ms) {
 
 // time module
 int64_t bx_time_now_ms(void) {
+    if (sim_on) return (sim_ns += 1000) / 1000000;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
@@ -1570,6 +1693,7 @@ int64_t bx_time_zone_files(void) {
 
 // The wall clock: nanoseconds since 1970-01-01 UTC (time.now()).
 int64_t bx_time_wall_ns(void) {
+    if (sim_on) return SIM_EPOCH_NS + (sim_ns += 1000);
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
@@ -1674,6 +1798,14 @@ typedef struct {
 static Deadline *dheap;
 static int64_t dlen, dcap;
 static bx_lock_t dlock;
+
+// Seeded runs: how many time-limited waits there are.
+static int64_t sim_deadlines(void) {
+    bx_lock(&dlock);
+    int64_t n = dlen;
+    bx_unlock(&dlock);
+    return n;
+}
 
 static void dput(int64_t i, Deadline d) {
     dheap[i] = d;
@@ -1789,6 +1921,37 @@ static int deadlines_fire(void) {
     return woke;
 }
 
+// Seeded runs: wake the processes whose virtual timers or deadlines are
+// due by `upto`; with -1, first move the clock to the earliest one (every
+// process is waiting). Returns how many processes woke.
+static int sim_fire(int64_t upto) {
+    if (upto < 0) {
+        int64_t next = INT64_MAX;
+        for (int64_t i = 0; i < sim_ntimers; i++)
+            if (sim_timers[i].at < next) next = sim_timers[i].at;
+        bx_lock(&dlock);
+        if (dlen && dheap[0].at < next) next = dheap[0].at;
+        bx_unlock(&dlock);
+        if (next == INT64_MAX) return 0;
+        if (next > sim_now) sim_ns = next * 1000000;
+        upto = sim_now;
+    }
+    int woke = 0;
+    int64_t kept = 0;
+    for (int64_t i = 0; i < sim_ntimers; i++) {
+        SimTimer t = sim_timers[i];
+        if (t.at <= upto) {
+            add_io(-1);
+            bx_wake(t.p);
+            woke++;
+        } else {
+            sim_timers[kept++] = t;
+        }
+    }
+    sim_ntimers = kept;
+    return woke + deadlines_fire();
+}
+
 // May a channel wake waiter `p`? No if its time ran out: the timer woke it.
 static inline int claim_wake(BxProc *p) {
     BxCRefs *c = __atomic_load_n(&p->crefs, __ATOMIC_ACQUIRE);
@@ -1864,6 +2027,7 @@ static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
 // Sends a deep copy of `v`: 0. On a full channel(n), 1: the sender parks,
 // then calls again (it is woken when a message is taken).
 int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
+    sim_maybe_yield();
     if (__builtin_expect(c->max != 0, 0) && send_must_wait(c)) return 1;
     int64_t copy = v, size = 0;
     if (refs) {
@@ -1948,6 +2112,7 @@ static __attribute__((noinline)) void unwait_if_stopping(BxChan *c) {
 
 // Takes the next message. `box`: wrap an Int/Bool value as an optional.
 BxRecv bx_chan_recv(BxChan *c, int64_t box) {
+    sim_maybe_yield();
     BxRecv r = {0, 0};
     // Closed and empty stays that way (nothing can send any more): no lock.
     if (atomic_load_explicit(&c->closed, memory_order_acquire) && __atomic_load_n(&c->len, __ATOMIC_RELAXED) == 0) {
@@ -2563,6 +2728,7 @@ static void *monitor(void *arg) {
                 // The same process ran for the whole slice.
                 atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
                 __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+                if (sim_on) atomic_fetch_add(&sim_slices, 1);
             }
             seen[i] = t;
             // Work waited in this queue for a whole slice: this worker can't
@@ -2830,6 +2996,15 @@ int main(int argc, char **argv) {
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     const char *env = getenv("BINX_WORKERS");
     nworkers = env ? atoi(env) : (int)cpus;
+    const char *seed = getenv("BINX_SEED");
+    if (seed && *seed) {
+        char *end;
+        unsigned long long v = strtoull(seed, &end, 10);
+        if (*end) bx_fatal("BINX_SEED must be a whole number, like BINX_SEED=42");
+        sim_on = 1;
+        sim_rng = v;
+        nworkers = 1;
+    }
     if (nworkers < 1) nworkers = 1;
     if (nworkers > 256) nworkers = 256;
     workers = aligned_alloc(_Alignof(BxWorker), sizeof(BxWorker) * (size_t)nworkers);

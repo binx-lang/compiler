@@ -106,6 +106,8 @@ For `binx test` only:
 | `--coverage` | Report which lines of your code the tests ran | [Testing](testing.md) |
 | `--min <percent>` | Fail when coverage is below this | |
 | `--no-compare` | With a speed setting, skip the run with every check on (a deliberate risk: a warning box says so) | [`binx test`](cli.md#binx-test) |
+| `--seeds <n>` | Run each test under seeds 1 to n, which decide the order processes run in, and name the seed of the first failure | [Races](testing.md#races---seeds-and---seed) |
+| `--seed <n>` | Run under one seed: the same order every time, on a virtual clock | [Races](testing.md#races---seeds-and---seed) |
 
 Other commands:
 
@@ -180,6 +182,7 @@ For a compiled program, where it runs:
 | Variable | What it sets |
 |---|---|
 | `BINX_WORKERS=N` | Worker threads that run processes (1 to 256; default: one per CPU core) |
+| `BINX_SEED=N` | Run with processes in an order chosen by the seed, on a virtual clock, to replay a race ([details](testing.md#races---seeds-and---seed)) |
 | `BINX_SYSTEM_MALLOC=1` | Use the system's `malloc` (slower; for memory tools like `leaks`) |
 | `BINX_PROFILE=path` | Sample where the program spends its time and memory, written to `path` at exit (what `binx profile` sets; use `binx profile` rather than this) |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Which certificate authorities HTTPS trusts, instead of the system's ([TLS](stdlib.md)) |

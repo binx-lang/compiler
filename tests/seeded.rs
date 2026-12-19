@@ -1,0 +1,227 @@
+//! Seeded runs (BINX_SEED, `binx test --seed/--seeds`): the same seed gives
+//! the same run, different seeds try different orders, the virtual clock
+//! jumps over waits, and `--seeds` finds a race a plain run shows only
+//! sometimes, and replays it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-seeded-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn binx(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("BINX_SEED")
+        .output()
+        .unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+const RACE: &str = r#"import time
+
+// Three workers report in; who comes first depends on the order they run.
+fn worker(name: String, out: Channel[String]) {
+  out.send(name)
+}
+
+fn main() {
+  let start = time.now_ms()
+  let out: Channel[String] = channel()
+  spawn worker("a", out)
+  spawn worker("b", out)
+  spawn worker("c", out)
+  var order = ""
+  for _ in 0..3 {
+    order = order + (out.receive() ?? "?")
+  }
+
+  // Ten minutes, and a time limit that runs out: both on the virtual clock.
+  time.sleep(600000)
+  let never: Channel[Int] = channel()
+  let late = never.receive_within(5000)
+  print("{order} {time.now_ms() - start >= 605000} {late ?? -1} {time.now().year()}")
+}
+"#;
+
+fn run(exe: &Path, seed: &str) -> String {
+    let o = Command::new(exe).env("BINX_SEED", seed).output().unwrap();
+    assert!(o.status.success(), "seed {seed}: {}", text(&o));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn a_seed_replays_the_same_run() {
+    let d = temp("replay");
+    fs::write(d.join("race.bx"), RACE).unwrap();
+    let built = binx(&d, &["build", "race.bx", "-o", "race"]);
+    assert!(built.status.success(), "{}", text(&built));
+    let exe = d.join("race");
+
+    // The same seed, the same order, every time; and the waits take no
+    // real time (ten minutes and five seconds of them).
+    let started = Instant::now();
+    let first = run(&exe, "3");
+    for _ in 0..4 {
+        assert_eq!(run(&exe, "3"), first);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(first.ends_with(" true -1 2027\n"), "{first}");
+
+    // Different seeds try different orders.
+    let orders: std::collections::BTreeSet<String> = (1..=12)
+        .map(|s| run(&exe, &s.to_string())[..3].to_string())
+        .collect();
+    assert!(orders.len() >= 3, "{orders:?}");
+
+    // A seed is a whole number.
+    let bad = Command::new(&exe)
+        .env("BINX_SEED", "soon")
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(
+        text(&bad).contains("BINX_SEED must be a whole number, like BINX_SEED=42"),
+        "{}",
+        text(&bad)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+const LOST_UPDATE: &str = r#"// A counter kept by one process. Clients read it, then write it back
+// plus one: two clients at once can both read 0 and both write 1.
+
+type Ask {
+  set: Int
+  reply: Channel[Int]
+}
+
+fn counter(inbox: Channel[Ask]) {
+  var value = 0
+  for ask in inbox {
+    if ask.set >= 0 {
+      value = ask.set
+    }
+    ask.reply.send(value)
+  }
+}
+
+fn client(inbox: Channel[Ask], done: Channel[Int]) {
+  let reply: Channel[Int] = channel()
+  inbox.send(Ask(-1, reply))
+  let seen = reply.receive() ?? 0
+  inbox.send(Ask(seen + 1, reply))
+  done.send(reply.receive() ?? 0)
+}
+
+fn test_two_clients_count_two() {
+  let inbox: Channel[Ask] = channel()
+  let done: Channel[Int] = channel()
+  spawn counter(inbox)
+  spawn client(inbox, done)
+  spawn client(inbox, done)
+  let a = done.receive() ?? 0
+  let b = done.receive() ?? 0
+  assert_eq(if a > b { a } else { b }, 2)
+}
+"#;
+
+#[test]
+fn seeds_find_a_race_and_replay_it() {
+    let d = temp("race");
+    fs::write(d.join("counter_test.bx"), LOST_UPDATE).unwrap();
+
+    // A plain run loses the update only sometimes, depending on timing,
+    // so it isn't checked here. --seeds tries orders until one loses an update, and names the seed.
+    let found = binx(&d, &["test", "--seeds", "200", "counter_test.bx"]);
+    let out = text(&found);
+    assert!(!found.status.success(), "{out}");
+    assert!(out.contains("got 1, expected 2"), "{out}");
+    let at = out.find("failed with --seed ").expect("names the seed") + "failed with --seed ".len();
+    let seed: String = out[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    assert!(
+        out.contains(&format!("replay it exactly with `binx test --seed {seed}`")),
+        "{out}"
+    );
+
+    // That seed fails every time.
+    for _ in 0..3 {
+        let again = binx(&d, &["test", "--seed", &seed, "counter_test.bx"]);
+        assert!(!again.status.success(), "{}", text(&again));
+        assert!(text(&again).contains("got 1, expected 2"));
+    }
+
+    // Mistakes in the flags.
+    for (args, msg) in [
+        (vec!["--seed", "x"], "--seed x: expected a whole number"),
+        (
+            vec!["--seed"],
+            "--seed needs a whole number, like --seed 42",
+        ),
+        (
+            vec!["--seeds"],
+            "--seeds needs how many seeds to try, like --seeds 1000",
+        ),
+        (
+            vec!["--seeds", "0"],
+            "--seeds 0 tries nothing: give how many seeds to try",
+        ),
+        (
+            vec!["--seed", "1", "--seeds", "2"],
+            "give --seed or --seeds once",
+        ),
+    ] {
+        // A flag missing its value goes last, or it would take the file's name.
+        let mut all = vec!["test", "counter_test.bx"];
+        all.extend(args);
+        let o = binx(&d, &all);
+        assert!(!o.status.success());
+        assert!(text(&o).contains(msg), "{all:?}: {}", text(&o));
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_test_that_times_out_under_a_seed_says_which() {
+    let d = temp("timeout");
+    // A receive nobody answers, with another process still alive (so it
+    // isn't a deadlock): it waits until the time limit.
+    fs::write(
+        d.join("hang_test.bx"),
+        "import time\n\nfn ticker() {\n  while true {\n    time.sleep(1)\n  }\n}\n\nfn test_hangs() {\n  spawn ticker()\n  let ch: Channel[Int] = channel()\n  let _ = ch.receive()\n}\n",
+    )
+    .unwrap();
+    let o = binx(
+        &d,
+        &["test", "--seeds", "2", "--timeout", "1", "hang_test.bx"],
+    );
+    assert!(!o.status.success());
+    assert!(
+        text(&o)
+            .contains("ran out of time with --seed 1: replay it exactly with `binx test --seed 1`"),
+        "{}",
+        text(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
+}

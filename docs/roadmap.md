@@ -167,7 +167,7 @@ The path to running systems at Erlang's scale (as at WhatsApp or Discord).
 18. **Hot code reloading**: deploy new code to a running server without dropping its connections.
 19. **Observability**: inspect a live system: process counts, mailboxes, memory per process, tracing of messages and calls, metrics export.
 
-102. **Deterministic simulation testing**, as FoundationDB and TigerBeetle do: `binx test --seed 42` runs a whole program with the scheduler, the clock and the network simulated from the seed, so a rare race or a failure under load can be replayed exactly, and a run can try thousands of orderings and injected failures. BinX owns its scheduler, so it can. See [critical systems](critical-systems.md#what-binx-doesnt-offer-yet).
+102. **Deterministic simulation testing**, as FoundationDB and TigerBeetle do. ✅ **The scheduler and the clock:** `binx test --seeds 1000` tries a thousand orders of a program's processes, each chosen by a seed, and `binx test --seed 17` replays one exactly, on a virtual clock where sleeps and time limits take no real time ([Races](testing.md#races---seeds-and---seed)). **Still to do: the network**, simulated from the seed too, with injected delays, lost packets and peers that crash or restart, so a distributed system can be tested in thousands of failure scenarios on one laptop.
 103. **A written specification** of the language, precise enough to build a second compiler from, alongside the conformance suite (the examples and error tests) that already enforces it.
 
 ## Science and data work
