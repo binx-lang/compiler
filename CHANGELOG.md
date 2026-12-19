@@ -11,6 +11,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **Editor hovers show `/* */` comments** above a function or a type, not only `#` and `//` lines (a ` * ` at the start of the block's lines is dropped).
 - **Tests that can fail:** a test written `-> !` fails with the first failure it returns, and its message, so code that talks to a database or a file needs no `match` around every call. See [testing](docs/testing.md#writing-tests).
 - **`binx audit`:** checks every package in `binx.lock` (the indirect ones too) against a public list of known security problems in [binx-packages/packages](https://github.com/binx-packages/packages), worst first, each with its fix; exits with 1 when it finds one, so CI can stop. Works offline with the last copy. See [`binx audit`](docs/cli.md#binx-audit).
 - **`binx task`:** the project's own commands, kept in `binx.json` under `"tasks"`, like Composer's and npm's `scripts`: `binx task deploy`. A task is a command or a list that stops at the first failure, `@name` runs another task, and words after the name go at the end of its command. `binx new` starts projects with `dev`, `test` and `build`. See [`binx task`](docs/cli.md#binx-task).

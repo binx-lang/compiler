@@ -15,6 +15,13 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 4. Run it: `binx run app.bx`. Test it: `binx test` (files ending in `_test.bx`, functions named `test_...`).
 5. Before you claim something works, run it. To try one expression or method quickly, pipe lines into `binx repl` (it prints each expression's value). To find what's slow, `binx profile --no-open app.bx` prints the functions with the most time and memory (read the summary; the flame graph is for people). To measure speed, write `fn bench_...() -> Int` (return a result of the work) and run `binx bench`; compare `binx bench` with `binx bench --unchecked` before recommending a speed flag. Don't start `binx run --watch` yourself: it never ends on its own; it's for people editing by hand. Don't guess at a standard-library function: check `references/stdlib.md`, or ask the compiler (an unknown method lists the ones that exist).
 
+**Write code that breathes.** GitHub shows `.bx` files without colors, so layout carries the reading:
+
+- a blank line between blocks (setup, a loop, the result), and between functions;
+- in a long file, a section heading (`# ======== the pool`) and a table of contents at the top;
+- a comment above each function that isn't obvious from its name, saying what it gives and when it fails;
+- **`/* */` for a long explanation** (a file's header, a note of several paragraphs, an example inside a comment), **`#` for a short note** (a line or a few, above a function or inside code). Editor hovers show both.
+
 `binx check --fix` removes unused variables and imports after showing the change. `binx check --failures` lists, per function, what can fail and where each failure is handled.
 
 ## The rules that trip up newcomers

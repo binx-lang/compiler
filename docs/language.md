@@ -124,6 +124,7 @@ let tax = total * 15 / 100 /* or inside a line */
 - A `/* */` comment over several lines ends a statement like a line break does (as in Go).
 - `#[` is reserved for attributes, which may come later in that form (as PHP 8 and Rust write them, like `#[Validate]`), so it can't start a comment: write `# [note]` with a space. Settings on a function are written `@name` today, like `@unchecked`.
 - `binx fmt` keeps every comment, and the lines inside a `/* */` exactly as written.
+- The comments right above a function or a type are its documentation: an editor shows them when you hover its name, whichever kind they are. A common style is `/* */` for a long explanation (a file's header, a note with an example in it) and `#` for a short note; the [postgres package](https://github.com/binx-packages/postgres/blob/main/postgres.bx) is written that way.
 
 Each statement sits on its own line, and no semicolons are needed. A long expression can continue on the next line when the line ends with an operator or a comma, or when it's inside `(...)` or `[...]`:
 

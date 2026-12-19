@@ -353,16 +353,43 @@ fn signature(l: &Loaded, f: &Func) -> String {
     format!("fn {module}{}({}){ret}", f.name, ps.join(", "))
 }
 
-/// The `#` (or `//`) comment lines right above `span`'s line: its documentation.
+/// The comments right above `span`'s line: its documentation. `#` and `//`
+/// lines, and `/* */` blocks (a ` * ` at the start of their lines is
+/// decoration, and dropped), in any mix.
 fn doc_above(l: &Loaded, span: Span) -> String {
     let file = l.sm.file_at(span.start);
     let local = span.start - file.base;
     let line_start = file.text[..local].rfind('\n').map_or(0, |p| p + 1);
     let mut lines = Vec::new();
-    for line in file.text[..line_start].lines().rev() {
+    let mut above = file.text[..line_start].lines().rev();
+    while let Some(line) = above.next() {
         let t = line.trim();
         if let Some(c) = t.strip_prefix('#').or_else(|| t.strip_prefix("//")) {
             lines.push(c.trim().to_string());
+        } else if let Some(end) = t.strip_suffix("*/") {
+            // Read the block upwards, to its `/*`.
+            let mut block = Vec::new();
+            let mut text = end;
+            loop {
+                if let Some(start) = text.trim_start().strip_prefix("/*") {
+                    block.push(start.trim().to_string());
+                    break;
+                }
+                let t = text.trim();
+                block.push(t.strip_prefix('*').unwrap_or(t).trim().to_string());
+                match above.next() {
+                    Some(l) => text = l,
+                    None => break,
+                }
+            }
+            // Blank lines at the block's edges (`/*` alone on its line) go.
+            while block.first().is_some_and(|b| b.is_empty()) {
+                block.remove(0);
+            }
+            while block.last().is_some_and(|b| b.is_empty()) {
+                block.pop();
+            }
+            lines.extend(block);
         } else if t.starts_with('@') {
             continue;
         } else {

@@ -28,8 +28,8 @@ fn main() {
 }
 "#;
 
-const SHAPES: &str =
-    "# The area of a circle, roughly.\nfn area(r: Float) -> Float {\n  3.14 * r * r\n}\n";
+// Its documentation is a `/* */` block, then a `#` line.
+const SHAPES: &str = "/*\n * The area of a circle,\n * roughly.\n */\n# In square units.\nfn area(r: Float) -> Float {\n  3.14 * r * r\n}\n";
 
 struct Lsp {
     child: Child,
@@ -215,7 +215,10 @@ fn an_editor_session() {
     assert!(h.contains("ana: User"), "{h}");
     let h = lsp.request("textDocument/hover", &at("shapes.area", "area"));
     assert!(h.contains("fn shapes.area(r: Float) -> Float"), "{h}");
-    assert!(h.contains("The area of a circle, roughly."), "{h}");
+    assert!(
+        h.contains("The area of a circle,\\nroughly.\\nIn square units."),
+        "{h}"
+    );
     let h = lsp.request("textDocument/hover", &at("i * ana", "age"));
     assert!(h.contains("age: Int"), "{h}");
     let h = lsp.request("textDocument/hover", &at("let ana", "ana"));
@@ -231,7 +234,7 @@ fn an_editor_session() {
     let r = def(&mut lsp, "print(greet", "greet");
     assert!(r.contains("main.bx") && r.contains("\"line\": 8,"), "{r}");
     let r = def(&mut lsp, "shapes.area", "area");
-    assert!(r.contains("shapes.bx") && r.contains("\"line\": 1,"), "{r}");
+    assert!(r.contains("shapes.bx") && r.contains("\"line\": 5,"), "{r}");
     let r = def(&mut lsp, "i * ana", "ana");
     assert!(
         r.contains("\"line\": 13,") && r.contains("\"character\": 6"),
