@@ -71,6 +71,7 @@ Directives in an example's comments control the test:
 | `# test-env: NAME=value` | Sets an environment variable for the run, e.g. `BINX_WORKERS=1`. |
 | `# test-checked-only` | Doesn't run under `--unchecked`, for programs that rely on the checks (like `crash.bx`). |
 | `# test-needs-preempt` | Doesn't run under `--no-preempt`, for programs that rely on time slicing (like `fairness.bx`). |
+| `# test-native-only` | Doesn't run in the interpreter (`binx interp`, the playground's path), for programs that need files or the environment (like `files.bx`). Every other example must give the interpreter the same output as native code. |
 
 Every change comes with a test, and every existing test must still pass: see [CONTRIBUTING.md](../CONTRIBUTING.md). To add a test, write `examples/thing.bx`, check its output by hand once, and save it:
 

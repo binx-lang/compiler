@@ -1,5 +1,6 @@
 # Files: write, read, stream line by line, list folders, and handle
 # every failure with a result (`T!`), whose error says what went wrong.
+# test-native-only: reads and writes files, which the playground has none of
 
 import fs
 import env

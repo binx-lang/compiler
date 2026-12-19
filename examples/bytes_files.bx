@@ -1,5 +1,6 @@
 # Files of Bytes: fixed-size records written and read back without ever
 # being treated as text.
+# test-native-only: reads and writes files, which the playground has none of
 
 import fs
 import env

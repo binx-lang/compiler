@@ -131,12 +131,15 @@ fn interpreter_matches_native() {
     let mut checked = 0;
     for path in example_programs() {
         let src = fs::read_to_string(&path).unwrap();
-        // The playground runs one file: examples importing their own modules are skipped.
+        // The playground runs one file, with no files or environment:
+        // examples importing their own modules (a file next to them), or
+        // marked `# test-native-only`, are skipped.
+        let dir = path.parent().unwrap();
         let local_import = src.lines().any(|l| {
             l.strip_prefix("import ")
-                .is_some_and(|m| !["net", "time", "json", "http", "math"].contains(&m.trim()))
+                .is_some_and(|m| dir.join(format!("{}.bx", m.trim())).is_file())
         });
-        if local_import {
+        if local_import || src.contains("# test-native-only") {
             continue;
         }
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
