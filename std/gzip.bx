@@ -1,0 +1,35 @@
+// gzip: compress and decompress data in memory.
+//
+//   import gzip
+//
+//   let small = gzip.compress(page.to_bytes())          // for Content-Encoding: gzip
+//   let back = gzip.decompress(small)?                    // the same bytes again
+//
+// The output is standard gzip (RFC 1952): `gunzip`, browsers, Go, Rust and
+// every HTTP server read it. Files ending in .gz are read by fs.read and
+// fs.open already, decompressed as they're read.
+
+extern fn bx_gzip_compress(data: Bytes, level: Int) -> Bytes
+extern fn bx_gzip_decompress(data: Bytes) -> Bytes?
+extern fn bx_os_take_error() -> String
+
+// The data compressed at the default level (6, as gzip's and zlib's). The
+// same data always gives the same bytes.
+fn compress(data: Bytes) -> Bytes {
+  bx_gzip_compress(data, 6)
+}
+
+// The data compressed at a level from 0 (stored as it is, fastest) to 9
+// (smallest, slowest). Outside 0 to 9, the nearest of them.
+fn compress_level(data: Bytes, level: Int) -> Bytes {
+  bx_gzip_compress(data, level)
+}
+
+// The original data, from gzip (every member, if there are several).
+// Fails if it isn't gzip, or is damaged.
+fn decompress(data: Bytes) -> Bytes! {
+  match bx_gzip_decompress(data) {
+    some(out) -> out
+    none -> Invalid(bx_os_take_error())
+  }
+}

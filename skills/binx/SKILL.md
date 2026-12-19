@@ -58,7 +58,7 @@ More:
 - **`match` must cover every case**; finish Int or String matches with `_ -> ...`.
 - **The short if** needs a space before `?`: `n > 0 ? "yes" : "no"`. A `?` stuck to a value passes an error up: `read(f)?`.
 - **`?:`** gives a default for an empty String, List or Map: `name ?: "Anonymous"`. `??` is for `none`.
-- **Modules:** `import shapes` loads `shapes.bx` beside the file; use `shapes.Rect`, `shapes.area(r)`. Standard modules: `fs`, `http`, `json`, `net`, `tls`, `time`, `os`, `env`, `math`, `crypto`, `base64`, `process`.
+- **Modules:** `import shapes` loads `shapes.bx` beside the file; use `shapes.Rect`, `shapes.area(r)`. Standard modules: `fs`, `http`, `json`, `net`, `tls`, `time`, `os`, `env`, `math`, `crypto`, `base64`, `gzip`, `process`.
 - **No classes, no inheritance, no interfaces, no generics of your own, no lambdas** yet: use types, enums and functions.
 
 ## Errors: results, not exceptions
@@ -239,6 +239,7 @@ fn main() {
 - `channel_named("mailer")` is one channel for the whole program, so a restarted service keeps its inbox.
 - `process.put("request_id", id)` gives the running process a value every process it starts afterwards gets a copy of; read it with `process.get("request_id")` (gives `String?`). Use it for request ids and traces instead of adding a parameter to every function. `process.stats()` gives the whole program's counts (processes, started, crashed, stopped, ready, waiting, workers, memory, uptime_ms): for health checks and metrics. For Prometheus and OpenTelemetry, use the `observe` package (github.com/binx-packages/observe), not your own exporter.
 - Random numbers: `math.random()` (0.0 to 1.0) and `math.random_int(lo, hi)` (both ends included). They replay under `--seed`. Never for secrets: use `crypto.random_bytes(n)` for tokens and keys.
+- `import gzip`: `gzip.compress(bytes) -> Bytes`, `gzip.compress_level(bytes, 0..9)`, `gzip.decompress(bytes) -> Bytes!` (Invalid if not gzip or damaged). `.gz` files need no module: `fs.read` decompresses them.
 - `os.hostname()`, `os.pid()`, `os.system()`, `os.arch()`, `os.executable()`, `os.binx_version()`, `os.usage()` (CPU ns, memory, open files, start time; -1 when a sandbox hides one). Compiled programs only, not the playground.
 
 ## A web server

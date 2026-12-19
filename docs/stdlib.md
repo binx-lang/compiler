@@ -333,6 +333,25 @@ All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as f
 | `base64.encode(data: Bytes) -> String` | Base64 text with `=` padding (RFC 4648): `"TW9udHLDqWFs"` for `"Montréal"`. |
 | `base64.decode(text) -> Bytes?` | The bytes, or `none` if `text` isn't base64. |
 
+## `gzip`
+
+Compresses and decompresses data in memory, as standard gzip (RFC 1952): `gunzip`, browsers, Go, Rust and every HTTP server read it. For HTTP's `Content-Encoding: gzip`, smaller requests to a collector, or data kept on disk.
+
+```
+import gzip
+
+let small = gzip.compress(page.to_bytes())
+let back = gzip.decompress(small)?          // the same bytes again
+```
+
+| Function | Gives |
+|---|---|
+| `gzip.compress(data) -> Bytes` | The data compressed at the default level, 6 (zlib's and gzip's default, with the same results in size) |
+| `gzip.compress_level(data, level) -> Bytes` | At a level from 0 (stored as it is, fastest) to 9 (smallest, slowest); outside 0 to 9, the nearest |
+| `gzip.decompress(data) -> Bytes!` | The original data, every member of it if there are several. Fails with `Invalid` if it isn't gzip, is cut short, or its checksum doesn't match. |
+
+The same data always gives the same bytes (the header holds no time or file name), so compressed files can be compared and cached. Files ending in `.gz` don't need this module: `fs.read` and `fs.open` decompress them as they read. It is all in BinX's runtime: nothing to install.
+
 ## `json`
 
 ```

@@ -8,6 +8,7 @@ pub const STD: &[(&str, &str)] = &[
     ("tls", include_str!("../std/tls.bx")),
     ("crypto", include_str!("../std/crypto.bx")),
     ("base64", include_str!("../std/base64.bx")),
+    ("gzip", include_str!("../std/gzip.bx")),
     ("math", include_str!("../std/math.bx")),
     ("testing", include_str!("../std/testing.bx")),
     ("fs", include_str!("../std/fs.bx")),

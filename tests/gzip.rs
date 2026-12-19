@@ -1,0 +1,265 @@
+//! gzip.compress and gzip.decompress: standard gzip that the system's own
+//! gunzip reads (and gzip files it reads back), exact round trips for
+//! awkward sizes and data, the same bytes for the same input, and clear
+//! failures for data that isn't gzip or is damaged. Compiled with LLVM and
+//! with BinX's own code generator.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-gzip-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn run(dir: &Path, main: &str, llvm: bool) -> String {
+    fs::write(dir.join("main.bx"), main).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_binx"));
+    c.args(["run", "main.bx"]).current_dir(dir);
+    if !llvm {
+        c.env("BINX_LLVM", "0");
+    }
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+
+const ROUND_TRIPS: &str = r#"import crypto
+import gzip
+
+fn check(name: String, data: Bytes) {
+  for level in [-3, 0, 1, 4, 6, 9, 12] {
+    let z = gzip.compress_level(data, level)
+    let back = gzip.decompress(z) ?? panic("{name}, level {level}: can't decompress")
+    if back != data {
+      panic("{name}, level {level}: different after a round trip")
+    }
+  }
+  print("{name}: ok")
+}
+
+fn main() {
+  check("empty", "".to_bytes())
+  check("random 300 KB", crypto.random_bytes(300_000))
+  var same = ""
+  while same.len() < 400_000 {
+    same = same + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+  check("one byte repeated", same.to_bytes())
+  var all: List[Int] = []
+  for k in 0..70000 {
+    all.push(k * 31 % 256)
+  }
+  check("every byte value", Bytes.from_list(all) ?? panic("bytes"))
+  for size in [1, 2, 3, 4, 257, 258, 259, 32767, 32768, 32769, 65535, 65536, 65537] {
+    var t = ""
+    var i = 0
+    while t.len() < size {
+      t = t + "{i % 13}{i * i % 97},"
+      i += 1
+    }
+    check("text {size}", t.to_bytes().slice(0, size))
+    check("random {size}", crypto.random_bytes(size))
+  }
+}
+"#;
+
+#[test]
+fn every_kind_of_data_comes_back_exactly() {
+    for llvm in [true, false] {
+        let d = temp(if llvm { "trips-llvm" } else { "trips-own" });
+        let out = run(&d, ROUND_TRIPS, llvm);
+        assert_eq!(out.lines().count(), 30, "{out}");
+        assert!(out.lines().all(|l| l.ends_with(": ok")), "{out}");
+    }
+}
+
+#[test]
+fn the_system_gunzip_reads_it() {
+    let d = temp("system");
+    let mut plain = String::new();
+    for i in 0..3000 {
+        plain.push_str(&format!(
+            "Montreal order {}: {} items, to Quebec\n",
+            i % 37,
+            i * 7919 % 1000
+        ));
+    }
+    fs::write(d.join("plain.txt"), &plain).unwrap();
+    let out = run(
+        &d,
+        r#"import fs
+import gzip
+
+fn main() -> ! {
+  let plain = fs.read_bytes("plain.txt")?
+  for level in [0, 1, 6, 9] {
+    fs.write_bytes("binx{level}.gz", gzip.compress_level(plain, level))?
+  }
+  print("ok")
+}
+"#,
+        true,
+    );
+    assert_eq!(out, "ok\n");
+    for level in [0, 1, 6, 9] {
+        let o = Command::new("gunzip")
+            .args(["-c", &format!("binx{level}.gz")])
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "level {level}: {}", text(&o));
+        assert_eq!(String::from_utf8_lossy(&o.stdout), plain, "level {level}");
+    }
+    // Level 6 is about as small as gzip's own; 0 stores.
+    let six = fs::metadata(d.join("binx6.gz")).unwrap().len();
+    let gzip6 = Command::new("gzip")
+        .args(["-6", "-n", "-c", "plain.txt"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert!(
+        six as f64 <= gzip6.stdout.len() as f64 * 1.1,
+        "{six} vs {}",
+        gzip6.stdout.len()
+    );
+    assert!(fs::metadata(d.join("binx0.gz")).unwrap().len() > plain.len() as u64);
+}
+
+#[test]
+fn it_decompresses_the_systems_gzip_and_several_members() {
+    let d = temp("members");
+    fs::write(d.join("a.txt"), "first part, Montreal\n").unwrap();
+    fs::write(d.join("b.txt"), "second part, Quebec\n").unwrap();
+    let a = Command::new("gzip")
+        .args(["-c", "a.txt"])
+        .current_dir(&d)
+        .output()
+        .unwrap()
+        .stdout;
+    let b = Command::new("gzip")
+        .args(["-c", "b.txt"])
+        .current_dir(&d)
+        .output()
+        .unwrap()
+        .stdout;
+    let hex = |v: &[u8]| v.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let both = format!("{}{}", hex(&a), hex(&b));
+    let out = run(
+        &d,
+        &format!(
+            r#"import gzip
+
+fn unhex(h: String) -> Bytes {{
+  let digits = "0123456789abcdef"
+  var out: List[Int] = []
+  var i = 0
+  while i < h.len() {{
+    out.push((digits.find(h.slice(i, i + 1)) ?? 0) * 16 + (digits.find(h.slice(i + 1, i + 2)) ?? 0))
+    i += 2
+  }}
+  Bytes.from_list(out) ?? panic("bytes")
+}}
+
+fn main() -> ! {{
+  let data = gzip.decompress(unhex("{both}"))?
+  print(data.to_string() ?? "not text")
+}}
+"#
+        ),
+        true,
+    );
+    assert_eq!(out, "first part, Montreal\nsecond part, Quebec\n\n");
+}
+
+#[test]
+fn bad_data_is_a_clear_failure() {
+    let d = temp("bad");
+    let out = run(
+        &d,
+        r#"import gzip
+
+fn kind(e: Error) -> String {
+  match e.kind {
+    Invalid -> "Invalid"
+    _ -> "other"
+  }
+}
+
+fn show(data: Bytes) {
+  match gzip.decompress(data) {
+    ok(_) -> print("decompressed?")
+    err(e) -> print("{e.message} ({kind(e)})")
+  }
+}
+
+fn main() {
+  let good = gzip.compress("Montreal, Quebec, Laval, Gatineau, Sherbrooke".to_bytes())
+  show("not gzip at all".to_bytes())
+  show("".to_bytes())
+  show(good.slice(0, good.len() - 6))
+  // A changed byte in the checksum.
+  var bytes: List[Int] = []
+  for i in 0..good.len() {
+    bytes.push(if i == good.len() - 6 { (good.byte(i) + 1) % 256 } else { good.byte(i) })
+  }
+  show(Bytes.from_list(bytes) ?? panic("bytes"))
+}
+"#,
+        true,
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "it is not gzip data (Invalid)");
+    assert_eq!(lines[1], "it is not gzip data (Invalid)");
+    assert!(
+        lines[2].starts_with("could not decompress: ") && lines[2].ends_with("(Invalid)"),
+        "{out}"
+    );
+    assert_eq!(
+        lines[3],
+        "could not decompress: its checksum doesn't match: the data is damaged (Invalid)"
+    );
+}
+
+#[test]
+fn the_same_data_always_gives_the_same_bytes() {
+    let d = temp("same");
+    let out = run(
+        &d,
+        r#"import gzip
+
+fn main() {
+  let a = gzip.compress("the same text, twice over, the same text".to_bytes())
+  let b = gzip.compress("the same text, twice over, the same text".to_bytes())
+  print(a == b)
+  print(a.hex().slice(0, 20))
+}
+"#,
+        true,
+    );
+    // No time and no name in the header.
+    assert_eq!(out, "true\n1f8b08000000000000ff\n");
+}
+
+#[test]
+fn the_docs_describe_it() {
+    let docs = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/stdlib.md")).unwrap();
+    for f in [
+        "gzip.compress(data)",
+        "gzip.compress_level(data, level)",
+        "gzip.decompress(data)",
+    ] {
+        assert!(docs.contains(f), "docs/stdlib.md doesn't mention {f}");
+    }
+}

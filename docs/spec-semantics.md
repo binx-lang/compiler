@@ -134,7 +134,7 @@ The one exception: an `extern fn` (a function implemented in C) may be declared 
 
 ### 1.5 Standard modules
 
-The standard modules are `base64`, `crypto`, `env`, `fs`, `http`, `json`, `math`, `net`, `os`, `process`, `testing`, `time` and `tls`. They are written in BinX (`std/*.bx`), built into the compiler, and always read in the newest edition. Their contents are specified in the standard-library part. Some functions there are used by the language itself:
+The standard modules are `base64`, `crypto`, `env`, `fs`, `gzip`, `http`, `json`, `math`, `net`, `os`, `process`, `testing`, `time` and `tls`. They are written in BinX (`std/*.bx`), built into the compiler, and always read in the newest edition. Their contents are specified in the standard-library part. Some functions there are used by the language itself:
 
 - `json.decode(text)` takes the type it reads from the place its value goes (2.13).
 - The `process` module supplies the methods of `Process` values (`wait`, `stop`, ...) and the `Exit` enum (`Finished`, `Crashed(message)`, `Stopped(reason)`).

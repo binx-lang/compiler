@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`gzip`**: `gzip.compress`, `gzip.compress_level` and `gzip.decompress`, in memory. Standard gzip, as small as zlib's at the default level, the same bytes for the same data, and nothing to install.
 - **What the program runs on**: `os.hostname()`, `os.pid()`, `os.system()`, `os.arch()`, `os.executable()`, `os.binx_version()`, and `os.usage()` for CPU time, memory, open files and the start time. For logs, health pages and Prometheus's `process_*` metrics.
 - **Random numbers:** `math.random()` (0.0 up to 1.0) and `math.random_int(lo, hi)` (both ends included, every value as likely). Under a seed they give the same numbers in every run, so `binx test --seed` replays a test that uses them. Fast and not for secrets: keys and tokens still come from `crypto.random_bytes`. See [random numbers](docs/stdlib.md#random-numbers).
 - **Process values that follow the work:** `process.put("request_id", id)` gives the running process a value, and every process it starts from then on gets a copy, so a request id, a trace or a user follows the work without being passed to every function (Go's `context`, Java's `ScopedValue`). `process.get`, `process.remove` and `process.values` read and change them; a change is never seen by processes already running. A program that doesn't use them pays nothing. See [values that follow the work](docs/concurrency.md#values-that-follow-the-work).
