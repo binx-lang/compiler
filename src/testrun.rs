@@ -160,7 +160,11 @@ pub fn test_cmd(args: &[String]) {
         }
     }
     if seeds.is_none() && (faults.is_some() || net.is_some()) {
-        let which = if faults.is_some() { "--faults" } else { "--net" };
+        let which = if faults.is_some() {
+            "--faults"
+        } else {
+            "--net"
+        };
         fail(format!(
             "{which} works in seeded runs: add --seeds, like `binx test --seeds 1000 {which} {}`",
             if faults.is_some() { "all" } else { "real" }

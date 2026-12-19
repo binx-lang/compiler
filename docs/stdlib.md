@@ -525,6 +525,54 @@ match worker.wait() {
 
 `enum Exit { Finished, Crashed(message: String), Stopped(reason: String) }`. More in the [concurrency guide](concurrency.md#supervisors-restart-what-crashes).
 
+**Process values: what follows the work**
+
+A process can hold a few named values (a request id, a trace, the user it works for). Every process it starts gets a copy, so the value follows the work without being passed to each function, like Go's `context` or Java's `ScopedValue`, but with nothing to thread through your code.
+
+```
+fn handle(req: http.Request) -> http.Response {
+  process.put("request_id", req.header("x-request-id") ?? "none")
+  spawn send_receipt(order)       // send_receipt, and what it starts, see the same id
+  ...
+}
+
+fn log(message: String) {
+  print("[{process.get("request_id") ?? "-"}] {message}")
+}
+```
+
+| Function | What it does |
+|---|---|
+| `process.put(name: String, value: String)` | Gives the running process `value` under `name` (replacing the old one). Processes it starts from then on get a copy. |
+| `process.get(name: String) -> String?` | The running process's value under `name`, put here or inherited. |
+| `process.remove(name: String)` | Takes the value away from the running process. |
+| `process.values() -> List[process.Value]` | All of them, in the order they were put: each has `name` and `value`. |
+
+A change is seen only by the process that makes it and the processes it starts afterwards: processes already started keep their copy, and the one that started it never sees it. A process restarted with `p.restart()` gets the values of the process that restarts it (usually its supervisor), like any new process. Values are text: keep them few and small, since each `spawn` copies them. A program that never calls `process.put` pays nothing for this.
+
+**The whole program: `process.stats()`**
+
+```
+let s = process.stats()
+print("{s.processes} processes alive, {s.ready} waiting for a turn, {s.memory / 1048576} MB")
+```
+
+`process.stats() -> process.Stats` reads counters the scheduler keeps anyway (keeping them costs nothing that can be measured; reading them, a few nanoseconds per worker thread). For health checks, logs, and metrics such as Prometheus's:
+
+| Field | What it counts |
+|---|---|
+| `processes` | Processes alive now, `main` included. |
+| `started` | Processes started since the program began (`main` not counted). |
+| `crashed` | Of those, how many ended on a panic or a failure nothing handled. |
+| `stopped` | How many were stopped: `stop`, a link, a memory limit. |
+| `ready` | Processes ready to run, waiting for a turn. A number that stays high means more work than CPU. |
+| `waiting` | Waits on the network, files or the clock (`time.sleep`, time limits). |
+| `workers` | Worker threads: how many processes can run at the same time. |
+| `memory` | Memory the operating system gives the program, in bytes (its resident size). |
+| `uptime_ms` | Milliseconds since the program started. |
+
+Each number is exact when read; together they're a snapshot taken over a few nanoseconds, so `started - crashed - stopped` can differ from `processes - 1` by a process that is just ending. Under a seed (`binx test --seeds`, `BINX_SEED`) there is one worker and `uptime_ms` follows the virtual clock, so the numbers are the same in every run except `memory`. In the playground's interpreter, `workers` is 1 and `memory` is 0. The [`observe` package](https://github.com/binx-packages/observe) turns them into Prometheus metrics.
+
 ## `time`: dates, durations and waiting
 
 ```

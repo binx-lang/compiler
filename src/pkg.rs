@@ -902,7 +902,12 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
             // A package signed for the first time: say whose key it is now
             // bound to, as SSH does for a new server.
             for (key, version, fp) in &first_signed {
-                if chosen.get(key).and_then(|c| c.lock.as_ref()).and_then(|l| l.signer.as_ref()) == Some(fp) {
+                if chosen
+                    .get(key)
+                    .and_then(|c| c.lock.as_ref())
+                    .and_then(|l| l.signer.as_ref())
+                    == Some(fp)
+                {
                     eprintln!(
                         "binx: {key} {version} is signed by {fp}; binx.lock now records it, and a version signed by another key will be refused"
                     );
@@ -1787,7 +1792,9 @@ pub fn verify(args: &[String]) -> Result<(), String> {
     let rule = match policy.rule {
         crate::signing::Rule::Checked => "checked: a signer, once seen, can't change",
         crate::signing::Rule::Required => "required: every package must be signed",
-        crate::signing::Rule::Pinned => "pinned: every package must be signed by a key listed in binx.json",
+        crate::signing::Rule::Pinned => {
+            "pinned: every package must be signed by a key listed in binx.json"
+        }
     };
     println!("signatures: {rule}");
     let mut any = false;
@@ -2145,7 +2152,11 @@ pub struct Sandbox {
 impl Sandbox {
     /// What the runtime reads (runtime/sandbox.c, bx_opt_sandbox).
     pub fn encode(&self) -> String {
-        let mut s = format!("net {}\nmiss {}\n", self.network as u8, if self.warn { "warn" } else { "refuse" });
+        let mut s = format!(
+            "net {}\nmiss {}\n",
+            self.network as u8,
+            if self.warn { "warn" } else { "refuse" }
+        );
         for p in &self.read {
             s += &format!("r {p}\n");
         }
@@ -2163,7 +2174,12 @@ pub fn sandbox(v: &J, file: &Path) -> Result<Option<Sandbox>, String> {
         "{}: \"sandbox\" is true, false, or like {{\"network\": true, \"read\": [\"config\"], \"write\": [\"data\"]}}",
         file.display()
     );
-    let mut sb = Sandbox { network: false, read: Vec::new(), write: Vec::new(), warn: false };
+    let mut sb = Sandbox {
+        network: false,
+        read: Vec::new(),
+        write: Vec::new(),
+        warn: false,
+    };
     let kv = match v {
         J::Bool(false) => return Ok(None),
         J::Bool(true) => return Ok(Some(sb)),
@@ -2212,7 +2228,10 @@ pub fn sandbox(v: &J, file: &Path) -> Result<Option<Sandbox>, String> {
         }
     }
     if sb.read.len() + sb.write.len() > 48 {
-        return Err(format!("{}: \"sandbox\" lists more than 48 folders: list their parent instead", file.display()));
+        return Err(format!(
+            "{}: \"sandbox\" lists more than 48 folders: list their parent instead",
+            file.display()
+        ));
     }
     Ok(Some(sb))
 }

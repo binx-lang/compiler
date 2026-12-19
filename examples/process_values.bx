@@ -1,0 +1,55 @@
+// Process values: a request id that follows the work into every process
+// it starts, without passing it to each function. And process.stats():
+// how the whole program is doing.
+
+import process
+
+// ---------------------------------------------------------------- the work
+
+// Sends a receipt; its log line carries the request id it inherited.
+fn send_receipt(order: String, done: Channel[String]) {
+  done.send(log("receipt for {order} sent"))
+  spawn archive(order, done)
+}
+
+// Started by send_receipt: it inherits the same id, one level further.
+fn archive(order: String, done: Channel[String]) {
+  done.send(log("{order} archived"))
+}
+
+// One log line, tagged with the running process's request id.
+fn log(message: String) -> String {
+  "[{process.get("request_id") ?? "-"}] {message}"
+}
+
+// ---------------------------------------------------------------- a request
+
+fn handle(order: String, done: Channel[String]) {
+  process.put("request_id", "req-{order}")
+  process.put("city", "Montreal")
+  done.send(log("order {order} received"))
+  spawn send_receipt(order, done)
+}
+
+fn main() {
+  let done: Channel[String] = channel()
+  spawn handle("1001", done)
+  for _ in 0..3 {
+    print(done.receive() ?? "")
+  }
+
+  // main never put anything: the handler's values stayed in its processes.
+  print(log("main is untouched"))
+
+  process.put("city", "Quebec City")
+  process.put("city", "Laval")
+  for v in process.values() {
+    print("{v.name}: {v.value}")
+  }
+  process.remove("city")
+  print("values left: {process.values().len()}")
+
+  // The whole program: three processes were started above, none crashed.
+  let s = process.stats()
+  print("started {s.started}, crashed {s.crashed}, stopped {s.stopped}")
+}

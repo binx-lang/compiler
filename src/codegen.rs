@@ -3882,7 +3882,11 @@ impl<'a> Gen<'a> {
         // 2: a result, whose failure crashes the process if nothing handled
         // it (bx_proc_returned, runtime/sched.c).
         let is_result = matches!(self.ty(call), Type::Enum(e) if self.chk.enums[*e].cases.get(1) == Some(&self.chk.err_sid));
-        let ret_ref = if is_result { 2 } else { is_ref(self.ty(call)) as u8 };
+        let ret_ref = if is_result {
+            2
+        } else {
+            is_ref(self.ty(call)) as u8
+        };
         self.load_addr("x0", &sym);
         self.load_imm("x1", args.len() as i64);
         self.load_imm("x2", mask);

@@ -369,6 +369,48 @@ mail.send(Email("ana@example.com", "Bienvenue"))
 
 A process's name goes when it ends, so a restarted process registers again, usually first thing: `process.register(process.current(), "mailer")`.
 
+## Values that follow the work
+
+Processes share nothing, so a request id, a trace or the user a request is for would have to be passed to every function and every `spawn`. Process values do it for you: `process.put("request_id", id)` gives the running process a value, and **every process it starts from then on gets a copy**.
+
+```
+import process
+
+fn handle(order: Order) {
+  process.put("request_id", "req-{order.id}")
+  log("order received")
+  spawn send_receipt(order)        // its log lines carry the same id
+}
+
+fn send_receipt(order: Order) {
+  log("receipt sent")              // [req-1001] receipt sent
+}
+
+fn log(message: String) {
+  print("[{process.get("request_id") ?? "-"}] {message}")
+}
+```
+
+- **A copy, not a shared value.** A change (`put`, `remove`) is seen by the process that makes it and the processes it starts afterwards, never by the one that started it or by processes already running. Nothing is shared, so nothing needs a lock.
+- **Restarts:** `p.restart()` starts the new process with the values of the one restarting it (usually a supervisor), like any `spawn`.
+- **Cost:** none for a program that never calls `process.put`; otherwise each `spawn` copies the values, so keep them few and short (ids, not documents).
+- It's what Go's `context.Context` and Java's `ScopedValue` carry, without a parameter on every function. The [`observe` package](https://github.com/binx-packages/observe) uses it to carry an OpenTelemetry trace through every process a request starts.
+
+`process.get(name) -> String?`, `process.remove(name)` and `process.values()` (each with `name` and `value`) read and change them; see [the reference](stdlib.md#process-know-when-processes-end-and-restart-them).
+
+## How the whole program is doing
+
+`process.stats()` reads the counters the scheduler keeps anyway: processes alive, started, crashed and stopped since the start, how many wait for a turn (`ready`) or on the network and the clock (`waiting`), worker threads, memory and uptime. Keeping them costs nothing that can be measured (the million-process benchmark takes the same time with and without them); reading them takes a few nanoseconds per worker thread.
+
+```
+let s = process.stats()
+if s.ready > s.workers * 100 {
+  log("more work than CPU: {s.ready} processes waiting for a turn")
+}
+```
+
+Use it for health checks and logs; the [`observe` package](https://github.com/binx-packages/observe) publishes it as Prometheus metrics. Every field is listed in [the reference](stdlib.md#process-know-when-processes-end-and-restart-them).
+
 ## Deadlock detection
 
 If every process is waiting on a channel, and no socket or timer can ever wake one, the program stops instead of hanging (a `receive_within` isn't stuck: its time limit will wake it):

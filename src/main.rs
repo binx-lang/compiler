@@ -499,14 +499,23 @@ fn enforce_rules(l: &Loaded) {
                 continue;
             }
             seen.push((format!("{file}:{line}"), u.kind));
-            let who = u.owner.as_deref().map_or("this program".to_string(), |o| format!("the package {o}"));
+            let who = u
+                .owner
+                .as_deref()
+                .map_or("this program".to_string(), |o| format!("the package {o}"));
             let (what, help) = if u.kind == "network" {
-                ("the network", "if it should, allow it in binx.json: \"sandbox\": {\"network\": true}")
+                (
+                    "the network",
+                    "if it should, allow it in binx.json: \"sandbox\": {\"network\": true}",
+                )
             } else {
                 ("files", "list the folders it may use in binx.json: \"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}")
             };
             let d = diag::Diag::new(
-                format!("{who} uses {what} (`import {}`), which binx.json's sandbox doesn't allow", u.import),
+                format!(
+                    "{who} uses {what} (`import {}`), which binx.json's sandbox doesn't allow",
+                    u.import
+                ),
                 u.span,
             )
             .help(help.to_string());
@@ -646,7 +655,12 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         }
     }
     if let Some(sb) = &l.sandbox {
-        let mut can = vec![if sb.network { "the network" } else { "no network" }.to_string()];
+        let mut can = vec![if sb.network {
+            "the network"
+        } else {
+            "no network"
+        }
+        .to_string()];
         if !sb.read.is_empty() {
             can.push(format!("reading {}", sb.read.join(", ")));
         }

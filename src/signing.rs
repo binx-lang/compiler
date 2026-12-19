@@ -118,8 +118,7 @@ pub fn policy(json: &J, file: &Path) -> Result<Policy, String> {
 fn valid_fingerprint(fp: &str) -> bool {
     fp.strip_prefix("SHA256:").is_some_and(|b| {
         b.len() == 43
-            && b
-                .bytes()
+            && b.bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
     })
 }
@@ -216,7 +215,12 @@ pub fn check(payload: &[u8], sig: &[u8], ns: &str) -> Result<String, String> {
         String::from_utf8_lossy(&out.stderr)
     );
     if !out.status.success() {
-        return Err(text.trim().lines().next().unwrap_or("not valid").to_string());
+        return Err(text
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or("not valid")
+            .to_string());
     }
     text.split_whitespace()
         .find(|w| w.starts_with("SHA256:"))
@@ -278,15 +282,17 @@ pub fn sign_cmd(args: &[String]) -> Result<(), String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--key" => {
-                key = Some(
-                    it.next()
-                        .ok_or("--key needs the file of your SSH key, like --key ~/.ssh/id_ed25519.pub")?
-                        .clone(),
-                )
-            }
+            "--key" => key = Some(
+                it.next()
+                    .ok_or(
+                        "--key needs the file of your SSH key, like --key ~/.ssh/id_ed25519.pub",
+                    )?
+                    .clone(),
+            ),
             a if a.starts_with('-') => {
-                return Err(format!("binx sign: unknown option {a} (usage: binx sign 1.2.0 [--key file])"))
+                return Err(format!(
+                    "binx sign: unknown option {a} (usage: binx sign 1.2.0 [--key file])"
+                ))
             }
             v => {
                 if version.is_some() {
@@ -299,8 +305,14 @@ pub fn sign_cmd(args: &[String]) -> Result<(), String> {
     let version = version.ok_or("binx sign needs the version to release, like binx sign 1.2.0")?;
     let v = version.strip_prefix('v').unwrap_or(version);
     let parts: Vec<&str> = v.split('.').collect();
-    if parts.len() != 3 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
-        return Err(format!("binx sign {version}: a version is three numbers, like 1.2.0"));
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(format!(
+            "binx sign {version}: a version is three numbers, like 1.2.0"
+        ));
     }
     let here = Path::new(".");
     if !here.join(crate::pkg::MANIFEST).is_file() {
@@ -311,10 +323,21 @@ pub fn sign_cmd(args: &[String]) -> Result<(), String> {
         .and_then(J::str)
         .unwrap_or("")
         .to_string();
-    git(here, &["rev-parse", "--git-dir"])
-        .map_err(|_| "binx sign: this folder isn't a git repository: a package is published as one".to_string())?;
+    git(here, &["rev-parse", "--git-dir"]).map_err(|_| {
+        "binx sign: this folder isn't a git repository: a package is published as one".to_string()
+    })?;
     let tag = format!("v{v}");
-    if git(here, &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{tag}")]).is_ok() {
+    if git(
+        here,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/tags/{tag}"),
+        ],
+    )
+    .is_ok()
+    {
         return Err(format!("binx sign: the tag {tag} already exists: a released version never changes, so release the next one"));
     }
     if !git(here, &["status", "--porcelain"])?.is_empty() {
@@ -360,10 +383,14 @@ pub fn sign_cmd(args: &[String]) -> Result<(), String> {
     .map_err(|e| format!("binx sign: git couldn't sign the tag: {e}"));
     // Whatever went wrong, no unsigned or half-made tag stays behind.
     let checked = made.and_then(|_| {
-        let head = String::from_utf8_lossy(&git(here, &["rev-parse", "HEAD"])?).trim().to_string();
+        let head = String::from_utf8_lossy(&git(here, &["rev-parse", "HEAD"])?)
+            .trim()
+            .to_string();
         match signer(here, &head, v, &name)? {
             Signer::Signed(fp) => Ok(fp),
-            _ => Err(format!("binx sign: git made the tag {tag}, but didn't sign it")),
+            _ => Err(format!(
+                "binx sign: git made the tag {tag}, but didn't sign it"
+            )),
         }
     });
     let fp = match checked {
@@ -382,7 +409,11 @@ pub fn sign_cmd(args: &[String]) -> Result<(), String> {
         .replacen(':', "/", 1)
         .trim_end_matches(".git")
         .to_string();
-    let pkg = if pkg.is_empty() { format!("<where {name} is published>") } else { pkg };
+    let pkg = if pkg.is_empty() {
+        format!("<where {name} is published>")
+    } else {
+        pkg
+    };
     println!("signed {tag} with the key {fp}");
     println!("  publish it:   git push origin {tag}");
     println!("  users can require your key in their binx.json:");

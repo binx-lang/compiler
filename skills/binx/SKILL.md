@@ -237,6 +237,7 @@ fn main() {
 - `ch.receive()` gives `T?`: `none` once the channel is closed and empty. `for x in ch` reads until then. `ch.receive_within(ms)` waits at most that long.
 - With `import process`: `p.wait()`, `p.stop()`, `process.link(p)`, `process.supervise([spawn a(), spawn b()])` restarts what crashes, `process.limit_memory("256 MB")`, `process.share_memory("2 GB")`.
 - `channel_named("mailer")` is one channel for the whole program, so a restarted service keeps its inbox.
+- `process.put("request_id", id)` gives the running process a value every process it starts afterwards gets a copy of; read it with `process.get("request_id")` (gives `String?`). Use it for request ids and traces instead of adding a parameter to every function. `process.stats()` gives the whole program's counts (processes, started, crashed, stopped, ready, waiting, workers, memory, uptime_ms): for health checks and metrics. For Prometheus and OpenTelemetry, use the `observe` package (github.com/binx-packages/observe), not your own exporter.
 
 ## A web server
 

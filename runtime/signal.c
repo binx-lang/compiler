@@ -21,6 +21,7 @@
 
 int64_t bx_fd_wait(int64_t fd, int64_t dir);
 int64_t bx_fd_register(int64_t fd);
+void bx_fd_quiet(int64_t fd);
 void bx_fd_stop(int64_t fd);
 
 enum { MAX_LISTENERS = 32 };
@@ -94,6 +95,7 @@ int64_t bx_os_sig_listen(int64_t mask) {
     }
     pthread_mutex_unlock(&sig_lock);
     bx_fd_register(p[0]);
+    bx_fd_quiet(p[0]); // waiting for a signal isn't waiting on the network
     return p[0];
 }
 

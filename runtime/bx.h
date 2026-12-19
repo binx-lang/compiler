@@ -269,6 +269,9 @@ typedef struct BxWorker {
     _Atomic int sleeping;    // blocked waiting for events; wake it through its queue
     _Alignas(128) _Atomic int64_t n_active; // per-worker parts of the deadlock-detection counts
     _Atomic int64_t n_io;
+    // process.stats(): processes this worker started, and ended (of which
+    // crashed, and stopped). Each worker counts its own: nothing shared.
+    _Atomic int64_t n_started, n_ended, n_crashed, n_stopped;
     _Atomic uint64_t turns;  // processes run so far (the monitor watches it)
     // binx top: the live processes started on this worker (only when the
     // program is built with it), and how many it has started (numbers them).

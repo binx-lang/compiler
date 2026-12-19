@@ -134,7 +134,11 @@ fn files_outside_the_listed_folders_are_refused() {
         "sandbox: off (binx.json has no \"sandbox\")\n  network:                allowed\n  reading /etc/passwd:    allowed\n  writing a file in /tmp: allowed\n  starting a process:     allowed\n"
     );
     let o = run(&exe, &w, false);
-    assert!(String::from_utf8_lossy(&o.stdout).contains("Montreal\nsecret\n"), "{}", text(&o));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("Montreal\nsecret\n"),
+        "{}",
+        text(&o)
+    );
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -217,13 +221,30 @@ fn the_build_refuses_code_that_needs_what_the_sandbox_denies() {
     let o = binx(&d, &["build", "main.bx", "-o", "app"]);
     assert!(!o.status.success());
     let t = text(&o);
-    assert!(t.contains("this program uses the network (`import net`), which binx.json's sandbox doesn't allow"), "{t}");
+    assert!(
+        t.contains(
+            "this program uses the network (`import net`), which binx.json's sandbox doesn't allow"
+        ),
+        "{t}"
+    );
     assert!(t.contains("\"sandbox\": {\"network\": true}"), "{t}");
-    assert!(t.contains("this program uses files (`import fs`), which binx.json's sandbox doesn't allow"), "{t}");
-    assert!(t.contains("\"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}"), "{t}");
+    assert!(
+        t.contains(
+            "this program uses files (`import fs`), which binx.json's sandbox doesn't allow"
+        ),
+        "{t}"
+    );
+    assert!(
+        t.contains("\"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}"),
+        "{t}"
+    );
 
     // Allowing them builds it, and the settings say what the sandbox allows.
-    project(&d, r#"{"network": true, "read": ["config"], "write": ["data"]}"#, "import fs\n\nfn main() {\n  print(fs.exists(\"x\"))\n}\n");
+    project(
+        &d,
+        r#"{"network": true, "read": ["config"], "write": ["data"]}"#,
+        "import fs\n\nfn main() {\n  print(fs.exists(\"x\"))\n}\n",
+    );
     let o = binx(&d, &["build", "main.bx", "-o", "app"]);
     assert!(o.status.success(), "{}", text(&o));
     assert!(
@@ -251,9 +272,17 @@ fn a_wrong_sandbox_setting_says_how_to_write_it() {
         assert!(text(&o).contains(want), "{sb}: {}", text(&o));
     }
     let many: Vec<String> = (0..49).map(|i| format!("\"f{i}\"")).collect();
-    project(&d, &format!("{{\"read\": [{}]}}", many.join(", ")), "fn main() {\n  print(1)\n}\n");
+    project(
+        &d,
+        &format!("{{\"read\": [{}]}}", many.join(", ")),
+        "fn main() {\n  print(1)\n}\n",
+    );
     let o = binx(&d, &["build", "main.bx", "-o", "app"]);
-    assert!(text(&o).contains("\"sandbox\" lists more than 48 folders: list their parent instead"), "{}", text(&o));
+    assert!(
+        text(&o).contains("\"sandbox\" lists more than 48 folders: list their parent instead"),
+        "{}",
+        text(&o)
+    );
 
     // false: no sandbox, and nothing said about one.
     project(&d, "false", "fn main() {\n  print(1)\n}\n");
@@ -268,7 +297,11 @@ fn unsupported_warn_starts_without_it_where_it_cant_be_enforced() {
     // Only an unsupported system shows the difference; elsewhere "warn"
     // changes nothing: the sandbox is on.
     let d = temp("warn");
-    project(&d, r#"{"unsupported": "warn"}"#, "fn main() {\n  print(\"Quebec\")\n}\n");
+    project(
+        &d,
+        r#"{"unsupported": "warn"}"#,
+        "fn main() {\n  print(\"Quebec\")\n}\n",
+    );
     let exe = build(&d);
     let o = run(&exe, &d, false);
     assert!(o.status.success(), "{}", text(&o));
@@ -279,7 +312,11 @@ fn unsupported_warn_starts_without_it_where_it_cant_be_enforced() {
     } else {
         assert_eq!(t, "");
         let c = run(&exe, &d, true);
-        assert!(String::from_utf8_lossy(&c.stdout).starts_with("sandbox: on\n"), "{}", text(&c));
+        assert!(
+            String::from_utf8_lossy(&c.stdout).starts_with("sandbox: on\n"),
+            "{}",
+            text(&c)
+        );
     }
     let _ = fs::remove_dir_all(&d);
 }

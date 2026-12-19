@@ -11,7 +11,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PAGES: &[&str] = &["docs/spec.md", "docs/spec-grammar.md", "docs/spec-semantics.md"];
+const PAGES: &[&str] = &[
+    "docs/spec.md",
+    "docs/spec-grammar.md",
+    "docs/spec-semantics.md",
+];
 
 struct Example {
     page: &'static str,
@@ -39,7 +43,12 @@ fn examples() -> Vec<Example> {
                 code.push_str(l);
                 code.push('\n');
             }
-            out.push(Example { page, line: i + 1, error, code });
+            out.push(Example {
+                page,
+                line: i + 1,
+                error,
+                code,
+            });
         }
     }
     out
@@ -100,7 +109,11 @@ fn check(ex: &Example, dir: &Path) -> Result<(), String> {
     if let Some(want) = expected(&ex.code, "// prints:") {
         let run = binx(dir, &["run", "example.bx"]);
         let got = String::from_utf8_lossy(&run.stdout).into_owned();
-        let want = if want.is_empty() { String::new() } else { want.join("\n") + "\n" };
+        let want = if want.is_empty() {
+            String::new()
+        } else {
+            want.join("\n") + "\n"
+        };
         if !run.status.success() || got != want {
             return Err(format!(
                 "prints:\n{got}\nexpected:\n{want}\n{}",
@@ -126,7 +139,9 @@ fn check(ex: &Example, dir: &Path) -> Result<(), String> {
         let interp = binx(dir, &["interp", "example.bx"]);
         let err = String::from_utf8_lossy(&interp.stderr);
         if interp.status.success() || !want.iter().all(|w| err.contains(w.as_str())) {
-            return Err(format!("expected the interpreter to panic with {want:?}, got:\n{err}"));
+            return Err(format!(
+                "expected the interpreter to panic with {want:?}, got:\n{err}"
+            ));
         }
     }
     Ok(())
@@ -138,7 +153,9 @@ fn every_example_in_the_specification_is_true() {
     // A floor that only rises: examples are never quietly lost.
     assert!(all.len() >= 131, "only {} examples found", all.len());
     // In parallel: over a hundred small programs.
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
     let chunks: Vec<Vec<Example>> = {
         let mut cs: Vec<Vec<Example>> = (0..threads).map(|_| Vec::new()).collect();
         for (i, ex) in all.into_iter().enumerate() {
@@ -166,6 +183,14 @@ fn every_example_in_the_specification_is_true() {
             })
         })
         .collect();
-    let failed: Vec<String> = handles.into_iter().flat_map(|h| h.join().unwrap()).collect();
-    assert!(failed.is_empty(), "{} examples are wrong:\n\n{}", failed.len(), failed.join("\n\n"));
+    let failed: Vec<String> = handles
+        .into_iter()
+        .flat_map(|h| h.join().unwrap())
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} examples are wrong:\n\n{}",
+        failed.len(),
+        failed.join("\n\n")
+    );
 }

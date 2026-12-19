@@ -1577,9 +1577,15 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         };
         if never {
             let msg = if t.cases.is_some() {
-                format!("every case of `{}` needs a `{}` value, so none could ever be created", t.name, t.name)
+                format!(
+                    "every case of `{}` needs a `{}` value, so none could ever be created",
+                    t.name, t.name
+                )
             } else {
-                format!("type `{}` has a field whose value could never be created", t.name)
+                format!(
+                    "type `{}` has a field whose value could never be created",
+                    t.name
+                )
             };
             return Err(Diag::new(msg, t.name_span)
                 .help("give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list"));
@@ -1599,7 +1605,15 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         }
         if matches!(
             f.name.as_str(),
-            "print" | "channel" | "channel_named" | "dump" | "dd" | "error" | "panic" | "assert" | "assert_eq"
+            "print"
+                | "channel"
+                | "channel_named"
+                | "dump"
+                | "dd"
+                | "error"
+                | "panic"
+                | "assert"
+                | "assert_eq"
         ) {
             return Err(Diag::new(
                 format!(

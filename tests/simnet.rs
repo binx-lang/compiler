@@ -134,10 +134,17 @@ fn a_seed_replays_the_network_exactly() {
 
     // Delays move the virtual clock; different seeds, different delays.
     let times: std::collections::BTreeSet<String> = (1..=8)
-        .map(|s| out(&exe, &[("BINX_SEED", &s.to_string()), ("BINX_FAULTS", "delay:100")]))
+        .map(|s| {
+            out(
+                &exe,
+                &[("BINX_SEED", &s.to_string()), ("BINX_FAULTS", "delay:100")],
+            )
+        })
         .collect();
     assert!(times.len() >= 4, "{times:?}");
-    assert!(times.iter().all(|t| t.starts_with("echo: hello from Montreal\n")));
+    assert!(times
+        .iter()
+        .all(|t| t.starts_with("echo: hello from Montreal\n")));
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -155,14 +162,24 @@ fn each_fault_does_what_it_says() {
 
     // reset: the connection breaks.
     let reset = out(&exe, &[("BINX_SEED", "1"), ("BINX_FAULTS", "reset:100")]);
-    assert!(reset.starts_with("closed or timed out after 0 bytes"), "{reset}");
+    assert!(
+        reset.starts_with("closed or timed out after 0 bytes"),
+        "{reset}"
+    );
 
     // stall: the network pauses for seconds, so a 5-second time limit runs
     // out; on the virtual clock, so the run takes no real time.
     let started = Instant::now();
     let stalled = out(&exe, &[("BINX_SEED", "2"), ("BINX_FAULTS", "stall:100")]);
-    assert!(stalled.starts_with("closed or timed out after 0 bytes"), "{stalled}");
-    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert!(
+        stalled.starts_with("closed or timed out after 0 bytes"),
+        "{stalled}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
 
     // split: reads get pieces, so a client that reads once gets part.
     let once = build(
@@ -171,10 +188,17 @@ fn each_fault_does_what_it_says() {
         &ECHO.replace("while got.len() < 19 {", "while got.len() < 1 {"),
     );
     let pieces: Vec<String> = (1..=30)
-        .map(|s| out(&once, &[("BINX_SEED", &s.to_string()), ("BINX_FAULTS", "split:100")]))
+        .map(|s| {
+            out(
+                &once,
+                &[("BINX_SEED", &s.to_string()), ("BINX_FAULTS", "split:100")],
+            )
+        })
         .collect();
     assert!(
-        pieces.iter().any(|p| !p.starts_with("echo: hello from Montreal\n")),
+        pieces
+            .iter()
+            .any(|p| !p.starts_with("echo: hello from Montreal\n")),
         "{pieces:?}"
     );
     // Without split, one read gets it all.
@@ -243,20 +267,34 @@ fn the_simulated_network_behaves_as_the_real_one() {
     // bytes are lost) or refuse it, so the simulation does either, by the
     // seed. Everything else is the same everywhere.
     let same = |o: String| {
-        let late = if o.contains("write after close: true\n") { "true" } else { "false" };
-        (o.replace("write after close: true\n", "write after close: ?\n")
-            .replace("write after close: false\n", "write after close: ?\n"), late.to_string())
+        let late = if o.contains("write after close: true\n") {
+            "true"
+        } else {
+            "false"
+        };
+        (
+            o.replace("write after close: true\n", "write after close: ?\n")
+                .replace("write after close: false\n", "write after close: ?\n"),
+            late.to_string(),
+        )
     };
     let mut lates = std::collections::BTreeSet::new();
     for seed in 1..=12 {
         let (o, late) = same(out(&exe, &[("BINX_SEED", &seed.to_string())]));
         assert_eq!(o, expected, "seed {seed}");
-        assert_eq!(same(out(&exe, &[("BINX_SEED", &seed.to_string())])).1, late, "replayed");
+        assert_eq!(
+            same(out(&exe, &[("BINX_SEED", &seed.to_string())])).1,
+            late,
+            "replayed"
+        );
         lates.insert(late);
     }
     assert_eq!(lates.len(), 2, "both ways, by the seed");
     // The real network, as a check that the simulation is faithful.
-    assert_eq!(same(out(&exe, &[("BINX_SEED", "1"), ("BINX_NET", "real")])).0, expected);
+    assert_eq!(
+        same(out(&exe, &[("BINX_SEED", "1"), ("BINX_NET", "real")])).0,
+        expected
+    );
     assert_eq!(same(out(&exe, &[])).0, expected);
     let _ = fs::remove_dir_all(&d);
 }
@@ -366,7 +404,17 @@ fn faults_find_a_network_bug_and_replay_it() {
 
     // With faults, a seed splits the read, and the failure names the seed
     // and the faults to replay it with.
-    let found = binx(&d, &["test", "--seeds", "200", "--faults", "split", "read_test.bx"]);
+    let found = binx(
+        &d,
+        &[
+            "test",
+            "--seeds",
+            "200",
+            "--faults",
+            "split",
+            "read_test.bx",
+        ],
+    );
     let o = text(&found);
     assert!(!found.status.success(), "{o}");
     let at = o.find("failed with --seed ").expect("names the seed") + "failed with --seed ".len();
@@ -378,12 +426,18 @@ fn faults_find_a_network_bug_and_replay_it() {
         "{o}"
     );
     for _ in 0..3 {
-        let again = binx(&d, &["test", "--seed", &seed, "--faults", "split", "read_test.bx"]);
+        let again = binx(
+            &d,
+            &["test", "--seed", &seed, "--faults", "split", "read_test.bx"],
+        );
         assert!(!again.status.success(), "{}", text(&again));
     }
 
     // --net real under seeds: the real network, which doesn't split here.
-    let real = binx(&d, &["test", "--seeds", "5", "--net", "real", "read_test.bx"]);
+    let real = binx(
+        &d,
+        &["test", "--seeds", "5", "--net", "real", "read_test.bx"],
+    );
     assert!(real.status.success(), "{}", text(&real));
 
     // Mistakes in the flags (a flag missing its value goes last).

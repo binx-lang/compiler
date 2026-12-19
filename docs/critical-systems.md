@@ -18,6 +18,7 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 | Do I know what each package can do? | Yes: `binx check --permissions`, and binx.json can forbid the rest. [Permissions](packages.md#permissions-what-a-package-can-reach) |
 | Can I prove which code is inside a build? | Yes: builds are reproducible byte for byte, and `binx sbom` lists every component with its checksum. [Supply chain](#supply-chain) |
 | Can I prove who published a package? | Yes: signed releases (`binx sign`), checked on every download, with the signer recorded and pinned. [Signed packages](packages.md#signed-packages) |
+| Can SRE see it in Grafana and follow a request across services? | Yes: the [observe](https://github.com/binx-packages/observe) package gives Prometheus metrics (including processes started, crashed and waiting, from the scheduler) and OpenTelemetry traces that follow a request into every process it starts. [Production visibility](#production-visibility) |
 | Will my code still compile in 10 years? | Yes: [the compatibility promise](#the-compatibility-promise). |
 | Is it hard real-time? | No, and it doesn't claim to be. [Real-time](#real-time) |
 
@@ -95,6 +96,23 @@ Payments and telecom are distributed systems: the costly bugs happen on the netw
 - **Editions mix.** One program can use packages written in different editions.
 - **Behaviour doesn't change silently.** A check, a failure kind or a library function keeps its meaning within an edition.
 - **What defines the language:** the [specification](spec.md) (its [grammar](spec-grammar.md) and [semantics](spec-semantics.md), precise enough to write a second compiler from), the [standard library reference](stdlib.md), and the conformance suite that enforces them: every example program with its expected output, and every error message with the program that triggers it. Every example in the specification is itself a test, run by the native build and by the interpreter, so the two can't drift apart. Another implementation of BinX would be correct when it passes them.
+
+## Production visibility
+
+A service doesn't reach production until the team that runs it can see it in their own tools. BinX keeps those tools out of the language: Prometheus and OpenTelemetry are outside formats with their own schedules, so they live in a package, [observe](https://github.com/binx-packages/observe), written in BinX:
+
+```
+observe.serve_metrics(9464)          // Prometheus scrapes :9464/metrics
+observe.trace_from_env()             // OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
+http.serve(8080, observe.wrap(app))  // a span and request metrics for every request
+```
+
+The language gives the package two general pieces that any library can use:
+
+- **[`process.stats()`](concurrency.md#how-the-whole-program-is-doing)**: processes alive, started, crashed and stopped, processes waiting for a turn, memory. It reads counters the scheduler keeps anyway, so it costs nothing until it's called (measured: a million processes start and finish in the same time with and without them). Alert on crashes, or on work piling up, without an agent.
+- **[Process values](concurrency.md#values-that-follow-the-work)**: a few named strings a process carries, copied into every process it starts. A trace id, a request id or a tenant reaches all the work a request starts, with no parameter added to any function (Go needs a `context` argument everywhere for this).
+
+The package is tested the way this page describes: every line run, the same tests under 50 orders of their processes and on a network that fails, then against a real OpenTelemetry Collector and Prometheus's `promtool`.
 
 ## What BinX doesn't offer yet
 

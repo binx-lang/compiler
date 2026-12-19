@@ -28,6 +28,9 @@ extern fn bx_proc_share_memory(size: String)
 extern fn bx_proc_memory() -> Int
 extern fn bx_proc_set_priority(prio: Int)
 extern fn bx_proc_priority() -> Int
+extern fn bx_proc_stats() -> List[Int]
+extern fn bx_proc_locals() -> List[String]
+extern fn bx_proc_set_locals(values: List[String])
 
 // How a process ended.
 enum Exit {
@@ -129,6 +132,125 @@ fn share_memory(size: String) {
 // Bytes of memory this process holds now.
 fn memory() -> Int {
   bx_proc_memory()
+}
+
+// ---------------------------------------------------------------- the whole program
+
+// A snapshot of the whole program, from counters the scheduler keeps anyway
+// (reading them costs a few nanoseconds per worker thread, and keeping them
+// costs nothing that can be measured). For health checks, logs and metrics.
+type Stats {
+  // Processes alive now, `main` included.
+  processes: Int
+  // Processes started since the program began (`main` not counted).
+  started: Int
+  // Of those, how many ended on a panic or a failure nothing handled...
+  crashed: Int
+  // ...and how many were stopped (`stop`, a link, a memory limit).
+  stopped: Int
+  // Processes ready to run, waiting for a turn: a number that stays high
+  // means the program has more work than CPU.
+  ready: Int
+  // Waits on the network, files or the clock (time.sleep, timeouts).
+  waiting: Int
+  // Worker threads: how many processes can run at the same time.
+  workers: Int
+  // Memory the operating system gives the program, in bytes.
+  memory: Int
+  // Milliseconds since the program started.
+  uptime_ms: Int
+}
+
+/*
+  How the whole program is doing now.
+
+    let s = process.stats()
+    print("{s.processes} processes, {s.ready} waiting for a turn")
+*/
+fn stats() -> Stats {
+  let v = bx_proc_stats()
+  Stats(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8])
+}
+
+// ---------------------------------------------------------------- process values
+
+/*
+  Gives the running process a value under a name: a request id, a trace, the
+  user it works for. Every process it starts from then on gets a copy, so the
+  value follows the work without being passed to each function.
+
+    fn handle(req: http.Request) -> http.Response {
+      process.put("request_id", req.header("x-request-id") ?? "none")
+      spawn send_receipt(order)   // send_receipt can read it too
+      ...
+    }
+
+  Changing a value later changes it for this process only: processes
+  already started keep their copy. Names and values are text; keep them
+  few and small, since each `spawn` copies them.
+*/
+fn put(name: String, value: String) {
+  let old = bx_proc_locals()
+  var next: List[String] = []
+  var i = 0
+  while i + 1 < old.len() {
+    if old[i] != name {
+      next.push(old[i])
+      next.push(old[i + 1])
+    }
+    i += 2
+  }
+  next.push(name)
+  next.push(value)
+  bx_proc_set_locals(next)
+}
+
+// The running process's value under `name` (from `put`, here or in the
+// process that started it), if any.
+fn get(name: String) -> String? {
+  let values = bx_proc_locals()
+  var i = 0
+  while i + 1 < values.len() {
+    if values[i] == name {
+      return values[i + 1]
+    }
+    i += 2
+  }
+  none
+}
+
+// Takes the value away from the running process (processes it already
+// started keep theirs).
+fn remove(name: String) {
+  let old = bx_proc_locals()
+  var next: List[String] = []
+  var i = 0
+  while i + 1 < old.len() {
+    if old[i] != name {
+      next.push(old[i])
+      next.push(old[i + 1])
+    }
+    i += 2
+  }
+  bx_proc_set_locals(next)
+}
+
+// One of a process's values: its name and the value.
+type Value {
+  name: String
+  value: String
+}
+
+// Every value the running process has, in the order they were put.
+fn values() -> List[Value] {
+  let v = bx_proc_locals()
+  var out: List[Value] = []
+  var i = 0
+  while i + 1 < v.len() {
+    out.push(Value(v[i], v[i + 1]))
+    i += 2
+  }
+  out
 }
 
 // ---------------------------------------------------------------- priorities

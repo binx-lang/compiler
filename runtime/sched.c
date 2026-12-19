@@ -672,9 +672,14 @@ typedef struct {
     // so a read never waits for another event after this, it reads (and
     // gets the end).
     _Atomic int closed;
+    // Waits for the outside world without being network traffic: the pipe
+    // signals arrive on (os.signals, http.serve's shutdown). Under a seed,
+    // a process waiting on it doesn't make real time pass (sim_idle).
+    int quiet;
 } FdSlot;
 
 static FdSlot *fds;
+static _Atomic int64_t quiet_waits; // processes waiting on a quiet descriptor
 
 // The directions registered for `fd` (epoll needs both in one call).
 __attribute__((unused)) static int fd_bits(int fd) { return atomic_load(&fds[fd].reg); }
@@ -696,6 +701,7 @@ int64_t bx_fd_register(int64_t fd) {
     atomic_store(&s->stopped, 0);
     atomic_store(&s->closed, 0);
     s->drained = 0;
+    s->quiet = 0;
     s->owner = bx_tls_worker ? bx_tls_worker->current : NULL;
     int64_t hi = atomic_load(&fd_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&fd_hi, &hi, fd)) {
@@ -703,11 +709,19 @@ int64_t bx_fd_register(int64_t fd) {
     return 1;
 }
 
+// Marks a registered descriptor quiet (see FdSlot.quiet).
+void bx_fd_quiet(int64_t fd) {
+    if (fd >= 0 && fd < nfds) fds[fd].quiet = 1;
+}
+
 // Before closing a socket: wake nothing later by mistake.
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
     for (int d = 0; d < 2; d++) {
-        if (atomic_exchange(&fds[fd].waiter[d], NULL)) add_io(-1);
+        if (atomic_exchange(&fds[fd].waiter[d], NULL)) {
+            add_io(-1);
+            if (fds[fd].quiet) atomic_fetch_sub(&quiet_waits, 1);
+        }
         atomic_store(&fds[fd].ready[d], 0);
     }
     atomic_store(&fds[fd].reg, 0);
@@ -753,10 +767,12 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     if (!(old & bit)) q_watch(gkq, (int)fd, (int)dir, old | bit);
     BxProc *p = bx_current();
     add_io(1);
+    if (s->quiet) atomic_fetch_add(&quiet_waits, 1);
     atomic_store(&s->waiter[dir], p);
     if (atomic_exchange(&s->ready[dir], 0)) {
         if (atomic_exchange(&s->waiter[dir], NULL)) { // took it back: retry now
             add_io(-1);
+            if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
             return 0;
         }
         // An event already took it out and is waking it: park as normal.
@@ -778,6 +794,7 @@ static int socket_ready(int64_t fd, int dir) {
     BxProc *q = atomic_exchange(&s->waiter[dir], NULL);
     if (!q) return 0;
     add_io(-1);
+    if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
     bx_wake(q);
     return 1;
 }
@@ -846,9 +863,13 @@ static const int spin_rounds = 0, max_spinners = -1;
 // process waiting on a real socket, real time passes (the virtual clock
 // moving with it), so a time limit can't run out before the network had
 // its chance; otherwise the clock jumps to the next timer or deadline.
+// Waiting for a signal (a quiet descriptor) isn't waiting on the network:
+// http.serve's shutdown watcher waits for one all the time, and a seeded
+// test of a web server must still jump over a 30-second stall at once.
 static int sim_idle(BxWorker *w) {
     if (poll_io(w, &NO_WAIT) > 0) return 1;
-    int64_t sockets = atomic_load(&w->n_io) - sim_ntimers - sim_deadlines() - sim_net_waits;
+    int64_t sockets = atomic_load(&w->n_io) - sim_ntimers - sim_deadlines() - sim_net_waits -
+                      atomic_load(&quiet_waits);
     if (sockets <= 0) {
         if (sim_fire(-1) > 0) return 1;
         if (sim_net_waits && !sim_ntimers && !sim_deadlines() && sockets == 0) {
@@ -954,6 +975,9 @@ typedef struct BxCRefs {
     // process.share_memory: the group whose shared limit it counts toward
     // (NULL: binx.json's, if any; see group_of).
     struct BxMemGroup *group;
+    // process.put: its values (a List[String]: key, value, key, value...),
+    // copied to every process it starts. NULL: none.
+    void *locals;
 } BxCRefs;
 
 static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
@@ -1209,6 +1233,7 @@ static void cref_free(BxProc *p) {
     for (int64_t i = 0; i < c->n; i++) bx_release(c->v[i]);
     if (c->stop_reason) bx_release(c->stop_reason);
     if (c->err) bx_release(c->err);
+    if (c->locals) bx_release(c->locals);
     free(c->v);
     free(c);
     p->crefs = NULL;
@@ -1670,9 +1695,20 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
         atomic_fetch_add(&parent->crefs->group->refs, 1);
         crefs_of(p)->group = parent->crefs->group;
     }
+    // And a copy of its process values (process.put): a trace or request
+    // id follows the work into every process it starts.
+    if (parent && parent->crefs && parent->crefs->locals) {
+        int64_t before = bx_turn_used();
+        void *copy = bx_deep_copy(parent->crefs->locals);
+        int64_t size = bx_turn_used() - before;
+        bx_turn_move(size);
+        p->mem += size;
+        crefs_of(p)->locals = copy;
+    }
     BxMemGroup *g = group_of(p);
     if (g && p->mem) atomic_fetch_add_explicit(&g->total, p->mem, memory_order_relaxed);
     add_active(1);
+    atomic_fetch_add_explicit(&bx_tls_worker->n_started, 1, memory_order_relaxed);
     top_add(p, bx_tls_worker ? bx_tls_worker : &workers[0]);
     // A new process starts on this worker. Others take work only when a
     // backlog builds up (see push), so a light load stays on few threads
@@ -1715,6 +1751,8 @@ static void *worker_loop(void *arg) {
             enqueue(p);
             break;
         case ACT_CRASH: { // bx_crash already released what it held
+            atomic_fetch_add_explicit(stop_asked(p) ? &w->n_stopped : &w->n_crashed, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&w->n_ended, 1, memory_order_relaxed);
             group_leave(p);
             proc_ended(p);
             top_remove(p);
@@ -1731,6 +1769,7 @@ static void *worker_loop(void *arg) {
                 exit(0);
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
+            atomic_fetch_add_explicit(&w->n_ended, 1, memory_order_relaxed);
             group_leave(p);
             proc_ended(p);
             top_remove(p);
@@ -2614,6 +2653,61 @@ void bx_proc_stop(void *h, void *reason) {
     bx_unlock(&stop_lock);
 }
 
+// ---------------------------------------------------------------- process.stats
+
+static struct timespec stats_started_at;
+static int64_t top_rss(void);
+
+// process.stats(): what the scheduler already counts, read without locks
+// (each number is exact, together they're a snapshot taken over a few
+// nanoseconds). The order matches `Stats` in std/process.bx.
+void *bx_proc_stats(void) {
+    int64_t started = 0, ended = 0, crashed = 0, stopped = 0, ready = 0, waiting = 0;
+    for (int i = 0; i < nworkers; i++) {
+        BxWorker *w = &workers[i];
+        started += atomic_load_explicit(&w->n_started, memory_order_relaxed);
+        ended += atomic_load_explicit(&w->n_ended, memory_order_relaxed);
+        crashed += atomic_load_explicit(&w->n_crashed, memory_order_relaxed);
+        stopped += atomic_load_explicit(&w->n_stopped, memory_order_relaxed);
+        ready += __atomic_load_n(&w->qlen, __ATOMIC_RELAXED);
+        waiting += atomic_load_explicit(&w->n_io, memory_order_relaxed);
+    }
+    int64_t up;
+    if (sim_on) {
+        up = sim_ns / 1000000;
+    } else {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        up = (now.tv_sec - stats_started_at.tv_sec) * 1000 + (now.tv_nsec - stats_started_at.tv_nsec) / 1000000;
+    }
+    int64_t v[] = {1 + started - ended, started, crashed, stopped, ready, waiting < 0 ? 0 : waiting, nworkers,
+                   top_rss(), up};
+    int64_t n = (int64_t)(sizeof v / sizeof v[0]);
+    BxList *l = bx_list_new(LIST_VALS, n);
+    memcpy(l->items, v, sizeof v);
+    return l;
+}
+
+// ---------------------------------------------------------------- process values
+
+// process.put / process.get: the running process's values, as a list
+// (key, value, key, value...). bx_proc_locals gives a reference to them
+// (an empty list when there are none); bx_proc_set_locals replaces them.
+void *bx_proc_locals(void) {
+    BxProc *p = bx_current();
+    if (p->crefs && p->crefs->locals) return bx_retain(p->crefs->locals);
+    return bx_list_new(LIST_REFS, 0);
+}
+
+void bx_proc_set_locals(void *l) {
+    BxProc *p = bx_current();
+    BxList *list = l;
+    if (!list->len && !p->crefs) return;
+    BxCRefs *c = crefs_of(p);
+    if (c->locals) bx_release(c->locals);
+    c->locals = list->len ? bx_retain(list) : NULL;
+}
+
 // process.current: the running process's own handle (made the first time).
 void *bx_proc_self(void) {
     BxProc *p = bx_current();
@@ -3137,8 +3231,10 @@ int main(int argc, char **argv) {
     m->is_main = 1;
     top_add(m, &workers[0]);
     top_start(argc > 0 ? argv[0] : "");
+    clock_gettime(CLOCK_MONOTONIC, &stats_started_at);
     workers[0].n_active = 1;
     workers[0].head = workers[0].tail = m;
+    workers[0].qlen = 1; // counted like any other queued process
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);

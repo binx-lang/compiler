@@ -641,7 +641,9 @@ impl<'a> Comp<'a> {
             ExprKind::Unary(op, x) => {
                 self.expr(x);
                 match op {
-                    UnOp::Neg if self.wrap && self.chk.types[x.id] == Type::Int => self.emit(Op::NegWrap),
+                    UnOp::Neg if self.wrap && self.chk.types[x.id] == Type::Int => {
+                        self.emit(Op::NegWrap)
+                    }
                     UnOp::Neg => self.emit(Op::Neg(e.span.start as u32)),
                     UnOp::Not => self.emit(Op::Not),
                     UnOp::BitNot => self.emit(Op::BitNot),
@@ -1120,7 +1122,9 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         }
         let fails = match &f.ret {
             Some(TypeExpr::Res(..)) => true,
-            Some(TypeExpr::Known(Type::Enum(e), _)) => chk.enums[*e].cases.get(1) == Some(&chk.err_sid),
+            Some(TypeExpr::Known(Type::Enum(e), _)) => {
+                chk.enums[*e].cases.get(1) == Some(&chk.err_sid)
+            }
             _ => false,
         };
         funcs.push(FnCode {
@@ -1170,6 +1174,9 @@ struct Proc {
     deadline: Option<i64>,
     /// process.set_priority: 0 normal, 1 high, 2 low (as the runtime).
     prio: u8,
+    /// process.put: name, value, name, value... (Strings), copied to every
+    /// process it starts.
+    locals: Vec<V>,
 }
 
 struct Chan {
@@ -1215,6 +1222,12 @@ pub struct Vm {
     proc_names: HashMap<String, usize>,
     /// process.stop on main, from another process: the program ends.
     main_stopped: Option<Rc<str>>,
+    /// process.stats: processes started, and of those crashed and stopped;
+    /// when the program started (ms, `now`'s clock).
+    started: i64,
+    crashed: i64,
+    stopped: i64,
+    started_at: i64,
     pub out: String,
     pub err: String,
     done: Option<i32>,
@@ -1282,6 +1295,7 @@ impl Vm {
             done: None,
             deadline: None,
             prio: 0,
+            locals: Vec::new(),
         };
         let mut vm = Vm {
             p,
@@ -1294,12 +1308,17 @@ impl Vm {
             named: HashMap::new(),
             proc_names: HashMap::new(),
             main_stopped: None,
+            started: 0,
+            crashed: 0,
+            stopped: 0,
+            started_at: 0,
             out: String::new(),
             err: String::new(),
             done: None,
             now,
             wall,
         };
+        vm.started_at = (vm.now)();
         let m = vm.p.main;
         vm.enter(0, m, Vec::new());
         vm
@@ -1352,6 +1371,13 @@ impl Vm {
     /// Process `pid` ended (`crash`: why it crashed or was stopped): close
     /// its handle.
     fn ended(&mut self, pid: usize, crash: Option<&str>, stopped: bool) {
+        if self.procs[pid].as_ref().is_some_and(|p| !p.main) {
+            if stopped {
+                self.stopped += 1;
+            } else if crash.is_some() {
+                self.crashed += 1;
+            }
+        }
         let done = self.procs[pid].as_ref().and_then(|p| p.done);
         self.procs[pid] = None;
         self.timers.retain(|t| t.1 != pid);
@@ -1383,7 +1409,12 @@ impl Vm {
     }
 
     /// Starts `f(args)` in a new process; `handle`: gives its Process.
-    fn spawn(&mut self, f: u32, args: Vec<V>, handle: bool) -> Option<usize> {
+    fn spawn(&mut self, parent: usize, f: u32, args: Vec<V>, handle: bool) -> Option<usize> {
+        // It gets a copy of its parent's process values (process.put).
+        let locals = self.procs[parent]
+            .as_ref()
+            .map_or(Vec::new(), |p| p.locals.clone());
+        self.started += 1;
         let pid = match self.procs.iter().position(|p| p.is_none()) {
             Some(i) => i,
             None => {
@@ -1402,6 +1433,7 @@ impl Vm {
             done,
             deadline: None,
             prio: 0,
+            locals,
         });
         self.call(pid, f, args).ok();
         if self.procs[pid].is_some() {
@@ -1472,6 +1504,40 @@ impl Vm {
                 };
                 self.procs[pid].as_mut().unwrap().prio = p;
                 self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
+                Ok(Stop::Go)
+            }
+            Some(Native::Proc(name)) if name == "bx_proc_stats" => {
+                let processes = self.procs.iter().filter(|p| p.is_some()).count() as i64;
+                let waiting = (self.sleepers.len() + self.timers.len()) as i64;
+                let up = (self.now)() - self.started_at;
+                let v = [
+                    processes,
+                    self.started,
+                    self.crashed,
+                    self.stopped,
+                    self.ready.len() as i64,
+                    waiting,
+                    1,
+                    0,
+                    up,
+                ];
+                let l = V::List(Rc::new(v.iter().map(|&n| V::Int(n)).collect()));
+                self.procs[pid].as_mut().unwrap().stack.push(l);
+                Ok(Stop::Go)
+            }
+            Some(Native::Proc(name)) if name == "bx_proc_locals" => {
+                let l = self.procs[pid].as_ref().unwrap().locals.clone();
+                self.procs[pid].as_mut().unwrap().stack.push(V::List(Rc::new(l)));
+                Ok(Stop::Go)
+            }
+            Some(Native::Proc(name)) if name == "bx_proc_set_locals" => {
+                let l = match args.first() {
+                    Some(V::List(l)) => l.to_vec(),
+                    _ => Vec::new(),
+                };
+                let p = self.procs[pid].as_mut().unwrap();
+                p.locals = l;
+                p.stack.push(V::Unit);
                 Ok(Stop::Go)
             }
             Some(Native::Proc(name)) if name == "bx_proc_priority" => {
@@ -1549,7 +1615,7 @@ impl Vm {
                         V::Bool(ok)
                     }
                     "bx_proc_restart" => match self.chans[*c].restart.clone() {
-                        Some((f, a)) => V::Chan(self.spawn(f, a, true).unwrap()),
+                        Some((f, a)) => V::Chan(self.spawn(pid, f, a, true).unwrap()),
                         None => {
                             return Err("this Process can't be restarted: it comes from process.current(), not from `spawn`".into())
                         }
@@ -1785,14 +1851,21 @@ impl Vm {
                 self.procs[pid].as_mut().unwrap().stack.push(v);
             }
             Op::NegWrap => {
-                let V::Int(x) = st.pop().unwrap() else { unreachable!() };
+                let V::Int(x) = st.pop().unwrap() else {
+                    unreachable!()
+                };
                 st.push(V::Int(x.wrapping_neg()));
             }
             Op::BinWrap(op, pos) => {
-                let (V::Int(b), V::Int(a)) = (st.pop().unwrap(), st.pop().unwrap()) else { unreachable!() };
+                let (V::Int(b), V::Int(a)) = (st.pop().unwrap(), st.pop().unwrap()) else {
+                    unreachable!()
+                };
                 let v = match op {
                     BinOp::Div if b == 0 => {
-                        return Err(format!("division by zero{}", self.at(pos, "division by zero")))
+                        return Err(format!(
+                            "division by zero{}",
+                            self.at(pos, "division by zero")
+                        ))
                     }
                     BinOp::Div => a.wrapping_div(b),
                     BinOp::Shl => a.wrapping_shl((b & 63) as u32),
@@ -2345,7 +2418,7 @@ impl Vm {
             }
             Op::Spawn(g, argc, handle) => {
                 let args = st.split_off(st.len() - argc as usize);
-                let h = self.spawn(g, args, handle);
+                let h = self.spawn(pid, g, args, handle);
                 if let Some(h) = h {
                     self.procs[pid].as_mut().unwrap().stack.push(V::Chan(h));
                 }
@@ -2354,7 +2427,7 @@ impl Vm {
                 let f = st.pop().unwrap();
                 let mut args = st.split_off(st.len() - argc as usize);
                 let g = func_of(&f, &mut args);
-                self.spawn(g, args, false);
+                self.spawn(pid, g, args, false);
             }
             Op::JsonEnc(t) => {
                 let v = st.pop().unwrap();

@@ -164,7 +164,12 @@ fn a_seed_replays_where_busy_processes_are_interrupted() {
         // And the processes really are interrupted: the lines interleave,
         // in more than one way across seeds.
         assert!(orders.len() >= 2, "{orders:?}");
-        assert!(orders.iter().all(|o| !o.starts_with("a round 0\na round 1\na round 2\na round 3")), "{orders:?}");
+        assert!(
+            orders
+                .iter()
+                .all(|o| !o.starts_with("a round 0\na round 1\na round 2\na round 3")),
+            "{orders:?}"
+        );
     }
     let _ = fs::remove_dir_all(&d);
 }
@@ -287,4 +292,47 @@ fn a_test_that_times_out_under_a_seed_says_which() {
         text(&o)
     );
     let _ = fs::remove_dir_all(&d);
+}
+
+/// A process waiting for a signal (os.signals, or http.serve's shutdown
+/// watcher, there in every web server) isn't waiting on the network: under
+/// a seed the virtual clock must still jump over a long wait at once.
+/// (It made a seeded test of a web server wait out each simulated 30-second
+/// stall in real time.)
+#[test]
+fn waiting_for_a_signal_doesnt_slow_the_virtual_clock() {
+    let dir = temp("signals");
+    fs::write(
+        dir.join("main.bx"),
+        r#"import http
+import os
+import time
+
+fn wait_for_stop(stops: Channel[String]) {
+  let _ = stops.receive()
+}
+
+fn main() {
+  spawn wait_for_stop(os.signals())
+  spawn http.serve(54371, fn(_req: http.Request) -> http.Response => http.text("ok"))
+  let before = time.now_ms()
+  time.sleep(30000)
+  print("slept {time.now_ms() - before >= 30000}")
+  os.exit(0)
+}
+"#,
+    )
+    .unwrap();
+    let exe = dir.join("main");
+    let o = binx(&dir, &["build", "main.bx", "-o", exe.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    let started = Instant::now();
+    let out = Command::new(&exe).env("BINX_SEED", "1").output().unwrap();
+    assert_eq!(text(&out), "slept true\n");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "a 30-second sleep under a seed took {:?} of real time",
+        started.elapsed()
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
