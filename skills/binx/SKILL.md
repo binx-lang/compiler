@@ -53,7 +53,7 @@ More:
 - **Everything is a value.** Assigning or passing a list, Map or `type` value copies it (cheaply, copy-on-write). Change a field only through a `var`: `var u = user`, `u.age += 1`.
 - **Maps** read as optionals: `ages["Ana"] ?? 0`. An empty Map or list needs its type: `var counts: Map[String, Int] = {}`, `var ids: List[Int] = []`. Loop over `m.keys()` or `m.values()`.
 - **A `{` right after `if`, `while`, `for` or `match` starts the block**, so a Map literal there needs parentheses.
-- **Strings:** `"..."` interpolates `{expr}` (Int, Float, Decimal, Bool, String); `'...'` is literal, handy for JSON. Strings are immutable UTF-8; `s.len()` is bytes.
+- **Strings:** `"..."` interpolates `{expr}` (Int, Float, Decimal, Bool, String); `'...'` is literal, handy for JSON. Strings are immutable UTF-8; `s.len()` is bytes. Put text together with interpolation (`"{n} items"`), `+` between two strings (`a + b`, `s += t` on a `var`), or `xs.join(sep)`; `"x" + 5` is an error (no implicit conversion), and in loops collect pieces in a list and `join` once.
 - **Numbers:** `Int` (64-bit, overflow stops the program), `Float`, `Decimal` (exact, for money: `19.99`). Both sides of an operator have the same type. `+%` `-%` `*%` wrap on purpose (hashes).
 - **`match` must cover every case**; finish Int or String matches with `_ -> ...`.
 - **The short if** needs a space before `?`: `n > 0 ? "yes" : "no"`. A `?` stuck to a value passes an error up: `read(f)?`.

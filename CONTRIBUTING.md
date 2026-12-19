@@ -12,11 +12,12 @@ Thank you for helping. The rules are short, and they're the same ones PHP, Rust 
 
 3. **The code is formatted.** `binx fmt examples bench std` for BinX code; `cargo fmt` for the compiler.
 4. **The docs say what changed.** Update the guide in `docs/` that describes the feature, and add a line to `CHANGELOG.md`.
-5. **Coverage never goes down.** CI measures which lines of the compiler the tests run, on macOS and Linux together, and fails if the total drops below `ci/coverage-floor`. In practice: every line you add needs a test that runs it. The goal is 100%, and the floor only goes up. To see your coverage and the lines your tests miss:
+5. **Coverage never goes down.** CI measures which lines of the compiler (Rust) the tests run, on macOS and Linux together, and fails if the total drops below `ci/coverage-floor`. It measures the C runtime too, in every program the tests build and run, against `ci/coverage-floor-runtime` (on macOS for now; Mbed TLS, which isn't BinX's code, isn't counted). In practice: every line you add, in Rust or C, needs a test that runs it. The goal is 100% of both, and the floors only go up. To see your coverage and the lines your tests miss:
 
    ```sh
-   ci/coverage.sh                                  # writes target/coverage/<os>.lcov
+   ci/coverage.sh                                  # writes target/coverage/<os>.lcov and runtime-<os>.lcov
    ci/coverage-check.py target/coverage/darwin.lcov
+   ci/coverage-check.py --runtime target/coverage/runtime-darwin.lcov
    ci/coverage-check.py --update target/coverage/darwin.lcov   # after adding tests: raise the floor
    ```
 

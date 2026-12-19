@@ -218,6 +218,8 @@ For the compiler:
 | `BINX_NO_UPDATE_CHECK=1` / `BINX_UPDATE_CHECK=1` | Never / always show the "newer version" note |
 | `BINX_RELEASES_URL=url` | Where `self-update` looks for releases (a company mirror) |
 | `BINX_IR_FILE=path` | For compiler work: link this LLVM file instead of the generated one |
+| `BINX_RUNTIME_COVERAGE=1` | For compiler work (`ci/coverage.sh`): build programs with a runtime that counts which of its C lines run, to measure the runtime's test coverage. Needs clang (macOS) |
+| `BINX_RUNTIME_PROFILE=path` | With `BINX_RUNTIME_COVERAGE`: where those programs write the counters (clang's `%m`, `%p` patterns work) |
 | `ZONEINFO=path` | Where editors (`binx lsp`) find the time zone names they complete and check, as programs do |
 | `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY`, `WAYLAND_DISPLAY` | Read by `binx report` to tell whether a browser can open here: over SSH, or on Linux with no screen, it prints the issue's link instead ([`binx report`](cli.md#binx-report)) |
 

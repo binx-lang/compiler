@@ -1598,6 +1598,7 @@ static void on_crash(int sig, siginfo_t *info, void *ctx) {
             "  likely: a process ran out of its fixed 8 MB stack (very deep recursion),\n"
             "  or a list index outside the list (--bare-metal doesn't check indexes)\n"
             "  help: run it without --bare-metal to get the exact line\n");
+        bx_cov_flush();
         _exit(1);
     }
     put("crash: a memory error inside C code (");
@@ -1610,6 +1611,7 @@ static void on_crash(int sig, siginfo_t *info, void *ctx) {
         "  in (Mbed TLS), or the system.\n"
         "  help: please report it with `binx report`, which opens an issue with\n"
         "  your system's details; a program that shows it is the best help\n");
+    bx_cov_flush();
     _exit(1);
 }
 
@@ -3234,6 +3236,12 @@ int main(int argc, char **argv) {
     // Line-buffered: each printed line appears at once, even in a log file
     // of a long-running server.
     setvbuf(stdout, NULL, _IOLBF, 1 << 16);
+#ifdef BX_RUNTIME_COVERAGE
+    // The runtime's counters go to their own file: they're read with the C
+    // compiler's tools, which may not read the Rust compiler's format.
+    const char *runtime_profile = getenv("BINX_RUNTIME_PROFILE");
+    if (runtime_profile && *runtime_profile) __llvm_profile_set_filename(runtime_profile);
+#endif
     bx_cov_init();
     bx_profile_init();
     crash_signals();

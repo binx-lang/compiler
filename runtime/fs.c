@@ -1712,6 +1712,7 @@ void bx_main_failed(BxStr *msg, int64_t code) {
 
 void bx_os_exit(int64_t code) {
     fflush(stdout);
+    bx_cov_flush();
     _exit((int)code);
 }
 

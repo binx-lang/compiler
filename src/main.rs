@@ -1620,6 +1620,12 @@ fn c_compiler_id() -> Vec<u8> {
     id
 }
 
+/// BINX_RUNTIME_COVERAGE=1 (ci/coverage.sh): programs are built with a
+/// runtime that counts which of its lines run.
+fn runtime_coverage() -> bool {
+    std::env::var("BINX_RUNTIME_COVERAGE").is_ok_and(|v| v == "1")
+}
+
 /// Assemble and link `asm` with the runtime into the executable `out`.
 /// Flags for compiling the runtime's C: unused functions are dropped per
 /// section on Linux (macOS drops them per symbol with -dead_strip).
@@ -1659,6 +1665,17 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     }
     // os.binx_version()
     cflags.push(format!("-DBX_BINX_VERSION=\"{VERSION}\""));
+    // ci/coverage.sh: the runtime with clang's coverage counters, to see
+    // which of its lines the tests run (its own cache, by these flags).
+    if runtime_coverage() {
+        for f in [
+            "-fprofile-instr-generate",
+            "-fcoverage-mapping",
+            "-DBX_RUNTIME_COVERAGE",
+        ] {
+            cflags.push(f.to_string());
+        }
+    }
     let cc_version = c_compiler_id();
     let mut h = sha256::Sha256::new();
     for (name, text) in runtime_files() {
@@ -1963,6 +1980,9 @@ fn link(prog: &Compiled, out: &Path) {
         None => {
             let mut c = Command::new("cc");
             c.arg("-O2");
+            if runtime_coverage() {
+                c.arg("-fprofile-instr-generate");
+            }
             if target::linux() {
                 // Assembled first, to a fixed name: in one step, cc picks a
                 // random temporary name for the object file, which the

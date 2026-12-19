@@ -1,7 +1,8 @@
 # Every push and pull request runs BinX's whole test suite on both systems
-# it supports, measuring which lines of the compiler the tests run. A pull
-# request can be merged only when both pass and coverage hasn't dropped
-# below ci/coverage-floor (see CONTRIBUTING.md).
+# it supports, measuring which lines of the compiler and of its C runtime
+# the tests run. A pull request can be merged only when both pass and
+# coverage hasn't dropped below ci/coverage-floor and
+# ci/coverage-floor-runtime (see CONTRIBUTING.md).
 name: tests
 
 on:
@@ -19,10 +20,15 @@ jobs:
         with:
           components: llvm-tools-preview
       - run: ci/coverage.sh target/coverage/macos.lcov
+      # The C runtime, measured in every program the tests ran: it must not
+      # drop below ci/coverage-floor-runtime either.
+      - run: ci/coverage-check.py --runtime target/coverage/runtime-macos.lcov
       - uses: actions/upload-artifact@v7
         with:
           name: coverage-macos
-          path: target/coverage/macos.lcov
+          path: |
+            target/coverage/macos.lcov
+            target/coverage/runtime-macos.lcov
 
   linux:
     name: Linux (ARM64)

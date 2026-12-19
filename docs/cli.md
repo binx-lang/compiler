@@ -885,6 +885,8 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 |---|---|
 | `BINX_LLVM=0` | Compiles everything with BinX's own back end, skipping LLVM for compute functions. For comparing the two back ends, and for compiler work. |
 | `BINX_IR_FILE=<path>` | For compiler work: `binx build` links this LLVM IR file instead of the one it generated (start from the `.ll` that `--emit-asm` writes, edit it by hand). A quick way to try an optimization before teaching it to the compiler. |
+| `BINX_RUNTIME_COVERAGE=1` | For compiler work: programs are built with a runtime compiled with clang's coverage counters, so `ci/coverage.sh` can measure which lines of the C runtime the tests run (macOS; the runtime gets its own cache). A sandboxed program may still write the counters' folder. |
+| `BINX_RUNTIME_PROFILE=<path>` | With `BINX_RUNTIME_COVERAGE`: where the counters go, apart from the Rust compiler's own (`%8m` merges every run into a few files). |
 | `BINX_HOME=path` | Where downloaded packages (`packages/`), the compiled runtime (`cache/`) and the last update check (`update-check`) are kept. The default is `~/.binx`. |
 | `BINX_NO_UPDATE_CHECK=1` | No "binx X is out" note, and no check for one. It's also off when `CI` is set and when the output isn't a terminal. |
 | `BINX_UPDATE_CHECK=1` | Checks and shows the note even when the output isn't a terminal (not in CI). |

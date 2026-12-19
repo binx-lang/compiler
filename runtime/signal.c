@@ -48,6 +48,7 @@ static void on_signal(int signo) {
         static const char msg[] = "\nbinx: second stop signal: stopping now\n";
         ssize_t w = write(2, msg, sizeof msg - 1);
         (void)w;
+        bx_cov_flush();
         _exit(128 + signo);
     }
     unsigned char c = (unsigned char)signo;

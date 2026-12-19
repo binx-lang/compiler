@@ -489,6 +489,32 @@ let raw = '{"name": "Ana"}'                                // single quotes: no 
 let both = greeting + " Welcome."                          // join with +
 ```
 
+### Putting text together
+
+There are three ways, each best at something:
+
+```
+let city = "Montreal"
+let n = 3
+
+// 1. Interpolation: values inside the text, in braces. The usual way.
+print("{n} orders shipped to {city}")      // 3 orders shipped to Montreal
+
+// 2. `+` between two strings (both must be strings).
+let title = "Welcome to " + city
+var line = "Total:"
+line += " 42"                              // add to the end of a `var`
+
+// 3. `join`: many pieces at once, with something between them.
+print(["Montreal", "Quebec", "Laval"].join(", "))
+```
+
+- **Numbers aren't text by themselves.** `"Total: " + 5` is an error, as in Rust and Go, so a number never turns into text (or text into a number) by surprise, as `"5" + 5` can in PHP or JavaScript. Put it in braces instead: `"Total: {5}"`. The same goes for `Float`, `Decimal` and `Bool`.
+- **Interpolation takes any expression**, not just names: `"{price * 2}"`, `"{user.name}"`, `"{names.len()} names"`.
+- **Inside a loop, collect and join.** `text += piece` copies everything built so far on each pass, which gets slow for thousands of pieces. Push the pieces into a `List[String]` and `join("")` once at the end: it measures the result first and builds it in one step.
+- **Bytes join with `+` too**: `header + body` gives new `Bytes` with both.
+- **Lists don't join with `+` yet** (that's on the [roadmap](roadmap.md)); add items with `push` in a loop.
+
 **Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.

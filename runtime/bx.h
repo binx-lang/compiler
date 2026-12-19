@@ -7,6 +7,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// ---------------------------------------------------------------- the runtime's own coverage
+//
+// ci/coverage.sh builds the runtime with clang's coverage counters
+// (BINX_RUNTIME_COVERAGE=1), to measure which of its lines the tests run.
+// The counters are written at exit; _exit skips that, so every _exit
+// writes them first. Off in every normal build: these are empty.
+#ifdef BX_RUNTIME_COVERAGE
+int __llvm_profile_write_file(void);
+void __llvm_profile_set_filename(const char *name);
+#define bx_cov_flush() ((void)__llvm_profile_write_file())
+#else
+#define bx_cov_flush() ((void)0)
+#endif
+
 // ---------------------------------------------------------------- locks
 //
 // A small lock for short critical sections (run queues, channels): 4 bytes,

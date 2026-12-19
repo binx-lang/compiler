@@ -104,6 +104,27 @@ static void put(char *out, size_t cap, size_t *at, const char *s) {
     *at += n;
 }
 
+// Measuring the runtime (ci/coverage.sh): its counters' folder, read (the
+// counters of every run are added up in a few files) and written.
+static void put_counters(char *prof, size_t cap, size_t *at) {
+#ifdef BX_RUNTIME_COVERAGE
+    const char *counters = getenv("BINX_RUNTIME_PROFILE");
+    if (counters && *counters) {
+        char dir[1024];
+        snprintf(dir, sizeof dir, "%s", counters);
+        char *slash = strrchr(dir, '/');
+        if (slash) *slash = 0;
+        put(prof, cap, at, " (subpath ");
+        quote(prof, cap, at, dir);
+        put(prof, cap, at, ")");
+    }
+#else
+    (void)prof;
+    (void)cap;
+    (void)at;
+#endif
+}
+
 static void enforce(void) {
     static char prof[16384];
     size_t at = 0, cap = sizeof prof;
@@ -124,6 +145,7 @@ static void enforce(void) {
         quote(prof, cap, &at, paths[i]);
         put(prof, cap, &at, ")");
     }
+    put_counters(prof, cap, &at);
     put(prof, cap, &at, ")\n(allow file-write* (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\")");
     for (int i = 0; i < npaths; i++) {
         if (!writable[i]) continue;
@@ -131,6 +153,7 @@ static void enforce(void) {
         quote(prof, cap, &at, paths[i]);
         put(prof, cap, &at, ")");
     }
+    put_counters(prof, cap, &at);
     put(prof, cap, &at, ")\n");
     prof[at] = 0;
     char *err = NULL;
@@ -345,6 +368,7 @@ static void self_check(void) {
     printf("  writing a file in /tmp: %s\n", verdict(write_ok));
     printf("  starting a process:     %s\n", verdict(pid > 0));
     fflush(stdout);
+    bx_cov_flush();
     _exit(0);
 }
 
