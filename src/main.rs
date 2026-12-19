@@ -1653,10 +1653,12 @@ fn runtime_cflags() -> &'static [&'static str] {
 /// If the cache can't be written, it is compiled into `scratch` instead.
 fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     // `binx profile` gets its own runtime, which samples allocations.
-    let mut cflags = runtime_cflags().to_vec();
+    let mut cflags: Vec<String> = runtime_cflags().iter().map(|f| f.to_string()).collect();
     if profiling {
-        cflags.push("-DBX_PROFILING");
+        cflags.push("-DBX_PROFILING".to_string());
     }
+    // os.binx_version()
+    cflags.push(format!("-DBX_BINX_VERSION=\"{VERSION}\""));
     let cc_version = c_compiler_id();
     let mut h = sha256::Sha256::new();
     for (name, text) in runtime_files() {

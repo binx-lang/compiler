@@ -27,6 +27,77 @@ fn exit(code: Int) {
   bx_os_exit(code)
 }
 
+// ---------------------------------------------------------------- the system
+
+extern fn bx_os_hostname() -> String
+extern fn bx_os_pid() -> Int
+extern fn bx_os_system() -> String
+extern fn bx_os_arch() -> String
+extern fn bx_os_executable() -> String
+extern fn bx_os_binx_version() -> String
+extern fn bx_os_usage() -> List[Int]
+
+// The machine's name ("db-montreal-2"), for logs and metrics.
+fn hostname() -> String {
+  bx_os_hostname()
+}
+
+// The operating system's number for this program.
+fn pid() -> Int {
+  bx_os_pid()
+}
+
+// The operating system: "linux" or "macos".
+fn system() -> String {
+  bx_os_system()
+}
+
+// The processor: "aarch64" (64-bit ARM) or "x86_64" (Intel and AMD).
+fn arch() -> String {
+  bx_os_arch()
+}
+
+// The full path of the running program's file ("" if the system won't say).
+fn executable() -> String {
+  bx_os_executable()
+}
+
+// The version of BinX that built the program ("0.1.0").
+fn binx_version() -> String {
+  bx_os_binx_version()
+}
+
+// What the program uses from the system now. A number the system won't
+// give (a sandbox can hide it) is -1.
+type Usage {
+  // CPU time spent running the program's own code, in nanoseconds...
+  cpu_user_ns: Int
+  // ...and inside the operating system on its behalf (files, network).
+  cpu_system_ns: Int
+  // Memory in RAM now, in bytes.
+  resident: Int
+  // Address space reserved, in bytes (much larger than what is used).
+  virtual: Int
+  // Files and connections open now...
+  open_files: Int
+  // ...and how many the system allows at once.
+  max_files: Int
+  // When the program started, in milliseconds since 1970.
+  started_ms: Int
+}
+
+/*
+  The program's CPU time, memory and open files: what Prometheus's
+  process_* metrics report.
+
+    let u = os.usage()
+    print("{u.open_files} of {u.max_files} files open")
+*/
+fn usage() -> Usage {
+  let v = bx_os_usage()
+  Usage(v[0], v[1], v[2], v[3], v[4], v[5], v[6])
+}
+
 extern fn bx_os_sig_listen(mask: Int) -> Int
 extern fn bx_os_sig_next(fd: Int) -> Int
 extern fn bx_io_wait_needed() -> Bool

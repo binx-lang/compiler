@@ -1230,3 +1230,170 @@ void bx_os_exit(int64_t code) {
     fflush(stdout);
     _exit((int)code);
 }
+
+// ---------------------------------------------------------------- the system
+
+// What the program runs on, for logs, metrics and traces (os.hostname,
+// os.pid, os.system, os.arch, os.executable, os.usage).
+
+#include <limits.h>
+#include <sys/resource.h>
+#include <sys/time.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
+#endif
+
+#ifndef BX_BINX_VERSION
+#define BX_BINX_VERSION "unknown"
+#endif
+
+BxStr *bx_os_hostname(void) {
+    char name[256];
+    if (gethostname(name, sizeof name) != 0) return bx_str_from("", 0);
+    name[sizeof name - 1] = 0;
+    return bx_str_from(name, (int64_t)strlen(name));
+}
+
+int64_t bx_os_pid(void) { return (int64_t)getpid(); }
+
+// The names Rust uses (std::env::consts): "macos", "linux".
+BxStr *bx_os_system(void) {
+#ifdef __APPLE__
+    return bx_str_from("macos", 5);
+#else
+    return bx_str_from("linux", 5);
+#endif
+}
+
+BxStr *bx_os_arch(void) {
+#if defined(__aarch64__)
+    return bx_str_from("aarch64", 7);
+#else
+    return bx_str_from("x86_64", 6);
+#endif
+}
+
+BxStr *bx_os_binx_version(void) { return bx_str_from(BX_BINX_VERSION, (int64_t)strlen(BX_BINX_VERSION)); }
+
+// The program's own file, as a full path ("" if the system won't say).
+BxStr *bx_os_executable(void) {
+    char path[PATH_MAX];
+#ifdef __APPLE__
+    uint32_t n = sizeof path;
+    if (_NSGetExecutablePath(path, &n) != 0) return bx_str_from("", 0);
+    char real[PATH_MAX];
+    const char *p = realpath(path, real) ? real : path;
+    return bx_str_from(p, (int64_t)strlen(p));
+#else
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (n <= 0) return bx_str_from("", 0);
+    return bx_str_from(path, (int64_t)n);
+#endif
+}
+
+static int64_t usage_open_files(void) {
+#ifdef __APPLE__
+    int size = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+    if (size <= 0) return -1;
+    struct proc_fdinfo *fds = malloc((size_t)size);
+    if (!fds) return -1;
+    int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, size);
+    free(fds);
+    return got < 0 ? -1 : got / (int)sizeof(struct proc_fdinfo);
+#else
+    DIR *d = opendir("/proc/self/fd");
+    if (!d) return -1;
+    int64_t n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)))
+        if (e->d_name[0] != '.') n++;
+    closedir(d);
+    return n - 1; // the folder being read is one of them
+#endif
+}
+
+static void usage_memory(int64_t *resident, int64_t *virt) {
+    *resident = -1;
+    *virt = -1;
+#ifdef __APPLE__
+    struct mach_task_basic_info info;
+    mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &n) == KERN_SUCCESS) {
+        *resident = (int64_t)info.resident_size;
+        *virt = (int64_t)info.virtual_size;
+    }
+#else
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return;
+    long size = 0, rss = 0;
+    if (fscanf(f, "%ld %ld", &size, &rss) == 2) {
+        long page = sysconf(_SC_PAGESIZE);
+        *virt = (int64_t)size * page;
+        *resident = (int64_t)rss * page;
+    }
+    fclose(f);
+#endif
+}
+
+// When the program started, in ms since 1970 (taken at the first call:
+// the runtime starts before main, and this is close enough for metrics).
+static int64_t usage_started_ms(void) {
+#ifdef __APPLE__
+    struct proc_bsdinfo info;
+    if (proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &info, sizeof info) == (int)sizeof info)
+        return (int64_t)info.pbi_start_tvsec * 1000 + (int64_t)info.pbi_start_tvusec / 1000;
+    return -1;
+#else
+    // Field 22 of /proc/self/stat: clock ticks after boot; boot time from
+    // /proc/stat's btime.
+    FILE *f = fopen("/proc/self/stat", "r");
+    if (!f) return -1;
+    char buf[1024];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    char *p = strrchr(buf, ')');
+    if (!p) return -1;
+    unsigned long long ticks = 0;
+    int field = 2;
+    for (p++; *p && field < 22; p++)
+        if (*p == ' ') field++;
+    if (field != 22 || sscanf(p, "%llu", &ticks) != 1) return -1;
+    f = fopen("/proc/stat", "r");
+    if (!f) return -1;
+    long long btime = -1;
+    char line[256];
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "btime %lld", &btime) == 1) break;
+    fclose(f);
+    long hz = sysconf(_SC_CLK_TCK);
+    if (btime < 0 || hz <= 0) return -1;
+    return btime * 1000 + (int64_t)(ticks * 1000 / (unsigned long long)hz);
+#endif
+}
+
+// os.usage(): CPU time (user, system, in ns), memory (resident, virtual),
+// open files and their limit, and the start time. -1 for what the system
+// won't say (a sandbox can hide /proc). The order matches `Usage` in
+// std/os.bx.
+void *bx_os_usage(void) {
+    struct rusage ru;
+    int64_t user = -1, sys = -1;
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+        user = (int64_t)ru.ru_utime.tv_sec * 1000000000 + (int64_t)ru.ru_utime.tv_usec * 1000;
+        sys = (int64_t)ru.ru_stime.tv_sec * 1000000000 + (int64_t)ru.ru_stime.tv_usec * 1000;
+    }
+    int64_t resident, virt;
+    usage_memory(&resident, &virt);
+    struct rlimit rl;
+    int64_t max_files = -1;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0)
+        max_files = rl.rlim_cur == RLIM_INFINITY ? INT64_MAX : (int64_t)rl.rlim_cur;
+    int64_t v[] = {user, sys, resident, virt, usage_open_files(), max_files, usage_started_ms()};
+    int64_t n = (int64_t)(sizeof v / sizeof v[0]);
+    BxList *l = bx_list_new(LIST_VALS, n);
+    memcpy(l->items, v, sizeof v);
+    return l;
+}

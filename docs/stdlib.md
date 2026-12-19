@@ -492,6 +492,27 @@ fn main() {
 | `os.cores() -> Int` | How many processes can run at the same time: one per CPU core, or the `BINX_WORKERS` environment variable. Split a big job into this many parts. |
 | `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
 | `os.signals() -> Channel[String]` | From now on, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGHUP` no longer stop the program: each arrives as a message, `"TERM"`, `"INT"` or `"HUP"`. |
+| `os.hostname() -> String` | The machine's name (`"db-montreal-2"`; in a container, the container's) |
+| `os.pid() -> Int` | The operating system's number for this program |
+| `os.system() -> String` | `"linux"` or `"macos"` |
+| `os.arch() -> String` | The processor: `"aarch64"` (64-bit ARM) or `"x86_64"` (Intel, AMD) |
+| `os.executable() -> String` | The full path of the program's own file (`""` if the system won't say) |
+| `os.binx_version() -> String` | The version of BinX that built the program (`"0.1.0"`) |
+| `os.usage() -> os.Usage` | What the program uses now: `cpu_user_ns` and `cpu_system_ns` (CPU time in its own code, and in the system on its behalf), `resident` and `virtual` memory in bytes, `open_files` and `max_files`, `started_ms` (since 1970). A number the system hides, as a [sandbox](sandbox.md) can, is `-1`. |
+
+**What the program runs on.** For logs, health pages and metrics. [`observe`](https://github.com/binx-packages/observe) uses them to name the service in traces and for Prometheus's `process_*` metrics:
+
+```
+import os
+
+fn main() {
+  let u = os.usage()
+  print("{os.hostname()} ({os.system()}, {os.arch()}), pid {os.pid()}")
+  print("CPU {(u.cpu_user_ns + u.cpu_system_ns) / 1_000_000} ms, {u.resident / 1_048_576} MB, {u.open_files} of {u.max_files} files")
+}
+```
+
+They run where the program does, so the [playground](playground.md) and `binx repl` can't use them.
 
 **Signals.** By default a `SIGTERM` or Ctrl+C ends a BinX program at once, as in C, Rust and Go. To finish your work first, like Laravel's queue workers do, listen for them:
 
