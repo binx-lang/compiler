@@ -200,6 +200,34 @@ The first build for a target asks before downloading what it needs (a linker and
 
 Not with `binx run` or `binx test`, since the program can't run here, nor with `--system-libc`, which needs the Linux computer's own C library.
 
+## `binx task`
+
+The project's own commands, kept in `binx.json` so everyone on the team runs them the same way, like Composer's and npm's `scripts` or `deno task`:
+
+```json
+"tasks": {
+  "dev": "binx run --watch server.bx",
+  "test": "binx test",
+  "check": ["binx fmt --check", "binx test"],
+  "deploy": ["@check", "binx build --target linux-x86_64 server.bx -o build/server", "scp build/server prod:/srv/shop"]
+}
+```
+
+```sh
+binx task deploy              # runs it
+binx task                     # lists the project's tasks
+binx task test --coverage     # words after the name go at the end of its command
+```
+
+- **A task is one command, or a list** that runs in order and stops at the first command that fails, with its exit code (`binx task deploy` never copies a build whose checks failed).
+- **`@name` in a list runs another task** there. Tasks that call each other in a circle are an error that names the circle.
+- **Commands run with the system shell** (`sh`) in the project's folder (where `binx.json` is), from any folder inside it, so `&&`, pipes, `$VARS` and `$(...)` work as in a terminal.
+- **`binx` in a task is the same binx** that runs it, even when it isn't on `PATH`. The variable `BINX_TASK` holds the running task's name.
+- **Each command is printed before it runs** (`> deploy: scp build/server prod:/srv/shop`, on stderr).
+- **A mistyped name** says which tasks there are, and the likely one: `this project has no task `deplyo`; did you mean `deploy`?`
+
+`binx new` starts projects with a few: `dev` (web, none), `test`, and `build` (web, cli).
+
 ## `binx toolchain`
 
 ```sh

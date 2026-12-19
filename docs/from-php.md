@@ -266,6 +266,7 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `json_decode($text)` | `let a: Address? = json.decode(text)`: gives `none` if the text doesn't match the type |
 | `composer require vendor/package` | `binx add package` (see [packages](packages.md)) |
 | `composer outdated` / `composer why vendor/package` / `composer show --tree` | `binx outdated` / `binx why package` / `binx deps` |
+| `composer run deploy` (`"scripts"` in `composer.json`) | `binx task deploy` (`"tasks"` in `binx.json`, see [`binx task`](cli.md#binx-task)) |
 | `file_get_contents('notes.txt')` | `fs.read("notes.txt")?`, a `String!` (after `import fs`) |
 | `file_put_contents('out.txt', $text)` | `fs.write("out.txt", text)?` |
 | `fopen` + `fgets` in a loop | `let f = fs.open(path)?`, then `f.read_line()?` gives each line, `none` at the end |

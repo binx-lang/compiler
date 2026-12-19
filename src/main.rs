@@ -41,6 +41,7 @@ mod sha256;
 mod skills;
 mod stdlib;
 mod target;
+mod task;
 mod testrun;
 mod textdiff;
 mod top;
@@ -166,6 +167,9 @@ packages (binx.json and binx.lock, in your project's folder):
   binx outdated                                               packages that have newer versions
   binx deps                                                   the project's packages, as a tree
   binx why <name>                                             why a package is in the project
+  binx task [name] [args...]                                  run one of the project's tasks
+                                                              (binx.json \"tasks\"); without a
+                                                              name, list them
   binx toolchain list                                         the targets, and which are ready
   binx toolchain add <target>                                 download what building for <target>
                                                               needs (for CI and offline computers)
@@ -1958,6 +1962,7 @@ fn main() {
             }
         }
         "toolchain" => kits::command(&args[1..]),
+        "task" => task::command(&args[1..]),
         "outdated" | "deps" | "why" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {

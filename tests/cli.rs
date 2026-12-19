@@ -1385,6 +1385,19 @@ fn new_projects() {
         );
     }
     assert!(dir.join("my-lib/my_lib.bx").is_file());
+    // Starting tasks in binx.json: `binx task test` runs the tests.
+    let manifest = fs::read_to_string(dir.join("my-web/binx.json")).unwrap();
+    assert!(
+        manifest.contains("\"build\": \"binx build main.bx -o build/my_web\""),
+        "{manifest}"
+    );
+    let o = binx(&dir.join("my-lib"), &["task", "test"]);
+    assert!(
+        o.status.success() && out(&o).contains("passed"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
     let o = binx(&dir.join("my-cli"), &["run", "main.bx", "Montreal"]);
     assert_eq!(out(&o), "Bonjour, Montreal!\n");
     let o = binx(&dir.join("my-web"), &["check", "main.bx"]);

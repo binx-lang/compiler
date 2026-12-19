@@ -342,6 +342,12 @@ fn show_version(v: [u64; 3]) -> String {
     }
 }
 
+/// binx.json, checked like every command checks it (the oldest binx it
+/// needs, its name, its packages), for commands that read other keys.
+pub fn project_json(dir: &Path) -> Result<J, String> {
+    read_manifest(dir).map(|m| m.json)
+}
+
 fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let path = dir.join(MANIFEST);
     let text =
@@ -1021,7 +1027,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
 
 // ---------------------------------------------------------------- commands
 
-fn project_root() -> Result<PathBuf, String> {
+pub fn project_root() -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     cwd.ancestors()
         .find(|d| d.join(MANIFEST).is_file())

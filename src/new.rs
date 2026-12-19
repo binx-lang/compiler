@@ -16,6 +16,8 @@ struct Template {
     files: &'static [(&'static str, &'static str)],
     /// What to type first, shown after creating it.
     next: &'static [&'static str],
+    /// binx.json's starting tasks (`binx task dev`); `{{name}}` as above.
+    tasks: &'static [(&'static str, &'static str)],
 }
 
 const TEMPLATES: &[Template] = &[
@@ -27,6 +29,7 @@ const TEMPLATES: &[Template] = &[
             ("README.md", include_str!("../templates/none/README.md")),
         ],
         next: &["binx run main.bx"],
+        tasks: &[("dev", "binx run --watch main.bx")],
     },
     Template {
         name: "web",
@@ -41,6 +44,11 @@ const TEMPLATES: &[Template] = &[
             ("README.md", include_str!("../templates/web/README.md")),
         ],
         next: &["binx run --watch main.bx", "binx test"],
+        tasks: &[
+            ("dev", "binx run --watch main.bx"),
+            ("test", "binx test"),
+            ("build", "binx build main.bx -o build/{{name}}"),
+        ],
     },
     Template {
         name: "cli",
@@ -55,6 +63,10 @@ const TEMPLATES: &[Template] = &[
             ("README.md", include_str!("../templates/cli/README.md")),
         ],
         next: &["binx run main.bx Montreal", "binx test"],
+        tasks: &[
+            ("test", "binx test"),
+            ("build", "binx build main.bx -o build/{{name}}"),
+        ],
     },
     Template {
         name: "lib",
@@ -65,6 +77,7 @@ const TEMPLATES: &[Template] = &[
             ("README.md", include_str!("../templates/lib/README.md")),
         ],
         next: &["binx test"],
+        tasks: &[("test", "binx test")],
     },
 ];
 
@@ -195,7 +208,20 @@ fn create(template: &str, name: &str, dir: &Path) -> Result<(), String> {
     let write = |rel: &str, text: &str| -> Result<(), String> {
         fs::write(dir.join(rel), text).map_err(|e| format!("cannot write {name}/{rel}: {e}"))
     };
-    write(pkg::MANIFEST, &pkg::new_manifest(&pkg_name))?;
+    let mut manifest = crate::jsonv::parse(&pkg::new_manifest(&pkg_name))
+        .map_err(|e| format!("binx.json: {e}"))?;
+    let tasks = t
+        .tasks
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string(),
+                crate::jsonv::J::Str(v.replace("{{name}}", &pkg_name)),
+            )
+        })
+        .collect();
+    manifest.set("tasks", crate::jsonv::J::Obj(tasks));
+    write(pkg::MANIFEST, &manifest.pretty())?;
     for (path, text) in t.files {
         let path = match path.strip_prefix("lib") {
             Some(rest) if template == "lib" => format!("{pkg_name}{rest}"),

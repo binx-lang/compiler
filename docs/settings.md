@@ -31,6 +31,10 @@ Three rules hold for all of them:
   },
   "processes": {
     "memory": {"each": "256 MB", "together": "2 GB"}
+  },
+  "tasks": {
+    "dev": "binx run --watch server.bx",
+    "check": ["binx fmt --check", "binx test"]
   }
 }
 ```
@@ -45,6 +49,7 @@ Three rules hold for all of them:
 | `build.top` | Whether [`binx top`](cli.md#binx-top) can watch the built program | `true`, `false` | `false` for `binx build`, `true` for `binx run` | [`binx top`](cli.md#binx-top) |
 | `build.allow_unchecked` | Packages whose own `@unchecked` settings apply (others' are ignored) | package names | none | [Safety](packages.md#safety) |
 | `processes.memory` | The memory limit each process starts with (all but `main`) | `"256 MB"`, or `{"each": ...}` | none | [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
+| `tasks` | The project's commands, run with `binx task <name>`: one command, or a list run in order (`@name` runs another task) | `"binx test"`, `["binx fmt --check", "binx test"]` | none (`binx new` adds a few) | [`binx task`](cli.md#binx-task) |
 | `processes.memory.together` | One limit the processes share (all but `main`) | a size, `"2 GB"` | none | [A limit they share](concurrency.md#a-limit-they-share-together) |
 
 Sizes are written as text: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
@@ -110,6 +115,7 @@ Other commands:
 | `binx outdated` | Packages with newer versions: the same major version (`binx update` gives it) and a newer major version |
 | `binx deps` / `binx why <package>` | The project's packages as a tree / every chain that brings one in |
 | `binx build --target linux-x86_64 <file.bx>` | Build for another system: a Linux server's program from your Mac ([deploying](deploying.md#building-on-your-mac-for-a-linux-server---target)) |
+| `binx task [name] [args]` | Runs one of the project's tasks from `binx.json` (`binx task deploy`); without a name, lists them ([`binx task`](cli.md#binx-task)) |
 | `binx toolchain list` / `add <target>` / `remove <target>` | The kits `--target` downloads: which are ready, download now (CI, offline), delete |
 | `binx profile [--no-open] <file.bx> [args]` | Where the time and memory go: a summary and a flame graph in the browser |
 | `binx repl` | Type BinX and see the results at once (`:show`, `:reset`, `:help`, `:quit`) |
@@ -181,6 +187,7 @@ For the compiler:
 | `BINX_KITS=yes` / `BINX_KITS=no` | `--target` downloads a missing kit without asking (CI) / never downloads |
 | `BINX_KITS_URL=url-or-folder` | Where kits are downloaded from: a mirror, or a folder of kit files (offline computers) |
 | `BINX_KITS_SUMS=path` | A `SHA256SUMS` file to check kits against instead of the checksums inside BinX, for kits you build yourself with `kits/build.sh` |
+| `PATH` | `binx task` runs commands with binx's own folder first on it, so `binx` in a task is the binx running it. Tasks also get `BINX_TASK`, the running task's name |
 | `BINX_LLD=path` | A linker of your own (`ld.lld`) for `--target`, instead of the kit's |
 | `BINX_LLVM=0` | Compile everything with BinX's own back end, without LLVM |
 | `BINX_NO_UPDATE_CHECK=1` / `BINX_UPDATE_CHECK=1` | Never / always show the "newer version" note |

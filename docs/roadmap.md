@@ -70,7 +70,7 @@ In order:
 97. ✅ **`binx outdated`** (done, see [Packages](packages.md#whats-in-my-project-and-whats-new)): the packages with newer versions, same major and newer major, and branches with new commits.
 98. ✅ **`binx deps` and `binx why <package>`** (done, see [Packages](packages.md#whats-in-my-project-and-whats-new)): the project's packages as a tree, and every chain of packages that brings one in.
 99. **`binx audit`** (`npm audit`, `cargo audit`, `govulncheck`): warns about packages with known security problems, from a public list of advisories.
-100. **Project scripts** (Composer and npm `scripts`, `deno task`): `"scripts": {"deploy": "..."}` in `binx.json`, run with `binx task deploy`.
+100. ✅ **Project scripts** (Composer and npm `scripts`, `deno task`): `"tasks": {"deploy": "..."}` in `binx.json`, run with `binx task deploy`.
 101. **Docs: sections and better search**: the docs split into sections with subpages, and a search that finds words inside pages (typos and partial words included), running in the browser with no search server.
 
 ### Also next
