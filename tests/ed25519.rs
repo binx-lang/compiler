@@ -59,8 +59,33 @@ fn hexs(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// An OpenSSL that signs with Ed25519 (`pkeyutl -rawin`, OpenSSL 3 and
+/// later). macOS's own `openssl` is LibreSSL, without it: Homebrew's is
+/// used when it's there (as on GitHub's macOS runners).
+fn openssl_bin() -> Option<String> {
+    for bin in [
+        "openssl",
+        "/opt/homebrew/opt/openssl@3/bin/openssl",
+        "/opt/homebrew/opt/openssl/bin/openssl",
+        "/usr/local/opt/openssl@3/bin/openssl",
+    ] {
+        let ok = Command::new(bin)
+            .args(["pkeyutl", "-help"])
+            .output()
+            .is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stderr).contains("-rawin")
+                    || String::from_utf8_lossy(&o.stdout).contains("-rawin")
+            });
+        if ok {
+            return Some(bin.to_string());
+        }
+    }
+    None
+}
+
 fn openssl(args: &[&str], dir: &Path) -> Vec<u8> {
-    let o = Command::new("openssl")
+    let bin = openssl_bin().expect("checked by the caller");
+    let o = Command::new(bin)
         .args(args)
         .current_dir(dir)
         .output()
@@ -116,6 +141,10 @@ fn published_vectors() {
 /// derive the same public key.
 #[test]
 fn agrees_with_openssl() {
+    if openssl_bin().is_none() {
+        eprintln!("skipped: no OpenSSL 3 here (macOS's openssl is LibreSSL, which can't sign with Ed25519)");
+        return;
+    }
     let dir = temp("openssl");
     openssl(
         &[
