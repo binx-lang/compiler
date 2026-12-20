@@ -184,6 +184,22 @@ The path to running systems at Erlang's scale (as at WhatsApp or Discord).
 115. ✅ **`#[Sensitive]`: values that never show up where they shouldn't** ([docs](language.md#hiding-secrets-sensitive)), like PHP's `#[SensitiveParameter]`: a field, parameter or whole type marked `#[Sensitive]` is written as `[hidden]` everywhere BinX writes values for you (`print`, `dump`, `dd`, a value in `"{...}"`, panic messages, `json.encode` unless asked, and the `observe` package's logs and span attributes), while the code that reads it on purpose (`config.db_password`) gets the real value. The first attribute in the `#[...]` form (item 76).
 116. ✅ **Text over several lines and chains one call per line** ([docs](language.md#text-over-several-lines-)): SQL, emails and templates go between two `"""` lines, indented with the code, and a line starting with `.` continues the chain above it, as in Laravel.
 117. ✅ **`private fn`** ([docs](language.md#private-functions-private-fn)): a file's inner steps, called only by that file and the `*_test.bx` files next to it, so a package can change them without breaking anyone.
+118. **Queue storage backends**, like Laravel's queue drivers: the `queue` package split in two, the part every backend shares (workers, retries, cron, dead jobs, traces, tests) and the storage, one backend each. **PostgreSQL** stays the default and the only one that can push a job in the same transaction as your data (when the data is there too). The others, each with what it gives up said plainly in its guide: **MySQL / MariaDB** (`SKIP LOCKED`; no `LISTEN/NOTIFY`, so workers check on a timer), **Redis** (fastest, as Sidekiq, BullMQ, Laravel Horizon and Go's Asynq use it; a separate system, so no shared transaction, and crash safety depends on its disk settings), **Amazon SQS** (nothing to run; visibility timeouts and dead-letter queues are SQS's own), **Beanstalkd** (small and simple, as Laravel supports), **RabbitMQ** (AMQP), **NATS JetStream**, **SQLite** (one machine, no server) and **in memory** (for tests and scripts, nothing survives a restart). Switching backend is one line where the worker is set up; the job code doesn't change.
+119. **The drivers those backends need**, as packages written in BinX like `postgres`: **MySQL / MariaDB**, **Redis** (with Sentinel and Cluster), **SQLite**, **Amazon SQS** (on the HTTP client, with AWS request signing), **Beanstalkd**, **RabbitMQ** (AMQP 0-9-1) and **NATS**. Each one tested against the real server in Docker on every version still supported, at 100% coverage, as `postgres` is.
+120. **The queue, at least everything Go's River and Asynq and Rust's apalis do.** It already has: jobs pushed in a transaction, unique jobs, delays and set times, priorities, retries with backoff, time limits, dead jobs, cron in a time zone, crash recovery, traces and per-queue counts. Still to add:
+    - **Snooze** (a handler says "try again in 10 minutes" without spending a try) and **cancel** a job from outside the worker.
+    - **Pause and resume** a queue.
+    - **Pushing many at once** (PostgreSQL's `COPY`, as River does).
+    - **Middleware**: code that runs around every job (logs, metrics, a tenant's settings), as Asynq and apalis have.
+    - **Limits**: how many jobs of a kind run at once across all workers, and how many start per second (a payment API that allows 10 calls a second).
+    - **Weighted and strict priority between queues**, as Asynq's.
+    - **Groups**: jobs collected and run as one (100 "notify" jobs become one digest email), as Asynq's aggregation.
+    - **A job's result** kept for a while, and **progress** it reports while it runs.
+    - **Workflows**: jobs that wait for others (run C when A and B are done), and sequences (one job of a key at a time, in order), as River Pro and apalis-workflow do. In BinX these are in the free package.
+    - **Encrypted payloads**: a `#[Sensitive]` field in a job is stored encrypted, as River Pro's encrypted jobs.
+    - **Metrics for `observe`** (jobs done, failed, waiting, how long they take), in Prometheus form.
+    - **A dashboard**: a page that lists queues and jobs and retries or deletes them (River UI, Asynqmon, apalis-board), and `binx`-run commands for the same from a terminal.
+    - **Test helpers**: run the jobs a test pushed right away, and check what was pushed (`queue.assert_pushed`), as `http.fake` does for requests.
 
 ## Science and data work
 
