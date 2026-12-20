@@ -16,7 +16,7 @@ Conflict: sqlite: UNIQUE constraint failed: cities.name [2067] code=2067
 NotFound: sqlite: no row
 Conflict: sqlite: 2 rows where one was expected
 Invalid: sqlite: no database path (use ":memory:" for one in memory)
-NotFound: sqlite: unable to open database file [14]
+NotFound: sqlite: could not open "shop.db": unable to open database file [14] (is it there, and may this program read it?)
 Invalid: sqlite: mode is ro, rw or rwc, got fast
 Invalid: sqlite: busy_timeout is a number of milliseconds, got soon
 Invalid: sqlite: timeout is a number of milliseconds, got -1
@@ -26,7 +26,7 @@ Invalid: sqlite: synchronous is off, normal, full or extra, got sometimes
 Invalid: sqlite: no setting named color (mode, busy_timeout, timeout, foreign_keys, journal_mode, synchronous)
 opened shop.db?&mode=rwc&busy_timeout=100&timeout=0&foreign_keys=false&journal_mode=delete&synchronous=full
 opened shop.db?mode=rw
-NotFound: sqlite: unable to open database file [14]
+NotFound: sqlite: could not open "no/such/folder/x.db": unable to open database file [14] (is there a folder for it, and may this program write there?)
 opened file:shop.db?mode=ro
 opened file::memory:
 Forbidden: sqlite: attempt to write a readonly database [8] code=8

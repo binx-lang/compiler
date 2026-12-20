@@ -20,6 +20,10 @@ extern fn bx_crypto_ed25519_public_key(seed: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
 extern fn bx_crypto_rsa_encrypt(pem: String, data: Bytes) -> Bytes?
+extern fn bx_crypto_rsa_sign_sha256(pem: String, data: Bytes) -> Bytes?
+extern fn bx_crypto_rsa_verify_sha256(pem: String, data: Bytes, sig: Bytes) -> Bool
+extern fn bx_crypto_rsa_public_key(pem: String) -> Bytes?
+extern fn bx_crypto_hmac_md5(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_hmac_sha256(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
 extern fn bx_crypto_random(n: Int) -> Bytes
@@ -162,6 +166,40 @@ fn rsa_encrypt(public_key: String, data: Bytes) -> Bytes! {
     some(b) -> b
     none -> Invalid("crypto.rsa_encrypt: not an RSA public key in PEM, or the data is too long for it ({data.len()} bytes)")
   }
+}
+
+/*
+  The RSA signature of `data` (RSASSA-PKCS1-v1_5 with SHA-256: JWT's RS256,
+  DKIM's rsa-sha256), made with an RSA private key in PEM ("-----BEGIN
+  PRIVATE KEY-----" or "-----BEGIN RSA PRIVATE KEY-----", not encrypted).
+  Invalid when the key isn't one.
+*/
+fn rsa_sign(private_key: String, data: Bytes) -> Bytes! {
+  match bx_crypto_rsa_sign_sha256(private_key, data) {
+    some(b) -> b
+    none -> Invalid("crypto.rsa_sign: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)")
+  }
+}
+
+// Whether `signature` is rsa_sign's signature of `data` by the private key
+// matching `public_key` (PEM). false for a wrong key, data or signature.
+fn rsa_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool {
+  bx_crypto_rsa_verify_sha256(public_key, data, signature)
+}
+
+// The public half of an RSA private key (PEM), as DER SubjectPublicKeyInfo:
+// what a DKIM DNS record holds, in base64. Invalid when it isn't one.
+fn rsa_public_key(private_key: String) -> Bytes! {
+  match bx_crypto_rsa_public_key(private_key) {
+    some(b) -> b
+    none -> Invalid("crypto.rsa_public_key: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)")
+  }
+}
+
+// HMAC-MD5 of `msg` with `key`: 16 bytes. Only for old protocols that ask
+// for it (SMTP's CRAM-MD5 login); use hmac_sha256 for anything new.
+fn hmac_md5(key: Bytes, msg: Bytes) -> Bytes {
+  bx_crypto_hmac_md5(key, msg)
 }
 
 // `n` bytes (0 to 1 MB) from the operating system's secure random generator:

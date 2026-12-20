@@ -31,7 +31,7 @@ This program may use the network, read two folders, and read and write two other
 - **`"sandbox": false`**, or leaving it out, means no sandbox.
 - **Relative folders** are taken from where the program runs (its working directory), so `"data"` is `./data`. A folder that doesn't exist yet can't be allowed: create it before the program starts.
 - **Up to 48 folders.** For more, list their parent folder instead.
-- **Never allowed:** starting other programs or a copy of this one (`fork`, `exec`), and attaching to other processes (`ptrace`). BinX has no way to do these, so only an exploited bug would try.
+- **Never allowed:** starting other programs or a copy of this one (`fork`, `exec`), and attaching to other processes (`ptrace`). A program started from a sandboxed one wouldn't be sandboxed, so the build refuses [`import command`](stdlib.md#command-run-other-programs) in a sandboxed program, and anything else that tried would be an exploited bug.
 
 ## What the program can still reach
 

@@ -136,9 +136,96 @@ void *bx_crypto_rsa_encrypt(const BxStr *pem, const BxStr *data) {
     return result;
 }
 
+// The PEM text with the terminating zero mbedTLS's parser wants (free it).
+static char *pem_text(const BxStr *pem) {
+    char *text = malloc((size_t)pem->len + 1);
+    if (!text) bx_fatal("out of memory");
+    memcpy(text, pem->data, (size_t)pem->len);
+    text[pem->len] = 0;
+    return text;
+}
+
+// An RSA private key from PEM (PKCS#1 "RSA PRIVATE KEY" or PKCS#8
+// "PRIVATE KEY", not encrypted) into `pk`: 0 when it is one.
+static int rsa_private(mbedtls_pk_context *pk, const BxStr *pem) {
+    char *text = pem_text(pem);
+    int rc = mbedtls_pk_parse_key(pk, (const unsigned char *)text, (size_t)pem->len + 1, NULL, 0, os_random,
+                                  NULL);
+    mbedtls_platform_zeroize(text, (size_t)pem->len);
+    free(text);
+    if (rc != 0 || mbedtls_pk_get_type(pk) != MBEDTLS_PK_RSA) return -1;
+    return 0;
+}
+
+// The RSASSA-PKCS1-v1_5 signature of `data` with SHA-256 (RS256, DKIM's
+// rsa-sha256), made with the RSA private key in `pem`. NULL when it isn't one.
+void *bx_crypto_rsa_sign_sha256(const BxStr *pem, const BxStr *data) {
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    void *result = NULL;
+    if (rsa_private(&pk, pem) == 0) {
+        mbedtls_rsa_context *rsa = mbedtls_pk_rsa(pk);
+        unsigned char hash[32];
+        unsigned char sig[MBEDTLS_MPI_MAX_SIZE];
+        size_t olen = 0;
+        if (mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE) == 0 &&
+            mbedtls_sha256((const unsigned char *)data->data, (size_t)data->len, hash, 0) == 0 &&
+            mbedtls_pk_sign(&pk, MBEDTLS_MD_SHA256, hash, sizeof hash, sig, sizeof sig, &olen, os_random, NULL) ==
+                0) {
+            result = bx_str_from((const char *)sig, (int64_t)olen);
+        }
+    }
+    mbedtls_pk_free(&pk);
+    return result;
+}
+
+// Whether `sig` is the RSASSA-PKCS1-v1_5 SHA-256 signature of `data` by the
+// RSA public key in `pem`. 0 when it isn't, or the key isn't one.
+int64_t bx_crypto_rsa_verify_sha256(const BxStr *pem, const BxStr *data, const BxStr *sig) {
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    char *text = pem_text(pem);
+    int64_t ok = 0;
+    unsigned char hash[32];
+    if (mbedtls_pk_parse_public_key(&pk, (const unsigned char *)text, (size_t)pem->len + 1) == 0 &&
+        mbedtls_pk_get_type(&pk) == MBEDTLS_PK_RSA &&
+        mbedtls_rsa_set_padding(mbedtls_pk_rsa(pk), MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE) == 0 &&
+        mbedtls_sha256((const unsigned char *)data->data, (size_t)data->len, hash, 0) == 0) {
+        ok = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, sizeof hash, (const unsigned char *)sig->data,
+                               (size_t)sig->len) == 0;
+    }
+    free(text);
+    mbedtls_pk_free(&pk);
+    return ok;
+}
+
+// The public half of the RSA private key in `pem`, as DER
+// SubjectPublicKeyInfo (what DKIM's DNS record holds, in base64). NULL when
+// it isn't an RSA private key.
+void *bx_crypto_rsa_public_key(const BxStr *pem) {
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    void *result = NULL;
+    if (rsa_private(&pk, pem) == 0) {
+        unsigned char buf[4096];
+        // The DER is written at the end of the buffer.
+        int n = mbedtls_pk_write_pubkey_der(&pk, buf, sizeof buf);
+        if (n > 0) result = bx_str_from((const char *)buf + sizeof buf - n, n);
+    }
+    mbedtls_pk_free(&pk);
+    return result;
+}
+
 void *bx_crypto_md5(const BxStr *data) {
     unsigned char out[16];
     mbedtls_md5((const unsigned char *)data->data, (size_t)data->len, out);
+    return bx_str_from((const char *)out, 16);
+}
+
+void *bx_crypto_hmac_md5(const BxStr *key, const BxStr *msg) {
+    unsigned char out[16];
+    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_MD5), (const unsigned char *)key->data, (size_t)key->len,
+                    (const unsigned char *)msg->data, (size_t)msg->len, out);
     return bx_str_from((const char *)out, 16);
 }
 

@@ -1,0 +1,168 @@
+//! The `command` module (std/command.bx, runtime/command.c): running other
+//! programs with arguments that never pass through a shell, input and both
+//! outputs at once, exit codes and signals, time limits (a program that
+//! ignores SIGTERM included), the environment and the folder, programs
+//! that can't start, writing to and stopping one while it runs, waiting
+//! twice, and 200 at once. The program gives its `.out` with LLVM, with
+//! BinX's own code generator, unchecked, and with the c profile.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/command")
+}
+
+/// A fresh folder for one run: the program writes files next to itself.
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-command-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn running_other_programs() {
+    let want = fs::read_to_string(dir().join("run.out")).unwrap();
+    let modes: [(&str, &[&str], bool); 4] = [
+        ("llvm", &["run"], true),
+        ("own code generator", &["run"], false),
+        ("unchecked", &["run", "--unchecked"], true),
+        ("c profile", &["run", "--profile", "c"], true),
+    ];
+    for (label, args, llvm) in modes {
+        let d = temp(&label.replace(' ', "-"));
+        fs::copy(dir().join("run.bx"), d.join("run.bx")).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_binx"));
+        c.args(args)
+            .arg("run.bx")
+            .current_dir(&d)
+            .env("NO_COLOR", "1");
+        if !llvm {
+            c.env("BINX_LLVM", "0");
+        }
+        let o = c.output().unwrap();
+        let got = String::from_utf8_lossy(&o.stdout);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(got, want, "run.bx ({label}) gave something else:\n{err}");
+        // Only the c profile's note about its settings.
+        assert!(
+            err.is_empty() || err.starts_with("settings:"),
+            "run.bx ({label}): {err}"
+        );
+        assert!(o.status.success(), "run.bx ({label}) failed");
+        let _ = fs::remove_dir_all(&d);
+    }
+}
+
+/// The playground and `binx repl` have no operating system to start
+/// programs in: they say so instead of failing strangely.
+#[test]
+fn the_interpreter_says_it_cant() {
+    let d = temp("interp");
+    fs::write(
+        d.join("main.bx"),
+        "import command\n\nfn main() -> ! {\n  print(command.new(\"echo\").run()?.output())\n}\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["interp", "main.bx"])
+        .current_dir(&d)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let t = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!o.status.success(), "{t}");
+    assert!(
+        t.contains("the `command` module can't run in the playground or `binx repl`"),
+        "{t}"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_docs_describe_it() {
+    let docs = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/stdlib.md")).unwrap();
+    for f in [
+        "command.new(program)",
+        ".args(list)",
+        ".arg(a)",
+        ".input(text)",
+        ".input_bytes(b)",
+        ".within(ms)",
+        ".env(name, value)",
+        ".clean_env()",
+        ".dir(path)",
+        ".run() -> Output!",
+        ".start() -> Running!",
+        "out.code",
+        "out.signal",
+        "out.output()",
+        "out.errors()",
+        "out.stdout",
+        "out.stderr",
+        "out.successful()",
+        "out.failed()",
+        "out.check() -> Output!",
+        "r.write(text)",
+        "r.write_bytes(b)",
+        "r.close_input()",
+        "r.running()",
+        "r.wait() -> Output!",
+        "r.stop()",
+        "r.id()",
+    ] {
+        assert!(docs.contains(f), "docs/stdlib.md doesn't mention {f}");
+    }
+}
+
+/// `binx check --permissions` names it as "programs", the module column
+/// lined up with the longer name; a program reaching nothing says so,
+/// other programs included.
+#[test]
+fn the_permissions_list_names_it() {
+    let d = temp("permissions");
+    fs::write(
+        d.join("main.bx"),
+        "import command\nimport net\n\nfn main() -> ! {\n  let _ = net.connect(\"127.0.0.1\", 1)\n  print(command.new(\"true\").run()?.code)\n}\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["check", "--permissions", "main.bx"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(
+        o.status.success(),
+        "{list}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(list.contains("your code: network, programs\n"), "{list}");
+    assert!(
+        list.contains("  network      import net     main.bx:2\n"),
+        "{list}"
+    );
+    assert!(
+        list.contains("  programs     import command main.bx:1\n"),
+        "{list}"
+    );
+
+    fs::write(d.join("main.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["check", "--permissions", "main.bx"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(
+        list.contains("Nothing reaches the network, files, the environment or other programs."),
+        "{list}"
+    );
+    let _ = fs::remove_dir_all(&d);
+}

@@ -35,4 +35,4 @@ same database false
 sqlite: a pool needs at least 1 connection, got 0
 sqlite: each connection to :memory: is its own database: open one connection instead of a pool
 sqlite: mode is ro, rw or rwc, got odd
-sqlite: unable to open database file [14]
+sqlite: could not open "no/such/folder/x.db": unable to open database file [14] (is there a folder for it, and may this program write there?)

@@ -1,0 +1,328 @@
+/*
+  command: run other programs (Laravel's Process, Go's os/exec, Rust's
+  std::process::Command).
+
+    import command
+
+    let out = command.new("git").args(["status", "--short"]).run()?
+    print(out.output())
+
+    // Input, a time limit, the environment and the folder:
+    let sent = command.new("sendmail")
+      .args(["-t", "-i"])
+      .input(message)
+      .within(30_000)
+      .env("LANG", "C")
+      .dir("/var/spool")
+      .run()?
+    sent.check()?           // Failed unless it exited with 0
+
+  There is no shell: each argument reaches the program exactly as it is,
+  so text from a user can't become another command (`;`, `|`, `$(...)`
+  are only characters). A program in the sandbox can't start others.
+*/
+
+import fs
+import time
+
+extern fn bx_cmd_start(program: String, args: List[String], vars: List[String], inherit: Int, dir: String) -> List[Int]
+extern fn bx_cmd_write(id: Int, data: Bytes) -> Int
+extern fn bx_cmd_close_input(id: Int)
+extern fn bx_cmd_read(fd: Int) -> Bytes?
+extern fn bx_cmd_close_output(fd: Int)
+extern fn bx_cmd_status(id: Int) -> Int
+extern fn bx_cmd_pid(id: Int) -> Int
+extern fn bx_cmd_claim(id: Int) -> Bool
+extern fn bx_cmd_signal(id: Int, sig: Int)
+extern fn bx_cmd_release(id: Int)
+extern fn bx_cmd_text(data: Bytes) -> String
+extern fn bx_cmd_reason(err: Int) -> String
+
+// ================================================================ the command
+
+type Command {
+  program: String
+  arguments: List[String]
+  stdin: Bytes
+  limit: Int
+  vars: List[String]
+  inherit: Bool
+  folder: String
+
+  // More arguments, after those already given.
+  fn args(self, more: List[String]) -> Command {
+    var c = self
+    for a in more {
+      c.arguments.push(a)
+    }
+    c
+  }
+
+  // One more argument.
+  fn arg(self, a: String) -> Command {
+    var c = self
+    c.arguments.push(a)
+    c
+  }
+
+  // What the program reads on its standard input (by default, nothing: it
+  // reads the end at once).
+  fn input(self, text: String) -> Command {
+    var c = self
+    c.stdin = text.to_bytes()
+    c
+  }
+
+  fn input_bytes(self, data: Bytes) -> Command {
+    var c = self
+    c.stdin = data
+    c
+  }
+
+  // Stops it if it runs longer than `ms` milliseconds, and the run fails
+  // with Unavailable. No limit by default.
+  fn within(self, ms: Int) -> Command {
+    var c = self
+    c.limit = ms
+    c
+  }
+
+  // A variable in its environment, added to this program's own (or
+  // replacing one of the same name).
+  fn env(self, name: String, value: String) -> Command {
+    var c = self
+    c.vars.push("{name}={value}")
+    c
+  }
+
+  // Only the variables given with `env`: none of this program's own.
+  fn clean_env(self) -> Command {
+    var c = self
+    c.inherit = false
+    c
+  }
+
+  // The folder it runs in (by default, this program's own).
+  fn dir(self, path: String) -> Command {
+    var c = self
+    c.folder = path
+    c
+  }
+
+  /*
+    Runs it to the end, and gives what it wrote and how it ended. Any exit
+    code is an Output (see `successful` and `check`); it fails only when the
+    program can't start (NotFound, Forbidden, Unavailable), or runs past its
+    time limit (Unavailable, and it is stopped).
+  */
+  fn run(self) -> Output! {
+    let r = self.start()?
+    r.wait()
+  }
+
+  // Starts it, and gives it back while it runs: write to it, wait for it,
+  // or stop it. The input given with `input` is written first.
+  fn start(self) -> Running! {
+    if self.program == "" {
+      return Invalid("command: no program to run")
+    }
+    if self.folder != "" and not fs.is_dir(self.folder) {
+      return NotFound("command: there is no folder \"{self.folder}\" to run {self.program} in", {"folder": self.folder})
+    }
+
+    let started = bx_cmd_start(self.program, self.arguments, self.vars, if self.inherit { 1 } else { 0 }, self.folder)
+    if started.len() == 1 {
+      return start_failure(self.program, -started[0])
+    }
+
+    // Both outputs are read at once, each by a process of its own: a
+    // program that fills one while this waits on the other never blocks.
+    let outs: Channel[Bytes] = channel(1)
+    let errs: Channel[Bytes] = channel(1)
+    spawn collect(started[1], outs)
+    spawn collect(started[2], errs)
+
+    let r = Running(self.program, started[0], outs, errs, self.limit, time.now_ms())
+    if self.stdin.len() > 0 {
+      r.write_bytes(self.stdin) catch ignored {}
+      r.close_input()
+    }
+    r
+  }
+}
+
+// A command for `program`: looked up in PATH, unless it has a "/".
+fn new(program: String) -> Command {
+  Command(program, [], "".to_bytes(), 0, [], true, "")
+}
+
+private fn start_failure(program: String, errno: Int) -> Running! {
+  let why = bx_cmd_reason(errno)
+  match errno {
+    2 -> NotFound("command: there is no program \"{program}\"{if program.contains("/") { "" } else { " (looked up in PATH)" }}", {"program": program})
+    13 -> Forbidden("command: {program} may not be run ({why})", {"program": program})
+    1 -> Forbidden("command: {program} may not be run ({why}: a program in the sandbox can't start others)", {"program": program})
+    _ -> Unavailable("command: {program} could not start ({why})", {"program": program})
+  }
+}
+
+// ================================================================ while it runs
+
+type Running {
+  program: String
+  cid: Int
+  outs: Channel[Bytes]
+  errs: Channel[Bytes]
+  limit: Int
+  started: Int
+
+  // Its process id, as the system knows it (-1 once it was waited for).
+  fn id(self) -> Int {
+    bx_cmd_pid(self.cid)
+  }
+
+  // Writes to its standard input: Unavailable when it doesn't read any
+  // more (it ended, or closed it), Invalid once its input was closed here.
+  // Just after it ends, the system may still take a write, which is lost.
+  fn write(self, text: String) -> ! {
+    self.write_bytes(text.to_bytes())
+  }
+
+  fn write_bytes(self, data: Bytes) -> ! {
+    match bx_cmd_write(self.cid, data) {
+      1 -> {}
+      0 -> return Unavailable("command: {self.program} doesn't read its input any more")
+      _ -> return Invalid("command: {self.program}'s input is closed")
+    }
+  }
+
+  // Closes its standard input: it reads the end (most programs then
+  // finish). Once is enough: again does nothing.
+  fn close_input(self) {
+    bx_cmd_close_input(self.cid)
+  }
+
+  // Whether it still runs.
+  fn running(self) -> Bool {
+    bx_cmd_status(self.cid) == -1
+  }
+
+  // Waits for it to end (closing its input first), and gives what it wrote
+  // and how it ended. Past the time limit it is stopped, and this fails
+  // with Unavailable.
+  fn wait(self) -> Output! {
+    if not bx_cmd_claim(self.cid) {
+      return Invalid("command: {self.program} was already waited for")
+    }
+    self.close_input()
+    let output = self.take(self.outs)?
+    let errors = self.take(self.errs)?
+
+    // Its outputs are closed: it ended, or is about to.
+    var status = bx_cmd_status(self.cid)
+    while status == -1 {
+      if self.limit > 0 and time.now_ms() - self.started > self.limit {
+        return Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
+      }
+      time.sleep(1)
+      status = bx_cmd_status(self.cid)
+    }
+    bx_cmd_release(self.cid)
+    if status >= 1000 {
+      return Output(-1, status - 1000, output, errors)
+    }
+    Output(status, 0, output, errors)
+  }
+
+  // Stops it: asks it to (SIGTERM), then after a second makes it (SIGKILL),
+  // and waits until it ended. Nothing once it ended.
+  fn stop(self) {
+    self.close_input()
+    bx_cmd_signal(self.cid, 15)
+    let asked = time.now_ms()
+    while bx_cmd_status(self.cid) == -1 {
+      if time.now_ms() - asked > 1_000 {
+        bx_cmd_signal(self.cid, 9)
+      }
+      time.sleep(5)
+    }
+  }
+
+  // All one of its outputs, within the time left.
+  private fn take(self, from: Channel[Bytes]) -> Bytes! {
+    if self.limit <= 0 {
+      return from.receive() ?? "".to_bytes()
+    }
+    let left = self.limit - (time.now_ms() - self.started)
+    match from.receive_within(if left > 0 { left } else { 0 }) {
+      some(b) -> b
+      none -> Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
+    }
+  }
+
+  // Stops it for running past its time limit, and says so.
+  private fn too_long(self) -> String {
+    self.stop()
+    bx_cmd_release(self.cid)
+    "command: {self.program} took longer than {self.limit} ms, and was stopped"
+  }
+}
+
+// Reads one of its outputs to the end, and sends all of it.
+fn collect(fd: Int, to: Channel[Bytes]) {
+  var all = "".to_bytes()
+  var reading = true
+  while reading {
+    match bx_cmd_read(fd) {
+      some(chunk) -> all = all + chunk
+      none -> reading = false
+    }
+  }
+  bx_cmd_close_output(fd)
+  to.send(all)
+}
+
+// ================================================================ the output
+
+type Output {
+  // The exit code (0 is success), or -1 when a signal ended it.
+  code: Int
+
+  // The signal that ended it (9 for SIGKILL, 15 for SIGTERM), or 0.
+  signal: Int
+
+  stdout: Bytes
+  stderr: Bytes
+
+  // It exited with 0.
+  fn successful(self) -> Bool {
+    self.code == 0
+  }
+
+  fn failed(self) -> Bool {
+    self.code != 0
+  }
+
+  // What it wrote to its standard output, as text: bytes that aren't
+  // UTF-8 become U+FFFD, as Rust's from_utf8_lossy does.
+  fn output(self) -> String {
+    bx_cmd_text(self.stdout)
+  }
+
+  // What it wrote to its standard error, as text.
+  fn errors(self) -> String {
+    bx_cmd_text(self.stderr)
+  }
+
+  // Itself when it exited with 0; else Failed, with its exit code (or the
+  // signal) and the end of what it wrote to its standard error.
+  fn check(self) -> Output! {
+    if self.code == 0 {
+      return self
+    }
+    let said = self.errors().trim()
+    let tail = if said.len() > 500 { "...{said.slice(said.len() - 500, said.len())}" } else { said }
+    let how = if self.signal > 0 { "was stopped by signal {self.signal}" } else { "exited with {self.code}" }
+    Failed("command: the program {how}{if tail == "" { "" } else { ": {tail}" }}", {"code": "{self.code}", "signal": "{self.signal}"})
+  }
+}

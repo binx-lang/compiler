@@ -255,6 +255,45 @@ fn the_build_refuses_code_that_needs_what_the_sandbox_denies() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A sandboxed program never starts another (that one wouldn't be
+/// sandboxed): `import command` is refused at the build, and a SQLite
+/// database counts as files.
+#[test]
+fn starting_programs_and_sqlite_files_are_refused_at_the_build() {
+    let d = temp("programs");
+    project(
+        &d,
+        r#"{"network": true}"#,
+        "import command
+import sqlite
+
+fn main() -> ! {
+  print(command.new(\"date\").run()?.output())
+  let db = sqlite.open(\"shop.db\")?
+  db.close()
+}
+",
+    );
+    let o = binx(&d, &["build", "main.bx", "-o", "app"]);
+    assert!(!o.status.success());
+    let t = text(&o);
+    assert!(
+        t.contains("this program uses other programs (`import command`), which binx.json's sandbox doesn't allow"),
+        "{t}"
+    );
+    assert!(
+        t.contains("a sandboxed program never starts another"),
+        "{t}"
+    );
+    assert!(
+        t.contains(
+            "this program uses files (`import sqlite`), which binx.json's sandbox doesn't allow"
+        ),
+        "{t}"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn a_wrong_sandbox_setting_says_how_to_write_it() {
     let d = temp("bad");

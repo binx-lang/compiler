@@ -108,6 +108,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("simnet.c", include_str!("../runtime/simnet.c")),
     ("sandbox.c", include_str!("../runtime/sandbox.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
+    ("command.c", include_str!("../runtime/command.c")),
 ];
 
 /// The runtime's files for this build's target.
@@ -511,6 +512,7 @@ fn enforce_rules(l: &Loaded) {
             let denied = match u.kind {
                 "network" => !sb.network,
                 "files" => sb.read.is_empty() && sb.write.is_empty(),
+                "programs" => true,
                 _ => false,
             };
             let (file, line) = l.sm.file_line(u.span.start);
@@ -522,13 +524,16 @@ fn enforce_rules(l: &Loaded) {
                 .owner
                 .as_deref()
                 .map_or("this program".to_string(), |o| format!("the package {o}"));
-            let (what, help) = if u.kind == "network" {
-                (
+            let (what, help) = match u.kind {
+                "network" => (
                     "the network",
                     "if it should, allow it in binx.json: \"sandbox\": {\"network\": true}",
-                )
-            } else {
-                ("files", "list the folders it may use in binx.json: \"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}")
+                ),
+                "programs" => (
+                    "other programs",
+                    "a sandboxed program never starts another (that one wouldn't be sandboxed): run it outside, or take \"sandbox\" out of binx.json",
+                ),
+                _ => ("files", "list the folders it may use in binx.json: \"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}"),
             };
             let d = diag::Diag::new(
                 format!(
@@ -562,8 +567,16 @@ fn permissions_report(l: &Loaded) {
         (Some(a), Some(b)) => a.cmp(b),
     });
     if owners.is_empty() {
-        println!("Nothing reaches the network, files or the environment.");
+        println!("Nothing reaches the network, files, the environment or other programs.");
     }
+    // The module names line up, however long the longest.
+    let width = l
+        .uses
+        .iter()
+        .map(|u| u.import.len())
+        .max()
+        .unwrap_or(0)
+        .max(5);
     for owner in &owners {
         let who = owner
             .as_deref()
@@ -581,7 +594,7 @@ fn permissions_report(l: &Loaded) {
                 let (file, line) = l.sm.file_line(u.span.start);
                 let at = format!("{file}:{line}");
                 if !seen.contains(&at) {
-                    println!("  {k:<12} import {:<5} {at}", u.import);
+                    println!("  {k:<12} import {:<width$} {at}", u.import);
                     seen.push(at);
                 }
             }

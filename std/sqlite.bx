@@ -518,7 +518,16 @@ private fn connect(cfg: Config) -> Int! {
   if rc != 0 {
     failure(h, rc, 0) catch e {
       bx_sqlite_close(h)
-      return e
+      // Which file, and for SQLITE_CANTOPEN the usual reasons.
+      var said = e
+      let why = if e.message.starts_with("sqlite: ") { e.message.slice(8, e.message.len()) } else { e.message }
+      var hint = ""
+      if (rc & 255) == 14 {
+        // Read-only (flags 1) never makes the file; otherwise it's the folder.
+        hint = if cfg.flags == 1 { " (is it there, and may this program read it?)" } else { " (is there a folder for it, and may this program write there?)" }
+      }
+      said.message = "sqlite: could not open \"{cfg.path}\": {why}{hint}"
+      return said
     }
   }
   let _ = bx_sqlite_busy_timeout(h, cfg.busy_timeout)

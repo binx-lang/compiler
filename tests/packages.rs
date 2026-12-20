@@ -1213,7 +1213,7 @@ fn permissions_and_sized_channels() {
     set("  \"permissions\": {\"disk\": [\"internet\"]}");
     let e = err(&env.binx(&["check", "main.bx"]));
     assert!(
-        e.contains("\"permissions\": \"internet\" isn't a permission (they are \"network\", \"files\", \"environment\", \"c\")"),
+        e.contains("\"permissions\": \"internet\" isn't a permission (they are \"network\", \"files\", \"environment\", \"programs\", \"c\")"),
         "{e}"
     );
     set("  \"permissions\": [\"files\"]");

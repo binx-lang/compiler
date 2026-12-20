@@ -315,7 +315,12 @@ fn lists_watches_and_cuts() {
     fs::write(d.join("crowd.bx"), crowd).unwrap();
     fs::write(
         d.join("short.bx"),
-        "import time\n\nfn main() {\n  print(\"started\")\n  time.sleep(2500)\n}\n",
+        // Alive until the test is about to watch it, then 3 s more: never
+        // gone before `binx top` draws a page, however busy the machine.
+        format!(
+            "import fs\nimport time\n\nfn main() {{\n  print(\"started\")\n  while not fs.exists(\"{}\") {{\n    time.sleep(20)\n  }}\n  time.sleep(3000)\n}}\n",
+            d.join("go").display()
+        ),
     )
     .unwrap();
     for (src, exe) in [("crowd.bx", "crowd"), ("short.bx", "short")] {
@@ -350,6 +355,7 @@ fn lists_watches_and_cuts() {
     assert!(!all.contains("more (the most memory first"), "{all}");
 
     // Watched live: a page a second, until the program ends.
+    fs::write(d.join("go"), "").unwrap();
     let o = binx(&d, &["top", &spid.to_string()]);
     let t = text(&o);
     assert!(o.status.success(), "{t}");

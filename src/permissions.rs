@@ -1,5 +1,6 @@
 //! What a package can reach outside the program: the network, files, the
-//! environment, and (when packages may ship it, roadmap item 57) C code.
+//! environment, other programs, and (when packages may ship it, roadmap
+//! item 57) C code.
 //!
 //! BinX code reaches the world only through the standard library, so the
 //! compiler knows exactly what each package uses from its imports: a
@@ -18,6 +19,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("network", "the network"),
     ("files", "files"),
     ("environment", "environment variables and .env files"),
+    ("programs", "other programs"),
     ("c", "C code"),
 ];
 
@@ -25,8 +27,10 @@ pub const KINDS: &[(&str, &str)] = &[
 pub fn of_import(module: &str) -> Option<&'static str> {
     match module {
         "net" | "tls" | "http" => Some("network"),
-        "fs" => Some("files"),
+        // A SQLite database is a file.
+        "fs" | "sqlite" => Some("files"),
         "env" => Some("environment"),
+        "command" => Some("programs"),
         _ => None,
     }
 }

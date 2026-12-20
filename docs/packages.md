@@ -240,8 +240,9 @@ BinX code reaches the world only through the standard library, so the compiler k
 | Permission | Needed to import | Lets it |
 |---|---|---|
 | `network` | `net`, `tls`, `http` | open connections, listen, make HTTP requests |
-| `files` | `fs` | read and write files and folders |
+| `files` | `fs`, `sqlite` | read and write files and folders (a SQLite database is a file) |
 | `environment` | `env` | read environment variables and `.env` files |
+| `programs` | `command` | run other programs |
 | `c` | (reserved for when packages may include C code: [roadmap](roadmap.md)) | call C functions |
 
 **See it:**

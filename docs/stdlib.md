@@ -390,6 +390,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.ed25519_sign(seed, msg) -> Bytes` | The 64-byte Ed25519 signature (RFC 8032) of `msg`. The same seed and message always give the same signature. |
 | `crypto.ed25519_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a key or signature of the wrong length: they usually come from outside. |
 | `crypto.hmac_sha256(key, msg) -> Bytes` | HMAC-SHA-256: 32 bytes only someone with the key can make (webhook signatures, tokens). |
+| `crypto.hmac_md5(key, msg) -> Bytes` | HMAC-MD5, 16 bytes: only for old protocols that ask for it (SMTP's CRAM-MD5 login). Use `hmac_sha256` for anything new. |
 | `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. |
 | `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
@@ -398,6 +399,9 @@ if not crypto.equal(signature, claimed) {
 | `crypto.md5(data) -> Bytes` | MD5: **broken**, only for old protocols and file formats that require it. |
 | `crypto.sha1(data) -> Bytes` | SHA-1 (20 bytes): **broken for signatures**, only for old protocols that require it (MySQL's `mysql_native_password`, WebSocket handshakes, Git object names). |
 | `crypto.rsa_encrypt(public_key, data) -> Bytes!` | `data` encrypted with an RSA public key in PEM (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), OAEP padding with SHA-1 (OpenSSL's `RSA_PKCS1_OAEP_PADDING`, what MySQL expects). Different bytes each time. `Invalid` for a key that isn't an RSA public key, or data longer than the key's size in bytes minus 42 (214 for a 2048-bit key). |
+| `crypto.rsa_sign(private_key, data) -> Bytes!` | The RSA signature of `data`: RSASSA-PKCS1-v1_5 with SHA-256 (JWT's RS256, DKIM's `rsa-sha256`), with an unencrypted RSA private key in PEM (`BEGIN PRIVATE KEY` or `BEGIN RSA PRIVATE KEY`). The same key and data always give the same signature, byte for byte what OpenSSL gives. Invalid when the key isn't one. |
+| `crypto.rsa_verify(public_key, data, signature) -> Bool` | Whether `signature` is `rsa_sign`'s signature of `data` by the key matching `public_key` (PEM). `false` for a wrong key, data or signature, or a key that isn't RSA. |
+| `crypto.rsa_public_key(private_key) -> Bytes!` | The public half of an RSA private key, as DER SubjectPublicKeyInfo: what a DKIM DNS record holds (`p=` in base64). |
 
 Encrypting data to keep, and reading it back:
 
@@ -664,6 +668,79 @@ fn main() {
 A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal.
 
 With `binx run`, everything after the file name goes to the program: `binx run report.bx input.csv --verbose`.
+
+## `command`: run other programs
+
+```binx
+import command
+
+fn main() -> ! {
+  let out = command.new("git").args(["log", "--oneline", "-5"]).run()?
+  print(out.output())
+}
+```
+
+Like Laravel's `Process`, Go's `os/exec` and Rust's `std::process::Command`. Build the command step by step, then `run()` it:
+
+```binx
+let sent = command.new("sendmail")
+  .args(["-t", "-i"])
+  .input(message)          // what it reads on its standard input
+  .within(30_000)          // stop it after 30 s
+  .env("LANG", "C")        // added to this program's environment
+  .dir("/var/spool/mail")  // the folder it runs in
+  .run()?
+
+sent.check()?              // Failed unless it exited with 0
+```
+
+**No shell, ever.** Each argument reaches the program exactly as it is: a user's text can't turn into another command, because `;`, `|`, `&&`, `$(...)` and `*` are only characters. To run a shell line on purpose, name the shell: `command.new("sh").args(["-c", line])`.
+
+| On the command | Does |
+|---|---|
+| `command.new(program)` | The program, looked up in PATH unless it has a `/` |
+| `.args(list)`, `.arg(a)` | Its arguments, added in order |
+| `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
+| `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable` |
+| `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name) |
+| `.clean_env()` | Only the variables given with `env`, none of this program's own |
+| `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |
+| `.run() -> Output!` | Runs it to the end |
+| `.start() -> Running!` | Starts it, and gives it back while it runs |
+
+**Any exit code is an `Output`**, not a failure (as in Laravel): many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now), or runs past its time limit.
+
+| `Output` | |
+|---|---|
+| `out.code` | The exit code, or -1 when a signal ended it |
+| `out.signal` | The signal that ended it (9 for SIGKILL, 15 for SIGTERM), or 0 |
+| `out.output()`, `out.errors()` | What it wrote to its standard output and error, as text; bytes that aren't UTF-8 become U+FFFD |
+| `out.stdout`, `out.stderr` | The same, as `Bytes`, exactly |
+| `out.successful()`, `out.failed()` | It exited with 0, or not |
+| `out.check() -> Output!` | Itself when it exited with 0; else `Failed`, with the code and the end of its error output |
+
+**While it runs** (`start()`): write to it, see whether it still runs, wait for it, or stop it.
+
+```binx
+let sorter = command.new("sort").start()?
+for city in ["Québec", "Laval", "Gatineau"] {
+  sorter.write("{city}\n")?
+}
+print(sorter.wait()?.output())     // Gatineau, Laval, Québec
+```
+
+| `Running` | |
+|---|---|
+| `r.write(text)`, `r.write_bytes(b)` | Writes to its input: `Unavailable` once it doesn't read any more (just after it ends, the system may still take one write, which is then lost) |
+| `r.close_input()` | It reads the end of its input (most programs then finish) |
+| `r.running()` | Whether it still runs |
+| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid` |
+| `r.stop()` | SIGTERM, then SIGKILL a second later; waits until it ended |
+| `r.id()` | Its process id, as the system knows it |
+
+Both outputs are read at the same time, by processes of their own, so a program that writes a lot to one while this waits on the other never gets stuck. While it runs, the BinX process waiting for it is parked and every other process keeps running: a server can run thousands at once.
+
+A program that starts others needs the `"programs"` [permission](packages.md#permissions-what-a-package-can-reach) for its packages, and can't have a [sandbox](sandbox.md): the program it starts wouldn't be sandboxed, so the build refuses `import command` there.
 
 ## `process`: know when processes end, and restart them
 

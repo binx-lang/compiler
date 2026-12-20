@@ -71,12 +71,12 @@
 #undef MBEDTLS_ECP_DP_CURVE448_ENABLED
 
 /* Not used by BinX: certificate writing and requests, test code, debug
- * output, PSA's on-disk key storage. */
+ * output, PSA's on-disk key storage. (Key writing in DER stays:
+ * crypto.rsa_public_key gives a private key's public half with it.) */
 #undef MBEDTLS_X509_CRT_WRITE_C
 #undef MBEDTLS_X509_CSR_WRITE_C
 #undef MBEDTLS_X509_CREATE_C
 #undef MBEDTLS_X509_CSR_PARSE_C
-#undef MBEDTLS_PK_WRITE_C
 #undef MBEDTLS_PEM_WRITE_C
 #undef MBEDTLS_SELF_TEST
 #undef MBEDTLS_DEBUG_C

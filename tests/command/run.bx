@@ -1,0 +1,222 @@
+// The `command` module: running other programs, their input and output,
+// exit codes and signals, time limits, the environment and the folder,
+// programs that can't start, and many at once.
+
+import command
+import env
+import fs
+import time
+
+fn shown(r: command.Output!) -> String {
+  match r {
+    ok(out) -> "code {out.code}, signal {out.signal}: {out.output().trim()} / {out.errors().trim()}"
+    err(e) -> "failed ({kind(e)}): {e.message}"
+  }
+}
+
+fn kind(e: Error) -> String {
+  match e.kind {
+    NotFound -> "NotFound"
+    Invalid -> "Invalid"
+    Forbidden -> "Forbidden"
+    Unavailable -> "Unavailable"
+    Failed -> "Failed"
+    _ -> "other"
+  }
+}
+
+fn checked(r: command.Output!) -> String {
+  match r {
+    ok(out) -> match out.check() {
+      ok(same) -> "ok: {same.output().trim()}"
+      err(e) -> "failed ({kind(e)}): {e.message}"
+    }
+    err(e) -> "failed ({kind(e)}): {e.message}"
+  }
+}
+
+// ---------------------------------------------------------------- arguments
+
+fn arguments() {
+  // No shell: each argument arrives as it is.
+  print(shown(command.new("printf").args(["%s|", "a b", "c;d", "$(rm -rf /)", "`x`"]).arg("*").run()))
+  print(shown(command.new("/bin/sh").args(["-c", "echo \"$1-$2\"", "sh", "Rimouski", "Gatineau"]).run()))
+}
+
+// ---------------------------------------------------------------- input and output
+
+fn input_and_output() -> ! {
+  print(shown(command.new("cat").input("Montréal\nQuébec\n").run()))
+
+  // A megabyte each way: reading and writing at once, nothing stuck.
+  var big = ""
+  for i in 0..20_000 {
+    big = big + "line {i} of the Saguenay\n"
+  }
+  let out = command.new("cat").input(big).run()?
+  print("cat gave back {out.stdout.len()} bytes, the same: {out.output() == big}")
+
+  let bytes = command.new("cat").input_bytes("abc".to_bytes()).run()?
+  print("bytes: {bytes.output()}")
+
+  // Bytes that aren't UTF-8 become U+FFFD.
+  let odd = command.new("printf").arg("a\\377b\\303").run()?
+  print("odd bytes: {odd.output().to_bytes().hex()}")
+
+  // Both outputs, and an exit code.
+  print(shown(command.new("sh").args(["-c", "echo out; echo oops >&2; exit 3"]).run()))
+  let three = command.new("sh").args(["-c", "exit 3"]).run()?
+  print("successful {three.successful()}, failed {three.failed()}")
+  print(checked(command.new("sh").args(["-c", "echo 'no such order' >&2; exit 4"]).run()))
+  print(checked(command.new("sh").args(["-c", "exit 5"]).run()))
+  print(checked(command.new("echo").arg("fine").run()))
+
+  // A long error output: its end.
+  let long = checked(command.new("sh").args(["-c", "i=0; while [ $i -lt 100 ]; do echo \"error number $i\" >&2; i=$((i+1)); done; exit 1"]).run())
+  print("long: {long.len()} characters, starts {long.slice(0, 42)}")
+
+  // A signal.
+  print(shown(command.new("sh").args(["-c", "kill -9 $$"]).run()))
+  print(checked(command.new("sh").args(["-c", "kill -15 $$"]).run()))
+}
+
+// ---------------------------------------------------------------- time limits
+
+fn time_limits() -> ! {
+  let started = time.now_ms()
+  print(shown(command.new("sleep").arg("5").within(300).run()))
+  print("stopped in time: {time.now_ms() - started < 3_000}")
+
+  // It closed its outputs, then went on.
+  print(shown(command.new("sh").args(["-c", "exec >&- 2>&-; sleep 5"]).within(300).run()))
+
+  // In time.
+  print(shown(command.new("sh").args(["-c", "sleep 0.1; echo done"]).within(5_000).run()))
+  print(shown(command.new("sh").args(["-c", "exec >&- 2>&-; sleep 0.2"]).run()))
+
+  // A program that ignores SIGTERM is stopped anyway.
+  let t = time.now_ms()
+  print(shown(command.new("sh").args(["-c", "trap '' TERM; sleep 5"]).within(200).run()))
+  print("ignoring TERM, stopped within 3 s: {time.now_ms() - t < 3_000}")
+}
+
+// ---------------------------------------------------------------- environment and folder
+
+fn environment_and_folder() -> ! {
+  let mine = command.new("env").env("CITY", "Québec").run()?
+  print("CITY in env: {mine.output().contains("CITY=Québec")}, PATH kept: {mine.output().contains("PATH=")}")
+  print(shown(command.new("/usr/bin/env").clean_env().env("A", "1").env("B", "two words").run()))
+  env.set("BINX_TEST_CITY", "Laval")?
+  print(shown(command.new("/usr/bin/env").clean_env().run()))
+  let replaced = command.new("env").env("BINX_TEST_CITY", "Lévis").run()?
+  print("replaced: {replaced.output().contains("BINX_TEST_CITY=Lévis")}, once: {replaced.output().split("BINX_TEST_CITY=").len() == 2}")
+
+  fs.make_dir("work") catch ignored {}
+  fs.write("work/note.txt", "from Sherbrooke")?
+  print(shown(command.new("cat").arg("note.txt").dir("work").run()))
+  print(shown(command.new("pwd").dir("/").run()))
+  print(shown(command.new("pwd").dir("no-such-folder").run()))
+}
+
+// ---------------------------------------------------------------- can't start
+
+fn cant_start() -> ! {
+  print(shown(command.new("no-such-program-anywhere").run()))
+  print(shown(command.new("./no-such-file").run()))
+  print(shown(command.new("").run()))
+
+  fs.write("not-runnable.sh", "echo hi\n")?
+  print(shown(command.new("./not-runnable.sh").run()))
+
+  // Too long to pass to any program.
+  var huge = "x"
+  for _ in 0..25 {
+    huge = huge + huge
+  }
+  match command.new("echo").arg(huge).run() {
+    ok(_) -> print("ran?")
+    err(e) -> print("too long: {kind(e)}, {e.message.starts_with("command: echo could not start (")}")
+  }
+}
+
+// ---------------------------------------------------------------- while it runs
+
+fn while_it_runs() -> ! {
+  let r = command.new("cat").start()?
+  print("an id: {r.id() > 0}, running: {r.running()}")
+  r.write("Trois-Rivières\n")?
+  r.write_bytes("Chicoutimi\n".to_bytes())?
+  let out = r.wait()?
+  print(shown(out))
+
+  r.close_input()
+  match r.write("more") {
+    ok -> print("wrote?")
+    err(e) -> print("closed: {kind(e)}: {e.message}")
+  }
+
+  // It ended, and doesn't read: writing fails. (For a moment after it
+  // ends, the system may still take one write into the pipe, lost: so
+  // the test writes until it's refused, a few times at most.)
+  let quick = command.new("true").start()?
+  while quick.running() {
+    time.sleep(5)
+  }
+  var said = "wrote?"
+  var tries = 0
+  while said == "wrote?" and tries < 100 {
+    quick.write("x") catch e {
+      said = "ended: {kind(e)}: {e.message}"
+    }
+    if said == "wrote?" {
+      time.sleep(5)
+    }
+    tries += 1
+  }
+  print(said)
+  print(shown(quick.wait()))
+  print(shown(quick.wait()))
+  print("after wait, its id: {quick.id()}, running: {quick.running()}")
+  quick.stop()
+
+  // Stopped while it runs.
+  let slow = command.new("sleep").arg("30").start()?
+  slow.stop()
+  print("after stop, running: {slow.running()}")
+  print(shown(slow.wait()))
+
+  // Input given before it starts, then more.
+  let more = command.new("cat").input("first\n").start()?
+  print(shown(more.wait()))
+}
+
+// ---------------------------------------------------------------- many at once
+
+fn one(i: Int, done: Channel[String]) {
+  match command.new("sh").args(["-c", "echo $1", "sh", "{i}"]).run() {
+    ok(out) -> done.send(out.output().trim())
+    err(e) -> done.send(e.message)
+  }
+}
+
+fn many() {
+  let done: Channel[String] = channel()
+  for i in 0..200 {
+    spawn one(i, done)
+  }
+  var sum = 0
+  for _ in 0..200 {
+    sum += (done.receive() ?? "").to_int() ?? -100_000
+  }
+  print("200 at once, sum {sum}")
+}
+
+fn main() -> ! {
+  arguments()
+  input_and_output()?
+  time_limits()?
+  environment_and_folder()?
+  cant_start()?
+  while_it_runs()?
+  many()
+}

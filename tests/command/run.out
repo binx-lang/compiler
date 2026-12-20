@@ -1,0 +1,47 @@
+code 0, signal 0: a b|c;d|$(rm -rf /)|`x`|*| / 
+code 0, signal 0: Rimouski-Gatineau / 
+code 0, signal 0: Montréal
+Québec / 
+cat gave back 528890 bytes, the same: true
+bytes: abc
+odd bytes: 61efbfbd62efbfbd
+code 3, signal 0: out / oops
+successful false, failed true
+failed (Failed): command: the program exited with 4: no such order
+failed (Failed): command: the program exited with 5
+ok: fine
+long: 556 characters, starts failed (Failed): command: the program exit
+code -1, signal 9:  / 
+failed (Failed): command: the program was stopped by signal 15
+failed (Unavailable): command: sleep took longer than 300 ms, and was stopped
+stopped in time: true
+failed (Unavailable): command: sh took longer than 300 ms, and was stopped
+code 0, signal 0: done / 
+code 0, signal 0:  / 
+failed (Unavailable): command: sh took longer than 200 ms, and was stopped
+ignoring TERM, stopped within 3 s: true
+CITY in env: true, PATH kept: true
+code 0, signal 0: A=1
+B=two words / 
+code 0, signal 0:  / 
+replaced: true, once: true
+code 0, signal 0: from Sherbrooke / 
+code 0, signal 0: / / 
+failed (NotFound): command: there is no folder "no-such-folder" to run pwd in
+failed (NotFound): command: there is no program "no-such-program-anywhere" (looked up in PATH)
+failed (NotFound): command: there is no program "./no-such-file"
+failed (Invalid): command: no program to run
+failed (Forbidden): command: ./not-runnable.sh may not be run (Permission denied)
+too long: Unavailable, true
+an id: true, running: true
+code 0, signal 0: Trois-Rivières
+Chicoutimi / 
+closed: Invalid: command: cat's input is closed
+ended: Unavailable: command: true doesn't read its input any more
+code 0, signal 0:  / 
+failed (Invalid): command: true was already waited for
+after wait, its id: -1, running: false
+after stop, running: false
+code -1, signal 15:  / 
+code 0, signal 0: first / 
+200 at once, sum 19900
