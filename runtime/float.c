@@ -227,3 +227,21 @@ int64_t bx_math_ln(int64_t x) { return B(log(F(x))); }
 int64_t bx_math_log10(int64_t x) { return B(log10(F(x))); }
 int64_t bx_math_log2(int64_t x) { return B(log2(F(x))); }
 int64_t bx_math_pow(int64_t x, int64_t y) { return B(pow(F(x), F(y))); }
+
+// A Float already travels as its 64 bits: both ways are the same bits.
+int64_t bx_math_float_bits(int64_t x) { return x; }
+int64_t bx_math_float_from_bits(int64_t bits) { return bits; }
+
+int64_t bx_math_float32_bits(int64_t x) {
+    float f = (float)F(x);
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    return (int64_t)u;
+}
+
+int64_t bx_math_float32_from_bits(int64_t bits) {
+    uint32_t u = (uint32_t)bits;
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return B((double)f);
+}

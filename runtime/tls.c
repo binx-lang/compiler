@@ -447,6 +447,18 @@ void bx_ssl_client_free(int64_t cfg) {
 
 // ---------------------------------------------------------------- sessions
 
+/*
+  A session can be shared by processes on different threads: one reading
+  while another writes (a client's reader process and its writer), or one
+  closing it while another reads. mbedTLS allows one call at a time on a
+  context, so `lock` is held for each call. Each call is short: none ever
+  waits inside (a read or write with nothing to do returns WANT_READ/WRITE
+  and the process parks after the lock is released).
+
+  `refs` counts the handle and every call under way: closing takes the
+  handle away at once, and the memory is freed when the last call ends,
+  never under a call still using it.
+*/
 typedef struct {
     mbedtls_ssl_context ssl;
     int64_t fd;
@@ -454,7 +466,57 @@ typedef struct {
     int client;
     Config *cfg; // holds a reference to it
     char host[256];
+    pthread_mutex_t lock;
+    _Atomic int64_t refs;
+    int closed; // under `lock`: said goodbye, socket closed
 } Session;
+
+// The session behind handle `h`, with a reference for the caller (give it
+// back with session_put), or NULL if it was closed. `take` also takes the
+// handle away (its own reference then belongs to the caller too).
+static Session *session_get(int64_t h, int take) {
+    int64_t i = (h & 0xffffffff) - 1;
+    uint32_t gen = (uint32_t)(h >> 32);
+    Session *s = NULL;
+    pthread_mutex_lock(&slot_lock);
+    if (h > 0 && i < slot_count && slot_session[i] && (slot_gen[i] & 0x7fffffff) == gen && !(slot_gen[i] & 0x80000000)) {
+        s = slot_ptr[i];
+        s->refs++;
+        if (take) {
+            slot_gen[i] = (slot_gen[i] + 1) | 0x80000000;
+            slot_ptr[i] = (void *)(intptr_t)(slot_free + 1);
+            slot_free = i;
+        }
+    }
+    pthread_mutex_unlock(&slot_lock);
+    return s;
+}
+
+static void session_put(Session *s) {
+    if (--s->refs > 0) return;
+    mbedtls_ssl_free(&s->ssl);
+    config_free(s->cfg);
+    pthread_mutex_destroy(&s->lock);
+    free(s);
+}
+
+// The session, locked and still open, or NULL (then nothing is held).
+static Session *session_use(int64_t h) {
+    Session *s = session_get(h, 0);
+    if (!s) return NULL;
+    pthread_mutex_lock(&s->lock);
+    if (s->closed) {
+        pthread_mutex_unlock(&s->lock);
+        session_put(s);
+        return NULL;
+    }
+    return s;
+}
+
+static void session_done(Session *s) {
+    pthread_mutex_unlock(&s->lock);
+    session_put(s);
+}
 
 // The simulated network of seeded runs (simnet.c).
 int bx_simnet_is(int64_t fd);
@@ -525,6 +587,8 @@ int64_t bx_ssl_session(int64_t cfg, int64_t sock, const BxStr *host) {
     s->fd = fd;
     s->sock = sock;
     s->client = c->client;
+    s->refs = 1; // the handle's
+    pthread_mutex_init(&s->lock, NULL);
     cstr(host, s->host, sizeof s->host);
     mbedtls_ssl_init(&s->ssl);
     char e[200];
@@ -533,6 +597,7 @@ int64_t bx_ssl_session(int64_t cfg, int64_t sock, const BxStr *host) {
     if (r != 0) {
         set_err("could not start TLS (%s)", why(r, e, sizeof e));
         mbedtls_ssl_free(&s->ssl);
+        pthread_mutex_destroy(&s->lock);
         free(s);
         return 0;
     }
@@ -563,18 +628,22 @@ static void verify_err(Session *s) {
 // The handshake: 0 when done, -2 when the caller must park and call again,
 // -1 on failure.
 int64_t bx_ssl_handshake(int64_t sess) {
-    Session *s = handle_get(sess, 0);
+    Session *s = session_use(sess);
     if (!s) {
         set_err("the connection is closed");
         return -1;
     }
     bx_fd_own(s->fd);
     int r = mbedtls_ssl_handshake(&s->ssl);
-    if (r == 0) return 0;
+    if (r == 0) {
+        session_done(s);
+        return 0;
+    }
     if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
         // -2 says "park" already: a flag left set would make the next
         // write park with nothing to wake it.
         bx_current()->io_wait = 0;
+        session_done(s);
         return -2;
     }
     char e[200];
@@ -584,6 +653,7 @@ int64_t bx_ssl_handshake(int64_t sess) {
         set_err("the TLS handshake with \"%s\" failed (%s)", s->host, why(r, e, sizeof e));
     else
         set_err("the TLS handshake with a client failed (%s)", why(r, e, sizeof e));
+    session_done(s);
     return -1;
 }
 
@@ -592,25 +662,31 @@ static _Thread_local unsigned char read_buf[65536];
 // Up to `max` bytes as a String?; none at the end of the stream, on error,
 // or when the caller must park and retry (bx_io_wait_needed() tells which).
 void *bx_ssl_read(int64_t sess, int64_t max) {
-    Session *s = handle_get(sess, 0);
+    Session *s = session_use(sess);
     if (!s) return NULL; // closed
     bx_fd_own(s->fd);
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
+    void *out = NULL;
     for (;;) {
         int n = mbedtls_ssl_read(&s->ssl, read_buf, (size_t)max);
-        if (n > 0) return bx_str_from((const char *)read_buf, n);
+        if (n > 0) {
+            out = bx_str_from((const char *)read_buf, n);
+            break;
+        }
         // TLS 1.3 messages that carry no data (session tickets): read on.
         if (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
-        return NULL; // closed, failed, or WANT_READ/WRITE (wait registered)
+        break; // closed, failed, or WANT_READ/WRITE (wait registered)
     }
+    session_done(s);
+    return out;
 }
 
 // Writes `data` from byte `from` on. Returns how far it got (the caller
 // parks and retries when bx_io_wait_needed()), or -1 if the connection is
 // broken.
 int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
-    Session *s = handle_get(sess, 0);
+    Session *s = session_use(sess);
     if (!s) return -1; // closed
     bx_fd_own(s->fd);
     int64_t done = from;
@@ -620,9 +696,10 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
             done += n;
             continue;
         }
-        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) return done;
-        return -1;
+        if (n != MBEDTLS_ERR_SSL_WANT_READ && n != MBEDTLS_ERR_SSL_WANT_WRITE) done = -1;
+        break;
     }
+    session_done(s);
     return done;
 }
 
@@ -643,22 +720,34 @@ static int bio_recv_never(void *ctx, unsigned char *buf, size_t len) {
 // Says goodbye (best effort: never waits), frees the session and closes
 // the socket.
 // Closing twice, or a handle already closed, does nothing.
+//
+// Another process may be using the session: the lock waits for its call
+// to end, and closing the socket wakes it if it's waiting to read or
+// write, to find the connection closed. The memory goes with the last
+// reference.
 void bx_ssl_close(int64_t sess) {
-    Session *s = handle_get(sess, 1);
+    Session *s = session_get(sess, 1);
     if (!s) return;
-    mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_never, NULL);
-    mbedtls_ssl_close_notify(&s->ssl);
-    mbedtls_ssl_free(&s->ssl);
-    bx_net_close(s->sock);
-    config_free(s->cfg);
-    free(s);
+    pthread_mutex_lock(&s->lock);
+    if (!s->closed) {
+        s->closed = 1;
+        mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_never, NULL);
+        mbedtls_ssl_close_notify(&s->ssl);
+        bx_net_close(s->sock);
+    }
+    pthread_mutex_unlock(&s->lock);
+    session_put(s); // the caller's
+    session_put(s); // the handle's
 }
 
 // The protocol ALPN agreed on for a session ("" if none was).
 BxStr *bx_ssl_alpn(int64_t sess) {
-    Session *s = handle_get(sess, 0);
-    const char *p = s ? mbedtls_ssl_get_alpn_protocol(&s->ssl) : NULL;
-    return bx_str_from(p ? p : "", p ? (int64_t)strlen(p) : 0);
+    Session *s = session_use(sess);
+    if (!s) return bx_str_from("", 0);
+    const char *p = mbedtls_ssl_get_alpn_protocol(&s->ssl);
+    BxStr *out = bx_str_from(p ? p : "", p ? (int64_t)strlen(p) : 0);
+    session_done(s);
+    return out;
 }
 
 // Process `p` crashed or was stopped: close the TLS sessions on sockets it

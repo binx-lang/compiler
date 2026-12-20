@@ -20,6 +20,10 @@ extern fn bx_math_log10(x: Float) -> Float
 extern fn bx_math_log2(x: Float) -> Float
 extern fn bx_math_pow(x: Float, y: Float) -> Float
 extern fn bx_math_random() -> Int
+extern fn bx_math_float_bits(x: Float) -> Int
+extern fn bx_math_float_from_bits(bits: Int) -> Float
+extern fn bx_math_float32_bits(x: Float) -> Int
+extern fn bx_math_float32_from_bits(bits: Int) -> Float
 
 // π, the ratio of a circle's circumference to its diameter.
 fn pi() -> Float {
@@ -94,6 +98,38 @@ fn log2(x: Float) -> Float {
 // `x` raised to `y`.
 fn pow(x: Float, y: Float) -> Float {
   bx_math_pow(x, y)
+}
+
+// ---------------------------------------------------------------- bits
+
+/*
+  A Float's 64 bits, as IEEE 754 lays them out (1 sign bit, 11 of
+  exponent, 52 of fraction): what binary formats and protocols store.
+  Exact for every Float, NaN and infinities included.
+
+    math.float_bits(1.0)                     // 4607182418800017408 (0x3FF0000000000000)
+    math.float_from_bits(4607182418800017408)  // 1.0
+*/
+fn float_bits(x: Float) -> Int {
+  bx_math_float_bits(x)
+}
+
+// The Float whose 64 bits are `bits` (see float_bits).
+fn float_from_bits(bits: Int) -> Float {
+  bx_math_float_from_bits(bits)
+}
+
+/*
+  The 32 bits of `x` as a single-precision float (rounded to the nearest
+  one: 0.1 becomes 0.100000001490116...), from 0 to 4294967295.
+*/
+fn float32_bits(x: Float) -> Int {
+  bx_math_float32_bits(x)
+}
+
+// The single-precision float whose 32 bits are the low 32 of `bits`, as a Float.
+fn float32_from_bits(bits: Int) -> Float {
+  bx_math_float32_from_bits(bits)
 }
 
 // ---------------------------------------------------------------- random numbers

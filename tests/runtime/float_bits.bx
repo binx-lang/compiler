@@ -1,0 +1,46 @@
+// A Float's bits and back: math.float_bits, float_from_bits and the
+// 32-bit pair, at the edges IEEE 754 has.
+
+import math
+
+fn show(x: Float) {
+  let b = math.float_bits(x)
+  let back = math.float_from_bits(b)
+  if x != x {
+    // NaN's sign bit differs by machine (Intel sets it): only check it survives.
+    print("NaN back {back != back}")
+    return
+  }
+  print("{x}: {b} back {back == x and 1.0 / back == 1.0 / x}")
+}
+
+fn main() {
+  show(0.0)
+  show(-0.0)
+  show(1.0)
+  show(-2.0)
+  show(0.1)
+  show(1.7976931348623157e308)
+  show(2.2250738585072014e-308)
+  show(5e-324)
+  show(1.0 / 0.0)
+  show(-1.0 / 0.0)
+  show(0.0 / 0.0)
+
+  // Any 64 bits give a Float: the largest negative NaN pattern too.
+  let odd = math.float_from_bits(-1)
+  print("all ones is NaN: {odd != odd}")
+
+  // Singles: the nearest one, and back.
+  print("1.5 as 32 bits: {math.float32_bits(1.5)}")
+  print("-1.5 as 32 bits: {math.float32_bits(-1.5)}")
+  print("0.1 as 32 bits: {math.float32_bits(0.1)}")
+  print("0.1 through 32 bits: {math.float32_from_bits(math.float32_bits(0.1))}")
+  print("smallest single: {math.float32_from_bits(1)}")
+  print("infinity: {math.float32_from_bits(2139095040)}")
+  let nan32 = math.float32_from_bits(2143289344)
+  print("NaN: {nan32 != nan32}")
+  // Only the low 32 bits count.
+  print("high bits ignored: {math.float32_from_bits(4294967296 + 1069547520)}")
+  print("too big for a single: {math.float32_bits(1e300)}")
+}

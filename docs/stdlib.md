@@ -488,6 +488,10 @@ let dist = 2.0 * 6371.0 * math.asin(math.sin(dlat * rad / 2).sqrt())
 | `math.exp(x)` | e raised to `x` |
 | `math.ln(x)`, `math.log10(x)`, `math.log2(x)` | Logarithms; `NaN` for negative numbers, `-inf` for 0 |
 | `math.pow(x, y)` | `x` raised to `y` |
+| `math.float_bits(x)` | The 64 bits of `x`, as IEEE 754 lays them out (sign, exponent, fraction), as an `Int`: what binary formats and protocols store. Exact for every Float, NaN and infinities included |
+| `math.float_from_bits(bits)` | The Float with those 64 bits: `math.float_from_bits(math.float_bits(x))` is `x` |
+| `math.float32_bits(x)` | The 32 bits of `x` as a single-precision float, rounded to the nearest one (0 to 4294967295) |
+| `math.float32_from_bits(bits)` | The single-precision float with the low 32 of `bits`, as a Float |
 
 The results come from the system's math library, which is correct to within one unit in the last digit. A different machine (or the playground in your browser) can occasionally differ in that last digit. Print with `x.fixed(n)` when output must match exactly across machines. In compute-only functions (the LLVM back end), the calls go straight to the C library, so `math.sin` in a loop runs at C speed.
 
