@@ -41,3 +41,20 @@ fn main() -> ! {
   let c = env.settings(Mode)?
   print(c)
 }
+
+// case: `env.settings` takes the type to fill
+import env
+
+fn main() -> ! {
+  let c = env.settings(1)?
+  print(c)
+}
+
+// case: `env.settings` takes the type to fill
+import env
+import time
+
+fn main() -> ! {
+  let c = env.settings(time.zone.x)?
+  print(c)
+}

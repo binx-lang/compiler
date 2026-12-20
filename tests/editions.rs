@@ -275,3 +275,104 @@ fn editions_are_checked() {
     assert!(out(&v).contains("(edition 2027)"), "{}", out(&v));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Runs binx in a terminal (a pseudo-terminal made by `script`), typing
+/// `input` a line at a time: for the question `binx upgrade --fix` asks.
+fn in_terminal(dir: &Path, home: &Path, args: &[&str], input: &str) -> String {
+    use std::io::Write;
+    let exe = env!("CARGO_BIN_EXE_binx");
+    let mut cmd = Command::new("script");
+    if cfg!(target_os = "macos") {
+        cmd.arg("-q").arg("/dev/null").arg(exe).args(args);
+    } else {
+        let line = std::iter::once(exe)
+            .chain(args.iter().copied())
+            .map(|a| format!("'{a}'"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        cmd.args(["-qec", &line, "/dev/null"]);
+    }
+    let mut child = cmd
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .env("BINX_HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("script runs");
+    let mut stdin = child.stdin.take().unwrap();
+    let pause = std::time::Duration::from_millis(400);
+    std::thread::sleep(pause);
+    for line in input.split_inclusive('\n') {
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+        std::thread::sleep(pause);
+    }
+    drop(stdin);
+    let o = child.wait_with_output().unwrap();
+    format!("{}{}", out(&o), err(&o)).replace("\r\n", "\n")
+}
+
+#[test]
+fn upgrade_asks_and_refuses() {
+    let d = temp("upgrade-ask");
+    let home = d.join("home");
+    let manifest = "{\n  \"name\": \"shop\"\n}\n";
+    let code = "fn main() {\n  let where = 1\n  print(where)\n}\n";
+
+    // In a terminal it asks; anything but yes changes nothing.
+    let no = d.join("no");
+    fs::create_dir_all(&no).unwrap();
+    fs::write(no.join("binx.json"), manifest).unwrap();
+    fs::write(no.join("main.bx"), code).unwrap();
+    let t = in_terminal(&no, &home, &["upgrade", "--fix"], "n\n");
+    assert!(t.contains("Apply these changes to 1 file? [y/N]"), "{t}");
+    assert!(t.contains("nothing changed"), "{t}");
+    assert_eq!(fs::read_to_string(no.join("main.bx")).unwrap(), code);
+    let t = in_terminal(&no, &home, &["upgrade", "--fix"], "y\n");
+    assert!(t.contains("renamed 2 names"), "{t}");
+    assert_eq!(
+        fs::read_to_string(no.join("main.bx")).unwrap(),
+        code.replace("where", "where_")
+    );
+
+    // A module file named with a reserved word: renamed by hand first.
+    let m = d.join("module");
+    fs::create_dir_all(&m).unwrap();
+    fs::write(m.join("binx.json"), manifest).unwrap();
+    fs::write(m.join("where.bx"), "fn x() -> Int {\n  1\n}\n").unwrap();
+    fs::write(
+        m.join("main.bx"),
+        "import where\n\nfn main() {\n  print(where.x())\n}\n",
+    )
+    .unwrap();
+    let r = binx(&m, &home, &["upgrade", "--fix", "--yes"]);
+    assert_eq!(r.status.code(), Some(1));
+    assert!(
+        err(&r).contains("1 module file is named with a reserved word: rename it first"),
+        "{}",
+        err(&r)
+    );
+
+    // Code that doesn't read: its error first.
+    let s = d.join("broken-code");
+    fs::create_dir_all(&s).unwrap();
+    fs::write(s.join("binx.json"), manifest).unwrap();
+    fs::write(s.join("main.bx"), "fn main() {\n  print(\"Montreal)\n}\n").unwrap();
+    let r = binx(&s, &home, &["upgrade"]);
+    assert_eq!(r.status.code(), Some(1));
+    assert!(err(&r).contains("fix this error first"), "{}", err(&r));
+
+    // Wrong arguments, a missing file, a binx.json that doesn't read.
+    let r = binx(&d, &home, &["upgrade", "--bogus"]);
+    assert!(!r.status.success());
+    let r = binx(&d, &home, &["upgrade", "nope.bx"]);
+    assert!(err(&r).contains("cannot read nope.bx"), "{}", err(&r));
+    let b = d.join("broken-json");
+    fs::create_dir_all(&b).unwrap();
+    fs::write(b.join("binx.json"), "{ nope").unwrap();
+    let r = binx(&b, &home, &["upgrade"]);
+    assert!(err(&r).contains("binx.json: line 1"), "{}", err(&r));
+    let _ = fs::remove_dir_all(&d);
+}

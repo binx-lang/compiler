@@ -377,11 +377,18 @@ fn apply(text: &str, edits: &[(Span, String)]) -> String {
 /// added after `"name"`.
 fn set_edition(json: &str, to: &str) -> String {
     if let Some(k) = json.find("\"edition\"") {
-        let after = &json[k + 9..];
-        let open = after.find('"').map(|p| k + 9 + p);
-        let close = open.and_then(|o| json[o + 1..].find('"').map(|p| o + 1 + p));
-        if let (Some(o), Some(c)) = (open, close) {
-            return format!("{}{to}{}", &json[..o + 1], &json[c..]);
+        // Its value, whatever it is: from after the `:` to the end of it.
+        if let Some(colon) = json[k + 9..].find(':').map(|p| k + 9 + p) {
+            let start =
+                colon + 1 + (json[colon + 1..].len() - json[colon + 1..].trim_start().len());
+            let end = if json[start..].starts_with('"') {
+                json[start + 1..].find('"').map(|p| start + 1 + p + 1)
+            } else {
+                json[start..].find([',', '}', '\n']).map(|p| start + p)
+            };
+            if let Some(end) = end {
+                return format!("{}\"{to}\"{}", &json[..start], &json[end..]);
+            }
         }
     }
     let line_end = json
@@ -468,4 +475,40 @@ fn has_main(f: &Path, edited: &HashMap<PathBuf, String>) -> bool {
 fn show(p: &Path, cwd: &Path) -> String {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     p.strip_prefix(&cwd).unwrap_or(p).display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::set_edition;
+
+    #[test]
+    fn sets_the_edition_in_binx_json() {
+        // Replaced where it is.
+        assert_eq!(
+            set_edition(
+                "{\n  \"name\": \"shop\",\n  \"edition\": \"2027\"\n}\n",
+                "2028"
+            ),
+            "{\n  \"name\": \"shop\",\n  \"edition\": \"2028\"\n}\n"
+        );
+        // Added after the name, at its indentation.
+        assert_eq!(
+            set_edition(
+                "{\n    \"name\": \"shop\",\n    \"dependencies\": {}\n}\n",
+                "2028"
+            ),
+            "{\n    \"name\": \"shop\",\n    \"edition\": \"2028\",\n    \"dependencies\": {}\n}\n"
+        );
+        // No name: first in the object.
+        assert_eq!(set_edition("{}", "2028"), "{\"edition\": \"2028\", }");
+        // A value that isn't text is replaced too: never a second key.
+        assert_eq!(
+            set_edition("{\"edition\": 7}", "2028"),
+            "{\"edition\": \"2028\"}"
+        );
+        assert_eq!(
+            set_edition("{\"edition\":2026, \"name\": \"a\"}", "2028"),
+            "{\"edition\":\"2028\", \"name\": \"a\"}"
+        );
+    }
 }

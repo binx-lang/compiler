@@ -241,3 +241,50 @@ type P {
 
 fn main() {
 }
+
+// case: constant `A` is defined twice
+let A = 1
+let A = 2
+
+fn main() {
+  print(A)
+}
+
+// case: `Point` is already the name of a type
+type Point {
+  x: Int
+}
+
+let Point = 2
+
+fn main() {
+  print(Point)
+}
+
+// case: a constant's value must be known when the program compiles, and calling `len` isn't
+let A = [1, 2].len()
+
+fn main() {
+  print(A)
+}
+
+// case: can't tell the type of this constant from a number this large (only a Decimal holds it)
+let BIG = 99999999999999999999999
+
+fn main() {
+  print(BIG)
+}
+
+// case: can't tell the type of this constant from an empty map
+let E = {}
+
+fn main() {
+  print(E.len())
+}
+
+// case: `B` isn't a constant
+let A = B
+
+fn main() {
+  print(A)
+}

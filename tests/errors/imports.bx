@@ -121,3 +121,40 @@ import math as m
 fn main() {
   print(math.pi())
 }
+
+// case: `math` is imported twice
+import math
+import math
+
+fn main() {
+  print(math.pi())
+}
+
+// case: `math` has no `json`
+import json
+import math.{json}
+
+fn main() {
+  print(json.encode(1))
+}
+
+// case: `time` has no `Monday`
+import time.{Monday}
+
+fn main() {
+  print(time.Monday)
+}
+
+// case: `time` has no `in_zone`
+import time.{in_zone}
+
+fn main() {
+  print(1)
+}
+
+// case: `time` has no `Durration`
+import time.{Durration}
+
+fn main() {
+  print(1)
+}

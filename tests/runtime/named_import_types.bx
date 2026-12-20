@@ -1,0 +1,40 @@
+// Names listed in an import, used inside other types: fields, enum cases,
+// maps, optionals, lists and function types all mean the listed type.
+
+import time.{Duration, Weekday}
+
+type Shift {
+  length: Duration
+  day: Weekday
+  breaks: List[Duration]
+}
+
+enum Plan {
+  Off
+  Work(shift: Shift, extra: Duration?)
+}
+
+fn hours(d: Duration) -> Int {
+  d.ns / 3_600_000_000_000
+}
+
+fn total(plans: Map[String, Plan], f: fn(Duration) -> Int) -> Int {
+  var sum = 0
+  for name in plans.keys() {
+    match plans[name] ?? Off {
+      Work(s, extra) -> {
+        sum += f(s.length)
+        sum += f(extra ?? time.hours(0))
+      }
+      Off -> sum += 0
+    }
+  }
+  sum
+}
+
+fn main() {
+  let s = Shift(time.hours(8), time.Monday, [time.minutes(30)])
+  let plans: Map[String, Plan] = {"Montreal": Work(s, time.hours(2)), "Laval": Off}
+  print(total(plans, hours))
+  print(s.breaks.len(), " ", s.day.number())
+}

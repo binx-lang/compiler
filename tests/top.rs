@@ -305,3 +305,60 @@ fn binx_run_includes_it_named_after_the_file() {
     let _ = c.wait();
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Several programs: `binx top` lists them. One watched live until it ends,
+/// and one with more processes than fit, cut unless `--all`.
+#[test]
+fn lists_watches_and_cuts() {
+    let d = dir("many");
+    let crowd = PROGRAM.replace("for i in 0..5 {", "for i in 0..60 {");
+    fs::write(d.join("crowd.bx"), crowd).unwrap();
+    fs::write(
+        d.join("short.bx"),
+        "import time\n\nfn main() {\n  print(\"started\")\n  time.sleep(2500)\n}\n",
+    )
+    .unwrap();
+    for (src, exe) in [("crowd.bx", "crowd"), ("short.bx", "short")] {
+        let o = binx(&d, &["build", "--with-top", src, "-o", exe]);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+    let crowd = start(&d.join("crowd"));
+    let short = start(&d.join("short"));
+    let (cpid, spid) = (crowd.0.id(), short.0.id());
+
+    // Every program that can be watched (other tests' too, so at least 2).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut t = text(&binx(&d, &["top"]));
+    while !(t.contains(&cpid.to_string()) && t.contains(&spid.to_string()))
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(100));
+        t = text(&binx(&d, &["top"]));
+    }
+    assert!(t.contains("BinX programs can be watched:"), "{t}");
+    assert!(t.contains("Watch one with `binx top <pid>`."), "{t}");
+
+    // 62 processes: 50 shown, the rest counted; `--all` shows every one.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut t = snapshot(&d, cpid);
+    while !t.contains("62 processes") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        t = snapshot(&d, cpid);
+    }
+    assert!(t.contains("... and 12 more"), "{t}");
+    let all = text(&binx(&d, &["top", "--once", "--all", &cpid.to_string()]));
+    assert!(!all.contains("more (the most memory first"), "{all}");
+
+    // Watched live: a page a second, until the program ends.
+    let o = binx(&d, &["top", &spid.to_string()]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("refreshed every second"), "{t}");
+    assert!(
+        t.contains(&format!("The program (pid {spid}) has ended.")),
+        "{t}"
+    );
+    drop(short);
+    drop(crowd);
+    let _ = fs::remove_dir_all(&d);
+}

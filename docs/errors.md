@@ -4565,6 +4565,103 @@ error: module `math` is not imported
   = help: add `import math` at the top of the file
 ```
 
+### `math` is imported twice
+
+```binx
+import math
+import math
+
+fn main() {
+  print(math.pi())
+}
+```
+
+```text
+error: `math` is imported twice
+ --> app.bx:2:8
+  |
+2 | import math
+  |        ^^^^
+  = help: each module is imported once per file: remove one of the two lines
+```
+
+### `math` has no `json`
+
+```binx
+import json
+import math.{json}
+
+fn main() {
+  print(json.encode(1))
+}
+```
+
+```text
+error: `math` has no `json`
+ --> app.bx:2:14
+  |
+2 | import math.{json}
+  |              ^^^^
+  = help: functions, types and constants of `math` can be listed; methods are called on a value
+```
+
+### `time` has no `Monday`
+
+```binx
+import time.{Monday}
+
+fn main() {
+  print(time.Monday)
+}
+```
+
+```text
+error: `time` has no `Monday`
+ --> app.bx:1:14
+  |
+1 | import time.{Monday}
+  |              ^^^^^^
+  = help: `Monday` is a case of `Weekday`: import the type (`import time.{Weekday}`); its cases are written `time.Monday`
+```
+
+### `time` has no `in_zone`
+
+```binx
+import time.{in_zone}
+
+fn main() {
+  print(1)
+}
+```
+
+```text
+error: `time` has no `in_zone`
+ --> app.bx:1:14
+  |
+1 | import time.{in_zone}
+  |              ^^^^^^^
+  = help: functions, types and constants of `time` can be listed; methods are called on a value
+```
+
+### `time` has no `Durration`
+
+```binx
+import time.{Durration}
+
+fn main() {
+  print(1)
+}
+```
+
+```text
+error: `time` has no `Durration`
+ --> app.bx:1:14
+  |
+1 | import time.{Durration}
+  |              ^^^^^^^^^
+  = help: did you mean `Duration`?
+```
+
 ## Characters, numbers and strings
 
 ### invalid number
@@ -5594,7 +5691,7 @@ error: can't tell the type of this constant from an empty list
   |
 1 | let NAMES = []
   |             ^^
-  = help: write its type: `let NAME: Decimal = 9.99`, `let NAMES: List[String] = []`
+  = help: write its type: `let NAMES: List[String] = []`
 ```
 
 ### `self` has no type to write
@@ -5619,6 +5716,125 @@ error: `self` has no type to write
 4 |   fn a(self: P) -> Int {
   |            ^
   = help: it's always the `P` the method is called on: write just `self`
+```
+
+### constant `A` is defined twice
+
+```binx
+let A = 1
+let A = 2
+
+fn main() {
+  print(A)
+}
+```
+
+```text
+error: constant `A` is defined twice
+ --> app.bx:2:5
+  |
+2 | let A = 2
+  |     ^
+  = help: each name means one thing in a file: rename one of them
+```
+
+### `Point` is already the name of a type
+
+```binx
+type Point {
+  x: Int
+}
+
+let Point = 2
+
+fn main() {
+  print(Point)
+}
+```
+
+```text
+error: `Point` is already the name of a type
+ --> app.bx:5:5
+  |
+5 | let Point = 2
+  |     ^^^^^
+  = help: each name means one thing in a file: rename the constant (constants are usually written in capitals, like `MAX_LINES`)
+```
+
+### a constant's value must be known when the program compiles, and calling `len` isn't
+
+```binx
+let A = [1, 2].len()
+
+fn main() {
+  print(A)
+}
+```
+
+```text
+error: a constant's value must be known when the program compiles, and calling `len` isn't
+ --> app.bx:1:9
+  |
+1 | let A = [1, 2].len()
+  |         ^^^^^^^^^^^^
+  = help: constants hold numbers, text, true/false, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
+```
+
+### can't tell the type of this constant from a number this large (only a Decimal holds it)
+
+```binx
+let BIG = 99999999999999999999999
+
+fn main() {
+  print(BIG)
+}
+```
+
+```text
+error: can't tell the type of this constant from a number this large (only a Decimal holds it)
+ --> app.bx:1:11
+  |
+1 | let BIG = 99999999999999999999999
+  |           ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: write its type: `let NAME: Decimal = 9.99`, `let NAMES: List[String] = []`
+```
+
+### can't tell the type of this constant from an empty map
+
+```binx
+let E = {}
+
+fn main() {
+  print(E.len())
+}
+```
+
+```text
+error: can't tell the type of this constant from an empty map
+ --> app.bx:1:9
+  |
+1 | let E = {}
+  |         ^^
+  = help: write its type: `let SCORES: Map[String, Int] = {}`
+```
+
+### `B` isn't a constant
+
+```binx
+let A = B
+
+fn main() {
+  print(A)
+}
+```
+
+```text
+error: `B` isn't a constant
+ --> app.bx:1:9
+  |
+1 | let A = B
+  |         ^
+  = help: a constant can use other constants (`let B = A * 2`), not variables or functions
 ```
 
 ## Code structure
@@ -7415,6 +7631,47 @@ error: `Mode` has no fields to fill
 9 |   let c = env.settings(Mode)?
   |           ^^^^^^^^^^^^^^^^^^
   = help: `env.settings` fills a type with fields, one per variable: `type Config { port: Int }`
+```
+
+### `env.settings` takes the type to fill
+
+```binx
+import env
+
+fn main() -> ! {
+  let c = env.settings(1)?
+  print(c)
+}
+```
+
+```text
+error: `env.settings` takes the type to fill
+ --> app.bx:4:15
+  |
+4 |   let c = env.settings(1)?
+  |               ^^^^^^^^
+  = help: write the type's name: `env.settings(Config)?`, or with a prefix for its variables: `env.settings(Config, "APP_")?`
+```
+
+### `env.settings` takes the type to fill
+
+```binx
+import env
+import time
+
+fn main() -> ! {
+  let c = env.settings(time.zone.x)?
+  print(c)
+}
+```
+
+```text
+error: `env.settings` takes the type to fill
+ --> app.bx:5:15
+  |
+5 |   let c = env.settings(time.zone.x)?
+  |               ^^^^^^^^
+  = help: write the type's name: `env.settings(Config)?`, or with a prefix for its variables: `env.settings(Config, "APP_")?`
 ```
 
 ## Variables, loops and returns

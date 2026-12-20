@@ -60,6 +60,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Error messages
 
+- **Better advice in three messages.** Listing a name a module doesn't have (`import math.{json}`) now says "`math` has no `json`" instead of suggesting `math.json`; "did you mean" only offers names that are really close (no more `sin` for `json`); and an empty map in a constant shows how to write a map's type, not a Decimal's.
 - **Friendlier errors:** every error was reviewed, and 83 were rewritten to say what's wrong in plain words and show the fix with your own code. Examples:
   - `print "aa"` and `time.zone "UTC"` say the parentheses are missing, and show `time.zone("UTC")`.
   - A failing call nothing handles shows `fn main() -> ! {` and `fs.write("notes.txt", text)?`, or `catch`.

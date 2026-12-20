@@ -20,6 +20,9 @@ let CODES = {"QC": 24, "ON": 35}
 let EMPTY: Map[String, Int] = {}
 let DAY = 24 * 60 * 60
 let WITH_LETTER = 'b'
+let YES = true
+let SAME_CITY = CITY
+let MINUS_RATE = -RATE
 
 // ---------------------------------------------------------------- a type
 
@@ -138,4 +141,5 @@ fn main() {
   for p in [Cash, Card("4242", 1250)] {
     print("{p.describe()} {p.is_card()}")
   }
+  print("{YES} {SAME_CITY} {MINUS_RATE}")
 }

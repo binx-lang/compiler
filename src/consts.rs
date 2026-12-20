@@ -237,7 +237,13 @@ fn infer(
             format!("can't tell the type of this constant from {what}"),
             e.span,
         )
-        .help("write its type: `let NAME: Decimal = 9.99`, `let NAMES: List[String] = []`")
+        .help(if what.contains("map") {
+            "write its type: `let SCORES: Map[String, Int] = {}`"
+        } else if what.contains("list") {
+            "write its type: `let NAMES: List[String] = []`"
+        } else {
+            "write its type: `let NAME: Decimal = 9.99`, `let NAMES: List[String] = []`"
+        })
     };
     Ok(match &e.kind {
         ExprKind::Int(_) => named("Int"),

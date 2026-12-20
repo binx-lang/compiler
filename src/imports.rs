@@ -136,19 +136,20 @@ pub fn named(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                     "a listed name can't hide it: remove `{name}` from the braces and write `{written}.{name}`"
                 )));
             }
-            if prog.imports.get(&module).is_some_and(|i| i.contains(name)) {
-                return Err(Diag::new(
-                    format!("`{name}` is the name of a module imported here"),
-                    *span,
-                )
-                .help(format!("write `{written}.{name}`")));
-            }
             if let Some(what) = declared(prog, &module, name) {
                 return Err(Diag::new(format!("`{name}` is both imported from `{written}` and {what} of this file"), *span)
                     .help(format!("each name means one thing in a file: remove `{name}` from the braces and write `{written}.{name}`, or rename yours")));
             }
             if declared(prog, &global, name).is_none() {
                 return Err(not_in(prog, &global, written, name, *span));
+            }
+            // Once it's known to be in the module, so the advice holds.
+            if prog.imports.get(&module).is_some_and(|i| i.contains(name)) {
+                return Err(Diag::new(
+                    format!("`{name}` is the name of a module imported here"),
+                    *span,
+                )
+                .help(format!("write `{written}.{name}`")));
             }
             let tests_it = module.is_empty() && prog.open_privates.contains(&global);
             if !tests_it
@@ -236,7 +237,8 @@ fn not_in(prog: &Program, global: &str, written: &str, name: &str, span: Span) -
     let mut best: Option<(usize, &str)> = None;
     for n in offered {
         let d = distance(name, n);
-        if d <= 2 && best.is_none_or(|(b, _)| d < b) {
+        // At most 2 edits, and a third of the name: `json` isn't `sin`.
+        if d <= 2 && d * 3 <= name.chars().count() && best.is_none_or(|(b, _)| d < b) {
             best = Some((d, n));
         }
     }

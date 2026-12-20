@@ -3,6 +3,7 @@
 // test-native-only (the playground has no environment)
 
 import env
+import time as t
 
 type Config {
   database_url: String
@@ -33,4 +34,9 @@ fn main() -> ! {
     c
   }
   print("kind ok: {bad.port}")
+
+  // A type from another module, through its alias.
+  env.set("WAIT_NS", "1500")?
+  let wait = env.settings(t.Duration, "WAIT_")?
+  print("wait: {wait.ns} ns")
 }
