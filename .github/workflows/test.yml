@@ -42,6 +42,9 @@ jobs:
           components: rustfmt, llvm-tools-preview
       - run: cargo fmt --check
       - run: sudo apt-get update && sudo apt-get install -y clang
+      # ThreadSanitizer (tests/sanitize.rs) can't map its memory with Ubuntu
+      # 24.04's default address randomization.
+      - run: sudo sysctl vm.mmap_rnd_bits=28
       - run: ulimit -n "$(ulimit -Hn)" && ci/coverage.sh target/coverage/linux.lcov
       - uses: actions/upload-artifact@v7
         with:
@@ -58,6 +61,9 @@ jobs:
         with:
           components: llvm-tools-preview
       - run: sudo apt-get update && sudo apt-get install -y clang
+      # ThreadSanitizer (tests/sanitize.rs) can't map its memory with Ubuntu
+      # 24.04's default address randomization.
+      - run: sudo sysctl vm.mmap_rnd_bits=28
       - run: ulimit -n "$(ulimit -Hn)" && ci/coverage.sh target/coverage/linux-x86.lcov
       - uses: actions/upload-artifact@v7
         with:

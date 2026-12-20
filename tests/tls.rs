@@ -120,6 +120,27 @@ fn ask(host: String, port: Int, ca: String, msg: String) -> String {
   }
 }
 
+# The whole answer to `Connection: close`: read until the server closes
+# (headers and body can come in separate records).
+fn ask_all(host: String, port: Int, ca: String, msg: String) -> String {
+  match tls.connect_with(host, port, ca) {
+    ok(c) -> {
+      c.write(msg)
+      var answer = ""
+      var more = true
+      while more {
+        match c.read() {
+          some(part) -> answer = answer + part
+          none -> more = false
+        }
+      }
+      c.close()
+      answer
+    }
+    err(e) -> "error: {e.message}"
+  }
+}
+
 # Closing twice, and using a closed connection, are harmless; binary data
 # goes through unchanged.
 fn after_close(port: Int, ca: String) -> String {
@@ -277,7 +298,7 @@ fn main() {
   # HTTPS.
   spawn web(ports[6], "{d}/server.pem", "{d}/server.key")
   time.sleep(100)
-  let page = ask("localhost", ports[6], ca, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  let page = ask_all("localhost", ports[6], ca, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   print("https: " + page.split("\r\n")[0] + " " + page.split("\r\n\r\n")[1])
 }
 "#;

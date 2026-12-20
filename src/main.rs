@@ -365,6 +365,9 @@ impl Opts {
             _ if a.starts_with("--target=") => fail(
                 "`--target` is for `binx build`: a program built for another system can't run here",
             ),
+            _ if a.starts_with("--sanitize=") => {
+                let _ = SANITIZE.set(sanitizers(&a["--sanitize=".len()..]));
+            }
             _ if a.starts_with("--profile=") => {
                 let name = &a["--profile=".len()..];
                 self.profile = Some(pkg::profile_name(name).unwrap_or_else(|| {
@@ -628,6 +631,12 @@ fn permissions_report(l: &Loaded) {
 /// `@unchecked` back on.
 fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
     let mut lines = Vec::new();
+    if !sanitize().is_empty() {
+        lines.push(format!(
+            "  sanitizers: {} (the runtime checked by the C compiler's sanitizers: slower and bigger, for testing, not for shipping)",
+            sanitize().replace(',', ", ")
+        ));
+    }
     if let Some(p) = profile.filter(|p| *p != "safe") {
         if let Some((_, like, what)) = pkg::PROFILES.iter().find(|(n, _, _)| *n == p) {
             if strict {
@@ -924,6 +933,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     if let Some(p) = profile {
         flags.push(format!("profile {p}"));
     }
+    if !sanitize().is_empty() {
+        flags.push(format!("--sanitize {}", sanitize()));
+    }
     if own_unchecked {
         flags.push("@unchecked in the code".to_string());
     }
@@ -931,7 +943,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         asm,
         ir,
         cov_lines,
-        static_link: target::linux() && !opts.system_libc,
+        // Sanitizers need the system's C library: theirs replaces parts of it.
+        static_link: target::linux() && !opts.system_libc && sanitize().is_empty(),
         has_unchecked,
         profile,
         flags: flags.join(", "),
@@ -1741,6 +1754,39 @@ fn runtime_coverage() -> bool {
     std::env::var("BINX_RUNTIME_COVERAGE").is_ok_and(|v| v == "1")
 }
 
+/// `--sanitize address,undefined`: the sanitizers the runtime is built and
+/// linked with (empty: none).
+static SANITIZE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn sanitize() -> &'static str {
+    SANITIZE.get().map_or("", |s| s.as_str())
+}
+
+/// Checks a `--sanitize` list and puts it in a fixed order (so the same
+/// sanitizers share one cached runtime).
+fn sanitizers(list: &str) -> String {
+    let mut on = [false; 3];
+    const NAMES: [&str; 3] = ["address", "thread", "undefined"];
+    for name in list.split(',').map(str::trim) {
+        match NAMES.iter().position(|n| *n == name) {
+            Some(i) => on[i] = true,
+            None => fail(format!(
+                "there is no sanitizer `{name}`: the sanitizers are address (memory errors), thread (data races) and undefined (undefined behavior), as in `--sanitize address,undefined`"
+            )),
+        }
+    }
+    if on[0] && on[1] {
+        fail("`address` and `thread` can't be in one program (each replaces the other's memory allocator): run them one after the other, `--sanitize address` then `--sanitize thread`");
+    }
+    NAMES
+        .iter()
+        .zip(on)
+        .filter(|(_, o)| *o)
+        .map(|(n, _)| *n)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// Assemble and link `asm` with the runtime into the executable `out`.
 /// Flags for compiling the runtime's C: unused functions are dropped per
 /// section on Linux (macOS drops them per symbol with -dead_strip).
@@ -1780,6 +1826,11 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     }
     // os.binx_version()
     cflags.push(format!("-DBX_BINX_VERSION=\"{VERSION}\""));
+    if !sanitize().is_empty() {
+        cflags.push(format!("-fsanitize={}", sanitize()));
+        cflags.push("-fno-omit-frame-pointer".to_string());
+        cflags.push("-g".to_string());
+    }
     // ci/coverage.sh: the runtime with clang's coverage counters, to see
     // which of its lines the tests run (its own cache, by these flags).
     if runtime_coverage() {
@@ -2119,12 +2170,18 @@ fn link(prog: &Compiled, out: &Path) {
     let asm = asm + &report::note_asm(&report::build_note(&prog.flags));
     fs::write(&asm_path, asm).unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
     let kit = kits::active();
+    if kit.is_some() && !sanitize().is_empty() {
+        fail("`--sanitize` builds for this computer only: a sanitizer's runtime comes from the C compiler here, not from a target kit. Build with `--sanitize` without `--target`, and test on the system you're building for");
+    }
     let mut cmd = match kit {
         None => {
             let mut c = Command::new("cc");
             c.arg("-O2");
             if runtime_coverage() {
                 c.arg("-fprofile-instr-generate");
+            }
+            if !sanitize().is_empty() {
+                c.arg(format!("-fsanitize={}", sanitize()));
             }
             if target::linux() {
                 // Assembled first, to a fixed name: in one step, cc picks a
@@ -2276,6 +2333,11 @@ fn main() {
             match raw.next() {
                 Some(t) if !t.starts_with('-') => args.push(format!("--target={t}")),
                 _ => fail("`--target` needs a system: linux-arm64 or linux-x86_64 (`binx build --target linux-x86_64 app.bx`)"),
+            }
+        } else if a == "--sanitize" {
+            match raw.next() {
+                Some(p) if !p.starts_with('-') => args.push(format!("--sanitize={p}")),
+                _ => fail("`--sanitize` needs a sanitizer: address, thread or undefined (`binx test --sanitize address`)"),
             }
         } else if a == "--profile" {
             match raw.next() {

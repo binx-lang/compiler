@@ -510,3 +510,36 @@ fn main() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `--sanitize` with `--target`: refused, since a sanitizer's runtime comes
+/// from this computer's C compiler, not from a kit.
+#[test]
+fn sanitizers_are_for_this_computer() {
+    let d = temp("sanitize");
+    let home = d.join("home");
+    let kits = d.join("kits");
+    fs::create_dir_all(&kits).unwrap();
+    let sums = fake_kits(&kits, other());
+    let env = [
+        ("BINX_KITS_URL", kits.to_str().unwrap()),
+        ("BINX_KITS_SUMS", sums.to_str().unwrap()),
+    ];
+    let o = binx(&d, &home, &env, &["toolchain", "add", other()]);
+    assert!(o.status.success(), "{}", err(&o));
+    hello(&d);
+    let o = binx(
+        &d,
+        &home,
+        &env,
+        &[
+            "build",
+            "--sanitize",
+            "undefined",
+            "--target",
+            other(),
+            "hello.bx",
+        ],
+    );
+    fails_with(&o, "`--sanitize` builds for this computer only");
+    let _ = fs::remove_dir_all(&d);
+}

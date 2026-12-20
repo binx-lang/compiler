@@ -86,6 +86,7 @@ The same goes for **several programs at once**. The `sim` module starts nodes in
 
 ## How BinX itself is tested
 
+- **The C runtime runs under sanitizers**: AddressSanitizer, ThreadSanitizer and UndefinedBehaviorSanitizer, on Linux in CI, with programs that run many processes at once. Anyone can do the same with their own tests: `binx test --sanitize thread`. [Sanitizers](testing.md#sanitizers-checking-the-c-runtime)
 - **Every feature has a test before it ships**, and every test runs on macOS (Apple Silicon), Linux ARM64 and Linux x86-64 on every change.
 - **Every example runs four ways** (as built normally, on BinX's own code generator only, with `--unchecked`, and without preemption) and in the interpreter, and must print the same thing.
 - **Every error message** has a program that triggers it, checked on every change. [Error messages](errors.md)

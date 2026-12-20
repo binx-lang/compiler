@@ -62,6 +62,20 @@ How to read it:
 
 **Profiling a server:** start it with `binx profile server.bx`, send it real traffic (with `wrk`, `hey`, or your app), then press Ctrl-C: the server stops and the profile appears.
 
+**In other tools: `--pprof`.** `binx profile --pprof cpu.pb app.bx` also writes the profile in pprof's format, the one Go uses, which most profiling tools read: `go tool pprof`, Pyroscope, Grafana, Datadog, Polar Signals, and speedscope. It holds both views, CPU time (the default) and memory allocated:
+
+```
+$ binx profile --pprof cpu.pb report.bx sales.csv
+...
+pprof: cpu.pb (go tool pprof -http=: cpu.pb)
+
+$ go tool pprof -top cpu.pb                         # CPU time, function by function
+$ go tool pprof -sample_index=alloc_space -top cpu.pb   # memory allocated
+$ go tool pprof -http=: cpu.pb                      # the same in a browser, with a flame graph
+```
+
+Functions are named as in the summary (`fib`, `[runtime] alloc`); pprof shows no file and line yet.
+
 - Options: `--no-open` writes the flame graph without opening a browser (it's done anyway on a server over SSH). Speed flags work as with `binx run`: `binx profile --unchecked app.bx`.
 - Flame graphs are kept in `~/.binx/profiles` (or `BINX_HOME/profiles`), never in your project. Delete them whenever you like.
 - A program that runs for less than a few milliseconds gives too few samples to say much: give it more work, or profile a benchmark's code in a loop.

@@ -464,7 +464,7 @@ static void deadlock(void) {
     }
     fflush(stdout);
     fprintf(stderr, "panic: deadlock: every process is waiting on a channel, and nothing can wake them\n");
-    exit(101);
+    bx_exit_panic();
 }
 
 // ---------------------------------------------------------------- run queues
@@ -506,17 +506,28 @@ static BxProc **queue_tail(BxWorker *w, int prio) {
     return prio == PRIO_HIGH ? &w->hi_tail : prio == PRIO_LOW ? &w->lo_tail : &w->tail;
 }
 
+// A worker's queue heads, its queue length and its current process are
+// changed under its lock (or by the worker itself) but also glanced at by
+// other workers without it: is there anything to steal, is a queue backed
+// up, is a process running there. A stale answer is harmless (the decision
+// is checked again under the lock), but C calls an unsynchronized read
+// racing a write undefined, so both sides go through relaxed atomics. On
+// ARM64 and x86-64 they are the same plain loads and stores: no cost, and
+// ThreadSanitizer (`binx test --sanitize thread`) sees no race.
+#define PEEK(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)
+#define SET(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
+
 // Anything waiting in `w`'s queues (a racy peek).
-static int has_queued(BxWorker *w) { return w->head || w->hi_head || w->lo_head; }
+static int has_queued(BxWorker *w) { return PEEK(w->head) || PEEK(w->hi_head) || PEEK(w->lo_head); }
 
 // Takes the first process of one of `w`'s queues (under its lock).
 static BxProc *take_first(BxWorker *w, int prio) {
     BxProc **h = queue_head(w, prio);
     BxProc *p = *h;
     if (p) {
-        *h = p->next;
+        SET(*h, p->next);
         if (!*h) *queue_tail(w, prio) = NULL;
-        w->qlen--;
+        SET(w->qlen, w->qlen - 1);
         p->next = NULL;
     }
     return p;
@@ -524,17 +535,21 @@ static BxProc *take_first(BxWorker *w, int prio) {
 
 static void push(BxWorker *w, BxProc *p) {
     p->next = NULL;
+    // Once p is queued and the lock is released, another worker can take
+    // it, run it to the end and free it: read what's needed now.
+    int high = p->prio == PRIO_HIGH;
     bx_lock(&w->lock);
-    int64_t n = ++w->qlen;
+    int64_t n = w->qlen + 1;
+    SET(w->qlen, n);
     BxProc **t = queue_tail(w, p->prio);
     if (*t) (*t)->next = p;
-    else *queue_head(w, p->prio) = p;
+    else SET(*queue_head(w, p->prio), p);
     *t = p;
     bx_unlock(&w->lock);
     // Urgent work behind a less urgent process: ask that one to yield.
-    if (p->prio == PRIO_HIGH) {
-        BxProc *cur = w->current;
-        if (cur && cur != p && cur->prio != PRIO_HIGH) {
+    if (high) {
+        BxProc *cur = PEEK(w->current);
+        if (cur && cur != p && PEEK(w->current_prio) != PRIO_HIGH) {
             atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
             __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
         }
@@ -558,9 +573,9 @@ static BxProc *take_seeded(BxWorker *w, int prio) {
         link = &(*link)->next;
     }
     BxProc *p = *link;
-    *link = p->next;
+    SET(*link, p->next);
     if (*queue_tail(w, prio) == p) *queue_tail(w, prio) = prev;
-    w->qlen--;
+    SET(w->qlen, w->qlen - 1);
     p->next = NULL;
     return p;
 }
@@ -623,9 +638,9 @@ static BxProc *steal(BxWorker *w, BxWorker *v) {
     int64_t took = 1;
     for (; took < n && last->next; took++) last = last->next;
     n = took;
-    v->head = last->next;
+    SET(v->head, last->next);
     if (!v->head) v->tail = NULL;
-    v->qlen -= n;
+    SET(v->qlen, v->qlen - n);
     bx_unlock(&v->lock);
     last->next = NULL;
     BxProc *rest = first->next;
@@ -634,9 +649,9 @@ static BxProc *steal(BxWorker *w, BxWorker *v) {
         while (tail->next) tail = tail->next;
         bx_lock(&w->lock);
         if (w->tail) w->tail->next = rest;
-        else w->head = rest;
+        else SET(w->head, rest);
         w->tail = tail;
-        w->qlen += n - 1;
+        SET(w->qlen, w->qlen + n - 1);
         bx_unlock(&w->lock);
     }
     first->next = NULL;
@@ -652,7 +667,7 @@ static int any_queued(void) {
 // Is some worker's queue long enough to be worth sharing?
 static int backlog(void) {
     for (int i = 0; i < nworkers; i++)
-        if (workers[i].qlen >= share_at) return 1;
+        if (PEEK(workers[i].qlen) >= share_at) return 1;
     return 0;
 }
 
@@ -712,7 +727,7 @@ uint64_t bx_proc_now_serial(void) {
 }
 
 void bx_fd_own(int64_t fd) {
-    if (fd >= 0 && fd < nfds) fds[fd].owner = bx_proc_now_serial();
+    if (fd >= 0 && fd < nfds) SET(fds[fd].owner, bx_proc_now_serial());
 }
 
 // A new socket (or a reused descriptor number): clear its slot.
@@ -726,9 +741,13 @@ int64_t bx_fd_register(int64_t fd) {
     atomic_store(&s->reg, 0);
     atomic_store(&s->stopped, 0);
     atomic_store(&s->closed, 0);
-    s->drained = 0;
-    s->quiet = 0;
-    s->owner = bx_proc_now_serial();
+    // Relaxed atomics: a slot is used by one descriptor at a time, but by
+    // different threads over its life (one closes a socket, another gets
+    // its number back from the kernel), an order the kernel guarantees and
+    // ThreadSanitizer can't see.
+    SET(s->drained, 0);
+    SET(s->quiet, 0);
+    SET(s->owner, bx_proc_now_serial());
     int64_t hi = atomic_load(&fd_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&fd_hi, &hi, fd)) {
     }
@@ -776,7 +795,7 @@ static int extra_take(FdSlot *s, int dir, BxProc ***out) {
 
 // Marks a registered descriptor quiet (see FdSlot.quiet).
 void bx_fd_quiet(int64_t fd) {
-    if (fd >= 0 && fd < nfds) fds[fd].quiet = 1;
+    if (fd >= 0 && fd < nfds) SET(fds[fd].quiet, 1);
 }
 
 // Before closing a socket: wake every process waiting on it now (its
@@ -789,14 +808,14 @@ void bx_fd_forget(int64_t fd) {
         BxProc *q = atomic_exchange(&fds[fd].waiter[d], NULL);
         if (q) {
             add_io(-1);
-            if (fds[fd].quiet) atomic_fetch_sub(&quiet_waits, 1);
+            if (PEEK(fds[fd].quiet)) atomic_fetch_sub(&quiet_waits, 1);
             bx_wake(q);
         }
         BxProc **others;
         int n = extra_take(&fds[fd], d, &others);
         for (int i = 0; i < n; i++) {
             add_io(-1);
-            if (fds[fd].quiet) atomic_fetch_sub(&quiet_waits, 1);
+            if (PEEK(fds[fd].quiet)) atomic_fetch_sub(&quiet_waits, 1);
             bx_wake(others[i]);
         }
         free(others);
@@ -804,8 +823,8 @@ void bx_fd_forget(int64_t fd) {
     }
     atomic_store(&fds[fd].reg, 0);
     atomic_store(&fds[fd].closed, 0);
-    fds[fd].drained = 0;
-    fds[fd].owner = 0;
+    SET(fds[fd].drained, 0);
+    SET(fds[fd].owner, 0);
 }
 
 // ---------------------------------------------------------------- handles
@@ -889,9 +908,9 @@ void bx_fd_retire(int64_t fd) {
 int64_t bx_fd_before_read(int64_t fd) {
     if (fd < 0 || fd >= nfds) return 0;
     FdSlot *s = &fds[fd];
-    s->owner = bx_proc_now_serial();
-    if (s->drained) {
-        s->drained = 0;
+    SET(s->owner, bx_proc_now_serial());
+    if (PEEK(s->drained)) {
+        SET(s->drained, 0);
         if (!atomic_load(&s->closed) && bx_fd_wait(fd, 0)) return 1;
     }
     // Events from now on mean data that this read may not see.
@@ -900,7 +919,7 @@ int64_t bx_fd_before_read(int64_t fd) {
 }
 
 void bx_fd_after_read(int64_t fd, int64_t drained) {
-    if (fd >= 0 && fd < nfds) fds[fd].drained = (int)drained;
+    if (fd >= 0 && fd < nfds) SET(fds[fd].drained, (int)drained);
 }
 
 // The current process found `fd` not ready (`dir` 0 = read, 1 = write).
@@ -923,13 +942,13 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     }
     BxProc *p = bx_current();
     add_io(1);
-    if (s->quiet) atomic_fetch_add(&quiet_waits, 1);
+    if (PEEK(s->quiet)) atomic_fetch_add(&quiet_waits, 1);
     BxProc *none = NULL;
     if (atomic_compare_exchange_strong(&s->waiter[dir], &none, p)) {
         if (atomic_exchange(&s->ready[dir], 0)) {
             if (atomic_exchange(&s->waiter[dir], NULL)) { // took it back: retry now
                 add_io(-1);
-                if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
+                if (PEEK(s->quiet)) atomic_fetch_sub(&quiet_waits, 1);
                 return 0;
             }
             // An event already took it out and is waking it: park as normal.
@@ -947,7 +966,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
         extra_unlock(s);
         if (atomic_exchange(&s->ready[dir], 0) && extra_remove(s, dir, p)) {
             add_io(-1);
-            if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
+            if (PEEK(s->quiet)) atomic_fetch_sub(&quiet_waits, 1);
             return 0;
         }
     }
@@ -969,7 +988,7 @@ static int socket_ready(int64_t fd, int dir) {
     BxProc *q = atomic_exchange(&s->waiter[dir], NULL);
     if (q) {
         add_io(-1);
-        if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
+        if (PEEK(s->quiet)) atomic_fetch_sub(&quiet_waits, 1);
         bx_wake(q);
         woke++;
     }
@@ -979,7 +998,7 @@ static int socket_ready(int64_t fd, int dir) {
     int n = extra_take(s, dir, &others);
     for (int i = 0; i < n; i++) {
         add_io(-1);
-        if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
+        if (PEEK(s->quiet)) atomic_fetch_sub(&quiet_waits, 1);
         bx_wake(others[i]);
         woke++;
     }
@@ -1089,7 +1108,7 @@ static int sim_idle(BxWorker *w) {
             fflush(stdout);
             fprintf(stderr, "panic: deadlock: every process is waiting on a simulated connection, and nothing can "
                             "wake them\n");
-            exit(101);
+            bx_exit_panic();
         }
         return 0;
     }
@@ -1230,17 +1249,21 @@ static void commit_park(BxProc *p) {
     // write park again with nothing to wake it. p isn't running here, and
     // nothing can resume it before the state below changes.
     p->io_wait = 0;
+    // Once the exchange below succeeds, the process can be woken, run on
+    // another worker, end and be freed: nothing of it is read after.
+    //
+    // process.stop and parking on a channel race; one of them always sees
+    // the other (all sequentially consistent): this side writes chan_wait
+    // (before switching here), then reads the stop flag; stop_locked
+    // writes the flag, then reads the state and chan_wait. So either the
+    // stop is seen here (and the process doesn't park), or stop_locked
+    // sees the process parked or about to park, and wakes it.
+    int on_chan = __atomic_load_n(&p->chan_wait, __ATOMIC_SEQ_CST);
+    int stopped = on_chan && p->crefs && atomic_load(&p->crefs->stop);
     int s = ST_RUNNING;
-    if (atomic_compare_exchange_strong(&p->state, &s, p->chan_wait ? ST_CHAN_WAIT : ST_WAITING)) {
+    if (!stopped && atomic_compare_exchange_strong(&p->state, &s, on_chan ? ST_CHAN_WAIT : ST_WAITING)) {
         add_active(-1);
-        // process.stop may have come while it was parking (it saw it still
-        // running): then nobody else will wake it, so wake it here.
-        int cw = ST_CHAN_WAIT;
-        if (p->chan_wait && stop_asked(p) && atomic_compare_exchange_strong(&p->state, &cw, ST_RUNNING)) {
-            add_active(1);
-            enqueue(p);
-        }
-    } else { // woken before it finished parking: keep running
+    } else { // woken before it finished parking, or asked to stop: keep running
         atomic_store(&p->state, ST_RUNNING);
         enqueue(p);
     }
@@ -1436,6 +1459,7 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
         if (saved) rec[0] = saved + (uint64_t)delta;
         f = saved;
     }
+    bx_asan_unpoison(p->stack_lo, (size_t)(p->stack_hi - p->stack_lo));
     bx_free(p->stack_lo);
     p->stack_lo = lo;
     p->stack_hi = hi;
@@ -1468,6 +1492,7 @@ char *bx_cstack_get(void) {
 }
 
 void bx_cstack_put(char *top) {
+    bx_asan_unpoison(top - CSTACK_SIZE, CSTACK_SIZE);
     bx_lock(&cs_lock);
     *(char **)(top - 16) = cs_free;
     cs_free = top;
@@ -1914,6 +1939,7 @@ static void crash_signals(void) {
 }
 
 static void stack_free(BxProc *p) {
+    bx_asan_unpoison(p->stack_lo, (size_t)(p->stack_hi - p->stack_lo));
     if (bx_opt_bare_metal) munmap(p->stack_lo - GUARD, GUARD + BARE_STACK);
     else bx_free(p->stack_lo);
 }
@@ -2074,11 +2100,12 @@ static void *worker_loop(void *arg) {
         // a full run queue can't starve the processes waiting on them.
         if (w->turns % 61 == 0) poll_io(w, &NO_WAIT);
         BxProc *p = find_work(w);
-        w->current = p;
+        SET(w->current_prio, (int64_t)p->prio);
+        SET(w->current, p);
         atomic_store_explicit(&w->turns, w->turns + 1, memory_order_relaxed);
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
         __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
-        p->chan_wait = 0;
+        SET(p->chan_wait, 0);
         p->waiting_on = 0;
         bx_turn_begin(run_budget(p));
         bx_run_proc(w, p);
@@ -2125,7 +2152,7 @@ static void *worker_loop(void *arg) {
             add_active(-1);
             break;
         }
-        w->current = NULL;
+        SET(w->current, (BxProc *)NULL);
     }
     return NULL;
 }
@@ -2133,7 +2160,7 @@ static void *worker_loop(void *arg) {
 // ---------------------------------------------------------------- I/O and timers
 
 // The process that last read or wrote socket `fd` (tls.c's crash cleanup).
-uint64_t bx_fd_owner(int64_t fd) { return fd >= 0 && fd < nfds ? fds[fd].owner : 0; }
+uint64_t bx_fd_owner(int64_t fd) { return fd >= 0 && fd < nfds ? PEEK(fds[fd].owner) : 0; }
 
 // Wake the current process when `fd` is ready. It must park right after.
 void bx_io_register(int fd, int dir) {
@@ -2479,7 +2506,7 @@ static void wait_for_room(BxChan *c) {
     c->swait[(c->shead + c->nswait) % c->swcap] = cur;
     c->nswait++;
     cur->in_swait = 1;
-    cur->chan_wait = 1;
+    __atomic_store_n(&cur->chan_wait, 1, __ATOMIC_SEQ_CST);
 }
 
 // With c locked, a message just taken: wake a sender waiting for room.
@@ -2656,7 +2683,7 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     c->waiters[(c->whead + c->nwait) % c->wcap] = cur;
     c->nwait++;
     cur->in_rwait = 1;
-    cur->chan_wait = 1;
+    __atomic_store_n(&cur->chan_wait, 1, __ATOMIC_SEQ_CST);
     bx_unlock(&c->lock);
     r.status = 1;
     return r;
@@ -2698,7 +2725,7 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         bx_lock(&c->lock);
         unwait(c, cur);
         bx_unlock(&c->lock);
-        cur->chan_wait = 0;
+        SET(cur->chan_wait, 0);
         cr->t_active = 0;
         r.status = 3;
         r.value = 0;
@@ -2716,7 +2743,7 @@ void bx_time_sleep_register(int64_t ms) {
     BxCRefs *c = crefs_of(p);
     c->t_active = 1;
     deadline_set(p, bx_time_now_ms() + (ms < 0 ? 0 : ms), -1, 0);
-    p->chan_wait = 1;
+    __atomic_store_n(&p->chan_wait, 1, __ATOMIC_SEQ_CST);
     p->waiting_on = 1;
 }
 
@@ -2985,14 +3012,26 @@ static int stop_locked(BxProc *p, BxStr *reason) {
     p->crefs->stop_reason = reason;
     atomic_store(&p->crefs->stop, 1);
     if (p == bx_current()) return 1;
-    int s = ST_CHAN_WAIT;
-    if (atomic_compare_exchange_strong(&p->state, &s, ST_RUNNING)) {
-        add_active(1);
-        enqueue(p);
-    } else {
+    // See commit_park: parked on a channel, it's woken; on its way to
+    // parking on one, it's notified, so its park is cancelled.
+    for (;;) {
+        int s = atomic_load(&p->state);
+        if (s == ST_CHAN_WAIT) {
+            if (atomic_compare_exchange_strong(&p->state, &s, ST_RUNNING)) {
+                add_active(1);
+                enqueue(p);
+                return 1;
+            }
+        } else if (s == ST_RUNNING && __atomic_load_n(&p->chan_wait, __ATOMIC_SEQ_CST)) {
+            if (atomic_compare_exchange_strong(&p->state, &s, ST_NOTIFIED)) return 1;
+        } else {
+            break;
+        }
+    }
+    {
         for (int i = 0; i < nworkers; i++) {
             BxWorker *w = &workers[i];
-            if (w->current == p) { // running: make its next check fail
+            if (PEEK(w->current) == p) { // running: make its next check fail
                 atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
                 __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
             }
@@ -3182,7 +3221,8 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         for (uint64_t *g = f, *pg = (uint64_t *)pc; g && on_stack(p, g) && !top; pg = (uint64_t *)g[1], g = (uint64_t *)g[0])
             top = frame_info((uintptr_t)pg);
     // Asked to stop (process.stop): not a bug, so no panic report.
-    int stopping = p && stop_asked(p);
+    // Acquire: the reason was written before the flag (stop_locked).
+    int stopping = p && p->crefs && atomic_load_explicit(&p->crefs->stop, memory_order_acquire);
     if (stopping && p->crefs->mem_over) { // over its memory limit, or its group's
         if (p->crefs->mem_over == 1) {
             if (p->crefs->stop_reason) bx_release(p->crefs->stop_reason);
@@ -3199,7 +3239,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         BxStr *why = p->crefs->stop_reason;
         if (why) fprintf(stderr, "stopped: %.*s\n", (int)why->len, why->data);
         else fprintf(stderr, "stopped\n");
-        exit(101);
+        bx_exit_panic();
     }
     if (!stopping) {
         fprintf(stderr, "panic: %.*s", (int)len, msg);
@@ -3213,7 +3253,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
             if (top) fprintf(stderr, " (in `%s`)", top->name);
             fputc('\n', stderr);
         }
-        if (!p || p->is_main) exit(101);
+        if (!p || p->is_main) bx_exit_panic();
         fprintf(stderr, "       this process stopped; the rest of the program goes on\n");
     }
     if (stopping && proc_done(p)) {
@@ -3252,7 +3292,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     if (bx_tls_cleanup) bx_tls_cleanup(p->serial);
     int64_t hi = atomic_load(&fd_hi);
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
-        if (fds[fd].owner != p->serial) continue;
+        if (PEEK(fds[fd].owner) != p->serial) continue;
         bx_fd_retire(fd);
         bx_fd_forget(fd);
         close((int)fd);
@@ -3291,7 +3331,7 @@ static void *monitor(void *arg) {
             // Work waited in this queue for a whole slice: this worker can't
             // keep up alone, so wake another to share it (short bursts are
             // cheaper to run on one worker than to hand over).
-            int64_t q = w->qlen;
+            int64_t q = PEEK(w->qlen);
             if (q > 0 && queued[i] > 0) wake_idle();
             queued[i] = q;
         }

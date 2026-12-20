@@ -1580,6 +1580,187 @@ fn profile_finds_the_hot_functions() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Reads Protocol Buffers fields: (field, wire type, number or bytes).
+fn pb_fields(mut b: &[u8]) -> Vec<(u64, u64, u64, Vec<u8>)> {
+    fn varint(b: &mut &[u8]) -> u64 {
+        let mut v = 0u64;
+        let mut shift = 0;
+        loop {
+            let byte = b[0];
+            *b = &b[1..];
+            v |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return v;
+            }
+            shift += 7;
+        }
+    }
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let key = varint(&mut b);
+        match key & 7 {
+            0 => out.push((key >> 3, 0, varint(&mut b), Vec::new())),
+            2 => {
+                let n = varint(&mut b) as usize;
+                out.push((key >> 3, 2, 0, b[..n].to_vec()));
+                b = &b[n..];
+            }
+            w => panic!("wire type {w} isn't used by pprof"),
+        }
+    }
+    out
+}
+
+/// A packed list of numbers.
+fn pb_packed(b: &[u8]) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut v = 0u64;
+    let mut shift = 0;
+    for &byte in b {
+        v |= u64::from(byte & 0x7f) << shift;
+        if byte < 0x80 {
+            out.push(v);
+            v = 0;
+            shift = 0;
+        } else {
+            shift += 7;
+        }
+    }
+    out
+}
+
+/// `binx profile --pprof`: the samples in pprof's format, as profile.proto
+/// defines it: CPU time and memory as two sample types, every location and
+/// function a sample names present, CPU time the default view. Checked by
+/// decoding the file here, and by `go tool pprof` too where Go is installed.
+#[test]
+fn profile_writes_pprof() {
+    let dir = temp("pprof");
+    let home = dir.join("home");
+    fs::write(
+        dir.join("app.bx"),
+        "fn fib(n: Int) -> Int {\n  if n < 2 {\n    return n\n  }\n  fib(n - 1) + fib(n - 2)\n}\n\nfn build(rows: Int) -> Int {\n  var lines: List[String] = []\n  for i in 0..rows {\n    lines.push(\"Montreal,{i}\")\n  }\n  lines.len()\n}\n\nfn main() {\n  print(fib(35))\n  print(build(200000))\n}\n",
+    )
+    .unwrap();
+    let profile = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_binx"))
+            .arg("profile")
+            .args(args)
+            .current_dir(&dir)
+            .env("BINX_HOME", &home)
+            .output()
+            .unwrap()
+    };
+
+    // Both spellings of the flag.
+    let o = profile(&["--no-open", "--pprof", "cpu.pb", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains("pprof: cpu.pb (go tool pprof -http=: cpu.pb)"),
+        "{}",
+        err(&o)
+    );
+    let o = profile(&["--no-open", "--pprof=again.pb", "app.bx"]);
+    assert!(
+        o.status.success() && dir.join("again.pb").exists(),
+        "{}",
+        err(&o)
+    );
+
+    // The file, field by field.
+    let file = fs::read(dir.join("cpu.pb")).unwrap();
+    let top = pb_fields(&file);
+    let strings: Vec<String> = top
+        .iter()
+        .filter(|f| f.0 == 6)
+        .map(|f| String::from_utf8(f.3.clone()).unwrap())
+        .collect();
+    assert_eq!(strings[0], "", "the string table starts empty");
+    let name = |i: u64| strings[i as usize].clone();
+    let types: Vec<(String, String)> = top
+        .iter()
+        .filter(|f| f.0 == 1)
+        .map(|f| {
+            let vt = pb_fields(&f.3);
+            (name(vt[0].2), name(vt[1].2))
+        })
+        .collect();
+    assert_eq!(
+        types,
+        [
+            ("cpu".to_string(), "nanoseconds".to_string()),
+            ("alloc_space".to_string(), "bytes".to_string())
+        ]
+    );
+    let default = top.iter().find(|f| f.0 == 14).unwrap().2;
+    assert_eq!(name(default), "cpu");
+    assert_eq!(top.iter().find(|f| f.0 == 12).unwrap().2, 1_000_000);
+    assert!(top.iter().find(|f| f.0 == 9).unwrap().2 > 1_700_000_000_000_000_000);
+
+    // Functions and locations: every id a sample uses exists, and names
+    // come from the string table.
+    let mut funcs = std::collections::HashMap::new();
+    for f in top.iter().filter(|f| f.0 == 5) {
+        let fs_ = pb_fields(&f.3);
+        funcs.insert(fs_[0].2, name(fs_[1].2));
+    }
+    let mut locs = std::collections::HashMap::new();
+    for f in top.iter().filter(|f| f.0 == 4) {
+        let l = pb_fields(&f.3);
+        let line = pb_fields(&l[1].3);
+        locs.insert(l[0].2, funcs[&line[0].2].clone());
+    }
+    let (mut cpu, mut mem) = (0u64, 0u64);
+    let (mut fib_cpu, mut build_mem) = (0u64, 0u64);
+    for f in top.iter().filter(|f| f.0 == 2) {
+        let s = pb_fields(&f.3);
+        let ids = pb_packed(&s[0].3);
+        let values = pb_packed(&s[1].3);
+        assert_eq!(values.len(), 2);
+        let names: Vec<&String> = ids.iter().map(|i| &locs[i]).collect();
+        cpu += values[0];
+        mem += values[1];
+        if names.iter().any(|n| *n == "fib") {
+            fib_cpu += values[0];
+        }
+        if names.iter().any(|n| *n == "build") {
+            build_mem += values[1];
+        }
+    }
+    assert!(cpu > 0 && mem > 0, "cpu {cpu} memory {mem}");
+    assert!(fib_cpu * 2 > cpu, "fib: {fib_cpu} of {cpu} ns");
+    assert!(build_mem * 2 > mem, "build: {build_mem} of {mem} bytes");
+
+    // Google's own reader, where it's installed.
+    if let Ok(go) = Command::new("go")
+        .args(["tool", "pprof", "-top", "cpu.pb"])
+        .current_dir(&dir)
+        .output()
+    {
+        if go.status.success() {
+            let text = String::from_utf8_lossy(&go.stdout);
+            assert!(text.contains("Type: cpu") && text.contains("fib"), "{text}");
+        }
+    }
+
+    // Mistakes.
+    let o = profile(&["--pprof"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err(&o).contains("--pprof needs a file to write, like --pprof cpu.pb"),
+        "{}",
+        err(&o)
+    );
+    let o = profile(&["--no-open", "--pprof", "no/such/folder/cpu.pb", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains("binx: cannot write no/such/folder/cpu.pb:"),
+        "{}",
+        err(&o)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Signals arriving all the time while a process computes: the program
 /// still finishes with the right answer. (Signal handlers run on a stack of
 /// their own, bx_alt_stack: a process's stack starts at 256 bytes and the

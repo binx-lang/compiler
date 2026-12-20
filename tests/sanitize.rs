@@ -1,0 +1,220 @@
+//! `--sanitize`: the C runtime built and linked with the C compiler's
+//! sanitizers (AddressSanitizer, ThreadSanitizer, UndefinedBehaviorSanitizer),
+//! to find memory errors, data races and undefined behavior in the runtime
+//! under real programs: many processes, channels, maps, strings.
+//!
+//! A sanitizer needs the C compiler's runtime library for it, and some
+//! systems can't run one (ThreadSanitizer in Docker's default sandbox, both
+//! on some macOS versions with Apple's clang). Each is first tried on a
+//! one-line C program: where that fails too, its BinX checks are skipped,
+//! saying so. GitHub CI's Linux runners run all three.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-sanitize-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Runs a command, killing it after `secs` (a broken sanitizer can hang).
+fn run_for(cmd: &mut Command, secs: u64) -> Option<Output> {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        if child.try_wait().ok()?.is_some() {
+            return child.wait_with_output().ok();
+        }
+        if start.elapsed() > Duration::from_secs(secs) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Can this system run a C program built with `-fsanitize=<name>`?
+fn works(d: &Path, name: &str) -> bool {
+    let c = d.join("probe.c");
+    fs::write(
+        &c,
+        "#include <stdio.h>\nint main(void) { puts(\"ok\"); return 0; }\n",
+    )
+    .unwrap();
+    let exe = d.join(format!("probe-{name}"));
+    let built = Command::new("cc")
+        .arg(format!("-fsanitize={name}"))
+        .arg("-o")
+        .arg(&exe)
+        .arg(&c)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let ran = built
+        && run_for(&mut Command::new(&exe), 20)
+            .is_some_and(|o| o.status.success() && o.stdout == b"ok\n");
+    if !ran {
+        eprintln!("note: this system can't run C programs built with -fsanitize={name}: its BinX checks are skipped");
+    }
+    ran
+}
+
+fn binx(d: &Path, args: &[&str]) -> Output {
+    run_for(
+        Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(args)
+            .current_dir(d)
+            .env("BINX_HOME", d.join("home")),
+        600,
+    )
+    .expect("binx didn't finish in 10 minutes")
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).to_string()
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+
+/// Fifty processes building strings and sending results, then a map: the
+/// scheduler's queues, work stealing, channels and the allocator, on every
+/// worker thread at once.
+const BUSY: &str = r#"fn worker(id: Int, out: Channel[Int]) {
+  var total = 0
+  for i in 0..10000 {
+    let s = "Québec {id} {i}"
+    total = total + s.len()
+  }
+  out.send(total)
+}
+
+fn main() {
+  let out: Channel[Int] = channel(100)
+  for id in 0..50 {
+    spawn worker(id, out)
+  }
+  var sum = 0
+  for _ in 0..50 {
+    sum = sum + (out.receive() ?? 0)
+  }
+  print(sum)
+  var m: Map[String, Int] = {}
+  for i in 0..20000 {
+    m["k{i}"] = i
+  }
+  print(m.len())
+}
+"#;
+
+const BUSY_OUT: &str = "7344500\n20000\n";
+
+/// A test file for `binx test --sanitize`.
+const TESTS: &str = r#"fn double(n: Int) -> Int {
+  n * 2
+}
+
+fn test_double() {
+  assert_eq(double(21), 42)
+}
+
+fn test_text() {
+  assert_eq("Montréal".len(), 9)
+}
+"#;
+
+/// Runs the busy program and the tests under one sanitizer and checks
+/// that nothing was reported.
+fn check(name: &str) {
+    let d = dir(name);
+    if !works(&d, name) {
+        let _ = fs::remove_dir_all(&d);
+        return;
+    }
+    fs::write(d.join("busy.bx"), BUSY).unwrap();
+    let o = binx(&d, &["run", "--sanitize", name, "busy.bx"]);
+    let e = err(&o);
+    assert!(o.status.success(), "--sanitize {name}:\n{e}");
+    assert_eq!(out(&o), BUSY_OUT, "--sanitize {name}:\n{e}");
+    assert!(
+        !e.contains("Sanitizer") && !e.contains("runtime error:"),
+        "--sanitize {name} reported a problem:\n{e}"
+    );
+    assert!(
+        e.contains(&format!("  sanitizers: {name} (")),
+        "the settings don't say so:\n{e}"
+    );
+
+    // The same in a test run, and in a built program, whose note says so.
+    fs::write(d.join("calc_test.bx"), TESTS).unwrap();
+    let o = binx(&d, &["test", &format!("--sanitize={name}"), "calc_test.bx"]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(out(&o).contains("2 passed"), "{}", out(&o));
+    let o = binx(&d, &["build", "--sanitize", name, "busy.bx", "-o", "busy"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = binx(&d, &["report", "--info", "./busy"]);
+    assert!(
+        out(&o).contains(&format!("--sanitize {name}"))
+            || err(&o).contains(&format!("--sanitize {name}")),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn undefined_behavior_sanitizer_finds_nothing() {
+    check("undefined");
+}
+
+#[test]
+fn address_sanitizer_finds_nothing() {
+    check("address");
+}
+
+/// The scheduler's queues are read by other workers without a lock (to
+/// decide whether stealing is worth it): through relaxed atomics, so
+/// ThreadSanitizer sees no race. A new unsynchronized access fails here.
+#[test]
+fn thread_sanitizer_finds_no_race() {
+    check("thread");
+}
+
+#[test]
+fn sanitize_mistakes() {
+    let d = dir("mistakes");
+    fs::write(d.join("hello.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    for (args, want) in [
+        (
+            &["run", "--sanitize", "leak", "hello.bx"][..],
+            "there is no sanitizer `leak`: the sanitizers are address (memory errors), thread (data races) and undefined (undefined behavior)",
+        ),
+        (
+            &["run", "--sanitize=address,thread", "hello.bx"][..],
+            "`address` and `thread` can't be in one program",
+        ),
+        (
+            &["run", "--sanitize"][..],
+            "`--sanitize` needs a sanitizer: address, thread or undefined",
+        ),
+        (
+            &["run", "--sanitize", "--strict", "hello.bx"][..],
+            "`--sanitize` needs a sanitizer",
+        ),
+    ] {
+        let o = binx(&d, args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        assert!(err(&o).contains(want), "{args:?}:\n{}", err(&o));
+    }
+    let _ = fs::remove_dir_all(&d);
+}

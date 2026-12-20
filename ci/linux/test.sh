@@ -18,6 +18,9 @@ case "${1:-}" in --amd64 | --no-clang) shift ;; esac
 # BINX_TEST_KITS=<folder of kits>: also test `--target` with real kits.
 kits=""
 [ -z "${BINX_TEST_KITS:-}" ] || kits="-v $BINX_TEST_KITS:/kits:ro -e BINX_TEST_KITS=/kits"
-exec docker run --rm --platform "linux/$arch" --ulimit nofile=65536:65536 $kits \
+# seccomp=unconfined: ThreadSanitizer turns address randomization off at
+# start (personality), which Docker's default system-call filter refuses.
+# The container is a throwaway test machine with the source read-only.
+exec docker run --rm --platform "linux/$arch" --ulimit nofile=65536:65536 --security-opt seccomp=unconfined $kits \
   -v "$PWD":/src:ro -v "binx-linux-$arch-target":/target -e CARGO_TARGET_DIR=/target -w /src \
   "$image" cargo test --release "$@"

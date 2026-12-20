@@ -163,6 +163,30 @@ Without `--seed` or `--seeds`, nothing changes: tests run on every core with the
 
 **In CI**, `binx test --seeds 100` on every push and a larger number nightly is a good habit for code with several processes talking to each other. For code that talks over the network, add `--faults all`: see [Network failures you can replay](network-faults.md).
 
+## Sanitizers: checking the C runtime
+
+Your BinX code can't misuse memory: every index is checked, and memory is freed for you. The runtime under it (the scheduler, channels, the allocator, the network) is C, and C can. `--sanitize` builds that runtime with the C compiler's sanitizers, which check every memory access and every thread as your tests run:
+
+```sh
+binx test --sanitize address      # reading or writing memory it shouldn't, using memory after freeing it
+binx test --sanitize thread       # two threads touching the same memory without synchronization
+binx test --sanitize undefined    # C's undefined behavior (overflow in C code, misaligned reads...)
+```
+
+A problem stops the program with the C compiler's report: what went wrong, where, and the stacks of the threads involved. `run` and `build` take the same flag. The build says it's on, under `settings:`, and the program carries it (`binx report ./app`), because a sanitized program is slower and bigger: it's for testing, never for shipping.
+
+**When it's worth it:** in CI, for code that pushes the runtime hard: many processes, channels between them, native code in packages (item 57 on the roadmap), and the bare-metal mode where BinX's own checks are off. BinX runs its own tests under all three on Linux, which is how the scheduler's last data races were found and fixed.
+
+**Where they run:**
+
+| | Linux | macOS |
+|---|---|---|
+| `undefined` | ✅ | ✅ |
+| `address` | ✅ | Where Xcode's sanitizers work. With Xcode's clang 17 on macOS 27 they don't, for any C program: `address` hangs at start, `thread` crashes. Use Linux (a container works) |
+| `thread` | ✅; in Docker, start the container with `--security-opt seccomp=unconfined`; on Ubuntu 24.04, `sudo sysctl vm.mmap_rnd_bits=28` first | Same as `address` |
+
+The sanitizer comes from the C compiler on the computer (`cc`), so the program is built for that computer only: `--sanitize` with `--target` is refused. On Linux, a sanitized program uses the system's C library instead of a built-in one, as with `--system-libc`, because the sanitizer replaces parts of it. `address` and `thread` can't be in one program: run them one after the other.
+
 ## Coverage
 
 `--coverage` shows how much of your code the tests ran, file by file, with the lines that never ran:

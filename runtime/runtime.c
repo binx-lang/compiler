@@ -1516,5 +1516,5 @@ void bx_bench_keep(int64_t x) { bx_bench_sink = x; }
 void bx_fatal(const char *msg) {
     fflush(stdout);
     fprintf(stderr, "panic: %s\n", msg);
-    exit(101);
+    bx_exit_panic();
 }

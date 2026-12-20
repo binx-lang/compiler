@@ -96,6 +96,7 @@ For `binx build`, `binx run` and `binx test`:
 | `--bare-metal` | Experimental: `--unchecked --no-preempt`, plus C's overflow rules and fixed 8 MB stacks | [Which mode to use](cli.md#which-mode-to-use) |
 | `--strict` | Every check on, ignoring `@unchecked` and the profile (audits; `binx test` uses it to compare) | [Build](cli.md#binx-build) |
 | `--with-top` / `--no-top` | Whether `binx top` can watch the program (wins over `binx.json`; `binx run` includes it unless `--no-top`) | [`binx top`](cli.md#binx-top) |
+| `--sanitize <list>` | Build the C runtime with the C compiler's sanitizers, for testing: `address`, `thread`, `undefined` (`run`, `test`, `build`; this computer only) | [Sanitizers](testing.md#sanitizers-checking-the-c-runtime) |
 | `--system-libc` | Linux: use the system's C library instead of building one in (smaller, but not for Alpine or `scratch`) | [Deploying](deploying.md) |
 
 For `binx build` only:
@@ -137,7 +138,7 @@ Other commands:
 | `binx audit` | The project's packages with known security problems; exits with 1 when it finds one ([`binx audit`](cli.md#binx-audit)) |
 | `binx task [name] [args]` | Runs one of the project's tasks from `binx.json` (`binx task deploy`); without a name, lists them ([`binx task`](cli.md#binx-task)) |
 | `binx toolchain list` / `add <target>` / `remove <target>` | The kits `--target` downloads: which are ready, download now (CI, offline), delete |
-| `binx profile [--no-open] <file.bx> [args]` | Where the time and memory go: a summary and a flame graph in the browser |
+| `binx profile [--no-open] [--pprof <file>] <file.bx> [args]` | Where the time and memory go: a summary and a flame graph in the browser; `--pprof` also writes it for `go tool pprof`, Pyroscope and Grafana |
 | `binx repl` | Type BinX and see the results at once (`:show`, `:reset`, `:help`, `:quit`) |
 | `binx explain <error message>` | An error explained: a program that causes it, what binx prints, the fix (`--list`: every error) |
 | `binx report [--info] [program]` | Open a bug report with your setup filled in (`--info`: print it; a program: how it was built) |

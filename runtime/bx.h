@@ -34,6 +34,41 @@ void __llvm_profile_set_filename(const char *name);
 #else
 #define bx_cpu_relax() __asm__ volatile("yield")
 #endif
+// `--sanitize address`: AddressSanitizer marks the redzones around C frames
+// as unusable ("poisoned") and clears them when a frame returns. A panic
+// leaves C frames without returning, and process stacks are memory that is
+// reused, so a stack's marks are cleared when it's given back. Nothing in
+// other builds.
+#if defined(__SANITIZE_ADDRESS__)
+#define BX_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define BX_ASAN 1
+#endif
+#endif
+#ifdef BX_ASAN
+#include <sanitizer/asan_interface.h>
+#include <sanitizer/lsan_interface.h>
+#define bx_asan_unpoison(p, n) __asan_unpoison_memory_region((p), (n))
+#else
+#define bx_asan_unpoison(p, n) ((void)(p), (void)(n))
+#endif
+
+// The program ends on a panic (status 101). With AddressSanitizer, what
+// was live is never freed then, which isn't a leak: the leak check (run
+// when the program exits) is only for programs that end normally, so a
+// panic leaves without it.
+#include <stdio.h>
+#include <stdlib.h>
+static inline _Noreturn void bx_exit_panic(void) {
+#ifdef BX_ASAN
+    fflush(NULL);
+    _exit(101);
+#else
+    exit(101);
+#endif
+}
+
 #if defined(__APPLE__)
 #include <os/lock.h>
 typedef os_unfair_lock bx_lock_t;
@@ -49,6 +84,7 @@ static inline void bx_unlock(bx_lock_t *l) { os_unfair_lock_unlock(l); }
 #define FUTEX_WAKE_PRIVATE 129
 #endif
 #include <unistd.h>
+
 typedef _Atomic uint32_t bx_lock_t;
 #define BX_LOCK_INIT 0
 static inline void bx_lock(bx_lock_t *l) {
@@ -307,6 +343,10 @@ typedef struct BxWorker {
     _Alignas(128) bx_lock_t top_lock;
     BxProc *top_all;
     int64_t top_started;
+    // The running process's priority, for other workers deciding whether
+    // to interrupt it (a process of another worker may end and be freed at
+    // any moment, so they never read it through `current`).
+    int64_t current_prio;
 } __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing
 
 _Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");

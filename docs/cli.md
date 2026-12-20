@@ -29,6 +29,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--profile <name>` | Turns off the checks another language's usual fast build skips, in your code: `safe`, `go`, `rust` or `c`. Also `--profile=rust`, or `"build": {"profile": "rust"}` in `binx.json` (the flag wins). See [Profiles](#profiles-another-languages-trade-offs). |
 | `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
 | `--bare-metal` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
+| `--sanitize <list>` | Builds the C runtime with the C compiler's sanitizers, for testing: `address` (memory errors), `thread` (data races) and `undefined` (undefined behavior), as `--sanitize address,undefined`. Works with `run`, `test` and `build`, for this computer only (not with `--target`). `address` and `thread` can't be combined. See [Sanitizers](testing.md#sanitizers-checking-the-c-runtime). |
 | `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
 | `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
 | `--with-top` | Lets [`binx top`](#binx-top) watch the program while it runs. Off by default for `binx build`, because keeping the list of live processes makes starting and ending one slightly slower (measured: 2.4% on the million-process benchmark). Also `"build": {"top": true}` in `binx.json`; `--no-top` turns it off again. `binx run` includes it unless you add `--no-top`. |
@@ -842,6 +843,7 @@ Runs a program and shows where it spends its time and allocates memory: a summar
 binx profile app.bx                  # run it, then the summary and the flame graph
 binx profile app.bx sales.csv        # arguments go to the program, as with binx run
 binx profile --no-open server.bx     # write the flame graph without opening it
+binx profile --pprof cpu.pb app.bx   # also write the profile in pprof's format (go tool pprof, Pyroscope, Grafana)
 ```
 
 For a server, send it traffic, then press Ctrl-C. The flame graph is kept in `~/.binx/profiles`.

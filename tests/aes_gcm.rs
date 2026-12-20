@@ -113,7 +113,13 @@ fn anything_changed_is_refused() {
     flipped.push(if i == 3 { sealed.byte(i) ^ 1 } else { sealed.byte(i) })
   }
   print(opened(crypto.aes256_gcm_open(key, nonce, Bytes.from_list(flipped) ?? sealed, "order-42".to_bytes())))
-  print(opened(crypto.aes256_gcm_open(key, nonce, sealed.slice(0, sealed.len() - 1) + "x".to_bytes(), "order-42".to_bytes())))
+  // The tag's last byte, one bit flipped (replacing it with a fixed byte
+  // would change nothing when the random tag already ends with that byte).
+  var tag_changed: List[Int] = []
+  for i in 0..sealed.len() {
+    tag_changed.push(if i == sealed.len() - 1 { sealed.byte(i) ^ 1 } else { sealed.byte(i) })
+  }
+  print(opened(crypto.aes256_gcm_open(key, nonce, Bytes.from_list(tag_changed) ?? sealed, "order-42".to_bytes())))
   print(opened(crypto.aes256_gcm_open(key, nonce, sealed, "order-43".to_bytes())))
   print(opened(crypto.aes256_gcm_open(key, crypto.random_bytes(12), sealed, "order-42".to_bytes())))
   print(opened(crypto.aes256_gcm_open(crypto.random_bytes(32), nonce, sealed, "order-42".to_bytes())))

@@ -6,7 +6,8 @@
 //! (runtime/profile.c). Afterwards the sampled addresses become function
 //! names (from the program's symbol table, read with `nm`): a summary is
 //! printed, and a flame graph is written as one HTML file and opened in the
-//! browser.
+//! browser. `--pprof file` also writes the samples in pprof's format, for
+//! `go tool pprof`, Pyroscope, Grafana and the other tools that read it.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -168,6 +169,115 @@ fn read_samples(path: &Path, exe: &Path, names: &HashMap<String, String>) -> (Ve
         }
     }
     (out, dropped)
+}
+
+// ---------------------------------------------------------------- pprof
+
+/// Protocol Buffers, as much as pprof's profile.proto needs: varints and
+/// length-delimited fields.
+struct Pb(Vec<u8>);
+
+impl Pb {
+    fn varint(&mut self, mut v: u64) {
+        while v >= 0x80 {
+            self.0.push((v as u8) | 0x80);
+            v >>= 7;
+        }
+        self.0.push(v as u8);
+    }
+    fn int(&mut self, field: u64, v: u64) {
+        self.varint(field << 3);
+        self.varint(v);
+    }
+    fn bytes(&mut self, field: u64, b: &[u8]) {
+        self.varint(field << 3 | 2);
+        self.varint(b.len() as u64);
+        self.0.extend_from_slice(b);
+    }
+    /// A repeated number field, packed.
+    fn packed(&mut self, field: u64, vs: &[u64]) {
+        let mut inner = Pb(Vec::new());
+        for &v in vs {
+            inner.varint(v);
+        }
+        self.bytes(field, &inner.0);
+    }
+}
+
+/// The samples as a pprof profile (profile.proto, uncompressed, which every
+/// pprof reader accepts): two sample types, CPU time in nanoseconds and
+/// bytes allocated, one function and one location per name.
+fn pprof(samples: &[Sample], time_nanos: u64) -> Vec<u8> {
+    let mut strings: Vec<String> = vec![String::new()];
+    let mut index: HashMap<String, u64> = HashMap::new();
+    let mut intern = |s: &str, strings: &mut Vec<String>| -> u64 {
+        if let Some(&i) = index.get(s) {
+            return i;
+        }
+        let i = strings.len() as u64;
+        strings.push(s.to_string());
+        index.insert(s.to_string(), i);
+        i
+    };
+    let cpu = intern("cpu", &mut strings);
+    let ns = intern("nanoseconds", &mut strings);
+    let alloc = intern("alloc_space", &mut strings);
+    let by = intern("bytes", &mut strings);
+
+    let mut funcs: HashMap<String, u64> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut out = Pb(Vec::new());
+    for (t, u) in [(cpu, ns), (alloc, by)] {
+        let mut vt = Pb(Vec::new());
+        vt.int(1, t);
+        vt.int(2, u);
+        out.bytes(1, &vt.0);
+    }
+    for s in samples {
+        let mut ids = Vec::new();
+        for f in &s.frames {
+            let id = *funcs.entry(f.clone()).or_insert_with(|| {
+                order.push(f.clone());
+                order.len() as u64
+            });
+            ids.push(id);
+        }
+        let mut sample = Pb(Vec::new());
+        sample.packed(1, &ids);
+        let values = if s.alloc {
+            [0, s.weight]
+        } else {
+            [s.weight * 1000, 0]
+        };
+        sample.packed(2, &values);
+        out.bytes(2, &sample.0);
+    }
+    for (i, name) in order.iter().enumerate() {
+        let id = i as u64 + 1;
+        let mut line = Pb(Vec::new());
+        line.int(1, id);
+        let mut loc = Pb(Vec::new());
+        loc.int(1, id);
+        loc.bytes(4, &line.0);
+        out.bytes(4, &loc.0);
+        let n = intern(name, &mut strings);
+        let mut func = Pb(Vec::new());
+        func.int(1, id);
+        func.int(2, n);
+        func.int(3, n);
+        out.bytes(5, &func.0);
+    }
+    for st in &strings {
+        out.bytes(6, st.as_bytes());
+    }
+    out.int(9, time_nanos);
+    let mut period = Pb(Vec::new());
+    period.int(1, cpu);
+    period.int(2, ns);
+    out.bytes(11, &period.0);
+    out.int(12, 1_000_000); // a sample per millisecond of CPU time
+    out.int(14, cpu); // tools open on CPU time, not memory
+    out.0
 }
 
 fn bytes(n: u64) -> String {
@@ -341,17 +451,26 @@ pub fn profile_cmd(args: &[String]) {
         ..Opts::default()
     };
     let mut no_open = false;
+    let mut pprof_out: Option<PathBuf> = None;
     let mut rest = args;
     while let Some(a) = rest.first() {
         if a == "--no-open" {
             no_open = true;
+        } else if a == "--pprof" {
+            let Some(path) = rest.get(1) else {
+                fail("--pprof needs a file to write, like --pprof cpu.pb")
+            };
+            pprof_out = Some(PathBuf::from(path));
+            rest = &rest[1..];
+        } else if let Some(path) = a.strip_prefix("--pprof=") {
+            pprof_out = Some(PathBuf::from(path));
         } else if !opts.take(a) {
             break;
         }
         rest = &rest[1..];
     }
     let file = PathBuf::from(rest.first().unwrap_or_else(|| {
-        fail("usage: binx profile [--no-open] [options] <file.bx> [program arguments...]")
+        fail("usage: binx profile [--no-open] [--pprof file] [options] <file.bx> [program arguments...]")
     }));
     let prog_args = &rest[1..];
     let prog = compile(&file, opts);
@@ -395,9 +514,20 @@ pub fn profile_cmd(args: &[String]) {
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let secs = SystemTime::now()
+    let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+        .unwrap_or_default();
+    let secs = now.as_secs();
+    if let Some(path) = &pprof_out {
+        match fs::write(path, pprof(&samples, now.as_nanos() as u64)) {
+            Ok(()) => eprintln!(
+                "pprof: {} (go tool pprof -http=: {})",
+                path.display(),
+                path.display()
+            ),
+            Err(e) => eprintln!("binx: cannot write {}: {e}", path.display()),
+        }
+    }
     let out_dir = pkg::home().join("profiles");
     let _ = fs::create_dir_all(&out_dir);
     let html = out_dir.join(format!("{stem}-{secs}.html"));
