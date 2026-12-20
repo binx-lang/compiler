@@ -149,6 +149,54 @@ impl Parser {
         }
     }
 
+    /// After `import`: `stats`, `math as m` or `stats.{average, median}`.
+    fn import(&mut self) -> R<Import> {
+        let (module, span) = self.ident("of the module to import")?;
+        let mut names = Vec::new();
+        if self.eat(&Tok::Dot) {
+            let open = self.span();
+            self.expect(
+                Tok::LBrace,
+                &format!(
+                    "to list what to take from `{module}`, like `import {module}.{{name, other}}`"
+                ),
+            )?;
+            loop {
+                self.skip_newlines();
+                if self.at(&Tok::RBrace) {
+                    break;
+                }
+                names.push(self.ident(&format!("to take from `{module}`"))?);
+                self.skip_newlines();
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.skip_newlines();
+            self.expect(Tok::RBrace, "to close the list of names")?;
+            if names.is_empty() {
+                return Err(Diag::new(format!("no names between the braces of `import {module}.{{}}`"), open)
+                    .help(format!("list what to use without `{module}.`, like `import {module}.{{name}}`, or write `import {module}`")));
+            }
+        }
+        let mut alias = None;
+        if matches!(self.peek(), Tok::Ident(w) if w == "as") {
+            let as_span = self.advance().span;
+            let (a, a_span) = self.ident(&format!("for `{module}` in this file"))?;
+            if !names.is_empty() {
+                return Err(Diag::new("an import takes a list of names or a new name, not both", as_span)
+                    .help(format!("pick one: `import {module}.{{...}}` to use those names alone, or `import {module} as {a}` to call the module `{a}`")));
+            }
+            alias = Some((a, a_span));
+        }
+        Ok(Import {
+            module,
+            span,
+            alias,
+            names,
+        })
+    }
+
     fn skip_newlines(&mut self) {
         while self.at(&Tok::Newline) {
             self.advance();
@@ -615,7 +663,7 @@ impl Parser {
                 }
                 Tok::Import => {
                     self.advance();
-                    imports.push(self.ident("of the module to import")?);
+                    imports.push(self.import()?);
                     self.end_of_statement()?;
                 }
                 Tok::Extern => {
@@ -649,6 +697,10 @@ impl Parser {
                         "const" | "define" => (
                             format!("BinX has no `{word}`"),
                             "a fixed value is written with `let`, here too: `let MAX = 5`".into(),
+                        ),
+                        "from" | "use" | "require" | "include" | "using" => (
+                            format!("BinX has no `{word}`"),
+                            "modules come in with `import`: `import stats`, then `stats.average(xs)`; `import stats.{average}` to write `average(xs)`; `import stats as s` to call it `s`".into(),
                         ),
                         _ => (
                             format!(

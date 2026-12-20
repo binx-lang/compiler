@@ -3239,8 +3239,22 @@ int main(int argc, char **argv) {
 #ifdef BX_RUNTIME_COVERAGE
     // The runtime's counters go to their own file: they're read with the C
     // compiler's tools, which may not read the Rust compiler's format.
+    // A file per run: `%u` becomes the process id and the time in
+    // nanoseconds. Different programs can't share a file (their counters
+    // don't merge), and a reused process id can't overwrite an older run.
     const char *runtime_profile = getenv("BINX_RUNTIME_PROFILE");
-    if (runtime_profile && *runtime_profile) __llvm_profile_set_filename(runtime_profile);
+    if (runtime_profile && *runtime_profile) {
+        static char unique[1200];
+        const char *u = strstr(runtime_profile, "%u");
+        if (u) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            snprintf(unique, sizeof unique, "%.*s%ld-%lld-%ld%s", (int)(u - runtime_profile),
+                     runtime_profile, (long)getpid(), (long long)ts.tv_sec, (long)ts.tv_nsec, u + 2);
+            runtime_profile = unique;
+        }
+        __llvm_profile_set_filename(runtime_profile);
+    }
 #endif
     bx_cov_init();
     bx_profile_init();

@@ -60,7 +60,7 @@ More:
 - **`match` must cover every case**; finish Int or String matches with `_ -> ...`.
 - **The short if** needs a space before `?`: `n > 0 ? "yes" : "no"`. A `?` stuck to a value passes an error up: `read(f)?`.
 - **`?:`** gives a default for an empty String, List or Map: `name ?: "Anonymous"`. `??` is for `none`.
-- **Modules:** `import shapes` loads `shapes.bx` beside the file; use `shapes.Rect`, `shapes.area(r)`. Standard modules: `fs`, `http`, `json`, `net`, `tls`, `time`, `os`, `env`, `math`, `crypto`, `base64`, `gzip`, `process`.
+- **Modules:** `import shapes` loads `shapes.bx` beside the file; use `shapes.Rect`, `shapes.area(r)`. `import shapes.{area, Rect}` lets the file write `area(r)` and `Rect` (functions, types, constants; never methods); `import math as m` calls the module `m` (one name per module per file, never a standard module's name). A listed name can't also name a variable, function, type or constant of the file, and an unused listed name is an error. Prefer `module.f` by default; list names only for ones a file uses often. Standard modules: `fs`, `http`, `json`, `net`, `tls`, `time`, `os`, `env`, `math`, `crypto`, `base64`, `gzip`, `process`.
 - **No classes, no inheritance, no interfaces, no generics of your own, no lambdas** yet: use types, enums and functions.
 
 ## Errors: results, not exceptions

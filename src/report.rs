@@ -357,6 +357,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_link_fills_fields_the_form_has() {
+        // GitHub fills a form field from the link only by its `id`: a
+        // renamed field would silently stay empty.
+        let form = include_str!("../.github/ISSUE_TEMPLATE/bug_report.yml");
+        let url = issue_url("system: test");
+        assert!(url.contains("?template=bug_report.yml&"), "{url}");
+        for id in ["version", "report"] {
+            assert!(url.contains(&format!("&{id}=")), "{id} in {url}");
+            assert!(
+                form.contains(&format!("    id: {id}\n")),
+                "{id} in the form"
+            );
+        }
+        assert!(url.contains("&report=system%3A%20test"), "{url}");
+    }
+
+    #[test]
     fn encodes_a_query() {
         assert_eq!(encode("a b/c=d&é"), "a%20b%2Fc%3Dd%26%C3%A9");
     }

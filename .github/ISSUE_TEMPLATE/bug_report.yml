@@ -16,19 +16,6 @@ body:
     validations:
       required: true
 
-  - type: dropdown
-    id: platform
-    attributes:
-      label: Where does it happen?
-      multiple: true
-      options:
-        - macOS (Apple Silicon)
-        - Linux (ARM64)
-        - Linux (x86-64)
-        - The playground (browser)
-    validations:
-      required: true
-
   - type: input
     id: version
     attributes:
@@ -42,10 +29,10 @@ body:
     id: report
     attributes:
       label: Your setup
-      description: Filled in for you when you start this issue with `binx report`. Otherwise, paste the output of `binx report --info` (or `binx report --info ./your-program` for a built program).
+      description: Your system, binx and project. Filled in for you when you start this issue with `binx report` (or from the playground's "Report a bug"). Otherwise, paste the output of `binx report --info` (or `binx report --info ./your-program` for a built program), or say where it happens, like "the playground in Firefox".
       render: markdown
     validations:
-      required: false
+      required: true
 
   - type: textarea
     id: program

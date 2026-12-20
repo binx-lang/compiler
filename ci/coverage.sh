@@ -29,7 +29,9 @@ runtime=no
 if [ "$(uname -s)" = Darwin ] && xcrun --find llvm-cov >/dev/null 2>&1; then
   runtime=yes
   export BINX_RUNTIME_COVERAGE=1
-  export BINX_RUNTIME_PROFILE="$PWD/$dir/rtprof/%8m.profraw"
+  # %u: a file per run (runtime/sched.c). Programs differ, so their
+  # counters can't be merged into shared files as the compiler's are.
+  export BINX_RUNTIME_PROFILE="$PWD/$dir/rtprof/%u.profraw"
 fi
 cargo test --release --quiet
 "$tools/llvm-profdata" merge -sparse "$dir"/prof/*.profraw -o "$dir/all.profdata"

@@ -1380,6 +1380,9 @@ struct Checker {
     const_uses: Vec<usize>,
     /// Constants, by (module, name).
     consts: HashSet<(String, String)>,
+    /// Names each module takes bare (`import stats.{average}`): module,
+    /// name -> the module as written there.
+    named: HashMap<(String, String), String>,
 }
 
 /// What the checker knows about a closure, for `closures::lower`.
@@ -1454,6 +1457,14 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             .consts
             .iter()
             .map(|c| (c.module.clone(), c.name.clone()))
+            .collect(),
+        named: prog
+            .named
+            .iter()
+            .flat_map(|(m, list)| {
+                list.iter()
+                    .map(move |(n, w, _)| ((m.clone(), n.clone()), w.clone()))
+            })
             .collect(),
         fn_head: String::new(),
         loops: 0,
@@ -1833,6 +1844,16 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             }
         }
     }
+    // Names listed in an import's braces that the file never uses.
+    for (module, name, span) in &prog.named_unused {
+        c.unused.push(Unused {
+            module: module.clone(),
+            diag: Diag::new(format!("`{name}` is imported but never used"), *span).help(format!(
+                "remove `{name}` from the braces of the `import` line"
+            )),
+            fix: Fix::Manual,
+        });
+    }
     // Whole numbers too large for an Int that didn't become Decimals.
     if let Some(&(_, span)) = c.big_ints.iter().find(|(id, _)| !c.dec_lits.contains(id)) {
         return Err(Diag::new("number is too large for Int", span).help(
@@ -2044,6 +2065,10 @@ impl Checker {
             return Err(Diag::new(format!("`{name}` is a constant of this file"), span)
                 .help(format!("a variable can't have a constant's name, or `{name}` would mean two things here: pick another name")));
         }
+        if let Some(m) = self.named.get(&(self.module.clone(), name.to_string())) {
+            return Err(Diag::new(format!("`{name}` is imported from `{m}` in this file"), span)
+                .help(format!("a variable can't have an imported name, or `{name}` would mean two things here: pick another name")));
+        }
         Ok(())
     }
 
@@ -2181,6 +2206,20 @@ impl Checker {
         };
         (module != &self.module && takes(&qualify(module, name)))
             .then(|| format!("{}.{name}", module.rsplit('$').next().unwrap_or(module)))
+    }
+
+    /// Does the current module import the module named `global` program-wide,
+    /// under any name (`import process as p`)? Counts that import as used.
+    fn imports_as(&self, global: &str) -> bool {
+        let written: Vec<String> = self.imports.get(&self.module).cloned().unwrap_or_default();
+        written.iter().any(|w| {
+            let g = self
+                .aliases
+                .get(&self.module)
+                .and_then(|a| a.get(w))
+                .map_or(w.as_str(), |g| g.as_str());
+            g == global && self.imports_module(w)
+        })
     }
 
     /// Does the current module import `m`? Counts the import as used.
@@ -4374,7 +4413,7 @@ impl Checker {
                                 Some(qualify(&en.module, &format!("{}${name}", bare(&en.name))))
                             }
                             Type::Proc
-                                if self.module == "process" || self.imports_module("process") =>
+                                if self.module == "process" || self.imports_as("process") =>
                             {
                                 Some(qualify("process", name))
                             }

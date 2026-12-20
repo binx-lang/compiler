@@ -1,0 +1,123 @@
+// Mistakes in `import` lines: aliases (`import math as m`) and names
+// taken by themselves (`import math.{pi}`).
+
+// case: `import math as math` gives `math` the name it already has
+import math as math
+
+fn main() {
+  print(math.pi())
+}
+
+// case: `json` is the name of a standard module
+import math as json
+
+fn main() {
+  print(json.pi())
+}
+
+// case: `math` is already imported as `m`
+import math as m
+import math
+
+fn main() {
+  print(m.pi())
+}
+
+// case: `m` is imported twice
+import math as m
+import base64 as m
+
+fn main() {
+  print(m.pi())
+}
+
+// case: `pi` is listed twice
+import math.{pi, pi}
+
+fn main() {
+  print(pi())
+}
+
+// case: no names between the braces of `import math.{}`
+import math.{}
+
+fn main() {
+  print(math.pi())
+}
+
+// case: an import takes a list of names or a new name, not both
+import math.{pi} as m
+
+fn main() {
+  print(pi())
+}
+
+// case: `math` has no `pie`
+import math.{pie}
+
+fn main() {
+  print(pie())
+}
+
+// case: `pi` is both imported from `math` and a function of this file
+import math.{pi}
+
+fn pi() -> Float {
+  3.0
+}
+
+fn main() {
+  print(pi())
+}
+
+// case: `print` is built into BinX
+import math.{print}
+
+fn main() {
+  print(1)
+}
+
+// case: `pi` is imported from `math` in this file
+import math.{pi}
+
+fn main() {
+  let pi = 3
+  print(pi)
+}
+
+// case: `tau` is imported but never used
+import math.{pi, tau}
+
+fn main() {
+  print(pi())
+}
+
+// case: `encode` is imported from both `base64` and `json`
+import base64.{encode}
+import json.{encode}
+
+fn main() {
+  print(encode("x".to_bytes()))
+}
+
+// case: `base64` is already imported as `b64`
+import base64 as b64
+import base64.{encode}
+
+fn main() {
+  print(encode("x".to_bytes()))
+}
+
+// case: BinX has no `from`
+from math import pi
+
+fn main() {
+  print(pi())
+}
+
+// case: module `math` is not imported
+import math as m
+
+fn main() {
+  print(math.pi())
+}

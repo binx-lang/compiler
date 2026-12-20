@@ -81,7 +81,9 @@ fn expr_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Expr> {
     let f = func_at(l, at)?;
     let mut best: Option<&Expr> = None;
     each_expr(&f.body, &mut |e| {
+        // Zero-width expressions are the compiler's own (imports.rs).
         if contains(e.span, at)
+            && e.span.end > e.span.start
             && best.is_none_or(|b| e.span.end - e.span.start <= b.span.end - b.span.start)
         {
             best = Some(e);
@@ -957,12 +959,51 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             }
         }
     }
+    let real = |m: &str| -> String {
+        l.prog
+            .aliases
+            .get(&module)
+            .and_then(|a| a.get(m))
+            .cloned()
+            .unwrap_or_else(|| m.to_string())
+    };
     for m in l.prog.imports.get(&module).into_iter().flatten() {
+        let g = real(m);
         out.push(Item {
             label: m.clone(),
             kind: 9,
-            detail: format!("import {m}"),
+            detail: if g == *m || g.contains('$') {
+                format!("import {m}")
+            } else {
+                format!("import {g} as {m}")
+            },
         });
+    }
+    // `import stats.{average}`: those names, as their module offers them.
+    for (name, written, _) in l.prog.named.get(&module).into_iter().flatten() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let g = real(written);
+        let konst = format!("{name}$let");
+        if let Some(f) =
+            l.prog.funcs.iter().find(|f| {
+                f.module == g && f.method.is_none() && (f.name == *name || f.name == konst)
+            })
+        {
+            out.push(name_item(l, f));
+        } else if l
+            .prog
+            .types
+            .iter()
+            .any(|t| t.module == g && t.name == *name)
+        {
+            out.push(Item {
+                label: name.clone(),
+                kind: 22,
+                detail: format!("type {written}.{name}"),
+            });
+        }
     }
     for (b, d) in BUILTINS {
         out.push(Item {

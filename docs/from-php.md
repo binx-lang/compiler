@@ -262,6 +262,8 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | PHP | BinX |
 |---|---|
 | `require 'shapes.php';` | `import shapes` (loads `shapes.bx` from the same folder) |
+| `use App\Services\Billing as B;` | `import billing as b`, then `b.charge(...)` |
+| `use function App\Helpers\money_format;` | `import helpers.{money_format}`, then `money_format(...)` |
 | `json_encode($user)` | `json.encode(user)` (after `import json`) |
 | `json_decode($text)` | `let a: Address? = json.decode(text)`: gives `none` if the text doesn't match the type |
 | `composer require vendor/package` | `binx add package` (see [packages](packages.md)) |

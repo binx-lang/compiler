@@ -135,6 +135,16 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 if matches!(kind(i, 1), Some(Tok::Dot)) {
                     continue;
                 }
+                // `import math as m`: the word of the import line.
+                if word == "as"
+                    && toks[..i]
+                        .iter()
+                        .rev()
+                        .take_while(|t| !matches!(t.tok, Tok::Newline))
+                        .any(|t| matches!(t.tok, Tok::Import))
+                {
+                    continue;
+                }
                 let ctx = stack.last().copied().unwrap_or(Ctx::Other);
                 let next_colon = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Colon));
                 // A field's name: declared in a type, or given when creating

@@ -105,7 +105,7 @@ static void put(char *out, size_t cap, size_t *at, const char *s) {
 }
 
 // Measuring the runtime (ci/coverage.sh): its counters' folder, read (the
-// counters of every run are added up in a few files) and written.
+// counters of each run go to a file of their own) and written.
 static void put_counters(char *prof, size_t cap, size_t *at) {
 #ifdef BX_RUNTIME_COVERAGE
     const char *counters = getenv("BINX_RUNTIME_PROFILE");

@@ -783,3 +783,69 @@ fn main() {
     let h = lsp.request("textDocument/hover", &at("o.add(250", "add"));
     assert!(h.contains("var fn Order.add(self, cents: Int)"), "{h}");
 }
+
+/// `import math.{pi}` and `import base64 as b64`: the editor offers the
+/// listed names bare, shows what they are, and completes after the alias.
+#[test]
+fn named_imports_and_aliases_in_the_editor() {
+    const SRC: &str = r#"import math.{pi, tau}
+import base64 as b64
+
+fn main() {
+  print(pi() + tau())
+  print(b64.encode("Laval".to_bytes()))
+}
+"#;
+    let d = temp("named");
+    let app = d.join("app");
+    fs::write(app.join("main.bx"), SRC).unwrap();
+    let uri = format!("file://{}", app.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+    let at = |line_has: &str, word: &str| {
+        format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{}}}"#,
+            pos(SRC, line_has, word)
+        )
+    };
+
+    // A plain name: the listed names, with their signatures; the alias.
+    let c = lsp.request("textDocument/completion", &at("print(pi()", "print"));
+    for want in [
+        "\"pi\"",
+        "\"tau\"",
+        "fn math.pi() -> Float",
+        "\"b64\"",
+        "import base64 as b64",
+    ] {
+        assert!(c.contains(want), "{want} in {c}");
+    }
+
+    // Hover on a listed name shows the function it is.
+    let h = lsp.request("textDocument/hover", &at("print(pi()", "pi"));
+    assert!(h.contains("pi() -> Float"), "{h}");
+
+    // After the alias: the module's functions.
+    let (li, l) = SRC
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("b64.encode"))
+        .unwrap();
+    let col = l.find("b64").unwrap() + 4;
+    let c = lsp.request(
+        "textDocument/completion",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{li},"character":{col}}}}}"#
+        ),
+    );
+    assert!(c.contains("\"encode\"") && c.contains("\"decode\""), "{c}");
+}

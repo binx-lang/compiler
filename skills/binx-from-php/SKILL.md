@@ -33,6 +33,8 @@ BinX was designed to feel familiar to PHP developers, but it is compiled and typ
 | `laravel new shop` | `binx new web shop` (also `cli`, `lib`) |
 | `php artisan tinker` | `binx repl` |
 | `require 'shapes.php';` | `import shapes` |
+| `use App\Services\Billing as B;` | `import billing as b` |
+| `use function App\Helpers\money_format;` | `import helpers.{money_format}` |
 | `json_encode($user)`, `json_decode($text)` | `json.encode(user)`, `let u: User? = json.decode(text)` |
 | `getenv('DB_HOST')`, `.env` | `env.get("DB_HOST")` (a `String?`), `env.load()?` |
 | `file_get_contents($path)` | `fs.read(path)?` (a `String!`) |

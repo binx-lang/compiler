@@ -1050,6 +1050,64 @@ fn main() {
 - **An `import` that's never used is an error** (`module json is imported but never used`), as in Go, so unused imports can't pile up. `binx check --fix` removes the line.
 - Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 50 KB in all.
 
+### Using names without the module: `import shapes.{square, Rect}`
+
+When a file uses a few names from a module over and over, list them in braces. Those names then work without the module in front:
+
+```
+import shapes.{square, Rect}
+
+fn biggest(shapes_list: List[Rect]) -> Int {
+  var best = 0
+  for r in shapes_list {
+    if r.area() > best {
+      best = r.area()
+    }
+  }
+  best
+}
+
+fn main() {
+  let r = square(3)                   // same as shapes.square(3)
+  print(biggest([r, Rect(2, 5)]))     // Rect: same as shapes.Rect
+}
+```
+
+- Functions, types and constants can be listed. Methods aren't: they're called on a value, `r.area()`.
+- The module's name still works too: `shapes.square(3)` and `square(3)` are the same call.
+- **One name, one meaning.** A listed name can't also be a function, type, constant or variable of the file, two `import` lines can't bring the same name, and built-in names like `print` can't be listed. Each of these is an error on the `import` line, saying what to write instead.
+- **A listed name you don't use is an error**, like an unused import: `` `median` is imported but never used``.
+- A long list can span lines:
+
+  ```
+  import money.{
+    Money,
+    TAX_PERCENT,
+    round_cents,
+  }
+  ```
+
+Why braces, and not every name of every import automatically? Because then a new function added to a package could silently take over a call in your file. With braces, only the names you listed are bare, and the compiler checks them all. Without braces, a function from another file is always `module.name`, so you can always tell where it comes from.
+
+### Calling a module by another name: `import math as m`
+
+```
+import observability_helpers as obs
+import math as m
+
+fn main() {
+  print(m.pi())
+  obs.start()
+}
+```
+
+- In that file, the module is called only by its new name: `m.pi()`, not `math.pi()`.
+- The new name can't be a standard module's (`import math as json` is refused), so `json.` always means the standard `json`.
+- A module is imported once per file, under one name: `import math` and `import math as m` together are an error.
+- An import takes names in braces or a new name, not both.
+
+Coming from PHP: `use App\Services\Billing;` is `import billing`, `use ... as B;` is `import billing as b`, and `use function App\Helpers\money_format;` is `import helpers.{money_format}`. Coming from Python: `from stats import average` is `import stats.{average}`.
+
 ## Methods
 
 BinX has no classes, but a type can have **methods**: functions written inside it, after its fields. A method takes `self` first, the value it's called on, and is called with a dot.

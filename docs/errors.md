@@ -4248,6 +4248,323 @@ error: `env.load()` can fail, and nothing here handles that
   = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `env.load()?`; or handle it here: `env.load() catch e { print(e.message) }`
 ```
 
+## imports
+
+### `import math as math` gives `math` the name it already has
+
+```binx
+import math as math
+
+fn main() {
+  print(math.pi())
+}
+```
+
+```text
+error: `import math as math` gives `math` the name it already has
+ --> app.bx:1:16
+  |
+1 | import math as math
+  |                ^^^^
+  = help: write `import math`
+```
+
+### `json` is the name of a standard module
+
+```binx
+import math as json
+
+fn main() {
+  print(json.pi())
+}
+```
+
+```text
+error: `json` is the name of a standard module
+ --> app.bx:1:16
+  |
+1 | import math as json
+  |                ^^^^
+  = help: pick another name for `math`, so `json.` always means the standard `json` (docs/stdlib.md)
+```
+
+### `math` is already imported as `m`
+
+```binx
+import math as m
+import math
+
+fn main() {
+  print(m.pi())
+}
+```
+
+```text
+error: `math` is already imported as `m`
+ --> app.bx:2:8
+  |
+2 | import math
+  |        ^^^^
+  = help: one name per module in a file: remove this line and write `m.` there
+```
+
+### `m` is imported twice
+
+```binx
+import math as m
+import base64 as m
+
+fn main() {
+  print(m.pi())
+}
+```
+
+```text
+error: `m` is imported twice
+ --> app.bx:2:18
+  |
+2 | import base64 as m
+  |                  ^
+  = help: each module is imported once per file: remove one of the two lines
+```
+
+### `pi` is listed twice
+
+```binx
+import math.{pi, pi}
+
+fn main() {
+  print(pi())
+}
+```
+
+```text
+error: `pi` is listed twice
+ --> app.bx:1:18
+  |
+1 | import math.{pi, pi}
+  |                  ^^
+  = help: remove one of them: `import math.{pi}`
+```
+
+### no names between the braces of `import math.{}`
+
+```binx
+import math.{}
+
+fn main() {
+  print(math.pi())
+}
+```
+
+```text
+error: no names between the braces of `import math.{}`
+ --> app.bx:1:13
+  |
+1 | import math.{}
+  |             ^
+  = help: list what to use without `math.`, like `import math.{name}`, or write `import math`
+```
+
+### an import takes a list of names or a new name, not both
+
+```binx
+import math.{pi} as m
+
+fn main() {
+  print(pi())
+}
+```
+
+```text
+error: an import takes a list of names or a new name, not both
+ --> app.bx:1:18
+  |
+1 | import math.{pi} as m
+  |                  ^^
+  = help: pick one: `import math.{...}` to use those names alone, or `import math as m` to call the module `m`
+```
+
+### `math` has no `pie`
+
+```binx
+import math.{pie}
+
+fn main() {
+  print(pie())
+}
+```
+
+```text
+error: `math` has no `pie`
+ --> app.bx:1:14
+  |
+1 | import math.{pie}
+  |              ^^^
+  = help: did you mean `pi`?
+```
+
+### `pi` is both imported from `math` and a function of this file
+
+```binx
+import math.{pi}
+
+fn pi() -> Float {
+  3.0
+}
+
+fn main() {
+  print(pi())
+}
+```
+
+```text
+error: `pi` is both imported from `math` and a function of this file
+ --> app.bx:1:14
+  |
+1 | import math.{pi}
+  |              ^^
+  = help: each name means one thing in a file: remove `pi` from the braces and write `math.pi`, or rename yours
+```
+
+### `print` is built into BinX
+
+```binx
+import math.{print}
+
+fn main() {
+  print(1)
+}
+```
+
+```text
+error: `print` is built into BinX
+ --> app.bx:1:14
+  |
+1 | import math.{print}
+  |              ^^^^^
+  = help: a listed name can't hide it: remove `print` from the braces and write `math.print`
+```
+
+### `pi` is imported from `math` in this file
+
+```binx
+import math.{pi}
+
+fn main() {
+  let pi = 3
+  print(pi)
+}
+```
+
+```text
+error: `pi` is imported from `math` in this file
+ --> app.bx:4:7
+  |
+4 |   let pi = 3
+  |       ^^
+  = help: a variable can't have an imported name, or `pi` would mean two things here: pick another name
+```
+
+### `tau` is imported but never used
+
+```binx
+import math.{pi, tau}
+
+fn main() {
+  print(pi())
+}
+```
+
+```text
+error: `tau` is imported but never used
+ --> app.bx:1:18
+  |
+1 | import math.{pi, tau}
+  |                  ^^^
+  = help: remove `tau` from the braces of the `import` line
+
+1 piece of unused or unreachable code to fix by hand
+```
+
+### `encode` is imported from both `base64` and `json`
+
+```binx
+import base64.{encode}
+import json.{encode}
+
+fn main() {
+  print(encode("x".to_bytes()))
+}
+```
+
+```text
+error: `encode` is imported from both `base64` and `json`
+ --> app.bx:2:14
+  |
+2 | import json.{encode}
+  |              ^^^^^^
+  = help: take it from one of them, and write the other as `json.encode`
+```
+
+### `base64` is already imported as `b64`
+
+```binx
+import base64 as b64
+import base64.{encode}
+
+fn main() {
+  print(encode("x".to_bytes()))
+}
+```
+
+```text
+error: `base64` is already imported as `b64`
+ --> app.bx:2:8
+  |
+2 | import base64.{encode}
+  |        ^^^^^^
+  = help: one name per module in a file: remove this line and write `b64.` there
+```
+
+### BinX has no `from`
+
+```binx
+from math import pi
+
+fn main() {
+  print(pi())
+}
+```
+
+```text
+error: BinX has no `from`
+ --> app.bx:1:1
+  |
+1 | from math import pi
+  | ^^^^
+  = help: modules come in with `import`: `import stats`, then `stats.average(xs)`; `import stats.{average}` to write `average(xs)`; `import stats as s` to call it `s`
+```
+
+### module `math` is not imported
+
+```binx
+import math as m
+
+fn main() {
+  print(math.pi())
+}
+```
+
+```text
+error: module `math` is not imported
+ --> app.bx:4:9
+  |
+4 |   print(math.pi())
+  |         ^^^^
+  = help: add `import math` at the top of the file
+```
+
 ## Characters, numbers and strings
 
 ### invalid number

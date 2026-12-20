@@ -42,6 +42,8 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         import_spans: HashMap::new(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
+        named: HashMap::new(),
+        named_unused: Vec::new(),
     };
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];
@@ -73,8 +75,33 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         next_id = n;
         let mut imports = Vec::new();
         let mut spans = Vec::new();
-        for (imp, span) in m.imports {
-            spans.push((imp.clone(), span));
+        let mut globals: HashMap<String, String> = HashMap::new();
+        for import in m.imports {
+            if let Err(d) = crate::imports::once(&import, &imports) {
+                return Err((sm, d));
+            }
+            let written = import.written().to_string();
+            let span = import.span;
+            let imp = import.module.clone();
+            if let Some(other) = globals.get(&imp) {
+                return Err((sm, crate::imports::twice(&imp, other, span)));
+            }
+            globals.insert(imp.clone(), written.clone());
+            if imp != written {
+                prog.aliases
+                    .entry(module.clone())
+                    .or_default()
+                    .insert(written.clone(), imp.clone());
+            }
+            if !import.names.is_empty() {
+                prog.named.entry(module.clone()).or_default().extend(
+                    import
+                        .names
+                        .iter()
+                        .map(|(n, s)| (n.clone(), written.clone(), *s)),
+                );
+            }
+            spans.push((written.clone(), span));
             if seen.insert(imp.clone()) {
                 match STD.iter().find(|(n, _)| *n == imp) {
                     Some((_, s)) => {
@@ -89,7 +116,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
                     }
                 }
             }
-            imports.push(imp);
+            imports.push(written);
         }
         prog.imports.insert(module.clone(), imports);
         prog.import_spans.insert(module, spans);
@@ -99,7 +126,10 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         prog.twins.extend(m.twins);
         sm.add_spans(&m.spans);
     }
-    // As in the compiler: constants (consts.rs).
+    // As in the compiler: named imports (imports.rs), then constants (consts.rs).
+    if let Err(d) = crate::imports::named(&mut prog, &mut next_id) {
+        return Err((sm, d));
+    }
     if let Err(d) = crate::consts::prepare(&mut prog) {
         return Err((sm, d));
     }

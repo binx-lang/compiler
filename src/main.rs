@@ -21,6 +21,7 @@ mod failures;
 mod fmt;
 mod frontend;
 mod ide;
+mod imports;
 mod interp;
 mod interp_http;
 mod jsonv;
@@ -965,6 +966,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         import_spans: HashMap::new(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
+        named: HashMap::new(),
+        named_unused: Vec::new(),
     };
     // Packages from binx.json (src/pkg.rs), if the file is in a project.
     let project = pkg::project_for(path).map_err(LoadError::Message)?;
@@ -1034,8 +1037,23 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             (None, Some(p)) => (&p.deps, dir.clone()),
             _ => (&no_deps, dir.clone()),
         };
-        for (imp, span) in module.imports {
-            spans.push((imp.clone(), span));
+        let mut globals: HashMap<String, String> = HashMap::new();
+        for import in module.imports {
+            if let Err(d) = imports::once(&import, &imports) {
+                return Err(LoadError::Diag(sm, d));
+            }
+            let written = import.written().to_string();
+            let span = import.span;
+            if !import.names.is_empty() {
+                prog.named.entry(name.clone()).or_default().extend(
+                    import
+                        .names
+                        .iter()
+                        .map(|(n, s)| (n.clone(), written.clone(), *s)),
+                );
+            }
+            let imp = import.module;
+            spans.push((written.clone(), span));
             if !is_std && STD.iter().any(|(n, _)| *n == imp) {
                 if let Some(kind) = permissions::of_import(&imp) {
                     let owner = match (ctx, &project) {
@@ -1089,11 +1107,16 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 Some((global, here.join(format!("{imp}.bx")), ctx))
             };
             let global = target.as_ref().map_or(imp.clone(), |t| t.0.clone());
-            if global != imp {
+            // The same module twice (`import math` and `import math as m`).
+            if let Some(other) = globals.get(&global) {
+                return Err(LoadError::Diag(sm, imports::twice(&imp, other, span)));
+            }
+            globals.insert(global.clone(), written.clone());
+            if global != written {
                 prog.aliases
                     .entry(name.clone())
                     .or_default()
-                    .insert(imp.clone(), global.clone());
+                    .insert(written.clone(), global.clone());
             }
             if seen.insert(global.clone()) {
                 match target {
@@ -1138,7 +1161,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                     },
                 }
             }
-            imports.push(imp);
+            imports.push(written);
         }
         prog.imports.insert(name.clone(), imports);
         prog.import_spans.insert(name, spans);
@@ -1148,6 +1171,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         prog.twins.extend(module.twins);
     }
 
+    // `import stats.{average}`: those names, resolved (imports.rs).
+    if let Err(d) = imports::named(&mut prog, &mut next_id) {
+        return Err(LoadError::Diag(sm, d));
+    }
     // `let NAME = value` outside functions (consts.rs).
     if let Err(d) = consts::prepare(&mut prog) {
         return Err(LoadError::Diag(sm, d));

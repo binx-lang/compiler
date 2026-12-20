@@ -63,7 +63,40 @@ Rules:
 - Imports may form cycles (`a` imports `b` and `b` imports `a`). Every declaration of every module is known before any body is checked, so cycles need no special treatment.
 - Imports are per module. A module sees another module's declarations only if it imports that module itself. Importing a module does not make that module's own imports visible.
 - An import that the module never uses is an error in your own files: `module `json` is imported but never used`. It is not reported for the standard library or for packages.
-- There is no import of single names and no wildcard import. Every use of another module's declaration is qualified by the module's name.
+- There is no wildcard import. A use of another module's declaration is qualified by the module's name, unless the import lists it (below).
+
+**Aliases.** `import m as a` makes module `m` available under the name `a` only: `a.f()` is `m.f()`, and `m.f()` is an error (`module `m` is not imported`) unless the file also has `m` under its own name, which is itself an error (`` `m` is already imported as `a` ``): a module is imported once per file. The alias may not be the module's own name (`` `import math as math` gives `math` the name it already has ``) or the name of a standard module (`` `json` is the name of a standard module ``). Two imports may not use the same name (`` `m` is imported twice ``).
+
+**Listed names.** `import m.{x, y}` imports `m` as usual and, in the importing module only, makes each listed name mean `m.x`. Before checking, every use of a listed name in that module (a call, a value, a type in a signature, a field, a `let`, a closure or a constant) is rewritten to the qualified form, so the listed name and the qualified name are the same declaration in every respect. Each listed name must be a function, record type, enum type or constant declared in `m` (methods and enum cases are not: `` `m` has no `x` ``, with the closest name offered). These are errors, reported at the listed name:
+
+- the same name listed twice in one import (`` `x` is listed twice ``), or by two imports (`` `x` is imported from both `m` and `n` ``);
+- a listed name that the importing module declares itself (`` `x` is both imported from `m` and a function of this file ``), or that names a module imported there;
+- a built-in name: `print`, `error`, `some`, `none`, `ok`, `err`, `main`, the failure kinds, or a built-in type (`` `print` is built into BinX ``);
+- a name starting with `_` (private to its file);
+- a local variable, parameter or binding with a listed name, anywhere in the module (`` `x` is imported from `m` in this file ``);
+- a listed name the module never uses (`` `x` is imported but never used ``).
+
+No rule makes an unlisted name usable without its module, so adding a declaration to `m` never changes the meaning of code that imports it.
+
+```binx
+import math.{pi}
+
+fn main() {
+  print(pi() == math.pi())
+}
+// prints:
+// true
+```
+
+```binx-error
+// error: `pi` is imported from `math` in this file
+import math.{pi}
+
+fn main() {
+  let pi = 3
+  print(pi)
+}
+```
 
 ### 1.3 Name resolution
 

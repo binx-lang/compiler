@@ -23,7 +23,9 @@ const call = (fn, text, ...rest) => {
   return out;
 };
 
-const src = `let CITY = "Montreal"
+const src = `import math.{pi}
+
+let CITY = "Montreal"
 
 type Order {
   lines: List[Int]
@@ -46,6 +48,7 @@ fn main() {
   o.add(250)
   o.add(100)
   print("{CITY}: {o.total()}")
+  print(pi() == math.pi())
 }
 `;
 
@@ -60,8 +63,8 @@ for (let i = 0; i < 1000; i++) {
   out += r.out ?? "";
   if (r.state === "done") break;
 }
-if (out !== "Montreal: 350\n") {
-  console.error(`expected "Montreal: 350", got ${JSON.stringify(out)}`);
+if (out !== "Montreal: 350\ntrue\n") {
+  console.error(`expected "Montreal: 350" and "true", got ${JSON.stringify(out)}`);
   process.exit(1);
 }
 // As the page does: a check as you type, then completion from it.
@@ -76,4 +79,4 @@ if (!labels.includes("total") || !labels.includes("add") || !labels.includes("li
   console.error("a dot should offer fields and methods, got", labels);
   process.exit(1);
 }
-console.log("playground ok:", out.trim(), "| after a dot:", labels.join(", "));
+console.log("playground ok:", out.trim().replace("\n", " / "), "| after a dot:", labels.join(", "));

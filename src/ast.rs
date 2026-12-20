@@ -26,11 +26,37 @@ pub struct Program {
     pub aliases: HashMap<String, HashMap<String, String>>,
     /// Copied literal -> its original (see `Module::twins`).
     pub twins: HashMap<usize, usize>,
+    /// Names a module imports by themselves (`import stats.{average}`): per
+    /// module, (name, the module's name as written there, where it's
+    /// listed). Resolved by `imports::named` before checking.
+    pub named: HashMap<String, Vec<(String, String, Span)>>,
+    /// Names listed in braces that the file never uses: (module, name,
+    /// where it's listed). Reported with the other unused code.
+    pub named_unused: Vec<(String, String, Span)>,
+}
+
+/// One `import` line: `import stats`, `import math as m` (the module is
+/// called `m` in this file), or `import stats.{average, median}` (those
+/// names also work without `stats.`).
+pub struct Import {
+    pub module: String,
+    pub span: Span,
+    pub alias: Option<(String, Span)>,
+    pub names: Vec<(String, Span)>,
+}
+
+impl Import {
+    /// What the file calls the module: its alias, or its name.
+    pub fn written(&self) -> &str {
+        self.alias
+            .as_ref()
+            .map_or(self.module.as_str(), |(a, _)| a.as_str())
+    }
 }
 
 /// One parsed file.
 pub struct Module {
-    pub imports: Vec<(String, Span)>,
+    pub imports: Vec<Import>,
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
     pub consts: Vec<ConstDecl>,

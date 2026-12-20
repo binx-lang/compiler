@@ -31,6 +31,8 @@ mod fmt;
 mod frontend;
 #[path = "../../src/ide.rs"]
 mod ide;
+#[path = "../../src/imports.rs"]
+mod imports;
 #[path = "../../src/interp.rs"]
 mod interp;
 #[path = "../../src/interp_http.rs"]

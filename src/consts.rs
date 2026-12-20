@@ -73,7 +73,14 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
     let mut refs: HashMap<(String, String), Vec<((String, String), Span)>> = HashMap::new();
     for c in &prog.consts {
         let mut uses = Vec::new();
-        fixed(&c.value, &c.module, &names, &prog.imports, &mut uses)?;
+        fixed(
+            &c.value,
+            &c.module,
+            &names,
+            &prog.imports,
+            &prog.aliases,
+            &mut uses,
+        )?;
         refs.insert((c.module.clone(), c.name.clone()), uses);
     }
     for c in &prog.consts {
@@ -129,6 +136,7 @@ fn fixed(
     module: &str,
     names: &HashSet<(String, String)>,
     imports: &HashMap<String, Vec<String>>,
+    aliases: &HashMap<String, HashMap<String, String>>,
     uses: &mut Vec<((String, String), Span)>,
 ) -> Result<(), Diag> {
     let not_fixed = |what: &str| {
@@ -154,13 +162,13 @@ fn fixed(
         }
         ExprKind::Field { base, name, .. } => {
             if let ExprKind::Var(m) = &base.kind {
-                let target = imports
-                    .get(module)
-                    .and_then(|list| {
-                        list.iter()
-                            .find(|i| i.rsplit('$').next() == Some(m.as_str()) || *i == m)
-                    })
-                    .cloned();
+                let target = imports.get(module).filter(|l| l.contains(m)).map(|_| {
+                    aliases
+                        .get(module)
+                        .and_then(|a| a.get(m))
+                        .cloned()
+                        .unwrap_or_else(|| m.clone())
+                });
                 if let Some(t) = target {
                     let key = (t, name.clone());
                     if names.contains(&key) {
@@ -171,20 +179,20 @@ fn fixed(
             }
             Err(not_fixed("a field"))
         }
-        ExprKind::Unary(_, x) => fixed(x, module, names, imports, uses),
+        ExprKind::Unary(_, x) => fixed(x, module, names, imports, aliases, uses),
         ExprKind::Binary(_, l, r) => {
-            fixed(l, module, names, imports, uses)?;
-            fixed(r, module, names, imports, uses)
+            fixed(l, module, names, imports, aliases, uses)?;
+            fixed(r, module, names, imports, aliases, uses)
         }
         ExprKind::List(items) => items
             .iter()
-            .try_for_each(|x| fixed(x, module, names, imports, uses)),
+            .try_for_each(|x| fixed(x, module, names, imports, aliases, uses)),
         ExprKind::Map(entries) => entries.iter().try_for_each(|(k, v)| {
-            fixed(k, module, names, imports, uses)?;
-            fixed(v, module, names, imports, uses)
+            fixed(k, module, names, imports, aliases, uses)?;
+            fixed(v, module, names, imports, aliases, uses)
         }),
         ExprKind::Interp(parts) => parts.iter().try_for_each(|p| match p {
-            InterpPart::Expr(x) => fixed(x, module, names, imports, uses),
+            InterpPart::Expr(x) => fixed(x, module, names, imports, aliases, uses),
             _ => Ok(()),
         }),
         ExprKind::Call { name, .. } => Err(not_fixed(&format!("calling `{name}`"))),
@@ -246,12 +254,9 @@ fn infer(
                         _ => return Err(write_it("this")),
                     };
                     let target = prog
-                        .imports
+                        .aliases
                         .get(module)
-                        .and_then(|list| {
-                            list.iter()
-                                .find(|i| i.rsplit('$').next() == Some(m.as_str()) || **i == m)
-                        })
+                        .and_then(|a| a.get(&m))
                         .cloned()
                         .unwrap_or(m);
                     (target, name.clone())

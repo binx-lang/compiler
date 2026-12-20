@@ -632,7 +632,7 @@ arguments, function-type parameters) accepts one trailing comma.
 Module    = { NL } { TopItem { NL } } EOF ;
 TopItem   = Import | Function | TypeDecl | EnumDecl | Constant | Extern ;
 
-Import    = "import" IDENT Term ;
+Import    = "import" IDENT [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
 Function  = { Setting } FnSig Block Term ;
 Extern    = "extern" FnSig Term ;      (* standard library modules only *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
@@ -661,9 +661,13 @@ declared.
 
 ### 6.1 Imports
 
-`import` takes one module name, an identifier. There is no list form, no
-alias and no path string. A module named in an `import` must be used (that
-rule belongs to the checker).
+`import` takes one module name, an identifier, then optionally either a
+list of names in braces (the list may span lines and end with a comma) or
+`as` and a new name for the module, not both. `as` is not a keyword: it is
+an identifier this rule reads, and a reserved word everywhere else in
+edition 2027. There is no path string and no wildcard. A module named in an
+`import` must be used, and so must each listed name (both rules belong to
+the checker).
 
 ```binx
 import math
@@ -673,6 +677,36 @@ fn main() {
 }
 // prints:
 // true
+```
+
+```binx
+import math.{pi, tau}
+
+fn main() {
+  print(tau() == 2.0 * pi())
+}
+// prints:
+// true
+```
+
+```binx
+import math as m
+
+fn main() {
+  print(m.pi() > 3.0)
+}
+// prints:
+// true
+```
+
+```binx-error
+// error: an import takes a list of names or a new name, not both
+import math.{pi} as m
+```
+
+```binx-error
+// error: no names between the braces of `import math.{}`
+import math.{}
 ```
 
 ```binx-error

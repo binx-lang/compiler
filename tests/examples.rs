@@ -160,7 +160,9 @@ fn interpreter_matches_native() {
         let dir = path.parent().unwrap();
         let local_import = src.lines().any(|l| {
             l.strip_prefix("import ").is_some_and(|m| {
-                let file = format!("{}.bx", m.trim());
+                // `import units`, `import units as u`, `import units.{Money}`.
+                let name = m.split(['.', ' ']).next().unwrap_or("").trim();
+                let file = format!("{name}.bx");
                 // A standard library module isn't local, even when an
                 // example shares its name (examples/json.bx).
                 dir.join(&file).is_file() && !Path::new("std").join(&file).is_file()

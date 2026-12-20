@@ -1,0 +1,37 @@
+// Names taken by themselves (`import units.{Money, TAX_PERCENT}`), and a
+// module under another name (`import math as m`). Same results as
+// `units.Money(...)` and `math.pi()`.
+
+import units.{Money, TAX_PERCENT}
+import math as m
+
+// A constant from another file's constant.
+let DOUBLE_TAX = TAX_PERCENT * 2
+
+// The imported type in a parameter, a return type and a list.
+fn total(prices: List[Money]) -> Money {
+  var cents = 0
+  for p in prices {
+    cents += p.with_tax().cents
+  }
+  Money(cents)
+}
+
+fn main() {
+  let prices: List[Money] = [Money(1999), Money(500)]
+  var sum = total(prices)
+  print("tax {TAX_PERCENT}%, twice {DOUBLE_TAX}%: {sum.shown()}")
+  sum.round()
+  print("rounded: {sum.shown()}")
+
+  // In a closure's parameter type too.
+  let cents = fn(x: Money) -> Int { x.cents }
+  print("cents: {cents(sum)}")
+
+  // The module itself still works with its full name.
+  print("same: {units.CURRENCY}")
+
+  // `m` is `math` in this file.
+  let circle = m.pi() * 2.0
+  print("circle: {circle}")
+}
