@@ -20,6 +20,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
+      # The tests compare BinX's cryptography with OpenSSL's; macOS's own
+      # openssl is LibreSSL, which lacks Ed25519 signing and -traditional.
+      - run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - run: ci/coverage.sh target/coverage/macos.lcov
       # The C runtime, measured in every program the tests ran: it must not
       # drop below ci/coverage-floor-runtime either.
