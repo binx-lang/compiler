@@ -124,6 +124,7 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
                 span: c.span,
             }],
             method: None,
+            private: false,
         });
     }
     prog.funcs.extend(funcs);

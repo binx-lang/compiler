@@ -132,3 +132,45 @@ fn main() {
 fn main() {
   print("ok")
 }
+
+# case: the text of a `"""` starts on the next line
+fn main() {
+  let s = """hello
+    world
+    """
+}
+
+# case: this `"""` text is never closed
+fn main() {
+  let s = """
+    hello
+}
+
+# case: this line is indented less than the closing `"""`
+fn main() {
+  let s = """
+    one
+  two
+    """
+}
+
+# case: this line is indented with other characters than the closing `"""`
+fn main() {
+  let s = """
+	    one
+    """
+}
+
+# case: unknown escape sequence
+fn main() {
+  let s = """
+    a \q b
+    """
+}
+
+# case: `{` in a string is never closed
+fn main() {
+  let s = """
+    a {x
+    """
+}

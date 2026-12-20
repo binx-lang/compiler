@@ -145,6 +145,12 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
     // Code tokens per line, and whether each line starts a new statement.
     let mut lines: Vec<Vec<&Token>> = vec![Vec::new(); nlines];
     let mut new_stmt = vec![true; nlines];
+    // A `"""` text spans lines: its line takes the lines it covers, kept as
+    // written, and the tokens after it on its last line. `last[l]` is the
+    // last line line `l` stands for, `covered[l]` a line that's part of an
+    // earlier one.
+    let mut last: Vec<usize> = (0..nlines).collect();
+    let mut covered = vec![false; nlines];
     let mut saw_newline = true;
     let mut last_line = usize::MAX;
     for t in toks {
@@ -152,12 +158,16 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
             Tok::Newline => saw_newline = true,
             Tok::Eof => {}
             _ => {
-                let l = line_of(&starts, t.span.start);
-                if line_of(&starts, t.span.end.saturating_sub(1).max(t.span.start)) != l {
-                    return Err(Diag::new(
-                        "can't format a token that spans several lines",
-                        t.span,
-                    ));
+                let mut l = line_of(&starts, t.span.start);
+                let end_line = line_of(&starts, t.span.end.saturating_sub(1).max(t.span.start));
+                if covered[l] {
+                    // After a `"""` text, on its closing line.
+                    l = last_line;
+                } else if end_line != l {
+                    for c in covered.iter_mut().take(end_line + 1).skip(l + 1) {
+                        *c = true;
+                    }
+                    last[l] = end_line;
                 }
                 if l != last_line {
                     new_stmt[l] = saw_newline;
@@ -177,8 +187,11 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
     let mut pending_blank = false;
 
     for (i, toks) in lines.iter().enumerate() {
+        if covered[i] {
+            continue;
+        }
         let start = starts[i];
-        let end = starts.get(i + 1).map_or(src.len(), |e| e - 1);
+        let end = starts.get(last[i] + 1).map_or(src.len(), |e| e - 1);
         let text = &src[start..end];
         let code_end = toks.last().map_or(start, |t| t.span.end);
         // One level per open `{`: blocks, and Maps written over several lines.
@@ -221,8 +234,15 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
                     }
                 }
                 Some((_, c)) => {
+                    // Inside a chain (the next code line starts with `.`
+                    // and continues it), the comment lines up with the chain.
+                    let next = (i + 1..nlines).find(|&j| !lines[j].is_empty() && !covered[j]);
+                    let level = match next {
+                        Some(j) if !new_stmt[j] && lines[j][0].tok == Tok::Dot => stmt_level + 1,
+                        _ => depth,
+                    };
                     flush_blank(&mut out, &mut pending_blank);
-                    out.push(format!("{}{c}", indent(depth)));
+                    out.push(format!("{}{c}", indent(level)));
                 }
             }
             continue;
@@ -437,6 +457,25 @@ mod tests {
 
     fn f(s: &str) -> String {
         format(s).unwrap()
+    }
+
+    #[test]
+    fn multiline_text_is_kept_as_written() {
+        // The text and its closing line stay exactly as written; the code
+        // around it is formatted as usual.
+        let src = "fn main() {\nlet sql=\"\"\"\n    select  name\n      from cities\n    \"\"\" // the query\nprint(  sql)\nprint(f(\"\"\"\n  a\n  \"\"\",1))\n}\n";
+        assert_eq!(
+            f(src),
+            "fn main() {\n  let sql = \"\"\"\n    select  name\n      from cities\n    \"\"\" // the query\n  print(sql)\n  print(f(\"\"\"\n  a\n  \"\"\", 1))\n}\n"
+        );
+    }
+
+    #[test]
+    fn chains_continued_on_dot_lines() {
+        assert_eq!(
+            f("fn main() {\nlet j = queue.job(\"a\", \"\")\n.delay(5)\n    .tries(3)\nprint(j.kind)\n}\n"),
+            "fn main() {\n  let j = queue.job(\"a\", \"\")\n    .delay(5)\n    .tries(3)\n  print(j.kind)\n}\n"
+        );
     }
 
     #[test]

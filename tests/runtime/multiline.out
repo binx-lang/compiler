@@ -1,0 +1,16 @@
+select name, population
+from cities
+  where province = 'QC'
+---
+"Montréal" has 3000 bikes.	Tabbed.
+Braces: { and }, a backslash: \
+---
+[first
+
+third
+]
+4
+[] 0
+8
+3 in Québec
+[Montreal, Quebec]

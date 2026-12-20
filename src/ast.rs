@@ -5,7 +5,7 @@
 //! (A compound assignment `x += 1` clones its target expression, ids
 //! included; both copies get identical types, so sharing ids is harmless.)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::diag::Span;
 
@@ -33,6 +33,11 @@ pub struct Program {
     /// Names listed in braces that the file never uses: (module, name,
     /// where it's listed). Reported with the other unused code.
     pub named_unused: Vec<(String, String, Span)>,
+    /// When the program is a test file (`*_test.bx`): your own modules,
+    /// next to it, whose `private fn`s it may call, as Go's tests can call
+    /// their package's unexported functions. Never a package's or the
+    /// standard library's.
+    pub open_privates: HashSet<String>,
 }
 
 /// One `import` line: `import stats`, `import math as m` (the module is
@@ -123,6 +128,9 @@ pub struct Func {
     /// never clashes with a function of the module), its first parameter
     /// is `self`, and it's called only as `value.method(...)`.
     pub method: Option<Method>,
+    /// `private fn` outside a type: only its own module (file) calls it.
+    /// (A private method says so in `method`.)
+    pub private: bool,
 }
 
 /// What makes a function a method.

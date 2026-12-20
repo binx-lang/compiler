@@ -1205,6 +1205,14 @@ pub fn qualify(module: &str, name: &str) -> String {
 }
 
 /// Assembly symbol of a function.
+/// `queue.claim(...)` from another file, when `claim` is a `private fn`.
+fn private_fn(shown: &str, module: &str, span: Span) -> Diag {
+    let short = module.rsplit('/').next().unwrap_or(module);
+    Diag::new(format!("`{shown}` is private to the `{short}` module"), span).help(format!(
+        "it's a step inside `{short}`, which may change without notice: use the functions `{short}` offers (its docs list them)"
+    ))
+}
+
 pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
     if is_extern {
         format!("_{name}")
@@ -1226,6 +1234,8 @@ struct Sig {
     module: String,
     /// A method: its type, and whether it's `private` or a `var fn`.
     method: Option<crate::ast::Method>,
+    /// `private fn` outside a type: called only from `module`.
+    private: bool,
     /// Where it comes in the program, to list methods in written order.
     order: usize,
 }
@@ -1306,6 +1316,9 @@ struct Checker {
     /// it's used.
     named_chans: Vec<(usize, Span)>,
     sigs: HashMap<String, Sig>,
+    /// The module a test file tests (`shop` for shop_test.bx): its private
+    /// functions are open to the test file.
+    open_privates: HashSet<String>,
     structs: Vec<StructInfo>,
     struct_ids: HashMap<String, usize>,
     enums: Vec<EnumInfo>,
@@ -1413,6 +1426,7 @@ type R<T> = Result<T, Diag>;
 
 pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let mut c = Checker {
+        open_privates: prog.open_privates.clone(),
         twins: prog.twins.clone(),
         sigs: HashMap::new(),
         structs: Vec::new(),
@@ -1826,6 +1840,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 ext: f.is_extern,
                 module: f.module.clone(),
                 method: f.method.clone(),
+                private: f.private,
                 order,
             },
         );
@@ -4787,6 +4802,9 @@ impl Checker {
                 Diag::new(format!("function `{shown}` is not defined"), name_span).help(help),
             );
         };
+        if sig.private && !self.may_call_private(&sig.module) {
+            return Err(private_fn(&shown, &sig.module, name_span));
+        }
         if sig.ext && sig.module != self.module {
             // Raw C functions stay behind their module's safe wrappers.
             return Err(Diag::new(
@@ -4880,9 +4898,18 @@ impl Checker {
         Ok(ret)
     }
 
+    /// Code here may call `module`'s `private fn`s: its own, or the ones of
+    /// the module this test file tests.
+    fn may_call_private(&self, module: &str) -> bool {
+        module == self.module || (self.module.is_empty() && self.open_privates.contains(module))
+    }
+
     /// A function named as a value (`http.serve(8080, route)`).
     fn fn_value(&mut self, e: &Expr, key: &str, shown: &str) -> R<Type> {
         let sig = &self.sigs[key];
+        if sig.private && !self.may_call_private(&sig.module) {
+            return Err(private_fn(shown, &sig.module, e.span));
+        }
         if sig.ext {
             return Err(Diag::new(
                 format!("`{shown}` is implemented in C and cannot be used as a value"),

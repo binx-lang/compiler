@@ -150,10 +150,15 @@ pub fn named(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
             if declared(prog, &global, name).is_none() {
                 return Err(not_in(prog, &global, written, name, *span));
             }
-            if name.starts_with('_') {
+            let tests_it = module.is_empty() && prog.open_privates.contains(&global);
+            if !tests_it
+                && prog.funcs.iter().any(|f| {
+                    f.module == global && f.method.is_none() && f.name == *name && f.private
+                })
+            {
                 return Err(
-                    Diag::new(format!("`{name}` is private to `{written}`"), *span)
-                        .help("names starting with `_` aren't used outside their file"),
+                    Diag::new(format!("`{name}` is private to the `{written}` module"), *span)
+                        .help(format!("it's a step inside `{written}`, which may change without notice: use the functions `{written}` offers (its docs list them)")),
                 );
             }
             names.insert(name.clone(), written.clone());
@@ -200,7 +205,7 @@ fn not_in(prog: &Program, global: &str, written: &str, name: &str, span: Span) -
     let offered = prog
         .funcs
         .iter()
-        .filter(|f| f.module == global && f.method.is_none() && !f.is_extern)
+        .filter(|f| f.module == global && f.method.is_none() && !f.is_extern && !f.private)
         .map(|f| f.name.as_str())
         .chain(
             prog.types
@@ -214,7 +219,7 @@ fn not_in(prog: &Program, global: &str, written: &str, name: &str, span: Span) -
                 .filter(|c| c.module == global)
                 .map(|c| c.name.as_str()),
         )
-        .filter(|n| !n.starts_with('_') && !n.contains('$'));
+        .filter(|n| !n.contains('$'));
     let case = prog.types.iter().find(|t| {
         t.module == global
             && t.cases

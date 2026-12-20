@@ -1,0 +1,69 @@
+// Text over several lines, between `"""` lines, and chains continued on
+// lines that start with `.`.
+
+type Cart {
+  items: Int
+  city: String
+
+  fn add(self, n: Int) -> Cart {
+    Cart(self.items + n, self.city)
+  }
+
+  fn to(self, city: String) -> Cart {
+    Cart(self.items, city)
+  }
+}
+
+fn main() {
+  // The closing `"""`'s indentation is removed from every line.
+  let sql = """
+    select name, population
+    from cities
+      where province = 'QC'
+    """
+  print(sql)
+  print("---")
+
+  // Values, escapes, quotes and braces.
+  let city = "Montréal"
+  let n = 3
+  let note = """
+    "{city}" has {n * 1_000} bikes.\tTabbed.
+    Braces: \{ and \}, a backslash: \\
+    """
+  print(note)
+  print("---")
+
+  // A blank line stays, even with less indentation; a last line break
+  // is written with an empty line before the closing `"""`.
+  let blank = """
+      first
+
+      third
+
+      """
+  print("[{blank}]")
+  print(blank.split("\n").len())
+
+  // Empty text, and one line.
+  let empty = """
+    """
+  print("[{empty}] {empty.len()}")
+  print("""
+    one line
+    """.len())
+
+  // A chain over several lines, comments and blank lines between.
+  let cart = Cart(0, "Laval")
+    .add(2)        // two first
+    // then one more
+    .add(1)
+
+    .to("Québec")
+  print("{cart.items} in {cart.city}")
+
+  let place = "  Montreal, QC  "
+    .trim()
+    .replace("QC", "Quebec")
+  print("[{place}]")
+}

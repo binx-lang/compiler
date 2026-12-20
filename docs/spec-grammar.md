@@ -157,11 +157,14 @@ rule.
 Inside `{ }`, newlines count again. The parser skips the `NL` tokens it does
 not need there (blank lines in a block, line breaks around Map entries).
 
-### 3.2 Lines that start with `?` or `:`
+### 3.2 Lines that start with `?`, `:` or `.`
 
-When the lexer emits a short-`if` `?` or a `:` and the last token emitted is
-`NL`, it removes that `NL`. A line starting with `?` or `:` therefore
-continues the line before it. This lets a short `if` be split over lines.
+When the lexer emits a short-`if` `?`, a `:` or a `.` and the last token
+emitted is `NL`, it removes that `NL`. A line starting with one of them
+therefore continues the line before it. This lets a short `if` be split over
+lines, and a chain of calls put one call per line (`.delay(5)` under
+`queue.job("a", "")`). None of them can start a statement. A line starting
+with `..` is not affected.
 
 ### 3.3 End of file
 
@@ -199,7 +202,8 @@ fn main() {
 ```
 
 A line that starts with an operator does not continue the previous line,
-because the previous line did not end with a continuation token:
+because the previous line did not end with a continuation token (only `?`,
+`:` and `.` at the start of a line continue it; see 3.2):
 
 ```binx-error
 // error: expected an expression, found `+`
@@ -210,13 +214,15 @@ fn main() {
 }
 ```
 
-```binx-error
-// error: expected an expression, found `.`
+```binx
 fn main() {
-  let n = "Quebec"
+  let n = "  Quebec "
+    .trim()       // a line starting with `.` continues the chain
     .len()
   print(n)
 }
+// prints:
+// 6
 ```
 
 ```binx-error
@@ -433,9 +439,10 @@ fn main() {
 
 ### 4.5 String literals
 
-There are two kinds of string literal. Both must start and end on the same
-line: an LF (or the end of the file) before the closing quote is an error
-("unterminated string").
+There are three kinds of string literal. Double-quoted and single-quoted
+strings must start and end on the same line: an LF (or the end of the file)
+before the closing quote is an error ("unterminated string"). Text over
+several lines is written between `"""` lines (below).
 
 **Double-quoted strings** are interpolated and have escapes:
 
@@ -517,6 +524,54 @@ fn main() {
 fn main() {
   print("Montreal
   ")
+}
+```
+
+**Text over several lines** starts with `"""` (three double quotes, not
+part of a longer run of quotes) and is one string literal token:
+
+- After the opening `"""`, the rest of its line must be blank (spaces, tabs,
+  a CR). Otherwise it is an error ("the text of a `"""` starts on the next
+  line").
+- The closing `"""` is the first line after it whose first character other
+  than spaces and tabs is `"""`. Its *indentation* is the run of spaces and
+  tabs before it. Tokens may follow it on that line (`""".trim()`, `)`). If
+  no such line exists, it is an error ("this `"""` text is never closed").
+- The lines in between are the text's lines. A line made only of spaces,
+  tabs and a CR is an empty line. Every other line must start with the
+  indentation, byte for byte: a shorter one is an error ("this line is
+  indented less than the closing `"""`"), and one that starts with other
+  spaces or tabs is an error ("this line is indented with other characters
+  than the closing `"""`").
+- Each line, without the indentation and without a final CR, is read as the
+  inside of a double-quoted string (same escapes and interpolation, each
+  `{...}` closed on its line), except that `"` is an ordinary character.
+- The value is the lines joined with LF: no LF before the first line or
+  after the last. With no lines, it is the empty string.
+
+```binx
+fn main() {
+  let city = "Montreal"
+  let q = """
+    select "name"
+      from cities
+    where name = '{city}'
+    """
+  print(q)
+}
+// prints:
+// select "name"
+//   from cities
+// where name = 'Montreal'
+```
+
+```binx-error
+// error: this line is indented less than the closing `"""`
+fn main() {
+  let q = """
+      select name
+    from cities
+      """
 }
 ```
 
@@ -634,7 +689,7 @@ Module    = { NL } { TopItem { NL } } EOF ;
 TopItem   = Import | Function | TypeDecl | EnumDecl | Constant | Extern ;
 
 Import    = "import" IDENT [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
-Function  = { Setting } FnSig Block Term ;
+Function  = { Setting } [ "private" ] FnSig Block Term ;
 Extern    = "extern" FnSig Term ;      (* standard library modules only *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
 Param     = IDENT ":" Type ;
@@ -720,6 +775,14 @@ import math, json
 
 A function is a signature and a block body. Parameters always have a type.
 The result type follows `->`; without it, the function returns nothing.
+
+`private` (an identifier, not a keyword) before `fn` makes the function
+private to its module: it may be called, or named as a value, only by code
+of the same module, and by a test file (a main file named `*_test.bx`) of
+the same project; never by code using it as a package. Anywhere else it is an
+error ("`shop.taxes` is private to the `shop` module"), and an import list
+naming it is an error at the import. `private` before anything but `fn` is
+an error ("`private` goes before `fn`").
 A function name is a single identifier: there is no `fn Type.name` form
 (methods are ordinary functions called with `.`; see 9.12).
 

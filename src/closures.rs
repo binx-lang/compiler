@@ -190,6 +190,7 @@ fn build(
         body: fbody,
         attrs: Vec::new(),
         method: None,
+        private: false,
     };
     (func, decl, value)
 }

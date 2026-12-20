@@ -877,11 +877,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 .cloned()
                 .unwrap_or_else(|| r.to_string());
             for g in &l.prog.funcs {
-                if g.module == real
-                    && !g.is_extern
-                    && !g.name.starts_with('_')
-                    && g.method.is_none()
-                {
+                if g.module == real && !g.is_extern && !g.private && g.method.is_none() {
                     out.push(name_item(l, g));
                 }
             }
@@ -1143,8 +1139,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, out: &mut Vec<Ite
     };
     for g in &l.prog.funcs {
         let Some(m) = &g.method else {
-            if *t == Type::Proc && g.module == "process" && !g.is_extern && !g.name.starts_with('_')
-            {
+            if *t == Type::Proc && g.module == "process" && !g.is_extern && !g.private {
                 method(out, &g.name, signature(l, g));
             }
             continue;

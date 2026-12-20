@@ -72,7 +72,7 @@ Rules:
 - the same name listed twice in one import (`` `x` is listed twice ``), or by two imports (`` `x` is imported from both `m` and `n` ``);
 - a listed name that the importing module declares itself (`` `x` is both imported from `m` and a function of this file ``), or that names a module imported there;
 - a built-in name: `print`, `error`, `some`, `none`, `ok`, `err`, `main`, the failure kinds, or a built-in type (`` `print` is built into BinX ``);
-- a name starting with `_` (private to its file);
+- a `private fn` of `m` (`` `x` is private to the `m` module ``), unless the program is a test file (its main file's name ends in `_test.bx`) and `m` is one of its own modules, not a package's or the standard library's;
 - a local variable, parameter or binding with a listed name, anywhere in the module (`` `x` is imported from `m` in this file ``);
 - a listed name the module never uses (`` `x` is imported but never used ``).
 
@@ -207,9 +207,11 @@ fn main() {
 
 ### 1.4 Visibility
 
-Every top-level declaration of a module is visible to every module that imports it. There is no `pub` and no private declaration. (The word `pub` is reserved, 1.7.)
+Every top-level declaration of a module is visible to every module that imports it, except a `private fn`. There is no `pub`: functions are public unless marked `private`. (The word `pub` is reserved, 1.7.)
 
-The one exception: an `extern fn` (a function implemented in C) may be declared only in the standard library, and it may be called only from its own module: `` `bx_x` is internal to the `json` module``. Code outside the standard library reaches the operating system only through the standard modules' BinX functions.
+A `private fn` may be called, or named as a value, only from its own module and from a test file: a program whose main file's name ends in `_test.bx` may use the private functions of its own modules (the modules next to it), never those of a package or of the standard library. From anywhere else, the call or value is an error: `` `shop.taxes` is private to the `shop` module ``. Types, enums and constants have no `private`.
+
+The other exception: an `extern fn` (a function implemented in C) may be declared only in the standard library, and it may be called only from its own module: `` `bx_x` is internal to the `json` module``. Code outside the standard library reaches the operating system only through the standard modules' BinX functions.
 
 ### 1.5 Standard modules
 

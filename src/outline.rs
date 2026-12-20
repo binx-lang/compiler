@@ -304,6 +304,7 @@ fn try_loop(
         },
         // The loop's own function, whatever it came from.
         method: None,
+        private: false,
     };
     Some((func, caps))
 }

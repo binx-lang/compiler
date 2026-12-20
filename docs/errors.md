@@ -4615,7 +4615,7 @@ error: unterminated string
   |
 2 |   print("hello)
   |         ^^^^^^^
-  = help: close the string with `"` on the same line
+  = help: close the string with `"` on the same line; text over several lines goes between `"""` lines
 ```
 
 ### unterminated string
@@ -4998,6 +4998,120 @@ error: an attribute is written `#[Name]`
 1 | #[ note about main ]
   | ^^
   = help: like `#[Sensitive]` on the line above a field; for a comment, write `//`
+```
+
+### the text of a `"""` starts on the next line
+
+```binx
+fn main() {
+  let s = """hello
+    world
+    """
+}
+```
+
+```text
+error: the text of a `"""` starts on the next line
+ --> app.bx:2:14
+  |
+2 |   let s = """hello
+  |              ^^^^^
+  = help: break the line after `"""`; for text on one line, write it between `"` and `"`
+```
+
+### this `"""` text is never closed
+
+```binx
+fn main() {
+  let s = """
+    hello
+}
+```
+
+```text
+error: this `"""` text is never closed
+ --> app.bx:2:11
+  |
+2 |   let s = """
+  |           ^^^
+  = help: end it with `"""` on a line of its own
+```
+
+### this line is indented less than the closing `"""`
+
+```binx
+fn main() {
+  let s = """
+    one
+  two
+    """
+}
+```
+
+```text
+error: this line is indented less than the closing `"""`
+ --> app.bx:4:1
+  |
+4 |   two
+  | ^^
+  = help: each line starts with the closing `"""`'s indentation, which is removed from it: move the line right, or the closing `"""` left (and use the same spaces or tabs)
+```
+
+### this line is indented with other characters than the closing `"""`
+
+```binx
+fn main() {
+  let s = """
+	    one
+    """
+}
+```
+
+```text
+error: this line is indented with other characters than the closing `"""`
+ --> app.bx:3:1
+  |
+3 | 	    one
+  | ^^^^^
+  = help: each line starts with the closing `"""`'s indentation, which is removed from it: move the line right, or the closing `"""` left (and use the same spaces or tabs)
+```
+
+### unknown escape sequence
+
+```binx
+fn main() {
+  let s = """
+    a \q b
+    """
+}
+```
+
+```text
+error: unknown escape sequence
+ --> app.bx:3:7
+  |
+3 |     a \q b
+  |       ^^
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+```
+
+### `{` in a string is never closed
+
+```binx
+fn main() {
+  let s = """
+    a {x
+    """
+}
+```
+
+```text
+error: `{` in a string is never closed
+ --> app.bx:3:7
+  |
+3 |     a {x
+  |       ^
+  = help: close it with `}`, or write `\{` for a literal brace
 ```
 
 ## methods

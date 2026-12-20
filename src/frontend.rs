@@ -44,6 +44,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         twins: HashMap::new(),
         named: HashMap::new(),
         named_unused: Vec::new(),
+        open_privates: std::collections::HashSet::new(),
     };
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];

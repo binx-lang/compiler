@@ -640,6 +640,7 @@ impl Parser {
                 }
                 Tok::At => {
                     let attrs = self.attrs()?;
+                    let private = self.private_word()?;
                     if !self.at(&Tok::Fn) {
                         return Err(Diag::new(
                             format!("a setting like `@{}` goes right before a function, but this is {}", attrs[0].name, self.peek().describe()),
@@ -649,6 +650,13 @@ impl Parser {
                     }
                     let mut f = self.func()?;
                     f.attrs = attrs;
+                    f.private = private;
+                    funcs.push(f);
+                }
+                Tok::Ident(w) if w == "private" => {
+                    self.private_word()?;
+                    let mut f = self.func()?;
+                    f.private = true;
                     funcs.push(f);
                 }
                 Tok::Type => {
@@ -915,6 +923,24 @@ impl Parser {
         }
     }
 
+    /// `private` before a top-level `fn`: eaten, and true. It goes only on
+    /// functions.
+    fn private_word(&mut self) -> R<bool> {
+        if !matches!(self.peek(), Tok::Ident(w) if w == "private") {
+            return Ok(false);
+        }
+        let span = self.span();
+        self.advance();
+        if !self.at(&Tok::Fn) {
+            return Err(Diag::new(
+                format!("`private` goes before `fn`, but this is {}", self.peek().describe()),
+                span,
+            )
+            .help("a private function is called only by its own file: `private fn parse_row(line: String) -> Row {`. Types and constants a file declares are always usable by the files that import it"));
+        }
+        Ok(true)
+    }
+
     /// At `fn`, `private fn`, `var fn` or `@setting` inside a type.
     fn starts_method(&self) -> bool {
         let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
@@ -1047,6 +1073,7 @@ impl Parser {
                 private,
                 var,
             }),
+            private: false,
         })
     }
 
@@ -1258,6 +1285,7 @@ impl Parser {
             attrs: Vec::new(),
             body: Vec::new(),
             method: None,
+            private: false,
         })
     }
 

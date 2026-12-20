@@ -969,6 +969,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         twins: HashMap::new(),
         named: HashMap::new(),
         named_unused: Vec::new(),
+        open_privates: HashSet::new(),
     };
     // Packages from binx.json (src/pkg.rs), if the file is in a project.
     let project = pkg::project_for(path).map_err(LoadError::Message)?;
@@ -1173,6 +1174,22 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     }
 
     // `import stats.{average}`: those names, resolved (imports.rs).
+    // A test file (`*_test.bx`) tests your modules next to it, private
+    // functions included; packages and the standard library stay closed.
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with("_test.bx"))
+    {
+        prog.open_privates = prog
+            .funcs
+            .iter()
+            .map(|f| f.module.clone())
+            .filter(|m| {
+                !m.is_empty() && !STD.iter().any(|(n, _)| n == m) && !pkg_modules.contains(m)
+            })
+            .collect();
+    }
     if let Err(d) = imports::named(&mut prog, &mut next_id) {
         return Err(LoadError::Diag(sm, d));
     }

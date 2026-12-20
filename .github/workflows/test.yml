@@ -14,6 +14,7 @@ jobs:
   macos:
     name: macOS (Apple Silicon)
     runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -33,6 +34,7 @@ jobs:
   linux:
     name: Linux (ARM64)
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -49,6 +51,7 @@ jobs:
   linux-x86:
     name: Linux (x86-64)
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -66,6 +69,7 @@ jobs:
   playground:
     name: Playground (WebAssembly)
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -81,6 +85,7 @@ jobs:
     name: Coverage
     needs: [macos, linux, linux-x86]
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8

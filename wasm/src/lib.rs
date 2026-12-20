@@ -33,8 +33,6 @@ mod frontend;
 mod ide;
 #[path = "../../src/imports.rs"]
 mod imports;
-#[path = "../../src/settings.rs"]
-mod settings;
 #[path = "../../src/interp.rs"]
 mod interp;
 #[path = "../../src/interp_http.rs"]
@@ -45,6 +43,8 @@ mod lexer;
 mod parser;
 #[path = "../../src/records.rs"]
 mod records;
+#[path = "../../src/settings.rs"]
+mod settings;
 #[path = "../../src/stdlib.rs"]
 mod stdlib;
 

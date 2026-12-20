@@ -146,6 +146,206 @@ fn skip_code(b: &[u8], mut k: usize, n: usize) -> Option<usize> {
     None
 }
 
+/// The text of a string from `i`, into `parts` (interpolations) and `bytes`
+/// (literal text not yet in `parts`). With `quoted`, it ends at the closing
+/// `"`, whose next position is returned, and a line end is an error;
+/// without, it's one line of a `"""` text, read up to `end`, where `"` is a
+/// character like any other.
+#[allow(clippy::too_many_arguments)]
+fn string_body(
+    src: &str,
+    b: &[u8],
+    mut i: usize,
+    end: usize,
+    quoted: bool,
+    start: usize,
+    parts: &mut Vec<IPart>,
+    bytes: &mut Vec<u8>,
+) -> Result<usize, Diag> {
+    let n = b.len();
+    loop {
+        if quoted && (i >= end || b[i] == b'\n') {
+            return Err(Diag::new("unterminated string", Span::new(start, i)).help(
+                "close the string with `\"` on the same line; text over several lines goes between `\"\"\"` lines",
+            ));
+        }
+        if !quoted && i >= end {
+            return Ok(i);
+        }
+        match b[i] {
+            b'"' if quoted => return Ok(i + 1),
+            b'\\' => {
+                let esc = if i + 1 < end { b[i + 1] } else { 0 };
+                let ch = match esc {
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    b'r' => b'\r',
+                    b'0' => 0,
+                    b'\\' => b'\\',
+                    b'"' => b'"',
+                    b'{' => b'{',
+                    b'}' => b'}',
+                    _ => {
+                        return Err(Diag::new("unknown escape sequence", Span::new(i, i + 2))
+                            .help("valid escapes: \\n \\t \\r \\0 \\\\ \\\" \\{ \\}"))
+                    }
+                };
+                bytes.push(ch);
+                i += 2;
+            }
+            b'{' => {
+                // Find the matching `}` on this line (strings inside it may
+                // hold their own `{...}`: `"{ages["Ana"]}"`).
+                let open = i;
+                let Some(close) = skip_code(b, i + 1, n).filter(|&c| c <= end) else {
+                    return Err(Diag::new(
+                        "`{` in a string is never closed",
+                        Span::new(open, open + 1),
+                    )
+                    .help("close it with `}`, or write `\\{` for a literal brace"));
+                };
+                let j = close - 1;
+                let inner = lex_range(src, open + 1, j, false, &mut Vec::new())?;
+                if inner.len() == 1 {
+                    return Err(
+                        Diag::new("empty `{}` in string", Span::new(open, j + 1)).help(
+                            "put a value inside, like {name}, or write `\\{` for a literal brace",
+                        ),
+                    );
+                }
+                if !bytes.is_empty() {
+                    parts.push(IPart::Lit(
+                        String::from_utf8(std::mem::take(bytes)).expect("utf-8"),
+                    ));
+                }
+                parts.push(IPart::Code(inner));
+                i = j + 1;
+            }
+            other => {
+                bytes.push(other);
+                i += 1;
+            }
+        }
+    }
+}
+
+/// A string's token: plain text, or text with `{values}`.
+fn string_tok(mut parts: Vec<IPart>, bytes: Vec<u8>) -> Tok {
+    // Source is valid UTF-8 and it's only split at ASCII bytes.
+    let lit = String::from_utf8(bytes).expect("utf-8 string literal");
+    if parts.is_empty() {
+        return Tok::Str(lit);
+    }
+    if !lit.is_empty() {
+        parts.push(IPart::Lit(lit));
+    }
+    Tok::Interp(parts)
+}
+
+/// A text over several lines, from the `"""` at `start`:
+///
+/// ```text
+/// let sql = """
+///   select name
+///   from cities
+///   """
+/// ```
+///
+/// The text starts on the line after the opening `"""` and ends with the
+/// line before the closing one, which stands on a line of its own; the
+/// closing `"""`'s indentation is removed from every line. `{values}` and
+/// escapes work as in `"..."`, and `"` is a character like any other.
+/// Gives the token and the position after the closing `"""`.
+fn multiline(src: &str, b: &[u8], start: usize, n: usize) -> Result<(Tok, usize), Diag> {
+    let line_end = |from: usize| {
+        b[from..n]
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(n, |p| from + p)
+    };
+    let never_closed = || {
+        Diag::new(
+            "this `\"\"\"` text is never closed",
+            Span::new(start, start + 3),
+        )
+        .help("end it with `\"\"\"` on a line of its own")
+    };
+
+    // Nothing after the opening `"""` but blank space.
+    let after = start + 3;
+    let first_end = line_end(after);
+    let rest = &src[after..first_end];
+    if !rest.trim().is_empty() {
+        let lead = rest.len() - rest.trim_start().len();
+        return Err(Diag::new(
+            "the text of a `\"\"\"` starts on the next line",
+            Span::new(after + lead, first_end),
+        )
+        .help(
+            "break the line after `\"\"\"`; for text on one line, write it between `\"` and `\"`",
+        ));
+    }
+    if first_end >= n {
+        return Err(never_closed());
+    }
+
+    // The lines of text, up to the one that starts with `"""`.
+    let mut lines: Vec<(usize, usize)> = Vec::new();
+    let mut k = first_end + 1;
+    let (close_line, close_at) = loop {
+        let e = line_end(k);
+        let text = &src[k..e];
+        let lead = text.len() - text.trim_start().len();
+        if text[lead..].starts_with("\"\"\"") {
+            break (k, k + lead);
+        }
+        lines.push((k, e));
+        if e >= n {
+            return Err(never_closed());
+        }
+        k = e + 1;
+    };
+
+    // Each line without the closing `"""`'s indentation.
+    let prefix = &b[close_line..close_at];
+    let mut parts = Vec::new();
+    let mut bytes = Vec::new();
+    for (idx, &(from, mut to)) in lines.iter().enumerate() {
+        if idx > 0 {
+            bytes.push(b'\n');
+        }
+        if to > from && b[to - 1] == b'\r' {
+            to -= 1;
+        }
+        let text = &src[from..to];
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !b[from..to].starts_with(prefix) {
+            let lead = text.len() - text.trim_start().len();
+            let msg = if lead < prefix.len() {
+                "this line is indented less than the closing `\"\"\"`"
+            } else {
+                "this line is indented with other characters than the closing `\"\"\"`"
+            };
+            return Err(Diag::new(msg, Span::new(from, from + lead.max(1))).help(
+                "each line starts with the closing `\"\"\"`'s indentation, which is removed from it: move the line right, or the closing `\"\"\"` left (and use the same spaces or tabs)",
+            ));
+        }
+        string_body(
+            src,
+            b,
+            from + prefix.len(),
+            to,
+            false,
+            start,
+            &mut parts,
+            &mut bytes,
+        )?;
+    }
+    Ok((string_tok(parts, bytes), close_at + 3))
+}
+
 /// At the `"` of a string at `k`: the position after its closing `"`.
 fn skip_str(b: &[u8], mut k: usize, n: usize) -> Option<usize> {
     k += 1;
@@ -575,85 +775,21 @@ fn lex_range(
                     span: Span::new(start, i),
                 });
             }
-            b'"' => {
-                i += 1;
-                let mut parts: Vec<IPart> = Vec::new();
-                let mut bytes: Vec<u8> = Vec::new();
-                loop {
-                    if i >= n || b[i] == b'\n' {
-                        return Err(Diag::new("unterminated string", Span::new(start, i))
-                            .help("close the string with `\"` on the same line"));
-                    }
-                    match b[i] {
-                        b'"' => {
-                            i += 1;
-                            break;
-                        }
-                        b'\\' => {
-                            let esc = if i + 1 < n { b[i + 1] } else { 0 };
-                            let ch = match esc {
-                                b'n' => b'\n',
-                                b't' => b'\t',
-                                b'r' => b'\r',
-                                b'0' => 0,
-                                b'\\' => b'\\',
-                                b'"' => b'"',
-                                b'{' => b'{',
-                                b'}' => b'}',
-                                _ => {
-                                    return Err(Diag::new(
-                                        "unknown escape sequence",
-                                        Span::new(i, i + 2),
-                                    )
-                                    .help("valid escapes: \\n \\t \\r \\0 \\\\ \\\" \\{ \\}"))
-                                }
-                            };
-                            bytes.push(ch);
-                            i += 2;
-                        }
-                        b'{' => {
-                            // Find the matching `}` on this line (strings inside
-                            // it may hold their own `{...}`: `"{ages["Ana"]}"`).
-                            let open = i;
-                            let Some(close) = skip_code(b, i + 1, n) else {
-                                return Err(Diag::new(
-                                    "`{` in a string is never closed",
-                                    Span::new(open, open + 1),
-                                )
-                                .help("close it with `}`, or write `\\{` for a literal brace"));
-                            };
-                            let j = close - 1;
-                            let inner = lex_range(src, open + 1, j, false, &mut Vec::new())?;
-                            if inner.len() == 1 {
-                                return Err(Diag::new("empty `{}` in string", Span::new(open, j + 1))
-                                    .help("put a value inside, like {name}, or write `\\{` for a literal brace"));
-                            }
-                            if !bytes.is_empty() {
-                                parts.push(IPart::Lit(
-                                    String::from_utf8(std::mem::take(&mut bytes)).expect("utf-8"),
-                                ));
-                            }
-                            parts.push(IPart::Code(inner));
-                            i = j + 1;
-                        }
-                        other => {
-                            bytes.push(other);
-                            i += 1;
-                        }
-                    }
-                }
-                // Source is valid UTF-8 and we only split at ASCII bytes, so this cannot fail.
-                let lit = String::from_utf8(bytes).expect("utf-8 string literal");
-                let tok = if parts.is_empty() {
-                    Tok::Str(lit)
-                } else {
-                    if !lit.is_empty() {
-                        parts.push(IPart::Lit(lit));
-                    }
-                    Tok::Interp(parts)
-                };
+            b'"' if i + 2 < n && b[i + 1] == b'"' && b[i + 2] == b'"' => {
+                // A text over several lines.
+                let (tok, end) = multiline(src, b, start, n)?;
                 out.push(Token {
                     tok,
+                    span: Span::new(start, end),
+                });
+                i = end;
+            }
+            b'"' => {
+                let mut parts: Vec<IPart> = Vec::new();
+                let mut bytes: Vec<u8> = Vec::new();
+                i = string_body(src, b, i + 1, n, true, start, &mut parts, &mut bytes)?;
+                out.push(Token {
+                    tok: string_tok(parts, bytes),
                     span: Span::new(start, i),
                 });
             }
@@ -839,7 +975,9 @@ fn lex_range(
                 }
                 // A short `if` split over lines, with `?` and `:` leading
                 // the next lines, is one statement: neither can start one.
-                if matches!(tok, Tok::Ternary | Tok::Colon)
+                // Nor can `.`: a line starting with `.name` continues a
+                // chain (`queue.job(...)` then `.delay(1000)` below it).
+                if matches!(tok, Tok::Ternary | Tok::Colon | Tok::Dot)
                     && out.last().is_some_and(|t| t.tok == Tok::Newline)
                 {
                     out.pop();
@@ -891,6 +1029,36 @@ mod tests {
             names.join(" "),
             "`fn` `extern` `import` `let` `var` `if` `else` `while` `return` `true` `false` `and` `or` `not` `type` `for` `in` `match` `none` `break` `continue` `spawn` `[` `]` `{` `}` `.` `..` `?` `??` `(` `)` `,` `:` `->` `+` `-` `*` `/` `%` `==` `!=` `<` `<=` `>` `>=` `=` `+=` `-=` `*=` `/=` `%=` `&` `|` `^` `~` `<<` `>>` `&=` `|=` `^=` `<<=` `>>=` `++` `--` `name` number `42` number number `1.5` string string end of line end of file"
         );
+    }
+
+    /// A line that starts with `.` continues the one before (a chain); one
+    /// that starts with `..` doesn't.
+    #[test]
+    fn dot_lines_continue_a_chain() {
+        let toks = lex("a\n  .b()\n\n  // note\n  .c\nd\n..e", 0).unwrap();
+        let v: Vec<String> = toks.iter().map(|t| t.tok.describe()).collect();
+        assert_eq!(
+            v.join(" "),
+            "`a` `.` `b` `(` `)` `.` `c` end of line `d` end of line `..` `e` end of line end of file"
+        );
+    }
+
+    /// `"""` text: lines without the closing indentation, joined with LF,
+    /// with values; `"` is an ordinary character in it.
+    #[test]
+    fn triple_quoted_text() {
+        let toks = lex(
+            "x = \"\"\"\n    a \"b\"\r\n\n      c {1}\n    \"\"\".len()",
+            0,
+        )
+        .unwrap();
+        match &toks[2].tok {
+            Tok::Interp(parts) => {
+                assert_eq!(parts[0], super::IPart::Lit("a \"b\"\n\n  c ".into()));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(toks[3].tok, Tok::Dot);
     }
 
     /// A `?` with a space before it is the short `if`; one stuck to a value

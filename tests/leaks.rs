@@ -5,9 +5,40 @@
 //! promises it. macOS only (`leaks` is part of its developer tools).
 
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Runs `cmd` (in its own process group, output to `out`) for at most
+/// `limit`: past it, the whole group is killed and `None` is returned. A
+/// `leaks` that can't attach, or a program waiting forever, then fails the
+/// test with its name instead of hanging the run until CI gives up.
+fn run_within(cmd: &mut Command, out: &Path, limit: Duration) -> Option<String> {
+    let file = fs::File::create(out).unwrap();
+    let mut child = cmd
+        .stdout(file)
+        .stderr(Stdio::null())
+        .stdin(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return Some(fs::read_to_string(out).unwrap_or_default());
+        }
+        if start.elapsed() > limit {
+            let _ = Command::new("kill")
+                .args(["-9", &format!("-{}", child.id())])
+                .status();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
 /// Examples that can't be built on purpose: `dump` is refused by `binx
 /// build`, and a module without `main`.
@@ -52,8 +83,15 @@ fn check(binx: &str, dir: &Path, file: &Path) -> Result<(), String> {
             }
         }
     }
-    let out = cmd.output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let Some(text) = run_within(
+        &mut cmd,
+        &dir.join(format!("{name}.leaks")),
+        Duration::from_secs(180),
+    ) else {
+        return Err(format!(
+            "{name}: still running after 3 minutes under `leaks`"
+        ));
+    };
     match text
         .lines()
         .find(|l| l.contains(" leaks for ") || l.contains(" leak for "))
@@ -73,6 +111,36 @@ fn every_example_ends_with_no_leaks() {
     let dir = std::env::temp_dir().join(format!("binx-leaks-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
+
+    // Some machines (CI runners among them) don't let `leaks` inspect
+    // other programs: it then waits forever. A tiny program first says
+    // whether it works here.
+    let probe = dir.join("probe.bx");
+    fs::write(&probe, "fn main() {\n  print(\"ok\")\n}\n").unwrap();
+    let exe = dir.join("probe");
+    let built = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("build")
+        .arg(&probe)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let works = run_within(
+        Command::new("leaks").args(["--atExit", "--"]).arg(&exe),
+        &dir.join("probe.leaks"),
+        Duration::from_secs(60),
+    )
+    .is_some_and(|t| t.contains(": 0 leaks for"));
+    if !works {
+        let _ = fs::remove_dir_all(&dir);
+        eprintln!("skipped: `leaks` can't inspect programs on this machine");
+        return;
+    }
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut files: Vec<PathBuf> = fs::read_dir(&examples)
         .unwrap()
