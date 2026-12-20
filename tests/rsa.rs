@@ -24,7 +24,9 @@ fn text(o: &Output) -> String {
 }
 
 fn tls(file: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tls").join(file)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/tls")
+        .join(file)
 }
 
 fn run(dir: &Path, llvm: bool) -> String {
@@ -45,7 +47,13 @@ fn openssl_decrypt(dir: &Path, cipher: &[u8]) -> Vec<u8> {
     let o = Command::new("openssl")
         .args(["pkeyutl", "-decrypt", "-inkey"])
         .arg(tls("server-rsa.key"))
-        .args(["-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha1", "-in"])
+        .args([
+            "-pkeyopt",
+            "rsa_padding_mode:oaep",
+            "-pkeyopt",
+            "rsa_oaep_md:sha1",
+            "-in",
+        ])
         .arg(&input)
         .output()
         .unwrap();
@@ -123,13 +131,20 @@ fn openssl_reads_what_binx_encrypts() {
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 8, "{out}");
 
-        assert_eq!(openssl_decrypt(&dir, &unhex(lines[0])), "p@ss:w/rd é\0".as_bytes());
-        assert_eq!(openssl_decrypt(&dir, &unhex(lines[1])), "Montréal".as_bytes());
+        assert_eq!(
+            openssl_decrypt(&dir, &unhex(lines[0])),
+            "p@ss:w/rd é\0".as_bytes()
+        );
+        assert_eq!(
+            openssl_decrypt(&dir, &unhex(lines[1])),
+            "Montréal".as_bytes()
+        );
         let longest: Vec<u8> = (0..214).map(|i| i as u8).collect();
         assert_eq!(openssl_decrypt(&dir, &unhex(lines[2])), longest);
         assert_eq!(lines[3], "true");
 
-        let refused = "crypto.rsa_encrypt: not an RSA public key in PEM, or the data is too long for it";
+        let refused =
+            "crypto.rsa_encrypt: not an RSA public key in PEM, or the data is too long for it";
         assert_eq!(lines[4], format!("{refused} (1 bytes)"));
         assert_eq!(lines[5], format!("{refused} (1 bytes)"));
         assert_eq!(lines[6], format!("{refused} (1 bytes)"));

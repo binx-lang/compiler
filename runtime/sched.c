@@ -663,8 +663,20 @@ static int backlog(void) {
 // slot and wakes it; if nobody is waiting it leaves a `ready` mark instead,
 // so an event that lands between "no data yet" and "parked" is never lost.
 
+// More processes waiting on one socket in one direction (several
+// acceptors on a listener): the first is in the slot, the others here.
+typedef struct {
+    BxProc **procs;
+    _Atomic int n; // read without the lock by socket_ready's quick check
+    int cap;
+} FdExtra;
+
 typedef struct {
     BxProc *_Atomic waiter[2]; // 0 = reader, 1 = writer
+    // The others waiting, under `lock` (taken only when two processes wait
+    // on one socket at once: never on the usual path).
+    FdExtra extra[2];
+    _Atomic int lock;
     _Atomic int ready[2];
     _Atomic int reg; // directions registered with gkq: bit 0 read, bit 1 write
     int drained; // the last read emptied it (only its owner reads this)
@@ -716,19 +728,71 @@ int64_t bx_fd_register(int64_t fd) {
     return 1;
 }
 
+static void extra_lock(FdSlot *s) {
+    int exp = 0;
+    while (!atomic_compare_exchange_weak(&s->lock, &exp, 1)) exp = 0;
+}
+
+static void extra_unlock(FdSlot *s) { atomic_store(&s->lock, 0); }
+
+// Takes `p` off the extra list; 1 if it was there.
+static int extra_remove(FdSlot *s, int dir, BxProc *p) {
+    extra_lock(s);
+    FdExtra *e = &s->extra[dir];
+    int found = 0;
+    for (int i = 0; i < e->n; i++) {
+        if (e->procs[i] == p) {
+            e->procs[i] = e->procs[--e->n];
+            found = 1;
+            break;
+        }
+    }
+    extra_unlock(s);
+    return found;
+}
+
+// Takes every process off the extra list: the count, and them in `out`
+// (a list the caller frees).
+static int extra_take(FdSlot *s, int dir, BxProc ***out) {
+    *out = NULL;
+    if (!s->extra[dir].n) return 0; // racy peek: a waiter adding itself checks `ready` after
+    extra_lock(s);
+    FdExtra *e = &s->extra[dir];
+    int n = e->n;
+    *out = e->procs;
+    e->procs = NULL;
+    e->n = 0;
+    e->cap = 0;
+    extra_unlock(s);
+    return n;
+}
+
 // Marks a registered descriptor quiet (see FdSlot.quiet).
 void bx_fd_quiet(int64_t fd) {
     if (fd >= 0 && fd < nfds) fds[fd].quiet = 1;
 }
 
-// Before closing a socket: wake nothing later by mistake.
+// Before closing a socket: wake every process waiting on it now (its
+// handle is already closed, so it retries, finds that, and gives up: a
+// process waiting in accept() on a listener another closed gets none),
+// and nothing later by mistake.
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
     for (int d = 0; d < 2; d++) {
-        if (atomic_exchange(&fds[fd].waiter[d], NULL)) {
+        BxProc *q = atomic_exchange(&fds[fd].waiter[d], NULL);
+        if (q) {
             add_io(-1);
             if (fds[fd].quiet) atomic_fetch_sub(&quiet_waits, 1);
+            bx_wake(q);
         }
+        BxProc **others;
+        int n = extra_take(&fds[fd], d, &others);
+        for (int i = 0; i < n; i++) {
+            add_io(-1);
+            if (fds[fd].quiet) atomic_fetch_sub(&quiet_waits, 1);
+            bx_wake(others[i]);
+        }
+        free(others);
         atomic_store(&fds[fd].ready[d], 0);
     }
     atomic_store(&fds[fd].reg, 0);
@@ -849,14 +913,32 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     BxProc *p = bx_current();
     add_io(1);
     if (s->quiet) atomic_fetch_add(&quiet_waits, 1);
-    atomic_store(&s->waiter[dir], p);
-    if (atomic_exchange(&s->ready[dir], 0)) {
-        if (atomic_exchange(&s->waiter[dir], NULL)) { // took it back: retry now
+    BxProc *none = NULL;
+    if (atomic_compare_exchange_strong(&s->waiter[dir], &none, p)) {
+        if (atomic_exchange(&s->ready[dir], 0)) {
+            if (atomic_exchange(&s->waiter[dir], NULL)) { // took it back: retry now
+                add_io(-1);
+                if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
+                return 0;
+            }
+            // An event already took it out and is waking it: park as normal.
+        }
+    } else if (none != p) {
+        // Another process waits already (several acceptors on a
+        // listener): join the extra list, which an event empties too.
+        extra_lock(s);
+        FdExtra *e = &s->extra[dir];
+        if (e->n == e->cap) {
+            e->cap = e->cap ? e->cap * 2 : 4;
+            e->procs = realloc(e->procs, (size_t)e->cap * sizeof *e->procs);
+        }
+        e->procs[e->n++] = p;
+        extra_unlock(s);
+        if (atomic_exchange(&s->ready[dir], 0) && extra_remove(s, dir, p)) {
             add_io(-1);
             if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
             return 0;
         }
-        // An event already took it out and is waking it: park as normal.
     }
     p->io_wait = 1;
     p->waiting_on = 2;
@@ -872,12 +954,26 @@ static int socket_ready(int64_t fd, int dir) {
     if (fd < 0 || fd >= nfds) return 0;
     FdSlot *s = &fds[fd];
     atomic_store(&s->ready[dir], 1); // first: a waiter arriving now sees it
+    int woke = 0;
     BxProc *q = atomic_exchange(&s->waiter[dir], NULL);
-    if (!q) return 0;
-    add_io(-1);
-    if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
-    bx_wake(q);
-    return 1;
+    if (q) {
+        add_io(-1);
+        if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
+        bx_wake(q);
+        woke++;
+    }
+    // The others too: each tries again, and those that find nothing wait
+    // again.
+    BxProc **others;
+    int n = extra_take(s, dir, &others);
+    for (int i = 0; i < n; i++) {
+        add_io(-1);
+        if (s->quiet) atomic_fetch_sub(&quiet_waits, 1);
+        bx_wake(others[i]);
+        woke++;
+    }
+    free(others);
+    return woke;
 }
 
 // Tells a listening socket to stop: accept() now gives -1, and a process
@@ -2173,7 +2269,7 @@ static int deadlines_fire(void) {
             // A socket wait: wake it only if it's still in the socket's
             // slot (taking it out); else the socket is waking it already.
             BxProc *exp = p;
-            if (atomic_compare_exchange_strong(&fds[c->t_fd].waiter[c->t_dir], &exp, NULL)) {
+            if (atomic_compare_exchange_strong(&fds[c->t_fd].waiter[c->t_dir], &exp, NULL) || extra_remove(&fds[c->t_fd], (int)c->t_dir, p)) {
                 atomic_store(&c->t_armed, 2);
                 add_io(-1); // the socket wait's
                 bx_wake(p);

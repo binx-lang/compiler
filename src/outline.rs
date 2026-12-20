@@ -534,7 +534,10 @@ mod tests {
             .map(|f| {
                 (
                     f.name.clone(),
-                    o.env_of(&format!("_bx_{}", f.name)).unwrap().caps.clone(),
+                    o.env_of(&crate::check::symbol(&f.module, &f.name, false))
+                        .unwrap()
+                        .caps
+                        .clone(),
                 )
             })
             .collect();

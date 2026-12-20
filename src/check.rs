@@ -1218,9 +1218,16 @@ pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
         format!("_{name}")
     } else if module.is_empty() && name == "main" {
         "_bx_main".into()
+    } else if module.is_empty() {
+        // The main file's functions start with a digit, which no name in
+        // BinX code and none of the runtime's (`bx_fs_read`) can: a helper
+        // named `fs_read` must never take the runtime's place.
+        format!("_bx_0{name}")
     } else {
-        // A package's own module `money$util` keeps its `$`, which no
-        // name in BinX code can contain, so symbols never collide.
+        // A module's functions have `__` between the module and the name,
+        // which the runtime's names never do, and a package's own module
+        // `money$util` keeps its `$`, which no name in BinX code can
+        // contain, so symbols never collide.
         format!("_bx_{}", qualify(module, name).replace('.', "__"))
     }
 }

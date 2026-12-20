@@ -716,7 +716,7 @@ fn loops_outlined_and_guarded() {
         "table$loop0",
     ] {
         assert!(
-            ir.contains(&format!("@bxl_{f}(ptr %env)")),
+            ir.contains(&format!("@bxl_0{f}(ptr %env)")),
             "{f} not outlined"
         );
     }
@@ -747,7 +747,7 @@ fn tally_lists_skip_only_their_overflow_check() {
     };
     let body = |f: &str| -> String {
         let start = ir
-            .find(&format!("@bxl_{f}("))
+            .find(&format!("@bxl_0{f}("))
             .unwrap_or_else(|| panic!("{f} not compiled by LLVM"));
         let end = start + ir[start..].find("\n}\n").unwrap();
         ir[start..end].to_string()

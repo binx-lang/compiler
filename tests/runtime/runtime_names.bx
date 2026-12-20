@@ -1,0 +1,43 @@
+// Functions of the main file named like the runtime's own C functions
+// (`bx_fs_read`, `bx_list_push`, `bx_map_has`, `bx_park`) don't take
+// their place: fs.read, push, has and spawn still reach the runtime.
+// test-native-only: reads a file, which the playground has none of
+
+import fs
+
+fn fs_read(path: String) -> String {
+  "mine: " + (fs.read(path) catch e { e.message })
+}
+
+fn list_push(xs: List[Int]) -> Int {
+  xs.len()
+}
+
+fn map_has(m: Map[String, Int], k: String) -> Bool {
+  m.has(k)
+}
+
+fn park() -> String {
+  "parked"
+}
+
+fn worker(c: Channel[Int]) {
+  c.send(7)
+}
+
+fn main() {
+  print(fs_read("/binx/no/such/file").starts_with("mine: "))
+
+  var xs: List[Int] = []
+  xs.push(1)
+  xs.push(2)
+  print(list_push(xs))
+
+  var m: Map[String, Int] = {}
+  m["a"] = 1
+  print("{map_has(m, "a")} {map_has(m, "b")}")
+
+  let c: Channel[Int] = channel(1)
+  spawn worker(c)
+  print("{c.receive() ?? 0} {park()}")
+}

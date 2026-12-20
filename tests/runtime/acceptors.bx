@@ -1,0 +1,57 @@
+// Several processes accepting on one listener, as servers often do: each
+// connection reaches one of them, and none waits forever. Then the
+// listener stops while several still wait: all of them wake up.
+// test-native-only: sockets need the operating system, which the playground has none of
+
+import net
+
+fn acceptor(l: net.Listener, out: Channel[String]) {
+  match l.accept() {
+    none -> out.send("stopped")
+    some(c) -> {
+      let _ = c.write_bytes("hello".to_bytes())
+      c.close()
+      out.send("served")
+    }
+  }
+}
+
+fn client(out: Channel[String]) {
+  let c = net.connect("127.0.0.1", 21877) ?? panic("no connection")
+  let got = c.read_bytes() ?? "".to_bytes()
+  c.close()
+  out.send(got.to_string() ?? "?")
+}
+
+fn main() {
+  let l = net.listen(21877) ?? panic("port 21877 is taken")
+  let out: Channel[String] = channel()
+
+  // Eight acceptors, six clients: six are served.
+  for _ in 0..8 {
+    spawn acceptor(l, out)
+  }
+  for _ in 0..6 {
+    spawn client(out)
+  }
+  var served = 0
+  var greeted = 0
+  for _ in 0..12 {
+    match out.receive() ?? "?" {
+      "served" -> served += 1
+      "hello" -> greeted += 1
+      _ -> print("unexpected")
+    }
+  }
+  print("served {served}, greeted {greeted}")
+
+  // The two still waiting wake when the listener stops.
+  l.close_listener()
+  var stopped = 0
+  for _ in 0..2 {
+    if (out.receive() ?? "?") == "stopped" {
+      stopped += 1
+    }
+  }
+  print("stopped {stopped}")
+}
