@@ -15,6 +15,7 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 | Do I know every way a function can fail? | Yes: failures are values the compiler tracks, and `binx check --failures --strict` fails CI when one can stop the program. [Failures](cli.md#--failures-where-every-failure-goes) |
 | Can I replay a race between processes? | Yes: `binx test --seeds 1000` finds one, `--seed 17` replays it exactly, on a virtual clock. [Races](#races-you-can-replay) |
 | Can I test what happens when the network fails? | Yes: `binx test --seeds 1000 --faults all` runs every test on a simulated network that delays, splits, drops and refuses, by the seed, and replays a failure exactly. [Network failures](#network-failures-you-can-replay) |
+| Can I test several services crashing, cut apart, with clocks off? | Yes: `sim.node` starts several programs in one test, and `--faults crash,partition,skew` crashes, restarts, partitions and skews them by the seed, replayed exactly. [Several machines](network-faults.md#several-machines-in-one-test) |
 | Do I know what each package can do? | Yes: `binx check --permissions`, and binx.json can forbid the rest. [Permissions](packages.md#permissions-what-a-package-can-reach) |
 | Can I prove which code is inside a build? | Yes: builds are reproducible byte for byte, and `binx sbom` lists every component with its checksum. [Supply chain](#supply-chain) |
 | Can I prove who published a package? | Yes: signed releases (`binx sign`), checked on every download, with the signer recorded and pinned. [Signed packages](packages.md#signed-packages) |
@@ -81,6 +82,8 @@ A race between processes is the bug critical systems fear most: it passes every 
 
 Payments and telecom are distributed systems: the costly bugs happen on the network. A gateway's answer arrives five seconds late, a message comes in two pieces, a connection drops in the middle of a transaction. `binx test --seeds 1000 --faults all` runs each test a thousand times on a simulated network, in memory, which delays messages, splits reads, breaks connections, refuses them and pauses long enough for time limits to run out, every decision taken from the seed. A failure names its seed and faults, and replays exactly: `binx test --seed 212 --faults all`. Ten thousand network failures take seconds, because the waits are on the virtual clock. Your code doesn't change: `net`, `tls` and `http` use the simulated network by themselves. See [Network failures you can replay](network-faults.md).
 
+The same goes for **several programs at once**. The `sim` module starts nodes in one test, each standing for a program on its own machine: two copies of an API, a pretend bank, a worker. `--faults crash,partition,skew` crashes and restarts them, cuts the network between two of them (one way or both), and sets their clocks wrong, at moments chosen by the seed. "The order is charged once, whatever happens" then becomes a test that runs a thousand chaotic histories in seconds, and replays the one that breaks. See [Several machines in one test](network-faults.md#several-machines-in-one-test).
+
 ## How BinX itself is tested
 
 - **Every feature has a test before it ships**, and every test runs on macOS (Apple Silicon), Linux ARM64 and Linux x86-64 on every change.
@@ -121,6 +124,6 @@ The package is tested the way this page describes: every line run, the same test
 Being honest about the gaps is part of being trustworthy:
 
 - **A machine-checked proof** of the specification (as for CompCert or seL4). The [specification](spec.md) is written in precise prose and EBNF, and every example in it is tested, but nothing proves the compiler correct for every possible program.
-- **Simulating other machines.** The simulated network covers a program's connections to itself ([Network failures](network-faults.md)); a connection to another host, such as a database, stays real. Simulating a whole cluster of BinX programs, each crashing and restarting by the seed, comes with distributed processes (roadmap item 102).
+- **Simulating machines that aren't BinX.** [Nodes](network-faults.md#several-machines-in-one-test) simulate several BinX programs in one test, but a real database or broker in Docker stays real: its timing can't be replayed, and no faults are added to it. Test against a pretend server written in BinX (a node) for the replayable part.
 - **Certification** for safety standards (DO-178C, IEC 62304, ISO 26262).
 - **Hard real-time** guarantees, and microcontrollers without an operating system ([planned](roadmap.md#hardware-and-iot)).

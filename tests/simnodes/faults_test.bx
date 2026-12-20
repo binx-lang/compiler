@@ -1,0 +1,73 @@
+// The faults the seed injects between nodes, each at 100% (run by
+// tests/simnodes.rs with --faults crash:100, partition:100 or skew:100).
+
+import net
+import sim
+import time
+
+fn echo(port: Int) {
+  let l = net.listen(port) ?? panic("no port")
+  while true {
+    match l.accept() {
+      some(c) -> spawn answer(c)
+      none -> return
+    }
+  }
+}
+
+fn answer(c: net.Conn) {
+  while true {
+    match c.read() {
+      some(m) -> c.write("ok {m}")
+      none -> return
+    }
+  }
+}
+
+// crash: a message between the test and a node crashes the node (the test
+// never crashes), which starts again 1 to 5 seconds later.
+fn test_crash() {
+  let b = sim.node("bank", fn() { echo(5432) })
+  b.wait_for(5432)
+  let c = net.connect("bank", 5432) ?? panic("no connection")
+  assert_eq(c.write("pay"), false)
+  assert_eq(b.alive(), false)
+  time.sleep(5_001)
+  assert_eq(b.alive(), true)
+  b.wait_for(5432)
+}
+
+// A node crashed by a message it sends itself stops there.
+fn test_crash_of_the_sender() {
+  spawn echo(5432)
+  sim.test().wait_for(5432)
+  let said: Channel[String] = channel(2)
+  let n = sim.node("client", fn() {
+    let c = net.connect("test", 5432) ?? panic("no connection")
+    said.send("connected")
+    let _ = c.write("hello")
+    said.send("still here")
+  })
+  assert_eq(said.receive() ?? "", "connected")
+  assert_eq(said.receive_within(1_000) ?? "stopped", "stopped")
+  assert_eq(n.alive(), false)
+}
+
+// partition: a message between the test and a node cuts the link (one way
+// or both), for 100 ms to 10 seconds; what waited then arrives.
+fn test_partition() {
+  let b = sim.node("bank", fn() { echo(5432) })
+  b.wait_for(5432)
+  let c = net.connect("bank", 5432) ?? panic("no connection")
+  assert_eq(c.write("pay"), true)
+  assert_eq(c.read_within(20_000) ?? "nothing", "ok pay")
+}
+
+// skew: a node's wall clock starts up to a second off.
+fn test_skew() {
+  let ch: Channel[Int] = channel(1)
+  let _ = sim.node("late", fn() { ch.send(time.now().unix_ms()) })
+  let there = ch.receive() ?? 0
+  let off = there - time.now().unix_ms()
+  assert(off != 0 and off >= -1_001 and off <= 1_001, "off by {off} ms")
+}

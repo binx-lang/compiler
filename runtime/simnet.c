@@ -15,8 +15,17 @@
 //   refuse  a connection is refused, as if nothing were listening
 //   stall   the network pauses: a write arrives 1 to 30 seconds later, long
 //           enough for time limits (read_within, connect_within) to run out
+// With simulated nodes (the sim module: several programs' worth of
+// processes in one test, each reached by its name), three more, on messages
+// between two nodes:
+//   crash      one of the two nodes crashes (every process on it stops, its
+//              connections break) and starts again 1 to 5 seconds later
+//   partition  the link between them is cut, one way or both, for 100 ms
+//              to 10 seconds: messages wait, connects hang
+//   skew       (when a node starts) its wall clock is off by up to a second
 // Each is a percentage, `name:percent` (BINX_FAULTS=reset:10,delay), with a
-// default: delay 50, split 50, reset 2, refuse 5, stall 2.
+// default: delay 50, split 50, reset 2, refuse 5, stall 2, crash 1,
+// partition 2, skew 50.
 //
 // What stays real: connections to other hosts, and to a local port the
 // program doesn't listen on itself (a database in Docker, say). Those go
@@ -41,6 +50,12 @@ int64_t bx_sim_ms(void);
 void bx_sim_park(BxProc **slot, int64_t fd, int64_t dir);
 int bx_sim_unpark(BxProc **slot);
 void bx_sim_yield(void);
+int32_t bx_sim_node_current(void);
+void bx_sim_node_set(int32_t node);
+void bx_sim_check_stop(void);
+int bx_sim_node_stop(int32_t node);
+void bx_sim_node_spawn(void *fn, void *start, void *ready, int64_t id);
+void *bx_retain(void *o);
 
 typedef struct Seg {
     struct Seg *next;
@@ -54,9 +69,22 @@ typedef struct Seg {
 // real network, whose timing would end the replay.
 enum { FREE, LISTENER, CONN, CLOSED };
 
+// A segment held by a partition: it arrives when the link heals.
+#define HELD INT64_MAX
+
 typedef struct {
     int kind;
     int64_t port;
+    // The node this end belongs to, and the node of the other end.
+    int32_t node, from;
+    // A connect waiting for a partition to heal: the node and port it goes
+    // to, and when it gives up, as TCP does after its retries.
+    int connecting;
+    int32_t to;
+    int64_t give_up_at;
+    // What a partition holds back for this end: the other end's close or
+    // reset (bytes held are segments with `at` HELD).
+    int fin_held, rst_held;
     // A listener: connections waiting to be accepted, stopped or closed.
     int64_t *pending;
     int64_t npend, cap, head;
@@ -68,8 +96,8 @@ typedef struct {
     int peer_closed; // no more data will come
     int broken; // reset
     int late_write; // wrote once after the other end closed (lost)
-    // Processes waiting: [0] to accept or read. (Writes never wait: the
-    // simulated network takes everything written.)
+    // Processes waiting: [0] to accept or read, [1] for a connect to go
+    // through. (Writes never wait: the network takes everything written.)
     BxProc *waiter[2];
 } SimSock;
 
@@ -78,9 +106,9 @@ static int64_t nsocks, capsocks;
 
 // Network mode and faults, read once from the environment.
 static int net_mode = -1; // 1 simulated, 0 real
-enum { F_DELAY, F_SPLIT, F_RESET, F_REFUSE, F_STALL, NFAULTS };
-static const char *fault_names[NFAULTS] = {"delay", "split", "reset", "refuse", "stall"};
-static const int fault_default[NFAULTS] = {50, 50, 2, 5, 2};
+enum { F_DELAY, F_SPLIT, F_RESET, F_REFUSE, F_STALL, F_CRASH, F_PARTITION, F_SKEW, NFAULTS };
+static const char *fault_names[NFAULTS] = {"delay", "split", "reset", "refuse", "stall", "crash", "partition", "skew"};
+static const int fault_default[NFAULTS] = {50, 50, 2, 5, 2, 1, 2, 50};
 static int fault_pct[NFAULTS]; // 0: off
 
 static int roll(int f) { return fault_pct[f] && (int)(bx_sim_rand() % 100) < fault_pct[f]; }
@@ -132,7 +160,7 @@ void bx_simnet_init(int seeded) {
         if (!found) {
             char msg[300];
             snprintf(msg, sizeof msg,
-                     "BINX_FAULTS: unknown fault \"%.*s\": the faults are delay, split, reset, refuse and stall (or all)",
+                     "BINX_FAULTS: unknown fault \"%.*s\": the faults are delay, split, reset, refuse, stall, crash, partition and skew (or all)",
                      (int)nlen, s);
             bx_fatal(msg);
         }
@@ -156,15 +184,68 @@ static int64_t new_sock(int kind) {
     memset(s, 0, sizeof *s);
     s->kind = kind;
     s->peer = -1;
+    s->node = s->from = bx_sim_node_current();
     return SIM_FD_BASE + nsocks++;
 }
+
+// ------------------------------------------------------------ nodes
+
+typedef struct {
+    char name[64];
+    int alive;
+    // What starts it again: sim's node_main, its start function and its
+    // ready channel (kept from its first start), and when (0: not due).
+    void *fn, *start, *ready;
+    int64_t restart_at;
+    int64_t skew_ms; // its wall clock's error
+} SimNode;
+
+static SimNode *nodes; // [0] is the test itself, always up
+static int64_t nnodes, capnodes;
+
+// A one-way cut between two nodes, until a virtual time (HELD: until healed).
+typedef struct {
+    int32_t from, to;
+    int64_t until;
+} Cut;
+static Cut *cuts;
+static int64_t ncuts, capcuts;
+
+static void nodes_ready(void) {
+    if (nnodes) return;
+    capnodes = 8;
+    nodes = calloc((size_t)capnodes, sizeof(SimNode));
+    if (!nodes) bx_fatal("out of memory");
+    nodes[0].alive = 1;
+    nnodes = 1;
+}
+
+static int64_t node_named(const BxStr *h) {
+    nodes_ready();
+    for (int64_t i = 1; i < nnodes; i++)
+        if ((int64_t)strlen(nodes[i].name) == h->len && !memcmp(nodes[i].name, h->data, (size_t)h->len)) return i;
+    return -1;
+}
+
+// Is the link from -> to cut now?
+static int cut(int32_t from, int32_t to) {
+    if (from == to) return 0;
+    int64_t now = bx_sim_ms();
+    for (int64_t i = 0; i < ncuts; i++)
+        if (cuts[i].from == from && cuts[i].to == to && cuts[i].until > now) return 1;
+    return 0;
+}
+
+static int64_t link_heals(void); // below: the cuts whose time is over end now
 
 // ------------------------------------------------------------ listening
 
 // A simulated listener on `port`, or -1 if the program already listens there.
 int64_t bx_simnet_listen(int64_t port) {
+    bx_sim_check_stop();
+    int32_t me = bx_sim_node_current();
     for (int64_t i = 0; i < nsocks; i++)
-        if (socks[i].kind == LISTENER && socks[i].port == port) return -1;
+        if (socks[i].kind == LISTENER && socks[i].port == port && socks[i].node == me) return -1;
     int64_t fd = new_sock(LISTENER);
     sock(fd)->port = port;
     return fd;
@@ -172,6 +253,7 @@ int64_t bx_simnet_listen(int64_t port) {
 
 // The next connection, -1 if the listener was stopped or closed, -2 to park.
 int64_t bx_simnet_accept(int64_t fd) {
+    bx_sim_check_stop();
     if (!is_sim(fd)) return -1;
     SimSock *l = sock(fd);
     if (l->kind != LISTENER || l->stopped) return -1;
@@ -211,30 +293,25 @@ static void conn_err(const BxStr *host, int64_t port, const char *why) {
     bx_err_put(p, bx_str_from(buf, n));
 }
 
-// A connection to the program's own listener: its fd; -1 refused (the
-// reason recorded); -3 not simulated (no such listener here: connect for real).
-int64_t bx_simnet_connect(const BxStr *host, int64_t port) {
-    if (net_mode != 1 || !local_host(host)) return -3;
+// Makes the connection from client socket `c` to `node`'s listener on
+// `port`: 1, or 0 refused (the reason recorded).
+static int link_up(int64_t c, int32_t node, const BxStr *host, int64_t port) {
     int64_t lfd = -1;
-    int closed = 0;
-    for (int64_t i = 0; i < nsocks; i++) {
-        if (socks[i].kind == LISTENER && socks[i].port == port) lfd = SIM_FD_BASE + i;
-        if (socks[i].kind == CLOSED && socks[i].port == port) closed = 1;
-    }
-    if (lfd < 0 && !closed) return -3;
+    for (int64_t i = 0; i < nsocks; i++)
+        if (socks[i].kind == LISTENER && socks[i].port == port && socks[i].node == node) lfd = SIM_FD_BASE + i;
     if (lfd < 0 || sock(lfd)->stopped) {
-        conn_err(host, port, "connection refused (nothing is listening on that port)");
-        return -1;
+        conn_err(host, port, node && !nodes[node].alive ? "connection refused (the node is down)"
+                                                        : "connection refused (nothing is listening on that port)");
+        return 0;
     }
-    if (roll(F_REFUSE)) {
-        conn_err(host, port, "connection refused (a simulated fault: --faults refuse)");
-        return -1;
-    }
-    int64_t c = new_sock(CONN), s = new_sock(CONN);
+    int64_t s = new_sock(CONN);
     SimSock *l = sock(lfd); // after new_sock, which may move the table
     sock(c)->peer = s;
     sock(s)->peer = c;
     sock(c)->port = sock(s)->port = port;
+    sock(s)->node = node;
+    sock(s)->from = sock(c)->node;
+    sock(c)->from = node;
     if (l->npend == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 16;
         l->pending = realloc(l->pending, sizeof(int64_t) * (size_t)l->cap);
@@ -242,8 +319,89 @@ int64_t bx_simnet_connect(const BxStr *host, int64_t port) {
     }
     l->pending[l->npend++] = s;
     bx_sim_unpark(&l->waiter[0]);
+    return 1;
+}
+
+// How long a connect across a cut link keeps trying, as TCP does (macOS
+// gives up after 75 seconds; Linux after about two minutes).
+#define CONNECT_GIVES_UP_MS 75000
+
+// A connection to the program's own listener, or to a simulated node's: its
+// fd (connecting, if a cut link holds it back); -1 refused (the reason
+// recorded); -3 not simulated (no such listener here: connect for real).
+int64_t bx_simnet_connect(const BxStr *host, int64_t port) {
+    if (net_mode != 1) return -3;
+    bx_sim_check_stop();
+    nodes_ready();
+    int32_t me = bx_sim_node_current();
+    int64_t to;
+    if (local_host(host)) {
+        to = me;
+    } else if (host->len == 4 && !memcmp(host->data, "test", 4)) {
+        to = 0;
+    } else {
+        to = node_named(host);
+        if (to < 0) return -3;
+    }
+    if (to == me) {
+        // The node's own port: simulated if it listens or listened there.
+        int known = 0;
+        for (int64_t i = 0; i < nsocks; i++)
+            if ((socks[i].kind == LISTENER || socks[i].kind == CLOSED) && socks[i].port == port &&
+                socks[i].node == me)
+                known = 1;
+        if (!known) return -3;
+    }
+    if (roll(F_REFUSE)) {
+        conn_err(host, port, "connection refused (a simulated fault: --faults refuse)");
+        return -1;
+    }
+    link_heals();
+    int64_t c = new_sock(CONN);
+    sock(c)->port = port;
+    if (cut(me, (int32_t)to) || cut((int32_t)to, me)) {
+        sock(c)->connecting = 1;
+        sock(c)->to = (int32_t)to;
+        sock(c)->give_up_at = bx_sim_ms() + CONNECT_GIVES_UP_MS;
+        return c;
+    }
+    if (!link_up(c, (int32_t)to, host, port)) {
+        sock(c)->kind = FREE;
+        return -1;
+    }
     bx_sim_yield();
     return c;
+}
+
+// Is a connect done? 0 connected; -1 failed (the reason recorded, the
+// socket closed); -2 when the caller must park (a cut link holds it).
+int64_t bx_simnet_connected(int64_t fd, const BxStr *host, int64_t port) {
+    bx_sim_check_stop();
+    if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
+    SimSock *s = sock(fd);
+    if (!s->connecting) return 0;
+    link_heals();
+    s = sock(fd);
+    if (s->broken) {
+        conn_err(host, port, "connection reset (its node crashed)");
+        s->kind = FREE;
+        return -1;
+    }
+    if (!cut(s->node, s->to) && !cut(s->to, s->node)) {
+        s->connecting = 0;
+        if (!link_up(fd, s->to, host, port)) {
+            sock(fd)->kind = FREE;
+            return -1;
+        }
+        return 0;
+    }
+    if (bx_sim_ms() >= s->give_up_at) {
+        conn_err(host, port, "connection timed out (a simulated partition: the network between the nodes is cut)");
+        s->kind = FREE;
+        return -1;
+    }
+    bx_sim_park(&s->waiter[1], fd, 1);
+    return -2;
 }
 
 // ------------------------------------------------------------ reading and writing
@@ -267,6 +425,8 @@ static void break_conn(int64_t fd) {
 // Up to `max` bytes into `buf`: how many; 0 at the end of the stream; -1
 // if the connection broke; -2 when the caller must park.
 int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max) {
+    bx_sim_check_stop();
+    link_heals();
     if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
     SimSock *s = sock(fd);
     if (s->broken) return -1;
@@ -298,10 +458,15 @@ int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max) {
 }
 
 // Writes all `len` bytes: len, or -1 if the connection is closed or broke.
+static void node_crash(int64_t id, int64_t restart_in);
+
+
 int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
+    bx_sim_check_stop();
+    link_heals();
     if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
     SimSock *s = sock(fd);
-    if (s->broken) return -1;
+    if (s->broken || s->connecting) return -1;
     if (s->peer < 0) {
         // As in TCP, the first write after the other end closed may still
         // be taken (the bytes are lost; the reset comes back later): by
@@ -313,6 +478,28 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
         return -1;
     }
     int64_t peer = s->peer;
+    int32_t me = s->node, them = sock(peer)->node;
+    if (me != them) {
+        // Faults between two nodes, by the seed. A crash takes one of the
+        // two (never the test itself) and its message with it.
+        if (roll(F_CRASH) && (me || them)) {
+            int64_t victim = !me ? them : !them ? me : (bx_sim_rand() % 2 ? me : them);
+            node_crash(victim, 1000 + (int64_t)(bx_sim_rand() % 4001));
+            bx_sim_check_stop(); // the sender's own node: it stops here
+            return -1;
+        }
+        if (roll(F_PARTITION)) {
+            int64_t until = bx_sim_ms() + 100 + (int64_t)(bx_sim_rand() % 9901);
+            int both = (int)(bx_sim_rand() % 2);
+            if (ncuts + 2 > capcuts) {
+                capcuts = capcuts ? capcuts * 2 : 16;
+                cuts = realloc(cuts, sizeof(Cut) * (size_t)capcuts);
+                if (!cuts) bx_fatal("out of memory");
+            }
+            cuts[ncuts++] = (Cut){me, them, until};
+            if (both) cuts[ncuts++] = (Cut){them, me, until};
+        }
+    }
     if (roll(F_RESET)) {
         break_conn(fd);
         break_conn(peer);
@@ -323,7 +510,9 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     if (roll(F_DELAY)) at += 1 + (int64_t)(bx_sim_rand() % 100);
     if (roll(F_STALL)) at += 1000 + (int64_t)(bx_sim_rand() % 29001);
     if (at < s->last_at) at = s->last_at; // bytes arrive in the order sent
-    s->last_at = at;
+    int held = cut(me, them);
+    if (held) at = HELD; // a cut link: it arrives when the link heals
+    else s->last_at = at;
     Seg *g = malloc(sizeof(Seg) + (size_t)len);
     if (!g) bx_fatal("out of memory");
     g->next = NULL;
@@ -335,23 +524,39 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     if (p->in_tail) p->in_tail->next = g;
     else p->in = g;
     p->in_tail = g;
-    if (at <= now) bx_sim_unpark(&p->waiter[0]);
+    if (!held && at <= now) bx_sim_unpark(&p->waiter[0]);
     bx_sim_yield();
     return len;
 }
 
+static void close_sock(int64_t fd);
+
 void bx_simnet_close(int64_t fd) {
     if (!is_sim(fd)) return;
+    close_sock(fd);
+}
+
+// The other end of `fd` learns it closed: at once, or when a cut link heals.
+static void tell_closed(int64_t fd) {
+    SimSock *s = sock(fd);
+    if (s->peer < 0) return;
+    SimSock *p = sock(s->peer);
+    if (cut(s->node, p->node)) {
+        p->fin_held = 1;
+    } else {
+        p->peer_closed = 1;
+        p->peer = -1;
+        bx_sim_unpark(&p->waiter[0]);
+    }
+}
+
+static void close_sock(int64_t fd) {
     SimSock *s = sock(fd);
     if (s->kind == LISTENER) {
         // Connections nobody accepted: their clients see them closed.
         for (int64_t i = s->head; i < s->npend; i++) {
+            tell_closed(s->pending[i]);
             SimSock *c = sock(s->pending[i]);
-            if (c->peer >= 0) {
-                sock(c->peer)->peer_closed = 1;
-                sock(c->peer)->peer = -1;
-                bx_sim_unpark(&sock(c->peer)->waiter[0]);
-            }
             free_segs(c);
             c->kind = FREE;
         }
@@ -363,34 +568,248 @@ void bx_simnet_close(int64_t fd) {
         return;
     }
     if (s->kind != CONN) return;
-    if (s->peer >= 0) {
-        SimSock *p = sock(s->peer);
-        p->peer_closed = 1;
-        p->peer = -1;
-        bx_sim_unpark(&p->waiter[0]);
-    }
+    tell_closed(fd);
+    s = sock(fd);
     free_segs(s);
+    bx_sim_unpark(&s->waiter[1]);
     s->kind = FREE;
+}
+
+// ------------------------------------------------------------ cuts that heal
+
+// What cut links held back for `fd`, now that its link is open: the bytes
+// (in the order sent), and the other end's close or reset. How many
+// processes woke.
+static int release(int64_t fd) {
+    SimSock *s = sock(fd);
+    if (s->kind != CONN) return 0;
+    int woke = 0;
+    if (s->connecting && !cut(s->node, s->to) && !cut(s->to, s->node)) woke += bx_sim_unpark(&s->waiter[1]);
+    if (s->connecting || cut(s->from, s->node)) return woke;
+    int any = 0;
+    int64_t now = bx_sim_ms();
+    for (Seg *g = s->in; g; g = g->next)
+        if (g->at == HELD) {
+            g->at = now;
+            any = 1;
+        }
+    if (s->fin_held) {
+        s->fin_held = 0;
+        s->peer_closed = 1;
+        s->peer = -1;
+        any = 1;
+    }
+    if (s->rst_held) {
+        s->rst_held = 0;
+        s->broken = 1;
+        free_segs(s);
+        any = 1;
+    }
+    if (any) woke += bx_sim_unpark(&s->waiter[0]);
+    return woke;
+}
+
+static int release_all(void) {
+    int woke = 0;
+    for (int64_t i = 0; i < nsocks; i++) woke += release(SIM_FD_BASE + i);
+    return woke;
+}
+
+// The cuts whose time is over end now, and what they held goes on its way.
+// How many processes woke.
+static int64_t link_heals(void) {
+    if (!ncuts) return 0;
+    int64_t now = bx_sim_ms(), kept = 0;
+    for (int64_t i = 0; i < ncuts; i++)
+        if (cuts[i].until > now) cuts[kept++] = cuts[i];
+    if (kept == ncuts) return 0;
+    ncuts = kept;
+    return release_all();
+}
+
+// ------------------------------------------------------------ crashes
+
+// Node `id` crashes: its listeners close (connects are refused), its
+// connections break (the other end sees a reset, when its link lets it
+// through), and every process on it stops. It starts again `restart_in`
+// ms later (0: when sim.restart says so).
+static void node_crash(int64_t id, int64_t restart_in) {
+    SimNode *n = &nodes[id];
+    if (!n->alive) return;
+    n->alive = 0;
+    n->restart_at = restart_in > 0 ? bx_sim_ms() + restart_in : 0;
+    for (int64_t i = 0; i < nsocks; i++) {
+        int64_t fd = SIM_FD_BASE + i;
+        SimSock *s = sock(fd);
+        if (s->node != id) continue;
+        if (s->kind == LISTENER) {
+            close_sock(fd);
+        } else if (s->kind == CONN) {
+            if (s->peer >= 0) {
+                SimSock *p = sock(s->peer);
+                if (cut((int32_t)id, p->node)) p->rst_held = 1;
+                else break_conn(s->peer);
+            }
+            s = sock(fd);
+            s->peer = -1;
+            break_conn(fd);
+            bx_sim_unpark(&s->waiter[1]);
+        }
+    }
+    bx_sim_node_stop((int32_t)id);
+}
+
+// Node `id` starts: its start function, in a new process on it.
+static void node_start(int64_t id) {
+    SimNode *n = &nodes[id];
+    n->alive = 1;
+    n->restart_at = 0;
+    bx_retain(n->start);
+    bx_retain(n->ready);
+    bx_sim_node_spawn(n->fn, n->start, n->ready, id);
+}
+
+// ------------------------------------------------------------ the sim module
+
+void *bx_sim_proc_fn(void);
+
+// A new node named `name`: its id; -1 if a node has that name; -2 when the
+// network isn't simulated (no seed, or BINX_NET=real).
+int64_t bx_simnet_node_new(const BxStr *name) {
+    if (net_mode != 1) return -2;
+    if (node_named(name) >= 0) return -1;
+    if (nnodes == capnodes) {
+        capnodes *= 2;
+        nodes = realloc(nodes, sizeof(SimNode) * (size_t)capnodes);
+        if (!nodes) bx_fatal("out of memory");
+    }
+    SimNode *n = &nodes[nnodes];
+    memset(n, 0, sizeof *n);
+    size_t len = (size_t)name->len < sizeof n->name - 1 ? (size_t)name->len : sizeof n->name - 1;
+    memcpy(n->name, name->data, len);
+    return nnodes++;
+}
+
+// The running process moves to node `id` (sim.node, so what it spawns
+// starts there); the node it was on.
+int64_t bx_simnet_node_as(int64_t id) {
+    int64_t was = bx_sim_node_current();
+    bx_sim_node_set((int32_t)id);
+    return was;
+}
+
+// Called first thing by a node's first process (sim's node_main): keeps
+// what starts the node again, and sets its clock's error by the seed. 1 the
+// first time.
+int64_t bx_simnet_node_boot(int64_t id, void *start, void *ready) {
+    SimNode *n = &nodes[id];
+    if (n->fn) return 0;
+    n->fn = bx_sim_proc_fn();
+    n->start = bx_retain(start);
+    n->ready = bx_retain(ready);
+    n->alive = 1;
+    if (roll(F_SKEW)) {
+        int64_t ms = 1 + (int64_t)(bx_sim_rand() % 1000);
+        n->skew_ms = bx_sim_rand() % 2 ? ms : -ms;
+    }
+    return 1;
+}
+
+int64_t bx_simnet_node_id(const BxStr *name) {
+    return node_named(name);
+}
+
+void *bx_simnet_node_name(void) {
+    nodes_ready();
+    const char *name = nodes[bx_sim_node_current()].name;
+    return bx_str_from(name, (int64_t)strlen(name));
+}
+
+int64_t bx_simnet_node_alive(int64_t id) {
+    return nodes[id].alive;
+}
+
+void bx_simnet_node_crash(int64_t id) {
+    node_crash(id, 0);
+    bx_sim_check_stop();
+}
+
+void bx_simnet_node_restart(int64_t id) {
+    node_crash(id, 0);
+    node_start(id);
+    bx_sim_check_stop();
+}
+
+// One way: from `from` to `to`, until healed.
+void bx_simnet_cut(int64_t from, int64_t to) {
+    if (ncuts == capcuts) {
+        capcuts = capcuts ? capcuts * 2 : 16;
+        cuts = realloc(cuts, sizeof(Cut) * (size_t)capcuts);
+        if (!cuts) bx_fatal("out of memory");
+    }
+    cuts[ncuts++] = (Cut){(int32_t)from, (int32_t)to, HELD};
+}
+
+// Heals the link from `from` to `to` (-1 and -1: every link).
+void bx_simnet_heal(int64_t from, int64_t to) {
+    int64_t kept = 0;
+    for (int64_t i = 0; i < ncuts; i++)
+        if (!(from < 0 || (cuts[i].from == from && cuts[i].to == to))) cuts[kept++] = cuts[i];
+    ncuts = kept;
+    release_all();
+    bx_sim_yield();
+}
+
+// Does node `id` listen on `port` now? (sim's Node.wait_for)
+int64_t bx_simnet_listening(int64_t id, int64_t port) {
+    for (int64_t i = 0; i < nsocks; i++)
+        if (socks[i].kind == LISTENER && socks[i].node == id && socks[i].port == port && !socks[i].stopped) return 1;
+    return 0;
+}
+
+void bx_simnet_skew(int64_t id, int64_t ms) {
+    nodes[id].skew_ms = ms;
+}
+
+// The running process's node's clock error, for time.now().
+int64_t bx_simnet_skew_ns(void) {
+    if (!nnodes) return 0;
+    return nodes[bx_sim_node_current()].skew_ms * 1000000;
 }
 
 // ------------------------------------------------------------ the scheduler's side
 
-// The earliest virtual time a waiting reader's data arrives (INT64_MAX: none).
+// The earliest virtual time something happens on the network (INT64_MAX:
+// nothing will): a waiting reader's data arrives, a cut heals, a connect
+// gives up, a crashed node starts again.
 int64_t bx_simnet_next(void) {
     int64_t next = INT64_MAX;
     for (int64_t i = 0; i < nsocks; i++) {
         SimSock *s = &socks[i];
         if (s->kind == CONN && s->waiter[0] && s->in && s->in->at < next) next = s->in->at;
+        if (s->kind == CONN && s->waiter[1] && s->connecting && s->give_up_at < next) next = s->give_up_at;
     }
+    for (int64_t i = 0; i < ncuts; i++)
+        if (cuts[i].until < next) next = cuts[i].until;
+    for (int64_t i = 1; i < nnodes; i++)
+        if (nodes[i].restart_at && nodes[i].restart_at < next) next = nodes[i].restart_at;
     return next;
 }
 
 // Wakes the readers whose data has arrived by `upto`. How many woke.
 int bx_simnet_fire(int64_t upto) {
-    int woke = 0;
+    int woke = (int)link_heals();
+    for (int64_t i = 1; i < nnodes; i++)
+        if (nodes[i].restart_at && nodes[i].restart_at <= upto) {
+            node_start(i);
+            woke++;
+        }
     for (int64_t i = 0; i < nsocks; i++) {
         SimSock *s = &socks[i];
         if (s->kind == CONN && s->waiter[0] && s->in && s->in->at <= upto) woke += bx_sim_unpark(&s->waiter[0]);
+        s = &socks[i];
+        if (s->kind == CONN && s->waiter[1] && s->connecting && s->give_up_at <= upto)
+            woke += bx_sim_unpark(&s->waiter[1]);
     }
     return woke;
 }

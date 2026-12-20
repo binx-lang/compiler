@@ -825,6 +825,24 @@ print("{s.processes} processes alive, {s.ready} waiting for a turn, {s.memory / 
 
 Each number is exact when read; together they're a snapshot taken over a few nanoseconds, so `started - crashed - stopped` can differ from `processes - 1` by a process that is just ending. Under a seed (`binx test --seeds`, `BINX_SEED`) there is one worker and `uptime_ms` follows the virtual clock, so the numbers are the same in every run except `memory`. In the playground's interpreter, `workers` is 1 and `memory` is 0. The [`observe` package](https://github.com/binx-packages/observe) turns them into Prometheus metrics.
 
+## `sim`: several machines in one test
+
+```binx
+import net
+import sim
+
+fn test_the_bank_answers() {
+  let bank = sim.node("bank", fn() { serve_bank(5432) })
+  bank.wait_for(5432)
+  sim.partition(sim.test(), bank)   // the network to the bank is cut
+  sim.heal_all()
+  bank.crash()                      // its program dies
+  bank.restart()                    // and boots again
+}
+```
+
+For seeded tests (`binx test --seed`, `--seeds`): each node stands for a program on its own machine, reached by its name (`net.connect("bank", 5432)`). A test can crash a node and start it again, cut the network between two nodes (both ways or one), and set a node's clock wrong; `--faults crash,partition,skew` lets the seed do the same at random, replayed exactly by the seed. Outside a seeded run, `sim.node` stops the test, saying so. Everything is in [Several machines in one test](network-faults.md#several-machines-in-one-test).
+
 ## `sqlite`: a database in a file
 
 ```binx

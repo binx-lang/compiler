@@ -241,6 +241,9 @@ typedef struct BxProc {
     // records this, never the process's address: a finished process's memory
     // is reused for a new one, which must not inherit what the old one used.
     uint64_t serial;
+    // Seeded runs with simulated nodes (simnet.c, the sim module): the node
+    // it runs on. 0 is the test itself; a new process runs on its spawner's.
+    int32_t node;
 } BxProc;
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.

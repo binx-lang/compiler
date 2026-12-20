@@ -1,0 +1,276 @@
+// Simulated nodes (the sim module): every function, in a seeded run.
+// Run by tests/simnodes.rs with `binx test --seed 1`.
+
+import net
+import process
+import sim
+import time
+
+// ================================================================ helpers
+
+// Answers each message with "ok <message>", on `port`, until the listener
+// closes.
+fn echo(port: Int) {
+  let l = net.listen(port) ?? panic("no port")
+  while true {
+    match l.accept() {
+      some(c) -> spawn answer(c)
+      none -> return
+    }
+  }
+}
+
+fn answer(c: net.Conn) {
+  while true {
+    match c.read() {
+      some(m) -> c.write("ok {m}")
+      none -> return
+    }
+  }
+}
+
+// One question to `host`, with time limits: the answer, or why there's none.
+fn ask(host: String, what: String) -> String {
+  let c = match net.connect_within(host, 5432, 2_000) {
+    ok(v) -> v
+    err(e) -> return "no connection: {e.message}"
+  }
+  c.write(what)
+  let got = c.read_within(2_000) ?? "no answer"
+  c.close()
+  got
+}
+
+// ================================================================ nodes
+
+fn test_nodes_are_reached_by_name() {
+  let a = sim.node("bank-a", fn() { echo(5432) })
+  let b = sim.node("bank.b", fn() { echo(5432) })
+  a.wait_for(5432)
+  b.wait_for(5432)
+  assert_eq(ask("bank-a", "pay"), "ok pay")
+  assert_eq(ask("bank.b", "pay"), "ok pay")
+  assert_eq(a.alive(), true)
+  assert_eq(b.name, "bank.b")
+  assert_eq(sim.here(), "test")
+  assert_eq((sim.named("bank-a") ?? sim.test()).id, a.id)
+  assert_eq((sim.named("nowhere") ?? sim.test()).name, "test")
+  assert_eq((sim.named("test") ?? a).id, 0)
+}
+
+// On a node, "localhost" is the node itself, and processes it spawns run
+// on it too.
+fn test_a_node_and_its_processes() {
+  let said: Channel[String] = channel(4)
+  let _ = sim.node("worker", fn() {
+    spawn echo(6000)
+    time.sleep(1)
+    said.send(sim.here())
+    let c = net.connect("localhost", 6000) ?? panic("no connection")
+    c.write("hi")
+    said.send(c.read_within(1_000) ?? "nothing")
+  })
+  assert_eq(said.receive() ?? "", "worker")
+  assert_eq(said.receive() ?? "", "ok hi")
+  // The test's own localhost isn't the node's.
+  let mine = match net.connect_within("localhost", 6000, 500) {
+    ok(_) -> "simulated"
+    err(_) -> "not here"
+  }
+  assert_eq(mine, "not here")
+}
+
+// A node reaches the test itself by the name "test".
+fn test_a_node_reaches_the_test() {
+  spawn echo(5432)
+  sim.test().wait_for(5432)
+  let said: Channel[String] = channel(1)
+  let _ = sim.node("client", fn() { said.send(ask("test", "from a node")) })
+  assert_eq(said.receive() ?? "", "ok from a node")
+}
+
+// ================================================================ crashes
+
+fn test_a_crash_and_a_restart() {
+  let b = sim.node("bank", fn() { echo(5432) })
+  b.wait_for(5432)
+  let c = net.connect("bank", 5432) ?? panic("no connection")
+  b.crash()
+  assert_eq(b.alive(), false)
+  // Its connections broke, and nothing listens there any more.
+  assert_eq(c.read_within(1_000) ?? "closed", "closed")
+  let said = ask("bank", "pay")
+  assert(said.contains("connection refused (the node is down)"), said)
+  // Crashing again does nothing; restarting starts its program again.
+  b.crash()
+  b.restart()
+  assert_eq(b.alive(), true)
+  b.wait_for(5432)
+  assert_eq(ask("bank", "pay"), "ok pay")
+  // Restarting a node that's up crashes it first.
+  b.restart()
+  b.wait_for(5432)
+  assert_eq(ask("bank", "again"), "ok again")
+}
+
+// Every process on a crashed node stops: sleeping, waiting on a channel,
+// reading a socket. (Its handles come back to the test, which watches.)
+fn test_a_crash_stops_every_process_on_the_node() {
+  let parked: Channel[Int] = channel()
+  let started: Channel[Process] = channel(4)
+  let n = sim.node("busy", fn() {
+    started.send(spawn sleeper())
+    started.send(spawn waiter(parked))
+    started.send(spawn echo(5432))
+    time.sleep(60_000)
+  })
+  n.wait_for(5432)
+  let c = net.connect("busy", 5432) ?? panic("no connection")
+  time.sleep(10)
+  n.crash()
+  for _ in 0..3 {
+    let p = started.receive() ?? panic("no process")
+    assert_eq(how_it_ended(p), "stopped")
+  }
+  assert_eq(c.read_within(1_000) ?? "closed", "closed")
+}
+
+fn sleeper() {
+  time.sleep(60_000)
+}
+
+fn waiter(ch: Channel[Int]) {
+  let _ = ch.receive()
+}
+
+fn how_it_ended(p: Process) -> String {
+  match process.wait(p) {
+    Stopped(_) -> "stopped"
+    _ -> "ended"
+  }
+}
+
+// A node that crashes itself stops at once.
+fn test_a_node_that_crashes_itself() {
+  let said: Channel[String] = channel(2)
+  let n = sim.node("self", fn() {
+    said.send("before")
+    (sim.named("self") ?? sim.test()).crash()
+    said.send("after")
+  })
+  assert_eq(said.receive() ?? "", "before")
+  assert_eq(said.receive_within(1_000) ?? "nothing", "nothing")
+  assert_eq(n.alive(), false)
+}
+
+// ================================================================ partitions
+
+// Both ways: what's sent waits, in order, and arrives when the link heals.
+fn test_a_partition_holds_messages_until_it_heals() {
+  let b = sim.node("bank", fn() { echo(5432) })
+  b.wait_for(5432)
+  let c = net.connect("bank", 5432) ?? panic("no connection")
+  sim.partition(sim.test(), b)
+  c.write("one")
+  assert_eq(c.read_within(1_000) ?? "nothing", "nothing")
+  sim.heal(b, sim.test())
+  assert_eq(c.read_within(1_000) ?? "nothing", "ok one")
+}
+
+// One way: requests arrive, answers don't.
+fn test_a_one_way_partition() {
+  let b = sim.node("bank", fn() { echo(5432) })
+  b.wait_for(5432)
+  let c = net.connect("bank", 5432) ?? panic("no connection")
+  sim.partition_one_way(b, sim.test())
+  c.write("one")
+  assert_eq(c.read_within(1_000) ?? "nothing", "nothing")
+  sim.heal_all()
+  assert_eq(c.read_within(1_000) ?? "nothing", "ok one")
+}
+
+// A connect across a cut link hangs: a time limit gives up, else TCP's 75
+// seconds (of virtual time) do; when the link heals in time, it connects.
+fn test_a_connect_across_a_partition() {
+  let b = sim.node("bank", fn() { echo(5432) })
+  b.wait_for(5432)
+  sim.partition(b, sim.test())
+  let limited = ask("bank", "pay")
+  assert(limited.contains("within 2000 ms"), limited)
+  let started = time.now_ms()
+  let plain = match net.connect("bank", 5432) {
+    ok(_) -> "connected"
+    err(e) -> e.message
+  }
+  assert(plain.contains("connection timed out (a simulated partition"), plain)
+  assert(time.now_ms() - started >= 75_000, "gave up after 75 s")
+
+  let late: Channel[String] = channel(1)
+  spawn later_ask(late)
+  time.sleep(500)
+  sim.heal_all()
+  assert_eq(late.receive() ?? "", "ok late")
+}
+
+fn later_ask(out: Channel[String]) {
+  let c = net.connect("bank", 5432) ?? panic("no connection")
+  c.write("late")
+  out.send(c.read_within(5_000) ?? "nothing")
+}
+
+// A close, or a crash, across a cut link is seen when it heals.
+fn test_a_close_or_crash_behind_a_partition() {
+  let b = sim.node("bank", fn() { echo(5432) })
+  b.wait_for(5432)
+  let c1 = net.connect("bank", 5432) ?? panic("no connection")
+  let c2 = net.connect("bank", 5432) ?? panic("no connection")
+  sim.partition(sim.test(), b)
+  c1.close()
+  b.crash()
+  assert_eq(c2.read_within(500) ?? "still open", "still open")
+  sim.heal_all()
+  assert_eq(c2.read_within(500) ?? "closed", "closed")
+  // Writing to it now fails: as in TCP, at most one write after the other
+  // end went away is taken (and lost).
+  let first = c2.write("x")
+  let second = c2.write("y")
+  assert_eq(first and second, false)
+}
+
+// A connect waiting on a cut link to a node that crashes meanwhile fails.
+fn test_a_connect_waiting_on_a_node_that_crashes() {
+  let b = sim.node("bank", fn() { echo(5432) })
+  b.wait_for(5432)
+  sim.partition(sim.test(), b)
+  let said: Channel[String] = channel(1)
+  spawn try_connect(said)
+  time.sleep(100)
+  b.crash()
+  sim.heal_all()
+  let got = said.receive() ?? ""
+  assert(got.contains("refused"), got)
+}
+
+fn try_connect(out: Channel[String]) {
+  match net.connect("bank", 5432) {
+    ok(_) -> out.send("connected")
+    err(e) -> out.send(e.message)
+  }
+}
+
+// ================================================================ clocks
+
+fn test_skew_moves_the_wall_clock_only() {
+  let ch: Channel[Int] = channel(2)
+  let n = sim.node("late", fn() {
+    time.sleep(10)
+    ch.send(time.now().unix_ms())
+    ch.send(time.now_ms())
+  })
+  n.skew(-5_000)
+  let wall = ch.receive() ?? 0
+  let watch = ch.receive() ?? 0
+  assert(time.now().unix_ms() - wall >= 4_900, "the wall clock is behind")
+  assert(time.now_ms() - watch < 100, "the stopwatch isn't")
+  sim.test().skew(0)
+}

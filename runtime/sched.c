@@ -170,6 +170,7 @@ int bx_simnet_take(int64_t fd, int64_t dir, BxProc *p);
 int bx_simnet_is(int64_t fd);
 void bx_simnet_stop(int64_t fd);
 int64_t bx_simnet_stopped(int64_t fd);
+int64_t bx_simnet_skew_ns(void);
 
 // ---------------------------------------------------------------- the poller
 //
@@ -1306,6 +1307,79 @@ int bx_sim_unpark(BxProc **slot) {
     return 1;
 }
 
+// ---------------------------------------------------------------- simulated nodes (simnet.c)
+
+// The node the running process is on (0: the test itself), and changing it
+// (sim.node, so the process it spawns starts on the new node).
+int32_t bx_sim_node_current(void) {
+    BxProc *p = bx_current();
+    return p ? p->node : 0;
+}
+
+void bx_sim_node_set(int32_t node) {
+    bx_current()->node = node;
+}
+
+// The function the running process started in (sim's node_main, kept to
+// start its node again).
+void *bx_sim_proc_fn(void) {
+    return bx_current()->fn;
+}
+
+// A runtime call by a process whose node crashed: it stops here, before
+// it touches the network again.
+void bx_sim_check_stop(void) {
+    BxProc *p = bx_current();
+    if (p && stop_asked(p)) stop_now();
+}
+
+static int stop_locked(BxProc *p, BxStr *reason);
+static BxCRefs *crefs_of(BxProc *p);
+static BxProc *new_proc(void *fn);
+static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
+static int32_t spawn_node;
+
+// A node crashed: every process on it stops, quietly ("stopped"), as when a
+// machine's program is killed. Those waiting on a channel stop at once,
+// those sleeping now (their sleep is cut short), those on a simulated
+// socket when the network breaks it (simnet.c does). 1 if the running
+// process is one of them: the caller stops it once its own work is done.
+int bx_sim_node_stop(int32_t node) {
+    BxProc *cur = bx_current();
+    int self = 0;
+    bx_lock(&stop_lock);
+    for (BxProc *p = workers[0].top_all; p; p = p->top_next) {
+        if (p->node != node || p->is_main) continue;
+        crefs_of(p);
+        stop_locked(p, NULL);
+        if (p == cur) self = 1;
+    }
+    bx_unlock(&stop_lock);
+    int64_t kept = 0;
+    for (int64_t i = 0; i < sim_ntimers; i++) {
+        SimTimer t = sim_timers[i];
+        if (t.p->node == node) {
+            add_io(-1);
+            bx_wake(t.p);
+        } else {
+            sim_timers[kept++] = t;
+        }
+    }
+    sim_ntimers = kept;
+    return self;
+}
+
+// Starts a node again: `fn` (sim's node_main) with its id, start function
+// and ready channel, as a new process on that node. Called by the network
+// at the restart's virtual time, between processes.
+void bx_sim_node_spawn(void *fn, void *start, void *ready, int64_t id) {
+    BxProc *p = new_proc(fn);
+    int64_t st[6] = {(int64_t)ready, 0, (int64_t)start, 0, id, 0};
+    spawn_node = (int32_t)id;
+    spawn_proc(p, 3, 0, st, 0);
+    spawn_node = -1;
+}
+
 // The same, without clearing it: for the runtime's own checks.
 int64_t bx_io_waiting(void) {
     return bx_current()->io_wait;
@@ -1934,6 +2008,10 @@ void *bx_spawn_h(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t r
     return h;
 }
 
+// Seeded runs: while the simulated network restarts a node, the node its
+// new process runs on (it has no parent to take it from); else -1.
+static int32_t spawn_node = -1;
+
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
     sim_maybe_yield();
     p->ret_ref = (int)ret_ref;
@@ -1955,6 +2033,8 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
     // A new process has the memory limit the one that started it set with
     // process.limit_memory. Without one, binx.json's applies (mem_limit_of).
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
+    if (spawn_node >= 0) parent = NULL;
+    p->node = spawn_node >= 0 ? spawn_node : parent ? parent->node : 0;
     if (parent && parent->crefs && parent->crefs->mem_limit) crefs_of(p)->mem_limit = parent->crefs->mem_limit;
     // And its shared limit (process.share_memory), else binx.json's.
     if (parent && parent->crefs && parent->crefs->group) {
@@ -2090,7 +2170,7 @@ int64_t bx_time_zone_files(void) {
 
 // The wall clock: nanoseconds since 1970-01-01 UTC (time.now()).
 int64_t bx_time_wall_ns(void) {
-    if (sim_on) return SIM_EPOCH_NS + (sim_ns += 1000);
+    if (sim_on) return SIM_EPOCH_NS + (sim_ns += 1000) + bx_simnet_skew_ns();
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
@@ -3239,7 +3319,7 @@ void bx_os_set_args(int argc, char **argv);
 extern const int64_t bx_opt_top;
 
 static void top_add(BxProc *p, BxWorker *w) {
-    if (!bx_opt_top) return;
+    if (!bx_opt_top && !sim_on) return; // seeded runs: to find a node's processes
     p->top_list = w->id;
     bx_lock(&w->top_lock);
     p->top_id = w->top_started++ * nworkers + w->id + 1; // main is 1
@@ -3251,7 +3331,7 @@ static void top_add(BxProc *p, BxWorker *w) {
 }
 
 static void top_remove(BxProc *p) {
-    if (!bx_opt_top) return;
+    if (!bx_opt_top && !sim_on) return;
     BxWorker *w = &workers[p->top_list];
     bx_lock(&w->top_lock);
     if (p->top_prev) p->top_prev->top_next = p->top_next;

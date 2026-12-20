@@ -348,7 +348,7 @@ fn the_settings_are_checked() {
         ),
         (
             vec![("BINX_SEED", "1"), ("BINX_FAULTS", "lag")],
-            "BINX_FAULTS: unknown fault \"lag\": the faults are delay, split, reset, refuse and stall (or all)",
+            "BINX_FAULTS: unknown fault \"lag\": the faults are delay, split, reset, refuse, stall, crash, partition and skew (or all)",
         ),
         (
             vec![("BINX_SEED", "1"), ("BINX_FAULTS", "reset:101")],
@@ -452,7 +452,7 @@ fn faults_find_a_network_bug_and_replay_it() {
         ),
         (
             vec!["--seeds", "2", "--faults", "lag"],
-            "--faults: unknown fault \"lag\": the faults are delay, split, reset, refuse and stall (or all)",
+            "--faults: unknown fault \"lag\": the faults are delay, split, reset, refuse, stall, crash, partition and skew (or all)",
         ),
         (
             vec!["--seeds", "2", "--faults", "reset:x"],

@@ -1,0 +1,241 @@
+/*
+  sim: several machines in one test, under a seed.
+
+  `binx test --seeds 1000` already replays a program's processes, clock
+  and network exactly (see testing.md and network-faults.md). With sim,
+  one test also runs several nodes, each standing for a program on its own
+  machine: two copies of an API and a pretend bank, a client and a
+  cluster. Each node is reached by its name (`net.connect("api-a", 8080)`,
+  `http.get("http://api-a:8080/")`), and the test, or the seed, can crash
+  it, start it again, cut the network between two of them, and set its
+  clock wrong:
+
+    import net
+    import sim
+
+    fn test_two_apis_never_charge_twice() {
+      let bank = sim.node("bank", fn() { serve_bank(5432) })
+      let a = sim.node("api-a", fn() { serve_api(8080, "bank") })
+      let b = sim.node("api-b", fn() { serve_api(8080, "bank") })
+
+      sim.partition(b, bank)        // api-b can't reach the bank
+      b.skew(500)                   // and its clock is half a second ahead
+      a.crash()                     // api-a's program dies
+      a.restart()                   // and starts again, from nothing
+      sim.heal_all()
+    }
+
+  `binx test --seeds 1000 --faults crash,partition,skew` lets the seed do it
+  instead, at moments no one would think of, and replays a failing seed
+  exactly.
+
+  Nodes exist only in seeded runs: outside one (`binx test` without
+  `--seed`, or a program run normally), sim.node stops the test, saying so.
+*/
+
+import time
+
+extern fn bx_simnet_node_new(name: String) -> Int
+extern fn bx_simnet_node_as(id: Int) -> Int
+extern fn bx_simnet_node_boot(id: Int, start: fn(), ready: Channel[Int]) -> Bool
+extern fn bx_simnet_node_id(name: String) -> Int
+extern fn bx_simnet_node_name() -> String
+extern fn bx_simnet_node_alive(id: Int) -> Bool
+extern fn bx_simnet_node_crash(id: Int)
+extern fn bx_simnet_node_restart(id: Int)
+extern fn bx_simnet_cut(from: Int, to: Int)
+extern fn bx_simnet_heal(from: Int, to: Int)
+extern fn bx_simnet_skew(id: Int, ms: Int)
+extern fn bx_simnet_listening(id: Int, port: Int) -> Bool
+
+// ================================================================ nodes
+
+/*
+  A node: a machine in the test. Its processes are the ones its start
+  function runs and every process they spawn. The test itself is a node
+  too (`sim.test()`), the one that never crashes.
+*/
+type Node {
+  name: String
+  id: Int
+
+  /*
+    The node's program dies, as a process killed or a machine whose program
+    crashed: every process on it stops at once (quietly, as "stopped"), its
+    listeners close (connects to it are refused) and its connections break
+    (the other end reads a reset). What it wrote to files stays. A node
+    that's already down stays down. The test itself can't crash.
+  */
+  fn crash(self) {
+    no_test(self, "crash")
+    bx_simnet_node_crash(self.id)
+  }
+
+  /*
+    Starts the node again, from nothing: its start function runs in a new
+    process, as when a machine boots its program. A node that's up crashes
+    first.
+  */
+  fn restart(self) {
+    no_test(self, "restart")
+    bx_simnet_node_restart(self.id)
+  }
+
+  /*
+    Waits until the node listens on `port`. A node starts as a machine
+    boots: its program runs a moment later, so a connect made at once can
+    be refused. Waits on the virtual clock, so it takes no real time; stops
+    the test after a minute of it, saying the node never listened.
+  */
+  fn wait_for(self, port: Int) {
+    for _ in 0..6_000 {
+      if bx_simnet_listening(self.id, port) {
+        return
+      }
+      time.sleep(10)
+    }
+    panic("sim: {self.name} never listened on port {port} (a minute went by)")
+  }
+
+  // Is the node up? (False after a crash, until it starts again.)
+  fn alive(self) -> Bool {
+    bx_simnet_node_alive(self.id)
+  }
+
+  /*
+    The node's wall clock is `ms` milliseconds ahead (less than 0: behind),
+    as a machine whose clock drifted: `time.now()` on it says so. Time still
+    passes at the same rate, and `time.now_ms()` (a stopwatch, not a
+    calendar) isn't changed: code that compares times from two machines is
+    what this tests.
+  */
+  fn skew(self, ms: Int) {
+    bx_simnet_skew(self.id, ms)
+  }
+}
+
+/*
+  Starts a node named `name`, running `start` in a process on it. Other
+  nodes reach it by its name: `net.connect(name, port)` connects to what it
+  listens on, and on the node itself, "localhost" is the node.
+
+  A name has letters, digits, `-` and `.`, up to 63, with at least one
+  letter, as a host's name; it's unique in the test, and "localhost" and
+  "test" are taken. A process `start` spawns runs on the node too.
+*/
+fn node(name: String, start: fn()) -> Node {
+  check_name(name)
+  let id = bx_simnet_node_new(name)
+  if id == -2 {
+    panic("sim.node needs a seeded run: `binx test --seed 1` or `--seeds 100` (nodes, crashes and partitions exist only in the simulation)")
+  }
+  if id == -1 {
+    panic("sim.node: there's already a node named \"{name}\"")
+  }
+
+  // Its first process starts on it; the test waits until it's up.
+  let ready: Channel[Int] = channel()
+  let was = bx_simnet_node_as(id)
+  spawn node_main(id, start, ready)
+  let _ = bx_simnet_node_as(was)
+  let _ = ready.receive()
+  Node(name, id)
+}
+
+// The node named `name`, as sim.node made it; none if there isn't one.
+fn named(name: String) -> Node? {
+  if name == "test" {
+    return test()
+  }
+  let id = bx_simnet_node_id(name)
+  if id < 0 {
+    return none
+  }
+  Node(name, id)
+}
+
+// The test itself, as a node: to cut it from others, or set its clock.
+fn test() -> Node {
+  Node("test", 0)
+}
+
+// The node the running process is on: "test" for the test's own.
+fn here() -> String {
+  let name = bx_simnet_node_name()
+  if name == "" {
+    return "test"
+  }
+  name
+}
+
+// A node's first process: tells the network what starts the node again,
+// says it's up, and runs the node's program.
+private fn node_main(id: Int, start: fn(), ready: Channel[Int]) {
+  if bx_simnet_node_boot(id, start, ready) {
+    ready.close()
+  }
+  start()
+}
+
+private fn no_test(n: Node, what: String) {
+  if n.id == 0 {
+    panic("sim: the test itself can't {what}: crash and restart are for the nodes it starts")
+  }
+}
+
+private fn check_name(name: String) {
+  if name == "" or name.len() > 63 {
+    panic("sim.node: a node's name has 1 to 63 characters, like api-a")
+  }
+  if name == "localhost" or name == "test" {
+    panic("sim.node: \"{name}\" is taken: localhost is a node's own address, and test is the test itself")
+  }
+  var letter = false
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    let alpha = (b >= 97 and b <= 122) or (b >= 65 and b <= 90)
+    if alpha {
+      letter = true
+    }
+    if not (alpha or (b >= 48 and b <= 57) or b == 45 or b == 46) {
+      panic("sim.node: a node's name has letters, digits, - and . only, like api-a: got \"{name}\"")
+    }
+  }
+  if not letter {
+    panic("sim.node: a node's name needs a letter, so it can't be taken for an address: got \"{name}\"")
+  }
+}
+
+// ================================================================ the network between them
+
+/*
+  Cuts the network between `a` and `b`, both ways: what each sends the
+  other waits (it arrives, in order, when the link heals), a connect between
+  them hangs (a time limit gives up; without one it fails after 75 seconds,
+  as TCP does), and a close or a crash on one side isn't seen by the other.
+  Time limits (`read_within`, `connect_within`) are how a program notices.
+*/
+fn partition(a: Node, b: Node) {
+  bx_simnet_cut(a.id, b.id)
+  bx_simnet_cut(b.id, a.id)
+}
+
+/*
+  Cuts one way only: `from` can't reach `to`, but `to` still reaches `from`.
+  Real networks do this (a firewall rule, a broken route): `to` sees its
+  requests arrive and its answers vanish.
+*/
+fn partition_one_way(from: Node, to: Node) {
+  bx_simnet_cut(from.id, to.id)
+}
+
+// Heals the network between `a` and `b`, both ways: what waited arrives.
+fn heal(a: Node, b: Node) {
+  bx_simnet_heal(a.id, b.id)
+  bx_simnet_heal(b.id, a.id)
+}
+
+// Heals every cut, the test's and the seed's.
+fn heal_all() {
+  bx_simnet_heal(-1, -1)
+}

@@ -790,6 +790,7 @@ int bx_simnet_is(int64_t fd);
 int64_t bx_simnet_listen(int64_t port);
 int64_t bx_simnet_accept(int64_t fd);
 int64_t bx_simnet_connect(const BxStr *host, int64_t port);
+int64_t bx_simnet_connected(int64_t fd, const BxStr *host, int64_t port);
 int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max);
 int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
 void bx_simnet_close(int64_t fd);
@@ -1089,7 +1090,7 @@ static int next_address(int64_t fd, int *e) {
 // 0 once `fd` is connected, -2 when the caller must park and ask again,
 // -1 if connecting failed (the socket is then closed).
 static int64_t raw_connected(int64_t fd, const BxStr *host, int64_t port) {
-    if (bx_simnet_is(fd)) return 0; // connected as soon as it was made
+    if (bx_simnet_is(fd)) return bx_simnet_connected(fd, host, port); // at once, unless a cut link holds it
     bx_fd_own(fd);
     int e = 0;
     socklen_t len = sizeof e;

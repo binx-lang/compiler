@@ -1,0 +1,38 @@
+// What sim refuses, each its own test (each ends the test with a panic).
+
+import sim
+
+fn test_a_name_taken() {
+  let _ = sim.node("bank", fn() {})
+  let _ = sim.node("bank", fn() {})
+}
+
+fn test_localhost() {
+  let _ = sim.node("localhost", fn() {})
+}
+
+fn test_an_empty_name() {
+  let _ = sim.node("", fn() {})
+}
+
+fn test_a_name_with_a_space() {
+  let _ = sim.node("bank a", fn() {})
+}
+
+fn test_a_name_without_a_letter() {
+  let _ = sim.node("10.0.0.1", fn() {})
+}
+
+fn test_crashing_the_test() {
+  sim.test().crash()
+}
+
+fn test_restarting_the_test() {
+  sim.test().restart()
+}
+
+// A node that never listens: wait_for gives up after a minute.
+fn test_waiting_for_a_port_nobody_opens() {
+  let n = sim.node("quiet", fn() {})
+  n.wait_for(9)
+}

@@ -57,6 +57,9 @@ Under a seed, `net.listen(9000)` doesn't open a real port, so the test also runs
 | `reset` | The connection breaks: both ends see it closed, and writes fail | 2% of writes | Code that doesn't handle a connection dropping halfway, or retries without checking what already happened |
 | `refuse` | A connection is refused, as if nothing were listening | 5% of connects | Code with no plan for a server that's briefly down |
 | `stall` | The network pauses: a write arrives 1 to 30 seconds later, long enough for time limits to run out | 2% of writes | Missing time limits, and code that doesn't handle `read_within` or `connect_within` giving up |
+| `crash` | One of two [nodes](#several-machines-in-one-test) exchanging a message crashes, and starts again 1 to 5 seconds later | 1% of messages between nodes | A retry that repeats work already done, state kept only in memory, a client that doesn't reconnect |
+| `partition` | The link between two nodes is cut, one way or both, for 100 ms to 10 seconds | 2% of messages between nodes | Two servers that each think the other is gone, answers that never come back, missing time limits |
+| `skew` | A node's wall clock starts up to a second fast or slow | 50% of nodes | Leases, expiries and "who wrote last" decided by comparing two machines' clocks |
 
 - **Pick some:** `--faults split,reset`. **All of them:** `--faults all`. **None:** `--faults none`, the same as leaving the flag out.
 - **Change how often:** add a percentage, `--faults reset:20,delay` (20% of writes reset, delays at their default), or `--faults all:10` (each fault 10% of the time). `0` turns a fault off.
@@ -68,12 +71,65 @@ Some things happen under a seed even without `--faults`, because real TCP does t
 - A connection nobody accepted is closed when its listener closes.
 - Writing to a closed connection fails. Reading one gives what was already sent, then `none`.
 
+## Several machines in one test
+
+The bugs that cost money in a payment system are rarely one connection dropping. They come from several programs disagreeing: two copies of an API handling the same webhook while the database is slow and a worker restarts. The `sim` module puts those programs in one test, as **nodes**. Each node stands for a program on its own machine, and the seed runs all of them on the same virtual clock and network:
+
+```binx
+import net
+import sim
+
+fn test_an_order_is_charged_once() {
+  let bank = sim.node("bank", fn() { serve_bank(5432) })
+  let api = sim.node("api", fn() { serve_api(8080, "bank") })
+  api.wait_for(8080)
+
+  pay("api", 8080, "1043")
+  assert_eq(charges(bank), 1)
+}
+```
+
+```
+$ binx test --seeds 300 --faults crash,partition
+pay_test.bx
+  ✗ an order is charged once
+      panic: order 1043 was charged 3 times (at pay_test.bx:96)
+      failed with --seed 14 --faults crash,partition: replay it exactly with `binx test --seed 14 --faults crash,partition`
+```
+
+Seed 14 crashed the API after the bank had charged but before its answer arrived, and the API tried again. The same seed does exactly that every time, so the bug can be watched, fixed, and checked. The fix is an idempotency key: the bank remembers which orders it charged. With it, the next 300 seeds pass.
+
+**Reaching a node.** A node is reached by its name: `net.connect("bank", 5432)`, `http.get("http://api:8080/orders")`, or any package built on them (PostgreSQL, Redis, the queue's stores...), with no change to their code. On a node, `localhost` is the node itself, and a node reaches the test by the name `test`. A process a node spawns runs on that node.
+
+**What a test can do:**
+
+| | |
+|---|---|
+| `sim.node(name, start)` | Starts a node: `start` runs in a process on it. Names are like host names (`api-a`, `bank.eu`) |
+| `node.wait_for(port)` | Waits until the node listens on `port`. A node boots like a machine, so a connect made at once can be refused |
+| `node.crash()` | The node's program dies: every process on it stops at once, its listeners close (connects are refused), and its connections break (the other end reads a reset). What it wrote to files stays |
+| `node.restart()` | The node starts again from nothing: `start` runs in a new process. A node that's up crashes first |
+| `node.alive()` | Whether it's up |
+| `sim.partition(a, b)` | Cuts the network between two nodes, both ways. What each sends waits, and arrives in order when the link heals. A connect hangs: a time limit gives up, and without one it fails after 75 seconds, as TCP does. A close or a crash isn't seen across the cut |
+| `sim.partition_one_way(from, to)` | Cuts one way only: `to` sees requests arrive, but its answers vanish. Real networks do this (a firewall rule, a broken route) |
+| `sim.heal(a, b)`, `sim.heal_all()` | Heals the link (or every link). What waited is delivered |
+| `node.skew(ms)` | The node's wall clock is off by `ms` (negative: behind). `time.now()` on it says so; `time.now_ms()`, a stopwatch, is unchanged |
+| `sim.test()`, `sim.named(name)`, `sim.here()` | The test itself as a node (to cut it off or skew it), a node by its name, and the name of the node the running process is on |
+
+**Or let the seed do it.** `--faults crash,partition,skew` makes those decisions on messages between nodes, at moments nobody would think to test. Each fault is listed in [The faults](#the-faults). They change nothing in a test without nodes, so `--faults all` replays exactly as it did before nodes existed.
+
+**Isolation comes from the language.** Simulators for other languages have to keep each simulated machine's global state apart inside one test process. In BinX there's nothing to keep apart: there are no global variables, and processes share no memory. A node is simply the processes started on it, so a crash can't leave another node's state half-changed. Two things do cross between nodes without the network, and a test should avoid them for what it's testing:
+
+- **A channel** captured by a node's start function is shared memory: messages on it don't go through the network, so partitions don't cut it. That's fine for a test to observe what nodes do (as in the examples), but not for nodes to talk to each other.
+- **Files** are the machine's real disk, shared by every node. Give each node its own folder.
+
 ## What's simulated, and what stays real
 
 | | Under a seed |
 |---|---|
 | `net.listen(port)` | A simulated listener: no real port is opened, so a test can't clash with another program on the machine |
 | `net.connect("localhost", port)` (also `127.0.0.1`, `::1`) to a port **the program itself** listens on | A simulated connection, with the faults asked for |
+| `net.connect(node, port)` to a [node](#several-machines-in-one-test)'s name (or `"test"`) | A simulated connection to what that node listens on; refused if nothing does. Never the real network |
 | `net.connect("localhost", port)` to a port the program listened on and then closed | Refused, inside the simulation, as a real machine would: the port stays the program's, so the replay can't depend on the real network |
 | `net.connect` to another host, or to a local port the program never listened on (a database in Docker, say) | **Real**, through the system. Real time passes while it waits, and no faults are added: BinX can't replay what another machine does |
 | `tls` and `http` on simulated connections | Simulated too: TLS handshakes, certificates and HTTP go through the same in-memory network |
@@ -113,5 +169,6 @@ The simulated network is about 400 lines of C in the runtime, in [`runtime/simne
 - **The scheduler:** a reader waiting for a message is woken when that time comes. When every process is waiting, the virtual clock jumps straight to the next arrival, the next timer or the next time limit.
 - **The seed's random numbers** make every decision: a delay, a split, a reset. The same seed gives the same decisions in the same order.
 - **One thread:** a seeded program runs on one thread, so there are no locks, and nothing else can change the order.
+- **Nodes:** each process records the node it runs on (its spawner's), and each simulated socket the node it belongs to. A crash stops that node's processes the way `process.stop` does and breaks its sockets. A restart spawns its start function again. A cut is a rule "from A to B, until T": while it holds, segments are stamped "held" instead of with an arrival time, and healing gives them the current time, in order. A skew is added to `time.now()` for that node's processes.
 
 If a seeded program reaches a point where every process waits on a simulated connection that nothing will ever write to, BinX stops it at once and says so (`deadlock: every process is waiting on a simulated connection`) instead of hanging until the test's time limit.

@@ -1,0 +1,97 @@
+import net
+import sim
+
+/*
+  The ledger: the bank's own record, kept by the test (which never
+  crashes). Each message is "charge <order>"; it answers "done".
+*/
+fn ledger(l: net.Listener, charges: Channel[String]) {
+  while true {
+    match l.accept() {
+      some(c) -> spawn teller(c, charges)
+      none -> return
+    }
+  }
+}
+
+fn teller(c: net.Conn, charges: Channel[String]) {
+  match c.read_within(30_000) {
+    some(msg) -> {
+      charges.send(msg)
+      c.write("done")
+    }
+    none -> {}
+  }
+  c.close()
+}
+
+/*
+  The API: takes "pay <order>" and charges the bank, trying again until the
+  bank answers (the bug: a charge whose answer was lost is charged again).
+*/
+fn api(port: Int) {
+  let l = net.listen(port) ?? panic("no port")
+  while true {
+    match l.accept() {
+      some(c) -> spawn pay(c)
+      none -> return
+    }
+  }
+}
+
+fn pay(c: net.Conn) {
+  let msg = c.read_within(30_000) ?? ""
+  let order = msg.slice(4, msg.len())
+  for _ in 0..20 {
+    if charge(order) {
+      c.write("paid")
+      c.close()
+      return
+    }
+  }
+  c.close()
+}
+
+fn charge(order: String) -> Bool {
+  let b = match net.connect_within("test", 7000, 1_000) {
+    ok(v) -> v
+    err(_) -> return false
+  }
+  b.write("charge {order}")
+  let said = b.read_within(1_000) ?? ""
+  b.close()
+  said == "done"
+}
+
+fn test_an_order_is_charged_once() {
+  let l = net.listen(7000) ?? panic("no port")
+  let charges: Channel[String] = channel(100)
+  spawn ledger(l, charges)
+  let _ = sim.node("api", fn() { api(8080) })
+
+  // The customer pays once, and waits for the answer.
+  var answered = false
+  for _ in 0..20 {
+    match net.connect_within("api", 8080, 1_000) {
+      ok(c) -> {
+        c.write("pay 1043")
+        answered = (c.read_within(10_000) ?? "") == "paid"
+        c.close()
+      }
+      err(_) -> {}
+    }
+    if answered {
+      break
+    }
+  }
+
+  // Whatever happened, order 1043 is charged at most once.
+  var n = 0
+  while true {
+    match charges.receive_within(15_000) {
+      some(_) -> n += 1
+      none -> break
+    }
+  }
+  assert(n <= 1, "order 1043 was charged {n} times")
+}
