@@ -1,5 +1,5 @@
 // Hashing, HMAC, PBKDF2 and base64, checked against their published test
-// vectors (FIPS 180-2, RFC 4231, RFC 7914, RFC 1321, RFC 4648).
+// vectors (FIPS 180-1, FIPS 180-2, RFC 4231, RFC 7914, RFC 1321, RFC 4648).
 // test-native-only: hashing runs in the C runtime, which the playground has none of
 import base64
 import crypto
@@ -11,6 +11,8 @@ fn main() {
   print("hmac         {crypto.hmac_sha256(key, "Hi There".to_bytes()).hex()}")
   print("pbkdf2       {crypto.pbkdf2_sha256("passwd".to_bytes(), "salt".to_bytes(), 1, 64).hex()}")
   print("md5()        {crypto.md5("".to_bytes()).hex()}")
+  print("sha1(abc)    {crypto.sha1("abc".to_bytes()).hex()}")
+  print("sha1()       {crypto.sha1("".to_bytes()).hex()}")
   for t in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
     print("base64 \"{t}\" = \"{base64.encode(t.to_bytes())}\"")
   }
@@ -24,4 +26,9 @@ fn main() {
   print("random: {token.len()} bytes, different each time: {token != crypto.random_bytes(32)}")
   print("empty random: {crypto.random_bytes(0).len()}")
   print("equal: {crypto.equal("abc".to_bytes(), "abc".to_bytes())} {crypto.equal("abc".to_bytes(), "abd".to_bytes())} {crypto.equal("abc".to_bytes(), "ab".to_bytes())}")
+
+  match crypto.rsa_encrypt("not a key", "x".to_bytes()) {
+    ok(_) -> print("encrypted with no key?!")
+    err(e) -> print(e.message)
+  }
 }

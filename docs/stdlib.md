@@ -389,6 +389,8 @@ if not crypto.equal(signature, claimed) {
 | `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
 | `crypto.md5(data) -> Bytes` | MD5: **broken**, only for old protocols and file formats that require it. |
+| `crypto.sha1(data) -> Bytes` | SHA-1 (20 bytes): **broken for signatures**, only for old protocols that require it (MySQL's `mysql_native_password`, WebSocket handshakes, Git object names). |
+| `crypto.rsa_encrypt(public_key, data) -> Bytes!` | `data` encrypted with an RSA public key in PEM (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), OAEP padding with SHA-1 (OpenSSL's `RSA_PKCS1_OAEP_PADDING`, what MySQL expects). Different bytes each time. `Invalid` for a key that isn't an RSA public key, or data longer than the key's size in bytes minus 42 (214 for a 2048-bit key). |
 
 All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS: BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`). More is planned (BLAKE3, AES-GCM and ChaCha20-Poly1305, Ed25519 and X25519, Argon2): see the [roadmap](roadmap.md).
 

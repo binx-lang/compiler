@@ -13,7 +13,10 @@
 #include "mbedtls/base64.h"
 #include "mbedtls/md.h"
 #include "mbedtls/md5.h"
+#include "mbedtls/pk.h"
 #include "mbedtls/pkcs5.h"
+#include "mbedtls/rsa.h"
+#include "mbedtls/sha1.h"
 #include "mbedtls/sha256.h"
 
 #if defined(__APPLE__)
@@ -26,6 +29,63 @@ void *bx_crypto_sha256(const BxStr *data) {
     unsigned char out[32];
     mbedtls_sha256((const unsigned char *)data->data, (size_t)data->len, out, 0);
     return bx_str_from((const char *)out, 32);
+}
+
+void *bx_crypto_sha1(const BxStr *data) {
+    unsigned char out[20];
+    mbedtls_sha1((const unsigned char *)data->data, (size_t)data->len, out);
+    return bx_str_from((const char *)out, 20);
+}
+
+// mbedTLS's random source for RSA padding: the operating system's.
+static int os_random(void *unused, unsigned char *out, size_t n) {
+    (void)unused;
+#if defined(__APPLE__)
+    arc4random_buf(out, n);
+#else
+    for (size_t done = 0; done < n;) {
+        ssize_t got = getrandom(out + done, n - done, 0);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        done += (size_t)got;
+    }
+#endif
+    return 0;
+}
+
+// `data` encrypted with the RSA public key in `pem` (PEM, SubjectPublicKeyInfo
+// or PKCS#1), padded with OAEP and SHA-1 (OpenSSL's RSA_PKCS1_OAEP_PADDING, as
+// MySQL asks). NULL when the key isn't an RSA public key, or `data` is too long
+// for it.
+void *bx_crypto_rsa_encrypt(const BxStr *pem, const BxStr *data) {
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+
+    // The parser wants the text with its terminating zero.
+    char *text = malloc((size_t)pem->len + 1);
+    if (!text) bx_fatal("out of memory");
+    memcpy(text, pem->data, (size_t)pem->len);
+    text[pem->len] = 0;
+
+    void *result = NULL;
+    unsigned char out[MBEDTLS_MPI_MAX_SIZE];
+    size_t olen = 0;
+    if (mbedtls_pk_parse_public_key(&pk, (const unsigned char *)text, (size_t)pem->len + 1) == 0 &&
+        mbedtls_pk_get_type(&pk) == MBEDTLS_PK_RSA) {
+        mbedtls_rsa_context *rsa = mbedtls_pk_rsa(pk);
+        if (mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, MBEDTLS_MD_SHA1) == 0 &&
+            mbedtls_rsa_pkcs1_encrypt(rsa, os_random, NULL, (size_t)data->len, (const unsigned char *)data->data,
+                                      out) == 0) {
+            olen = mbedtls_rsa_get_len(rsa);
+            result = bx_str_from((const char *)out, (int64_t)olen);
+        }
+    }
+
+    free(text);
+    mbedtls_pk_free(&pk);
+    return result;
 }
 
 void *bx_crypto_md5(const BxStr *data) {

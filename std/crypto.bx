@@ -11,6 +11,8 @@
 
 extern fn bx_crypto_sha256(data: Bytes) -> Bytes
 extern fn bx_crypto_md5(data: Bytes) -> Bytes
+extern fn bx_crypto_sha1(data: Bytes) -> Bytes
+extern fn bx_crypto_rsa_encrypt(pem: String, data: Bytes) -> Bytes?
 extern fn bx_crypto_hmac_sha256(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
 extern fn bx_crypto_random(n: Int) -> Bytes
@@ -44,6 +46,28 @@ fn pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Byt
 // protocol or file format requires it, never for security.
 fn md5(data: Bytes) -> Bytes {
   bx_crypto_md5(data)
+}
+
+// The SHA-1 hash of `data`: 20 bytes. SHA-1 is broken for signatures: use it
+// only where an old protocol requires it (MySQL's mysql_native_password,
+// WebSocket handshakes, Git object names), never for new security.
+fn sha1(data: Bytes) -> Bytes {
+  bx_crypto_sha1(data)
+}
+
+/*
+  `data` encrypted with an RSA public key, given as PEM text
+  ("-----BEGIN PUBLIC KEY-----" or "-----BEGIN RSA PUBLIC KEY-----"), with
+  OAEP padding and SHA-1: OpenSSL's RSA_PKCS1_OAEP_PADDING, what MySQL and
+  most older protocols expect. Each call gives different bytes (the padding
+  is random). Invalid when the key isn't an RSA public key, or `data` is
+  longer than the key allows (its size in bytes minus 42).
+*/
+fn rsa_encrypt(public_key: String, data: Bytes) -> Bytes! {
+  match bx_crypto_rsa_encrypt(public_key, data) {
+    some(b) -> b
+    none -> Invalid("crypto.rsa_encrypt: not an RSA public key in PEM, or the data is too long for it ({data.len()} bytes)")
+  }
 }
 
 // `n` bytes (0 to 1 MB) from the operating system's secure random generator:
