@@ -123,7 +123,12 @@ fn examples_produce_expected_output() {
 fn example_programs() -> Vec<std::path::PathBuf> {
     let mut all = Vec::new();
     // tests/runtime: small programs that run the runtime's rarer paths.
-    for dir in ["examples", "examples/science", "examples/math", "tests/runtime"] {
+    for dir in [
+        "examples",
+        "examples/science",
+        "examples/math",
+        "tests/runtime",
+    ] {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().and_then(|e| e.to_str()) == Some("bx")
@@ -213,7 +218,14 @@ fn interpreter_matches_native() {
 fn everything_is_formatted() {
     let binx = env!("CARGO_BIN_EXE_binx");
     let out = std::process::Command::new(binx)
-        .args(["fmt", "--check", "examples", "bench", "std", "tests/runtime"])
+        .args([
+            "fmt",
+            "--check",
+            "examples",
+            "bench",
+            "std",
+            "tests/runtime",
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("run binx fmt");

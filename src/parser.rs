@@ -786,7 +786,8 @@ impl Parser {
                 return Err(Diag::new("a field comes after a method", self.span())
                     .help(format!("in a type, the fields come first, then the methods: move this field above `fn {}`", first.method.as_ref().map(|m| m.name.as_str()).unwrap_or(""))));
             }
-            let (fname, fspan) = self.ident("for the field, or `fn` for a method (or `}` to finish the type)")?;
+            let (fname, fspan) =
+                self.ident("for the field, or `fn` for a method (or `}` to finish the type)")?;
             self.type_colon("field", &fname)?;
             let ty = self.type_expr()?;
             fields.push(FieldDecl {
@@ -823,7 +824,11 @@ impl Parser {
     /// A method inside `type Owner { ... }`: `fn name(self, ...)`, with
     /// `private` and/or `var` before `fn`, and settings above.
     fn method(&mut self, owner: &str) -> R<Func> {
-        let attrs = if self.at(&Tok::At) { self.attrs()? } else { Vec::new() };
+        let attrs = if self.at(&Tok::At) {
+            self.attrs()?
+        } else {
+            Vec::new()
+        };
         let mut private = false;
         if matches!(self.peek(), Tok::Ident(w) if w == "private") {
             self.advance();
@@ -850,8 +855,11 @@ impl Parser {
             }
         }
         if self.at(&Tok::Colon) {
-            return Err(Diag::new("`self` has no type to write", self.span())
-                .help(format!("it's always the `{owner}` the method is called on: write just `self`")));
+            return Err(
+                Diag::new("`self` has no type to write", self.span()).help(format!(
+                    "it's always the `{owner}` the method is called on: write just `self`"
+                )),
+            );
         }
         let mut params = vec![Param {
             name: "self".into(),
@@ -868,7 +876,11 @@ impl Parser {
             }
             self.type_colon("parameter", &pname)?;
             let ty = self.type_expr()?;
-            params.push(Param { name: pname, span: pspan, ty });
+            params.push(Param {
+                name: pname,
+                span: pspan,
+                ty,
+            });
         }
         self.expect(Tok::RParen, "to close the parameter list")?;
         let ret = if self.eat(&Tok::Arrow) {
@@ -907,7 +919,10 @@ impl Parser {
                 }
             });
             let tail = me(self);
-            body.push(Stmt { kind: StmtKind::Expr(tail), span });
+            body.push(Stmt {
+                kind: StmtKind::Expr(tail),
+                span,
+            });
             Some(TypeExpr::Named(owner.to_string(), span))
         } else {
             ret
@@ -921,7 +936,12 @@ impl Parser {
             ret,
             body,
             attrs,
-            method: Some(Method { owner: owner.to_string(), name: mname, private, var }),
+            method: Some(Method {
+                owner: owner.to_string(),
+                name: mname,
+                private,
+                var,
+            }),
         })
     }
 
@@ -929,11 +949,21 @@ impl Parser {
     fn const_decl(&mut self) -> R<ConstDecl> {
         self.expect(Tok::Let, "")?;
         let (name, span) = self.ident("for the constant")?;
-        let ty = if self.eat(&Tok::Colon) { Some(self.type_expr()?) } else { None };
+        let ty = if self.eat(&Tok::Colon) {
+            Some(self.type_expr()?)
+        } else {
+            None
+        };
         self.expect(Tok::Assign, "(a constant needs its value: `let MAX = 5`)")?;
         let value = self.expr()?;
         self.end_of_statement()?;
-        Ok(ConstDecl { module: self.module.clone(), name, span, ty, value })
+        Ok(ConstDecl {
+            module: self.module.clone(),
+            name,
+            span,
+            ty,
+            value,
+        })
     }
 
     /// `enum Shape { Circle(radius: Float)  Square(side: Float)  Empty }`,
@@ -962,7 +992,8 @@ impl Parser {
                 return Err(Diag::new("a case comes after a method", self.span())
                     .help(format!("in an enum, the cases come first, then the methods: move this case above `fn {}`", first.method.as_ref().map(|m| m.name.as_str()).unwrap_or(""))));
             }
-            let (cname, cspan) = self.ident("for the case, or `fn` for a method (or `}` to finish the enum)")?;
+            let (cname, cspan) =
+                self.ident("for the case, or `fn` for a method (or `}` to finish the enum)")?;
             let mut fields = Vec::new();
             if self.eat(&Tok::LParen) {
                 while !self.at(&Tok::RParen) {

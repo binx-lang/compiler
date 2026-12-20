@@ -146,24 +146,31 @@ fn mutual_tls() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], "hello, montreal", "{out}");
     assert_eq!(lines[1], "true", "no certificate must be refused: {out}");
-    assert_eq!(lines[2], "true", "a stranger's certificate must be refused: {out}");
+    assert_eq!(
+        lines[2], "true",
+        "a stranger's certificate must be refused: {out}"
+    );
     assert_eq!(
         lines[3],
         "refused: a client certificate needs both its file and its private key's file"
     );
     assert!(
-        lines[4].starts_with("refused: could not read the certificate") && lines[4].contains("no such file"),
+        lines[4].starts_with("refused: could not read the certificate")
+            && lines[4].contains("no such file"),
         "{out}"
     );
     assert!(
-        lines[5].starts_with("refused: the private key") && lines[5].contains("doesn't belong to the certificate"),
+        lines[5].starts_with("refused: the private key")
+            && lines[5].contains("doesn't belong to the certificate"),
         "{out}"
     );
-    assert!(lines[6].starts_with("refused: an ALPN protocol is 1 to 255 bytes"), "{out}");
+    assert!(
+        lines[6].starts_with("refused: an ALPN protocol is 1 to 255 bytes"),
+        "{out}"
+    );
     assert_eq!(lines[7], "true", "ALPN without a certificate: {out}");
     assert_eq!(
-        lines[8],
-        "refused: the TLS handshake with localhost took too long",
+        lines[8], "refused: the TLS handshake with localhost took too long",
         "{out}"
     );
     assert_eq!(lines[9], "true", "the time limit: {out}");
@@ -239,7 +246,10 @@ fn main() {{
         .arg(&url)
         .output()
         .unwrap();
-    assert!(!without.status.success(), "curl without a certificate got in");
+    assert!(
+        !without.status.success(),
+        "curl without a certificate got in"
+    );
     let _ = child.wait();
     let _ = fs::remove_dir_all(&d);
 }

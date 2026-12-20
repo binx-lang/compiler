@@ -45,14 +45,24 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
     for c in &prog.consts {
         if let Some(first) = seen.insert((c.module.clone(), c.name.clone()), c.span) {
             let _ = first;
-            return Err(Diag::new(format!("constant `{}` is defined twice", c.name), c.span)
-                .help("each name means one thing in a file: rename one of them"));
+            return Err(
+                Diag::new(format!("constant `{}` is defined twice", c.name), c.span)
+                    .help("each name means one thing in a file: rename one of them"),
+            );
         }
-        if prog.funcs.iter().any(|f| f.module == c.module && f.method.is_none() && f.name == c.name) {
+        if prog
+            .funcs
+            .iter()
+            .any(|f| f.module == c.module && f.method.is_none() && f.name == c.name)
+        {
             return Err(Diag::new(format!("`{}` is already the name of a function", c.name), c.span)
                 .help("each name means one thing in a file: rename the constant (constants are usually written in capitals, like `MAX_LINES`)"));
         }
-        if prog.types.iter().any(|t| t.module == c.module && t.name == c.name) {
+        if prog
+            .types
+            .iter()
+            .any(|t| t.module == c.module && t.name == c.name)
+        {
             return Err(Diag::new(format!("`{}` is already the name of a type", c.name), c.span)
                 .help("each name means one thing in a file: rename the constant (constants are usually written in capitals, like `MAX_LINES`)"));
         }
@@ -69,11 +79,13 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
     for c in &prog.consts {
         let start = (c.module.clone(), c.name.clone());
         let mut path = vec![c.name.clone()];
-        circle(&start, &start, &refs, &mut path, &mut HashSet::new())
-            .map_err(|chain| {
-                Diag::new(format!("constant `{}` is defined through itself", c.name), c.span)
-                    .help(format!("{}: give one of them a value of its own", chain))
-            })?;
+        circle(&start, &start, &refs, &mut path, &mut HashSet::new()).map_err(|chain| {
+            Diag::new(
+                format!("constant `{}` is defined through itself", c.name),
+                c.span,
+            )
+            .help(format!("{}: give one of them a value of its own", chain))
+        })?;
     }
 
     // The hidden functions.
@@ -144,7 +156,10 @@ fn fixed(
             if let ExprKind::Var(m) = &base.kind {
                 let target = imports
                     .get(module)
-                    .and_then(|list| list.iter().find(|i| i.rsplit('$').next() == Some(m.as_str()) || *i == m))
+                    .and_then(|list| {
+                        list.iter()
+                            .find(|i| i.rsplit('$').next() == Some(m.as_str()) || *i == m)
+                    })
                     .cloned();
                 if let Some(t) = target {
                     let key = (t, name.clone());
@@ -161,7 +176,9 @@ fn fixed(
             fixed(l, module, names, imports, uses)?;
             fixed(r, module, names, imports, uses)
         }
-        ExprKind::List(items) => items.iter().try_for_each(|x| fixed(x, module, names, imports, uses)),
+        ExprKind::List(items) => items
+            .iter()
+            .try_for_each(|x| fixed(x, module, names, imports, uses)),
         ExprKind::Map(entries) => entries.iter().try_for_each(|(k, v)| {
             fixed(k, module, names, imports, uses)?;
             fixed(v, module, names, imports, uses)
@@ -207,8 +224,11 @@ fn infer(
 ) -> Result<TypeExpr, Diag> {
     let named = |n: &str| TypeExpr::Named(n.into(), e.span);
     let write_it = |what: &str| {
-        Diag::new(format!("can't tell the type of this constant from {what}"), e.span)
-            .help("write its type: `let NAME: Decimal = 9.99`, `let NAMES: List[String] = []`")
+        Diag::new(
+            format!("can't tell the type of this constant from {what}"),
+            e.span,
+        )
+        .help("write its type: `let NAME: Decimal = 9.99`, `let NAMES: List[String] = []`")
     };
     Ok(match &e.kind {
         ExprKind::Int(_) => named("Int"),
@@ -228,7 +248,10 @@ fn infer(
                     let target = prog
                         .imports
                         .get(module)
-                        .and_then(|list| list.iter().find(|i| i.rsplit('$').next() == Some(m.as_str()) || **i == m))
+                        .and_then(|list| {
+                            list.iter()
+                                .find(|i| i.rsplit('$').next() == Some(m.as_str()) || **i == m)
+                        })
                         .cloned()
                         .unwrap_or(m);
                     (target, name.clone())
@@ -238,8 +261,13 @@ fn infer(
             if let Some(t) = known.get(&key) {
                 return Ok(t.clone());
             }
-            let c = prog.consts.iter().find(|c| c.module == key.0 && c.name == key.1);
-            let Some(c) = c else { return Err(write_it("this")) };
+            let c = prog
+                .consts
+                .iter()
+                .find(|c| c.module == key.0 && c.name == key.1);
+            let Some(c) = c else {
+                return Err(write_it("this"));
+            };
             if !busy.insert(key.clone()) {
                 return Err(write_it("this"));
             }
@@ -253,7 +281,17 @@ fn infer(
         ExprKind::Unary(UnOp::Not, _) => named("Bool"),
         ExprKind::Unary(_, x) => infer(x, module, prog, known, busy)?,
         ExprKind::Binary(op, l, r) => {
-            if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or) {
+            if matches!(
+                op,
+                BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or
+            ) {
                 named("Bool")
             } else {
                 let lt = infer(l, module, prog, known, busy)?;

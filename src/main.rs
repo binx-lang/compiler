@@ -11,8 +11,8 @@ mod audit;
 mod bench;
 mod check;
 mod closures;
-mod consts;
 mod codegen;
+mod consts;
 mod decimal;
 mod diag;
 mod edition;
@@ -608,7 +608,10 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
     }
     for f in &l.prog.funcs {
         // A constant's hidden function is BinX's, not a setting you wrote.
-        if f.attrs.is_empty() || STD.iter().any(|(n, _)| *n == f.module) || consts::is_hidden(&f.name) {
+        if f.attrs.is_empty()
+            || STD.iter().any(|(n, _)| *n == f.module)
+            || consts::is_hidden(&f.name)
+        {
             continue;
         }
         let name = if f.module.is_empty() {

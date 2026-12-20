@@ -128,8 +128,15 @@ fn utf16(src: &str, byte: usize) -> usize {
 /// One diagnostic as JSON. Positions outside the user's file (in the
 /// standard library) are shown at the start of it.
 fn diag_json(sm: &SourceMap, src: &str, d: &Diag, kind: &str) -> String {
-    let in_root = sm.files.first().is_some_and(|f| d.span.start < f.text.len() + 1 && f.path == FILE);
-    let (a, b) = if in_root { (d.span.start, d.span.end.max(d.span.start)) } else { (0, 0) };
+    let in_root = sm
+        .files
+        .first()
+        .is_some_and(|f| d.span.start < f.text.len() + 1 && f.path == FILE);
+    let (a, b) = if in_root {
+        (d.span.start, d.span.end.max(d.span.start))
+    } else {
+        (0, 0)
+    };
     let (line, col) = diag::line_col(src, a.min(src.len()));
     format!(
         "{{\"kind\":{},\"from\":{},\"to\":{},\"line\":{line},\"col\":{col},\"message\":{},\"help\":{},\"rendered\":{}}}",
@@ -147,7 +154,11 @@ fn load(src: &str) -> Result<frontend::Loaded, String> {
     match frontend::load(FILE, src) {
         Err((sm, d)) => Err(format!("[{}]", diag_json(&sm, src, &d, "error"))),
         Ok(l) if !l.unused.is_empty() => {
-            let ds: Vec<String> = l.unused.iter().map(|u| diag_json(&l.sm, src, &u.diag, "unused")).collect();
+            let ds: Vec<String> = l
+                .unused
+                .iter()
+                .map(|u| diag_json(&l.sm, src, &u.diag, "unused"))
+                .collect();
             Err(format!("[{}]", ds.join(",")))
         }
         Ok(l) => Ok(l),
@@ -165,7 +176,11 @@ pub unsafe extern "C" fn binx_check(p: *const u8, n: usize) -> *const u8 {
         }
         Ok(l) => {
             // Unused names are reported, but the program compiled.
-            let ds: Vec<String> = l.unused.iter().map(|u| diag_json(&l.sm, &src, &u.diag, "unused")).collect();
+            let ds: Vec<String> = l
+                .unused
+                .iter()
+                .map(|u| diag_json(&l.sm, &src, &u.diag, "unused"))
+                .collect();
             GOOD.with(|g| *g.borrow_mut() = Some((l, src.clone())));
             format!("[{}]", ds.join(","))
         }
@@ -183,7 +198,10 @@ pub unsafe extern "C" fn binx_format(p: *const u8, n: usize) -> *const u8 {
         Err(d) => {
             let mut sm = SourceMap::default();
             sm.add(FILE.into(), src.clone());
-            format!("{{\"ok\":false,\"diagnostics\":[{}]}}", diag_json(&sm, &src, &d, "error"))
+            format!(
+                "{{\"ok\":false,\"diagnostics\":[{}]}}",
+                diag_json(&sm, &src, &d, "error")
+            )
         }
     })
 }
@@ -202,7 +220,10 @@ pub unsafe extern "C" fn binx_run_start(p: *const u8, n: usize) -> *const u8 {
         sm.add(FILE.into(), src.clone());
         let d = Diag::new("the program has no `fn main()`", diag::Span::new(0, 0))
             .help("a program starts in `fn main()` ... `end`");
-        return result(format!("{{\"ok\":false,\"diagnostics\":[{}]}}", diag_json(&sm, &src, &d, "error")));
+        return result(format!(
+            "{{\"ok\":false,\"diagnostics\":[{}]}}",
+            diag_json(&sm, &src, &d, "error")
+        ));
     };
     let vm = interp::Vm::new(
         prog,
@@ -220,7 +241,8 @@ pub extern "C" fn binx_run_step(budget: u32) -> *const u8 {
     let json = VM.with(|v| {
         let mut v = v.borrow_mut();
         let Some(vm) = v.as_mut() else {
-            return "{\"state\":\"done\",\"wait\":0,\"code\":0,\"out\":\"\",\"err\":\"\"}".to_string();
+            return "{\"state\":\"done\",\"wait\":0,\"code\":0,\"out\":\"\",\"err\":\"\"}"
+                .to_string();
         };
         let st = vm.run(budget as u64);
         let out = std::mem::take(&mut vm.out);
@@ -230,7 +252,11 @@ pub extern "C" fn binx_run_step(budget: u32) -> *const u8 {
             interp::Status::Idle(ms) => ("idle", ms, 0),
             interp::Status::Done(c) => ("done", 0, c),
         };
-        format!("{{\"state\":\"{state}\",\"wait\":{wait},\"code\":{code},\"out\":{},\"err\":{}}}", esc(&out), esc(&err))
+        format!(
+            "{{\"state\":\"{state}\",\"wait\":{wait},\"code\":{code},\"out\":{},\"err\":{}}}",
+            esc(&out),
+            esc(&err)
+        )
     });
     result(json)
 }
@@ -256,7 +282,11 @@ pub unsafe extern "C" fn binx_complete(p: *const u8, n: usize, at: usize) -> *co
         let g = g.borrow();
         match g.as_ref() {
             Some((l, old)) => {
-                let base = l.sm.files.iter().find(|f| f.path == FILE).map_or(0, |f| f.base);
+                let base =
+                    l.sm.files
+                        .iter()
+                        .find(|f| f.path == FILE)
+                        .map_or(0, |f| f.base);
                 let v = ide::Loaded {
                     sm: &l.sm,
                     prog: &l.prog,
@@ -271,7 +301,18 @@ pub unsafe extern "C" fn binx_complete(p: *const u8, n: usize, at: usize) -> *co
     let json: Vec<String> = done
         .items
         .iter()
-        .map(|i| format!("{{\"label\":{},\"kind\":{},\"detail\":{}}}", esc(&i.label), i.kind, esc(&i.detail)))
+        .map(|i| {
+            format!(
+                "{{\"label\":{},\"kind\":{},\"detail\":{}}}",
+                esc(&i.label),
+                i.kind,
+                esc(&i.detail)
+            )
+        })
         .collect();
-    result(format!("{{\"from\":{},\"items\":[{}]}}", utf16(&src, done.from), json.join(",")))
+    result(format!(
+        "{{\"from\":{},\"items\":[{}]}}",
+        utf16(&src, done.from),
+        json.join(",")
+    ))
 }

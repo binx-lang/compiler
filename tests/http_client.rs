@@ -37,7 +37,14 @@ fn run(dir: &Path, src: &str, args: &[String], envs: &[(&str, &str)]) -> String 
     fs::write(dir.join("main.bx"), src).unwrap();
     let mut cmd = Command::new(binx());
     cmd.args(["run", "main.bx"]).args(args).current_dir(dir);
-    for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
+    for name in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+    ] {
         cmd.env_remove(name);
     }
     for (k, v) in envs {
@@ -59,7 +66,11 @@ fn expect(out: &str, lines: &[&str]) {
     for (i, want) in lines.iter().enumerate() {
         let line = got.get(i).copied().unwrap_or("<missing>");
         if let Some(prefix) = want.strip_suffix('*') {
-            assert!(line.starts_with(prefix), "line {}: want `{want}`, got `{line}`\n{out}", i + 1);
+            assert!(
+                line.starts_with(prefix),
+                "line {}: want `{want}`, got `{line}`\n{out}",
+                i + 1
+            );
         } else {
             assert_eq!(line, *want, "line {}\n{out}", i + 1);
         }
@@ -356,7 +367,10 @@ fn requests_answers_and_fakes() {
     );
     // The span leaves the query out (it can hold secrets) and names its parent.
     let span = out.lines().find(|l| l.starts_with("span: ")).unwrap();
-    assert!(span.ends_with("/missing 404 00f067aa0ba902b7 true 55"), "{span}");
+    assert!(
+        span.ends_with("/missing 404 00f067aa0ba902b7 true 55"),
+        "{span}"
+    );
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -630,7 +644,15 @@ fn main() -> ! {{
     expect(&out, &["through the proxy: secure /c 1"]);
 
     // NO_PROXY lists the host: straight to it, no tunnel.
-    let out = run(&d, &src, &["proxy".into()], &[("HTTPS_PROXY", &via), ("NO_PROXY", "example.com,.localhost,localhost")]);
+    let out = run(
+        &d,
+        &src,
+        &["proxy".into()],
+        &[
+            ("HTTPS_PROXY", &via),
+            ("NO_PROXY", "example.com,.localhost,localhost"),
+        ],
+    );
     expect(&out, &["through the proxy: secure /c 0"]);
     let _ = fs::remove_dir_all(&d);
 }
@@ -680,8 +702,15 @@ fn under_network_faults() {
             .current_dir(&d)
             .output()
             .unwrap();
-        let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-        assert!(o.status.success() && out.contains("1 passed"), "{extra:?}\n{out}");
+        let out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(
+            o.status.success() && out.contains("1 passed"),
+            "{extra:?}\n{out}"
+        );
     }
     let _ = fs::remove_dir_all(&d);
 }

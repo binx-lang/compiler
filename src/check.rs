@@ -887,7 +887,11 @@ fn lower_methods_and_consts(prog: &mut Program, checked: &Checked, next_id: &mut
                 name_span: span,
                 args: Vec::new(),
             },
-            ExprKind::Field { base, name, name_span } => ExprKind::Method {
+            ExprKind::Field {
+                base,
+                name,
+                name_span,
+            } => ExprKind::Method {
                 recv: base,
                 name: crate::consts::hidden(&name),
                 name_span,
@@ -903,13 +907,24 @@ fn lower_methods_and_consts(prog: &mut Program, checked: &Checked, next_id: &mut
         for f in &mut prog.funcs {
             crate::ast::each_block_mut(&mut f.body, true, &mut |b| {
                 for s in b.iter_mut() {
-                    let StmtKind::Expr(e) = &mut s.kind else { continue };
+                    let StmtKind::Expr(e) = &mut s.kind else {
+                        continue;
+                    };
                     if !calls.contains(&e.id) {
                         continue;
                     }
-                    let ExprKind::Method { recv, .. } = &e.kind else { continue };
+                    let ExprKind::Method { recv, .. } = &e.kind else {
+                        continue;
+                    };
                     let target = (**recv).clone();
-                    let value = std::mem::replace(e, Expr { id: e.id, kind: ExprKind::None, span: e.span });
+                    let value = std::mem::replace(
+                        e,
+                        Expr {
+                            id: e.id,
+                            kind: ExprKind::None,
+                            span: e.span,
+                        },
+                    );
                     s.kind = StmtKind::Assign { target, value };
                 }
             });
@@ -1435,7 +1450,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         stmt_expr: None,
         var_calls: Vec::new(),
         const_uses: Vec::new(),
-        consts: prog.consts.iter().map(|c| (c.module.clone(), c.name.clone())).collect(),
+        consts: prog
+            .consts
+            .iter()
+            .map(|c| (c.module.clone(), c.name.clone()))
+            .collect(),
         fn_head: String::new(),
         loops: 0,
         tail_want: None,
@@ -1723,7 +1742,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 return Err(Diag::new(
                     format!("method `{}.{}` is defined twice", m.owner, m.name),
                     f.name_span,
-                ).help(format!("rename one of them: each method name is used once in `{}`", m.owner)));
+                )
+                .help(format!(
+                    "rename one of them: each method name is used once in `{}`",
+                    m.owner
+                )));
             }
             // `p.timeout` must mean one thing: a field or a method, not both.
             let tkey = qualify(&f.module, &m.owner);
@@ -2014,7 +2037,10 @@ impl Checker {
 
     /// A local name can't be a constant's: one name, one meaning.
     fn not_a_constant(&self, name: &str, span: Span) -> R<()> {
-        if self.consts.contains(&(self.module.clone(), name.to_string())) {
+        if self
+            .consts
+            .contains(&(self.module.clone(), name.to_string()))
+        {
             return Err(Diag::new(format!("`{name}` is a constant of this file"), span)
                 .help(format!("a variable can't have a constant's name, or `{name}` would mean two things here: pick another name")));
         }
@@ -2024,29 +2050,61 @@ impl Checker {
     /// `x.m(...)` where `m` is a `var fn`: allowed only as a statement of
     /// its own, on a `var` (or its fields), never through an index.
     fn var_call(&mut self, e: &Expr, recv: &Expr, m: &crate::ast::Method) -> R<()> {
-        let call = format!("{}.{}", short_text(recv).unwrap_or_else(|| "value".into()), m.name);
+        let call = format!(
+            "{}.{}",
+            short_text(recv).unwrap_or_else(|| "value".into()),
+            m.name
+        );
         if self.stmt_expr != Some(e.id) {
-            return Err(Diag::new(format!("`{}` changes its value and returns nothing, so it can't be used as a value", m.name), e.span)
-                .help(format!("call it on a line of its own: `{call}(...)`")));
+            return Err(Diag::new(
+                format!(
+                    "`{}` changes its value and returns nothing, so it can't be used as a value",
+                    m.name
+                ),
+                e.span,
+            )
+            .help(format!("call it on a line of its own: `{call}(...)`")));
         }
         let place = crate::ast::as_place(recv);
         let Some(place) = place else {
-            return Err(Diag::new(format!("`{}` changes the value it's called on, so it needs a variable", m.name), recv.span)
-                .help(format!("put the value in a `var` first: `var x = ...`, then `x.{}(...)`", m.name)));
+            return Err(Diag::new(
+                format!(
+                    "`{}` changes the value it's called on, so it needs a variable",
+                    m.name
+                ),
+                recv.span,
+            )
+            .help(format!(
+                "put the value in a `var` first: `var x = ...`, then `x.{}(...)`",
+                m.name
+            )));
         };
-        if place.steps.iter().any(|s| matches!(s, crate::ast::Step::Index { .. })) {
+        if place
+            .steps
+            .iter()
+            .any(|s| matches!(s, crate::ast::Step::Index { .. }))
+        {
             return Err(Diag::new(format!("`{}` changes the value it's called on, and can't be called on a list or map item directly", m.name), recv.span)
                 .help(format!("take the item out, change it, put it back: `var item = xs[i]`, `item.{}(...)`, `xs[i] = item`", m.name)));
         }
         match self.lookup(place.root) {
             Some(l) if l.mutable => {}
             Some(_) if place.root == "self" => {
-                return Err(Diag::new(format!("`{}` changes `self`, which only a `var fn` can do", m.name), recv.span)
-                    .help("make this method a `var fn` too, or call it on a copy: `var copy = self`"));
+                return Err(Diag::new(
+                    format!("`{}` changes `self`, which only a `var fn` can do", m.name),
+                    recv.span,
+                )
+                .help("make this method a `var fn` too, or call it on a copy: `var copy = self`"));
             }
             Some(_) => {
-                return Err(Diag::new(format!("`{}` changes `{}`, which is a `let`", m.name, place.root), recv.span)
-                    .help(format!("declare it with `var {}` to let it change", place.root)));
+                return Err(Diag::new(
+                    format!("`{}` changes `{}`, which is a `let`", m.name, place.root),
+                    recv.span,
+                )
+                .help(format!(
+                    "declare it with `var {}` to let it change",
+                    place.root
+                )));
             }
             None => {}
         }
@@ -2065,17 +2123,26 @@ impl Checker {
         let mut found: Vec<(&String, &Sig)> = self
             .sigs
             .iter()
-            .filter(|(k, s)| k.starts_with(&prefix) && !s.method.as_ref().is_some_and(|m| m.private))
+            .filter(|(k, s)| {
+                k.starts_with(&prefix) && !s.method.as_ref().is_some_and(|m| m.private)
+            })
             .collect();
         found.sort_by_key(|(_, s)| s.order);
-        found.into_iter().map(|(k, _)| k[prefix.len()..].to_string()).collect()
+        found
+            .into_iter()
+            .map(|(k, _)| k[prefix.len()..].to_string())
+            .collect()
     }
 
     /// Help for `x.name()` when x's type has no such method: what it has.
     fn no_method_help(&self, t: &Type, name: &str) -> String {
         let methods = self.methods_of(t);
         let fields: Vec<String> = match t {
-            Type::Struct(sid) => self.structs[*sid].fields.iter().map(|(n, _)| n.clone()).collect(),
+            Type::Struct(sid) => self.structs[*sid]
+                .fields
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect(),
             _ => Vec::new(),
         };
         if let Some(close) = did_you_mean(name, methods.iter().map(String::as_str)) {
@@ -2086,7 +2153,11 @@ impl Checker {
         }
         let tn = self.tn(t);
         match (methods.is_empty(), fields.is_empty()) {
-            (false, false) => format!("{tn}'s methods: {}; its fields: {}", methods.join(", "), fields.join(", ")),
+            (false, false) => format!(
+                "{tn}'s methods: {}; its fields: {}",
+                methods.join(", "),
+                fields.join(", ")
+            ),
             (false, true) => format!("{tn}'s methods: {}", methods.join(", ")),
             _ => format!("write it inside `type {}`: `fn {name}(self) {{`", bare(&tn)),
         }
@@ -2096,7 +2167,9 @@ impl Checker {
     /// type first, here or in the type's module, as it would be called.
     fn plain_fn_for(&self, t: &Type, name: &str) -> Option<String> {
         let takes = |k: &str| {
-            self.sigs.get(k).is_some_and(|s| s.method.is_none() && s.params.first().is_some_and(|p| compat(t, p).is_some()))
+            self.sigs.get(k).is_some_and(|s| {
+                s.method.is_none() && s.params.first().is_some_and(|p| compat(t, p).is_some())
+            })
         };
         if takes(&qualify(&self.module, name)) {
             return Some(name.to_string());
@@ -2773,7 +2846,11 @@ impl Checker {
                 if self.captured(place.root) {
                     return Err(self.captured_change(place.root, place.root_span));
                 }
-                if self.lookup_quiet(place.root).is_none() && self.consts.contains(&(self.module.clone(), place.root.to_string())) {
+                if self.lookup_quiet(place.root).is_none()
+                    && self
+                        .consts
+                        .contains(&(self.module.clone(), place.root.to_string()))
+                {
                     return Err(Diag::new(format!("`{}` is a constant, and constants never change", place.root), place.root_span)
                         .help(format!("for a value that changes, use a variable inside the function: `var count = {}`", place.root)));
                 }
@@ -2785,7 +2862,9 @@ impl Checker {
                         )
                         .help(format!("declare it first: `var {} = ...`", place.root)))
                     }
-                    Some(l) if !l.mutable && place.root == "self" && self.method_owner.is_some() => {
+                    Some(l)
+                        if !l.mutable && place.root == "self" && self.method_owner.is_some() =>
+                    {
                         return Err(Diag::new(
                             "`self` can't change in a plain method",
                             place.root_span,
@@ -3365,7 +3444,11 @@ impl Checker {
                     // A constant of this file (consts.rs).
                     if self.consts.contains(&(self.module.clone(), name.clone())) {
                         self.const_uses.push(e.id);
-                        return Ok(self.sigs[&qualify(&self.module, &crate::consts::hidden(name))].ret.clone());
+                        return Ok(
+                            self.sigs[&qualify(&self.module, &crate::consts::hidden(name))]
+                                .ret
+                                .clone(),
+                        );
                     }
                     let key = qualify(&self.module, name);
                     if self.sigs.contains_key(&key) {
@@ -4290,7 +4373,9 @@ impl Checker {
                                 let en = &self.enums[*eid];
                                 Some(qualify(&en.module, &format!("{}${name}", bare(&en.name))))
                             }
-                            Type::Proc if self.module == "process" || self.imports_module("process") => {
+                            Type::Proc
+                                if self.module == "process" || self.imports_module("process") =>
+                            {
                                 Some(qualify("process", name))
                             }
                             _ => None,
@@ -4334,10 +4419,17 @@ impl Checker {
                             let help = match self.plain_fn_for(&rt, name) {
                                 Some(shown) => {
                                     let first = short_text(recv).unwrap_or_else(|| "value".into());
-                                    let call = if args.is_empty() { format!("{shown}({first})") } else { format!("{shown}({first}, ...)") };
+                                    let call = if args.is_empty() {
+                                        format!("{shown}({first})")
+                                    } else {
+                                        format!("{shown}({first}, ...)")
+                                    };
                                     // The type is written here: it can have the method.
                                     let own = match &rt {
-                                        Type::Struct(sid) => self.structs[*sid].module == self.module && self.structs[*sid].case_of.is_none(),
+                                        Type::Struct(sid) => {
+                                            self.structs[*sid].module == self.module
+                                                && self.structs[*sid].case_of.is_none()
+                                        }
                                         Type::Enum(eid) => self.enums[*eid].module == self.module,
                                         _ => false,
                                     };
@@ -4385,7 +4477,8 @@ impl Checker {
                                 return Err(Diag::new(
                                     format!("`{}` is a private method of `{}`", m.name, m.owner),
                                     *name_span,
-                                ).help(format!("only `{}`'s own methods can call it", m.owner)));
+                                )
+                                .help(format!("only `{}`'s own methods can call it", m.owner)));
                             }
                         }
                         let t = self.call_key(e, &key, name, *name_span, Some(recv), args)?;
@@ -4413,7 +4506,9 @@ impl Checker {
                         // `http.MAX`: a constant of that module.
                         if self.consts.contains(&(target.clone(), name.clone())) {
                             self.const_uses.push(e.id);
-                            return Ok(self.sigs[&qualify(&target, &crate::consts::hidden(name))].ret.clone());
+                            return Ok(self.sigs[&qualify(&target, &crate::consts::hidden(name))]
+                                .ret
+                                .clone());
                         }
                         if self.sigs.contains_key(&key) {
                             return self.fn_value(e, &key, &qualify(m, name));
@@ -4557,10 +4652,16 @@ impl Checker {
                 (s.module == module && k.ends_with(&suffix) && !m.private).then(|| m.owner.clone())
             });
             if let Some(owner) = owner {
-                let first = args.first().and_then(|a| short_text(&a.value)).unwrap_or_else(|| owner.to_lowercase());
+                let first = args
+                    .first()
+                    .and_then(|a| short_text(&a.value))
+                    .unwrap_or_else(|| owner.to_lowercase());
                 let rest = if args.len() > 1 { "..." } else { "" };
-                return Err(Diag::new(format!("`{bare}` is a method of `{owner}`, not a function"), name_span)
-                    .help(format!("call it on a `{owner}`: `{first}.{bare}({rest})`")));
+                return Err(Diag::new(
+                    format!("`{bare}` is a method of `{owner}`, not a function"),
+                    name_span,
+                )
+                .help(format!("call it on a `{owner}`: `{first}.{bare}({rest})`")));
             }
             let names: Vec<&str> = self
                 .sigs
@@ -4636,7 +4737,11 @@ impl Checker {
                 let mut ps = vec!["self".to_string()];
                 ps.extend(params[1..].iter().map(|p| self.tn(p)));
                 return Err(Diag::new(
-                    format!("`{shown}` takes {} argument(s), but {} were given", params.len() - 1, given - 1),
+                    format!(
+                        "`{shown}` takes {} argument(s), but {} were given",
+                        params.len() - 1,
+                        given - 1
+                    ),
                     e.span,
                 )
                 .help(format!("it is declared as `fn {shown}({})`", ps.join(", "))));

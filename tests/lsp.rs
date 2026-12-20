@@ -232,7 +232,10 @@ fn an_editor_session() {
         lsp.request("textDocument/definition", &at(line_has, word))
     };
     let r = def(&mut lsp, "print(ana.greet", "greet");
-    assert!(r.contains("main.bx") && r.contains("\"line\": 7,"), "the method inside `type User`: {r}");
+    assert!(
+        r.contains("main.bx") && r.contains("\"line\": 7,"),
+        "the method inside `type User`: {r}"
+    );
     let r = def(&mut lsp, "shapes.area", "area");
     assert!(r.contains("shapes.bx") && r.contains("\"line\": 5,"), "{r}");
     let r = def(&mut lsp, "i * ana", "ana");
@@ -270,10 +273,18 @@ fn an_editor_session() {
         ),
     );
     // After a dot: the value's fields and its methods, nothing else.
-    for f in ["\"name\"", "\"age\"", "\"greet\"", "fn User.greet(self) -> String"] {
+    for f in [
+        "\"name\"",
+        "\"age\"",
+        "\"greet\"",
+        "fn User.greet(self) -> String",
+    ] {
         assert!(c.contains(f), "{f} in {c}");
     }
-    assert!(!c.contains("\"while\""), "fields and methods only after a dot: {c}");
+    assert!(
+        !c.contains("\"while\""),
+        "fields and methods only after a dot: {c}"
+    );
     let c = lsp.request(
         "textDocument/completion",
         &format!(
@@ -694,7 +705,10 @@ fn main() {
     lsp.request("initialize", "{}");
     lsp.notify(
         "textDocument/didOpen",
-        &format!(r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#, json(SRC)),
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
     );
     let m = lsp.diagnostics(&uri);
     assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
@@ -707,7 +721,11 @@ fn main() {
 
     // A dot after a value: its fields and public methods, never `$` names.
     let after = |lsp: &mut Lsp, line_has: &str, dot_after: &str| {
-        let (li, l) = SRC.lines().enumerate().find(|(_, l)| l.contains(line_has)).unwrap();
+        let (li, l) = SRC
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(line_has))
+            .unwrap();
         let col = l.find(dot_after).unwrap() + dot_after.len() + 1;
         lsp.request(
             "textDocument/completion",
@@ -715,10 +733,20 @@ fn main() {
         )
     };
     let c = after(&mut lsp, "print(o.total", "o");
-    for want in ["\"city\"", "\"lines\"", "\"total\"", "\"add\"", "fn Order.total(self) -> Int", "var fn Order.add(self, cents: Int)"] {
+    for want in [
+        "\"city\"",
+        "\"lines\"",
+        "\"total\"",
+        "\"add\"",
+        "fn Order.total(self) -> Int",
+        "var fn Order.add(self, cents: Int)",
+    ] {
         assert!(c.contains(want), "{want} in {c}");
     }
-    assert!(!c.contains("is_full"), "a private method stays inside its type: {c}");
+    assert!(
+        !c.contains("is_full"),
+        "a private method stays inside its type: {c}"
+    );
     assert!(!c.contains('$'), "{c}");
     // Inside the type, `self.` offers the private one too.
     let c = after(&mut lsp, "if self.is_full", "self");
@@ -726,7 +754,13 @@ fn main() {
 
     // A plain name: constants under their names, methods not at all.
     let c = lsp.request("textDocument/completion", &at("print(o.total", "print"));
-    for want in ["\"MAX_LINES\"", "let MAX_LINES: Int", "\"CITIES\"", "let CITIES: List[String]", "\"main\""] {
+    for want in [
+        "\"MAX_LINES\"",
+        "let MAX_LINES: Int",
+        "\"CITIES\"",
+        "let CITIES: List[String]",
+        "\"main\"",
+    ] {
         assert!(c.contains(want), "{want} in {c}");
     }
     assert!(!c.contains("\"total\"") && !c.contains('$'), "{c}");
@@ -737,9 +771,15 @@ fn main() {
     let r = lsp.request("textDocument/definition", &at(">= MAX_LINES", "MAX_LINES"));
     assert!(r.contains("\"line\": 0,"), "the `let` line: {r}");
     let h = lsp.request("textDocument/hover", &at("print(o.total", "total"));
-    assert!(h.contains("fn Order.total(self) -> Int") && !h.contains('$'), "{h}");
+    assert!(
+        h.contains("fn Order.total(self) -> Int") && !h.contains('$'),
+        "{h}"
+    );
     let r = lsp.request("textDocument/definition", &at("print(o.total", "total"));
-    assert!(r.contains("\"line\": 7,"), "the method inside `type Order`: {r}");
+    assert!(
+        r.contains("\"line\": 7,"),
+        "the method inside `type Order`: {r}"
+    );
     let h = lsp.request("textDocument/hover", &at("o.add(250", "add"));
     assert!(h.contains("var fn Order.add(self, cents: Int)"), "{h}");
 }

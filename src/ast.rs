@@ -615,7 +615,9 @@ pub fn each_block_mut(b: &mut Block, into_closures: bool, f: &mut impl FnMut(&mu
         f(b);
         for s in b.iter_mut() {
             match &mut s.kind {
-                StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => expr(value, c, f),
+                StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => {
+                    expr(value, c, f)
+                }
                 StmtKind::Return(v) => {
                     if let Some(v) = v {
                         expr(v, c, f);
@@ -668,7 +670,10 @@ pub fn each_block_mut(b: &mut Block, into_closures: bool, f: &mut impl FnMut(&mu
                     expr(v, c, f);
                 }
             }
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => expr(x, c, f),
+            ExprKind::Unary(_, x)
+            | ExprKind::Try(x)
+            | ExprKind::Spawn(x)
+            | ExprKind::AsFunc(x, _) => expr(x, c, f),
             ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
                 expr(l, c, f);
                 expr(r, c, f);
