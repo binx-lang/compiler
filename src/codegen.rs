@@ -1785,7 +1785,9 @@ impl<'a> Gen<'a> {
     // ------------------------------------------------------------ statements
 
     fn stmt(&mut self, s: &Stmt, keep: bool) {
-        if self.cov_here {
+        // Statements the compiler wrote (zero-width) aren't lines of yours
+        // to cover.
+        if self.cov_here && s.span.start != s.span.end {
             let cov = self.cov.as_mut().expect("cov_here");
             let k = cov.len();
             cov.push(s.span.start);

@@ -1426,11 +1426,26 @@ fn apply_edits(text: &str, mut edits: Vec<(usize, usize, String)>) -> String {
 
 /// `binx check --fix`: removes unused code, showing the change first.
 fn check_fix(path: &Path, yes: bool) {
-    let mut edited: HashMap<PathBuf, String> = HashMap::new();
+    // As `binx check` does: a module without `main` is checked through a
+    // wrapper that imports it, a test file with the `main` that runs its
+    // tests. Neither is ever written: the generated `main` is at the end
+    // of the test file, after anything a fix touches, and comes off again.
+    let (entry, base) = check_entry(path);
+    let wrapper = (entry != path).then(|| entry.clone());
+    let generated = |file: &Path| -> &str {
+        match (base.get(file), fs::read_to_string(file)) {
+            (Some(with_main), Ok(own)) if with_main.starts_with(&own) => &with_main[own.len()..],
+            _ => "",
+        }
+    };
+    let mut edited: HashMap<PathBuf, String> = base.clone();
     // Removing one variable can leave another unused: repeat until stable.
     for _ in 0..20 {
-        let l = load(path, &edited);
-        let edits = fix_edits(&l);
+        let l = load(&entry, &edited);
+        let mut edits = fix_edits(&l);
+        if let Some(w) = &wrapper {
+            edits.remove(w);
+        }
         if edits.is_empty() {
             break;
         }
@@ -1445,14 +1460,22 @@ fn check_fix(path: &Path, yes: bool) {
     files.sort();
     let mut changed = Vec::new();
     for (file, new) in files {
+        if Some(file) == wrapper.as_ref() {
+            continue;
+        }
+        let new = new.strip_suffix(generated(file)).unwrap_or(new);
         let old = fs::read_to_string(file).unwrap_or_default();
         let d = textdiff::render(&file.display().to_string(), &old, new, color);
         if !d.is_empty() {
             print!("{d}");
-            changed.push((file.clone(), new.clone()));
+            changed.push((file.clone(), new.to_string()));
         }
     }
-    let left = load(path, &edited);
+    let mut left = load(&entry, &edited);
+    if let Some(w) = &wrapper {
+        let w = w.display().to_string();
+        left.unused.retain(|u| left.sm.file_line(u.diag.span.start).0 != w);
+    }
     if changed.is_empty() {
         if left.unused.is_empty() {
             eprintln!("ok: {}: nothing unused", path.display());

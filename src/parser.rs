@@ -1049,10 +1049,14 @@ impl Parser {
                     }
                 }
             });
+            // Zero-width: written by the compiler, not in the source. Its
+            // end is no code of yours: never reported as code that never
+            // runs (every way out may be a `return`), never counted by
+            // coverage.
             let tail = me(self);
             body.push(Stmt {
                 kind: StmtKind::Expr(tail),
-                span,
+                span: Span::new(span.start, span.start),
             });
             Some(TypeExpr::Named(owner.to_string(), span))
         } else {

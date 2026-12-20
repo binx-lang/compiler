@@ -2816,7 +2816,10 @@ impl Checker {
                     continue;
                 }
             }
-            if diverged && !reported {
+            // A statement the compiler wrote (zero-width) isn't code of
+            // yours that never runs: the end of a `var fn` whose every way
+            // out is a `return`.
+            if diverged && !reported && stmt.span.start != stmt.span.end {
                 // Code after a `return`, `break`, `continue` or `panic` (or an
                 // `if` that returns in every branch) can never run: an error,
                 // like an unused variable, so it can't hide a mistake.

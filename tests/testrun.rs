@@ -236,3 +236,33 @@ fn test_square() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The end of a `var fn` is written by the compiler (it hands back the
+/// changed value): when every way out is a `return`, it is neither "code
+/// that never runs" nor a line coverage counts.
+#[test]
+fn the_end_of_a_var_fn_is_not_your_code() {
+    let root = std::env::temp_dir().join(format!("binx-varfn-end-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("binx.json"), "{\n  \"name\": \"retry\"\n}\n").unwrap();
+    let module = |cond: &str| {
+        format!(
+            "type Tries {{\n  n: Int\n  state: String\n\n  var fn connect(self) {{\n    while {cond} {{\n      for i in 0..3 {{\n        self.n += 1\n        if self.n > 2 {{\n          self.state = \"up\"\n          return\n        }}\n      }}\n    }}\n  }}\n}}\n\nfn run() -> Int {{\n  var t = Tries(0, \"down\")\n  t.connect()\n  t.n\n}}\n"
+        )
+    };
+    fs::write(
+        root.join("retry_test.bx"),
+        "import retry\n\nfn test_it() {\n  assert_eq(retry.run(), 3)\n}\n",
+    )
+    .unwrap();
+    for cond in ["true", "self.state == \"down\""] {
+        fs::write(root.join("retry.bx"), module(cond)).unwrap();
+        let o = binx(&root, &["check", "retry.bx"]);
+        assert!(o.status.success(), "while {cond}: {}", text(&o));
+        let o = binx(&root, &["test", "--coverage", "--min", "100"]);
+        assert!(o.status.success(), "while {cond}: {}", text(&o));
+        assert!(text(&o).contains("retry.bx  100.0%"), "while {cond}: {}", text(&o));
+    }
+    let _ = fs::remove_dir_all(&root);
+}

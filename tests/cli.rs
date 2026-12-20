@@ -179,6 +179,40 @@ fn check_fix_outcomes() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A package's module and its test file have no `main`: `--fix` checks them
+/// as `binx check` does (through a wrapper, or with the tests' `main`), and
+/// never writes either.
+#[test]
+fn check_fix_without_main() {
+    let d = temp("fixlib");
+    fs::write(d.join("binx.json"), "{\n  \"name\": \"orders\"\n}\n").unwrap();
+    fs::write(
+        d.join("orders.bx"),
+        "fn count(xs: List[Int]) -> Int {\n  let spare = 3\n  xs.len()\n}\n",
+    )
+    .unwrap();
+    let test = "import orders\n\nfn test_count() {\n  let unused = 1\n  assert_eq(orders.count([1]), 1)\n}\n";
+    fs::write(d.join("orders_test.bx"), test).unwrap();
+
+    let o = binx(&d, &["check", "--fix", "--yes", "orders.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        fs::read_to_string(d.join("orders.bx")).unwrap(),
+        "fn count(xs: List[Int]) -> Int {\n  xs.len()\n}\n"
+    );
+    let o = binx(&d, &["check", "--fix", "--yes", "orders_test.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        fs::read_to_string(d.join("orders_test.bx")).unwrap(),
+        "import orders\n\nfn test_count() {\n  assert_eq(orders.count([1]), 1)\n}\n"
+    );
+    // Neither the wrapper nor the tests' `main` was written.
+    assert!(!d.join("__binx_check__.bx").exists());
+    let o = binx(&d, &["check", "--fix", "orders.bx"]);
+    assert!(err(&o).contains("nothing unused"), "{}", err(&o));
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn dd_and_dump() {
     let d = temp("dump");
