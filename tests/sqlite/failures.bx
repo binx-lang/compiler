@@ -1,0 +1,104 @@
+// Each SQLite failure as its kind, settings that are wrong, and SQL that
+// isn't one statement.
+
+import fs
+import sqlite
+
+fn kind_of(e: Error) -> String {
+  match e.kind {
+    NotFound -> "NotFound"
+    Invalid -> "Invalid"
+    Unauthorized -> "Unauthorized"
+    Forbidden -> "Forbidden"
+    Conflict -> "Conflict"
+    Unavailable -> "Unavailable"
+    Failed -> "Failed"
+  }
+}
+
+fn show(r: Int!) {
+  match r {
+    ok(n) -> print("ok {n}")
+    err(e) -> print("{kind_of(e)}: {e.message} code={e.fields["code"] ?? "-"}")
+  }
+}
+
+fn opened(path: String) {
+  match sqlite.open(path) {
+    ok(db) -> {
+      print("opened {path}")
+      db.close()
+    }
+    err(e) -> print("{kind_of(e)}: {e.message}")
+  }
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("""
+    create table cities (id integer primary key, name text not null unique, pop integer check (pop >= 0));
+    create table shops (id integer primary key, city integer references cities (id))
+    """)
+  db.exec("insert into cities (name, pop) values (?, ?)", ["Montréal", "1762949"])
+
+  show(db.exec("insert into cities (name, pop) values (?, ?)", ["Montréal", "1"]))
+  show(db.exec("insert into cities (name) values (?)", [none]))
+  show(db.exec("insert into cities (name, pop) values (?, ?)", ["Laval", "-5"]))
+  show(db.exec("insert into shops (city) values (?)", ["99"]))
+  show(db.exec("insert into cities (id, name) values (?, ?)", ["1", "Gatineau"]))
+  show(db.exec("selct 1", []))
+  show(db.exec("select * from nowhere", []))
+  show(db.exec("select 1; select 2", []))
+  show(db.exec("select 1; -- a comment", []))
+  show(db.exec("", []))
+  show(db.exec("-- only a comment", []))
+  show(db.exec("select ?", []))
+  show(db.exec("select ?", ["1", "2"]))
+  show(db.run("insert into cities (name) values ('Lévis'); insert into cities (name) values ('Lévis')"))
+  print(db.one("select count(*) as n from cities", []).int("n") ?? 0)
+
+  // One row where one is expected.
+  match db.one("select * from cities where name = 'Sherbrooke'", []) {
+    ok(_) -> print("found")
+    err(e) -> print("{kind_of(e)}: {e.message}")
+  }
+  match db.one("select * from cities", []) {
+    ok(_) -> print("found")
+    err(e) -> print("{kind_of(e)}: {e.message}")
+  }
+  db.close()
+
+  // Settings.
+  opened("")
+  opened("shop.db?mode=ro")
+  opened("shop.db?mode=fast")
+  opened("shop.db?busy_timeout=soon")
+  opened("shop.db?timeout=-1")
+  opened("shop.db?foreign_keys=maybe")
+  opened("shop.db?journal_mode=fast")
+  opened("shop.db?synchronous=sometimes")
+  opened("shop.db?color=blue")
+  opened("shop.db?&mode=rwc&busy_timeout=100&timeout=0&foreign_keys=false&journal_mode=delete&synchronous=full")
+  opened("shop.db?mode=rw")
+  opened("no/such/folder/x.db")
+  opened("file:shop.db?mode=ro")
+  opened("file::memory:")
+
+  // Read-only: writing is refused.
+  let ro = sqlite.open("shop.db?mode=ro")
+  show(ro.exec("create table t (x)", []))
+  ro.close()
+
+  // Not a database.
+  fs.write("notes.txt", "this is not a database, just some text that is long enough to be read")
+  match sqlite.open("notes.txt?journal_mode=delete") {
+    ok(_) -> print("opened a text file")
+    err(e) -> print("{kind_of(e)}: {e.message}")
+  }
+
+  // A closed connection.
+  let gone = sqlite.open(":memory:")
+  gone.close()
+  show(gone.exec("select 1", []))
+  show(gone.run("select 1"))
+}

@@ -60,7 +60,11 @@ fn hexs(b: &[u8]) -> String {
 }
 
 fn openssl(args: &[&str], dir: &Path) -> Vec<u8> {
-    let o = Command::new("openssl").args(args).current_dir(dir).output().unwrap();
+    let o = Command::new("openssl")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
     assert!(o.status.success(), "openssl {args:?}: {}", text(&o));
     o.stdout
 }
@@ -113,15 +117,33 @@ fn published_vectors() {
 #[test]
 fn agrees_with_openssl() {
     let dir = temp("openssl");
-    openssl(&["genpkey", "-algorithm", "ed25519", "-outform", "DER", "-out", "key.der"], &dir);
+    openssl(
+        &[
+            "genpkey",
+            "-algorithm",
+            "ed25519",
+            "-outform",
+            "DER",
+            "-out",
+            "key.der",
+        ],
+        &dir,
+    );
     let der = fs::read(dir.join("key.der")).unwrap();
     let seed = hexs(&der[der.len() - 32..]);
-    let public_der = openssl(&["pkey", "-inform", "DER", "-in", "key.der", "-pubout", "-outform", "DER"], &dir);
+    let public_der = openssl(
+        &[
+            "pkey", "-inform", "DER", "-in", "key.der", "-pubout", "-outform", "DER",
+        ],
+        &dir,
+    );
     let public = hexs(&public_der[public_der.len() - 32..]);
     let msg = "Montreal, 42 orders, $1 295.00 + QST";
     fs::write(dir.join("msg.txt"), msg).unwrap();
     let theirs = hexs(&openssl(
-        &["pkeyutl", "-sign", "-inkey", "key.der", "-keyform", "DER", "-rawin", "-in", "msg.txt"],
+        &[
+            "pkeyutl", "-sign", "-inkey", "key.der", "-keyform", "DER", "-rawin", "-in", "msg.txt",
+        ],
         &dir,
     ));
 
@@ -148,11 +170,18 @@ fn agrees_with_openssl() {
         .collect();
     fs::write(dir.join("sig.bin"), sig).unwrap();
     let v = Command::new("openssl")
-        .args(["pkeyutl", "-verify", "-inkey", "key.der", "-keyform", "DER", "-rawin", "-in", "msg.txt", "-sigfile", "sig.bin"])
+        .args([
+            "pkeyutl", "-verify", "-inkey", "key.der", "-keyform", "DER", "-rawin", "-in",
+            "msg.txt", "-sigfile", "sig.bin",
+        ])
         .current_dir(&dir)
         .output()
         .unwrap();
-    assert!(v.status.success(), "OpenSSL rejects BinX's signature: {}", text(&v));
+    assert!(
+        v.status.success(),
+        "OpenSSL rejects BinX's signature: {}",
+        text(&v)
+    );
 }
 
 /// Changed messages, keys and signatures, and wrong lengths, are all
@@ -186,7 +215,10 @@ fn wrong_inputs() {
         out.starts_with("true\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse\ntrue\n"),
         "{out}"
     );
-    assert!(out.contains("crypto.ed25519_sign: an Ed25519 seed is 32 bytes, got 16"), "{out}");
+    assert!(
+        out.contains("crypto.ed25519_sign: an Ed25519 seed is 32 bytes, got 16"),
+        "{out}"
+    );
 
     let o = run(
         &dir,

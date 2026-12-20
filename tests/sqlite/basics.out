@@ -1,0 +1,26 @@
+3.55.0
+inserted 1
+inserted 2
+1 Montréal 1295 0.14975 true
+  total 12.95 at 1797777000
+  photo none columns id,city,cents,rate,paid,photo,total,at
+2 Québec 800 0.5 false
+  total 0.00 at 1797811200
+  photo jpeg columns id,city,cents,rate,paid,photo,total,at
+42 2.0 2 7 42.0 7.0
+42 2.0 x
+1700000000
+an Integer 42
+none -1 -1.0 -1.00 false
+none true
+updated 1
+updated 2
+rows 1
+one 2
+run 1
+Laval
+poutine in Montréal
+1.414
+Saguenay
+sqlite: acquire takes a connection from a pool (sqlite.pool)
+false

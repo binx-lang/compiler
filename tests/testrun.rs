@@ -262,7 +262,11 @@ fn the_end_of_a_var_fn_is_not_your_code() {
         assert!(o.status.success(), "while {cond}: {}", text(&o));
         let o = binx(&root, &["test", "--coverage", "--min", "100"]);
         assert!(o.status.success(), "while {cond}: {}", text(&o));
-        assert!(text(&o).contains("retry.bx  100.0%"), "while {cond}: {}", text(&o));
+        assert!(
+            text(&o).contains("retry.bx  100.0%"),
+            "while {cond}: {}",
+            text(&o)
+        );
     }
     let _ = fs::remove_dir_all(&root);
 }

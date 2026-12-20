@@ -100,7 +100,7 @@ BinX is licensed under the [Apache License, Version 2.0](LICENSE): free to use, 
 
 ## Third-party code
 
-BinX's TLS (HTTPS) is [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6, unchanged, under the Apache-2.0 license: see [`runtime/mbedtls`](runtime/mbedtls) for its license, version and checksum. It's compiled only into programs that use TLS. Ed25519 signatures come from [Monocypher](https://monocypher.org) 4.0.3, unchanged, under the BSD-2-Clause or CC0 license: see [`runtime/monocypher`](runtime/monocypher).
+BinX's TLS (HTTPS) is [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6, unchanged, under the Apache-2.0 license: see [`runtime/mbedtls`](runtime/mbedtls) for its license, version and checksum. It's compiled only into programs that use TLS. Ed25519 signatures come from [Monocypher](https://monocypher.org) 4.0.3, unchanged, under the BSD-2-Clause or CC0 license: see [`runtime/monocypher`](runtime/monocypher). The [`sqlite` module](docs/sqlite.md) is [SQLite](https://sqlite.org) 3.55.0, unchanged and public domain, compiled only into programs that import it: see [`runtime/sqlite`](runtime/sqlite).
 
 ## Security
 

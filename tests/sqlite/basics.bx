@@ -1,0 +1,78 @@
+// Opening, the value types, reading rows, and the SQL people expect.
+
+import sqlite
+import time
+
+fn main() -> ! {
+  print(sqlite.version())
+  let db = sqlite.open(":memory:")
+
+  db.run("""
+    create table orders (
+      id integer primary key,
+      city text not null,
+      cents integer,
+      rate real,
+      paid integer,
+      photo blob,
+      total text,
+      at text
+    );
+    create index orders_city on orders (city)
+    """)
+
+  let id = db.insert(
+    "insert into orders (city, cents, rate, paid, total, at) values (?, ?, ?, ?, ?, ?)",
+    ["Montréal", "1295", "0.14975", "1", "12.95", "2026-12-20 14:30:00"],
+  )
+  print("inserted {id}")
+  let id2 = db.insert_with(
+    "insert into orders (city, cents, rate, paid, photo, total, at) values (?, ?, ?, ?, ?, ?, ?)",
+    [sqlite.text("Québec"), sqlite.integer(800), sqlite.real(0.5), sqlite.integer(0),
+    sqlite.blob("jpeg".to_bytes()), sqlite.null_value(), sqlite.text("2026-12-21")],
+  )
+  print("inserted {id2}")
+
+  for row in db.query("select * from orders order by id", []) {
+    print("{row.int("id") ?? 0} {row.string("city") ?? ""} {row.int("cents") ?? 0} {row.float("rate") ?? 0.0} {row.bool("paid") ?? false}")
+    print("  total {row.decimal("total") ?? 0.00} at {(row.timestamp("at") ?? panic("no time")).unix()}")
+    print("  photo {(row.bytes("photo") ?? "none".to_bytes()).to_string() ?? ""} columns {row.columns_of().join(",")}")
+  }
+
+  // Reading a column in another type.
+  let r = db.one("select 42 as n, 2.0 as f, '7' as t, 1700000000 as s, 'x' as b", [])
+  print("{r.string("n") ?? ""} {r.string("f") ?? ""} {r.int("f") ?? 0} {r.int("t") ?? 0} {r.float("n") ?? 0.0} {r.float("t") ?? 0.0}")
+  print("{(r.bytes("n") ?? "".to_bytes()).to_string() ?? ""} {(r.bytes("f") ?? "".to_bytes()).to_string() ?? ""} {(r.bytes("b") ?? "".to_bytes()).to_string() ?? ""}")
+  print("{(r.timestamp("s") ?? panic("no time")).unix()}")
+  match r.value("n") {
+    Integer(n) -> print("an Integer {n}")
+    _ -> print("not an Integer")
+  }
+
+  // NULL everywhere.
+  let n = db.one("select null as x", [])
+  print("{n.string("x") ?? "none"} {n.int("x") ?? -1} {n.float("x") ?? -1.0} {n.decimal("x") ?? -1.00} {n.bool("x") ?? false}")
+  print("{(n.bytes("x") ?? "none".to_bytes()).to_string() ?? ""} {(n.timestamp("x") ?? time.from_unix(0)).unix() == 0}")
+
+  // Changes and counts.
+  print("updated {db.exec("update orders set paid = ? where paid = ?", ["1", "0"])}")
+  print("updated {db.exec_with("update orders set paid = ?", [sqlite.integer(1)])}")
+  print("rows {db.query_with("select id from orders where city = ?", [sqlite.text("Québec")]).len()}")
+  print("one {db.one_with("select count(*) as n from orders", []).int("n") ?? 0}")
+  print("run {db.run("delete from orders where id = 2")}")
+
+  // What SQLite has built in here: JSON, full-text search, R-trees, math.
+  print(db.one("select json_extract('\{\"city\":\"Laval\"}', '$.city') as c", []).string("c") ?? "")
+  db.run("create virtual table notes using fts5(body); insert into notes values ('poutine in Montréal'), ('bagels')")
+  print(db.one("select body from notes where notes match 'poutine'", []).string("body") ?? "")
+  db.run("create virtual table boxes using rtree(id, x1, x2)")
+  print(db.one("select round(sqrt(2), 3) as r", []).float("r") ?? 0.0)
+  print(db.one("select cast('Saguenay' as blob) as b", []).string("b") ?? "")
+  match db.acquire() {
+    ok(_) -> print("acquired a single connection")
+    err(e) -> print(e.message)
+  }
+  print(db.in_transaction())
+  db.close()
+  db.close()
+}

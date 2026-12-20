@@ -393,9 +393,28 @@ if not crypto.equal(signature, claimed) {
 | `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. |
 | `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
+| `crypto.aes256_gcm_seal(key, nonce, plain, aad) -> Bytes` | `plain` encrypted with AES-256-GCM, followed by its 16-byte tag. `key` is 32 bytes, `nonce` 12 (never reuse a nonce with the same key: make each with `crypto.random_bytes(12)`). `aad` is extra data that isn't encrypted but must match when opening (an id, a version; `"".to_bytes()` for none). Another key or nonce length panics. |
+| `crypto.aes256_gcm_open(key, nonce, sealed, aad) -> Bytes?` | The plain bytes back, or `none` when anything was changed: the data, the tag, the `aad`, the nonce, or the key. Never a panic for bad input from outside. |
 | `crypto.md5(data) -> Bytes` | MD5: **broken**, only for old protocols and file formats that require it. |
 | `crypto.sha1(data) -> Bytes` | SHA-1 (20 bytes): **broken for signatures**, only for old protocols that require it (MySQL's `mysql_native_password`, WebSocket handshakes, Git object names). |
 | `crypto.rsa_encrypt(public_key, data) -> Bytes!` | `data` encrypted with an RSA public key in PEM (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), OAEP padding with SHA-1 (OpenSSL's `RSA_PKCS1_OAEP_PADDING`, what MySQL expects). Different bytes each time. `Invalid` for a key that isn't an RSA public key, or data longer than the key's size in bytes minus 42 (214 for a 2048-bit key). |
+
+Encrypting data to keep, and reading it back:
+
+```binx
+import crypto
+
+fn main() {
+  let key = crypto.random_bytes(32)        // from a secret store in real code
+  let nonce = crypto.random_bytes(12)      // new for every message; store it with it
+  let card = "4111 1111 1111 1111".to_bytes()
+  let sealed = crypto.aes256_gcm_seal(key, nonce, card, "customer 42".to_bytes())
+  match crypto.aes256_gcm_open(key, nonce, sealed, "customer 42".to_bytes()) {
+    some(plain) -> print(plain.to_string() ?? "")
+    none -> print("changed, or the wrong key")
+  }
+}
+```
 
 All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519, which is [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 4231, RFC 8032), and Ed25519 against OpenSSL both ways. Signing a message, and checking it elsewhere:
 
@@ -411,7 +430,7 @@ fn main() {
 }
 ```
 
-More is planned (BLAKE3, AES-GCM and ChaCha20-Poly1305, X25519, Argon2): see the [roadmap](roadmap.md).
+More is planned (BLAKE3, ChaCha20-Poly1305, X25519, Argon2): see the [roadmap](roadmap.md).
 
 ## `base64`
 
@@ -728,6 +747,24 @@ print("{s.processes} processes alive, {s.ready} waiting for a turn, {s.memory / 
 | `uptime_ms` | Milliseconds since the program started. |
 
 Each number is exact when read; together they're a snapshot taken over a few nanoseconds, so `started - crashed - stopped` can differ from `processes - 1` by a process that is just ending. Under a seed (`binx test --seeds`, `BINX_SEED`) there is one worker and `uptime_ms` follows the virtual clock, so the numbers are the same in every run except `memory`. In the playground's interpreter, `workers` is 1 and `memory` is 0. The [`observe` package](https://github.com/binx-packages/observe) turns them into Prometheus metrics.
+
+## `sqlite`: a database in a file
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  db.run("create table if not exists orders (id integer primary key, city text, cents integer)")
+  let id = db.insert("insert into orders (city, cents) values (?, ?)", ["Montréal", "1295"])
+  print("order {id}")
+  for row in db.query("select * from orders where cents > ?", ["500"]) {
+    print("{row.string("city") ?? ""}: {row.int("cents") ?? 0}")
+  }
+}
+```
+
+SQLite 3.55.0 is built into BinX (with JSON, full-text search FTS5, R-trees and math functions), so there's nothing to install. Values always go as `?`, never pasted into the SQL. Every failure comes back as its kind (`Conflict` for a duplicate, `Invalid` for a NOT NULL or CHECK, `NotFound` for a missing file...), with SQLite's code in `e.fields["code"]`. It has transactions, savepoints, prepared statements, backups, time limits, cancelling, and pools shared by many processes. Everything is in the [SQLite guide](sqlite.md).
 
 ## `time`: dates, durations and waiting
 

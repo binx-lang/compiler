@@ -10,7 +10,8 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [Language reference](language.md) | Every keyword, type, operator and statement, with examples |
 | [Settings and attributes](attributes.md) | `@inline`, `@unchecked`, `@checked` on functions, `#[Sensitive]` on types and fields, and the `// test-panic:` marker: what each does, where it goes, and its equivalent in other languages |
 | [Specification](spec.md) | The exact definition of BinX, precise enough to write a second compiler from: the [grammar](spec-grammar.md) and the [semantics](spec-semantics.md), every example tested |
-| [Standard library](stdlib.md) | `net`, `http`, `json` and `time` |
+| [Standard library](stdlib.md) | `net`, `http`, `json`, `time`, `crypto` and every other module |
+| [SQLite](sqlite.md) | A database in a file, built in: queries, transactions, prepared statements, backups, time limits and pools |
 | [Calling other servers: the HTTP client](http-client.md) | `http.get(url)`: tokens, JSON, forms, time limits, retries, redirects, kept connections, several requests at once, mutual TLS, proxies, tracing, and fakes for tests, like Laravel's client |
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |

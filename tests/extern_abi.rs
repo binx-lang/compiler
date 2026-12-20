@@ -30,7 +30,10 @@ fn results_match_the_runtime() {
                 continue;
             };
             let name = &rest[..rest.find('(').unwrap()];
-            let ret = rest.rsplit_once(") -> ").map(|(_, r)| r.trim()).unwrap_or("");
+            let ret = rest
+                .rsplit_once(") -> ")
+                .map(|(_, r)| r.trim())
+                .unwrap_or("");
             let want: &[&str] = match ret {
                 "Bool" | "Int" | "Float" => &["int64_t"],
                 "" => &["void"],
@@ -55,7 +58,8 @@ fn results_match_the_runtime() {
                 .map(|x| x.rsplit(':').next().unwrap().trim())
                 .filter(|x| !x.is_empty())
                 .collect();
-            let c_params: Vec<&str> = def[def.find('(').unwrap() + 1..def.find(')').unwrap_or(def.len())]
+            let c_params: Vec<&str> = def
+                [def.find('(').unwrap() + 1..def.find(')').unwrap_or(def.len())]
                 .split(',')
                 .map(|x| x.trim())
                 .collect();

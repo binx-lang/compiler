@@ -77,6 +77,21 @@ const TLS_GLUE: &[(&str, &str)] = &[
     ("bx.h", include_str!("../runtime/bx.h")),
 ];
 
+/// SQLite (runtime/sqlite, public domain) and BinX's glue, compiled the
+/// first time a program imports `sqlite` (see `sqlite_objects`).
+const SQLITE: &[(&str, &str)] = &[
+    (
+        "sqlite/sqlite3.c",
+        include_str!("../runtime/sqlite/sqlite3.c"),
+    ),
+    (
+        "sqlite/sqlite3.h",
+        include_str!("../runtime/sqlite/sqlite3.h"),
+    ),
+    ("sqlite.c", include_str!("../runtime/sqlite.c")),
+    ("bx.h", include_str!("../runtime/bx.h")),
+];
+
 const RUNTIME: &[(&str, &str)] = &[
     ("bx.h", include_str!("../runtime/bx.h")),
     ("runtime.c", include_str!("../runtime/runtime.c")),
@@ -1475,7 +1490,8 @@ fn check_fix(path: &Path, yes: bool) {
     let mut left = load(&entry, &edited);
     if let Some(w) = &wrapper {
         let w = w.display().to_string();
-        left.unused.retain(|u| left.sm.file_line(u.diag.span.start).0 != w);
+        left.unused
+            .retain(|u| left.sm.file_line(u.diag.span.start).0 != w);
     }
     if changed.is_empty() {
         if left.unused.is_empty() {
@@ -1894,6 +1910,33 @@ fn tls_objects(scratch: &Path) -> Vec<PathBuf> {
     cached_objects("tls", &files, &flags, scratch)
 }
 
+/// SQLite's objects, for programs that use the `sqlite` module.
+fn sqlite_objects(scratch: &Path) -> Vec<PathBuf> {
+    let mut flags: Vec<&str> = runtime_cflags().to_vec();
+    flags.extend([
+        "-Isqlite",
+        "-I.",
+        // Safe defaults (sqlite.org/compile.html#recommended_compile_time_options)
+        // and the extensions people expect: full-text search, R-trees,
+        // JSON (built in), math functions.
+        "-DSQLITE_THREADSAFE=1",
+        "-DSQLITE_DQS=0",
+        "-DSQLITE_DEFAULT_MEMSTATUS=0",
+        "-DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1",
+        "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS",
+        "-DSQLITE_OMIT_DEPRECATED",
+        "-DSQLITE_OMIT_LOAD_EXTENSION",
+        "-DSQLITE_OMIT_SHARED_CACHE",
+        "-DSQLITE_USE_ALLOCA",
+        "-DSQLITE_ENABLE_FTS5",
+        "-DSQLITE_ENABLE_RTREE",
+        "-DSQLITE_ENABLE_MATH_FUNCTIONS",
+        "-DSQLITE_USE_URI=1",
+        "-w", // SQLite's code, not ours: its warnings aren't ours to fix
+    ]);
+    cached_objects("sqlite", SQLITE, &flags, scratch)
+}
+
 /// Compiles the `.c` files of `files` (written out with their folders,
 /// headers included) with `flags`, in that folder, and keeps the objects in
 /// ~/.binx/cache/<label>-<hash of everything>, made once.
@@ -2176,6 +2219,9 @@ fn link(prog: &Compiled, out: &Path) {
         if kit.is_none() && !target::linux() {
             cmd.args(["-framework", "Security", "-framework", "CoreFoundation"]);
         }
+    }
+    if prog.asm.contains("bx_sqlite_") {
+        cmd.args(sqlite_objects(&dir));
     }
     if let Some(k) = kit {
         let lib = k.sysroot.join("lib");

@@ -1,0 +1,252 @@
+# SQLite
+
+SQLite is a whole SQL database in one file, with no server to run. It's the most widely deployed database in the world: in every phone, browser and Mac. BinX has it built in, as the `sqlite` module: SQLite 3.55.0, compiled into your program only when you use it (about 1.5 MB). There's nothing to install.
+
+Use it for a program's own data (settings, a cache, a queue, an app on one machine), for tests that need a real database, and for websites with modest traffic: SQLite handles thousands of reads per second and one writer at a time. When many servers must share one database, use [PostgreSQL](https://github.com/binx-packages/postgres) or [MySQL](https://github.com/binx-packages/mysql).
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  db.run("""
+    create table if not exists orders (
+      id integer primary key,
+      city text not null,
+      cents integer not null,
+      at text default (datetime('now'))
+    )
+    """)
+
+  let id = db.insert("insert into orders (city, cents) values (?, ?)", ["Montréal", "1295"])
+  print("order {id}")
+
+  for row in db.query("select * from orders where cents > ? order by id", ["500"]) {
+    print("{row.string("city") ?? ""}: {row.int("cents") ?? 0} cents")
+  }
+}
+```
+
+
+## Opening a database
+
+| Call | Gives |
+|---|---|
+| `sqlite.open(path) -> Conn!` | One connection. The file is created if it doesn't exist. |
+| `sqlite.pool(path, size) -> Conn!` | Up to `size` connections, shared by every process (see [pools](#pools-many-processes-one-database)). |
+| `sqlite.version() -> String` | The SQLite version, like `3.55.0`. |
+
+The path is a file (`shop.db`, `/var/lib/shop/shop.db`), or `:memory:` for a database that lives in memory and disappears when the connection closes. Settings go after a `?`:
+
+```binx
+sqlite.open("shop.db?mode=ro")
+sqlite.open("shop.db?busy_timeout=10000&timeout=2000")
+sqlite.open(":memory:")
+```
+
+| Setting | Values | Default | What it does |
+|---|---|---|---|
+| `mode` | `ro`, `rw`, `rwc` | `rwc` | Read only, read and write, or read, write and create the file. |
+| `busy_timeout` | milliseconds | `5000` | How long to wait for a lock another connection holds before failing with `Conflict`. |
+| `timeout` | milliseconds, `0` for none | `0` | Stops any statement that runs longer (see [time limits](#time-limits-and-cancelling)). |
+| `foreign_keys` | `true`, `false` | `true` | Checks `references`. SQLite's own default is off: BinX turns it on. |
+| `journal_mode` | `wal`, `delete`, `truncate`, `persist`, `memory`, `off` | `wal` | `wal` lets readers keep reading while one connection writes. |
+| `synchronous` | `off`, `normal`, `full`, `extra` | `normal` | How often SQLite waits for the disk. `normal` with `wal` is safe against a crash of the program; `full` also against a power cut. |
+
+A setting that doesn't exist, or a value it doesn't take, fails with `Invalid` and says what's allowed. SQLite's own `file:` addresses also work, as SQLite reads them (`file:shop.db?mode=ro&cache=private`).
+
+
+## Running SQL
+
+Values always go as `?` in the SQL and are passed separately: SQLite never reads them as SQL, so a name like `Robert'); drop table orders;--` is only a name. Never build SQL by joining text with values.
+
+| Method | Gives |
+|---|---|
+| `db.query(sql, values) -> List[Row]!` | Every row. |
+| `db.one(sql, values) -> Row!` | The only row: `NotFound` when there's none, `Conflict` when there are more. |
+| `db.exec(sql, values) -> Int!` | How many rows an UPDATE, DELETE or INSERT changed. |
+| `db.insert(sql, values) -> Int!` | The rowid (the `integer primary key`) an INSERT made. |
+| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. |
+| `db.execute(sql, values) -> Outcome!` | All three at once: `.rows`, `.affected`, `.insert_id`. |
+
+`values` is a `List[String?]`: `none` is NULL, and SQLite converts text to the column's type (`"1295"` into an `integer` column is stored as the number 1295). To pass a value with its exact type, use the `_with` version of each method (`query_with`, `one_with`, `exec_with`, `insert_with`) with a `List[sqlite.Value]`:
+
+```binx
+db.exec_with("insert into photos (city, size, image) values (?, ?, ?)", [
+  sqlite.text("Québec"),
+  sqlite.integer(204_800),
+  sqlite.blob(image_bytes),
+])
+```
+
+| Value | SQLite type |
+|---|---|
+| `sqlite.null_value()` | NULL |
+| `sqlite.integer(n)` | INTEGER (64 bits) |
+| `sqlite.real(x)` | REAL (a 64-bit float) |
+| `sqlite.text(s)` | TEXT (UTF-8) |
+| `sqlite.blob(b)` | BLOB (bytes) |
+
+One call runs one statement. SQL with two statements (`select 1; select 2`) fails with `Invalid`, so a value that sneaks a second statement in can't run it. Use `run` for several.
+
+
+## Reading rows
+
+Read each column by its name. Every reader gives `none` for NULL:
+
+| Method | Gives |
+|---|---|
+| `row.string(name) -> String?` | Any column as text. |
+| `row.int(name) -> Int?` | A whole number (also from `2.0` or the text `"7"`). |
+| `row.float(name) -> Float?` | A number. |
+| `row.decimal(name) -> Decimal?` | An exact decimal: store money as text (`"12.50"`) or as integer cents, never as REAL. |
+| `row.bool(name) -> Bool?` | SQLite has no booleans: `0` is false and `1` is true. |
+| `row.bytes(name) -> Bytes?` | A BLOB as stored; text as its UTF-8 bytes. |
+| `row.timestamp(name) -> time.Time?` | A moment in UTC, from the text SQLite's date functions write (`2026-12-20 14:30:00`, `2026-12-20`, ISO 8601) or from seconds since 1970 (`unixepoch()`). |
+| `row.value(name) -> sqlite.Value` | The column exactly as SQLite stored it: `match` on `Null`, `Integer(n)`, `Real(x)`, `Text(s)`, `Blob(b)`. |
+| `row.columns_of() -> List[String]` | The names of the columns, in order. |
+
+Reading a column as something it doesn't hold (`row.int("city")` on `Laval`), or a column that isn't in the row, is a bug in the program, not something to recover from: the program stops with a message that names the column and what it holds, like `sqlite: column "city" holds Laval, not a whole number`.
+
+
+## Failures
+
+Every failure comes back as its [kind](language.md#kinds-of-failure-notfound-invalid-), with SQLite's message and its result code in `e.fields["code"]`. Your code can react to the kind without knowing SQLite's codes:
+
+| Kind | When |
+|---|---|
+| `Conflict` | A UNIQUE, PRIMARY KEY or FOREIGN KEY constraint; the database is locked by another connection (after `busy_timeout`). |
+| `Invalid` | A NOT NULL or CHECK constraint, a value of the wrong type for the column, SQL that's wrong (`near "selct": syntax error`), a table that doesn't exist, the wrong number of values. |
+| `NotFound` | The file or its folder doesn't exist (with `mode=rw` or `ro`); `one` found no row. |
+| `Forbidden` | Writing to a read-only database; no permission to open the file. |
+| `Unavailable` | The disk is full, the connection was closed, or a statement passed its time limit (`e.fields["timeout"]` is `"yes"`). |
+| `Failed` | Anything else, like a file that isn't a database. |
+
+```binx
+match db.exec("insert into users (email) values (?)", [email]) {
+  ok -> print("welcome")
+  err(e) -> match e.kind {
+    Conflict -> print("{email} already has an account")
+    _ -> return e
+  }
+}
+```
+
+
+## Transactions
+
+`transaction` runs a function in a transaction: it commits if the function succeeds, and rolls back if it fails, passing the failure on unchanged.
+
+```binx
+db.transaction(fn(tx: sqlite.Conn) -> ! {
+  tx.exec("update accounts set cents = cents - ? where id = ?", ["5000", from])?
+  tx.exec("update accounts set cents = cents + ? where id = ?", ["5000", to])?
+})?
+```
+
+`transaction_with(mode, work)` chooses how it starts: `"deferred"` (the default: locks when first needed), `"immediate"` (takes the write lock at once, the usual choice for writes: two writers then never fail halfway with a lock conflict) or `"exclusive"`.
+
+By hand, use `begin()`, `commit()` and `rollback()`, and `in_transaction()` to know where you are. Savepoints mark a point inside a transaction to go back to:
+
+```binx
+db.begin()?
+db.exec("insert into orders (city, cents) values (?, ?)", ["Gatineau", "800"])?
+db.savepoint("before_discount")?
+db.exec("update orders set cents = cents - 100", [])?
+db.rollback_to("before_discount")?      // undoes only the discount
+db.release_savepoint("before_discount")?
+db.commit()?
+```
+
+A savepoint's name has only letters, digits and `_`.
+
+
+## Prepared statements
+
+A statement that runs many times can be prepared once: SQLite reads the SQL once, which is faster for big imports.
+
+```binx
+let add = db.prepare("insert into cities (name) values (?)")?
+for name in ["Laval", "Lévis", "Gatineau"] {
+  add.apply([name])?
+}
+add.release()
+```
+
+A statement has `fetch` (rows) and `apply` (rows changed), each with a `_with` version taking `sqlite.Value`s. `release()` frees it; using it afterwards fails with `Unavailable`. A statement belongs to one connection: on a pool, take one with `acquire()` first.
+
+
+## Time limits and cancelling
+
+`db.with_timeout(ms)` gives a copy of the connection whose statements stop after `ms` milliseconds, failing with `Unavailable` and `e.fields["timeout"] == "yes"`. The `timeout` setting does the same for every statement.
+
+```binx
+match db.with_timeout(2_000).query(report_sql, []) {
+  ok(rows) -> show(rows)
+  err(e) -> print("the report took too long")
+}
+```
+
+`db.cancel()`, called from another process, stops the statement the connection is running now: it fails with `Failed` (`interrupted`).
+
+
+## Backups
+
+`db.backup_to(path)` copies the whole database into another file, consistently, while other connections keep reading and writing. The file at `path` is replaced. It waits for a lock on that file as long as the connection waits for its own (`busy_timeout`).
+
+```binx
+db.backup_to("/backups/shop-{time.now().format("2006-01-02")}.db")?
+```
+
+
+## Pools: many processes, one database
+
+A BinX program often has thousands of processes. `sqlite.pool(path, size)` gives a connection they can all share: each call borrows one of up to `size` real connections and gives it back when done. Many processes can read at once; writes take turns (each waits up to `busy_timeout`).
+
+```binx
+let db = sqlite.pool("shop.db", 8)?
+for order in orders {
+  spawn save(db, order)     // each process uses db as if it were its own
+}
+```
+
+- `transaction` on a pool runs the whole transaction on one borrowed connection.
+- `acquire()` borrows one connection for you to keep, for prepared statements or `begin`/`commit` by hand; `close()` gives it back. On a single connection it fails with `Invalid`: that connection already is one. If a process ends while holding one, the pool gets it back and rolls back what it left open.
+- `close()` on the pool closes its connections (those lent out, when they come back); calls after that fail with `Unavailable`.
+- `:memory:` can't be pooled: each connection to it is a separate database.
+
+
+## What's included
+
+SQLite is compiled with:
+- **JSON** functions (`json_extract`, `->>`).
+- **FTS5** full-text search (`create virtual table notes using fts5(body)`).
+- **R-tree** indexes for ranges and maps.
+- **Math** functions (`sqrt`, `pow`, `ln`).
+
+Double-quoted strings are refused, so `"name"` is always a column, never text. Loading extensions from files is turned off.
+
+It runs on every system BinX builds for. It isn't available in the playground or `binx repl`, which can't open files: `binx run` the program instead.
+
+SQLite is public domain. Its source is in the compiler's `runtime/sqlite`, with the steps to update it.
+
+
+## Compared with Go and Rust
+
+| | BinX `sqlite` | Go (`mattn/go-sqlite3`) | Rust (`rusqlite`) |
+|---|---|---|---|
+| SQLite included | ✅ built in | ✅ needs cgo and a C compiler | ✅ with the `bundled` feature |
+| Values passed separately (`?`) | ✅ | ✅ | ✅ |
+| Typed values and NULL | ✅ | ✅ | ✅ |
+| Transactions, all three modes | ✅ | ✅ | ✅ |
+| Savepoints | ✅ | ✅ (SQL) | ✅ |
+| Prepared statements | ✅ | ✅ | ✅ |
+| Online backup | ✅ | ✅ | ✅ |
+| Time limit per statement | ✅ | ✅ (context) | ✅ (progress handler) |
+| Cancelling from elsewhere | ✅ | ✅ (context) | ✅ (interrupt handle) |
+| Pool for many threads/processes | ✅ built in | ✅ (`database/sql`) | `r2d2` crate |
+| Failures by kind | ✅ | error codes | error codes |
+| FTS5, JSON, R-tree, math | ✅ | build tags | features |
+| Custom SQL functions written in the language | not yet | ✅ | ✅ |
+| Loading extensions | off, for safety | ✅ | ✅ |
+| Incremental BLOB reading | not yet | ❌ | ✅ |

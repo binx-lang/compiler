@@ -1,0 +1,27 @@
+// Reading a column as a type it doesn't hold stops the program, saying
+// which column and what it holds. The column is chosen on the command line.
+
+import os
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let r = db.one("select 2.5 as f, 'Laval' as t, x'ff' as b, 3 as n, 'maybe' as w", [])
+  let which = os.args()[0]
+  match which {
+    "int_of_float" -> print(r.int("f") ?? 0)
+    "int_of_text" -> print(r.int("t") ?? 0)
+    "int_of_bytes" -> print(r.int("b") ?? 0)
+    "float_of_text" -> print(r.float("t") ?? 0.0)
+    "float_of_bytes" -> print(r.float("b") ?? 0.0)
+    "decimal_of_text" -> print(r.decimal("t") ?? 0.00)
+    "bool_of_int" -> print(r.bool("n") ?? false)
+    "string_of_bytes" -> print(r.string("b") ?? "")
+    "time_of_text" -> print((r.timestamp("w") ?? panic("none")).unix())
+    "time_of_float" -> print((r.timestamp("f") ?? panic("none")).unix())
+    "time_of_bytes" -> print((r.timestamp("b") ?? panic("none")).unix())
+    "int_of_huge" -> print(db.one("select 1e300 as h", []).int("h") ?? 0)
+    "no_column" -> print(r.int("city") ?? 0)
+    _ -> print("?")
+  }
+}

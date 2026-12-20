@@ -339,11 +339,18 @@ fn a_path_too_long_is_refused_not_cut_short() {
     assert!(!o.status.success(), "{t}");
     assert!(!t.contains("started"), "{t}");
     if enforced_or_refused(&t) {
-        assert!(t.contains("a folder in binx.json's sandbox has a path longer than the system allows"), "{t}");
+        assert!(
+            t.contains("a folder in binx.json's sandbox has a path longer than the system allows"),
+            "{t}"
+        );
     }
 
     // The same for the coverage file the tools ask the program to write.
-    project(&d, r#"{"read": ["."]}"#, "fn main() {\n  print(\"started\")\n}\n");
+    project(
+        &d,
+        r#"{"read": ["."]}"#,
+        "fn main() {\n  print(\"started\")\n}\n",
+    );
     let exe = build(&d);
     let o = Command::new(&exe)
         .current_dir(&d)
@@ -354,7 +361,10 @@ fn a_path_too_long_is_refused_not_cut_short() {
     let t = text(&o);
     assert!(!o.status.success(), "{t}");
     if enforced_or_refused(&t) {
-        assert!(t.contains("the coverage or profile file has a path longer than the system allows"), "{t}");
+        assert!(
+            t.contains("the coverage or profile file has a path longer than the system allows"),
+            "{t}"
+        );
     }
     let _ = fs::remove_dir_all(&d);
 }

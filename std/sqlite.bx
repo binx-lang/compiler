@@ -1,0 +1,1026 @@
+/*
+  sqlite: SQLite databases, built into BinX.
+
+    import sqlite
+
+    let db = sqlite.open("shop.db")?
+    db.run("create table if not exists orders (id integer primary key, city text, cents integer)")?
+    let id = db.insert("insert into orders (city, cents) values (?, ?)", ["Montreal", "1295"])?
+    for row in db.query("select city, cents from orders where cents > ?", ["1000"])? {
+      print("{row.string("city") ?? ""}: {row.int("cents") ?? 0}")
+    }
+
+  The same calls as the postgres and mysql packages (query, one, exec,
+  insert, run, transaction, prepare, pool), so code moves between them.
+  SQLite itself is SQLite's own C code (runtime/sqlite, unchanged), compiled
+  only into programs that import this module: BinX doesn't reimplement it.
+*/
+
+import process
+import time
+
+extern fn bx_sqlite_open(path: String, flags: Int) -> Int
+extern fn bx_sqlite_close(h: Int)
+extern fn bx_sqlite_errcode(h: Int) -> Int
+extern fn bx_sqlite_errmsg(h: Int) -> String
+extern fn bx_sqlite_exec(h: Int, sql: String) -> Int
+extern fn bx_sqlite_busy_timeout(h: Int, ms: Int) -> Int
+extern fn bx_sqlite_deadline(h: Int, ms: Int)
+extern fn bx_sqlite_timed_out(h: Int) -> Bool
+extern fn bx_sqlite_interrupt(h: Int)
+extern fn bx_sqlite_info(h: Int, what: Int) -> Int
+extern fn bx_sqlite_backup(from: Int, to: Int) -> Int
+extern fn bx_sqlite_version() -> String
+extern fn bx_sqlite_prepare(h: Int, sql: String) -> Int
+extern fn bx_sqlite_finalize(h: Int)
+extern fn bx_sqlite_stmt_info(h: Int, what: Int) -> Int
+extern fn bx_sqlite_bind(h: Int, i: Int, kind: Int, n: Int, f: Float, b: Bytes) -> Int
+extern fn bx_sqlite_step(h: Int) -> Int
+extern fn bx_sqlite_reset(h: Int)
+extern fn bx_sqlite_column_type(h: Int, i: Int) -> Int
+extern fn bx_sqlite_column_int(h: Int, i: Int) -> Int
+extern fn bx_sqlite_column_float(h: Int, i: Int) -> Float
+extern fn bx_sqlite_column_bytes(h: Int, i: Int) -> Bytes
+extern fn bx_sqlite_column_text_info(h: Int, i: Int, what: Int) -> String
+
+let ROW = 100
+let DONE = 101
+
+// ================================================================ values
+
+/*
+  A value as SQLite stores it. `query` and friends take text (`List[String?]`,
+  like PHP's PDO), which SQLite converts to each column's type; the `_with`
+  calls take these, for exact numbers and bytes:
+
+    db.exec_with("insert into photos (id, data, note) values (?, ?, ?)", [sqlite.integer(7), sqlite.blob(jpeg), sqlite.null_value()])?
+*/
+enum Value {
+  Null
+  Integer(n: Int)
+  Real(x: Float)
+  Text(s: String)
+  Blob(b: Bytes)
+}
+
+// SQL's NULL, for the `_with` calls (BinX itself has no null).
+fn null_value() -> Value {
+  Null
+}
+
+fn integer(n: Int) -> Value {
+  Integer(n)
+}
+
+fn real(x: Float) -> Value {
+  Real(x)
+}
+
+fn text(s: String) -> Value {
+  Text(s)
+}
+
+fn blob(b: Bytes) -> Value {
+  Blob(b)
+}
+
+private fn values_of(list: List[String?]) -> List[Value] {
+  var out: List[Value] = []
+  for v in list {
+    match v {
+      some(s) -> out.push(Text(s))
+      none -> out.push(Null)
+    }
+  }
+  out
+}
+
+// The version of SQLite built in: "3.55.0".
+fn version() -> String {
+  bx_sqlite_version()
+}
+
+// ================================================================ settings
+
+type Config {
+  path: String
+  flags: Int
+  memory: Bool
+  busy_timeout: Int
+  foreign_keys: Bool
+  journal_mode: String
+  synchronous: String
+  timeout: Int
+}
+
+/*
+  "shop.db", "/var/lib/shop/shop.db?mode=ro", ":memory:", or a URI
+  ("file:shop.db?mode=ro", read by SQLite itself), then settings after `?`.
+*/
+private fn parse_path(path: String) -> Config! {
+  var cfg = Config(path, 6, false, 5_000, true, "wal", "normal", 0)
+  if path == "" {
+    return Invalid("sqlite: no database path (use \":memory:\" for one in memory)")
+  }
+  if path.starts_with("file:") {
+    cfg.flags = 6 | 64
+    cfg.memory = path.contains("mode=memory") or path.starts_with("file::memory:")
+    if cfg.memory {
+      cfg.journal_mode = "memory"
+    }
+    return cfg
+  }
+
+  var query = ""
+  let q = path.find("?") ?? -1
+  if q >= 0 {
+    cfg.path = path.slice(0, q)
+    query = path.slice(q + 1, path.len())
+  }
+  if cfg.path == ":memory:" {
+    cfg.memory = true
+    cfg.journal_mode = "memory"
+  }
+
+  for pair in query.split("&") {
+    if pair == "" {
+      continue
+    }
+    let eq = pair.find("=") ?? pair.len()
+    let name = pair.slice(0, eq)
+    let value = if eq < pair.len() { pair.slice(eq + 1, pair.len()) } else { "" }
+    match name {
+      "mode" -> cfg.flags = match value {
+        "ro" -> 1
+        "rw" -> 2
+        "rwc" -> 6
+        _ -> return Invalid("sqlite: mode is ro, rw or rwc, got {value}")
+      }
+      "busy_timeout" -> cfg.busy_timeout = number(name, value)?
+      "timeout" -> cfg.timeout = number(name, value)?
+      "foreign_keys" -> cfg.foreign_keys = match value {
+        "true" -> true
+        "false" -> false
+        _ -> return Invalid("sqlite: foreign_keys is true or false, got {value}")
+      }
+      "journal_mode" -> {
+        if not one_of(value, ["wal", "delete", "truncate", "persist", "memory", "off"]) {
+          return Invalid("sqlite: journal_mode is wal, delete, truncate, persist, memory or off, got {value}")
+        }
+        cfg.journal_mode = value
+      }
+      "synchronous" -> {
+        if not one_of(value, ["off", "normal", "full", "extra"]) {
+          return Invalid("sqlite: synchronous is off, normal, full or extra, got {value}")
+        }
+        cfg.synchronous = value
+      }
+      _ -> return Invalid("sqlite: no setting named {name} (mode, busy_timeout, timeout, foreign_keys, journal_mode, synchronous)")
+    }
+  }
+  cfg
+}
+
+private fn one_of(x: String, xs: List[String]) -> Bool {
+  for y in xs {
+    if y == x {
+      return true
+    }
+  }
+  false
+}
+
+private fn number(name: String, value: String) -> Int! {
+  let n = value.to_int() ?? -1
+  if n < 0 or n > 86_400_000 {
+    return Invalid("sqlite: {name} is a number of milliseconds, got {value}")
+  }
+  n
+}
+
+// ================================================================ connections
+
+// How a connection reaches its database: its own handle, or through a pool.
+enum Link {
+  Direct(h: Int)
+  Pooled(box: Channel[Ask])
+}
+
+// An open database.
+type Conn {
+  link: Link
+  cfg: Config
+
+  // Lent by a pool: its number there, and the pool's mailbox to give it
+  // back to. -1 and none for a connection of its own.
+  lent: Int
+  home: Channel[Ask]?
+
+  // Rows of the statements this connection ran: the same as `query` gives.
+  fn query(self, sql: String, values: List[String?]) -> List[Row]! {
+    self.execute(sql, values_of(values))?.rows
+  }
+
+  fn query_with(self, sql: String, values: List[Value]) -> List[Row]! {
+    self.execute(sql, values)?.rows
+  }
+
+  // Its only row: NotFound when there's none, Conflict when there are more.
+  fn one(self, sql: String, values: List[String?]) -> Row! {
+    only(self.execute(sql, values_of(values))?.rows)
+  }
+
+  fn one_with(self, sql: String, values: List[Value]) -> Row! {
+    only(self.execute(sql, values)?.rows)
+  }
+
+  // How many rows one statement inserted, updated or deleted.
+  fn exec(self, sql: String, values: List[String?]) -> Int! {
+    self.execute(sql, values_of(values))?.affected
+  }
+
+  fn exec_with(self, sql: String, values: List[Value]) -> Int! {
+    self.execute(sql, values)?.affected
+  }
+
+  // Runs an INSERT, and gives the rowid it made.
+  fn insert(self, sql: String, values: List[String?]) -> Int! {
+    self.execute(sql, values_of(values))?.insert_id
+  }
+
+  fn insert_with(self, sql: String, values: List[Value]) -> Int! {
+    self.execute(sql, values)?.insert_id
+  }
+
+  // SQL without values: one statement or several separated by `;`
+  // (migrations). How many rows the last one changed.
+  fn run(self, sql: String) -> Int! {
+    match self.link {
+      Pooled(box) -> {
+        let c = borrow(box)?
+        let r = c.run(sql)
+        c.close()
+        r
+      }
+      Direct(h) -> {
+        bx_sqlite_deadline(h, self.cfg.timeout)
+        let rc = bx_sqlite_exec(h, sql)
+        bx_sqlite_deadline(h, 0)
+        if rc != 0 {
+          failure(h, rc, self.cfg.timeout)?
+        }
+        bx_sqlite_info(h, 0)
+      }
+    }
+  }
+
+  // One statement with its values: its rows, what it changed, the rowid
+  // it inserted.
+  fn execute(self, sql: String, values: List[Value]) -> Outcome! {
+    match self.link {
+      Pooled(box) -> {
+        let c = borrow(box)?
+        let r = c.execute(sql, values)
+        c.close()
+        r
+      }
+      Direct(h) -> {
+        let st = prepare_one(h, sql)?
+        let r = run_prepared(h, st, values, self.cfg.timeout)
+        bx_sqlite_finalize(st)
+        r
+      }
+    }
+  }
+
+  // A copy that stops each statement after `ms` milliseconds (0: never),
+  // failing with Unavailable and e.fields["timeout"] = "yes".
+  fn with_timeout(self, ms: Int) -> Conn {
+    var c = self
+    c.cfg.timeout = if ms > 0 { ms } else { 0 }
+    c
+  }
+
+  // From another process: stops the statement this connection is running
+  // (it fails with Failed, "interrupted"). Nothing for a pool.
+  fn cancel(self) {
+    match self.link {
+      Direct(h) -> bx_sqlite_interrupt(h)
+      Pooled(_) -> {}
+    }
+  }
+
+  // True inside a transaction.
+  fn in_transaction(self) -> Bool {
+    match self.link {
+      Direct(h) -> bx_sqlite_info(h, 3) == 1
+      Pooled(_) -> false
+    }
+  }
+
+  // Copies the whole database, consistently, into the file at `path`
+  // (replaced; a plain path, without settings), while others keep using
+  // it. Waits for a lock on that file as long as this connection waits
+  // for its own (busy_timeout).
+  fn backup_to(self, path: String) -> ! {
+    match self.link {
+      Pooled(box) -> {
+        let c = borrow(box)?
+        match c.backup_to(path) {
+          ok -> c.close()
+          err(e) -> {
+            c.close()
+            return e
+          }
+        }
+      }
+      Direct(h) -> {
+        let to = bx_sqlite_open(path, 6)
+        let _ = bx_sqlite_busy_timeout(to, self.cfg.busy_timeout)
+        let opened = bx_sqlite_errcode(to)
+        if opened != 0 {
+          failure(to, opened, 0) catch e {
+            bx_sqlite_close(to)
+            return e
+          }
+        }
+        let rc = bx_sqlite_backup(h, to)
+        if rc != 0 {
+          failure(to, rc, 0) catch e {
+            bx_sqlite_close(to)
+            return e
+          }
+        }
+        bx_sqlite_close(to)
+      }
+    }
+  }
+
+  // Runs `work` in a transaction: commits if it succeeds, rolls back if it
+  // fails, and passes the failure up unchanged. On a pool, the whole
+  // transaction runs on one borrowed connection.
+  fn transaction(self, work: fn(Conn) -> !) -> ! {
+    self.transaction_with("deferred", work)
+  }
+
+  /*
+    The same, starting the way SQLite calls `mode`: "deferred" (locks when
+    first needed), "immediate" (takes the write lock at once: no
+    SQLITE_BUSY halfway through, the usual choice for writes) or
+    "exclusive".
+  */
+  fn transaction_with(self, mode: String, work: fn(Conn) -> !) -> ! {
+    if not one_of(mode, ["deferred", "immediate", "exclusive"]) {
+      return Invalid("sqlite: a transaction is deferred, immediate or exclusive, got {mode}")
+    }
+    match self.link {
+      Pooled(box) -> {
+        let c = borrow(box)?
+        match c.transaction_with(mode, work) {
+          ok -> c.close()
+          err(e) -> {
+            c.close()
+            return e
+          }
+        }
+      }
+      Direct(_) -> {
+        self.run("begin {mode}")?
+        match work(self) {
+          ok -> self.commit()
+          err(e) -> {
+            self.rollback() catch _ {}
+            e
+          }
+        }
+      }
+    }
+  }
+
+  fn begin(self) -> ! {
+    self.on_own("begin")?
+    let _ = self.run("begin")?
+  }
+
+  fn commit(self) -> ! {
+    let _ = self.run("commit")?
+  }
+
+  fn rollback(self) -> ! {
+    let _ = self.run("rollback")?
+  }
+
+  // A point inside a transaction to roll back to.
+  fn savepoint(self, name: String) -> ! {
+    let _ = self.run("savepoint {savepoint_name(name)?}")?
+  }
+
+  fn rollback_to(self, name: String) -> ! {
+    let _ = self.run("rollback to {savepoint_name(name)?}")?
+  }
+
+  fn release_savepoint(self, name: String) -> ! {
+    let _ = self.run("release {savepoint_name(name)?}")?
+  }
+
+  // A statement prepared once, to run many times. On a pool, take one
+  // connection with `acquire` first: a statement belongs to one connection.
+  fn prepare(self, sql: String) -> Statement! {
+    match self.link {
+      Direct(h) -> Statement(h, prepare_one(h, sql)?, sql, self.cfg.timeout)
+      Pooled(_) -> Invalid("sqlite: prepare needs one connection: take one from the pool with acquire()")
+    }
+  }
+
+  // One connection of a pool for yourself (close() gives it back). On a
+  // single connection, Invalid: it already is one (as postgres and mysql).
+  fn acquire(self) -> Conn! {
+    match self.link {
+      Pooled(box) -> borrow(box)
+      Direct(_) -> Invalid("sqlite: acquire takes a connection from a pool (sqlite.pool)")
+    }
+  }
+
+  // Closes the connection. Closing a pool closes its connections (those
+  // lent out when they come back); closing one borrowed from a pool gives
+  // it back.
+  fn close(self) {
+    match self.home {
+      some(box) -> {
+        give_back(self, box)
+        return
+      }
+      none -> {}
+    }
+    match self.link {
+      Pooled(box) -> box.send(Shut)
+      Direct(h) -> bx_sqlite_close(h)
+    }
+  }
+
+  private fn on_own(self, what: String) -> ! {
+    match self.link {
+      Pooled(_) -> return Invalid("sqlite: {what} needs one connection: take one from the pool with acquire()")
+      Direct(_) -> {}
+    }
+  }
+}
+
+// What a statement gave.
+type Outcome {
+  rows: List[Row]
+  affected: Int
+  insert_id: Int
+}
+
+private fn only(rows: List[Row]) -> Row! {
+  if rows.len() == 0 {
+    return NotFound("sqlite: no row")
+  }
+  if rows.len() > 1 {
+    return Conflict("sqlite: {rows.len()} rows where one was expected")
+  }
+  rows[0]
+}
+
+private fn savepoint_name(name: String) -> String! {
+  if name == "" {
+    return Invalid("sqlite: a savepoint needs a name")
+  }
+  for i in 0..name.len() {
+    let c = name.byte(i)
+    let ok = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95
+    if not ok {
+      return Invalid("sqlite: a savepoint's name has only letters, digits and _, got {name}")
+    }
+  }
+  name
+}
+
+/*
+  Opens (creating it, unless mode=ro or rw) the database at `path`:
+
+    sqlite.open("shop.db")
+    sqlite.open("/var/lib/shop/shop.db?mode=ro")
+    sqlite.open(":memory:")
+
+  Every connection waits up to 5 s for a lock another holds (busy_timeout),
+  checks foreign keys, and uses WAL (readers never block the writer).
+*/
+fn open(path: String) -> Conn! {
+  let cfg = parse_path(path)?
+  Conn(Direct(connect(cfg)?), cfg, -1, none)
+}
+
+private fn connect(cfg: Config) -> Int! {
+  let h = bx_sqlite_open(cfg.path, cfg.flags)
+  let rc = bx_sqlite_errcode(h)
+  if rc != 0 {
+    failure(h, rc, 0) catch e {
+      bx_sqlite_close(h)
+      return e
+    }
+  }
+  let _ = bx_sqlite_busy_timeout(h, cfg.busy_timeout)
+
+  var setup = ["pragma foreign_keys = {if cfg.foreign_keys { "on" } else { "off" }}"]
+  if cfg.flags != 1 and not cfg.memory {
+    setup.push("pragma journal_mode = {cfg.journal_mode}")
+  }
+  setup.push("pragma synchronous = {cfg.synchronous}")
+  for sql in setup {
+    let r = bx_sqlite_exec(h, sql)
+    if r != 0 {
+      failure(h, r, 0) catch e {
+        bx_sqlite_close(h)
+        return e
+      }
+    }
+  }
+  h
+}
+
+// ================================================================ statements
+
+// Prepares the one statement in `sql`: Invalid when there is none, or more.
+private fn prepare_one(h: Int, sql: String) -> Int! {
+  let st = bx_sqlite_prepare(h, sql)
+  if st == 0 {
+    let rc = bx_sqlite_errcode(h)
+    if rc == 0 {
+      return Invalid("sqlite: no statement in the SQL")
+    }
+    failure(h, rc, 0)?
+  }
+  let used = bx_sqlite_stmt_info(st, 0)
+  let bytes = sql.to_bytes()
+  let rest = (bytes.slice(used, bytes.len()).to_string() ?? "").trim()
+  if rest != "" {
+    // Only comments may follow.
+    let more = bx_sqlite_prepare(h, rest)
+    if more != 0 or bx_sqlite_errcode(h) != 0 {
+      bx_sqlite_finalize(more)
+      bx_sqlite_finalize(st)
+      return Invalid("sqlite: one statement at a time here: run several with run(sql)")
+    }
+  }
+  st
+}
+
+private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> Outcome! {
+  let wanted = bx_sqlite_stmt_info(st, 1)
+  if values.len() != wanted {
+    return Invalid("sqlite: the SQL takes {wanted} values, got {values.len()}")
+  }
+  bx_sqlite_reset(st)
+  for i in 0..values.len() {
+    let empty = "".to_bytes()
+    let rc = match values[i] {
+      Null -> bx_sqlite_bind(st, i + 1, 0, 0, 0.0, empty)
+      Integer(n) -> bx_sqlite_bind(st, i + 1, 1, n, 0.0, empty)
+      Real(x) -> bx_sqlite_bind(st, i + 1, 2, 0, x, empty)
+      Text(s) -> bx_sqlite_bind(st, i + 1, 3, 0, 0.0, s.to_bytes())
+      Blob(b) -> bx_sqlite_bind(st, i + 1, 4, 0, 0.0, b)
+    }
+    if rc != 0 {
+      failure(h, rc, 0)?
+    }
+  }
+
+  let count = bx_sqlite_stmt_info(st, 2)
+  var names: List[String] = []
+  var index: Map[String, Int] = {}
+  for i in 0..count {
+    let name = bx_sqlite_column_text_info(st, i, 0)
+    names.push(name)
+    if not index.has(name) {
+      index[name] = i
+    }
+  }
+
+  var rows: List[Row] = []
+  bx_sqlite_deadline(h, timeout)
+  while true {
+    let rc = bx_sqlite_step(st)
+    if rc == DONE {
+      break
+    }
+    if rc != ROW {
+      failure(h, rc, timeout) catch e {
+        bx_sqlite_deadline(h, 0)
+        bx_sqlite_reset(st)
+        return e
+      }
+    }
+    var values_out: List[Value] = []
+    for i in 0..count {
+      values_out.push(match bx_sqlite_column_type(st, i) {
+        1 -> Integer(bx_sqlite_column_int(st, i))
+        2 -> Real(bx_sqlite_column_float(st, i))
+        3 -> Text(bx_sqlite_column_bytes(st, i).to_string() ?? "")
+        4 -> Blob(bx_sqlite_column_bytes(st, i))
+        _ -> Null
+      })
+    }
+    rows.push(Row(names, index, values_out))
+  }
+  bx_sqlite_deadline(h, 0)
+
+  let changed = if bx_sqlite_stmt_info(st, 3) == 1 { 0 } else { bx_sqlite_info(h, 0) }
+  let id = bx_sqlite_info(h, 1)
+  bx_sqlite_reset(st)
+  Outcome(rows, changed, id)
+}
+
+// A statement prepared once, to run many times with different values.
+type Statement {
+  conn: Int
+  h: Int
+  sql: String
+  timeout: Int
+
+  fn fetch(self, values: List[String?]) -> List[Row]! {
+    self.run_with(values_of(values))?.rows
+  }
+
+  fn fetch_with(self, values: List[Value]) -> List[Row]! {
+    self.run_with(values)?.rows
+  }
+
+  // How many rows it changed.
+  fn apply(self, values: List[String?]) -> Int! {
+    self.run_with(values_of(values))?.affected
+  }
+
+  fn apply_with(self, values: List[Value]) -> Int! {
+    self.run_with(values)?.affected
+  }
+
+  // Frees it. Using it afterwards fails with Unavailable. A statement keeps
+  // its connection open until it's released.
+  fn release(self) {
+    bx_sqlite_finalize(self.h)
+  }
+
+  private fn run_with(self, values: List[Value]) -> Outcome! {
+    if bx_sqlite_stmt_info(self.h, 4) == 0 {
+      return Unavailable("sqlite: the statement was released")
+    }
+    run_prepared(self.conn, self.h, values, self.timeout)
+  }
+}
+
+// ================================================================ rows
+
+// A row of a result: read each column by name.
+type Row {
+  names: List[String]
+  index: Map[String, Int]
+  values: List[Value]
+
+  // The column as SQLite stored it.
+  fn value(self, name: String) -> Value {
+    self.values[self.position(name)]
+  }
+
+  // Any column as text: none for NULL. Bytes that aren't UTF-8 text stop
+  // the program (read them with `bytes`).
+  fn string(self, name: String) -> String? {
+    match self.value(name) {
+      Null -> none
+      Integer(n) -> "{n}"
+      Real(x) -> "{x}"
+      Text(s) -> s
+      Blob(b) -> b.to_string() ?? wrong_string(name, "bytes that aren't UTF-8 text", "text (read it with bytes)")
+    }
+  }
+
+  fn int(self, name: String) -> Int? {
+    match self.value(name) {
+      Null -> none
+      Integer(n) -> n
+      Real(x) -> {
+        let n = x.to_int() ?? wrong_int(name, "{x}")
+        if n.to_float() != x {
+          return wrong_int(name, "{x}")
+        }
+        n
+      }
+      Text(s) -> s.trim().to_int() ?? wrong_int(name, s)
+      Blob(_) -> wrong_int(name, "bytes")
+    }
+  }
+
+  fn float(self, name: String) -> Float? {
+    match self.value(name) {
+      Null -> none
+      Integer(n) -> n.to_float()
+      Real(x) -> x
+      Text(s) -> s.trim().to_float() ?? wrong_float(name, s)
+      Blob(_) -> wrong_float(name, "bytes")
+    }
+  }
+
+  // Exact: store money as text ("12.50") or integer cents; a REAL column
+  // holds a binary float, read as written by SQLite.
+  fn decimal(self, name: String) -> Decimal? {
+    match self.string(name) {
+      none -> none
+      some(s) -> s.trim().to_decimal() ?? wrong_decimal(name, s)
+    }
+  }
+
+  // 0 and 1 (SQLite has no booleans: `true` is stored as 1).
+  fn bool(self, name: String) -> Bool? {
+    match self.int(name) {
+      none -> none
+      some(n) -> {
+        if n == 0 {
+          return false
+        }
+        if n == 1 {
+          return true
+        }
+        wrong_bool(name, "{n}")
+      }
+    }
+  }
+
+  // A BLOB as stored; text as its UTF-8 bytes.
+  fn bytes(self, name: String) -> Bytes? {
+    match self.value(name) {
+      Null -> none
+      Blob(b) -> b
+      Text(s) -> s.to_bytes()
+      Integer(n) -> "{n}".to_bytes()
+      Real(x) -> "{x}".to_bytes()
+    }
+  }
+
+  /*
+    A moment, read as UTC: text as SQLite's date functions write it
+    ("2026-12-20 14:30:00", "2026-12-20", ISO 8601 with T and a zone), or
+    an INTEGER of seconds since 1970 (unixepoch()).
+  */
+  fn timestamp(self, name: String) -> time.Time? {
+    match self.value(name) {
+      Null -> none
+      Integer(n) -> time.from_unix(n)
+      Real(x) -> wrong_time(name, "{x}")
+      Blob(_) -> wrong_time(name, "bytes")
+      Text(s) -> {
+        let iso = if s.len() == 10 { s + " 00:00:00" } else { s }
+        time.parse(iso) catch bad { wrong_time(name, s) }
+      }
+    }
+  }
+
+  // The names of the row's columns, in order.
+  fn columns_of(self) -> List[String] {
+    self.names
+  }
+
+  private fn position(self, name: String) -> Int {
+    match self.index[name] {
+      some(i) -> i
+      none -> panic("sqlite: no column \"{name}\" in this row (its columns: {self.names.join(", ")})")
+    }
+  }
+}
+
+private fn wrong_string(name: String, got: String, want: String) -> String {
+  panic("sqlite: column \"{name}\" holds {got}, not {want}")
+}
+
+private fn wrong_int(name: String, got: String) -> Int {
+  panic("sqlite: column \"{name}\" holds {got}, not a whole number")
+}
+
+private fn wrong_float(name: String, got: String) -> Float {
+  panic("sqlite: column \"{name}\" holds {got}, not a number")
+}
+
+private fn wrong_decimal(name: String, got: String) -> Decimal {
+  panic("sqlite: column \"{name}\" holds {got}, not a decimal number")
+}
+
+private fn wrong_bool(name: String, got: String) -> Bool {
+  panic("sqlite: column \"{name}\" holds {got}, not 0 or 1")
+}
+
+private fn wrong_time(name: String, got: String) -> time.Time {
+  panic("sqlite: column \"{name}\" holds {got}, not a date and time")
+}
+
+// ================================================================ failures
+
+/*
+  SQLite's result code as a failure kind, with its message and code:
+
+    sqlite: UNIQUE constraint failed: users.email [2067]
+*/
+// The failure SQLite reported on handle `h`.
+private fn failure(h: Int, rc: Int, timeout: Int) -> ! {
+  let message = bx_sqlite_errmsg(h)
+  let fields = {"code": "{rc}"}
+  if rc & 255 == 9 and bx_sqlite_timed_out(h) {
+    return Unavailable("sqlite: the statement took longer than {timeout} ms, and was stopped", {"code": "{rc}", "timeout": "yes"})
+  }
+  let text = "sqlite: {message} [{rc}]"
+  match rc & 255 {
+    19 -> {
+      // NOT NULL, CHECK and the column's type are the value's fault; UNIQUE,
+      // PRIMARY KEY and FOREIGN KEY are conflicts with other rows.
+      if rc == 1299 or rc == 275 or rc == 3091 {
+        return Invalid(text, fields)
+      }
+      Conflict(text, fields)
+    }
+    5 -> Conflict(text, fields)
+    6 -> Conflict(text, fields)
+    14 -> NotFound(text, fields)
+    8 -> Forbidden(text, fields)
+    3 -> Forbidden(text, fields)
+    23 -> Forbidden(text, fields)
+    13 -> Unavailable(text, fields)
+    21 -> Unavailable("sqlite: the connection or statement is closed [21]", fields)
+    1 -> Invalid(text, fields)
+    20 -> Invalid(text, fields)
+    18 -> Invalid(text, fields)
+    25 -> Invalid(text, fields)
+    _ -> Failed(text, fields)
+  }
+}
+
+// ================================================================ the pool
+
+/*
+  Up to `size` connections to one database file, shared by every process:
+  each call borrows one and gives it back. SQLite lets many read at once
+  and one write at a time: writes wait their turn (busy_timeout).
+
+    let db = sqlite.pool("shop.db", 8)?
+*/
+fn pool(path: String, size: Int) -> Conn! {
+  if size < 1 {
+    return Invalid("sqlite: a pool needs at least 1 connection, got {size}")
+  }
+  let cfg = parse_path(path)?
+  if cfg.memory {
+    return Invalid("sqlite: each connection to :memory: is its own database: open one connection instead of a pool")
+  }
+  let first = Conn(Direct(connect(cfg)?), cfg, -1, none)
+
+  let box: Channel[Ask] = channel()
+  spawn keep(box, cfg, size, first)
+
+  Conn(Pooled(box), cfg, -1, none)
+}
+
+enum Ask {
+  Take(reply: Channel[Conn!], who: Process)
+  Give(id: Int, healthy: Bool)
+  Lost(id: Int)
+  Shut
+}
+
+type Waiter {
+  reply: Channel[Conn!]
+  who: Process
+}
+
+// The pool's process: owns every connection, and lends them one at a time.
+private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
+  var idle: Map[Int, Conn] = {0: first}
+  var lent: Map[Int, Conn] = {}
+  var guards: Map[Int, Process] = {}
+  var waiting: Map[Int, Waiter] = {}
+  var count = 1
+  var serial = 0
+  var closed = false
+
+  for ask in box {
+    match ask {
+      Take(reply, who) -> {
+        if closed {
+          reply.send(Unavailable("sqlite: the pool is closed"))
+        } else {
+          serial += 1
+          waiting[serial] = Waiter(reply, who)
+        }
+      }
+
+      Give(id, healthy) -> {
+        match guards[id] {
+          some(g) -> g.stop()
+          none -> {}
+        }
+        guards.remove(id)
+        match lent[id] {
+          some(c) -> {
+            lent.remove(id)
+            if healthy and not closed {
+              idle[id] = c
+            } else {
+              c.close()
+              count -= 1
+            }
+          }
+          none -> {}
+        }
+      }
+
+      Lost(id) -> {
+        // Its process ended holding it: closing it rolls back what was open.
+        guards.remove(id)
+        match lent[id] {
+          some(c) -> {
+            lent.remove(id)
+            c.close()
+            count -= 1
+          }
+          none -> {}
+        }
+      }
+
+      Shut -> {
+        closed = true
+        for c in idle.values() {
+          c.close()
+        }
+        idle = {}
+        for w in waiting.values() {
+          w.reply.send(Unavailable("sqlite: the pool is closed"))
+        }
+        waiting = {}
+      }
+    }
+
+    // Serve whoever waits, oldest first.
+    for wid in waiting.keys() {
+      let w = waiting[wid] ?? Waiter(channel(), process.current())
+      if w.who.ended() {
+        waiting.remove(wid)
+        continue
+      }
+
+      var conn: Conn? = none
+      if idle.len() > 0 {
+        let oldest = idle.keys()[0]
+        conn = idle[oldest]
+        idle.remove(oldest)
+      } else if count < size {
+        match connect(cfg) {
+          ok(h) -> {
+            conn = Conn(Direct(h), cfg, -1, none)
+            count += 1
+          }
+          err(e) -> {
+            waiting.remove(wid)
+            w.reply.send(e)
+            continue
+          }
+        }
+      }
+
+      match conn {
+        none -> break
+        some(c) -> {
+          waiting.remove(wid)
+          serial += 1
+          var lend = c
+          lend.lent = serial
+          lend.home = box
+          lent[serial] = c
+          guards[serial] = spawn guard(w.who, serial, box)
+          w.reply.send(lend)
+        }
+      }
+    }
+  }
+}
+
+private fn guard(who: Process, id: Int, box: Channel[Ask]) {
+  let _ = who.wait()
+  box.send(Lost(id))
+}
+
+private fn borrow(box: Channel[Ask]) -> Conn! {
+  let reply: Channel[Conn!] = channel()
+  box.send(Take(reply, process.current()))
+  reply.receive() ?? Unavailable("sqlite: the pool is closed")
+}
+
+// Gives a borrowed connection back, rolling back a transaction left open.
+private fn give_back(conn: Conn, box: Channel[Ask]) {
+  var healthy = true
+  match conn.link {
+    Direct(h) -> {
+      if bx_sqlite_info(h, 3) == 0 {
+        healthy = bx_sqlite_exec(h, "rollback") == 0
+      }
+    }
+    Pooled(_) -> {}
+  }
+  box.send(Give(conn.lent, healthy))
+}

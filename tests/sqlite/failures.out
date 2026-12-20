@@ -1,0 +1,35 @@
+Conflict: sqlite: UNIQUE constraint failed: cities.name [2067] code=2067
+Invalid: sqlite: NOT NULL constraint failed: cities.name [1299] code=1299
+Invalid: sqlite: CHECK constraint failed: pop >= 0 [275] code=275
+Conflict: sqlite: FOREIGN KEY constraint failed [787] code=787
+Conflict: sqlite: UNIQUE constraint failed: cities.id [1555] code=1555
+Invalid: sqlite: near "selct": syntax error [1] code=1
+Invalid: sqlite: no such table: nowhere [1] code=1
+Invalid: sqlite: one statement at a time here: run several with run(sql) code=-
+ok 0
+Invalid: sqlite: no statement in the SQL code=-
+Invalid: sqlite: no statement in the SQL code=-
+Invalid: sqlite: the SQL takes 1 values, got 0 code=-
+Invalid: sqlite: the SQL takes 1 values, got 2 code=-
+Conflict: sqlite: UNIQUE constraint failed: cities.name [2067] code=2067
+2
+NotFound: sqlite: no row
+Conflict: sqlite: 2 rows where one was expected
+Invalid: sqlite: no database path (use ":memory:" for one in memory)
+NotFound: sqlite: unable to open database file [14]
+Invalid: sqlite: mode is ro, rw or rwc, got fast
+Invalid: sqlite: busy_timeout is a number of milliseconds, got soon
+Invalid: sqlite: timeout is a number of milliseconds, got -1
+Invalid: sqlite: foreign_keys is true or false, got maybe
+Invalid: sqlite: journal_mode is wal, delete, truncate, persist, memory or off, got fast
+Invalid: sqlite: synchronous is off, normal, full or extra, got sometimes
+Invalid: sqlite: no setting named color (mode, busy_timeout, timeout, foreign_keys, journal_mode, synchronous)
+opened shop.db?&mode=rwc&busy_timeout=100&timeout=0&foreign_keys=false&journal_mode=delete&synchronous=full
+opened shop.db?mode=rw
+NotFound: sqlite: unable to open database file [14]
+opened file:shop.db?mode=ro
+opened file::memory:
+Forbidden: sqlite: attempt to write a readonly database [8] code=8
+Failed: sqlite: file is not a database [26]
+Unavailable: sqlite: the connection or statement is closed [21] code=21
+Unavailable: sqlite: the connection or statement is closed [21] code=21

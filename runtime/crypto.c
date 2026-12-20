@@ -12,6 +12,8 @@
 #include <string.h>
 
 #include "mbedtls/base64.h"
+#include "mbedtls/gcm.h"
+#include "mbedtls/platform_util.h"
 #include "mbedtls/md.h"
 #include "mbedtls/md5.h"
 #include "mbedtls/pk.h"
@@ -210,5 +212,52 @@ void *bx_crypto_from_base64(const BxStr *text) {
     r = mbedtls_base64_decode(buf, need + 1, &n, (const unsigned char *)text->data, (size_t)text->len);
     void *s = r == 0 ? bx_str_from((const char *)buf, (int64_t)n) : NULL;
     free(buf);
+    return s;
+}
+
+/*
+ * AES-256-GCM: authenticated encryption. `seal` gives the ciphertext followed
+ * by its 16-byte tag; `open` checks the tag and gives the plaintext, or NULL
+ * (none) when the key, nonce, data or extra data don't match. The BinX side
+ * checks the lengths (32-byte key, 12-byte nonce) before calling.
+ */
+void *bx_crypto_aes256_gcm_seal(const BxStr *key, const BxStr *nonce, const BxStr *plain, const BxStr *aad) {
+    mbedtls_gcm_context g;
+    mbedtls_gcm_init(&g);
+    if (mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, (const unsigned char *)key->data, 256) != 0) {
+        bx_fatal("crypto.aes256_gcm_seal: the key wasn't accepted");
+    }
+    unsigned char *out = malloc((size_t)plain->len + 16 + 1);
+    if (!out) bx_fatal("out of memory");
+    int r = mbedtls_gcm_crypt_and_tag(&g, MBEDTLS_GCM_ENCRYPT, (size_t)plain->len,
+        (const unsigned char *)nonce->data, (size_t)nonce->len,
+        (const unsigned char *)aad->data, (size_t)aad->len,
+        (const unsigned char *)plain->data, out, 16, out + plain->len);
+    mbedtls_gcm_free(&g);
+    if (r != 0) bx_fatal("crypto.aes256_gcm_seal: encryption failed");
+    void *s = bx_str_from((const char *)out, plain->len + 16);
+    free(out);
+    return s;
+}
+
+void *bx_crypto_aes256_gcm_open(const BxStr *key, const BxStr *nonce, const BxStr *sealed, const BxStr *aad) {
+    if (sealed->len < 16) return NULL;
+    mbedtls_gcm_context g;
+    mbedtls_gcm_init(&g);
+    if (mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, (const unsigned char *)key->data, 256) != 0) {
+        bx_fatal("crypto.aes256_gcm_open: the key wasn't accepted");
+    }
+    size_t n = (size_t)sealed->len - 16;
+    unsigned char *out = malloc(n + 1);
+    if (!out) bx_fatal("out of memory");
+    int r = mbedtls_gcm_auth_decrypt(&g, n,
+        (const unsigned char *)nonce->data, (size_t)nonce->len,
+        (const unsigned char *)aad->data, (size_t)aad->len,
+        (const unsigned char *)sealed->data + n, 16,
+        (const unsigned char *)sealed->data, out);
+    mbedtls_gcm_free(&g);
+    void *s = r == 0 ? bx_str_from((const char *)out, (int64_t)n) : NULL;
+    mbedtls_platform_zeroize(out, n);
+    free(out);
     return s;
 }

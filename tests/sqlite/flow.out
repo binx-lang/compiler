@@ -1,0 +1,38 @@
+after commit 2
+rolled back: sqlite: UNIQUE constraint failed: stock.name [2067]
+after rollback 2
+inside true
+sqlite: a transaction is deferred, immediate or exclusive, got sometimes
+by hand 4
+after manual rollback 4
+sqlite: a savepoint needs a name
+sqlite: a savepoint's name has only letters, digits and _, got a b
+sqlite: a savepoint's name has only letters, digits and _, got x;drop
+sqlite: cannot commit - no transaction is active [1]
+prepared 7
+  Laval
+  Lévis
+  1
+sqlite: the SQL takes 1 values, got 0
+sqlite: the statement was released
+sqlite: near "selct": syntax error [1]
+backup 8
+sqlite: unable to open database file [14]
+backup refused: 5
+stopped: yes
+still works 8
+cancelled: sqlite: interrupted [9]
+pool made 20, total 28
+pool rolled back: 2067
+pool run 29
+pool in transaction false
+sqlite: prepare needs one connection: take one from the pool with acquire()
+sqlite: begin needs one connection: take one from the pool with acquire()
+acquired 30
+after a lost connection 30
+sqlite: the pool is closed
+same database false
+sqlite: a pool needs at least 1 connection, got 0
+sqlite: each connection to :memory: is its own database: open one connection instead of a pool
+sqlite: mode is ro, rw or rwc, got odd
+sqlite: unable to open database file [14]

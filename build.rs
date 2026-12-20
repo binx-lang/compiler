@@ -1,7 +1,7 @@
 // Lists the vendored mbedTLS and Monocypher files (runtime/mbedtls,
-// runtime/monocypher) for the compiler to
-// embed: main.rs includes the generated list, and writes the files out to
-// compile them the first time a program uses TLS.
+// runtime/monocypher) for the compiler to embed: main.rs includes the
+// generated list, and writes the files out to compile them the first time a
+// program uses TLS. SQLite (runtime/sqlite) is embedded by main.rs itself.
 
 use std::fs;
 use std::path::Path;
@@ -70,4 +70,5 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=runtime/mbedtls");
+    println!("cargo:rerun-if-changed=runtime/sqlite");
 }

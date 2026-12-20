@@ -1,0 +1,230 @@
+// Transactions, savepoints, prepared statements, backups, time limits,
+// cancelling, and pools shared by many processes.
+
+import fs
+import sqlite
+import time
+
+fn count(db: sqlite.Conn) -> Int {
+  (db.one("select count(*) as n from stock", []) ?? panic("count")).int("n") ?? 0
+}
+
+fn add(db: sqlite.Conn, name: String) -> ! {
+  db.exec("insert into stock (name) values (?)", [name])?
+}
+
+fn run_slow(db: sqlite.Conn, sql: String, done: Channel[String]) {
+  match db.one(sql, []) {
+    ok -> done.send("finished")
+    err(e) -> done.send("cancelled: {e.message}")
+  }
+}
+
+fn insert_one(pool: sqlite.Conn, i: Int, results: Channel[Int!]) {
+  results.send(pool.insert("insert into stock (name) values (?)", ["item {i}"]))
+}
+
+// Takes a connection, starts a transaction, and ends without giving it back.
+fn hold_and_end(pool: sqlite.Conn, lost: Channel[Bool]) {
+  let c = pool.acquire() ?? panic("acquire")
+  c.begin() catch _ { panic("begin") }
+  lost.send(true)
+}
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db?journal_mode=wal")
+  db.run("create table stock (id integer primary key, name text not null unique)")
+
+  // A transaction that succeeds, and one that fails halfway.
+  db.transaction(fn(tx: sqlite.Conn) -> ! {
+    add(tx, "maple syrup")?
+    add(tx, "poutine")?
+  })?
+  print("after commit {count(db)}")
+  match db.transaction(fn(tx: sqlite.Conn) -> ! {
+    add(tx, "bagel")?
+    add(tx, "poutine")?
+  }) {
+    ok -> print("committed")
+    err(e) -> print("rolled back: {e.message}")
+  }
+  print("after rollback {count(db)}")
+  db.transaction_with("immediate", fn(tx: sqlite.Conn) -> ! {
+    print("inside {tx.in_transaction()}")
+    add(tx, "tourtière")?
+  })?
+  match db.transaction_with("sometimes", fn(tx: sqlite.Conn) -> ! {}) {
+    ok -> print("odd mode accepted")
+    err(e) -> print(e.message)
+  }
+
+  // By hand, with savepoints.
+  db.begin()?
+  add(db, "cretons")?
+  db.savepoint("before_fudge")?
+  add(db, "fudge")?
+  db.rollback_to("before_fudge")?
+  db.release_savepoint("before_fudge")?
+  db.commit()?
+  print("by hand {count(db)}")
+  db.begin()?
+  add(db, "gone")?
+  db.rollback()?
+  print("after manual rollback {count(db)}")
+  for name in ["", "a b", "x;drop"] {
+    match db.savepoint(name) {
+      ok -> print("savepoint {name} accepted")
+      err(e) -> print(e.message)
+    }
+  }
+  match db.commit() {
+    ok -> print("commit outside a transaction worked")
+    err(e) -> print(e.message)
+  }
+
+  // A prepared statement, run many times.
+  let st = db.prepare("insert into stock (name) values (?)")?
+  for name in ["Laval", "Lévis", "Gatineau"] {
+    st.apply([name])?
+  }
+  print("prepared {count(db)}")
+  st.apply_with([sqlite.text("Sherbrooke")])?
+  let find = db.prepare("select name from stock where name like ? order by name")?
+  for row in find.fetch(["L%"])? {
+    print("  {row.string("name") ?? ""}")
+  }
+  print("  {find.fetch_with([sqlite.text("G%")])?.len()}")
+  match find.fetch([]) {
+    ok -> print("no values accepted")
+    err(e) -> print(e.message)
+  }
+  find.release()
+  find.release()
+  match find.fetch(["L%"]) {
+    ok -> print("released statement ran")
+    err(e) -> print(e.message)
+  }
+  st.release()
+  match db.prepare("selct") {
+    ok -> print("bad SQL prepared")
+    err(e) -> print(e.message)
+  }
+
+  // A backup, taken while the database is in use.
+  db.backup_to("copy.db")?
+  let copy = sqlite.open("copy.db?mode=ro")
+  print("backup {count(copy)}")
+  copy.close()
+  match db.backup_to("no/such/folder/copy.db") {
+    ok -> print("backup to nowhere worked")
+    err(e) -> print(e.message)
+  }
+  fs.write("locked.db", "")
+  let holder = sqlite.open("locked.db?journal_mode=delete")
+  holder.run("create table t (x); begin exclusive; insert into t values (1)")
+  let impatient = sqlite.open("shop.db?busy_timeout=0")
+  match impatient.backup_to("locked.db") {
+    ok -> print("backup over a locked file worked")
+    err(e) -> print("backup refused: {e.fields["code"] ?? ""}")
+  }
+  impatient.close()
+  holder.rollback()?
+  holder.close()
+
+  // A time limit: a long query stops, with timeout = yes.
+  let slow = "with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) as c from n"
+  match db.with_timeout(50).one(slow, []) {
+    ok -> print("never stopped")
+    err(e) -> print("stopped: {e.fields["timeout"] ?? "no"}")
+  }
+  print("still works {count(db.with_timeout(-1))}")
+
+  // Cancelling from another process.
+  let done: Channel[String] = channel()
+  spawn run_slow(db, slow, done)
+  // Cancel until it stops: a cancel that comes before the statement
+  // started does nothing.
+  var said = ""
+  while said == "" {
+    db.cancel()
+    said = done.receive_within(50) ?? ""
+  }
+  print(said)
+  db.close()
+
+  // A pool, shared by many processes at once.
+  let pool = sqlite.pool("shop.db?busy_timeout=10000", 4)?
+  let results: Channel[Int!] = channel()
+  for i in 0..20 {
+    spawn insert_one(pool, i, results)
+  }
+  var made = 0
+  for _ in 0..20 {
+    match results.receive() ?? panic("closed") {
+      ok -> made += 1
+      err(e) -> print(e.message)
+    }
+  }
+  print("pool made {made}, total {count(pool)}")
+  pool.transaction(fn(tx: sqlite.Conn) -> ! {
+    add(tx, "in a pool transaction")?
+  })?
+  match pool.transaction(fn(tx: sqlite.Conn) -> ! {
+    add(tx, "maple syrup")?
+  }) {
+    ok -> print("duplicate committed")
+    err(e) -> print("pool rolled back: {e.fields["code"] ?? ""}")
+  }
+  pool.backup_to("pool-copy.db")?
+  print("pool run {pool.run("update stock set name = name")}")
+  print("pool in transaction {pool.in_transaction()}")
+  pool.cancel()
+  match pool.prepare("select 1") {
+    ok -> print("pool prepared")
+    err(e) -> print(e.message)
+  }
+  match pool.begin() {
+    ok -> print("pool began")
+    err(e) -> print(e.message)
+  }
+  let one = pool.acquire()?
+  one.begin()?
+  add(one, "held")?
+  one.commit()?
+  let stmt = one.prepare("select count(*) as n from stock")?
+  print("acquired {(stmt.fetch([])?)[0].int("n") ?? 0}")
+  stmt.release()
+  one.close()
+
+  // A process that ends holding a connection: the pool takes it back.
+  let lost: Channel[Bool] = channel()
+  spawn hold_and_end(pool, lost)
+  let _ = lost.receive()
+  time.sleep(50)
+  print("after a lost connection {count(pool)}")
+
+  pool.close()
+  match pool.exec("select 1", []) {
+    ok -> print("closed pool worked")
+    err(e) -> print(e.message)
+  }
+  print("same database {db.with_timeout(0).in_transaction()}")
+
+  // Pools that can't be.
+  match sqlite.pool("shop.db", 0) {
+    ok -> print("empty pool")
+    err(e) -> print(e.message)
+  }
+  match sqlite.pool(":memory:", 2) {
+    ok -> print("memory pool")
+    err(e) -> print(e.message)
+  }
+  match sqlite.pool("shop.db?mode=odd", 2) {
+    ok -> print("odd pool")
+    err(e) -> print(e.message)
+  }
+  match sqlite.pool("no/such/folder/x.db", 2) {
+    ok -> print("pool in nowhere")
+    err(e) -> print(e.message)
+  }
+}

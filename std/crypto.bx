@@ -13,6 +13,8 @@ extern fn bx_crypto_sha256(data: Bytes) -> Bytes
 extern fn bx_crypto_md5(data: Bytes) -> Bytes
 extern fn bx_crypto_sha1(data: Bytes) -> Bytes
 extern fn bx_crypto_sha512(data: Bytes) -> Bytes
+extern fn bx_crypto_aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
+extern fn bx_crypto_aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
 extern fn bx_crypto_hmac_sha512(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_public_key(seed: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
@@ -42,6 +44,42 @@ fn sha512(data: Bytes) -> Bytes {
 // HMAC-SHA-512 of `msg` with `key`: 64 bytes.
 fn hmac_sha512(key: Bytes, msg: Bytes) -> Bytes {
   bx_crypto_hmac_sha512(key, msg)
+}
+
+/*
+  AES-256-GCM: encrypts and seals data so that any change is caught. The key
+  is 32 bytes (`crypto.random_bytes(32)`, kept secret); the nonce is 12 bytes
+  and must never be used twice with the same key (`crypto.random_bytes(12)`
+  for each message); `aad` is extra data that isn't secret but must match
+  (an id, a version), or "".to_bytes().
+
+    let nonce = crypto.random_bytes(12)
+    let sealed = crypto.aes256_gcm_seal(key, nonce, "card 4111".to_bytes(), "order-42".to_bytes())
+    match crypto.aes256_gcm_open(key, nonce, sealed, "order-42".to_bytes()) {
+      some(plain) -> print(plain.to_string() ?? "")
+      none -> print("changed, or another key")
+    }
+
+  `seal` gives the encrypted data followed by a 16-byte tag; `open` gives
+  none when anything doesn't match.
+*/
+fn aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes {
+  check_aes("aes256_gcm_seal", key, nonce)
+  bx_crypto_aes256_gcm_seal(key, nonce, plain, aad)
+}
+
+fn aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
+  check_aes("aes256_gcm_open", key, nonce)
+  bx_crypto_aes256_gcm_open(key, nonce, sealed, aad)
+}
+
+private fn check_aes(name: String, key: Bytes, nonce: Bytes) {
+  if key.len() != 32 {
+    panic("crypto.{name}: an AES-256 key is 32 bytes, got {key.len()}")
+  }
+  if nonce.len() != 12 {
+    panic("crypto.{name}: a GCM nonce is 12 bytes, got {nonce.len()}")
+  }
 }
 
 /*
