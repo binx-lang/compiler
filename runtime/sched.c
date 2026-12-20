@@ -737,6 +737,80 @@ void bx_fd_forget(int64_t fd) {
     fds[fd].owner = 0;
 }
 
+// ---------------------------------------------------------------- handles
+//
+// BinX code never holds a descriptor's number: it holds a handle, the
+// number with a generation that changes each time the descriptor is opened
+// and closed (as tls.c does for TLS sessions). So closing twice, or using a
+// copy of a closed socket or file, finds nothing and fails cleanly, even
+// after the system gave the same number to another socket or file. A
+// number made up in BinX code (net.Conn(0)) finds nothing either.
+// Simulated sockets (simnet.c, from 1 << 24) keep their numbers: they are
+// never reused.
+
+#define SIM_FD_FIRST ((int64_t)1 << 24)
+#define HANDLE_FIRST ((int64_t)1 << 32)
+static _Atomic uint32_t *fd_gens;
+static int64_t ngens;
+static pthread_once_t gens_once = PTHREAD_ONCE_INIT;
+
+static void gens_init(void) {
+    struct rlimit rl;
+    ngens = getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY ? (int64_t)rl.rlim_cur : 65536;
+    if (ngens > (1 << 20)) ngens = 1 << 20;
+    fd_gens = calloc((size_t)ngens, sizeof *fd_gens);
+    if (!fd_gens) bx_fatal("out of memory");
+}
+
+// A new handle for `fd`, just opened. Negative numbers (errors) pass
+// through; -1 (and `fd` closed) if it is beyond what the table holds.
+int64_t bx_fd_handle(int64_t fd) {
+    if (fd < 0 || fd >= SIM_FD_FIRST) return fd;
+    pthread_once(&gens_once, gens_init);
+    if (fd >= ngens) {
+        bx_fd_forget(fd);
+        close((int)fd);
+        errno = EMFILE;
+        return -1;
+    }
+    uint32_t g;
+    do g = (atomic_fetch_add(&fd_gens[fd], 1) + 1) & 0x7fffffff;
+    while (g == 0);
+    return ((int64_t)g << 32) | fd;
+}
+
+// The descriptor behind `h`, or -1 if it was closed (or never was one).
+int64_t bx_fd_of(int64_t h) {
+    if (h < HANDLE_FIRST) return h >= SIM_FD_FIRST ? h : -1;
+    int64_t fd = h & 0xffffffff;
+    uint32_t g = (uint32_t)(h >> 32) & 0x7fffffff;
+    pthread_once(&gens_once, gens_init);
+    if (fd >= ngens) return -1;
+    return (atomic_load(&fd_gens[fd]) & 0x7fffffff) == g ? fd : -1;
+}
+
+// For closing: the descriptor behind `h`, and `h` no longer finds it; -1
+// if it was closed already. Of two closing at once, one gets it.
+int64_t bx_fd_take(int64_t h) {
+    if (h < HANDLE_FIRST) return h >= SIM_FD_FIRST ? h : -1;
+    int64_t fd = h & 0xffffffff;
+    uint32_t g = (uint32_t)(h >> 32) & 0x7fffffff;
+    pthread_once(&gens_once, gens_init);
+    if (fd >= ngens) return -1;
+    uint32_t cur = atomic_load(&fd_gens[fd]);
+    while ((cur & 0x7fffffff) == g)
+        if (atomic_compare_exchange_weak(&fd_gens[fd], &cur, cur + 1)) return fd;
+    return -1;
+}
+
+// The runtime closes `fd` itself (a crashed process's sockets and files):
+// every handle to it stops finding it.
+void bx_fd_retire(int64_t fd) {
+    if (fd < 0 || fd >= SIM_FD_FIRST) return;
+    pthread_once(&gens_once, gens_init);
+    if (fd < ngens) atomic_fetch_add(&fd_gens[fd], 1);
+}
+
 // Reading a socket without a wasted read() call (as tokio does). A read that
 // returns less than it asked for emptied the socket, so the next read waits
 // for a readiness event first instead of trying and getting EAGAIN.
@@ -2963,6 +3037,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     int64_t hi = atomic_load(&fd_hi);
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
         if (fds[fd].owner != p->serial) continue;
+        bx_fd_retire(fd);
         bx_fd_forget(fd);
         close((int)fd);
     }

@@ -450,6 +450,7 @@ void bx_ssl_client_free(int64_t cfg) {
 typedef struct {
     mbedtls_ssl_context ssl;
     int64_t fd;
+    int64_t sock; // the socket's handle (sched.c): it may be closed apart from the session
     int client;
     Config *cfg; // holds a reference to it
     char host[256];
@@ -467,6 +468,9 @@ static int sim_send(Session *s, const unsigned char *buf, size_t len) {
 
 static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
     Session *s = ctx;
+    // The socket closed through another copy of it: its number may be
+    // another socket's now.
+    if (bx_fd_of(s->sock) != s->fd) return MBEDTLS_ERR_NET_SEND_FAILED;
     if (bx_simnet_is(s->fd)) return sim_send(s, buf, len);
     for (;;) {
         ssize_t n = send((int)s->fd, buf, len, 0);
@@ -482,6 +486,7 @@ static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
 
 static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
     Session *s = ctx;
+    if (bx_fd_of(s->sock) != s->fd) return MBEDTLS_ERR_NET_RECV_FAILED;
     if (bx_simnet_is(s->fd)) {
         int64_t n = bx_simnet_recv(s->fd, (char *)buf, (int64_t)len);
         if (n >= 0) return (int)n;
@@ -504,15 +509,21 @@ static void cleanup_on(void);
 
 // A TLS session on a connected socket. `host`: for a client, the name the
 // server's certificate must be for (also sent as SNI). 0 on failure.
-int64_t bx_ssl_session(int64_t cfg, int64_t fd, const BxStr *host) {
+int64_t bx_ssl_session(int64_t cfg, int64_t sock, const BxStr *host) {
     Config *c = handle_get(cfg, 0);
     if (!c) {
         set_err("the TLS configuration was already freed");
         return 0;
     }
+    int64_t fd = bx_fd_of(sock);
+    if (fd < 0) {
+        set_err("the connection is closed");
+        return 0;
+    }
     Session *s = calloc(1, sizeof *s);
     if (!s) bx_fatal("out of memory");
     s->fd = fd;
+    s->sock = sock;
     s->client = c->client;
     cstr(host, s->host, sizeof s->host);
     mbedtls_ssl_init(&s->ssl);
@@ -638,7 +649,7 @@ void bx_ssl_close(int64_t sess) {
     mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_never, NULL);
     mbedtls_ssl_close_notify(&s->ssl);
     mbedtls_ssl_free(&s->ssl);
-    bx_net_close(s->fd);
+    bx_net_close(s->sock);
     config_free(s->cfg);
     free(s);
 }

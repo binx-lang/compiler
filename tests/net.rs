@@ -406,3 +406,84 @@ fn main() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Sockets and files are handles, not numbers: closing twice, or a copy of
+/// a closed one (closed by BinX code or by the runtime after a crash),
+/// never reaches the socket or file that got the same number since. A
+/// number made up in BinX code finds nothing.
+#[test]
+fn closed_copies_never_reach_a_reused_number() {
+    let dir = std::env::temp_dir().join(format!("binx-net-handles-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let port = free_ports(1)[0];
+    let src = r#"import fs
+import net
+import process
+
+fn crash_using(c: net.Conn) {
+  c.write("mine now")
+  panic("crashed holding the socket")
+}
+
+fn main() -> ! {
+  let l = net.listen(PORT) ?? panic("port taken")
+
+  // Closed through one copy, then the number is reused.
+  let a = net.connect("127.0.0.1", PORT)?
+  let copy = a
+  a.close()
+  let b = net.connect("127.0.0.1", PORT)?
+  copy.close()
+  print("reused: {b.write("hi")}, stale copy: {copy.write("x")}")
+  b.close()
+  b.close()
+
+  // Closed by the runtime when the process using it crashed.
+  let c = net.connect("127.0.0.1", PORT)?
+  let p = spawn crash_using(c)
+  let _ = process.wait(p)
+  let d = net.connect("127.0.0.1", PORT)?
+  c.close()
+  print("after a crash: {d.write("hi")}, stale copy: {c.write("x")}")
+  d.close()
+
+  // Made-up numbers.
+  print("made up: {net.Conn(0).write("x")} {net.Conn(1).write("x")} {net.Conn(4294967299).write("x")}")
+
+  // Files.
+  let f = fs.create("DIR/a.txt")?
+  let g = f
+  f.close()?
+  let h = fs.create("DIR/b.txt")?
+  match g.close() {
+    ok -> print("closed twice")
+    err(e) -> print("file: {e.message}")
+  }
+  h.write_text("still open")?
+  h.close()?
+  print(fs.read("DIR/b.txt")?)
+
+  l.close_listener()
+  l.close_listener()
+}
+"#
+    .replace("PORT", &port.to_string())
+    .replace("DIR", dir.to_str().unwrap());
+    let file = dir.join("handles.bx");
+    fs::write(&file, src).unwrap();
+    for backend in [None, Some("0")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_binx"));
+        if let Some(v) = backend {
+            cmd.env("BINX_LLVM", v);
+        }
+        let out = cmd.arg("run").arg(&file).output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "reused: true, stale copy: false\nafter a crash: true, stale copy: false\nmade up: false false false\nfile: the file is already closed\nstill open\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

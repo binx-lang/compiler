@@ -325,6 +325,12 @@ BxProc *bx_current(void);
 extern void (*bx_fs_cleanup)(uint64_t serial);
 extern void (*bx_tls_cleanup)(uint64_t serial);
 uint64_t bx_fd_owner(int64_t fd);
+// Handles for sockets and files (sched.c): what BinX code holds instead of
+// a descriptor's number.
+int64_t bx_fd_handle(int64_t fd);
+int64_t bx_fd_of(int64_t h);
+int64_t bx_fd_take(int64_t h);
+void bx_fd_retire(int64_t fd);
 // The running process's serial (BxProc.serial), 0 outside any process.
 uint64_t bx_proc_now_serial(void);
 void bx_wake(BxProc *p);

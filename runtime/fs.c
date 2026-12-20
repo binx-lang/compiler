@@ -1103,7 +1103,10 @@ static _Atomic int64_t files_hi = -1; // the highest fd ever opened as a File
 
 static uint64_t proc_now(void);
 
-static File *file_of(int64_t fd, int writing) {
+// Files come in and go out as handles (sched.c, "handles"): a closed one
+// finds nothing, even if its number now belongs to another file.
+static File *file_of(int64_t h, int writing) {
+    int64_t fd = bx_fd_of(h);
     if (fd < 0 || fd >= MAX_FILES || !files[fd] || files[fd]->writing != writing) {
         set_err_text("the file is closed", 18);
         return NULL;
@@ -1173,6 +1176,7 @@ static void close_owned(uint64_t p) {
         if (!f || f->owner != p) continue;
         if (f->writing) flush(f);
         files[fd] = NULL;
+        bx_fd_retire(fd);
         close(f->fd);
         file_free(f);
     }
@@ -1264,7 +1268,7 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     int64_t hi = atomic_load(&files_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&files_hi, &hi, fd)) {}
     files[fd] = f;
-    return fd;
+    return bx_fd_handle(fd);
 }
 
 // The next line, without its "\n" (or "\r\n"). NULL at the end (no error
@@ -1348,8 +1352,9 @@ int64_t bx_fs_write_to(int64_t fd, const BxStr *data) {
     return 1;
 }
 
-int64_t bx_fs_close(int64_t fd) {
+int64_t bx_fs_close(int64_t h) {
     clear_err();
+    int64_t fd = bx_fd_take(h);
     if (fd < 0 || fd >= MAX_FILES || !files[fd]) {
         set_err_text("the file is already closed", 26);
         return 0;
@@ -1368,7 +1373,7 @@ int64_t bx_fs_close(int64_t fd) {
 
 // The whole file (decompressed if it is gzip). NULL on an error.
 BxStr *bx_fs_read(const BxStr *path) {
-    int64_t fd = bx_fs_open(path, 0);
+    int64_t fd = bx_fd_take(bx_fs_open(path, 0));
     if (fd < 0) return NULL;
     File *f = files[fd];
     int r;

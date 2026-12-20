@@ -97,12 +97,14 @@ int64_t bx_os_sig_listen(int64_t mask) {
     pthread_mutex_unlock(&sig_lock);
     bx_fd_register(p[0]);
     bx_fd_quiet(p[0]); // waiting for a signal isn't waiting on the network
-    return p[0];
+    return bx_fd_handle(p[0]);
 }
 
 // The next signal's number from a listener's pipe; -1 when the caller must
 // park and retry (bx_io_wait_needed() says so).
-int64_t bx_os_sig_next(int64_t fd) {
+int64_t bx_os_sig_next(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0) return 0; // closed: no signal will come
     for (;;) {
         unsigned char c;
         ssize_t n = read((int)fd, &c, 1);
@@ -126,5 +128,6 @@ int64_t bx_http_draining(void) { return atomic_load(&http_draining); }
 // and gets none.
 void bx_http_drain(int64_t listener) {
     atomic_store(&http_draining, 1);
-    bx_fd_stop(listener);
+    int64_t fd = bx_fd_of(listener);
+    if (fd >= 0) bx_fd_stop(fd);
 }

@@ -53,6 +53,7 @@ The compiler leaves out checks it can prove are unnecessary, so safety costs les
 - **No leaks from cycles.** Values are copied, never shared by reference, so reference cycles can't form. Every example in the repository passes macOS's `leaks` checker, including programs where processes crash.
 - **No data races.** Processes share no memory. They communicate only through channels, which copy what they carry.
 - **Bounds-checked lists and strings.** Reading past the end stops the process. It doesn't read neighbouring memory. The exception is lists under `--unchecked`.
+- **Sockets and files can't be reached through an old copy.** A connection or file a program holds is a handle, not the system's bare number. The system reuses a closed number for the next connection it opens; a handle carries a generation as well, so an old copy (kept by another process, or used after a crash closed it) fails with "the connection is closed" instead of reading or writing someone else's connection. Closing twice is safe: the second close does nothing (a file's says it's already closed). A number made up by the program is refused the same way.
 
 ## Network-facing code
 

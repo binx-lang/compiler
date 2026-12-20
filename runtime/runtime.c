@@ -794,7 +794,7 @@ int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max);
 int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
 void bx_simnet_close(int64_t fd);
 
-int64_t bx_net_listen(int64_t port) {
+static int64_t raw_listen(int64_t port) {
     if (port < 0 || port > 65535) return -1;
     if (bx_simnet_active()) return bx_simnet_listen(port);
     signal(SIGPIPE, SIG_IGN); // a client hanging up must not kill the server
@@ -817,10 +817,13 @@ int64_t bx_net_listen(int64_t port) {
     return fd;
 }
 
+// A listening socket's handle, or -1.
+int64_t bx_net_listen(int64_t port) { return bx_fd_handle(raw_listen(port)); }
+
 // A connected socket, -1 on error, or -2 if the caller must park and retry.
 int64_t bx_fd_stopped(int64_t fd);
 
-int64_t bx_net_accept(int64_t fd) {
+static int64_t raw_accept(int64_t fd) {
     if (bx_simnet_is(fd)) return bx_simnet_accept(fd);
     for (;;) {
         if (bx_fd_stopped(fd)) return -1;
@@ -854,7 +857,18 @@ int64_t bx_net_accept(int64_t fd) {
 // caller must park and retry (bx_io_wait_needed() tells which).
 static _Thread_local char read_buf[65536]; // per worker thread, reused
 
-void *bx_net_read(int64_t fd, int64_t max) {
+// Sockets come in and go out as handles (sched.c, "handles"): a closed
+// one finds nothing, so reads and writes on it fail as on a closed socket.
+int64_t bx_net_accept(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0) return -1;
+    int64_t c = raw_accept(fd);
+    return c >= 0 ? bx_fd_handle(c) : c;
+}
+
+void *bx_net_read(int64_t h, int64_t max) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0) return NULL;
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
     if (bx_simnet_is(fd)) {
@@ -883,7 +897,9 @@ int64_t bx_net_write_bytes(int64_t fd, const BxStr *data, int64_t from) { return
 
 // Writes `data` from byte `from` on. Returns how far it got (the caller parks
 // and retries when bx_io_wait_needed()), or -1 if the connection is broken.
-int64_t bx_net_write(int64_t fd, const BxStr *data, int64_t from) {
+int64_t bx_net_write(int64_t h, const BxStr *data, int64_t from) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0) return -1;
     if (bx_simnet_is(fd)) {
         if (from >= data->len) return data->len;
         int64_t n = bx_simnet_send(fd, data->data + from, data->len - from);
@@ -1027,7 +1043,7 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
     }
     bx_fd_register(fd);
     if (i + 1 < naddrs) pending_put(fd, addrs, lens, i + 1, naddrs);
-    return fd;
+    return bx_fd_handle(fd);
 }
 
 /*
@@ -1066,7 +1082,7 @@ static int next_address(int64_t fd, int *e) {
 
 // 0 once `fd` is connected, -2 when the caller must park and ask again,
 // -1 if connecting failed (the socket is then closed).
-int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
+static int64_t raw_connected(int64_t fd, const BxStr *host, int64_t port) {
     if (bx_simnet_is(fd)) return 0; // connected as soon as it was made
     bx_fd_own(fd);
     int e = 0;
@@ -1091,24 +1107,35 @@ int64_t bx_net_connected(int64_t fd, const BxStr *host, int64_t port) {
         }
     }
     if (e == 0 || e == EINPROGRESS || e == EALREADY) {
-        if (!bx_fd_wait(fd, 1)) return bx_net_connected(fd, host, port);
+        if (!bx_fd_wait(fd, 1)) return raw_connected(fd, host, port);
         // -2 says "park" already: a flag left set would make the next
         // write park with nothing to wake it.
         bx_current()->io_wait = 0;
         return -2;
     }
     // This address refused or can't be reached: the next one, if any.
-    if (next_address(fd, &e)) return bx_net_connected(fd, host, port);
+    if (next_address(fd, &e)) return raw_connected(fd, host, port);
     char h[256];
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
     memcpy(h, host->data, n);
     h[n] = 0;
     net_err(h, port, connect_reason(e));
-    bx_net_close(fd);
     return -1;
 }
 
-void bx_net_close(int64_t fd) {
+// 0 once the socket is connected, -2 when the caller must park and ask
+// again, -1 if connecting failed (the socket is then closed).
+int64_t bx_net_connected(int64_t h, const BxStr *host, int64_t port) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0) return -1;
+    int64_t r = raw_connected(fd, host, port);
+    if (r == -1) bx_net_close(h);
+    return r;
+}
+
+// Closing twice, or a copy of a closed socket, does nothing.
+void bx_net_close(int64_t h) {
+    int64_t fd = bx_fd_take(h);
     if (fd < 0) return;
     if (bx_simnet_is(fd)) return bx_simnet_close(fd);
     free(pending_take(fd));
