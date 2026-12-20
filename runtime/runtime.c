@@ -842,6 +842,7 @@ static int64_t raw_accept(int64_t fd) {
             set_nonblocking(c);
 #endif
             bx_fd_register(c);
+            bx_fd_more(fd); // more may be queued: see bx_fd_more
             return c;
         }
         if (errno == EINTR || errno == ECONNABORTED) continue;
@@ -863,6 +864,8 @@ int64_t bx_net_accept(int64_t h) {
     int64_t fd = bx_fd_of(h);
     if (fd < 0) return -1;
     int64_t c = raw_accept(fd);
+    // Waiting, but closed meanwhile by another process: see bx_fd_kick.
+    if (c == -2 && bx_fd_of(h) < 0) bx_fd_kick(fd);
     return c >= 0 ? bx_fd_handle(c) : c;
 }
 
@@ -876,7 +879,7 @@ void *bx_net_read(int64_t h, int64_t max) {
         return n > 0 ? bx_str_from(read_buf, n) : NULL;
     }
     for (;;) {
-        if (bx_fd_before_read(fd)) return NULL; // known empty: wait for data
+        if (bx_fd_before_read(fd)) break; // known empty: wait for data
         // recv/send, not read/write: Linux's socket calls skip the generic file layer.
         ssize_t n = recv((int)fd, read_buf, (size_t)max, 0);
         if (n > 0) {
@@ -885,8 +888,11 @@ void *bx_net_read(int64_t h, int64_t max) {
         }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno == EAGAIN && !bx_fd_wait(fd, 0)) continue;
-        return NULL;
+        break;
     }
+    // Waiting, but closed meanwhile by another process: see bx_fd_kick.
+    if (bx_io_waiting() && bx_fd_of(h) < 0) bx_fd_kick(fd);
+    return NULL;
 }
 
 // The same, for net's read_bytes and write_bytes: binary data (Bytes and

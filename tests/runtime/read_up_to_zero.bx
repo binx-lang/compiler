@@ -1,0 +1,12 @@
+// read_bytes_up_to with nothing to read stops the program: a mistake.
+// test-native-only: sockets need the operating system, which the playground has none of
+// test-panic: read_bytes_up_to needs at least 1 byte, got 0
+
+import net
+
+fn main() {
+  let l = net.listen(21879) ?? panic("port taken")
+  let c = net.connect("127.0.0.1", 21879) ?? panic("no server")
+  let _ = c.read_bytes_up_to(0)
+  l.close_listener()
+}

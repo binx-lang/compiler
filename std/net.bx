@@ -118,6 +118,24 @@ type Conn {
     none
   }
 
+  // `read_bytes`, but never more than `max` bytes: for a server that
+  // must stop at an exact point, like where TLS starts after a plain
+  // request (MySQL's SSLRequest, SMTP's STARTTLS). Stops the program if
+  // `max` is under 1.
+  fn read_bytes_up_to(self, max: Int) -> Bytes? {
+    if max < 1 {
+      panic("read_bytes_up_to needs at least 1 byte, got {max}")
+    }
+    while true {
+      let data = bx_net_read_bytes(self.fd, max)
+      if not bx_io_wait_needed() {
+        return data
+      }
+      bx_park()
+    }
+    none
+  }
+
   // As `read_bytes`, but waits at most `ms` milliseconds: none when the other
   // side closed the connection, Unavailable when nothing came in time (the
   // connection stays open: read again, or close it).

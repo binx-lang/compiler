@@ -218,11 +218,15 @@ static void q_sleep(int q, const struct timespec *t) {
 }
 
 // `bits`: the directions to report (bit 0 read, bit 1 write); `dir` was just added.
-static void q_watch(int q, int fd, int dir, int bits) {
+// 0, or -1 if `fd` was closed meanwhile (by another process, between the
+// caller's try and this): the caller retries and finds that.
+static int q_watch(int q, int fd, int dir, int bits) {
     (void)bits;
     struct kevent ev;
     EV_SET(&ev, fd, dir ? EVFILT_WRITE : EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
-    if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot wait for I/O (kevent failed)");
+    if (kevent(q, &ev, 1, NULL, 0, NULL) == 0) return 0;
+    if (errno == EBADF) return -1;
+    bx_fatal("cannot wait for I/O (kevent failed)");
 }
 
 static void q_once(int q, int fd, int dir, BxProc *p) {
@@ -340,14 +344,16 @@ static void q_sleep(int q, const struct timespec *t) {
 // may register the same socket at once, so on a clash the other operation is
 // tried, with the directions read again. Adding or changing a registration
 // reports the socket at once if it is already ready, as kqueue does.
-static void q_watch(int q, int fd, int dir, int bits) {
+// 0, or -1 if `fd` was closed meanwhile (see the macOS one).
+static int q_watch(int q, int fd, int dir, int bits) {
     int op = bits == (1 << dir) ? EPOLL_CTL_ADD : EPOLL_CTL_MOD;
     for (int tries = 0; tries < 4; tries++) {
         struct epoll_event ev = {
             .events = EPOLLET | (bits & 1 ? EPOLLIN | EPOLLRDHUP : 0) | (bits & 2 ? EPOLLOUT : 0),
             .data.u64 = (uint64_t)fd,
         };
-        if (epoll_ctl(q, op, fd, &ev) == 0) return;
+        if (epoll_ctl(q, op, fd, &ev) == 0) return 0;
+        if (errno == EBADF) return -1;
         if (errno == ENOENT) op = EPOLL_CTL_ADD;
         else if (errno == EEXIST) op = EPOLL_CTL_MOD;
         else break;
@@ -909,7 +915,11 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     FdSlot *s = &fds[fd];
     int bit = 1 << dir;
     int old = atomic_fetch_or(&s->reg, bit);
-    if (!(old & bit)) q_watch(gkq, (int)fd, (int)dir, old | bit);
+    if (!(old & bit) && q_watch(gkq, (int)fd, (int)dir, old | bit) < 0) {
+        // Closed meanwhile: nothing to wait for. Try again now, and find it closed.
+        atomic_fetch_and(&s->reg, ~bit);
+        return 0;
+    }
     BxProc *p = bx_current();
     add_io(1);
     if (s->quiet) atomic_fetch_add(&quiet_waits, 1);
@@ -974,6 +984,31 @@ static int socket_ready(int64_t fd, int dir) {
     }
     free(others);
     return woke;
+}
+
+// A process registered to wait on `fd`, then found its handle closed
+// meanwhile (by another process, between its try and its wait): the close
+// woke whoever waited then, but not it. Waking everyone waiting on `fd` now
+// covers it; each retries and finds what it needs (its handle closed, or,
+// if the number was reused, no data yet: it waits again).
+void bx_fd_kick(int64_t fd) {
+    socket_ready(fd, 0);
+    socket_ready(fd, 1);
+}
+
+/*
+  A process took one connection from listener `fd`: there may be more.
+  Linux reports a listener ready once for connections that arrive
+  together (epoll's edge mode), and that report is one flag here: if two
+  acceptors were both between "nothing to accept" and parking, the first
+  took the flag and one connection, and the second parked with the other
+  still queued, forever. So, as epoll's rule says (after a report, accept
+  until there's nothing left), each success marks the listener ready again
+  and wakes whoever waits: they try, and those that find nothing wait
+  again. A lone acceptor pays one empty accept() at the end of a burst.
+*/
+void bx_fd_more(int64_t fd) {
+    socket_ready(fd, 0);
 }
 
 // Tells a listening socket to stop: accept() now gives -1, and a process
@@ -1269,6 +1304,11 @@ int bx_sim_unpark(BxProc **slot) {
     sim_net_waits--;
     bx_wake(p);
     return 1;
+}
+
+// The same, without clearing it: for the runtime's own checks.
+int64_t bx_io_waiting(void) {
+    return bx_current()->io_wait;
 }
 
 // Did the last runtime call register a wait? Clears the flag. (std library)

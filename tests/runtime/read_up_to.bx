@@ -1,0 +1,36 @@
+// net's read_bytes_up_to never reads past `max`: a server can read a plain
+// request of a known size and leave what follows for the next read, even
+// when both arrive together.
+// test-native-only: sockets need the operating system, which the playground has none of
+
+import net
+
+fn client(port: Int) {
+  let c = net.connect("127.0.0.1", port) ?? panic("no server")
+  // The request and what follows it, in one write.
+  let _ = c.write_bytes("HELLO".to_bytes() + "rest of it".to_bytes())
+  let _ = c.read_bytes()
+  c.close()
+}
+
+fn main() {
+  let l = net.listen(21878) ?? panic("port taken")
+  spawn client(21878)
+  let c = l.accept() ?? panic("no client")
+
+  var head = "".to_bytes()
+  while head.len() < 5 {
+    head = head + (c.read_bytes_up_to(5 - head.len()) ?? panic("closed"))
+  }
+  print(head.to_string() ?? "?")
+
+  var rest = "".to_bytes()
+  while rest.len() < 10 {
+    rest = rest + (c.read_bytes_up_to(64) ?? panic("closed"))
+  }
+  print(rest.to_string() ?? "?")
+
+  let _ = c.write_bytes("bye".to_bytes())
+  c.close()
+  l.close_listener()
+}
