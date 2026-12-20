@@ -141,6 +141,7 @@ Other commands:
 | `binx repl` | Type BinX and see the results at once (`:show`, `:reset`, `:help`, `:quit`) |
 | `binx explain <error message>` | An error explained: a program that causes it, what binx prints, the fix (`--list`: every error) |
 | `binx report [--info] [program]` | Open a bug report with your setup filled in (`--info`: print it; a program: how it was built) |
+| `binx tags [<name>...] [--json] [--all] [--in <folder>]` | List the code marked `#[Tag(...)]`: every tag, or each place with all the names given; `--json` for tools, `--all` also reads downloaded packages, `--in` another folder ([`binx tags`](cli.md#binx-tags)) |
 | `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |
 | `binx add <repo>[@version] [--as <name>]` | Add a package, under another name with `--as` |

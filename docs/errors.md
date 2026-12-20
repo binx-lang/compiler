@@ -7429,7 +7429,7 @@ error: BinX has no attribute `#[Validate]`
   |
 2 |   #[Validate]
   |   ^^^^^^^^^^^
-  = help: BinX knows `#[Sensitive]` (hides a value from logs and dumps), on a field or a type
+  = help: BinX knows `#[Sensitive]` (hides a value from logs and dumps), on a field or a type, and `#[Tag(name)]` (marks code for `binx tags`)
 ```
 
 ### BinX has no attribute `#[SensitiveParameter]`
@@ -8519,4 +8519,373 @@ error: `channel_named` is a built-in function and cannot be redefined
 1 | fn channel_named(name: String) -> Int {
   |    ^^^^^^^^^^^^^
   = help: pick another name, like `my_channel_named`
+```
+
+## tags
+
+### a tag needs at least one name in parentheses
+
+```binx
+#[Tag]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: a tag needs at least one name in parentheses
+ --> app.bx:1:1
+  |
+1 | #[Tag]
+  | ^^^^^
+  = help: a tag is written `#[Tag(sql)]`, or with several names and a title and description: `#[Tag(sql, payments, title: "Refund an order", description: "...")]`
+```
+
+### a tag needs at least one name
+
+```binx
+#[Tag()]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: a tag needs at least one name
+ --> app.bx:1:1
+  |
+1 | #[Tag()]
+  | ^^^^^^^
+  = help: a tag is written `#[Tag(sql)]`, or with several names and a title and description: `#[Tag(sql, payments, title: "Refund an order", description: "...")]`
+```
+
+### `Sql` isn't a tag name
+
+```binx
+#[Tag(Sql)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: `Sql` isn't a tag name
+ --> app.bx:1:7
+  |
+1 | #[Tag(Sql)]
+  |       ^^^
+  = help: a tag name is in lowercase letters, digits, `_`, `-` and `.`, and starts with a letter: `sql`, `payments`, `db.read`
+```
+
+### the tag `sql` is written twice
+
+```binx
+#[Tag(sql, reports, sql)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: the tag `sql` is written twice
+ --> app.bx:1:21
+  |
+1 | #[Tag(sql, reports, sql)]
+  |                     ^^^
+  = help: once is enough: remove one
+```
+
+### a tag has no option `titel`
+
+```binx
+#[Tag(sql, titel: "Orders by city")]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: a tag has no option `titel`
+ --> app.bx:1:12
+  |
+1 | #[Tag(sql, titel: "Orders by city")]
+  |            ^^^^^
+  = help: a tag takes `title:` and `description:`, each once, after its names
+```
+
+### `title:` is written twice in this tag
+
+```binx
+#[Tag(sql, title: "Orders", title: "Orders by city")]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: `title:` is written twice in this tag
+ --> app.bx:1:29
+  |
+1 | #[Tag(sql, title: "Orders", title: "Orders by city")]
+  |                             ^^^^^
+  = help: once is enough: remove one
+```
+
+### `title:` takes text in quotes
+
+```binx
+#[Tag(sql, title: Orders)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: `title:` takes text in quotes
+ --> app.bx:1:19
+  |
+1 | #[Tag(sql, title: Orders)]
+  |                   ^
+  = help: like `title: "Orders by city"`
+```
+
+### `description:` is empty
+
+```binx
+#[Tag(sql, description: " ")]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: `description:` is empty
+ --> app.bx:1:25
+  |
+1 | #[Tag(sql, description: " ")]
+  |                         ^^^
+  = help: write something, or leave the option out
+```
+
+### the tag name `payments` comes after an option
+
+```binx
+#[Tag(sql, title: "Refunds", payments)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: the tag name `payments` comes after an option
+ --> app.bx:1:30
+  |
+1 | #[Tag(sql, title: "Refunds", payments)]
+  |                              ^^^^^^^^
+  = help: write the names first, then `title:` and `description:`: `#[Tag(sql, payments, title: "...")]`
+```
+
+### a tag ends with `)]`
+
+```binx
+#[Tag(sql)
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: a tag ends with `)]`
+ --> app.bx:1:10
+  |
+1 | #[Tag(sql)
+  |          ^
+  = help: a tag is written `#[Tag(sql)]`, or with several names and a title and description: `#[Tag(sql, payments, title: "Refund an order", description: "...")]`
+```
+
+### a comma or `)]` was expected here
+
+```binx
+#[Tag(sql payments)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: a comma or `)]` was expected here
+ --> app.bx:1:11
+  |
+1 | #[Tag(sql payments)]
+  |           ^
+  = help: a tag is written `#[Tag(sql)]`, or with several names and a title and description: `#[Tag(sql, payments, title: "Refund an order", description: "...")]`
+```
+
+### a tag name or option was expected here, but the line ends first
+
+```binx
+#[Tag(sql,
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: a tag name or option was expected here, but the line ends first
+ --> app.bx:1:11
+  |
+1 | #[Tag(sql,
+  |           ^
+  = help: a tag is written `#[Tag(sql)]`, or with several names and a title and description: `#[Tag(sql, payments, title: "Refund an order", description: "...")]`
+```
+
+### this text is never closed
+
+```binx
+#[Tag(sql, title: "Orders by city)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: this text is never closed
+ --> app.bx:1:19
+  |
+1 | #[Tag(sql, title: "Orders by city)]
+  |                   ^^^^^^^^^^^^^^^^^
+  = help: end it with `"` on the same line
+```
+
+### a tag goes on its own line
+
+```binx
+fn main() {
+  #[Tag(sql)] let total = 42
+  print(total)
+}
+```
+
+```text
+error: a tag goes on its own line
+ --> app.bx:2:3
+  |
+2 |   #[Tag(sql)] let total = 42
+  |   ^^^^^^^^^^^
+  = help: put what it marks on the next line: `#[Tag(sql)]`, then the code
+```
+
+### this tag marks nothing
+
+```binx
+fn main() {
+  let total = 42
+  print(total)
+  #[Tag(sql)]
+}
+```
+
+```text
+error: this tag marks nothing
+ --> app.bx:4:3
+  |
+4 |   #[Tag(sql)]
+  |   ^^^^^^^^^^^
+  = help: a tag goes on the line above what it marks: a function, a type, a field, a constant or a statement
+```
+
+### a tag can't go inside `(...)` or `[...]`
+
+```binx
+fn main() {
+  let cities = [
+    #[Tag(places)]
+    "Montreal",
+    "Quebec",
+  ]
+  print(cities.len())
+}
+```
+
+```text
+error: a tag can't go inside `(...)` or `[...]`
+ --> app.bx:3:5
+  |
+3 |     #[Tag(places)]
+  |     ^^^^^^^^^^^^^^
+  = help: put it above the whole statement or declaration
+```
+
+### BinX has no attribute `#[tag]`
+
+```binx
+#[tag(sql)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+```
+
+```text
+error: BinX has no attribute `#[tag]`
+ --> app.bx:1:1
+  |
+1 | #[tag(sql)]
+  | ^^^^^
+  = help: write it `#[Tag(...)]`, like `#[Tag(sql)]`
 ```

@@ -46,6 +46,9 @@ Why two forms: a setting talks to the **compiler** about one function, and some 
 - [Attributes on types and fields: `#[...]`](#attributes-on-types-and-fields-)
   - [`#[Sensitive]`](#sensitive)
   - [Rules](#rules-for-attributes)
+- [Tags: `#[Tag(...)]`](#tags-tag)
+  - [Listing them: `binx tags`](#listing-them-binx-tags)
+  - [Rules for tags](#rules-for-tags)
 - [Test markers: `// test-panic:`](#test-markers--test-panic)
 - [Coming later](#coming-later)
 
@@ -162,9 +165,78 @@ The full story: [Hiding secrets](language.md#hiding-secrets-sensitive).
 ### Rules for attributes
 
 - On its own line, above a `type` or a field. On a function, a method or an `enum` it's an error that says where it goes.
-- `#[Sensitive]` is the only attribute today. Any other name is an error (`#[SensitiveParameter]` and `#[sensitive]` get "write it `#[Sensitive]`"), so code written today can't mean something else when more arrive.
+- `#[Sensitive]` and `#[Tag(...)]` are the attributes today. Any other name is an error (`#[SensitiveParameter]` and `#[sensitive]` get "write it `#[Sensitive]`", `#[tag]` gets "write it `#[Tag(...)]`"), so code written today can't mean something else when more arrive.
 - Each attribute once per field or type.
 - `binx fmt` keeps them as written. `#[` can never start a comment, so it was reserved for attributes from the start.
+
+## Tags: `#[Tag(...)]`
+
+A tag labels a part of your code, so you can list every place with that label later: every SQL query, every payment step, every place that writes a file. It changes nothing in the program and costs nothing when it runs: it's for people (and tools) reading the code.
+
+```binx
+import postgres
+
+#[Tag(sql, payments, title: "Refund an order", description: "Runs in the refund job; must stay safe to run twice")]
+fn refund(db: postgres.Conn, id: Int) -> ! {
+  #[Tag(sql)]
+  db.exec("update orders set state = 'refunded' where id = $1", [id])?
+}
+
+fn report(db: postgres.Conn) -> ! {
+  #[Tag(sql, reports, title: "Orders by city")]
+  let rows = db.query("select city, count(*) from orders group by city", [])?
+  print(rows.len())
+}
+```
+
+Inside the parentheses:
+
+- **One or more names** first: `sql`, `payments`, `db.read`. Lowercase letters, digits, `_`, `-` and `.`, starting with a letter.
+- Then, if you like, **`title:`** and **`description:`**, each in quotes, each once.
+
+A tag goes on its own line, right above what it marks: a function, a method, a type, a field, a constant, an `enum`, or **any single statement** inside a function (a query, a call, an `if`). Blank lines and comments may come between. It's the one attribute that can mark a statement, because it changes nothing there.
+
+### Listing them: `binx tags`
+
+```text
+$ binx tags
+Tags in this project:
+  payments  1 place
+  reports   1 place
+  sql       3 places
+
+Where one is used: binx tags payments
+
+$ binx tags sql
+Tagged sql: 3 places
+
+  billing.bx:4  fn refund(db: postgres.Conn, id: Int) -> ! {
+      Refund an order
+      Runs in the refund job; must stay safe to run twice
+      also tagged payments
+  billing.bx:6  db.exec("update orders set state = 'refunded' where id = $1", [id])?   (in refund)
+  billing.bx:11  let rows = db.query("select city, count(*) from orders group by city", [])?   (in report)
+      Orders by city
+      also tagged reports
+```
+
+| | |
+|---|---|
+| `binx tags` | Every tag in the project, with how many places use it. |
+| `binx tags sql` | Each place tagged `sql`: the file and line of the code it marks, that line, the function it's in, its title and description, and its other tags. |
+| `binx tags sql payments` | Places with **all** of those tags. |
+| `--json` | The same as JSON (`tags`, `title`, `description`, `file`, `line`, `tag_line`, `marks`, `in`), for editors, scripts and AI tools. |
+| `--all` | Also look in downloaded packages (`.binx/`). By default only your project's own files are read. |
+| `--in <folder>` | Look in another folder than the current one. |
+
+It reads every `.bx` file under the folder (skipping hidden folders, `target` and `node_modules`), so it finds tags in files the program doesn't import yet too.
+
+### Rules for tags
+
+- Checked like code: a name that isn't one, a name or an option written twice, an option other than `title:` and `description:`, text not in quotes or empty, a missing `)]` are errors, with the message saying what to write.
+- On its own line (a `//` comment may follow it), and above something: a tag with nothing after it before the block's `}` is an error ("this tag marks nothing"). It can't go inside `(...)` or `[...]`.
+- `binx fmt` keeps it exactly as written.
+- It never changes what the program does: removing every tag gives the same program, byte for byte.
 
 ## Test markers: `// test-panic:`
 

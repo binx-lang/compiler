@@ -47,6 +47,7 @@ mod sha256;
 mod signing;
 mod skills;
 mod stdlib;
+mod tags;
 mod target;
 mod task;
 mod testrun;
@@ -165,6 +166,7 @@ usage:
   binx lsp                                                    the language server, for editors
                                                               (errors as you type, hover, go to
                                                               definition, completion, formatting)
+  binx tags [<name>...] [--json] [--all] [--in <folder>]      list the code marked #[Tag(...)]
   binx top [<pid>] [--once] [--all]                           watch a running program's processes
                                                               (built with --with-top, or started
                                                               by binx run), like htop
@@ -2314,6 +2316,7 @@ fn main() {
         "upgrade" => upgrade::upgrade_cmd(&args[1..]),
         "lsp" => lsp::serve(&args[1..]),
         "mcp" => mcp::serve(&args[1..]),
+        "tags" => tags::cmd(&args[1..]),
         "top" => top::top_cmd(&args[1..]),
         "skills" => skills::command(&args[1..]),
         "check" => {

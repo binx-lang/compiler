@@ -575,6 +575,25 @@ fn lex_range(
                 while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
                     j += 1;
                 }
+                // `#[Tag(...)]` changes nothing in the program: checked here,
+                // then kept as a comment, so it can mark any line and
+                // `binx fmt` keeps it as written (see tags.rs).
+                let word = &src[i + 2..j];
+                if word.eq_ignore_ascii_case("tag") {
+                    if word != "Tag" {
+                        return Err(Diag::new(
+                            format!("BinX has no attribute `#[{word}]`"),
+                            Span::new(i, j),
+                        )
+                        .help("write it `#[Tag(...)]`, like `#[Tag(sql)]`"));
+                    }
+                    let (_, end) = crate::tags::parse(src, i)?;
+                    let in_brackets = matches!(open.last(), Some(b'(' | b'['));
+                    crate::tags::check_place(src, i, end, in_brackets)?;
+                    comments.push(Span::new(i, end));
+                    i = end;
+                    continue;
+                }
                 if j == i + 2 || j >= n || b[j] != b']' {
                     return Err(Diag::new(
                         "an attribute is written `#[Name]`",

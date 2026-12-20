@@ -47,6 +47,8 @@ mod records;
 mod settings;
 #[path = "../../src/stdlib.rs"]
 mod stdlib;
+#[path = "../../src/tags.rs"]
+mod tags;
 
 use std::cell::RefCell;
 

@@ -676,6 +676,10 @@ binx skills list
 
 For AI assistants: `binx mcp` is an MCP server (JSON-RPC over stdin and stdout) whose tools check, run, format and test BinX code and search these docs; `binx skills install` writes the BinX skills, with the docs, to `~/.claude/skills` (or the project's `.claude/skills` with `--project`, or any folder with `--dir`). See [Writing BinX with an AI assistant](ai-assistants.md).
 
+## `binx tags`
+
+Lists the code marked with `#[Tag(...)]`: every tag and how many places use it, or with names (`binx tags sql`, `binx tags sql payments`), each place having all of them, with its file and line, the line of code, the function it's in, its title and description. `--json` gives the same for tools, `--all` also reads downloaded packages, `--in <folder>` reads another folder. See [Tags](attributes.md#tags-tag).
+
 ## `binx top`
 
 ```

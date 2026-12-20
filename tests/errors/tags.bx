@@ -1,0 +1,164 @@
+// Mistakes with `#[Tag(...)]`, the label `binx tags` lists.
+
+// case: a tag needs at least one name in parentheses
+#[Tag]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: a tag needs at least one name
+#[Tag()]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: `Sql` isn't a tag name
+#[Tag(Sql)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: the tag `sql` is written twice
+#[Tag(sql, reports, sql)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: a tag has no option `titel`
+#[Tag(sql, titel: "Orders by city")]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: `title:` is written twice in this tag
+#[Tag(sql, title: "Orders", title: "Orders by city")]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: `title:` takes text in quotes
+#[Tag(sql, title: Orders)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: `description:` is empty
+#[Tag(sql, description: " ")]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: the tag name `payments` comes after an option
+#[Tag(sql, title: "Refunds", payments)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: a tag ends with `)]`
+#[Tag(sql)
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: a comma or `)]` was expected here
+#[Tag(sql payments)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: a tag name or option was expected here, but the line ends first
+#[Tag(sql,
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: this text is never closed
+#[Tag(sql, title: "Orders by city)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}
+
+// case: a tag goes on its own line
+fn main() {
+  #[Tag(sql)] let total = 42
+  print(total)
+}
+
+// case: this tag marks nothing
+fn main() {
+  let total = 42
+  print(total)
+  #[Tag(sql)]
+}
+
+// case: a tag can't go inside `(...)` or `[...]`
+fn main() {
+  let cities = [
+    #[Tag(places)]
+    "Montreal",
+    "Quebec",
+  ]
+  print(cities.len())
+}
+
+// case: BinX has no attribute `#[tag]`
+#[tag(sql)]
+fn total() -> Int {
+  42
+}
+
+fn main() {
+  print(total())
+}

@@ -904,7 +904,7 @@ impl Parser {
                 {
                     "write it `#[Sensitive]`".to_string()
                 } else {
-                    format!("BinX knows `#[Sensitive]` (hides a value from logs and dumps), on {what} or a type")
+                    format!("BinX knows `#[Sensitive]` (hides a value from logs and dumps), on {what} or a type, and `#[Tag(name)]` (marks code for `binx tags`)")
                 };
                 return Err(
                     Diag::new(format!("BinX has no attribute `#[{name}]`"), span).help(hint),
