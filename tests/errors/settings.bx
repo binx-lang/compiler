@@ -1,0 +1,43 @@
+// Mistakes with `env.settings(Config)`: a type filled from environment
+// variables.
+
+// case: `env.settings` takes the type to fill
+import env
+
+fn main() -> ! {
+  let c = env.settings()?
+  print(c)
+}
+
+// case: `Nope` isn't a type
+import env
+
+fn main() -> ! {
+  let c = env.settings(Nope)?
+  print(c)
+}
+
+// case: `Config.tags` is a List[String], which an environment variable can't hold
+import env
+
+type Config {
+  tags: List[String]
+}
+
+fn main() -> ! {
+  let c = env.settings(Config)?
+  print(c.tags)
+}
+
+// case: `Mode` has no fields to fill
+import env
+
+enum Mode {
+  Fast
+  Slow
+}
+
+fn main() -> ! {
+  let c = env.settings(Mode)?
+  print(c)
+}

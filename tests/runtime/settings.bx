@@ -1,0 +1,36 @@
+// env.settings(Config): a type filled from environment variables, every
+// problem listed at once, with or without a prefix.
+// test-native-only (the playground has no environment)
+
+import env
+
+type Config {
+  database_url: String
+  port: Int
+  debug: Bool?
+  tax_rate: Decimal
+}
+
+fn main() -> ! {
+  let first = env.settings(Config) catch e {
+    print("at start: {e.message}")
+    Config("", 0, none, 0.0)
+  }
+  print("first port: {first.port}")
+
+  env.set("DATABASE_URL", "postgres://localhost/montreal")?
+  env.set("PORT", "8080")?
+  env.set("TAX_RATE", "14.975")?
+  env.set("APP_DATABASE_URL", "postgres://laval")?
+  env.set("APP_PORT", "nope")?
+  env.set("APP_TAX_RATE", "5")?
+
+  let c = env.settings(Config)?
+  print("{c.database_url} {c.port} {c.debug ?? false} {c.tax_rate}")
+
+  let bad = env.settings(Config, "APP_") catch e {
+    print("app: {e.message}")
+    c
+  }
+  print("kind ok: {bad.port}")
+}

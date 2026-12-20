@@ -1,0 +1,49 @@
+// #[Sensitive]: hidden by json.encode, every Json value and dump; shown by
+// json.encode_with_secrets; read from JSON and by the code as usual.
+
+import json
+
+#[Sensitive]
+type ApiKey {
+  value: String
+}
+
+type Login {
+  user: String
+
+  #[Sensitive]
+  password: String
+
+  key: ApiKey?
+  backup: List[ApiKey]
+}
+
+fn main() {
+  let l = Login("ana", "s3cret", ApiKey("k-123"), [ApiKey("k-9")])
+  print(json.encode(l))
+  print(json.encode(ApiKey("k-1")))
+  print(json.encode_with_secrets(l))
+  dump(l)
+
+  // Read from JSON as usual: a login form still works.
+  let back: Login? = json.decode("\{\"user\":\"bob\",\"password\":\"pw\",\"key\":null,\"backup\":[]\}")
+  match back {
+    some(b) -> print("{b.user} {b.password.len()}")
+    none -> print("unreadable")
+  }
+  print(l.password)
+
+  // The last of a repeated key wins; a missing or wrong one fails, as for
+  // any field.
+  for text in [
+    "\{\"user\":\"x\",\"password\":\"a\",\"password\":\"b\",\"backup\":[]\}",
+    "\{\"user\":\"x\",\"backup\":[]\}",
+    "\{\"user\":\"x\",\"password\":5,\"backup\":[]\}",
+  ] {
+    let r: Login? = json.decode(text)
+    match r {
+      some(b) -> print("read: {b.password}")
+      none -> print("not a Login")
+    }
+  }
+}

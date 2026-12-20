@@ -204,6 +204,8 @@ pub fn generate(
     // relocatable section.
     data.push_str(".section __DATA,__const\n");
     data.push_str(&g.json_data);
+    // `dump` of a `#[Sensitive]` field: "[hidden]" (runtime/dump.c).
+    data.push_str(".p2align 3\nLdumphidden:\n    .quad 15\n");
     // A function value is an object whose first field is the code: rc -1
     // (immortal: never freed, and copied as is to other processes).
     for (i, sym) in g.fn_objs.iter().enumerate() {
@@ -2662,7 +2664,11 @@ impl<'a> Gen<'a> {
             let desc = self.json_desc(&t);
             self.push_owned(is_ref(&t));
             self.load_addr("x1", &desc);
-            self.call("bx_json_encode");
+            if self.chk.json_reveal.contains(&e.id) {
+                self.call("bx_json_encode_revealed");
+            } else {
+                self.call("bx_json_encode");
+            }
             self.drop_base(is_ref(&t));
         }
     }
@@ -2703,7 +2709,13 @@ impl<'a> Gen<'a> {
                         json_escape(name)
                     );
                     let kl = self.string_label(&key);
-                    let fl = self.json_desc(ft);
+                    let mut fl = self.json_desc(ft);
+                    if self.hidden(*sid, i) {
+                        // `#[Sensitive]`: written "[hidden]", read as usual.
+                        let h = format!("Ljsonh{sid}_{i}");
+                        let _ = writeln!(self.json_data, ".p2align 3\n{h}:\n    .quad 15, {fl}");
+                        fl = h;
+                    }
                     let _ = write!(b, "\n    .quad {kl}, {fl}");
                 }
                 // For decoding: the type's own descriptor, to create values.
@@ -2725,6 +2737,14 @@ impl<'a> Gen<'a> {
     ///   (names are String literals); 11: .quad 11, name. 13: Bytes.
     ///   12, an enum: .quad 12, ncases, then per case .quad its type
     ///   descriptor (Ldesc), its shape (a type, kind 3).
+    /// Is field `i` of type `sid` hidden by `#[Sensitive]`?
+    fn hidden(&self, sid: usize, i: usize) -> bool {
+        self.chk
+            .hidden
+            .get(sid)
+            .is_some_and(|h| h.get(i) == Some(&true))
+    }
+
     fn dump_desc(&mut self, t: &Type) -> String {
         if let Some(l) = self.dump_descs.get(t) {
             return l.clone();
@@ -2750,9 +2770,13 @@ impl<'a> Gen<'a> {
                 let fields = self.chk.structs[*sid].fields.clone();
                 let nl = self.string_label(&name);
                 let mut b = format!(".quad 3, {nl}, {}", fields.len());
-                for (name, ft) in &fields {
+                for (i, (name, ft)) in fields.iter().enumerate() {
                     let kl = self.string_label(name);
-                    let fl = self.dump_desc(ft);
+                    let fl = if self.hidden(*sid, i) {
+                        "Ldumphidden".to_string()
+                    } else {
+                        self.dump_desc(ft)
+                    };
                     let _ = write!(b, "\n    .quad {kl}, {fl}");
                 }
                 b

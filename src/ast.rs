@@ -87,6 +87,8 @@ pub struct TypeDecl {
     pub fields: Vec<FieldDecl>,
     /// For an `enum`: its cases, each with its own fields (`fields` is then empty).
     pub cases: Option<Vec<CaseDecl>>,
+    /// `#[Sensitive]` on the whole type: every field hidden, wherever it is.
+    pub sensitive: bool,
 }
 
 /// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.
@@ -100,6 +102,8 @@ pub struct FieldDecl {
     pub name: String,
     pub span: Span,
     pub ty: TypeExpr,
+    /// `#[Sensitive]`: written as `[hidden]` by `json.encode`, `dump`, ...
+    pub sensitive: bool,
 }
 
 #[derive(Clone)]

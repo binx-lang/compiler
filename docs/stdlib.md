@@ -31,6 +31,8 @@ fn main() {
 | `env.set(name, value) -> !` | Sets a variable, for this program and the programs it starts |
 | `env.load() -> !` | Reads `.env` in the current folder if it exists (no file is not an error) |
 | `env.load_file(path) -> !` | Reads a `.env`-style file that must exist |
+| `env.settings(Type) -> Type!` | Fills a type from environment variables, or fails listing every missing or unreadable one (below) |
+| `env.settings(Type, prefix) -> Type!` | The same, with every variable's name starting with `prefix` (`"APP_"`) |
 
 The `.env` format is the usual one, as in Laravel:
 
@@ -43,6 +45,35 @@ PASSWORD='p#ss word'              # single quotes: taken exactly as written
 ```
 
 A variable that is already set in the real environment keeps its value: the file only fills in what's missing. That way a server's settings always win over a `.env` committed by mistake.
+
+### Settings checked at start: `env.settings(Config)`
+
+Describe the settings once, as a type, and fill it at start:
+
+```
+import env
+
+type Config {
+  database_url: String     // from DATABASE_URL: required
+  port: Int                // from PORT: must be a whole number
+  tax_rate: Decimal        // TAX_RATE=14.975, exactly
+  debug: Bool?             // may be missing: none
+}
+
+fn main() -> ! {
+  env.load()?                          // .env first, if there is one
+  let config = env.settings(Config)?
+  print("listening on {config.port}")
+}
+```
+
+- Each field reads the variable with its name in capitals: `database_url` reads `DATABASE_URL`. `env.settings(Config, "APP_")` reads `APP_DATABASE_URL`, `APP_PORT`, ...
+- Fields can be `String`, `Int`, `Float`, `Decimal` or `Bool` (`true`/`false`, also `1`/`0`, `yes`/`no`, `on`/`off`), or optional (`Int?`) when they may be missing. Anything else is a compile error that names the field.
+- **Every problem at once.** A missing or unreadable variable fails the call (an `Invalid` error) with all of them listed: `settings: DATABASE_URL is missing; PORT must be a whole number`. With `?` in `main`, the program stops at start with that message, instead of failing hours later when the code first reads a setting.
+- **Values are never repeated in messages**, since a setting can be a password: the message says `PORT must be a whole number`, not what it was.
+- An empty variable (`PORT=`) counts as missing, except for a `String`, where it's the empty text.
+- The type is an ordinary value afterwards: pass it around, read its fields. It works for a type from another file too: `env.settings(app.Config)`.
+
 
 ## `fs`: files and folders
 
@@ -406,7 +437,8 @@ let user: User? = json.decode('{"name": "Ana", "age": 31}')
 
 | Function | Meaning |
 |---|---|
-| `json.encode(value) -> String` | Converts any encodable value to JSON text |
+| `json.encode(value) -> String` | Converts any encodable value to JSON text; [`#[Sensitive]`](language.md#hiding-secrets-sensitive) fields are written `"[hidden]"` |
+| `json.encode_with_secrets(value) -> String` | The same, with `#[Sensitive]` fields as they are: only where a secret must be sent |
 | `json.decode(text)` | Reads JSON into the type its result is stored as, giving `T?` |
 
 **Encodable values:**

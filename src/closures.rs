@@ -123,6 +123,7 @@ fn build(
             name: "$code".into(),
             span,
             ty: TypeExpr::Named("Int".into(), span),
+            sensitive: false,
         }];
         let mut args = vec![Arg {
             name: None,
@@ -133,6 +134,7 @@ fn build(
                 name: v.clone(),
                 span,
                 ty: known(t),
+                sensitive: false,
             });
             args.push(Arg {
                 name: None,
@@ -167,6 +169,7 @@ fn build(
             name_span: span,
             fields,
             cases: None,
+            sensitive: false,
         });
         let ctor = fresh(ExprKind::Call {
             name: env_type,

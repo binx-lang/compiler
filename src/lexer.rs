@@ -103,6 +103,8 @@ pub enum Tok {
     Eof,
     /// `@` before a function: a setting, like `@inline` or `@unchecked(overflow)`.
     At,
+    /// An attribute, `#[Sensitive]`: its name.
+    Attr(String),
     /// `+%`, `-%`, `*%`: arithmetic that wraps around on purpose.
     PlusWrap,
     MinusWrap,
@@ -248,6 +250,7 @@ impl Tok {
             DotDot => "`..`".into(),
             Question => "`?`".into(),
             At => "`@`".into(),
+            Attr(name) => format!("attribute `#[{name}]`"),
             PlusWrap => "`+%`".into(),
             MinusWrap => "`-%`".into(),
             StarWrap => "`*%`".into(),
@@ -366,9 +369,28 @@ fn lex_range(
             // `#[...]` is kept for attributes (as in PHP 8 and Rust), so it
             // can never quietly be a comment.
             b'#' if i + 1 < n && b[i + 1] == b'[' => {
-                return Err(Diag::new("`#[` is reserved for attributes", Span::new(i, i + 2)).help(
-                    "for a comment, put a space after `#`: `# [note]`. Settings on a function are written `@name` today, like `@unchecked`",
-                ));
+                // An attribute: `#[Name]`, one token, so the formatter keeps
+                // it exactly as written.
+                let mut j = i + 2;
+                while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                    j += 1;
+                }
+                if j == i + 2 || j >= n || b[j] != b']' {
+                    return Err(Diag::new(
+                        "an attribute is written `#[Name]`",
+                        Span::new(i, j.max(i + 2)),
+                    )
+                    .help(
+                        "like `#[Sensitive]` on the line above a field; for a comment, write `//`",
+                    ));
+                }
+                let name = std::str::from_utf8(&b[i + 2..j]).unwrap().to_string();
+                out.push(Token {
+                    tok: Tok::Attr(name),
+                    span: Span::new(i, j + 1),
+                });
+                i = j + 1;
+                continue;
             }
             b'#' => {
                 while i < n && b[i] != b'\n' {

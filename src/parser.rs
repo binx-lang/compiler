@@ -656,6 +656,18 @@ impl Parser {
                     types.push(t);
                     funcs.extend(methods);
                 }
+                Tok::Attr(_) => {
+                    let span = self.span();
+                    self.attributes("a type")?;
+                    if !self.at(&Tok::Type) {
+                        return Err(Diag::new(format!("`#[Sensitive]` goes on a type or a field, but this is {}", self.peek().describe()), span)
+                            .help("put it on the line above `type`, to hide every field, or above one field inside the type"));
+                    }
+                    let (mut t, methods) = self.type_decl()?;
+                    t.sensitive = true;
+                    types.push(t);
+                    funcs.extend(methods);
+                }
                 Tok::Enum => {
                     let (t, methods) = self.enum_decl()?;
                     types.push(t);
@@ -838,6 +850,11 @@ impl Parser {
                 return Err(Diag::new("a field comes after a method", self.span())
                     .help(format!("in a type, the fields come first, then the methods: move this field above `fn {}`", first.method.as_ref().map(|m| m.name.as_str()).unwrap_or(""))));
             }
+            let sensitive = self.attributes("a field")?;
+            if sensitive && self.starts_method() {
+                return Err(Diag::new("`#[Sensitive]` goes on a field or a type, not a method", self.span())
+                    .help("put it on the line above the field to hide: `#[Sensitive]` then `password: String`"));
+            }
             let (fname, fspan) =
                 self.ident("for the field, or `fn` for a method (or `}` to finish the type)")?;
             self.type_colon("field", &fname)?;
@@ -846,6 +863,7 @@ impl Parser {
                 name: fname,
                 span: fspan,
                 ty,
+                sensitive,
             });
             self.end_of_statement()?;
         }
@@ -857,9 +875,44 @@ impl Parser {
                 name_span,
                 fields,
                 cases: None,
+                sensitive: false,
             },
             methods,
         ))
+    }
+
+    /// The attributes before a declaration, each on its own line: true if
+    /// `#[Sensitive]` is among them (the only one there is today).
+    fn attributes(&mut self, what: &str) -> R<bool> {
+        let mut sensitive = false;
+        loop {
+            self.skip_newlines();
+            let Tok::Attr(name) = self.peek().clone() else {
+                return Ok(sensitive);
+            };
+            let span = self.span();
+            if name != "Sensitive" {
+                let hint = if name.eq_ignore_ascii_case("sensitive") || name == "SensitiveParameter"
+                {
+                    "write it `#[Sensitive]`".to_string()
+                } else {
+                    format!("BinX knows `#[Sensitive]` (hides a value from logs and dumps), on {what} or a type")
+                };
+                return Err(
+                    Diag::new(format!("BinX has no attribute `#[{name}]`"), span).help(hint),
+                );
+            }
+            if sensitive {
+                return Err(Diag::new("`#[Sensitive]` is written twice", span)
+                    .help("once is enough: remove one"));
+            }
+            sensitive = true;
+            self.advance();
+            if !self.at(&Tok::Newline) {
+                return Err(Diag::new("an attribute goes on its own line", self.span())
+                    .help("put what it marks on the next line: `#[Sensitive]`, then `password: String`"));
+            }
+        }
     }
 
     /// At `fn`, `private fn`, `var fn` or `@setting` inside a type.
@@ -1059,6 +1112,7 @@ impl Parser {
                         name: fname,
                         span: fspan,
                         ty,
+                        sensitive: false,
                     });
                     if !self.eat(&Tok::Comma) {
                         break;
@@ -1093,6 +1147,7 @@ impl Parser {
                 name_span,
                 fields: Vec::new(),
                 cases: Some(cases),
+                sensitive: false,
             },
             methods,
         ))

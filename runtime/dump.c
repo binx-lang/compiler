@@ -182,6 +182,7 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
         else fmt(b, ((const BxBox *)v)->v, (const int64_t *)d[1], indent, compact);
         return;
     case 11: dstr(b, (const BxStr *)d[1]); return;
+    case 15: dputs(b, "[hidden]"); return; // a `#[Sensitive]` field
     case 13: dbytes(b, (const BxStr *)v); return;
     case 12: // an enum: find the case by the value's own descriptor
         // (it is always one of the enum's cases: the checker sees to that)

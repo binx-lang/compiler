@@ -1,0 +1,7 @@
+dump at sensitive.bx:26
+  l = Login {
+    user: "ana",
+    password: [hidden],
+    key: [hidden],
+    backup: [ApiKey { value: [hidden] }],
+  }

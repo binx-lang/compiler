@@ -34,3 +34,11 @@
 fn encode(value: Json) -> String {
   value
 }
+
+// The same as `encode`, but with `#[Sensitive]` fields as they are: for
+// sending a password or a key on purpose, to the service that needs it.
+// `encode` (and logs, and every value passed as `Json`) writes them as
+// "[hidden]".
+fn encode_with_secrets(value: Json) -> String {
+  value
+}

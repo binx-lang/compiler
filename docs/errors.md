@@ -4982,22 +4982,22 @@ error: this `/*` comment is never closed
   = help: end it with `*/`
 ```
 
-### `#[` is reserved for attributes
+### an attribute is written `#[Name]`
 
 ```binx
-#[Validate]
+#[ note about main ]
 fn main() {
   print("ok")
 }
 ```
 
 ```text
-error: `#[` is reserved for attributes
+error: an attribute is written `#[Name]`
  --> app.bx:1:1
   |
-1 | #[Validate]
+1 | #[ note about main ]
   | ^^
-  = help: for a comment, put a space after `#`: `# [note]`. Settings on a function are written `@name` today, like `@unchecked`
+  = help: like `#[Sensitive]` on the line above a field; for a comment, write `//`
 ```
 
 ## methods
@@ -7076,6 +7076,231 @@ error: this makes an error and drops it: the function goes on as if nothing fail
 3 |     error("zero")
   |     ^^^^^^^^^^^^^
   = help: to fail here, return it: `return error("...")`
+```
+
+## sensitive
+
+### BinX has no attribute `#[Validate]`
+
+```binx
+type Login {
+  #[Validate]
+  user: String
+}
+
+fn main() {
+  print(Login("ana").user)
+}
+```
+
+```text
+error: BinX has no attribute `#[Validate]`
+ --> app.bx:2:3
+  |
+2 |   #[Validate]
+  |   ^^^^^^^^^^^
+  = help: BinX knows `#[Sensitive]` (hides a value from logs and dumps), on a field or a type
+```
+
+### BinX has no attribute `#[SensitiveParameter]`
+
+```binx
+type Login {
+  #[SensitiveParameter]
+  password: String
+}
+
+fn main() {
+  print(Login("x").password)
+}
+```
+
+```text
+error: BinX has no attribute `#[SensitiveParameter]`
+ --> app.bx:2:3
+  |
+2 |   #[SensitiveParameter]
+  |   ^^^^^^^^^^^^^^^^^^^^^
+  = help: write it `#[Sensitive]`
+```
+
+### `#[Sensitive]` goes on a field or a type, not a method
+
+```binx
+type Login {
+  password: String
+
+  #[Sensitive]
+  fn show(self) -> String {
+    self.password
+  }
+}
+
+fn main() {
+  print(Login("x").show())
+}
+```
+
+```text
+error: `#[Sensitive]` goes on a field or a type, not a method
+ --> app.bx:5:3
+  |
+5 |   fn show(self) -> String {
+  |   ^^
+  = help: put it on the line above the field to hide: `#[Sensitive]` then `password: String`
+```
+
+### `#[Sensitive]` goes on a type or a field, but this is `fn`
+
+```binx
+#[Sensitive]
+fn main() {
+  print("hi")
+}
+```
+
+```text
+error: `#[Sensitive]` goes on a type or a field, but this is `fn`
+ --> app.bx:1:1
+  |
+1 | #[Sensitive]
+  | ^^^^^^^^^^^^
+  = help: put it on the line above `type`, to hide every field, or above one field inside the type
+```
+
+### `#[Sensitive]` is written twice
+
+```binx
+type Login {
+  #[Sensitive]
+  #[Sensitive]
+  password: String
+}
+
+fn main() {
+  print(Login("x").password)
+}
+```
+
+```text
+error: `#[Sensitive]` is written twice
+ --> app.bx:3:3
+  |
+3 |   #[Sensitive]
+  |   ^^^^^^^^^^^^
+  = help: once is enough: remove one
+```
+
+### an attribute goes on its own line
+
+```binx
+type Login {
+  #[Sensitive] password: String
+}
+
+fn main() {
+  print(Login("x").password)
+}
+```
+
+```text
+error: an attribute goes on its own line
+ --> app.bx:2:16
+  |
+2 |   #[Sensitive] password: String
+  |                ^^^^^^^^
+  = help: put what it marks on the next line: `#[Sensitive]`, then `password: String`
+```
+
+## settings
+
+### `env.settings` takes the type to fill
+
+```binx
+import env
+
+fn main() -> ! {
+  let c = env.settings()?
+  print(c)
+}
+```
+
+```text
+error: `env.settings` takes the type to fill
+ --> app.bx:4:15
+  |
+4 |   let c = env.settings()?
+  |               ^^^^^^^^
+  = help: write the type's name: `env.settings(Config)?`, or with a prefix for its variables: `env.settings(Config, "APP_")?`
+```
+
+### `Nope` isn't a type
+
+```binx
+import env
+
+fn main() -> ! {
+  let c = env.settings(Nope)?
+  print(c)
+}
+```
+
+```text
+error: `Nope` isn't a type
+ --> app.bx:4:11
+  |
+4 |   let c = env.settings(Nope)?
+  |           ^^^^^^^^^^^^^^^^^^
+  = help: `env.settings` fills a type with fields: `type Config { port: Int }`, then `env.settings(Config)?`
+```
+
+### `Config.tags` is a List[String], which an environment variable can't hold
+
+```binx
+import env
+
+type Config {
+  tags: List[String]
+}
+
+fn main() -> ! {
+  let c = env.settings(Config)?
+  print(c.tags)
+}
+```
+
+```text
+error: `Config.tags` is a List[String], which an environment variable can't hold
+ --> app.bx:8:11
+  |
+8 |   let c = env.settings(Config)?
+  |           ^^^^^^^^^^^^^^^^^^^^
+  = help: settings are String, Int, Float, Decimal or Bool, or optional (`Int?`) when they may be missing
+```
+
+### `Mode` has no fields to fill
+
+```binx
+import env
+
+enum Mode {
+  Fast
+  Slow
+}
+
+fn main() -> ! {
+  let c = env.settings(Mode)?
+  print(c)
+}
+```
+
+```text
+error: `Mode` has no fields to fill
+ --> app.bx:9:11
+  |
+9 |   let c = env.settings(Mode)?
+  |           ^^^^^^^^^^^^^^^^^^
+  = help: `env.settings` fills a type with fields, one per variable: `type Config { port: Int }`
 ```
 
 ## Variables, loops and returns

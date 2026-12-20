@@ -1,0 +1,5 @@
+at start: settings: DATABASE_URL is missing; PORT is missing; TAX_RATE is missing
+first port: 0
+postgres://localhost/montreal 8080 false 14.975
+app: settings: APP_PORT must be a whole number
+kind ok: 8080

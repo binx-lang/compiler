@@ -11,6 +11,8 @@
 //   kind 4 List:      { 4, item_desc }
 //   kind 5 optional:  { 5, inner_desc }   (reference inside; NULL = none)
 //   kind 6 optional:  { 6, inner_desc }   (Int/Float/Bool in a box; NULL = none)
+//   kind 15 hidden:   { 15, real_desc }    (a `#[Sensitive]` field: written as
+//                     "[hidden]", except by json.encode_with_secrets; read as usual)
 //
 // Kinds 2 to 7 hold references; 0, 1 and 8 are plain values.
 
@@ -23,6 +25,7 @@
 typedef struct {
     char *p;
     int64_t len, cap;
+    int reveal; // json.encode_with_secrets: `#[Sensitive]` fields as they are
     char local[512];
 } Buf;
 
@@ -191,6 +194,10 @@ static int parse_time(const char *s, int n, int64_t *out, int64_t *out_off) {
 
 static void encode(Buf *b, int64_t v, const int64_t *d) {
     switch (d[0]) {
+    case 15:
+        if (b->reveal) encode(b, v, (const int64_t *)d[1]);
+        else put(b, "\"[hidden]\"", 10);
+        return;
     case 0: put_int(b, v); return;
     case 1: v ? put(b, "true", 4) : put(b, "false", 5); return;
     case 8: {
@@ -260,16 +267,23 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
 }
 
 // The JSON text of `v` (borrowed), shaped by descriptor `d`.
-BxStr *bx_json_encode(int64_t v, const int64_t *d) {
+static BxStr *encode_value(int64_t v, const int64_t *d, int reveal) {
     Buf b;
     b.p = b.local;
     b.len = 0;
     b.cap = sizeof b.local;
+    b.reveal = reveal;
     encode(&b, v, d);
     BxStr *s = bx_str_from(b.p, b.len);
     if (b.p != b.local) free(b.p);
     return s;
 }
+
+// json.encode, and every value passed as `Json`: `#[Sensitive]` fields as "[hidden]".
+BxStr *bx_json_encode(int64_t v, const int64_t *d) { return encode_value(v, d, 0); }
+
+// json.encode_with_secrets: every field as it is.
+BxStr *bx_json_encode_revealed(int64_t v, const int64_t *d) { return encode_value(v, d, 1); }
 
 // ---------------------------------------------------------------- decoding
 //
@@ -366,6 +380,7 @@ static void buf_init(Buf *b) {
     b->p = b->local;
     b->len = 0;
     b->cap = sizeof b->local;
+    b->reveal = 0;
 }
 
 static void buf_free(Buf *b) {
@@ -468,6 +483,7 @@ static int list_kind_of(const int64_t *item) {
 }
 
 static void drop_value(int64_t v, const int64_t *d) {
+    if (d[0] == 15) d = (const int64_t *)d[1]; // a hidden field: its real shape
     if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10) && v) bx_release((void *)v);
 }
 
@@ -476,6 +492,7 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
     ws(r);
     if (r->p >= r->end) return 0;
     switch (d[0]) {
+    case 15: return decode(r, (const int64_t *)d[1], out); // hidden, but read as usual
     case 0: return read_int(r, out);
     case 8: {
         // A JSON number (integers too: 3 is 3.0), correctly rounded.
@@ -663,7 +680,8 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
         buf_free(&key);
         // Every field must be given, except optionals (none when missing).
         for (int64_t i = 0; ok && i < n; i++) {
-            int64_t k = ((const int64_t *)d[3 + 2 * i])[0];
+            const int64_t *fd = (const int64_t *)d[3 + 2 * i];
+            int64_t k = (fd[0] == 15 ? (const int64_t *)fd[1] : fd)[0];
             if (!(seen[i / 64] >> (i % 64) & 1) && k != 5 && k != 6 && k != 7) ok = 0;
         }
         if (!ok) {

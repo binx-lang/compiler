@@ -82,9 +82,10 @@ There are three kinds of comment. None of them nest.
 
 Rules:
 
-- `#[` is reserved for attributes. A `#` immediately followed by `[` is an
-  error ("`#[` is reserved for attributes"), even where a comment was
-  meant. `# [` (with a space) is a comment.
+- `#[` starts an attribute, never a comment: `#[Name]` is one token, `ATTR`
+  (section 6.4). A `#` immediately followed by `[` but not by a name and
+  `]` is an error ("an attribute is written `#[Name]`"). `# [` (with a
+  space) is a comment.
 - `/*` without a later `*/` is an error ("this `/*` comment is never
   closed").
 - `/* */` comments do not nest: the first `*/` ends the comment.
@@ -106,7 +107,7 @@ fn main() {
 ```
 
 ```binx-error
-// error: `#[` is reserved for attributes
+// error: BinX has no attribute `#[test]`
 #[test]
 fn main() {}
 ```
@@ -638,7 +639,8 @@ Extern    = "extern" FnSig Term ;      (* standard library modules only *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
 Param     = IDENT ":" Type ;
 Setting   = "@" IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] Term { NL } ;
-TypeDecl  = "type" IDENT Open { { NL } Field Term } { { NL } Method } { NL } "}" Term ;
+TypeDecl  = { Attribute } "type" IDENT Open { { NL } { Attribute } Field Term } { { NL } Method } { NL } "}" Term ;
+Attribute = ATTR NL { NL } ;           (* `#[Sensitive]`, the only one so far *)
 Field     = IDENT ":" Type ;
 EnumDecl  = "enum" IDENT Open { { NL } Case Term } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
@@ -812,6 +814,19 @@ type Point { x: Int }
 ```binx-error
 // error: there's an extra `,` after `Int`
 type Point { x: Int, y: Int }
+```
+
+An attribute (`ATTR`, the token `#[Name]`) on its own line marks the
+`type` or field below it. The only one is `#[Sensitive]` ([Hiding
+secrets](language.md#hiding-secrets-sensitive)): any other name is an error,
+and so is an attribute before anything else (a method, a function, an
+`enum`), or with more on its line.
+
+```binx-error
+// error: an attribute goes on its own line
+type Login {
+  #[Sensitive] password: String
+}
 ```
 
 ### 6.5 Enums

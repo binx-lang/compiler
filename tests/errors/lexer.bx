@@ -127,8 +127,8 @@ fn main() {
   print("ok")
 }
 
-# case: `#[` is reserved for attributes
-#[Validate]
+# case: an attribute is written `#[Name]`
+#[ note about main ]
 fn main() {
   print("ok")
 }

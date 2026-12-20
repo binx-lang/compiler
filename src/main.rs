@@ -42,6 +42,7 @@ mod regprio;
 mod repl;
 mod report;
 mod sbom;
+mod settings;
 mod sha256;
 mod signing;
 mod skills;
@@ -1173,6 +1174,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
 
     // `import stats.{average}`: those names, resolved (imports.rs).
     if let Err(d) = imports::named(&mut prog, &mut next_id) {
+        return Err(LoadError::Diag(sm, d));
+    }
+    // `env.settings(Config)`: a hidden function per type (settings.rs).
+    if let Err(d) = settings::lower(&mut prog, &mut next_id) {
         return Err(LoadError::Diag(sm, d));
     }
     // `let NAME = value` outside functions (consts.rs).

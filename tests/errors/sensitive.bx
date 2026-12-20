@@ -1,0 +1,62 @@
+// Mistakes with `#[Sensitive]`, the attribute that hides a value from
+// json.encode, dump and logs.
+
+// case: BinX has no attribute `#[Validate]`
+type Login {
+  #[Validate]
+  user: String
+}
+
+fn main() {
+  print(Login("ana").user)
+}
+
+// case: BinX has no attribute `#[SensitiveParameter]`
+type Login {
+  #[SensitiveParameter]
+  password: String
+}
+
+fn main() {
+  print(Login("x").password)
+}
+
+// case: `#[Sensitive]` goes on a field or a type, not a method
+type Login {
+  password: String
+
+  #[Sensitive]
+  fn show(self) -> String {
+    self.password
+  }
+}
+
+fn main() {
+  print(Login("x").show())
+}
+
+// case: `#[Sensitive]` goes on a type or a field, but this is `fn`
+#[Sensitive]
+fn main() {
+  print("hi")
+}
+
+// case: `#[Sensitive]` is written twice
+type Login {
+  #[Sensitive]
+  #[Sensitive]
+  password: String
+}
+
+fn main() {
+  print(Login("x").password)
+}
+
+// case: an attribute goes on its own line
+type Login {
+  #[Sensitive] password: String
+}
+
+fn main() {
+  print(Login("x").password)
+}

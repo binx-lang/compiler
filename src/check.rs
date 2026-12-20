@@ -722,6 +722,12 @@ pub struct Checked {
     pub closures: HashMap<usize, ClosureInfo>,
     /// Arguments passed to a `Json` parameter: the type to encode.
     pub json: Vec<Option<Type>>,
+    /// Of those, the ones given to `json.encode_with_secrets`: written with
+    /// their `#[Sensitive]` fields as they are.
+    pub json_reveal: HashSet<usize>,
+    /// Per type (by struct index), which fields are hidden by
+    /// `#[Sensitive]`: empty when none is.
+    pub hidden: Vec<Vec<bool>>,
     /// Unused variables and imports (errors, reported after checking).
     pub unused: Vec<Unused>,
     /// Whole-number literals used as Floats (`half(3)`): `float_literals`
@@ -1340,6 +1346,8 @@ struct Checker {
     callees: Vec<Option<Callee>>,
     fnrefs: Vec<Option<String>>,
     json: Vec<Option<Type>>,
+    json_reveal: HashSet<usize>,
+    hidden: Vec<Vec<bool>>,
     imports: HashMap<String, Vec<String>>,
     aliases: HashMap<String, HashMap<String, String>>,
     /// (module, import) pairs that the module actually uses.
@@ -1441,6 +1449,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         closure_infer: false,
         item_want: None,
         json: vec![None; nexprs],
+        json_reveal: HashSet::new(),
+        hidden: Vec::new(),
         imports: prog.imports.clone(),
         aliases: prog.aliases.clone(),
         used_imports: Default::default(),
@@ -1640,6 +1650,27 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             fields.push((f.name.clone(), c.resolve(&f.ty)?));
         }
         c.structs[i].fields = fields;
+    }
+    // `#[Sensitive]`: a field marked, every field of a marked type, and a
+    // field holding a marked type (so `api_key: ApiKey` is hidden as a whole).
+    c.hidden = vec![Vec::new(); c.structs.len()];
+    let whole = |s: usize| prog.types.get(s).is_some_and(|t| t.sensitive);
+    for (i, t) in prog.types.iter().enumerate() {
+        let flags: Vec<bool> = t
+            .fields
+            .iter()
+            .zip(&c.structs[i].fields)
+            .map(|(f, (_, ty))| {
+                let inner = match ty {
+                    Type::Opt(x) => &**x,
+                    other => other,
+                };
+                whole(i) || f.sensitive || matches!(inner, Type::Struct(s) if whole(*s))
+            })
+            .collect();
+        if flags.contains(&true) {
+            c.hidden[i] = flags;
+        }
     }
     for (i, t) in prog.types.iter().enumerate() {
         if c.contains_itself(i, i, &mut vec![false; c.structs.len()]) {
@@ -1885,6 +1916,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         fnrefs: c.fnrefs,
         closures: c.closures,
         json: c.json,
+        json_reveal: c.json_reveal,
+        hidden: c.hidden,
         unused,
         float_lits: c.float_lits,
         dec_lits: c.dec_lits,
@@ -4833,6 +4866,9 @@ impl Checker {
                     return Err(d.help(json_help(&bad)));
                 }
                 self.json[a.value.id] = Some(t);
+                if key == "json.encode_with_secrets" {
+                    self.json_reveal.insert(a.value.id);
+                }
                 continue;
             }
             self.coerce(

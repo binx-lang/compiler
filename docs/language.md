@@ -123,7 +123,7 @@ let tax = total * 15 / 100 /* or inside a line */
 - `//`, `#` and `/* */` all work, so code from PHP, JavaScript, C or Python reads naturally. `/* */` comments don't nest, as in those languages.
 - **BinX's own code writes `//`**, as PHP, JavaScript, Go and Rust do, and keeps `#` for attributes (`#[...]`), so a comment and an attribute never look alike. `#` comments keep working.
 - A `/* */` comment over several lines ends a statement like a line break does (as in Go).
-- `#[` is reserved for attributes, which may come later in that form (as PHP 8 and Rust write them, like `#[Validate]`), so it can't start a comment: write `# [note]` with a space. Settings on a function are written `@name` today, like `@unchecked`.
+- `#[` starts an attribute, as PHP 8 and Rust write them, like [`#[Sensitive]`](#hiding-secrets-sensitive), so it can't start a comment: write `# [note]` with a space. Settings on a function are written `@name`, like `@unchecked`.
 - `binx fmt` keeps every comment, and the lines inside a `/* */` exactly as written.
 - The comments right above a function or a type are its documentation: an editor shows them when you hover its name, whichever kind they are. A common style is `/* */` for a long explanation (a file's header, a note with an example in it) and `#` for a short note; the [postgres package](https://github.com/binx-packages/postgres/blob/main/postgres.bx) is written that way.
 
@@ -1304,7 +1304,69 @@ let text = json.encode(User("Ana", 31, none))   // {"name":"Ana","age":31,"email
 let user: User? = json.decode(text)              // none if the text doesn't fit the type
 ```
 
-A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Encodable values: `Int`, `Float`, `Decimal`, `Bool`, `String`, lists, Maps, optionals, and your own types made of those. A Map is a JSON object with its keys in order; `Int` keys are written as strings (`{"12": "x"}`), and decoding rejects keys that aren't whole numbers. A `Decimal` is written exactly, with its decimal places (`19.90`), and read exactly from any JSON number. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).
+A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Fields marked [`#[Sensitive]`](#hiding-secrets-sensitive) are written `"[hidden]"`. Encodable values: `Int`, `Float`, `Decimal`, `Bool`, `String`, lists, Maps, optionals, and your own types made of those. A Map is a JSON object with its keys in order; `Int` keys are written as strings (`{"12": "x"}`), and decoding rejects keys that aren't whole numbers. A `Decimal` is written exactly, with its decimal places (`19.90`), and read exactly from any JSON number. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).
+
+## Hiding secrets: `#[Sensitive]`
+
+Mark a field that holds a secret (a password, an API key, a card number) with `#[Sensitive]` on the line above it, like PHP's `#[SensitiveParameter]`:
+
+```binx
+import json
+
+type Login {
+  user: String
+
+  #[Sensitive]
+  password: String
+}
+
+fn main() {
+  let login = Login("ana", "s3cret")
+  print(json.encode(login))
+  print(login.password.len())
+}
+// prints:
+// {"user":"ana","password":"[hidden]"}
+// 6
+```
+
+**Where it's hidden.** Everywhere BinX writes a value for you, so a secret can't end up in a log by accident:
+
+- `json.encode`, and every value passed as `Json`: a log line, a span attribute in the [`observe` package](https://github.com/binx-packages/observe), an HTTP response from `http.json`, a body from `.post(url, data)`. The field is written `"[hidden]"`.
+- `dump` and `dd`: `password: [hidden]`.
+- A value of your own type can't go into text (`"{login}"`) or `print` at all, so those never show it either.
+
+**Where it isn't.** The code that reads the field on purpose gets the real value: `login.password` is the password. Reading JSON fills it as usual (`json.decode` of a login form), so a hidden field can still come in.
+
+**Sending a secret on purpose.** `json.encode_with_secrets(value)` writes every field as it is, for the one place that must send it, like a login to a partner's API: `http.request().with_body(json.encode_with_secrets(login), "application/json").send("POST", url)`. The long name stands out in a code review.
+
+**A whole type.** `#[Sensitive]` above `type` hides every field of it, and any field that holds it, so a secret wrapped in its own type is hidden wherever it goes:
+
+```binx
+import json
+
+#[Sensitive]
+type ApiKey {
+  value: String
+}
+
+type Partner {
+  name: String
+  key: ApiKey
+}
+
+fn main() {
+  print(json.encode(Partner("Desjardins", ApiKey("k-123"))))
+}
+// prints:
+// {"name":"Desjardins","key":"[hidden]"}
+```
+
+Rules:
+
+- An attribute goes on its own line, above the field or the `type` it marks; `#[Sensitive]` is the only attribute so far.
+- On a method, a function or an `enum` it's an error, and so is any other name (`#[Validate]`, `#[SensitiveParameter]`): the message says where it goes. BinX never shows a function's arguments (a panic shows its message, not the call), so there's nothing to hide on a parameter.
+- `binx fmt` keeps attributes as written.
 
 ## Built-in functions
 

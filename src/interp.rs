@@ -193,7 +193,8 @@ enum Op {
     /// A function, its number of arguments, and whether the Process is kept.
     Spawn(u32, u32, bool),
     SpawnInd(u32),
-    JsonEnc(Rc<Type>),
+    /// To JSON text; true: with `#[Sensitive]` fields as they are.
+    JsonEnc(Rc<Type>, bool),
     JsonDec(Rc<Type>),
 }
 
@@ -542,7 +543,8 @@ impl<'a> Comp<'a> {
         for a in args {
             self.expr(&a.value);
             if let Some(t) = &self.chk.json[a.value.id] {
-                self.emit(Op::JsonEnc(Rc::new(t.clone())));
+                let reveal = self.chk.json_reveal.contains(&a.value.id);
+                self.emit(Op::JsonEnc(Rc::new(t.clone()), reveal));
             }
         }
     }
@@ -1053,6 +1055,8 @@ pub struct Program {
     funcs: Vec<FnCode>,
     dumps: Vec<DumpSite>,
     structs: Vec<(String, Vec<(String, Type)>)>,
+    /// Per type, its `#[Sensitive]` fields (empty when none).
+    hidden: Vec<Vec<bool>>,
     /// Each enum's cases, as indexes into `structs`.
     enums: Vec<Vec<usize>>,
     main: u32,
@@ -1141,10 +1145,12 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         .map(|s| (s.name.clone(), s.fields.clone()))
         .collect();
     let enums = chk.enums.iter().map(|e| e.cases.clone()).collect();
+    let hidden = chk.hidden.clone();
     Some(Program {
         funcs,
         dumps,
         structs,
+        hidden,
         enums,
         main,
         sm,
@@ -2018,6 +2024,7 @@ impl Vm {
                         t,
                         &Tables {
                             structs: &self.p.structs,
+                            hidden: &self.p.hidden,
                             enums: &self.p.enums,
                         },
                         2,
@@ -2442,10 +2449,14 @@ impl Vm {
                 let g = func_of(&f, &mut args);
                 self.spawn(pid, g, args, false);
             }
-            Op::JsonEnc(t) => {
+            Op::JsonEnc(t, reveal) => {
                 let v = st.pop().unwrap();
                 let mut s = String::new();
-                json_encode(&v, &t, &self.p.structs, &mut s);
+                let hide = Hide {
+                    hidden: &self.p.hidden,
+                    reveal,
+                };
+                json_encode(&v, &t, &self.p.structs, &hide, &mut s);
                 self.procs[pid]
                     .as_mut()
                     .unwrap()
@@ -2895,6 +2906,7 @@ type Structs = [(String, Vec<(String, Type)>)];
 /// What `dd`/`dump` needs to show your own types.
 struct Tables<'a> {
     structs: &'a Structs,
+    hidden: &'a [Vec<bool>],
     enums: &'a [Vec<usize>],
 }
 
@@ -3111,7 +3123,11 @@ fn dump_composite(v: &V, t: &Type, tb: &Tables, indent: usize, multi: bool, out:
                 }
                 out.push_str(fname);
                 out.push_str(": ");
-                dump_fmt(x, ft, tb, indent + 2, !multi, out);
+                if is_hidden(tb.hidden, *sid, i) {
+                    out.push_str("[hidden]");
+                } else {
+                    dump_fmt(x, ft, tb, indent + 2, !multi, out);
+                }
                 if multi || i + 1 < fields.len() {
                     out.push_str(sep);
                 }
@@ -3170,10 +3186,21 @@ fn dump_composite(v: &V, t: &Type, tb: &Tables, indent: usize, multi: bool, out:
     }
 }
 
-fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
+/// `#[Sensitive]` fields: which they are, and whether to write them as
+/// they are (`json.encode_with_secrets`) or as "[hidden]".
+struct Hide<'a> {
+    hidden: &'a [Vec<bool>],
+    reveal: bool,
+}
+
+fn is_hidden(hidden: &[Vec<bool>], sid: usize, i: usize) -> bool {
+    hidden.get(sid).is_some_and(|h| h.get(i) == Some(&true))
+}
+
+fn json_encode(v: &V, t: &Type, structs: &Structs, hide: &Hide, out: &mut String) {
     match (t, v) {
         (_, V::None) => out.push_str("null"),
-        (Type::Opt(inner), v) => json_encode(v, inner, structs, out),
+        (Type::Opt(inner), v) => json_encode(v, inner, structs, hide, out),
         (Type::Int, V::Int(n)) => out.push_str(&n.to_string()),
         // JSON has no NaN or infinity.
         (Type::Float, V::Float(x)) if x.is_finite() => out.push_str(&fmt_float(*x)),
@@ -3186,7 +3213,7 @@ fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                json_encode(x, item, structs, out);
+                json_encode(x, item, structs, hide, out);
             }
             out.push(']');
         }
@@ -3201,7 +3228,7 @@ fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
                     MKey::I(n) => out.push_str(&format!("\"{n}\"")),
                 }
                 out.push(':');
-                json_encode(v, vt, structs, out);
+                json_encode(v, vt, structs, hide, out);
             }
             out.push('}');
         }
@@ -3221,7 +3248,11 @@ fn json_encode(v: &V, t: &Type, structs: &Structs, out: &mut String) {
                 }
                 json_str(name, out);
                 out.push(':');
-                json_encode(x, ft, structs, out);
+                if !hide.reveal && is_hidden(hide.hidden, *sid, i) {
+                    out.push_str("\"[hidden]\"");
+                } else {
+                    json_encode(x, ft, structs, hide, out);
+                }
             }
             out.push('}');
         }
