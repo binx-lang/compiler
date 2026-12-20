@@ -1312,6 +1312,8 @@ fn sbom_lists_everything_inside() {
         "\"name\": \"binx standard library and runtime\"",
         "\"name\": \"Mbed TLS\"",
         "\"version\": \"3.6.8\"",
+        "\"name\": \"Monocypher\"",
+        "\"expression\": \"BSD-2-Clause OR CC0-1.0\"",
         "\"name\": \"money\"",
         "\"version\": \"1.4.0\"",
         "\"id\": \"MIT\"",

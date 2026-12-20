@@ -6,12 +6,17 @@
 //   let digest = crypto.sha256("hello".to_bytes())
 //   print(digest.hex())
 //
-// Everything comes from mbedTLS, a widely audited library: BinX implements
-// no cryptography itself.
+// Everything comes from two widely audited libraries, mbedTLS and, for
+// Ed25519 signatures, Monocypher: BinX implements no cryptography itself.
 
 extern fn bx_crypto_sha256(data: Bytes) -> Bytes
 extern fn bx_crypto_md5(data: Bytes) -> Bytes
 extern fn bx_crypto_sha1(data: Bytes) -> Bytes
+extern fn bx_crypto_sha512(data: Bytes) -> Bytes
+extern fn bx_crypto_hmac_sha512(key: Bytes, msg: Bytes) -> Bytes
+extern fn bx_crypto_ed25519_public_key(seed: Bytes) -> Bytes
+extern fn bx_crypto_ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
+extern fn bx_crypto_ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
 extern fn bx_crypto_rsa_encrypt(pem: String, data: Bytes) -> Bytes?
 extern fn bx_crypto_hmac_sha256(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
@@ -27,6 +32,57 @@ fn sha256(data: Bytes) -> Bytes {
 // can make (signing webhooks, tokens).
 fn hmac_sha256(key: Bytes, msg: Bytes) -> Bytes {
   bx_crypto_hmac_sha256(key, msg)
+}
+
+// The SHA-512 hash of `data`: 64 bytes.
+fn sha512(data: Bytes) -> Bytes {
+  bx_crypto_sha512(data)
+}
+
+// HMAC-SHA-512 of `msg` with `key`: 64 bytes.
+fn hmac_sha512(key: Bytes, msg: Bytes) -> Bytes {
+  bx_crypto_hmac_sha512(key, msg)
+}
+
+/*
+  Ed25519 signatures (RFC 8032): what NATS NKeys, SSH keys, Tor, Signal and
+  many JWTs use. A secret key is a 32-byte seed: keep it secret, make one
+  with `crypto.random_bytes(32)`. Anyone with the public key can check a
+  signature; only the seed can make one.
+
+    let seed = crypto.random_bytes(32)
+    let public_key = crypto.ed25519_public_key(seed)
+    let signature = crypto.ed25519_sign(seed, "order 42".to_bytes())
+    crypto.ed25519_verify(public_key, "order 42".to_bytes(), signature)  // true
+*/
+
+// The 32-byte public key of the secret `seed` (32 bytes).
+fn ed25519_public_key(seed: Bytes) -> Bytes {
+  check_seed("ed25519_public_key", seed)
+  bx_crypto_ed25519_public_key(seed)
+}
+
+// The 64-byte signature of `msg` with the secret `seed` (32 bytes). The same
+// seed and message always give the same signature.
+fn ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes {
+  check_seed("ed25519_sign", seed)
+  bx_crypto_ed25519_sign(seed, msg)
+}
+
+// Whether `signature` is `msg` signed by the owner of `public_key`. False,
+// never a panic, for a key that isn't 32 bytes or a signature that isn't 64:
+// both usually come from outside.
+fn ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool {
+  if public_key.len() != 32 or signature.len() != 64 {
+    return false
+  }
+  bx_crypto_ed25519_verify(public_key, msg, signature)
+}
+
+private fn check_seed(name: String, seed: Bytes) {
+  if seed.len() != 32 {
+    panic("crypto.{name}: an Ed25519 seed is 32 bytes, got {seed.len()}")
+  }
 }
 
 // PBKDF2 with HMAC-SHA-256: a key of `len` bytes (1 to 1024) from a

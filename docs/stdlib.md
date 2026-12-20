@@ -384,6 +384,11 @@ if not crypto.equal(signature, claimed) {
 | Function | Gives |
 |---|---|
 | `crypto.sha256(data) -> Bytes` | The SHA-256 hash: 32 bytes. |
+| `crypto.sha512(data) -> Bytes` | The SHA-512 hash: 64 bytes. |
+| `crypto.hmac_sha512(key, msg) -> Bytes` | HMAC-SHA-512: 64 bytes. |
+| `crypto.ed25519_public_key(seed) -> Bytes` | The 32-byte public key of a 32-byte secret seed (make a seed with `crypto.random_bytes(32)`). Another length panics. |
+| `crypto.ed25519_sign(seed, msg) -> Bytes` | The 64-byte Ed25519 signature (RFC 8032) of `msg`. The same seed and message always give the same signature. |
+| `crypto.ed25519_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a key or signature of the wrong length: they usually come from outside. |
 | `crypto.hmac_sha256(key, msg) -> Bytes` | HMAC-SHA-256: 32 bytes only someone with the key can make (webhook signatures, tokens). |
 | `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. |
 | `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
@@ -392,7 +397,21 @@ if not crypto.equal(signature, claimed) {
 | `crypto.sha1(data) -> Bytes` | SHA-1 (20 bytes): **broken for signatures**, only for old protocols that require it (MySQL's `mysql_native_password`, WebSocket handshakes, Git object names). |
 | `crypto.rsa_encrypt(public_key, data) -> Bytes!` | `data` encrypted with an RSA public key in PEM (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), OAEP padding with SHA-1 (OpenSSL's `RSA_PKCS1_OAEP_PADDING`, what MySQL expects). Different bytes each time. `Invalid` for a key that isn't an RSA public key, or data longer than the key's size in bytes minus 42 (214 for a 2048-bit key). |
 
-All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS: BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`). More is planned (BLAKE3, AES-GCM and ChaCha20-Poly1305, Ed25519 and X25519, Argon2): see the [roadmap](roadmap.md).
+All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519, which is [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 4231, RFC 8032), and Ed25519 against OpenSSL both ways. Signing a message, and checking it elsewhere:
+
+```binx
+import crypto
+
+fn main() {
+  let seed = crypto.random_bytes(32)          // keep it secret
+  let public_key = crypto.ed25519_public_key(seed)
+  let msg = "order 42: $1 488.00".to_bytes()
+  let signature = crypto.ed25519_sign(seed, msg)
+  print(crypto.ed25519_verify(public_key, msg, signature))   // true
+}
+```
+
+More is planned (BLAKE3, AES-GCM and ChaCha20-Poly1305, X25519, Argon2): see the [roadmap](roadmap.md).
 
 ## `base64`
 

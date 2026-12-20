@@ -1,6 +1,7 @@
-// The `crypto` and `base64` modules: hashing, HMAC, PBKDF2, secure random
-// bytes and base64, all from mbedTLS (runtime/mbedtls). BinX implements no
-// cryptography itself. Linked, with mbedTLS, only into programs that call it.
+// The `crypto` and `base64` modules: hashing, HMAC, PBKDF2, signatures,
+// secure random bytes and base64, from mbedTLS (runtime/mbedtls) and, for
+// Ed25519, Monocypher (runtime/monocypher). BinX implements no cryptography
+// itself. Linked, with mbedTLS, only into programs that call it.
 
 #include "bx.h"
 
@@ -18,6 +19,9 @@
 #include "mbedtls/rsa.h"
 #include "mbedtls/sha1.h"
 #include "mbedtls/sha256.h"
+#include "mbedtls/sha512.h"
+#include "monocypher-ed25519.h"
+#include "monocypher.h"
 
 #if defined(__APPLE__)
 // arc4random_buf is in stdlib.h
@@ -29,6 +33,48 @@ void *bx_crypto_sha256(const BxStr *data) {
     unsigned char out[32];
     mbedtls_sha256((const unsigned char *)data->data, (size_t)data->len, out, 0);
     return bx_str_from((const char *)out, 32);
+}
+
+void *bx_crypto_sha512(const BxStr *data) {
+    unsigned char out[64];
+    mbedtls_sha512((const unsigned char *)data->data, (size_t)data->len, out, 0);
+    return bx_str_from((const char *)out, 64);
+}
+
+void *bx_crypto_hmac_sha512(const BxStr *key, const BxStr *msg) {
+    unsigned char out[64];
+    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA512), (const unsigned char *)key->data,
+                    (size_t)key->len, (const unsigned char *)msg->data, (size_t)msg->len, out);
+    return bx_str_from((const char *)out, 64);
+}
+
+// Ed25519 (RFC 8032). A key is its 32-byte seed; std/crypto.bx has checked
+// every length. Monocypher wipes the seed copy it's given, and the expanded
+// secret key is wiped here before returning.
+static void ed25519_expand(const BxStr *seed, uint8_t secret[64], uint8_t public_key[32]) {
+    uint8_t copy[32];
+    memcpy(copy, seed->data, 32);
+    crypto_ed25519_key_pair(secret, public_key, copy);
+}
+
+void *bx_crypto_ed25519_public_key(const BxStr *seed) {
+    uint8_t secret[64], public_key[32];
+    ed25519_expand(seed, secret, public_key);
+    crypto_wipe(secret, sizeof secret);
+    return bx_str_from((const char *)public_key, 32);
+}
+
+void *bx_crypto_ed25519_sign(const BxStr *seed, const BxStr *msg) {
+    uint8_t secret[64], public_key[32], signature[64];
+    ed25519_expand(seed, secret, public_key);
+    crypto_ed25519_sign(signature, secret, (const uint8_t *)msg->data, (size_t)msg->len);
+    crypto_wipe(secret, sizeof secret);
+    return bx_str_from((const char *)signature, 64);
+}
+
+int64_t bx_crypto_ed25519_verify(const BxStr *public_key, const BxStr *msg, const BxStr *signature) {
+    return crypto_ed25519_check((const uint8_t *)signature->data, (const uint8_t *)public_key->data,
+                                (const uint8_t *)msg->data, (size_t)msg->len) == 0;
 }
 
 void *bx_crypto_sha1(const BxStr *data) {
@@ -134,7 +180,7 @@ void *bx_crypto_random(int64_t n) {
 
 // Compares in a time that depends only on the lengths, so a secret (a
 // token, a MAC) can't be guessed byte by byte from how long a compare takes.
-bool bx_crypto_equal(const BxStr *a, const BxStr *b) {
+int64_t bx_crypto_equal(const BxStr *a, const BxStr *b) {
     if (a->len != b->len) return false;
     unsigned char diff = 0;
     for (int64_t i = 0; i < a->len; i++) diff |= (unsigned char)(a->data[i] ^ b->data[i]);

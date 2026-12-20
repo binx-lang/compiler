@@ -5,3 +5,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 It includes Mbed TLS (runtime/mbedtls), Copyright The Mbed TLS Contributors,
 used under the Apache License, Version 2.0 (see runtime/mbedtls/LICENSE).
+
+It includes Monocypher 4.0.3 (runtime/monocypher), Copyright Loup Vaillant,
+Michael Savage and Fabio Scotoni, used under the 2-clause BSD licence (also
+offered as CC0-1.0; see runtime/monocypher/LICENCE.md).

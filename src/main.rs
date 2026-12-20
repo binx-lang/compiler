@@ -66,7 +66,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 /// The runtime, built into the compiler and linked into every program.
-/// TLS: mbedTLS (runtime/mbedtls, listed by build.rs) and BinX's glue,
+/// TLS: mbedTLS and Monocypher (runtime/mbedtls and runtime/monocypher,
+/// listed by build.rs) and BinX's glue,
 /// compiled the first time a program uses TLS (see `tls_objects`).
 const MBEDTLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mbedtls_files.rs"));
 const TLS_GLUE: &[(&str, &str)] = &[
@@ -1885,6 +1886,7 @@ fn tls_objects(scratch: &Path) -> Vec<PathBuf> {
     flags.extend([
         "-Imbedtls/include",
         "-Imbedtls/library",
+        "-Imonocypher",
         "-I.",
         "-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"",
         "-w", // mbedTLS's code, not ours: its warnings aren't ours to fix

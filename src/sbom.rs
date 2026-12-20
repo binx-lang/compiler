@@ -5,7 +5,7 @@
 //! It lists everything that ends up inside a program built from the
 //! project: its packages (version, commit, the SHA-256 of their files from
 //! binx.lock, license, where they come from), BinX's standard library and
-//! runtime, and the C libraries BinX builds in (mbedTLS). It has no date or
+//! runtime, and the C libraries BinX builds in (mbedTLS, Monocypher). It has no date or
 //! random serial number, so the same project gives the same file, which is
 //! what an auditor compares.
 
@@ -16,6 +16,8 @@ use std::path::Path;
 
 /// The C library inside every BinX program that uses TLS.
 const MBEDTLS: &str = "3.6.8";
+/// Monocypher in runtime/monocypher (Ed25519): see its README.md.
+const MONOCYPHER: &str = "4.0.3";
 
 pub fn command(args: &[String]) {
     let mut out: Option<String> = None;
@@ -93,6 +95,7 @@ pub fn build(root: &Path) -> Result<String, String> {
     let app_ref = format!("app:{name}");
     let std_ref = format!("binx-std@{version}");
     let tls_ref = format!("mbedtls@{MBEDTLS}");
+    let mono_ref = format!("monocypher@{MONOCYPHER}");
 
     let mut components = vec![
         J::Obj(vec![
@@ -121,6 +124,27 @@ pub fn build(root: &Path) -> Result<String, String> {
                 s(&format!("pkg:github/Mbed-TLS/mbedtls@v{MBEDTLS}")),
             ),
         ]),
+        J::Obj(vec![
+            ("bom-ref".into(), s(&mono_ref)),
+            ("type".into(), s("library")),
+            ("name".into(), s("Monocypher")),
+            ("version".into(), s(MONOCYPHER)),
+            (
+                "description".into(),
+                s("Ed25519 signatures, built into BinX programs that use std/crypto"),
+            ),
+            (
+                "licenses".into(),
+                J::Arr(vec![J::Obj(vec![(
+                    "expression".into(),
+                    s("BSD-2-Clause OR CC0-1.0"),
+                )])]),
+            ),
+            (
+                "purl".into(),
+                s(&format!("pkg:github/LoupVaillant/Monocypher@{MONOCYPHER}")),
+            ),
+        ]),
     ];
     let mut deps = vec![
         J::Obj(vec![
@@ -136,7 +160,7 @@ pub fn build(root: &Path) -> Result<String, String> {
         ]),
         J::Obj(vec![
             ("ref".into(), s(&std_ref)),
-            ("dependsOn".into(), J::Arr(vec![s(&tls_ref)])),
+            ("dependsOn".into(), J::Arr(vec![s(&tls_ref), s(&mono_ref)])),
         ]),
     ];
     for p in &pkgs {

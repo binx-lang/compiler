@@ -1,4 +1,5 @@
-// Lists the vendored mbedTLS files (runtime/mbedtls) for the compiler to
+// Lists the vendored mbedTLS and Monocypher files (runtime/mbedtls,
+// runtime/monocypher) for the compiler to
 // embed: main.rs includes the generated list, and writes the files out to
 // compile them the first time a program uses TLS.
 
@@ -29,6 +30,7 @@ fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
     let mut files = Vec::new();
     walk(&root.join("mbedtls"), &root, &mut files);
+    walk(&root.join("monocypher"), &root, &mut files);
     let mut code = String::from("&[\n");
     for f in &files {
         code.push_str(&format!(
