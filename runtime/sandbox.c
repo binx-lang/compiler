@@ -48,13 +48,16 @@ static int npaths;
 static void add_path(const char *p, int w) {
     if (npaths == MAX_PATHS) bx_fatal("binx.json's sandbox lists more than 64 folders");
     char full[PATH_MAX];
+    // A path cut short would open a different folder: refuse it instead.
+    int n;
     if (p[0] == '/') {
-        snprintf(full, sizeof full, "%s", p);
+        n = snprintf(full, sizeof full, "%s", p);
     } else {
         char cwd[PATH_MAX];
         if (!getcwd(cwd, sizeof cwd)) bx_fatal("the sandbox can't find the working directory");
-        snprintf(full, sizeof full, "%s/%s", cwd, p);
+        n = snprintf(full, sizeof full, "%s/%s", cwd, p);
     }
+    if (n < 0 || (size_t)n >= sizeof full) bx_fatal("a folder in binx.json's sandbox has a path longer than the system allows");
     // The real path: symbolic links resolved (macOS's /tmp is /private/tmp).
     char real[PATH_MAX];
     paths[npaths] = strdup(realpath(full, real) ? real : full);
@@ -402,7 +405,8 @@ void bx_sandbox_apply(void) {
     for (int i = 0; i < 2; i++) {
         if (!tool_out[i] || !tool_out[i][0]) continue;
         char dir[PATH_MAX];
-        snprintf(dir, sizeof dir, "%s", tool_out[i]);
+        int n = snprintf(dir, sizeof dir, "%s", tool_out[i]);
+        if (n < 0 || (size_t)n >= sizeof dir) bx_fatal("the coverage or profile file has a path longer than the system allows");
         char *slash = strrchr(dir, '/');
         if (slash) *slash = 0;
         add_path(slash ? dir : ".", 1);

@@ -320,3 +320,48 @@ fn unsupported_warn_starts_without_it_where_it_cant_be_enforced() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A folder whose path is longer than the system allows would be cut short,
+/// and the sandbox would open a different folder: the program refuses to
+/// start instead.
+#[test]
+fn a_path_too_long_is_refused_not_cut_short() {
+    let d = temp("long");
+    let long = format!("/{}", "montreal/".repeat(600));
+    project(
+        &d,
+        &format!(r#"{{"read": ["{long}"]}}"#),
+        "fn main() {\n  print(\"started\")\n}\n",
+    );
+    let exe = build(&d);
+    let o = run(&exe, &d, false);
+    let t = text(&o);
+    assert!(!o.status.success(), "{t}");
+    assert!(!t.contains("started"), "{t}");
+    if enforced_or_refused(&t) {
+        assert!(t.contains("a folder in binx.json's sandbox has a path longer than the system allows"), "{t}");
+    }
+
+    // The same for the coverage file the tools ask the program to write.
+    project(&d, r#"{"read": ["."]}"#, "fn main() {\n  print(\"started\")\n}\n");
+    let exe = build(&d);
+    let o = Command::new(&exe)
+        .current_dir(&d)
+        .env_remove("BINX_SANDBOX_CHECK")
+        .env("BINX_COVERAGE", format!("{long}coverage.txt"))
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert!(!o.status.success(), "{t}");
+    if enforced_or_refused(&t) {
+        assert!(t.contains("the coverage or profile file has a path longer than the system allows"), "{t}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Where the system can't enforce the sandbox, refusing to start for that
+/// reason is also right.
+fn enforced_or_refused(t: &str) -> bool {
+    !(cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && t.contains("the sandbox binx.json asks for can't be enforced on this system"))
+}
