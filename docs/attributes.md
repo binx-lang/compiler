@@ -1,6 +1,10 @@
 # Settings and attributes
 
-Some things about a function or a type can't be said in its code: "build this function without overflow checks", "never show this field in a log". BinX writes them on the line above, in one of two forms:
+Some things about a function or a type can't be said in its code: "build this function without overflow checks", "never show this field in a log". BinX writes them on the line above, in one of two forms, and the rule of thumb is simple:
+
+> **`@` changes how the compiler builds the code** (speed hints, which checks the processor runs). **`#[...]` changes what the code does** (how a value behaves, wherever it goes).
+
+Every new setting or attribute follows this rule, so the sign alone tells you which kind you're reading.
 
 | | `@setting` | `#[Attribute]` |
 |---|---|---|
