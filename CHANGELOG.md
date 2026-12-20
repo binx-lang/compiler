@@ -77,6 +77,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Reliability
 
+- **Stopping a process never closes a connection someone else is using.** When a process crashes or is stopped, the runtime closes the sockets and files it was using. It recognized them by the process's memory address, and a finished process's memory is reused for new ones: stopping a new process could close a socket an older one had used, by then in someone else's hands. With a database pool, whose short-lived helper processes are stopped all the time, about one run in two of a busy test lost a connection ("the connection is closed"). Processes now carry a serial number that's never reused. [tests/net.rs](tests/net.rs) checks it.
 - **A setting written twice is an error:** `binx.json` (and every JSON file BinX reads) with the same key twice in one object used to keep the first silently; it now stops with `line 4: "permissions" is written twice in the same object`.
 - **A memory error says what it means:** a crash in C code (the runtime, Mbed TLS or the system) used to end with a bare "segmentation fault". It now prints that BinX code can't cause it, where it happened, and how to report it (`binx report`). Every build, not only `--bare-metal`.
 - **Reproducible builds on Linux:** two builds of the same code are now identical byte for byte on Linux too (the C compiler's random temporary file name ended up in the program). [tests/reproducible.rs](tests/reproducible.rs) checks it on all three systems.

@@ -652,7 +652,7 @@ BxStr *bx_ssl_alpn(int64_t sess) {
 
 // Process `p` crashed or was stopped: close the TLS sessions on sockets it
 // used last (freeing them, and closing their sockets).
-static void close_owned(void *p) {
+static void close_owned(uint64_t p) {
     int64_t n = 0, cap = 0, *hs = NULL;
     pthread_mutex_lock(&slot_lock);
     for (int64_t i = 0; i < slot_count; i++) {

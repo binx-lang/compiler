@@ -325,3 +325,84 @@ fn main() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A process that used a socket and ended normally leaves it to the others:
+/// a new process reusing its memory, then stopped, must not close it. (The
+/// runtime used to record a socket's user by its address, so stopping the
+/// newcomer closed a connection a database pool had lent to someone else.)
+#[test]
+fn a_stopped_process_never_closes_a_socket_it_didnt_use() {
+    let dir = std::env::temp_dir().join(format!("binx-net-owner-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let port = free_ports(1)[0];
+    let src = r#"import net
+import process
+import time
+
+fn echo(l: net.Listener) {
+  match l.accept() {
+    some(c) -> {
+      while true {
+        match c.read() {
+          some(text) -> c.write(text)
+          none -> return
+        }
+      }
+    }
+    none -> {}
+  }
+}
+
+// Uses the connection once, then ends normally.
+fn use_once(c: net.Conn, done: Channel[String]) {
+  c.write("hello")
+  done.send(c.read() ?? "(none)")
+}
+
+fn idle() {
+  time.sleep(60_000)
+}
+
+fn main() {
+  let l = net.listen(PORT) ?? panic("port taken")
+  spawn echo(l)
+  let c = net.connect("127.0.0.1", PORT) ?? panic("no connection")
+
+  for round in 0..50 {
+    let done: Channel[String] = channel()
+    spawn use_once(c, done)
+    let got = done.receive() ?? "(none)"
+    if got != "hello" {
+      print("round {round}: {got}")
+      return
+    }
+
+    // New processes, some in the memory the one above used, all stopped.
+    for _ in 0..40 {
+      let p = spawn idle()
+      process.stop(p)
+      p.wait()
+    }
+  }
+
+  c.write("still open")
+  print(c.read() ?? "(closed)")
+}
+"#
+    .replace("PORT", &port.to_string());
+    let file = dir.join("owner.bx");
+    fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "still open\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

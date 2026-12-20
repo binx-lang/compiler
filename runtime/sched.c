@@ -63,8 +63,9 @@ _Thread_local BxWorker *bx_tls_worker;
 // function the process reached through bx_morestack: the walk from C would
 // otherwise see an address in the assembly helper and skip that frame.
 static _Thread_local uintptr_t crash_pc;
-void (*bx_fs_cleanup)(void *p);
-void (*bx_tls_cleanup)(void *p);
+// Called with the serial of a process that crashed or was stopped.
+void (*bx_fs_cleanup)(uint64_t serial);
+void (*bx_tls_cleanup)(uint64_t serial);
 static BxWorker *workers;
 static int nworkers;
 static _Atomic unsigned rr;
@@ -667,7 +668,7 @@ typedef struct {
     _Atomic int ready[2];
     _Atomic int reg; // directions registered with gkq: bit 0 read, bit 1 write
     int drained; // the last read emptied it (only its owner reads this)
-    BxProc *owner; // the process that last read or wrote it (closed if that one crashes)
+    uint64_t owner; // serial of the process that last read or wrote it (closed if that one crashes)
     _Atomic int stopped; // a listener told to stop accepting (bx_fd_stop)
     // The other side closed (or the connection failed). Its event may come
     // with the last data, and be used up by the read that takes that data:
@@ -687,8 +688,12 @@ static _Atomic int64_t quiet_waits; // processes waiting on a quiet descriptor
 __attribute__((unused)) static int fd_bits(int fd) { return atomic_load(&fds[fd].reg); }
 static _Atomic int64_t fd_hi; // highest descriptor ever registered
 
+uint64_t bx_proc_now_serial(void) {
+    return bx_tls_worker && bx_tls_worker->current ? bx_tls_worker->current->serial : 0;
+}
+
 void bx_fd_own(int64_t fd) {
-    if (fd >= 0 && fd < nfds) fds[fd].owner = bx_tls_worker ? bx_tls_worker->current : NULL;
+    if (fd >= 0 && fd < nfds) fds[fd].owner = bx_proc_now_serial();
 }
 
 // A new socket (or a reused descriptor number): clear its slot.
@@ -704,7 +709,7 @@ int64_t bx_fd_register(int64_t fd) {
     atomic_store(&s->closed, 0);
     s->drained = 0;
     s->quiet = 0;
-    s->owner = bx_tls_worker ? bx_tls_worker->current : NULL;
+    s->owner = bx_proc_now_serial();
     int64_t hi = atomic_load(&fd_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&fd_hi, &hi, fd)) {
     }
@@ -729,7 +734,7 @@ void bx_fd_forget(int64_t fd) {
     atomic_store(&fds[fd].reg, 0);
     atomic_store(&fds[fd].closed, 0);
     fds[fd].drained = 0;
-    fds[fd].owner = NULL;
+    fds[fd].owner = 0;
 }
 
 // Reading a socket without a wasted read() call (as tokio does). A read that
@@ -739,7 +744,7 @@ void bx_fd_forget(int64_t fd) {
 int64_t bx_fd_before_read(int64_t fd) {
     if (fd < 0 || fd >= nfds) return 0;
     FdSlot *s = &fds[fd];
-    s->owner = bx_tls_worker->current;
+    s->owner = bx_proc_now_serial();
     if (s->drained) {
         s->drained = 0;
         if (!atomic_load(&s->closed) && bx_fd_wait(fd, 0)) return 1;
@@ -1629,9 +1634,23 @@ static void stack_free(BxProc *p) {
     else bx_free(p->stack_lo);
 }
 
+// Process serials: each thread takes them 1024 at a time, so spawning
+// touches the shared counter once in 1024 spawns.
+static _Atomic uint64_t serial_block = 1;
+static _Thread_local uint64_t serial_next, serial_end;
+
+static uint64_t new_serial(void) {
+    if (serial_next == serial_end) {
+        serial_next = atomic_fetch_add_explicit(&serial_block, 1024, memory_order_relaxed);
+        serial_end = serial_next + 1024;
+    }
+    return serial_next++;
+}
+
 static BxProc *new_proc(void *fn) {
     BxProc *p = calloc(1, sizeof(BxProc));
     if (!p) bx_fatal("out of memory");
+    p->serial = new_serial();
     // The new process's stack is its own memory, not the spawner's: the
     // spawner's count would otherwise grow by a stack per spawn and never
     // come down (the stack is freed after the process ends, in no turn), so
@@ -1824,7 +1843,7 @@ static void *worker_loop(void *arg) {
 // ---------------------------------------------------------------- I/O and timers
 
 // The process that last read or wrote socket `fd` (tls.c's crash cleanup).
-void *bx_fd_owner(int64_t fd) { return fd >= 0 && fd < nfds ? fds[fd].owner : NULL; }
+uint64_t bx_fd_owner(int64_t fd) { return fd >= 0 && fd < nfds ? fds[fd].owner : 0; }
 
 // Wake the current process when `fd` is ready. It must park right after.
 void bx_io_register(int fd, int dir) {
@@ -2940,14 +2959,14 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         }
     }
     // TLS sessions first: closing one closes its socket too.
-    if (bx_tls_cleanup) bx_tls_cleanup(p);
+    if (bx_tls_cleanup) bx_tls_cleanup(p->serial);
     int64_t hi = atomic_load(&fd_hi);
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
-        if (fds[fd].owner != p) continue;
+        if (fds[fd].owner != p->serial) continue;
         bx_fd_forget(fd);
         close((int)fd);
     }
-    if (bx_fs_cleanup) bx_fs_cleanup(p);
+    if (bx_fs_cleanup) bx_fs_cleanup(p->serial);
     // What the panic was handed and owns (its message, its location text):
     // used above, so released now (the process never returns to do it).
     bx_crash_release_owned();

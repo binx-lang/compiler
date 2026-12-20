@@ -1090,10 +1090,10 @@ typedef struct {
     // atomic).
     BxStr *block;
     size_t block_cap;
-    void *block_owner;
+    uint64_t block_owner; // serial of the process the block was read for
     // The process that last used it: if that process crashes or is
     // stopped, the file is flushed and closed (bx_fs_close_owned).
-    void *owner;
+    uint64_t owner; // serial of the process that used it last
     char path[1024];
 } File;
 
@@ -1101,7 +1101,7 @@ enum { MAX_FILES = 1 << 16 };
 static File *files[MAX_FILES];
 static _Atomic int64_t files_hi = -1; // the highest fd ever opened as a File
 
-static void *proc_now(void);
+static uint64_t proc_now(void);
 
 static File *file_of(int64_t fd, int writing) {
     if (fd < 0 || fd >= MAX_FILES || !files[fd] || files[fd]->writing != writing) {
@@ -1151,7 +1151,7 @@ static int fill(File *f) {
     return 1;
 }
 
-static void *proc_now(void) { return bx_tls_worker ? (void *)bx_tls_worker->current : NULL; }
+static uint64_t proc_now(void) { return bx_proc_now_serial(); }
 
 static void file_free(File *f) {
     // Another process may still be reading the last block: only its own
@@ -1166,7 +1166,7 @@ static int flush(File *f);
 
 // Process `p` crashed or was stopped: flush and close the files it used
 // last, so what it wrote isn't lost and no file stays open.
-static void close_owned(void *p) {
+static void close_owned(uint64_t p) {
     int64_t hi = atomic_load(&files_hi);
     for (int64_t fd = 0; fd <= hi; fd++) {
         File *f = files[fd];
@@ -1400,7 +1400,7 @@ BxStr *bx_fs_read_bytes(int64_t fd, int64_t max) {
         return NULL;
     }
     size_t want = (size_t)max;
-    void *me = proc_now();
+    uint64_t me = proc_now();
     // The block to fill: the last one again if nothing but this file holds
     // it any more (nobody can see it change), else a new one.
     BxStr *s = NULL;

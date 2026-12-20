@@ -234,6 +234,10 @@ typedef struct BxProc {
     // list scans it, so it's done only then: with a million processes
     // waiting on one channel, scanning on every wait was quadratic.
     uint8_t in_swait, in_rwait;
+    // Unique for the program's life. What a process owns (a socket, a file)
+    // records this, never the process's address: a finished process's memory
+    // is reused for a new one, which must not inherit what the old one used.
+    uint64_t serial;
 } BxProc;
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.
@@ -318,9 +322,11 @@ BxProc *bx_current(void);
 // What a crashed or stopped process held, released by the module that made
 // it: set by fs.c and tls.c when first used, so programs that never use
 // them don't link them in.
-extern void (*bx_fs_cleanup)(void *p);
-extern void (*bx_tls_cleanup)(void *p);
-void *bx_fd_owner(int64_t fd);
+extern void (*bx_fs_cleanup)(uint64_t serial);
+extern void (*bx_tls_cleanup)(uint64_t serial);
+uint64_t bx_fd_owner(int64_t fd);
+// The running process's serial (BxProc.serial), 0 outside any process.
+uint64_t bx_proc_now_serial(void);
 void bx_wake(BxProc *p);
 void bx_io_register(int fd, int dir); // dir 0 = read, 1 = write
 void bx_timer_register(int64_t ms);
