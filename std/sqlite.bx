@@ -529,7 +529,7 @@ private fn connect(cfg: Config) -> Int! {
   }
   setup.push("pragma synchronous = {cfg.synchronous}")
   for sql in setup {
-    let r = bx_sqlite_exec(h, sql)
+    let r = setting(h, sql, cfg.busy_timeout)
     if r != 0 {
       failure(h, r, 0) catch e {
         bx_sqlite_close(h)
@@ -538,6 +538,22 @@ private fn connect(cfg: Config) -> Int! {
     }
   }
   h
+}
+
+/*
+  One setting, tried again while the database is busy, up to the busy
+  timeout. SQLite doesn't wait by itself for every one: switching a new
+  file to WAL needs it alone, and when several programs open it at the
+  same moment, all but one hear "database is locked" at once.
+*/
+private fn setting(h: Int, sql: String, busy_timeout: Int) -> Int {
+  let until = time.now_ms() + busy_timeout
+  var r = bx_sqlite_exec(h, sql)
+  while (r & 255) == 5 and time.now_ms() < until {
+    time.sleep(5)
+    r = bx_sqlite_exec(h, sql)
+  }
+  r
 }
 
 // ================================================================ statements

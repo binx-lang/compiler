@@ -159,3 +159,8 @@ fn the_playground_says_it_needs_the_operating_system() {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn many_processes_opening_a_new_file_at_once() {
+    check("many_open");
+}

@@ -1,0 +1,51 @@
+// Many processes opening the same new database file at the same moment:
+// switching it to WAL needs it alone, and the others wait (up to the busy
+// timeout) instead of failing with "database is locked".
+
+import sqlite
+
+fn open_and_write(path: String, done: Channel[String]) {
+  match sqlite.open(path) {
+    ok(db) -> {
+      let said = write(db)
+      db.close()
+      done.send(said)
+    }
+    err(e) -> done.send("open failed: {e.message}")
+  }
+}
+
+fn write(db: sqlite.Conn) -> String {
+  db.exec("create table if not exists visits (city text)", []) catch e {
+    return "create failed: {e.message}"
+  }
+  db.exec("insert into visits (city) values (?)", ["Sherbrooke"]) catch e {
+    return "insert failed: {e.message}"
+  }
+  "ok"
+}
+
+fn main() {
+  var failures = 0
+  for round in 0..20 {
+    let path = "many-{round}.db"
+    let done: Channel[String] = channel()
+    for _ in 0..8 {
+      spawn open_and_write(path, done)
+    }
+    for _ in 0..8 {
+      let said = done.receive() ?? "closed"
+      if said != "ok" {
+        failures += 1
+        print(said)
+      }
+    }
+    let db = sqlite.open(path) ?? panic("reopen")
+    let n = db.one("select count(*) as n from visits", []) ?? panic("count")
+    if (n.int("n") ?? 0) != 8 {
+      print("round {round}: {n.int("n") ?? 0} rows")
+    }
+    db.close()
+  }
+  print("failures: {failures}")
+}
