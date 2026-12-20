@@ -216,8 +216,8 @@ fn test_square() {
     for want in [
         "  ✓ negative sides stop",
         "  ✗ wrong message\n      panic: negative",
-        "The test is marked `# test-panic: something else`, but it stopped with another message.",
-        "  ✗ no panic at all\n      the test is marked `# test-panic: negative`, but it finished without a panic",
+        "The test is marked `// test-panic: something else`, but it stopped with another message.",
+        "  ✗ no panic at all\n      the test is marked `// test-panic: negative`, but it finished without a panic",
         "3 passed, 2 failed",
         "shapes.bx   83.3%  not run: 12",
     ] {

@@ -147,6 +147,8 @@ Other commands:
 
 ## Settings on a function: one function
 
+The full reference for settings (`@inline`, `@unchecked`...) and attributes (`#[Sensitive]`), with their rules: [Settings and attributes](attributes.md).
+
 Written on the line before `fn`:
 
 ```

@@ -284,7 +284,7 @@ fn checksum(data: Bytes) -> Int {
 - The speed hints (`@inline`, `@noinline`, `@cold`) apply where the function is compiled by LLVM (number-crunching code and hot loops); elsewhere they change nothing.
 - For the whole program, a [profile](cli.md#profiles-another-languages-trade-offs) (`"build": {"profile": "rust"}` in `binx.json`) turns off what another language's fast build turns off, and `@checked` keeps one function fully checked. `--unchecked` on the command line is for experiments. Prefer `@unchecked(...)` on the one function that needs it, and only after a measurement says so.
 
-How these compare with other languages' tuning, and when each pays off: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binx-equivalents).
+Every setting and attribute on one page, with their equivalents in other languages: [Settings and attributes](attributes.md). How these compare with other languages' tuning, and when each pays off: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binx-equivalents).
 
 ## Your own types
 
@@ -1411,6 +1411,8 @@ Rules:
 - An attribute goes on its own line, above the field or the `type` it marks; `#[Sensitive]` is the only attribute so far.
 - On a method, a function or an `enum` it's an error, and so is any other name (`#[Validate]`, `#[SensitiveParameter]`): the message says where it goes. BinX never shows a function's arguments (a panic shows its message, not the call), so there's nothing to hide on a parameter.
 - `binx fmt` keeps attributes as written.
+
+All settings and attributes on one page: [Settings and attributes](attributes.md).
 
 ## Built-in functions
 

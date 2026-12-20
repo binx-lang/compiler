@@ -621,11 +621,11 @@ fn expect_panic(r: Ran, want: &Option<String>) -> Ran {
             Outcome::Pass(Vec::new())
         }
         Outcome::Fail(out) => Outcome::Fail(format!(
-            "{}\nThe test is marked `# test-panic: {m}`, but it stopped with another message.",
+            "{}\nThe test is marked `// test-panic: {m}`, but it stopped with another message.",
             out.trim_end()
         )),
         Outcome::Pass(_) => Outcome::Fail(format!(
-            "the test is marked `# test-panic: {m}`, but it finished without a panic"
+            "the test is marked `// test-panic: {m}`, but it finished without a panic"
         )),
         Outcome::Timeout => Outcome::Timeout,
     };
