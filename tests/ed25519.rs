@@ -198,7 +198,7 @@ fn agrees_with_openssl() {
         .map(|i| u8::from_str_radix(&lines[1][i * 2..i * 2 + 2], 16).unwrap())
         .collect();
     fs::write(dir.join("sig.bin"), sig).unwrap();
-    let v = Command::new("openssl")
+    let v = Command::new(openssl_bin().expect("checked above"))
         .args([
             "pkeyutl", "-verify", "-inkey", "key.der", "-keyform", "DER", "-rawin", "-in",
             "msg.txt", "-sigfile", "sig.bin",
