@@ -1,0 +1,3459 @@
+/*
+  gRPC for BinX: clients and servers, written in BinX, on HTTP/2.
+
+  Every kind of call: unary (one message each way), and streams from the
+  client, from the server, or both at once. Deadlines, cancelling,
+  metadata (headers and trailers, text and binary), status codes with
+  details, gzip, TLS and mutual TLS, keepalive pings, a connection that
+  reconnects by itself, graceful shutdown, and the standard health
+  service.
+
+  Works with `binx protoc`: the code it writes for a .proto file's
+  services calls these functions.
+*/
+
+import base64
+import gzip
+import math
+import net
+import os
+import process
+import time
+import tls
+import h2
+
+let VERSION = "0.1.0"
+
+// Why a call on a closed client fails (CANCELLED, as in Go).
+let CLIENT_CLOSED = "this client was closed"
+
+// ---------------------------------------------------------------- status codes
+
+let OK = 0
+let CANCELLED = 1
+let UNKNOWN = 2
+let INVALID_ARGUMENT = 3
+let DEADLINE_EXCEEDED = 4
+let NOT_FOUND = 5
+let ALREADY_EXISTS = 6
+let PERMISSION_DENIED = 7
+let RESOURCE_EXHAUSTED = 8
+let FAILED_PRECONDITION = 9
+let ABORTED = 10
+let OUT_OF_RANGE = 11
+let UNIMPLEMENTED = 12
+let INTERNAL = 13
+let UNAVAILABLE = 14
+let DATA_LOSS = 15
+let UNAUTHENTICATED = 16
+
+// A status code's name, as gRPC writes it: `NOT_FOUND`.
+fn code_name(code: Int) -> String {
+  let names = ["OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND",
+    "ALREADY_EXISTS", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED",
+    "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED"]
+  if code >= 0 and code < names.len() { names[code] } else { "CODE_{code}" }
+}
+
+/*
+  A failure's fields for an exact status code, for a server's handler:
+  `return Unavailable("busy, try later", grpc.code(grpc.RESOURCE_EXHAUSTED))`.
+  Without it, the kind gives the code: NotFound is NOT_FOUND, Invalid is
+  INVALID_ARGUMENT, Unauthorized UNAUTHENTICATED, Forbidden
+  PERMISSION_DENIED, Conflict ALREADY_EXISTS, Unavailable UNAVAILABLE,
+  anything else UNKNOWN.
+*/
+fn code(c: Int) -> Map[String, String] {
+  { "grpc-status": "{c}" }
+}
+
+// `code`, with details: a google.rpc.Status's details, as protobuf bytes.
+fn code_with_details(c: Int, details: Bytes) -> Map[String, String] {
+  { "grpc-status": "{c}", "grpc-status-details-bin": base64.encode(details) }
+}
+
+/*
+  The status code of a failure: from a call (its `grpc-status` field), or
+  from a failure's kind.
+*/
+fn code_of(e: Error) -> Int {
+  match e.fields["grpc-status"] {
+    some(text) -> return text.to_int() ?? UNKNOWN
+    none -> {}
+  }
+  match e.kind {
+    NotFound -> NOT_FOUND
+    Invalid -> INVALID_ARGUMENT
+    Unauthorized -> UNAUTHENTICATED
+    Forbidden -> PERMISSION_DENIED
+    Conflict -> ALREADY_EXISTS
+    Unavailable -> UNAVAILABLE
+    _ -> UNKNOWN
+  }
+}
+
+// A failure's status details (google.rpc.Status bytes), or none.
+fn details_of(e: Error) -> Bytes? {
+  match e.fields["grpc-status-details-bin"] {
+    some(text) -> unbase64(text)
+    none -> none
+  }
+}
+
+// The failure for a status a call ended with: its kind from the code, its
+// fields with the exact code, its name and its details.
+fn failure(c: Int, message: String, details: String) -> ! {
+  let text = if message == "" { code_name(c) } else { message }
+  let fields = error_fields(c, details)
+  match c {
+    5 -> NotFound(text, fields)
+    3 -> Invalid(text, fields)
+    11 -> Invalid(text, fields)
+    16 -> Unauthorized(text, fields)
+    7 -> Forbidden(text, fields)
+    6 -> Conflict(text, fields)
+    9 -> Conflict(text, fields)
+    10 -> Conflict(text, fields)
+    14 -> Unavailable(text, fields)
+    4 -> Unavailable(text, fields)
+    8 -> Unavailable(text, fields)
+    _ -> Failed(text, fields)
+  }
+}
+
+// A failure's fields for a status: the exact code, its name, its details.
+private fn error_fields(c: Int, details: String) -> Map[String, String] {
+  var fields = {"grpc-status": "{c}", "grpc-code": code_name(c)}
+  if details != "" {
+    fields["grpc-status-details-bin"] = details
+  }
+  fields
+}
+
+// ---------------------------------------------------------------- metadata
+
+/*
+  Metadata: a call's headers or trailers, name and value pairs, in order.
+  Names are lowercase. A name ending in `-bin` holds bytes (sent as
+  base64): read it with `bytes`.
+*/
+type Metadata {
+  pairs: List[String] = []
+
+  // The first value of `name`, or none.
+  fn get(self, name: String) -> String? {
+    var i = 0
+    while i + 1 < self.pairs.len() {
+      if self.pairs[i] == name {
+        return self.pairs[i + 1]
+      }
+      i += 2
+    }
+    none
+  }
+
+  // Every value of `name`, in order.
+  fn all(self, name: String) -> List[String] {
+    var out: List[String] = []
+    var i = 0
+    while i + 1 < self.pairs.len() {
+      if self.pairs[i] == name {
+        out.push(self.pairs[i + 1])
+      }
+      i += 2
+    }
+    out
+  }
+
+  // A binary value (`name` ends in -bin), decoded; none if it's missing
+  // or isn't base64.
+  fn bytes(self, name: String) -> Bytes? {
+    match self.get(name) {
+      some(text) -> unbase64(text)
+      none -> none
+    }
+  }
+
+  // Every name, once each, in order.
+  fn names(self) -> List[String] {
+    var seen: Map[String, Bool] = {}
+    var out: List[String] = []
+    var i = 0
+    while i + 1 < self.pairs.len() {
+      if not seen.has(self.pairs[i]) {
+        seen[self.pairs[i]] = true
+        out.push(self.pairs[i])
+      }
+      i += 2
+    }
+    out
+  }
+
+  fn len(self) -> Int {
+    self.pairs.len() / 2
+  }
+}
+
+// The headers gRPC itself uses: never metadata of the program's.
+private fn reserved(name: String) -> Bool {
+  name.starts_with(":") or name == "te" or name == "content-type" or name == "grpc-timeout" or name == "grpc-encoding" or name == "grpc-accept-encoding" or name == "grpc-status" or name == "grpc-message" or name == "grpc-status-details-bin"
+}
+
+// What a program may send: a lowercase name of letters, digits, `-`,
+// `_` and `.`, not gRPC's own, and a value of visible text (or any bytes,
+// for a -bin name).
+private fn check_metadata(name: String, value: String) -> ! {
+  if name == "" {
+    return Invalid("a metadata name can't be empty")
+  }
+  for i in 0..name.len() {
+    let c = name.byte(i)
+    // a-z, 0-9, - _ .
+    let ok = (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45 or c == 95 or c == 46
+    if not ok {
+      return Invalid("metadata names are lowercase letters, digits, - _ and .: `{name}` isn't")
+    }
+  }
+  if reserved(name) or name.starts_with("grpc-") {
+    return Invalid("`{name}` is gRPC's own header, not metadata")
+  }
+  if not name.ends_with("-bin") {
+    for i in 0..value.len() {
+      let x = value.byte(i)
+      if x < 32 or x > 126 {
+        return Invalid("metadata `{name}`: a text value is visible ASCII; use a name ending in -bin for bytes")
+      }
+    }
+  }
+}
+
+// Metadata from a header block: without the headers gRPC uses itself.
+private fn metadata_from(fields: List[String]) -> Metadata {
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < fields.len() {
+    if not reserved(fields[i]) {
+      out.push(fields[i])
+      out.push(fields[i + 1])
+    }
+    i += 2
+  }
+  Metadata(out)
+}
+
+// A header's value in a block, or "".
+private fn field(fields: List[String], name: String) -> String {
+  var i = 0
+  while i + 1 < fields.len() {
+    if fields[i] == name {
+      return fields[i + 1]
+    }
+    i += 2
+  }
+  ""
+}
+
+// base64 with or without its padding (gRPC peers send either).
+private fn unbase64(text: String) -> Bytes? {
+  var t = text
+  while t.len() % 4 != 0 {
+    t = t + "="
+  }
+  base64.decode(t)
+}
+
+// ---------------------------------------------------------------- the wire
+
+/*
+  A message on the wire: 1 byte saying if it's compressed, its length in
+  4 bytes, then the message.
+*/
+private fn framed(message: Bytes, compressed: Bool) -> Bytes {
+  let n = message.len()
+  let head = [if compressed { 1 } else { 0 }, (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]
+  (Bytes.from_list(head) ?? h2.empty()) + message
+}
+
+// The messages in `buf` from `at`, and where the next one starts.
+type Split {
+  messages: List[Bytes]
+  compressed: List[Bool]
+  next: Int
+  // A message longer than allowed starts here: its length, or -1.
+  too_big: Int
+  // A compressed flag other than 0 or 1.
+  broken: Bool
+}
+
+private fn split(buf: Bytes, at: Int, max: Int) -> Split {
+  var out = Split([], [], at, -1, false)
+  var i = at
+  while buf.len() - i >= 5 {
+    let flag = buf.byte(i)
+    let n = buf.uint32_be(i + 1)
+    if flag > 1 {
+      out.broken = true
+      return out
+    }
+    if max >= 0 and n > max {
+      out.too_big = n
+      return out
+    }
+    if buf.len() - i - 5 < n {
+      break
+    }
+    out.messages.push(buf.slice(i + 5, i + 5 + n))
+    out.compressed.push(flag == 1)
+    i += 5 + n
+  }
+  out.next = i
+  out
+}
+
+// A received message, decompressed if it was sent compressed.
+private fn unpack(message: Bytes, compressed: Bool, encoding: String) -> Bytes! {
+  if not compressed {
+    return message
+  }
+  if encoding == "" or encoding == "identity" {
+    failure(INTERNAL, "a message marked compressed with no grpc-encoding", "")?
+  }
+  if encoding != "gzip" {
+    failure(UNIMPLEMENTED, "a message compressed with {encoding}, which isn't supported (gzip is)", "")?
+  }
+  match gzip.decompress(message) {
+    ok(b) -> b
+    err(e) -> return Failed("a compressed message gzip can't read: {e.message}", error_fields(INTERNAL, ""))
+  }
+}
+
+/*
+  grpc-message is percent-encoded: bytes outside visible ASCII, and `%`
+  itself, as %XX.
+*/
+private fn percent_encode(text: String) -> String {
+  var out: List[String] = []
+  let hex = "0123456789ABCDEF"
+  for b in text.to_bytes().records(1) {
+    let x = b.byte(0)
+    if x < 32 or x > 126 or x == 37 {
+      out.push("%" + hex.slice(x >> 4, (x >> 4) + 1) + hex.slice(x & 15, (x & 15) + 1))
+    } else {
+      out.push(b.to_string() ?? "")
+    }
+  }
+  out.join("")
+}
+
+private fn percent_decode(text: String) -> String {
+  let b = text.to_bytes()
+  var out: List[Int] = []
+  var i = 0
+  while i < b.len() {
+    let x = b.byte(i)
+    if x == 37 and i + 2 < b.len() {
+      let hi = hex_value(b.byte(i + 1))
+      let lo = hex_value(b.byte(i + 2))
+      if hi >= 0 and lo >= 0 {
+        out.push(hi * 16 + lo)
+        i += 3
+        continue
+      }
+    }
+    out.push(x)
+    i += 1
+  }
+  // Text that isn't UTF-8 after decoding is kept as it came.
+  (Bytes.from_list(out) ?? h2.empty()).to_string() ?? text
+}
+
+private fn hex_value(x: Int) -> Int {
+  if x >= 48 and x <= 57 {
+    return x - 48
+  }
+  if x >= 65 and x <= 70 {
+    return x - 55
+  }
+  if x >= 97 and x <= 102 {
+    return x - 87
+  }
+  -1
+}
+
+/*
+  grpc-timeout: at most 8 digits and a unit (H hours, M minutes, S
+  seconds, m milliseconds, u microseconds, n nanoseconds).
+*/
+private fn timeout_text(ms: Int) -> String {
+  if ms < 100000000 {
+    return "{ms}m"
+  }
+  // Rounded up, as Go does: the server never gets less time than asked.
+  let s = (ms + 999) / 1000
+  if s < 100000000 { "{s}S" } else { "{(s + 3599) / 3600}H" }
+}
+
+// A grpc-timeout in milliseconds (rounded up), or -1 if it's broken.
+private fn timeout_ms(text: String) -> Int {
+  if text.len() < 2 or text.len() > 9 {
+    return -1
+  }
+  let unit = text.slice(text.len() - 1, text.len())
+  let n = text.slice(0, text.len() - 1).to_int() ?? -1
+  if n < 0 {
+    return -1
+  }
+  match unit {
+    "H" -> n * 3600000
+    "M" -> n * 60000
+    "S" -> n * 1000
+    "m" -> n
+    "u" -> (n + 999) / 1000
+    "n" -> (n + 999999) / 1000000
+    _ -> -1
+  }
+}
+
+// What an HTTP status other than 200 means for a gRPC call.
+private fn http_code(status: Int) -> Int {
+  match status {
+    400 -> INTERNAL
+    401 -> UNAUTHENTICATED
+    403 -> PERMISSION_DENIED
+    404 -> UNIMPLEMENTED
+    429 -> UNAVAILABLE
+    502 -> UNAVAILABLE
+    503 -> UNAVAILABLE
+    504 -> UNAVAILABLE
+    _ -> UNKNOWN
+  }
+}
+
+// ---------------------------------------------------------------- connecting
+
+/*
+  How to reach a server, set with chained calls, then `connect()`:
+
+      let api = grpc.dial("orders.internal:50051")
+        .secure()
+        .timeout(5_000)
+        .connect()?
+
+  Every setting has a default: plain HTTP/2 (h2c, for inside a data
+  center), no deadline, 4 MB the most a message may be, no keepalive.
+*/
+type Dial {
+  host: String
+  port: Int
+  use_tls: Bool = false
+  ca: String = ""
+  cert_file: String = ""
+  key_file: String = ""
+  authority_name: String = ""
+  connect_limit: Int = 20000
+  ping_every: Int = 0
+  ping_limit: Int = 20000
+  calls_limit: Int = 0
+  agent: String = ""
+  max_in: Int = 4194304
+  max_out: Int = -1
+  gzip_on: Bool = false
+  deadline_ms: Int = 0
+  meta: List[String] = []
+  ready_wait: Bool = false
+  // Every server's address (dial_all gives several), and how calls are
+  // spread over them.
+  hosts: List[String] = []
+  ports: List[Int] = []
+  first_only: Bool = false
+  // Retries: tries in all (1: none), for these codes.
+  retry_max: Int = 1
+  retry_codes: List[Int] = []
+  // Interceptors, the first added outermost.
+  unary_wrap: List[fn(Call, String, Bytes, fn(Call, String, Bytes) -> Reply!) -> Reply!] = []
+  stream_wrap: List[fn(Call, String, fn(Call, String) -> Stream!) -> Stream!] = []
+  // A mistake in the settings, reported by connect().
+  problem: String = ""
+
+  // TLS, checked against the system's certificate authorities.
+  fn secure(self) -> Dial {
+    var d = self
+    d.use_tls = true
+    d
+  }
+
+  // TLS, checked against the authorities in this PEM file (a private CA).
+  fn ca_file(self, path: String) -> Dial {
+    var d = self
+    d.use_tls = true
+    d.ca = path
+    d
+  }
+
+  // Mutual TLS: this client's certificate and private key (PEM files).
+  fn client_cert(self, cert: String, key: String) -> Dial {
+    var d = self
+    d.use_tls = true
+    d.cert_file = cert
+    d.key_file = key
+    d
+  }
+
+  // The :authority sent with each call, when it isn't host:port.
+  fn authority(self, name: String) -> Dial {
+    var d = self
+    d.authority_name = name
+    d
+  }
+
+  // How long connecting may take (20 s without it).
+  fn connect_timeout(self, ms: Int) -> Dial {
+    var d = self
+    d.connect_limit = ms
+    d
+  }
+
+  // A ping when the connection is quiet for `every_ms`; it's lost when
+  // the answer doesn't come within `timeout_ms`.
+  fn keepalive(self, every_ms: Int, timeout_ms: Int) -> Dial {
+    var d = self
+    d.ping_every = every_ms
+    d.ping_limit = timeout_ms
+    d
+  }
+
+  /*
+    At most `n` calls on one connection, then a new one (the old one
+    closes when its calls end): with several servers behind one address,
+    calls spread over them again instead of staying on the first.
+    Envoy's max_requests_per_connection.
+  */
+  fn max_calls_per_connection(self, n: Int) -> Dial {
+    var d = self
+    if n < 1 {
+      d.problem = "max_calls_per_connection takes 1 or more, not {n}"
+    }
+    d.calls_limit = n
+    d
+  }
+
+  fn user_agent(self, text: String) -> Dial {
+    var d = self
+    d.agent = text
+    d
+  }
+
+  // The largest message a call accepts (4 MB without it).
+  fn max_receive(self, bytes: Int) -> Dial {
+    var d = self
+    d.max_in = bytes
+    d
+  }
+
+  // The largest message a call sends (no limit without it).
+  fn max_send(self, bytes: Int) -> Dial {
+    var d = self
+    d.max_out = bytes
+    d
+  }
+
+  // Every call's messages gzipped.
+  fn compress(self) -> Dial {
+    var d = self
+    d.gzip_on = true
+    d
+  }
+
+  // Every call's deadline, unless the call sets its own.
+  fn timeout(self, ms: Int) -> Dial {
+    var d = self
+    d.deadline_ms = ms
+    d
+  }
+
+  // Metadata sent with every call.
+  fn metadata(self, name: String, value: String) -> Dial {
+    var d = self
+    match check_metadata(name, value) {
+      ok -> {
+        d.meta.push(name)
+        d.meta.push(value)
+      }
+      err(e) -> d.problem = e.message
+    }
+    d
+  }
+
+  // Calls wait for the connection instead of failing at once while it's
+  // down (until their deadline).
+  fn wait_for_ready(self) -> Dial {
+    var d = self
+    d.ready_wait = true
+    d
+  }
+
+  /*
+    Connects now, so a wrong address or certificate fails here. After
+    that the connection is kept by a process of its own: lost, it's made
+    again for the next call, waiting longer between failed attempts (1 s,
+    then 1.6 times more each time, up to 2 minutes), as Go's does.
+  */
+  fn connect(self) -> Client! {
+    if self.problem != "" {
+      return Invalid(self.problem)
+    }
+    // At least one server answers, or connecting fails now.
+    var links: List[h2.Link?] = []
+    var up = false
+    var why = ""
+    for i in 0..self.hosts.len() {
+      if up and self.first_only {
+        links.push(none)
+        continue
+      }
+      match open_link(self, i) {
+        ok(l) -> {
+          links.push(l)
+          up = true
+        }
+        err(e) -> {
+          links.push(none)
+          why = e.message
+        }
+      }
+    }
+    if not up {
+      failure(UNAVAILABLE, why, "")?
+    }
+    let keeper: Channel[h2.Event] = channel()
+    spawn keep(self, keeper, links)
+    Client(keeper, self)
+  }
+
+  /*
+    With several servers (dial_all), every call goes to the first one
+    that answers, and the next ones only while it's down: gRPC's
+    pick_first. Without it, calls take turns over the servers that are
+    up (round_robin).
+  */
+  fn pick_first(self) -> Dial {
+    var d = self
+    d.first_only = true
+    d
+  }
+
+  /*
+    Tries a failed unary call again, `attempts` tries in all, when it
+    failed with one of `codes` (UNAVAILABLE, say): waiting 100 ms, then
+    twice as long each time (up to 5 s), a little more or less at random
+    so clients don't all come back at once, and never past the call's
+    deadline. Only for methods that are safe to run twice.
+  */
+  fn retry(self, attempts: Int, codes: List[Int]) -> Dial {
+    var d = self
+    if attempts < 1 or attempts > 10 {
+      d.problem = "retry takes 1 to 10 attempts, not {attempts}"
+      return d
+    }
+    d.retry_max = attempts
+    d.retry_codes = codes
+    d
+  }
+
+  /*
+    Runs `f` around every unary call: it gets the call's settings, its
+    method and request, and `next` to go on (or not). Logging, metrics,
+    adding a token: Go's UnaryClientInterceptor. The first added runs
+    outermost.
+  */
+  fn intercept(self, f: fn(Call, String, Bytes, fn(Call, String, Bytes) -> Reply!) -> Reply!) -> Dial {
+    var d = self
+    d.unary_wrap.push(f)
+    d
+  }
+
+  // `intercept` for streaming calls, around their opening.
+  fn intercept_stream(self, f: fn(Call, String, fn(Call, String) -> Stream!) -> Stream!) -> Dial {
+    var d = self
+    d.stream_wrap.push(f)
+    d
+  }
+}
+
+// The settings for `target`: "host:port", "[::1]:50051", or with
+// "dns:///" before it.
+fn dial(target: String) -> Dial {
+  var t = target
+  if t.starts_with("dns:///") {
+    t = t.slice(7, t.len())
+  }
+  var host = ""
+  var port_text = ""
+  if t.starts_with("[") {
+    match t.find("]:") {
+      some(i) -> {
+        host = t.slice(1, i)
+        port_text = t.slice(i + 2, t.len())
+      }
+      none -> {}
+    }
+  } else {
+    match t.find(":") {
+      some(i) -> {
+        host = t.slice(0, i)
+        port_text = t.slice(i + 1, t.len())
+      }
+      none -> {}
+    }
+  }
+  let port = port_text.to_int() ?? -1
+  if host == "" or port < 1 or port > 65535 {
+    return Dial(host: "", port: 0, problem: "`{target}` isn't host:port, like localhost:50051")
+  }
+  Dial(host: host, port: port, hosts: [host], ports: [port])
+}
+
+/*
+  The settings for several servers that answer the same methods: calls
+  take turns over the ones that are up (round_robin), and one that's down
+  is left out until it answers again.
+
+      let api = grpc.dial_all(["10.0.0.1:50051", "10.0.0.2:50051"]).connect()?
+*/
+fn dial_all(targets: List[String]) -> Dial {
+  if targets.len() == 0 {
+    return Dial(host: "", port: 0, problem: "dial_all needs at least one server")
+  }
+  var d = dial(targets[0])
+  for i in 1..targets.len() {
+    let more = dial(targets[i])
+    if more.problem != "" {
+      d.problem = more.problem
+    }
+    d.hosts.push(more.host)
+    d.ports.push(more.port)
+  }
+  d
+}
+
+// `dial(target).connect()`: plain HTTP/2, every default.
+fn connect(target: String) -> Client! {
+  dial(target).connect()
+}
+
+// A new connection to server `i` of `d`.
+private fn open_link(d: Dial, i: Int) -> h2.Link! {
+  let host = d.hosts[i]
+  let port = d.ports[i]
+  let address = "{host}:{port}"
+  if not d.use_tls {
+    return match net.connect_within(host, port, d.connect_limit) {
+      ok(c) -> h2.Link(plain: c)
+      err(e) -> return Unavailable("can't connect to {address}: {e.message}", error_fields(UNAVAILABLE, ""))
+    }
+  }
+
+  var c = tls.client()
+  c.ca_file = d.ca
+  c.cert = d.cert_file
+  c.key = d.key_file
+  c.protocols = ["h2"]
+  let conn = match tls.connect_using(host, port, c, d.connect_limit) {
+    ok(x) -> x
+    err(e) -> return Unavailable("can't connect to {address} with TLS: {e.message}", error_fields(UNAVAILABLE, ""))
+  }
+  // gRPC needs HTTP/2: a server that chose another protocol can't do it.
+  let chosen = conn.alpn()
+  if chosen != "h2" and chosen != "" {
+    conn.close()
+    failure(UNAVAILABLE, "{address} chose {chosen}, not HTTP/2 (h2), when connecting", "")?
+  }
+  h2.Link(secure: conn)
+}
+
+/*
+  The process that keeps a client's connections, one per server: opens
+  go through it, a connection that ended is made again for the next call,
+  and a server that can't be reached is left alone for a while (1 s, then
+  1.6 times longer after each failure, up to 2 minutes, as Go does).
+*/
+private fn keep(d: Dial, inbox: Channel[h2.Event], links: List[h2.Link?]) {
+  let n = d.hosts.len()
+  var conns: List[Channel[h2.Event]?] = []
+  var gens: List[Int] = []
+  // Every connection's manager until it's forgotten, by generation.
+  var live: Map[Int, Channel[h2.Event]] = {}
+  var retry_at: List[Int] = []
+  var backoff: List[Int] = []
+  var errors: List[String] = []
+  var gen = 0
+  for i in 0..n {
+    match links[i] {
+      some(l) -> {
+        gen += 1
+        let c = start_client_conn(d, l, inbox, gen)
+        conns.push(c)
+        live[gen] = c
+        gens.push(gen)
+      }
+      none -> {
+        conns.push(none)
+        gens.push(-1)
+      }
+    }
+    retry_at.push(0)
+    backoff.push(1000)
+    errors.push("")
+  }
+  var closed = false
+  var turn = 0
+
+  while true {
+    let e = match inbox.receive() {
+      some(x) -> x
+      none -> return
+    }
+    match e {
+      Open(fields, end, notes) -> {
+        if closed {
+          notes.send(h2.Gone(CLIENT_CLOSED, false))
+          continue
+        }
+
+        // A server with a connection: the first one (pick_first), or the
+        // next in turn (round_robin).
+        let start = if d.first_only { 0 } else { turn }
+        var chosen = -1
+        for k in 0..n {
+          let i = (start + k) % n
+          match conns[i] {
+            some(_) -> {
+              if chosen < 0 {
+                chosen = i
+              }
+            }
+            none -> {}
+          }
+        }
+
+        // None: connect to the first one not waiting out a failure.
+        if chosen < 0 {
+          let now = time.now_ms()
+          for k in 0..n {
+            let i = (start + k) % n
+            if chosen < 0 and now >= retry_at[i] {
+              match open_link(d, i) {
+                ok(link) -> {
+                  gen += 1
+                  let c = start_client_conn(d, link, inbox, gen)
+                  conns[i] = c
+                  live[gen] = c
+                  gens[i] = gen
+                  backoff[i] = 1000
+                  chosen = i
+                }
+                err(x) -> {
+                  errors[i] = x.message
+                  retry_at[i] = now + backoff[i]
+                  backoff[i] = if backoff[i] * 16 / 10 > 120000 { 120000 } else { backoff[i] * 16 / 10 }
+                }
+              }
+            }
+          }
+        }
+
+        if chosen < 0 {
+          var why = ""
+          var soonest = 0
+          for i in 0..n {
+            if errors[i] != "" {
+              why = errors[i]
+            }
+            if soonest == 0 or retry_at[i] < soonest {
+              soonest = retry_at[i]
+            }
+          }
+          let wait = soonest - time.now_ms()
+          if wait > 0 and n == 1 {
+            why = "can't connect to {d.hosts[0]}:{d.ports[0]} (trying again in {wait} ms): {why}"
+          } else if n > 1 {
+            why = "can't connect to any of the {n} servers: {why}"
+          }
+          notes.send(h2.Gone(why, false))
+          continue
+        }
+        turn = (chosen + 1) % n
+        match conns[chosen] {
+          some(c) -> c.send(h2.Open(fields, end, notes))
+          none -> {}
+        }
+      }
+      Ended(g) -> {
+        for i in 0..n {
+          if gens[i] == g {
+            conns[i] = none
+          }
+        }
+        // Nothing more will go to it: its process may end.
+        match live[g] {
+          some(c) -> c.send(h2.Forgotten)
+          none -> {}
+        }
+        live.remove(g)
+      }
+      Shut(now) -> {
+        closed = true
+        for i in 0..n {
+          match conns[i] {
+            some(c) -> c.send(h2.Shut(now))
+            none -> {}
+          }
+          conns[i] = none
+        }
+      }
+      _ -> {}
+    }
+  }
+}
+
+private fn start_client_conn(d: Dial, link: h2.Link, keeper: Channel[h2.Event], gen: Int) -> Channel[h2.Event] {
+  let options = h2.Options(
+    server: false,
+    ping_every_ms: d.ping_every,
+    ping_timeout_ms: d.ping_limit,
+    stream_limit: d.calls_limit,
+    report: keeper,
+    generation: gen,
+  )
+  h2.start(link, options, none)
+}
+
+// ---------------------------------------------------------------- the client
+
+/*
+  A connection to a server, to call its methods. A Client is a value:
+  copy it, send it to other processes; every copy shares the same
+  connection, and calls from many processes go on it at once.
+*/
+type Client {
+  keeper: Channel[h2.Event]
+  dial: Dial
+
+  // A unary call: one message there, one back.
+  fn call(self, method: String, request: Bytes) -> Bytes! {
+    self.options().call(method, request)
+  }
+
+  // `call`, with the answer's headers and trailers too.
+  fn call_full(self, method: String, request: Bytes) -> Reply! {
+    self.options().call_full(method, request)
+  }
+
+  // A streaming call: send and receive as many messages as the method
+  // takes.
+  fn stream(self, method: String) -> Stream! {
+    self.options().stream(method)
+  }
+
+  // Settings for one call, chained before it:
+  // `api.timeout(2_000).metadata("x-user", "7").call(...)`.
+  fn timeout(self, ms: Int) -> Call {
+    self.options().timeout(ms)
+  }
+
+  fn metadata(self, name: String, value: String) -> Call {
+    self.options().metadata(name, value)
+  }
+
+  fn metadata_bytes(self, name: String, value: Bytes) -> Call {
+    self.options().metadata_bytes(name, value)
+  }
+
+  fn compress(self) -> Call {
+    self.options().compress()
+  }
+
+  fn wait_for_ready(self) -> Call {
+    self.options().wait_for_ready()
+  }
+
+  // The client's settings, for one call.
+  fn options(self) -> Call {
+    Call(
+      client: self,
+      deadline_ms: self.dial.deadline_ms,
+      meta: self.dial.meta,
+      gzip_on: self.dial.gzip_on,
+      ready_wait: self.dial.ready_wait,
+      retry_max: self.dial.retry_max,
+      retry_codes: self.dial.retry_codes,
+      problem: "",
+    )
+  }
+
+  fn retry(self, attempts: Int, codes: List[Int]) -> Call {
+    self.options().retry(attempts, codes)
+  }
+
+  // Closes the connection once its calls have ended. Calls after it fail.
+  fn close(self) {
+    self.keeper.send(h2.Shut(false))
+  }
+}
+
+// One call's settings.
+type Call {
+  client: Client
+  deadline_ms: Int
+  meta: List[String]
+  gzip_on: Bool
+  ready_wait: Bool
+  retry_max: Int
+  retry_codes: List[Int]
+  problem: String
+
+  // The call's metadata so far, for interceptors.
+  fn metadata_so_far(self) -> Metadata {
+    Metadata(self.meta)
+  }
+
+  // Dial.retry, for this call.
+  fn retry(self, attempts: Int, codes: List[Int]) -> Call {
+    var c = self
+    if attempts < 1 or attempts > 10 {
+      c.problem = "retry takes 1 to 10 attempts, not {attempts}"
+      return c
+    }
+    c.retry_max = attempts
+    c.retry_codes = codes
+    c
+  }
+
+  // The call fails with DEADLINE_EXCEEDED (an Unavailable failure) if it
+  // hasn't ended within `ms`; the server is told to stop.
+  fn timeout(self, ms: Int) -> Call {
+    var c = self
+    c.deadline_ms = ms
+    c
+  }
+
+  fn metadata(self, name: String, value: String) -> Call {
+    var c = self
+    match check_metadata(name, value) {
+      ok -> {
+        c.meta.push(name)
+        c.meta.push(value)
+      }
+      err(e) -> c.problem = e.message
+    }
+    c
+  }
+
+  // Binary metadata: the name must end in -bin.
+  fn metadata_bytes(self, name: String, value: Bytes) -> Call {
+    var c = self
+    if not name.ends_with("-bin") {
+      c.problem = "binary metadata needs a name ending in -bin: `{name}` doesn't"
+      return c
+    }
+    match check_metadata(name, "") {
+      ok -> {
+        c.meta.push(name)
+        c.meta.push(base64.encode(value))
+      }
+      err(e) -> c.problem = e.message
+    }
+    c
+  }
+
+  fn compress(self) -> Call {
+    var c = self
+    c.gzip_on = true
+    c
+  }
+
+  fn wait_for_ready(self) -> Call {
+    var c = self
+    c.ready_wait = true
+    c
+  }
+
+  fn call(self, method: String, request: Bytes) -> Bytes! {
+    let r = self.call_full(method, request)?
+    r.message
+  }
+
+  fn call_full(self, method: String, request: Bytes) -> Reply! {
+    unary_chain(self.client.dial.unary_wrap, 0, self, method, request)
+  }
+
+  fn stream(self, method: String) -> Stream! {
+    stream_chain(self.client.dial.stream_wrap, 0, self, method)
+  }
+}
+
+private fn has_code(codes: List[Int], code: Int) -> Bool {
+  for c in codes {
+    if c == code {
+      return true
+    }
+  }
+  false
+}
+
+// The interceptors from `i` on, then the call itself.
+private fn unary_chain(
+  wraps: List[fn(Call, String, Bytes, fn(Call, String, Bytes) -> Reply!) -> Reply!],
+  i: Int,
+  c: Call,
+  method: String,
+  request: Bytes,
+) -> Reply! {
+  if i >= wraps.len() {
+    return unary(c, method, request)
+  }
+  let wrap = wraps[i]
+  wrap(c, method, request, fn(c2: Call, m2: String, r2: Bytes) -> Reply! {
+    unary_chain(wraps, i + 1, c2, m2, r2)
+  })
+}
+
+private fn stream_chain(wraps: List[fn(Call, String, fn(Call, String) -> Stream!) -> Stream!], i: Int, c: Call, method: String) -> Stream! {
+  if i >= wraps.len() {
+    return open_stream(c, method)
+  }
+  let wrap = wraps[i]
+  wrap(c, method, fn(c2: Call, m2: String) -> Stream! {
+    stream_chain(wraps, i + 1, c2, m2)
+  })
+}
+
+// A unary call's answer, with its headers and trailers.
+type Reply {
+  message: Bytes
+  headers: Metadata
+  trailers: Metadata
+}
+
+// The headers a call starts with.
+private fn request_fields(c: Call, method: String, left_ms: Int) -> List[String] {
+  let d = c.client.dial
+  let authority = if d.authority_name != "" { d.authority_name } else { "{d.host}:{d.port}" }
+  let agent = if d.agent != "" { "{d.agent} grpc-binx/{VERSION}" } else { "grpc-binx/{VERSION}" }
+  var f = [":method", "POST", ":scheme", if d.use_tls { "https" } else { "http" }, ":path", method,
+    ":authority", authority, "content-type", "application/grpc", "te", "trailers", "user-agent", agent,
+    "grpc-accept-encoding", "gzip"]
+  if c.gzip_on {
+    f.push("grpc-encoding")
+    f.push("gzip")
+  }
+  if left_ms > 0 {
+    f.push("grpc-timeout")
+    f.push(timeout_text(left_ms))
+  }
+  for x in c.meta {
+    f.push(x)
+  }
+  f
+}
+
+// A method is "/package.Service/Method".
+private fn check_method(method: String) -> ! {
+  let ok = method.starts_with("/") and method.len() > 3 and (method.slice(1, method.len()).find("/") ?? -1) > 0
+  if not ok {
+    return Invalid("a method is \"/package.Service/Method\", not `{method}`")
+  }
+}
+
+// ---------------------------------------------------------------- unary calls
+
+// How one try of a call ended.
+type Attempt {
+  reply: Reply
+  code: Int
+  text: String
+  details: String
+  // 1: the server never saw it, try again; 2: try again only when
+  // waiting for the connection.
+  retry: Int
+}
+
+private fn attempt_failed(code: Int, text: String, retry: Int) -> Attempt {
+  Attempt(Reply(h2.empty(), Metadata(), Metadata()), code, text, "", retry)
+}
+
+private fn unary(c: Call, method: String, request: Bytes) -> Reply! {
+  if c.problem != "" {
+    return Invalid(c.problem)
+  }
+  check_method(method)?
+  let d = c.client.dial
+  if d.max_out >= 0 and request.len() > d.max_out {
+    failure(RESOURCE_EXHAUSTED, "the request is {request.len()} bytes, over the {d.max_out} this client sends", "")?
+  }
+
+  let started = time.now_ms()
+  let deadline = if c.deadline_ms > 0 { started + c.deadline_ms } else { 0 }
+  let body = if c.gzip_on { framed(gzip.compress(request), true) } else { framed(request, false) }
+  var tries = 0
+  var pause = 100
+  var policy_tries = 1
+  var policy_pause = 100
+
+  while true {
+    tries += 1
+    var left = 0
+    if deadline > 0 {
+      left = deadline - time.now_ms()
+      if left <= 0 {
+        failure(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", "")?
+      }
+    }
+    let notes: Channel[h2.Note] = channel()
+    c.client.keeper.send(h2.Open(request_fields(c, method, left), false, notes))
+    var a = finish_unary(c, notes, body, deadline)
+    if a.code == OK {
+      return a.reply
+    }
+    // Past the deadline, the call ended because of it, whichever side
+    // noticed first.
+    if deadline > 0 and time.now_ms() >= deadline {
+      a = attempt_failed(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", 0)
+    }
+
+    // The server never saw it: once more, at once (gRPC's transparent retry).
+    if a.retry == 1 and tries < 3 {
+      continue
+    }
+    // Waiting for the connection: again, a little later.
+    if a.retry == 2 and c.ready_wait {
+      let wait = if deadline > 0 and deadline - time.now_ms() < pause { deadline - time.now_ms() } else { pause }
+      if wait > 0 {
+        time.sleep(wait)
+      }
+      pause = if pause * 2 > 5000 { 5000 } else { pause * 2 }
+      continue
+    }
+    // The retry policy: again, after a pause with some jitter.
+    if policy_tries < c.retry_max and has_code(c.retry_codes, a.code) {
+      policy_tries += 1
+      let jitter = policy_pause * (math.random_int(0, 40) - 20) / 100
+      var wait = policy_pause + jitter
+      if deadline > 0 and deadline - time.now_ms() < wait {
+        failure(a.code, a.text, a.details)?
+      }
+      time.sleep(wait)
+      policy_pause = if policy_pause * 2 > 5000 { 5000 } else { policy_pause * 2 }
+      continue
+    }
+    failure(a.code, a.text, a.details)?
+  }
+}
+
+// Sends the request on a stream being opened, and reads the answer.
+private fn finish_unary(c: Call, notes: Channel[h2.Note], body: Bytes, deadline: Int) -> Attempt {
+  let max_in = c.client.dial.max_in
+  var id = 0
+  var inbox: Channel[h2.Event]? = none
+  var headers: List[String] = []
+  var got_headers = false
+  var buf = h2.empty()
+
+  while true {
+    var got: h2.Note? = none
+    if deadline > 0 {
+      let left = deadline - time.now_ms()
+      if left <= 0 {
+        cancel_stream(inbox, id)
+        return attempt_failed(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", 0)
+      }
+      got = notes.receive_within(left)
+    } else {
+      got = notes.receive()
+    }
+
+    match got {
+      none -> {}
+      some(n) -> {
+        match n {
+          Opened(sid, mgr) -> {
+            id = sid
+            inbox = mgr
+            mgr.send(h2.Send(sid, body, true))
+          }
+          Headers(fields, end) -> {
+            if not got_headers {
+              got_headers = true
+              headers = fields
+              let status = field(fields, ":status").to_int() ?? 0
+              if status != 200 {
+                cancel_stream(inbox, id)
+                return attempt_failed(http_code(status), "the server answered HTTP {status}, not gRPC", 0)
+              }
+              if not field(fields, "content-type").starts_with("application/grpc") {
+                cancel_stream(inbox, id)
+                return attempt_failed(INTERNAL, "the server answered with content-type `{field(fields, "content-type")}`, not gRPC's", 0)
+              }
+              if end {
+                // Trailers-only: a status and no message.
+                return unary_status(c, headers, fields, buf, max_in)
+              }
+            } else {
+              return unary_status(c, headers, fields, buf, max_in)
+            }
+          }
+          Data(bytes, end) -> {
+            buf = buf + bytes
+            match inbox {
+              some(mgr) -> mgr.send(h2.Took(id, bytes.len()))
+              none -> {}
+            }
+            if max_in >= 0 and buf.len() > max_in + 5 {
+              cancel_stream(inbox, id)
+              return attempt_failed(RESOURCE_EXHAUSTED, "the answer is over the {max_in} bytes this client accepts", 0)
+            }
+            if end {
+              return attempt_failed(INTERNAL, "the server ended the call without a status", 0)
+            }
+          }
+          Reset(code) -> {
+            if code == h2.REFUSED_STREAM and not got_headers {
+              return attempt_failed(UNAVAILABLE, "the server refused the call before starting it", 1)
+            }
+            if code == h2.CANCEL {
+              return attempt_failed(CANCELLED, "the server cancelled the call", 0)
+            }
+            return attempt_failed(INTERNAL, "the server ended the call with HTTP/2 error {code}", 0)
+          }
+          Gone(why, unprocessed) -> {
+            if why == CLIENT_CLOSED {
+              return attempt_failed(CANCELLED, why, 0)
+            }
+            // The server never started it: again at once, on another
+            // connection (gRPC's transparent retry).
+            if unprocessed and not got_headers {
+              return attempt_failed(UNAVAILABLE, why, 1)
+            }
+            // No connection to send it on yet.
+            if id == 0 {
+              return attempt_failed(UNAVAILABLE, why, 2)
+            }
+            return attempt_failed(UNAVAILABLE, why, 0)
+          }
+          _ -> {}
+        }
+      }
+    }
+  }
+}
+
+private fn cancel_stream(inbox: Channel[h2.Event]?, id: Int) {
+  match inbox {
+    some(mgr) -> mgr.send(h2.Cancel(id, h2.CANCEL))
+    none -> {}
+  }
+}
+
+// The end of a unary call: its status from the trailers, then its one
+// message.
+private fn unary_status(c: Call, headers: List[String], trailers: List[String], buf: Bytes, max_in: Int) -> Attempt {
+  let status_text = field(trailers, "grpc-status")
+  if status_text == "" {
+    return attempt_failed(INTERNAL, "the server ended the call without a grpc-status", 0)
+  }
+  let status = status_text.to_int() ?? UNKNOWN
+  if status != OK {
+    var a = attempt_failed(status, percent_decode(field(trailers, "grpc-message")), 0)
+    a.details = field(trailers, "grpc-status-details-bin")
+    a.reply = Reply(h2.empty(), metadata_from(headers), metadata_from(trailers))
+    return a
+  }
+
+  let parts = split(buf, 0, max_in)
+  if parts.broken {
+    return attempt_failed(INTERNAL, "a message with a broken compression flag", 0)
+  }
+  if parts.too_big >= 0 {
+    return attempt_failed(RESOURCE_EXHAUSTED, "a message of {parts.too_big} bytes, over the {max_in} this client accepts", 0)
+  }
+  if parts.messages.len() != 1 or parts.next != buf.len() {
+    return attempt_failed(INTERNAL, "a unary call needs exactly one message back, and got {parts.messages.len()}", 0)
+  }
+  match unpack(parts.messages[0], parts.compressed[0], field(headers, "grpc-encoding")) {
+    ok(m) -> Attempt(Reply(m, metadata_from(headers), metadata_from(trailers)), OK, "", "", 0)
+    err(e) -> attempt_failed(code_of(e), e.message, 0)
+  }
+}
+
+// ---------------------------------------------------------------- streams
+
+/*
+  A stream's state lives in a small process of its own (its engine), so
+  a Stream value is only channels: copy it freely, and use one process to
+  send while another receives, as a full-duplex call usually does. Sends
+  are answered on one channel and reads on another, so the two never mix.
+*/
+
+// What a stream's user asks its engine.
+let SEND = 1
+let CLOSE = 2
+let RECEIVE = 3
+let HEADERS = 4
+let TRAILERS = 5
+let CANCEL = 6
+let SET_HEADER = 7
+let SEND_HEADERS = 8
+let SET_TRAILER = 9
+let FINISH = 10
+
+// An engine's answer.
+type Outcome {
+  ok: Bool = true
+  message: Bytes? = none
+  code: Int = 0
+  text: String = ""
+  details: String = ""
+  pairs: List[String] = []
+}
+
+private fn outcome_failed(code: Int, text: String, details: String) -> Outcome {
+  Outcome(ok: false, code: code, text: text, details: details)
+}
+
+// Asks the engine, and waits for its answer on `answers`.
+private fn ask(notes: Channel[h2.Note], answers: Channel[Outcome], kind: Int, data: Bytes) -> Outcome {
+  notes.send(h2.User(kind, data))
+  answers.receive() ?? outcome_failed(CANCELLED, "the call has ended", "")
+}
+
+// Two strings in one Bytes, for SET_HEADER and SET_TRAILER.
+private fn pair_bytes(a: String, b: String) -> Bytes {
+  a.to_bytes() + (Bytes.from_list([0]) ?? h2.empty()) + b.to_bytes()
+}
+
+private fn unpair(b: Bytes) -> List[String] {
+  match b.find(Bytes.from_list([0]) ?? h2.empty()) {
+    some(i) -> [b.slice(0, i).to_string() ?? "", b.slice(i + 1, b.len()).to_string() ?? ""]
+    none -> [b.to_string() ?? "", ""]
+  }
+}
+
+/*
+  A client's streaming call. Send messages with `send`, say there are no
+  more with `close_send`, and read the answers with `receive` until it
+  gives none (the call ended well) or fails (with the call's status).
+  Read until the end, or `cancel`: a stream left half-read keeps its
+  process until the server ends it.
+*/
+type Stream {
+  notes: Channel[h2.Note]
+  sends: Channel[Outcome]
+  reads: Channel[Outcome]
+
+  fn send(self, message: Bytes) -> ! {
+    let o = ask(self.notes, self.sends, SEND, message)
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+  }
+
+  // No more messages from this side (the server's `receive` gives none).
+  fn close_send(self) -> ! {
+    let o = ask(self.notes, self.sends, CLOSE, h2.empty())
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+  }
+
+  // The next message; none when the call ended well; a failure with the
+  // call's status otherwise.
+  fn receive(self) -> Bytes?! {
+    let o = ask(self.notes, self.reads, RECEIVE, h2.empty())
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+    o.message
+  }
+
+  // The server's headers (waits for them).
+  fn headers(self) -> Metadata {
+    Metadata(ask(self.notes, self.reads, HEADERS, h2.empty()).pairs)
+  }
+
+  // The server's trailers (waits for the end of the call).
+  fn trailers(self) -> Metadata {
+    Metadata(ask(self.notes, self.reads, TRAILERS, h2.empty()).pairs)
+  }
+
+  // Ends the call now; the server is told (CANCELLED).
+  fn cancel(self) {
+    self.notes.send(h2.User(CANCEL, h2.empty()))
+  }
+}
+
+private fn open_stream(c: Call, method: String) -> Stream! {
+  if c.problem != "" {
+    return Invalid(c.problem)
+  }
+  check_method(method)?
+  let d = c.client.dial
+  let started = time.now_ms()
+  let deadline = if c.deadline_ms > 0 { started + c.deadline_ms } else { 0 }
+  var pause = 100
+
+  while true {
+    var left = 0
+    if deadline > 0 {
+      left = deadline - time.now_ms()
+      if left <= 0 {
+        failure(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", "")?
+      }
+    }
+    let notes: Channel[h2.Note] = channel()
+    let sends: Channel[Outcome] = channel()
+    let reads: Channel[Outcome] = channel()
+    c.client.keeper.send(h2.Open(request_fields(c, method, left), false, notes))
+    let e = Engine(
+      server: false,
+      notes: notes,
+      sends: sends,
+      reads: reads,
+      deadline: deadline,
+      limit_ms: c.deadline_ms,
+      max_in: d.max_in,
+      max_out: d.max_out,
+      gzip_out: c.gzip_on,
+    )
+    spawn run_engine(e)
+    let o = sends.receive() ?? outcome_failed(UNAVAILABLE, "the connection ended", "")
+    if o.ok {
+      return Stream(notes, sends, reads)
+    }
+    if o.code == UNAVAILABLE and o.details == "retry" and c.ready_wait {
+      let wait = if deadline > 0 and deadline - time.now_ms() < pause { deadline - time.now_ms() } else { pause }
+      if wait > 0 {
+        time.sleep(wait)
+      }
+      pause = if pause * 2 > 5000 { 5000 } else { pause * 2 }
+      continue
+    }
+    failure(o.code, o.text, "")?
+  }
+}
+
+private fn run_engine(e: Engine) {
+  var x = e
+  x.run()
+}
+
+// ---------------------------------------------------------------- the engine
+
+type Engine {
+  server: Bool
+  notes: Channel[h2.Note]
+  sends: Channel[Outcome]
+  reads: Channel[Outcome]
+  inbox: Channel[h2.Event]? = none
+  id: Int = 0
+  opened: Bool = false
+  // A client's deadline (time.now_ms()), 0 for none, and its length.
+  deadline: Int = 0
+  limit_ms: Int = 0
+  max_in: Int = 4194304
+  max_out: Int = -1
+  gzip_out: Bool = false
+  encoding_in: String = ""
+  // What arrived and isn't a whole message yet, and the whole messages
+  // not read yet.
+  buf: Bytes = "".to_bytes()
+  queue: List[Bytes] = []
+  queue_at: Int = 0
+  owed: Int = 0
+  // The other side's headers and trailers.
+  their_headers: List[String] = []
+  got_headers: Bool = false
+  their_trailers: List[String] = []
+  // The call ended, with this status.
+  done: Bool = false
+  code: Int = 0
+  text: String = ""
+  details: String = ""
+  // The other side sent all it will (a server's view of the client).
+  recv_end: Bool = false
+  // This side.
+  sending: Bool = false
+  closed_send: Bool = false
+  want: Int = 0
+  seen_end: Bool = false
+  // A server's answer headers and trailers.
+  out_headers: List[String] = []
+  headers_sent: Bool = false
+  out_trailers: List[String] = []
+  finished: Bool = false
+
+  var fn run(self) {
+    while true {
+      if self.server and self.finished {
+        break
+      }
+
+      var got: h2.Note? = none
+      if self.done and self.seen_end and not self.sending and self.want == 0 {
+        // Ended and read to the end: a little longer for a last question
+        // (its trailers), then the process ends.
+        got = self.notes.receive_within(30000)
+        match got {
+          none -> break
+          some(_) -> {}
+        }
+      } else if self.deadline > 0 and not self.done {
+        let left = self.deadline - time.now_ms()
+        if left <= 0 {
+          self.cancel_with(DEADLINE_EXCEEDED, "the deadline of {self.limit_ms} ms passed")
+          self.answer()
+          continue
+        }
+        got = self.notes.receive_within(left)
+      } else {
+        got = self.notes.receive()
+      }
+
+      match got {
+        some(n) -> self.note(n)
+        none -> {}
+      }
+      if not self.opened and self.done {
+        break
+      }
+      self.credit()
+      self.answer()
+    }
+    self.sends.close()
+    self.reads.close()
+  }
+
+  var fn note(self, n: h2.Note) {
+    match n {
+      Opened(id, mgr) -> {
+        self.id = id
+        self.inbox = mgr
+        self.opened = true
+        self.sends.send(Outcome())
+      }
+      Gone(why, _) -> {
+        if not self.opened {
+          // Never started: the caller may try again.
+          self.sends.send(outcome_failed(UNAVAILABLE, why, "retry"))
+        }
+        self.end_with(UNAVAILABLE, why, "")
+      }
+      Written -> {
+        if self.sending {
+          self.sending = false
+          self.sends.send(Outcome())
+        }
+      }
+      Reset(code) -> {
+        if code == h2.CANCEL {
+          self.end_with(CANCELLED, "the other side cancelled the call", "")
+        } else {
+          self.end_with(INTERNAL, "the call was ended with HTTP/2 error {code}", "")
+        }
+      }
+      Headers(fields, end) -> self.headers(fields, end)
+      Data(bytes, end) -> self.data(bytes, end)
+      User(kind, data) -> self.user(kind, data)
+      _ -> {}
+    }
+  }
+
+  var fn headers(self, fields: List[String], end: Bool) {
+    if self.server {
+      // A client's trailers: its requests are over.
+      if end {
+        self.recv_end = true
+      }
+      return
+    }
+    if not self.got_headers {
+      self.got_headers = true
+      self.their_headers = fields
+      self.encoding_in = field(fields, "grpc-encoding")
+      let status = field(fields, ":status").to_int() ?? 0
+      if status != 200 {
+        self.cancel_with(http_code(status), "the server answered HTTP {status}, not gRPC")
+        return
+      }
+      if not field(fields, "content-type").starts_with("application/grpc") {
+        self.cancel_with(INTERNAL, "the server answered with content-type `{field(fields, "content-type")}`, not gRPC's")
+        return
+      }
+      if not end {
+        return
+      }
+    }
+    // The trailers, with the status.
+    self.their_trailers = fields
+    let status_text = field(fields, "grpc-status")
+    if status_text == "" {
+      self.end_with(INTERNAL, "the server ended the call without a grpc-status", "")
+      return
+    }
+    let status = status_text.to_int() ?? UNKNOWN
+    if status == OK and self.buf.len() > 0 {
+      self.end_with(INTERNAL, "the call ended in the middle of a message", "")
+      return
+    }
+    self.end_with(status, percent_decode(field(fields, "grpc-message")), field(fields, "grpc-status-details-bin"))
+  }
+
+  var fn data(self, bytes: Bytes, end: Bool) {
+    if self.done {
+      self.took(bytes.len())
+      return
+    }
+    self.buf = self.buf + bytes
+    self.owed += bytes.len()
+    let parts = split(self.buf, 0, self.max_in)
+    if parts.broken {
+      self.cancel_with(INTERNAL, "a message with a broken compression flag")
+      return
+    }
+    if parts.too_big >= 0 {
+      self.cancel_with(RESOURCE_EXHAUSTED, "a message of {parts.too_big} bytes, over the {self.max_in} allowed")
+      return
+    }
+    for i in 0..parts.messages.len() {
+      match unpack(parts.messages[i], parts.compressed[i], self.encoding_in) {
+        ok(m) -> self.queue.push(m)
+        err(e) -> {
+          self.cancel_with(code_of(e), e.message)
+          return
+        }
+      }
+    }
+    if parts.next > 0 {
+      self.buf = self.buf.slice(parts.next, self.buf.len())
+    }
+    if end {
+      if self.server {
+        self.recv_end = true
+        if self.buf.len() > 0 {
+          self.cancel_with(INTERNAL, "the client's last message was cut off")
+        }
+      } else {
+        self.end_with(INTERNAL, "the server ended the call without a status", "")
+      }
+    }
+  }
+
+  var fn user(self, kind: Int, data: Bytes) {
+    if kind == SEND {
+      self.send(data)
+    } else if kind == CLOSE {
+      if self.done or self.closed_send {
+        self.sends.send(Outcome())
+        return
+      }
+      self.closed_send = true
+      self.sending = true
+      self.to_manager(h2.Send(self.id, h2.empty(), true))
+    } else if kind == RECEIVE or kind == HEADERS or kind == TRAILERS {
+      self.want = kind
+    } else if kind == CANCEL {
+      if not self.done {
+        self.cancel_with(CANCELLED, "the call was cancelled")
+      }
+    } else if kind == SET_HEADER {
+      if self.headers_sent {
+        self.sends.send(outcome_failed(INTERNAL, "the headers were already sent", ""))
+        return
+      }
+      for x in unpair(data) {
+        self.out_headers.push(x)
+      }
+      self.sends.send(Outcome())
+    } else if kind == SEND_HEADERS {
+      self.send_headers()
+      self.sends.send(Outcome())
+    } else if kind == SET_TRAILER {
+      for x in unpair(data) {
+        self.out_trailers.push(x)
+      }
+      self.sends.send(Outcome())
+    } else if kind == FINISH {
+      let parts = (data.to_string() ?? "").split("\n")
+      let code = if parts.len() > 0 { parts[0].to_int() ?? UNKNOWN } else { UNKNOWN }
+      let text = if parts.len() > 1 { parts[1] } else { "" }
+      let details = if parts.len() > 2 { parts[2] } else { "" }
+      self.finish(code, text, details)
+    }
+  }
+
+  var fn send(self, message: Bytes) {
+    if self.done {
+      let text = if self.code == OK { "the call has ended" } else { self.text }
+      self.sends.send(outcome_failed(if self.code == OK { INTERNAL } else { self.code }, text, self.details))
+      return
+    }
+    if self.closed_send or self.finished {
+      self.sends.send(outcome_failed(INTERNAL, "a message sent after close_send", ""))
+      return
+    }
+    if self.max_out >= 0 and message.len() > self.max_out {
+      self.sends.send(outcome_failed(RESOURCE_EXHAUSTED, "a message of {message.len()} bytes, over the {self.max_out} allowed", ""))
+      return
+    }
+    if self.server {
+      self.send_headers()
+    }
+    let body = if self.gzip_out { framed(gzip.compress(message), true) } else { framed(message, false) }
+    self.sending = true
+    self.to_manager(h2.Send(self.id, body, false))
+  }
+
+  // A server's answer headers, once.
+  var fn send_headers(self) {
+    if self.headers_sent or not self.server {
+      return
+    }
+    self.headers_sent = true
+    var f = [":status", "200", "content-type", "application/grpc"]
+    if self.gzip_out {
+      f.push("grpc-encoding")
+      f.push("gzip")
+    }
+    for x in self.out_headers {
+      f.push(x)
+    }
+    self.to_manager(h2.Head(self.id, f, false))
+  }
+
+  // A server's end: the status in the trailers (with the headers, when
+  // none were sent: "trailers-only").
+  var fn finish(self, code: Int, text: String, details: String) {
+    if self.finished {
+      return
+    }
+    self.finished = true
+    var f: List[String] = []
+    if not self.headers_sent {
+      f = [":status", "200", "content-type", "application/grpc"]
+      for x in self.out_headers {
+        f.push(x)
+      }
+    }
+    for x in status_fields(code, text, details) {
+      f.push(x)
+    }
+    for x in self.out_trailers {
+      f.push(x)
+    }
+    self.to_manager(h2.Head(self.id, f, true))
+  }
+
+  var fn to_manager(self, e: h2.Event) {
+    match self.inbox {
+      some(mgr) -> mgr.send(e)
+      none -> {}
+    }
+  }
+
+  // Ends the call from this side: the other side is told (CANCEL).
+  var fn cancel_with(self, code: Int, text: String) {
+    if self.server {
+      self.finish(code, text, "")
+    } else {
+      self.to_manager(h2.Cancel(self.id, h2.CANCEL))
+    }
+    self.end_with(code, text, "")
+  }
+
+  var fn end_with(self, code: Int, text: String, details: String) {
+    if self.done {
+      return
+    }
+    // Past a client's deadline, the call ended because of it, whichever
+    // side noticed first (the server often cancels it then).
+    if not self.server and self.deadline > 0 and time.now_ms() >= self.deadline and code != OK {
+      self.done = true
+      self.code = DEADLINE_EXCEEDED
+      self.text = "the deadline of {self.limit_ms} ms passed"
+      self.details = ""
+      return
+    }
+    self.done = true
+    self.code = code
+    self.text = text
+    self.details = details
+  }
+
+  var fn took(self, n: Int) {
+    if n > 0 {
+      self.to_manager(h2.Took(self.id, n))
+    }
+  }
+
+  // Window is given back once every whole message was read: a reader that
+  // stops reading stops the sender.
+  var fn credit(self) {
+    if self.queue_at >= self.queue.len() and self.owed > 0 {
+      self.took(self.owed)
+      self.owed = 0
+    }
+  }
+
+  // Answers what the user waits for, if it can now.
+  var fn answer(self) {
+    if self.sending and self.done {
+      self.sending = false
+      self.sends.send(outcome_failed(if self.code == OK { INTERNAL } else { self.code }, if self.code == OK { "the call has ended" } else { self.text }, self.details))
+    }
+
+    if self.want == RECEIVE {
+      if self.queue_at < self.queue.len() {
+        let m = self.queue[self.queue_at]
+        self.queue_at += 1
+        if self.queue_at >= self.queue.len() {
+          self.queue = []
+          self.queue_at = 0
+        }
+        self.want = 0
+        self.reads.send(Outcome(message: m))
+        self.credit()
+      } else if self.server and self.recv_end {
+        self.want = 0
+        self.reads.send(Outcome())
+      } else if self.done {
+        self.want = 0
+        self.seen_end = true
+        if self.code == OK {
+          self.reads.send(Outcome())
+        } else {
+          self.reads.send(outcome_failed(self.code, self.text, self.details))
+        }
+      }
+    } else if self.want == HEADERS {
+      if self.got_headers {
+        self.want = 0
+        self.reads.send(Outcome(pairs: metadata_from(self.their_headers).pairs))
+      } else if self.done {
+        self.want = 0
+        self.reads.send(Outcome())
+      }
+    } else if self.want == TRAILERS {
+      if self.done {
+        self.want = 0
+        self.seen_end = true
+        self.reads.send(Outcome(pairs: metadata_from(self.their_trailers).pairs))
+      }
+    }
+  }
+}
+
+// The status in trailers: grpc-status, and grpc-message and its details
+// when there are some.
+private fn status_fields(code: Int, text: String, details: String) -> List[String] {
+  var f = ["grpc-status", "{code}"]
+  if text != "" {
+    f.push("grpc-message")
+    f.push(percent_encode(text))
+  }
+  if details != "" {
+    f.push("grpc-status-details-bin")
+    f.push(details)
+  }
+  f
+}
+
+// ---------------------------------------------------------------- servers
+
+/*
+  A server: its methods, and how it runs.
+
+      grpc.server()
+        .unary("/shop.v1.Orders/Get", get_order)
+        .stream("/shop.v1.Orders/Watch", watch_orders)
+        .health()
+        .serve(50051)?
+
+  Each call runs in a process of its own. A handler that fails answers
+  with the failure's status (see `code`); one that crashes answers
+  INTERNAL, and the server goes on; one still running at the client's
+  deadline is stopped.
+*/
+type Server {
+  routes: Map[String, Handler] = {}
+  max_in: Int = 4194304
+  max_out: Int = -1
+  streams_limit: Int = 100
+  ping_every: Int = 0
+  ping_limit: Int = 20000
+  idle_limit: Int = 0
+  age_limit: Int = 0
+  grace: Int = 10000
+  gzip_on: Bool = false
+  client_ca_file: String = ""
+  health_on: Bool = false
+  descriptors: List[Bytes] = []
+  unary_wrap: List[fn(Context, Bytes, fn(Context, Bytes) -> Answer!) -> Answer!] = []
+  stream_wrap: List[fn(ServerStream, fn(ServerStream) -> !) -> !] = []
+
+  /*
+    Runs `f` around every unary call: it gets the call's Context and
+    request, and `next` to go on, or not (checking a token and failing
+    with Unauthorized, say). It may give `next` a Context with values of
+    its own (`c.with("user", id)`). Go's UnaryServerInterceptor; the first
+    added runs outermost.
+  */
+  fn intercept(self, f: fn(Context, Bytes, fn(Context, Bytes) -> Answer!) -> Answer!) -> Server {
+    var s = self
+    s.unary_wrap.push(f)
+    s
+  }
+
+  // `intercept` for streaming calls (`stream.with_context(...)` passes
+  // values on).
+  fn intercept_stream(self, f: fn(ServerStream, fn(ServerStream) -> !) -> !) -> Server {
+    var s = self
+    s.stream_wrap.push(f)
+    s
+  }
+
+  /*
+    Server reflection (grpc.reflection.v1 and v1alpha), so tools like
+    grpcurl, Postman and Evans list the methods and call them without the
+    .proto files. `descriptors` are the files' descriptors: each
+    generated `_pb` module's `file_descriptor()`, dependencies included.
+  */
+  fn reflection(self, descriptors: List[Bytes]) -> Server {
+    var s = self
+    for d in descriptors {
+      s.descriptors.push(d)
+    }
+    s
+  }
+
+  // A unary method: one message in, one out.
+  fn unary(self, method: String, handler: fn(Context, Bytes) -> Bytes!) -> Server {
+    var s = self
+    s.routes[method] = Unary(fn(c: Context, request: Bytes) -> Answer! {
+      let message = handler(c, request)?
+      Answer(message: message)
+    })
+    s
+  }
+
+  // A unary method that also sets its answer's headers or trailers.
+  fn unary_full(self, method: String, handler: fn(Context, Bytes) -> Answer!) -> Server {
+    var s = self
+    s.routes[method] = Unary(handler)
+    s
+  }
+
+  // A streaming method, of any kind: from the client, from the server,
+  // or both.
+  fn stream(self, method: String, handler: fn(ServerStream) -> !) -> Server {
+    var s = self
+    s.routes[method] = Streaming(handler)
+    s
+  }
+
+  // The largest message a call may send to the server (4 MB without it).
+  fn max_receive(self, bytes: Int) -> Server {
+    var s = self
+    s.max_in = bytes
+    s
+  }
+
+  // The largest message the server sends (no limit without it).
+  fn max_send(self, bytes: Int) -> Server {
+    var s = self
+    s.max_out = bytes
+    s
+  }
+
+  // At most this many calls at once on one connection (100 without it).
+  fn max_streams(self, n: Int) -> Server {
+    var s = self
+    s.streams_limit = n
+    s
+  }
+
+  // A ping when a connection is quiet for `every_ms`; it's closed when
+  // the answer doesn't come within `timeout_ms`.
+  fn keepalive(self, every_ms: Int, timeout_ms: Int) -> Server {
+    var s = self
+    s.ping_every = every_ms
+    s.ping_limit = timeout_ms
+    s
+  }
+
+  // A connection with no calls for `ms` is closed (gracefully).
+  fn max_idle(self, ms: Int) -> Server {
+    var s = self
+    s.idle_limit = ms
+    s
+  }
+
+  // A connection open for `ms` is closed (gracefully), so clients
+  // reconnect and spread over new servers.
+  fn max_age(self, ms: Int) -> Server {
+    var s = self
+    s.age_limit = ms
+    s
+  }
+
+  // How long calls get to end when the server stops (10 s without it).
+  fn grace_period(self, ms: Int) -> Server {
+    var s = self
+    s.grace = ms
+    s
+  }
+
+  // Answers gzipped, to clients that accept gzip.
+  fn compress(self) -> Server {
+    var s = self
+    s.gzip_on = true
+    s
+  }
+
+  /*
+    Mutual TLS for start_tls and serve_tls: every client must show a
+    certificate signed by an authority in `path` (PEM), or it's refused
+    during the handshake. Each call's Context.peer then says who it is.
+  */
+  fn client_ca(self, path: String) -> Server {
+    var s = self
+    s.client_ca_file = path
+    s
+  }
+
+  /*
+    The standard health service (grpc.health.v1.Health: Check and
+    Watch), as load balancers and Kubernetes ask. The server is SERVING
+    until it stops; set a service's status with `running.set_serving`.
+  */
+  fn health(self) -> Server {
+    var s = self
+    s.health_on = true
+    s
+  }
+
+  // Starts serving plain HTTP/2 (h2c) on `port`, and returns at once.
+  fn start(self, port: Int) -> Running! {
+    match net.listen(port) {
+      some(l) -> start_on(self, Listen(plain: l), port)
+      none -> Unavailable("can't listen on port {port}: it's taken or not allowed")
+    }
+  }
+
+  // Starts serving with TLS (`cert` and `key` are PEM files).
+  fn start_tls(self, port: Int, cert: String, key: String) -> Running! {
+    let l = tls.listen_using(port, cert, key, self.client_ca_file, ["h2"])?
+    start_on(self, Listen(secure: l), port)
+  }
+
+  // `start`, then serves until the program gets TERM or INT: then it
+  // stops taking calls and lets the ones under way end (grace_period).
+  fn serve(self, port: Int) -> ! {
+    let r = self.start(port)?
+    r.stop_on_signal()
+    r.wait()
+  }
+
+  fn serve_tls(self, port: Int, cert: String, key: String) -> ! {
+    let r = self.start_tls(port, cert, key)?
+    r.stop_on_signal()
+    r.wait()
+  }
+}
+
+fn server() -> Server {
+  Server()
+}
+
+// A method's handler.
+enum Handler {
+  Unary(run: fn(Context, Bytes) -> Answer!)
+  Streaming(run: fn(ServerStream) -> !)
+}
+
+// What a handler knows about its call.
+type Context {
+  method: String
+  metadata: Metadata
+  // The client's deadline (time.now_ms()), or 0 for none.
+  deadline: Int
+  authority: String
+  /*
+    Who the client's certificate names, like "CN=montreal-payments" (the
+    server's client_ca makes clients show one): "" without TLS. Go's
+    peer.FromContext, for deciding what a caller may do.
+  */
+  peer: String = ""
+  // Set by interceptors, for the handler.
+  values: Map[String, String] = {}
+  // A unary call's answer headers and trailers, set with set_header and
+  // set_trailer while the handler runs.
+  extra: Channel[List[String]]? = none
+
+  /*
+    A header for a unary call's answer, from its handler or an
+    interceptor (Go's grpc.SetHeader). Streaming handlers use their
+    stream's set_header.
+  */
+  fn set_header(self, name: String, value: String) -> ! {
+    self.set_extra("header", name, value)?
+  }
+
+  // A trailer for a unary call's answer (Go's grpc.SetTrailer).
+  fn set_trailer(self, name: String, value: String) -> ! {
+    self.set_extra("trailer", name, value)?
+  }
+
+  private fn set_extra(self, which: String, name: String, value: String) -> ! {
+    check_metadata(name, value)?
+    match self.extra {
+      some(ch) -> ch.send([which, name, value])
+      none -> return Invalid("set_{which} is for unary calls: a streaming handler sets them on its stream")
+    }
+  }
+
+  // A copy with `name` set to `value`.
+  fn with(self, name: String, value: String) -> Context {
+    var c = self
+    c.values[name] = value
+    c
+  }
+
+  fn value(self, name: String) -> String? {
+    self.values[name]
+  }
+
+  // Milliseconds left until the deadline, or -1 when there's none.
+  fn left_ms(self) -> Int {
+    if self.deadline == 0 {
+      return -1
+    }
+    let left = self.deadline - time.now_ms()
+    if left < 0 { 0 } else { left }
+  }
+}
+
+// A unary handler's answer, with headers and trailers of its own.
+type Answer {
+  message: Bytes
+  headers: Metadata = Metadata()
+  trailers: Metadata = Metadata()
+}
+
+/*
+  A server's side of a streaming call: `receive` the client's messages
+  (none when it sent all), `send` answers. Headers go with the first
+  message, or earlier with `send_headers`; trailers at the end, when the
+  handler returns.
+*/
+type ServerStream {
+  notes: Channel[h2.Note]
+  sends: Channel[Outcome]
+  reads: Channel[Outcome]
+  context: Context
+
+  fn receive(self) -> Bytes?! {
+    let o = ask(self.notes, self.reads, RECEIVE, h2.empty())
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+    o.message
+  }
+
+  fn send(self, message: Bytes) -> ! {
+    let o = ask(self.notes, self.sends, SEND, message)
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+  }
+
+  // A header for the answer: before the first message.
+  fn set_header(self, name: String, value: String) -> ! {
+    check_metadata(name, value)?
+    let o = ask(self.notes, self.sends, SET_HEADER, pair_bytes(name, value))
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+  }
+
+  // Sends the headers now, before any message.
+  fn send_headers(self) -> ! {
+    ask(self.notes, self.sends, SEND_HEADERS, h2.empty())
+  }
+
+  // A trailer, sent when the handler returns.
+  fn set_trailer(self, name: String, value: String) -> ! {
+    check_metadata(name, value)?
+    ask(self.notes, self.sends, SET_TRAILER, pair_bytes(name, value))
+  }
+
+  // The same stream, with another Context: for stream interceptors.
+  fn with_context(self, c: Context) -> ServerStream {
+    var s = self
+    s.context = c
+    s
+  }
+}
+
+// ---------------------------------------------------------------- running
+
+// Where connections come from: plain TCP or TLS.
+type Listen {
+  plain: net.Listener? = none
+  secure: tls.Listener? = none
+
+  fn accept(self) -> h2.Link? {
+    match self.secure {
+      some(l) -> {
+        match l.accept() {
+          some(c) -> return h2.Link(secure: c)
+          none -> return none
+        }
+      }
+      none -> {}
+    }
+    match self.plain {
+      some(l) -> {
+        match l.accept() {
+          some(c) -> h2.Link(plain: c)
+          none -> none
+        }
+      }
+      none -> none
+    }
+  }
+
+  fn close(self) {
+    match self.secure {
+      some(l) -> l.close_listener()
+      none -> {}
+    }
+    match self.plain {
+      some(l) -> l.close_listener()
+      none -> {}
+    }
+  }
+}
+
+// A running server.
+type Running {
+  port: Int
+  inbox: Channel[h2.Event]
+  done: Channel[Bool]
+  health: Channel[HealthAsk]?
+
+  // Stops taking calls and lets the ones under way end (within the
+  // grace period), then returns.
+  fn stop(self) {
+    self.inbox.send(h2.Shut(false))
+    self.wait()
+  }
+
+  // Stops now: calls under way end with an error.
+  fn stop_now(self) {
+    self.inbox.send(h2.Shut(true))
+    self.wait()
+  }
+
+  // Waits until the server has stopped.
+  fn wait(self) {
+    self.done.receive()
+  }
+
+  // Stops (gracefully) when the program gets TERM or INT.
+  fn stop_on_signal(self) {
+    spawn stop_when_told(os.listen_signals(6), self.inbox)
+  }
+
+  // A service's health: SERVING or NOT_SERVING (with .health()). "" is
+  // the whole server.
+  fn set_serving(self, service: String, serving: Bool) {
+    match self.health {
+      some(h) -> h.send(SetHealth(service, if serving { SERVING } else { NOT_SERVING }))
+      none -> {}
+    }
+  }
+}
+
+private fn stop_when_told(signals: Channel[String], inbox: Channel[h2.Event]) {
+  match signals.receive() {
+    some(_) -> inbox.send(h2.Shut(false))
+    none -> {}
+  }
+}
+
+private fn start_on(s: Server, l: Listen, port: Int) -> Running! {
+  let inbox: Channel[h2.Event] = channel()
+  let done: Channel[Bool] = channel()
+  var server = s
+  var health: Channel[HealthAsk]? = none
+  if s.descriptors.len() > 0 {
+    var all = s.descriptors
+    all.push(reflection_descriptor())
+    if s.health_on {
+      all.push(health_descriptor())
+    }
+    let files = reflection_files(all) catch e {
+      // Nothing started: the port is free again.
+      l.close()
+      return error(e.message)
+    }
+    server = with_reflection_routes(server, files)
+  }
+  if s.health_on {
+    let h: Channel[HealthAsk] = channel()
+    spawn health_registry(h)
+    health = h
+    server = with_health_routes(server, h)
+  }
+  spawn run_server(server, l, inbox, done, port, health)
+  Running(port, inbox, done, health)
+}
+
+// The server's own process: it takes the connections the acceptor hands
+// it, and stops them all when it's told to stop.
+private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Channel[Bool], port: Int, health: Channel[HealthAsk]?) {
+  let acceptor = spawn accept_loop(l, inbox)
+  var conns: Map[Int, Channel[h2.Event]] = {}
+  var gen = 0
+  var stopping = false
+  var stop_at = 0
+
+  while true {
+    if stopping and conns.len() == 0 {
+      break
+    }
+    var got: h2.Event? = none
+    if stopping {
+      let left = stop_at - time.now_ms()
+      if left <= 0 {
+        for k in conns.keys() {
+          match conns[k] {
+            some(c) -> c.send(h2.Shut(true))
+            none -> {}
+          }
+        }
+        break
+      }
+      got = inbox.receive_within(left)
+    } else {
+      got = inbox.receive()
+    }
+
+    match got {
+      none -> {}
+      some(e) -> {
+        match e {
+          Accepted(link) -> {
+            if stopping {
+              link.close()
+            } else {
+              gen += 1
+              let arrivals: Channel[h2.Arrival] = channel()
+              let options = h2.Options(
+                server: true,
+                max_streams: s.streams_limit,
+                ping_every_ms: s.ping_every,
+                ping_timeout_ms: s.ping_limit,
+                max_idle_ms: s.idle_limit,
+                max_age_ms: s.age_limit,
+                grace_ms: s.grace,
+                report: inbox,
+                generation: gen,
+              )
+              conns[gen] = h2.start(link, options, arrivals)
+              spawn dispatch(s, arrivals)
+            }
+          }
+          Ended(g) -> conns.remove(g)
+          Shut(now) -> {
+            if not stopping {
+              stopping = true
+              stop_at = time.now_ms() + if now { 0 } else { s.grace }
+              match health {
+                some(h) -> h.send(AllNotServing)
+                none -> {}
+              }
+              // The acceptor waits in accept: a connection wakes it.
+              acceptor.stop()
+              match net.connect_within("127.0.0.1", port, 1000) {
+                ok(c) -> c.close()
+                err(_) -> {}
+              }
+              acceptor.wait_within(1000)
+              l.close()
+              for k in conns.keys() {
+                match conns[k] {
+                  some(c) -> c.send(h2.Shut(now))
+                  none -> {}
+                }
+              }
+            }
+          }
+          _ -> {}
+        }
+      }
+    }
+  }
+  done.close()
+}
+
+private fn accept_loop(l: Listen, inbox: Channel[h2.Event]) {
+  while true {
+    match l.accept() {
+      some(link) -> inbox.send(h2.Accepted(link))
+      // Accepting failed (too many open files, say): a moment, then again.
+      none -> time.sleep(50)
+    }
+  }
+}
+
+// Every new call on a connection gets a process of its own.
+private fn dispatch(s: Server, arrivals: Channel[h2.Arrival]) {
+  for a in arrivals {
+    spawn answer(s, a)
+  }
+}
+
+// ---------------------------------------------------------------- one call
+
+private fn answer(s: Server, a: h2.Arrival) {
+  let f = a.fields
+  let me = process.current()
+  // Stopped if the client cancels.
+  a.inbox.send(h2.Owner(a.stream, me))
+
+  if field(f, ":method") != "POST" {
+    a.inbox.send(h2.Head(a.stream, [":status", "405", "allow", "POST"], true))
+    return
+  }
+  if not field(f, "content-type").starts_with("application/grpc") {
+    a.inbox.send(h2.Head(a.stream, [":status", "415", "accept", "application/grpc"], true))
+    return
+  }
+
+  let path = field(f, ":path")
+  var ms = 0
+  let timeout = field(f, "grpc-timeout")
+  if timeout != "" {
+    ms = timeout_ms(timeout)
+    if ms < 0 {
+      send_status(a, INTERNAL, "a grpc-timeout that isn't one: `{timeout}`", "")
+      return
+    }
+  }
+  let encoding = field(f, "grpc-encoding")
+  if encoding != "" and encoding != "identity" and encoding != "gzip" {
+    send_status(a, UNIMPLEMENTED, "messages compressed with {encoding} aren't supported (gzip is)", "")
+    return
+  }
+  let gzip_out = s.gzip_on and field(f, "grpc-accept-encoding").contains("gzip")
+  let started = time.now_ms()
+  let ctx = Context(
+    method: path,
+    metadata: metadata_from(f),
+    deadline: if ms > 0 { started + ms } else { 0 },
+    authority: field(f, ":authority"),
+    peer: a.peer,
+  )
+
+  let handler = match s.routes[path] {
+    some(h) -> h
+    none -> {
+      send_status(a, UNIMPLEMENTED, unknown_method(s, path), "")
+      return
+    }
+  }
+
+  match handler {
+    Unary(run) -> {
+      spawn guard(me, ms, a, false)
+      answer_unary(s, a, ctx, encoding, gzip_out, run)
+    }
+    Streaming(run) -> {
+      let sends: Channel[Outcome] = channel()
+      let reads: Channel[Outcome] = channel()
+      let e = Engine(
+        server: true,
+        notes: a.notes,
+        sends: sends,
+        reads: reads,
+        inbox: a.inbox,
+        id: a.stream,
+        opened: true,
+        max_in: s.max_in,
+        max_out: s.max_out,
+        gzip_out: gzip_out,
+        encoding_in: encoding,
+        recv_end: a.end,
+      )
+      spawn run_engine(e)
+      spawn guard(me, ms, a, true)
+      let stream = ServerStream(a.notes, sends, reads, ctx)
+      match server_stream_chain(s.stream_wrap, 0, stream, run) {
+        ok -> a.notes.send(h2.User(FINISH, "0\n\n".to_bytes()))
+        err(x) -> {
+          let details = x.fields["grpc-status-details-bin"] ?? ""
+          let text = x.message.replace("\n", " ")
+          a.notes.send(h2.User(FINISH, "{code_of(x)}\n{text}\n{details}".to_bytes()))
+        }
+      }
+    }
+  }
+}
+
+// UNIMPLEMENTED's message: no such service, or no such method in it.
+private fn unknown_method(s: Server, path: String) -> String {
+  let rest = if path.starts_with("/") { path.slice(1, path.len()) } else { path }
+  let service = match rest.find("/") {
+    some(i) -> rest.slice(0, i)
+    none -> rest
+  }
+  for k in s.routes.keys() {
+    if k.starts_with("/{service}/") {
+      return "unknown method {path} for service {service}"
+    }
+  }
+  "unknown service {service}"
+}
+
+private fn answer_unary(s: Server, a: h2.Arrival, ctx: Context, encoding: String, gzip_out: Bool, run: fn(Context, Bytes) -> Answer!) {
+  // The request, whole.
+  var buf = h2.empty()
+  var ended = a.end
+  while not ended {
+    /*
+      A reset or a lost connection stops this process (it's the stream's
+      owner, `h2.Owner`), so only the request's data and trailers come
+      here. The stream's channel is never closed.
+    */
+    match a.notes.receive() ?? h2.Written {
+      Data(bytes, end) -> {
+        buf = buf + bytes
+        a.inbox.send(h2.Took(a.stream, bytes.len()))
+        if s.max_in >= 0 and buf.len() > s.max_in + 5 {
+          send_status(a, RESOURCE_EXHAUSTED, "a request over the {s.max_in} bytes this server accepts", "")
+          return
+        }
+        ended = end
+      }
+      Headers(_, end) -> ended = end
+      _ -> {}
+    }
+  }
+
+  let parts = split(buf, 0, s.max_in)
+  if parts.broken {
+    send_status(a, INTERNAL, "a message with a broken compression flag", "")
+    return
+  }
+  if parts.too_big >= 0 {
+    send_status(a, RESOURCE_EXHAUSTED, "a request of {parts.too_big} bytes, over the {s.max_in} this server accepts", "")
+    return
+  }
+  if parts.messages.len() != 1 or parts.next != buf.len() {
+    send_status(a, INTERNAL, "a unary call takes exactly one message, and got {parts.messages.len()}", "")
+    return
+  }
+  let request = match unpack(parts.messages[0], parts.compressed[0], encoding) {
+    ok(m) -> m
+    err(e) -> {
+      send_status(a, code_of(e), e.message, "")
+      return
+    }
+  }
+
+  // Headers and trailers set on the Context, gathered after the handler.
+  let extra: Channel[List[String]] = channel(1000)
+  var with_extra = ctx
+  with_extra.extra = extra
+  let result = server_unary_chain(s.unary_wrap, 0, with_extra, request, run)
+  var more_head: List[String] = []
+  var more_tail: List[String] = []
+  while true {
+    match extra.receive_within(0) {
+      some(x) -> {
+        if x[0] == "header" {
+          more_head.push(x[1])
+          more_head.push(x[2])
+        } else {
+          more_tail.push(x[1])
+          more_tail.push(x[2])
+        }
+      }
+      none -> break
+    }
+  }
+  match result {
+    ok(answer) -> {
+      if s.max_out >= 0 and answer.message.len() > s.max_out {
+        send_status(a, RESOURCE_EXHAUSTED, "an answer of {answer.message.len()} bytes, over the {s.max_out} this server sends", "")
+        return
+      }
+      var head = [":status", "200", "content-type", "application/grpc"]
+      if gzip_out {
+        head.push("grpc-encoding")
+        head.push("gzip")
+      }
+      for x in answer.headers.pairs {
+        head.push(x)
+      }
+      for x in more_head {
+        head.push(x)
+      }
+      var tail = ["grpc-status", "0"]
+      for x in answer.trailers.pairs {
+        tail.push(x)
+      }
+      for x in more_tail {
+        tail.push(x)
+      }
+      let body = if gzip_out { framed(gzip.compress(answer.message), true) } else { framed(answer.message, false) }
+      a.inbox.send(h2.Reply(a.stream, head, body, tail))
+    }
+    err(e) -> {
+      // A failure answers with its status only ("trailers-only"): what
+      // the handler set goes with it.
+      var f = [":status", "200", "content-type", "application/grpc"]
+      for x in more_head {
+        f.push(x)
+      }
+      for x in status_fields(code_of(e), e.message, e.fields["grpc-status-details-bin"] ?? "") {
+        f.push(x)
+      }
+      for x in more_tail {
+        f.push(x)
+      }
+      a.inbox.send(h2.Head(a.stream, f, true))
+    }
+  }
+}
+
+private fn server_unary_chain(
+  wraps: List[fn(Context, Bytes, fn(Context, Bytes) -> Answer!) -> Answer!],
+  i: Int,
+  ctx: Context,
+  request: Bytes,
+  run: fn(Context, Bytes) -> Answer!,
+) -> Answer! {
+  if i >= wraps.len() {
+    return run(ctx, request)
+  }
+  let wrap = wraps[i]
+  wrap(ctx, request, fn(c2: Context, r2: Bytes) -> Answer! {
+    server_unary_chain(wraps, i + 1, c2, r2, run)
+  })
+}
+
+private fn server_stream_chain(
+  wraps: List[fn(ServerStream, fn(ServerStream) -> !) -> !],
+  i: Int,
+  stream: ServerStream,
+  run: fn(ServerStream) -> !,
+) -> ! {
+  if i >= wraps.len() {
+    return run(stream)
+  }
+  let wrap = wraps[i]
+  wrap(stream, fn(s2: ServerStream) -> ! {
+    server_stream_chain(wraps, i + 1, s2, run)
+  })
+}
+
+// A call's end with only a status ("trailers-only").
+private fn send_status(a: h2.Arrival, code: Int, text: String, details: String) {
+  var f = [":status", "200", "content-type", "application/grpc"]
+  for x in status_fields(code, text, details) {
+    f.push(x)
+  }
+  a.inbox.send(h2.Head(a.stream, f, true))
+}
+
+/*
+  Watches one call's process: stops it at the client's deadline
+  (DEADLINE_EXCEEDED), and answers INTERNAL if it crashed. A call that
+  ended on its own answered already, and the guard says nothing.
+*/
+private fn guard(p: Process, ms: Int, a: h2.Arrival, streaming: Bool) {
+  let end = if ms > 0 { p.wait_within(ms) } else { p.wait() }
+  match end {
+    none -> {
+      p.stop_with("the client's deadline passed")
+      guard_status(a, streaming, DEADLINE_EXCEEDED, "the deadline of {ms} ms passed")
+    }
+    some(x) -> {
+      match x {
+        Crashed(_) -> guard_status(a, streaming, INTERNAL, "the server's handler crashed")
+        _ -> {}
+      }
+    }
+  }
+}
+
+private fn guard_status(a: h2.Arrival, streaming: Bool, code: Int, text: String) {
+  if streaming {
+    a.notes.send(h2.User(FINISH, "{code}\n{text}\n".to_bytes()))
+  } else {
+    send_status(a, code, text, "")
+  }
+}
+
+// ---------------------------------------------------------------- health
+
+// grpc.health.v1's statuses.
+let SERVING = 1
+let NOT_SERVING = 2
+let SERVICE_UNKNOWN = 3
+
+enum HealthAsk {
+  SetHealth(service: String, status: Int)
+  AllNotServing
+  GetHealth(service: String, reply: Channel[Int])
+  ListHealth(reply: Channel[Map[String, Int]])
+  WatchHealth(service: String, updates: Channel[Int], p: Process)
+}
+
+// Keeps every service's status, and tells those watching.
+private fn health_registry(inbox: Channel[HealthAsk]) {
+  var status: Map[String, Int] = {"": SERVING}
+  var watchers: List[Channel[Int]] = []
+  var watched: List[String] = []
+  var owners: List[Process] = []
+
+  for ask in inbox {
+    match ask {
+      SetHealth(service, st) -> {
+        status[service] = st
+        // Tell the watchers still running.
+        var w: List[Channel[Int]] = []
+        var s: List[String] = []
+        var o: List[Process] = []
+        for i in 0..watchers.len() {
+          let running = match owners[i].wait_within(0) {
+            some(_) -> false
+            none -> true
+          }
+          if running {
+            if watched[i] == service {
+              watchers[i].send(st)
+            }
+            w.push(watchers[i])
+            s.push(watched[i])
+            o.push(owners[i])
+          }
+        }
+        watchers = w
+        watched = s
+        owners = o
+      }
+      AllNotServing -> {
+        // The server is stopping: NOT_SERVING to everyone watching, then
+        // their streams end, so a graceful stop doesn't wait on them.
+        for k in status.keys() {
+          status[k] = NOT_SERVING
+        }
+        for i in 0..watchers.len() {
+          watchers[i].send(NOT_SERVING)
+          watchers[i].close()
+        }
+        watchers = []
+        watched = []
+        owners = []
+      }
+      GetHealth(service, reply) -> reply.send(status[service] ?? SERVICE_UNKNOWN)
+      ListHealth(reply) -> reply.send(status)
+      WatchHealth(service, updates, p) -> {
+        updates.send(status[service] ?? SERVICE_UNKNOWN)
+        watchers.push(updates)
+        watched.push(service)
+        owners.push(p)
+      }
+    }
+  }
+}
+
+private fn with_health_routes(s: Server, h: Channel[HealthAsk]) -> Server {
+  s.unary("/grpc.health.v1.Health/Check", fn(_c: Context, request: Bytes) -> Bytes! {
+    let service = health_service(request)?
+    let reply: Channel[Int] = channel()
+    h.send(GetHealth(service, reply))
+    let st = reply.receive() ?? SERVICE_UNKNOWN
+    if st == SERVICE_UNKNOWN {
+      return NotFound("unknown service {service}")
+    }
+    health_answer(st)
+  }).unary("/grpc.health.v1.Health/List", fn(_c: Context, _request: Bytes) -> Bytes! {
+    let reply: Channel[Map[String, Int]] = channel()
+    h.send(ListHealth(reply))
+    let all = reply.receive() ?? {}
+    // HealthListResponse: map<string, HealthCheckResponse> statuses = 1.
+    var out = h2.empty()
+    for name in all.keys() {
+      out = out + pb_bytes(1, pb_string(1, name) + pb_bytes(2, health_answer(all[name] ?? SERVICE_UNKNOWN)))
+    }
+    out
+  }).stream("/grpc.health.v1.Health/Watch", fn(stream: ServerStream) -> ! {
+    let request = stream.receive()? ?? h2.empty()
+    let service = health_service(request)?
+    let updates: Channel[Int] = channel()
+    h.send(WatchHealth(service, updates, process.current()))
+    var last = -1
+    for st in updates {
+      if st != last {
+        stream.send(health_answer(st))?
+        last = st
+      }
+    }
+  })
+}
+
+// HealthCheckRequest's `service` (field 1, a string).
+private fn health_service(request: Bytes) -> String! {
+  var at = 0
+  var service = ""
+  while at < request.len() {
+    let key = read_varint(request, at)
+    if key.next < 0 {
+      return Invalid("a broken HealthCheckRequest")
+    }
+    at = key.next
+    let wire = key.value & 7
+    if wire == 0 {
+      let v = read_varint(request, at)
+      if v.next < 0 {
+        return Invalid("a broken HealthCheckRequest")
+      }
+      at = v.next
+    } else if wire == 2 {
+      let n = read_varint(request, at)
+      if n.next < 0 or n.next + n.value > request.len() {
+        return Invalid("a broken HealthCheckRequest")
+      }
+      if key.value >> 3 == 1 {
+        service = request.slice(n.next, n.next + n.value).to_string() ?? ""
+      }
+      at = n.next + n.value
+    } else if wire == 1 {
+      at += 8
+    } else if wire == 5 {
+      at += 4
+    } else {
+      return Invalid("a broken HealthCheckRequest")
+    }
+  }
+  service
+}
+
+// HealthCheckResponse: its status (field 1); 0 isn't written.
+private fn health_answer(st: Int) -> Bytes {
+  if st == 0 {
+    return h2.empty()
+  }
+  Bytes.from_list([8, st]) ?? h2.empty()
+}
+
+type Varint {
+  value: Int
+  next: Int
+}
+
+private fn read_varint(b: Bytes, at: Int) -> Varint {
+  var v = 0
+  var shift = 0
+  var i = at
+  while i < b.len() and shift < 64 {
+    let x = b.byte(i)
+    v = v | (x & 127) << shift
+    i += 1
+    if x < 128 {
+      return Varint(v, i)
+    }
+    shift += 7
+  }
+  Varint(0, -1)
+}
+
+// ---------------------------------------------------------------- reflection
+
+/*
+  The descriptors of gRPC's own grpc/health/v1/health.proto and
+  grpc/reflection/v1/reflection.proto (Apache-2.0, from grpc/grpc-proto),
+  so reflection describes these services too. Made with
+  `protoc --descriptor_set_out`; see NOTICE.
+*/
+private fn health_descriptor() -> Bytes {
+  base64.decode(
+    "ChtncnBjL2hlYWx0aC92MS9oZWFsdGgucHJvdG8SDmdycGMuaGVhbHRoLnYxIi4KEkhlYWx0aENoZWNrUmVxdWVzdB" +
+    "IYCgdzZXJ2aWNlGAEgASgJUgdzZXJ2aWNlIrEBChNIZWFsdGhDaGVja1Jlc3BvbnNlEkkKBnN0YXR1cxgBIAEoDjIx" +
+    "LmdycGMuaGVhbHRoLnYxLkhlYWx0aENoZWNrUmVzcG9uc2UuU2VydmluZ1N0YXR1c1IGc3RhdHVzIk8KDVNlcnZpbm" +
+    "dTdGF0dXMSCwoHVU5LTk9XThAAEgsKB1NFUlZJTkcQARIPCgtOT1RfU0VSVklORxACEhMKD1NFUlZJQ0VfVU5LTk9X" +
+    "ThADIhMKEUhlYWx0aExpc3RSZXF1ZXN0IsQBChJIZWFsdGhMaXN0UmVzcG9uc2USTAoIc3RhdHVzZXMYASADKAsyMC" +
+    "5ncnBjLmhlYWx0aC52MS5IZWFsdGhMaXN0UmVzcG9uc2UuU3RhdHVzZXNFbnRyeVIIc3RhdHVzZXMaYAoNU3RhdHVz" +
+    "ZXNFbnRyeRIQCgNrZXkYASABKAlSA2tleRI5CgV2YWx1ZRgCIAEoCzIjLmdycGMuaGVhbHRoLnYxLkhlYWx0aENoZW" +
+    "NrUmVzcG9uc2VSBXZhbHVlOgI4ATL9AQoGSGVhbHRoElAKBUNoZWNrEiIuZ3JwYy5oZWFsdGgudjEuSGVhbHRoQ2hl" +
+    "Y2tSZXF1ZXN0GiMuZ3JwYy5oZWFsdGgudjEuSGVhbHRoQ2hlY2tSZXNwb25zZRJNCgRMaXN0EiEuZ3JwYy5oZWFsdG" +
+    "gudjEuSGVhbHRoTGlzdFJlcXVlc3QaIi5ncnBjLmhlYWx0aC52MS5IZWFsdGhMaXN0UmVzcG9uc2USUgoFV2F0Y2gS" +
+    "Ii5ncnBjLmhlYWx0aC52MS5IZWFsdGhDaGVja1JlcXVlc3QaIy5ncnBjLmhlYWx0aC52MS5IZWFsdGhDaGVja1Jlc3" +
+    "BvbnNlMAFCcAoRaW8uZ3JwYy5oZWFsdGgudjFCC0hlYWx0aFByb3RvUAFaLGdvb2dsZS5nb2xhbmcub3JnL2dycGMv" +
+    "aGVhbHRoL2dycGNfaGVhbHRoX3YxogIMR3JwY0hlYWx0aFYxqgIOR3JwYy5IZWFsdGguVjFiBnByb3RvMw=="
+  ) ?? h2.empty()
+}
+
+private fn reflection_descriptor() -> Bytes {
+  base64.decode(
+    "CiNncnBjL3JlZmxlY3Rpb24vdjEvcmVmbGVjdGlvbi5wcm90bxISZ3JwYy5yZWZsZWN0aW9uLnYxIvMCChdTZXJ2ZX" +
+    "JSZWZsZWN0aW9uUmVxdWVzdBISCgRob3N0GAEgASgJUgRob3N0EioKEGZpbGVfYnlfZmlsZW5hbWUYAyABKAlIAFIO" +
+    "ZmlsZUJ5RmlsZW5hbWUSNgoWZmlsZV9jb250YWluaW5nX3N5bWJvbBgEIAEoCUgAUhRmaWxlQ29udGFpbmluZ1N5bW" +
+    "JvbBJiChlmaWxlX2NvbnRhaW5pbmdfZXh0ZW5zaW9uGAUgASgLMiQuZ3JwYy5yZWZsZWN0aW9uLnYxLkV4dGVuc2lv" +
+    "blJlcXVlc3RIAFIXZmlsZUNvbnRhaW5pbmdFeHRlbnNpb24SQgodYWxsX2V4dGVuc2lvbl9udW1iZXJzX29mX3R5cG" +
+    "UYBiABKAlIAFIZYWxsRXh0ZW5zaW9uTnVtYmVyc09mVHlwZRIlCg1saXN0X3NlcnZpY2VzGAcgASgJSABSDGxpc3RT" +
+    "ZXJ2aWNlc0IRCg9tZXNzYWdlX3JlcXVlc3QiZgoQRXh0ZW5zaW9uUmVxdWVzdBInCg9jb250YWluaW5nX3R5cGUYAS" +
+    "ABKAlSDmNvbnRhaW5pbmdUeXBlEikKEGV4dGVuc2lvbl9udW1iZXIYAiABKAVSD2V4dGVuc2lvbk51bWJlciKuBAoY" +
+    "U2VydmVyUmVmbGVjdGlvblJlc3BvbnNlEh0KCnZhbGlkX2hvc3QYASABKAlSCXZhbGlkSG9zdBJWChBvcmlnaW5hbF" +
+    "9yZXF1ZXN0GAIgASgLMisuZ3JwYy5yZWZsZWN0aW9uLnYxLlNlcnZlclJlZmxlY3Rpb25SZXF1ZXN0Ug9vcmlnaW5h" +
+    "bFJlcXVlc3QSZgoYZmlsZV9kZXNjcmlwdG9yX3Jlc3BvbnNlGAQgASgLMiouZ3JwYy5yZWZsZWN0aW9uLnYxLkZpbG" +
+    "VEZXNjcmlwdG9yUmVzcG9uc2VIAFIWZmlsZURlc2NyaXB0b3JSZXNwb25zZRJyCh5hbGxfZXh0ZW5zaW9uX251bWJl" +
+    "cnNfcmVzcG9uc2UYBSABKAsyKy5ncnBjLnJlZmxlY3Rpb24udjEuRXh0ZW5zaW9uTnVtYmVyUmVzcG9uc2VIAFIbYW" +
+    "xsRXh0ZW5zaW9uTnVtYmVyc1Jlc3BvbnNlEl8KFmxpc3Rfc2VydmljZXNfcmVzcG9uc2UYBiABKAsyJy5ncnBjLnJl" +
+    "ZmxlY3Rpb24udjEuTGlzdFNlcnZpY2VSZXNwb25zZUgAUhRsaXN0U2VydmljZXNSZXNwb25zZRJKCg5lcnJvcl9yZX" +
+    "Nwb25zZRgHIAEoCzIhLmdycGMucmVmbGVjdGlvbi52MS5FcnJvclJlc3BvbnNlSABSDWVycm9yUmVzcG9uc2VCEgoQ" +
+    "bWVzc2FnZV9yZXNwb25zZSJMChZGaWxlRGVzY3JpcHRvclJlc3BvbnNlEjIKFWZpbGVfZGVzY3JpcHRvcl9wcm90bx" +
+    "gBIAMoDFITZmlsZURlc2NyaXB0b3JQcm90byJqChdFeHRlbnNpb25OdW1iZXJSZXNwb25zZRIkCg5iYXNlX3R5cGVf" +
+    "bmFtZRgBIAEoCVIMYmFzZVR5cGVOYW1lEikKEGV4dGVuc2lvbl9udW1iZXIYAiADKAVSD2V4dGVuc2lvbk51bWJlci" +
+    "JUChNMaXN0U2VydmljZVJlc3BvbnNlEj0KB3NlcnZpY2UYASADKAsyIy5ncnBjLnJlZmxlY3Rpb24udjEuU2Vydmlj" +
+    "ZVJlc3BvbnNlUgdzZXJ2aWNlIiUKD1NlcnZpY2VSZXNwb25zZRISCgRuYW1lGAEgASgJUgRuYW1lIlMKDUVycm9yUm" +
+    "VzcG9uc2USHQoKZXJyb3JfY29kZRgBIAEoBVIJZXJyb3JDb2RlEiMKDWVycm9yX21lc3NhZ2UYAiABKAlSDGVycm9y" +
+    "TWVzc2FnZTKJAQoQU2VydmVyUmVmbGVjdGlvbhJ1ChRTZXJ2ZXJSZWZsZWN0aW9uSW5mbxIrLmdycGMucmVmbGVjdG" +
+    "lvbi52MS5TZXJ2ZXJSZWZsZWN0aW9uUmVxdWVzdBosLmdycGMucmVmbGVjdGlvbi52MS5TZXJ2ZXJSZWZsZWN0aW9u" +
+    "UmVzcG9uc2UoATABQmYKFWlvLmdycGMucmVmbGVjdGlvbi52MUIVU2VydmVyUmVmbGVjdGlvblByb3RvUAFaNGdvb2" +
+    "dsZS5nb2xhbmcub3JnL2dycGMvcmVmbGVjdGlvbi9ncnBjX3JlZmxlY3Rpb25fdjFiBnByb3RvMw=="
+  ) ?? h2.empty()
+}
+
+/*
+  What reflection answers from: every file's descriptor (a serialized
+  google.protobuf.FileDescriptorProto), its name, the files it imports,
+  and the full names it declares (messages, enums, services, methods) and
+  the extensions it adds.
+*/
+type ReflectFile {
+  name: String
+  bytes: Bytes
+  imports: List[String]
+  symbols: List[String]
+  // Extended message (full name), field number: for extension lookups.
+  extendees: List[String]
+  numbers: List[Int]
+}
+
+type Reflection {
+  files: List[ReflectFile]
+  services: List[String]
+}
+
+private fn reflection_files(descriptors: List[Bytes]) -> Reflection! {
+  var files: List[ReflectFile] = []
+  var services: List[String] = []
+  for d in descriptors {
+    let f = read_file_descriptor(d)?
+    files.push(f)
+  }
+  // The services, in the order the files declare them.
+  for d in descriptors {
+    for name in file_services(d)? {
+      services.push(name)
+    }
+  }
+  Reflection(files, services)
+}
+
+// One field of a protobuf message, as read.
+type PbField {
+  number: Int
+  wire: Int
+  value: Int
+  bytes: Bytes
+  next: Int
+}
+
+// The field at `at`; next is -1 when it's broken.
+private fn pb_field(b: Bytes, at: Int) -> PbField {
+  let bad = PbField(0, 0, 0, h2.empty(), -1)
+  let key = read_varint(b, at)
+  if key.next < 0 {
+    return bad
+  }
+  let wire = key.value & 7
+  let number = key.value >> 3
+  if wire == 0 {
+    let v = read_varint(b, key.next)
+    if v.next < 0 {
+      return bad
+    }
+    return PbField(number, wire, v.value, h2.empty(), v.next)
+  }
+  if wire == 2 {
+    let n = read_varint(b, key.next)
+    if n.next < 0 or n.value < 0 or n.next + n.value > b.len() {
+      return bad
+    }
+    return PbField(number, wire, 0, b.slice(n.next, n.next + n.value), n.next + n.value)
+  }
+  if wire == 1 and key.next + 8 <= b.len() {
+    return PbField(number, wire, 0, h2.empty(), key.next + 8)
+  }
+  if wire == 5 and key.next + 4 <= b.len() {
+    return PbField(number, wire, 0, h2.empty(), key.next + 4)
+  }
+  bad
+}
+
+// Every field of a message; fails when it's broken.
+private fn pb_fields(b: Bytes, what: String) -> List[PbField]! {
+  var out: List[PbField] = []
+  var at = 0
+  while at < b.len() {
+    let f = pb_field(b, at)
+    if f.next < 0 {
+      return Invalid("a broken {what}")
+    }
+    out.push(f)
+    at = f.next
+  }
+  out
+}
+
+private fn pb_text(b: Bytes) -> String {
+  b.to_string() ?? ""
+}
+
+private fn read_file_descriptor(d: Bytes) -> ReflectFile! {
+  var name = ""
+  var package = ""
+  var imports: List[String] = []
+  let fields = pb_fields(d, "file descriptor")?
+  for f in fields {
+    if f.number == 1 and f.wire == 2 {
+      name = pb_text(f.bytes)
+    } else if f.number == 2 and f.wire == 2 {
+      package = pb_text(f.bytes)
+    } else if f.number == 3 and f.wire == 2 {
+      imports.push(pb_text(f.bytes))
+    }
+  }
+  if name == "" {
+    return Invalid("a file descriptor without its file's name")
+  }
+  let prefix = if package == "" { "" } else { "{package}." }
+  var found = Found()
+  for f in fields {
+    if f.wire != 2 {
+      continue
+    }
+    if f.number == 4 {
+      found.message(f.bytes, prefix)
+    } else if f.number == 5 {
+      found.add(prefix + named(f.bytes)?)
+    } else if f.number == 6 {
+      let service = prefix + named(f.bytes)?
+      found.add(service)
+      for m in pb_fields(f.bytes, "service")? {
+        if m.number == 2 and m.wire == 2 {
+          found.add("{service}.{named(m.bytes)?}")
+        }
+      }
+    } else if f.number == 7 {
+      found.extension(f.bytes, prefix)
+    }
+  }
+  if found.problem != "" {
+    return Invalid(found.problem)
+  }
+  ReflectFile(name, d, imports, found.symbols, found.extendees, found.numbers)
+}
+
+// The `name` (field 1) of a descriptor.
+private fn named(b: Bytes) -> String! {
+  for f in pb_fields(b, "descriptor")? {
+    if f.number == 1 and f.wire == 2 {
+      return pb_text(f.bytes)
+    }
+  }
+  Invalid("a descriptor without a name")
+}
+
+// The full names a file declares, and its extensions.
+type Found {
+  symbols: List[String] = []
+  extendees: List[String] = []
+  numbers: List[Int] = []
+  problem: String = ""
+
+  var fn add(self, name: String) {
+    self.symbols.push(name)
+  }
+
+  // A message, its nested messages and enums, and its extensions.
+  var fn message(self, b: Bytes, prefix: String) {
+    let full = match named(b) {
+      ok(n) -> prefix + n
+      err(e) -> {
+        self.problem = e.message
+        return
+      }
+    }
+    self.symbols.push(full)
+    let fields = match pb_fields(b, "message") {
+      ok(x) -> x
+      err(e) -> {
+        self.problem = e.message
+        return
+      }
+    }
+    for f in fields {
+      if f.wire != 2 {
+        continue
+      }
+      if f.number == 3 {
+        self.message(f.bytes, "{full}.")
+      } else if f.number == 4 {
+        match named(f.bytes) {
+          ok(n) -> self.symbols.push("{full}.{n}")
+          err(e) -> self.problem = e.message
+        }
+      } else if f.number == 6 {
+        self.extension(f.bytes, "{full}.")
+      }
+    }
+  }
+
+  // An extension field: its full name, what it extends, and its number.
+  var fn extension(self, b: Bytes, prefix: String) {
+    var extendee = ""
+    var number = 0
+    var name = ""
+    let fields = match pb_fields(b, "extension") {
+      ok(x) -> x
+      err(e) -> {
+        self.problem = e.message
+        return
+      }
+    }
+    for f in fields {
+      if f.number == 1 and f.wire == 2 {
+        name = pb_text(f.bytes)
+      } else if f.number == 2 and f.wire == 2 {
+        extendee = pb_text(f.bytes)
+      } else if f.number == 3 and f.wire == 0 {
+        number = f.value
+      }
+    }
+    if extendee.starts_with(".") {
+      extendee = extendee.slice(1, extendee.len())
+    }
+    self.symbols.push(prefix + name)
+    self.extendees.push(extendee)
+    self.numbers.push(number)
+  }
+}
+
+private fn file_services(d: Bytes) -> List[String]! {
+  var package = ""
+  var out: List[String] = []
+  let fields = pb_fields(d, "file descriptor")?
+  for f in fields {
+    if f.number == 2 and f.wire == 2 {
+      package = pb_text(f.bytes)
+    }
+  }
+  for f in fields {
+    if f.number == 6 and f.wire == 2 {
+      out.push(if package == "" { named(f.bytes)? } else { "{package}.{named(f.bytes)?}" })
+    }
+  }
+  out
+}
+
+// ---- writing protobuf
+
+private fn pb_varint(v: Int) -> Bytes {
+  var out: List[Int] = []
+  var x = v
+  while true {
+    if x >= 0 and x < 128 {
+      out.push(x)
+      break
+    }
+    out.push((x & 127) | 128)
+    // A logical shift, so negative numbers end too (in 10 bytes).
+    x = (x >> 7) & 144115188075855871
+  }
+  Bytes.from_list(out) ?? h2.empty()
+}
+
+private fn pb_bytes(number: Int, b: Bytes) -> Bytes {
+  pb_varint(number << 3 | 2) + pb_varint(b.len()) + b
+}
+
+private fn pb_string(number: Int, text: String) -> Bytes {
+  pb_bytes(number, text.to_bytes())
+}
+
+private fn pb_int(number: Int, v: Int) -> Bytes {
+  pb_varint(number << 3) + pb_varint(v)
+}
+
+// ---- the service
+
+private fn with_reflection_routes(s: Server, r: Reflection) -> Server {
+  let run = fn(stream: ServerStream) -> ! {
+    reflect(stream, r)?
+  }
+  s.stream("/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", run)
+    .stream("/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo", run)
+}
+
+// Answers each question of a reflection stream, until the client ends it.
+private fn reflect(stream: ServerStream, r: Reflection) -> ! {
+  while true {
+    let request = match stream.receive()? {
+      some(b) -> b
+      none -> return
+    }
+    var host = ""
+    var answer = h2.empty()
+    for f in pb_fields(request, "reflection request")? {
+      if f.wire != 2 and f.number != 1 {
+        continue
+      }
+      if f.number == 1 {
+        host = pb_text(f.bytes)
+      } else if f.number == 3 {
+        answer = files_answer(r, file_named(r, pb_text(f.bytes)), "file {pb_text(f.bytes)}")
+      } else if f.number == 4 {
+        answer = files_answer(r, file_declaring(r, pb_text(f.bytes)), "symbol {pb_text(f.bytes)}")
+      } else if f.number == 5 {
+        answer = extension_answer(r, f.bytes)?
+      } else if f.number == 6 {
+        answer = numbers_answer(r, pb_text(f.bytes))
+      } else if f.number == 7 {
+        var list = h2.empty()
+        for name in r.services {
+          list = list + pb_bytes(1, pb_string(1, name))
+        }
+        answer = pb_bytes(6, list)
+      }
+    }
+    if answer.len() == 0 {
+      answer = reflect_error(INVALID_ARGUMENT, "the request asks nothing this server answers")
+    }
+    stream.send(pb_string(1, host) + pb_bytes(2, request) + answer)?
+  }
+}
+
+private fn reflect_error(code: Int, text: String) -> Bytes {
+  pb_bytes(7, pb_int(1, code) + pb_string(2, text))
+}
+
+private fn file_named(r: Reflection, name: String) -> Int {
+  for i in 0..r.files.len() {
+    if r.files[i].name == name {
+      return i
+    }
+  }
+  -1
+}
+
+private fn file_declaring(r: Reflection, symbol: String) -> Int {
+  for i in 0..r.files.len() {
+    for x in r.files[i].symbols {
+      if x == symbol {
+        return i
+      }
+    }
+  }
+  // A method's service: "pkg.Service.Method" is in the same file as
+  // "pkg.Service".
+  for i in 0..r.files.len() {
+    for x in r.files[i].symbols {
+      if symbol.starts_with("{x}.") {
+        return i
+      }
+    }
+  }
+  -1
+}
+
+// A file and every file it needs, each once, the file first.
+private fn files_answer(r: Reflection, i: Int, what: String) -> Bytes {
+  if i < 0 {
+    return reflect_error(NOT_FOUND, "{what} isn't known to this server")
+  }
+  var order: List[Int] = [i]
+  var at = 0
+  while at < order.len() {
+    for name in r.files[order[at]].imports {
+      let j = file_named(r, name)
+      var seen = false
+      for k in order {
+        if k == j {
+          seen = true
+        }
+      }
+      if j >= 0 and not seen {
+        order.push(j)
+      }
+    }
+    at += 1
+  }
+  var list = h2.empty()
+  for k in order {
+    list = list + pb_bytes(1, r.files[k].bytes)
+  }
+  pb_bytes(4, list)
+}
+
+// ExtensionRequest: containing_type (1) and extension_number (2).
+private fn extension_answer(r: Reflection, b: Bytes) -> Bytes! {
+  var type_name = ""
+  var number = 0
+  for f in pb_fields(b, "extension request")? {
+    if f.number == 1 and f.wire == 2 {
+      type_name = pb_text(f.bytes)
+    } else if f.number == 2 and f.wire == 0 {
+      number = f.value
+    }
+  }
+  for i in 0..r.files.len() {
+    let f = r.files[i]
+    for k in 0..f.extendees.len() {
+      if f.extendees[k] == type_name and f.numbers[k] == number {
+        return files_answer(r, i, "")
+      }
+    }
+  }
+  reflect_error(NOT_FOUND, "no extension {number} of {type_name} is known to this server")
+}
+
+private fn numbers_answer(r: Reflection, type_name: String) -> Bytes {
+  if file_declaring(r, type_name) < 0 {
+    return reflect_error(NOT_FOUND, "type {type_name} isn't known to this server")
+  }
+  var numbers = h2.empty()
+  for f in r.files {
+    for k in 0..f.extendees.len() {
+      if f.extendees[k] == type_name {
+        numbers = numbers + pb_int(2, f.numbers[k])
+      }
+    }
+  }
+  pb_bytes(5, pb_string(1, type_name) + numbers)
+}

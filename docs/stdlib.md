@@ -351,6 +351,8 @@ fn main() {
 | `tls.connect_using(host, port, settings, ms) -> tls.Conn!` | Connects with `settings`. `ms` covers connecting **and** the handshake: a server that accepts the connection but never finishes the handshake is an error after `ms`, not a wait forever. |
 | `tls.upgrade_using(tcp, host, settings, deadline) -> tls.Conn!` | `upgrade` with settings; `deadline` is a `time.now_ms()` moment. |
 | `tls.listen_clients(port, cert, key, client_ca) -> tls.Listener!` | A server that **requires** each client's certificate, signed by an authority in `client_ca`. A client without one, or with one from another authority, is refused during the handshake. |
+| `tls.listen_using(port, cert, key, client_ca, protocols) -> tls.Listener!` | Every server option at once: client certificates required (as `listen_clients`) unless `client_ca` is `""`, and ALPN (as `listen_alpn`) unless `protocols` is `[]`. gRPC with mTLS needs both: `tls.listen_using(443, cert, key, "certs/clients-ca.pem", ["h2"])`. |
+| `c.peer_subject() -> String` | Who the other side's certificate names, like `"CN=montreal-payments, O=Shop"`: the server's, or with mutual TLS the client's, to decide what it may do. `""` when it showed none. Read it after the first read or write: the handshake happens then. |
 
 The errors say what's wrong: only one of the certificate and key given, a file that can't be read, a key that doesn't belong to its certificate, or a handshake that took too long.
 

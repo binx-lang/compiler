@@ -134,14 +134,125 @@ Protobuf is made so that programs built from different versions of a `.proto` fi
 - **Unknown enum numbers are kept**, as `...Unlisted(number)` (proto3), or as unknown fields for proto2's closed enums, as the spec says.
 - **Fields at their default aren't written** in proto3 (0, `""`, `false`, an empty list), so adding a field costs nothing to messages that don't use it.
 
+## Services: gRPC code
+
+A `service` becomes a typed client and a typed server, used with the [`grpc` package](https://github.com/binx-packages/grpc). Each `rpc` becomes a method named in `snake_case`, and what it takes and returns depends on which side streams:
+
+```proto
+service Orders {
+  rpc Get(GetOrder) returns (Order);                  // unary
+  rpc Upload(stream Order) returns (Summary);         // client streaming
+  rpc Watch(GetOrder) returns (stream Order);         // server streaming
+  rpc Chat(stream Note) returns (stream Note);        // both ways
+}
+```
+
+**The client.** `orders_pb.orders_client(c)` wraps a `grpc.Client` (from `grpc.connect` or `grpc.dial(...).connect()`):
+
+```
+import grpc
+import orders_pb
+
+fn main() -> ! {
+  let api = orders_pb.orders_client(grpc.connect("orders.internal:50051")?)
+
+  // Unary: a request in, the answer out.
+  let order = api.with_timeout(2000).get(orders_pb.GetOrder(id: 42))?
+
+  // Server streaming: answers until none.
+  let watch = api.watch(orders_pb.GetOrder(id: 42))?
+  while true {
+    match watch.receive()? {
+      some(o) -> print("now {o.status}")
+      none -> break
+    }
+  }
+
+  // Client streaming: send, then close and get the one answer.
+  let up = api.upload()?
+  up.send(order)?
+  print(up.close_and_receive()?.count)
+}
+```
+
+| Method on the client | What it is |
+|---|---|
+| `get(request) -> Order!` | A unary call. A failure is the server's status: `grpc.code_of(e)` is its code (`grpc.NOT_FOUND`...). |
+| `upload() -> OrdersUploadStream!` | Client streaming: `send(message)` as often as needed, then `close_and_receive()` for the answer. |
+| `watch(request) -> OrdersWatchStream!` | Server streaming: the request is sent; `receive()` gives each answer, `none` at the end. |
+| `chat() -> OrdersChatStream!` | Both ways: `send`, `receive`, and `close_send()` when there's nothing more to send. |
+| `with_timeout(ms)`, `with_metadata(name, value)` | A copy of the client with a deadline, or metadata on every call. |
+| `with_call(call)` | A copy with any `grpc.Call` settings: `api.with_call(client.compress().retry(3, [grpc.UNAVAILABLE]))`. |
+
+Streams also have `headers()`, `trailers()` and `cancel()`.
+
+**The server.** `OrdersServer` has one function per method, and `add_orders` puts them on a `grpc.Server`:
+
+```
+import grpc
+import orders_pb
+
+fn get(c: grpc.Context, req: orders_pb.GetOrder) -> orders_pb.Order! {
+  if req.id == 0 {
+    return Invalid("an order id is needed")
+  }
+  orders_pb.Order(id: req.id, city: "Montreal")
+}
+
+fn watch(c: grpc.Context, req: orders_pb.GetOrder, s: orders_pb.OrdersWatchServerStream) -> ! {
+  s.send(orders_pb.Order(id: req.id, status: "packed"))?
+  s.send(orders_pb.Order(id: req.id, status: "shipped"))?
+}
+
+fn upload(s: orders_pb.OrdersUploadServerStream) -> orders_pb.Summary! {
+  var n = 0
+  while true {
+    match s.receive()? {
+      some(_) -> n += 1
+      none -> break
+    }
+  }
+  orders_pb.Summary(count: n)
+}
+
+fn chat(s: orders_pb.OrdersChatServerStream) -> ! {
+  while true {
+    match s.receive()? {
+      some(note) -> s.send(note)?
+      none -> break
+    }
+  }
+}
+
+fn main() -> ! {
+  let service = orders_pb.OrdersServer(get: get, upload: upload, watch: watch, chat: chat)
+  orders_pb.add_orders(grpc.server(), service)
+    .health()
+    .reflection([orders_pb.file_descriptor()])
+    .serve(50051)
+}
+```
+
+| A method that... | Its function |
+|---|---|
+| is unary | `fn(grpc.Context, Request) -> Answer!` |
+| streams answers | `fn(grpc.Context, Request, ...ServerStream) -> !`: `send` each answer |
+| streams requests | `fn(...ServerStream) -> Answer!`: `receive` until `none` |
+| streams both ways | `fn(...ServerStream) -> !` |
+
+A failure a handler returns reaches the client as a gRPC status: `NotFound` is `NOT_FOUND`, `Invalid` is `INVALID_ARGUMENT`, `Unauthorized` is `UNAUTHENTICATED`, and so on (the [`grpc` package](https://github.com/binx-packages/grpc) lists them all). Server streams also have `context()`, `set_header`, `send_headers` and `set_trailer`.
+
+**Names the generated code uses.** A method can't be named so that it becomes `with_timeout`, `with_metadata`, `with_call` or `call`, two methods can't become the same `snake_case` name, and the types a service adds (`OrdersClient`, `OrdersServer`, `Orders...Stream`) can't clash with a message's name: binx stops and names both.
+
+**Descriptors.** Every generated module has `file_descriptor() -> Bytes`: the file's `FileDescriptorProto`, the same bytes Google's protoc writes (binx's tests compare them byte for byte). Give them to the server's `reflection([...])` and tools like grpcurl and Postman list your services and call them without the `.proto` file.
+
 ## What isn't supported yet
 
 - **Editions** (`edition = "2023"`): binx stops with a message that says so. `syntax = "proto3"` and `"proto2"` files work.
 - **The JSON form** of protobuf messages (protojson).
-- **Descriptors and reflection at run time.**
-- **Extensions** (proto2): read and written back as unknown fields, but there's no code to reach them by name.
+- **Reflection over messages at run time** (Go's `protoreflect`): `file_descriptor()` gives the descriptor's bytes, for gRPC reflection and tools, but there's no API to walk a message's fields by name.
+- **Extensions** (proto2): they're in `file_descriptor()`, and their values are read and written back as unknown fields, but there's no code to reach them by name.
 - **Maps with `bool` keys**: BinX maps have `Int` or `String` keys; binx stops and says so.
-- **Services** are read (a mistake in one is reported), and gRPC code for them is next: a `grpc` package, client and server.
 
 ## The wire format by hand
 

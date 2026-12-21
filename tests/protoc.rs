@@ -28,6 +28,15 @@ fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protoc")
 }
 
+/// The packages generated code imports, next to it: protobuf, and grpc
+/// (with its HTTP/2 and HPACK) for files with services.
+fn packages_into(dir: &Path) {
+    fs::copy(src().join("protobuf.bx"), dir.join("protobuf.bx")).unwrap();
+    for f in ["grpc.bx", "h2.bx", "hpack.bx"] {
+        fs::copy(src().join("grpc").join(f), dir.join(f)).unwrap();
+    }
+}
+
 #[test]
 fn generated_code_matches_protoc_byte_for_byte() {
     let out = temp("gen");
@@ -49,15 +58,10 @@ fn generated_code_matches_protoc_byte_for_byte() {
         assert!(out.join(f).is_file(), "{f} not written:\n{said}");
         assert!(said.contains(f), "{said}");
     }
-    for f in [
-        "check.bx",
-        "protobuf.bx",
-        "shop_order.bin",
-        "all_full.bin",
-        "old_box.bin",
-    ] {
+    for f in ["check.bx", "shop_order.bin", "all_full.bin", "old_box.bin"] {
         fs::copy(src().join(f), out.join(f)).unwrap();
     }
+    packages_into(&out);
     let want = fs::read_to_string(src().join("check.out")).unwrap();
     for llvm in ["1", "0"] {
         let r = binx()
@@ -98,6 +102,20 @@ fn the_wire_format_copy_is_the_packages() {
             "tests/protoc/protobuf.bx differs from {}: copy it again",
             pkg.display()
         );
+    }
+    // The same for the grpc package's files.
+    for f in ["grpc.bx", "h2.bx", "hpack.bx"] {
+        let pkg = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../grpc")
+            .join(f);
+        if let Ok(theirs) = fs::read_to_string(&pkg) {
+            let ours = fs::read_to_string(src().join("grpc").join(f)).unwrap();
+            assert!(
+                ours == theirs,
+                "tests/protoc/grpc/{f} differs from {}: copy it again",
+                pkg.display()
+            );
+        }
     }
 }
 
@@ -252,7 +270,7 @@ service Shop {
     }
     // And it compiles and gives each default.
     let out = d.join("out");
-    fs::copy(src().join("protobuf.bx"), out.join("protobuf.bx")).unwrap();
+    packages_into(&out);
     fs::write(
         out.join("m.bx"),
         "import a_pb\n\nfn main() {\n  let a = a_pb.A()\n  print(\"{a.get_text()} {a.get_raw().hex()} {a.get_big()} {a.get_small()} {a.get_odd()} {a.get_oct()} {a.get_kind().number()} {a.get_adjacent()} {a.get_top()} {a.encode().len()}\")\n}\n",
@@ -269,4 +287,196 @@ service Shop {
         "tab\there AAé\"q\" 'x' 01ff inf -inf NaN 15 2 ab -1 0\n"
     );
     let _ = fs::remove_dir_all(d);
+}
+
+/// The bytes of `file_descriptor()` in generated code.
+fn generated_descriptor(code: &str) -> Vec<u8> {
+    let at = code
+        .find("fn file_descriptor()")
+        .expect("file_descriptor is written");
+    let end = code[at..].find("?? \"\".to_bytes()").expect("its end") + at;
+    let mut b64 = String::new();
+    for part in code[at..end].split('"').skip(1).step_by(2) {
+        b64.push_str(part);
+    }
+    // Base64, by hand: the test needs no crate.
+    let abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for c in b64.chars().filter(|&c| c != '=') {
+        acc = acc << 6 | abc.find(c).expect("base64") as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
+/// The one file in a FileDescriptorSet protoc wrote.
+fn set_file(set: &[u8]) -> Vec<u8> {
+    assert_eq!(set[0], 0x0a, "a FileDescriptorSet's first field");
+    let (mut n, mut shift, mut i) = (0usize, 0, 1);
+    loop {
+        let b = set[i];
+        i += 1;
+        n |= ((b & 0x7f) as usize) << shift;
+        shift += 7;
+        if b < 0x80 {
+            break;
+        }
+    }
+    assert_eq!(i + n, set.len(), "one file in the set");
+    set[i..i + n].to_vec()
+}
+
+#[test]
+fn descriptors_match_protoc_byte_for_byte() {
+    let cases: [(&str, &[&str], &str, &str); 7] = [
+        (".", &["shop.proto"], "shop_pb.bx", "shop.desc"),
+        (".", &["all.proto"], "all_pb.bx", "all.desc"),
+        (".", &["old.proto"], "old_pb.bx", "old.desc"),
+        (".", &["shop.proto"], "common_pb.bx", "common.desc"),
+        ("desc", &["desc/edge.proto"], "edge_pb.bx", "desc/edge.desc"),
+        ("desc", &["desc/edge.proto"], "dep_pb.bx", "desc/dep.desc"),
+        (
+            "desc",
+            &["desc/three.proto"],
+            "three_pb.bx",
+            "desc/three.desc",
+        ),
+    ];
+    for (include, files, module, desc) in cases {
+        let out = temp("desc");
+        let r = binx()
+            .arg("protoc")
+            .args(["-I", include])
+            .args(files)
+            .arg("-o")
+            .arg(&out)
+            .current_dir(src())
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let code = fs::read_to_string(out.join(module)).unwrap();
+        let ours = generated_descriptor(&code);
+        let theirs = set_file(&fs::read(src().join(desc)).unwrap());
+        assert!(
+            ours == theirs,
+            "{module}: the descriptor differs from protoc's {desc}"
+        );
+    }
+}
+
+#[test]
+fn services_get_a_typed_client_and_server() {
+    let out = temp("svc");
+    let r = binx()
+        .args(["protoc", "-I", "desc", "desc/edge.proto", "-o"])
+        .arg(&out)
+        .current_dir(src())
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let code = fs::read_to_string(out.join("edge_pb.bx")).unwrap();
+    for want in [
+        "import grpc\n",
+        // The client: one method each, by kind.
+        "type EdgesClient {",
+        "fn with_timeout(self, ms: Int) -> EdgesClient {",
+        "fn get(self, request: Box) -> Box! {",
+        "decode_box(self.call.call(\"/edge.v1.Edges/Get\", request.encode())?)",
+        "fn up(self) -> EdgesUpStream! {",
+        "fn down(self, request: Box) -> EdgesDownStream! {",
+        "fn both(self) -> EdgesBothStream! {",
+        "fn edges_client(c: grpc.Client) -> EdgesClient {",
+        "fn close_and_receive(self) -> Box! {",
+        "fn receive(self) -> Box?! {",
+        // The server: a function per method, and their streams.
+        "type EdgesServer {",
+        "get: fn(grpc.Context, Box) -> Box!",
+        "up: fn(EdgesUpServerStream) -> Box!",
+        "down: fn(grpc.Context, Box, EdgesDownServerStream) -> !",
+        "both: fn(EdgesBothServerStream) -> !",
+        "fn add_edges(s: grpc.Server, h: EdgesServer) -> grpc.Server {",
+        ".unary(\"/edge.v1.Edges/Get\"",
+        ".stream(\"/edge.v1.Edges/Both\"",
+        "type EdgesDownServerStream {",
+        "fn file_descriptor() -> Bytes {",
+    ] {
+        assert!(code.contains(want), "edge_pb.bx lacks `{want}`:\n{code}");
+    }
+    // No service, no grpc import; a file of only services needs no protobuf.
+    let dep = fs::read_to_string(out.join("dep_pb.bx")).unwrap();
+    assert!(!dep.contains("import grpc"), "{dep}");
+    let (ok, said, dir) = protoc(&[
+        (
+            "only.proto",
+            "syntax = \"proto3\";\nimport \"m.proto\";\nservice S { rpc Do(M) returns (M); }\n",
+        ),
+        ("m.proto", "syntax = \"proto3\";\nmessage M {}\n"),
+    ]);
+    assert!(ok, "{said}");
+    let only = fs::read_to_string(dir.join("out/only_pb.bx")).unwrap();
+    assert!(!only.contains("import protobuf"), "{only}");
+}
+
+#[test]
+fn service_names_that_clash_are_refused() {
+    for (proto, want) in [
+        (
+            "syntax = \"proto3\";\nmessage M {}\nservice S { rpc WithTimeout(M) returns (M); }\n",
+            "method S.WithTimeout would be `with_timeout`, which the generated client uses for its settings",
+        ),
+        (
+            "syntax = \"proto3\";\nmessage M {}\nservice S { rpc GetX(M) returns (M); rpc get_x(M) returns (M); }\n",
+            "two methods of S would both be `get_x` in BinX",
+        ),
+        (
+            "syntax = \"proto3\";\nmessage SClient {}\nservice S { rpc Do(SClient) returns (SClient); }\n",
+            "would both be called `SClient`",
+        ),
+    ] {
+        let (ok, said, _) = protoc(&[("x.proto", proto)]);
+        assert!(!ok, "{proto} was accepted");
+        assert!(said.contains(want), "{said}");
+    }
+}
+
+#[test]
+fn a_typed_client_calls_a_typed_server() {
+    let out = temp("rpc");
+    let r = binx()
+        .args(["protoc", "-I", "desc", "desc/edge.proto", "-o"])
+        .arg(&out)
+        .current_dir(src())
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    packages_into(&out);
+    fs::copy(src().join("rpc.bx"), out.join("rpc.bx")).unwrap();
+    let want = fs::read_to_string(src().join("rpc.out")).unwrap();
+    for llvm in ["1", "0"] {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+            .to_string();
+        let r = binx()
+            .args(["run", "rpc.bx", &port])
+            .env("BINX_LLVM", llvm)
+            .current_dir(&out)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&r.stdout),
+            String::from_utf8_lossy(&r.stderr)
+        );
+        assert!(r.status.success(), "BINX_LLVM={llvm}:\n{text}");
+        assert_eq!(text, want, "BINX_LLVM={llvm}");
+    }
 }

@@ -1,0 +1,6 @@
+syntax = "proto2";
+package edge.v1;
+message Dep {
+  optional int32 id = 1;
+  extensions 100 to 200;
+}

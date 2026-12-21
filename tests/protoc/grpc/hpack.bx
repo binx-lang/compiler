@@ -1,0 +1,374 @@
+/*
+  HPACK (RFC 7541): how HTTP/2 sends headers, compressed. The decoder
+  reads every form a peer may send (both tables, Huffman-coded strings,
+  table size updates); the encoder writes literals without indexing,
+  which every peer reads and which keeps no state to get out of step.
+*/
+
+// HPACK's integer with an n-bit prefix, after the `first` bits.
+private fn hp_int(value: Int, prefix: Int, first: Int) -> Bytes {
+  let top = (1 << prefix) - 1
+  if value < top {
+    return bytes_of([first | value])
+  }
+  var out = [first | top]
+  var v = value - top
+  while v >= 128 {
+    out.push(v % 128 + 128)
+    v = v / 128
+  }
+  out.push(v)
+  bytes_of(out)
+}
+
+// A string as HPACK sends it, without Huffman.
+private fn hp_str(s: String) -> Bytes {
+  let b = s.to_bytes()
+  hp_int(b.len(), 7, 0) + b
+}
+
+// A header by the static table's index for its name, not indexed.
+private fn hp_named(index: Int, value: String) -> Bytes {
+  hp_int(index, 4, 0) + hp_str(value)
+}
+
+// A header with a new name, not indexed.
+fn hp_new(name: String, value: String) -> Bytes {
+  bytes_of([0]) + hp_str(name) + hp_str(value)
+}
+
+// The decoder's dynamic table: its entries oldest first, from `first`.
+type Hpack {
+  // The static table: name, value, name, value...
+  fixed: List[String]
+  names: List[String]
+  values: List[String]
+  first: Int
+  size: Int
+  max: Int
+
+  // Entry `i` of the static table (1 to 61) and then the dynamic one.
+  fn hp_entry(self, i: Int) -> List[String]? {
+    if i >= 1 and i <= 61 {
+      return [self.fixed[(i - 1) * 2], self.fixed[(i - 1) * 2 + 1]]
+    }
+    let at = self.names.len() - 1 - (i - 62)
+    if i >= 62 and at >= self.first {
+      return [self.names[at], self.values[at]]
+    }
+    none
+  }
+
+  // Adds an entry, dropping the oldest ones that no longer fit.
+  fn hp_add(self, name: String, value: String) -> Hpack {
+    var out = self
+    out.names.push(name)
+    out.values.push(value)
+    out.size += name.len() + value.len() + 32
+    out.hp_fit()
+  }
+
+  fn hp_fit(self) -> Hpack {
+    var out = self
+    while out.size > out.max and out.first < out.names.len() {
+      out.size -= out.names[out.first].len() + out.values[out.first].len() + 32
+      out.first += 1
+    }
+    out
+  }
+}
+
+fn hpack() -> Hpack {
+  Hpack(hp_static(), [], [], 0, 0, 4096)
+}
+
+// HPACK's static table (RFC 7541, appendix A): name, value, name, value...
+private fn hp_static() -> List[String] {
+  [
+    ":authority", "",
+    ":method", "GET",
+    ":method", "POST",
+    ":path", "/",
+    ":path", "/index.html",
+    ":scheme", "http",
+    ":scheme", "https",
+    ":status", "200",
+    ":status", "204",
+    ":status", "206",
+    ":status", "304",
+    ":status", "400",
+    ":status", "404",
+    ":status", "500",
+    "accept-charset", "",
+    "accept-encoding", "gzip, deflate",
+    "accept-language", "",
+    "accept-ranges", "",
+    "accept", "",
+    "access-control-allow-origin", "",
+    "age", "",
+    "allow", "",
+    "authorization", "",
+    "cache-control", "",
+    "content-disposition", "",
+    "content-encoding", "",
+    "content-language", "",
+    "content-length", "",
+    "content-location", "",
+    "content-range", "",
+    "content-type", "",
+    "cookie", "",
+    "date", "",
+    "etag", "",
+    "expect", "",
+    "expires", "",
+    "from", "",
+    "host", "",
+    "if-match", "",
+    "if-modified-since", "",
+    "if-none-match", "",
+    "if-range", "",
+    "if-unmodified-since", "",
+    "last-modified", "",
+    "link", "",
+    "location", "",
+    "max-forwards", "",
+    "proxy-authenticate", "",
+    "proxy-authorization", "",
+    "range", "",
+    "referer", "",
+    "refresh", "",
+    "retry-after", "",
+    "server", "",
+    "set-cookie", "",
+    "strict-transport-security", "",
+    "transfer-encoding", "",
+    "user-agent", "",
+    "vary", "",
+    "via", "",
+    "www-authenticate", ""
+  ]
+}
+
+// The length of each byte's Huffman code (RFC 7541, appendix B). The code
+// is canonical: the codes themselves follow from the lengths.
+private fn huffman_lengths() -> List[Int] {
+  [
+    13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28,
+    28, 28, 28, 28, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+    6, 10, 10, 12, 13, 6, 8, 11, 10, 10, 8, 11, 8, 6, 6, 6,
+    5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 8, 15, 6, 12, 10,
+    13, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    7, 7, 7, 7, 7, 7, 7, 7, 8, 7, 8, 13, 19, 13, 14, 6,
+    15, 5, 6, 5, 6, 5, 6, 6, 6, 5, 7, 7, 6, 6, 6, 5,
+    6, 7, 6, 5, 5, 6, 7, 7, 7, 7, 7, 15, 11, 14, 13, 28,
+    20, 22, 20, 20, 22, 22, 22, 23, 22, 23, 23, 23, 23, 23, 24, 23,
+    24, 24, 22, 23, 24, 23, 23, 23, 23, 21, 22, 23, 22, 23, 23, 24,
+    22, 21, 20, 22, 22, 23, 23, 21, 23, 22, 22, 24, 21, 22, 23, 23,
+    21, 21, 22, 21, 23, 22, 23, 23, 20, 22, 22, 22, 23, 22, 22, 23,
+    26, 26, 20, 19, 22, 23, 22, 25, 26, 26, 26, 27, 27, 26, 24, 25,
+    19, 21, 26, 27, 27, 26, 27, 24, 21, 21, 26, 26, 28, 27, 27, 27,
+    20, 24, 20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23,
+    26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26
+  ]
+}
+
+// The symbols in canonical order, and for each length its first code and
+// where its symbols start.
+type Huffman {
+  symbols: List[Int]
+  first_code: List[Int]
+  first_index: List[Int]
+  count: List[Int]
+
+  // Decodes Huffman-coded bytes; none if they aren't valid (the end must be
+  // padding of at most 7 one bits).
+  fn huffman_decode(self, data: Bytes) -> Bytes? {
+    var out: List[Int] = []
+    var code = 0
+    var length = 0
+    var ones = true
+    for i in 0..data.len() {
+      let byte = data.byte(i)
+      var bit = 7
+      while bit >= 0 {
+        let b = (byte >> bit) & 1
+        code = code << 1 | b
+        length += 1
+        ones = ones and b == 1
+        if length > 30 {
+          return none
+        }
+        let offset = code - self.first_code[length]
+        if offset >= 0 and offset < self.count[length] {
+          out.push(self.symbols[self.first_index[length] + offset])
+          code = 0
+          length = 0
+          ones = true
+        }
+        bit -= 1
+      }
+    }
+    if length > 7 or not ones {
+      return none
+    }
+    Bytes.from_list(out)
+  }
+
+  fn hp_read_str(self, b: Bytes, at: Int) -> HpString {
+    if at >= b.len() {
+      return HpString("", -1)
+    }
+    let coded = b.byte(at) >= 128
+    let len = hp_read_int(b, at, 7)
+    if len.next < 0 or len.next + len.value > b.len() {
+      return HpString("", -1)
+    }
+    let raw = b.slice(len.next, len.next + len.value)
+    let decoded = if coded { self.huffman_decode(raw) } else { raw }
+    match decoded {
+      some(bytes) -> {
+        match bytes.to_string() {
+          some(text) -> return HpString(text, len.next + len.value)
+          none -> {}
+        }
+      }
+      none -> {}
+    }
+    HpString("", -1)
+  }
+
+  fn hpack_decode(self, table: Hpack, block: Bytes) -> Decoded {
+    var t = table
+    var headers: List[String] = []
+    var at = 0
+    let broken = Decoded(table, [], false)
+    while at < block.len() {
+      let b = block.byte(at)
+      if b >= 128 {
+        // An entry from a table.
+        let i = hp_read_int(block, at, 7)
+        match t.hp_entry(i.value) {
+          some(e) -> {
+            headers.push(e[0])
+            headers.push(e[1])
+          }
+          none -> return broken
+        }
+        at = i.next
+      } else if b >= 32 and b < 64 {
+        // A new size for the dynamic table.
+        let size = hp_read_int(block, at, 5)
+        if size.next < 0 or size.value > 4096 {
+          return broken
+        }
+        t.max = size.value
+        t = t.hp_fit()
+        at = size.next
+      } else {
+        // A literal: 01 adds it to the table, 0000 and 0001 don't.
+        let indexing = b >= 64
+        let index = hp_read_int(block, at, if indexing { 6 } else { 4 })
+        if index.next < 0 {
+          return broken
+        }
+        var name = ""
+        var next = index.next
+        if index.value == 0 {
+          let n = self.hp_read_str(block, next)
+          if n.next < 0 {
+            return broken
+          }
+          name = n.text
+          next = n.next
+        } else {
+          match t.hp_entry(index.value) {
+            some(e) -> name = e[0]
+            none -> return broken
+          }
+        }
+        let v = self.hp_read_str(block, next)
+        if v.next < 0 {
+          return broken
+        }
+        headers.push(name)
+        headers.push(v.text)
+        if indexing {
+          t = t.hp_add(name, v.text)
+        }
+        at = v.next
+      }
+    }
+    Decoded(t, headers, true)
+  }
+}
+
+fn huffman() -> Huffman {
+  var symbols: List[Int] = []
+  var first_code: List[Int] = []
+  var first_index: List[Int] = []
+  var count: List[Int] = []
+  let lengths = huffman_lengths()
+  var code = 0
+  for length in 0..31 {
+    first_code.push(code)
+    first_index.push(symbols.len())
+    var n = 0
+    for sym in 0..256 {
+      if lengths[sym] == length {
+        symbols.push(sym)
+        n += 1
+      }
+    }
+    count.push(n)
+    code = (code + n) << 1
+  }
+  Huffman(symbols, first_code, first_index, count)
+}
+
+// A number read from a header block, and where the next byte is (-1:
+// broken).
+// Callers make sure `at` is inside the block.
+private fn hp_read_int(b: Bytes, at: Int, prefix: Int) -> HpRead {
+  let top = (1 << prefix) - 1
+  var v = b.byte(at) & top
+  if v < top {
+    return HpRead(v, at + 1)
+  }
+  var shift = 0
+  var i = at + 1
+  while i < b.len() and shift < 56 {
+    let x = b.byte(i)
+    v += (x & 127) << shift
+    i += 1
+    if x < 128 {
+      return HpRead(v, i)
+    }
+    shift += 7
+  }
+  HpRead(0, -1)
+}
+
+// A string read from a header block.
+type HpString {
+  text: String
+  next: Int
+}
+
+// A header block's headers (name, value, name, value...) and the table
+// after it.
+type Decoded {
+  table: Hpack
+  headers: List[String]
+  ok: Bool
+}
+
+private fn bytes_of(list: List[Int]) -> Bytes {
+  Bytes.from_list(list) ?? "".to_bytes()
+}
+
+// A number read from a header block, and where the next byte is (-1:
+// broken).
+type HpRead {
+  value: Int
+  next: Int
+}

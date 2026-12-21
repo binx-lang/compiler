@@ -32,11 +32,26 @@ pub struct File {
     /// `shop.v1`, or "".
     pub package: String,
     pub imports: Vec<String>,
+    /// Indexes in `imports` of `import public` and `import weak` lines.
+    pub public_imports: Vec<usize>,
+    pub weak_imports: Vec<usize>,
     /// Every message and enum of the file, nested ones included, in the
     /// order they're written: parents before what they contain.
     pub messages: Vec<Message>,
     pub enums: Vec<Enum>,
     pub services: Vec<Service>,
+    /// proto2 extensions (`extend Money { ... }`): only in the descriptor,
+    /// the generated code keeps their fields as unknown fields.
+    pub extensions: Vec<Extension>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Extension {
+    /// Where it's declared: the package, or a message's full name.
+    pub scope: String,
+    /// The message it extends, by full name once resolved.
+    pub extendee: String,
+    pub field: Field,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +63,12 @@ pub struct Message {
     pub oneofs: Vec<String>,
     /// A `map<K, V>` field's entry, which protoc makes a message of.
     pub map_entry: bool,
+    /// Where it's declared: nested types are listed in this order.
+    pub line: usize,
+    /// `extensions` and `reserved` ranges, end excluded, and reserved names.
+    pub extension_ranges: Vec<(i64, i64)>,
+    pub reserved_ranges: Vec<(i64, i64)>,
+    pub reserved_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +167,10 @@ pub struct Enum {
     /// The file's package: what `full` starts with.
     pub package: String,
     pub values: Vec<(String, i64)>,
+    /// `reserved` numbers (both ends included, as protoc keeps them for
+    /// enums) and names.
+    pub reserved_ranges: Vec<(i64, i64)>,
+    pub reserved_names: Vec<String>,
     /// proto3 enums are open: a number the file doesn't list is kept.
     /// proto2 enums are closed: one is treated as an unknown field.
     pub closed: bool,
@@ -162,6 +187,10 @@ pub struct Method {
     pub name: String,
     pub input: String,
     pub output: String,
+    /// `rpc X(stream A)`: the client sends many messages.
+    pub client_streams: bool,
+    /// `returns (stream B)`: the server sends many.
+    pub server_streams: bool,
 }
 
 // ---------------------------------------------------------------- reading text
@@ -389,6 +418,7 @@ struct Parser<'a> {
     package: String,
     messages: Vec<Message>,
     enums: Vec<Enum>,
+    extensions: Vec<Extension>,
 }
 
 /// Parses one file's text. `name` is how it's imported (for messages).
@@ -409,6 +439,7 @@ pub fn parse(name: &str, text: &str) -> Result<File, String> {
         package: String::new(),
         messages: Vec::new(),
         enums: Vec::new(),
+        extensions: Vec::new(),
     };
     p.file(name).map_err(|e| format!("{name}:{e}"))
 }
@@ -537,6 +568,8 @@ impl<'a> Parser<'a> {
 
     fn file(&mut self, name: &str) -> Result<File, String> {
         let mut imports = Vec::new();
+        let mut public_imports = Vec::new();
+        let mut weak_imports = Vec::new();
         let mut services = Vec::new();
         let mut saw_syntax = false;
         if self.is_word("syntax") || self.is_word("edition") {
@@ -574,7 +607,11 @@ impl<'a> Parser<'a> {
             let word = self.ident()?;
             match word.as_str() {
                 "import" => {
-                    if self.is_word("public") || self.is_word("weak") {
+                    if self.is_word("public") {
+                        public_imports.push(imports.len());
+                        self.advance()?;
+                    } else if self.is_word("weak") {
+                        weak_imports.push(imports.len());
                         self.advance()?;
                     }
                     imports.push(self.string()?);
@@ -598,7 +635,10 @@ impl<'a> Parser<'a> {
                     self.enum_(&scope, line)?;
                 }
                 "service" => services.push(self.service()?),
-                "extend" => self.extend()?,
+                "extend" => {
+                    let scope = self.package.clone();
+                    self.extend(&scope)?;
+                }
                 "syntax" => return Err(format!("{line}:{col}: `syntax` must be the first line")),
                 _ => return Err(format!("{line}:{col}: unexpected `{word}` (expected message, enum, service, import, package or option)")),
             }
@@ -608,9 +648,12 @@ impl<'a> Parser<'a> {
             syntax: self.syntax,
             package: self.package.clone(),
             imports,
+            public_imports,
+            weak_imports,
             messages: std::mem::take(&mut self.messages),
             enums: std::mem::take(&mut self.enums),
             services,
+            extensions: std::mem::take(&mut self.extensions),
         })
     }
 
@@ -726,6 +769,7 @@ impl<'a> Parser<'a> {
     }
 
     fn message(&mut self, scope: &str) -> Result<(), String> {
+        let line = self.line;
         let name = self.ident()?;
         let full = self.full_name(scope, &name);
         let at = self.messages.len();
@@ -734,6 +778,10 @@ impl<'a> Parser<'a> {
             fields: Vec::new(),
             oneofs: Vec::new(),
             map_entry: false,
+            line,
+            extension_ranges: Vec::new(),
+            reserved_ranges: Vec::new(),
+            reserved_names: Vec::new(),
         });
         self.expect_sym('{')?;
         self.message_body(at, &full, None)?;
@@ -773,15 +821,22 @@ impl<'a> Parser<'a> {
                 }
                 "reserved" if oneof.is_none() => {
                     self.advance()?;
-                    self.skip_statement()?;
+                    let (ranges, names) = self.ranges(536870911)?;
+                    for (a, b) in ranges {
+                        self.messages[at].reserved_ranges.push((a, b + 1));
+                    }
+                    self.messages[at].reserved_names.extend(names);
                 }
                 "extensions" if oneof.is_none() => {
                     self.advance()?;
-                    self.skip_statement()?;
+                    let (ranges, _) = self.ranges(536870911)?;
+                    for (a, b) in ranges {
+                        self.messages[at].extension_ranges.push((a, b + 1));
+                    }
                 }
                 "extend" if oneof.is_none() => {
                     self.advance()?;
-                    self.extend()?;
+                    self.extend(full)?;
                 }
                 "oneof" if oneof.is_none() => {
                     self.advance()?;
@@ -801,6 +856,44 @@ impl<'a> Parser<'a> {
                 _ => self.field(at, full, oneof, line, col)?,
             }
         }
+    }
+
+    /// `2, 15, 9 to 11, 100 to max` or `"foo", "bar"`, up to the `;`
+    /// (options in brackets after them are read and set aside): the
+    /// ranges, both ends included, and the names.
+    fn ranges(&mut self, max: i64) -> Result<(Vec<(i64, i64)>, Vec<String>), String> {
+        let mut ranges = Vec::new();
+        let mut names = Vec::new();
+        loop {
+            if matches!(self.tok, Tok::Str(_)) {
+                names.push(self.string()?);
+            } else {
+                let start = self.int()?;
+                let mut end = start;
+                if self.is_word("to") {
+                    self.advance()?;
+                    if self.is_word("max") {
+                        self.advance()?;
+                        end = max;
+                    } else {
+                        end = self.int()?;
+                    }
+                }
+                if end < start {
+                    return Err(self.error(format!("a range from {start} down to {end}")));
+                }
+                ranges.push((start, end));
+            }
+            if !self.eat_sym(',')? {
+                break;
+            }
+        }
+        if self.is_sym('[') {
+            self.skip_statement()?;
+            return Ok((ranges, names));
+        }
+        self.end_statement()?;
+        Ok((ranges, names))
     }
 
     fn skip_statement(&mut self) -> Result<(), String> {
@@ -937,6 +1030,10 @@ impl<'a> Parser<'a> {
             fields: Vec::new(),
             oneofs: Vec::new(),
             map_entry: false,
+            line,
+            extension_ranges: Vec::new(),
+            reserved_ranges: Vec::new(),
+            reserved_names: Vec::new(),
         });
         self.expect_sym('{')?;
         self.message_body(gat, &gfull, None)
@@ -991,6 +1088,8 @@ impl<'a> Parser<'a> {
         let full = self.full_name(scope, &name);
         self.expect_sym('{')?;
         let mut values: Vec<(String, i64)> = Vec::new();
+        let mut reserved_ranges = Vec::new();
+        let mut reserved_names = Vec::new();
         let mut alias = false;
         loop {
             if self.eat_sym('}')? {
@@ -1013,7 +1112,9 @@ impl<'a> Parser<'a> {
             }
             if self.is_word("reserved") {
                 self.advance()?;
-                self.skip_statement()?;
+                let (ranges, names) = self.ranges(2147483647)?;
+                reserved_ranges.extend(ranges);
+                reserved_names.extend(names);
                 continue;
             }
             if self.tok == Tok::End {
@@ -1064,6 +1165,8 @@ impl<'a> Parser<'a> {
             full,
             package: self.package.clone(),
             values,
+            reserved_ranges,
+            reserved_names,
             closed: self.syntax == Syntax::Proto2,
         });
         Ok(())
@@ -1092,14 +1195,14 @@ impl<'a> Parser<'a> {
             }
             let mname = self.ident()?;
             self.expect_sym('(')?;
-            self.stream_word()?;
+            let client_streams = self.stream_word()?;
             let input = self.full_ident()?;
             self.expect_sym(')')?;
             if self.ident()? != "returns" {
                 return Err(self.error("expected `returns`"));
             }
             self.expect_sym('(')?;
-            self.stream_word()?;
+            let server_streams = self.stream_word()?;
             let output = self.full_ident()?;
             self.expect_sym(')')?;
             if self.eat_sym('{')? {
@@ -1122,6 +1225,8 @@ impl<'a> Parser<'a> {
                 name: mname,
                 input,
                 output,
+                client_streams,
+                server_streams,
             });
         }
         Ok(Service { name, methods })
@@ -1139,20 +1244,40 @@ impl<'a> Parser<'a> {
         Ok(false)
     }
 
-    /// `extend Foo { ... }`: proto2 extensions. Their fields stay unknown
-    /// fields of the message they extend (kept byte for byte), as in a
-    /// program that doesn't import them.
-    fn extend(&mut self) -> Result<(), String> {
-        self.full_ident()?;
+    /// `extend Foo { ... }`: proto2 extensions, declared in `scope`.
+    /// Read like a message's fields, then kept apart.
+    fn extend(&mut self, scope: &str) -> Result<(), String> {
+        let (line, col) = (self.line, self.col);
+        let extendee = self.full_ident()?;
         self.expect_sym('{')?;
-        let mut depth = 1;
-        while depth > 0 {
-            match self.advance()? {
-                Tok::Sym('{') => depth += 1,
-                Tok::Sym('}') => depth -= 1,
-                Tok::End => return Err(self.error("an `extend` block never ends")),
-                _ => {}
-            }
+        let at = self.messages.len();
+        let holder = format!("{scope}.<extend {extendee}>");
+        self.messages.push(Message {
+            full: holder.clone(),
+            fields: Vec::new(),
+            oneofs: Vec::new(),
+            map_entry: false,
+            line,
+            extension_ranges: Vec::new(),
+            reserved_ranges: Vec::new(),
+            reserved_names: Vec::new(),
+        });
+        self.message_body(at, &holder, None)?;
+        if self.messages.len() != at + 1 {
+            return Err(format!(
+                "{line}:{col}: only plain fields go in an `extend` block (groups and messages in one aren't supported)"
+            ));
+        }
+        let held = self.messages.pop().expect("pushed above");
+        if !held.oneofs.is_empty() {
+            return Err(format!("{line}:{col}: an `extend` block has no oneofs"));
+        }
+        for field in held.fields {
+            self.extensions.push(Extension {
+                scope: scope.to_string(),
+                extendee: extendee.clone(),
+                field,
+            });
         }
         Ok(())
     }
@@ -1353,6 +1478,24 @@ fn resolve(files: &mut [File]) -> Result<(), String> {
                     .map_err(|n| format!("{fname}:{line}: unknown type `{n}` (not a message or an enum this file or its imports define)"))?;
                 file.messages[mi].fields[fd].kind = resolved;
             }
+        }
+        for ei in 0..file.extensions.len() {
+            let x = &file.extensions[ei];
+            let line = x.field.line;
+            let scope = x.scope.clone();
+            let resolved = resolve_kind(&x.field.kind, &scope, &find)
+                .map_err(|n| format!("{fname}:{line}: unknown type `{n}` (not a message or an enum this file or its imports define)"))?;
+            let extendee = match find(&scope, &x.extendee) {
+                Some((full, true)) => full,
+                _ => {
+                    return Err(format!(
+                        "{fname}:{line}: `extend {}`: no such message",
+                        x.extendee
+                    ))
+                }
+            };
+            file.extensions[ei].field.kind = resolved;
+            file.extensions[ei].extendee = extendee;
         }
         let package = file.package.clone();
         for si in 0..file.services.len() {
@@ -1820,6 +1963,35 @@ pub fn generate(set: &Set, file: &File) -> Result<String, String> {
             format!("the unlisted numbers of {}", e.full),
         )?;
     }
+    for sv in &file.services {
+        let n = camel(&sv.name);
+        let what = format!("service {}", sv.name);
+        claim(format!("{n}Client"), what.clone())?;
+        claim(format!("{}_client", snake(&n)), what.clone())?;
+        claim(format!("{n}Server"), what.clone())?;
+        claim(format!("add_{}", snake(&n)), what.clone())?;
+        let mut methods = std::collections::HashSet::new();
+        for m in &sv.methods {
+            let mn = field_ident(&snake(&camel(&m.name)));
+            if ["with_timeout", "with_metadata", "with_call", "call"].contains(&mn.as_str()) {
+                return Err(format!(
+                    "{}: method {}.{} would be `{mn}`, which the generated client uses for its settings: rename the method",
+                    file.name, sv.name, m.name
+                ));
+            }
+            if !methods.insert(mn.clone()) {
+                return Err(format!(
+                    "{}: two methods of {} would both be `{mn}` in BinX: rename one of them",
+                    file.name, sv.name
+                ));
+            }
+            if m.client_streams || m.server_streams {
+                let mw = format!("method {}.{}", sv.name, m.name);
+                claim(format!("{n}{}Stream", camel(&m.name)), mw.clone())?;
+                claim(format!("{n}{}ServerStream", camel(&m.name)), mw)?;
+            }
+        }
+    }
     for m in &file.messages {
         for f in &m.fields {
             if let Kind::Map(k, _) = &f.kind {
@@ -1842,6 +2014,10 @@ pub fn generate(set: &Set, file: &File) -> Result<String, String> {
         g.message_code(m)?;
         g.line(0, "");
     }
+    for sv in &file.services {
+        g.service_code(sv);
+    }
+    g.descriptor_code();
     body.push_str(&g.out);
 
     let mut out = String::new();
@@ -1849,7 +2025,13 @@ pub fn generate(set: &Set, file: &File) -> Result<String, String> {
         "/*\n  Written by `binx protoc` from {}. Don't change it here: change the\n  .proto file, then run `binx protoc` again.\n*/\n\n",
         file.name
     ));
-    out.push_str("import protobuf\n");
+    out.push_str("import base64\n");
+    if !file.services.is_empty() {
+        out.push_str("import grpc\n");
+    }
+    if file.messages.iter().any(|m| !m.map_entry) {
+        out.push_str("import protobuf\n");
+    }
     if g.uses_math {
         out.push_str("import math\n");
     }
@@ -2442,4 +2624,781 @@ fn binx_bytes(b: &[u8]) -> String {
         "(Bytes.from_list([{}]) ?? \"\".to_bytes())",
         list.join(", ")
     )
+}
+
+// ---------------------------------------------------------------- descriptors
+
+/*
+  The file's google.protobuf.FileDescriptorProto, as protoc writes it for
+  `--descriptor_set_out`: what gRPC reflection serves, so grpcurl and
+  Postman can describe and call a server's methods. Options other than
+  `packed` and `map_entry` are left out, as are proto2 extensions (BinX
+  keeps their fields as unknown fields).
+*/
+pub fn descriptor(file: &File) -> Vec<u8> {
+    let mut out = Vec::new();
+    pb_str(&mut out, 1, &file.name);
+    if !file.package.is_empty() {
+        pb_str(&mut out, 2, &file.package);
+    }
+    for i in &file.imports {
+        pb_str(&mut out, 3, i);
+    }
+    for m in top_level(
+        file,
+        file.messages
+            .iter()
+            .filter(|m| !m.map_entry)
+            .map(|m| m.full.as_str()),
+    ) {
+        let msg = file.messages.iter().find(|x| x.full == m).expect("listed");
+        pb_msg(&mut out, 4, &message_descriptor(file, msg));
+    }
+    for e in top_level(file, file.enums.iter().map(|e| e.full.as_str())) {
+        let en = file.enums.iter().find(|x| x.full == e).expect("listed");
+        pb_msg(&mut out, 5, &enum_descriptor(en));
+    }
+    for s in &file.services {
+        pb_msg(&mut out, 6, &service_descriptor(file, s));
+    }
+    for x in file.extensions.iter().filter(|x| x.scope == file.package) {
+        pb_msg(&mut out, 7, &extension_descriptor(file, x));
+    }
+    for i in &file.public_imports {
+        pb_int(&mut out, 10, *i as i64);
+    }
+    for i in &file.weak_imports {
+        pb_int(&mut out, 11, *i as i64);
+    }
+    if file.syntax == Syntax::Proto3 {
+        pb_str(&mut out, 12, "proto3");
+    }
+    out
+}
+
+/// Of `names`, those declared at the file's top level (not in a message).
+fn top_level<'a>(file: &File, names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    names
+        .filter(|n| parent_message(file, n).is_none())
+        .collect()
+}
+
+/// The message a type is declared in, if any.
+fn parent_message<'a>(file: &'a File, full: &str) -> Option<&'a Message> {
+    let (parent, _) = full.rsplit_once('.')?;
+    file.messages.iter().find(|m| m.full == parent)
+}
+
+/// A map field's entry message: `stock_count` -> `StockCountEntry`, as protoc names it.
+fn map_entry_name(field: &str) -> String {
+    let mut out = String::new();
+    let mut up = true;
+    for c in field.chars() {
+        if c == '_' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out + "Entry"
+}
+
+/// protoc's json_name: `line_item` -> `lineItem`.
+fn json_name(field: &str) -> String {
+    let mut out = String::new();
+    let mut up = false;
+    for c in field.chars() {
+        if c == '_' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn message_descriptor(file: &File, m: &Message) -> Vec<u8> {
+    let mut out = Vec::new();
+    let name = m.full.rsplit('.').next().unwrap_or(&m.full);
+    pb_str(&mut out, 1, name);
+
+    // proto3 `optional` fields each get a oneof of their own, after the real ones.
+    let mut synthetic: Vec<String> = Vec::new();
+    for f in &m.fields {
+        let own_oneof =
+            if file.syntax == Syntax::Proto3 && f.label == Label::Optional && f.oneof.is_none() {
+                synthetic.push(format!("_{}", f.name));
+                Some(m.oneofs.len() + synthetic.len() - 1)
+            } else {
+                None
+            };
+        pb_msg(&mut out, 2, &field_descriptor(file, m, f, None, own_oneof));
+    }
+
+    // Nested messages and the entries of map fields, in the order
+    // they're written, as protoc lists them.
+    let mut nested: Vec<(usize, Vec<u8>)> = Vec::new();
+    for n in &file.messages {
+        if n.map_entry
+            || parent_message(file, &n.full).map(|p| p.full.as_str()) != Some(m.full.as_str())
+        {
+            continue;
+        }
+        nested.push((n.line, message_descriptor(file, n)));
+    }
+    for f in &m.fields {
+        if let Kind::Map(k, v) = &f.kind {
+            let mut entry = Vec::new();
+            pb_str(&mut entry, 1, &map_entry_name(&f.name));
+            for (num, name, kind) in [(1, "key", k), (2, "value", v)] {
+                let kf = Field {
+                    name: name.into(),
+                    number: num,
+                    label: Label::Optional,
+                    kind: (**kind).clone(),
+                    oneof: None,
+                    packed: None,
+                    default: None,
+                    default_raw: None,
+                    json_name: None,
+                    group: false,
+                    line: f.line,
+                };
+                pb_msg(&mut entry, 2, &field_descriptor(file, m, &kf, None, None));
+            }
+            // MessageOptions.map_entry = true
+            pb_msg(&mut entry, 7, &[7 << 3, 1]);
+            nested.push((f.line, entry));
+        }
+    }
+    nested.sort_by_key(|(line, _)| *line);
+    for (_, n) in &nested {
+        pb_msg(&mut out, 3, n);
+    }
+    for e in &file.enums {
+        if parent_message(file, &e.full).map(|p| p.full.as_str()) == Some(m.full.as_str()) {
+            pb_msg(&mut out, 4, &enum_descriptor(e));
+        }
+    }
+    for &(a, b) in &m.extension_ranges {
+        let mut r = Vec::new();
+        pb_int(&mut r, 1, a);
+        pb_int(&mut r, 2, b);
+        pb_msg(&mut out, 5, &r);
+    }
+    for x in file.extensions.iter().filter(|x| x.scope == m.full) {
+        pb_msg(&mut out, 6, &extension_descriptor(file, x));
+    }
+    for o in m.oneofs.iter().chain(synthetic.iter()) {
+        let mut od = Vec::new();
+        pb_str(&mut od, 1, o);
+        pb_msg(&mut out, 8, &od);
+    }
+    for &(a, b) in &m.reserved_ranges {
+        let mut r = Vec::new();
+        pb_int(&mut r, 1, a);
+        pb_int(&mut r, 2, b);
+        pb_msg(&mut out, 9, &r);
+    }
+    for n in &m.reserved_names {
+        pb_str(&mut out, 10, n);
+    }
+    out
+}
+
+/// A field's FieldDescriptorProto, its fields in number order as protoc
+/// writes them: an extension's `extendee`, and the oneof a proto3
+/// `optional` field gets, are passed in.
+fn field_descriptor(
+    file: &File,
+    m: &Message,
+    f: &Field,
+    extendee: Option<&str>,
+    own_oneof: Option<usize>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    pb_str(&mut out, 1, &f.name);
+    if let Some(e) = extendee {
+        pb_str(&mut out, 2, &format!(".{e}"));
+    }
+    pb_int(&mut out, 3, f.number);
+    let label = match f.label {
+        Label::Required => 2,
+        Label::Repeated => 3,
+        Label::Plain | Label::Optional => 1,
+    };
+    pb_int(&mut out, 4, label);
+    let (ty, type_name) = match &f.kind {
+        Kind::Scalar(s) => (
+            match s {
+                Scalar::Double => 1,
+                Scalar::Float => 2,
+                Scalar::Int64 => 3,
+                Scalar::Uint64 => 4,
+                Scalar::Int32 => 5,
+                Scalar::Fixed64 => 6,
+                Scalar::Fixed32 => 7,
+                Scalar::Bool => 8,
+                Scalar::String => 9,
+                Scalar::Bytes => 12,
+                Scalar::Uint32 => 13,
+                Scalar::Sfixed32 => 15,
+                Scalar::Sfixed64 => 16,
+                Scalar::Sint32 => 17,
+                Scalar::Sint64 => 18,
+            },
+            None,
+        ),
+        Kind::Message(t) => (if f.group { 10 } else { 11 }, Some(format!(".{t}"))),
+        Kind::Enum(t) => (14, Some(format!(".{t}"))),
+        Kind::Map(..) => (11, Some(format!(".{}.{}", m.full, map_entry_name(&f.name)))),
+        Kind::Unresolved(t) => (11, Some(t.clone())),
+    };
+    pb_int(&mut out, 5, ty);
+    if let Some(t) = type_name {
+        pb_str(&mut out, 6, &t);
+    }
+    if let Some(d) = default_text(file, f) {
+        pb_str(&mut out, 7, &d);
+    }
+    if let Some(p) = f.packed {
+        // FieldOptions.packed
+        pb_msg(&mut out, 8, &[2 << 3, p as u8]);
+    }
+    if let Some(i) = f.oneof.or(own_oneof) {
+        pb_int(&mut out, 9, i as i64);
+    }
+    pb_str(
+        &mut out,
+        10,
+        f.json_name.as_deref().unwrap_or(&json_name(&f.name)),
+    );
+    if own_oneof.is_some() {
+        // proto3_optional
+        pb_int(&mut out, 17, 1);
+    }
+    out
+}
+
+/// A proto2 default as protoc stores it: numbers in decimal, floats
+/// as `inf`, `-inf` and `nan` or their shortest form, strings as their
+/// text, bytes C-escaped, enums by value name.
+fn default_text(_file: &File, f: &Field) -> Option<String> {
+    let d = f.default.as_ref()?;
+    Some(match &f.kind {
+        Kind::Scalar(Scalar::String) => {
+            String::from_utf8_lossy(f.default_raw.as_deref().unwrap_or(d.as_bytes())).into_owned()
+        }
+        Kind::Scalar(Scalar::Bytes) => {
+            let raw = f.default_raw.as_deref().unwrap_or(d.as_bytes());
+            let mut out = String::new();
+            for &b in raw {
+                match b {
+                    b'\n' => out.push_str("\\n"),
+                    b'\r' => out.push_str("\\r"),
+                    b'\t' => out.push_str("\\t"),
+                    b'"' => out.push_str("\\\""),
+                    b'\'' => out.push_str("\\'"),
+                    b'\\' => out.push_str("\\\\"),
+                    0x20..=0x7e => out.push(b as char),
+                    _ => out.push_str(&format!("\\{b:03o}")),
+                }
+            }
+            out
+        }
+        Kind::Scalar(Scalar::Double | Scalar::Float) => {
+            let t = d.trim();
+            let lower = t.to_ascii_lowercase();
+            if lower == "inf" || lower == "+inf" {
+                "inf".into()
+            } else if lower == "-inf" {
+                "-inf".into()
+            } else if lower == "nan" || lower == "-nan" {
+                "nan".into()
+            } else {
+                match t.parse::<f64>() {
+                    Ok(v) if f.kind == Kind::Scalar(Scalar::Float) => format!("{}", v as f32),
+                    Ok(v) => format!("{v}"),
+                    Err(_) => t.to_string(),
+                }
+            }
+        }
+        Kind::Scalar(Scalar::Bool) | Kind::Enum(_) => d.clone(),
+        Kind::Scalar(_) => match parse_int(d) {
+            Some(v) => v.to_string(),
+            None => d.clone(),
+        },
+        _ => d.clone(),
+    })
+}
+
+fn extension_descriptor(file: &File, x: &Extension) -> Vec<u8> {
+    // An extension's field names no message of its own as its container:
+    // a stand-in for map entries' names, which extensions can't be.
+    let holder = Message {
+        full: x.scope.clone(),
+        fields: Vec::new(),
+        oneofs: Vec::new(),
+        map_entry: false,
+        line: 0,
+        extension_ranges: Vec::new(),
+        reserved_ranges: Vec::new(),
+        reserved_names: Vec::new(),
+    };
+    field_descriptor(file, &holder, &x.field, Some(&x.extendee), None)
+}
+
+fn enum_descriptor(e: &Enum) -> Vec<u8> {
+    let mut out = Vec::new();
+    pb_str(&mut out, 1, &e.name);
+    for (name, number) in &e.values {
+        let mut v = Vec::new();
+        pb_str(&mut v, 1, name);
+        pb_int(&mut v, 2, *number);
+        pb_msg(&mut out, 2, &v);
+    }
+    for &(a, b) in &e.reserved_ranges {
+        let mut r = Vec::new();
+        pb_int(&mut r, 1, a);
+        pb_int(&mut r, 2, b);
+        pb_msg(&mut out, 4, &r);
+    }
+    for n in &e.reserved_names {
+        pb_str(&mut out, 5, n);
+    }
+    out
+}
+
+fn service_descriptor(file: &File, s: &Service) -> Vec<u8> {
+    let _ = file;
+    let mut out = Vec::new();
+    pb_str(&mut out, 1, &s.name);
+    for m in &s.methods {
+        let mut md = Vec::new();
+        pb_str(&mut md, 1, &m.name);
+        pb_str(&mut md, 2, &format!(".{}", m.input));
+        pb_str(&mut md, 3, &format!(".{}", m.output));
+        if m.client_streams {
+            pb_int(&mut md, 5, 1);
+        }
+        if m.server_streams {
+            pb_int(&mut md, 6, 1);
+        }
+        pb_msg(&mut out, 2, &md);
+    }
+    out
+}
+
+fn pb_varint(out: &mut Vec<u8>, v: u64) {
+    let mut v = v;
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+/// A varint field; negative numbers take ten bytes, as int32 and int64 do.
+fn pb_int(out: &mut Vec<u8>, number: u32, v: i64) {
+    pb_varint(out, (number as u64) << 3);
+    pb_varint(out, v as u64);
+}
+
+fn pb_msg(out: &mut Vec<u8>, number: u32, body: &[u8]) {
+    pb_varint(out, ((number as u64) << 3) | 2);
+    pb_varint(out, body.len() as u64);
+    out.extend_from_slice(body);
+}
+
+fn pb_str(out: &mut Vec<u8>, number: u32, text: &str) {
+    pb_msg(out, number, text.as_bytes());
+}
+
+// ---------------------------------------------------------------- services
+
+impl Gen<'_> {
+    /// `decode_order` for a message, or `common_pb.decode_money` from another file.
+    fn decoder(&mut self, full: &str) -> String {
+        let n = self.name(full);
+        match n.split_once('.') {
+            Some((module, local)) => format!("{module}.decode_{}", snake(local)),
+            None => format!("decode_{}", snake(&n)),
+        }
+    }
+
+    /// `file_descriptor()`: the file's descriptor, for gRPC reflection.
+    fn descriptor_code(&mut self) {
+        let b64 = base64(&descriptor(self.file));
+        self.line(0, "/*");
+        self.line(1, &format!("{}'s descriptor (a serialized", self.file.name));
+        self.line(
+            1,
+            "google.protobuf.FileDescriptorProto), for gRPC reflection:",
+        );
+        self.line(1, "`grpc.server().reflection([file_descriptor()])`.");
+        self.line(0, "*/");
+        self.line(0, "fn file_descriptor() -> Bytes {");
+        self.line(1, "base64.decode(");
+        let chunks: Vec<&str> = b64
+            .as_bytes()
+            .chunks(76)
+            .map(|c| std::str::from_utf8(c).expect("base64 is ASCII"))
+            .collect();
+        for (i, c) in chunks.iter().enumerate() {
+            let plus = if i + 1 < chunks.len() { " +" } else { "" };
+            self.line(2, &format!("\"{c}\"{plus}"));
+        }
+        self.line(1, ") ?? \"\".to_bytes()");
+        self.line(0, "}");
+    }
+
+    fn service_code(&mut self, sv: &Service) {
+        let n = camel(&sv.name);
+        let full = if self.file.package.is_empty() {
+            sv.name.clone()
+        } else {
+            format!("{}.{}", self.file.package, sv.name)
+        };
+        let path = |m: &Method| format!("/{full}/{}", m.name);
+
+        // The client.
+        self.line(0, "/*");
+        self.line(1, &format!("Calls {full} on a server:"));
+        self.line(0, "");
+        self.line(
+            2,
+            &format!(
+                "let api = {}_client(grpc.connect(\"localhost:50051\")?)",
+                snake(&n)
+            ),
+        );
+        self.line(0, "");
+        self.line(
+            1,
+            "`with_timeout`, `with_metadata` and `with_call` give a copy whose calls",
+        );
+        self.line(1, "use those settings.");
+        self.line(0, "*/");
+        self.line(0, &format!("type {n}Client {{"));
+        self.line(1, "call: grpc.Call");
+        self.line(0, "");
+        self.line(
+            1,
+            &format!("fn with_timeout(self, ms: Int) -> {n}Client {{"),
+        );
+        self.line(2, &format!("{n}Client(self.call.timeout(ms))"));
+        self.line(1, "}");
+        self.line(0, "");
+        self.line(
+            1,
+            &format!("fn with_metadata(self, name: String, value: String) -> {n}Client {{"),
+        );
+        self.line(2, &format!("{n}Client(self.call.metadata(name, value))"));
+        self.line(1, "}");
+        self.line(0, "");
+        self.line(1, "// Any of grpc.Call's settings: `api.with_call(client.compress().retry(3, [grpc.UNAVAILABLE]))`.");
+        self.line(
+            1,
+            &format!("fn with_call(self, call: grpc.Call) -> {n}Client {{"),
+        );
+        self.line(2, &format!("{n}Client(call)"));
+        self.line(1, "}");
+        for m in &sv.methods {
+            let mn = field_ident(&snake(&camel(&m.name)));
+            let input = self.name(&m.input);
+            let output = self.name(&m.output);
+            let decode = self.decoder(&m.output);
+            let st = format!("{n}{}Stream", camel(&m.name));
+            self.line(0, "");
+            match (m.client_streams, m.server_streams) {
+                (false, false) => {
+                    self.line(
+                        1,
+                        &format!("fn {mn}(self, request: {input}) -> {output}! {{"),
+                    );
+                    self.line(
+                        2,
+                        &format!(
+                            "{decode}(self.call.call(\"{}\", request.encode())?)",
+                            path(m)
+                        ),
+                    );
+                    self.line(1, "}");
+                }
+                (false, true) => {
+                    self.line(
+                        1,
+                        &format!(
+                            "// Sends the request; read the answers with `receive` until none."
+                        ),
+                    );
+                    self.line(1, &format!("fn {mn}(self, request: {input}) -> {st}! {{"));
+                    self.line(2, &format!("let s = self.call.stream(\"{}\")?", path(m)));
+                    self.line(2, "s.send(request.encode())?");
+                    self.line(2, "s.close_send()?");
+                    self.line(2, &format!("{st}(s)"));
+                    self.line(1, "}");
+                }
+                _ => {
+                    self.line(1, &format!("fn {mn}(self) -> {st}! {{"));
+                    self.line(2, &format!("{st}(self.call.stream(\"{}\")?)", path(m)));
+                    self.line(1, "}");
+                }
+            }
+        }
+        self.line(0, "}");
+        self.line(0, "");
+        self.line(
+            0,
+            &format!("fn {}_client(c: grpc.Client) -> {n}Client {{", snake(&n)),
+        );
+        self.line(1, &format!("{n}Client(c.options())"));
+        self.line(0, "}");
+        self.line(0, "");
+
+        // Each streaming method's stream, on the client.
+        for m in sv
+            .methods
+            .iter()
+            .filter(|m| m.client_streams || m.server_streams)
+        {
+            let input = self.name(&m.input);
+            let output = self.name(&m.output);
+            let decode = self.decoder(&m.output);
+            let st = format!("{n}{}Stream", camel(&m.name));
+            self.line(0, &format!("// {full}.{}, as the client sees it.", m.name));
+            self.line(0, &format!("type {st} {{"));
+            self.line(1, "stream: grpc.Stream");
+            if m.client_streams {
+                self.line(0, "");
+                self.line(1, &format!("fn send(self, message: {input}) -> ! {{"));
+                self.line(2, "self.stream.send(message.encode())?");
+                self.line(1, "}");
+            }
+            if m.client_streams && !m.server_streams {
+                self.line(0, "");
+                self.line(1, "// No more messages: the server's one answer.");
+                self.line(1, &format!("fn close_and_receive(self) -> {output}! {{"));
+                self.line(2, "self.stream.close_send()?");
+                self.line(2, "match self.stream.receive()? {");
+                self.line(3, &format!("some(b) -> {decode}(b)"));
+                self.line(3, "none -> Failed(\"the server ended the call without its answer\", grpc.code(grpc.INTERNAL))");
+                self.line(2, "}");
+                self.line(1, "}");
+            } else {
+                if m.client_streams {
+                    self.line(0, "");
+                    self.line(1, "// No more messages from this side.");
+                    self.line(1, "fn close_send(self) -> ! {");
+                    self.line(2, "self.stream.close_send()?");
+                    self.line(1, "}");
+                }
+                self.line(0, "");
+                self.line(1, "// The next answer; none once the call ended well.");
+                self.line(1, &format!("fn receive(self) -> {output}?! {{"));
+                self.line(2, "match self.stream.receive()? {");
+                self.line(3, "some(b) -> {");
+                self.line(4, &format!("let m = {decode}(b)?"));
+                self.line(4, "return m");
+                self.line(3, "}");
+                self.line(3, "none -> return none");
+                self.line(2, "}");
+                self.line(1, "}");
+            }
+            for (f, t) in [("headers", "grpc.Metadata"), ("trailers", "grpc.Metadata")] {
+                self.line(0, "");
+                self.line(1, &format!("fn {f}(self) -> {t} {{"));
+                self.line(2, &format!("self.stream.{f}()"));
+                self.line(1, "}");
+            }
+            self.line(0, "");
+            self.line(1, "fn cancel(self) {");
+            self.line(2, "self.stream.cancel()");
+            self.line(1, "}");
+            self.line(0, "}");
+            self.line(0, "");
+        }
+
+        // The server: one function per method.
+        self.line(0, "/*");
+        self.line(
+            1,
+            &format!("{full}'s methods, each a function, for a server:"),
+        );
+        self.line(0, "");
+        self.line(
+            2,
+            &format!(
+                "{}(grpc.server(), {n}Server(...)).serve(50051)?",
+                format!("add_{}", snake(&n))
+            ),
+        );
+        self.line(0, "*/");
+        self.line(0, &format!("type {n}Server {{"));
+        for m in &sv.methods {
+            let mn = field_ident(&snake(&camel(&m.name)));
+            let input = self.name(&m.input);
+            let output = self.name(&m.output);
+            let sst = format!("{n}{}ServerStream", camel(&m.name));
+            let ty = match (m.client_streams, m.server_streams) {
+                (false, false) => format!("fn(grpc.Context, {input}) -> {output}!"),
+                (false, true) => format!("fn(grpc.Context, {input}, {sst}) -> !"),
+                (true, false) => format!("fn({sst}) -> {output}!"),
+                (true, true) => format!("fn({sst}) -> !"),
+            };
+            self.line(1, &format!("{mn}: {ty}"));
+        }
+        self.line(0, "}");
+        self.line(0, "");
+        self.line(
+            0,
+            &format!(
+                "fn add_{}(s: grpc.Server, h: {n}Server) -> grpc.Server {{",
+                snake(&n)
+            ),
+        );
+        for m in &sv.methods {
+            let mn = field_ident(&snake(&camel(&m.name)));
+            self.line(1, &format!("let {mn} = h.{mn}"));
+        }
+        self.line(1, "s");
+        for m in &sv.methods {
+            let mn = field_ident(&snake(&camel(&m.name)));
+            let decode_in = self.decoder(&m.input);
+            let sst = format!("{n}{}ServerStream", camel(&m.name));
+            match (m.client_streams, m.server_streams) {
+                (false, false) => {
+                    self.line(
+                        2,
+                        &format!(
+                            ".unary(\"{}\", fn(c: grpc.Context, b: Bytes) -> Bytes! {{",
+                            path(m)
+                        ),
+                    );
+                    self.line(3, &format!("let out = {mn}(c, {decode_in}(b)?)?"));
+                    self.line(3, "out.encode()");
+                    self.line(2, "})");
+                }
+                (false, true) => {
+                    self.line(
+                        2,
+                        &format!(".stream(\"{}\", fn(st: grpc.ServerStream) -> ! {{", path(m)),
+                    );
+                    self.line(3, "match st.receive()? {");
+                    self.line(
+                        4,
+                        &format!("some(b) -> {mn}(st.context, {decode_in}(b)?, {sst}(st))"),
+                    );
+                    self.line(4, "none -> Invalid(\"the call has no request\")");
+                    self.line(3, "}");
+                    self.line(2, "})");
+                }
+                (true, false) => {
+                    self.line(
+                        2,
+                        &format!(".stream(\"{}\", fn(st: grpc.ServerStream) -> ! {{", path(m)),
+                    );
+                    self.line(3, &format!("let out = {mn}({sst}(st))?"));
+                    self.line(3, "st.send(out.encode())?");
+                    self.line(2, "})");
+                }
+                (true, true) => {
+                    self.line(
+                        2,
+                        &format!(".stream(\"{}\", fn(st: grpc.ServerStream) -> ! {{", path(m)),
+                    );
+                    self.line(3, &format!("{mn}({sst}(st))?"));
+                    self.line(2, "})");
+                }
+            }
+        }
+        self.line(0, "}");
+        self.line(0, "");
+
+        // Each streaming method's stream, on the server.
+        for m in sv
+            .methods
+            .iter()
+            .filter(|m| m.client_streams || m.server_streams)
+        {
+            let input = self.name(&m.input);
+            let output = self.name(&m.output);
+            let decode_in = self.decoder(&m.input);
+            let sst = format!("{n}{}ServerStream", camel(&m.name));
+            self.line(0, &format!("// {full}.{}, as the server sees it.", m.name));
+            self.line(0, &format!("type {sst} {{"));
+            self.line(1, "stream: grpc.ServerStream");
+            self.line(0, "");
+            self.line(1, "fn context(self) -> grpc.Context {");
+            self.line(2, "self.stream.context");
+            self.line(1, "}");
+            if m.client_streams {
+                self.line(0, "");
+                self.line(
+                    1,
+                    "// The client's next message; none once it sent them all.",
+                );
+                self.line(1, &format!("fn receive(self) -> {input}?! {{"));
+                self.line(2, "match self.stream.receive()? {");
+                self.line(3, "some(b) -> {");
+                self.line(4, &format!("let m = {decode_in}(b)?"));
+                self.line(4, "return m");
+                self.line(3, "}");
+                self.line(3, "none -> return none");
+                self.line(2, "}");
+                self.line(1, "}");
+            }
+            if m.server_streams {
+                self.line(0, "");
+                self.line(1, &format!("fn send(self, message: {output}) -> ! {{"));
+                self.line(2, "self.stream.send(message.encode())?");
+                self.line(1, "}");
+                self.line(0, "");
+                self.line(1, "fn send_headers(self) -> ! {");
+                self.line(2, "self.stream.send_headers()?");
+                self.line(1, "}");
+            }
+            self.line(0, "");
+            self.line(1, "fn set_header(self, name: String, value: String) -> ! {");
+            self.line(2, "self.stream.set_header(name, value)?");
+            self.line(1, "}");
+            self.line(0, "");
+            self.line(
+                1,
+                "fn set_trailer(self, name: String, value: String) -> ! {",
+            );
+            self.line(2, "self.stream.set_trailer(name, value)?");
+            self.line(1, "}");
+            self.line(0, "}");
+            self.line(0, "");
+        }
+    }
+}
+
+/// Standard base64, with padding, as BinX's base64.decode reads it.
+fn base64(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }

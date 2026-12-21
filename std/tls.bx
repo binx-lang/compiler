@@ -38,6 +38,7 @@ extern fn bx_ssl_client_cert(config: Int, cert: String, key: String) -> Int
 extern fn bx_ssl_server_clients(config: Int, ca_file: String) -> Int
 extern fn bx_ssl_set_alpn(config: Int, list: String) -> Int
 extern fn bx_ssl_alpn(session: Int) -> String
+extern fn bx_ssl_peer_subject(session: Int) -> String
 extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
 extern fn bx_ssl_handshake(session: Int) -> Int
 extern fn bx_ssl_read(session: Int, max: Int) -> String?
@@ -85,6 +86,16 @@ type Conn {
   session: Int
   // A client configuration of its own (`connect_with`), freed on close.
   config: Int
+
+  /*
+    The subject of the certificate the other side showed, like
+    "CN=montreal-payments, O=Shop": the server's, or with mutual TLS the
+    client's, to decide what it may do. "" when it showed none. Read it
+    after the first read or write (the handshake happens then).
+  */
+  fn peer_subject(self) -> String {
+    bx_ssl_peer_subject(self.session)
+  }
 
   // The protocol ALPN agreed on ("h2", "http/1.1"...), or "" if none was.
   fn alpn(self) -> String {
@@ -287,6 +298,28 @@ fn listen_alpn(port: Int, cert: String, key: String, protocols: List[String]) ->
   let list = alpn_list(protocols)?
   let l = listen(port, cert, key)?
   if bx_ssl_set_alpn(l.config, list) != 0 {
+    let why = bx_os_take_error()
+    l.close_listener()
+    return error(why)
+  }
+  l
+}
+
+/*
+  `listen` with every server option at once: clients must show a
+  certificate signed by an authority in `client_ca` (mutual TLS) unless
+  it's "", and ALPN agrees on one of `protocols` unless it's []. gRPC
+  with mTLS needs both: `tls.listen_using(443, cert, key, ca, ["h2"])`.
+*/
+fn listen_using(port: Int, cert: String, key: String, client_ca: String, protocols: List[String]) -> Listener! {
+  let list = if protocols.len() > 0 { alpn_list(protocols)? } else { "" }
+  let l = listen(port, cert, key)?
+  if client_ca != "" and bx_ssl_server_clients(l.config, client_ca) != 0 {
+    let why = bx_os_take_error()
+    l.close_listener()
+    return error(why)
+  }
+  if list != "" and bx_ssl_set_alpn(l.config, list) != 0 {
     let why = bx_os_take_error()
     l.close_listener()
     return error(why)

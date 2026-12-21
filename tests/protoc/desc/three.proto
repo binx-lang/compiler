@@ -1,0 +1,9 @@
+syntax = "proto3";
+package three;
+message Opt {
+  optional int32 maybe = 1;
+  int32 plain = 2;
+  oneof pick { string s = 3; }
+  optional string later = 4;
+  reserved 9;
+}

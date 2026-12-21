@@ -1,0 +1,1354 @@
+/*
+  HTTP/2 (RFC 9113): many requests at once on one connection, each its own
+  stream, as frames.
+
+  One connection is three kinds of process:
+
+  - the reader reads frames from the socket and hands them to the manager;
+  - the manager owns everything about the connection (the streams, the
+    flow-control windows, the HPACK table, the settings both sides sent)
+    and is the only one that writes to the socket;
+  - every request is a process of its own, talking to the manager through
+    its inbox, and hearing back on its stream's own channel.
+
+  Nothing is shared: the manager's inbox is the only way in, so frames from
+  the network and requests from the program are handled one at a time, in
+  order, and a slow request never holds up the others.
+
+  Flow control is real: a stream's window is given back when its owner has
+  read the data, not when it arrives, so a slow reader slows the sender
+  down instead of filling the memory.
+*/
+
+import net
+import tls
+import time
+import process
+import hpack
+
+// ---------------------------------------------------------------- frames
+
+let DATA = 0
+let HEADERS = 1
+let PRIORITY = 2
+let RST_STREAM = 3
+let SETTINGS = 4
+let PUSH_PROMISE = 5
+let PING = 6
+let GOAWAY = 7
+let WINDOW_UPDATE = 8
+let CONTINUATION = 9
+
+// Flags.
+let END_STREAM = 1
+let ACK = 1
+let END_HEADERS = 4
+let PADDED = 8
+let PRIORITY_FLAG = 32
+
+// Error codes, for RST_STREAM and GOAWAY.
+let NO_ERROR = 0
+let PROTOCOL_ERROR = 1
+let INTERNAL_ERROR = 2
+let FLOW_CONTROL_ERROR = 3
+let STREAM_CLOSED = 5
+let FRAME_SIZE_ERROR = 6
+let REFUSED_STREAM = 7
+let CANCEL = 8
+let COMPRESSION_ERROR = 9
+let ENHANCE_YOUR_CALM = 11
+
+// What a client sends first, before any frame.
+let PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// The protocol's own defaults.
+let DEFAULT_WINDOW = 65535
+let DEFAULT_FRAME = 16384
+let MAX_WINDOW = 2147483647
+
+// What this side asks for: a stream may have 1 MB in flight, the whole
+// connection 16 MB, and frames stay at the default size, which every peer
+// accepts.
+let STREAM_WINDOW = 1048576
+let CONNECTION_WINDOW = 16777216
+
+// One frame: its type, flags, stream, and payload.
+type Frame {
+  kind: Int
+  flags: Int
+  stream: Int
+  payload: Bytes
+}
+
+// A frame as bytes: 9 bytes of header, then the payload.
+private fn frame_bytes(kind: Int, flags: Int, stream: Int, payload: Bytes) -> Bytes {
+  let n = payload.len()
+  let head = [(n >> 16) & 255, (n >> 8) & 255, n & 255, kind, flags,
+    (stream >> 24) & 127, (stream >> 16) & 255, (stream >> 8) & 255, stream & 255]
+  (Bytes.from_list(head) ?? empty()) + payload
+}
+
+fn empty() -> Bytes {
+  "".to_bytes()
+}
+
+// A number as 4 bytes, big-endian.
+private fn be32(n: Int) -> Bytes {
+  Bytes.from_list([(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]) ?? empty()
+}
+
+// One setting: its 2-byte id and 4-byte value.
+private fn setting(id: Int, value: Int) -> Bytes {
+  (Bytes.from_list([(id >> 8) & 255, id & 255]) ?? empty()) + be32(value)
+}
+
+// ---------------------------------------------------------------- the link
+
+// The connection itself: plain TCP (h2c, inside a data center) or TLS.
+type Link {
+  plain: net.Conn? = none
+  secure: tls.Conn? = none
+
+  // What arrived: none when the other side closed, Unavailable when
+  // nothing came within `ms`.
+  fn read_within(self, ms: Int) -> Bytes?! {
+    match self.secure {
+      some(c) -> return c.read_bytes_within(ms)
+      none -> {}
+    }
+    match self.plain {
+      some(c) -> c.read_bytes_within(ms)
+      none -> none
+    }
+  }
+
+  fn write(self, data: Bytes) -> Bool {
+    match self.secure {
+      some(c) -> return c.write_bytes(data)
+      none -> {}
+    }
+    match self.plain {
+      some(c) -> c.write_bytes(data)
+      none -> false
+    }
+  }
+
+  // Who the other side's certificate names ("" without TLS, or when it
+  // showed none).
+  fn peer(self) -> String {
+    match self.secure {
+      some(c) -> c.peer_subject()
+      none -> ""
+    }
+  }
+
+  fn close(self) {
+    match self.secure {
+      some(c) -> c.close()
+      none -> {}
+    }
+    match self.plain {
+      some(c) -> c.close()
+      none -> {}
+    }
+  }
+}
+
+// ---------------------------------------------------------------- messages
+
+// What the manager hears: frames from the reader, and requests from the
+// processes using the connection.
+enum Event {
+  // A frame from the other side.
+  In(frame: Frame)
+
+  // The reader stopped: the other side closed, or sent something broken.
+  Lost(why: String, code: Int)
+
+  // A client opens a stream with these headers (name, value, name,
+  // value...); `end`: no body follows. The answer comes on `notes`:
+  // Opened(stream), or Gone if the connection can't take it.
+  Open(fields: List[String], end: Bool, notes: Channel[Note])
+
+  // Data on a stream; `end` closes this side after it. `Written` comes
+  // on the stream's channel once it's all on the wire.
+  Send(stream: Int, data: Bytes, end: Bool)
+
+  // Headers on a stream (a server's answer headers, or trailers with
+  // `end`). Sent after any data still waiting for its window.
+  Head(stream: Int, fields: List[String], end: Bool)
+
+  // The stream ends now, with this error code (CANCEL by default).
+  Cancel(stream: Int, code: Int)
+
+  // The stream's owner read `n` bytes of data: the window opens again.
+  Took(stream: Int, n: Int)
+
+  // The process answering a stream (server side): stopped if the
+  // client cancels the stream.
+  Owner(stream: Int, p: Process)
+
+  // Close the connection once its streams end (GOAWAY), or at once.
+  Shut(now: Bool)
+
+  // A unary answer, whole and at once: headers, data, then trailers.
+  Reply(stream: Int, head: List[String], data: Bytes, tail: List[String])
+
+  // A new connection, for a server's own process (never a manager's).
+  Accepted(link: Link)
+
+  /*
+    From Options.report to a manager that said Ended: it was forgotten,
+    so nothing more will be sent to it, and its process can end.
+  */
+  Forgotten
+
+  // Sent by a manager to Options.report: the connection with this
+  // generation takes no more streams (it closed, or is closing).
+  Ended(generation: Int)
+}
+
+// What a stream's owner hears, on its own channel.
+enum Note {
+  // The stream's number (a client's Open), and the manager to talk to.
+  Opened(stream: Int, inbox: Channel[Event])
+
+  // A header block: the answer's headers, or trailers (with `end`).
+  Headers(fields: List[String], end: Bool)
+
+  // Data; `end`: the other side sent all it will.
+  Data(bytes: Bytes, end: Bool)
+
+  // Everything sent with Send is on the wire.
+  Written
+
+  // The other side ended the stream with this error code.
+  Reset(code: Int)
+
+  /*
+    The connection ended under the stream. `unprocessed`: the other side
+    certainly never started it (it was never sent, or a GOAWAY said so),
+    so it can be sent again on another connection.
+  */
+  Gone(why: String, unprocessed: Bool)
+
+  // From the stream's user to the process that owns the stream: HTTP/2
+  // never sends it, so one channel carries both.
+  User(kind: Int, data: Bytes)
+}
+
+// A stream a server is asked to answer.
+type Arrival {
+  stream: Int
+  fields: List[String]
+  // The request has no body.
+  end: Bool
+  notes: Channel[Note]
+  inbox: Channel[Event]
+  // Who the client's TLS certificate names (mutual TLS), or "".
+  peer: String
+}
+
+// ---------------------------------------------------------------- the reader
+
+/*
+  Reads frames and hands them to the manager. A server first checks the
+  client's preface. A frame longer than this side allows ends the
+  connection (FRAME_SIZE_ERROR), as the protocol says.
+*/
+private fn read_frames(link: Link, inbox: Channel[Event], expect_preface: Bool) {
+  var buf = empty()
+  var preface = expect_preface
+
+  while true {
+    if preface and buf.len() >= 24 {
+      if buf.slice(0, 24) != PREFACE.to_bytes() {
+        inbox.send(Lost("this isn't HTTP/2: the connection didn't start with its preface", PROTOCOL_ERROR))
+        return
+      }
+      buf = buf.slice(24, buf.len())
+      preface = false
+    }
+
+    // Every whole frame in the buffer.
+    var at = 0
+    while not preface and buf.len() - at >= 9 {
+      let n = buf.byte(at) << 16 | buf.byte(at + 1) << 8 | buf.byte(at + 2)
+      if n > DEFAULT_FRAME {
+        inbox.send(Lost("a frame of {n} bytes, over the {DEFAULT_FRAME} this side allows", FRAME_SIZE_ERROR))
+        return
+      }
+      if buf.len() - at < 9 + n {
+        break
+      }
+      let kind = buf.byte(at + 3)
+      let flags = buf.byte(at + 4)
+      let stream = (buf.byte(at + 5) & 127) << 24 | buf.byte(at + 6) << 16 | buf.byte(at + 7) << 8 | buf.byte(at + 8)
+      inbox.send(In(Frame(kind, flags, stream, buf.slice(at + 9, at + 9 + n))))
+      at += 9 + n
+    }
+    if at > 0 {
+      buf = buf.slice(at, buf.len())
+    }
+
+    // A time limit on each read, so the process can be stopped.
+    match link.read_within(1000) {
+      ok(got) -> {
+        match got {
+          some(b) -> buf = buf + b
+          none -> {
+            inbox.send(Lost("the other side closed the connection", NO_ERROR))
+            return
+          }
+        }
+      }
+      err(_) -> {}
+    }
+  }
+}
+
+// ---------------------------------------------------------------- settings
+
+// What one side of a connection may do: from its SETTINGS frames.
+type Settings {
+  // How much a new stream may send before a WINDOW_UPDATE.
+  initial_window: Int = DEFAULT_WINDOW
+  // The largest frame payload it accepts.
+  max_frame: Int = DEFAULT_FRAME
+  // How many streams it lets the other side open at once (-1: no limit).
+  max_streams: Int = -1
+  // Whether a server may push (this side never accepts it).
+  push: Bool = true
+}
+
+// Choices for a connection, from the gRPC client's or server's settings.
+type Options {
+  // Is this the server's side?
+  server: Bool = false
+  // At most this many streams opened by the other side at once.
+  max_streams: Int = 100
+  // A PING when nothing came for this long (0: never), and the
+  // connection is lost when its answer doesn't come within ping_timeout_ms.
+  ping_every_ms: Int = 0
+  ping_timeout_ms: Int = 20000
+  // A server closes a connection idle this long (0: never), and one
+  // open this long (0: never), with GOAWAY so its calls end first.
+  max_idle_ms: Int = 0
+  max_age_ms: Int = 0
+  // How long the calls of a closing connection get to end.
+  grace_ms: Int = 10000
+  /*
+    A client opens at most this many streams on the connection, then
+    asks for a new one: GOAWAY, Ended to `report`, and the open streams
+    finish (0: until stream numbers run out, about a billion). Envoy's
+    max_requests_per_connection: it spreads calls over servers again.
+  */
+  stream_limit: Int = 0
+  // Where to say that the connection takes no more streams, and the
+  // number it's told by.
+  report: Channel[Event]? = none
+  generation: Int = 0
+}
+
+// ---------------------------------------------------------------- one stream
+
+type Stream {
+  notes: Channel[Note]
+  // What this side may still send (the peer's window for it).
+  window: Int
+  // What the peer may still send before this side gives window back.
+  room: Int
+  // What its owner read and hasn't been given back yet.
+  owed: Int
+  // Data waiting for window, and whether END_STREAM follows it.
+  pending: Bytes
+  end_after: Bool
+  // Its owner waits for Written.
+  waiting: Bool
+  // Headers to send once the data is out (trailers).
+  trailers: List[String]
+  trailers_end: Bool
+  has_trailers: Bool
+  // This side ended its half / the other side ended its half.
+  sent_end: Bool
+  got_end: Bool
+  // The process answering it, stopped if the stream is cancelled.
+  owner: Process?
+  // Its HEADERS were written: from then, the other side may have started it.
+  on_wire: Bool
+}
+
+private fn new_stream(notes: Channel[Note], window: Int) -> Stream {
+  Stream(notes, window, STREAM_WINDOW, 0, empty(), false, false, [], false, false, false, false, none, false)
+}
+
+// ---------------------------------------------------------------- the manager
+
+type Manager {
+  link: Link
+  inbox: Channel[Event]
+  // Options.report forgot this connection: nothing more comes from it.
+  forgotten: Bool = false
+  options: Options
+  peer: Settings
+  streams: Map[Int, Stream]
+  // The connection's own windows: what this side may send, what the peer
+  // may, and what was read and not given back yet.
+  window: Int
+  room: Int
+  owed: Int
+  // The next stream number this side opens (odd for a client).
+  next_stream: Int
+  // The highest stream number the other side opened.
+  last_peer_stream: Int
+  // Opens waiting for the peer's limit on streams.
+  queued_fields: List[List[String]]
+  queued_end: List[Bool]
+  queued_notes: List[Channel[Note]]
+  // A header block in pieces (HEADERS then CONTINUATION).
+  block_stream: Int
+  block: Bytes
+  block_end: Bool
+  // HPACK's table for what the peer sends.
+  table: hpack.Hpack
+  huff: hpack.Huffman
+  // Where a server's new streams go.
+  arrivals: Channel[Arrival]?
+  // GOAWAY: sent (no new streams from the peer) / received (none to it).
+  closing: Bool
+  peer_closing: Bool
+  peer_last: Int
+  closed: Bool
+  // Timers.
+  last_heard: Int
+  ping_sent: Int
+  started: Int
+  closing_since: Int
+
+  // ------------------------------------------------ writing
+
+  /*
+    Writes to the socket; a failed write loses the connection (`closed`).
+    Once closed, the link refuses every write, and losing it again does
+    nothing.
+  */
+  var fn write(self, data: Bytes) {
+    if not self.link.write(data) {
+      self.lose("the connection closed")
+    }
+  }
+
+  // A header block, split into CONTINUATION frames when it's bigger than
+  // the peer's frame size.
+  var fn send_headers(self, id: Int, fields: List[String], end: Bool) {
+    var block = empty()
+    var i = 0
+    while i + 1 < fields.len() {
+      block = block + hpack.hp_new(fields[i], fields[i + 1])
+      i += 2
+    }
+
+    let max = self.peer.max_frame
+    let flags = if end { END_STREAM } else { 0 }
+    if block.len() <= max {
+      self.write(frame_bytes(HEADERS, flags | END_HEADERS, id, block))
+      return
+    }
+
+    var out = frame_bytes(HEADERS, flags, id, block.slice(0, max))
+    var at = max
+    while at < block.len() {
+      let to = smaller(at + max, block.len())
+      let last = if to == block.len() { END_HEADERS } else { 0 }
+      out = out + frame_bytes(CONTINUATION, last, id, block.slice(at, to))
+      at = to
+    }
+    self.write(out)
+  }
+
+  // Ends the whole connection with GOAWAY and this error code.
+  var fn fail(self, code: Int, why: String) {
+    let payload = be32(self.last_peer_stream) + be32(code) + why.to_bytes()
+    self.link.write(frame_bytes(GOAWAY, 0, 0, payload))
+    self.lose("HTTP/2 error: {why}")
+  }
+
+  // Ends one stream with RST_STREAM, telling its owner.
+  var fn reset(self, id: Int, code: Int) {
+    self.write(frame_bytes(RST_STREAM, 0, id, be32(code)))
+    match self.streams[id] {
+      some(st) -> {
+        st.notes.send(Reset(code))
+        match st.owner {
+          some(p) -> p.stop()
+          none -> {}
+        }
+        self.streams.remove(id)
+        self.open_queued()
+      }
+      none -> {}
+    }
+  }
+
+  // The connection is gone: every stream hears why.
+  var fn lose(self, why: String) {
+    // Once: a write failing while it's lost doesn't lose it again.
+    if not self.closed {
+      self.closed = true
+      self.say_ended()
+      for id in self.streams.keys() {
+        match self.streams[id] {
+          some(st) -> {
+            st.notes.send(Gone(why, not st.on_wire))
+            match st.owner {
+              some(p) -> p.stop()
+              none -> {}
+            }
+          }
+          none -> {}
+        }
+      }
+      for notes in self.queued_notes {
+        notes.send(Gone(why, true))
+      }
+      self.streams = {}
+      self.queued_fields = []
+      self.queued_end = []
+      self.queued_notes = []
+      match self.arrivals {
+        some(a) -> a.close()
+        none -> {}
+      }
+      self.link.close()
+    }
+  }
+
+  // ------------------------------------------------ sending data
+
+  // Sends as much of a stream's waiting data as both windows allow, then
+  // its trailers, and tells its owner when all is on the wire.
+  var fn flush(self, id: Int, stream: Stream) {
+    var st = stream
+    // A failed write closes the connection, and the loop stops.
+    while not self.closed and st.pending.len() > 0 and st.window > 0 and self.window > 0 {
+      let n = smaller(smaller(st.pending.len(), st.window), smaller(self.window, self.peer.max_frame))
+      let last = n == st.pending.len()
+      let flags = if last and st.end_after and not st.has_trailers { END_STREAM } else { 0 }
+      self.write(frame_bytes(DATA, flags, id, st.pending.slice(0, n)))
+      st.pending = st.pending.slice(n, st.pending.len())
+      st.window -= n
+      self.window -= n
+      if flags == END_STREAM {
+        st.sent_end = true
+      }
+    }
+
+    if st.pending.len() == 0 {
+      if st.end_after and not st.sent_end and not st.has_trailers {
+        // The end, with no data left to carry it.
+        self.write(frame_bytes(DATA, END_STREAM, id, empty()))
+        st.sent_end = true
+      }
+      if st.has_trailers {
+        self.send_headers(id, st.trailers, st.trailers_end)
+        st.has_trailers = false
+        st.trailers = []
+        if st.trailers_end {
+          st.sent_end = true
+        }
+      }
+      if st.waiting {
+        st.waiting = false
+        st.notes.send(Written)
+      }
+    }
+
+    if self.streams.has(id) {
+      self.streams[id] = st
+      self.retire(id)
+    }
+  }
+
+  var fn flush_all(self) {
+    let ids = self.streams.keys()
+    let all = self.streams.values()
+    for i in 0..ids.len() {
+      self.flush(ids[i], all[i])
+    }
+  }
+
+  // A stream both sides ended is forgotten.
+  var fn retire(self, id: Int) {
+    match self.streams[id] {
+      some(st) -> {
+        let sent_all = st.sent_end and st.pending.len() == 0 and not st.has_trailers
+        if sent_all and st.got_end {
+          self.streams.remove(id)
+          self.open_queued()
+        } else if sent_all and self.options.server {
+          // A server's answer is complete before the client finished
+          // sending: it's told to stop, without an error (RFC 9113,
+          // 8.1), and the stream is forgotten. What it still sends is
+          // dropped, its flow-control credit given back.
+          self.write(frame_bytes(RST_STREAM, 0, id, be32(NO_ERROR)))
+          self.streams.remove(id)
+          self.open_queued()
+        }
+      }
+      none -> {}
+    }
+  }
+
+  // ------------------------------------------------ opening streams
+
+  // How many streams this side opened that are still open.
+  fn own_streams(self) -> Int {
+    var n = 0
+    for id in self.streams.keys() {
+      if self.mine(id) {
+        n += 1
+      }
+    }
+    n
+  }
+
+  fn mine(self, id: Int) -> Bool {
+    if self.options.server { id % 2 == 0 } else { id % 2 == 1 }
+  }
+
+  var fn open(self, fields: List[String], end: Bool, notes: Channel[Note]) {
+    if self.closing or self.peer_closing or self.closed {
+      notes.send(Gone("the connection is closing: open a new one", true))
+      return
+    }
+    if self.peer.max_streams >= 0 and self.own_streams() >= self.peer.max_streams {
+      // The peer's limit: the call waits for a stream to end.
+      self.queued_fields.push(fields)
+      self.queued_end.push(end)
+      self.queued_notes.push(notes)
+      return
+    }
+    // The last stream number allowed (it closes the connection, below).
+    let id = self.next_stream
+    let limit = if self.options.stream_limit > 0 { self.options.stream_limit * 2 - 1 } else { MAX_WINDOW }
+    self.next_stream += 2
+    if self.next_stream > limit {
+      // That was the last: new calls go to another connection, and this
+      // one closes once its streams end.
+      self.closing = true
+      self.closing_since = time.now_ms()
+      self.say_ended()
+    }
+    var st = new_stream(notes, self.peer.initial_window)
+    st.sent_end = end
+    self.streams[id] = st
+    self.send_headers(id, fields, end)
+    // Writing them may lose the connection, which tells the stream so.
+    if not self.closed {
+      st.on_wire = true
+      self.streams[id] = st
+      notes.send(Opened(id, self.inbox))
+    }
+  }
+
+  var fn open_queued(self) {
+    while self.queued_notes.len() > 0 and (self.peer.max_streams < 0 or self.own_streams() < self.peer.max_streams) {
+      let fields = self.queued_fields[0]
+      let end = self.queued_end[0]
+      let notes = self.queued_notes[0]
+      var f: List[List[String]] = []
+      var e: List[Bool] = []
+      var n: List[Channel[Note]] = []
+      for i in 1..self.queued_notes.len() {
+        f.push(self.queued_fields[i])
+        e.push(self.queued_end[i])
+        n.push(self.queued_notes[i])
+      }
+      self.queued_fields = f
+      self.queued_end = e
+      self.queued_notes = n
+      self.open(fields, end, notes)
+    }
+  }
+
+  // ------------------------------------------------ what the program asks
+
+  var fn handle(self, e: Event) {
+    match e {
+      In(f) -> {
+        self.last_heard = time.now_ms()
+        self.frame(f)
+      }
+      Lost(why, code) -> {
+        if code != NO_ERROR {
+          self.fail(code, why)
+        } else {
+          self.lose(why)
+        }
+      }
+      Open(fields, end, notes) -> self.open(fields, end, notes)
+      Send(id, data, end) -> {
+        match self.streams[id] {
+          some(s) -> {
+            var st = s
+            if st.sent_end {
+              st.notes.send(Written)
+              return
+            }
+            st.pending = st.pending + data
+            st.end_after = st.end_after or end
+            st.waiting = true
+            self.streams[id] = st
+            self.flush(id, st)
+          }
+          none -> {}
+        }
+      }
+      Head(id, fields, end) -> {
+        match self.streams[id] {
+          some(s) -> {
+            var st = s
+            if st.sent_end {
+              return
+            }
+            if st.pending.len() > 0 {
+              st.trailers = fields
+              st.trailers_end = end
+              st.has_trailers = true
+              self.streams[id] = st
+              return
+            }
+            self.send_headers(id, fields, end)
+            if end {
+              st.sent_end = true
+            }
+            self.streams[id] = st
+            self.retire(id)
+          }
+          none -> {}
+        }
+      }
+      Cancel(id, code) -> {
+        if self.streams.has(id) {
+          self.write(frame_bytes(RST_STREAM, 0, id, be32(code)))
+          self.streams.remove(id)
+          self.open_queued()
+        }
+      }
+      Took(id, n) -> self.took(id, n)
+      Owner(id, p) -> {
+        match self.streams[id] {
+          some(s) -> {
+            var st = s
+            st.owner = p
+            self.streams[id] = st
+          }
+          // Already ended: the client cancelled before the answer started.
+          none -> p.stop()
+        }
+      }
+      // A server's stream stays until its answer is sent: then it's
+      // forgotten (retire).
+      Reply(id, head, data, tail) -> {
+        match self.streams[id] {
+          some(s) -> {
+            self.send_headers(id, head, false)
+            var st = s
+            st.pending = st.pending + data
+            st.trailers = tail
+            st.trailers_end = true
+            st.has_trailers = true
+            self.streams[id] = st
+            self.flush(id, st)
+          }
+          none -> {}
+        }
+      }
+      Ended(_) -> {}
+      Accepted(_) -> {}
+      Forgotten -> self.forgotten = true
+      Shut(now) -> {
+        if now {
+          self.fail(NO_ERROR, "closed")
+        } else {
+          self.goaway()
+        }
+      }
+    }
+  }
+
+  // Tells Options.report that this connection takes no new streams.
+  var fn say_ended(self) {
+    match self.options.report {
+      some(r) -> r.send(Ended(self.options.generation))
+      none -> {}
+    }
+  }
+
+  // Starts closing: no new streams from the peer, the open ones finish.
+  var fn goaway(self) {
+    if not self.closing and not self.closed {
+      self.closing = true
+      self.closing_since = time.now_ms()
+      self.write(frame_bytes(GOAWAY, 0, 0, be32(self.last_peer_stream) + be32(NO_ERROR)))
+    }
+  }
+
+  // The owner read `n` bytes: the peer may send them again.
+  var fn took(self, id: Int, n: Int) {
+    self.owed += n
+    if self.owed >= CONNECTION_WINDOW / 4 {
+      self.write(frame_bytes(WINDOW_UPDATE, 0, 0, be32(self.owed)))
+      self.room += self.owed
+      self.owed = 0
+    }
+    match self.streams[id] {
+      some(s) -> {
+        var st = s
+        if st.got_end {
+          return
+        }
+        st.owed += n
+        if st.owed >= STREAM_WINDOW / 4 {
+          self.write(frame_bytes(WINDOW_UPDATE, 0, id, be32(st.owed)))
+          st.room += st.owed
+          st.owed = 0
+        }
+        self.streams[id] = st
+      }
+      none -> {}
+    }
+  }
+
+  // ------------------------------------------------ frames from the peer
+
+  var fn frame(self, f: Frame) {
+    // A header block in pieces must be finished first.
+    if self.block_stream != 0 and (f.kind != CONTINUATION or f.stream != self.block_stream) {
+      self.fail(PROTOCOL_ERROR, "a header block was interrupted by another frame")
+      return
+    }
+
+    match f.kind {
+      0 -> self.data(f)
+      1 -> self.headers(f)
+      2 -> {}
+      3 -> self.rst(f)
+      4 -> self.settings(f)
+      5 -> self.fail(PROTOCOL_ERROR, "a pushed stream, which this side turned off")
+      6 -> self.ping(f)
+      7 -> self.peer_goaway(f)
+      8 -> self.window_update(f)
+      9 -> self.continuation(f)
+      // Frames of a kind HTTP/2 doesn't know are ignored, as it says.
+      _ -> {}
+    }
+  }
+
+  var fn data(self, f: Frame) {
+    if f.stream == 0 {
+      self.fail(PROTOCOL_ERROR, "DATA on stream 0")
+      return
+    }
+    let n = f.payload.len()
+    if n > self.room {
+      self.fail(FLOW_CONTROL_ERROR, "more data than the connection's window")
+      return
+    }
+    self.room -= n
+
+    var body = f.payload
+    if f.flags & PADDED != 0 {
+      if n < 1 or f.payload.byte(0) >= n {
+        self.fail(PROTOCOL_ERROR, "padding longer than the frame")
+        return
+      }
+      body = f.payload.slice(1, n - f.payload.byte(0))
+    }
+    let end = f.flags & END_STREAM != 0
+
+    var st = match self.streams[f.stream] {
+      some(s) -> s
+      none -> {
+        // A stream already ended: its data is dropped, the window kept.
+        self.took(f.stream, n)
+        if not self.mine(f.stream) and f.stream > self.last_peer_stream {
+          self.fail(PROTOCOL_ERROR, "DATA on a stream that was never opened")
+        } else {
+          self.write(frame_bytes(RST_STREAM, 0, f.stream, be32(STREAM_CLOSED)))
+        }
+        return
+      }
+    }
+    if st.got_end {
+      self.took(f.stream, n)
+      self.reset(f.stream, STREAM_CLOSED)
+      return
+    }
+    if n > st.room {
+      self.reset(f.stream, FLOW_CONTROL_ERROR)
+      return
+    }
+    st.room -= n
+    self.streams[f.stream] = st
+
+    // Padding is given back at once; the data when its owner reads it.
+    if n > body.len() {
+      self.took(f.stream, n - body.len())
+    }
+    if body.len() > 0 or end {
+      st.notes.send(Data(body, end))
+    }
+    if end {
+      st.got_end = true
+      self.streams[f.stream] = st
+      self.retire(f.stream)
+    }
+  }
+
+  var fn headers(self, f: Frame) {
+    if f.stream == 0 {
+      self.fail(PROTOCOL_ERROR, "HEADERS on stream 0")
+      return
+    }
+    var at = 0
+    var to = f.payload.len()
+    if f.flags & PADDED != 0 {
+      if to < 1 {
+        self.fail(PROTOCOL_ERROR, "a padded frame without its padding length")
+        return
+      }
+      to -= f.payload.byte(0)
+      at = 1
+    }
+    if f.flags & PRIORITY_FLAG != 0 {
+      at += 5
+    }
+    if at > to {
+      self.fail(PROTOCOL_ERROR, "padding longer than the frame")
+      return
+    }
+    let fragment = f.payload.slice(at, to)
+    let end = f.flags & END_STREAM != 0
+    if f.flags & END_HEADERS != 0 {
+      self.header_block(f.stream, fragment, end)
+    } else {
+      self.block_stream = f.stream
+      self.block = fragment
+      self.block_end = end
+    }
+  }
+
+  var fn continuation(self, f: Frame) {
+    if self.block_stream == 0 {
+      self.fail(PROTOCOL_ERROR, "CONTINUATION without HEADERS before it")
+      return
+    }
+    self.block = self.block + f.payload
+    // A header block may not grow without end.
+    if self.block.len() > 1048576 {
+      self.fail(ENHANCE_YOUR_CALM, "a header block over 1 MB")
+      return
+    }
+    if f.flags & END_HEADERS != 0 {
+      let id = self.block_stream
+      let block = self.block
+      self.block_stream = 0
+      self.block = empty()
+      self.header_block(id, block, self.block_end)
+    }
+  }
+
+  // A whole header block: decoded, then given to its stream.
+  var fn header_block(self, id: Int, block: Bytes, end: Bool) {
+    let d = self.huff.hpack_decode(self.table, block)
+    if not d.ok {
+      self.fail(COMPRESSION_ERROR, "a header block HPACK can't read")
+      return
+    }
+    self.table = d.table
+
+    match self.streams[id] {
+      some(s) -> {
+        var st = s
+        st.notes.send(Headers(d.headers, end))
+        if end {
+          st.got_end = true
+          self.streams[id] = st
+          self.retire(id)
+        }
+        return
+      }
+      none -> {}
+    }
+
+    if self.mine(id) or not self.options.server {
+      // An answer to a stream that ended already (cancelled): dropped.
+      return
+    }
+
+    // A new stream from a client.
+    if id <= self.last_peer_stream {
+      self.fail(PROTOCOL_ERROR, "a stream number that went backwards")
+      return
+    }
+    self.last_peer_stream = id
+    var open = 0
+    for k in self.streams.keys() {
+      if not self.mine(k) {
+        open += 1
+      }
+    }
+    if self.closing or open >= self.options.max_streams {
+      self.write(frame_bytes(RST_STREAM, 0, id, be32(REFUSED_STREAM)))
+      return
+    }
+    let notes: Channel[Note] = channel()
+    var st = new_stream(notes, self.peer.initial_window)
+    st.got_end = end
+    self.streams[id] = st
+    match self.arrivals {
+      some(a) -> a.send(Arrival(id, d.headers, end, notes, self.inbox, self.link.peer()))
+      none -> self.reset(id, REFUSED_STREAM)
+    }
+  }
+
+  var fn rst(self, f: Frame) {
+    if f.stream == 0 {
+      self.fail(PROTOCOL_ERROR, "RST_STREAM on stream 0")
+      return
+    }
+    if f.payload.len() != 4 {
+      self.fail(FRAME_SIZE_ERROR, "RST_STREAM of {f.payload.len()} bytes")
+      return
+    }
+    let code = f.payload.uint32_be(0)
+    match self.streams[f.stream] {
+      some(st) -> {
+        st.notes.send(Reset(code))
+        match st.owner {
+          some(p) -> p.stop()
+          none -> {}
+        }
+        self.streams.remove(f.stream)
+        self.open_queued()
+      }
+      none -> {}
+    }
+  }
+
+  var fn settings(self, f: Frame) {
+    if f.stream != 0 {
+      self.fail(PROTOCOL_ERROR, "SETTINGS on a stream")
+      return
+    }
+    if f.flags & ACK != 0 {
+      if f.payload.len() != 0 {
+        self.fail(FRAME_SIZE_ERROR, "a SETTINGS acknowledgement with a payload")
+      }
+      return
+    }
+    if f.payload.len() % 6 != 0 {
+      self.fail(FRAME_SIZE_ERROR, "SETTINGS of {f.payload.len()} bytes")
+      return
+    }
+
+    var at = 0
+    while at < f.payload.len() {
+      let id = f.payload.uint16_be(at)
+      let value = f.payload.uint32_be(at + 2)
+      at += 6
+      if id == 2 {
+        if value > 1 {
+          self.fail(PROTOCOL_ERROR, "ENABLE_PUSH must be 0 or 1")
+          return
+        }
+        self.peer.push = value == 1
+      } else if id == 3 {
+        self.peer.max_streams = value
+      } else if id == 4 {
+        if value > MAX_WINDOW {
+          self.fail(FLOW_CONTROL_ERROR, "a window over 2^31 - 1")
+          return
+        }
+        // Every open stream's window moves by the difference.
+        let delta = value - self.peer.initial_window
+        self.peer.initial_window = value
+        for k in self.streams.keys() {
+          match self.streams[k] {
+            some(s) -> {
+              var st = s
+              st.window += delta
+              self.streams[k] = st
+            }
+            none -> {}
+          }
+        }
+      } else if id == 5 {
+        if value < DEFAULT_FRAME or value > 16777215 {
+          self.fail(PROTOCOL_ERROR, "a frame size outside 16384 to 16777215")
+          return
+        }
+        self.peer.max_frame = value
+      }
+      // 1 (the header table: this side's encoder doesn't use it), 6
+      // (the header list size) and unknown settings change nothing.
+    }
+
+    self.write(frame_bytes(SETTINGS, ACK, 0, empty()))
+    self.flush_all()
+    self.open_queued()
+  }
+
+  var fn ping(self, f: Frame) {
+    if f.stream != 0 {
+      self.fail(PROTOCOL_ERROR, "PING on a stream")
+      return
+    }
+    if f.payload.len() != 8 {
+      self.fail(FRAME_SIZE_ERROR, "PING of {f.payload.len()} bytes")
+      return
+    }
+    if f.flags & ACK != 0 {
+      self.ping_sent = 0
+    } else {
+      self.write(frame_bytes(PING, ACK, 0, f.payload))
+    }
+  }
+
+  var fn peer_goaway(self, f: Frame) {
+    if f.stream != 0 or f.payload.len() < 8 {
+      self.fail(PROTOCOL_ERROR, "a broken GOAWAY")
+      return
+    }
+    let last = f.payload.uint32_be(0) & MAX_WINDOW
+    let code = f.payload.uint32_be(4)
+    self.peer_closing = true
+    self.peer_last = last
+    self.say_ended()
+    let why = if code == NO_ERROR {
+      "the other side is closing the connection and didn't start this call"
+    } else {
+      "the other side closed the connection (HTTP/2 error {code})"
+    }
+    for id in self.streams.keys() {
+      if self.mine(id) and id > last {
+        match self.streams[id] {
+          some(st) -> st.notes.send(Gone(why, true))
+          none -> {}
+        }
+        self.streams.remove(id)
+      }
+    }
+    for notes in self.queued_notes {
+      notes.send(Gone(why, true))
+    }
+    self.queued_fields = []
+    self.queued_end = []
+    self.queued_notes = []
+  }
+
+  var fn window_update(self, f: Frame) {
+    if f.payload.len() != 4 {
+      self.fail(FRAME_SIZE_ERROR, "WINDOW_UPDATE of {f.payload.len()} bytes")
+      return
+    }
+    let inc = f.payload.uint32_be(0) & MAX_WINDOW
+    if f.stream == 0 {
+      if inc == 0 {
+        self.fail(PROTOCOL_ERROR, "a window update of 0")
+        return
+      }
+      if self.window + inc > MAX_WINDOW {
+        self.fail(FLOW_CONTROL_ERROR, "the connection's window over 2^31 - 1")
+        return
+      }
+      self.window += inc
+      self.flush_all()
+      return
+    }
+    match self.streams[f.stream] {
+      some(s) -> {
+        if inc == 0 {
+          self.reset(f.stream, PROTOCOL_ERROR)
+          return
+        }
+        var st = s
+        if st.window + inc > MAX_WINDOW {
+          self.reset(f.stream, FLOW_CONTROL_ERROR)
+          return
+        }
+        st.window += inc
+        self.streams[f.stream] = st
+        self.flush(f.stream, st)
+      }
+      none -> {}
+    }
+  }
+
+  // ------------------------------------------------ timers
+
+  // Milliseconds until the next timer, or -1 when none is set.
+  fn next_timer(self) -> Int {
+    var due = -1
+    if self.options.ping_every_ms > 0 {
+      due = earliest(due, if self.ping_sent > 0 { self.ping_sent + self.options.ping_timeout_ms } else { self.last_heard + self.options.ping_every_ms })
+    }
+    if self.options.max_idle_ms > 0 and not self.closing {
+      due = earliest(due, self.last_heard + self.options.max_idle_ms)
+    }
+    if self.options.max_age_ms > 0 and not self.closing {
+      due = earliest(due, self.started + self.options.max_age_ms)
+    }
+    if self.closing {
+      due = earliest(due, self.closing_since + self.options.grace_ms)
+    }
+    if due < 0 {
+      return -1
+    }
+    let left = due - time.now_ms()
+    if left < 0 { 0 } else { left }
+  }
+
+  var fn timers(self) {
+    if self.closed {
+      return
+    }
+    let now = time.now_ms()
+
+    if self.options.ping_every_ms > 0 {
+      if self.ping_sent > 0 and now >= self.ping_sent + self.options.ping_timeout_ms {
+        self.lose("no answer to a keepalive ping within {self.options.ping_timeout_ms} ms: the connection is lost")
+        return
+      }
+      if self.ping_sent == 0 and now >= self.last_heard + self.options.ping_every_ms {
+        self.write(frame_bytes(PING, 0, 0, be32(0) + be32(now & MAX_WINDOW)))
+        self.ping_sent = now
+      }
+    }
+
+    if self.options.max_idle_ms > 0 and self.streams.len() == 0 and now >= self.last_heard + self.options.max_idle_ms {
+      self.goaway()
+    }
+    if self.options.max_age_ms > 0 and now >= self.started + self.options.max_age_ms {
+      self.goaway()
+    }
+
+    // A closing connection ends when its streams have, or its time is up.
+    if self.closing or self.peer_closing {
+      if self.streams.len() == 0 and self.queued_notes.len() == 0 {
+        self.lose("closed")
+        return
+      }
+    }
+    if self.closing and now >= self.closing_since + self.options.grace_ms {
+      self.fail(NO_ERROR, "its calls didn't end within {self.options.grace_ms} ms of closing")
+    }
+  }
+}
+
+/*
+  Starts a connection's reader and manager on `link`, which already said
+  the preface (a client) or must hear it (a server). A server gives
+  `arrivals`, where each new stream goes; a client opens them with Open.
+  Returns the manager's inbox.
+*/
+fn start(link: Link, options: Options, arrivals: Channel[Arrival]?) -> Channel[Event] {
+  let inbox: Channel[Event] = channel()
+  spawn run(link, inbox, options, arrivals)
+  inbox
+}
+
+private fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Channel[Arrival]?) {
+  let now = time.now_ms()
+  var m = Manager(
+    link: link,
+    inbox: inbox,
+    options: options,
+    peer: Settings(),
+    streams: {},
+    window: DEFAULT_WINDOW,
+    room: CONNECTION_WINDOW,
+    owed: 0,
+    next_stream: if options.server { 2 } else { 1 },
+    last_peer_stream: 0,
+    queued_fields: [],
+    queued_end: [],
+    queued_notes: [],
+    block_stream: 0,
+    block: empty(),
+    block_end: false,
+    table: hpack.hpack(),
+    huff: hpack.huffman(),
+    arrivals: arrivals,
+    closing: false,
+    peer_closing: false,
+    peer_last: MAX_WINDOW,
+    closed: false,
+    last_heard: now,
+    ping_sent: 0,
+    started: now,
+    closing_since: 0,
+  )
+
+  // The reader, linked: if either ends badly, so does the other.
+  let reader = spawn read_frames(link, inbox, options.server)
+  process.link(reader)
+
+  // This side's settings, and the connection's window opened to 16 MB.
+  var hello = empty()
+  if not options.server {
+    hello = PREFACE.to_bytes()
+  }
+  let mine = setting(2, 0) + setting(3, options.max_streams) + setting(4, STREAM_WINDOW)
+  hello = hello + frame_bytes(SETTINGS, 0, 0, mine)
+  hello = hello + frame_bytes(WINDOW_UPDATE, 0, 0, be32(CONNECTION_WINDOW - DEFAULT_WINDOW))
+  m.write(hello)
+
+  while not m.closed {
+    let wait = m.next_timer()
+    let got = if wait < 0 { inbox.receive() } else { inbox.receive_within(wait) }
+    match got {
+      some(e) -> m.handle(e)
+      none -> {}
+    }
+    m.timers()
+  }
+
+  // Late calls are answered first: stopping the reader stops this
+  // process too (they're linked). The link is closed, so the reader
+  // ends on its own meanwhile.
+  if not m.forgotten {
+    until_forgotten(inbox, options)
+  }
+  reader.stop()
+}
+
+/*
+  A closed connection's manager, with someone keeping track of it
+  (Options.report): calls that someone sent before it heard Ended are
+  refused, never left waiting, until it says the connection is
+  forgotten. They never reached the server, so they may go elsewhere.
+*/
+private fn until_forgotten(inbox: Channel[Event], options: Options) {
+  match options.report {
+    some(_) -> {}
+    none -> return
+  }
+  for e in inbox {
+    match e {
+      Open(_, _, notes) -> notes.send(Gone("the connection closed", true))
+      Forgotten -> return
+      _ -> {}
+    }
+  }
+}
+
+private fn smaller(a: Int, b: Int) -> Int {
+  if a < b { a } else { b }
+}
+
+// The earlier of two times, where -1 is "none".
+private fn earliest(a: Int, b: Int) -> Int {
+  if a < 0 or b < a { b } else { a }
+}

@@ -1,0 +1,95 @@
+// A server and a client written only with the code `binx protoc` makes
+// from desc/edge.proto: the four kinds of call, failures, metadata and
+// reflection's descriptor.
+
+import edge_pb
+import grpc
+import os
+
+// ---------------------------------------------------------------- the server
+
+fn get(c: grpc.Context, b: edge_pb.Box) -> edge_pb.Box! {
+  if b.get_text() == "fail" {
+    return NotFound("no box called fail")
+  }
+  c.set_header("x-city", c.metadata.get("x-city") ?? "?")?
+  edge_pb.Box(text: b.get_text() + "!", ratio: b.get_ratio() * 2.0)
+}
+
+fn up(s: edge_pb.EdgesUpServerStream) -> edge_pb.Box! {
+  var all = ""
+  while true {
+    match s.receive()? {
+      some(b) -> all = all + b.get_text()
+      none -> break
+    }
+  }
+  edge_pb.Box(text: all)
+}
+
+fn down(_c: grpc.Context, b: edge_pb.Box, s: edge_pb.EdgesDownServerStream) -> ! {
+  for i in 0..b.get_oct() {
+    s.send(edge_pb.Box(text: "{b.get_text()}{i}"))?
+  }
+}
+
+fn both(s: edge_pb.EdgesBothServerStream) -> ! {
+  s.set_header("x-mode", "echo")?
+  while true {
+    match s.receive()? {
+      some(b) -> s.send(edge_pb.Box(text: b.get_text().upper()))?
+      none -> break
+    }
+  }
+  s.set_trailer("x-done", "yes")?
+}
+
+// ---------------------------------------------------------------- the client
+
+fn main() -> ! {
+  let service = edge_pb.EdgesServer(get: get, up: up, down: down, both: both)
+  let port = os.args()[0].to_int() ?? 50051
+  let running = edge_pb.add_edges(grpc.server(), service).start(port)?
+  let api = edge_pb.edges_client(grpc.connect("localhost:{port}")?)
+
+  // Unary, with metadata both ways.
+  let call = api.with_metadata("x-city", "Montreal").with_timeout(5000)
+  let b = call.get(edge_pb.Box(text: "hello", ratio: 0.75))?
+  print("get: {b.get_text()} {b.get_ratio()}")
+  match api.get(edge_pb.Box(text: "fail")) {
+    ok(_) -> print("get fail: answered?")
+    err(e) -> print("get fail: {grpc.code_name(grpc.code_of(e))} {e.message}")
+  }
+
+  // Client streaming.
+  let u = api.up()?
+  for t in ["Qu", "é", "bec"] {
+    u.send(edge_pb.Box(text: t))?
+  }
+  print("up: {u.close_and_receive()?.get_text()}")
+
+  // Server streaming.
+  let d = api.down(edge_pb.Box(text: "box", oct: 3))?
+  var got = ""
+  while true {
+    match d.receive()? {
+      some(x) -> got = got + " " + x.get_text()
+      none -> break
+    }
+  }
+  print("down:{got}")
+
+  // Both ways.
+  let s = api.both()?
+  s.send(edge_pb.Box(text: "laval"))?
+  print("both: {(s.receive()? ?? edge_pb.Box()).get_text()} {s.headers().get("x-mode") ?? "-"}")
+  s.close_send()?
+  match s.receive()? {
+    some(_) -> print("both: more?")
+    none -> print("both: ended {s.trailers().get("x-done") ?? "-"}")
+  }
+
+  // The descriptor reflection serves: protoc's bytes for edge.proto.
+  print("descriptor: {edge_pb.file_descriptor().len()} bytes")
+  running.stop()
+}

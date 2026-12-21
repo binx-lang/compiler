@@ -1,0 +1,7 @@
+get: hello! 1.5
+get fail: NOT_FOUND no box called fail
+up: Québec
+down: box0 box1 box2
+both: LAVAL echo
+both: ended yes
+descriptor: 1033 bytes

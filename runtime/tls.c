@@ -750,6 +750,20 @@ BxStr *bx_ssl_alpn(int64_t sess) {
     return out;
 }
 
+// The subject of the certificate the other side showed, like
+// "CN=montreal-payments, O=Shop": a server's, or a client's with mutual
+// TLS. "" when it showed none (or the handshake hasn't happened yet).
+BxStr *bx_ssl_peer_subject(int64_t sess) {
+    Session *s = session_use(sess);
+    if (!s) return bx_str_from("", 0);
+    const mbedtls_x509_crt *crt = mbedtls_ssl_get_peer_cert(&s->ssl);
+    char buf[1024];
+    int n = crt ? mbedtls_x509_dn_gets(buf, sizeof buf, &crt->subject) : 0;
+    BxStr *out = bx_str_from(n > 0 ? buf : "", n > 0 ? n : 0);
+    session_done(s);
+    return out;
+}
+
 // Process `p` crashed or was stopped: close the TLS sessions on sockets it
 // used last (freeing them, and closing their sockets).
 static void close_owned(uint64_t p) {

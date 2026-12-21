@@ -1,0 +1,50 @@
+syntax = "proto2";
+package edge.v1;
+import public "edge/dep.proto";
+
+message Box {
+  optional double ratio = 1 [default = 1.5];
+  optional float small = 2 [default = -inf];
+  optional double nothing = 3 [default = nan];
+  optional int32 oct = 4 [default = 017];
+  optional int64 hex = 5 [default = 0x1F];
+  optional bytes raw = 6 [default = "a\001\n\"z"];
+  optional string text = 7 [default = "caf\303\251 \t"];
+  optional Kind kind = 8 [default = BIG];
+  optional bool on = 9 [default = true];
+  repeated int32 packed_on = 10 [packed = true];
+  optional string custom = 11 [json_name = "theName"];
+  optional group Item = 12 {
+    optional int32 n = 1;
+  }
+  map<string, Box> children = 13;
+  message Inner {}
+  map<int32, string> by_id = 14;
+  extensions 100 to 199, 500 to max;
+  reserved 20 to 25, 30;
+  reserved "old", "older";
+  enum Kind {
+    SMALL = 0;
+    BIG = 1;
+    reserved 5 to 9, 100 to max;
+    reserved "HUGE";
+  }
+  oneof choice {
+    string a = 40;
+    int32 b = 41;
+  }
+  extend Dep {
+    optional int32 inner_ext = 101;
+  }
+}
+
+extend Dep {
+  repeated string tags = 100;
+}
+
+service Edges {
+  rpc Get(Box) returns (Box);
+  rpc Up(stream Box) returns (Box);
+  rpc Down(Box) returns (stream Box);
+  rpc Both(stream Box) returns (stream Box);
+}
