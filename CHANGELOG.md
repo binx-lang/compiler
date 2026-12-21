@@ -7,6 +7,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Language
 
 - **Sanitizers: `--sanitize address`, `thread` or `undefined`** on `run`, `test` and `build` builds the C runtime with AddressSanitizer, ThreadSanitizer or UndefinedBehaviorSanitizer, to find memory errors, data races and undefined behavior in it under real programs. See [Sanitizers](docs/testing.md#sanitizers-checking-the-c-runtime).
+- **`CC` chooses the C compiler** that compiles the runtime and links programs, as for make and cargo (for example Homebrew's LLVM, whose sanitizers work on a Mac where Xcode's don't). `binx report` shows it, and an error naming a compiler that can't start says when `CC` chose it.
 - **Fixed: races in the scheduler**, found by ThreadSanitizer on BinX's own examples:
   - **Two could read freed memory**, rarely and with precise timing. A worker read a process's priority right after queueing it, and a parking process checked for `process.stop` right after making itself wakeable; in both gaps another worker could run the process to its end and free it. Both now read what they need first. `process.stop` and parking now use a handshake in which one side always sees the other, so a stop is never missed.
   - **Workers glanced at each other's run queues** without synchronization, to decide whether stealing was worth it: harmless in practice, but undefined behavior in C. They now use relaxed atomics, which compile to the same instructions.

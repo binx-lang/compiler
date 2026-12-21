@@ -211,6 +211,7 @@ For the compiler:
 | Variable | What it sets |
 |---|---|
 | `BINX_HOME=path` | Where packages, the compiled runtime, the update check, the last `binx bench` results and `binx profile`'s flame graphs are kept (default `~/.binx`) |
+| `CC=path` | The C compiler for the runtime and linking, instead of `cc` (as for make and cargo) |
 | `BINX_CLANG=path` | Which clang compiles the number-crunching code (and, with `--target`, everything) |
 | `BINX_KITS=yes` / `BINX_KITS=no` | `--target` downloads a missing kit without asking (CI) / never downloads |
 | `BINX_KITS_URL=url-or-folder` | Where kits are downloaded from: a mirror, or a folder of kit files (offline computers) |

@@ -49,6 +49,7 @@ void __llvm_profile_set_filename(const char *name);
 #ifdef BX_ASAN
 #include <sanitizer/asan_interface.h>
 #include <sanitizer/lsan_interface.h>
+#include <unistd.h> // _exit
 #define bx_asan_unpoison(p, n) __asan_unpoison_memory_region((p), (n))
 #else
 #define bx_asan_unpoison(p, n) ((void)(p), (void)(n))

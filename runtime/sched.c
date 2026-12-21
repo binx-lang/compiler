@@ -213,9 +213,17 @@ static void q_wake(int q, int wakefd) {
     kevent(q, &ev, 1, NULL, 0, NULL);
 }
 
+// kevent gets its own copy of the time limit: the callers pass shared
+// constants, and some sanitizer versions treat kevent's time limit as
+// written, which would make every worker's call look like a data race.
 static void q_sleep(int q, const struct timespec *t) {
     struct kevent ev;
-    kevent(q, NULL, 0, &ev, 1, t);
+    struct timespec own, *tp = NULL;
+    if (t) {
+        own = *t;
+        tp = &own;
+    }
+    kevent(q, NULL, 0, &ev, 1, tp);
 }
 
 // `bits`: the directions to report (bit 0 read, bit 1 write); `dir` was just added.
@@ -256,7 +264,12 @@ static void q_deadline(int q, int64_t ms) {
 }
 
 static int q_wait(int q, QEvent *evs, int cap, const struct timespec *timeout) {
-    return kevent(q, NULL, 0, evs, cap, timeout);
+    struct timespec own, *tp = NULL; // its own copy, as in q_sleep
+    if (timeout) {
+        own = *timeout;
+        tp = &own;
+    }
+    return kevent(q, NULL, 0, evs, cap, tp);
 }
 
 // Returns how many processes it woke.

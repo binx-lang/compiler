@@ -182,10 +182,10 @@ A problem stops the program with the C compiler's report: what went wrong, where
 | | Linux | macOS |
 |---|---|---|
 | `undefined` | ✅ | ✅ |
-| `address` | ✅ | Where Xcode's sanitizers work. With Xcode's clang 17 on macOS 27 they don't, for any C program: `address` hangs at start, `thread` crashes. Use Linux (a container works) |
+| `address` | ✅ | ✅ with Xcode 16, or Homebrew's LLVM (`brew install llvm`, then `CC=/opt/homebrew/opt/llvm/bin/clang binx test --sanitize address`). Xcode's clang 17 on macOS 27 can't: its sanitizers hang or crash at start, for any C program |
 | `thread` | ✅; in Docker, start the container with `--security-opt seccomp=unconfined`; on Ubuntu 24.04, `sudo sysctl vm.mmap_rnd_bits=28` first | Same as `address` |
 
-The sanitizer comes from the C compiler on the computer (`cc`), so the program is built for that computer only: `--sanitize` with `--target` is refused. On Linux, a sanitized program uses the system's C library instead of a built-in one, as with `--system-libc`, because the sanitizer replaces parts of it. `address` and `thread` can't be in one program: run them one after the other.
+The sanitizer comes from the C compiler on the computer (`cc`, or the one `CC` names), so the program is built for that computer only: `--sanitize` with `--target` is refused. On Linux, a sanitized program uses the system's C library instead of a built-in one, as with `--system-libc`, because the sanitizer replaces parts of it. `address` and `thread` can't be in one program: run them one after the other.
 
 ## Coverage
 

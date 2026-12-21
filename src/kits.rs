@@ -171,7 +171,7 @@ fn clang() -> Option<PathBuf> {
         return Some(PathBuf::from(c));
     }
     if !target::HOST_LINUX {
-        return Some(PathBuf::from("cc"));
+        return Some(PathBuf::from(crate::cc()));
     }
     crate::ir_compiler()
 }

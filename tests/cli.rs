@@ -1916,3 +1916,86 @@ fn big_programs() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `CC` names the C compiler, as for make and cargo: it compiles the runtime
+/// and links, `binx report` shows it, and a missing one is named in the error.
+#[cfg(unix)]
+#[test]
+fn cc_chooses_the_c_compiler() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp("cc");
+    let home = dir.join("home");
+    fs::write(
+        dir.join("main.bx"),
+        "fn main() {\n  print(\"Bonjour Laval\")\n}\n",
+    )
+    .unwrap();
+
+    // A compiler that notes each call, then hands it to the real cc.
+    let log = dir.join("calls.txt");
+    let wrapper = dir.join("my-cc");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho called >> '{}'\nexec cc \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    // Linux refuses to run a file another process may still be writing:
+    // other tests, starting programs at the same moment, briefly hold a copy
+    // of it open ("text file busy"). Once it starts here, it always will.
+    for _ in 0..200 {
+        match Command::new(&wrapper).arg("--version").output() {
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            _ => break,
+        }
+    }
+    let _ = fs::remove_file(&log);
+
+    let run = |cc: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(args)
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("BINX_HOME", &home)
+            .env("CC", cc)
+            .stdin(Stdio::null())
+            .output()
+            .expect("binx runs")
+    };
+
+    // It builds and runs the program through the wrapper.
+    let o = run(&wrapper, &["run", "main.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "Bonjour Laval\n");
+    assert!(fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("called"));
+
+    // binx report names it.
+    let o = run(&wrapper, &["report", "--info"]);
+    assert!(
+        out(&o).contains(&format!("C compiler ({})", wrapper.display())),
+        "{}",
+        out(&o)
+    );
+
+    // One that isn't there: the error names it. Where starting it fails, it
+    // also says CC chose it; under an emulator (Linux x86-64 on an ARM Mac)
+    // the missing program starts and exits with an error instead.
+    let missing = dir.join("no-such-cc");
+    let o = run(&missing, &["run", "main.bx"]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    let named = format!("`{}", missing.display());
+    assert!(
+        e.contains(&format!("cannot run the C compiler {named}` (set by CC)"))
+            || e.contains(&format!("{named} -c` failed")),
+        "{e}"
+    );
+}

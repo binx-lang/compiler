@@ -1673,6 +1673,28 @@ fn temp_dir() -> PathBuf {
 /// - Linux: `clang` if it's installed, or `cc` if that is clang: version 15
 ///   or newer, since BinX writes LLVM's opaque pointers (`ptr`). Without one,
 ///   everything stays on BinX's own back end: correct, slower on number loops.
+/// The C compiler: `CC` if it's set (as for make and cargo), else `cc`. It
+/// compiles the runtime and links programs; on a Mac it also compiles the
+/// compute functions.
+/// A C compiler that couldn't be started, by the name it was run as.
+fn cannot_run_cc(cmd: &Command, e: &std::io::Error) -> String {
+    let name = cmd.get_program().to_string_lossy();
+    let hint = if env::var("CC").is_ok_and(|c| !c.trim().is_empty()) {
+        " (set by CC)"
+    } else {
+        ""
+    };
+    format!("cannot run the C compiler `{name}`{hint}: {e}")
+}
+
+pub fn cc() -> String {
+    env::var("CC")
+        .ok()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "cc".to_string())
+}
+
 fn ir_compiler() -> Option<PathBuf> {
     static IR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     IR.get_or_init(|| {
@@ -1680,7 +1702,7 @@ fn ir_compiler() -> Option<PathBuf> {
             return Some(PathBuf::from(c));
         }
         if !target::linux() {
-            return Some(PathBuf::from("cc"));
+            return Some(PathBuf::from(cc()));
         }
         let new_clang = |cmd: &str| {
             let Ok(o) = Command::new(cmd).arg("--version").output() else {
@@ -1695,7 +1717,7 @@ fn ir_compiler() -> Option<PathBuf> {
                 .and_then(|m| m.trim().parse::<u32>().ok());
             o.status.success() && major.is_some_and(|m| m >= 15)
         };
-        ["clang", "cc"]
+        ["clang".to_string(), cc()]
             .into_iter()
             .find(|c| new_clang(c))
             .map(PathBuf::from)
@@ -1707,7 +1729,7 @@ fn ir_compiler() -> Option<PathBuf> {
 /// clang told the target and given the kit's C library.
 fn c_compiler() -> Command {
     match kits::active() {
-        None => Command::new("cc"),
+        None => Command::new(cc()),
         Some(k) => {
             let mut c = Command::new(&k.clang);
             c.arg(format!("--target={}", target::get().triple()))
@@ -1886,14 +1908,15 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
         };
         fs::write(&p, text).unwrap_or_else(|e| fail(format!("cannot write runtime: {e}")));
         if !name.ends_with(".h") {
-            let child = c_compiler()
+            let mut cmd = c_compiler();
+            let child = cmd
                 .args(&cflags)
                 .arg("-c")
                 .arg("-o")
                 .arg(p.with_extension("o"))
                 .arg(&p)
                 .spawn()
-                .unwrap_or_else(|e| fail(format!("cannot run the C compiler `cc`: {e}")));
+                .unwrap_or_else(|e| fail(cannot_run_cc(&cmd, &e)));
             jobs.push(child);
         }
     }
@@ -2062,15 +2085,15 @@ fn cached_objects(
         let jobs: Vec<_> = batch
             .iter()
             .map(|n| {
-                c_compiler()
-                    .current_dir(&dir)
+                let mut cmd = c_compiler();
+                cmd.current_dir(&dir)
                     .args(flags)
                     .arg("-c")
                     .arg("-o")
                     .arg(Path::new(n).with_extension("o"))
                     .arg(n)
                     .spawn()
-                    .unwrap_or_else(|e| fail(format!("cannot run the C compiler `cc`: {e}")))
+                    .unwrap_or_else(|e| fail(cannot_run_cc(&cmd, &e)))
             })
             .collect();
         for mut j in jobs {
@@ -2175,7 +2198,7 @@ fn link(prog: &Compiled, out: &Path) {
     }
     let mut cmd = match kit {
         None => {
-            let mut c = Command::new("cc");
+            let mut c = Command::new(cc());
             c.arg("-O2");
             if runtime_coverage() {
                 c.arg("-fprofile-instr-generate");
@@ -2189,14 +2212,15 @@ fn link(prog: &Compiled, out: &Path) {
                 // linker records in the program, so two builds of the same
                 // code would differ (tests/reproducible.rs).
                 let obj = dir.join("program.o");
-                let ok = Command::new("cc")
-                    .args(["-c", "-o"])
-                    .arg(&obj)
-                    .arg(&asm_path)
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if !ok {
-                    fail("cannot assemble the program (cc -c)");
+                let mut asm = Command::new(cc());
+                asm.args(["-c", "-o"]).arg(&obj).arg(&asm_path);
+                match asm.status() {
+                    Ok(st) if st.success() => {}
+                    Ok(_) => fail(format!(
+                        "cannot assemble the program (`{} -c` failed)",
+                        cc()
+                    )),
+                    Err(e) => fail(cannot_run_cc(&asm, &e)),
                 }
                 c.arg("-Wl,--gc-sections");
                 c.arg("-o").arg(out).arg(&obj);

@@ -202,13 +202,14 @@ pub fn gather(program: Option<&str>) -> String {
         lines.push(format!("C library: {c}"));
     }
     lines.push(format!(
-        "C compiler (cc): {}",
-        first_line("cc", &["--version"]).unwrap_or_else(|| "not found".into())
+        "C compiler ({}): {}",
+        crate::cc(),
+        first_line(&crate::cc(), &["--version"]).unwrap_or_else(|| "not found".into())
     ));
     lines.push(format!(
         "LLVM (compute functions): {}",
         match crate::ir_compiler() {
-            Some(p) if p == Path::new("cc") => "the same clang as cc".to_string(),
+            Some(p) if p == Path::new(&crate::cc()) => format!("the same clang as {}", crate::cc()),
             Some(p) => first_line(&p.to_string_lossy(), &["--version"])
                 .unwrap_or_else(|| p.display().to_string()),
             None => "none (needs clang 15 or newer)".to_string(),
