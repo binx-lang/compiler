@@ -1,0 +1,13 @@
+shop.v1.Order: same bytes as protoc (115)
+shop.v1.Order decoded and encoded again: same bytes as protoc (115)
+Montréal 2 2 poutine 40
+bagel 0 2 true
+paid 2600 in cash
+binx.test.All decoded and encoded again: same bytes as protoc (268)
+2147483647 -1 -64 -5 1.5 -0.1 Québec, été ☀
+3 1e300 Sherbrooke -7 9
+old.Box decoded and encoded again: same bytes as protoc (40)
+old.Box: same bytes as protoc (40)
+10 Montreal 1 -1.5 true
+protobuf: old.Box is missing its required field label
+unknown fields kept: same bytes as protoc (40)

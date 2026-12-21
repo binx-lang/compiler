@@ -38,6 +38,7 @@ mod peephole;
 mod permissions;
 mod pkg;
 mod profile;
+mod protoc;
 mod records;
 mod regprio;
 mod repl;
@@ -2395,6 +2396,7 @@ fn main() {
     match cmd.as_str() {
         "self-update" => update::self_update(&args[1..]),
         "report" => report::run(&args[1..]),
+        "protoc" => protoc::run(&args[1..]),
         "explain" => explain::run(&args[1..]),
         "repl" => repl::run(&args[1..]),
         "__update-check" => update::background_check(),

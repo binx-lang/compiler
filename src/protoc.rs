@@ -41,8 +41,6 @@ pub struct File {
 
 #[derive(Debug, Clone)]
 pub struct Message {
-    /// The name as written: `Line`.
-    pub name: String,
     /// With its package and the messages it's in: `shop.v1.Order.Line`.
     pub full: String,
     pub fields: Vec<Field>,
@@ -50,8 +48,6 @@ pub struct Message {
     pub oneofs: Vec<String>,
     /// A `map<K, V>` field's entry, which protoc makes a message of.
     pub map_entry: bool,
-    /// Where it was written, for messages about it.
-    pub line: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +131,8 @@ pub struct Field {
     pub packed: Option<bool>,
     /// proto2's `[default = ...]`, as written.
     pub default: Option<String>,
+    /// When that default is a string: its exact bytes.
+    pub default_raw: Option<Vec<u8>>,
     pub json_name: Option<String>,
     /// A proto2 group: its message is written between start and end markers.
     pub group: bool,
@@ -151,13 +149,11 @@ pub struct Enum {
     /// proto3 enums are open: a number the file doesn't list is kept.
     /// proto2 enums are closed: one is treated as an unknown field.
     pub closed: bool,
-    pub line: usize,
 }
 
 #[derive(Debug, Clone)]
 pub struct Service {
     pub name: String,
-    pub full: String,
     pub methods: Vec<Method>,
 }
 
@@ -166,8 +162,6 @@ pub struct Method {
     pub name: String,
     pub input: String,
     pub output: String,
-    pub client_streams: bool,
-    pub server_streams: bool,
 }
 
 // ---------------------------------------------------------------- reading text
@@ -177,7 +171,9 @@ enum Tok {
     Ident(String),
     Int(String),
     Float(String),
-    Str(String),
+    /// A string's bytes, exactly as its escapes say (a bytes default may
+    /// hold any byte).
+    Str(Vec<u8>),
     Sym(char),
     End,
 }
@@ -319,11 +315,7 @@ impl<'a> Lexer<'a> {
                     break;
                 }
             }
-            return match String::from_utf8(out) {
-                Ok(s) => Ok((Tok::Str(s), line, col)),
-                // Bytes defaults may hold any bytes: kept as Latin-1 text.
-                Err(e) => Ok((Tok::Str(e.into_bytes().iter().map(|&b| b as char).collect()), line, col)),
-            };
+            return Ok((Tok::Str(out), line, col));
         }
         self.bump();
         Ok((Tok::Sym(c as char), line, col))
@@ -377,7 +369,8 @@ impl<'a> Lexer<'a> {
                     }
                     v = v * 16 + (self.bump() as char).to_digit(16).unwrap_or(0);
                 }
-                let ch = char::from_u32(v).ok_or_else(|| self.error("a \\u escape that isn't a character"))?;
+                let ch = char::from_u32(v)
+                    .ok_or_else(|| self.error("a \\u escape that isn't a character"))?;
                 let mut buf = [0u8; 4];
                 out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
             }
@@ -462,7 +455,7 @@ impl<'a> Parser<'a> {
         match &self.tok {
             Tok::Ident(s) => format!("`{s}`"),
             Tok::Int(s) | Tok::Float(s) => format!("the number {s}"),
-            Tok::Str(s) => format!("the string {s:?}"),
+            Tok::Str(s) => format!("the string {:?}", String::from_utf8_lossy(s)),
             Tok::Sym(c) => format!("`{c}`"),
             Tok::End => "the end of the file".into(),
         }
@@ -498,11 +491,15 @@ impl<'a> Parser<'a> {
     fn string(&mut self) -> Result<String, String> {
         match &self.tok {
             Tok::Str(s) => {
-                let s = s.clone();
+                let s = String::from_utf8(s.clone())
+                    .map_err(|_| self.error("this string isn't valid UTF-8 text"))?;
                 self.advance()?;
                 Ok(s)
             }
-            _ => Err(self.error(format!("expected a string in quotes, found {}", self.describe()))),
+            _ => Err(self.error(format!(
+                "expected a string in quotes, found {}",
+                self.describe()
+            ))),
         }
     }
 
@@ -512,17 +509,16 @@ impl<'a> Parser<'a> {
         let (line, col) = (self.line, self.col);
         let text = match &self.tok {
             Tok::Int(s) => s.clone(),
-            _ => return Err(self.error(format!("expected a whole number, found {}", self.describe()))),
+            _ => {
+                return Err(self.error(format!(
+                    "expected a whole number, found {}",
+                    self.describe()
+                )))
+            }
         };
         self.advance()?;
-        let v = if let Some(h) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-            i128::from_str_radix(h, 16)
-        } else if text.len() > 1 && text.starts_with('0') {
-            i128::from_str_radix(&text[1..], 8)
-        } else {
-            text.parse::<i128>()
-        }
-        .map_err(|_| format!("{line}:{col}: {text} isn't a whole number"))?;
+        let v =
+            parse_int(&text).ok_or_else(|| format!("{line}:{col}: {text} isn't a whole number"))?;
         let v = if neg { -v } else { v };
         i64::try_from(v).map_err(|_| format!("{line}:{col}: {text} is too big"))
     }
@@ -556,7 +552,11 @@ impl<'a> Parser<'a> {
             self.syntax = match s.as_str() {
                 "proto2" => Syntax::Proto2,
                 "proto3" => Syntax::Proto3,
-                _ => return Err(format!("{line}:{col}: unknown syntax {s:?}: it's \"proto2\" or \"proto3\"")),
+                _ => {
+                    return Err(format!(
+                        "{line}:{col}: unknown syntax {s:?}: it's \"proto2\" or \"proto3\""
+                    ))
+                }
             };
             self.end_statement()?;
             saw_syntax = true;
@@ -591,7 +591,7 @@ impl<'a> Parser<'a> {
                 "option" => self.option_statement()?,
                 "message" => {
                     let scope = self.package.clone();
-                    self.message(&scope, line)?;
+                    self.message(&scope)?;
                 }
                 "enum" => {
                     let scope = self.package.clone();
@@ -662,12 +662,17 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let neg = self.eat_sym('-')? ;
-        let sign = if neg { "-" } else { self.eat_sym('+')?; "" };
+        let neg = self.eat_sym('-')?;
+        let sign = if neg {
+            "-"
+        } else {
+            self.eat_sym('+')?;
+            ""
+        };
         let v = match self.advance()? {
             Tok::Ident(s) => s,
             Tok::Int(s) | Tok::Float(s) => s,
-            Tok::Str(s) => return Ok(s),
+            Tok::Str(s) => return Ok(String::from_utf8_lossy(&s).into_owned()),
             other => {
                 return Err(self.error(format!(
                     "expected a value, found {}",
@@ -690,7 +695,10 @@ impl<'a> Parser<'a> {
             let (line, col) = (self.line, self.col);
             let name = self.option_name()?;
             self.expect_sym('=')?;
-            let is_str = matches!(self.tok, Tok::Str(_));
+            let raw = match &self.tok {
+                Tok::Str(b) => Some(b.clone()),
+                _ => None,
+            };
             let value = self.constant()?;
             match name.as_str() {
                 "packed" => {
@@ -704,8 +712,8 @@ impl<'a> Parser<'a> {
                     if self.syntax == Syntax::Proto3 {
                         return Err(format!("{line}:{col}: proto3 has no `default` values (every field's default is 0, \"\" or false)"));
                     }
-                    // Strings keep a mark, so "1" and 1 stay apart.
-                    f.default = Some(if is_str { format!("\"{value}") } else { value });
+                    f.default = Some(value);
+                    f.default_raw = raw;
                 }
                 "json_name" => f.json_name = Some(value),
                 _ => {}
@@ -717,17 +725,15 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn message(&mut self, scope: &str, line: usize) -> Result<(), String> {
+    fn message(&mut self, scope: &str) -> Result<(), String> {
         let name = self.ident()?;
         let full = self.full_name(scope, &name);
         let at = self.messages.len();
         self.messages.push(Message {
-            name,
             full: full.clone(),
             fields: Vec::new(),
             oneofs: Vec::new(),
             map_entry: false,
-            line,
         });
         self.expect_sym('{')?;
         self.message_body(at, &full, None)?;
@@ -755,7 +761,7 @@ impl<'a> Parser<'a> {
             match word.as_str() {
                 "message" if oneof.is_none() => {
                     self.advance()?;
-                    self.message(full, line)?;
+                    self.message(full)?;
                 }
                 "enum" if oneof.is_none() => {
                     self.advance()?;
@@ -790,7 +796,7 @@ impl<'a> Parser<'a> {
                     if oneof.is_some() {
                         return Err(format!("{line}:{col}: a map can't be in a oneof"));
                     }
-                    self.map_field(at, full, line)?;
+                    self.map_field(at, line)?;
                 }
                 _ => self.field(at, full, oneof, line, col)?,
             }
@@ -821,7 +827,9 @@ impl<'a> Parser<'a> {
                 // `optional` is required in proto2 outside a oneof, unless
                 // the next word is a type followed by a name (a group or
                 // a field written without one is an error in protoc too).
-                return Err(format!("{line}:{col}: proto2 fields need a label: optional, required or repeated"));
+                return Err(format!(
+                    "{line}:{col}: proto2 fields need a label: optional, required or repeated"
+                ));
             }
             return Ok(Label::Plain);
         };
@@ -835,7 +843,14 @@ impl<'a> Parser<'a> {
         Ok(label)
     }
 
-    fn field(&mut self, at: usize, full: &str, oneof: Option<usize>, line: usize, col: usize) -> Result<(), String> {
+    fn field(
+        &mut self,
+        at: usize,
+        full: &str,
+        oneof: Option<usize>,
+        line: usize,
+        col: usize,
+    ) -> Result<(), String> {
         let mut label = self.label(oneof)?;
         if oneof.is_some() {
             label = Label::Optional;
@@ -861,6 +876,7 @@ impl<'a> Parser<'a> {
             oneof,
             packed: None,
             default: None,
+            default_raw: None,
             json_name: None,
             group: false,
             line,
@@ -876,14 +892,25 @@ impl<'a> Parser<'a> {
 
     /// proto2's `optional group Place = 2 { ... }`: a message type named
     /// `Place`, and a field `place` holding one, written as a group.
-    fn group(&mut self, at: usize, full: &str, label: Label, oneof: Option<usize>, line: usize) -> Result<(), String> {
+    fn group(
+        &mut self,
+        at: usize,
+        full: &str,
+        label: Label,
+        oneof: Option<usize>,
+        line: usize,
+    ) -> Result<(), String> {
         let (gline, gcol) = (self.line, self.col);
         if self.syntax == Syntax::Proto3 {
-            return Err(format!("{gline}:{gcol}: proto3 has no groups: use a message field"));
+            return Err(format!(
+                "{gline}:{gcol}: proto3 has no groups: use a message field"
+            ));
         }
         let name = self.ident()?;
         if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return Err(format!("{gline}:{gcol}: a group's name starts with a capital letter"));
+            return Err(format!(
+                "{gline}:{gcol}: a group's name starts with a capital letter"
+            ));
         }
         self.expect_sym('=')?;
         let number = self.int()?;
@@ -896,6 +923,7 @@ impl<'a> Parser<'a> {
             oneof,
             packed: None,
             default: None,
+            default_raw: None,
             json_name: None,
             group: true,
             line,
@@ -905,19 +933,17 @@ impl<'a> Parser<'a> {
         let gfull = self.full_name(full, &name);
         let gat = self.messages.len();
         self.messages.push(Message {
-            name,
             full: gfull.clone(),
             fields: Vec::new(),
             oneofs: Vec::new(),
             map_entry: false,
-            line,
         });
         self.expect_sym('{')?;
         self.message_body(gat, &gfull, None)
     }
 
     /// `map<string, int64> stock = 5;`
-    fn map_field(&mut self, at: usize, full: &str, line: usize) -> Result<(), String> {
+    fn map_field(&mut self, at: usize, line: usize) -> Result<(), String> {
         self.expect_sym('<')?;
         let (kline, kcol) = (self.line, self.col);
         let key = self.full_ident()?;
@@ -949,6 +975,7 @@ impl<'a> Parser<'a> {
             oneof: None,
             packed: None,
             default: None,
+            default_raw: None,
             json_name: None,
             group: false,
             line,
@@ -1011,7 +1038,9 @@ impl<'a> Parser<'a> {
             }
             self.end_statement()?;
             if values.iter().any(|(v, _)| *v == vname) {
-                return Err(format!("{vline}:{vcol}: `{vname}` is already in enum {full}"));
+                return Err(format!(
+                    "{vline}:{vcol}: `{vname}` is already in enum {full}"
+                ));
             }
             if !alias {
                 if let Some((other, _)) = values.iter().find(|(_, m)| *m == n) {
@@ -1036,14 +1065,12 @@ impl<'a> Parser<'a> {
             package: self.package.clone(),
             values,
             closed: self.syntax == Syntax::Proto2,
-            line,
         });
         Ok(())
     }
 
     fn service(&mut self) -> Result<Service, String> {
         let name = self.ident()?;
-        let full = self.full_name(&self.package.clone(), &name);
         self.expect_sym('{')?;
         let mut methods = Vec::new();
         loop {
@@ -1065,14 +1092,14 @@ impl<'a> Parser<'a> {
             }
             let mname = self.ident()?;
             self.expect_sym('(')?;
-            let client_streams = self.stream_word()?;
+            self.stream_word()?;
             let input = self.full_ident()?;
             self.expect_sym(')')?;
             if self.ident()? != "returns" {
                 return Err(self.error("expected `returns`"));
             }
             self.expect_sym('(')?;
-            let server_streams = self.stream_word()?;
+            self.stream_word()?;
             let output = self.full_ident()?;
             self.expect_sym(')')?;
             if self.eat_sym('{')? {
@@ -1095,17 +1122,17 @@ impl<'a> Parser<'a> {
                 name: mname,
                 input,
                 output,
-                client_streams,
-                server_streams,
             });
         }
-        Ok(Service { name, full, methods })
+        Ok(Service { name, methods })
     }
 
     /// `stream` before a method's message type, if it's there.
     fn stream_word(&mut self) -> Result<bool, String> {
         // `stream` is also a valid type name: it's the word only if a name follows.
-        if self.is_word("stream") && matches!(self.lex.peek_after_space(), b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'.') {
+        if self.is_word("stream")
+            && matches!(self.lex.peek_after_space(), b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'.')
+        {
             self.advance()?;
             return Ok(true);
         }
@@ -1148,7 +1175,9 @@ fn check_number(n: i64) -> Result<(), String> {
         return Err(format!("field numbers are 1 to 536870911, not {n}"));
     }
     if (19000..=19999).contains(&n) {
-        return Err(format!("field numbers 19000 to 19999 are kept for protobuf itself, not {n}"));
+        return Err(format!(
+            "field numbers 19000 to 19999 are kept for protobuf itself, not {n}"
+        ));
     }
     Ok(())
 }
@@ -1170,19 +1199,30 @@ pub fn load(paths: &[PathBuf], include: &[PathBuf]) -> Result<Set, String> {
     let mut todo: Vec<(String, Option<PathBuf>)> = Vec::new();
     for p in paths {
         // Named relative to the include folder it's in, as protoc does.
+        let p = p.strip_prefix(".").unwrap_or(p);
         let name = include
             .iter()
-            .find_map(|i| p.strip_prefix(i).ok())
+            .find_map(|i| {
+                p.strip_prefix(i.strip_prefix(".").unwrap_or(i))
+                    .ok()
+                    .filter(|r| !r.as_os_str().is_empty())
+            })
             .map(|r| r.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-        todo.push((name, Some(p.clone())));
+            .unwrap_or_else(|| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+        todo.push((name, Some(p.to_path_buf())));
     }
     while let Some((name, path)) = todo.pop() {
         if by_name.contains_key(&name) {
             continue;
         }
         let text = match path {
-            Some(p) => fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?,
+            Some(p) => {
+                fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?
+            }
             None => find_import(&name, include)?,
         };
         let f = parse(&name, &text)?;
@@ -1209,7 +1249,11 @@ fn find_import(name: &str, include: &[PathBuf]) -> Result<String, String> {
     let looked: Vec<String> = include.iter().map(|p| p.display().to_string()).collect();
     Err(format!(
         "cannot find the import {name:?} (looked in {}; add the folder it's in with -I)",
-        if looked.is_empty() { "no folders".to_string() } else { looked.join(", ") }
+        if looked.is_empty() {
+            "no folders".to_string()
+        } else {
+            looked.join(", ")
+        }
     ))
 }
 
@@ -1219,13 +1263,34 @@ pub fn well_known(name: &str) -> Option<&'static str> {
 }
 
 pub const WELL_KNOWN: &[(&str, &str)] = &[
-    ("google/protobuf/any.proto", include_str!("protoc/any.proto")),
-    ("google/protobuf/duration.proto", include_str!("protoc/duration.proto")),
-    ("google/protobuf/empty.proto", include_str!("protoc/empty.proto")),
-    ("google/protobuf/field_mask.proto", include_str!("protoc/field_mask.proto")),
-    ("google/protobuf/struct.proto", include_str!("protoc/struct.proto")),
-    ("google/protobuf/timestamp.proto", include_str!("protoc/timestamp.proto")),
-    ("google/protobuf/wrappers.proto", include_str!("protoc/wrappers.proto")),
+    (
+        "google/protobuf/any.proto",
+        include_str!("protoc/any.proto"),
+    ),
+    (
+        "google/protobuf/duration.proto",
+        include_str!("protoc/duration.proto"),
+    ),
+    (
+        "google/protobuf/empty.proto",
+        include_str!("protoc/empty.proto"),
+    ),
+    (
+        "google/protobuf/field_mask.proto",
+        include_str!("protoc/field_mask.proto"),
+    ),
+    (
+        "google/protobuf/struct.proto",
+        include_str!("protoc/struct.proto"),
+    ),
+    (
+        "google/protobuf/timestamp.proto",
+        include_str!("protoc/timestamp.proto"),
+    ),
+    (
+        "google/protobuf/wrappers.proto",
+        include_str!("protoc/wrappers.proto"),
+    ),
 ];
 
 /// Every type name in the set, resolved to a message or an enum, by
@@ -1250,11 +1315,21 @@ fn resolve(files: &mut [File]) -> Result<(), String> {
         let first = name.split('.').next().unwrap_or(name);
         let mut s = scope.to_string();
         loop {
-            let candidate_first = if s.is_empty() { first.to_string() } else { format!("{s}.{first}") };
+            let candidate_first = if s.is_empty() {
+                first.to_string()
+            } else {
+                format!("{s}.{first}")
+            };
             let has_first = kinds.contains_key(&candidate_first)
-                || kinds.keys().any(|k| k.starts_with(&format!("{candidate_first}.")));
+                || kinds
+                    .keys()
+                    .any(|k| k.starts_with(&format!("{candidate_first}.")));
             if has_first {
-                let full = if s.is_empty() { name.to_string() } else { format!("{s}.{name}") };
+                let full = if s.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{s}.{name}")
+                };
                 return kinds.get(&full).map(|&m| (full, m));
             }
             if s.is_empty() {
@@ -1266,28 +1341,32 @@ fn resolve(files: &mut [File]) -> Result<(), String> {
             };
         }
     };
-    for fi in 0..files.len() {
-        let fname = files[fi].name.clone();
-        for mi in 0..files[fi].messages.len() {
-            let scope = files[fi].messages[mi].full.clone();
-            for fd in 0..files[fi].messages[mi].fields.len() {
-                let field = &files[fi].messages[mi].fields[fd];
+    for file in files.iter_mut() {
+        let fname = file.name.clone();
+        for mi in 0..file.messages.len() {
+            let scope = file.messages[mi].full.clone();
+            for fd in 0..file.messages[mi].fields.len() {
+                let field = &file.messages[mi].fields[fd];
                 let line = field.line;
                 let kind = field.kind.clone();
                 let resolved = resolve_kind(&kind, &scope, &find)
                     .map_err(|n| format!("{fname}:{line}: unknown type `{n}` (not a message or an enum this file or its imports define)"))?;
-                files[fi].messages[mi].fields[fd].kind = resolved;
+                file.messages[mi].fields[fd].kind = resolved;
             }
         }
-        let package = files[fi].package.clone();
-        for si in 0..files[fi].services.len() {
-            for mi in 0..files[fi].services[si].methods.len() {
+        let package = file.package.clone();
+        for si in 0..file.services.len() {
+            for mi in 0..file.services[si].methods.len() {
                 for input in [true, false] {
-                    let m = &files[fi].services[si].methods[mi];
-                    let name = if input { m.input.clone() } else { m.output.clone() };
+                    let m = &file.services[si].methods[mi];
+                    let name = if input {
+                        m.input.clone()
+                    } else {
+                        m.output.clone()
+                    };
                     match find(&package, &name) {
                         Some((full, true)) => {
-                            let m = &mut files[fi].services[si].methods[mi];
+                            let m = &mut file.services[si].methods[mi];
                             if input {
                                 m.input = full;
                             } else {
@@ -1295,7 +1374,7 @@ fn resolve(files: &mut [File]) -> Result<(), String> {
                             }
                         }
                         _ => {
-                            let s = &files[fi].services[si];
+                            let s = &file.services[si];
                             return Err(format!(
                                 "{fname}: {}.{} uses `{name}`, which isn't a message",
                                 s.name, s.methods[mi].name
@@ -1324,11 +1403,11 @@ fn resolve(files: &mut [File]) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_kind(
-    kind: &Kind,
-    scope: &str,
-    find: &dyn Fn(&str, &str) -> Option<(String, bool)>,
-) -> Result<Kind, String> {
+/// Finds a type's full name from where it's used: the name, and whether
+/// it's a message (an enum otherwise).
+type Finder<'a> = dyn Fn(&str, &str) -> Option<(String, bool)> + 'a;
+
+fn resolve_kind(kind: &Kind, scope: &str, find: &Finder) -> Result<Kind, String> {
     Ok(match kind {
         Kind::Unresolved(n) => match find(scope, n) {
             Some((full, true)) => Kind::Message(full),
@@ -1341,41 +1420,49 @@ fn resolve_kind(
 }
 
 impl Set {
-    pub fn message(&self, full: &str) -> Option<(&File, &Message)> {
-        self.files
-            .iter()
-            .find_map(|f| f.messages.iter().find(|m| m.full == full).map(|m| (f, m)))
-    }
-
     pub fn enum_(&self, full: &str) -> Option<(&File, &Enum)> {
         self.files
             .iter()
             .find_map(|f| f.enums.iter().find(|e| e.full == full).map(|e| (f, e)))
     }
-
-    pub fn file(&self, name: &str) -> Option<&File> {
-        self.files.iter().find(|f| f.name == name)
-    }
-}
-
-/// The path `binx protoc` writes a file's code to, next to `out`.
-pub fn out_path(out: &Path, proto_name: &str) -> PathBuf {
-    let stem = Path::new(proto_name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    out.join(format!("{stem}_pb.bx"))
 }
 
 // ---------------------------------------------------------------- writing BinX
 
 /// BinX's words, which a field can't be named: `type` becomes `type_`.
 const RESERVED: &[&str] = &[
-    "fn", "extern", "import", "let", "var", "if", "else", "while", "return", "true", "false",
-    "and", "or", "not", "type", "enum", "for", "in", "match", "none", "nil", "break",
-    "continue", "spawn", "self", "some", "private", "catch", "as",
+    "fn",
+    "extern",
+    "import",
+    "let",
+    "var",
+    "if",
+    "else",
+    "while",
+    "return",
+    "true",
+    "false",
+    "and",
+    "or",
+    "not",
+    "type",
+    "enum",
+    "for",
+    "in",
+    "match",
+    "none",
+    "nil",
+    "break",
+    "continue",
+    "spawn",
+    "self",
+    "some",
+    "private",
+    "catch",
+    "as",
     // The generated methods.
-    "encode", "unknown_fields",
+    "encode",
+    "unknown_fields",
 ];
 
 fn field_ident(name: &str) -> String {
@@ -1428,7 +1515,13 @@ pub fn module_name(proto_name: &str) -> String {
         .unwrap_or_default();
     let mut m: String = stem
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
     if m.starts_with(|c: char| c.is_ascii_digit()) {
         m.insert(0, '_');
@@ -1453,7 +1546,9 @@ impl<'a> Gen<'a> {
             .set
             .files
             .iter()
-            .find(|f| f.messages.iter().any(|m| m.full == full) || f.enums.iter().any(|e| e.full == full))
+            .find(|f| {
+                f.messages.iter().any(|m| m.full == full) || f.enums.iter().any(|e| e.full == full)
+            })
             .expect("resolved names exist");
         let local = local_name(file, full);
         if file.name == self.file.name {
@@ -1467,10 +1562,6 @@ impl<'a> Gen<'a> {
 
     fn enum_of(&self, full: &str) -> &'a Enum {
         self.set.enum_(full).expect("resolved").1
-    }
-
-    fn message_of(&self, full: &str) -> &'a Message {
-        self.set.message(full).expect("resolved").1
     }
 
     /// The BinX type of one value of `kind`.
@@ -1543,7 +1634,8 @@ fn local_name(file: &File, full: &str) -> String {
     let rest = if file.package.is_empty() {
         full
     } else {
-        full.strip_prefix(&format!("{}.", file.package)).unwrap_or(full)
+        full.strip_prefix(&format!("{}.", file.package))
+            .unwrap_or(full)
     };
     rest.split('.').collect::<String>()
 }
@@ -1551,7 +1643,10 @@ fn local_name(file: &File, full: &str) -> String {
 /// The BinX case for enum value `value`: `Status` + `STATUS_PAID` -> `StatusPaid`.
 fn case_name(e: &Enum, value: &str) -> String {
     let prefix = format!("{}_", snake(&e.name).to_uppercase());
-    let rest = value.strip_prefix(&prefix).filter(|r| !r.is_empty()).unwrap_or(value);
+    let rest = value
+        .strip_prefix(&prefix)
+        .filter(|r| !r.is_empty())
+        .unwrap_or(value);
     // `OrderStatus` + `Paid`: the enum's name first keeps cases of
     // different enums apart, and keeps a name that starts with a digit a name.
     format!("{}{}", e_local(e), camel(rest))
@@ -1563,7 +1658,9 @@ fn e_local(e: &Enum) -> String {
     let rest = if e.package.is_empty() {
         e.full.as_str()
     } else {
-        e.full.strip_prefix(&format!("{}.", e.package)).unwrap_or(&e.full)
+        e.full
+            .strip_prefix(&format!("{}.", e.package))
+            .unwrap_or(&e.full)
     };
     rest.split('.').collect()
 }
@@ -1591,7 +1688,9 @@ fn wire_of(kind: &Kind, group: bool) -> &'static str {
     match kind {
         Kind::Scalar(Scalar::Double | Scalar::Fixed64 | Scalar::Sfixed64) => "protobuf.FIXED64",
         Kind::Scalar(Scalar::Float | Scalar::Fixed32 | Scalar::Sfixed32) => "protobuf.FIXED32",
-        Kind::Scalar(Scalar::String | Scalar::Bytes) | Kind::Message(_) | Kind::Map(..) => "protobuf.LENGTH",
+        Kind::Scalar(Scalar::String | Scalar::Bytes) | Kind::Message(_) | Kind::Map(..) => {
+            "protobuf.LENGTH"
+        }
         _ => "protobuf.VARINT",
     }
 }
@@ -1688,26 +1787,38 @@ pub fn generate(set: &Set, file: &File) -> Result<String, String> {
         }
         let n = local_name(file, &m.full);
         claim(n.clone(), format!("message {}", m.full))?;
-        claim(format!("decode_{}", snake(&n)), format!("message {}", m.full))?;
+        claim(
+            format!("decode_{}", snake(&n)),
+            format!("message {}", m.full),
+        )?;
         for (i, o) in m.oneofs.iter().enumerate() {
             let on = format!("{n}{}", camel(o));
             claim(on.clone(), format!("oneof {}.{o}", m.full))?;
             for f in m.fields.iter().filter(|f| f.oneof == Some(i)) {
-                claim(format!("{on}{}", camel(&f.name)), format!("field {}.{}", m.full, f.name))?;
+                claim(
+                    format!("{on}{}", camel(&f.name)),
+                    format!("field {}.{}", m.full, f.name),
+                )?;
             }
         }
     }
     for e in &file.enums {
         let n = local_name(file, &e.full);
         claim(n.clone(), format!("enum {}", e.full))?;
-        claim(format!("{}_from_number", snake(&n)), format!("enum {}", e.full))?;
+        claim(
+            format!("{}_from_number", snake(&n)),
+            format!("enum {}", e.full),
+        )?;
         let mut seen_numbers = std::collections::HashSet::new();
         for (v, num) in &e.values {
             if seen_numbers.insert(*num) {
                 claim(case_name(e, v), format!("value {}.{v}", e.full))?;
             }
         }
-        claim(unlisted_case(e), format!("the unlisted numbers of {}", e.full))?;
+        claim(
+            unlisted_case(e),
+            format!("the unlisted numbers of {}", e.full),
+        )?;
     }
     for m in &file.messages {
         for f in &m.fields {
@@ -1766,7 +1877,10 @@ impl Gen<'_> {
         for (c, _) in &cases {
             self.line(1, c);
         }
-        self.line(1, &format!("// A number this .proto file doesn't list (a newer one may)."));
+        self.line(
+            1,
+            "// A number this .proto file doesn't list (a newer one may).",
+        );
         self.line(1, &format!("{}(number: Int)", unlisted_case(e)));
         self.line(0, "");
         self.line(1, "fn number(self) -> Int {");
@@ -1779,7 +1893,10 @@ impl Gen<'_> {
         self.line(1, "}");
         self.line(0, "}");
         self.line(0, "");
-        self.line(0, &format!("fn {}_from_number(n: Int) -> {name} {{", snake(&name)));
+        self.line(
+            0,
+            &format!("fn {}_from_number(n: Int) -> {name} {{", snake(&name)),
+        );
         self.line(1, "match n {");
         for (c, n) in &cases {
             self.line(2, &format!("{n} -> {c}"));
@@ -1831,14 +1948,20 @@ impl Gen<'_> {
                 if !oneofs_written[i] {
                     oneofs_written[i] = true;
                     let o = &m.oneofs[i];
-                    self.line(1, &format!("{}: {name}{}? = none", field_ident(o), camel(o)));
+                    self.line(
+                        1,
+                        &format!("{}: {name}{}? = none", field_ident(o), camel(o)),
+                    );
                 }
                 continue;
             }
             let (ty, zero) = self.field_type(f);
             self.line(1, &format!("{}: {ty} = {zero}", field_ident(&f.name)));
         }
-        self.line(1, "// Fields this .proto file doesn't know, kept to be written back.");
+        self.line(
+            1,
+            "// Fields this .proto file doesn't know, kept to be written back.",
+        );
         self.line(1, "unknown_fields: Bytes = \"\".to_bytes()");
         self.line(0, "");
 
@@ -1847,7 +1970,10 @@ impl Gen<'_> {
             let Some(d) = &f.default else { continue };
             let vt = self.value_type(&f.kind);
             let value = self.default_value(f, d)?;
-            self.line(1, &format!("// {}, or its default when it isn't set.", f.name));
+            self.line(
+                1,
+                &format!("// {}, or its default when it isn't set.", f.name),
+            );
             self.line(1, &format!("fn get_{}(self) -> {vt} {{", f.name));
             self.line(2, &format!("self.{} ?? {value}", field_ident(&f.name)));
             self.line(1, "}");
@@ -1877,7 +2003,10 @@ impl Gen<'_> {
 
         // Decoding.
         let snake_name = snake(&name);
-        self.line(0, &format!("fn decode_{snake_name}(data: Bytes) -> {name}! {{"));
+        self.line(
+            0,
+            &format!("fn decode_{snake_name}(data: Bytes) -> {name}! {{"),
+        );
         self.line(1, &format!("var m = {name}()"));
         self.line(1, "for f in protobuf.fields(data) {");
         self.line(2, "match f.number {");
@@ -1910,32 +2039,36 @@ impl Gen<'_> {
 
     /// A proto2 `[default = ...]` as a BinX value.
     fn default_value(&mut self, f: &Field, d: &str) -> Result<String, String> {
-        let bad = || format!("{}:{}: the default of {} isn't a valid value for its type", self.file.name, f.line, f.name);
+        let bad = || {
+            format!(
+                "{}:{}: the default of {} isn't a valid value for its type",
+                self.file.name, f.line, f.name
+            )
+        };
         Ok(match &f.kind {
             Kind::Scalar(Scalar::String) => {
-                format!("{:?}", d.strip_prefix('"').ok_or_else(bad)?).replace('{', "\\{")
+                let raw = f.default_raw.as_ref().ok_or_else(bad)?;
+                let text = std::str::from_utf8(raw).map_err(|_| bad())?;
+                binx_text(text)
             }
-            Kind::Scalar(Scalar::Bytes) => format!(
-                "{:?}.to_bytes()",
-                d.strip_prefix('"').ok_or_else(bad)?
-            )
-            .replace('{', "\\{"),
-            Kind::Scalar(Scalar::Bool) => match d {
+            Kind::Scalar(Scalar::Bytes) => binx_bytes(f.default_raw.as_ref().ok_or_else(bad)?),
+            Kind::Scalar(Scalar::Bool) if f.default_raw.is_none() => match d {
                 "true" | "false" => d.to_string(),
                 _ => return Err(bad()),
             },
-            Kind::Scalar(Scalar::Double | Scalar::Float) => match d {
+            Kind::Scalar(Scalar::Double | Scalar::Float) if f.default_raw.is_none() => match d {
                 "inf" => {
                     self.uses_math = true;
-                    "math.INFINITY".into()
+                    // Infinity and NaN by their bits: BinX has no literal for them.
+                    "math.float_from_bits(9218868437227405312)".into()
                 }
                 "-inf" => {
                     self.uses_math = true;
-                    "-math.INFINITY".into()
+                    "math.float_from_bits(-4503599627370496)".into()
                 }
                 "nan" => {
                     self.uses_math = true;
-                    "math.NAN".into()
+                    "math.float_from_bits(9221120237041090560)".into()
                 }
                 _ => {
                     let v: f64 = d.parse().map_err(|_| bad())?;
@@ -1948,16 +2081,14 @@ impl Gen<'_> {
                 }
             },
             Kind::Scalar(_) => {
-                let v = if let Some(h) = d.strip_prefix("0x").or_else(|| d.strip_prefix("-0x")) {
-                    let n = i128::from_str_radix(h, 16).map_err(|_| bad())?;
-                    if d.starts_with('-') { -n } else { n }
-                } else {
-                    d.parse::<i128>().map_err(|_| bad())?
-                };
+                if f.default_raw.is_some() {
+                    return Err(bad());
+                }
+                let v = parse_int(d).ok_or_else(bad)?;
                 // uint64 above 2^63 - 1 is stored as a negative Int.
                 (v as u64 as i64).to_string()
             }
-            Kind::Enum(e) => {
+            Kind::Enum(e) if f.default_raw.is_none() => {
                 let en = self.enum_of(e);
                 if !en.values.iter().any(|(v, _)| v == d) {
                     return Err(bad());
@@ -2005,7 +2136,7 @@ impl Gen<'_> {
                     self.line(2, "}");
                 }
             }
-            (kind, Label::Plain) => {
+            (kind, Label::Plain) if !matches!(kind, Kind::Message(_)) => {
                 // proto3: a value equal to its zero isn't written.
                 let cond = match kind {
                     Kind::Scalar(Scalar::String) => format!("{me} != \"\""),
@@ -2038,12 +2169,16 @@ impl Gen<'_> {
         let o = &m.oneofs[i];
         let on = format!("{name}{}", camel(o));
         self.line(2, &format!("match self.{} {{", field_ident(o)));
+        self.line(3, "some(chosen) -> {");
+        self.line(4, "match chosen {");
         let fields: Vec<&Field> = m.fields.iter().filter(|f| f.oneof == Some(i)).collect();
         for f in fields {
-            self.line(3, &format!("some({on}{}(x)) -> {{", camel(&f.name)));
-            self.write_value(4, "w", f.number, &f.kind, "x", f.group);
-            self.line(3, "}");
+            self.line(5, &format!("{on}{}(x) -> {{", camel(&f.name)));
+            self.write_value(6, "w", f.number, &f.kind, "x", f.group);
+            self.line(5, "}");
         }
+        self.line(4, "}");
+        self.line(3, "}");
         self.line(3, "none -> {}");
         self.line(2, "}");
     }
@@ -2103,7 +2238,10 @@ impl Gen<'_> {
                 let vr = self.read_value(v, "e");
                 self.line(6, &format!("if e.number == 1 and e.wire == {kw} {{"));
                 self.line(7, &format!("k = {kr}"));
-                self.line(6, &format!("}} else if e.number == 2 and e.wire == {vw} {{"));
+                self.line(
+                    6,
+                    &format!("}} else if e.number == 2 and e.wire == {vw} {{"),
+                );
                 self.line(7, &format!("v = {vr}"));
                 self.line(6, "}");
                 self.line(5, "}");
@@ -2113,10 +2251,14 @@ impl Gen<'_> {
                 self.line(4, "}");
             }
             (kind, Label::Repeated) => {
-                let packable = matches!(kind, Kind::Scalar(s) if s.packable()) || matches!(kind, Kind::Enum(_));
+                let packable = matches!(kind, Kind::Scalar(s) if s.packable())
+                    || matches!(kind, Kind::Enum(_));
                 if packable {
                     // Packed or one by one: both are read, as protobuf requires.
-                    self.line(4, &format!("if f.wire == {wire} or f.wire == protobuf.LENGTH {{"));
+                    self.line(
+                        4,
+                        &format!("if f.wire == {wire} or f.wire == protobuf.LENGTH {{"),
+                    );
                     match kind {
                         Kind::Scalar(s) => {
                             self.line(5, &format!("for x in f.{} {{", read_list_method(*s)));
@@ -2140,7 +2282,7 @@ impl Gen<'_> {
                 self.line(5, unknown);
                 self.line(4, "}");
             }
-            (kind, label) => {
+            (kind, _) => {
                 self.line(4, &format!("if f.wire == {wire} {{"));
                 let r = self.read_value(kind, "f");
                 if let Some(i) = f.oneof {
@@ -2159,16 +2301,16 @@ impl Gen<'_> {
                     self.line(7, &format!("{me} = {r}"));
                     self.line(6, "}");
                     self.line(5, "}");
-                } else if let (Kind::Enum(e), true) = (kind, self.file.syntax == Syntax::Proto2 || self.enum_of(e).closed) {
-                    // A closed enum: a number it doesn't list is an unknown field.
+                } else if matches!(kind, Kind::Enum(e) if self.enum_of(e).closed) {
+                    // A closed enum (proto2): a number it doesn't list is an unknown field.
+                    let Kind::Enum(e) = kind else { unreachable!() };
                     let unlisted = unlisted_case(self.enum_of(e));
-                    let _ = label;
                     self.line(5, &format!("let x = {r}"));
                     self.line(5, "match x {");
                     self.line(6, &format!("{unlisted}(_) -> {{"));
                     self.line(7, unknown);
                     self.line(6, "}");
-                    self.line(6, &format!("_ -> {{"));
+                    self.line(6, "_ -> {");
                     self.line(7, &format!("{me} = x"));
                     self.line(6, "}");
                     self.line(5, "}");
@@ -2219,16 +2361,9 @@ pub fn run(args: &[String]) {
     if files.is_empty() {
         crate::fail("`binx protoc` needs a .proto file: `binx protoc order.proto -o src`");
     }
-    // A file's own folder is where its imports are looked for first, as
-    // protoc does when no -I is given.
+    // With no -I, imports are found from the current folder, as protoc does.
     if include.is_empty() {
-        for f in &files {
-            let dir = f.parent().map(Path::to_path_buf).unwrap_or_default();
-            let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
-            if !include.contains(&dir) {
-                include.push(dir);
-            }
-        }
+        include.push(PathBuf::from("."));
     }
     let set = load(&files, &include).unwrap_or_else(|e| crate::fail(e));
     let out = out.unwrap_or_else(|| PathBuf::from("."));
@@ -2252,4 +2387,59 @@ pub fn run(args: &[String]) {
         }
         println!("wrote {} (from {})", path.display(), f.name);
     }
+}
+
+/// A whole number as protobuf writes them: decimal, hex (`0x1F`) or octal
+/// (`017`), maybe with a minus.
+fn parse_int(text: &str) -> Option<i128> {
+    let (neg, t) = match text.strip_prefix('-') {
+        Some(t) => (true, t),
+        None => (false, text),
+    };
+    let v = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        i128::from_str_radix(h, 16).ok()?
+    } else if t.len() > 1 && t.starts_with('0') {
+        i128::from_str_radix(&t[1..], 8).ok()?
+    } else {
+        t.parse::<i128>().ok()?
+    };
+    Some(if neg { -v } else { v })
+}
+
+/// Text as a BinX string literal. BinX strings know `\n \t \r \0 \\ \" \{ \}`:
+/// text with another control character is written as its bytes.
+fn binx_text(s: &str) -> String {
+    if s.chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r' | '\0'))
+    {
+        return format!("{}.to_string() ?? \"\"", binx_bytes(s.as_bytes()));
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Bytes as a BinX value.
+fn binx_bytes(b: &[u8]) -> String {
+    if b.is_empty() {
+        return "\"\".to_bytes()".into();
+    }
+    let list: Vec<String> = b.iter().map(|x| x.to_string()).collect();
+    format!(
+        "(Bytes.from_list([{}]) ?? \"\".to_bytes())",
+        list.join(", ")
+    )
 }

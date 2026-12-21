@@ -667,6 +667,22 @@ The settings it lists are `--like-c`, `--unchecked`, `--no-preempt`, `--system-l
 
 The commit ends in `+changes` for a binx built from source with uncommitted changes: that build isn't exactly any published version.
 
+## `binx protoc`
+
+Writes BinX code from Protocol Buffers (`.proto`) files, with no `protoc` to install: a type for each message, an enum for each enum, and `encode()` and `decode_...()` that write and read the same bytes as Google's libraries.
+
+```sh
+binx protoc proto/shop/order.proto -I proto -o src
+```
+
+| Argument | What it does |
+|---|---|
+| `file.proto` | The files to write code for; the files they import get theirs too |
+| `-I folder`, `--include folder` | Where imports are found (more than one is fine); the current folder without it |
+| `-o folder`, `--out folder` | Where the code goes; the current folder without it |
+
+Each file becomes a module named after it with `_pb`: `order.proto` writes `order_pb.bx`. A mistake in a `.proto` file stops with the file, line, column and what's wrong. Everything else, what each part of a `.proto` file becomes, and what isn't supported yet: [Protocol Buffers](protobuf.md).
+
 ## `binx mcp` and `binx skills`
 
 ```

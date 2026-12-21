@@ -1,0 +1,625 @@
+/*
+  protobuf: Protocol Buffers, the binary message format of gRPC and of
+  most of Google's systems.
+
+  This file is the wire format: how each kind of field is written as bytes
+  and read back. `binx protoc` writes BinX types for a `.proto` file, with
+  an `encode()` and a `decode()` built on it; the functions here are for
+  that code, and for reading or writing a message by hand.
+
+    var w = protobuf.writer()
+    w.string(1, "Montreal")
+    w.int(2, 1_800_000)
+    let data = w.done()
+
+    for f in protobuf.fields(data) {
+      match f.number {
+        1 -> print(f.string())
+        2 -> print(f.int())
+        _ -> {}
+      }
+    }
+
+  The rules are Google's (protobuf.dev/programming-guides/encoding), and
+  the tests compare every kind of field with what Google's own `protoc`
+  writes and reads.
+*/
+
+import math
+
+// ---------------------------------------------------------------- limits
+
+// The highest field number a .proto file can use (2^29 - 1).
+let MAX_FIELD = 536870911
+
+// How deep groups can nest before a message counts as broken, as in
+// Google's libraries. Messages inside messages are read one level at a
+// time by the generated code, which counts its own depth.
+let MAX_DEPTH = 100
+
+// The wire types: how a field's value is stored.
+let VARINT = 0
+let FIXED64 = 1
+let LENGTH = 2
+let GROUP_START = 3
+let GROUP_END = 4
+let FIXED32 = 5
+
+// ---------------------------------------------------------------- writing
+
+/*
+  Builds one message, field by field. Each method adds a field, even one
+  with its default value (0, "", false): the generated code leaves those
+  out where the .proto file says to (proto3's plain fields).
+*/
+type Writer {
+  out: List[Int]
+
+  // int32, int64, uint32, uint64 and enum fields. A negative number takes
+  // ten bytes, as in every protobuf library. uint64 numbers above
+  // 9223372036854775807 are kept as the negative Int with the same bits.
+  var fn int(self, field: Int, n: Int) {
+    self.key(field, VARINT)
+    self.varint(n)
+  }
+
+  // sint32 and sint64: zigzag, so small negative numbers stay small.
+  var fn sint(self, field: Int, n: Int) {
+    self.key(field, VARINT)
+    self.varint(zigzag(n))
+  }
+
+  var fn bool(self, field: Int, b: Bool) {
+    self.key(field, VARINT)
+    self.out.push(if b { 1 } else { 0 })
+  }
+
+  var fn double(self, field: Int, x: Float) {
+    self.key(field, FIXED64)
+    self.le(math.float_bits(x), 8)
+  }
+
+  // float fields: a single-precision float, rounded to the nearest one.
+  var fn float(self, field: Int, x: Float) {
+    self.key(field, FIXED32)
+    self.le(math.float32_bits(x), 4)
+  }
+
+  // fixed64 and sfixed64.
+  var fn fixed64(self, field: Int, n: Int) {
+    self.key(field, FIXED64)
+    self.le(n, 8)
+  }
+
+  // fixed32 and sfixed32: the low 32 bits.
+  var fn fixed32(self, field: Int, n: Int) {
+    self.key(field, FIXED32)
+    self.le(n, 4)
+  }
+
+  var fn string(self, field: Int, s: String) {
+    self.bytes(field, s.to_bytes())
+  }
+
+  var fn bytes(self, field: Int, b: Bytes) {
+    self.key(field, LENGTH)
+    self.varint(b.len())
+    self.append(b)
+  }
+
+  // A message inside this one, already encoded (its own Writer's done()).
+  var fn message(self, field: Int, encoded: Bytes) {
+    self.bytes(field, encoded)
+  }
+
+  // A proto2 group: the message between a start and an end marker.
+  var fn group(self, field: Int, encoded: Bytes) {
+    self.key(field, GROUP_START)
+    self.append(encoded)
+    self.key(field, GROUP_END)
+  }
+
+  // Repeated numbers, packed into one field (proto3's default).
+  var fn packed_int(self, field: Int, list: List[Int]) {
+    if list.len() == 0 {
+      return
+    }
+    var inner = writer()
+    for n in list {
+      inner.varint(n)
+    }
+    self.bytes(field, inner.done())
+  }
+
+  var fn packed_sint(self, field: Int, list: List[Int]) {
+    if list.len() == 0 {
+      return
+    }
+    var inner = writer()
+    for n in list {
+      inner.varint(zigzag(n))
+    }
+    self.bytes(field, inner.done())
+  }
+
+  var fn packed_bool(self, field: Int, list: List[Bool]) {
+    if list.len() == 0 {
+      return
+    }
+    var inner = writer()
+    for b in list {
+      inner.out.push(if b { 1 } else { 0 })
+    }
+    self.bytes(field, inner.done())
+  }
+
+  var fn packed_double(self, field: Int, list: List[Float]) {
+    if list.len() == 0 {
+      return
+    }
+    var inner = writer()
+    for x in list {
+      inner.le(math.float_bits(x), 8)
+    }
+    self.bytes(field, inner.done())
+  }
+
+  var fn packed_float(self, field: Int, list: List[Float]) {
+    if list.len() == 0 {
+      return
+    }
+    var inner = writer()
+    for x in list {
+      inner.le(math.float32_bits(x), 4)
+    }
+    self.bytes(field, inner.done())
+  }
+
+  var fn packed_fixed64(self, field: Int, list: List[Int]) {
+    if list.len() == 0 {
+      return
+    }
+    var inner = writer()
+    for n in list {
+      inner.le(n, 8)
+    }
+    self.bytes(field, inner.done())
+  }
+
+  var fn packed_fixed32(self, field: Int, list: List[Int]) {
+    if list.len() == 0 {
+      return
+    }
+    var inner = writer()
+    for n in list {
+      inner.le(n, 4)
+    }
+    self.bytes(field, inner.done())
+  }
+
+  // Bytes already in the wire format, as they are: fields this program
+  // didn't know, kept from a message it read (Field.raw()).
+  var fn raw(self, b: Bytes) {
+    self.append(b)
+  }
+
+  // The message so far.
+  fn done(self) -> Bytes {
+    Bytes.from_list(self.out) ?? "".to_bytes()
+  }
+
+  // Its size in bytes so far.
+  fn len(self) -> Int {
+    self.out.len()
+  }
+
+  private var fn key(self, field: Int, wire: Int) {
+    self.varint(field << 3 | wire)
+  }
+
+  // 7 bits a byte, lowest first, as unsigned: a negative Int takes ten.
+  private var fn varint(self, n: Int) {
+    var v = n
+    while true {
+      let low = v & 127
+      // Shift as unsigned: drop the sign bits an arithmetic shift copies.
+      v = (v >> 7) & 144115188075855871
+      if v == 0 {
+        self.out.push(low)
+        return
+      }
+      self.out.push(low | 128)
+    }
+  }
+
+  // `size` bytes of `n`, least significant first.
+  private var fn le(self, n: Int, size: Int) {
+    for i in 0..size {
+      self.out.push((n >> (8 * i)) & 255)
+    }
+  }
+
+  private var fn append(self, b: Bytes) {
+    for i in 0..b.len() {
+      self.out.push(b.byte(i))
+    }
+  }
+}
+
+// An empty message to write into.
+fn writer() -> Writer {
+  Writer([])
+}
+
+// ---------------------------------------------------------------- reading
+
+/*
+  One field of a message, as `fields()` found it. Which method to read it
+  with depends on the field's type in the .proto file: `int()` for an
+  int64, `string()` for a string, and so on.
+*/
+type Field {
+  number: Int
+  wire: Int
+  // A varint's or a fixed field's value, as it was stored.
+  value: Int
+  // The whole message, and where this field's key, contents and end are.
+  source: Bytes
+  at: Int
+  data_at: Int
+  end: Int
+
+  // int64, uint64 (above 2^63 - 1 as a negative Int) and enum fields.
+  fn int(self) -> Int {
+    self.value
+  }
+
+  // int32 fields: the low 32 bits, as a signed number.
+  fn int32(self) -> Int {
+    signed32(self.value)
+  }
+
+  // uint32 fields: the low 32 bits.
+  fn uint32(self) -> Int {
+    self.value & 4294967295
+  }
+
+  // sint64 fields.
+  fn sint(self) -> Int {
+    unzigzag(self.value)
+  }
+
+  // sint32 fields.
+  fn sint32(self) -> Int {
+    signed32(unzigzag(self.value & 4294967295))
+  }
+
+  fn bool(self) -> Bool {
+    self.value != 0
+  }
+
+  fn double(self) -> Float {
+    math.float_from_bits(self.value)
+  }
+
+  fn float(self) -> Float {
+    math.float32_from_bits(self.value)
+  }
+
+  // fixed32 fields (sfixed32: int32()).
+  fn fixed32(self) -> Int {
+    self.value & 4294967295
+  }
+
+  // A string field. Protobuf strings are UTF-8 text: anything else makes
+  // the message broken, as Google's proto3 libraries say.
+  fn string(self) -> String! {
+    match self.bytes().to_string() {
+      some(s) -> s
+      none -> Invalid("protobuf: field {self.number} isn't valid UTF-8 text")
+    }
+  }
+
+  // A bytes field's contents, a message inside this one, or a group's.
+  fn bytes(self) -> Bytes {
+    if self.wire == GROUP_START {
+      // Up to the end marker's key, which is written before `end`.
+      return self.source.slice(self.data_at, self.end - key_size(self.number))
+    }
+    self.source.slice(self.data_at, self.end)
+  }
+
+  // The whole field as it was stored, key included: for keeping a field
+  // this program doesn't know, to write back unchanged (Writer.raw()).
+  fn raw(self) -> Bytes {
+    self.source.slice(self.at, self.end)
+  }
+
+  /*
+    The numbers of a repeated number field: packed into one field, or
+    one per field (both are valid, and a writer may switch). Calls with
+    each field of that number add to the same list.
+  */
+  fn ints(self) -> List[Int]! {
+    if self.wire == VARINT {
+      return [self.value]
+    }
+    self.expect(LENGTH, "a list of varints")
+    let data = self.bytes()
+    var out: List[Int] = []
+    var at = 0
+    while at < data.len() {
+      let r = read_varint(data, at)
+      if r.next < 0 {
+        return Invalid("protobuf: field {self.number} has a broken packed number")
+      }
+      out.push(r.value)
+      at = r.next
+    }
+    out
+  }
+
+  fn int32s(self) -> List[Int]! {
+    var out: List[Int] = []
+    for n in self.ints() {
+      out.push(signed32(n))
+    }
+    out
+  }
+
+  fn uint32s(self) -> List[Int]! {
+    var out: List[Int] = []
+    for n in self.ints() {
+      out.push(n & 4294967295)
+    }
+    out
+  }
+
+  fn sints(self) -> List[Int]! {
+    var out: List[Int] = []
+    for n in self.ints() {
+      out.push(unzigzag(n))
+    }
+    out
+  }
+
+  fn sint32s(self) -> List[Int]! {
+    var out: List[Int] = []
+    for n in self.ints() {
+      out.push(signed32(unzigzag(n & 4294967295)))
+    }
+    out
+  }
+
+  fn bools(self) -> List[Bool]! {
+    var out: List[Bool] = []
+    for n in self.ints() {
+      out.push(n != 0)
+    }
+    out
+  }
+
+  fn fixed64s(self) -> List[Int]! {
+    if self.wire == FIXED64 {
+      return [self.value]
+    }
+    self.fixed_list(8)
+  }
+
+  fn fixed32s(self) -> List[Int]! {
+    if self.wire == FIXED32 {
+      return [self.value & 4294967295]
+    }
+    self.fixed_list(4)
+  }
+
+  fn sfixed32s(self) -> List[Int]! {
+    var out: List[Int] = []
+    for n in self.fixed32s() {
+      out.push(signed32(n))
+    }
+    out
+  }
+
+  fn doubles(self) -> List[Float]! {
+    var out: List[Float] = []
+    for n in self.fixed64s() {
+      out.push(math.float_from_bits(n))
+    }
+    out
+  }
+
+  fn floats(self) -> List[Float]! {
+    var out: List[Float] = []
+    for n in self.fixed32s() {
+      out.push(math.float32_from_bits(n))
+    }
+    out
+  }
+
+  // Fails unless the field is stored the way its type needs.
+  fn expect(self, wire: Int, what: String) -> ! {
+    if self.wire != wire {
+      return Invalid("protobuf: field {self.number} should be {what} ({wire_name(wire)}), but it's stored as a {wire_name(self.wire)}")
+    }
+  }
+
+  private fn fixed_list(self, size: Int) -> List[Int]! {
+    self.expect(LENGTH, "a packed list of {size}-byte numbers")
+    let data = self.bytes()
+    if data.len() % size != 0 {
+      return Invalid("protobuf: field {self.number} has {data.len()} bytes, not a whole number of {size}-byte values")
+    }
+    var out: List[Int] = []
+    var at = 0
+    while at < data.len() {
+      out.push(read_le(data, at, size))
+      at += size
+    }
+    out
+  }
+}
+
+/*
+  Every field of a message, in the order they're stored. A field can be
+  there more than once: for a plain field the last one counts, a repeated
+  field adds them all, and a message field merges them (protobuf's
+  rules; the generated code follows them).
+*/
+fn fields(data: Bytes) -> List[Field]! {
+  var out: List[Field] = []
+  var at = 0
+  while at < data.len() {
+    let f = read_field(data, at, 0)
+    if f.wire == GROUP_END {
+      return Invalid("protobuf: an end-of-group marker for field {f.number} with no group open")
+    }
+    out.push(f)
+    at = f.end
+  }
+  out
+}
+
+// The field that starts at `at`, with its end. Groups count their depth.
+private fn read_field(data: Bytes, at: Int, depth: Int) -> Field! {
+  let key = read_varint(data, at)
+  if key.next < 0 {
+    return Invalid("protobuf: a broken field key at byte {at}")
+  }
+  if key.value < 0 or key.value >> 3 > MAX_FIELD {
+    return Invalid("protobuf: a field number above {MAX_FIELD} at byte {at}")
+  }
+  let number = key.value >> 3
+  let wire = key.value & 7
+  if number == 0 {
+    return Invalid("protobuf: field number 0 at byte {at} (numbers start at 1)")
+  }
+  let start = key.next
+
+  if wire == VARINT {
+    let v = read_varint(data, start)
+    if v.next < 0 {
+      return Invalid("protobuf: field {number} has a broken number at byte {start}")
+    }
+    return Field(number, wire, v.value, data, at, start, v.next)
+  }
+
+  if wire == FIXED64 or wire == FIXED32 {
+    let size = if wire == FIXED64 { 8 } else { 4 }
+    if start + size > data.len() {
+      return Invalid("protobuf: field {number} needs {size} bytes at byte {start}, and the message ends first")
+    }
+    return Field(number, wire, read_le(data, start, size), data, at, start, start + size)
+  }
+
+  if wire == LENGTH {
+    let len = read_varint(data, start)
+    if len.next < 0 or len.value < 0 {
+      return Invalid("protobuf: field {number} has a broken length at byte {start}")
+    }
+    if len.value > data.len() - len.next {
+      return Invalid("protobuf: field {number} says it has {len.value} bytes, and the message ends {data.len() - len.next} bytes later")
+    }
+    return Field(number, wire, 0, data, at, len.next, len.next + len.value)
+  }
+
+  if wire == GROUP_START {
+    if depth >= MAX_DEPTH {
+      return Invalid("protobuf: groups nested more than {MAX_DEPTH} deep")
+    }
+    var inner = start
+    while inner < data.len() {
+      let f = read_field(data, inner, depth + 1)
+      if f.wire == GROUP_END {
+        if f.number != number {
+          return Invalid("protobuf: group {number} ends with the marker of group {f.number}")
+        }
+        return Field(number, wire, 0, data, at, start, f.end)
+      }
+      inner = f.end
+    }
+    return Invalid("protobuf: group {number} has no end marker")
+  }
+
+  if wire == GROUP_END {
+    return Field(number, wire, 0, data, at, start, start)
+  }
+
+  Invalid("protobuf: field {number} has wire type {wire}, which doesn't exist (0 to 5)")
+}
+
+// ---------------------------------------------------------------- helpers
+
+// A number read from the wire, and where the next byte is (-1: broken).
+type Read {
+  value: Int
+  next: Int
+}
+
+/*
+  A varint: at most ten bytes; bits past the 64th are dropped, as Google's
+  libraries do.
+*/
+fn read_varint(b: Bytes, at: Int) -> Read {
+  var v = 0
+  var shift = 0
+  var i = at
+  while i < b.len() and i < at + 10 {
+    let x = b.byte(i)
+    if shift < 64 {
+      v = v | ((x & 127) << shift)
+    }
+    i += 1
+    if x < 128 {
+      return Read(v, i)
+    }
+    shift += 7
+  }
+  Read(0, -1)
+}
+
+private fn read_le(b: Bytes, at: Int, size: Int) -> Int {
+  var v = 0
+  for i in 0..size {
+    v = v | (b.byte(at + i) << (8 * i))
+  }
+  v
+}
+
+private fn zigzag(n: Int) -> Int {
+  (n << 1) ^ (n >> 63)
+}
+
+private fn unzigzag(n: Int) -> Int {
+  // As unsigned: the shift must not copy the sign bit.
+  ((n >> 1) & 9223372036854775807) ^ -(n & 1)
+}
+
+// The low 32 bits as a signed number.
+private fn signed32(n: Int) -> Int {
+  let low = n & 4294967295
+  if low >= 2147483648 { low - 4294967296 } else { low }
+}
+
+// The size of a field's key, in bytes.
+private fn key_size(number: Int) -> Int {
+  var n = number << 3
+  var size = 1
+  while n >= 128 {
+    n = n >> 7
+    size += 1
+  }
+  size
+}
+
+private fn wire_name(wire: Int) -> String {
+  match wire {
+    0 -> "varint"
+    1 -> "64-bit value"
+    2 -> "length-delimited value"
+    3 -> "group"
+    4 -> "end of group"
+    5 -> "32-bit value"
+    _ -> "wire type {wire}"
+  }
+}

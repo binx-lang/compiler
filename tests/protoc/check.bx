@@ -25,9 +25,9 @@ fn shop_order() -> shop_pb.Order {
     city: "Montréal",
     status: shop_pb.OrderStatusPaid,
     lines: [
-      shop_pb.OrderLine(sku: "maple-syrup", qty: 2, price: common_pb.Money(cents: 1299, currency: cad)),
-      shop_pb.OrderLine(sku: "poutine", qty: 1),
-    ],
+    shop_pb.OrderLine(sku: "maple-syrup", qty: 2, price: common_pb.Money(cents: 1299, currency: cad)),
+    shop_pb.OrderLine(sku: "poutine", qty: 1),
+  ],
     stock: {"maple-syrup": 40},
     by_id: {7: shop_pb.OrderLine(sku: "bagel", qty: 12)},
     tip: 0,
@@ -48,9 +48,9 @@ fn main() -> ! {
   same("shop.v1.Order decoded and encoded again", back.encode(), want)
   print("{back.city} {back.status.number()} {back.lines.len()} {back.lines[1].sku} {back.stock["maple-syrup"] ?? 0}")
   print("{(back.by_id[7] ?? shop_pb.OrderLine()).sku} {back.tip ?? -1} {back.history.len()} {back.type_}")
-  match back.payment {
-    some(OrderPaymentCash(m)) -> print("paid {m.cents} in cash")
-    _ -> print("no cash payment")
+  match back.payment ?? shop_pb.OrderPaymentCard("none") {
+    OrderPaymentCash(m) -> print("paid {m.cents} in cash")
+    OrderPaymentCard(c) -> print("paid by card {c}")
   }
 
   // all.proto: every kind of number, text and bytes.
