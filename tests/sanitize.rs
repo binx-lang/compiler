@@ -80,15 +80,19 @@ fn works(d: &Path, name: &str) -> bool {
 }
 
 fn binx(d: &Path, args: &[&str]) -> Output {
-    run_for(
-        Command::new(env!("CARGO_BIN_EXE_binx"))
-            .args(args)
-            .current_dir(d)
-            .env("CC", c_compiler())
-            .env("BINX_HOME", d.join("home")),
-        600,
-    )
-    .expect("binx didn't finish in 10 minutes")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_binx"));
+    cmd.args(args)
+        .current_dir(d)
+        .env("CC", c_compiler())
+        .env("BINX_HOME", d.join("home"));
+    // The runtime's coverage (ci/coverage.sh) is read by the system's
+    // LLVM tools: counted with another compiler, its files are in a format
+    // they may not read.
+    if std::env::var("BINX_TEST_SANITIZE_CC").is_ok_and(|c| !c.trim().is_empty()) {
+        cmd.env_remove("BINX_RUNTIME_COVERAGE")
+            .env_remove("BINX_RUNTIME_PROFILE");
+    }
+    run_for(&mut cmd, 600).expect("binx didn't finish in 10 minutes")
 }
 
 fn err(o: &Output) -> String {
