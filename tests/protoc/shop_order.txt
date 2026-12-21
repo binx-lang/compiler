@@ -1,0 +1,12 @@
+city: "Montréal"
+status: STATUS_PAID
+lines { sku: "maple-syrup" qty: 2 price { cents: 1299 currency: CURRENCY_CAD } }
+lines { sku: "poutine" qty: 1 }
+stock { key: "maple-syrup" value: 40 }
+by_id { key: 7 value { sku: "bagel" qty: 12 } }
+tip: 0
+history: [STATUS_OPEN, STATUS_PAID]
+placed { seconds: 1798761600 nanos: 500 }
+total { cents: 2598 currency: CURRENCY_CAD }
+cash { cents: 2600 currency: CURRENCY_CAD }
+type: true

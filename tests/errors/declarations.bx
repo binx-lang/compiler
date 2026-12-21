@@ -382,3 +382,87 @@ fn address(street: String, number: Int, unit: Int, city: String, province: Strin
 
 fn main() {
 }
+
+// case: the default of `Order.cents` must be Int, but it's String
+type Order {
+  city: String = "Montreal"
+  cents: Int = "free"
+}
+
+fn main() {
+  print(Order().cents)
+}
+
+// case: a field's default must be a fixed value, and calling `today` isn't
+fn today() -> String {
+  "2027-01-01"
+}
+
+type Order {
+  day: String = today()
+}
+
+fn main() {
+  print(Order().day)
+}
+
+// case: `Order` needs a value for `city`
+type Order {
+  city: String
+  cents: Int = 0
+}
+
+fn main() {
+  print(Order(cents: 1200).city)
+}
+
+// case: `Order` has 2 field(s), but 1 value(s) were given
+type Order {
+  city: String
+  cents: Int = 0
+}
+
+fn main() {
+  print(Order("Laval").city)
+}
+
+// case: a field's default must be a fixed value, and `city` isn't
+fn main() {
+  let city = "Laval"
+  print(city)
+}
+
+type Order {
+  place: String = city
+}
+
+// case: a field's default must be a fixed value, and calling `time.now` isn't
+import time
+
+type Order {
+  made: time.Time = time.now()
+}
+
+fn main() {
+  print(Order().made.year())
+}
+
+// case: a field's default must be a fixed value, and `math.PI2` isn't
+import math
+
+type Circle {
+  turn: Float = math.PI2
+}
+
+fn main() {
+  print(Circle().turn)
+}
+
+// case: a field's default must be a fixed value, and this isn't
+type Order {
+  cents: Int = if true { 1 } else { 2 }
+}
+
+fn main() {
+  print(Order().cents)
+}

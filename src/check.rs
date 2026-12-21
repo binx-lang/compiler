@@ -1633,12 +1633,6 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         c.module = t.module.clone();
         for case in cases {
             let sid = c.case_ids[&qualify(&t.module, &case.name)];
-            if case.fields.len() > 64 {
-                return Err(Diag::new(
-                    "cases with more than 64 fields are not supported",
-                    case.span,
-                ));
-            }
             let mut fields: Vec<(String, Type)> = Vec::new();
             for f in &case.fields {
                 if fields.iter().any(|(n, _)| *n == f.name) {
@@ -1654,12 +1648,6 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     for (i, t) in prog.types.iter().enumerate() {
         c.module = t.module.clone();
-        if t.fields.len() > 64 {
-            return Err(Diag::new(
-                "types with more than 64 fields are not supported",
-                t.name_span,
-            ));
-        }
         let mut fields: Vec<(String, Type)> = Vec::new();
         for f in &t.fields {
             if fields.iter().any(|(n, _)| *n == f.name) {
@@ -2456,9 +2444,14 @@ impl Checker {
 
         self.finish_body(
             &f.body,
-            &match f.name.strip_suffix("$let") {
-                Some(c) => format!("the constant `{c}`"),
-                None => format!("`{}`", f.shown()),
+            &match (f.name.strip_suffix("$let"), f.name.strip_suffix("$default")) {
+                (Some(c), _) => format!("the constant `{c}`"),
+                // `Order$city$default`: the default of field `city` of `Order`.
+                (_, Some(d)) => match d.split_once('$') {
+                    Some((ty, field)) => format!("the default of `{ty}.{field}`"),
+                    None => format!("`{d}`"),
+                },
+                _ => format!("`{}`", f.shown()),
             },
             f.name_span,
             body_ty,
@@ -2540,6 +2533,18 @@ impl Checker {
                 }
                 None => {
                     let span = body.last().map(|s| s.span).unwrap_or(name_span);
+                    // A constant or a field's default is one value, not a body.
+                    if name.starts_with("the constant ") || name.starts_with("the default of ") {
+                        return Err(Diag::new(
+                            format!(
+                                "{name} must be {}, but it's {}",
+                                self.tn(&ret),
+                                self.tn(&body_ty)
+                            ),
+                            span,
+                        )
+                        .help(format!("give it a value of type {}", self.tn(&ret))));
+                    }
                     let msg = if body_ty == Type::Unit {
                         format!(
                             "{} must return {}, but its body can finish without a value",
@@ -4946,6 +4951,45 @@ impl Checker {
         if named != 0 && named != args.len() {
             return Err(Diag::new("use either all named arguments or none", span).help("name every field, like User(name: \"Ana\", age: 31), or none, like User(\"Ana\", 31)"));
         }
+        if named > 0 && args.len() < fields.len() {
+            let missing: Vec<&str> = fields
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .filter(|n| {
+                    !args
+                        .iter()
+                        .any(|a| a.name.as_ref().is_some_and(|(g, _)| g == n))
+                })
+                .collect();
+            let given_all = args.iter().all(|a| {
+                a.name
+                    .as_ref()
+                    .is_some_and(|(g, _)| fields.iter().any(|(f, _)| f == g))
+            });
+            if given_all && !missing.is_empty() {
+                return Err(Diag::new(
+                    format!(
+                        "`{name}` needs a value for {}",
+                        missing
+                            .iter()
+                            .map(|m| format!("`{m}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    span,
+                )
+                .help(format!(
+                    "add {}, or give {} a default in the type: `{}: Type = value`",
+                    missing
+                        .iter()
+                        .map(|m| format!("`{m}: ...`"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if missing.len() == 1 { "it" } else { "them" },
+                    missing[0]
+                )));
+            }
+        }
         if args.len() != fields.len() {
             let list: Vec<_> = fields.iter().map(|(n, _)| n.as_str()).collect();
             return Err(Diag::new(
@@ -4957,7 +5001,7 @@ impl Checker {
                 span,
             )
             .help(format!(
-                "give every field a value: {name}({})",
+                "give every field a value: {name}({}); fields with a default can be left out when the others are named",
                 list.iter()
                     .map(|n| format!("{n}: ..."))
                     .collect::<Vec<_>>()

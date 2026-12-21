@@ -75,7 +75,7 @@ pub fn generate(
     compute: &HashSet<String>,
     outlined: &crate::outline::Outlines,
     no_preempt: bool,
-    bare_metal: bool,
+    like_c: bool,
     top: bool,
     proc_memory: i64,
     proc_together: i64,
@@ -88,7 +88,7 @@ pub fn generate(
         cov_here: false,
         chk,
         no_preempt,
-        bare_metal,
+        like_c,
         compute: compute.clone(),
         outlined: outlined
             .loops
@@ -186,18 +186,21 @@ pub fn generate(
         );
     }
     for (i, st) in chk.structs.iter().enumerate() {
-        let mask: u64 = st
-            .fields
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, t))| is_ref(t))
-            .map(|(k, _)| 1u64 << k)
-            .sum();
+        // One bit per field that holds a reference: fields 0 to 63 in the
+        // descriptor's mask, the rest in words right after it (BxDesc.more).
+        let mut words = vec![0u64; st.fields.len().div_ceil(64).max(1)];
+        for (k, (_, t)) in st.fields.iter().enumerate() {
+            if is_ref(t) {
+                words[k / 64] |= 1u64 << (k % 64);
+            }
+        }
+        let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         let _ = writeln!(
             data,
-            ".p2align 3\nLdesc{i}: // type {}\n    .quad 1, {}, {mask}",
+            ".p2align 3\nLdesc{i}: // type {}\n    .quad 1, {}, {}",
             st.name,
-            st.fields.len()
+            st.fields.len(),
+            words.join(", ")
         );
     }
     // Descriptors and the frame table hold pointers, which must live in a
@@ -230,11 +233,11 @@ pub fn generate(
         ".p2align 3\n.globl _bx_opt_no_preempt\n_bx_opt_no_preempt:\n    .quad {}",
         no_preempt as u8
     );
-    // `--bare-metal`: one fixed stack per process (runtime/sched.c).
+    // `--like-c`: one fixed stack per process (runtime/sched.c).
     let _ = writeln!(
         data,
-        ".globl _bx_opt_bare_metal\n_bx_opt_bare_metal:\n    .quad {}",
-        bare_metal as u8
+        ".globl _bx_opt_like_c\n_bx_opt_like_c:\n    .quad {}",
+        like_c as u8
     );
     // What `binx top` connects to (runtime/sched.c, "binx top").
     let _ = writeln!(
@@ -372,8 +375,8 @@ struct Gen<'a> {
     in_bounds: Vec<(usize, usize)>,
     /// `--no-preempt`: loops don't check for the end of the time slice.
     no_preempt: bool,
-    /// `--bare-metal`: fixed stacks, so functions don't check theirs.
-    bare_metal: bool,
+    /// `--like-c`: fixed stacks, so functions don't check theirs.
+    like_c: bool,
     /// Functions compiled by LLVM (src/llvm.rs), by symbol.
     compute: HashSet<String>,
     /// The loops LLVM compiles (src/outline.rs), by (function, where).
@@ -1494,11 +1497,11 @@ impl<'a> Gen<'a> {
         }
         let _ = writeln!(out, ".p2align 2\n{sym}:");
         // Stack check: frame + temporaries (+ the exit sequence's one push).
-        // `--bare-metal` stacks are fixed, so there is nothing to check.
+        // `--like-c` stacks are fixed, so there is nothing to check.
         let need = frame + 16 * (self.max_depth + 2);
         let ok = self.label("stk");
         let more = self.label("more");
-        let check = !self.bare_metal;
+        let check = !self.like_c;
         if check {
             out.push_str("    ldr x9, [x28]\n");
             if need <= 4095 {

@@ -1,7 +1,7 @@
 //! `binx`: the BinX compiler.
 //!
-//!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt] [--bare-metal] [--strict]
-//!   binx run   [--unchecked] [--no-preempt] [--bare-metal] [--strict] <file.bx> [args...]
+//!   binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt] [--like-c] [--strict]
+//!   binx run   [--unchecked] [--no-preempt] [--like-c] [--strict] <file.bx> [args...]
 //!   binx check <file.bx>
 //!   binx init | add | remove | update          packages (src/pkg.rs)
 //!   binx packages | vendor                     the shared store, and vendoring
@@ -14,6 +14,7 @@ mod closures;
 mod codegen;
 mod consts;
 mod decimal;
+mod defaults;
 mod diag;
 mod edition;
 mod explain;
@@ -231,7 +232,7 @@ options for build, run and test:
                  channel, sleep) or finishes, so loops need no checks.
                  Slightly faster number crunching; a long computation then
                  holds its thread until it's done.
-  --bare-metal   as close to the hardware as possible, at your own risk:
+  --like-c   as close to the hardware as possible, at your own risk:
                  everything --unchecked and --no-preempt do, plus C's rule
                  that signed overflow never happens (the optimizer may
                  assume it, so an overflow can do anything), and one fixed
@@ -320,8 +321,8 @@ fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
 struct Opts {
     unchecked: bool,
     no_preempt: bool,
-    /// `--bare-metal`: also C's overflow rules and fixed stacks.
-    bare_metal: bool,
+    /// `--like-c`: also C's overflow rules and fixed stacks.
+    like_c: bool,
     /// `binx test --coverage`: count which statements of your code run.
     coverage: bool,
     /// `binx build`: a program to ship, so `dd` and `dump` are refused.
@@ -348,7 +349,7 @@ struct Opts {
 }
 
 impl Opts {
-    /// Takes `--unchecked` / `--no-preempt` / `--bare-metal`; false for anything else.
+    /// Takes `--unchecked` / `--no-preempt` / `--like-c`; false for anything else.
     fn take(&mut self, a: &str) -> bool {
         match a {
             "--unchecked" => self.unchecked = true,
@@ -357,11 +358,15 @@ impl Opts {
             "--strict" => self.strict = true,
             "--with-top" => self.top = Some(true),
             "--no-top" => self.top = Some(false),
-            "--bare-metal" => {
-                self.bare_metal = true;
+            "--like-c" => {
+                self.like_c = true;
                 self.unchecked = true;
                 self.no_preempt = true;
             }
+            "--bare-metal" => fail(
+                "`--bare-metal` is now `--like-c` (C's rules: no checks, overflow undefined, fixed stacks); \
+                 \"bare metal\" will mean running with no operating system",
+            ),
             _ if a.starts_with("--target=") => fail(
                 "`--target` is for `binx build`: a program built for another system can't run here",
             ),
@@ -649,10 +654,12 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         }
     }
     for f in &l.prog.funcs {
-        // A constant's hidden function is BinX's, not a setting you wrote.
+        // A constant's or a default's hidden function is BinX's, not a
+        // setting you wrote.
         if f.attrs.is_empty()
             || STD.iter().any(|(n, _)| *n == f.module)
             || consts::is_hidden(&f.name)
+            || defaults::is_hidden(&f.name)
         {
             continue;
         }
@@ -881,7 +888,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         &compute,
         &outlined,
         opts.no_preempt,
-        opts.bare_metal,
+        opts.like_c,
         top,
         proc_memory.map_or(0, |(b, _)| b),
         proc_together.map_or(0, |(b, _)| b),
@@ -893,7 +900,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         let o = llvm::Options {
             unchecked: opts.unchecked,
             preempt: !opts.no_preempt,
-            c_overflow: opts.bare_metal,
+            c_overflow: opts.like_c,
             std_modules: &std_names,
         };
         let ir = llvm::generate(&prog, &checked, &sm, &compute, &outlined, &o);
@@ -919,9 +926,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         .collect();
     let mut flags: Vec<String> = Vec::new();
     for (on, name) in [
-        (opts.bare_metal, "--bare-metal"),
-        (opts.unchecked && !opts.bare_metal, "--unchecked"),
-        (opts.no_preempt && !opts.bare_metal, "--no-preempt"),
+        (opts.like_c, "--like-c"),
+        (opts.unchecked && !opts.like_c, "--unchecked"),
+        (opts.no_preempt && !opts.like_c, "--no-preempt"),
         (opts.system_libc, "--system-libc"),
         (opts.strict, "--strict"),
         (opts.coverage, "--coverage"),
@@ -1239,6 +1246,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     }
     // `env.settings(Config)`: a hidden function per type (settings.rs).
     if let Err(d) = settings::lower(&mut prog, &mut next_id) {
+        return Err(LoadError::Diag(sm, d));
+    }
+    if let Err(d) = defaults::lower(&mut prog, &mut next_id) {
         return Err(LoadError::Diag(sm, d));
     }
     // `let NAME = value` outside functions (consts.rs).
@@ -2584,12 +2594,12 @@ fn main() {
             if opts.system_libc && !target::linux() {
                 eprintln!("note: --system-libc changes only Linux builds: on macOS every program uses the system's C library (libSystem), which every Mac has");
             }
-            if opts.bare_metal {
-                eprintln!("note: built with --bare-metal: no overflow or bounds checks (overflow is undefined, as in C), no time slices, and fixed 8 MB stacks");
+            if opts.like_c {
+                eprintln!("note: built with --like-c: no overflow or bounds checks (overflow is undefined, as in C), no time slices, and fixed 8 MB stacks");
             } else if unchecked {
                 eprintln!("note: built with --unchecked: integer overflow and list bounds are not checked in your code");
             }
-            if no_preempt && !opts.bare_metal {
+            if no_preempt && !opts.like_c {
                 eprintln!(
                     "note: built with --no-preempt: a busy process is not paused to let others run"
                 );

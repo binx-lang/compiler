@@ -12,7 +12,7 @@
 //! list bounds are checked with explicit branches to a panic, and nothing is
 //! left to LLVM's undefined behaviour. Unchecked builds (`--unchecked`, user
 //! code only) use plain wrapping arithmetic and unchecked indexes (with
-//! `--bare-metal`, C's no-overflow rule instead of wrapping), but
+//! `--like-c`, C's no-overflow rule instead of wrapping), but
 //! division stays checked and is written so that it can never be undefined.
 //!
 //! Lists: list parameters are borrowed (the BinX function that calls the
@@ -1175,7 +1175,7 @@ fn recursive(prog: &Program, chk: &Checked, set: &HashSet<String>) -> HashSet<St
 pub struct Options<'a> {
     pub unchecked: bool,
     pub preempt: bool,
-    /// `--bare-metal`: unchecked arithmetic follows C's rule that signed
+    /// `--like-c`: unchecked arithmetic follows C's rule that signed
     /// overflow never happens (`nsw`), instead of wrapping.
     pub c_overflow: bool,
     pub std_modules: &'a [&'a str],
@@ -4636,7 +4636,7 @@ impl Fg<'_> {
     fn arith(&mut self, plain: &str, intr: &str, a: &str, b: &str, at: usize) -> String {
         let t = self.tmp();
         if !self.checks {
-            // `--bare-metal`: as in C, the optimizer may assume no overflow
+            // `--like-c`: as in C, the optimizer may assume no overflow
             // (better addressing and loop analysis); else it wraps.
             let nsw = if self.c_overflow { " nsw" } else { "" };
             self.ins(format!("{t} = {plain}{nsw} i64 {a}, {b}"));

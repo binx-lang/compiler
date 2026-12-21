@@ -109,6 +109,9 @@ pub struct FieldDecl {
     pub ty: TypeExpr,
     /// `#[Sensitive]`: written as `[hidden]` by `json.encode`, `dump`, ...
     pub sensitive: bool,
+    /// `city: String = "Montreal"`: the value when a construction by name
+    /// leaves the field out (src/defaults.rs). Types' fields only.
+    pub default: Option<Expr>,
 }
 
 #[derive(Clone)]

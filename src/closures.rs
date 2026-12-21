@@ -124,6 +124,7 @@ fn build(
             span,
             ty: TypeExpr::Named("Int".into(), span),
             sensitive: false,
+            default: None,
         }];
         let mut args = vec![Arg {
             name: None,
@@ -135,6 +136,7 @@ fn build(
                 span,
                 ty: known(t),
                 sensitive: false,
+                default: None,
             });
             args.push(Arg {
                 name: None,

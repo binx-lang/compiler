@@ -281,18 +281,18 @@ dd at app.bx:21
     let _ = fs::remove_dir_all(&d);
 }
 
-/// `--bare-metal` (experimental): same results as a normal build, the
+/// `--like-c` (experimental): same results as a normal build, the
 /// note on stderr, and a clear message when a process runs out of its
 /// fixed stack (built without LLVM, which would turn the recursion into a loop).
 #[test]
-fn bare_metal() {
+fn like_c() {
     let d = temp("bare");
     fs::write(
         d.join("app.bx"),
         "fn fib(n: Int) -> Int {\n  if n < 2 {\n    return n\n  }\n  fib(n - 1) + fib(n - 2)\n}\n\nfn main() {\n  let marks = List.filled(10, true)\n  print(fib(25), marks.len())\n}\n",
     )
     .unwrap();
-    let o = binx(&d, &["run", "--bare-metal", "app.bx"]);
+    let o = binx(&d, &["run", "--like-c", "app.bx"]);
     assert!(o.status.success(), "{}", err(&o));
     assert_eq!(String::from_utf8_lossy(&o.stdout), "7502510\n");
     assert!(
@@ -300,13 +300,9 @@ fn bare_metal() {
         "{}",
         err(&o)
     );
-    let o = binx(&d, &["build", "--bare-metal", "app.bx", "-o", "app"]);
+    let o = binx(&d, &["build", "--like-c", "app.bx", "-o", "app"]);
     assert!(o.status.success(), "{}", err(&o));
-    assert!(
-        err(&o).contains("note: built with --bare-metal"),
-        "{}",
-        err(&o)
-    );
+    assert!(err(&o).contains("note: built with --like-c"), "{}", err(&o));
     let run = Command::new(d.join("app")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), "7502510\n");
 
@@ -316,12 +312,16 @@ fn bare_metal() {
     )
     .unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_binx"))
-        .args(["run", "--bare-metal", "deep.bx"])
+        .args(["run", "--like-c", "deep.bx"])
         .current_dir(&d)
         .env("BINX_LLVM", "0")
         .output()
         .unwrap();
     fails_with(&o, 1, "ran out of its fixed 8 MB stack");
+
+    // The old name says where it went.
+    let o = binx(&d, &["run", "--bare-metal", "app.bx"]);
+    fails_with(&o, 1, "`--bare-metal` is now `--like-c`");
 }
 
 /// `binx test --unchecked` also runs every test in a default build, so a

@@ -1,0 +1,65 @@
+// Default values of fields: a type built by name can leave them out.
+
+import defaults_shop as shop
+
+type Point {
+  x: Int = 0
+  y: Int = 0
+  name: String = "origin"
+}
+
+let ORIGIN = 7
+let SIZES = [10, 20, 30]
+
+// Every kind of fixed value a default can be.
+type Every {
+  minus: Int = -ORIGIN
+  sum: Int = ORIGIN * 2 + 1
+  picked: Int = SIZES[1]
+  counts: Map[String, Int] = {"Montreal": 1, "Laval": 2}
+  shipping: Int = shop.FREE
+  status: shop.Status = shop.Paid(cents: 300)
+  line: shop.Line = shop.Line(sku: "box")
+  upper: String = "quebec".upper()
+  text: String = "" ?: "empty"
+}
+
+fn main() {
+  // Every default, from another file.
+  let a = shop.Order(cents: 1200)
+  print("{a.city} {a.cents} {a.lines.len()} {a.note ?? "-"} {a.raw.len()} {a.tags.len()}")
+  print("{a.first.sku} {a.first.qty} {a.label}")
+
+  // None given at all, and some given.
+  print(shop.Order().city)
+  let c = shop.Order(city: "Laval", note: "rush")
+  print("{c.city} {c.note ?? "-"}")
+
+  // A default is made fresh each time: changing one order's list
+  // leaves the others' alone.
+  var orders: List[shop.Order] = []
+  for i in 0..3 {
+    var o = shop.Order(cents: i)
+    o.lines.push(shop.Line(sku: "s{i}", qty: i + 2))
+    orders.push(o)
+  }
+  print("{orders[0].lines.len()} {orders[2].lines[0].qty} {shop.Order().lines.len()}")
+
+  match a.status {
+    Open -> print("open")
+    Paid(c) -> print("paid {c}")
+  }
+
+  // In this file, and built in order: every field given.
+  let p = Point(y: 5)
+  let q = Point(1, 2, "corner")
+  print("{p.x} {p.y} {p.name} / {q.x} {q.y} {q.name}")
+
+  let e = Every()
+  let paid = match e.status {
+    Paid(c) -> c
+    _ -> 0
+  }
+  print("{e.minus} {e.sum} {e.picked} {e.counts["Laval"] ?? 0} {e.shipping} {paid}")
+  print("{e.line.sku} {e.line.qty} {e.upper} {e.text}")
+}

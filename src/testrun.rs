@@ -43,8 +43,8 @@ struct Ran {
 
 /// The flags given, as typed, for messages: `--unchecked --no-preempt`.
 fn flag_names(o: &Opts) -> String {
-    if o.bare_metal {
-        return "--bare-metal".into();
+    if o.like_c {
+        return "--like-c".into();
     }
     let mut v = Vec::new();
     if o.unchecked {
@@ -205,7 +205,7 @@ pub fn test_cmd(args: &[String]) {
     let plain = Opts {
         unchecked: false,
         no_preempt: false,
-        bare_metal: false,
+        like_c: false,
         strict: true,
         quiet: true,
         ..opts
@@ -301,7 +301,7 @@ pub fn test_cmd(args: &[String]) {
     // `--no-compare` with nothing to compare is a mistake worth saying:
     // the tests would run once either way.
     if no_compare && !flagged && !skipped_attrs {
-        fail("--no-compare only makes sense with --unchecked, --no-preempt or --bare-metal, or with code that has an @unchecked setting");
+        fail("--no-compare only makes sense with --unchecked, --no-preempt or --like-c, or with code that has an @unchecked setting");
     }
 
     // Start each program once with no test chosen: macOS checks a new

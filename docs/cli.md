@@ -28,7 +28,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--emit-asm` | Also writes the generated ARM64 assembly next to the output, as `<output>.s`, and the LLVM IR of compute functions as `<output>.ll`. Useful for seeing what the compiler produces, and for compiler work. |
 | `--profile <name>` | Turns off the checks another language's usual fast build skips, in your code: `safe`, `go`, `rust` or `c`. Also `--profile=rust`, or `"build": {"profile": "rust"}` in `binx.json` (the flag wins). See [Profiles](#profiles-another-languages-trade-offs). |
 | `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
-| `--bare-metal` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
+| `--like-c` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
 | `--sanitize <list>` | Builds the C runtime with the C compiler's sanitizers, for testing: `address` (memory errors), `thread` (data races) and `undefined` (undefined behavior), as `--sanitize address,undefined`. Works with `run`, `test` and `build`, for this computer only (not with `--target`). `address` and `thread` can't be combined. See [Sanitizers](testing.md#sanitizers-checking-the-c-runtime). |
 | `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
 | `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
@@ -43,7 +43,7 @@ The two flags combine:
 | `binx build --no-preempt app.bx` | ✅ | ❌ | Batch jobs that should be safe and as fast as possible |
 | `binx build --unchecked app.bx` | ❌ (your code) | ✅ | Trusted number crunching inside a server |
 | `binx build --unchecked --no-preempt app.bx` | ❌ (your code) | ❌ | Maximum speed, like C |
-| `binx build --bare-metal app.bx` | ❌ (your code, and overflow is undefined) | ❌ | Experiments: as close to the hardware as possible |
+| `binx build --like-c app.bx` | ❌ (your code, and overflow is undefined) | ❌ | Experiments: as close to the hardware as possible |
 
 ### Profiles: another language's trade-offs
 
@@ -107,13 +107,13 @@ Start with the default and change it only when a measurement says so. Each mode 
 - **`--no-preempt`**: for batch jobs that run, compute and exit: a report, a data conversion, a simulation. Still fully checked. Long loops save the time-slice test on each pass. Don't use it for servers: one slow request could hold up every other connection on its thread.
 - **`--unchecked`**: for trusted number crunching where you have tested the code well and the input can't be chosen by an attacker: matrix math, physics, image or DNA processing on your own data. It makes tight loops faster (up to about 2× on matrix multiplication), but an overflow gives a wrong number silently and a bad index can corrupt memory. Never use it on code that parses input from the network.
 - **`--unchecked --no-preempt`**: the closest to C: offline calculations on trusted data, benchmarks. You accept both risks above.
-- **`--bare-metal`** (experimental): the same, minus two more safety nets: an overflow may do anything (as in C, not just give a wrong number), and each process has one fixed 8 MB stack. On our benchmarks it measures the same as `--unchecked --no-preempt`, which already ties C (`bench/compute/run.sh` compares both with C, Rust, Go and hand-written assembly). It's there to build on: if a future workload shows a real gap, this is where the fix goes. Use `--unchecked --no-preempt` instead unless you're measuring.
+- **`--like-c`** (experimental): the same, minus two more safety nets: an overflow may do anything (as in C, not just give a wrong number), and each process has one fixed 8 MB stack. On our benchmarks it measures the same as `--unchecked --no-preempt`, which already ties C (`bench/compute/run.sh` compares both with C, Rust, Go and hand-written assembly). It's there to build on: if a future workload shows a real gap, this is where the fix goes. Use `--unchecked --no-preempt` instead unless you're measuring.
 
 ### What the flags gain, measured
 
 Seconds, best of 7 runs, on an Apple Silicon Mac with nothing else running (`bench/compute/run.sh` runs them all, so you can check on your machine). Lower is better.
 
-| Benchmark | What it does | Default | `--unchecked --no-preempt` | `--bare-metal` | C (`-O2`) |
+| Benchmark | What it does | Default | `--unchecked --no-preempt` | `--like-c` | C (`-O2`) |
 |---|---|---|---|---|---|
 | matmul 600×600 | multiplications on list items in a triple loop | 1.20 | **0.70** | 0.71 | 0.70 |
 | fib(40) | millions of small recursive calls | 0.36 | **0.32** | 0.31 | 0.31 |
@@ -129,7 +129,7 @@ What this shows:
 - **No difference: most other code.** When the checks can be proven unnecessary (the compiler already leaves those out), or the time goes to memory, division or the operating system, the default build is as fast as the flags. That's the sieve, primes, maps, and web servers.
 - **Sometimes slower: Float math with list indexes.** n-body is a few percent *faster* in the default build. With checks on, the compiler proves before the loop that every index stays in range and that nothing overflows, and the optimizer uses that. With `--unchecked`, Int math wraps around, which it can't reason about as well.
 - **`--no-preempt` isn't always faster.** A loop with time slices is cut into chunks, and BinX asks LLVM to unroll small loops either way, so the pauses cost almost nothing. On the tuned sieve (`sieve_tuned.bx`), `--unchecked` alone (0.57 s, tying hand-written assembly) beats `--unchecked --no-preempt` (0.62 s). Measure before turning time slices off.
-- **`--bare-metal` adds nothing measurable yet** over `--unchecked --no-preempt`; it's experimental.
+- **`--like-c` adds nothing measurable yet** over `--unchecked --no-preempt`; it's experimental.
 
 So: start with the default, measure, and add `--unchecked --no-preempt` only to a program that does heavy integer arithmetic on lists, and only if the measurement shows a gain.
 
@@ -164,7 +164,7 @@ Every language that compiles to machine code lets you trade something for speed.
 
 Before shipping a setting that turns off a check: run `binx test` (it runs your tests with and without it and compares), and keep the setting on the one function that needs it.
 
-When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` or `--bare-metal` never goes unnoticed.
+When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` or `--like-c` never goes unnoticed.
 
 A build refuses any leftover `dd` or `dump` call (they're for debugging with `binx run` and `binx test`; see [language.md](language.md#debugging-with-dump-and-dd)).
 
@@ -663,7 +663,7 @@ $ binx report --info ./app
 - program ./app: built by binx 0.1.0 (commit 3f2a1c9e0, 2026-12-18); linux-arm64; --unchecked, profile rust
 ```
 
-The settings it lists are `--bare-metal`, `--unchecked`, `--no-preempt`, `--system-libc`, `--strict`, `--coverage`, the [profile](#profiles-another-languages-trade-offs), and `@unchecked in the code` when your own functions turn checks off. A program built with none of them lists none. A file binx didn't build says so: `no binx note`.
+The settings it lists are `--like-c`, `--unchecked`, `--no-preempt`, `--system-libc`, `--strict`, `--coverage`, the [profile](#profiles-another-languages-trade-offs), and `@unchecked in the code` when your own functions turn checks off. A program built with none of them lists none. A file binx didn't build says so: `no binx note`.
 
 The commit ends in `+changes` for a binx built from source with uncommitted changes: that build isn't exactly any published version.
 
@@ -782,7 +782,7 @@ binx test                      # every *_test.bx in this folder and below
 binx test money_test.bx src    # these files and folders
 binx test --filter taxes       # only tests or files whose name contains "taxes"
 binx test --timeout 30         # stop a test after 30 s instead of 10
-binx test --unchecked          # also --no-preempt, --bare-metal: test that build too
+binx test --unchecked          # also --no-preempt, --like-c: test that build too
 binx test --unchecked --no-compare   # only that build, skipping the default one
 binx test --coverage           # report which lines of your code ran, file by file
 binx test --min 80             # fail when coverage is below 80%

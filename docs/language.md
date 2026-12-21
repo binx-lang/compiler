@@ -301,11 +301,38 @@ let b = User("Rui", 17, "rui@mail.com", [])                       // positional
 print(a.name)
 ```
 
-- Give every field a value, either all named (in any order) or all positional.
+- Give every field a value, either all named (in any order) or all positional. Fields with a default (below) can be left out when the others are named.
 - Read fields with `.`. Change them with `.` on a `var`: `user.age += 1`.
 - A type can't contain itself directly (it could never be created), but `next: Node?` and `children: List[Node]` are fine.
-- Up to 64 fields.
+- As many fields as you need.
 - A type can also have **methods**, written inside it after its fields: see [Methods](#methods).
+
+### Default values
+
+A field can have a default, written after its type. A value built **by name** can then leave that field out:
+
+```
+let FREE_SHIPPING = 0
+
+type Order {
+  city: String = "Montreal"
+  cents: Int
+  shipping: Int = FREE_SHIPPING
+  lines: List[String] = []
+  note: String? = none
+}
+
+let a = Order(cents: 1200)                 // city "Montreal", shipping 0, no lines, no note
+let b = Order(cents: 500, city: "Laval")   // a default is replaced by giving the field
+let c = Order("Quebec", 900, 0, [], none)  // in order: every field, as always
+```
+
+- **Only by name.** Built in order, every field is still given, so adding a field with a default never shifts values into the wrong field.
+- **A field without a default must be given.** `Order(city: "Laval")` stops with "`Order` needs a value for `cents`".
+- **A default is a fixed value**, the same every time: a literal, a constant, `none`, `[]`, `{}`, lists and maps of them, an enum case, a type built from them (`Line(sku: "none")`), arithmetic and text with `{CONSTANT}` in it, and methods on such values (`"".to_bytes()`). Never a call of your own function (`created: Time = time.now()` is an error): building a value runs no hidden code. For a value worked out each time, write a function that builds the type.
+- **Each value gets its own copy.** Two orders built with the default `lines` don't share a list: adding a line to one leaves the other alone.
+- **Defaults follow the type to other files**: `shop.Order(cents: 1200)` uses the defaults written in `shop`, with the names they have there.
+- **No cost.** Leaving a field out is exactly the same as writing its default in the call.
 
 ## Enums
 

@@ -1,0 +1,49 @@
+// Every kind of field, for comparing BinX's protobuf with Google's protoc
+// (make.sh writes the .bin files from the .txt ones).
+syntax = "proto3";
+
+package binx.test;
+
+enum City {
+  CITY_UNSPECIFIED = 0;
+  MONTREAL = 1;
+  QUEBEC = 2;
+}
+
+message Inner {
+  string name = 1;
+  int64 count = 2;
+}
+
+message All {
+  int32 i32 = 1;
+  int64 i64 = 2;
+  uint32 u32 = 3;
+  uint64 u64 = 4;
+  sint32 s32 = 5;
+  sint64 s64 = 6;
+  fixed32 f32 = 7;
+  fixed64 f64 = 8;
+  sfixed32 sf32 = 9;
+  sfixed64 sf64 = 10;
+  float fl = 11;
+  double db = 12;
+  bool bo = 13;
+  string st = 14;
+  bytes by = 15;
+  City city = 16;
+  Inner inner = 17;
+
+  repeated int32 r_i32 = 21;
+  repeated sint64 r_s64 = 22;
+  repeated fixed32 r_f32 = 23;
+  repeated double r_db = 24;
+  repeated bool r_bo = 25;
+  repeated string r_st = 26;
+  repeated Inner r_inner = 27;
+  repeated float r_fl = 28;
+  repeated fixed64 r_f64 = 29;
+  repeated uint32 r_u32 = 30;
+
+  int32 big_field = 536870911;
+}

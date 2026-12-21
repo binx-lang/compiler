@@ -1,0 +1,169 @@
+// A type with more than 64 fields: which ones hold references is kept
+// for every field, so copies, sharing and freeing work on all of them.
+
+type Wide {
+  n0: Int = 0
+  s1: String = "s1"
+  n2: Int = 2
+  s3: String = "s3"
+  n4: Int = 4
+  s5: String = "s5"
+  n6: Int = 6
+  s7: String = "s7"
+  n8: Int = 8
+  s9: String = "s9"
+  n10: Int = 10
+  s11: String = "s11"
+  n12: Int = 12
+  s13: String = "s13"
+  n14: Int = 14
+  s15: String = "s15"
+  n16: Int = 16
+  s17: String = "s17"
+  n18: Int = 18
+  s19: String = "s19"
+  n20: Int = 20
+  s21: String = "s21"
+  n22: Int = 22
+  s23: String = "s23"
+  n24: Int = 24
+  s25: String = "s25"
+  n26: Int = 26
+  s27: String = "s27"
+  n28: Int = 28
+  s29: String = "s29"
+  n30: Int = 30
+  s31: String = "s31"
+  n32: Int = 32
+  s33: String = "s33"
+  n34: Int = 34
+  s35: String = "s35"
+  n36: Int = 36
+  s37: String = "s37"
+  n38: Int = 38
+  s39: String = "s39"
+  n40: Int = 40
+  s41: String = "s41"
+  n42: Int = 42
+  s43: String = "s43"
+  n44: Int = 44
+  s45: String = "s45"
+  n46: Int = 46
+  s47: String = "s47"
+  n48: Int = 48
+  s49: String = "s49"
+  n50: Int = 50
+  s51: String = "s51"
+  n52: Int = 52
+  s53: String = "s53"
+  n54: Int = 54
+  s55: String = "s55"
+  n56: Int = 56
+  s57: String = "s57"
+  n58: Int = 58
+  s59: String = "s59"
+  n60: Int = 60
+  s61: String = "s61"
+  n62: Int = 62
+  s63: String = "s63"
+  n64: Int = 64
+  s65: String = "s65"
+  n66: Int = 66
+  s67: String = "s67"
+  n68: Int = 68
+  s69: String = "s69"
+  n70: Int = 70
+  s71: String = "s71"
+  n72: Int = 72
+  s73: String = "s73"
+  n74: Int = 74
+  s75: String = "s75"
+  n76: Int = 76
+  s77: String = "s77"
+  n78: Int = 78
+  s79: String = "s79"
+  n80: Int = 80
+  s81: String = "s81"
+  n82: Int = 82
+  s83: String = "s83"
+  n84: Int = 84
+  s85: String = "s85"
+  n86: Int = 86
+  s87: String = "s87"
+  n88: Int = 88
+  s89: String = "s89"
+  n90: Int = 90
+  s91: String = "s91"
+  n92: Int = 92
+  s93: String = "s93"
+  n94: Int = 94
+  s95: String = "s95"
+  n96: Int = 96
+  s97: String = "s97"
+  n98: Int = 98
+  s99: String = "s99"
+  n100: Int = 100
+  s101: String = "s101"
+  n102: Int = 102
+  s103: String = "s103"
+  n104: Int = 104
+  s105: String = "s105"
+  n106: Int = 106
+  s107: String = "s107"
+  n108: Int = 108
+  s109: String = "s109"
+  n110: Int = 110
+  s111: String = "s111"
+  n112: Int = 112
+  s113: String = "s113"
+  n114: Int = 114
+  s115: String = "s115"
+  n116: Int = 116
+  s117: String = "s117"
+  n118: Int = 118
+  s119: String = "s119"
+  n120: Int = 120
+  s121: String = "s121"
+  n122: Int = 122
+  s123: String = "s123"
+  n124: Int = 124
+  s125: String = "s125"
+  n126: Int = 126
+  s127: String = "s127"
+  n128: Int = 128
+  s129: String = "s129"
+  tail: List[String] = []
+}
+
+fn total(w: Wide) -> Int {
+  w.n0 + w.n64 + w.n128 + w.s1.len() + w.s65.len() + w.s129.len() + w.tail.len()
+}
+
+fn deliver(ch: Channel[Wide], w: Wide) {
+  ch.send(w)
+}
+
+fn main() {
+  let a = Wide(n128: 1000, s129: "Montreal")
+  print("{a.n0} {a.n64} {a.n128} {a.s1} {a.s65} {a.s127} {a.s129}")
+
+  // Changing a copy leaves the original alone, past field 64 too.
+  var b = a
+  b.s127 = "Laval"
+  b.tail.push("Quebec")
+  print("{a.s127} {b.s127} {a.tail.len()} {b.tail.len()}")
+
+  // Sent to another process: copied whole, its texts included.
+  let ch: Channel[Wide] = channel(1)
+  spawn deliver(ch, b)
+  let got = ch.receive() ?? Wide()
+  print("{got.s127} {got.tail[0]} {total(got)}")
+
+  // Many made and dropped: each one's texts are freed.
+  var sum = 0
+  for i in 0..1000 {
+    let w = Wide(s129: "city {i}")
+    sum += total(w)
+  }
+  print(sum)
+}

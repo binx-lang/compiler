@@ -1,0 +1,24 @@
+// proto2: required fields, defaults, groups, closed enums, unpacked lists.
+syntax = "proto2";
+
+package old;
+
+enum Size {
+  SMALL = 1;
+  LARGE = 2;
+}
+
+message Box {
+  required string label = 1;
+  optional int32 weight = 2 [default = 10];
+  optional string city = 3 [default = "Montreal"];
+  optional Size size = 4 [default = LARGE];
+  repeated int32 counts = 5;
+  repeated int32 packed_counts = 6 [packed = true];
+  optional group Place = 7 {
+    optional string street = 8;
+    optional sint32 floor = 9;
+  }
+  optional double ratio = 10 [default = -1.5];
+  optional bool fragile = 11 [default = true];
+}

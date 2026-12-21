@@ -1,5 +1,5 @@
 //! A memory error the checks didn't catch (in C code, or anything in a
-//! `--bare-metal` build): the program says what it means and how to report
+//! `--like-c` build): the program says what it means and how to report
 //! it, instead of dying with a bare "segmentation fault". The test sends
 //! the signal the system sends for one.
 
@@ -94,13 +94,12 @@ fn a_memory_error_says_what_it_means() {
 }
 
 #[test]
-fn a_bare_metal_crash_names_the_likely_cause() {
-    let (err, code) = crash_message(&["--bare-metal"], "SEGV");
+fn a_like_c_crash_names_the_likely_cause() {
+    let (err, code) = crash_message(&["--like-c"], "SEGV");
     assert_eq!(code, Some(1), "{err}");
     assert!(
-        err.starts_with(
-            "crash: the program touched memory it doesn't own (built with --bare-metal)"
-        ) && err.contains("run it without --bare-metal"),
+        err.starts_with("crash: the program touched memory it doesn't own (built with --like-c)")
+            && err.contains("run it without --like-c"),
         "{err}"
     );
 }

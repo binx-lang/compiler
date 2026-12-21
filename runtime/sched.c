@@ -1868,22 +1868,22 @@ _Noreturn void bx_compute_panic(const char *msg, const char *where) {
 
 // ---------------------------------------------------------------- processes
 
-// `--bare-metal`: every process gets one fixed stack, like a C thread, so
+// `--like-c`: every process gets one fixed stack, like a C thread, so
 // compiled code doesn't check it. Pages are only used as they're touched,
 // and a guard page below it turns running out into a crash, never into
 // silently overwriting other memory.
-extern const int64_t bx_opt_bare_metal;
-#define BARE_STACK ((size_t)8 << 20)
+extern const int64_t bx_opt_like_c;
+#define FIXED_STACK ((size_t)8 << 20)
 #define GUARD ((size_t)16 << 10)
 
 static void stack_new(BxProc *p) {
-    if (bx_opt_bare_metal) {
-        char *base = mmap(NULL, GUARD + BARE_STACK, PROT_READ | PROT_WRITE,
+    if (bx_opt_like_c) {
+        char *base = mmap(NULL, GUARD + FIXED_STACK, PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANON, -1, 0);
         if (base == MAP_FAILED) bx_fatal("out of memory for a process stack");
         mprotect(base, GUARD, PROT_NONE);
         p->stack_lo = base + GUARD;
-        p->stack_hi = p->stack_lo + BARE_STACK;
+        p->stack_hi = p->stack_lo + FIXED_STACK;
         return;
     }
     p->stack_lo = bx_alloc(INITIAL_STACK);
@@ -1898,7 +1898,7 @@ static void stack_new(BxProc *p) {
 // In a normal build, BinX code can't cause one: indexes, overflow, missing
 // values and stack depth are all checked first. So it comes from C code:
 // the runtime, a C library built in (mbedTLS), or the system. In a
-// `--bare-metal` build, it's most likely what that build stops checking.
+// `--like-c` build, it's most likely what that build stops checking.
 static void put(const char *s) {
     size_t n = 0;
     while (s[n]) n++;
@@ -1920,11 +1920,11 @@ static void put_hex(uintptr_t v) {
 
 static void on_crash(int sig, siginfo_t *info, void *ctx) {
     (void)ctx;
-    if (bx_opt_bare_metal) {
-        put("crash: the program touched memory it doesn't own (built with --bare-metal)\n"
+    if (bx_opt_like_c) {
+        put("crash: the program touched memory it doesn't own (built with --like-c)\n"
             "  likely: a process ran out of its fixed 8 MB stack (very deep recursion),\n"
-            "  or a list index outside the list (--bare-metal doesn't check indexes)\n"
-            "  help: run it without --bare-metal to get the exact line\n");
+            "  or a list index outside the list (--like-c doesn't check indexes)\n"
+            "  help: run it without --like-c to get the exact line\n");
         bx_cov_flush();
         _exit(1);
     }
@@ -1953,7 +1953,7 @@ static void crash_signals(void) {
 
 static void stack_free(BxProc *p) {
     bx_asan_unpoison(p->stack_lo, (size_t)(p->stack_hi - p->stack_lo));
-    if (bx_opt_bare_metal) munmap(p->stack_lo - GUARD, GUARD + BARE_STACK);
+    if (bx_opt_like_c) munmap(p->stack_lo - GUARD, GUARD + FIXED_STACK);
     else bx_free(p->stack_lo);
 }
 

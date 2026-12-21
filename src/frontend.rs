@@ -134,6 +134,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     if let Err(d) = crate::settings::lower(&mut prog, &mut next_id) {
         return Err((sm, d));
     }
+    if let Err(d) = crate::defaults::lower(&mut prog, &mut next_id) {
+        return Err((sm, d));
+    }
     if let Err(d) = crate::consts::prepare(&mut prog) {
         return Err((sm, d));
     }

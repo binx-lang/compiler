@@ -11,17 +11,17 @@ OUT=${TMPDIR:-/tmp}/binx-compute
 ROUNDS=${ROUNDS:-5}
 progs=($@); (( $#progs )) || progs=(fib primes sieve sieve_tuned matmul maps nbody money)
 mkdir -p $OUT
-langs=(binx-own binx binx-nopreempt binx-unchecked binx-fast binx-bare asm c rust rust+checks go)
+langs=(binx-own binx binx-nopreempt binx-unchecked binx-fast binx-like-c asm c rust rust+checks go)
 for p in $progs; do
   # binx-own: BinX's own back end only; binx: with LLVM for compute-only
   # functions (the default); binx-fast: --unchecked --no-preempt;
-  # binx-bare: --bare-metal. asm: written by hand (fib, primes, sieve, matmul).
+  # binx-like-c: --like-c. asm: written by hand (fib, primes, sieve, matmul).
   BINX_LLVM=0 $BINX build $p.bx -o $OUT/${p}_binx-own || exit 1
   $BINX build $p.bx -o $OUT/${p}_binx || exit 1
   $BINX build --no-preempt $p.bx -o $OUT/${p}_binx-nopreempt || exit 1
   $BINX build --unchecked $p.bx -o $OUT/${p}_binx-unchecked || exit 1
   $BINX build --unchecked --no-preempt $p.bx -o $OUT/${p}_binx-fast || exit 1
-  $BINX build --bare-metal $p.bx -o $OUT/${p}_binx-bare || exit 1
+  $BINX build --like-c $p.bx -o $OUT/${p}_binx-like-c || exit 1
   # A program may have no version in some language (money_cents.bx is BinX-only).
   rm -f $OUT/${p}_asm $OUT/${p}_c $OUT/${p}_rust $OUT/${p}_rust+checks $OUT/${p}_go
   [[ -f $p.s ]] && { cc $p.s -o $OUT/${p}_asm || exit 1; }

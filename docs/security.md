@@ -75,7 +75,7 @@ binx run --unchecked app.bx
 
 `--unchecked` removes two checks from **your own code**, the ones that cost the most in tight loops:
 
-1. **Integer overflow.** Nothing stops it: the result wraps around, so `9223372036854775807 + 1` becomes `-9223372036854775808`, a wrong number but a predictable one. The experimental `--bare-metal` goes one step further, as C does: the compiler may assume overflow never happens, so code after an overflow may behave in ways that look impossible.
+1. **Integer overflow.** Nothing stops it: the result wraps around, so `9223372036854775807 + 1` becomes `-9223372036854775808`, a wrong number but a predictable one. The experimental `--like-c` goes one step further, as C does: the compiler may assume overflow never happens, so code after an overflow may behave in ways that look impossible.
 2. **List bounds.** `xs[i]` with a bad `i` reads or writes whatever memory is there. That is **memory corruption**, exactly as in C. It can crash the program, give wrong results or, in the worst case, be exploited.
 
 Everything else stays: division by zero, string slicing, stack overflow, the type system, and the null and match checks.

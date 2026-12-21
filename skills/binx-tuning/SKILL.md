@@ -1,6 +1,6 @@
 ---
 name: binx-tuning
-description: Choose BinX build profiles, modes, per-function settings and binx.json settings for speed, memory and safety (profiles safe/go/rust/c, @checked, @unchecked, --no-preempt, --unchecked, --bare-metal, --system-libc, @inline, +%, process memory limits). Use when a BinX program needs to be faster or smaller, when comparing BinX with C, Rust or Go, or when deciding how to build and deploy a .bx program.
+description: Choose BinX build profiles, modes, per-function settings and binx.json settings for speed, memory and safety (profiles safe/go/rust/c, @checked, @unchecked, --no-preempt, --unchecked, --like-c, --system-libc, @inline, +%, process memory limits). Use when a BinX program needs to be faster or smaller, when comparing BinX with C, Rust or Go, or when deciding how to build and deploy a .bx program.
 ---
 
 # Tuning BinX
@@ -33,9 +33,9 @@ The rule: **start with the default, measure, and change one thing, in one place.
 | A batch job: a report, a data conversion, a simulation | `binx build --no-preempt app.bx` | Still fully checked; long loops skip the time-slice test. Never for servers: one slow request could hold its thread. |
 | Trusted number crunching on your own data (matrices, physics, images, DNA) | `@unchecked(overflow)` on the hot function first; `--unchecked` for the whole program only to experiment | Up to about 2x on integer math over lists. An overflow then gives a wrong number silently. |
 | Benchmarks, offline math on trusted data | `--unchecked --no-preempt` | The closest to C; it ties C on the compute benchmarks. |
-| Experiments only | `--bare-metal` | Experimental: overflow is undefined as in C, one fixed 8 MB stack per process. Measures the same as `--unchecked --no-preempt` today. |
+| Experiments only | `--like-c` | Experimental: overflow is undefined as in C, one fixed 8 MB stack per process. Measures the same as `--unchecked --no-preempt` today. |
 
-**Never** use `--unchecked`, `--bare-metal` or `@unchecked` on code that parses input from the network or from users.
+**Never** use `--unchecked`, `--like-c` or `@unchecked` on code that parses input from the network or from users.
 
 ## Measured: what the flags gain
 

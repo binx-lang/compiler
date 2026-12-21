@@ -1,0 +1,8 @@
+// The field names and numbers of protobuf's well-known types, as every
+// implementation uses them (protobuf.dev/reference/protobuf/google.protobuf).
+syntax = "proto3";
+
+package google.protobuf;
+
+message Empty {
+}

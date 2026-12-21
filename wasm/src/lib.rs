@@ -45,6 +45,8 @@ mod parser;
 mod records;
 #[path = "../../src/settings.rs"]
 mod settings;
+#[path = "../../src/defaults.rs"]
+mod defaults;
 #[path = "../../src/stdlib.rs"]
 mod stdlib;
 #[path = "../../src/tags.rs"]

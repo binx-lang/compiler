@@ -1,0 +1,48 @@
+// Nested messages, enums, maps, oneofs, imports and a service.
+syntax = "proto3";
+
+package shop.v1;
+
+import "common.proto";
+import "google/protobuf/timestamp.proto";
+
+message Order {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    STATUS_OPEN = 1;
+    STATUS_PAID = 2;
+  }
+
+  message Line {
+    string sku = 1;
+    int32 qty = 2;
+    shop.common.Money price = 3;
+  }
+
+  string city = 1;
+  Status status = 2;
+  repeated Line lines = 3;
+  map<string, int64> stock = 4;
+  map<int32, Line> by_id = 5;
+  optional int32 tip = 6;
+  repeated Status history = 7;
+  google.protobuf.Timestamp placed = 8;
+  shop.common.Money total = 9;
+
+  oneof payment {
+    string card = 10;
+    shop.common.Money cash = 11;
+  }
+
+  // A field named like a BinX word.
+  bool type = 12;
+}
+
+message OrderList {
+  repeated Order orders = 1;
+}
+
+service Shop {
+  rpc Place(Order) returns (Order);
+  rpc Watch(OrderList) returns (stream Order);
+}

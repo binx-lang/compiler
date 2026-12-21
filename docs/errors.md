@@ -1179,6 +1179,186 @@ error: functions with more than 8 parameters are not supported yet
   = help: group related values into a type (`type Options { ... }`) and pass one value of it
 ```
 
+### the default of `Order.cents` must be Int, but it's String
+
+```binx
+type Order {
+  city: String = "Montreal"
+  cents: Int = "free"
+}
+
+fn main() {
+  print(Order().cents)
+}
+```
+
+```text
+error: the default of `Order.cents` must be Int, but it's String
+ --> app.bx:3:16
+  |
+3 |   cents: Int = "free"
+  |                ^^^^^^
+  = help: give it a value of type Int
+```
+
+### a field's default must be a fixed value, and calling `today` isn't
+
+```binx
+fn today() -> String {
+  "2027-01-01"
+}
+
+type Order {
+  day: String = today()
+}
+
+fn main() {
+  print(Order().day)
+}
+```
+
+```text
+error: a field's default must be a fixed value, and calling `today` isn't
+ --> app.bx:6:17
+  |
+6 |   day: String = today()
+  |                 ^^^^^^^
+  = help: a default is a literal, a constant, `none`, a list or map of them, an enum case, or a type built from them: the same every time. For a value worked out each time, write a function that builds the type
+```
+
+### `Order` needs a value for `city`
+
+```binx
+type Order {
+  city: String
+  cents: Int = 0
+}
+
+fn main() {
+  print(Order(cents: 1200).city)
+}
+```
+
+```text
+error: `Order` needs a value for `city`
+ --> app.bx:7:9
+  |
+7 |   print(Order(cents: 1200).city)
+  |         ^^^^^^^^^^^^^^^^^^
+  = help: add `city: ...`, or give it a default in the type: `city: Type = value`
+```
+
+### `Order` has 2 field(s), but 1 value(s) were given
+
+```binx
+type Order {
+  city: String
+  cents: Int = 0
+}
+
+fn main() {
+  print(Order("Laval").city)
+}
+```
+
+```text
+error: `Order` has 2 field(s), but 1 value(s) were given
+ --> app.bx:7:9
+  |
+7 |   print(Order("Laval").city)
+  |         ^^^^^^^^^^^^^^
+  = help: give every field a value: Order(city: ..., cents: ...); fields with a default can be left out when the others are named
+```
+
+### a field's default must be a fixed value, and `city` isn't
+
+```binx
+fn main() {
+  let city = "Laval"
+  print(city)
+}
+
+type Order {
+  place: String = city
+}
+```
+
+```text
+error: a field's default must be a fixed value, and `city` isn't
+ --> app.bx:7:19
+  |
+7 |   place: String = city
+  |                   ^^^^
+  = help: a default is a literal, a constant, `none`, a list or map of them, an enum case, or a type built from them: the same every time. For a value worked out each time, write a function that builds the type
+```
+
+### a field's default must be a fixed value, and calling `time.now` isn't
+
+```binx
+import time
+
+type Order {
+  made: time.Time = time.now()
+}
+
+fn main() {
+  print(Order().made.year())
+}
+```
+
+```text
+error: a field's default must be a fixed value, and calling `time.now` isn't
+ --> app.bx:4:21
+  |
+4 |   made: time.Time = time.now()
+  |                     ^^^^^^^^^^
+  = help: a default is a literal, a constant, `none`, a list or map of them, an enum case, or a type built from them: the same every time. For a value worked out each time, write a function that builds the type
+```
+
+### a field's default must be a fixed value, and `math.PI2` isn't
+
+```binx
+import math
+
+type Circle {
+  turn: Float = math.PI2
+}
+
+fn main() {
+  print(Circle().turn)
+}
+```
+
+```text
+error: a field's default must be a fixed value, and `math.PI2` isn't
+ --> app.bx:4:17
+  |
+4 |   turn: Float = math.PI2
+  |                 ^^^^^^^^
+  = help: a default is a literal, a constant, `none`, a list or map of them, an enum case, or a type built from them: the same every time. For a value worked out each time, write a function that builds the type
+```
+
+### a field's default must be a fixed value, and this isn't
+
+```binx
+type Order {
+  cents: Int = if true { 1 } else { 2 }
+}
+
+fn main() {
+  print(Order().cents)
+}
+```
+
+```text
+error: a field's default must be a fixed value, and this isn't
+ --> app.bx:2:16
+  |
+2 |   cents: Int = if true { 1 } else { 2 }
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: a default is a literal, a constant, `none`, a list or map of them, an enum case, or a type built from them: the same every time. For a value worked out each time, write a function that builds the type
+```
+
 ## enums
 
 ### this `match` does not handle every possible value
@@ -2675,7 +2855,7 @@ error: `User` has 2 field(s), but 1 value(s) were given
   |
 7 |   let u = User("Ana")
   |           ^^^^^^^^^^^
-  = help: give every field a value: User(name: ..., age: ...)
+  = help: give every field a value: User(name: ..., age: ...); fields with a default can be left out when the others are named
 ```
 
 ### `User` has no field `email`

@@ -209,6 +209,7 @@ Methods and constants, the rules the compiler enforces:
 - A plain method can't change `self`: return a changed copy (`var o = self`, change `o`, return `o`). `var fn add(self, x: Int) { self.items.push(x) }` changes the value it's called on; it returns nothing, and is called on its own line, on a `var`: `order.add(3)`, never on `xs[i]`.
 - `private fn` inside a type: only that type's methods call it. Use it for inner steps.
 - A method can't share a field's name: a field `timeout` and a setter go as `timeout` and `with_timeout`.
+- Field defaults: `city: String = "Montreal"`, `lines: List[Line] = []`, `note: String? = none`. Built by name, a defaulted field can be left out: `Order(cents: 1200)`; built in order, every field is given. A default is a fixed value (literals, constants, `none`, `[]`, `{}`, enum cases, types built from them, methods on literals); never a function call like `time.now()`. Each value gets its own copy of a default list. Types can have any number of fields.
 - No `var` and no `const` outside functions. A fixed value is `let MAX = 50` at the top of the file (numbers, text, lists, maps, arithmetic on them; no function calls), used as `MAX`, or `module.MAX` from another file. No variable may reuse a constant's name.
 
 ## Processes and channels

@@ -1,0 +1,5 @@
+label: "Laval"
+counts: [1, 2, 300]
+packed_counts: [4, 5]
+Place { street: "Rue Sherbrooke" floor: -2 }
+size: SMALL

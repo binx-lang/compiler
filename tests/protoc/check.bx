@@ -1,0 +1,86 @@
+/*
+  Runs next to the code `binx protoc` wrote for this folder's .proto
+  files (tests/protoc.rs): every message built in BinX must encode to the
+  exact bytes Google's protoc writes, and decode back to the same values.
+*/
+
+import fs
+import all_pb
+import common_pb
+import old_pb
+import shop_pb
+import timestamp_pb
+
+fn same(what: String, got: Bytes, want: Bytes) {
+  if got == want {
+    print("{what}: same bytes as protoc ({want.len()})")
+  } else {
+    print("{what}: DIFFERENT\n  got  {got.hex()}\n  want {want.hex()}")
+  }
+}
+
+fn shop_order() -> shop_pb.Order {
+  let cad = common_pb.CurrencyCad
+  shop_pb.Order(
+    city: "Montréal",
+    status: shop_pb.OrderStatusPaid,
+    lines: [
+      shop_pb.OrderLine(sku: "maple-syrup", qty: 2, price: common_pb.Money(cents: 1299, currency: cad)),
+      shop_pb.OrderLine(sku: "poutine", qty: 1),
+    ],
+    stock: {"maple-syrup": 40},
+    by_id: {7: shop_pb.OrderLine(sku: "bagel", qty: 12)},
+    tip: 0,
+    history: [shop_pb.OrderStatusOpen, shop_pb.OrderStatusPaid],
+    placed: timestamp_pb.Timestamp(seconds: 1798761600, nanos: 500),
+    total: common_pb.Money(cents: 2598, currency: cad),
+    payment: shop_pb.OrderPaymentCash(common_pb.Money(cents: 2600, currency: cad)),
+    type_: true,
+  )
+}
+
+fn main() -> ! {
+  // shop.proto: nested types, maps, a oneof, imports, a well-known type.
+  let want = fs.read_bytes("shop_order.bin")
+  let order = shop_order()
+  same("shop.v1.Order", order.encode(), want)
+  let back = shop_pb.decode_order(want)
+  same("shop.v1.Order decoded and encoded again", back.encode(), want)
+  print("{back.city} {back.status.number()} {back.lines.len()} {back.lines[1].sku} {back.stock["maple-syrup"] ?? 0}")
+  print("{(back.by_id[7] ?? shop_pb.OrderLine()).sku} {back.tip ?? -1} {back.history.len()} {back.type_}")
+  match back.payment {
+    some(OrderPaymentCash(m)) -> print("paid {m.cents} in cash")
+    _ -> print("no cash payment")
+  }
+
+  // all.proto: every kind of number, text and bytes.
+  let all_bin = fs.read_bytes("all_full.bin")
+  let all = all_pb.decode_all(all_bin)
+  same("binx.test.All decoded and encoded again", all.encode(), all_bin)
+  print("{all.i32} {all.u64} {all.s32} {all.sf32} {all.fl} {all.db} {all.st}")
+  print("{all.r_i32.len()} {all.r_db[2]} {all.r_st[2]} {all.r_inner[1].count} {all.big_field}")
+
+  // old.proto: proto2 with required fields, defaults and a group.
+  let box_bin = fs.read_bytes("old_box.bin")
+  let box = old_pb.decode_box(box_bin)
+  same("old.Box decoded and encoded again", box.encode(), box_bin)
+  let built = old_pb.Box(
+    label: "Laval",
+    counts: [1, 2, 300],
+    packed_counts: [4, 5],
+    place: old_pb.BoxPlace(street: "Rue Sherbrooke", floor: -2),
+    size: old_pb.SizeSmall,
+  )
+  same("old.Box", built.encode(), box_bin)
+  print("{box.get_weight()} {box.get_city()} {box.get_size().number()} {box.get_ratio()} {box.get_fragile()}")
+
+  // A required field missing fails, with its name.
+  match old_pb.decode_box(old_pb.Box(label: "x").encode().slice(0, 0)) {
+    ok(_) -> print("a box without its label was read")
+    err(e) -> print(e.message)
+  }
+
+  // Unknown fields are kept, byte for byte: Box read as a Money.
+  let odd = common_pb.decode_money(box_bin)
+  same("unknown fields kept", odd.encode(), box_bin)
+}

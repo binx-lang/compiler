@@ -138,7 +138,14 @@ typedef struct {
     int64_t nfields;  // structs: number of fields
     uint64_t refmask; // structs: bit i = field i is a reference; lists: the item kind
                       // (LIST_VALS, LIST_REFS, or LIST_BYTES: Bools, one byte each)
+    uint64_t more[];  // structs with more than 64 fields: the bits of fields 64 and up,
+                      // 64 per word, written right after (src/codegen.rs)
 } BxDesc;
+
+// Is field `i` of a struct with descriptor `d` a reference?
+static inline int bx_field_ref(const BxDesc *d, int64_t i) {
+    return i < 64 ? (int)(d->refmask >> i & 1) : (int)(d->more[(i - 64) >> 6] >> ((i - 64) & 63) & 1);
+}
 
 typedef struct {
     int64_t rc;

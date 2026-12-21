@@ -371,7 +371,7 @@ void *bx_deep_copy(void *o) {
         BxStruct *c = bx_alloc(sizeof(BxHdr) + 8 * (size_t)n);
         c->h.rc = 1;
         c->h.desc = h->desc;
-        for (int64_t i = 0; i < n; i++) c->f[i] = (h->desc->refmask >> i & 1) ? bx_deep_copy(s->f[i]) : s->f[i];
+        for (int64_t i = 0; i < n; i++) c->f[i] = bx_field_ref(h->desc, i) ? bx_deep_copy(s->f[i]) : s->f[i];
         return c;
     }
     case K_LIST: {
@@ -401,7 +401,7 @@ static void bx_drop(BxHdr *h) {
     case K_STRUCT: {
         BxStruct *s = (BxStruct *)h;
         for (int64_t i = 0; i < h->desc->nfields; i++)
-            if (h->desc->refmask >> i & 1) bx_release(s->f[i]);
+            if (bx_field_ref(h->desc, i)) bx_release(s->f[i]);
         break;
     }
     case K_LIST: {
@@ -435,7 +435,7 @@ void *bx_make_unique(void *o) {
         c->h.desc = h->desc;
         for (int64_t i = 0; i < n; i++) {
             c->f[i] = s->f[i];
-            if (h->desc->refmask >> i & 1) bx_retain(c->f[i]);
+            if (bx_field_ref(h->desc, i)) bx_retain(c->f[i]);
         }
         copy = c;
     } else {

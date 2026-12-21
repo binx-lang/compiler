@@ -867,11 +867,18 @@ impl Parser {
                 self.ident("for the field, or `fn` for a method (or `}` to finish the type)")?;
             self.type_colon("field", &fname)?;
             let ty = self.type_expr()?;
+            // `= value`: the field's default (src/defaults.rs).
+            let default = if self.eat(&Tok::Assign) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
             fields.push(FieldDecl {
                 name: fname,
                 span: fspan,
                 ty,
                 sensitive,
+                default,
             });
             self.end_of_statement()?;
         }
@@ -1144,6 +1151,7 @@ impl Parser {
                         span: fspan,
                         ty,
                         sensitive: false,
+                        default: None,
                     });
                     if !self.eat(&Tok::Comma) {
                         break;

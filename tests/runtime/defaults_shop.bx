@@ -1,0 +1,27 @@
+// The types for field_defaults.bx: defaults written in another file.
+
+let FREE = 0
+
+enum Status {
+  Open
+  Paid(cents: Int)
+}
+
+type Line {
+  sku: String
+  qty: Int = 1
+}
+
+type Order {
+  city: String = "Montreal"
+  cents: Int = FREE
+  lines: List[Line] = []
+  note: String? = none
+  status: Status = Open
+  raw: Bytes = "".to_bytes()
+  first: Line = Line(sku: "none")
+  tags: Map[String, Int] = {}
+  label: String = "order in {PROVINCE}"
+}
+
+let PROVINCE = "Quebec"
