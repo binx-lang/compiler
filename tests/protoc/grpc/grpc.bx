@@ -762,12 +762,11 @@ private fn open_link(d: Dial, i: Int) -> h2.Link! {
     ok(x) -> x
     err(e) -> return Unavailable("can't connect to {address} with TLS: {e.message}", error_fields(UNAVAILABLE, ""))
   }
-  // gRPC needs HTTP/2: a server that chose another protocol can't do it.
-  let chosen = conn.alpn()
-  if chosen != "h2" and chosen != "" {
-    conn.close()
-    failure(UNAVAILABLE, "{address} chose {chosen}, not HTTP/2 (h2), when connecting", "")?
-  }
+  /*
+    gRPC needs HTTP/2. The client offers only h2, so a server that can't
+    speak it ends the handshake (RFC 7301), and one that picks something
+    else is refused by the TLS layer: either fails above.
+  */
   h2.Link(secure: conn)
 }
 
@@ -808,11 +807,8 @@ private fn keep(d: Dial, inbox: Channel[h2.Event], links: List[h2.Link?]) {
   var closed = false
   var turn = 0
 
-  while true {
-    let e = match inbox.receive() {
-      some(x) -> x
-      none -> return
-    }
+  // The keeper's inbox is never closed: it lives as long as the client.
+  for e in inbox {
     match e {
       Open(fields, end, notes) -> {
         if closed {
@@ -1431,11 +1427,11 @@ private fn pair_bytes(a: String, b: String) -> Bytes {
   a.to_bytes() + (Bytes.from_list([0]) ?? h2.empty()) + b.to_bytes()
 }
 
+// A name never holds a 0 byte (check_metadata), so the first splits them.
 private fn unpair(b: Bytes) -> List[String] {
-  match b.find(Bytes.from_list([0]) ?? h2.empty()) {
-    some(i) -> [b.slice(0, i).to_string() ?? "", b.slice(i + 1, b.len()).to_string() ?? ""]
-    none -> [b.to_string() ?? "", ""]
-  }
+  let i = b.find(Bytes.from_list([0]) ?? h2.empty()) ?? b.len()
+  let rest = if i < b.len() { b.slice(i + 1, b.len()) } else { h2.empty() }
+  [b.slice(0, i).to_string() ?? "", rest.to_string() ?? ""]
 }
 
 /*
@@ -1559,9 +1555,9 @@ type Engine {
   // A client's deadline (time.now_ms()), 0 for none, and its length.
   deadline: Int = 0
   limit_ms: Int = 0
-  max_in: Int = 4194304
-  max_out: Int = -1
-  gzip_out: Bool = false
+  max_in: Int
+  max_out: Int
+  gzip_out: Bool
   encoding_in: String = ""
   // What arrived and isn't a whole message yet, and the whole messages
   // not read yet.
@@ -1829,12 +1825,12 @@ type Engine {
     self.to_manager(h2.Head(self.id, f, false))
   }
 
-  // A server's end: the status in the trailers (with the headers, when
-  // none were sent: "trailers-only").
+  /*
+    A server's end: the status in the trailers (with the headers, when
+    none were sent: "trailers-only"). Once: the engine stops right after
+    (the first check of `run`).
+  */
   var fn finish(self, code: Int, text: String, details: String) {
-    if self.finished {
-      return
-    }
     self.finished = true
     var f: List[String] = []
     if not self.headers_sent {
@@ -1873,19 +1869,18 @@ type Engine {
     if self.done {
       return
     }
+    self.done = true
     // Past a client's deadline, the call ended because of it, whichever
     // side noticed first (the server often cancels it then).
     if not self.server and self.deadline > 0 and time.now_ms() >= self.deadline and code != OK {
-      self.done = true
       self.code = DEADLINE_EXCEEDED
       self.text = "the deadline of {self.limit_ms} ms passed"
       self.details = ""
-      return
+    } else {
+      self.code = code
+      self.text = text
+      self.details = details
     }
-    self.done = true
-    self.code = code
-    self.text = text
-    self.details = details
   }
 
   var fn took(self, n: Int) {
@@ -2315,20 +2310,24 @@ type Listen {
       some(l) -> {
         match l.accept() {
           some(c) -> return h2.Link(secure: c)
-          none -> return none
+          none -> {}
         }
       }
-      none -> {}
-    }
-    match self.plain {
-      some(l) -> {
-        match l.accept() {
-          some(c) -> h2.Link(plain: c)
-          none -> none
+      none -> {
+        match self.plain {
+          some(l) -> {
+            match l.accept() {
+              some(c) -> return h2.Link(plain: c)
+              none -> {}
+            }
+          }
+          none -> {}
         }
       }
-      none -> none
     }
+    // Accepting failed: a TLS handshake that didn't work, or too many
+    // open files.
+    none
   }
 
   fn close(self) {
@@ -2917,46 +2916,20 @@ private fn with_health_routes(s: Server, h: Channel[HealthAsk]) -> Server {
 
 // HealthCheckRequest's `service` (field 1, a string).
 private fn health_service(request: Bytes) -> String! {
-  var at = 0
   var service = ""
-  while at < request.len() {
-    let key = read_varint(request, at)
-    if key.next < 0 {
-      return Invalid("a broken HealthCheckRequest")
-    }
-    at = key.next
-    let wire = key.value & 7
-    if wire == 0 {
-      let v = read_varint(request, at)
-      if v.next < 0 {
-        return Invalid("a broken HealthCheckRequest")
-      }
-      at = v.next
-    } else if wire == 2 {
-      let n = read_varint(request, at)
-      if n.next < 0 or n.next + n.value > request.len() {
-        return Invalid("a broken HealthCheckRequest")
-      }
-      if key.value >> 3 == 1 {
-        service = request.slice(n.next, n.next + n.value).to_string() ?? ""
-      }
-      at = n.next + n.value
-    } else if wire == 1 {
-      at += 8
-    } else if wire == 5 {
-      at += 4
-    } else {
-      return Invalid("a broken HealthCheckRequest")
+  for f in pb_fields(request, "HealthCheckRequest")? {
+    if f.number == 1 and f.wire == 2 {
+      service = pb_text(f.bytes)
     }
   }
   service
 }
 
-// HealthCheckResponse: its status (field 1); 0 isn't written.
+/*
+  HealthCheckResponse: its status (field 1). Statuses here are SERVING,
+  NOT_SERVING or SERVICE_UNKNOWN, never 0 (proto3 wouldn't write it).
+*/
 private fn health_answer(st: Int) -> Bytes {
-  if st == 0 {
-    return h2.empty()
-  }
   Bytes.from_list([8, st]) ?? h2.empty()
 }
 
@@ -3211,14 +3184,8 @@ type Found {
       }
     }
     self.symbols.push(full)
-    let fields = match pb_fields(b, "message") {
-      ok(x) -> x
-      err(e) -> {
-        self.problem = e.message
-        return
-      }
-    }
-    for f in fields {
+    // `named` read every field already: they read.
+    for f in pb_fields(b, "message") ?? [] {
       if f.wire != 2 {
         continue
       }
@@ -3330,8 +3297,9 @@ private fn reflect(stream: ServerStream, r: Reflection) -> ! {
     }
     var host = ""
     var answer = h2.empty()
+    // Every question is a text or a message (length-delimited).
     for f in pb_fields(request, "reflection request")? {
-      if f.wire != 2 and f.number != 1 {
+      if f.wire != 2 {
         continue
       }
       if f.number == 1 {

@@ -1,7 +1,6 @@
-//! Editions and `binx upgrade`: a 2026 project keeps compiling with
-//! reserved words as names, edition 2027 refuses them (but not as fields
-//! or after a dot), editions mix in one program, and `binx upgrade` shows
-//! and makes the move.
+//! Editions and `binx upgrade`: edition 2027 (the first) refuses reserved
+//! words as names (but not as fields or after a dot), editions this binx
+//! doesn't know are refused, and `binx upgrade` shows and makes the move.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -256,7 +255,8 @@ fn editions_are_checked() {
         err(&r)
     );
 
-    // Editions this binx doesn't know: one from before launch, and a newer one.
+    // Editions this binx doesn't know: a year before the first (there's no
+    // 2026 edition), and a newer one.
     for ed in ["2026", "2099"] {
         fs::write(
             lib.join("binx.json"),

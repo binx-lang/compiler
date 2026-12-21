@@ -507,7 +507,7 @@ mod tests {
             "{\"edition\": \"2028\"}"
         );
         assert_eq!(
-            set_edition("{\"edition\":2026, \"name\": \"a\"}", "2028"),
+            set_edition("{\"edition\":2027, \"name\": \"a\"}", "2028"),
             "{\"edition\":\"2028\", \"name\": \"a\"}"
         );
     }
