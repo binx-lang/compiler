@@ -72,6 +72,15 @@ let MAX_WINDOW = 2147483647
 let STREAM_WINDOW = 1048576
 let CONNECTION_WINDOW = 16777216
 
+/*
+  After its GOAWAY, a side with nothing left waits this long for the other
+  side to close first (as Go does). Closing at once could make the other
+  side's operating system drop the GOAWAY with the connection, when a call
+  it sent meanwhile arrives on a closed socket: it would then never learn
+  that the call wasn't started, and couldn't send it again.
+*/
+let LINGER_MS = 1000
+
 // One frame: its type, flags, stream, and payload.
 type Frame {
   kind: Int
@@ -415,7 +424,10 @@ type Manager {
   // Where a server's new streams go.
   arrivals: Channel[Arrival]?
   // GOAWAY: sent (no new streams from the peer) / received (none to it).
+  // `closing` is also set when this client used its last stream number,
+  // without a GOAWAY: `sent_goaway` tells them apart.
   closing: Bool
+  sent_goaway: Bool
   peer_closing: Bool
   peer_last: Int
   closed: Bool
@@ -789,6 +801,7 @@ type Manager {
   var fn goaway(self) {
     if not self.closing and not self.closed {
       self.closing = true
+      self.sent_goaway = true
       self.closing_since = time.now_ms()
       self.write(frame_bytes(GOAWAY, 0, 0, be32(self.last_peer_stream) + be32(NO_ERROR)))
     }
@@ -1202,6 +1215,9 @@ type Manager {
     }
     if self.closing {
       due = earliest(due, self.closing_since + self.options.grace_ms)
+      if self.sent_goaway {
+        due = earliest(due, self.closing_since + LINGER_MS)
+      }
     }
     if due < 0 {
       return -1
@@ -1234,10 +1250,16 @@ type Manager {
       self.goaway()
     }
 
-    // A closing connection ends when its streams have, or its time is up.
+    /*
+      A closing connection ends when its streams have, or its time is up.
+      After sending GOAWAY, it first gives the other side up to LINGER_MS
+      to close (it does as soon as it reads the GOAWAY with nothing open).
+    */
     if self.closing or self.peer_closing {
       if self.streams.len() == 0 and self.queued_notes.len() == 0 {
-        self.lose("closed")
+        if self.peer_closing or not self.sent_goaway or now >= self.closing_since + LINGER_MS {
+          self.lose("closed")
+        }
         return
       }
     }
@@ -1282,6 +1304,7 @@ private fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Ch
     huff: hpack.huffman(),
     arrivals: arrivals,
     closing: false,
+    sent_goaway: false,
     peer_closing: false,
     peer_last: MAX_WINDOW,
     closed: false,

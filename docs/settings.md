@@ -21,6 +21,7 @@ Three rules hold for all of them:
   "name": "shop",
   "edition": "2027",
   "binx": ">= 0.1",
+  "offline": false,
   "dependencies": {
     "money": "github.com/acme/money@1.2.0"
   },
@@ -54,6 +55,7 @@ Three rules hold for all of them:
 | `name` | The project's name; for a package, the name it's imported by | lowercase letters, digits, `_` | required | [Packages](packages.md#binxjson) |
 | `edition` | The language rules the code is written in | `"2027"` | `"2027"` | [Editions](language.md#editions) |
 | `binx` | The oldest binx the project builds with: an older one stops with "this needs binx 0.2 or newer" before anything else | `">= 0.2"`, `">= 0.2.1"` | none (`binx init` writes the version it is) | [Packages](packages.md#binxjson) |
+| `offline` | `true`: every command builds from what's here (`vendor/`, the shared store, `binx.lock`) and never reaches the network | `true`, `false` | `false` | [Building offline](packages.md#building-offline---offline) |
 | `dependencies` | Packages: the name you `import` → where it comes from | `"github.com/acme/money@1.2.0"`, a URL, a branch, `"../folder"` | none | [Packages](packages.md#binxjson) |
 | `build.profile` | Which checks to turn off in your code, as another language's fast build does | `"safe"`, `"go"`, `"rust"`, `"c"` | `"safe"` | [Profiles](cli.md#profiles-another-languages-trade-offs) |
 | `build.top` | Whether [`binx top`](cli.md#binx-top) can watch the built program | `true`, `false` | `false` for `binx build`, `true` for `binx run` | [`binx top`](cli.md#binx-top) |
@@ -96,6 +98,7 @@ For `binx build`, `binx run` and `binx test`:
 | `--like-c` | Experimental: `--unchecked --no-preempt`, plus C's overflow rules and fixed 8 MB stacks (called `--bare-metal` until December 2026; the old name now stops with an error that names this one) | [Which mode to use](cli.md#which-mode-to-use) |
 | `--strict` | Every check on, ignoring `@unchecked` and the profile (audits; `binx test` uses it to compare) | [Build](cli.md#binx-build) |
 | `--with-top` / `--no-top` | Whether `binx top` can watch the program (wins over `binx.json`; `binx run` includes it unless `--no-top`) | [`binx top`](cli.md#binx-top) |
+| `--offline` | Nothing from the network: packages from `vendor/` or the shared store, versions from `binx.lock`; missing ones are an error (every command) | [Building offline](packages.md#building-offline---offline) |
 | `--sanitize <list>` | Build the C runtime with the C compiler's sanitizers, for testing: `address`, `thread`, `undefined` (`run`, `test`, `build`; this computer only) | [Sanitizers](testing.md#sanitizers-checking-the-c-runtime) |
 | `--system-libc` | Linux: use the system's C library instead of building one in (smaller, but not for Alpine or `scratch`) | [Deploying](deploying.md) |
 
@@ -214,6 +217,7 @@ For the compiler:
 | `BINX_HOME=path` | Where packages, the compiled runtime, the update check, the last `binx bench` results and `binx profile`'s flame graphs are kept (default `~/.binx`) |
 | `CC=path` | The C compiler for the runtime and linking, instead of `cc` (as for make and cargo) |
 | `BINX_CLANG=path` | Which clang compiles the number-crunching code (and, with `--target`, everything) |
+| `BINX_OFFLINE=1` | `--offline` for every command: nothing is downloaded |
 | `BINX_KITS=yes` / `BINX_KITS=no` | `--target` downloads a missing kit without asking (CI) / never downloads |
 | `BINX_KITS_URL=url-or-folder` | Where kits are downloaded from: a mirror, or a folder of kit files (offline computers) |
 | `BINX_KITS_SUMS=path` | A `SHA256SUMS` file to check kits against instead of the checksums inside BinX, for kits you build yourself with `kits/build.sh` |
@@ -236,5 +240,5 @@ Details: [Environment variables](cli.md#environment-variables-for-the-compiler).
 Things you might expect to set, and where they stand on the [roadmap](roadmap.md):
 
 - **Targeting this exact processor** (`-march=native`) and **optimizing from a real run** (PGO): planned, item 32.
-- **Cross-compiling** for another operating system or processor from this one: planned.
+- **Cross-compiling to Windows**, and to boards without an operating system: planned (Linux on ARM and Intel already works: `--target`).
 - **Stack size per process**: grows by itself (fixed at 8 MB with `--like-c`).

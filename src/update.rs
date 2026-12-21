@@ -61,6 +61,11 @@ fn newer(latest: &str, current: &str) -> bool {
 }
 
 pub fn fetch(url: &str, out: Option<&Path>, timeout: u32) -> Result<Vec<u8>, String> {
+    if pkg::offline() {
+        return Err(format!(
+            "binx is offline (--offline), so it doesn't download {url}"
+        ));
+    }
     let mut c = Command::new("curl");
     c.args(["-fsSL", "--max-time", &timeout.to_string()])
         .args(["-H", "Accept: application/vnd.github+json"])
@@ -243,7 +248,12 @@ pub fn background_check() {
 pub fn notice() {
     let env = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0");
     let forced = env("BINX_UPDATE_CHECK");
-    if env("BINX_NO_UPDATE_CHECK") || env("CI") || (!forced && !std::io::stderr().is_terminal()) {
+    if env("BINX_NO_UPDATE_CHECK")
+        || env("CI")
+        || (!forced && !std::io::stderr().is_terminal())
+        || pkg::offline()
+        || pkg::project_offline()
+    {
         return;
     }
     let (_, from_source) = this_exe();

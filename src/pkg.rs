@@ -358,6 +358,48 @@ pub fn project_json(dir: &Path) -> Result<J, String> {
     read_manifest(dir).map(|m| m.json)
 }
 
+static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--offline`: binx doesn't touch the network. Packages come from
+/// `vendor/` or the shared store, versions from binx.lock; anything missing
+/// is an error that says what to fetch, instead of a download.
+pub fn set_offline() {
+    OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Offline by `--offline`, `BINX_OFFLINE=1`, or the project's binx.json
+/// (`"offline": true`, read when the project is).
+pub fn offline() -> bool {
+    OFFLINE.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os("BINX_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// binx.json's `"offline"`: true makes every command offline for this
+/// project, so it always builds from what it has (`vendor/`).
+fn offline_setting(json: &J, path: &Path) -> Result<bool, String> {
+    match json.get("offline") {
+        None | Some(J::Bool(false)) => Ok(false),
+        Some(J::Bool(true)) => Ok(true),
+        Some(_) => Err(format!(
+            "{}: \"offline\" must be true or false",
+            path.display()
+        )),
+    }
+}
+
+/// Is the project in the current folder (or above) offline? For the steps
+/// that run before it's read, like the daily update check.
+pub fn project_offline() -> bool {
+    project_root()
+        .ok()
+        .and_then(|r| {
+            let text = fs::read_to_string(r.join(MANIFEST)).ok()?;
+            let json = jsonv::parse(&text).ok()?;
+            offline_setting(&json, &r.join(MANIFEST)).ok()
+        })
+        .unwrap_or(false)
+}
+
 fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let path = dir.join(MANIFEST);
     let text =
@@ -413,6 +455,7 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
         }
     }
     let edition = edition_of(&json, &path)?;
+    offline_setting(&json, &path)?;
     Ok(Manifest {
         name,
         deps,
@@ -652,6 +695,12 @@ fn fetch(
         // Downloaded by a binx that didn't check signatures: again.
         let _ = fs::remove_dir_all(&dir);
     }
+    if offline() {
+        return Err(format!(
+            "{key} {version} ({}) is neither in vendor/ nor in the shared store, and binx is offline (--offline): run `binx vendor` once with the network, and commit vendor/",
+            &commit[..commit.len().min(12)]
+        ));
+    }
     eprintln!(
         "binx: downloading {key} ({})",
         &commit[..commit.len().min(12)]
@@ -738,6 +787,15 @@ fn choose(
             return Ok((l.version.clone(), l.commit.clone()));
         }
     }
+    if offline() {
+        return Err(format!(
+            "{key}: binx.lock has no version that fits {}, and binx is offline (--offline) so it can't look one up: run `binx update` once with the network, then `binx vendor`",
+            match req {
+                Req::Min(m) => format!("{} or newer", m.show()),
+                Req::Exact(r) => r.clone(),
+            }
+        ));
+    }
     match req {
         Req::Min(m) => {
             // The oldest version that satisfies every minimum (MVS).
@@ -767,6 +825,9 @@ fn choose(
 /// missing and rewrites binx.lock if the choice changed.
 fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen>), String> {
     let manifest = read_manifest(root)?;
+    if offline_setting(&manifest.json, &root.join(MANIFEST))? {
+        set_offline();
+    }
     let policy = crate::signing::policy(&manifest.json, &root.join(MANIFEST))?;
     // Who signed each package before: kept even when choosing versions
     // again (`binx update`), so a new version can't drop its signature.

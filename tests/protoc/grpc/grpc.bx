@@ -1787,13 +1787,15 @@ type Engine {
   }
 
   var fn send(self, message: Bytes) {
+    // The caller's own mistake first, so it's reported the same whether or
+    // not the call has ended meanwhile.
+    if self.closed_send or self.finished {
+      self.sends.send(outcome_failed(INTERNAL, "a message sent after close_send", ""))
+      return
+    }
     if self.done {
       let text = if self.code == OK { "the call has ended" } else { self.text }
       self.sends.send(outcome_failed(if self.code == OK { INTERNAL } else { self.code }, text, self.details))
-      return
-    }
-    if self.closed_send or self.finished {
-      self.sends.send(outcome_failed(INTERNAL, "a message sent after close_send", ""))
       return
     }
     if self.max_out >= 0 and message.len() > self.max_out {
@@ -1902,7 +1904,14 @@ type Engine {
   var fn answer(self) {
     if self.sending and self.done {
       self.sending = false
-      self.sends.send(outcome_failed(if self.code == OK { INTERNAL } else { self.code }, if self.code == OK { "the call has ended" } else { self.text }, self.details))
+      // A close_send still being written when the call ended has nothing
+      // left to do: it succeeds, and receive gives the call's result (as
+      // Go's CloseSend). A message being sent didn't make it.
+      if self.closed_send {
+        self.sends.send(Outcome())
+      } else {
+        self.sends.send(outcome_failed(if self.code == OK { INTERNAL } else { self.code }, if self.code == OK { "the call has ended" } else { self.text }, self.details))
+      }
     }
 
     if self.want == RECEIVE {

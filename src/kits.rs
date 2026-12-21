@@ -186,6 +186,9 @@ fn on_path(cmd: &str) -> bool {
 /// May BinX download `what`? `BINX_KITS` decides; otherwise a person is
 /// asked, and a script (no terminal) gets a no, with how to say yes.
 fn consent(t: Target, what: &str) -> bool {
+    if crate::pkg::offline() {
+        return false;
+    }
     match env::var("BINX_KITS").unwrap_or_default().as_str() {
         "yes" | "1" | "download" => return true,
         "no" | "0" | "never" => return false,

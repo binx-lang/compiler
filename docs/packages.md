@@ -63,6 +63,28 @@ binx vendor
 
 copies the project's packages into a `vendor/` folder inside it. When `vendor/` has the version in `binx.lock`, builds use it, and never the store or the network. Use it when a project must build on its own: offline, on a build server that can't reach GitHub, or to review the exact code you ship. Commit `vendor/` to keep it with the project, and run `binx vendor` again after `binx add`, `remove` or `update`. The lock's checksums still apply: a changed file in `vendor/` stops the build. Delete the folder to go back to the shared store.
 
+## Building offline: `--offline`
+
+To be sure a build uses only what's already here, and never reaches the network, add `--offline` to any command (`binx build --offline app.bx`, `binx test --offline`), or set `BINX_OFFLINE=1`. Packages then come from `vendor/` or the shared store, versions from `binx.lock`, and anything missing is an error that names it, instead of a download:
+
+```
+error: tax v1.2.0 (9e1e94b57307) is neither in vendor/ nor in the shared store, and binx is offline (--offline): run `binx vendor` once with the network, and commit vendor/
+```
+
+A project that must always build this way, like one for a build farm or an air-gapped network, says so once in `binx.json`:
+
+```json
+{
+  "name": "shop",
+  "offline": true,
+  "dependencies": {"money": "github.com/acme/money@1.2.0"}
+}
+```
+
+Offline, nothing else downloads either: no cross-build kits, no daily "newer binx" check, and `binx audit` uses the advisories list it downloaded last.
+
+**Same code, same program.** Builds are reproducible byte for byte: the same code and lock give the same executable, in any folder and on any computer with the same binx (checked on macOS, and on Linux for ARM and Intel, with and without LLVM). With `vendor/` committed and `--offline`, a build depends on nothing but the repository and binx itself, so anyone can rebuild a release and compare it with the one running.
+
 ## Security: `binx audit`
 
 `binx audit` checks every package in `binx.lock` against a public list of known security problems, and says how to fix each one; it exits with 1 when it finds one, so CI can stop. See [`binx audit`](cli.md#binx-audit). To report a problem in a package, see [binx-packages/packages](https://github.com/binx-packages/packages#reporting-a-problem).

@@ -2363,8 +2363,13 @@ fn main() {
     // `--profile rust` is taken as `--profile=rust`.
     let mut args: Vec<String> = Vec::new();
     let mut raw = env::args().skip(1);
+    // `--offline` is binx's until the program file: after it, arguments
+    // are the program's.
+    let mut seen_file = false;
     while let Some(a) = raw.next() {
-        if a == "--target" {
+        if a == "--offline" && !seen_file {
+            pkg::set_offline();
+        } else if a == "--target" {
             match raw.next() {
                 Some(t) if !t.starts_with('-') => args.push(format!("--target={t}")),
                 _ => fail("`--target` needs a system: linux-arm64 or linux-x86_64 (`binx build --target linux-x86_64 app.bx`)"),
@@ -2383,6 +2388,7 @@ fn main() {
                 )),
             }
         } else {
+            seen_file |= a.ends_with(".bx") || a == "--";
             args.push(a);
         }
     }

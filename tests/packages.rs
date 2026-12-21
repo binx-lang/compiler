@@ -1354,3 +1354,130 @@ fn sbom_lists_everything_inside() {
     assert!(err(&env.binx(&["sbom", "-o"])).contains("`-o` needs a file"));
     let _ = fs::remove_dir_all(&root);
 }
+
+/// `--offline`, `BINX_OFFLINE` and binx.json's `"offline"`: binx never
+/// touches the network, builds from vendor/ or the shared store, and says
+/// what's missing instead of downloading it.
+#[test]
+fn offline_builds_use_only_what_is_here() {
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let root = std::env::temp_dir().join(format!("binx-offline-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let tax = repo(
+        &root,
+        "tax",
+        &[
+            (
+                "v1.0.0",
+                &[
+                    ("binx.json", r#"{"name": "tax"}"#),
+                    ("tax.bx", "fn rate() -> Int {\n  5\n}\n"),
+                ],
+            ),
+            ("v1.1.0", &[("tax.bx", "fn rate() -> Int {\n  7\n}\n")]),
+        ],
+    );
+    let app = root.join("shop");
+    fs::create_dir_all(&app).unwrap();
+    let manifest = |extra: &str, ver: &str| {
+        fs::write(
+            app.join("binx.json"),
+            format!(r#"{{"name": "shop", {extra}"dependencies": {{"tax": "{tax}@{ver}"}}}}"#),
+        )
+        .unwrap();
+    };
+    manifest("", "1.0.0");
+    fs::write(
+        app.join("main.bx"),
+        "import tax\nimport os\n\nfn main() {\n  let args = os.args().join(\",\")\n  print(\"{tax.rate()} {args}\")\n}\n",
+    )
+    .unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+
+    // Nothing downloaded yet: offline, binx says what's missing.
+    let o = env.binx(&["run", "--offline", "main.bx"]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    assert!(
+        e.contains(
+            "binx.lock has no version that fits 1.0.0 or newer, and binx is offline (--offline)"
+        ),
+        "{e}"
+    );
+    assert!(
+        !env.home.join("packages").exists(),
+        "nothing was downloaded"
+    );
+
+    // With the lock but no copy anywhere: the same, for the download.
+    assert_eq!(env.run("main.bx"), "5 \n");
+    assert!(env.binx(&["packages", "clean"]).status.success());
+    let o = env.binx(&["build", "--offline", "main.bx", "-o", "shop"]);
+    let e = err(&o);
+    assert!(!o.status.success());
+    assert!(e.contains("tax v1.0.0 (") && e.contains("is neither in vendor/ nor in the shared store, and binx is offline (--offline): run `binx vendor`"), "{e}");
+    assert!(!env.home.join("packages").join("x").exists());
+
+    // BINX_OFFLINE=1 is the same switch.
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["check", "main.bx"])
+        .current_dir(&app)
+        .env("BINX_HOME", &env.home)
+        .env("BINX_OFFLINE", "1")
+        .output()
+        .unwrap();
+    assert!(err(&o).contains("binx is offline"), "{}", err(&o));
+
+    // Vendored, the repository gone: offline builds work. `--offline` after
+    // the program file is the program's own argument.
+    assert!(env.binx(&["vendor"]).status.success());
+    fs::remove_dir_all(root.join("repos")).unwrap();
+    let o = env.binx(&["run", "--offline", "main.bx", "--offline", "x"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "5 --offline,x\n");
+
+    // binx.json can make the project always offline: a version the lock
+    // doesn't have is an error, not a lookup.
+    manifest(r#""offline": true, "#, "1.1.0");
+    let o = env.binx(&["run", "main.bx"]);
+    assert!(
+        err(&o).contains("binx.lock has no version that fits 1.1.0 or newer, and binx is offline"),
+        "{}",
+        err(&o)
+    );
+    manifest(r#""offline": "yes", "#, "1.0.0");
+    assert!(err(&env.binx(&["run", "main.bx"])).contains("\"offline\" must be true or false"));
+    manifest(r#""offline": false, "#, "1.0.0");
+    assert_eq!(env.run("main.bx"), "5 \n");
+
+    // Downloads of anything else are refused too: a cross-build's kits
+    // aren't offered, and asking for them says why. The target is one
+    // this computer isn't (its own needs no kit).
+    let other = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "linux-x86_64"
+    } else {
+        "linux-arm64"
+    };
+    let o = env.binx(&[
+        "build",
+        "--offline",
+        "--target",
+        other,
+        "main.bx",
+        "-o",
+        "shop",
+    ]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("aren't downloaded yet"), "{}", err(&o));
+    let o = env.binx(&["toolchain", "add", other, "--offline"]);
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("binx is offline (--offline), so it doesn't download"),
+        "{}",
+        err(&o)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
