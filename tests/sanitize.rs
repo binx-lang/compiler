@@ -42,6 +42,18 @@ fn run_for(cmd: &mut Command, secs: u64) -> Option<Output> {
     }
 }
 
+/// The C compiler for these tests: BINX_TEST_SANITIZE_CC if set (CI on
+/// macOS sets Homebrew's LLVM: Xcode 16's ThreadSanitizer reports a write
+/// race at one instruction, on a global it can't name, that no other
+/// sanitizer build finds: Linux with GCC or clang, or LLVM 23 on macOS; see
+/// docs/testing.md), else CC, else `cc`.
+fn c_compiler() -> String {
+    ["BINX_TEST_SANITIZE_CC", "CC"]
+        .iter()
+        .find_map(|v| std::env::var(v).ok().filter(|c| !c.trim().is_empty()))
+        .unwrap_or_else(|| "cc".to_string())
+}
+
 /// Can this system run a C program built with `-fsanitize=<name>`?
 fn works(d: &Path, name: &str) -> bool {
     let c = d.join("probe.c");
@@ -51,7 +63,7 @@ fn works(d: &Path, name: &str) -> bool {
     )
     .unwrap();
     let exe = d.join(format!("probe-{name}"));
-    let built = Command::new("cc")
+    let built = Command::new(c_compiler())
         .arg(format!("-fsanitize={name}"))
         .arg("-o")
         .arg(&exe)
@@ -72,6 +84,7 @@ fn binx(d: &Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_binx"))
             .args(args)
             .current_dir(d)
+            .env("CC", c_compiler())
             .env("BINX_HOME", d.join("home")),
         600,
     )

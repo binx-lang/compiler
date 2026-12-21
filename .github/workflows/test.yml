@@ -23,6 +23,9 @@ jobs:
       # The tests compare BinX's cryptography with OpenSSL's; macOS's own
       # openssl is LibreSSL, which lacks Ed25519 signing and -traditional.
       - run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      # The sanitizer tests use Homebrew's LLVM: Xcode 16's ThreadSanitizer
+      # reports a race no other sanitizer build finds (docs/testing.md).
+      - run: brew install llvm && echo "BINX_TEST_SANITIZE_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
       - run: ci/coverage.sh target/coverage/macos.lcov
       # The C runtime, measured in every program the tests ran: it must not
       # drop below ci/coverage-floor-runtime either.
