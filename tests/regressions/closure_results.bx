@@ -1,0 +1,15 @@
+fn main() {
+  let f = fn(n: Int) -> String! {
+    if n < 0 {
+      return Invalid("neg")
+    }
+    "s{n}"
+  }
+  let g = fn(n: Int) -> List[Int]! {
+    if n < 0 {
+      return Invalid("neg")
+    }
+    [n, n]
+  }
+  print(f(3) ?? "none", " ", (g(4) ?? []).len())
+}

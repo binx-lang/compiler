@@ -1,0 +1,18 @@
+fn main() {
+  let r = fn(n: Int) -> ! {
+    if n < 0 {
+      return Invalid("neg")
+    }
+    print("fine ", n)
+  }
+  r(1) catch e { print(e.message) }
+  r(-1) catch e { print(e.message) }
+  let hold = fn(n: Int) -> Int! => n
+  let res = fn(n: Int) -> String! => "t{n}"
+  let both = fn(n: Int) -> String! {
+    let a = hold(n)?
+    let b = res(a)?
+    b + "{a}"
+  }
+  print(both(6) ?? "?")
+}

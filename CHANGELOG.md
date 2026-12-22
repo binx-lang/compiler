@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: closures that return `T!`, or use the `e` of a `catch e`, could crash the compiler or be refused.**
 - **Fixed: `command.within(ms)` was ignored while the input was being written** to a program that does not read it.
 - **Fixed in the HTTP client:** a line break in a URL or a method could add headers to the request; a negative `Content-Length` stopped the program; connections through a plain `HTTP_PROXY` were never reused, and stayed open.
 - **Fixed in the HTTP server:** a line break in a header value could add a header of its own (such as a cookie); answers to `HEAD` requests carried a body.

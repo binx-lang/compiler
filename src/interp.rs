@@ -1124,13 +1124,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             }
             c.emit(Op::Ret);
         }
-        let fails = match &f.ret {
-            Some(TypeExpr::Res(..)) => true,
-            Some(TypeExpr::Known(Type::Enum(e), _)) => {
-                chk.enums[*e].cases.get(1) == Some(&chk.err_sid)
-            }
-            _ => false,
-        };
+        let fails = matches!(&f.ret, Some(TypeExpr::Res(..)));
         funcs.push(FnCode {
             fails,
             name: f.name.clone(),
