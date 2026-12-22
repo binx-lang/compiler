@@ -4542,7 +4542,7 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         ExprKind::Match { scrut, arms } => {
             ok(scrut)
                 && arms.iter().all(|a| {
-                    !matches!(&a.pat, Pattern::Some(n) if n == name)
+                    !a.pat.binds().iter().any(|n| n == name)
                         && only_in_place_block(chk, name, &a.body)
                 })
         }
@@ -4691,7 +4691,7 @@ fn positive_names(f: &Func) -> HashSet<String> {
     fn expr(st: &mut St, e: &Expr) {
         if let ExprKind::Match { arms, .. } = &e.kind {
             for a in arms {
-                if let Pattern::Some(n) = &a.pat {
+                for n in a.pat.binds() {
                     decl(st, n);
                 }
             }
@@ -4963,10 +4963,7 @@ fn declares(b: &Block, name: &str) -> bool {
     fn expr(e: &Expr, name: &str) -> bool {
         let found = std::cell::Cell::new(false);
         if let ExprKind::Match { arms, .. } = &e.kind {
-            if arms
-                .iter()
-                .any(|a| matches!(&a.pat, Pattern::Some(n) if n == name))
-            {
+            if arms.iter().any(|a| a.pat.binds().iter().any(|n| n == name)) {
                 return true;
             }
         }

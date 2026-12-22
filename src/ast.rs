@@ -427,6 +427,20 @@ pub enum Pattern {
     Case(String, Vec<String>),
 }
 
+impl Pattern {
+    /// Every name the pattern binds: `n` in `some(n)`, `ok(n)`, `err(n)` and
+    /// `Circle(n)` (`_` included). An analysis that follows variables by name
+    /// must ask this, not look at one kind of pattern: a name it misses looks
+    /// like it's bound once when it's bound twice.
+    pub fn binds(&self) -> &[String] {
+        match self {
+            Pattern::Some(n) => std::slice::from_ref(n),
+            Pattern::Case(_, names) => names,
+            _ => &[],
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum UnOp {
     Neg,

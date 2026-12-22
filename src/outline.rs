@@ -381,12 +381,7 @@ fn constants(f: &Func) -> HashMap<String, Expr> {
     fn expr(e: &Expr, decl: &mut HashMap<String, usize>, val: &mut HashMap<String, Expr>) {
         if let ExprKind::Match { arms, .. } = &e.kind {
             for a in arms {
-                let names: Vec<&String> = match &a.pat {
-                    Pattern::Some(n) => vec![n],
-                    Pattern::Case(_, binds) => binds.iter().collect(),
-                    _ => Vec::new(),
-                };
-                for n in names {
+                for n in a.pat.binds() {
                     *decl.entry(n.clone()).or_default() += 1;
                 }
             }

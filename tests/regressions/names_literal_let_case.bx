@@ -1,0 +1,49 @@
+// `let n = 5` in one block, `Num(n)` in another: g's argument isn't always 5.
+enum Box {
+  Num(n: Int)
+  Nothing
+}
+
+fn g(n: Int) -> Int {
+  var t = 0
+  for i in 0..3 {
+    t += n + i
+  }
+  t
+}
+
+fn rem(k: Int) -> Int {
+  var t = 0
+  for i in 0..3 {
+    t += k % 8
+  }
+  t
+}
+
+fn run(b: Box) -> Int {
+  var t = 0
+  if t == 0 {
+    let n = 5
+    t += g(n)
+  }
+  match b {
+    Num(n) -> t + g(n)
+    Nothing -> t
+  }
+}
+
+fn run2(b: Box) -> Int {
+  var t = 0
+  for k in 0..4 {
+    t += rem(k)
+  }
+  match b {
+    Num(k) -> t + rem(k)
+    Nothing -> t
+  }
+}
+
+fn main() {
+  print(run(Num(100)))
+  print(run2(Num(-3)))
+}
