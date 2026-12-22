@@ -1,0 +1,10 @@
+nothing at all:  | 
+half a head: HTTP/1.1 408 Request Timeout | Request Timeout
+a head that drips: HTTP/1.1 408 Request Timeout | Request Timeout
+quiet after an answer: HTTP/1.1 200 OK | 0 bytes
+half a head after an answer: HTTP/1.1 200 OK | Request Timeout
+half a body: HTTP/1.1 408 Request Timeout | Request Timeout
+half a chunk: HTTP/1.1 408 Request Timeout | Request Timeout
+a slow body: HTTP/1.1 200 OK | 4 bytes
+a slow handler: HTTP/1.1 200 OK | took its time
+a slow stream: HTTP/1.1 200 OK | 0

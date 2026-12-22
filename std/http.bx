@@ -50,6 +50,12 @@ extern fn bx_http_busy(delta: Int)
 extern fn bx_http_busy_count() -> Int
 extern fn bx_http_draining() -> Bool
 extern fn bx_http_drain(listener: Int)
+extern fn bx_http_set_limit(which: Int, ms: Int)
+extern fn bx_http_watch() -> Int
+extern fn bx_http_limit(which: Int) -> Int
+extern fn bx_http_wait(sock: Int, until: Int)
+extern fn bx_http_waited(sock: Int) -> Bool
+extern fn bx_http_enforce()
 extern fn bx_http_log_err(line: String)
 extern fn bx_net_gone(h: Int) -> Bool
 extern fn bx_tls_gone(h: Int) -> Bool
@@ -62,6 +68,35 @@ enum Shutdown {
   // Stop the whole program at once (exit status 128 + the signal number).
   Immediate
 }
+
+/*
+  How long a server waits for a client, in seconds (0: for ever). They're
+  nginx's: without them, a few clients that never finish their requests
+  could hold a server's connections. They say nothing about how long a
+  handler, or an answer it streams, may take.
+*/
+type Limits {
+  // From the connection, or a request's first byte, to the end of its head.
+  head: Int = 60
+  // Between two parts of a request's body.
+  body: Int = 60
+  // Between an answer and the client's next request.
+  idle: Int = 75
+}
+
+// Other limits for this program's servers. Call it before `serve`:
+//
+//   http.set_limits(http.Limits(head: 10, idle: 120))
+fn set_limits(l: Limits) {
+  bx_http_set_limit(HEAD, l.head * 1000)
+  bx_http_set_limit(BODY, l.body * 1000)
+  bx_http_set_limit(IDLE, l.idle * 1000)
+}
+
+// The limits' numbers in the runtime (sched.c, http_limits).
+let HEAD = 0
+let BODY = 1
+let IDLE = 2
 
 type Header {
   name: String
@@ -237,6 +272,7 @@ fn reason(code: Int) -> String {
     403 -> "Forbidden"
     404 -> "Not Found"
     405 -> "Method Not Allowed"
+    408 -> "Request Timeout"
     409 -> "Conflict"
     413 -> "Content Too Large"
     422 -> "Unprocessable Content"
@@ -325,7 +361,7 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
       if meta == -1 {
         return error_response(400)
       }
-      match read_body(raw, head_end, meta, 0, nothing_more) {
+      match read_body(raw, head_end, meta, 0, 0, nothing_more) {
         Whole(body, _) -> {
           let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), body)
           handler(req).encode_for(req.method, stays_open(meta))
@@ -347,6 +383,8 @@ enum Body {
   Whole(body: String, rest: String)
   // The connection ended in the middle of it.
   Cut
+  // The rest didn't come in time (Limits.body).
+  Late
   Malformed
   TooBig
 }
@@ -361,10 +399,10 @@ private fn stays_open(meta: Int) -> Bool {
 }
 
 // The body of the request whose head is `buf` up to `head_end`, reading
-// what isn't there yet.
-private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, read: fn(Int) -> String?) -> Body {
+// what isn't there yet (`sock`: the socket under `conn`).
+private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: Int, read: fn(Int) -> String?) -> Body {
   if meta < 0 {
-    return read_chunks(bx_http_bytes(start, head_end, start.len()), conn, read)
+    return read_chunks(bx_http_bytes(start, head_end, start.len()), conn, sock, read)
   }
   let length = meta / 2
   if length > MAX_BODY {
@@ -372,8 +410,11 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, read: f
   }
   var buf = start
   while buf.len() < head_end + length {
-    match read(conn) {
-      none -> return Cut
+    bx_http_wait(sock, bx_http_limit(BODY))
+    let more = read(conn)
+    let late = bx_http_waited(sock)
+    match more {
+      none -> return if late { Late } else { Cut }
       some(chunk) -> buf = buf + chunk
     }
   }
@@ -384,7 +425,7 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, read: f
 // began): each has its size in hexadecimal on a line, then its bytes; one
 // of size 0 ends them, with header lines after it (ignored) and an empty
 // line.
-private fn read_chunks(start: String, conn: Int, read: fn(Int) -> String?) -> Body {
+private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> String?) -> Body {
   var buf = start
   var at = 0
   var body = ""
@@ -430,9 +471,12 @@ private fn read_chunks(start: String, conn: Int, read: fn(Int) -> String?) -> Bo
       buf = bx_http_bytes(buf, at, buf.len())
       at = 0
     }
-    match read(conn) {
-      none -> return Cut
-      some(more) -> buf = buf + more
+    bx_http_wait(sock, bx_http_limit(BODY))
+    let more = read(conn)
+    let late = bx_http_waited(sock)
+    match more {
+      none -> return if late { Late } else { Cut }
+      some(chunk) -> buf = buf + chunk
     }
   }
   Cut
@@ -481,6 +525,10 @@ fn serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> 
 fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response)) {
   // Listen for TERM (2) and INT (4); HUP keeps its usual meaning.
   spawn watch_stop(os.listen_signals(6), server.fd, shutdown)
+  let look = bx_http_watch()
+  if look > 0 {
+    spawn watch_limits(look)
+  }
   while true {
     match server.accept() {
       some(conn) -> start(conn, config, handler)
@@ -512,7 +560,7 @@ fn start_tls(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
 
 fn serve_tls_conn(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
   match tls.wrap(conn, config) {
-    some(c) -> serve_stream(c.session, tls_read, tls_write, tls_close, tls_gone, handler)
+    some(c) -> serve_stream(c.session, conn.fd, tls_read, tls_write, tls_close, tls_gone, handler)
     none -> {}
   }
 }
@@ -549,6 +597,14 @@ fn plain_gone(fd: Int) -> Bool {
   bx_net_gone(fd)
 }
 
+// Every `ms`, ends the waits that are over their limit (see Limits).
+private fn watch_limits(ms: Int) {
+  while not bx_http_draining() {
+    time.sleep(ms)
+    bx_http_enforce()
+  }
+}
+
 fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
   match stops.receive() {
     some(sig) -> {
@@ -566,15 +622,21 @@ fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
 // reading any answer) get their answers in one write; whatever is waiting
 // is always sent before the server stops to read more.
 fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
-  serve_stream(conn.fd, plain_read, plain_write, plain_close, plain_gone, handler)
+  serve_stream(conn.fd, conn.fd, plain_read, plain_write, plain_close, plain_gone, handler)
 }
 
-// One connection, plain or TLS: `read`, `write` and `close` act on `conn`.
-fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response) {
+// One connection, plain or TLS: `read`, `write` and `close` act on `conn`,
+// and `sock` is the socket under it.
+fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response) {
   var buf = ""
   var out = ""
   // Working on a request (counted, so a graceful shutdown waits for it).
   var busy = false
+  // When the head being waited for must be here, and whether that counts
+  // from its first byte (or, for the first one, from the connection)
+  // rather than from the last answer.
+  var until = bx_http_limit(HEAD)
+  var begun = true
   while true {
     let head_end = bx_http_head_end(buf)
     if head_end < 0 {
@@ -594,12 +656,26 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
         busy = false
         bx_http_busy(-1)
       }
-      match read(conn) {
-        none -> break
+      if not begun {
+        begun = buf.len() > 0
+        until = bx_http_limit(if begun { HEAD } else { IDLE })
+      }
+      bx_http_wait(sock, until)
+      let more = read(conn)
+      let late = bx_http_waited(sock)
+      match more {
+        none -> {
+          // Half a head that stopped coming; a quiet connection only closes.
+          if late and buf.len() > 0 {
+            write(conn, error_response(408))
+          }
+          break
+        }
         some(chunk) -> buf = buf + chunk
       }
       continue
     }
+    begun = false
     if not busy {
       busy = true
       bx_http_busy(1)
@@ -633,12 +709,16 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
           body = bx_http_bytes(buf, head_end, head_end + meta / 2)
           buf = bx_http_bytes(buf, head_end + meta / 2, buf.len())
         } else {
-          match read_body(buf, head_end, meta, conn, read) {
+          match read_body(buf, head_end, meta, conn, sock, read) {
             Whole(b, rest) -> {
               body = b
               buf = rest
             }
             Cut -> break
+            Late -> {
+              write(conn, error_response(408))
+              break
+            }
             Malformed -> {
               write(conn, out + error_response(400))
               break

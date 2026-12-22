@@ -726,7 +726,13 @@ typedef struct {
     // signals arrive on (os.signals, http.serve's shutdown). Under a seed,
     // a process waiting on it doesn't make real time pass (sim_idle).
     int quiet;
+    // http.serve's time limit on the current wait for data: when it ends
+    // (http_clock), 0 without one, LATE_NOW while it's being enforced,
+    // LATE once it was.
+    _Atomic int64_t until;
 } FdSlot;
+#define LATE_NOW ((int64_t)-1)
+#define LATE ((int64_t)-2)
 
 static FdSlot *fds;
 static _Atomic int64_t quiet_waits; // processes waiting on a quiet descriptor
@@ -760,6 +766,7 @@ int64_t bx_fd_register(int64_t fd) {
     // ThreadSanitizer can't see.
     SET(s->drained, 0);
     SET(s->quiet, 0);
+    atomic_store_explicit(&s->until, 0, memory_order_relaxed);
     SET(s->owner, bx_proc_now_serial());
     int64_t hi = atomic_load(&fd_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&fd_hi, &hi, fd)) {
@@ -811,12 +818,96 @@ void bx_fd_quiet(int64_t fd) {
     if (fd >= 0 && fd < nfds) SET(fds[fd].quiet, 1);
 }
 
+// ---------------------------------------------------------------- http.serve's time limits
+//
+// A server's connections wait for data all the time, nearly always for a
+// moment, so their limits cost no timer: the wait's end is noted in the
+// socket's slot (two plain writes, no lock, no system call), and one
+// process looks at all of them now and then (`http.watch_limits`). A socket
+// whose time is up is shut for reading: its reader gets the end of the
+// stream, with TLS too, and can still answer.
+
+// In milliseconds, 0 for none: for a request's head, for the next part of
+// its body, for the next request.
+static _Atomic int64_t http_limits[3] = {60000, 60000, 75000};
+// bx_time_now_ms at the last look; 0 until http.serve watches (never in a
+// seeded run, whose network has no slow clients).
+static _Atomic int64_t http_clock;
+static _Atomic int64_t http_tick;
+#define RELAXED(x) atomic_load_explicit(&(x), memory_order_relaxed)
+int64_t bx_time_now_ms(void);
+
+void bx_http_set_limit(int64_t which, int64_t ms) { atomic_store(&http_limits[which], ms > 0 ? ms : 0); }
+
+// Starts the clock: how often to look, in milliseconds, or 0 for never.
+int64_t bx_http_watch(void) {
+    if (sim_on) return 0;
+    int64_t tick = 0;
+    for (int i = 0; i < 3; i++) {
+        int64_t part = atomic_load(&http_limits[i]) / 10;
+        if (atomic_load(&http_limits[i]) && (!tick || part < tick)) tick = part ? part : 1;
+    }
+    if (tick > 1000) tick = 1000;
+    if (tick) {
+        atomic_store(&http_tick, tick);
+        atomic_store(&http_clock, bx_time_now_ms());
+    }
+    return tick;
+}
+
+// When a wait of this kind that begins now must end; 0: no limit. The clock
+// may be one look behind, so one is added: never too early.
+int64_t bx_http_limit(int64_t which) {
+    int64_t now = RELAXED(http_clock), ms = RELAXED(http_limits[which]);
+    return now && ms ? now + RELAXED(http_tick) + ms : 0;
+}
+
+// Around a read of socket `h`: it must bring something by `until`...
+void bx_http_wait(int64_t h, int64_t until) {
+    int64_t fd = bx_fd_of(h);
+    if (until > 0 && fd >= 0 && fd < nfds) atomic_store_explicit(&fds[fd].until, until, memory_order_relaxed);
+}
+
+static int64_t limit_end(FdSlot *s) {
+    int64_t v = atomic_load(&s->until);
+    while (v) {
+        if (v == LATE_NOW) { // being shut this moment
+            bx_cpu_relax();
+            v = atomic_load(&s->until);
+        } else if (atomic_compare_exchange_weak(&s->until, &v, 0)) {
+            return v == LATE;
+        }
+    }
+    return 0;
+}
+
+// ...and whether the time was up.
+int64_t bx_http_waited(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    return fd >= 0 && fd < nfds ? limit_end(&fds[fd]) : 0;
+}
+
+// Shuts the sockets whose time is up. While one is LATE_NOW its owner can't
+// go on to close it, so the number can't be another connection's by then.
+void bx_http_enforce(void) {
+    int64_t now = bx_time_now_ms(), hi = atomic_load(&fd_hi);
+    atomic_store(&http_clock, now);
+    for (int64_t fd = 0; fd <= hi; fd++) {
+        int64_t v = RELAXED(fds[fd].until);
+        if (v <= 0 || v > now) continue;
+        if (!atomic_compare_exchange_strong(&fds[fd].until, &v, LATE_NOW)) continue;
+        shutdown((int)fd, SHUT_RD);
+        atomic_store(&fds[fd].until, LATE);
+    }
+}
+
 // Before closing a socket: wake every process waiting on it now (its
 // handle is already closed, so it retries, finds that, and gives up: a
 // process waiting in accept() on a listener another closed gets none),
 // and nothing later by mistake.
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
+    limit_end(&fds[fd]);
     for (int d = 0; d < 2; d++) {
         BxProc *q = atomic_exchange(&fds[fd].waiter[d], NULL);
         if (q) {
