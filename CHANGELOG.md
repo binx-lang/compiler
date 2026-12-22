@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: `json.decode` leaked memory when a `time.Time` field was given twice.**
 - **Fixed: `json.decode` into a type with more than 256 fields crashed the program.**
 - **Fixed: a loop over a huge range that pushes and leaves early ran out of memory** (or crashed), and `List.filled` with an impossible count wrote outside its memory. The loop works, and the count is a clear panic.
 - **Fixed: `to_int()` gave a wrong number for some texts too large for an Int** (`"18446744073709551617"` gave 1); it gives `none`.

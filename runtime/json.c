@@ -484,7 +484,7 @@ static int list_kind_of(const int64_t *item) {
 
 static void drop_value(int64_t v, const int64_t *d) {
     if (d[0] == 15) d = (const int64_t *)d[1]; // a hidden field: its real shape
-    if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10) && v) bx_release((void *)v);
+    if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10 || d[0] == 14) && v) bx_release((void *)v);
 }
 
 // One value of shape `d`. 1 on success (owned result in *out).
