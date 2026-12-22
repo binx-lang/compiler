@@ -1103,17 +1103,31 @@ static _Atomic int64_t files_hi = -1; // the highest fd ever opened as a File
 
 static uint64_t proc_now(void);
 
+// Any number of processes may use one file. Its lock is held for a whole
+// read or write, so lines written by several never mix, and while it's
+// closed, so nobody is left using it. The locks are kept by file number and
+// never freed: waiting for the lock of a file being closed is safe.
+static bx_lock_t file_locks[MAX_FILES]; // all zero bits: unlocked
+
 // Files come in and go out as handles (sched.c, "handles"): a closed one
-// finds nothing, even if its number now belongs to another file.
+// finds nothing, even if its number now belongs to another file. The file
+// is given locked: `file_done` it.
 static File *file_of(int64_t h, int writing) {
     int64_t fd = bx_fd_of(h);
-    if (fd < 0 || fd >= MAX_FILES || !files[fd] || files[fd]->writing != writing) {
-        set_err_text("the file is closed", 18);
-        return NULL;
+    if (fd >= 0 && fd < MAX_FILES) {
+        bx_lock(&file_locks[fd]);
+        File *f = files[fd];
+        if (f && f->writing == writing && bx_fd_of(h) == fd) { // still the same file, now that it's locked
+            f->owner = proc_now();
+            return f;
+        }
+        bx_unlock(&file_locks[fd]);
     }
-    files[fd]->owner = proc_now();
-    return files[fd];
+    set_err_text("the file is closed", 18);
+    return NULL;
 }
+
+static void file_done(File *f) { bx_unlock(&file_locks[f->fd]); }
 
 static ssize_t fill_raw(File *f, unsigned char *dst, size_t cap) {
     if (f->gz) return gz_read(f->gz, dst, cap);
@@ -1172,22 +1186,35 @@ static int flush(File *f);
 static void close_owned(uint64_t p) {
     int64_t hi = atomic_load(&files_hi);
     for (int64_t fd = 0; fd <= hi; fd++) {
+        if (!__atomic_load_n(&files[fd], __ATOMIC_RELAXED)) continue;
+        bx_lock(&file_locks[fd]);
         File *f = files[fd];
-        if (!f || f->owner != p) continue;
-        if (f->writing) flush(f);
-        files[fd] = NULL;
-        bx_fd_retire(fd);
-        close(f->fd);
-        file_free(f);
+        if (f && f->owner == p) {
+            if (f->writing) flush(f);
+            __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
+            bx_fd_retire(fd);
+            close(f->fd);
+            file_free(f);
+        }
+        bx_unlock(&file_locks[fd]);
     }
 }
 
 // When the program ends, however it ends (main returns, os.exit, a panic):
-// what was written to files not closed yet still reaches them.
+// what was written to files not closed yet still reaches them. A process on
+// another thread can be in the middle of a write: it's waited for, but not
+// for long (it could be writing to a pipe nobody reads).
 static void flush_all(void) {
     int64_t hi = atomic_load(&files_hi);
-    for (int64_t fd = 0; fd <= hi; fd++)
+    int patience = 200; // milliseconds, for all files together
+    for (int64_t fd = 0; fd <= hi; fd++) {
+        if (!__atomic_load_n(&files[fd], __ATOMIC_RELAXED)) continue;
+        int got;
+        while (!(got = bx_trylock(&file_locks[fd])) && patience-- > 0) usleep(1000);
+        if (!got) continue;
         if (files[fd] && files[fd]->writing) flush(files[fd]);
+        bx_unlock(&file_locks[fd]);
+    }
 }
 static pthread_once_t flush_once = PTHREAD_ONCE_INIT;
 static void flush_at_exit(void) { atexit(flush_all); }
@@ -1267,16 +1294,16 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     if (f->writing) pthread_once(&flush_once, flush_at_exit);
     int64_t hi = atomic_load(&files_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&files_hi, &hi, fd)) {}
-    files[fd] = f;
+    bx_lock(&file_locks[fd]);
+    __atomic_store_n(&files[fd], f, __ATOMIC_RELAXED);
+    bx_unlock(&file_locks[fd]);
     return bx_fd_handle(fd);
 }
 
 // The next line, without its "\n" (or "\r\n"). NULL at the end (no error
 // set) or on an error (set). The error is cleared only on the way out with
 // NULL: a line read touches no thread-local state (a call on macOS).
-BxStr *bx_fs_read_line(int64_t fd) {
-    File *f = file_of(fd, 0);
-    if (!f) return NULL;
+static BxStr *read_line(File *f) {
     size_t scanned = f->pos;
     for (;;) {
         unsigned char *nl = memchr(f->buf + scanned, '\n', f->len - scanned);
@@ -1303,11 +1330,16 @@ BxStr *bx_fs_read_line(int64_t fd) {
     }
 }
 
-// Up to `max` bytes; NULL at the end (no error) or on an error.
-BxStr *bx_fs_read_chunk(int64_t fd, int64_t max) {
-    clear_err();
+BxStr *bx_fs_read_line(int64_t fd) {
     File *f = file_of(fd, 0);
     if (!f) return NULL;
+    BxStr *r = read_line(f);
+    file_done(f);
+    return r;
+}
+
+// Up to `max` bytes; NULL at the end (no error) or on an error.
+static BxStr *read_chunk(File *f, int64_t max) {
     if (max <= 0) {
         set_err_text("the chunk size must be at least 1", 33);
         return NULL;
@@ -1324,6 +1356,15 @@ BxStr *bx_fs_read_chunk(int64_t fd, int64_t max) {
     return s;
 }
 
+BxStr *bx_fs_read_chunk(int64_t fd, int64_t max) {
+    clear_err();
+    File *f = file_of(fd, 0);
+    if (!f) return NULL;
+    BxStr *r = read_chunk(f, max);
+    file_done(f);
+    return r;
+}
+
 static int flush(File *f) {
     if (f->len && write_all(f->fd, (char *)f->buf, f->len) < 0) {
         set_errno("write to", f->path, errno);
@@ -1333,10 +1374,7 @@ static int flush(File *f) {
     return 0;
 }
 
-int64_t bx_fs_write_to(int64_t fd, const BxStr *data) {
-    clear_err();
-    File *f = file_of(fd, 1);
-    if (!f) return 0;
+static int64_t write_to(File *f, const BxStr *data) {
     if (f->len + (size_t)data->len > f->cap) {
         if (flush(f) < 0) return 0;
         if ((size_t)data->len >= f->cap) {
@@ -1352,22 +1390,39 @@ int64_t bx_fs_write_to(int64_t fd, const BxStr *data) {
     return 1;
 }
 
+int64_t bx_fs_write_to(int64_t fd, const BxStr *data) {
+    clear_err();
+    File *f = file_of(fd, 1);
+    if (!f) return 0;
+    int64_t r = write_to(f, data);
+    file_done(f);
+    return r;
+}
+
 int64_t bx_fs_close(int64_t h) {
     clear_err();
-    int64_t fd = bx_fd_take(h);
-    if (fd < 0 || fd >= MAX_FILES || !files[fd]) {
+    int64_t fd = bx_fd_of(h);
+    File *f = NULL;
+    if (fd >= 0 && fd < MAX_FILES) {
+        // Waits for whoever is reading or writing it right now. The handle
+        // is taken under the lock: of two closing at once, one gets it.
+        bx_lock(&file_locks[fd]);
+        if (bx_fd_take(h) == fd) f = files[fd];
+        if (!f) bx_unlock(&file_locks[fd]);
+    }
+    if (!f) {
         set_err_text("the file is already closed", 26);
         return 0;
     }
-    File *f = files[fd];
     int ok = 1;
     if (f->writing && flush(f) < 0) ok = 0;
-    files[fd] = NULL;
+    __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
     if (close(f->fd) < 0 && ok) {
         set_errno("close", f->path, errno);
         ok = 0;
     }
     file_free(f);
+    bx_unlock(&file_locks[fd]);
     return ok;
 }
 
@@ -1396,10 +1451,7 @@ BxStr *bx_fs_read_bytes_all(const BxStr *path) { return bx_fs_read(path); }
 
 // file.read_bytes(max): exactly `max` bytes, fewer only at the end of the
 // file; NULL at the end (no error) or on an error.
-BxStr *bx_fs_read_bytes(int64_t fd, int64_t max) {
-    clear_err();
-    File *f = file_of(fd, 0);
-    if (!f) return NULL;
+static BxStr *read_bytes(File *f, int64_t max) {
     if (max <= 0) {
         set_err_text("the number of bytes must be at least 1", 38);
         return NULL;
@@ -1451,11 +1503,17 @@ BxStr *bx_fs_read_bytes(int64_t fd, int64_t max) {
     return s;
 }
 
-// file.seek(pos): the next read starts `pos` bytes from the file's start.
-int64_t bx_fs_seek(int64_t fd, int64_t pos) {
+BxStr *bx_fs_read_bytes(int64_t fd, int64_t max) {
     clear_err();
     File *f = file_of(fd, 0);
-    if (!f) return 0;
+    if (!f) return NULL;
+    BxStr *r = read_bytes(f, max);
+    file_done(f);
+    return r;
+}
+
+// file.seek(pos): the next read starts `pos` bytes from the file's start.
+static int64_t seek_to(File *f, int64_t pos) {
     if (pos < 0) {
         set_err_text("the position must be 0 or more", 30);
         return 0;
@@ -1472,6 +1530,15 @@ int64_t bx_fs_seek(int64_t fd, int64_t pos) {
     f->pos = f->len = 0;
     f->eof = 0;
     return 1;
+}
+
+int64_t bx_fs_seek(int64_t fd, int64_t pos) {
+    clear_err();
+    File *f = file_of(fd, 0);
+    if (!f) return 0;
+    int64_t r = seek_to(f, pos);
+    file_done(f);
+    return r;
 }
 
 int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append) {

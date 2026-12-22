@@ -1,0 +1,81 @@
+// native
+// Several processes write to, read from and close one open file: each line
+// stays whole. (They once shared its buffer without a lock: lines were
+// lost and damaged.)
+import fs
+
+fn write(f: fs.File, id: Int, done: Channel[Int]) {
+  var failed = 0
+  for i in 0..20_000 {
+    f.write_line("{id}:{i}:abcdefghijklmnopqrstuvwxyz") catch _ { failed += 1 }
+  }
+  done.send(failed)
+}
+
+fn read(f: fs.File, done: Channel[Int]) {
+  var n = 0
+  for i in 0..1_000_000 {
+    match f.read_line() {
+      ok(line) -> {
+        match line {
+          some(l) -> {
+            if l.ends_with(":abcdefghijklmnopqrstuvwxyz") and l.len() < 40 {
+              n += 1
+            } else {
+              n -= 1_000_000
+            }
+          }
+          none -> break
+        }
+      }
+      err(_) -> break
+    }
+  }
+  done.send(n)
+}
+
+// Writes until the file is closed under it.
+fn until_closed(f: fs.File, done: Channel[Int]) {
+  for i in 0..100_000_000 {
+    f.write_line("Montreal {i}") catch e { break }
+  }
+  done.send(1)
+}
+
+fn main() -> ! {
+  let done: Channel[Int] = channel()
+  let f = fs.create("lines.txt")?
+  for id in 0..8 {
+    spawn write(f, id, done)
+  }
+  var failed = 0
+  for _ in 0..8 {
+    failed += done.receive() ?? 0
+  }
+  f.close()?
+  print("failed writes: {failed}")
+
+  let r = fs.open("lines.txt")?
+  for _ in 0..8 {
+    spawn read(r, done)
+  }
+  var whole = 0
+  for _ in 0..8 {
+    whole += done.receive() ?? 0
+  }
+  r.close()?
+  print("whole lines: {whole}")
+
+  for round in 0..20 {
+    let g = fs.create("closed{round}.txt")?
+    for _ in 0..4 {
+      spawn until_closed(g, done)
+    }
+    g.write_line("first")?
+    g.close()?
+    for _ in 0..4 {
+      let _ = done.receive()
+    }
+  }
+  print("closed under its writers")
+}
