@@ -111,6 +111,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("signal.c", include_str!("../runtime/signal.c")),
     ("simnet.c", include_str!("../runtime/simnet.c")),
     ("sandbox.c", include_str!("../runtime/sandbox.c")),
+    ("hosts.c", include_str!("../runtime/hosts.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
 ];
@@ -454,6 +455,8 @@ struct Loaded {
     sized_channels: bool,
     /// binx.json's `"sandbox"`.
     sandbox: Option<pkg::Sandbox>,
+    /// binx.json's `"strict_network"`: the only servers it may connect to.
+    hosts: Option<Vec<pkg::Host>>,
 }
 
 /// binx.json's rules about what the program may do: packages reaching
@@ -739,6 +742,17 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             can.join(", ")
         ));
     }
+    if let Some(hosts) = &l.hosts {
+        let list: Vec<&str> = hosts.iter().map(|h| h.written.as_str()).collect();
+        lines.push(format!(
+            "  connects only to: {} (binx.json \"strict_network\")",
+            if list.is_empty() {
+                "nothing".to_string()
+            } else {
+                list.join(", ")
+            }
+        ));
+    }
     for (span, pkg) in &l.ignored {
         let (file, line) = l.sm.file_line(span.start);
         lines.push(format!(
@@ -862,6 +876,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_memory,
         proc_together,
         sandbox,
+        hosts,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not.
@@ -903,6 +918,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_memory.map_or(0, |(b, _)| b),
         proc_together.map_or(0, |(b, _)| b),
         &sandbox.as_ref().map_or(String::new(), |s| s.encode()),
+        &hosts
+            .as_ref()
+            .map_or(String::new(), |h| pkg::encode_hosts(h)),
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -1332,6 +1350,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         allowed: project.as_ref().and_then(|p| p.permissions.clone()),
         sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
         sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
+        hosts: project.as_ref().and_then(|p| p.hosts.clone()),
     })
 }
 

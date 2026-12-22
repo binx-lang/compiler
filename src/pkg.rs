@@ -60,6 +60,9 @@ pub struct Project {
     /// `"sandbox"`: what the program may do, enforced by the operating
     /// system from its first instruction (runtime/sandbox.c).
     pub sandbox: Option<Sandbox>,
+    /// `"strict_network"`: the only servers the program may connect to
+    /// (runtime/hosts.c). None: any.
+    pub hosts: Option<Vec<Host>>,
     /// `"processes": {"channels": "sized"}`: every channel needs a size.
     pub sized_channels: bool,
 }
@@ -1293,8 +1296,13 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         None => None,
         Some(v) => sandbox(v, &root.join(MANIFEST))?,
     };
+    let hosts = match manifest.json.get("strict_network") {
+        None | Some(J::Bool(false)) => None,
+        Some(v) => Some(strict_network(v, &root.join(MANIFEST))?),
+    };
     Ok(Some(Project {
         sandbox,
+        hosts,
         edition: manifest.edition,
         deps,
         pkgs,
@@ -2525,6 +2533,116 @@ pub fn outdated(args: &[String]) -> Result<(), String> {
         println!("{n}");
     }
     Ok(())
+}
+
+/// One entry of binx.json's `"strict_network"`: `api.stripe.com`,
+/// `*.example.com:443`, `https://api.example.com/v1/*`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Host {
+    /// As binx.json says it.
+    pub written: String,
+    /// `http`, `https` or `any`.
+    scheme: &'static str,
+    host: String,
+    /// 0: any.
+    port: u16,
+    /// Empty: any.
+    path: String,
+}
+
+/// What the runtime reads (runtime/hosts.c, bx_opt_hosts).
+pub fn encode_hosts(hosts: &[Host]) -> String {
+    let mut s = String::from("strict\n");
+    for h in hosts {
+        let path = if h.path.is_empty() { "-" } else { &h.path };
+        s.push_str(&format!("{} {} {} {path}\n", h.scheme, h.host, h.port));
+    }
+    s
+}
+
+/// `"strict_network": ["https://api.stripe.com", "*.example.com"]`; `true`
+/// is an empty list (no server at all).
+pub fn strict_network(v: &J, file: &Path) -> Result<Vec<Host>, String> {
+    let bad = |why: &str| format!("{}: \"strict_network\" {why}", file.display());
+    let list = match v {
+        J::Bool(true) => return Ok(Vec::new()),
+        J::Arr(xs) => xs,
+        _ => {
+            return Err(bad(
+                "lists the servers the program may connect to, like [\"https://api.stripe.com\", \"*.example.com\"]",
+            ))
+        }
+    };
+    list.iter()
+        .map(|x| {
+            let text = x.str().ok_or_else(|| {
+                bad("lists addresses, each a text like \"https://api.stripe.com\"")
+            })?;
+            host_entry(text).map_err(|why| bad(&format!("can't use \"{text}\": {why}")))
+        })
+        .collect()
+}
+
+fn host_entry(text: &str) -> Result<Host, String> {
+    if text.is_empty() || !text.bytes().all(|b| (0x21..0x7f).contains(&b)) {
+        return Err("an address has no spaces or accents (write a name like münchen.de as xn--mnchen-3ya.de)".into());
+    }
+    let (scheme, rest) = match text.split_once("://") {
+        None => ("any", text),
+        Some(("http", r)) => ("http", r),
+        Some(("https", r)) => ("https", r),
+        Some((s, _)) => {
+            return Err(format!(
+                "`{s}://` isn't http:// or https://; for another kind of server, write its name and port, like db.example.com:5432"
+            ))
+        }
+    };
+    let (place, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if !path.is_empty() && scheme == "any" {
+        return Err("a path needs http:// or https:// in front".into());
+    }
+    if rest.contains(['?', '#', '@']) {
+        return Err("leave out what follows `?` or `#`, and any user name: only the server and the path are compared".into());
+    }
+    // [::1]:8080, host:8080, host
+    let (host, port) = if let Some(r) = place.strip_prefix('[') {
+        let (h, after) = r.split_once(']').ok_or("the `[` isn't closed")?;
+        (h, after.strip_prefix(':'))
+    } else {
+        match place.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (place, None),
+        }
+    };
+    if host.is_empty() {
+        return Err("it has no server name".into());
+    }
+    let port = match port {
+        None => match scheme {
+            "http" => 80,
+            "https" => 443,
+            _ => 0,
+        },
+        Some("*") => 0,
+        Some(p) => p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| {
+            format!("`{p}` isn't a port: a number from 1 to 65535, or `*` for any")
+        })?,
+    };
+    Ok(Host {
+        written: text.to_string(),
+        scheme,
+        host: host.to_lowercase(),
+        port,
+        // `https://example.com/` is the whole site, as people write it.
+        path: if path == "/" {
+            String::new()
+        } else {
+            path.to_string()
+        },
+    })
 }
 
 /// binx.json's `"sandbox"`: what the operating system lets the program do.

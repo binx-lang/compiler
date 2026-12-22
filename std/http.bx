@@ -45,6 +45,7 @@ extern fn bx_http_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
 extern fn bx_http_chunk(data: String, at: Int) -> Int
+extern fn bx_http_url_allowed(https: Bool, host: String, port: Int, target: String) -> Bool
 extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
 extern fn bx_http_busy(delta: Int)
 extern fn bx_http_busy_count() -> Int
@@ -1232,6 +1233,10 @@ type Pending {
       none -> {}
     }
     let u = parse_url(url)?
+    if not bx_http_url_allowed(u.https, u.host, u.port, u.target) {
+      let path = u.target.slice(0, u.target.find("?") ?? u.target.len())
+      return Forbidden("{origin_of(url)}{path} isn't allowed: binx.json's \"strict_network\" doesn't list it")
+    }
     let result: Response! = self.exchange(method, u, out, body)
     report_span(span, method, url, started, result)
     result

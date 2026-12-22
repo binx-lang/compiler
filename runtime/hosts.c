@@ -1,0 +1,97 @@
+// binx.json's "strict_network": the only servers a program may connect to.
+//
+// Every connection starts in bx_net_connect (net, tls, http, and packages
+// through them), which asks here first, before the name is even looked up:
+// a DNS question can carry data out too. http also asks about the whole URL.
+//
+// The compiler writes the list into bx_opt_hosts (src/pkg.rs, strict_network):
+// empty when the mode is off, else "strict" and a line for each entry,
+//
+//   <scheme> <host> <port> <path>
+//
+// scheme: "http", "https" or "any"; port: 0 for any; path: "-" for any.
+#include <string.h>
+#include <strings.h>
+
+#include "bx.h"
+
+extern const char bx_opt_hosts[];
+
+// Does all of s match p? A `*` stands for any text, but never crosses a
+// `stop` character (0: it crosses everything).
+static int glob(const char *p, const char *pe, const char *s, const char *se, char stop) {
+    const char *star = NULL, *mark = NULL;
+    while (s < se) {
+        if (p < pe && *p == '*') {
+            star = p++;
+            mark = s;
+        } else if (p < pe && *p == *s) {
+            p++;
+            s++;
+        } else if (star && !(stop && *mark == stop)) {
+            p = star + 1;
+            s = ++mark;
+        } else {
+            return 0;
+        }
+    }
+    while (p < pe && *p == '*') p++;
+    return p == pe;
+}
+
+// `*` alone is every host, `*.` at the start any subdomain (a.b.example.com
+// too, but not example.com), and another `*` part of one name.
+static int host_matches(const char *p, const char *pe, const char *h, const char *he) {
+    if (pe - p == 1 && *p == '*') return 1;
+    if (pe - p < 2 || p[0] != '*' || p[1] != '.') return glob(p, pe, h, he, '.');
+    for (const char *d = h + 1; d < he; d++)
+        if (*d == '.' && glob(p + 2, pe, d + 1, he, '.')) return 1;
+    return 0;
+}
+
+// `/v1/../admin` and its disguises could pass for something under /v1/.
+static int tricky(const char *s, const char *se) {
+    for (; s < se; s++) {
+        if (*s == '\\') return 1;
+        if (se - s >= 2 && s[0] == '.' && s[1] == '.') return 1;
+        if (se - s >= 3 && (strncasecmp(s, "%2e", 3) == 0 || strncasecmp(s, "%2f", 3) == 0 || strncasecmp(s, "%5c", 3) == 0)) return 1;
+    }
+    return 0;
+}
+
+// `scheme` and `path` NULL: only the connection is asked about.
+static int allowed(const char *scheme, const char *host, int64_t port, const char *path, const char *pathe) {
+    const char *l = strchr(bx_opt_hosts, '\n');
+    if (!l) return 1; // not strict
+    char low[256];
+    size_t n = strlen(host);
+    if (n >= sizeof low) return 0;
+    for (size_t i = 0; i <= n; i++) low[i] = host[i] >= 'A' && host[i] <= 'Z' ? (char)(host[i] + 32) : host[i];
+    if (n > 1 && low[n - 1] == '.') n--; // "example.com." is example.com
+    for (l++; *l;) {
+        const char *e = strchr(l, '\n'), *sc = l, *h = strchr(sc, ' ') + 1, *he = strchr(h, ' '), *pt = he + 1;
+        const char *pa = strchr(pt, ' ') + 1;
+        int64_t want = strtoll(pt, NULL, 10);
+        l = e + 1;
+        if (want && want != port) continue;
+        if (!host_matches(h, he, low, low + n)) continue;
+        if (!scheme) return 1;
+        if (strncmp(sc, "any ", 4) != 0 && ((size_t)(h - 1 - sc) != strlen(scheme) || strncmp(sc, scheme, strlen(scheme)) != 0)) continue;
+        if (*pa == '-') return 1;
+        if (!tricky(path, pathe) && glob(pa, e, path, pathe, 0)) return 1;
+    }
+    return 0;
+}
+
+int bx_host_allowed(const char *host, int64_t port) { return allowed(NULL, host, port, NULL, NULL); }
+
+// http, for a whole URL: `target` is its path and query (the query isn't
+// compared). `host` as bx_net_connect reads it: up to a zero byte.
+int64_t bx_http_url_allowed(int64_t https, const BxStr *host, int64_t port, const BxStr *target) {
+    char h[256];
+    if (host->len >= (int64_t)sizeof h || memchr(host->data, 0, (size_t)host->len)) return !bx_opt_hosts[0];
+    memcpy(h, host->data, (size_t)host->len);
+    h[host->len] = 0;
+    const char *q = memchr(target->data, '?', (size_t)target->len);
+    return allowed(https ? "https" : "http", h, port, target->data, q ? q : target->data + target->len);
+}

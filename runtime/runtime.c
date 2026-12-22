@@ -1097,7 +1097,8 @@ static const char *connect_reason(int e) {
     }
 }
 
-// A socket connecting to host:port (-1 on failure). bx_net_connected says
+// A socket connecting to host:port (-1 on failure, -5 when binx.json's
+// "strict_network" doesn't allow it). bx_net_connected says
 // when it's done.
 /*
   The addresses a connection hasn't tried yet. A name often has several
@@ -1159,6 +1160,8 @@ static int start_connect(struct sockaddr_storage *addr, socklen_t len) {
     return -1;
 }
 
+int bx_host_allowed(const char *host, int64_t port); // hosts.c
+
 int64_t bx_net_connect(const BxStr *host, int64_t port) {
     char h[256];
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
@@ -1167,6 +1170,10 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
     if (port < 1 || port > 65535) {
         net_err(h, port, "the port must be between 1 and 65535");
         return -1;
+    }
+    if (!bx_host_allowed(h, port)) {
+        net_err(h, port, "binx.json's \"strict_network\" doesn't list it");
+        return -5;
     }
     int64_t sim = bx_simnet_connect(host, port);
     if (sim != -3) return sim;

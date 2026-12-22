@@ -50,6 +50,46 @@ It also reaches, when they apply:
 - **`binx top`'s socket**, in `/tmp/binx-<user>`, when the program was built with it ([`binx top`](cli.md#binx-top)).
 - **The coverage and profile files** of `binx test --coverage` and `binx profile`.
 
+## Strict network mode
+
+Most stolen data leaves over the network, to a server the program had no reason to talk to. With `"strict_network"`, the program connects only to the servers you list:
+
+```json
+"strict_network": [
+  "https://api.stripe.com",
+  "https://api.example.com/v1/*",
+  "*.amazonaws.com:443",
+  "db.example.com:5432"
+]
+```
+
+Everything else fails with `Forbidden`, before the server's name is even looked up:
+
+```
+https://evil.example/upload isn't allowed: binx.json's "strict_network" doesn't list it
+```
+
+It works with or without `"sandbox"`, and covers your code and every package: `http`, `tls`, `net`, database drivers, redirects to another server.
+
+| Entry | Allows |
+|---|---|
+| `https://api.stripe.com` | Every page of that server, on port 443 |
+| `https://api.example.com/v1/*` | Only addresses that start with `/v1/` |
+| `*.example.com` | Every subdomain (`a.example.com`, `a.b.example.com`), on any port, but not `example.com` itself: list it too |
+| `api-*.example.com` | `api-1.example.com`, `api-montreal.example.com`: a `*` inside a name stays in that part of it |
+| `db.example.com:5432` | That server on that port, whatever the protocol |
+| `https://example.com:*` | Any port |
+| `*` | Any server |
+
+- **An empty list, or `true`, means no server at all.** Without the key, the mode is off.
+- **Your tests too:** a test that starts a server and calls it needs `"localhost"` in the list. Requests answered by [`http.fake`](stdlib.md#http) never leave, so they need nothing.
+- **An address is compared as it's written.** `127.0.0.1` isn't `localhost`, and a server's IP address isn't its name.
+- **Paths:** what follows `?` isn't compared. An address with `..` in its path never matches an entry with a path. Paths are checked by `http`; code that opens the connection itself (`net`, `tls`) is checked by server and port only.
+- **A proxy** (`HTTP_PROXY`) is a server as well: list it, along with those reached through it.
+- **Programs started with [`command`](stdlib.md#command-run-other-programs) aren't limited** (`curl` could reach anything): with `"sandbox"`, no program can be started.
+
+`binx build` prints the list with the other settings.
+
 ## The build checks it first
 
 Code that needs what the sandbox denies would only fail when it runs, so the build refuses it, at the `import`:
@@ -115,7 +155,7 @@ A sandbox that silently does nothing would be worse than none, so this is the de
 
 ## What it doesn't do
 
-- **It doesn't limit which hosts the program connects to.** The network is on or off. To allow only some hosts, use a firewall (or a Kubernetes network policy) as well.
+- **It doesn't limit which servers the program connects to.** To the system, the network is on or off. [Strict network mode](#strict-network-mode) limits the servers, in BinX's own library. Against exploited C code, add a firewall (or a Kubernetes network policy) as well.
 - **It isn't a separate process.** A bug in C code can still crash the program, or read memory inside it (its own secrets, such as a database password it was given). The sandbox makes sure it can't reach anything *outside* the program. For an outside view of the program's own data, keep secrets only in the services that need them.
 - **It doesn't apply to `binx interp`, the playground or `binx repl`**, which run code inside the `binx` tool itself. `binx run`, `binx test` and built programs use it.
 
