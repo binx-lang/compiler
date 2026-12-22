@@ -36,6 +36,7 @@ extern fn bx_crypto_pbkdf2_sha512(password: Bytes, salt: Bytes, iterations: Int,
 // Six values at most cross into C (the x86-64 calling convention has six argument registers):
 // sizes = memory_kib * 2048 + len, work = passes * 16_777_216 + lanes.
 extern fn bx_crypto_argon2id(password: Bytes, salt: Bytes, sizes: Int, work: Int, secret: Bytes, data: Bytes) -> Bytes?
+extern fn bx_crypto_bcrypt_verify(password: String, hash: String) -> Bool
 extern fn bx_crypto_p256_generate() -> Bytes?
 extern fn bx_crypto_p256_public_der(key: String, private_key: Bool) -> Bytes?
 extern fn bx_crypto_p256_point(key: String) -> Bytes?
@@ -331,11 +332,17 @@ fn password_hash_with(password: String, costs: Argon2) -> String! {
 /*
   Whether `password` is the one `hash` was made from (password_hash's
   text, from BinX or another library), compared in constant time. false
-  for anything that isn't such a text, or another kind (argon2i, bcrypt).
+  for anything that isn't such a text, or another kind (argon2i, scrypt).
+  bcrypt hashes ($2y$, $2b$, $2a$: PHP's and Laravel's default) are checked
+  too, so the passwords they stored keep working: password_needs_rehash then
+  says to hash again, and the next login moves the user to Argon2id.
   A `secret` used when hashing goes in `costs`; its other fields are read
   from the hash.
 */
 fn password_verify(password: String, hash: String, costs: Argon2) -> Bool {
+  if hash.starts_with("$2") {
+    return bx_crypto_bcrypt_verify(password, hash)
+  }
   let parsed = read_phc(hash) ?? Phc()
   if parsed.hash.len() == 0 {
     return false

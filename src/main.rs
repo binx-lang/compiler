@@ -76,6 +76,7 @@ const MBEDTLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mbedtls_fil
 const TLS_GLUE: &[(&str, &str)] = &[
     ("tls.c", include_str!("../runtime/tls.c")),
     ("crypto.c", include_str!("../runtime/crypto.c")),
+    ("blowfish_pi.h", include_str!("../runtime/blowfish_pi.h")),
     ("tls_config.h", include_str!("../runtime/tls_config.h")),
     ("bx.h", include_str!("../runtime/bx.h")),
 ];

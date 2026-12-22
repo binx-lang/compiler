@@ -379,6 +379,151 @@ void *bx_crypto_pbkdf2_sha512(const BxStr *password, const BxStr *salt, int64_t 
 
 // ---------------------------------------------------------------- Argon2id
 
+/* ---------------------------------------------------------------- bcrypt
+
+   Checking bcrypt hashes ($2a$, $2b$, $2y$: PHP's password_hash default,
+   Laravel's, Rails'), so passwords stored by those keep working. BinX never
+   makes new ones: password_hash gives Argon2id. Blowfish as Bruce Schneier
+   defined it, and bcrypt as Niels Provos and David Mazieres did (OpenBSD);
+   the constants in blowfish_pi.h are pi's digits. */
+
+#include "blowfish_pi.h"
+
+typedef struct {
+    uint32_t p[18];
+    uint32_t s[4][256];
+} BfState;
+
+static uint32_t bf_f(const BfState *st, uint32_t x) {
+    return ((st->s[0][x >> 24] + st->s[1][(x >> 16) & 0xff]) ^ st->s[2][(x >> 8) & 0xff]) + st->s[3][x & 0xff];
+}
+
+static void bf_encrypt(const BfState *st, uint32_t *l, uint32_t *r) {
+    uint32_t a = *l, b = *r;
+    for (int i = 0; i < 16; i += 2) {
+        a ^= st->p[i];
+        b ^= bf_f(st, a);
+        b ^= st->p[i + 1];
+        a ^= bf_f(st, b);
+    }
+    *l = b ^ st->p[17];
+    *r = a ^ st->p[16];
+}
+
+// The next 4 bytes of `data`, big-endian, going round to its start.
+static uint32_t bf_word(const uint8_t *data, size_t len, size_t *at) {
+    uint32_t w = 0;
+    for (int i = 0; i < 4; i++) {
+        w = (w << 8) | data[*at];
+        *at = (*at + 1) % len;
+    }
+    return w;
+}
+
+// Blowfish's key schedule, salted as bcrypt's ExpandKey: `salt` is NULL for
+// the rounds without one.
+static void bf_expand(BfState *st, const uint8_t *salt, const uint8_t *key, size_t key_len) {
+    size_t k = 0, sa = 0;
+    for (int i = 0; i < 18; i++) st->p[i] ^= bf_word(key, key_len, &k);
+    uint32_t l = 0, r = 0;
+    uint32_t *all[2] = {st->p, &st->s[0][0]};
+    size_t sizes[2] = {18, 4 * 256};
+    for (int part = 0; part < 2; part++) {
+        for (size_t i = 0; i < sizes[part]; i += 2) {
+            if (salt) {
+                l ^= bf_word(salt, 16, &sa);
+                r ^= bf_word(salt, 16, &sa);
+            }
+            bf_encrypt(st, &l, &r);
+            all[part][i] = l;
+            all[part][i + 1] = r;
+        }
+    }
+}
+
+static const char BCRYPT64[] = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+static void bcrypt64_encode(const uint8_t *in, size_t n, char *out) {
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t c = (uint32_t)in[i] << 16;
+        if (i + 1 < n) c |= (uint32_t)in[i + 1] << 8;
+        if (i + 2 < n) c |= in[i + 2];
+        out[o++] = BCRYPT64[(c >> 18) & 63];
+        out[o++] = BCRYPT64[(c >> 12) & 63];
+        if (i + 1 < n) out[o++] = BCRYPT64[(c >> 6) & 63];
+        if (i + 2 < n) out[o++] = BCRYPT64[c & 63];
+    }
+}
+
+// 22 characters into bcrypt's 16-byte salt; false if one isn't in the alphabet.
+static bool bcrypt64_salt(const char *in, uint8_t out[16]) {
+    uint32_t acc = 0;
+    int bits = 0, o = 0;
+    for (int i = 0; i < 22; i++) {
+        const char *at = memchr(BCRYPT64, in[i], 64);
+        if (!at) return false;
+        acc = (acc << 6) | (uint32_t)(at - BCRYPT64);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[o++] = (uint8_t)(acc >> bits);
+        }
+    }
+    return true;
+}
+
+/* Whether `password` is the one bcrypt `hash` was made from: the hash is made
+   again from its cost and salt and compared whole, in constant time, as PHP's
+   password_verify does (a salt written another way doesn't match). */
+int64_t bx_crypto_bcrypt_verify(const BxStr *password, const BxStr *hash) {
+    const char *h = hash->data;
+    if (hash->len != 60 || h[0] != '$' || h[1] != '2' || (h[2] != 'a' && h[2] != 'b' && h[2] != 'y') || h[3] != '$' ||
+        h[4] < '0' || h[4] > '3' || h[5] < '0' || h[5] > '9' || h[6] != '$')
+        return 0;
+    int cost = (h[4] - '0') * 10 + (h[5] - '0');
+    uint8_t salt[16];
+    if (cost < 4 || cost > 31 || !bcrypt64_salt(h + 7, salt)) return 0;
+
+    // The key: the password and its ending zero byte, at most 72 bytes.
+    uint8_t key[72] = {0};
+    size_t key_len = password->len < 72 ? (size_t)password->len + 1 : 72;
+    memcpy(key, password->data, password->len < 72 ? (size_t)password->len : 72);
+
+    BfState *st = malloc(sizeof *st);
+    if (!st) bx_fatal("out of memory");
+    memcpy(st->p, BF_PI_P, sizeof st->p);
+    memcpy(st->s, BF_PI_S, sizeof st->s);
+    bf_expand(st, salt, key, key_len);
+    for (uint64_t round = 0; round < ((uint64_t)1 << cost); round++) {
+        bf_expand(st, NULL, key, key_len);
+        bf_expand(st, NULL, salt, 16);
+    }
+    static const uint8_t magic[24] = "OrpheanBeholderScryDoubt";
+    size_t at = 0;
+    uint32_t c[6];
+    for (int i = 0; i < 6; i++) c[i] = bf_word(magic, 24, &at);
+    for (int n = 0; n < 64; n++)
+        for (int i = 0; i < 6; i += 2) bf_encrypt(st, &c[i], &c[i + 1]);
+    free(st);
+    memset(key, 0, sizeof key);
+
+    uint8_t out[24];
+    for (int i = 0; i < 6; i++) {
+        out[4 * i] = (uint8_t)(c[i] >> 24);
+        out[4 * i + 1] = (uint8_t)(c[i] >> 16);
+        out[4 * i + 2] = (uint8_t)(c[i] >> 8);
+        out[4 * i + 3] = (uint8_t)c[i];
+    }
+    char again[60];
+    memcpy(again, h, 7);
+    bcrypt64_encode(salt, 16, again + 7);
+    bcrypt64_encode(out, 23, again + 29);
+    uint8_t diff = 0;
+    for (int i = 0; i < 60; i++) diff |= (uint8_t)(again[i] ^ h[i]);
+    return diff == 0;
+}
+
 // Argon2id (RFC 9106) from Monocypher: `memory_kib` KiB of work memory,
 // `passes` passes over it, `lanes` lanes (computed one after the other,
 // with the same result as in parallel), an optional secret key and

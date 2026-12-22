@@ -142,7 +142,7 @@ fn main() {
 | Eloquent / PDO | The `postgres` package (`binx add github.com/binx-packages/postgres`): `db.query("select ... where id = $1", [id])?` with parameters, never string building |
 | Collections (`->map()->filter()`) | A `for` loop building a new list, or your own `fn keep(xs: List[T], wanted: fn(T) -> Bool)` called with a closure (list methods like `filter` are planned) |
 | `config/*.php`, `.env` | `env.load()?` and `env.get("NAME")`; project settings in `binx.json` |
-| `Hash::make`, `Hash::check`, `Hash::needsRehash` (`password_hash` with `PASSWORD_ARGON2ID`) | `crypto.password_hash(pw)?`, `crypto.password_verify(pw, stored, crypto.Argon2())`, `crypto.password_needs_rehash(stored, crypto.Argon2())`: the same `$argon2id$...` text, so PHP's stored Argon2id hashes keep working (bcrypt ones don't: rehash at sign-in while PHP still runs) |
+| `Hash::make`, `Hash::check`, `Hash::needsRehash` (`password_hash` with `PASSWORD_ARGON2ID`) | `crypto.password_hash(pw)?`, `crypto.password_verify(pw, stored, crypto.Argon2())`, `crypto.password_needs_rehash(stored, crypto.Argon2())`: the same `$argon2id$...` text, so PHP's stored hashes keep working, bcrypt ones (`$2y$`) included; `password_needs_rehash` is true for those, so store a new hash at sign-in and users move to Argon2id |
 | `response()->stream()`, `response()->eventStream()` | `http.stream(content_type, run)` and `http.events(run)`, writing through `s.write`, `s.send(http.Event(...))`, while `s.alive()` |
 | PHPUnit / Pest | `binx test`: `test_...` functions in `*_test.bx` files with `assert` and `assert_eq` |
 | PHP-FPM + nginx | Nothing: `binx build` gives one executable that serves HTTP (and HTTPS with `http.serve_tls`) |

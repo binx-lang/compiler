@@ -195,7 +195,13 @@ impl Client {
 
     fn more(&mut self) {
         let mut b = [0u8; 4096];
-        let n = self.s.read(&mut b).expect("read timed out");
+        // A signal can interrupt the read (it does under emulation): read again.
+        let n = loop {
+            match self.s.read(&mut b) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => break r.expect("read timed out"),
+            }
+        };
         assert!(
             n > 0,
             "the server closed the connection; got so far: {:?}",
