@@ -1335,7 +1335,8 @@ fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
     for _ in 0..64 * bits.len() + 2 {
         let mut changed = false;
         for (f, calls) in &sites {
-            let env = value_bits(f, &bits, true);
+            let proofs = !f.unchecked("overflow"); // it may wrap: see `func`
+            let env = value_bits(f, &bits, proofs);
             for c in calls {
                 let (ExprKind::Call { args, .. }, Some(Callee::Func { sym, .. })) =
                     (&c.kind, &chk.callees[c.id])
@@ -1343,7 +1344,7 @@ fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
                     continue;
                 };
                 for (i, a) in args.iter().enumerate() {
-                    let b = expr_bits(&a.value, &env, true);
+                    let b = expr_bits(&a.value, &env, proofs);
                     if let Some(cur) = bits.get_mut(&(sym.clone(), i)) {
                         if b > *cur {
                             *cur = b;
@@ -2417,6 +2418,7 @@ pub fn generate(
             pbits: &pbits,
             list_lens: &list_lens,
             bits: HashMap::new(),
+            proofs: true,
             env,
         };
         funcs.push_str(&g.func(f, rec.contains(&func_sym(f))));
@@ -2593,6 +2595,9 @@ struct Fg<'a> {
     list_lens: &'a HashMap<(String, usize), i64>,
     /// The current function's variables: bits their values can need (see `value_bits`).
     bits: HashMap<String, u32>,
+    /// Whether `bits` may count on nothing overflowing (not in an
+    /// `@unchecked(overflow)` function).
+    proofs: bool,
     sm: &'a SourceMap,
     sigs: &'a HashMap<String, Option<K>>,
     globals: &'a mut Globals,
@@ -2804,7 +2809,10 @@ impl Fg<'_> {
         // `--unchecked` promises that the program doesn't overflow, as C
         // does: so the range proofs hold there too (k-mers: 0.37 s ->
         // 0.27 s). If it does overflow, results are unspecified.
-        self.bits = value_bits(f, self.pbits, true);
+        // `@unchecked(overflow)` promises the opposite: that it may wrap
+        // (a hash), so there only what can't wrap is known to be small.
+        self.proofs = !f.unchecked("overflow");
+        self.bits = value_bits(f, self.pbits, self.proofs);
         self.scopes.push(HashMap::new());
         let sig: Vec<String> = if self.env.is_some() {
             vec!["ptr %env".to_string()]
@@ -4750,7 +4758,8 @@ impl Fg<'_> {
             BinOp::Sub => int(self.arith("sub", "ssub", &a, &b, at)),
             BinOp::Mul => int(self.arith("mul", "smul", &a, &b, at)),
             BinOp::Div | BinOp::Rem
-                if expr_bits(l, &self.bits, true) < 64 && expr_bits(r, &self.bits, true) < 64 =>
+                if expr_bits(l, &self.bits, self.proofs) < 64
+                    && expr_bits(r, &self.bits, self.proofs) < 64 =>
             {
                 int(self.divide_unsigned(op, &a, &b, at))
             }
@@ -4809,8 +4818,8 @@ impl Fg<'_> {
     /// difference of two values that aren't negative always fits.
     fn cannot_overflow(&self, op: BinOp, l: &Expr, r: &Expr) -> bool {
         let (a, b) = (
-            expr_bits(l, &self.bits, true),
-            expr_bits(r, &self.bits, true),
+            expr_bits(l, &self.bits, self.proofs),
+            expr_bits(r, &self.bits, self.proofs),
         );
         a < 64
             && b < 64

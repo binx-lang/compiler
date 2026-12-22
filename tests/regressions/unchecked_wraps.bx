@@ -1,0 +1,23 @@
+@unchecked(overflow)
+fn hash(n: Int) -> Int {
+  var h = 5381
+  for i in 0..n {
+    h = h * 33 + i
+  }
+  h % 1000
+}
+
+@unchecked(overflow)
+fn hash2(n: Int) -> Int {
+  var h = 5381
+  for i in 0..n {
+    h = h * 33 + i
+  }
+  h / 7
+}
+
+fn main() {
+  for n in 10..16 {
+    print("{hash(n)} {hash2(n)}")
+  }
+}
