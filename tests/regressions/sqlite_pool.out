@@ -1,0 +1,3 @@
+in a transaction: false, orders: 0
+another connection can write
+the connection was kept

@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: a `sqlite` pool did the opposite of its job when a connection came back**: one with a transaction left open was kept, still inside it (the next borrower saw its rows, and others got "database is locked"), and a healthy one was closed. An open transaction is now rolled back, and connections are reused.
 - **Fixed: a Decimal zero divided by a number stopped the program** with "division by zero", when the answer had no decimals: `0.00 / 1050.00`, `0 / 7`. It gives 0.
 - **Fixed: a failure in a last `if` without `else` was lost.** In `fn save() -> ! { if changed { db.run(...) } }`, a failing `db.run` was dropped and `save` reported success. It now passes up like on any other line. An `Invalid(...)` or `error(...)` written there, which was dropped too, is now a compile error: `return` it.
 - **Commas between fields and enum cases**: `type User { id: Int, name: String }` and `enum Size { Small, Medium, Large }` now work, as most languages write them (it was the first thing an AI assistant got wrong). One per line stays the style: **`binx fmt` lays out a type's fields and an enum's cases one per line**, without the commas, whatever way they were written.

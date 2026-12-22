@@ -212,8 +212,8 @@ void bx_sqlite_interrupt(int64_t h) {
     obj_put(o);
 }
 
-// 0 changes, 1 last insert id, 2 total changes, 3 in autocommit (1) or a
-// transaction (0).
+// 0 changes, 1 last insert id, 2 total changes, 3 inside a transaction
+// (1) or not (0).
 int64_t bx_sqlite_info(int64_t h, int64_t what) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return 0;
