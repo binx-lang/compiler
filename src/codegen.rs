@@ -350,8 +350,9 @@ struct Gen<'a> {
     unit_ok: Option<usize>,
     /// (label, kind, location string label)
     traps: Vec<(String, Trap, String, Vec<i64>)>,
-    /// (continue label, break label) of enclosing loops.
-    loops: Vec<(String, String)>,
+    /// (continue label, break label, temporaries pushed when it started) of
+    /// enclosing loops.
+    loops: Vec<(String, String, usize)>,
     /// Reference slots known to hold an unshared value for the code being
     /// generated (checked once before a loop), so writes skip copy-on-write.
     unique: Vec<usize>,
@@ -542,6 +543,53 @@ impl<'a> Gen<'a> {
             .filter(|(_, o)| **o)
             .map(|(k, _)| -16 * (k as i64 + 1))
             .collect()
+    }
+
+    /// The code leaves an unfinished expression here: releases the owned
+    /// references among the temporaries pushed after the first `from`,
+    /// keeping x0. The code generated next is reached another way, with the
+    /// temporaries still there, so what is known about them doesn't change.
+    fn release_temps(&mut self, from: usize) {
+        let below = -16 * from as i64;
+        let offs: Vec<i64> = self
+            .owned_temps()
+            .into_iter()
+            .filter(|o| *o < below)
+            .collect();
+        if offs.is_empty() {
+            return;
+        }
+        self.max_depth = self.max_depth.max(self.depth + 1);
+        self.emit("str x0, [sp, #-16]!");
+        for off in offs {
+            self.load_temp(-off);
+            self.release_x0();
+        }
+        self.emit("ldr x0, [sp], #16");
+    }
+
+    /// x0 = the temporary `off` bytes below x29.
+    fn load_temp(&mut self, off: i64) {
+        if off <= 4095 {
+            self.emit(format!("sub x16, x29, #{off}"));
+        } else {
+            self.load_imm("x16", off);
+            self.emit("sub x16, x29, x16");
+        }
+        self.emit("ldr x0, [x16]");
+    }
+
+    /// `break` and `continue`: drops the temporaries of the expressions they
+    /// leave, down to the `depth` there were when the loop started.
+    fn unwind_to(&mut self, depth: usize) {
+        self.release_temps(depth);
+        let bytes = 16 * (self.depth - depth);
+        if bytes > 4095 {
+            self.load_imm("x16", bytes as i64);
+            self.emit("add sp, sp, x16");
+        } else if bytes > 0 {
+            self.emit(format!("add sp, sp, #{bytes}"));
+        }
     }
 
     /// After a call instruction: labels its return address for the stack map
@@ -1931,11 +1979,13 @@ impl<'a> Gen<'a> {
                 body,
             } => self.leaf_loop(body, &mut |g| g.for_loop(var, var_span.start, iter, body)),
             StmtKind::Break => {
-                let l = self.loops.last().expect("checked").1.clone();
+                let (_, l, depth) = self.loops.last().expect("checked").clone();
+                self.unwind_to(depth);
                 self.emit(format!("b {l}"));
             }
             StmtKind::Continue => {
-                let l = self.loops.last().expect("checked").0.clone();
+                let (l, _, depth) = self.loops.last().expect("checked").clone();
+                self.unwind_to(depth);
                 self.emit(format!("b {l}"));
             }
             StmtKind::Return(value) => {
@@ -1944,6 +1994,7 @@ impl<'a> Gen<'a> {
                 } else if let Some(ok) = self.unit_ok {
                     self.wrap_in(ok);
                 }
+                self.release_temps(0);
                 let l = self.ret_label.clone();
                 self.emit(format!("b {l}"));
             }
@@ -2015,7 +2066,7 @@ impl<'a> Gen<'a> {
         let mark = self.hoist_unique(Some(cond), body, None);
         self.emit(format!("b {test}"));
         self.place(&top);
-        self.loops.push((cont.clone(), done.clone()));
+        self.loops.push((cont.clone(), done.clone(), self.depth));
         self.block(body, false);
         self.loops.pop();
         self.place(&cont);
@@ -2111,7 +2162,7 @@ impl<'a> Gen<'a> {
                 let test = self.label("ftest");
                 self.emit(format!("b {test}"));
                 self.place(&top);
-                self.loops.push((cont.clone(), done.clone()));
+                self.loops.push((cont.clone(), done.clone(), self.depth));
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
@@ -2155,7 +2206,7 @@ impl<'a> Gen<'a> {
                 self.emit(format!("b.eq {done}"));
                 self.emit("mov x0, x1");
                 self.store_slot(x);
-                self.loops.push((cont.clone(), done.clone()));
+                self.loops.push((cont.clone(), done.clone(), self.depth));
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
@@ -2212,7 +2263,7 @@ impl<'a> Gen<'a> {
                     self.retain_x0();
                 }
                 self.store_slot(x);
-                self.loops.push((cont.clone(), done.clone()));
+                self.loops.push((cont.clone(), done.clone(), self.depth));
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
@@ -2983,16 +3034,7 @@ impl<'a> Gen<'a> {
                 // The error path, placed out of line: release the owned
                 // temporaries pushed so far, then return the error.
                 self.place(&fail);
-                let offs = self.owned_temps();
-                if !offs.is_empty() {
-                    self.emit("str x0, [sp, #-16]!");
-                    for off in offs {
-                        self.emit(format!("sub x16, x29, #{}", -off));
-                        self.emit("ldr x0, [x16]");
-                        self.release_x0();
-                    }
-                    self.emit("ldr x0, [sp], #16");
-                }
+                self.release_temps(0);
                 let l = self.ret_label.clone();
                 self.emit(format!("b {l}"));
                 let out_of_line = std::mem::replace(&mut self.body, saved);
