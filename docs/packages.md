@@ -128,7 +128,7 @@ Sources:
 |---|---|
 | `github.com/acme/money@1.2.0` | A git repository (any host), at version 1.2.0 or a newer 1.x. |
 | `https://git.example.com/team/money.git@1.2.0` | The same, with a full URL. |
-| `github.com/acme/money@main` | Exactly the branch, tag or commit named, never another version. |
+| `github.com/acme/money@main` | Exactly the branch, tag or commit named, never another version. A branch comes before a tag of the same name. |
 | `../money` | A folder on your computer, read as it is on every build. Handy for developing a package next to the app that uses it. Not locked. |
 
 ## Versions

@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: a dependency at `@main` could take the branch `feature/main` instead**, or any other whose name ends in `/main`; an annotated tag that isn't a version (`@stable`) couldn't be used at all.
 - **Fixed: an old signed version of a package could be published again under a newer number** by someone who can push to its repository but hasn't the author's key. The number the author signed is now compared.
 - **Fixed: packages in `vendor/` skipped the signature rules**: an unsigned one was used even with `"signatures": "required"`, `"pinned"` or a list of `"signers"`.
 - **`binx.lock` now covers the folders inside a package that it uses as packages of its own**: before, changing their files in the download cache or in `vendor/` went unnoticed. A package that depends on a folder outside itself is refused.

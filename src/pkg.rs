@@ -634,19 +634,29 @@ fn tags(url: &str) -> Result<Vec<(Ver, String, String)>, String> {
     Ok(out)
 }
 
-/// The commit of `r` (a branch, a tag, or a commit itself).
+/// The commit of `r` (a branch, a tag, or a commit itself). Git lists every
+/// ref that ends in `/r`, so `main` brings `feature/main` too: only the one
+/// with exactly that name counts, a branch before a tag.
 fn ref_commit(url: &str, r: &str) -> Result<String, String> {
-    let text = git(&["ls-remote", "--", url, r]).map_err(|e| format!("cannot reach {url}: {e}"))?;
-    let mut found = None;
-    for line in text.lines() {
-        if let Some((sha, name)) = line.split_once('\t') {
-            if name.ends_with("^{}") || found.is_none() {
-                found = Some(sha.to_string());
-            }
-        }
-    }
-    match found {
-        Some(c) => Ok(c),
+    // `^{}`: the commit an annotated tag points to.
+    let text = git(&["ls-remote", "--", url, r, &format!("{r}^{{}}")])
+        .map_err(|e| format!("cannot reach {url}: {e}"))?;
+    let refs: HashMap<&str, &str> = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(sha, name)| (name, sha))
+        .collect();
+    let names = [
+        format!("{r}^{{}}"),
+        r.to_string(),
+        format!("refs/{r}^{{}}"),
+        format!("refs/{r}"),
+        format!("refs/heads/{r}"),
+        format!("refs/tags/{r}^{{}}"),
+        format!("refs/tags/{r}"),
+    ];
+    match names.iter().find_map(|n| refs.get(n.as_str())) {
+        Some(c) => Ok(c.to_string()),
         None if r.len() >= 7 && r.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(r.to_string()),
         None => Err(format!("{url} has no branch, tag or commit `{r}`")),
     }

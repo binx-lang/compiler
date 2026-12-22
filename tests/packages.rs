@@ -1713,3 +1713,58 @@ fn the_lock_covers_the_folders_inside_a_package() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// `@main` is the branch `main`, not another whose name ends in `/main`;
+/// a branch comes before a tag of the same name, and an annotated tag
+/// gives the commit it points to.
+#[test]
+fn a_branch_is_chosen_by_its_whole_name() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-branch-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let env = Env::project(&root, "app");
+    fs::write(
+        env.app.join("main.bx"),
+        "import tax\n\nfn main() {\n  print(tax.place())\n}\n",
+    )
+    .unwrap();
+    let src = root.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("binx.json"), "{\"name\": \"tax\"}").unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    let commit = |place: &str| {
+        fs::write(
+            src.join("tax.bx"),
+            format!("fn place() -> String {{\n  \"{place}\"\n}}\n"),
+        )
+        .unwrap();
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-qm", place]);
+    };
+    commit("the tag");
+    git(&src, &["tag", "-a", "stable", "-m", "stable"]);
+    git(&src, &["tag", "main"]);
+    commit("main");
+    git(&src, &["checkout", "-q", "-b", "feature/main"]);
+    commit("feature/main");
+    git(&src, &["checkout", "-q", "-b", "feature/only"]);
+
+    for (written, want) in [
+        ("main", "main\n"),
+        ("feature/main", "feature/main\n"),
+        ("stable", "the tag\n"),
+        ("refs/tags/main", "the tag\n"),
+    ] {
+        env.manifest(&format!(
+            "{{\"name\": \"app\", \"dependencies\": {{\"tax\": \"file://{}@{written}\"}}}}",
+            src.display()
+        ));
+        let _ = fs::remove_file(env.app.join("binx.lock"));
+        assert_eq!(env.run("main.bx"), want, "{written}");
+    }
+    env.manifest(&format!(
+        "{{\"name\": \"app\", \"dependencies\": {{\"tax\": \"file://{}@only\"}}}}",
+        src.display()
+    ));
+    env.fails(&["check", "main.bx"], "has no branch, tag or commit `only`");
+    let _ = fs::remove_dir_all(&root);
+}
