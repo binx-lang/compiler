@@ -1409,6 +1409,16 @@ impl Vm {
         self.sleepers.retain(|s| s.1 != pid);
         self.timers.retain(|t| t.1 != pid);
         self.ready.retain(|&r| r != pid);
+        // It may have been woken for a message, or for room to send one,
+        // and not have run yet: that's for the next in line.
+        for ch in &mut self.chans {
+            if !ch.q.is_empty() {
+                self.ready.extend(ch.waiters.pop_front());
+            }
+            if ch.q.len() < ch.max {
+                Self::room(ch, &mut self.ready);
+            }
+        }
         self.ended(pid, Some(&reason), true);
     }
 
