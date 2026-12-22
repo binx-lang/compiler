@@ -67,6 +67,22 @@ The `http` server protects your handler from malformed or oversized input:
 - Each connection runs in its own process, so a crash while handling one request never affects the others.
 - `json.decode` refuses anything that doesn't fit the expected type: wrong types, missing fields, numbers too big or with fractions, trailing text, and nesting over 200 levels. Your code then gets `none`, not half-filled data.
 
+## Packages, and what a program may reach
+
+Attacks through packages work because installed code can do anything the program can. In BinX it can't:
+
+| Protection | What it stops |
+|---|---|
+| **Installing runs nothing** | There are no install scripts: `binx add` only downloads source code |
+| **[Permissions](packages.md#permissions-what-a-package-can-reach), always on** | A package uses the network, files, environment variables or other programs only if `binx.json` says so. An update that suddenly wants more stops the build |
+| **[`binx.lock`](packages.md)** | The exact commit and contents of every package: changed files are refused |
+| **[Strict network mode](sandbox.md#strict-network-mode)**, if you turn it on | The program connects only to the servers you list, so stolen data has nowhere to go |
+| **[The sandbox](sandbox.md)**, if you turn it on | The operating system itself refuses other files, the network and other programs, even to exploited code |
+
+Permissions are checked when the program is built, by package. Strict network mode is checked when it runs, for the whole program. The two work well together: a package allowed to use the network still reaches only the listed servers.
+
+They limit what bad code can do; they don't recognize it. A package you allow to use files and the network can still misuse the files and servers you gave it.
+
 ## `--unchecked`: speed in exchange for safety
 
 ```sh

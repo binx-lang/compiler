@@ -60,7 +60,7 @@ pub const DOCS: &[(&str, &str, &str)] = &[
     ),
     (
         "packages",
-        "binx.json, packages and project settings",
+        "binx.json, packages, what each may use (permissions, binx allow) and project settings",
         include_str!("../docs/packages.md"),
     ),
     (
@@ -100,7 +100,7 @@ pub const DOCS: &[(&str, &str, &str)] = &[
     ),
     (
         "sandbox",
-        "The sandbox: binx.json's \"sandbox\" limits a program, through the operating system, to the network or not, the folders it lists, and never starting other programs",
+        "The sandbox: binx.json's \"sandbox\" limits a program, through the operating system, to the network or not, the folders it lists, and never starting other programs; \"strict_network\" lists the only servers it may connect to",
         include_str!("../docs/sandbox.md"),
     ),
     (

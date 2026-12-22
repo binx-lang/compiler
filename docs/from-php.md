@@ -266,7 +266,7 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `use function App\Helpers\money_format;` | `import helpers.{money_format}`, then `money_format(...)` |
 | `json_encode($user)` | `json.encode(user)` (after `import json`) |
 | `json_decode($text)` | `let a: Address? = json.decode(text)`: gives `none` if the text doesn't match the type |
-| `composer require vendor/package` | `binx add package` (see [packages](packages.md)) |
+| `composer require vendor/package` | `binx add package`, which also asks before a package may use the network, files... (see [packages](packages.md#permissions-what-a-package-can-reach)) |
 | `composer outdated` / `composer why vendor/package` / `composer show --tree` | `binx outdated` / `binx why package` / `binx deps` |
 | `composer audit` | `binx audit` (see [`binx audit`](cli.md#binx-audit)) |
 | `composer run deploy` (`"scripts"` in `composer.json`) | `binx task deploy` (`"tasks"` in `binx.json`, see [`binx task`](cli.md#binx-task)) |

@@ -46,7 +46,7 @@ They're only readable, never writable.
 
 It also reaches, when they apply:
 
-- **A `.env` file** in the folder where the program runs, for [`env`](stdlib.md#env).
+- **A `.env` file** in the folder where the program runs, for [`env`](stdlib.md#env-environment-variables-and-env-files).
 - **`binx top`'s socket**, in `/tmp/binx-<user>`, when the program was built with it ([`binx top`](cli.md#binx-top)).
 - **The coverage and profile files** of `binx test --coverage` and `binx profile`.
 
@@ -82,7 +82,8 @@ It works with or without `"sandbox"`, and covers your code and every package: `h
 | `*` | Any server |
 
 - **An empty list, or `true`, means no server at all.** Without the key, the mode is off.
-- **Your tests too:** a test that starts a server and calls it needs `"localhost"` in the list. Requests answered by [`http.fake`](stdlib.md#http) never leave, so they need nothing.
+- **Your tests too:** a test that starts a server and calls it needs `"localhost"` in the list. Requests answered by [`http.fake`](http-client.md#tests-faking-requests) never leave, so they need nothing.
+- **In a web server,** `http.answer` turns this failure into a 403, as for any `Forbidden`, with the message in the body. Handle it with `catch` if visitors shouldn't see which address was refused.
 - **An address is compared as it's written.** `127.0.0.1` isn't `localhost`, and a server's IP address isn't its name.
 - **Paths:** what follows `?` isn't compared. An address with `..` in its path never matches an entry with a path. Paths are checked by `http`; code that opens the connection itself (`net`, `tls`) is checked by server and port only.
 - **A proxy** (`HTTP_PROXY`) is a server as well: list it, along with those reached through it.
