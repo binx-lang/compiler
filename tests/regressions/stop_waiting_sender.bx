@@ -14,7 +14,11 @@ fn main() {
   time.sleep(20)
   print("got {ch.receive() ?? -1}")   // makes room: wakes s1
   s1.stop()                             // s1 is stopped before it sends
-  match ch.receive_within(3000) {       // s2 is waiting, the channel is empty: 2 must arrive
+  var next = ch.receive_within(3000)
+  if (next ?? 0) == 1 {
+    next = ch.receive_within(3000)      // on another thread, s1 may send just before the stop
+  }
+  match next {                          // s2 is waiting, the channel is empty: 2 must arrive
     some(n) -> print("got {n}")
     none -> print("nothing within 3 s, though a sender is waiting and the channel is empty")
   }
