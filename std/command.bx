@@ -142,10 +142,11 @@ type Command {
     spawn collect(started[1], outs)
     spawn collect(started[2], errs)
 
-    let r = Running(self.program, started[0], outs, errs, self.limit, time.now_ms())
+    let r = Running(self.program, started[0], outs, errs, self.limit, time.now_ms(), self.stdin.len() > 0)
     if self.stdin.len() > 0 {
-      r.write_bytes(self.stdin) catch ignored {}
-      r.close_input()
+      // By a process of its own: a program that doesn't read it all can't
+      // hold this one past its time limit.
+      spawn feed(started[0], self.stdin)
     }
     r
   }
@@ -175,6 +176,8 @@ type Running {
   errs: Channel[Bytes]
   limit: Int
   started: Int
+  // Its input was given with `input`: `feed` writes it, then closes it.
+  fed: Bool
 
   // Its process id, as the system knows it (-1 once it was waited for).
   fn id(self) -> Int {
@@ -189,6 +192,9 @@ type Running {
   }
 
   fn write_bytes(self, data: Bytes) -> ! {
+    if self.fed {
+      return Invalid("command: {self.program}'s input is closed")
+    }
     match bx_cmd_write(self.cid, data) {
       1 -> {}
       0 -> return Unavailable("command: {self.program} doesn't read its input any more")
@@ -214,7 +220,9 @@ type Running {
     if not bx_cmd_claim(self.cid) {
       return Invalid("command: {self.program} was already waited for")
     }
-    self.close_input()
+    if not self.fed {
+      self.close_input()
+    }
     let output = self.take(self.outs)?
     let errors = self.take(self.errs)?
 
@@ -266,6 +274,12 @@ type Running {
     bx_cmd_release(self.cid)
     "command: {self.program} took longer than {self.limit} ms, and was stopped"
   }
+}
+
+// Writes the input given with `input`, then closes it.
+fn feed(cid: Int, data: Bytes) {
+  let _ = bx_cmd_write(cid, data)
+  bx_cmd_close_input(cid)
 }
 
 // Reads one of its outputs to the end, and sends all of it.

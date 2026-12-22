@@ -1,0 +1,5 @@
+command: sleep took longer than 300 ms, and was stopped
+in time: true
+all of it: true
+command: cat's input is closed
+Quebec

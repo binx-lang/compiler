@@ -1,0 +1,28 @@
+// native
+// The time limit holds while the program doesn't read its input.
+import command
+import time
+
+fn main() -> ! {
+  var big = "0123456789abcdef"
+  for _ in 0..14 {
+    big = big + big
+  }
+
+  let start = time.now_ms()
+  match command.new("sleep").args(["5"]).input(big).within(300).run() {
+    ok -> print("ran")
+    err(e) -> print(e.message)
+  }
+  print("in time: {time.now_ms() - start < 3_000}")
+
+  let copy = command.new("cat").input(big).run()?
+  print("all of it: {copy.output() == big}")
+
+  let r = command.new("cat").input("Quebec").start()?
+  match r.write("more") {
+    ok -> print("written")
+    err(e) -> print(e.message)
+  }
+  print((r.wait()?).output())
+}
