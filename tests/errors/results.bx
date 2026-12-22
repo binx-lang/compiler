@@ -288,3 +288,28 @@ fn save(x: Int) -> ! {
 fn main() {
   save(0) catch e { print(e.message) }
 }
+
+// case: this makes an error and drops it: the function goes on as if nothing failed
+fn save(n: Int) -> ! {
+  if n < 0 {
+    Invalid("negative")
+  }
+}
+
+fn main() -> ! {
+  save(-1)
+}
+
+// case: `save()` can fail, and nothing here handles that
+fn save() -> ! {
+  return error("disk full")
+}
+
+fn main() {
+  let run = fn(n: Int) {
+    if n > 0 {
+      save()
+    }
+  }
+  run(1)
+}

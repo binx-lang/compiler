@@ -121,6 +121,8 @@ pub fn generate(
         unit_ok: None,
         traps: Vec::new(),
         loops: Vec::new(),
+        restless: HashSet::new(),
+        settled: Vec::new(),
         unique: Vec::new(),
         len_regs: Vec::new(),
         positive: HashSet::new(),
@@ -350,8 +352,15 @@ struct Gen<'a> {
     unit_ok: Option<usize>,
     /// (label, kind, location string label)
     traps: Vec<(String, Trap, String, Vec<i64>)>,
-    /// (continue label, break label) of enclosing loops.
-    loops: Vec<(String, String)>,
+    /// (continue label, break label, temporaries pushed when it started) of
+    /// enclosing loops.
+    loops: Vec<(String, String, usize)>,
+    /// Variables changed by a block inside an expression, while an operand
+    /// before that block can be waiting (see `restless_names`).
+    restless: HashSet<String>,
+    /// Index expressions of a place already evaluated, into a slot
+    /// (see `settle_indexes`): (expression id, slot, is a reference).
+    settled: Vec<(usize, usize, bool)>,
     /// Reference slots known to hold an unshared value for the code being
     /// generated (checked once before a loop), so writes skip copy-on-write.
     unique: Vec<usize>,
@@ -542,6 +551,53 @@ impl<'a> Gen<'a> {
             .filter(|(_, o)| **o)
             .map(|(k, _)| -16 * (k as i64 + 1))
             .collect()
+    }
+
+    /// The code leaves an unfinished expression here: releases the owned
+    /// references among the temporaries pushed after the first `from`,
+    /// keeping x0. The code generated next is reached another way, with the
+    /// temporaries still there, so what is known about them doesn't change.
+    fn release_temps(&mut self, from: usize) {
+        let below = -16 * from as i64;
+        let offs: Vec<i64> = self
+            .owned_temps()
+            .into_iter()
+            .filter(|o| *o < below)
+            .collect();
+        if offs.is_empty() {
+            return;
+        }
+        self.max_depth = self.max_depth.max(self.depth + 1);
+        self.emit("str x0, [sp, #-16]!");
+        for off in offs {
+            self.load_temp(-off);
+            self.release_x0();
+        }
+        self.emit("ldr x0, [sp], #16");
+    }
+
+    /// x0 = the temporary `off` bytes below x29.
+    fn load_temp(&mut self, off: i64) {
+        if off <= 4095 {
+            self.emit(format!("sub x16, x29, #{off}"));
+        } else {
+            self.load_imm("x16", off);
+            self.emit("sub x16, x29, x16");
+        }
+        self.emit("ldr x0, [x16]");
+    }
+
+    /// `break` and `continue`: drops the temporaries of the expressions they
+    /// leave, down to the `depth` there were when the loop started.
+    fn unwind_to(&mut self, depth: usize) {
+        self.release_temps(depth);
+        let bytes = 16 * (self.depth - depth);
+        if bytes > 4095 {
+            self.load_imm("x16", bytes as i64);
+            self.emit("add sp, sp, x16");
+        } else if bytes > 0 {
+            self.emit(format!("add sp, sp, #{bytes}"));
+        }
     }
 
     /// After a call instruction: labels its return address for the stack map
@@ -912,13 +968,19 @@ impl<'a> Gen<'a> {
     /// A pure Int/Bool operand that can be loaded straight into a register,
     /// with no evaluation and no stack traffic: a constant or a variable.
     fn simple(&self, e: &Expr) -> Option<Simple> {
+        if let Some((_, slot, false)) = self.settled.iter().find(|(id, ..)| *id == e.id) {
+            return Some(Simple::Slot(*slot));
+        }
         if self.converted(e) {
             return None;
         }
         match &e.kind {
             ExprKind::Int(v) => Some(Simple::Imm(*v)),
             ExprKind::Bool(b) => Some(Simple::Imm(*b as i64)),
-            ExprKind::Var(name) if matches!(self.ty(e), Type::Int | Type::Bool) => {
+            ExprKind::Var(name)
+                if matches!(self.ty(e), Type::Int | Type::Bool)
+                    && !self.restless.contains(name) =>
+            {
                 Some(Simple::Slot(self.lookup(name)))
             }
             _ => None,
@@ -1348,7 +1410,7 @@ impl<'a> Gen<'a> {
     /// released afterwards.
     fn base(&mut self, e: &Expr) -> bool {
         if let ExprKind::Var(name) = &e.kind {
-            if !self.converted(e) {
+            if !self.converted(e) && !self.restless.contains(name) {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
                 return false;
@@ -1361,6 +1423,11 @@ impl<'a> Gen<'a> {
     /// A Map key in x0, as `base()`: true if it is an owned String to release
     /// afterwards (Int keys are plain values).
     fn key_base(&mut self, e: &Expr) -> bool {
+        if let Some((_, slot, _)) = self.settled.iter().find(|(id, ..)| *id == e.id) {
+            let slot = *slot;
+            self.load_slot(slot);
+            return false;
+        }
         let owned = self.base(e);
         owned && is_ref(self.ty(e))
     }
@@ -1402,6 +1469,8 @@ impl<'a> Gen<'a> {
         self.call_sites.clear();
         self.traps.clear();
         self.loops.clear();
+        self.settled.clear();
+        self.restless = restless_names(self.chk, &f.body);
         self.depth = 0;
         self.max_depth = 0;
         self.ret_label = self.label("ret");
@@ -1891,6 +1960,7 @@ impl<'a> Gen<'a> {
             StmtKind::Assign { target, value } if !is_ref(self.ty(target)) => {
                 // An Int or Bool into a list item or field: value first,
                 // kept in a register while the cell is found.
+                let mark = self.settle_indexes(target);
                 self.expr(value, true);
                 let h = self.hold(!self.place_call_free(target));
                 let byte = self.place_addr(target);
@@ -1901,8 +1971,10 @@ impl<'a> Gen<'a> {
                 } else {
                     self.emit(format!("str {v}, {at}"));
                 }
+                self.drop_settled(mark);
             }
             StmtKind::Assign { target, value } => {
+                let mark = self.settle_indexes(target);
                 self.expr(value, true);
                 let o = self.val_ref(value);
                 self.push_owned(o);
@@ -1918,6 +1990,7 @@ impl<'a> Gen<'a> {
                 if is_ref(self.ty(target)) {
                     self.release_x0();
                 }
+                self.drop_settled(mark);
             }
             StmtKind::While { .. } | StmtKind::For { .. } if self.outline_call(s.span.start) => {}
             StmtKind::While { cond, body } => {
@@ -1931,11 +2004,13 @@ impl<'a> Gen<'a> {
                 body,
             } => self.leaf_loop(body, &mut |g| g.for_loop(var, var_span.start, iter, body)),
             StmtKind::Break => {
-                let l = self.loops.last().expect("checked").1.clone();
+                let (_, l, depth) = self.loops.last().expect("checked").clone();
+                self.unwind_to(depth);
                 self.emit(format!("b {l}"));
             }
             StmtKind::Continue => {
-                let l = self.loops.last().expect("checked").0.clone();
+                let (l, _, depth) = self.loops.last().expect("checked").clone();
+                self.unwind_to(depth);
                 self.emit(format!("b {l}"));
             }
             StmtKind::Return(value) => {
@@ -1944,6 +2019,7 @@ impl<'a> Gen<'a> {
                 } else if let Some(ok) = self.unit_ok {
                     self.wrap_in(ok);
                 }
+                self.release_temps(0);
                 let l = self.ret_label.clone();
                 self.emit(format!("b {l}"));
             }
@@ -2015,7 +2091,7 @@ impl<'a> Gen<'a> {
         let mark = self.hoist_unique(Some(cond), body, None);
         self.emit(format!("b {test}"));
         self.place(&top);
-        self.loops.push((cont.clone(), done.clone()));
+        self.loops.push((cont.clone(), done.clone(), self.depth));
         self.block(body, false);
         self.loops.pop();
         self.place(&cont);
@@ -2111,7 +2187,7 @@ impl<'a> Gen<'a> {
                 let test = self.label("ftest");
                 self.emit(format!("b {test}"));
                 self.place(&top);
-                self.loops.push((cont.clone(), done.clone()));
+                self.loops.push((cont.clone(), done.clone(), self.depth));
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
@@ -2155,7 +2231,7 @@ impl<'a> Gen<'a> {
                 self.emit(format!("b.eq {done}"));
                 self.emit("mov x0, x1");
                 self.store_slot(x);
-                self.loops.push((cont.clone(), done.clone()));
+                self.loops.push((cont.clone(), done.clone(), self.depth));
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
@@ -2212,7 +2288,7 @@ impl<'a> Gen<'a> {
                     self.retain_x0();
                 }
                 self.store_slot(x);
-                self.loops.push((cont.clone(), done.clone()));
+                self.loops.push((cont.clone(), done.clone(), self.depth));
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
@@ -2238,6 +2314,45 @@ impl<'a> Gen<'a> {
     /// struct/list along the path unique first (copy-on-write).
     /// Returns whether the cell is a byte (an item of a `List[Bool]`).
     fn place_addr(&mut self, target: &Expr) -> bool {
+        let mark = self.settle_indexes(target);
+        let byte = self.place_addr_settled(target);
+        self.drop_settled(mark);
+        byte
+    }
+
+    /// Evaluates into slots the index expressions of a place that can run
+    /// code (a call, a block), left to right, before its address is taken:
+    /// that code could share or replace the very value the address is in.
+    /// Returns the mark for `drop_settled`.
+    fn settle_indexes(&mut self, target: &Expr) -> usize {
+        let mark = self.settled.len();
+        let place = as_place(target).expect("checked place");
+        for step in &place.steps {
+            let Step::Index { index, .. } = step else {
+                continue;
+            };
+            if quiet(self.chk, index) || self.settled.iter().any(|(id, ..)| *id == index.id) {
+                continue;
+            }
+            self.expr(index, true);
+            let r = self.val_ref(index);
+            let slot = self.new_slot(r);
+            self.store_slot(slot);
+            self.settled.push((index.id, slot, r));
+        }
+        mark
+    }
+
+    /// Forgets the indexes settled since `mark`, keeping x0.
+    fn drop_settled(&mut self, mark: usize) {
+        for (_, slot, r) in self.settled.split_off(mark) {
+            if r {
+                self.clear_slot(slot);
+            }
+        }
+    }
+
+    fn place_addr_settled(&mut self, target: &Expr) -> bool {
         let place = as_place(target).expect("checked place");
         let root = self.lookup(place.root);
         let pre_unique = !place.steps.is_empty() && self.unique.contains(&root);
@@ -2425,6 +2540,9 @@ impl<'a> Gen<'a> {
             self.len_regs.push((slot, l, Some(d)));
         }
         for (name, flags) in names {
+            if self.restless.contains(&name) {
+                continue;
+            }
             let is_list = flags & 1 != 0;
             let Some(slot) = self.scopes.iter().rev().find_map(|s| s.get(&name)).copied() else {
                 continue;
@@ -2983,16 +3101,7 @@ impl<'a> Gen<'a> {
                 // The error path, placed out of line: release the owned
                 // temporaries pushed so far, then return the error.
                 self.place(&fail);
-                let offs = self.owned_temps();
-                if !offs.is_empty() {
-                    self.emit("str x0, [sp, #-16]!");
-                    for off in offs {
-                        self.emit(format!("sub x16, x29, #{}", -off));
-                        self.emit("ldr x0, [x16]");
-                        self.release_x0();
-                    }
-                    self.emit("ldr x0, [sp], #16");
-                }
+                self.release_temps(0);
                 let l = self.ret_label.clone();
                 self.emit(format!("b {l}"));
                 let out_of_line = std::mem::replace(&mut self.body, saved);
@@ -3509,7 +3618,8 @@ impl<'a> Gen<'a> {
                 self.sp_add(32);
             }
             ExprKind::Index { base, index }
-                if !self.chk.wrap[base.id] && matches!(base.kind, ExprKind::Var(_)) =>
+                if !self.chk.wrap[base.id]
+                    && matches!(&base.kind, ExprKind::Var(n) if !self.restless.contains(n)) =>
             {
                 // A list variable: borrow it in a register, no stack traffic.
                 let item_ref = is_ref(self.ty(e));
@@ -4107,7 +4217,8 @@ impl<'a> Gen<'a> {
                     });
                     if op == BinOp::Div {
                         let t = self.trap(Trap::DivZero, e.span.start);
-                        self.emit("cmp x0, #1");
+                        // DIV_ZERO in runtime/decimal.c.
+                        self.emit("cmp x0, #2");
                         self.emit(format!("b.eq {t}"));
                     }
                     let t = self.trap(Trap::DecOverflow, e.span.start);
@@ -4541,7 +4652,7 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         ExprKind::Match { scrut, arms } => {
             ok(scrut)
                 && arms.iter().all(|a| {
-                    !matches!(&a.pat, Pattern::Some(n) if n == name)
+                    !a.pat.binds().iter().any(|n| n == name)
                         && only_in_place_block(chk, name, &a.body)
                 })
         }
@@ -4690,7 +4801,7 @@ fn positive_names(f: &Func) -> HashSet<String> {
     fn expr(st: &mut St, e: &Expr) {
         if let ExprKind::Match { arms, .. } = &e.kind {
             for a in arms {
-                if let Pattern::Some(n) = &a.pat {
+                for n in a.pat.binds() {
                     decl(st, n);
                 }
             }
@@ -4796,6 +4907,94 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&
         }
         _ => {}
     }
+}
+
+/// Can evaluating `e` change or share any variable? Not when it only reads:
+/// no call, no block.
+fn quiet(chk: &Checked, e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Method { .. } if !matches!(chk.callees[e.id], Some(Callee::Len)) => false,
+        ExprKind::Call { .. }
+        | ExprKind::Spawn(_)
+        | ExprKind::Try(_)
+        | ExprKind::If { .. }
+        | ExprKind::Match { .. }
+        | ExprKind::Catch { .. } => false,
+        _ => {
+            let ok = std::cell::Cell::new(true);
+            each_child(e, &mut |x| ok.set(ok.get() && quiet(chk, x)), &mut |_| {
+                ok.set(false)
+            });
+            ok.get()
+        }
+    }
+}
+
+/// Variables changed by a block inside an expression, where an operand
+/// evaluated before the block can still be waiting: `s + (if c { s = "x" ... })`.
+/// Such an operand must be a value of its own, not a look at the variable
+/// later: the change would show in it, or free it.
+fn restless_names(chk: &Checked, b: &Block) -> HashSet<String> {
+    type Out = std::cell::RefCell<HashSet<String>>;
+    /// `waiting`: an operand of an outer expression can be waiting.
+    fn expr(chk: &Checked, e: &Expr, waiting: bool, out: &Out) {
+        if waiting && matches!(chk.callees[e.id], Some(Callee::Push | Callee::MapRemove)) {
+            if let ExprKind::Method { recv, .. } = &e.kind {
+                if let Some(p) = as_place(recv) {
+                    out.borrow_mut().insert(p.root.to_string());
+                }
+            }
+        }
+        let inner = waiting
+            || !matches!(
+                e.kind,
+                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Try(_)
+            );
+        each_child(e, &mut |x| expr(chk, x, inner, out), &mut |b| {
+            block(chk, b, waiting, out)
+        });
+    }
+    fn block(chk: &Checked, b: &Block, waiting: bool, out: &Out) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Let { value, .. } => expr(chk, value, waiting, out),
+                StmtKind::Assign { target, value } => {
+                    if let Some(p) = as_place(target) {
+                        if waiting {
+                            out.borrow_mut().insert(p.root.to_string());
+                        }
+                        for step in &p.steps {
+                            if let Step::Index { index, .. } = step {
+                                expr(chk, index, waiting, out);
+                            }
+                        }
+                    }
+                    expr(chk, value, waiting, out);
+                }
+                StmtKind::While { cond, body } => {
+                    expr(chk, cond, waiting, out);
+                    block(chk, body, waiting, out);
+                }
+                StmtKind::For { iter, body, .. } => {
+                    match iter {
+                        ForIter::Range(a, z) => {
+                            expr(chk, a, waiting, out);
+                            expr(chk, z, waiting, out);
+                        }
+                        ForIter::List(x) => expr(chk, x, waiting, out),
+                    }
+                    block(chk, body, waiting, out);
+                }
+                StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+                    expr(chk, e, waiting, out)
+                }
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+    let out: Out = Default::default();
+    block(chk, b, false, &out);
+    out.into_inner()
 }
 
 /// Does the block assign to variable `name` (`name = v`) anywhere?
@@ -4962,10 +5161,7 @@ fn declares(b: &Block, name: &str) -> bool {
     fn expr(e: &Expr, name: &str) -> bool {
         let found = std::cell::Cell::new(false);
         if let ExprKind::Match { arms, .. } = &e.kind {
-            if arms
-                .iter()
-                .any(|a| matches!(&a.pat, Pattern::Some(n) if n == name))
-            {
+            if arms.iter().any(|a| a.pat.binds().iter().any(|n| n == name)) {
                 return true;
             }
         }

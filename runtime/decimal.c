@@ -196,12 +196,15 @@ static int ndigits(u128 m) {
     return n;
 }
 
-// Division: NULL if the result needs 38+ digits before the point, (void *)1
-// for a zero divisor.
+// Division: NULL if the result needs 38+ digits before the point, and
+// DIV_ZERO for a zero divisor: a word no Decimal can be, since inline ones
+// are odd (0 itself is the word 1) and heap ones are aligned. codegen.rs
+// compares with it too.
+#define DIV_ZERO ((void *)2)
 void *bx_dec_div(const BxDec *a, const BxDec *b) {
     init_pow10();
     i128 x = coef(a), y = coef(b);
-    if (y == 0) return (void *)1;
+    if (y == 0) return DIV_ZERO;
     int neg = (x < 0) != (y < 0);
     u128 A = mag(x), B = mag(y);
     u128 q = A / B, r = A % B;
@@ -482,7 +485,7 @@ int64_t bx_dec_mul_v(i128 a, int64_t sa, i128 b, int64_t sb, BxDecV *out) {
 int64_t bx_dec_div_v(i128 a, int64_t sa, i128 b, int64_t sb, BxDecV *out) {
     BxDecTmp x, y;
     void *r = bx_dec_div(tmp(&x, a, sa), tmp(&y, b, sb));
-    if (r == (void *)1) return 2;
+    if (r == DIV_ZERO) return 2;
     return out_of(r, out);
 }
 

@@ -133,7 +133,10 @@ bx_proc_entry:
 # from a loop's back edge (x9 = 0). It is also how a process is preempted:
 # the monitor thread sets the stack limit so that the next check fails.
 # x9 (@328) = bytes needed; x10 (@336) = the function's return address.
-# Arguments rdi..r9 are kept; rsp and rbp are moved to the new stack.
+# Arguments rdi..r9 are kept, and the 7th and 8th in their slots (x6, x7;
+# loops that call nothing keep variables there too): those belong to the
+# worker, so other processes use them during the yield. rsp and rbp are
+# moved to the new stack.
 # Yields afterwards if the process's turn is over.
 .globl bx_morestack
 .p2align 4
@@ -166,18 +169,23 @@ bx_morestack:
     cmp qword ptr [r15 + 128], 0
     jne 2f
     ret
-2:  mov qword ptr [r15 + 128], 0  # turn over: yield, keeping rdi..r9, x10, x30
+2:  mov qword ptr [r15 + 128], 0  # turn over: yield, keeping rdi..r9, x6, x7, x10, x30
+                            # (what this pushes: YIELD_ROOM in sched.c)
     push rdi
     push rsi
     push rdx
     push rcx
     push r8
     push r9
+    push qword ptr [r15 + 312]
+    push qword ptr [r15 + 320]
     push qword ptr [r15 + 336]
     push qword ptr [r15 + 432]
     call bx_yield           # may come back on another worker (r15)
     pop qword ptr [r15 + 432]
     pop qword ptr [r15 + 336]
+    pop qword ptr [r15 + 320]
+    pop qword ptr [r15 + 312]
     pop r9
     pop r8
     pop rcx
@@ -187,7 +195,8 @@ bx_morestack:
     ret
 
 # Calls a compute function (compiled by LLVM; src/llvm.rs) from BinX code.
-# r10 = the function, rdi..r9 = its arguments; returns its result in rdi.
+# r10 = the function, rdi..r9 = its arguments, the 7th and 8th in the slots
+# x6 and x7 (C code finds those on the stack); returns its result in rdi.
 # It runs on a compute stack of the process (see switch.s). The process may
 # yield inside and come back on another worker, so r15 is read again from
 # the thread afterwards (LLVM code saves and restores it as its own).
@@ -208,6 +217,8 @@ bx_compute_call:
     lea r11, [rax - 0xff0000]   # CSTACK_SIZE - CSTACK_MARGIN
     mov [r15], r11
 1:  mov rsp, rax
+    push qword ptr [r15 + 320]  # the 8th argument, then the 7th: rsp stays
+    push qword ptr [r15 + 312]  # a multiple of 16, as C wants it
     call r10
     mov r15, qword ptr fs:[bx_tls_worker@tpoff]
     mov rdi, rax

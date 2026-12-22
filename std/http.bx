@@ -44,6 +44,7 @@ extern fn bx_http_raw(data: Bytes) -> String
 extern fn bx_http_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
+extern fn bx_http_chunk(data: String, at: Int) -> Int
 extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
 extern fn bx_http_busy(delta: Int)
 extern fn bx_http_busy_count() -> Int
@@ -311,14 +312,120 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
     none -> error_response(400)
     some(parts) -> {
       let meta = bx_http_meta(raw, head_end, parts[3])
-      let length = meta / 2
-      if meta < 0 or raw.len() < head_end + length {
+      if meta == -1 {
         return error_response(400)
       }
-      let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), bx_http_bytes(raw, head_end, head_end + length))
-      handler(req).encode_response(meta % 2 == 1)
+      match read_body(raw, head_end, meta, 0, nothing_more) {
+        Whole(body, _) -> {
+          let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), body)
+          handler(req).encode_response(stays_open(meta))
+        }
+        TooBig -> error_response(413)
+        _ -> error_response(400)
+      }
     }
   }
+}
+
+// ---------------------------------------------------------------- request bodies
+
+// The most a request's body may hold: 16 MB.
+let MAX_BODY = 16_777_216
+
+enum Body {
+  // The body, and what came after it: the start of the next request.
+  Whole(body: String, rest: String)
+  // The connection ended in the middle of it.
+  Cut
+  Malformed
+  TooBig
+}
+
+private fn nothing_more(_conn: Int) -> String? {
+  none
+}
+
+// Does the connection stay open after this request? (`meta`: bx_http_meta.)
+private fn stays_open(meta: Int) -> Bool {
+  if meta < 0 { meta == -3 } else { meta % 2 == 1 }
+}
+
+// The body of the request whose head is `buf` up to `head_end`, reading
+// what isn't there yet.
+private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, read: fn(Int) -> String?) -> Body {
+  if meta < 0 {
+    return read_chunks(bx_http_bytes(start, head_end, start.len()), conn, read)
+  }
+  let length = meta / 2
+  if length > MAX_BODY {
+    return TooBig
+  }
+  var buf = start
+  while buf.len() < head_end + length {
+    match read(conn) {
+      none -> return Cut
+      some(chunk) -> buf = buf + chunk
+    }
+  }
+  Whole(bx_http_bytes(buf, head_end, head_end + length), bx_http_bytes(buf, head_end + length, buf.len()))
+}
+
+// A body in chunks (an upload whose size the client didn't know when it
+// began): each has its size in hexadecimal on a line, then its bytes; one
+// of size 0 ends them, with header lines after it (ignored) and an empty
+// line.
+private fn read_chunks(start: String, conn: Int, read: fn(Int) -> String?) -> Body {
+  var buf = start
+  var at = 0
+  var body = ""
+  while true {
+    let line = bx_http_chunk(buf, at)
+    if line == -2 {
+      return Malformed
+    }
+
+    if line >= 0 {
+      let size = line / 2048
+      let data = at + line % 2048
+      if body.len() + size > MAX_BODY {
+        return TooBig
+      }
+
+      if size == 0 {
+        // The empty line that ends the trailer: right here, or after its
+        // lines. One byte short of it may be there already.
+        if bx_http_bytes(buf, data, data + 2) == "\r\n" {
+          return Whole(body, bx_http_bytes(buf, data + 2, buf.len()))
+        }
+        let trailer = bx_http_bytes(buf, data, buf.len())
+        let end = bx_http_head_end(trailer)
+        if end >= 0 {
+          return Whole(body, bx_http_bytes(trailer, end, trailer.len()))
+        }
+        if trailer.len() > 65536 {
+          return Malformed
+        }
+      } else if buf.len() >= data + size + 2 {
+        if bx_http_bytes(buf, data + size, data + size + 2) != "\r\n" {
+          return Malformed
+        }
+        body = body + bx_http_bytes(buf, data, data + size)
+        at = data + size + 2
+        continue
+      }
+    }
+
+    // More is needed: what was used goes first, so `buf` stays small.
+    if at > 0 {
+      buf = bx_http_bytes(buf, at, buf.len())
+      at = 0
+    }
+    match read(conn) {
+      none -> return Cut
+      some(more) -> buf = buf + more
+    }
+  }
+  Cut
 }
 
 // ---------------------------------------------------------------- server
@@ -499,44 +606,49 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
       }
       some(parts) -> {
         // Header lines checked, and the body length and keep-alive found,
-        // in one pass: length * 2 + (1 to keep the connection open).
+        // in one pass: length * 2 + (1 to keep the connection open), or
+        // less than -1 for a body in chunks.
         let meta = bx_http_meta(buf, head_end, parts[3])
-        if meta < 0 {
+        if meta == -1 {
           write(conn, out + error_response(400))
           break
         }
-        let length = meta / 2
-        if length > 16_777_216 {
-          write(conn, out + error_response(413))
-          break
-        }
-        if out.len() > 0 and buf.len() < head_end + length {
+        // About to wait for the rest of the body: the answers ready go first.
+        if out.len() > 0 and (meta < 0 or buf.len() < head_end + meta / 2) {
           if not write(conn, out) {
             break
           }
           out = ""
         }
-        var closed = false
-        while buf.len() < head_end + length {
-          match read(conn) {
-            none -> closed = true
-            some(chunk) -> buf = buf + chunk
-          }
-          if closed {
-            break
+        let head = bx_http_bytes(buf, 0, head_end)
+        var body = ""
+        if meta >= 0 and buf.len() >= head_end + meta / 2 {
+          // All here already, as most requests are.
+          body = bx_http_bytes(buf, head_end, head_end + meta / 2)
+          buf = bx_http_bytes(buf, head_end + meta / 2, buf.len())
+        } else {
+          match read_body(buf, head_end, meta, conn, read) {
+            Whole(b, rest) -> {
+              body = b
+              buf = rest
+            }
+            Cut -> break
+            Malformed -> {
+              write(conn, out + error_response(400))
+              break
+            }
+            TooBig -> {
+              write(conn, out + error_response(413))
+              break
+            }
           }
         }
-        if closed {
-          write(conn, out)
-          break
-        }
-        let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(buf, 0, head_end), bx_http_bytes(buf, head_end, head_end + length))
-        buf = bx_http_bytes(buf, head_end + length, buf.len())
+        let req = Request(parts[0], parts[1], parts[2], parts[3], head, body)
 
         let res = handler(req)
         // Decided after the handler: if a shutdown began meanwhile, this
         // answer closes the connection.
-        let keep_alive = meta % 2 == 1 and not bx_http_draining()
+        let keep_alive = stays_open(meta) and not bx_http_draining()
         match res.stream {
           Streamed(run) -> {
             // HTTP/1.0 can't read chunks: the end of the connection ends

@@ -1,0 +1,26 @@
+// `let size = 4` in one block, `Fixed(size)` in another.
+enum Layout {
+  Fixed(size: Int)
+  Free
+}
+
+fn count(b: Bytes, l: Layout) -> Int {
+  var n = 0
+  if b.len() > 100 {
+    let size = 4
+    n += size
+  }
+  match l {
+    Fixed(size) -> {
+      for rec in b.records(size) {
+        n += rec.byte(0)
+      }
+    }
+    Free -> print("free")
+  }
+  n
+}
+
+fn main() {
+  print(count("abcdefgh".to_bytes(), Fixed(2)))
+}

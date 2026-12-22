@@ -1,0 +1,64 @@
+// A failure in the last `if` of a `-> !` function.
+fn save(n: Int) -> ! {
+  if n < 0 {
+    return Invalid("can't save {n}")
+  }
+  print("saved ", n)
+}
+
+fn count(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("can't count {n}")
+  }
+  n
+}
+
+fn last_line(n: Int) -> ! {
+  print("last_line")
+  if n != 0 {
+    save(n)
+  }
+}
+
+fn last_line_value(n: Int) -> ! {
+  print("last_line_value")
+  if n != 0 {
+    count(n)
+  }
+}
+
+fn not_last(n: Int) -> ! {
+  if n != 0 {
+    save(n)
+  }
+  print("not_last goes on")
+}
+
+fn nested(n: Int) -> ! {
+  match n {
+    0 -> print("zero")
+    _ -> if n < 0 {
+      save(n)
+    }
+  }
+}
+
+fn show(what: String, r: !) {
+  match r {
+    ok -> print("  {what}: ok")
+    err(e) -> print("  {what}: failed: ", e.message)
+  }
+}
+
+fn main() {
+  show("last_line", last_line(-1))
+  show("last_line_value", last_line_value(-1))
+  show("not_last", not_last(-1))
+  show("nested", nested(-1))
+  let checked = fn(n: Int) -> ! {
+    if n < 0 {
+      save(n)
+    }
+  }
+  show("closure", checked(-1))
+}

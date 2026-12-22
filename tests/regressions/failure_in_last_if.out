@@ -1,0 +1,7 @@
+last_line
+  last_line: failed: can't save -1
+last_line_value
+  last_line_value: failed: can't count -1
+  not_last: failed: can't save -1
+  nested: failed: can't save -1
+  closure: failed: can't save -1

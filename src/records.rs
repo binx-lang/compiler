@@ -230,7 +230,7 @@ fn consts(f: &Func) -> HashMap<String, i64> {
             ExprKind::Match { scrut, arms } => {
                 expr(scrut, seen);
                 for a in arms {
-                    if let Pattern::Some(n) = &a.pat {
+                    for n in a.pat.binds() {
                         name(seen, n, None);
                     }
                     block(&a.body, seen);
@@ -656,12 +656,7 @@ impl Lower<'_> {
             ExprKind::Match { scrut, arms } => {
                 self.expr_ok(scrut, name)
                     && arms.iter().all(|a| {
-                        let binds = match &a.pat {
-                            Pattern::Some(n) => n == name,
-                            Pattern::Case(_, ns) => ns.iter().any(|n| n == name),
-                            _ => false,
-                        };
-                        !binds && self.block_ok(&a.body, name)
+                        !a.pat.binds().iter().any(|n| n == name) && self.block_ok(&a.body, name)
                     })
             }
         }

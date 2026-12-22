@@ -1,0 +1,105 @@
+// Functions with 7 and 8 parameters: on x86-64 the last two were lost when
+// a process was paused, and never reached a function compiled by LLVM.
+fn step(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+  if g != a + 6 or h != a + 7 {
+    print("wrong: {a} {b} {c} {d} {e} {f} {g} {h}")
+    panic("a parameter changed")
+  }
+  a + b + c + d + e + f - g - h
+}
+
+fn poly(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+  var t = 0
+  for i in 0..a {
+    t += b + c + d + e + f + g * 10 + h * 100
+  }
+  t
+}
+
+fn blend(xs: List[Int], b: Float, c: Bool, d: Float, e: Int, f: List[Float], g: Float) -> Float {
+  var t = 0.0
+  for x in xs {
+    t = t + x.to_float() * b + d * g + f[0]
+    if c {
+      t = t + e.to_float()
+    }
+  }
+  t
+}
+
+fn work(id: Int, out: Channel[Int]) {
+  var t = 0
+  for i in 0..40000 {
+    let a = id * 1000000000 + i
+    t = t +% step(a, a + 1, a + 2, a + 3, a + 4, a + 5, a + 6, a + 7)
+  }
+  out.send(t)
+}
+
+// Nine variables alive across an inner loop that calls nothing.
+fn spin(id: Int, n: Int) -> Int {
+  var a = id
+  var b = id + 1
+  var c = id + 2
+  var d = id + 3
+  var e = id + 4
+  var f = id + 5
+  var i = 0
+  while i < n {
+    let j = a ^ i
+    let k = b ^ i
+    let l = c ^ i
+    let m = d ^ i
+    let o = e ^ i
+    let p = f ^ i
+    let q = a + i
+    let r = b + i
+    let s = c + i
+    var z = 0
+    while z < 300 {
+      z += 1
+    }
+    a = (j +% k +% z) & 1023
+    b = (l +% m) & 1023
+    c = (o +% p) & 1023
+    d = (q +% r) & 1023
+    e = (r +% s) & 1023
+    f = (s +% j) & 1023
+    i += 1
+  }
+  a + b + c + d + e + f
+}
+
+fn turn(id: Int, out: Channel[Int]) {
+  if id < 0 {
+    print("no")
+  }
+  out.send(spin(id % 4, 500))
+}
+
+fn main() {
+  for k in 1..4 {
+    print(poly(k, k, k, k, k, k, k + 1, k + 2))
+  }
+  for k in 1..3 {
+    print(blend([k, 2], 1.5, k == 1, 2.0, k, [0.25], k.to_float()))
+  }
+
+  let out: Channel[Int] = channel()
+  var t = 0
+  for id in 1..33 {
+    spawn work(id, out)
+  }
+  for _ in 1..33 {
+    t = t +% (out.receive() ?? 0)
+  }
+  print(t)
+  t = 0
+  for id in 0..32 {
+    spawn turn(id, out)
+  }
+  for _ in 0..32 {
+    t += out.receive() ?? 0
+  }
+  print(t)
+}

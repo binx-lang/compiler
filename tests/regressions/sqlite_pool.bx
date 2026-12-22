@@ -1,0 +1,26 @@
+// native
+// A pool's connection comes back: a transaction left open is rolled back,
+// and a healthy connection is kept, not closed.
+import sqlite
+
+fn main() -> ! {
+  let pool = sqlite.pool("shop.db?busy_timeout=300", 2)?
+  pool.run("create table orders (id integer primary key, city text)")?
+
+  let one = pool.acquire()?
+  one.begin()?
+  one.exec("insert into orders (city) values (?)", ["Laval"])?
+  one.close()
+
+  let two = pool.acquire()?
+  print("in a transaction: {two.in_transaction()}, orders: {(two.query("select id from orders", [])?).len()}")
+  let three = pool.acquire()?
+  three.exec("insert into orders (city) values (?)", ["Montreal"])?
+  print("another connection can write")
+
+  // A temporary table lives as long as its connection.
+  let single = sqlite.pool("other.db", 1)?
+  single.run("create temp table seen (n integer)")?
+  single.exec("insert into seen values (?)", ["1"])?
+  print("the connection was kept")
+}

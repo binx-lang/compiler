@@ -225,6 +225,7 @@ fn parse_spec(s: &str, base: &Path) -> Result<Spec, String> {
     } else {
         format!("https://{loc}")
     };
+    check_address(s, &url)?;
     let key = loc
         .split_once("://")
         .map_or(loc, |(_, rest)| rest)
@@ -245,6 +246,28 @@ fn parse_spec(s: &str, base: &Path) -> Result<Spec, String> {
         src: Source::Git { key, url },
         req,
     })
+}
+
+/// Refuses an address git could take for something else. It comes from a
+/// binx.json, maybe one of a package deep in the tree that nobody read:
+/// git would read `--upload-pack=...` as an option and run what it names,
+/// and other schemes (`ext::...`) run a command too.
+fn check_address(written: &str, url: &str) -> Result<(), String> {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    if !matches!(scheme, "https" | "ssh" | "file") {
+        return Err(format!(
+            "`{written}`: a repository's address starts with https://, ssh:// or file://"
+        ));
+    }
+    if written.starts_with('-')
+        || rest.starts_with('-')
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(format!(
+            "`{written}` isn't a repository: write it as host/path, like github.com/acme/money"
+        ));
+    }
+    Ok(())
 }
 
 fn spec_text(src: &Source, req: &Req, base: &Path) -> String {
@@ -548,10 +571,13 @@ pub fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".binx")
 }
 
+/// Runs git. Addresses and names that come from a binx.json go after a
+/// `--`, so none is taken for an option.
 fn git(args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
         .output()
         .map_err(|e| format!("cannot run git ({e}); packages need git installed"))?;
     if !out.status.success() {
@@ -569,7 +595,7 @@ fn git(args: &[&str]) -> Result<String, String> {
 /// The branch a repository's HEAD points to (`master`, `main`...), if git
 /// can tell.
 fn default_branch(url: &str) -> Option<String> {
-    let text = git(&["ls-remote", "--symref", url, "HEAD"]).ok()?;
+    let text = git(&["ls-remote", "--symref", "--", url, "HEAD"]).ok()?;
     text.lines()
         .find_map(|l| l.strip_prefix("ref: refs/heads/"))
         .and_then(|l| l.split('\t').next())
@@ -578,7 +604,7 @@ fn default_branch(url: &str) -> Option<String> {
 
 fn tags(url: &str) -> Result<Vec<(Ver, String, String)>, String> {
     let text =
-        git(&["ls-remote", "--tags", url]).map_err(|e| format!("cannot reach {url}: {e}"))?;
+        git(&["ls-remote", "--tags", "--", url]).map_err(|e| format!("cannot reach {url}: {e}"))?;
     let mut by_tag: BTreeMap<String, String> = BTreeMap::new();
     for line in text.lines() {
         let Some((sha, r)) = line.split_once('\t') else {
@@ -610,7 +636,7 @@ fn tags(url: &str) -> Result<Vec<(Ver, String, String)>, String> {
 
 /// The commit of `r` (a branch, a tag, or a commit itself).
 fn ref_commit(url: &str, r: &str) -> Result<String, String> {
-    let text = git(&["ls-remote", url, r]).map_err(|e| format!("cannot reach {url}: {e}"))?;
+    let text = git(&["ls-remote", "--", url, r]).map_err(|e| format!("cannot reach {url}: {e}"))?;
     let mut found = None;
     for line in text.lines() {
         if let Some((sha, name)) = line.split_once('\t') {
@@ -669,6 +695,23 @@ fn store_path(key: &str, commit: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(format!("{}@{commit}", safe.join("/"))))
 }
 
+/// Refuses a package that holds a symbolic link, before its files are
+/// written. A link can point anywhere on the reader's disk: what binx
+/// writes next to the package's files would go through it, its target isn't
+/// in the checksum, and `binx vendor` would copy it into the project.
+fn no_links(repo: &str, commit: &str, key: &str) -> Result<(), String> {
+    let tree = git(&["-C", repo, "ls-tree", "-r", "-z", commit])
+        .map_err(|e| format!("{key} has no commit {commit}: {e}"))?;
+    // Each entry: `mode type object<tab>path`; 120000 is a symbolic link.
+    match tree.split('\0').find(|e| e.starts_with("120000 ")) {
+        None => Ok(()),
+        Some(e) => Err(format!(
+            "{key}: `{}` is a symbolic link, which a package can't have: it could reach files outside the package. Its author can replace it with the file itself",
+            e.split_once('\t').map_or("?", |(_, path)| path)
+        )),
+    }
+}
+
 /// The package's files at `commit`: from the project's `vendor/` if
 /// `binx vendor` put them there, else from the shared store, downloading
 /// them into it if needed. `version` is recorded for `binx packages`.
@@ -712,8 +755,12 @@ fn fetch(
     fs::create_dir_all(tmp.parent().expect("has parent"))
         .map_err(|e| format!("cannot create {}: {e}", home().display()))?;
     let t = tmp.to_string_lossy().into_owned();
-    git(&["clone", "--quiet", "--no-checkout", url, &t])
+    git(&["clone", "--quiet", "--no-checkout", "--", url, &t])
         .map_err(|e| format!("cannot download {url}: {e}"))?;
+    if let Err(e) = no_links(&t, commit, key) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
     git(&["-C", &t, "checkout", "--quiet", "--detach", commit])
         .map_err(|e| format!("{url} has no commit {commit}: {e}"))?;
     let head = git(&["-C", &t, "rev-parse", "HEAD"])?;
@@ -1752,6 +1799,12 @@ fn copy_package(from: &Path, to: &Path) -> Result<(), String> {
             continue;
         }
         let (src, dst) = (e.path(), to.join(&name));
+        if e.file_type().is_ok_and(|t| t.is_symlink()) {
+            return Err(format!(
+                "{} is a symbolic link, which a package can't have: it could reach files outside the package",
+                src.display()
+            ));
+        }
         if src.is_dir() {
             copy_package(&src, &dst)?;
         } else {

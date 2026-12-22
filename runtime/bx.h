@@ -76,6 +76,7 @@ typedef os_unfair_lock bx_lock_t;
 #define BX_LOCK_INIT OS_UNFAIR_LOCK_INIT
 static inline void bx_lock(bx_lock_t *l) { os_unfair_lock_lock(l); }
 static inline void bx_unlock(bx_lock_t *l) { os_unfair_lock_unlock(l); }
+static inline int bx_trylock(bx_lock_t *l) { return os_unfair_lock_trylock(l); }
 #elif defined(__linux__)
 #include <sys/syscall.h>
 // The kernel's futex operations (stable ABI), written here so the runtime
@@ -101,6 +102,10 @@ static inline void bx_lock(bx_lock_t *l) {
     // Mark it contended (2), then sleep until it's handed back.
     while (atomic_exchange_explicit(l, 2, memory_order_acquire) != 0)
         syscall(SYS_futex, l, FUTEX_WAIT_PRIVATE, 2, NULL, NULL, 0);
+}
+static inline int bx_trylock(bx_lock_t *l) {
+    uint32_t c = 0;
+    return atomic_compare_exchange_strong_explicit(l, &c, 1, memory_order_acquire, memory_order_relaxed);
 }
 static inline void bx_unlock(bx_lock_t *l) {
     if (atomic_exchange_explicit(l, 0, memory_order_release) == 2)

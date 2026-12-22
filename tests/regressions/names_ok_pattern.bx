@@ -1,0 +1,26 @@
+fn sum_to(n: Int) -> Int {
+  var t = 0
+  for i in 0..n {
+    t += i
+  }
+  t
+}
+
+fn parse(s: String) -> Int! {
+  let v = s.to_int() ?? -1
+  if v < 0 {
+    return Invalid("not a number")
+  }
+  v
+}
+
+fn main() {
+  if true {
+    let n = 10
+    print(sum_to(n))
+  }
+  match parse("100") {
+    ok(n) -> print(sum_to(n))
+    err(e) -> print(e.message)
+  }
+}

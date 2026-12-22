@@ -1041,7 +1041,7 @@ private fn give_back(conn: Conn, box: Channel[Ask]) {
   var healthy = true
   match conn.link {
     Direct(h) -> {
-      if bx_sqlite_info(h, 3) == 0 {
+      if bx_sqlite_info(h, 3) == 1 {
         healthy = bx_sqlite_exec(h, "rollback") == 0
       }
     }

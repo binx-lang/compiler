@@ -1029,11 +1029,7 @@ fn tally_ids(f: &Func, chk: &Checked) -> Vec<usize> {
         match &e.kind {
             ExprKind::Match { arms, .. } => {
                 for a in arms {
-                    match &a.pat {
-                        Pattern::Some(n) => decl(st, n),
-                        Pattern::Case(_, ns) => ns.iter().for_each(|n| decl(st, n)),
-                        _ => {}
-                    }
+                    a.pat.binds().iter().for_each(|n| decl(st, n));
                 }
             }
             ExprKind::Method { recv, name, .. }
@@ -1472,7 +1468,7 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
             }
             ExprKind::Match { arms, .. } => {
                 for a in arms {
-                    if let Pattern::Some(n) = &a.pat {
+                    for n in a.pat.binds() {
                         let mut sc = st.borrow_mut();
                         sc.changed.insert(n.clone());
                         *sc.bound.entry(n.clone()).or_insert(0) += 1;
@@ -1797,7 +1793,7 @@ fn loop_facts(chk: &Checked, var: &str, body: &Block) -> (Vec<BoundedIndex>, Vec
             }
             ExprKind::Match { arms, .. } => {
                 for a in arms {
-                    if let Pattern::Some(n) = &a.pat {
+                    for n in a.pat.binds() {
                         st.borrow_mut().declared.insert(n.clone());
                     }
                 }
@@ -1965,7 +1961,7 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
     fn expr(e: &Expr, st: &St) {
         if let ExprKind::Match { arms, .. } = &e.kind {
             for a in arms {
-                if let Pattern::Some(n) = &a.pat {
+                for n in a.pat.binds() {
                     bind(st, n);
                 }
             }
@@ -2065,7 +2061,7 @@ fn value_bits(
     fn walk_e(e: &Expr, out: &Out) {
         if let ExprKind::Match { arms, .. } = &e.kind {
             for a in arms {
-                if let Pattern::Some(n) = &a.pat {
+                for n in a.pat.binds() {
                     out.borrow_mut().push((n.clone(), Src::Bits(64)));
                 }
             }
@@ -2276,7 +2272,7 @@ pub(crate) fn changes(b: &Block, v: &str) -> usize {
     fn in_expr(e: &Expr, v: &str, n: &std::cell::Cell<usize>) {
         if let ExprKind::Match { arms, .. } = &e.kind {
             for a in arms {
-                if matches!(&a.pat, Pattern::Some(x) if x == v) {
+                if a.pat.binds().iter().any(|x| x == v) {
                     n.set(n.get() + 1);
                 }
             }

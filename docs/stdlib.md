@@ -217,7 +217,7 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `req.path` | `String` | The path without the query: `"/users/1"` |
 | `req.query` | `String` | Everything after `?`, or `""` |
 | `req.version` | `String` | `"HTTP/1.1"` or `"HTTP/1.0"` |
-| `req.body` | `String` | The request body (by `Content-Length`) |
+| `req.body` | `String` | The request body, whether it was sent with a `Content-Length` or in chunks |
 | `req.head` | `String` | The request line and headers as they came, up to and including the blank line (not the body) |
 | `req.body_bytes()` | `Bytes` | The same body as `Bytes`, for binary uploads (images, protobuf, gzipped data): the exact bytes, not copied |
 | `req.header(name)` | `String?` | A header's value; the name is case-insensitive |
@@ -360,6 +360,7 @@ The server answers bad input itself, before your handler runs:
 |---|---|
 | Malformed request line or headers | `400 Bad Request`, then closes |
 | Invalid `Content-Length` | `400 Bad Request`, then closes |
+| Two answers to where the body ends: different `Content-Length`s, one together with `Transfer-Encoding`, an encoding other than `chunked` | `400 Bad Request`, then closes |
 | Request head larger than 64 KB | `431 Request Header Fields Too Large`, then closes |
 | Body larger than 16 MB | `413 Content Too Large`, then closes |
 

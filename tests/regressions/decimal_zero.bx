@@ -1,0 +1,21 @@
+// Zero divided by a number: once taken for a division by zero, because the
+// runtime's "divided by zero" was the same word as the Decimal 0.
+fn share(refunds: Decimal, sales: Decimal) -> Decimal {
+  refunds / sales
+}
+
+fn average(xs: List[Decimal]) -> Decimal {
+  var total: Decimal = 0
+  for x in xs {
+    total += x / 4
+  }
+  total / 2
+}
+
+fn main() {
+  print(share(0.00, 1050.00))
+  print(share(0, 7), " ", share(0.000, 3), " ", share(0.0, -2.5))
+  print(average([0, 0, 0]), " ", average([1.50, 0, 2]))
+  let nothing: Decimal = 0
+  print(1 / nothing)
+}

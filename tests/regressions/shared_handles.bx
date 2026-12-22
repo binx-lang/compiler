@@ -1,0 +1,84 @@
+// native
+// Many processes use the same Process handle at once: each gets its own
+// copy of why it ended, and of the arguments a restart starts with. They
+// once shared one reference count, which only its owner may change: strings
+// were freed while others read them.
+import process
+
+fn crasher(n: Int) {
+  panic("order {n} failed")
+}
+
+fn job(name: String) {
+  if name != "Montreal order number 7" {
+    panic("wrong argument: {name}")
+  }
+}
+
+fn waiter(p: Process, q: Process, id: Int, out: Channel[Int]) {
+  var bad = 0
+  for i in 0..60000 {
+    let mine = "a string of my own, number {i} of {id}"
+    match p.wait() {
+      Crashed(m) -> {
+        if not m.starts_with("order 7 failed") {
+          bad += 1
+        }
+      }
+      _ -> bad += 1
+    }
+    match q.wait() {
+      Stopped(m) -> {
+        if m != "closing for the night 7" {
+          bad += 1
+        }
+      }
+      _ -> bad += 1
+    }
+    if mine != "a string of my own, number {i} of {id}" {
+      bad += 1
+    }
+  }
+  out.send(bad)
+}
+
+fn restarter(p: Process, id: Int, out: Channel[Int]) {
+  var bad = 0
+  for i in 0..20000 {
+    let mine = "a string of my own {i}{id}"
+    p.restart()
+    if mine != "a string of my own {i}{id}" {
+      bad += 1
+    }
+  }
+  out.send(bad)
+}
+
+fn sleeper(ch: Channel[Int]) {
+  let _ = ch.receive()
+}
+
+fn main() {
+  let n = 7
+  let crashed = spawn crasher(n)
+  let _ = crashed.wait()
+  let never: Channel[Int] = channel()
+  let stopped = spawn sleeper(never)
+  stopped.stop_with("closing for the night {n}")
+  let _ = stopped.wait()
+  let done = spawn job("Montreal order number {n}")
+  let _ = done.wait()
+
+  let out: Channel[Int] = channel()
+  for id in 0..12 {
+    spawn waiter(crashed, stopped, id, out)
+  }
+  for id in 0..8 {
+    spawn restarter(done, id, out)
+  }
+  var bad = 0
+  for _ in 0..20 {
+    bad += out.receive() ?? 0
+  }
+  print("wrong strings: {bad}")
+}

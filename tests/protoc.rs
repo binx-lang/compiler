@@ -90,30 +90,39 @@ fn generated_code_matches_protoc_byte_for_byte() {
     let _ = fs::remove_dir_all(&out);
 }
 
-/// The copy of the wire format used here is the package's own, when the
-/// package is checked out next to the compiler.
+/// File `name` of the package checked out next to the compiler, as published:
+/// at origin/main, not as it is in the folder, where unfinished work may be.
+/// None where the package isn't there (GitHub's machines, most computers).
+fn published(package: &str, name: &str) -> Option<String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(package);
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(["show", &format!("origin/main:{name}")])
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// The copies of the protobuf and grpc packages used here are the published
+/// ones, so these tests run what users get.
 #[test]
-fn the_wire_format_copy_is_the_packages() {
-    let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protobuf/protobuf.bx");
-    if let Ok(theirs) = fs::read_to_string(&pkg) {
-        let ours = fs::read_to_string(src().join("protobuf.bx")).unwrap();
-        assert!(
-            ours == theirs,
-            "tests/protoc/protobuf.bx differs from {}: copy it again",
-            pkg.display()
-        );
-    }
-    // The same for the grpc package's files.
-    for f in ["grpc.bx", "h2.bx", "hpack.bx"] {
-        let pkg = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../grpc")
-            .join(f);
-        if let Ok(theirs) = fs::read_to_string(&pkg) {
-            let ours = fs::read_to_string(src().join("grpc").join(f)).unwrap();
+fn the_copies_are_the_published_packages() {
+    for (package, name, copy) in [
+        ("protobuf", "protobuf.bx", "protobuf.bx"),
+        ("grpc", "grpc.bx", "grpc/grpc.bx"),
+        ("grpc", "h2.bx", "grpc/h2.bx"),
+        ("grpc", "hpack.bx", "grpc/hpack.bx"),
+    ] {
+        if let Some(theirs) = published(package, name) {
+            let ours = fs::read_to_string(src().join(copy)).unwrap();
             assert!(
                 ours == theirs,
-                "tests/protoc/grpc/{f} differs from {}: copy it again",
-                pkg.display()
+                "tests/protoc/{copy} differs from the published {package} package: copy it again"
             );
         }
     }

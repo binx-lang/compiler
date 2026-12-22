@@ -1,0 +1,30 @@
+// A list parameter's length "known" from a `let` of the same name as an `ok(xs)`.
+fn total(xs: List[Int]) -> Int {
+  var t = 0
+  for i in 0..xs.len() {
+    t += xs[i]
+  }
+  t * 1000 + xs.len()
+}
+
+fn load(n: Int) -> List[Int]! {
+  if n < 0 {
+    return Invalid("negative")
+  }
+  var out: List[Int] = []
+  for i in 0..n {
+    out.push(1)
+  }
+  out
+}
+
+fn main() {
+  if true {
+    let xs = [1, 1, 1, 1, 1, 1, 1, 1]
+    print(total(xs))
+  }
+  match load(1) {
+    ok(xs) -> print(total(xs))
+    err(e) -> print(e.message)
+  }
+}

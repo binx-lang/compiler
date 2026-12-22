@@ -1,0 +1,95 @@
+// `continue`, `break` and `return` in the middle of an expression drop what
+// the expression had already computed: once it stayed on the stack, which
+// leaked, and could release a Float as if it were a String.
+fn text(i: Int) -> String {
+  "a string made for number {i}"
+}
+
+fn may(i: Int) -> Int! {
+  if i == 7 {
+    return Invalid("seven")
+  }
+  i
+}
+
+fn mixed(rate: Float) -> Float! {
+  var total = 1.0
+  for i in 0..20 {
+    if i % 2 == 0 {
+      total += rate * (if i < 6 {
+        continue
+      } else {
+        2.0
+      })
+    }
+    let label = text(i) + "{may(i)}"
+    total += label.len().to_float()
+  }
+  total
+}
+
+fn doubled(items: List[String]) -> List[String] {
+  var out: List[String] = []
+  for s in items {
+    out.push("item " + s + ": " + (match s.to_int() {
+      some(v) -> "{v * 2}"
+      none -> { continue }
+    }))
+  }
+  out
+}
+
+fn until(items: List[String]) -> String {
+  var seen = ""
+  var i = 0
+  while i < items.len() {
+    for j in 0..3 {
+      seen += text(i) + (if j == 1 {
+        break
+      } else {
+        ";"
+      })
+    }
+    seen += items[i] + (if items[i] == "stop" {
+      break
+    } else {
+      ","
+    })
+    i += 1
+  }
+  seen
+}
+
+fn early(i: Int) -> Int {
+  let s = text(i) + (if i % 2 == 0 {
+    return i
+  } else {
+    "b"
+  })
+  s.len()
+}
+
+fn main() {
+  match mixed(2.0) {
+    ok(n) -> print(n)
+    err(e) -> print(e.message)
+  }
+  print(doubled(["1", "x", "3", ""]).join(", "))
+  print(until(["go", "on", "stop", "never"]))
+  var n = 0
+  for i in 0..1000 {
+    n += early(i)
+  }
+  print(n)
+
+  // Many times: what stayed on the stack once overflowed it.
+  var total = 0.0
+  for i in 0..3000000 {
+    total += 1.5 * (if i % 3 != 0 {
+      continue
+    } else {
+      2.0
+    })
+  }
+  print(total)
+}

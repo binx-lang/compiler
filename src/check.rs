@@ -4691,7 +4691,7 @@ impl Checker {
             }
             ExprKind::If { cond, then, els } => {
                 self.condition(cond, "an `if` condition")?;
-                let tt = self.block(then, need_value)?;
+                let tt = self.block(then, need_value && els.is_some())?;
                 match els {
                     None => Type::Unit,
                     Some(eb) => {
@@ -5351,9 +5351,11 @@ pub fn tails(b: &Block, out: &mut HashSet<usize>) {
     if let Some(StmtKind::Expr(e)) = b.last().map(|s| &s.kind) {
         out.insert(e.id);
         match &e.kind {
+            // Without an `else`, an `if` gives no value: a failure in it
+            // isn't returned, so it must pass up like on any other line.
             ExprKind::If { then, els, .. } => {
-                tails(then, out);
                 if let Some(els) = els {
+                    tails(then, out);
                     tails(els, out);
                 }
             }
