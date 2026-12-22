@@ -218,6 +218,7 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `req.query` | `String` | Everything after `?`, or `""` |
 | `req.version` | `String` | `"HTTP/1.1"` or `"HTTP/1.0"` |
 | `req.body` | `String` | The request body (by `Content-Length`) |
+| `req.head` | `String` | The request line and headers as they came, up to and including the blank line (not the body) |
 | `req.body_bytes()` | `Bytes` | The same body as `Bytes`, for binary uploads (images, protobuf, gzipped data): the exact bytes, not copied |
 | `req.header(name)` | `String?` | A header's value; the name is case-insensitive |
 | `req.headers()` | `List[http.Header]` | Every header (`name` lowercased, `value`) |
@@ -234,6 +235,77 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `res.with_header(name, value)` | The same response with an extra header |
 
 These chain: `http.text("gone").status(410).with_header("Cache-Control", "no-store")`.
+
+### Streamed answers and Server-Sent Events
+
+Most answers are made whole, then sent. A streamed answer is written while the handler runs: live updates to a page (Server-Sent Events), progress of a long job, a big export sent row by row. The handler returns `http.events(run)` or `http.stream(content_type, run)`; the server sends the head, then calls `run` in the connection's process with an `http.Stream`, and everything `run` writes goes to the client at once.
+
+```binx
+import http
+import time
+
+// Each truck that leaves the depot, as it leaves: one event a second.
+fn follow(s: http.Stream) {
+  var n = 0
+  while s.alive() and n < 5 {
+    n += 1
+    s.send(http.Event(data: "truck {n} left Laval", name: "left", id: "{n}"))
+    time.sleep(1_000)
+  }
+}
+
+// A CSV export written as it's made, row by row.
+fn export(s: http.Stream) {
+  s.write("city,tax\n")
+  s.write("Montreal,14.975\n")
+  s.write("Quebec,14.975\n")
+}
+
+fn route(req: http.Request) -> http.Response {
+  match req.path {
+    "/trucks" -> http.events(follow)
+    "/export.csv" -> http.stream("text/csv", export).with_header("Content-Disposition", "attachment")
+    _ -> http.text("not found").status(404)
+  }
+}
+
+fn main() {
+  http.serve(8080, route)
+}
+```
+
+`curl -N localhost:8080/trucks` prints each event as it comes:
+
+```
+event: left
+id: 1
+data: truck 1 left Laval
+
+```
+
+A browser reads the events with `EventSource`, which also reconnects by itself when the connection drops (sending the last `id` back in the `Last-Event-ID` header):
+
+```js
+const trucks = new EventSource("/trucks");
+trucks.addEventListener("left", (e) => console.log(e.data, "event", e.lastEventId));
+trucks.onmessage = (e) => console.log(e.data);   // events without a name
+```
+
+| Function or method | What it does |
+|---|---|
+| `http.events(run: fn(http.Stream)) -> Response` | A Server-Sent Events stream (`text/event-stream`), with `Cache-Control: no-cache` and `X-Accel-Buffering: no` (so nginx doesn't hold it back). |
+| `http.stream(content_type, run: fn(http.Stream)) -> Response` | A streamed answer of any type. Both can take `.status(code)` and `.with_header(name, value)` before they're returned. |
+| `s.send(event: http.Event) -> Bool` | Sends one event. |
+| `s.data(text) -> Bool` | Sends an event with only data: what the browser's `onmessage` gets. |
+| `s.event(name, text) -> Bool` | Sends a named event: the browser's `addEventListener(name, ...)` gets it. |
+| `s.comment(text) -> Bool` | Sends a comment line (`: text`), which browsers ignore. Send one every 15 to 30 seconds on a quiet stream: it keeps proxies from closing it, and finds out sooner that the client has gone. |
+| `s.write(text) -> Bool` | Sends text as it is (for `http.stream`). |
+| `s.write_bytes(data: Bytes) -> Bool` | Sends bytes as they are: any data, not only text. |
+| `s.alive() -> Bool` | Whether the client is still there and the server isn't stopping. It looks without waiting and without writing: loop on it. |
+
+Every write returns `false` when it couldn't get through (the client has gone). `http.Event(data, name: "", id: "", retry: 0)` holds one event: `data` may have several lines (each becomes a `data:` line, as the standard wants); `name` is its type (none: `message`); `id` comes back in `Last-Event-ID` when the browser reconnects; `retry` tells the browser how many milliseconds to wait before reconnecting. A line break in `name` or `id` becomes a space, so text from outside can't add fields of its own. `event.encode()` gives the event as the stream carries it.
+
+How it travels: HTTP/1.1 chunks (`Transfer-Encoding: chunked`), each write one chunk. When `run` returns, the answer ends and the connection serves the client's next request (keep-alive). An HTTP/1.0 client can't read chunks: it gets the bytes as they are, and the end of the connection ends the answer. `alive()` turns false when the client closes the connection (a closed tab, a dropped network), over TLS too, and when the server begins a [graceful shutdown](#stopping-graceful-shutdown), so a stream that loops on `alive()` ends by itself and the server can stop. Each stream holds its connection's process, which is cheap: thousands of open streams are fine.
 
 ### Failures: the right status by itself
 
@@ -404,6 +476,80 @@ if not crypto.equal(signature, claimed) {
 | `crypto.rsa_sign(private_key, data) -> Bytes!` | The RSA signature of `data`: RSASSA-PKCS1-v1_5 with SHA-256 (JWT's RS256, DKIM's `rsa-sha256`), with an unencrypted RSA private key in PEM (`BEGIN PRIVATE KEY` or `BEGIN RSA PRIVATE KEY`). The same key and data always give the same signature, byte for byte what OpenSSL gives. Invalid when the key isn't one. |
 | `crypto.rsa_verify(public_key, data, signature) -> Bool` | Whether `signature` is `rsa_sign`'s signature of `data` by the key matching `public_key` (PEM). `false` for a wrong key, data or signature, or a key that isn't RSA. |
 | `crypto.rsa_public_key(private_key) -> Bytes!` | The public half of an RSA private key, as DER SubjectPublicKeyInfo: what a DKIM DNS record holds (`p=` in base64). |
+| `crypto.hmac_sha1(key, msg) -> Bytes` | HMAC-SHA-1, 20 bytes: for protocols that ask for it, such as TOTP codes (RFC 6238, the six digits of authenticator apps) and older webhook signatures. SHA-1's weakness doesn't break HMAC, but use `hmac_sha256` for anything new. |
+| `crypto.pbkdf2_sha512(password, salt, iterations, len) -> Bytes` | `pbkdf2_sha256` with HMAC-SHA-512, for protocols and password stores that ask for it (SCRAM-SHA-512). For storing passwords use 210,000 iterations or more, or better, `password_hash`. `iterations` below 1 or `len` outside 1 to 1024 panics. |
+
+### Passwords: Argon2id
+
+To store passwords, use `crypto.password_hash`: Argon2id (RFC 9106), the winner of the Password Hashing Competition and what OWASP recommends first. It is deliberately slow and needs memory (19 MiB by default), so guessing passwords on graphics cards costs an attacker far more than with a plain hash, and a new random salt each time makes the same password give different texts. The result is the standard text form that PHP's `password_verify`, libsodium, Go and Rust read, so a table of hashes moves between them:
+
+```binx
+import crypto
+
+fn main() -> ! {
+  // When the account is made: store the text, never the password.
+  let stored = crypto.password_hash("poutine-2026")
+  print(stored.slice(0, 31))                     // $argon2id$v=19$m=19456,t=2,p=1$
+
+  // At sign-in.
+  let costs = crypto.Argon2()
+  if crypto.password_verify("poutine-2026", stored, costs) {
+    print("welcome back")
+    if crypto.password_needs_rehash(stored, costs) {
+      print("hash it again with the new costs, and store that")
+    }
+  }
+}
+```
+
+| Function | Gives |
+|---|---|
+| `crypto.password_hash(password) -> String!` | Argon2id with OWASP's costs and a new 16-byte salt, as `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`. |
+| `crypto.password_hash_with(password, costs: crypto.Argon2) -> String!` | The same with other costs, or a secret. |
+| `crypto.password_verify(password, hash, costs) -> Bool` | Whether `password` is the one `hash` was made from, compared in constant time. The memory, passes and lanes come from `hash` (so hashes made with older costs still work); only `costs.secret` (and `costs.data`) are used. `false`, never a panic, for anything that isn't an Argon2id hash: an `argon2i` or bcrypt one, a damaged text, costs out of range. |
+| `crypto.password_needs_rehash(hash, costs) -> Bool` | Whether `hash` was made with other costs than `costs` (or isn't an Argon2id hash). After raising the costs, check it at each successful sign-in and store a new hash, as Laravel's `Hash::needsRehash` does. |
+| `crypto.argon2id(password: Bytes, salt: Bytes, costs) -> Bytes!` | Argon2id itself: `costs.len` bytes. For deriving a key from a password; `salt` must be at least 8 bytes (16 random ones from `random_bytes` is right). |
+| `crypto.Argon2(memory_kib: 19456, passes: 2, lanes: 1, len: 32, secret, data)` | The costs, OWASP's by default. More memory is the better defence: raise it as far as the server allows (RFC 9106 suggests 64 MiB with 3 passes: `crypto.Argon2(memory_kib: 65536, passes: 3)`). `secret` is an optional key kept outside the database (a "pepper": a stolen table alone is then useless); `data` is optional associated data. |
+
+Costs out of range panic with what is allowed: `lanes` 1 to 16777215, `memory_kib` from 8 per lane to 4194304 (4 GiB), `passes` 1 or more, `len` 4 to 1024. When the memory can't be had, `argon2id` and `password_hash` are `Unavailable` (`crypto.argon2id: couldn't get 4194304 KiB of memory`), and `password_verify` is `false`. Each hash takes the memory while it runs, so a server checking many sign-ins at once needs that much per sign-in: lower `memory_kib` and raise `passes` if memory is short.
+
+### Signatures with P-256 (ECDSA): JWT's ES256, WebAuthn, Apple and Google
+
+ECDSA on the P-256 curve (also called secp256r1 and prime256v1) with SHA-256 is the signature much of the web asks for: JWT's and JOSE's `ES256`, WebAuthn passkeys, Apple's push notifications and Sign in with Apple, Google Pay, AWS and Azure keys. Choose Ed25519 when both sides are yours; P-256 when the other side wants it. Signatures are deterministic (RFC 6979): the same key and data always give the same signature, so no weak random number can ever leak the key.
+
+```binx
+import base64
+import crypto
+
+fn main() -> ! {
+  let key = crypto.p256_generate()               // keep it secret (PEM)
+  let public_key = crypto.p256_public_key(key)   // share this one
+  let msg = "order 42: $1 488.00".to_bytes()
+  let signature = crypto.p256_sign(key, msg)     // 64 bytes: r and s
+  print(crypto.p256_verify(public_key, msg, signature))   // true
+  print(base64.url_encode(signature).len())      // 86: as a JWT carries it
+  print(crypto.p256_to_jwk(public_key).starts_with("\{\"kty\":\"EC\",\"crv\":\"P-256\""))
+}
+```
+
+Keys are PEM text: private keys as `-----BEGIN PRIVATE KEY-----` (PKCS#8, what OpenSSL, Go, Java and Node write; OpenSSL's older `-----BEGIN EC PRIVATE KEY-----` is read too), public keys as `-----BEGIN PUBLIC KEY-----`. JSON Web Keys and raw points convert both ways.
+
+| Function | Gives |
+|---|---|
+| `crypto.p256_generate() -> String` | A new private key, as PEM. |
+| `crypto.p256_public_key(private_key) -> String!` | Its public key, as PEM. `Invalid` when it isn't an unencrypted P-256 private key. |
+| `crypto.p256_sign(private_key, data) -> Bytes!` | The signature of `data`: `r` and `s`, 32 bytes each (64 in all), the form JWS (`ES256`) and WebAuthn's COSE keys use. `Invalid` when the key isn't a P-256 private key. |
+| `crypto.p256_sign_der(private_key, data) -> Bytes!` | The same signature in DER (ASN.1): what X.509, TLS, `openssl dgst -sign`, Java and most libraries use. |
+| `crypto.p256_verify(public_key, data, signature) -> Bool` | Whether the 64-byte `signature` signs `data` for `public_key` (PEM). `false`, never a panic, for a wrong key, data or signature, and anything malformed. |
+| `crypto.p256_verify_der(public_key, data, signature) -> Bool` | The same for a DER signature (WebAuthn assertions, X.509, OpenSSL). Only strict DER is accepted, as in Go: the same signature written in BER's longer forms is `false`. |
+| `crypto.p256_point(public_key) -> Bytes!` | The public point, uncompressed: `0x04`, then `x` and `y`, 32 bytes each (65 bytes). What WebCrypto's `raw` export and Web Push's keys are. |
+| `crypto.p256_from_point(point) -> String!` | A public key (PEM) from its point: 65 bytes uncompressed, or 33 compressed (`0x02` or `0x03`, then `x`). `Invalid` when it isn't a point on the curve. |
+| `crypto.p256_to_jwk(key) -> String!` | A key (private or public PEM) as a JSON Web Key (RFC 7517): `{"kty":"EC","crv":"P-256","x":"...","y":"..."}`, with `"d"` too for a private key. For a JWKS endpoint, publish only public ones. |
+| `crypto.p256_from_jwk(jwk) -> String!` | A JSON Web Key as PEM: a private key when it has `"d"`, else a public one. `Invalid` when it isn't a P-256 key (`"kty"` `"EC"`, `"crv"` `"P-256"`), `x` and `y` aren't 32 bytes of base64url, the point isn't on the curve, or `"d"` doesn't match it. |
+
+Checked against all 746 of Project Wycheproof's P-256 vectors, RFC 6979's signature, and OpenSSL both ways (`tests/p256.rs`).
+
+### Encrypting
 
 Encrypting data to keep, and reading it back:
 
@@ -422,7 +568,7 @@ fn main() {
 }
 ```
 
-All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519, which is [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 4231, RFC 8032), and Ed25519 against OpenSSL both ways. Signing a message, and checking it elsewhere:
+All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
 
 ```binx
 import crypto
@@ -436,7 +582,7 @@ fn main() {
 }
 ```
 
-More is planned (BLAKE3, ChaCha20-Poly1305, X25519, Argon2): see the [roadmap](roadmap.md).
+More is planned (BLAKE3, ChaCha20-Poly1305, X25519): see the [roadmap](roadmap.md).
 
 ## `base64`
 
@@ -444,6 +590,8 @@ More is planned (BLAKE3, ChaCha20-Poly1305, X25519, Argon2): see the [roadmap](r
 |---|---|
 | `base64.encode(data: Bytes) -> String` | Base64 text with `=` padding (RFC 4648): `"TW9udHLDqWFs"` for `"Montréal"`. |
 | `base64.decode(text) -> Bytes?` | The bytes, or `none` if `text` isn't base64. |
+| `base64.url_encode(data: Bytes) -> String` | base64url (RFC 4648 §5): `-` and `_` instead of `+` and `/`, and no padding. What JWT, JWK, WebAuthn and URLs use. |
+| `base64.url_decode(text) -> Bytes?` | The bytes of base64url text, padded or not; `none` if it isn't base64url (`+` and `/` belong to standard base64: use `decode`). |
 
 ## `gzip`
 

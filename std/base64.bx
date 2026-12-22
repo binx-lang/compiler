@@ -21,3 +21,22 @@ fn encode(data: Bytes) -> String {
 fn decode(text: String) -> Bytes? {
   bx_crypto_from_base64(text)
 }
+
+// `data` as base64url (RFC 4648 §5): `-` and `_` instead of `+` and `/`,
+// without padding. What JWT, JWK, WebAuthn and URLs use.
+fn url_encode(data: Bytes) -> String {
+  bx_crypto_base64(data).replace("+", "-").replace("/", "_").replace("=", "")
+}
+
+// The bytes in base64url `text`, padded or not; none if it isn't base64url
+// (`+` and `/` belong to standard base64: use decode for that).
+fn url_decode(text: String) -> Bytes? {
+  if text.contains("+") or text.contains("/") {
+    return none
+  }
+  var padded = text.replace("-", "+").replace("_", "/")
+  while padded.len() % 4 != 0 {
+    padded = padded + "="
+  }
+  bx_crypto_from_base64(padded)
+}

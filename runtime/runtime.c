@@ -929,6 +929,27 @@ int64_t bx_net_write(int64_t h, const BxStr *data, int64_t from) {
     return done;
 }
 
+int bx_simnet_gone(int64_t fd);
+// Whether the other side of socket `fd` has gone: it closed the connection
+// (a read would find its end) or reset it. Looks without taking anything,
+// and without waiting: bytes it sent and nobody read yet mean it's still
+// there. For long answers (Server-Sent Events) to stop when the client
+// leaves, as Go's request context does.
+int64_t bx_net_peer_gone_fd(int64_t fd) {
+    if (fd < 0) return 1;
+    if (bx_simnet_is(fd)) return bx_simnet_gone(fd);
+    char c;
+    for (;;) {
+        ssize_t n = recv((int)fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (n > 0) return 0;
+        if (n == 0) return 1;
+        if (errno == EINTR) continue;
+        return errno != EAGAIN && errno != EWOULDBLOCK;
+    }
+}
+
+int64_t bx_net_gone(int64_t h) { return bx_net_peer_gone_fd(bx_fd_of(h)); }
+
 void bx_net_close(int64_t fd);
 int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, socklen_t *lens, int max,
                   const char **why);

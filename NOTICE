@@ -12,3 +12,6 @@ offered as CC0-1.0; see runtime/monocypher/LICENCE.md).
 
 It includes SQLite 3.55.0 (runtime/sqlite), whose authors have dedicated it
 to the public domain (see runtime/sqlite/README.md).
+
+Its tests include test vectors from Project Wycheproof (tests/crypto),
+Copyright Google LLC, used under the Apache License, Version 2.0.

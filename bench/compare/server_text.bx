@@ -5,9 +5,9 @@ import http
 
 fn route(req: http.Request) -> http.Response {
   match req.path {
-    "/" -> http.Response(200, "application/json", '{"message":"Hello from BinX!","version":1}', [])
-    "/health" -> http.Response(200, "application/json", '{"status":"ok"}', [])
-    _ -> http.Response(404, "application/json", '{"status":"not found"}', [])
+    "/" -> http.Response(code: 200, content_type: "application/json", body: '{"message":"Hello from BinX!","version":1}', headers: [])
+    "/health" -> http.Response(code: 200, content_type: "application/json", body: '{"status":"ok"}', headers: [])
+    _ -> http.Response(code: 404, content_type: "application/json", body: '{"status":"not found"}', headers: [])
   }
 }
 

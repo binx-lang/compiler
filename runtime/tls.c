@@ -469,6 +469,9 @@ typedef struct {
     pthread_mutex_t lock;
     _Atomic int64_t refs;
     int closed; // under `lock`: said goodbye, socket closed
+    // Data bx_tls_gone decrypted while looking: the next read returns it.
+    char *early;
+    int64_t early_len;
 } Session;
 
 // The session behind handle `h`, with a reference for the caller (give it
@@ -495,6 +498,7 @@ static Session *session_get(int64_t h, int take) {
 static void session_put(Session *s) {
     if (--s->refs > 0) return;
     mbedtls_ssl_free(&s->ssl);
+    free(s->early);
     config_free(s->cfg);
     pthread_mutex_destroy(&s->lock);
     free(s);
@@ -522,6 +526,7 @@ static void session_done(Session *s) {
 int bx_simnet_is(int64_t fd);
 int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max);
 int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
+int bx_simnet_ready(int64_t fd);
 
 static int sim_send(Session *s, const unsigned char *buf, size_t len) {
     int64_t n = bx_simnet_send(s->fd, (const char *)buf, (int64_t)len);
@@ -665,6 +670,15 @@ void *bx_ssl_read(int64_t sess, int64_t max) {
     Session *s = session_use(sess);
     if (!s) return NULL; // closed
     bx_fd_own(s->fd);
+    if (s->early) {
+        // What bx_tls_gone read (one record, at most 16 KB; every caller
+        // asks for 64 KB).
+        void *got = bx_str_from(s->early, s->early_len);
+        free(s->early);
+        s->early = NULL;
+        session_done(s);
+        return got;
+    }
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
     void *out = NULL;
@@ -701,6 +715,50 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
     }
     session_done(s);
     return done;
+}
+
+// Reads without ever waiting, nor asking to be woken: for bx_tls_gone.
+static int bio_recv_now(void *ctx, unsigned char *buf, size_t len) {
+    Session *s = ctx;
+    if (bx_simnet_is(s->fd)) {
+        if (!bx_simnet_ready(s->fd)) return MBEDTLS_ERR_SSL_WANT_READ;
+        int64_t n = bx_simnet_recv(s->fd, (char *)buf, (int64_t)len);
+        return n >= 0 ? (int)n : MBEDTLS_ERR_NET_RECV_FAILED;
+    }
+    ssize_t n = recv((int)s->fd, buf, len, MSG_DONTWAIT);
+    if (n >= 0) return (int)n; // 0: the other side closed
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ
+                                                                      : MBEDTLS_ERR_NET_RECV_FAILED;
+}
+
+static int bio_send_now(void *ctx, const unsigned char *buf, size_t len);
+
+/*
+  Whether the other side of session `h` has gone: it said goodbye
+  (close_notify), closed the connection or broke it. Without waiting. A
+  TLS client says goodbye in an encrypted record that only reading can
+  tell from data, so this reads what has arrived: data (a request sent
+  early) is kept for the next bx_ssl_read, and means the client is there.
+*/
+int64_t bx_tls_gone(int64_t h) {
+    Session *s = session_use(h);
+    if (!s) return 1;
+    int64_t gone = 0;
+    if (!s->early) {
+        mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_now, NULL);
+        int n = mbedtls_ssl_read(&s->ssl, read_buf, sizeof read_buf);
+        mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
+        if (n > 0) {
+            s->early = malloc((size_t)n);
+            if (!s->early) bx_fatal("out of memory");
+            memcpy(s->early, read_buf, (size_t)n);
+            s->early_len = n;
+        } else {
+            gone = n != MBEDTLS_ERR_SSL_WANT_READ;
+        }
+    }
+    session_done(s);
+    return gone;
 }
 
 // Sends without ever waiting: for the goodbye message.

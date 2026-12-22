@@ -212,7 +212,7 @@ fn main() -> ! {
     some(s) -> print("span: {s.method} {s.url} {s.code} {s.parent} {s.end_ns >= s.start_ns} {s.traceparent.len()}")
     none -> print("span: none")
   }
-  let _ = http.get("http://127.0.0.1:1/") catch e { http.Response(0, "", "", []) }
+  let _ = http.get("http://127.0.0.1:1/") catch e { http.Response(code: 0, content_type: "", body: "", headers: []) }
   match spans.receive_within(1000) {
     some(s) -> print("failed span: {s.code} {s.failure.contains("refused")}")
     none -> print("failed span: none")
@@ -625,7 +625,7 @@ fn main() -> ! {{
   }}
 
   print(secure.with_cert("{{dir}}/client.pem", "{{dir}}/client.key").get("https://localhost:{mtls}/pay")?.body)
-  print((secure.get("https://localhost:{mtls}/pay") catch e {{ http.Response(0, "", "refused", []) }}).body)
+  print((secure.get("https://localhost:{mtls}/pay") catch e {{ http.Response(code: 0, content_type: "", body: "refused", headers: []) }}).body)
 
   os.exit(0)
 }}

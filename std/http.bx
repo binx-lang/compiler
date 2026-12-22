@@ -50,6 +50,8 @@ extern fn bx_http_busy_count() -> Int
 extern fn bx_http_draining() -> Bool
 extern fn bx_http_drain(listener: Int)
 extern fn bx_http_log_err(line: String)
+extern fn bx_net_gone(h: Int) -> Bool
+extern fn bx_tls_gone(h: Int) -> Bool
 
 // What `serve_with` does on SIGTERM or Ctrl+C.
 enum Shutdown {
@@ -104,6 +106,8 @@ type Response {
   content_type: String
   body: String
   headers: List[Header]
+  // Written while the handler runs: http.stream, http.events.
+  stream: Streaming = NotStreamed
 
   // The same response with another status code: `http.text("gone").status(410)`.
   fn status(self, code: Int) -> Response {
@@ -186,7 +190,7 @@ type Response {
 
 // 200 with `value` as JSON: any Int, Bool, String, list, optional or your own type.
 fn json(value: Json) -> Response {
-  Response(200, "application/json", value, [])
+  Response(200, "application/json", value, [], NotStreamed)
 }
 
 // 200 with plain text.
@@ -197,16 +201,16 @@ fn json(value: Json) -> Response {
     http.bytes(gzip.compress(page.to_bytes()), "text/html").with_header("Content-Encoding", "gzip")
 */
 fn bytes(data: Bytes, content_type: String) -> Response {
-  Response(200, content_type, bx_http_raw(data), [])
+  Response(200, content_type, bx_http_raw(data), [], NotStreamed)
 }
 
 fn text(body: String) -> Response {
-  Response(200, "text/plain; charset=utf-8", body, [])
+  Response(200, "text/plain; charset=utf-8", body, [], NotStreamed)
 }
 
 // 200 with HTML.
 fn html(body: String) -> Response {
-  Response(200, "text/html; charset=utf-8", body, [])
+  Response(200, "text/html; charset=utf-8", body, [], NotStreamed)
 }
 
 fn reason(code: Int) -> String {
@@ -276,7 +280,7 @@ fn failure(e: Error) -> Response {
     fields = fields + json.encode(name) + ":" + json.encode(e.fields[name] ?? "")
   }
   let body = "\{\"error\":{json.encode(message)},\"fields\":\{{fields}\}\}"
-  Response(code, "application/json", body, [])
+  Response(code, "application/json", body, [], NotStreamed)
 }
 
 // The response, or the response for its failure: lets a handler return
@@ -311,7 +315,7 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
       if meta < 0 or raw.len() < head_end + length {
         return error_response(400)
       }
-      let req = Request(parts[0], parts[1], parts[2], parts[3], raw, bx_http_bytes(raw, head_end, head_end + length))
+      let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), bx_http_bytes(raw, head_end, head_end + length))
       handler(req).encode_response(meta % 2 == 1)
     }
   }
@@ -395,7 +399,7 @@ fn start_tls(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
 
 fn serve_tls_conn(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
   match tls.wrap(conn, config) {
-    some(c) -> serve_stream(c.session, tls_read, tls_write, tls_close, handler)
+    some(c) -> serve_stream(c.session, tls_read, tls_write, tls_close, tls_gone, handler)
     none -> {}
   }
 }
@@ -412,6 +416,10 @@ fn tls_close(session: Int) {
   tls.Conn(session, 0).close()
 }
 
+fn tls_gone(session: Int) -> Bool {
+  bx_tls_gone(session)
+}
+
 fn plain_read(fd: Int) -> String? {
   net.Conn(fd).read()
 }
@@ -422,6 +430,10 @@ fn plain_write(fd: Int, data: String) -> Bool {
 
 fn plain_close(fd: Int) {
   net.Conn(fd).close()
+}
+
+fn plain_gone(fd: Int) -> Bool {
+  bx_net_gone(fd)
 }
 
 fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
@@ -441,11 +453,11 @@ fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
 // reading any answer) get their answers in one write; whatever is waiting
 // is always sent before the server stops to read more.
 fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
-  serve_stream(conn.fd, plain_read, plain_write, plain_close, handler)
+  serve_stream(conn.fd, plain_read, plain_write, plain_close, plain_gone, handler)
 }
 
 // One connection, plain or TLS: `read`, `write` and `close` act on `conn`.
-fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), handler: fn(Request) -> Response) {
+fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response) {
   var buf = ""
   var out = ""
   // Working on a request (counted, so a graceful shutdown waits for it).
@@ -518,13 +530,34 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
           write(conn, out)
           break
         }
-        let req = Request(parts[0], parts[1], parts[2], parts[3], buf, bx_http_bytes(buf, head_end, head_end + length))
+        let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(buf, 0, head_end), bx_http_bytes(buf, head_end, head_end + length))
         buf = bx_http_bytes(buf, head_end + length, buf.len())
 
         let res = handler(req)
         // Decided after the handler: if a shutdown began meanwhile, this
         // answer closes the connection.
         let keep_alive = meta % 2 == 1 and not bx_http_draining()
+        match res.stream {
+          Streamed(run) -> {
+            // HTTP/1.0 can't read chunks: the end of the connection ends
+            // the answer instead.
+            let chunked = parts[3] != "HTTP/1.0"
+            let open = chunked and keep_alive
+            if not write(conn, out + stream_head(res, chunked, open)) {
+              break
+            }
+            out = ""
+            run(Stream(conn, write, gone, chunked))
+            // The last chunk ends a chunked answer, even one whose
+            // connection closes after it (Connection: close).
+            let ended = not chunked or write(conn, "0\r\n\r\n")
+            if not ended or not open {
+              break
+            }
+            continue
+          }
+          NotStreamed -> {}
+        }
         out = out + res.encode_response(keep_alive)
         if not keep_alive {
           write(conn, out)
@@ -544,6 +577,179 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
     bx_http_busy(-1)
   }
   close(conn)
+}
+
+// ================================================================ streamed answers and Server-Sent Events
+
+/*
+  An answer written while the handler runs, instead of all at once: live
+  updates (Server-Sent Events), progress, a big export. The handler
+  returns http.events(...) or http.stream(...); the function given runs
+  in the connection's process once the head is sent, and everything it
+  writes goes out at once, in HTTP/1.1 chunks.
+
+    fn deliveries(req: http.Request) -> http.Response {
+      http.events(fn(s: http.Stream) => follow(s))
+    }
+
+    fn follow(s: http.Stream) {
+      var n = 0
+      while s.alive() {
+        n += 1
+        s.send(http.Event(data: "truck {n} left Laval", name: "left", id: "{n}"))
+        time.sleep(1_000)
+      }
+    }
+
+  `alive()` turns false when the client leaves (it closed the tab) or the
+  server is stopping; every write says whether it got through. The answer
+  ends when the function returns, and the connection then serves the
+  client's next request.
+*/
+enum Streaming {
+  NotStreamed
+  Streamed(run: fn(Stream))
+}
+
+// The answer's writer, given to the function of http.stream and http.events.
+type Stream {
+  conn: Int
+  put: fn(Int, String) -> Bool
+  gone: fn(Int) -> Bool
+  chunked: Bool
+
+  // Sends `text` to the client at once. false when it couldn't: the client
+  // has gone.
+  fn write(self, text: String) -> Bool {
+    if text.len() == 0 {
+      return self.alive()
+    }
+    let put = self.put
+    if self.chunked {
+      return put(self.conn, "{hex(text.len())}\r\n{text}\r\n")
+    }
+    put(self.conn, text)
+  }
+
+  // Sends bytes at once (any data, not only text).
+  fn write_bytes(self, data: Bytes) -> Bool {
+    self.write(bx_http_raw(data))
+  }
+
+  // Sends one Server-Sent Event.
+  fn send(self, e: Event) -> Bool {
+    self.write(e.encode())
+  }
+
+  // Sends an event with only data: what the browser's `onmessage` gets.
+  fn data(self, text: String) -> Bool {
+    self.send(Event(data: text))
+  }
+
+  // Sends a named event: the browser's addEventListener(name, ...) gets it.
+  fn event(self, name: String, text: String) -> Bool {
+    self.send(Event(data: text, name: name))
+  }
+
+  /*
+    Sends a comment line (": text"), which browsers ignore: every 15 to 30
+    seconds, it keeps proxies from closing a quiet connection, and finds
+    out sooner that a client has gone.
+  */
+  fn comment(self, text: String) -> Bool {
+    self.write(": {one_line(text)}\n\n")
+  }
+
+  // Whether the client is still there and the server isn't stopping. Looks
+  // without waiting and without writing.
+  fn alive(self) -> Bool {
+    let gone = self.gone
+    not bx_http_draining() and not gone(self.conn)
+  }
+}
+
+/*
+  One Server-Sent Event (the HTML standard's text/event-stream). `data`
+  may hold several lines; `name` is its type (none: "message"); `id`
+  comes back in the Last-Event-ID header when the browser reconnects;
+  `retry` tells it how many milliseconds to wait before reconnecting.
+*/
+type Event {
+  data: String
+  name: String = ""
+  id: String = ""
+  retry: Int = 0
+
+  // The event as the stream carries it.
+  fn encode(self) -> String {
+    var out = ""
+    if self.name.len() > 0 {
+      out = out + "event: {one_line(self.name)}\n"
+    }
+    if self.id.len() > 0 {
+      out = out + "id: {one_line(self.id)}\n"
+    }
+    if self.retry > 0 {
+      out = out + "retry: {self.retry}\n"
+    }
+    for line in self.data.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+      out = out + "data: {line}\n"
+    }
+    out + "\n"
+  }
+}
+
+/*
+  A streamed answer of `content_type`: `run` writes it through the Stream
+  it's given, while the client reads. Status and headers can be changed on
+  the result (`.status(201)`, `.with_header(...)`) before it's returned.
+*/
+fn stream(content_type: String, run: fn(Stream)) -> Response {
+  Response(code: 200, content_type: content_type, body: "", headers: [], stream: Streamed(run))
+}
+
+/*
+  A stream of Server-Sent Events, which a browser reads with
+  `new EventSource("/path")`: text/event-stream, never cached, and not
+  held back by proxies (nginx's X-Accel-Buffering).
+*/
+fn events(run: fn(Stream)) -> Response {
+  stream("text/event-stream; charset=utf-8", run).with_header("Cache-Control", "no-cache").with_header("X-Accel-Buffering", "no")
+}
+
+// A field's text on one line: a line break in a name or id would end it
+// and start a field of the client's choosing.
+private fn one_line(text: String) -> String {
+  text.replace("\r", " ").replace("\n", " ")
+}
+
+// `n` (1 or more: empty chunks aren't sent) in hexadecimal, as chunk
+// sizes are written.
+private fn hex(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  var out = ""
+  var left = n
+  while left > 0 {
+    out = digits.slice(left % 16, left % 16 + 1) + out
+    left = left / 16
+  }
+  out
+}
+
+// The head of a streamed answer: no length, chunks instead (or, for an
+// HTTP/1.0 client, the end of the connection ends it).
+private fn stream_head(res: Response, chunked: Bool, keep_alive: Bool) -> String {
+  var out = "HTTP/1.1 {res.code} {reason(res.code)}\r\nContent-Type: {res.content_type}\r\n"
+  for h in res.headers {
+    out = out + "{h.name}: {h.value}\r\n"
+  }
+  if chunked {
+    out = out + "Transfer-Encoding: chunked\r\n"
+  }
+  if not keep_alive {
+    out = out + "Connection: close\r\n"
+  }
+  out + "\r\n"
 }
 
 // ================================================================ client
@@ -1729,7 +1935,7 @@ type Answer {
     }
     let kind = bx_http_header(self.head, "content-type") ?? ""
     // Bodies are text in Response; binary ones keep every byte (see bx_http_raw).
-    Response(self.code, kind, bx_http_raw(self.body), list)
+    Response(self.code, kind, bx_http_raw(self.body), list, NotStreamed)
   }
 }
 

@@ -291,6 +291,9 @@ fn escape(s: &str) -> String {
         match b {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),
+            // In octal: clang's assembler reads `??>` and its kin as C
+            // trigraphs, and warns about each.
+            b'?' => out.push_str("\\077"),
             0x20..=0x7e => out.push(b as char),
             _ => {
                 let _ = write!(out, "\\{:03o}", b);

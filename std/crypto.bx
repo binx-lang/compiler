@@ -9,6 +9,9 @@
 // Everything comes from two widely audited libraries, mbedTLS and, for
 // Ed25519 signatures, Monocypher: BinX implements no cryptography itself.
 
+import base64
+import json
+
 extern fn bx_crypto_sha256(data: Bytes) -> Bytes
 extern fn bx_crypto_md5(data: Bytes) -> Bytes
 extern fn bx_crypto_sha1(data: Bytes) -> Bytes
@@ -28,6 +31,17 @@ extern fn bx_crypto_hmac_sha256(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
 extern fn bx_crypto_random(n: Int) -> Bytes
 extern fn bx_crypto_equal(a: Bytes, b: Bytes) -> Bool
+extern fn bx_crypto_hmac_sha1(key: Bytes, msg: Bytes) -> Bytes
+extern fn bx_crypto_pbkdf2_sha512(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
+extern fn bx_crypto_argon2id(password: Bytes, salt: Bytes, memory_kib: Int, passes: Int, lanes: Int, len: Int, secret: Bytes, data: Bytes) -> Bytes?
+extern fn bx_crypto_p256_generate() -> Bytes?
+extern fn bx_crypto_p256_public_der(key: String, private_key: Bool) -> Bytes?
+extern fn bx_crypto_p256_point(key: String) -> Bytes?
+extern fn bx_crypto_p256_from_point(point: Bytes) -> Bytes?
+extern fn bx_crypto_p256_scalar(key: String) -> Bytes?
+extern fn bx_crypto_p256_from_scalar(d: Bytes) -> Bytes?
+extern fn bx_crypto_p256_sign(key: String, data: Bytes, der: Bool) -> Bytes?
+extern fn bx_crypto_p256_verify(key: String, data: Bytes, sig: Bytes, der: Bool) -> Bool
 
 // The SHA-256 hash of `data`: 32 bytes.
 fn sha256(data: Bytes) -> Bytes {
@@ -215,4 +229,346 @@ fn random_bytes(n: Int) -> Bytes {
 // differ: compare secrets (tokens, MACs) with this, not `==`.
 fn equal(a: Bytes, b: Bytes) -> Bool {
   bx_crypto_equal(a, b)
+}
+
+// ================================================================ HMAC-SHA-1 and PBKDF2-SHA-512
+
+// HMAC-SHA-1 of `msg` with `key`: 20 bytes. For protocols that ask for it:
+// TOTP codes (RFC 6238, Google Authenticator), Mandrill's and Twilio's
+// webhook signatures. SHA-1's collisions don't weaken HMAC; still, use
+// hmac_sha256 for anything new.
+fn hmac_sha1(key: Bytes, msg: Bytes) -> Bytes {
+  bx_crypto_hmac_sha1(key, msg)
+}
+
+// PBKDF2 with HMAC-SHA-512: like pbkdf2_sha256, for protocols that ask for
+// SHA-512 (SCRAM-SHA-512, some password stores). Use 210000 iterations or
+// more to store passwords (OWASP).
+fn pbkdf2_sha512(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes {
+  if iterations < 1 {
+    panic("crypto.pbkdf2_sha512: iterations must be at least 1, got {iterations}")
+  }
+  if len < 1 or len > 1024 {
+    panic("crypto.pbkdf2_sha512: the length must be from 1 to 1024 bytes, got {len}")
+  }
+  bx_crypto_pbkdf2_sha512(password, salt, iterations, len)
+}
+
+// ================================================================ Argon2id
+
+/*
+  Argon2id's costs (RFC 9106). The defaults are OWASP's: 19 MiB of memory,
+  2 passes, 1 lane, a 32-byte result. More memory is the better defence:
+  raise it as far as the server allows (RFC 9106 suggests 64 MiB with 3
+  passes, or 2 GiB with 1). `secret` is an optional key kept outside the
+  database (a "pepper"); `data` optional associated data.
+*/
+type Argon2 {
+  memory_kib: Int = 19456
+  passes: Int = 2
+  lanes: Int = 1
+  len: Int = 32
+  secret: Bytes = "".to_bytes()
+  data: Bytes = "".to_bytes()
+}
+
+/*
+  Argon2id of `password` and `salt` (at least 8 bytes; 16 random ones from
+  random_bytes is right): the winner of the Password Hashing Competition,
+  slow and memory-hard so that guessing passwords on GPUs is expensive.
+  Unavailable when the memory can't be had. Results match the RFC 9106
+  test vectors, libsodium, PHP's password_hash and Go's argon2.IDKey.
+*/
+fn argon2id(password: Bytes, salt: Bytes, costs: Argon2) -> Bytes! {
+  check_argon2(costs)
+  if salt.len() < 8 {
+    panic("crypto.argon2id: the salt must be at least 8 bytes, got {salt.len()}")
+  }
+  match bx_crypto_argon2id(password, salt, costs.memory_kib, costs.passes, costs.lanes, costs.len, costs.secret, costs.data) {
+    some(b) -> b
+    none -> Unavailable("crypto.argon2id: couldn't get {costs.memory_kib} KiB of memory")
+  }
+}
+
+private fn check_argon2(c: Argon2) {
+  if c.lanes < 1 or c.lanes > 16_777_215 {
+    panic("crypto.argon2id: lanes must be from 1 to 16777215, got {c.lanes}")
+  }
+  if c.memory_kib < 8 * c.lanes or c.memory_kib > 4_194_304 {
+    panic("crypto.argon2id: memory must be from 8 KiB per lane to 4 GiB (4194304 KiB), got {c.memory_kib} KiB")
+  }
+  if c.passes < 1 {
+    panic("crypto.argon2id: passes must be at least 1, got {c.passes}")
+  }
+  if c.len < 4 or c.len > 1024 {
+    panic("crypto.argon2id: the length must be from 4 to 1024 bytes, got {c.len}")
+  }
+}
+
+/*
+  A password, hashed to store: Argon2id with a new random salt, in the
+  standard text form every library reads (PHP's password_verify, libsodium,
+  Go, Rust's argon2):
+
+    $argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>
+
+  Check it with password_verify; password_needs_rehash says when the costs
+  have been raised since.
+*/
+fn password_hash(password: String) -> String! {
+  password_hash_with(password, Argon2())
+}
+
+// password_hash with other costs.
+fn password_hash_with(password: String, costs: Argon2) -> String! {
+  let salt = random_bytes(16)
+  let hash = argon2id(password.to_bytes(), salt, costs)
+  "$argon2id$v=19$m={costs.memory_kib},t={costs.passes},p={costs.lanes}${bare64(salt)}${bare64(hash)}"
+}
+
+/*
+  Whether `password` is the one `hash` was made from (password_hash's
+  text, from BinX or another library), compared in constant time. false
+  for anything that isn't such a text, or another kind (argon2i, bcrypt).
+  A `secret` used when hashing goes in `costs`; its other fields are read
+  from the hash.
+*/
+fn password_verify(password: String, hash: String, costs: Argon2) -> Bool {
+  let parsed = read_phc(hash) ?? Phc()
+  if parsed.hash.len() == 0 {
+    return false
+  }
+  var c = costs
+  c.memory_kib = parsed.memory_kib
+  c.passes = parsed.passes
+  c.lanes = parsed.lanes
+  c.len = parsed.hash.len()
+  if c.lanes < 1 or c.lanes > 16_777_215 or c.memory_kib < 8 * c.lanes or c.memory_kib > 4_194_304 or c.passes < 1 or c.len < 4 or c.len > 1024 or parsed.salt.len() < 8 {
+    return false
+  }
+  match bx_crypto_argon2id(password.to_bytes(), parsed.salt, c.memory_kib, c.passes, c.lanes, c.len, c.secret, c.data) {
+    some(b) -> equal(b, parsed.hash)
+    none -> false
+  }
+}
+
+// Whether `hash` was made with other costs than `costs` (or isn't an
+// Argon2id hash): hash the password again after a successful login, as
+// Laravel's Hash::needsRehash.
+fn password_needs_rehash(hash: String, costs: Argon2) -> Bool {
+  match read_phc(hash) {
+    none -> true
+    some(p) -> p.memory_kib != costs.memory_kib or p.passes != costs.passes or p.lanes != costs.lanes or p.hash.len() != costs.len
+  }
+}
+
+// The parts of an Argon2id password hash (read by password_verify).
+type Phc {
+  memory_kib: Int = 0
+  passes: Int = 0
+  lanes: Int = 0
+  salt: Bytes = "".to_bytes()
+  hash: Bytes = "".to_bytes()
+}
+
+// The parts of "$argon2id$v=19$m=..,t=..,p=..$salt$hash".
+private fn read_phc(text: String) -> Phc? {
+  let parts = text.split("$")
+  if parts.len() != 6 or parts[0] != "" or parts[1] != "argon2id" or parts[2] != "v=19" {
+    return none
+  }
+  let costs = parts[3].split(",")
+  if costs.len() != 3 or not costs[0].starts_with("m=") or not costs[1].starts_with("t=") or not costs[2].starts_with("p=") {
+    return none
+  }
+  let m = costs[0].slice(2, costs[0].len()).to_int() ?? -1
+  let t = costs[1].slice(2, costs[1].len()).to_int() ?? -1
+  let p = costs[2].slice(2, costs[2].len()).to_int() ?? -1
+  let salt = from_bare64(parts[4]) ?? "".to_bytes()
+  let hash = from_bare64(parts[5]) ?? "".to_bytes()
+  if m < 0 or t < 0 or p < 0 or salt.len() == 0 or hash.len() == 0 {
+    return none
+  }
+  Phc(m, t, p, salt, hash)
+}
+
+// Base64 without its `=` padding, as the PHC text form writes it.
+private fn bare64(data: Bytes) -> String {
+  base64.encode(data).replace("=", "")
+}
+
+private fn from_bare64(text: String) -> Bytes? {
+  if text.contains("=") {
+    return none
+  }
+  var padded = text
+  while padded.len() % 4 != 0 {
+    padded = padded + "="
+  }
+  base64.decode(padded)
+}
+
+// ================================================================ ECDSA P-256
+
+/*
+  Signatures on P-256 (also called secp256r1 and prime256v1) with SHA-256:
+  JWT's ES256, WebAuthn passkeys, Apple's and Google's push and pay APIs,
+  AWS's and Azure's keys. From mbedTLS: constant-time arithmetic, and
+  deterministic signatures (RFC 6979), so a weak random generator can't
+  leak the key.
+
+  Keys travel as PEM text: private keys as "-----BEGIN PRIVATE KEY-----"
+  (PKCS#8, what OpenSSL, Go, Java and Node write; "-----BEGIN EC PRIVATE
+  KEY-----" is read too), public keys as "-----BEGIN PUBLIC KEY-----". JWK
+  (JSON Web Key) and raw points convert both ways.
+*/
+
+// A new private key, as PEM.
+fn p256_generate() -> String {
+  // The operating system's generator doesn't fail; mbedTLS can't either
+  // with a correct curve.
+  pem("PRIVATE KEY", bx_crypto_p256_generate() ?? "".to_bytes())
+}
+
+// The public key, as PEM, of a private key (PEM). Invalid when it isn't a
+// P-256 private key.
+fn p256_public_key(private_key: String) -> String! {
+  match bx_crypto_p256_public_der(private_key, true) {
+    some(der) -> pem("PUBLIC KEY", der)
+    none -> Invalid("crypto.p256_public_key: not a P-256 private key in PEM (an unencrypted PKCS#8 or SEC1 one)")
+  }
+}
+
+/*
+  The signature of `data` with a private key (PEM): r and s, 32 bytes
+  each, as JWS (ES256) and WebAuthn's COSE keys want it. The same key and
+  data always give the same signature (RFC 6979). Invalid when the key
+  isn't a P-256 private key.
+*/
+fn p256_sign(private_key: String, data: Bytes) -> Bytes! {
+  match bx_crypto_p256_sign(private_key, data, false) {
+    some(sig) -> sig
+    none -> Invalid("crypto.p256_sign: not a P-256 private key in PEM (an unencrypted PKCS#8 or SEC1 one)")
+  }
+}
+
+// p256_sign, with the signature in DER (ASN.1): what X.509, TLS, OpenSSL's
+// `dgst -sign`, Java and most libraries write by default.
+fn p256_sign_der(private_key: String, data: Bytes) -> Bytes! {
+  match bx_crypto_p256_sign(private_key, data, true) {
+    some(sig) -> sig
+    none -> Invalid("crypto.p256_sign_der: not a P-256 private key in PEM (an unencrypted PKCS#8 or SEC1 one)")
+  }
+}
+
+// Whether `signature` (64 bytes: r and s) signs `data` for `public_key`
+// (PEM). false for a wrong key, data or signature, and for anything
+// malformed.
+fn p256_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool {
+  bx_crypto_p256_verify(public_key, data, signature, false)
+}
+
+// p256_verify for a DER signature (WebAuthn assertions, X.509).
+fn p256_verify_der(public_key: String, data: Bytes, signature: Bytes) -> Bool {
+  bx_crypto_p256_verify(public_key, data, signature, true)
+}
+
+// The public point of a public key (PEM), uncompressed: 0x04, then x and
+// y, 32 bytes each (65 bytes). Invalid when it isn't a P-256 public key.
+fn p256_point(public_key: String) -> Bytes! {
+  match bx_crypto_p256_point(public_key) {
+    some(point) -> point
+    none -> Invalid("crypto.p256_point: not a P-256 public key in PEM")
+  }
+}
+
+// A public key (PEM) from its point: 65 bytes uncompressed (0x04, x, y),
+// or 33 compressed (0x02 or 0x03, x). Invalid when the point isn't on the
+// curve.
+fn p256_from_point(point: Bytes) -> String! {
+  match bx_crypto_p256_from_point(point) {
+    some(der) -> pem("PUBLIC KEY", der)
+    none -> Invalid("crypto.p256_from_point: not a point on P-256 ({point.len()} bytes)")
+  }
+}
+
+/*
+  A key (PEM) as a JSON Web Key (RFC 7517), the form JWKS endpoints and
+  WebCrypto use:
+
+    {"kty":"EC","crv":"P-256","x":"...","y":"..."}
+
+  with "d" too for a private key. Invalid when it isn't a P-256 key.
+*/
+fn p256_to_jwk(key: String) -> String! {
+  let private_key = key.contains("PRIVATE KEY")
+  let public_pem = if private_key { p256_public_key(key) } else { key }
+  let point = p256_point(public_pem)
+  let x = base64.url_encode(point.slice(1, 33))
+  let y = base64.url_encode(point.slice(33, 65))
+  if not private_key {
+    return "\{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"{x}\",\"y\":\"{y}\"\}"
+  }
+  let d = bx_crypto_p256_scalar(key) ?? "".to_bytes()
+  "\{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"{x}\",\"y\":\"{y}\",\"d\":\"{base64.url_encode(d)}\"\}"
+}
+
+// A JSON Web Key as JSON holds it (read by p256_from_jwk).
+type Jwk {
+  kty: String
+  crv: String
+  x: String
+  y: String
+  d: String?
+}
+
+/*
+  A JSON Web Key as PEM: a private key when it has "d", else a public one.
+  Invalid when it isn't a P-256 key ("kty" "EC", "crv" "P-256"), or its
+  point isn't on the curve, or "d" doesn't match it.
+*/
+fn p256_from_jwk(jwk: String) -> String! {
+  let parsed: Jwk? = json.decode(jwk)
+  let k = parsed ?? Jwk("", "", "", "", none)
+  if k.kty != "EC" or k.crv != "P-256" {
+    return Invalid("crypto.p256_from_jwk: not a P-256 JSON Web Key (\"kty\" must be \"EC\" and \"crv\" \"P-256\")")
+  }
+  let x = base64.url_decode(k.x) ?? "".to_bytes()
+  let y = base64.url_decode(k.y) ?? "".to_bytes()
+  if x.len() != 32 or y.len() != 32 {
+    return Invalid("crypto.p256_from_jwk: \"x\" and \"y\" must be 32 bytes each, in base64url")
+  }
+  let prefix = Bytes.from_list([4]) ?? "".to_bytes()
+  let public_pem = p256_from_point(prefix + x + y)
+  match k.d {
+    none -> public_pem
+    some(text) -> {
+      let d = base64.url_decode(text) ?? "".to_bytes()
+      if d.len() != 32 {
+        return Invalid("crypto.p256_from_jwk: \"d\" must be 32 bytes, in base64url")
+      }
+      let der = bx_crypto_p256_from_scalar(d) ?? "".to_bytes()
+      if der.len() == 0 {
+        return Invalid("crypto.p256_from_jwk: \"d\" isn't a P-256 private key")
+      }
+      let private_pem = pem("PRIVATE KEY", der)
+      if p256_public_key(private_pem) != public_pem {
+        return Invalid("crypto.p256_from_jwk: \"d\" doesn't match \"x\" and \"y\"")
+      }
+      private_pem
+    }
+  }
+}
+
+// DER as PEM text: base64 in lines of 64, between BEGIN and END lines.
+private fn pem(label: String, der: Bytes) -> String {
+  let b = base64.encode(der)
+  var out = "-----BEGIN {label}-----\n"
+  var at = 0
+  while at < b.len() {
+    let end = if at + 64 < b.len() { at + 64 } else { b.len() }
+    out = out + b.slice(at, end) + "\n"
+    at = end
+  }
+  out + "-----END {label}-----\n"
 }

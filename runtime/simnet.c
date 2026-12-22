@@ -457,6 +457,21 @@ int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max) {
     return got;
 }
 
+// Whether the other end of simulated connection `fd` has closed (with
+// nothing left to read) or the connection broke.
+int bx_simnet_gone(int64_t fd) {
+    if (!is_sim(fd) || sock(fd)->kind != CONN) return 1;
+    SimSock *s = sock(fd);
+    return s->broken || (!s->in && s->peer_closed);
+}
+
+// Whether bx_simnet_recv on connection `fd` would return at once (data,
+// the end, or a failure) instead of parking: for bx_tls_gone.
+int bx_simnet_ready(int64_t fd) {
+    SimSock *s = sock(fd);
+    return s->broken || (!s->in && s->peer_closed) || (s->in && s->in->at <= bx_sim_ms());
+}
+
 // Writes all `len` bytes: len, or -1 if the connection is closed or broke.
 static void node_crash(int64_t id, int64_t restart_in);
 
