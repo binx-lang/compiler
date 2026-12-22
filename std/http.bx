@@ -127,9 +127,19 @@ type Response {
   fn encode_response(self, keep_alive: Bool) -> String {
     var extra = ""
     for h in self.headers {
-      extra = extra + "{h.name}: {h.value}\r\n"
+      extra = extra + "{one_line(h.name)}: {one_line(h.value)}\r\n"
     }
-    bx_http_response(self.code, reason(self.code), self.content_type, self.body, extra, keep_alive)
+    bx_http_response(self.code, reason(self.code), one_line(self.content_type), self.body, extra, keep_alive)
+  }
+
+  // The answer to a request made with `method`: HEAD gets the head only,
+  // with the length the body would have.
+  fn encode_for(self, method: String, keep_alive: Bool) -> String {
+    let whole = self.encode_response(keep_alive)
+    if method != "HEAD" {
+      return whole
+    }
+    whole.slice(0, whole.len() - self.body.len())
   }
 
   // 200 to 299.
@@ -318,7 +328,7 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
       match read_body(raw, head_end, meta, 0, nothing_more) {
         Whole(body, _) -> {
           let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), body)
-          handler(req).encode_response(stays_open(meta))
+          handler(req).encode_for(req.method, stays_open(meta))
         }
         TooBig -> error_response(413)
         _ -> error_response(400)
@@ -659,6 +669,13 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
               break
             }
             out = ""
+            if req.method == "HEAD" {
+              // The head only: a body would be read as the next answer.
+              if not open {
+                break
+              }
+              continue
+            }
             run(Stream(conn, write, gone, chunked))
             // The last chunk ends a chunked answer, even one whose
             // connection closes after it (Connection: close).
@@ -670,7 +687,7 @@ fn serve_stream(conn: Int, read: fn(Int) -> String?, write: fn(Int, String) -> B
           }
           NotStreamed -> {}
         }
-        out = out + res.encode_response(keep_alive)
+        out = out + res.encode_for(req.method, keep_alive)
         if not keep_alive {
           write(conn, out)
           break
@@ -829,8 +846,8 @@ fn events(run: fn(Stream)) -> Response {
   stream("text/event-stream; charset=utf-8", run).with_header("Cache-Control", "no-cache").with_header("X-Accel-Buffering", "no")
 }
 
-// A field's text on one line: a line break in a name or id would end it
-// and start a field of the client's choosing.
+// A header's or a field's text on one line: a line break in it (from a form,
+// say) would end it and start another of the sender's choosing.
 private fn one_line(text: String) -> String {
   text.replace("\r", " ").replace("\n", " ")
 }
@@ -851,9 +868,9 @@ private fn hex(n: Int) -> String {
 // The head of a streamed answer: no length, chunks instead (or, for an
 // HTTP/1.0 client, the end of the connection ends it).
 private fn stream_head(res: Response, chunked: Bool, keep_alive: Bool) -> String {
-  var out = "HTTP/1.1 {res.code} {reason(res.code)}\r\nContent-Type: {res.content_type}\r\n"
+  var out = "HTTP/1.1 {res.code} {reason(res.code)}\r\nContent-Type: {one_line(res.content_type)}\r\n"
   for h in res.headers {
-    out = out + "{h.name}: {h.value}\r\n"
+    out = out + "{one_line(h.name)}: {one_line(h.value)}\r\n"
   }
   if chunked {
     out = out + "Transfer-Encoding: chunked\r\n"

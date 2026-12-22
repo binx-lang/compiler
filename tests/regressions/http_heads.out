@@ -1,0 +1,2 @@
+HTTP/1.1 200 OK | Content-Type: text/plain; charset=utf-8 | Content-Length: 7 | X-City: Laval  Set-Cookie: admin=1 | X-A  X-B: 1 |  | bonjour
+HTTP/1.1 200 OK | Content-Type: text/plain; charset=utf-8 | Content-Length: 7 | X-City: Laval  Set-Cookie: admin=1 | X-A  X-B: 1 |  | 

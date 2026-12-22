@@ -1,0 +1,12 @@
+// A line break in a header's value can't add a header, and HEAD gets no body.
+import http
+
+fn route(req: http.Request) -> http.Response {
+  http.text("bonjour").with_header("X-City", "Laval\r\nSet-Cookie: admin=1").with_header("X-A\r\nX-B", "1")
+}
+
+fn main() {
+  for method in ["GET", "HEAD"] {
+    print(http.respond_to("{method} / HTTP/1.1\r\nHost: example\r\n\r\n", route).replace("\r\n", " | "))
+  }
+}
