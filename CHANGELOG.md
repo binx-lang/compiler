@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: some short nested loops took LLVM a minute to compile**, so `binx run` seemed to hang: a `while` or an `if` in a loop, in a function called from another loop. They compile in a fraction of a second.
 - **HTTP servers no longer wait for ever for a slow client**: 60 seconds for a request's head, 60 without anything new for its body (then `408 Request Timeout`), and 75 for the next request on a connection. `http.set_limits(http.Limits(head: 10))` changes them; handlers and streamed answers have no limit.
 - **Fixed: a dependency at `@main` could take the branch `feature/main` instead**, or any other whose name ends in `/main`; an annotated tag that isn't a version (`@stable`) couldn't be used at all.
 - **Fixed: an old signed version of a package could be published again under a newer number** by someone who can push to its repository but hasn't the author's key. The number the author signed is now compared.

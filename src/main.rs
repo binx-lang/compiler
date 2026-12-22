@@ -2290,6 +2290,8 @@ fn link(prog: &Compiled, out: &Path) {
                 // A loop the optimizer was asked to unroll but couldn't is
                 // still correct: no warning for it.
                 c.args(["-O2", "-S", "-Wno-override-module", "-Wno-pass-failed"]);
+                let size = format!("-pragma-unroll-threshold={}", llvm::UNROLL_SIZE);
+                c.args(["-mllvm", &size]);
                 if !target::linux() {
                     c.arg("-mmacosx-version-min=11.0");
                 }
