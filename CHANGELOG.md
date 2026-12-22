@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Security: a package's address in `binx.json` could run a command**, even one deep in the tree and with only `binx check`: an address like `--upload-pack=...` was read by git as an option. Addresses now must be https, ssh or file ones, and git gets them only as addresses.
 - **Fixed: request smuggling in the HTTP server, and uploads in chunks.** `Transfer-Encoding: chunked` was ignored, so such a body arrived empty and its bytes were read as the next request. Bodies in chunks now arrive in `req.body`. A request whose end is ambiguous (a length and chunks, two different lengths, a line feed inside a header) gets `400`.
 - **Fixed: several processes writing to one open `fs.File` damaged it**: lines were lost and mixed. Each read, write and close now has the file to itself, so whole lines stay whole.
 - **Fixed: several processes using one `Process` handle could corrupt memory.** `wait`, `restart` and `stop_with` shared one string or argument between processes without protecting its reference count. Each process now gets its own copy.

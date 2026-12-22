@@ -1481,3 +1481,79 @@ fn offline_builds_use_only_what_is_here() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// An address in a binx.json (even one deep in the tree) is only ever an
+/// address: git must not take it for an option, which could run a command.
+#[test]
+fn an_address_cannot_run_a_command() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-address-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    // As a repository: some of git's own checks only pass inside one.
+    git(&app, &["init", "-q"]);
+    let env = Env {
+        home: root.join("home"),
+        app,
+    };
+    fs::write(env.app.join("main.bx"), "fn main() {\n  print(\"ok\")\n}\n").unwrap();
+    let bad = [
+        "--upload-pack=touch${IFS}PWNED;://a/b@.",
+        "--upload-pack=touch${IFS}PWNED;://a/b@1.0.0",
+        "https://--upload-pack=touch${IFS}PWNED/b@1.0.0",
+        "ext::sh -c touch% PWNED://a/b@1.0.0",
+        "ext::touch://a/b@1.0.0",
+        "http://example.invalid/a/b@1.0.0",
+        "ssh://-oProxyCommand=touch${IFS}PWNED/a/b@1.0.0",
+    ];
+    for address in bad {
+        fs::write(
+            env.app.join("binx.json"),
+            format!("{{\"name\": \"app\", \"dependencies\": {{\"x\": \"{address}\"}}}}"),
+        )
+        .unwrap();
+        for command in ["check", "run"] {
+            let o = env.binx(&[command, "main.bx"]);
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(!o.status.success(), "{command} {address}");
+            assert!(err.contains("repository"), "{address}: {err}");
+        }
+        assert!(!env.app.join("PWNED").exists(), "{address} ran a command");
+    }
+
+    // The same address as a dependency of a dependency.
+    let url = repo(
+        &root,
+        "inner",
+        &[(
+            "v1.0.0",
+            &[
+                ("inner.bx", "fn f() -> Int {\n  1\n}\n"),
+                (
+                    "binx.json",
+                    "{\"name\": \"inner\", \"dependencies\": {\"x\": \"--upload-pack=touch${IFS}PWNED;://a/b@.\"}}",
+                ),
+            ],
+        )],
+    );
+    fs::write(
+        env.app.join("binx.json"),
+        format!("{{\"name\": \"app\", \"dependencies\": {{\"inner\": \"{url}@1.0.0\"}}}}"),
+    )
+    .unwrap();
+    let o = env.binx(&["check", "main.bx"]);
+    assert!(!o.status.success());
+    assert!(!env.app.join("PWNED").exists(), "a package ran a command");
+
+    // A version that looks like an option is only a name git doesn't find.
+    fs::write(
+        env.app.join("binx.json"),
+        format!("{{\"name\": \"app\", \"dependencies\": {{\"inner\": \"{url}@--upload-pack=touch${{IFS}}PWNED\"}}}}"),
+    )
+    .unwrap();
+    let o = env.binx(&["check", "main.bx"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("has no branch, tag or commit"), "{err}");
+    assert!(!env.app.join("PWNED").exists(), "a version ran a command");
+    let _ = fs::remove_dir_all(&root);
+}
