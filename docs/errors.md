@@ -1556,26 +1556,6 @@ error: enum Shape cannot be converted to JSON
   = help: enums can't be converted to JSON yet: convert it to a type with fields first, using `match`
 ```
 
-### cases are written one per line, without commas
-
-```binx
-enum Light {
-  Red, Green
-}
-
-fn main() {
-}
-```
-
-```text
-error: cases are written one per line, without commas
- --> app.bx:2:6
-  |
-2 |   Red, Green
-  |      ^
-  = help: put each case on its own line and remove the `,`
-```
-
 ### `Light` has no cases
 
 ```binx

@@ -331,8 +331,9 @@ fn waiting_forever_on_a_simulated_connection_is_a_deadlock() {
 fn the_settings_are_checked() {
     let d = temp("settings");
     // Its own port: this test also runs on the real network, at the same
-    // time as the others.
-    let exe = build(&d, "echo", &ECHO.replace("47170", "47174"));
+    // time as the others. Below 32768: Linux gives outgoing connections
+    // local ports from 32768 up, so one could already hold a higher port.
+    let exe = build(&d, "echo", &ECHO.replace("47170", "27174"));
     for (env, msg) in [
         (
             vec![("BINX_FAULTS", "all")],

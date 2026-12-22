@@ -301,6 +301,7 @@ let b = User("Rui", 17, "rui@mail.com", [])                       // positional
 print(a.name)
 ```
 
+- **Fields go one per line**, as above. Commas between them work too, for a short type on one line: `type Point { x: Float, y: Float }`. `binx fmt` puts them back one per line.
 - Give every field a value, either all named (in any order) or all positional. Fields with a default (below) can be left out when the others are named.
 - Read fields with `.`. Change them with `.` on a `var`: `user.age += 1`.
 - A type can't contain itself directly (it could never be created), but `next: Node?` and `children: List[Node]` are fine.
@@ -358,7 +359,7 @@ fn describe(p: Payment) -> String {
 }
 ```
 
-- **One case per line**, without commas. A case is a name, followed by its fields in parentheses if it has any.
+- **One case per line.** Commas between them work too (`enum Size { Small, Medium, Large }`), and `binx fmt` puts them back one per line. A case is a name, followed by its fields in parentheses if it has any.
 - **Create a value by naming its case**, like a type: `Card("4242", 1250)`, or `Cash` for a case without fields. From another module, write the module first: `shapes.Circle(2.0)`.
 - **`match` reads the fields**, in order: `Card(last4, cents)`. Use `_` for a field you don't need, or write just `Card` to match the case without reading its fields.
 - **`match` must handle every case** (or end with `_ -> ...`). Add a case to an enum later, and the compiler lists every `match` that doesn't handle it yet, with the cases it's missing.

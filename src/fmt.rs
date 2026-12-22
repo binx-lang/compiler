@@ -34,9 +34,15 @@ pub fn format(src: &str) -> Result<String, Diag> {
     // A `{` or `else` on a line of its own moves up to the line before:
     // `if x > 3 {` and `} else {`, the one BinX style.
     let joined = join_braces(src, &toks);
-    let (from, from_toks) = match lex(&joined, 0) {
-        Ok(t) if crate::parser::parse(t.clone(), 0, "", true).is_ok() => (joined.as_str(), t),
-        _ => (src, toks.clone()),
+    let (joined, joined_toks) = match lex(&joined, 0) {
+        Ok(t) if crate::parser::parse(t.clone(), 0, "", true).is_ok() => (joined, t),
+        _ => (src.to_string(), toks.clone()),
+    };
+    // A type's fields and an enum's cases go one per line, without commas.
+    let spread = spread_types(&joined, &joined_toks);
+    let (from, from_toks) = match lex(&spread, 0) {
+        Ok(t) if crate::parser::parse(t.clone(), 0, "", true).is_ok() => (spread.as_str(), t),
+        _ => (joined.as_str(), joined_toks),
     };
     let (_, from_comments) = lex_with_comments(from)?;
     let out = format_tokens(from, &from_toks, &from_comments)?;
@@ -114,17 +120,120 @@ fn join_braces(src: &str, toks: &[Token]) -> String {
 /// A run of line ends counts as one (blank lines don't change meaning), and
 /// so does a line end before `{` or `else` (`binx fmt` moves those up).
 fn signature(src: &str, toks: &[Token]) -> Vec<String> {
+    let body = type_bodies(toks);
+    let is_line_end = |k: usize| toks[k].tok == Tok::Newline || body.commas.contains(&k);
     let mut out: Vec<String> = Vec::new();
     for (k, t) in toks.iter().enumerate() {
         let next = toks.get(k + 1).map(|n| &n.tok);
+        // The next token that isn't a line end, for a type's closing brace.
+        let next_real = (k + 1..toks.len()).find(|&j| !is_line_end(j));
         let s = match &t.tok {
+            _ if is_line_end(k) && out.last().is_none_or(|l| l == "Newline" || l == "TypeOpen") => {
+                continue
+            }
+            _ if is_line_end(k) && next_real.is_some_and(|j| body.closes.contains(&j)) => continue,
+            _ if body.commas.contains(&k) => "Newline".to_string(),
+            _ if body.opens.contains(&k) => "TypeOpen".to_string(),
             Tok::Interp(_) => format!("interp {}", &src[t.span.start..t.span.end]),
-            Tok::Newline if out.last().is_none_or(|l| l == "Newline") => continue,
             Tok::Newline if matches!(next, Some(Tok::LBrace | Tok::Else)) => continue,
             other => format!("{other:?}"),
         };
         out.push(s);
     }
+    out
+}
+
+/// Where the fields of each `type` and the cases of each `enum` are: their
+/// braces, and the commas between them (not those inside a default, a
+/// field's type or a method).
+struct TypeBodies {
+    opens: HashSet<usize>,
+    closes: HashSet<usize>,
+    commas: HashSet<usize>,
+}
+
+fn type_bodies(toks: &[Token]) -> TypeBodies {
+    let mut b = TypeBodies {
+        opens: HashSet::new(),
+        closes: HashSet::new(),
+        commas: HashSet::new(),
+    };
+    let real: Vec<usize> = (0..toks.len())
+        .filter(|&k| toks[k].tok != Tok::Newline)
+        .collect();
+    for (r, &k) in real.iter().enumerate() {
+        if !matches!(toks[k].tok, Tok::Type | Tok::Enum) {
+            continue;
+        }
+        let (Some(&name), Some(&open)) = (real.get(r + 1), real.get(r + 2)) else {
+            continue;
+        };
+        if !matches!(toks[name].tok, Tok::Ident(_)) || toks[open].tok != Tok::LBrace {
+            continue;
+        }
+        let mut depth = 0;
+        for (j, t) in toks.iter().enumerate().skip(open + 1) {
+            match t.tok {
+                Tok::LBrace | Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => depth -= 1,
+                Tok::RBrace if depth == 0 => {
+                    // A type with no fields (`type Empty {}`) stays as written.
+                    if toks[open + 1..j].iter().any(|t| t.tok != Tok::Newline) {
+                        b.opens.insert(open);
+                        b.closes.insert(j);
+                    }
+                    break;
+                }
+                Tok::RBrace => depth -= 1,
+                Tok::Comma if depth == 0 => {
+                    b.commas.insert(j);
+                }
+                _ => {}
+            }
+        }
+    }
+    b
+}
+
+/// A type's fields and an enum's cases, one per line: a line break after
+/// `{` and before `}`, and the commas between them made line breaks (a
+/// trailing one dropped). `type User { id: Int, name: String }` becomes
+/// three lines and the `}`.
+fn spread_types(src: &str, toks: &[Token]) -> String {
+    let body = type_bodies(toks);
+    if body.opens.is_empty() {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut from = 0;
+    for (k, t) in toks.iter().enumerate() {
+        let next = toks.get(k + 1).map(|n| &n.tok);
+        let prev = if k > 0 { Some(&toks[k - 1].tok) } else { None };
+        if body.opens.contains(&k) && next != Some(&Tok::Newline) {
+            out.push_str(&src[from..t.span.end]);
+            out.push('\n');
+            from = t.span.end;
+        } else if body.closes.contains(&k)
+            && prev != Some(&Tok::Newline)
+            && !(k > 0 && body.commas.contains(&(k - 1)))
+        {
+            out.push_str(src[from..t.span.start].trim_end());
+            out.push('\n');
+            from = t.span.start;
+        } else if body.commas.contains(&k) {
+            out.push_str(&src[from..t.span.start]);
+            // The comma goes; a line break takes its place, unless one
+            // follows (the lexer gives none after a comma: look at the text).
+            let gap = toks
+                .get(k + 1)
+                .map_or("", |n| &src[t.span.end..n.span.start]);
+            if next != Some(&Tok::Newline) && !gap.contains('\n') {
+                out.push('\n');
+            }
+            from = t.span.end;
+        }
+    }
+    out.push_str(&src[from..]);
     out
 }
 
@@ -476,6 +585,29 @@ mod tests {
             f("fn main() {\nlet j = queue.job(\"a\", \"\")\n.delay(5)\n    .tries(3)\nprint(j.kind)\n}\n"),
             "fn main() {\n  let j = queue.job(\"a\", \"\")\n    .delay(5)\n    .tries(3)\n  print(j.kind)\n}\n"
         );
+    }
+
+    #[test]
+    fn fields_and_cases_one_per_line() {
+        // One line, commas, a trailing comma: one field per line, no commas.
+        assert_eq!(
+            f("type User { id: Int, name: String = \"Ana\", }\nenum Color {Red,Green(level:Int),Blue}\n"),
+            "type User {\n  id: Int\n  name: String = \"Ana\"\n}\nenum Color {\n  Red\n  Green(level: Int)\n  Blue\n}\n"
+        );
+        // Fields after the `{`, the `}` after the last one.
+        assert_eq!(
+            f("type User {id: Int\n    name: String}\n"),
+            "type User {\n  id: Int\n  name: String\n}\n"
+        );
+        // Commas at line ends go; those inside a default, a type or a
+        // method stay, and so do comments and the methods.
+        assert_eq!(
+            f("type Opts {\n  tags: List[String] = [\"a\", \"b\"],\n  m: Map[String, Int] = {\"x\": 1},  // counts\n  f: Int,\n\n  fn add(self, a: Int, b: Int) -> Int {\n    a + b\n  }\n}\n"),
+            "type Opts {\n  tags: List[String] = [\"a\", \"b\"]\n  m: Map[String, Int] = {\"x\": 1}  // counts\n  f: Int\n\n  fn add(self, a: Int, b: Int) -> Int {\n    a + b\n  }\n}\n"
+        );
+        // Already laid out: unchanged, and so is a type with no fields.
+        let done = "type P {\n  a: Int\n}\n\ntype Empty {\n}\n\ntype None {}\n";
+        assert_eq!(f(done), done);
     }
 
     #[test]

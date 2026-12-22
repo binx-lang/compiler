@@ -99,14 +99,6 @@ fn main() {
   print(json.encode(Empty))
 }
 
-// case: cases are written one per line, without commas
-enum Light {
-  Red, Green
-}
-
-fn main() {
-}
-
 // case: `Light` has no cases
 enum Light {
 }

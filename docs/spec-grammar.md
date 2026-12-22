@@ -694,10 +694,10 @@ Extern    = "extern" FnSig Term ;      (* standard library modules only *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
 Param     = IDENT ":" Type ;
 Setting   = "@" IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] Term { NL } ;
-TypeDecl  = { Attribute } "type" IDENT Open { { NL } { Attribute } Field Term } { { NL } Method } { NL } "}" Term ;
+TypeDecl  = { Attribute } "type" IDENT Open { { NL } { Attribute } Field ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Attribute = ATTR NL { NL } ;           (* `#[Sensitive]`, the only one so far *)
 Field     = IDENT ":" Type ;
-EnumDecl  = "enum" IDENT Open { { NL } Case Term } { { NL } Method } { NL } "}" Term ;
+EnumDecl  = "enum" IDENT Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
 Method    = { Setting } [ "private" ] [ "var" ] "fn" IDENT
             "(" "self" { "," Param } [ "," ] ")" [ "->" Type ] Block Term ;
@@ -860,8 +860,9 @@ fn add(a: Int, b: Int) -> Int {
 ### 6.4 Record types
 
 `type Name { fields }` declares a record. Each field is `name: Type` and ends
-with a terminator, so fields are one per line (or the last one may share the
-line with `}`). Commas between fields are an error. A type with no fields is
+with a terminator or a `,`, so fields are one per line, or separated by commas
+(a trailing comma is allowed; the last field may share the line with `}`).
+`binx fmt` writes them one per line, without commas. A type with no fields is
 accepted by the parser.
 
 ```binx
@@ -874,9 +875,20 @@ type City {
 type Point { x: Int }
 ```
 
-```binx-error
-// error: there's an extra `,` after `Int`
+```binx
 type Point { x: Int, y: Int }
+
+type Size {
+  width: Int,
+  height: Int,
+}
+
+fn main() {
+  let p = Point(x: 3, y: 4)
+  print(p.x + Size(width: 2, height: 5).height)
+}
+// prints:
+// 8
 ```
 
 An attribute (`ATTR`, the token `#[Name]`) on its own line marks the
@@ -896,8 +908,9 @@ type Login {
 
 `enum Name { cases }` declares a type whose value is one of several cases.
 A case is a name, with fields in parentheses if it has any. Cases are one
-per line; a `,` after a case is an error ("cases are written one per line,
-without commas"). An enum needs at least one case ("`Z` has no cases").
+per line, or separated by commas (a trailing comma is allowed); `binx fmt`
+writes them one per line. An enum needs at least one case ("`Z` has no
+cases").
 
 ```binx
 enum Payment {
@@ -907,9 +920,17 @@ enum Payment {
 }
 ```
 
-```binx-error
-// error: cases are written one per line, without commas
-enum Size { Small, Large }
+```binx
+enum Size { Small, Large(extra: Int), }
+
+fn main() {
+  match Large(2) {
+    Small -> print("small")
+    Large(n) -> print("large +{n}")
+  }
+}
+// prints:
+// large +2
 ```
 
 ### 6.6 Extern functions

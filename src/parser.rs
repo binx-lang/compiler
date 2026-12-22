@@ -880,7 +880,11 @@ impl Parser {
                 sensitive,
                 default,
             });
-            self.end_of_statement()?;
+            // Fields go one per line; a comma between them works too
+            // (`type User { id: Int, name: String }`), as most languages write it.
+            if !self.eat(&Tok::Comma) {
+                self.end_of_statement()?;
+            }
         }
         self.end_of_statement()?;
         Ok((
@@ -1159,19 +1163,16 @@ impl Parser {
                 }
                 self.expect(Tok::RParen, "to close the case's fields")?;
             }
-            if self.at(&Tok::Comma) {
-                return Err(Diag::new(
-                    "cases are written one per line, without commas",
-                    self.span(),
-                )
-                .help("put each case on its own line and remove the `,`"));
-            }
             cases.push(CaseDecl {
                 name: cname,
                 span: cspan,
                 fields,
             });
-            self.end_of_statement()?;
+            // Cases go one per line; a comma between them works too
+            // (`enum Color { Red, Green }`), as most languages write it.
+            if !self.eat(&Tok::Comma) {
+                self.end_of_statement()?;
+            }
         }
         self.end_of_statement()?;
         if cases.is_empty() {

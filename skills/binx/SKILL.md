@@ -27,7 +27,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 
 ## Read this first: the mistakes AI assistants make most
 
-1. **Type fields go one per line, with no commas:** write `type User {`, then `id: Int` and `name: String` each on its own line, then `}`. `type User { id: Int, name: String }` is an error.
+1. **Type fields go one per line:** write `type User {`, then `id: Int` and `name: String` each on its own line, then `}`. Commas work too (`type User { id: Int, name: String }`), but one per line is the BinX style, and `binx fmt` writes it that way.
 2. **`http.serve` takes a handler that can't fail** (`fn(http.Request) -> http.Response`). Write the fallible part as `fn show(req: http.Request) -> http.Response!` and call it as `http.answer(show(req))`: a `NotFound` becomes a 404, `Invalid` a 400, and so on (see "A web server" below).
 3. **A program starts at `fn main()`, and nothing is shown unless you `print` it.** A function's result that isn't used is silently dropped.
 4. **No `$`, no `;`, no `null`, no exceptions, no classes.** `let` can't change, `var` can; optionals are `T?` read with `??` or `match`; failures are `T!` values.
@@ -65,7 +65,7 @@ import json
 
 let TAX_RATE = 14975                       // top level: only `let NAME = literal`
 
-// A type: fields one per line (no commas), defaults with `=`, then methods.
+// A type: fields one per line, defaults with `=`, then methods.
 type Order {
   id: Int
   city: String = "Montreal"
