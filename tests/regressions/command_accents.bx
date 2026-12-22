@@ -1,0 +1,14 @@
+// native
+// check() cuts the last 500 bytes of the error text, maybe inside a letter.
+import command
+
+fn main() {
+  let line = "i=0; while [ $i -lt 300 ]; do printf 'é' >&2; i=$((i+1)); done; printf x >&2; exit 1"
+  match command.new("sh").args(["-c", line]).run() {
+    ok(out) -> match out.check() {
+      ok -> print("ok")
+      err(e) -> print("failed as it should: {e.message.len()}")
+    }
+    err(e) -> print(e.message)
+  }
+}

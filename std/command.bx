@@ -321,8 +321,19 @@ type Output {
       return self
     }
     let said = self.errors().trim()
-    let tail = if said.len() > 500 { "...{said.slice(said.len() - 500, said.len())}" } else { said }
+    let tail = if said.len() > 500 { "...{last_part(said, 500)}" } else { said }
     let how = if self.signal > 0 { "was stopped by signal {self.signal}" } else { "exited with {self.code}" }
     Failed("command: the program {how}{if tail == "" { "" } else { ": {tail}" }}", {"code": "{self.code}", "signal": "{self.signal}"})
   }
+}
+
+// The end of `s`, at most `max` bytes of it, never starting inside a letter
+// of several bytes (`é`).
+fn last_part(s: String, max: Int) -> String {
+  let bytes = s.to_bytes()
+  var at = s.len() - max
+  while at < s.len() and bytes.byte(at) >= 128 and bytes.byte(at) < 192 {
+    at += 1
+  }
+  s.slice(at, s.len())
 }
