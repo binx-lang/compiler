@@ -1791,10 +1791,11 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
         BxStr *why = bx_str_from(m, n);
         g->victim = v;
         bx_lock(&stop_lock);
-        if (!stop_locked(v, why)) g->victim = NULL; // already stopping: wait for the next run
-        else v->crefs->mem_over = 2;
+        int asked = stop_locked(v, why);
+        if (asked) v->crefs->mem_over = 2;
+        else g->victim = NULL; // already stopping: wait for the next run
         bx_unlock(&stop_lock);
-        bx_release(why);
+        if (!asked) bx_release(why);
     }
     bx_unlock(&g->lock);
 }
@@ -2849,7 +2850,9 @@ void *bx_proc_restart(void *p) {
     int64_t stack[16];
     for (int64_t i = 0; i < c->rn; i++) {
         int64_t v = c->rargs[i];
-        if (c->rmask >> i & 1) bx_retain((void *)v); // bx_spawn_h copies, then releases it
+        // A copy: any number of processes may hold this handle, and only its
+        // owner may count a value's references. bx_spawn_h releases it.
+        if (c->rmask >> i & 1) v = (int64_t)bx_deep_copy((void *)v);
         stack[(c->rn - 1 - i) * 2] = v;
     }
     return bx_spawn_h(c->rfn, c->rn, c->rmask, stack, c->rret);
@@ -3016,12 +3019,13 @@ static void names_forget(BxChan *h) {
 // It stops at its next function call or loop turn, at once if it's waiting
 // on a channel, and when its wait ends if it's sleeping or waiting on a
 // socket. Stopping a process that has ended does nothing.
-// Asks p to stop with `reason` (retained). Under stop_lock; p has crefs.
-// 0 if it was already asked. Stopping the running process itself is the
+// Asks p to stop with `reason`, which becomes p's: the caller gives a copy
+// nobody else holds, made before taking stop_lock (allocating can stop the
+// caller itself). Under stop_lock; p has crefs. 0 if it was already asked
+// (`reason` is still the caller's). Stopping the running process itself is the
 // caller's job (stop_now, after unlocking).
 static int stop_locked(BxProc *p, BxStr *reason) {
     if (atomic_load(&p->crefs->stop)) return 0;
-    if (reason) bx_retain(reason);
     p->crefs->stop_reason = reason;
     atomic_store(&p->crefs->stop, 1);
     if (p == bx_current()) return 1;
@@ -3055,13 +3059,14 @@ static int stop_locked(BxProc *p, BxStr *reason) {
 
 void bx_proc_stop(void *h, void *reason) {
     BxChan *c = h;
+    void *own = bx_deep_copy(reason); // see stop_locked
     bx_lock(&stop_lock);
     BxProc *p = c->proc;
-    if (p && p->crefs && stop_locked(p, reason) && p == bx_current()) { // stopping itself: now
-        bx_unlock(&stop_lock);
-        stop_now();
-    }
+    int asked = p && p->crefs && stop_locked(p, own);
+    int self = asked && p == bx_current();
     bx_unlock(&stop_lock);
+    if (!asked) bx_release(own);
+    if (self) stop_now(); // stopping itself: now
 }
 
 // ---------------------------------------------------------------- process.stats
@@ -3155,8 +3160,7 @@ void *bx_proc_chan(void *p) {
 void *bx_proc_reason(void *p) {
     BxChan *c = p;
     if (!atomic_load_explicit(&c->closed, memory_order_acquire) || !c->reason) return NULL;
-    bx_retain(c->reason);
-    return c->reason;
+    return bx_deep_copy(c->reason); // many processes may ask: each gets its own
 }
 
 // ---------------------------------------------------------------- crashes
