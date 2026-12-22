@@ -13,6 +13,7 @@ binx add github.com/acme/money --as cash    # import it as `cash`
 binx update                                 # newest versions, same major version
 binx update money                           # only that one
 binx remove money
+binx allow postgres                         # let a package use what it needs (the network, files...)
 binx outdated                               # which packages have newer versions
 binx deps                                   # every package, as a tree
 binx why fmtx                               # why a package is in the project
@@ -282,10 +283,17 @@ package money:
 package postgres: network, environment
   network      import net   ~/.binx/packages/github.com/binx-packages/postgres@.../postgres.bx:42
   network      import tls   ~/.binx/packages/github.com/binx-packages/postgres@.../postgres.bx:45
-binx.json has no "permissions": packages may use anything (add one to make the build check it)
+binx.json allows: postgres [network, environment]
 ```
 
-**Limit it**, in `binx.json`:
+**A package may use only what `binx.json` lists.** `binx add` shows what the package uses, and what the packages *it* needs use. In a terminal it asks first, and answering no adds nothing:
+
+```
+$ binx add github.com/binx-packages/postgres
+postgres wants to use the network and environment variables and .env files
+allow it? [y/N] y
+allowed, in binx.json's "permissions"
+```
 
 ```json
 "permissions": {
@@ -294,7 +302,9 @@ binx.json has no "permissions": packages may use anything (add one to make the b
 }
 ```
 
-From then on, `binx build`, `binx run`, `binx test` and `binx check` stop if a package reaches beyond its list, for example after an update that adds `import fs`:
+Without a terminal (a script, an AI assistant), `binx add` prints the same lines and writes them down: look at `binx.json`'s changes before you commit.
+
+**An update that wants more stops the build.** A version of `money` that suddenly reads files is the first thing an attacker's version would do, so `binx update` says it and doesn't allow it, and `binx build`, `binx run`, `binx test` and `binx check` stop:
 
 ```
 error: the package money uses files (`import fs`), which binx.json doesn't allow it
@@ -302,10 +312,12 @@ error: the package money uses files (`import fs`), which binx.json doesn't allow
   |
 3 | import fs
   |        ^^
-  = help: if money should reach files, add it in binx.json: "permissions": {"money": ["files"]}
+  = help: if money should reach files, run `binx allow money`, or add it in binx.json: "permissions": {"money": ["files"]}
 ```
 
-- A package the list doesn't name may reach nothing.
+`binx allow money` accepts what it uses now; `binx allow` alone, what every package uses. `binx remove` takes a package's permissions away with it.
+
+- A package the list doesn't name may reach nothing, and neither may any package when there is no list.
 - Your own code isn't limited: the list is about code you didn't write.
 - It's decided when compiling, so it costs nothing when the program runs, and it can't be bypassed at run time: there is no other way to reach the network or files.
 - Combined with [`binx audit`](#security-binx-audit) and the checksums in [`binx.lock`](#binxlock), you know what each package does, that it has no known problems, and that its code is the code you reviewed.

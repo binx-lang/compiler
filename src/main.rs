@@ -192,6 +192,8 @@ packages (binx.json and binx.lock, in your project's folder):
   binx init [name]                                            start a project: create binx.json
   binx add <repository>[@version] [--as name]                 add a package, e.g.
                                                               binx add github.com/acme/money
+  binx allow [name...]                                        let packages use what they need (the
+                                                              network, files...), in binx.json
   binx remove <name>                                          remove a package
   binx update [name]                                          newest versions with the same
                                                               major version
@@ -461,16 +463,22 @@ struct Loaded {
 fn enforce_rules(l: &Loaded) {
     let color = std::io::stderr().is_terminal();
     let mut errors = 0;
-    if let Some(allowed) = &l.allowed {
+    {
+        // Without "permissions" in binx.json, packages may use nothing.
+        let none = HashMap::new();
+        let allowed = l.allowed.as_ref().unwrap_or(&none);
+        let mut said: Vec<(&String, &str)> = Vec::new();
         for u in &l.uses {
             // Your own code may use anything: the list is about packages.
             let Some(owner) = &u.owner else { continue };
             let ok = allowed
                 .get(owner)
                 .is_some_and(|ks| ks.iter().any(|k| k == u.kind));
-            if ok {
+            // Once for each package and permission, not at every import.
+            if ok || said.contains(&(owner, u.kind)) {
                 continue;
             }
+            said.push((owner, u.kind));
             let listed = allowed.get(owner).map_or(String::new(), |ks| {
                 ks.iter()
                     .map(|k| format!("\"{k}\""))
@@ -479,7 +487,7 @@ fn enforce_rules(l: &Loaded) {
             });
             let help = if allowed.contains_key(owner) {
                 format!(
-                    "if {owner} should reach {}, add it in binx.json: \"permissions\": {{\"{owner}\": [{}{}\"{}\"]}}",
+                    "if {owner} should reach {}, run `binx allow {owner}`, or add it in binx.json: \"permissions\": {{\"{owner}\": [{}{}\"{}\"]}}",
                     permissions::meaning(u.kind),
                     listed,
                     if listed.is_empty() { "" } else { ", " },
@@ -487,7 +495,7 @@ fn enforce_rules(l: &Loaded) {
                 )
             } else {
                 format!(
-                    "binx.json's \"permissions\" doesn't list {owner}; if it should reach {}, add \"{owner}\": [\"{}\"]",
+                    "binx.json's \"permissions\" doesn't list {owner}; if it should reach {}, run `binx allow {owner}`, or add \"{owner}\": [\"{}\"]",
                     permissions::meaning(u.kind),
                     u.kind
                 )
@@ -628,7 +636,7 @@ fn permissions_report(l: &Loaded) {
             }
         );
     } else {
-        println!("binx.json has no \"permissions\": packages may use anything (add one to make the build check it)");
+        println!("binx.json has no \"permissions\": packages may use nothing (`binx allow` lets them use what they use today)");
     }
 }
 
@@ -2528,11 +2536,12 @@ fn main() {
                 fail(e)
             }
         }
-        "init" | "add" | "remove" | "update" => {
+        "init" | "add" | "allow" | "remove" | "update" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {
                 "init" => pkg::init(rest),
                 "add" => pkg::add(rest),
+                "allow" => pkg::allow(rest),
                 "remove" => pkg::remove(rest),
                 _ => pkg::update(rest),
             };

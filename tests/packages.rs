@@ -1098,6 +1098,97 @@ fn package_commands_with_nothing_and_mistakes() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// What a package may use is asked for by `binx add`, never given by `binx
+/// update`, extended by `binx allow`, and taken back by `binx remove`.
+#[test]
+fn permissions_are_asked_for() {
+    let root = std::env::temp_dir().join(format!("binx-allow-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    let write = |path: &str, text: &str| {
+        let p = root.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let ok = |args: &[&str]| {
+        let o = env.binx(args);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{args:?}: {err}");
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let fails = |args: &[&str]| {
+        let o = env.binx(args);
+        assert!(!o.status.success(), "{args:?}");
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let manifest = || fs::read_to_string(app.join("binx.json")).unwrap();
+
+    // disk uses files, in a module of its own, and a package that listens.
+    write("deep/binx.json", r#"{"name": "deep"}"#);
+    write(
+        "deep/deep.bx",
+        "import net\n\nfn host() -> String {\n  match net.listen(0) {\n    some(l) -> {\n      l.close_listener()\n      \"up\"\n    }\n    none -> \"down\"\n  }\n}\n",
+    );
+    write(
+        "disk/binx.json",
+        r#"{"name": "disk", "dependencies": {"deep": "../deep"}}"#,
+    );
+    write(
+        "disk/disk.bx",
+        "import deep\nimport helper\n\nfn here() -> String {\n  \"{helper.there()} {deep.host()}\"\n}\n",
+    );
+    write(
+        "disk/helper.bx",
+        "import fs\n\nfn there() -> Bool {\n  fs.exists(\"main.bx\")\n}\n",
+    );
+    // A file nothing imports doesn't count.
+    write("disk/unused.bx", "import command\n");
+    write(
+        "app/main.bx",
+        "import disk\n\nfn main() {\n  print(disk.here())\n}\n",
+    );
+
+    ok(&["init", "app"]);
+    let said = ok(&["add", "../disk"]);
+    assert!(
+        said.contains("deep wants to use the network\ndisk wants to use files\nallowed, in binx.json's \"permissions\"\n"),
+        "{said}"
+    );
+    assert!(!manifest().contains("programs"), "{}", manifest());
+    assert_eq!(ok(&["run", "main.bx"]), "true up\n");
+
+    // A new version that wants more: the build stops until it's allowed.
+    write(
+        "disk/helper.bx",
+        "import env\nimport fs\n\nfn there() -> Bool {\n  fs.exists(\"main.bx\") and (env.get(\"HOME\") ?? \"\") != \"?\"\n}\n",
+    );
+    let e = fails(&["run", "main.bx"]);
+    assert!(
+        e.contains("the package disk uses environment variables"),
+        "{e}"
+    );
+    let said = ok(&["update"]);
+    assert!(
+        said.contains("disk wants to use environment variables and .env files, which binx.json doesn't allow: if it should, run `binx allow disk`"),
+        "{said}"
+    );
+    fails(&["run", "main.bx"]);
+    assert!(ok(&["allow", "disk"]).contains("disk wants to use environment"));
+    assert_eq!(ok(&["run", "main.bx"]), "true up\n");
+    assert!(ok(&["allow"]).contains("nothing to allow"));
+    assert!(fails(&["allow", "nobody"]).contains("`nobody` isn't a package of this project"));
+
+    // Gone packages keep nothing.
+    ok(&["remove", "disk"]);
+    assert!(manifest().contains("\"permissions\": {}"), "{}", manifest());
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// What packages reach (network, files, environment), listed by `binx
 /// check --permissions` and limited by binx.json's "permissions"; and
 /// "processes": {"channels": "sized"}.
@@ -1138,15 +1229,25 @@ fn permissions_and_sized_channels() {
         let o = env.binx(&["add", p]);
         assert!(o.status.success(), "{}", err(&o));
     }
+    // `binx add` wrote down what each uses. Without it: nothing is allowed.
+    let given = fs::read_to_string(app.join("binx.json")).unwrap();
+    assert!(
+        given.contains("\"disk\": [\n      \"files\",\n      \"environment\"\n    ]")
+            && !given.contains("\"pure\": ["),
+        "{given}"
+    );
+    let cut = given.find(",\n  \"permissions\"").unwrap();
+    fs::write(app.join("binx.json"), format!("{}\n}}\n", &given[..cut])).unwrap();
     fs::write(
         app.join("main.bx"),
         "import disk\nimport net\nimport pure\n\nfn reaches() -> Bool {\n  match net.connect(\"127.0.0.1\", 1) {\n    ok(_) -> true\n    err(_) -> false\n  }\n}\n\nfn main() {\n  print(disk.here(\"main.bx\"))\n  print(pure.twice(21))\n  print(reaches())\n}\n",
     )
     .unwrap();
 
-    // The list: each owner, what it reaches, and through which import.
+    // The list: each owner, what it reaches, and through which import;
+    // then what isn't allowed, as an error.
     let o = env.binx(&["check", "--permissions", "main.bx"]);
-    assert!(o.status.success(), "{}", err(&o));
+    assert!(!o.status.success());
     let list = out(&o);
     assert!(
         list.contains("your code: network\n  network      import net   main.bx:2"),
@@ -1161,7 +1262,12 @@ fn permissions_and_sized_channels() {
         "{list}"
     );
     assert!(!list.contains("package pure"), "{list}");
-    assert!(list.contains("binx.json has no \"permissions\""), "{list}");
+    assert!(
+        list.contains("binx.json has no \"permissions\": packages may use nothing"),
+        "{list}"
+    );
+    let e = err(&env.binx(&["check", "main.bx"]));
+    assert!(e.contains("run `binx allow disk`"), "{e}");
 
     let set = |extra: &str| {
         let m = fs::read_to_string(app.join("binx.json")).unwrap();
@@ -1205,7 +1311,7 @@ fn permissions_and_sized_channels() {
     set("  \"permissions\": {\"pure\": []}");
     let e = err(&env.binx(&["check", "main.bx"]));
     assert!(
-        e.contains("binx.json's \"permissions\" doesn't list disk; if it should reach files, add \"disk\": [\"files\"]"),
+        e.contains("binx.json's \"permissions\" doesn't list disk; if it should reach files, run `binx allow disk`, or add \"disk\": [\"files\"]"),
         "{e}"
     );
 
@@ -1231,7 +1337,7 @@ fn permissions_and_sized_channels() {
 
     // Sized channels: your own channel() without a size is refused; the
     // standard library's own channels don't count.
-    set("  \"processes\": {\"channels\": \"sized\"}");
+    set("  \"permissions\": {\"disk\": [\"files\", \"environment\"]},\n  \"processes\": {\"channels\": \"sized\"}");
     fs::write(
         app.join("main.bx"),
         "fn main() {\n  let a: Channel[Int] = channel(2)\n  a.send(1)\n  let b: Channel[Int] = channel()\n  b.send(2)\n  print((a.receive() ?? 0) + (b.receive() ?? 0))\n}\n",
@@ -1250,9 +1356,9 @@ fn permissions_and_sized_channels() {
     .unwrap();
     let o = env.binx(&["run", "main.bx"]);
     assert!(o.status.success(), "{}", err(&o));
-    set("  \"processes\": {\"channels\": \"any\"}");
+    set("  \"permissions\": {\"disk\": [\"files\", \"environment\"]},\n  \"processes\": {\"channels\": \"any\"}");
     assert!(env.binx(&["check", "main.bx"]).status.success());
-    set("  \"processes\": {\"channels\": \"small\"}");
+    set("  \"permissions\": {\"disk\": [\"files\", \"environment\"]},\n  \"processes\": {\"channels\": \"small\"}");
     let e = err(&env.binx(&["check", "main.bx"]));
     assert!(e.contains("\"channels\" is \"sized\""), "{e}");
     let _ = fs::remove_dir_all(&root);

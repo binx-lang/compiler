@@ -54,8 +54,8 @@ pub struct Project {
     /// `"build": {"top": true}`: programs `binx top` can connect to.
     pub top: Option<bool>,
     /// `"permissions": {"postgres": ["network"]}`: what each package may
-    /// use (src/permissions.rs). None: anything, as listed by `binx check
-    /// --permissions`.
+    /// use (src/permissions.rs). One it doesn't list may use nothing; None
+    /// (no "permissions" in binx.json) lists nobody.
     pub permissions: Option<HashMap<String, Vec<String>>>,
     /// `"sandbox"`: what the program may do, enforced by the operating
     /// system from its first instruction (runtime/sandbox.c).
@@ -1459,8 +1459,18 @@ pub fn add(args: &[String]) -> Result<(), String> {
     let before = m.json.clone();
     set_dep(&mut m, &alias, &shown);
     write_manifest(&root, &m)?;
-    match resolve(&root, Mode::Locked) {
-        Ok(_) => {
+    let done = resolve(&root, Mode::Locked).and_then(|_| {
+        let new = missing(&root, &m, Some(&alias))?;
+        grant(&root, &mut m, &new)
+    });
+    match done {
+        Ok(false) => {
+            m.json = before;
+            write_manifest(&root, &m)?;
+            resolve(&root, Mode::Locked)?;
+            Err(format!("{shown} wasn't added"))
+        }
+        Ok(true) => {
             let how = if alias == name {
                 String::new()
             } else {
@@ -1494,7 +1504,15 @@ pub fn remove(args: &[String]) -> Result<(), String> {
         return Err(format!("`{alias}` isn't a dependency in {MANIFEST}"));
     }
     write_manifest(&root, &m)?;
-    resolve(&root, Mode::Locked)?;
+    let (_, left) = resolve(&root, Mode::Locked)?;
+    // What packages that are gone could use goes too: a later package with
+    // the same name must ask again.
+    if let J::Obj(kv) = &mut m.json {
+        if let Some((_, J::Obj(allowed))) = kv.iter_mut().find(|(k, _)| k == "permissions") {
+            allowed.retain(|(name, _)| left.values().any(|c| c.manifest.name == *name));
+            write_manifest(&root, &m)?;
+        }
+    }
     println!("removed `{alias}`");
     Ok(())
 }
@@ -1560,6 +1578,154 @@ pub fn update(args: &[String]) -> Result<(), String> {
     }
     if changed == 0 {
         println!("everything is up to date");
+    }
+    // A new version that wants more isn't given it: that's for a person to
+    // decide, and the build stops until then.
+    let m = read_manifest(&root)?;
+    for (name, kinds) in missing(&root, &m, None)? {
+        println!(
+            "{name} wants to use {}, which binx.json doesn't allow: if it should, run `binx allow {name}`",
+            meanings(&kinds)
+        );
+    }
+    Ok(())
+}
+
+/// A package's name, and the permissions it needs.
+type Wants = Vec<(String, Vec<&'static str>)>;
+
+/// What the project's packages use that binx.json doesn't allow them: of
+/// all of them, or of dependency `only` and the packages it uses. Follows
+/// the imports from each package's entry module, as a build does.
+fn missing(root: &Path, m: &Manifest, only: Option<&str>) -> Result<Wants, String> {
+    let Some(p) = project_for(&root.join("main.bx"))? else {
+        return Ok(Vec::new());
+    };
+    let mut queue: Vec<(usize, String)> = Vec::new();
+    for (alias, _) in &m.deps {
+        if only.is_none_or(|o| o == alias) {
+            let i = p.deps[alias];
+            queue.push((i, p.pkgs[i].name.clone()));
+        }
+    }
+    let mut seen: BTreeSet<(usize, String)> = queue.iter().cloned().collect();
+    let mut uses: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    while let Some((i, module)) = queue.pop() {
+        let pkg = &p.pkgs[i];
+        // A file that isn't there or isn't valid is for the build to report.
+        let Ok(text) = fs::read_to_string(pkg.dir.join(format!("{module}.bx"))) else {
+            continue;
+        };
+        let Some((parsed, _)) = crate::lexer::lex(&text, 0)
+            .ok()
+            .and_then(|t| crate::parser::parse(t, 0, &module, false).ok())
+        else {
+            continue;
+        };
+        for import in parsed.imports {
+            let name = import.module;
+            if crate::stdlib::STD.iter().any(|(n, _)| *n == name) {
+                if let Some(kind) = crate::permissions::of_import(&name) {
+                    uses.entry(pkg.name.clone()).or_default().insert(kind);
+                }
+                continue;
+            }
+            let next = match pkg.deps.get(&name) {
+                Some(&j) => (j, p.pkgs[j].name.clone()),
+                None => (i, name),
+            };
+            if seen.insert(next.clone()) {
+                queue.push(next);
+            }
+        }
+    }
+    let allowed = p.permissions.unwrap_or_default();
+    Ok(uses
+        .into_iter()
+        .filter_map(|(name, kinds)| {
+            let has = allowed.get(&name);
+            let new: Vec<&'static str> = crate::permissions::KINDS
+                .iter()
+                .map(|(k, _)| *k)
+                .filter(|k| kinds.contains(k) && !has.is_some_and(|h| h.iter().any(|x| x == k)))
+                .collect();
+            (!new.is_empty()).then_some((name, new))
+        })
+        .collect())
+}
+
+/// "the network and files", for messages.
+fn meanings(kinds: &[&str]) -> String {
+    let words: Vec<&str> = kinds
+        .iter()
+        .map(|k| crate::permissions::meaning(k))
+        .collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => words.concat(),
+    }
+}
+
+/// Shows what packages want and writes it in binx.json's "permissions". In
+/// a terminal it asks first: false when the answer is no. Without one (a
+/// script, an assistant), the command itself is the answer.
+fn grant(root: &Path, m: &mut Manifest, new: &Wants) -> Result<bool, String> {
+    if new.is_empty() {
+        return Ok(true);
+    }
+    for (name, kinds) in new {
+        println!("{name} wants to use {}", meanings(kinds));
+    }
+    use std::io::{BufRead, IsTerminal, Write};
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        print!("allow it? [y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Ok(false);
+        }
+    }
+    if m.json.get("permissions").is_none() {
+        m.json.set("permissions", J::Obj(Vec::new()));
+    }
+    if let J::Obj(kv) = &mut m.json {
+        if let Some((_, allowed)) = kv.iter_mut().find(|(k, _)| k == "permissions") {
+            for (name, kinds) in new {
+                let mut list = match allowed.get(name) {
+                    Some(J::Arr(old)) => old.clone(),
+                    _ => Vec::new(),
+                };
+                list.extend(kinds.iter().map(|k| J::Str(k.to_string())));
+                allowed.set(name, J::Arr(list));
+            }
+        }
+    }
+    write_manifest(root, m)?;
+    println!("allowed, in {MANIFEST}'s \"permissions\"");
+    Ok(true)
+}
+
+/// `binx allow [package...]`: lets packages use what their code uses today.
+pub fn allow(args: &[String]) -> Result<(), String> {
+    let root = project_root()?;
+    let mut m = read_manifest(&root)?;
+    let (_, chosen) = resolve(&root, Mode::Locked)?;
+    for a in args {
+        if !chosen.values().any(|c| c.manifest.name == *a) {
+            return Err(format!(
+                "`{a}` isn't a package of this project (`binx deps` lists them)"
+            ));
+        }
+    }
+    let mut new = missing(&root, &m, None)?;
+    new.retain(|(name, _)| args.is_empty() || args.contains(name));
+    if new.is_empty() {
+        println!("nothing to allow: binx.json already covers what they use");
+        return Ok(());
+    }
+    if !grant(&root, &mut m, &new)? {
+        return Err("nothing was allowed".into());
     }
     Ok(())
 }
