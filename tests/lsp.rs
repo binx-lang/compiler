@@ -314,7 +314,7 @@ fn an_editor_session() {
     assert!(!c.contains('$'), "{c}");
 
     // Into the standard library: written to ~/.binx/std so it can be opened.
-    let src = MAIN.replace("import http\n", "import http\n\nfn up() {\n  http.serve(8080, fn_handler)\n}\n\nfn fn_handler(r: http.Request) -> http.Response {\n  http.text(\"ok\")\n}\n");
+    let src = MAIN.replace("import http\n", "import http\n\nfn up() -> ! {\n  http.serve(8080, fn_handler)?\n}\n\nfn fn_handler(r: http.Request) -> http.Response {\n  http.text(\"ok\")\n}\n");
     lsp.notify(
         "textDocument/didChange",
         &format!(

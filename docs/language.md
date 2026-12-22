@@ -1257,7 +1257,7 @@ fn inc(n: Int) -> Int {
 }
 
 print(twice(inc, 5))          // 7
-http.serve(8080, route)       // the web server takes your handler this way
+http.serve(8080, route)?       // the web server takes your handler this way
 ```
 
 ### Closures

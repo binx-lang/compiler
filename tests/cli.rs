@@ -667,7 +667,7 @@ fn signals_and_graceful_shutdown() {
     let srv = start(
         &d,
         "graceful",
-        &format!("{slow}fn main() {{\n  http.serve({port}, route)\n  print(\"server stopped cleanly\")\n}}\n"),
+        &format!("{slow}fn main() -> ! {{\n  http.serve({port}, route)?\n  print(\"server stopped cleanly\")\n}}\n"),
     );
     let mut c = connect(port);
     c.write_all(b"GET /montreal HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -692,7 +692,7 @@ fn signals_and_graceful_shutdown() {
     let srv = start(
         &d,
         "immediate",
-        &format!("{slow}fn main() {{\n  http.serve_with({port}, route, http.Immediate)\n  print(\"not reached\")\n}}\n"),
+        &format!("{slow}fn main() -> ! {{\n  http.serve_with({port}, route, http.Immediate)?\n  print(\"not reached\")\n}}\n"),
     );
     let mut c = connect(port);
     c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();

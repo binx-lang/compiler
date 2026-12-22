@@ -65,8 +65,8 @@ fn route(req: http.Request) -> http.Response {
   http.bytes(Bytes.from_list(back) ?? panic("bytes"), "application/octet-stream").with_header("X-Count", "{up.len()}")
 }
 
-fn main() {
-  http.serve(PORT, route)
+fn main() -> ! {
+  http.serve(PORT, route)?
 }
 "#
     .replace("PORT", &port.to_string());

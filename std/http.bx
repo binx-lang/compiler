@@ -442,17 +442,17 @@ private fn read_chunks(start: String, conn: Int, read: fn(Int) -> String?) -> Bo
 
 // Serves HTTP on `port`, calling `handler` for every request, until a
 // SIGTERM or Ctrl+C: then it shuts down gracefully (30 seconds at most).
-fn serve(port: Int, handler: fn(Request) -> Response) {
+// It fails when it can't listen on the port: Unavailable when another
+// program already uses it (see net.listen_at).
+fn serve(port: Int, handler: fn(Request) -> Response) -> ! {
   serve_with(port, handler, Graceful(30))
 }
 
 // `serve`, with your choice of shutdown: `http.Graceful(seconds)` or
 // `http.Immediate`.
-fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) {
-  match net.listen(port) {
-    none -> print("http: cannot listen on port {port}")
-    some(server) -> serve_on(server, 0, handler, shutdown, start_plain)
-  }
+fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
+  let server = net.listen_at(port)?
+  serve_on(server, 0, handler, shutdown, start_plain)
 }
 
 // HTTPS: `serve`, encrypted with TLS, with a certificate and its private
@@ -460,22 +460,18 @@ fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) {
 //
 //   http.serve_tls(443, "cert.pem", "key.pem", route)
 //
-// If the certificate or key can't be used, it says why and returns.
-fn serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Response) {
+// It fails when the certificate or key can't be used, or as `serve` does.
+fn serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Response) -> ! {
   serve_tls_with(port, cert, key, handler, Graceful(30))
 }
 
 // `serve_tls`, with your choice of shutdown.
-fn serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) {
-  match tls.listen(port, cert, key) {
-    err(e) -> print("https: {e.message}")
-    ok(server) -> {
-      serve_on(server.tcp, server.config, handler, shutdown, start_tls)
-      // Every connection has finished (or the time is up): the
-      // certificate and key can go.
-      server.free_config()
-    }
-  }
+fn serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
+  let server = tls.listen(port, cert, key)?
+  serve_on(server.tcp, server.config, handler, shutdown, start_tls)
+  // Every connection has finished (or the time is up): the certificate and
+  // key can go.
+  server.free_config()
 }
 
 // The accept loop, and the graceful shutdown. `start` serves one accepted

@@ -806,12 +806,49 @@ int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max);
 int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
 void bx_simnet_close(int64_t fd);
 
+// Why a port can't be listened on, for net.listen_at.
+enum { PORT_IN_USE = -1, PORT_NOT_ALLOWED = -2, PORT_INVALID = -3, PORT_FAILED = -4 };
+
+static int64_t listen_failed(int e) {
+    if (e == EADDRINUSE) return PORT_IN_USE;
+    if (e == EACCES || e == EPERM) return PORT_NOT_ALLOWED;
+    BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
+    const char *why = strerror(e);
+    if (p) bx_err_put(p, bx_str_from(why, (int64_t)strlen(why)));
+    return PORT_FAILED;
+}
+
+#ifdef __APPLE__
+// macOS lets a socket listen on every address of a port that another program
+// already uses on one of them (127.0.0.1, or IPv4 only): both would "work",
+// and clients would reach either one. Taking those addresses first, for a
+// moment, finds that out; Linux refuses by itself.
+static int port_used_elsewhere(int64_t port) {
+    struct sockaddr_in v4 = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
+    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port), .sin6_addr = in6addr_loopback};
+    for (int i = 0; i < 3; i++) { // every IPv4 address, 127.0.0.1, ::1
+        v4.sin_addr.s_addr = htonl(i == 0 ? INADDR_ANY : INADDR_LOOPBACK);
+        int fd = socket(i < 2 ? AF_INET : AF_INET6, SOCK_STREAM, 0), on = 1;
+        if (fd < 0) continue;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        int bad = i < 2 ? bind(fd, (struct sockaddr *)&v4, sizeof v4) : bind(fd, (struct sockaddr *)&v6, sizeof v6);
+        int used = bad < 0 && errno == EADDRINUSE;
+        close(fd);
+        if (used) return 1;
+    }
+    return 0;
+}
+#endif
+
 static int64_t raw_listen(int64_t port) {
-    if (port < 0 || port > 65535) return -1;
+    if (port < 0 || port > 65535) return PORT_INVALID;
     if (bx_simnet_active()) return bx_simnet_listen(port);
     signal(SIGPIPE, SIG_IGN); // a client hanging up must not kill the server
+#ifdef __APPLE__
+    if (port != 0 && port_used_elsewhere(port)) return PORT_IN_USE;
+#endif
     int fd = socket(AF_INET6, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
+    if (fd < 0) return listen_failed(errno);
     int on = 1, off = 0;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
     setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
@@ -821,15 +858,16 @@ static int64_t raw_listen(int64_t port) {
     addr.sin6_addr = in6addr_any;
     addr.sin6_port = htons((uint16_t)port);
     if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(fd, 4096) < 0) {
+        int64_t why = listen_failed(errno);
         close(fd);
-        return -1;
+        return why;
     }
     set_nonblocking(fd);
     bx_fd_register(fd);
     return fd;
 }
 
-// A listening socket's handle, or -1.
+// A listening socket's handle, or why there is none (PORT_IN_USE...).
 int64_t bx_net_listen(int64_t port) { return bx_fd_handle(raw_listen(port)); }
 
 // A connected socket, -1 on error, or -2 if the caller must park and retry.
