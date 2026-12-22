@@ -1,0 +1,22 @@
+// native
+// transaction(): a COMMIT that fails leaves the transaction open.
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")?
+  db.run("create table city (id integer primary key); create table shop (id integer primary key, city integer references city(id) deferrable initially deferred)")?
+  match db.transaction(fn(tx: sqlite.Conn) -> ! {
+    let _ = tx.exec("insert into shop (id, city) values (1, 99)", [])?
+  }) {
+    ok -> print("committed")
+    err(e) -> print("failed: {e.message}")
+  }
+  print("still in a transaction: {db.in_transaction()}")
+  print("row still there: {(db.query("select * from shop", [])?).len()}")
+  match db.transaction(fn(tx: sqlite.Conn) -> ! {
+    let _ = tx.exec("insert into city (id) values (1)", [])?
+  }) {
+    ok -> print("second transaction ok")
+    err(e) -> print("second transaction: {e.message}")
+  }
+}
