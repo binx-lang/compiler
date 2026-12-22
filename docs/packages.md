@@ -185,6 +185,7 @@ A package marked "via a package" stays at the version the package that needs it 
 
 - **Builds are reproducible.** Every build, on every computer, uses the commits in the lock, until you run `binx add`, `binx remove` or `binx update`, or raise a version in `binx.json` yourself.
 - **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked.
+- **A package stays in its folder.** One that holds a symbolic link is refused, since the link could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
 - **Changed files stop the build.** Before using a package, BinX checks its files against the checksum in the lock. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
 
 ## Signed packages

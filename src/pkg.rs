@@ -695,6 +695,23 @@ fn store_path(key: &str, commit: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(format!("{}@{commit}", safe.join("/"))))
 }
 
+/// Refuses a package that holds a symbolic link, before its files are
+/// written. A link can point anywhere on the reader's disk: what binx
+/// writes next to the package's files would go through it, its target isn't
+/// in the checksum, and `binx vendor` would copy it into the project.
+fn no_links(repo: &str, commit: &str, key: &str) -> Result<(), String> {
+    let tree = git(&["-C", repo, "ls-tree", "-r", "-z", commit])
+        .map_err(|e| format!("{key} has no commit {commit}: {e}"))?;
+    // Each entry: `mode type object<tab>path`; 120000 is a symbolic link.
+    match tree.split('\0').find(|e| e.starts_with("120000 ")) {
+        None => Ok(()),
+        Some(e) => Err(format!(
+            "{key}: `{}` is a symbolic link, which a package can't have: it could reach files outside the package. Its author can replace it with the file itself",
+            e.split_once('\t').map_or("?", |(_, path)| path)
+        )),
+    }
+}
+
 /// The package's files at `commit`: from the project's `vendor/` if
 /// `binx vendor` put them there, else from the shared store, downloading
 /// them into it if needed. `version` is recorded for `binx packages`.
@@ -740,6 +757,10 @@ fn fetch(
     let t = tmp.to_string_lossy().into_owned();
     git(&["clone", "--quiet", "--no-checkout", "--", url, &t])
         .map_err(|e| format!("cannot download {url}: {e}"))?;
+    if let Err(e) = no_links(&t, commit, key) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
     git(&["-C", &t, "checkout", "--quiet", "--detach", commit])
         .map_err(|e| format!("{url} has no commit {commit}: {e}"))?;
     let head = git(&["-C", &t, "rev-parse", "HEAD"])?;
@@ -1778,6 +1799,12 @@ fn copy_package(from: &Path, to: &Path) -> Result<(), String> {
             continue;
         }
         let (src, dst) = (e.path(), to.join(&name));
+        if e.file_type().is_ok_and(|t| t.is_symlink()) {
+            return Err(format!(
+                "{} is a symbolic link, which a package can't have: it could reach files outside the package",
+                src.display()
+            ));
+        }
         if src.is_dir() {
             copy_package(&src, &dst)?;
         } else {

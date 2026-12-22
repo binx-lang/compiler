@@ -1557,3 +1557,64 @@ fn an_address_cannot_run_a_command() {
     assert!(!env.app.join("PWNED").exists(), "a version ran a command");
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A package can't hold a symbolic link: binx's own files next to the
+/// package's (`.binx-info`) were once written through one, to any file of
+/// the user's.
+#[test]
+fn a_package_cannot_reach_files_outside_it() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-links-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app,
+    };
+    fs::write(
+        env.app.join("main.bx"),
+        "import p\n\nfn main() {\n  print(p.f())\n}\n",
+    )
+    .unwrap();
+    let outside = root.join("outside.txt");
+    fs::write(&outside, "mine\n").unwrap();
+
+    for (k, link) in [".binx-info", ".binx-complete", "p.bx", "deep/notes.txt"]
+        .iter()
+        .enumerate()
+    {
+        let src = root.join("src").join(format!("p{k}"));
+        fs::create_dir_all(src.join("deep")).unwrap();
+        fs::write(src.join("p.bx"), "fn f() -> Int {\n  1\n}\n").unwrap();
+        fs::write(src.join("binx.json"), "{\"name\": \"p\"}").unwrap();
+        let _ = fs::remove_file(src.join(link));
+        std::os::unix::fs::symlink(&outside, src.join(link)).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-qm", "v1.0.0"]);
+        git(&src, &["tag", "v1.0.0"]);
+        fs::write(
+            env.app.join("binx.json"),
+            format!(
+                "{{\"name\": \"app\", \"dependencies\": {{\"p\": \"file://{}@1.0.0\"}}}}",
+                src.display()
+            ),
+        )
+        .unwrap();
+        let _ = fs::remove_file(env.app.join("binx.lock"));
+        for command in [&["check", "main.bx"][..], &["vendor"]] {
+            let o = env.binx(command);
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(!o.status.success(), "{link}: {command:?}");
+            assert!(
+                err.contains(&format!("`{link}` is a symbolic link")),
+                "{link}: {err}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "mine\n", "{link}");
+    }
+    // Nothing half downloaded stays behind.
+    let left = walk(&env.home);
+    assert!(left.iter().all(|p| !p.ends_with("p.bx")), "{left:?}");
+    let _ = fs::remove_dir_all(&root);
+}
