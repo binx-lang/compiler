@@ -33,7 +33,9 @@ extern fn bx_crypto_random(n: Int) -> Bytes
 extern fn bx_crypto_equal(a: Bytes, b: Bytes) -> Bool
 extern fn bx_crypto_hmac_sha1(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_pbkdf2_sha512(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
-extern fn bx_crypto_argon2id(password: Bytes, salt: Bytes, memory_kib: Int, passes: Int, lanes: Int, len: Int, secret: Bytes, data: Bytes) -> Bytes?
+// Six values at most cross into C (the x86-64 calling convention has six argument registers):
+// sizes = memory_kib * 2048 + len, work = passes * 16_777_216 + lanes.
+extern fn bx_crypto_argon2id(password: Bytes, salt: Bytes, sizes: Int, work: Int, secret: Bytes, data: Bytes) -> Bytes?
 extern fn bx_crypto_p256_generate() -> Bytes?
 extern fn bx_crypto_p256_public_der(key: String, private_key: Bool) -> Bytes?
 extern fn bx_crypto_p256_point(key: String) -> Bytes?
@@ -284,7 +286,7 @@ fn argon2id(password: Bytes, salt: Bytes, costs: Argon2) -> Bytes! {
   if salt.len() < 8 {
     panic("crypto.argon2id: the salt must be at least 8 bytes, got {salt.len()}")
   }
-  match bx_crypto_argon2id(password, salt, costs.memory_kib, costs.passes, costs.lanes, costs.len, costs.secret, costs.data) {
+  match bx_crypto_argon2id(password, salt, costs.memory_kib * 2048 + costs.len, costs.passes * 16_777_216 + costs.lanes, costs.secret, costs.data) {
     some(b) -> b
     none -> Unavailable("crypto.argon2id: couldn't get {costs.memory_kib} KiB of memory")
   }
@@ -297,8 +299,8 @@ private fn check_argon2(c: Argon2) {
   if c.memory_kib < 8 * c.lanes or c.memory_kib > 4_194_304 {
     panic("crypto.argon2id: memory must be from 8 KiB per lane to 4 GiB (4194304 KiB), got {c.memory_kib} KiB")
   }
-  if c.passes < 1 {
-    panic("crypto.argon2id: passes must be at least 1, got {c.passes}")
+  if c.passes < 1 or c.passes > 4_294_967_295 {
+    panic("crypto.argon2id: passes must be from 1 to 4294967295, got {c.passes}")
   }
   if c.len < 4 or c.len > 1024 {
     panic("crypto.argon2id: the length must be from 4 to 1024 bytes, got {c.len}")
@@ -343,10 +345,10 @@ fn password_verify(password: String, hash: String, costs: Argon2) -> Bool {
   c.passes = parsed.passes
   c.lanes = parsed.lanes
   c.len = parsed.hash.len()
-  if c.lanes < 1 or c.lanes > 16_777_215 or c.memory_kib < 8 * c.lanes or c.memory_kib > 4_194_304 or c.passes < 1 or c.len < 4 or c.len > 1024 or parsed.salt.len() < 8 {
+  if c.lanes < 1 or c.lanes > 16_777_215 or c.memory_kib < 8 * c.lanes or c.memory_kib > 4_194_304 or c.passes < 1 or c.passes > 4_294_967_295 or c.len < 4 or c.len > 1024 or parsed.salt.len() < 8 {
     return false
   }
-  match bx_crypto_argon2id(password.to_bytes(), parsed.salt, c.memory_kib, c.passes, c.lanes, c.len, c.secret, c.data) {
+  match bx_crypto_argon2id(password.to_bytes(), parsed.salt, c.memory_kib * 2048 + c.len, c.passes * 16_777_216 + c.lanes, c.secret, c.data) {
     some(b) -> equal(b, parsed.hash)
     none -> false
   }

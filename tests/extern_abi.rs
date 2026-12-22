@@ -86,3 +86,28 @@ fn results_match_the_runtime() {
     assert!(checked > 50, "only {checked} externs found");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// No `extern fn` of the standard library takes more than six parameters. On
+/// x86-64 a C function gets six arguments in registers, and BinX's calls into
+/// C pass no others (src/x86.rs keeps ARM's x6 and x7 in the worker, where C
+/// never looks): a seventh crashed crypto.argon2id on Linux x86-64.
+#[test]
+fn externs_take_at_most_six_parameters() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut wrong = Vec::new();
+    for e in fs::read_dir(root.join("std")).unwrap() {
+        let p = e.unwrap().path();
+        for line in fs::read_to_string(&p).unwrap().lines() {
+            let Some(rest) = line.trim().strip_prefix("extern fn ") else {
+                continue;
+            };
+            let params = &rest[rest.find('(').unwrap() + 1..rest.rfind(')').unwrap()];
+            let n = params.split(',').filter(|x| !x.trim().is_empty()).count();
+            if n > 6 {
+                wrong.push(format!("{}: {} has {n} parameters", p.display(), &rest[..rest.find('(').unwrap()]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "pack values so each extern takes at most 6:\n{}", wrong.join("\n"));
+}
+

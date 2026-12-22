@@ -384,8 +384,12 @@ void *bx_crypto_pbkdf2_sha512(const BxStr *password, const BxStr *salt, int64_t 
 // with the same result as in parallel), an optional secret key and
 // associated data. NULL when the memory can't be had. std/crypto.bx checked
 // the numbers.
-void *bx_crypto_argon2id(const BxStr *password, const BxStr *salt, int64_t memory_kib, int64_t passes,
-                         int64_t lanes, int64_t len, const BxStr *key, const BxStr *ad) {
+/* Six arguments: x86-64 passes only six in registers, and BinX's calls into C use only those.
+   sizes = memory_kib * 2048 + len (len <= 1024), work = passes * 2^24 + lanes (lanes < 2^24). */
+void *bx_crypto_argon2id(const BxStr *password, const BxStr *salt, int64_t sizes, int64_t work_costs,
+                         const BxStr *key, const BxStr *ad) {
+    int64_t memory_kib = sizes / 2048, len = sizes % 2048;
+    int64_t passes = work_costs / 16777216, lanes = work_costs % 16777216;
     void *work = malloc((size_t)memory_kib * 1024);
     if (!work) return NULL;
     unsigned char *out = malloc((size_t)len);
