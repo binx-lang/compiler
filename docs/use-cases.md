@@ -78,9 +78,9 @@ A PHP developer can read BinX on day one: `fn`, `if (...) { ... }`, `"Hello {nam
 Being honest about the current limits:
 
 - **Platforms.** BinX runs on macOS (Apple Silicon) and Linux, on ARM (Raspberry Pi, AWS Graviton and other ARM servers) and on Intel/AMD (x86-64, most cloud servers). Windows, Intel Macs, phones and microcontrollers aren't supported yet.
-- **Missing pieces of the language:** no generics, and no closures (functions can be passed by name).
-- **Missing standard library:** no MySQL or SQLite drivers, or calling other programs yet (files, gzip, `.env`, TCP clients, HTTPS/TLS, [the HTTP client](http-client.md) and PostgreSQL work).
-- **No package ecosystem yet:** the package manager works (`binx add`), but there are no community packages yet.
+- **Missing pieces of the language:** no generics of your own yet. The built-in `List`, `Map` and `Channel` work with any type, but you can't write a generic function or type like `fn first[T]`.
+- **Packages still on the way:** around 30 official packages are ready, among them [PostgreSQL, MySQL and Redis](packages.md), gRPC and Protocol Buffers, RabbitMQ, NATS, SQS and Beanstalkd, queues, mail, AWS, XML, ZIP and compression. SQLite, files, `.env`, HTTPS, [the HTTP client](http-client.md) and running other programs are built in. Still to come: Kafka, templates, JSON Schema, X.509 certificates, WebAuthn and image processing.
+- **No community packages yet:** the package manager works (`binx add`), and anyone can publish a package from a Git repository, but so far every package comes from the BinX project.
 - **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.
 
 As these fill in, the sweet spot stays the same: services that must be fast, cheap to run, safe with untrusted input, and simple for a team to maintain.
