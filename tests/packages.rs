@@ -1618,3 +1618,98 @@ fn a_package_cannot_reach_files_outside_it() {
     assert!(left.iter().all(|p| !p.ends_with("p.bx")), "{left:?}");
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A package may keep a package of its own in a folder inside it. Its files
+/// are compiled too, so binx.lock covers them: changing one in the store
+/// or in vendor/ stops the build. A folder outside the package is refused.
+#[test]
+fn the_lock_covers_the_folders_inside_a_package() {
+    let root = std::env::temp_dir().join(format!("binx-pkg-inner-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let env = Env::project(&root, "app");
+    fs::write(
+        env.app.join("main.bx"),
+        "import tax\n\nfn main() {\n  print(tax.rate())\n}\n",
+    )
+    .unwrap();
+    let publish = |name: &str, inner: &str| {
+        let src = root.join("src").join(name);
+        fs::create_dir_all(src.join("rates/quebec")).unwrap();
+        for (file, text) in [
+            (
+                "binx.json",
+                format!("{{\"name\": \"tax\", \"dependencies\": {{\"rates\": \"{inner}\"}}}}"),
+            ),
+            (
+                "tax.bx",
+                "import rates\n\nfn rate() -> Int {\n  rates.gst() + 1\n}\n".into(),
+            ),
+            (
+                "rates/binx.json",
+                "{\"name\": \"rates\", \"dependencies\": {\"quebec\": \"./quebec\"}}".into(),
+            ),
+            (
+                "rates/rates.bx",
+                "import quebec\n\nfn gst() -> Int {\n  quebec.base()\n}\n".into(),
+            ),
+            ("rates/quebec/binx.json", "{\"name\": \"quebec\"}".into()),
+            (
+                "rates/quebec/quebec.bx",
+                "fn base() -> Int {\n  4\n}\n".into(),
+            ),
+        ] {
+            fs::write(src.join(file), text).unwrap();
+        }
+        git(&src, &["init", "-q", "-b", "main"]);
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-qm", "v1.0.0"]);
+        git(&src, &["tag", "v1.0.0"]);
+        env.manifest(&format!(
+            "{{\"name\": \"app\", \"dependencies\": {{\"tax\": \"file://{}@1.0.0\"}}}}",
+            src.display()
+        ));
+        let _ = fs::remove_file(env.app.join("binx.lock"));
+    };
+
+    publish("tax", "./rates");
+    assert_eq!(env.run("main.bx"), "5\n");
+    env.ok(&["vendor"]);
+    for place in [env.app.join("vendor"), env.home.join("packages")] {
+        for file in ["rates.bx", "quebec.bx"] {
+            let f = walk(&place)
+                .into_iter()
+                .find(|p| p.ends_with(file))
+                .expect("the inner package's file");
+            let good = fs::read_to_string(&f).unwrap();
+            fs::write(&f, format!("{good}\n// changed\n")).unwrap();
+            env.fails(&["run", "main.bx"], "don't match binx.lock");
+            fs::write(&f, good).unwrap();
+        }
+        // A module swapped for a link to the same text.
+        let f = walk(&place)
+            .into_iter()
+            .find(|p| p.ends_with("tax.bx"))
+            .expect("tax.bx");
+        fs::rename(&f, root.join("tax.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("tax.txt"), &f).unwrap();
+        env.fails(&["run", "main.bx"], "is a symbolic link");
+        fs::remove_file(&f).unwrap();
+        fs::rename(root.join("tax.txt"), &f).unwrap();
+        assert_eq!(env.run("main.bx"), "5\n");
+        // Then the store, without the copy in vendor/.
+        let _ = fs::remove_dir_all(env.app.join("vendor"));
+    }
+
+    publish("tax2", "../tax/rates");
+    let beside = env
+        .home
+        .join("packages")
+        .join(root.join("src").strip_prefix("/").unwrap());
+    fs::create_dir_all(beside.join("tax/rates")).unwrap();
+    fs::write(beside.join("tax/rates/binx.json"), "{\"name\": \"rates\"}").unwrap();
+    env.fails(
+        &["check", "main.bx"],
+        "its dependency `rates` is the folder `../tax/rates`, outside the package",
+    );
+    let _ = fs::remove_dir_all(&root);
+}

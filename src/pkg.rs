@@ -653,25 +653,74 @@ fn ref_commit(url: &str, r: &str) -> Result<String, String> {
 }
 
 /// SHA-256 of the package files the compiler reads: binx.json and the .bx
-/// files in the package's folder, by name.
-fn checksum(dir: &Path) -> Result<String, String> {
+/// files in the package's folder, by name, then those of the folders inside
+/// it that it uses as packages of its own (`"parser": "./parser"`).
+fn checksum(key: &str, dir: &Path) -> Result<String, String> {
+    let mut h = Sha256::new();
+    hash_folder(&mut h, dir, "")?;
+    for (name, path) in inner_folders(key, dir)? {
+        hash_folder(&mut h, &path, &format!("{name}/"))?;
+    }
+    Ok(h.hex())
+}
+
+fn hash_folder(h: &mut Sha256, dir: &Path, prefix: &str) -> Result<(), String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n == MANIFEST || n.ends_with(".bx"))
         .collect();
     names.sort();
-    let mut h = Sha256::new();
     for n in names {
+        // Refused on download (`no_links`), so this one came later.
+        if dir.join(&n).is_symlink() {
+            return Err(format!(
+                "{} is a symbolic link, which a package can't have: delete that folder to download it again",
+                dir.join(&n).display()
+            ));
+        }
         let data = fs::read(dir.join(&n)).map_err(|e| format!("cannot read {n}: {e}"))?;
+        h.update(prefix.as_bytes());
         h.update(n.as_bytes());
         h.update(&[0]);
         h.update(&(data.len() as u64).to_be_bytes());
         h.update(&data);
     }
-    Ok(h.hex())
+    Ok(())
+}
+
+/// The folders inside a downloaded package that it uses as packages, and
+/// that those use, by their path in it. One outside the package is refused:
+/// its files aren't in the download, so nothing could vouch for them.
+fn inner_folders(key: &str, dir: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    let root = dir
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let mut found = BTreeMap::new();
+    let mut todo = vec![root.clone()];
+    while let Some(at) = todo.pop() {
+        // A binx.json that can't be read is reported where it's used.
+        let Ok(manifest) = read_manifest(&at) else {
+            continue;
+        };
+        for (alias, text) in &manifest.deps {
+            let Source::Path(p) = parse_spec(text, &at)?.src else {
+                continue; // from a repository: binx.lock has its own entry
+            };
+            let Ok(inside) = p.strip_prefix(&root) else {
+                return Err(format!(
+                    "package {key}: its dependency `{alias}` is the folder `{text}`, outside the package. Its author can name the repository it's published in instead, like \"github.com/acme/{alias}@1.0.0\""
+                ));
+            };
+            let name = inside.to_string_lossy().into_owned();
+            if p != root && found.insert(name, p.clone()).is_none() {
+                todo.push(p);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Where package `key` at `commit` lives, relative to the shared store
@@ -934,7 +983,7 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     let old = chosen.get(key).and_then(|c| c.lock.clone());
                     let (version, commit) = choose(key, url, req, old.as_ref().or(lock.get(key)))?;
                     let (dir, got) = fetch(Some(root), key, url, &version, &commit)?;
-                    let sum = checksum(&dir)?;
+                    let sum = checksum(key, &dir)?;
                     let seen = history.get(key).and_then(|l| l.signer.as_deref());
                     let signer = crate::signing::decide(key, &version, &got, seen, &policy)?;
                     if let (Some(fp), None) = (&signer, seen) {
@@ -942,6 +991,16 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     }
                     if let Some(l) = lock.get(key) {
                         if l.commit == commit && l.sha256 != sum {
+                            // Before binx.lock covered inner folders, it
+                            // held the sum of the package's own folder.
+                            let mut own = Sha256::new();
+                            hash_folder(&mut own, &dir, "")?;
+                            if own.hex() == l.sha256 {
+                                return Err(format!(
+                                    "binx.lock was written by an older binx, and doesn't cover the folders inside {key} {version}: delete {} and run `binx update`",
+                                    dir.display()
+                                ));
+                            }
                             let fix = if dir.starts_with(root.join("vendor")) {
                                 "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
                             } else {
@@ -1495,6 +1554,46 @@ pub fn update(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A binx.lock from before inner folders were covered is told apart
+    /// from changed files.
+    #[test]
+    fn a_lock_without_inner_folders() {
+        let root = std::env::temp_dir().join(format!("binx-old-lock-{}", std::process::id()));
+        let commit = "0123456789abcdef";
+        let dir = root.join(format!("vendor/github.com/acme/tax@{commit}"));
+        fs::create_dir_all(dir.join("rates")).unwrap();
+        let write = |p: PathBuf, text: &str| fs::write(p, text).unwrap();
+        write(
+            root.join(MANIFEST),
+            r#"{"name": "app", "dependencies": {"tax": "github.com/acme/tax@1.0.0"}}"#,
+        );
+        write(
+            dir.join(MANIFEST),
+            r#"{"name": "tax", "dependencies": {"rates": "./rates"}}"#,
+        );
+        write(dir.join("tax.bx"), "");
+        write(dir.join("rates").join(MANIFEST), r#"{"name": "rates"}"#);
+        write(dir.join("rates/rates.bx"), "");
+        let lock = |sha256: String| {
+            let l = Locked {
+                version: "v1.0.0".into(),
+                commit: commit.into(),
+                sha256,
+                signer: None,
+            };
+            write_lock(&root, &BTreeMap::from([("github.com/acme/tax".into(), l)])).unwrap();
+            resolve(&root, Mode::Locked).err().unwrap_or_default()
+        };
+        assert_eq!(lock(checksum("tax", &dir).unwrap()), "");
+        let mut own = Sha256::new();
+        hash_folder(&mut own, &dir, "").unwrap();
+        let old = lock(own.hex());
+        assert!(old.contains("was written by an older binx"), "{old}");
+        let changed = lock("0".repeat(64));
+        assert!(changed.contains("don't match binx.lock"), "{changed}");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn specs_and_versions() {
