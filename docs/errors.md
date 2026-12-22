@@ -7568,6 +7568,55 @@ error: this makes an error and drops it: the function goes on as if nothing fail
   = help: to fail here, return it: `return error("...")`
 ```
 
+### this makes an error and drops it: the function goes on as if nothing failed
+
+```binx
+fn save(n: Int) -> ! {
+  if n < 0 {
+    Invalid("negative")
+  }
+}
+
+fn main() -> ! {
+  save(-1)
+}
+```
+
+```text
+error: this makes an error and drops it: the function goes on as if nothing failed
+ --> app.bx:3:5
+  |
+3 |     Invalid("negative")
+  |     ^^^^^^^^^^^^^^^^^^^
+  = help: to fail here, return it: `return error("...")`
+```
+
+### `save()` can fail, and nothing here handles that
+
+```binx
+fn save() -> ! {
+  return error("disk full")
+}
+
+fn main() {
+  let run = fn(n: Int) {
+    if n > 0 {
+      save()
+    }
+  }
+  run(1)
+}
+```
+
+```text
+error: `save()` can fail, and nothing here handles that
+ --> app.bx:8:7
+  |
+8 |       save()
+  |       ^^^^^^
+  = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `save()?`; or handle it here: `save() catch e { print(e.message) }`
+```
+
 ## sensitive
 
 ### BinX has no attribute `#[Validate]`
