@@ -49,7 +49,7 @@
 #define RED_ZONE 128 // below every frame: room for the registers a parking process saves
 #define MAX_STACK ((size_t)1 << 30)
 #define TIME_SLICE_MS 10 // a process running longer yields at its next call or loop turn
-#define YIELD_ROOM 160    // what bx_morestack pushes to yield (96) + the park (64)
+#define YIELD_ROOM 160    // what bx_morestack pushes to yield (96; 88 on x86-64) + the park (64)
 
 enum { ACT_PARK = 1, ACT_YIELD = 2, ACT_FINISH = 3, ACT_CRASH = 4 };
 _Noreturn void bx_proc_crash(BxWorker *w);
