@@ -517,6 +517,36 @@ fn vendored_and_cached_copies_keep_their_signer() {
     );
 }
 
+/// An old signed tag, listed again as a newer version by someone who can
+/// push but hasn't the key, is refused: its author signed another number.
+#[test]
+fn an_old_signed_tag_cannot_return_as_a_new_version() {
+    let lab = Lab::new("replay");
+    let (author, _) = lab.key("author");
+    let (url, src) = lab.package();
+    lab.release(&src, "1.0.0", 2, Some(&author));
+    lab.release(&src, "1.1.0", 3, Some(&author));
+    let app = lab.app(&url, "1.1.0", "");
+    lab.ok(env!("CARGO_BIN_EXE_binx"), &app, &["run", "main.bx"]);
+    let before = fs::read_to_string(app.join("binx.lock")).unwrap();
+
+    lab.ok(
+        "git",
+        &src,
+        &["push", "-q", "origin", "v1.0.0:refs/tags/v1.9.0"],
+    );
+    let o = lab.binx(&app, &["update"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("tag v1.9.0 was signed as v1.0.0"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(fs::read_to_string(app.join("binx.lock")).unwrap(), before);
+    let o = lab.binx(&app, &["run", "main.bx"]);
+    assert!(text(&o).ends_with("63\n"), "{}", text(&o));
+}
+
 /// A copy in vendor/ follows the same rules as a download: binx.lock says
 /// who signed it, and a copy it has no signer for isn't signed.
 #[test]

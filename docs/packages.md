@@ -218,6 +218,7 @@ From then on:
 | A new version, signed by the same key | Used |
 | A new version signed by **another key** | Refused: someone else may have published it. If the author really changed keys, they'll say so somewhere you trust; then you add the new key to `"signers"` |
 | A new version **not signed**, after signed ones | Refused, for the same reason |
+| An old signed tag, published again as a newer version | Refused: the number is part of what the author signed |
 | A tag changed after it was signed | Refused: the signature no longer matches, so these may not be the author's files. Nothing of it stays in the download cache |
 | `binx update` meets one of these | Stops, and leaves `binx.json` and `binx.lock` as they were |
 

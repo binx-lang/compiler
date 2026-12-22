@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: an old signed version of a package could be published again under a newer number** by someone who can push to its repository but hasn't the author's key. The number the author signed is now compared.
 - **Fixed: packages in `vendor/` skipped the signature rules**: an unsigned one was used even with `"signatures": "required"`, `"pinned"` or a list of `"signers"`.
 - **`binx.lock` now covers the folders inside a package that it uses as packages of its own**: before, changing their files in the download cache or in `vendor/` went unnoticed. A package that depends on a folder outside itself is refused.
 - **`http.serve` now fails when it can't listen, instead of printing a line and ending as if all was well**: "error: port 8080 is already in use: stop the program that uses it, or choose another port", and the program exits with a failure. It returns `!`, as do `serve_with`, `serve_tls` and `serve_tls_with`: write `http.serve(8080, route)?` in a `fn main() -> ! {`, or handle it with `catch`. On macOS it also notices a program that holds the port on one address only (Docker, PHP, Node), where both used to start. New: `net.listen_at(port)`, a `net.listen` that says why it failed.

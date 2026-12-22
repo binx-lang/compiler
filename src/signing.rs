@@ -166,6 +166,19 @@ pub fn signer(repo: &Path, commit: &str, version: &str, what: &str) -> Result<Si
         return Ok(Signer::Unsigned); // not signed, or signed with GPG
     };
     let (payload, sig) = body.split_at(at);
+    // The tag's own name is inside what was signed. The name git lists it
+    // under isn't: anyone who can push could list an old signed tag again
+    // as a new version.
+    let signed_as = String::from_utf8_lossy(payload)
+        .lines()
+        .take_while(|l| !l.is_empty())
+        .find_map(|l| l.strip_prefix("tag ").map(str::to_string))
+        .unwrap_or_default();
+    if signed_as != tag {
+        return Err(format!(
+            "{what}'s tag {tag} was signed as {signed_as}: someone published an old signed version again under a new number. Don't use this version"
+        ));
+    }
     check(payload, sig, "git").map(Signer::Signed).map_err(|why| {
         format!("the signature on {what}'s tag {tag} doesn't check out ({why}): the tag was changed after it was signed, so these may not be its author's files. Don't use this version")
     })
