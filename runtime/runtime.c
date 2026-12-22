@@ -333,21 +333,87 @@ void *bx_retain(void *o) {
     return o;
 }
 
-static void bx_drop(BxHdr *h);
+// Values may link to one another without end (a list made of `next: Node?`),
+// but this C stack ends. So freeing and copying go down NEST values and
+// leave what's deeper for later, on a list of its own.
+enum { NEST = 64 };
+
+static void bx_drop(BxHdr *h, int depth, BxHdr **later);
+
+// Frees a value nothing refers to any more. The values in `later` are
+// linked through their counts, which nothing else needs now.
+void bx_drop_all(void *o) {
+    BxHdr *h = o, *later = NULL;
+    bx_drop(h, 0, &later);
+    while (__builtin_expect((h = later) != NULL, 0)) {
+        later = (BxHdr *)h->rc;
+        bx_drop(h, 0, &later);
+    }
+}
 
 void bx_release(void *o) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return; // none, or an inline Decimal
     if (h->rc > 0) {
-        if (--h->rc == 0) bx_drop(h);
+        if (--h->rc == 0) bx_drop_all(h);
     } else if (h->rc == RC_SHARED) {
-        if (atomic_fetch_sub(&((BxShared *)h)->refs, 1) == 1) bx_chan_free(h);
+        if (atomic_fetch_sub(&((BxShared *)h)->refs, 1) == 1) bx_drop_all(h);
     }
+}
+
+// bx_release, for what a value being freed `depth` deep holds.
+void bx_release_in(void *o, int depth, BxHdr **later) {
+    BxHdr *h = o;
+    if (!h || ((uintptr_t)o & 1)) return;
+    if (h->rc > 0) {
+        if (--h->rc) return;
+    } else if (h->rc != RC_SHARED || atomic_fetch_sub(&((BxShared *)h)->refs, 1) != 1) {
+        return;
+    }
+    if (__builtin_expect(depth < NEST, 1)) {
+        bx_drop(h, depth + 1, later);
+    } else {
+        h->rc = (int64_t)*later;
+        *later = h;
+    }
+}
+
+// Places in the copy that still hold the original's value, to be copied.
+struct BxLater {
+    void ***at;
+    int64_t n, cap;
+};
+
+static void *copy_value(void *o, int depth, struct BxLater *later);
+
+// Copies the value in `*at` (the original's) in place, or notes it for later.
+void bx_copy_in(void **at, int depth, struct BxLater *later) {
+    if (__builtin_expect(depth < NEST, 1)) {
+        *at = copy_value(*at, depth + 1, later);
+        return;
+    }
+    if (later->n == later->cap) {
+        later->cap = later->cap ? later->cap * 2 : 64;
+        later->at = realloc(later->at, sizeof *later->at * (size_t)later->cap);
+        if (!later->at) bx_fatal("out of memory");
+    }
+    later->at[later->n++] = at;
 }
 
 // A copy of `o` sharing nothing with it, for another process (spawn, send).
 // Literals are immutable and channels are shared on purpose: both are reused.
 void *bx_deep_copy(void *o) {
+    struct BxLater later = {0};
+    void *c = copy_value(o, 0, &later);
+    while (__builtin_expect(later.n > 0, 0)) {
+        void **at = later.at[--later.n];
+        *at = copy_value(*at, 0, &later);
+    }
+    free(later.at);
+    return c;
+}
+
+static void *copy_value(void *o, int depth, struct BxLater *later) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
     if (h->rc < 0) return bx_retain(o);
@@ -364,14 +430,17 @@ void *bx_deep_copy(void *o) {
     case K_DEC:
         return bx_dec_copy(o);
     case K_MAP:
-        return bx_map_copy(o, 1);
+        return bx_map_copy_deep(o, depth, later);
     case K_STRUCT: {
         int64_t n = h->desc->nfields;
         BxStruct *s = o;
         BxStruct *c = bx_alloc(sizeof(BxHdr) + 8 * (size_t)n);
         c->h.rc = 1;
         c->h.desc = h->desc;
-        for (int64_t i = 0; i < n; i++) c->f[i] = bx_field_ref(h->desc, i) ? bx_deep_copy(s->f[i]) : s->f[i];
+        for (int64_t i = 0; i < n; i++) {
+            c->f[i] = s->f[i];
+            if (bx_field_ref(h->desc, i)) bx_copy_in(&c->f[i], depth, later);
+        }
         return c;
     }
     case K_LIST: {
@@ -386,34 +455,36 @@ void *bx_deep_copy(void *o) {
         // code stored references in a list that never released them.
         c->cap = l->len == 0 ? 0 : l->len < 4 ? 4 : l->len;
         c->items = c->cap ? bx_alloc(bx_item_size(l) * (size_t)c->cap) : NULL;
+        if (l->len) memcpy(c->items, l->items, bx_item_size(l) * (size_t)l->len);
         if (h->desc->refmask == LIST_REFS)
-            for (int64_t i = 0; i < l->len; i++) c->items[i] = bx_deep_copy(l->items[i]);
-        else if (l->len)
-            memcpy(c->items, l->items, bx_item_size(l) * (size_t)l->len);
+            for (int64_t i = 0; i < l->len; i++) bx_copy_in(&c->items[i], depth, later);
         return c;
     }
     }
     return o;
 }
 
-static void bx_drop(BxHdr *h) {
+static void bx_drop(BxHdr *h, int depth, BxHdr **later) {
     switch (h->desc->kind) {
     case K_STRUCT: {
         BxStruct *s = (BxStruct *)h;
         for (int64_t i = 0; i < h->desc->nfields; i++)
-            if (bx_field_ref(h->desc, i)) bx_release(s->f[i]);
+            if (bx_field_ref(h->desc, i)) bx_release_in(s->f[i], depth, later);
         break;
     }
     case K_LIST: {
         BxList *l = (BxList *)h;
         if (h->desc->refmask == LIST_REFS)
-            for (int64_t i = 0; i < l->len; i++) bx_release(l->items[i]);
+            for (int64_t i = 0; i < l->len; i++) bx_release_in(l->items[i], depth, later);
         bx_free(l->items);
         break;
     }
     case K_MAP:
-        bx_map_drop(h);
+        bx_map_drop(h, depth, later);
         break;
+    case K_CHAN:
+        bx_chan_free(h, depth, later);
+        return;
     default:
         break;
     }
@@ -427,7 +498,7 @@ void *bx_make_unique(void *o) {
     if (h->rc == 1) return o;
     void *copy;
     if (h->desc->kind == K_MAP) {
-        copy = bx_map_copy(o, 0);
+        copy = bx_map_copy(o);
     } else if (h->desc->kind == K_STRUCT) {
         int64_t n = h->desc->nfields;
         BxStruct *s = (BxStruct *)h;

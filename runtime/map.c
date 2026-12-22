@@ -282,31 +282,44 @@ void *bx_map_values(const BxMap *m, int64_t kind) { return column(m, 1, kind); }
 
 // ---------------------------------------------------------------- memory (runtime.c)
 
-void bx_map_drop(void *o) {
+void bx_map_drop(void *o, int depth, BxHdr **later) {
     BxMap *m = o;
     for (int64_t i = 0; i < m->used; i++) {
         if (m->e[i].hash & REMOVED) continue;
-        if (key_ref(m)) bx_release((void *)m->e[i].key);
-        if (val_ref(m)) bx_release((void *)m->e[i].val);
+        if (key_ref(m)) bx_release((void *)m->e[i].key); // a String
+        if (val_ref(m)) bx_release_in((void *)m->e[i].val, depth, later);
     }
     bx_free(m->e);
     bx_free(m->index);
     bx_free(m->tags);
 }
 
-// A copy of `o`. `deep`: for another process (nothing shared); else the
-// keys and values are shared (retained), for copy-on-write.
-void *bx_map_copy(const void *o, int deep) {
+// A copy of `o` for copy-on-write: the keys and values are shared (retained).
+void *bx_map_copy(const void *o) {
     const BxMap *m = o;
     BxMap *c = bx_map_new((int64_t)m->h.desc->refmask);
     for (int64_t i = 0; i < m->used; i++) {
         if (m->e[i].hash & REMOVED) continue;
-        int64_t k = m->e[i].key, v = m->e[i].val;
-        if (deep && key_ref(m)) k = (int64_t)bx_deep_copy((void *)k);
-        int64_t *cell = slot_of(c, k);
-        if (deep && key_ref(m)) bx_release((void *)k); // the map retained it
-        *cell = val_ref(m) ? (int64_t)(deep ? bx_deep_copy((void *)v) : bx_retain((void *)v)) : v;
+        int64_t v = m->e[i].val;
+        *slot_of(c, m->e[i].key) = val_ref(m) ? (int64_t)bx_retain((void *)v) : v;
     }
+    return c;
+}
+
+// A copy for another process: nothing shared (bx_deep_copy).
+void *bx_map_copy_deep(const void *o, int depth, struct BxLater *later) {
+    const BxMap *m = o;
+    BxMap *c = bx_map_new((int64_t)m->h.desc->refmask);
+    for (int64_t i = 0; i < m->used; i++) {
+        if (m->e[i].hash & REMOVED) continue;
+        int64_t k = m->e[i].key;
+        if (key_ref(m)) k = (int64_t)bx_deep_copy((void *)k);
+        *slot_of(c, k) = m->e[i].val;
+        if (key_ref(m)) bx_release((void *)k); // the map retained it
+    }
+    // Then the values, once the entries don't move any more.
+    if (val_ref(m))
+        for (int64_t i = 0; i < c->used; i++) bx_copy_in((void **)&c->e[i].val, depth, later);
     return c;
 }
 

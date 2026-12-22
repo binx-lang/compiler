@@ -192,10 +192,31 @@ static int parse_time(const char *s, int n, int64_t *out, int64_t *out_off) {
     return 1;
 }
 
-static void encode(Buf *b, int64_t v, const int64_t *d) {
+// A Map's key, always a string in JSON, and its colon.
+static void put_key(Buf *b, int64_t key, const int64_t *kd) {
+    if (kd[0] == 2) put_str(b, (const BxStr *)key);
+    else {
+        putc1(b, '"');
+        put_int(b, key);
+        putc1(b, '"');
+    }
+    putc1(b, ':');
+}
+
+// Values may be nested without end (`next: Node?`), but the C stack ends:
+// below this depth, encode_deep takes over.
+enum { NEST = 200 };
+
+static void encode_deep(Buf *b, int64_t v, const int64_t *d);
+
+static void encode(Buf *b, int64_t v, const int64_t *d, int depth) {
+    if (__builtin_expect(depth > NEST, 0)) {
+        encode_deep(b, v, d);
+        return;
+    }
     switch (d[0]) {
     case 15:
-        if (b->reveal) encode(b, v, (const int64_t *)d[1]);
+        if (b->reveal) encode(b, v, (const int64_t *)d[1], depth);
         else put(b, "\"[hidden]\"", 10);
         return;
     case 0: put_int(b, v); return;
@@ -221,7 +242,7 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
         for (int64_t i = 0; i < d[1]; i++) {
             const BxStr *key = (const BxStr *)d[2 + 2 * i];
             put(b, key->data, key->len);
-            encode(b, fields[i], (const int64_t *)d[3 + 2 * i]);
+            encode(b, fields[i], (const int64_t *)d[3 + 2 * i], depth + 1);
         }
         putc1(b, '}');
         return;
@@ -231,7 +252,7 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
         putc1(b, '[');
         for (int64_t i = 0; i < l->len; i++) {
             if (i) putc1(b, ',');
-            encode(b, bx_list_get(l, i), (const int64_t *)d[1]);
+            encode(b, bx_list_get(l, i), (const int64_t *)d[1], depth + 1);
         }
         putc1(b, ']');
         return;
@@ -242,27 +263,84 @@ static void encode(Buf *b, int64_t v, const int64_t *d) {
         putc1(b, '{');
         for (int first = 1; bx_map_next((const void *)v, &pos, &key, &val); first = 0) {
             if (!first) putc1(b, ',');
-            if (kd[0] == 2) put_str(b, (const BxStr *)key);
-            else {
-                putc1(b, '"');
-                put_int(b, key);
-                putc1(b, '"');
-            }
-            putc1(b, ':');
-            encode(b, val, (const int64_t *)d[2]);
+            put_key(b, key, kd);
+            encode(b, val, (const int64_t *)d[2], depth + 1);
         }
         putc1(b, '}');
         return;
     }
     case 5:
         if (!v) put(b, "null", 4);
-        else encode(b, v, (const int64_t *)d[1]);
+        else encode(b, v, (const int64_t *)d[1], depth);
         return;
     case 6:
         if (!v) put(b, "null", 4);
-        else encode(b, ((const BxBox *)v)->v, (const int64_t *)d[1]);
+        else encode(b, ((const BxBox *)v)->v, (const int64_t *)d[1], depth);
         return;
     default: put(b, "null", 4); return;
+    }
+}
+
+// A struct, list or map being written: `i` is how far it got.
+typedef struct {
+    const int64_t *d;
+    int64_t v, i;
+} Open;
+
+// As `encode`, for any depth: the structs, lists and maps being written are
+// in a list instead of being calls inside one another (a little slower).
+static void encode_deep(Buf *b, int64_t v, const int64_t *d) {
+    Open *open = NULL;
+    int64_t n = 0, cap = 0;
+    for (;;) {
+        // Out of its option, if it's there.
+        while (v && (d[0] == 5 || d[0] == 6 || (d[0] == 15 && b->reveal))) {
+            if (d[0] == 6) v = ((const BxBox *)v)->v;
+            d = (const int64_t *)d[1];
+        }
+        if (d[0] == 3 || d[0] == 4 || d[0] == 10) {
+            if (n == cap) {
+                cap = cap ? cap * 2 : 64;
+                open = realloc(open, sizeof *open * (size_t)cap);
+                if (!open) bx_fatal("out of memory");
+            }
+            open[n++] = (Open){d, v, 0};
+            putc1(b, d[0] == 4 ? '[' : '{');
+        } else {
+            encode(b, v, d, 0);
+        }
+        // The next value of the innermost one; those with no more are closed.
+        for (;;) {
+            if (!n) {
+                free(open);
+                return;
+            }
+            Open *o = &open[n - 1];
+            if (o->d[0] == 3 && o->i < o->d[1]) {
+                const BxStr *key = (const BxStr *)o->d[2 + 2 * o->i];
+                put(b, key->data, key->len);
+                v = ((const int64_t *)o->v)[2 + o->i];
+                d = (const int64_t *)o->d[3 + 2 * o->i];
+                o->i++;
+                break;
+            }
+            if (o->d[0] == 4 && o->i < ((const BxList *)o->v)->len) {
+                if (o->i) putc1(b, ',');
+                v = bx_list_get((const BxList *)o->v, o->i++);
+                d = (const int64_t *)o->d[1];
+                break;
+            }
+            int64_t key;
+            int first = o->i == 0;
+            if (o->d[0] == 10 && bx_map_next((const void *)o->v, &o->i, &key, &v)) {
+                if (!first) putc1(b, ',');
+                put_key(b, key, (const int64_t *)o->d[1]);
+                d = (const int64_t *)o->d[2];
+                break;
+            }
+            putc1(b, o->d[0] == 4 ? ']' : '}');
+            n--;
+        }
     }
 }
 
@@ -273,7 +351,7 @@ static BxStr *encode_value(int64_t v, const int64_t *d, int reveal) {
     b.len = 0;
     b.cap = sizeof b.local;
     b.reveal = reveal;
-    encode(&b, v, d);
+    encode(&b, v, d, 0);
     BxStr *s = bx_str_from(b.p, b.len);
     if (b.p != b.local) free(b.p);
     return s;

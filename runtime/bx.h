@@ -202,15 +202,21 @@ void *bx_take_ok(void *o, int64_t is_ref);
 // Maps (runtime/map.c).
 void *bx_map_new(int64_t kind);
 void bx_map_put(void *m, int64_t key, int64_t val);
-void bx_map_drop(void *m);
-void *bx_map_copy(const void *m, int deep);
+void bx_map_drop(void *m, int depth, BxHdr **later);
+struct BxLater;
+void *bx_map_copy(const void *m);
+void *bx_map_copy_deep(const void *m, int depth, struct BxLater *later);
 int bx_map_next(const void *m, int64_t *pos, int64_t *key, int64_t *val);
 // Decimals (runtime/decimal.c).
 void *bx_dec_copy(const void *d);
 int bx_dec_fmt(char *out, const void *d);         // needs 48 bytes
 void *bx_dec_parse(const char *p, int64_t n);    // NULL if it doesn't fit
 void *bx_deep_copy(void *o);
-void bx_chan_free(void *o);
+void bx_chan_free(void *o, int depth, BxHdr **later);
+// Freeing and copying what a value holds (runtime.c, NEST).
+void bx_drop_all(void *o);
+void bx_release_in(void *o, int depth, BxHdr **later);
+void bx_copy_in(void **at, int depth, struct BxLater *later);
 // A panic stops the running process (and releases what it held); the rest
 // of the program goes on. In main, or outside any process, it ends the
 // program with status 101, as does bx_fatal (for failures of the system

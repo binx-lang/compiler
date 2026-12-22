@@ -2375,21 +2375,22 @@ void *bx_chan_new_max(int64_t n) {
     return c;
 }
 
-void bx_chan_free(void *o) {
+// From bx_drop (runtime.c): nothing refers to the channel any more.
+void bx_chan_free(void *o, int depth, BxHdr **later) {
     BxChan *c = o;
     free(c->swait);
     for (int64_t i = 0; i < c->len; i++)
         if (c->item_refs) {
             int64_t k = (c->head + i) % c->cap;
             bx_turn_move(-c->sizes[k]); // whoever frees the channel isn't charged
-            bx_release((void *)c->buf[k]);
+            bx_release_in((void *)c->buf[k], depth, later);
         }
     free(c->buf);
     free(c->sizes);
     free(c->waiters);
     if (c->reason) bx_release(c->reason);
     for (int64_t i = 0; i < c->rn; i++)
-        if (c->rmask >> i & 1) bx_release((void *)c->rargs[i]);
+        if (c->rmask >> i & 1) bx_release_in((void *)c->rargs[i], depth, later);
     free(c);
 }
 
@@ -2980,7 +2981,7 @@ static void proc_ended(BxProc *p) {
     int named = c->named;
     bx_unlock(&names_lock);
     if (named) names_forget(c); // after bx_crash set c->reason: whoever sees it closed reads it
-    if (atomic_fetch_sub(&c->refs, 1) == 1) bx_chan_free(c);
+    if (atomic_fetch_sub(&c->refs, 1) == 1) bx_drop_all(c);
 }
 
 // ---------------------------------------------------------------- names
@@ -3089,7 +3090,7 @@ void bx_proc_unregister(const BxStr *name) {
     if (e) *at = e->next;
     bx_unlock(&names_lock);
     if (e) {
-        if (atomic_fetch_sub(&e->c->refs, 1) == 1) bx_chan_free(e->c);
+        if (atomic_fetch_sub(&e->c->refs, 1) == 1) bx_drop_all(e->c);
         free(e);
     }
 }
@@ -3115,7 +3116,7 @@ static void names_forget(BxChan *h) {
     while (gone) {
         Name *e = gone;
         gone = e->next;
-        if (atomic_fetch_sub(&e->c->refs, 1) == 1) bx_chan_free(e->c);
+        if (atomic_fetch_sub(&e->c->refs, 1) == 1) bx_drop_all(e->c);
         free(e);
     }
 }
