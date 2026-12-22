@@ -516,6 +516,12 @@ void *bx_list_filled(int64_t n, int64_t v, int64_t kind) {
         snprintf(msg, sizeof msg, "List.filled needs 0 or more items, but the count is %lld", (long long)n);
         bx_panic_msg(msg);
     }
+    if (n > INT64_MAX / 16) { // its size in bytes wouldn't fit in an Int
+        if (kind == LIST_REFS) bx_release((void *)v);
+        char msg[160];
+        snprintf(msg, sizeof msg, "List.filled can't make a list of %lld items: no computer has that much memory", (long long)n);
+        bx_panic_msg(msg);
+    }
     BxList *l = bx_list_new(kind, n);
     if (kind == LIST_BYTES) {
         memset(l->items, (int)(v & 1), (size_t)n);
@@ -539,9 +545,13 @@ void *bx_list_filled(int64_t n, int64_t v, int64_t kind) {
 // there is room already, it does nothing.
 // `kind` is the item kind, as for bx_list_push: an empty list learns it
 // here, because the pushes that follow may all take the compiled fast path.
+// The loop may end long before its range does (`for i in 0..10^15` with a
+// `break`), so it reserves RESERVE_MAX items at most; past that the list
+// doubles as usual.
+#define RESERVE_MAX ((int64_t)1 << 24)
 void bx_list_reserve(BxList *l, int64_t extra, int64_t kind) {
     if (extra <= 0 || l->h.rc != 1) return;
-    int64_t want = l->len + extra;
+    int64_t want = l->len + (extra < RESERVE_MAX ? extra : RESERVE_MAX);
     if (want <= l->cap) return;
     if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
     l->items = bx_realloc(l->items, bx_item_size(l) * (size_t)want);

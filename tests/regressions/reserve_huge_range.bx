@@ -1,0 +1,10 @@
+fn main() {
+  var xs: List[String] = []
+  for i in 0..1000000000000000 {
+    xs.push("{i}")
+    if i == 10 {
+      break
+    }
+  }
+  print(xs.len())
+}

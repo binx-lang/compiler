@@ -2118,6 +2118,11 @@ impl Vm {
                         "List.filled needs 0 or more items, but the count is {n}"
                     ));
                 }
+                if n > i64::MAX / 16 {
+                    return Err(format!(
+                        "List.filled can't make a list of {n} items: no computer has that much memory"
+                    ));
+                }
                 st.push(V::List(Rc::new(vec![v; n as usize])));
             }
             Op::Len => {
