@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: an operand could change after it was evaluated.** In `s + (if c { s = "new" ... })`, the left side read `s` again after the block had replaced it, even from freed memory; `two(x, if ... { x = 7 ... })` passed the new `x`. Each operand is now evaluated once, left to right, as the specification says. The index in `xs[f()] = v` also runs before the value, and before the list is made ready to write.
 - **Fixed: `continue`, `break` and `return` in the middle of an expression** (`out.push("item " + (match n { some(v) -> ... none -> { continue } }))`) left on the stack what the expression had already computed. It leaked memory, and in a loop could overflow the stack or free the wrong value.
 - **Fixed: two variables with the same name could give a wrong answer.** With `let n = 10` in one block and `ok(n)`, `err(n)` or an enum case holding `n` in another, optimized code could use 10 for both. The optimizer now sees every name a pattern binds.
 - **Fixed: a `sqlite` pool did the opposite of its job when a connection came back**: one with a transaction left open was kept, still inside it (the next borrower saw its rows, and others got "database is locked"), and a healthy one was closed. An open transaction is now rolled back, and connections are reused.

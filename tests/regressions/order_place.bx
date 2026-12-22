@@ -1,0 +1,16 @@
+// Spec 4.1: in `place = value` the index expressions run first, then the value.
+fn say(s: String, n: Int) -> Int {
+  print(s)
+  n
+}
+
+fn main() {
+  var xs = [1, 2, 3]
+  xs[say("index", 1)] = say("value", 9)
+  var ss = ["a", "b"]
+  ss[say("index", 1)] = "v{say("value", 9)}"
+  var m: Map[Int, Int] = {}
+  m[say("key", 1)] = say("value", 9)
+  xs[say("index", 1)] += say("value", 1)
+  print("{xs[1]} {ss[1]} {m[1] ?? 0}")
+}

@@ -1,0 +1,117 @@
+// An operand is evaluated once, before what's on its right: a block there
+// that replaces, grows or shares the same variable doesn't change it (it
+// once read freed memory).
+type City {
+  name: String
+  people: Int
+}
+
+fn two(a: String, b: String) -> String {
+  "{a}|{b}"
+}
+
+fn noise(k: Int) -> Int {
+  var junk: List[String] = []
+  for i in 0..40 {
+    junk.push("JUNKJUNKJUNKJUNKJUNKJUNKJUNK {i} {k}")
+  }
+  junk.len()
+}
+
+fn keep(ch: Channel[List[Int]], xs: List[Int]) -> Int {
+  ch.send(xs)
+  0
+}
+
+fn main() {
+  var k = 3
+  var s = "Montreal, long enough for the heap {k}"
+  print(s + (if k > 0 {
+    s = "Laval {k}"
+    k += noise(k) - 40
+    "+"
+  } else {
+    "-"
+  }))
+
+  print(two(s, if k > 0 {
+    s = "Gatineau {k}"
+    k += noise(k) - 40
+    "b"
+  } else {
+    "c"
+  }))
+
+  var price: Decimal = 123456789012345678901234567890.5
+  let one: Decimal = 1
+  print(price + (if k > 0 {
+    price = 987654321098765432109876543210.5
+    k += noise(k) - 40
+    one
+  } else {
+    price
+  }))
+
+  var data = "Sherbrooke {k}".to_bytes()
+  print(data == (if k > 0 {
+    data = "Trois-Rivieres {k}".to_bytes()
+    k += noise(k) - 40
+    "Sherbrooke 3".to_bytes()
+  } else {
+    "".to_bytes()
+  }))
+
+  var xs = [10, 20, 30]
+  print(xs[if k > 0 {
+    xs = [7]
+    k += noise(k) - 40
+    2
+  } else {
+    0
+  }])
+
+  for i in 0..3 {
+    let n = xs.len() + (if i < 2 {
+      xs.push(i)
+      100
+    } else {
+      0
+    })
+    print(n, " ", xs.len())
+  }
+
+  // The index shares the list that is written: the copy keeps its values.
+  let ch: Channel[List[Int]] = channel(4)
+  var ys = [1, 2, 3]
+  ys[keep(ch, ys)] = 99
+  let sent = ch.receive() ?? []
+  print(ys[0], " ", sent[0])
+  var zs: List[Int] = []
+  ys[if k > 0 {
+    zs = ys
+    1
+  } else {
+    0
+  }] += 5
+  print(ys[1], " ", zs[1])
+
+  var cities = [City("Quebec", 1)]
+  var saved: List[City] = []
+  cities[if k > 0 {
+    saved = cities
+    0
+  } else {
+    0
+  }].name = "Levis"
+  print(cities[0].name, " ", saved[0].name)
+
+  var counts: Map[String, Int] = {"a": 1}
+  var old: Map[String, Int] = {}
+  counts[if k > 0 {
+    old = counts
+    "a{k}"
+  } else {
+    "a"
+  }] = 2
+  print(counts.len(), " ", old.len())
+}
