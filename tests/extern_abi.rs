@@ -104,10 +104,17 @@ fn externs_take_at_most_six_parameters() {
             let params = &rest[rest.find('(').unwrap() + 1..rest.rfind(')').unwrap()];
             let n = params.split(',').filter(|x| !x.trim().is_empty()).count();
             if n > 6 {
-                wrong.push(format!("{}: {} has {n} parameters", p.display(), &rest[..rest.find('(').unwrap()]));
+                wrong.push(format!(
+                    "{}: {} has {n} parameters",
+                    p.display(),
+                    &rest[..rest.find('(').unwrap()]
+                ));
             }
         }
     }
-    assert!(wrong.is_empty(), "pack values so each extern takes at most 6:\n{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "pack values so each extern takes at most 6:\n{}",
+        wrong.join("\n")
+    );
 }
-
