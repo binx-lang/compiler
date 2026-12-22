@@ -1,0 +1,39 @@
+// Bodies in chunks arrive whole, and a request whose end is ambiguous is
+// refused: it could hide another request ("request smuggling").
+import http
+
+fn route(req: http.Request) -> http.Response {
+  http.text("{req.path} [{req.body}]")
+}
+
+fn ask(name: String, headers: String, body: String) {
+  let answer = http.respond_to("POST /a HTTP/1.1\r\nHost: x\r\n{headers}\r\n{body}", route)
+  let line = answer.slice(9, answer.find("\r\n") ?? 0)
+  let text = answer.slice((answer.find("\r\n\r\n") ?? 0) + 4, answer.len())
+  print("{name}: {line} {text}")
+}
+
+fn main() {
+  let chunked = "Transfer-Encoding: chunked\r\n"
+  ask("chunks", chunked, "5\r\nhello\r\n1;name=v\r\n \r\n00A\r\nMontréal!\r\n0\r\n\r\n")
+  ask("any case", "transfer-encoding: Chunked\r\n", "1\r\nx\r\n0\r\n\r\n")
+  ask("a trailer", chunked, "1\r\nx\r\n0\r\nExpires: never\r\nX: 1\r\n\r\n")
+  ask("no chunk at all", chunked, "0\r\n\r\n")
+  ask("same length twice", "Content-Length: 2\r\nContent-Length: 2\r\n", "ok")
+
+  ask("a request, not a chunk", chunked, "GET /admin HTTP/1.1\r\n\r\n")
+  ask("wrong chunk size", chunked, "3\r\nhello\r\n0\r\n\r\n")
+  ask("negative size", chunked, "-1\r\nx\r\n0\r\n\r\n")
+  ask("no size", chunked, "\r\nx\r\n0\r\n\r\n")
+  ask("huge size", chunked, "ffffffffffff\r\nx\r\n")
+  ask("too big", chunked, "1000001\r\nx\r\n")
+  ask("unfinished", chunked, "5\r\nhel")
+  ask("line feed in a size", chunked, "1;a\nb\r\nx\r\n0\r\n\r\n")
+  ask("length and chunks", "Content-Length: 5\r\n{chunked}", "0\r\n\r\n")
+  ask("two lengths", "Content-Length: 0\r\nContent-Length: 2\r\n", "ok")
+  ask("two encodings", "{chunked}{chunked}", "0\r\n\r\n")
+  ask("another encoding", "Transfer-Encoding: gzip, chunked\r\n", "0\r\n\r\n")
+  ask("line feed in a header", "X: a\nContent-Length: 2\r\n", "ok")
+
+  print(http.respond_to("POST / HTTP/1.0\r\n{chunked}\r\n0\r\n\r\n", route).slice(9, 24))
+}

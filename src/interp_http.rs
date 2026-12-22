@@ -57,6 +57,10 @@ fn headers(b: &[u8], end: usize) -> Option<Vec<(&[u8], &[u8])>> {
         while let [rest @ .., b' ' | b'\t'] = v {
             v = rest;
         }
+        // Another server could read these as the end of the line.
+        if v.iter().any(|c| b"\n\r\0".contains(c)) {
+            return None;
+        }
         out.push((&line[..colon], v));
         h = le + 2;
     }
@@ -127,10 +131,25 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
             let Some(hs) = headers(b, end) else {
                 return Some(V::Int(-1));
             };
-            let len = hs
-                .iter()
-                .find(|(n, _)| eq_nocase(n, "content-length"))
-                .map(|(_, v)| *v);
+            let all = |name: &str| -> Vec<&[u8]> {
+                hs.iter()
+                    .filter(|(n, _)| eq_nocase(n, name))
+                    .map(|(_, v)| *v)
+                    .collect()
+            };
+            let lens = all("content-length");
+            let encodings = all("transfer-encoding");
+            let old = bytes(&args[2]) == b"HTTP/1.0";
+            // Two answers to how long the body is: see bx_http_meta in
+            // runtime/http.c.
+            if lens.iter().any(|v| *v != lens[0])
+                || encodings.len() > 1
+                || (encodings.len() == 1
+                    && (old || !lens.is_empty() || !eq_nocase(encodings[0], "chunked")))
+            {
+                return Some(V::Int(-1));
+            }
+            let len = lens.first().copied();
             let conn = hs
                 .iter()
                 .find(|(n, _)| eq_nocase(n, "connection"))
@@ -142,12 +161,42 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 }
                 n = v.iter().fold(0, |a, &c| a * 10 + i64::from(c - b'0'));
             }
-            let keep = if bytes(&args[2]) == b"HTTP/1.0" {
+            let keep = if old {
                 conn.is_some_and(|c| eq_nocase(c, "keep-alive"))
             } else {
                 !conn.is_some_and(|c| eq_nocase(c, "close"))
             };
-            V::Int(n * 2 + i64::from(keep))
+            V::Int(if encodings.is_empty() {
+                n * 2 + i64::from(keep)
+            } else {
+                -2 - i64::from(keep)
+            })
+        }
+        "bx_http_chunk" => {
+            let b = bytes(&args[0]);
+            let b = &b[(int(&args[1]).max(0) as usize).min(b.len())..];
+            let line_end = find_crlf(b, 0, b.len());
+            if line_end.unwrap_or(b.len()) > 1022 {
+                return Some(V::Int(-2));
+            }
+            let digits = b.iter().take_while(|c| c.is_ascii_hexdigit()).count();
+            let after = b.get(digits);
+            if digits > 10
+                || (after.is_some() && digits == 0)
+                || after.is_some_and(|c| !b";\r \t".contains(c))
+            {
+                return Some(V::Int(-2));
+            }
+            let Some(le) = line_end else {
+                return Some(V::Int(-1));
+            };
+            if b[digits..le].iter().any(|c| b"\n\r\0".contains(c)) {
+                return Some(V::Int(-2));
+            }
+            let size = b[..digits].iter().fold(0, |n, c| {
+                n * 16 + (*c as char).to_digit(16).unwrap_or(0) as i64
+            });
+            V::Int(size * 2048 + le as i64 + 2)
         }
         "bx_http_bytes" => {
             let b = bytes(&args[0]);

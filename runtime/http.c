@@ -92,6 +92,12 @@ static int each_header(const char *p, const char *e, HeaderFn f, void *ctx) {
         const char *v = colon + 1, *ve = le;
         while (v < ve && (*v == ' ' || *v == '\t')) v++;
         while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+        // A line feed alone, a carriage return alone or a NUL: another
+        // server on the way may read it as the end of the line, and so see
+        // other headers than this one does.
+        unsigned bad = 0;
+        for (const char *c = v; c < ve; c++) bad |= *c == '\n' || *c == '\r' || *c == 0;
+        if (bad) return -1;
         int r = f(h, colon - h, v, ve - v, ctx);
         if (r) return r;
         h = le + 2;
@@ -169,21 +175,31 @@ void *bx_http_header(const BxStr *head, const BxStr *name) {
 }
 
 typedef struct {
-    int has_len, has_conn;
-    const char *len, *conn;
-    int64_t lenn, connn;
+    int has_len, has_conn, has_te;
+    int bad; // two answers to how long the body is
+    const char *len, *conn, *te;
+    int64_t lenn, connn, ten;
 } Meta;
+
+static int eq_nocase(const char *a, int64_t n, const char *b);
 
 static int meta_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {
     Meta *m = ctx;
-    if (nl == 14 && !m->has_len) {
+    if (nl == 14) {
         static const char cl[] = "content-length";
         int same = 1;
         for (int i = 0; i < 14 && same; i++) same = lower((unsigned char)n[i]) == (unsigned char)cl[i];
         if (same) {
+            // Twice the same length is harmless (RFC 9110, 8.6).
+            if (m->has_len && (m->lenn != vl || memcmp(m->len, v, (size_t)vl) != 0)) m->bad = 1;
             m->has_len = 1, m->len = v, m->lenn = vl;
             return 0;
         }
+    }
+    if (nl == 17 && eq_nocase(n, nl, "transfer-encoding")) {
+        if (m->has_te) m->bad = 1;
+        m->has_te = 1, m->te = v, m->ten = vl;
+        return 0;
     }
     if (nl == 10 && !m->has_conn) {
         static const char cn[] = "connection";
@@ -194,16 +210,18 @@ static int meta_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *c
     return 0;
 }
 
-static int eq_nocase(const char *a, int64_t n, const char *b);
-
 // One pass over the header lines of head buf[0..end]: checks every line
-// and finds Content-Length and Connection (the first of each, as `header`
-// does). Returns -1 if a line is malformed or Content-Length is invalid,
-// else length * 2 + (1 if the connection stays open). Replaces three
-// separate scans (checking, bx_http_content_length, bx_http_keep_alive).
+// and finds how long the body is and whether the connection stays open.
+// Returns length * 2 + (1 if it stays open); for a body in chunks, -3 if it
+// stays open and -2 if not; -1 if a line is malformed, or if the length is
+// invalid or ambiguous. Ambiguous means that a proxy in front of this
+// server could see the request end elsewhere, and so take what follows for
+// another client's request ("request smuggling"): two different lengths, a
+// length and chunks, an encoding other than `chunked`, or chunks in
+// HTTP/1.0. Those are refused, never guessed (RFC 9112, 6.3).
 int64_t bx_http_meta(const BxStr *buf, int64_t end, const BxStr *version) {
     Meta m = {0};
-    if (each_header(buf->data, buf->data + end, meta_fn, &m) < 0) return -1;
+    if (each_header(buf->data, buf->data + end, meta_fn, &m) < 0 || m.bad) return -1;
     int64_t n = 0;
     if (m.has_len) {
         if (m.lenn == 0 || m.lenn > 15) return -1;
@@ -212,10 +230,34 @@ int64_t bx_http_meta(const BxStr *buf, int64_t end, const BxStr *version) {
             n = n * 10 + (m.len[i] - '0');
         }
     }
+    int old = version->len == 8 && memcmp(version->data, "HTTP/1.0", 8) == 0;
+    if (m.has_te && (m.has_len || old || !eq_nocase(m.te, m.ten, "chunked"))) return -1;
     int keep;
-    if (version->len == 8 && memcmp(version->data, "HTTP/1.0", 8) == 0) keep = m.has_conn && eq_nocase(m.conn, m.connn, "keep-alive");
+    if (old) keep = m.has_conn && eq_nocase(m.conn, m.connn, "keep-alive");
     else keep = !(m.has_conn && eq_nocase(m.conn, m.connn, "close"));
-    return n * 2 + keep;
+    return m.has_te ? -2 - keep : n * 2 + keep;
+}
+
+// The size line of a body's chunk, at buf[at..]: "1a;name=value\r\n". Its
+// size * 2048 + the line's length; -1 if it isn't all there yet; -2 if it's
+// malformed. At most 1024 bytes long.
+int64_t bx_http_chunk(const BxStr *buf, int64_t at) {
+    const char *p = buf->data + at, *e = buf->data + buf->len;
+    const char *line_end = find_crlf(p, e);
+    if ((line_end ? line_end : e) - p > 1022) return -2;
+    int64_t size = 0, digits = 0;
+    const char *c = p;
+    for (; c < e; c++, digits++) {
+        int d = *c >= '0' && *c <= '9' ? *c - '0' : lower((unsigned char)*c) >= 'a' && lower((unsigned char)*c) <= 'f' ? lower((unsigned char)*c) - 'a' + 10 : -1;
+        if (d < 0) break;
+        if (digits == 10) return -2;
+        size = size * 16 + d;
+    }
+    if (c < e && (digits == 0 || (*c != ';' && *c != '\r' && *c != ' ' && *c != '\t'))) return -2;
+    if (!line_end) return -1;
+    for (; c < line_end; c++)
+        if (*c == '\n' || *c == '\r' || *c == 0) return -2;
+    return size * 2048 + (line_end + 2 - p);
 }
 
 static int eq_nocase(const char *a, int64_t n, const char *b) {

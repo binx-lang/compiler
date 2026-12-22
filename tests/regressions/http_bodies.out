@@ -1,0 +1,19 @@
+chunks: 200 OK /a [hello Montréal!]
+any case: 200 OK /a [x]
+a trailer: 200 OK /a [x]
+no chunk at all: 200 OK /a []
+same length twice: 200 OK /a [ok]
+a request, not a chunk: 400 Bad Request Bad Request
+wrong chunk size: 400 Bad Request Bad Request
+negative size: 400 Bad Request Bad Request
+no size: 400 Bad Request Bad Request
+huge size: 400 Bad Request Bad Request
+too big: 413 Content Too Large Content Too Large
+unfinished: 400 Bad Request Bad Request
+line feed in a size: 400 Bad Request Bad Request
+length and chunks: 400 Bad Request Bad Request
+two lengths: 400 Bad Request Bad Request
+two encodings: 400 Bad Request Bad Request
+another encoding: 400 Bad Request Bad Request
+line feed in a header: 400 Bad Request Bad Request
+400 Bad Request
