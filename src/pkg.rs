@@ -765,18 +765,21 @@ fn no_links(repo: &str, commit: &str, key: &str) -> Result<(), String> {
 /// `binx vendor` put them there, else from the shared store, downloading
 /// them into it if needed. `version` is recorded for `binx packages`.
 /// Also who signed that version's tag, checked when it was downloaded.
+/// `vendor/` holds no signatures, so it is used only for the commit in
+/// `locked`, whose signer binx.lock recorded.
 fn fetch(
-    root: Option<&Path>,
+    root: &Path,
+    locked: Option<&Locked>,
     key: &str,
     url: &str,
     version: &str,
     commit: &str,
 ) -> Result<(PathBuf, Signer), String> {
     let rel = store_path(key, commit)?;
-    if let Some(r) = root {
-        let v = r.join("vendor").join(&rel);
+    if let Some(l) = locked.filter(|l| l.commit == commit) {
+        let v = root.join("vendor").join(&rel);
         if v.join(MANIFEST).is_file() {
-            return Ok((v, Signer::FromLock));
+            return Ok((v, Signer::FromLock(l.signer.clone())));
         }
     }
     let dir = home().join("packages").join(&rel);
@@ -982,7 +985,7 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     // What the last round chose, else binx.lock, if it still fits.
                     let old = chosen.get(key).and_then(|c| c.lock.clone());
                     let (version, commit) = choose(key, url, req, old.as_ref().or(lock.get(key)))?;
-                    let (dir, got) = fetch(Some(root), key, url, &version, &commit)?;
+                    let (dir, got) = fetch(root, history.get(key), key, url, &version, &commit)?;
                     let sum = checksum(key, &dir)?;
                     let seen = history.get(key).and_then(|l| l.signer.as_deref());
                     let signer = crate::signing::decide(key, &version, &got, seen, &policy)?;
@@ -1426,7 +1429,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
         Source::Path(p) => read_manifest(p)?.name,
         Source::Git { key, url } => {
             let (version, commit) = choose(key, url, req.as_ref().expect("set above"), None)?;
-            read_manifest(&fetch(None, key, url, &version, &commit)?.0)
+            read_manifest(&fetch(&root, None, key, url, &version, &commit)?.0)
                 .map_err(|e| format!("package {key}: {e}"))?
                 .name
         }

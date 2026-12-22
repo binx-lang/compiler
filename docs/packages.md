@@ -235,6 +235,8 @@ From then on:
 - `"signatures": "pinned"`: every downloaded package must be signed by a key listed for it in `"signers"`. This is the strictest: nothing is trusted on first use.
 - `"signers"` lists, for each package, the keys allowed to sign it, by fingerprint. A listed package must be signed by one of them, whatever `"signatures"` says. Listing two keys lets an author move to a new key.
 
+A copy in `vendor/` follows the same rules. It holds no signature of its own, so `binx.lock` says who signed it when it was downloaded; without a signer there, it counts as not signed.
+
 **Seeing it all:** `binx verify` lists each package with its signer, and where that trust comes from:
 
 ```

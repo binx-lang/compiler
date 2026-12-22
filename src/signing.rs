@@ -26,8 +26,9 @@ pub enum Signer {
     /// No signed tag for this version (an unsigned or lightweight tag, a
     /// branch, or a commit).
     Unsigned,
-    /// Not known from the files (a vendored copy): binx.lock's word stands.
-    FromLock,
+    /// Not known from the files (a vendored copy): what binx.lock recorded
+    /// for this same commit, when it was downloaded.
+    FromLock(Option<String>),
 }
 
 impl Signer {
@@ -238,8 +239,12 @@ pub fn decide(
     seen: Option<&str>,
     policy: &Policy,
 ) -> Result<Option<String>, String> {
+    let mut unsigned = "isn't signed";
     let got = match got {
-        Signer::FromLock => return Ok(seen.map(str::to_string)),
+        Signer::FromLock(fp) => {
+            unsigned = "is copied in vendor/, and binx.lock has no signer for it (if it was locked by an older binx, delete that copy and run `binx vendor` to check it)";
+            fp.as_deref()
+        }
         Signer::Signed(fp) => Some(fp.as_str()),
         Signer::Unsigned => None,
     };
@@ -251,7 +256,7 @@ pub fn decide(
                 listed.join(", ")
             )),
             None => Err(format!(
-                "{key} {version} isn't signed, but binx.json lists the keys that sign it under \"signers\". Someone else may have published this version: don't use it until its author confirms it"
+                "{key} {version} {unsigned}, but binx.json lists the keys that sign it under \"signers\". Someone else may have published this version: don't use it until its author confirms it"
             )),
         };
     }
@@ -268,7 +273,7 @@ pub fn decide(
             "{key} {version} isn't signed, but binx.lock says its earlier versions were signed by {old}. Someone else may have published this version: don't use it until its author confirms it"
         )),
         (None, None) if policy.rule == Rule::Required => Err(format!(
-            "{key} {version} isn't signed, and binx.json says \"signatures\": \"required\". Pick a signed version, or ask its author to sign their releases (`binx sign`)"
+            "{key} {version} {unsigned}, and binx.json says \"signatures\": \"required\". Pick a signed version, or ask its author to sign their releases (`binx sign`)"
         )),
         (fp, _) => Ok(fp.map(str::to_string)),
     }
