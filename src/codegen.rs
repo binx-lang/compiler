@@ -4107,7 +4107,8 @@ impl<'a> Gen<'a> {
                     });
                     if op == BinOp::Div {
                         let t = self.trap(Trap::DivZero, e.span.start);
-                        self.emit("cmp x0, #1");
+                        // DIV_ZERO in runtime/decimal.c.
+                        self.emit("cmp x0, #2");
                         self.emit(format!("b.eq {t}"));
                     }
                     let t = self.trap(Trap::DecOverflow, e.span.start);
