@@ -1,0 +1,12 @@
+// The same as while_cond_product.bx, in a function that prints: BinX's own back end.
+fn main() {
+  var n = 0
+  while (if n < 4 {
+    n += 1
+    true
+  } else {
+    false
+  }) {
+    print(n * 3)
+  }
+}

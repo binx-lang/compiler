@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: a `while` loop could use an old value of a variable that its condition changes** when the body multiplied it.
 - **Fixed: `Output.check()` could panic when a program's long error text had accents.**
 - **Fixed: when the commit of a `sqlite` transaction failed, the transaction stayed open** and the next one could not start. It is rolled back.
 - **Fixed: `json.decode` leaked memory when a `time.Time` field was given twice.**

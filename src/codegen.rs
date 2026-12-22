@@ -2598,7 +2598,9 @@ impl<'a> Gen<'a> {
                     let ok = Some(n.as_str()) != loop_var
                         && g.scopes.iter().any(|s| s.contains_key(n))
                         && !assigns(body, n)
-                        && !declares(body, n);
+                        && !declares(body, n)
+                        // The condition runs every turn too.
+                        && !cond.is_some_and(|c| assigns_in(c, n));
                     let slot = ok.then(|| g.lookup(n))?;
                     (!g.slots[slot]).then_some(Simple::Slot(slot))
                 }
@@ -4997,17 +4999,20 @@ fn restless_names(chk: &Checked, b: &Block) -> HashSet<String> {
     out.into_inner()
 }
 
+/// Whether a block inside `e` assigns `name` (see `assigns`).
+fn assigns_in(e: &Expr, name: &str) -> bool {
+    let found = std::cell::Cell::new(false);
+    each_child(
+        e,
+        &mut |x| found.set(found.get() || assigns_in(x, name)),
+        &mut |b| found.set(found.get() || assigns(b, name)),
+    );
+    found.get()
+}
+
 /// Does the block assign to variable `name` (`name = v`) anywhere?
 fn assigns(b: &Block, name: &str) -> bool {
-    fn expr(e: &Expr, name: &str) -> bool {
-        let found = std::cell::Cell::new(false);
-        each_child(
-            e,
-            &mut |x| found.set(found.get() || expr(x, name)),
-            &mut |b| found.set(found.get() || assigns(b, name)),
-        );
-        found.get()
-    }
+    let expr = assigns_in;
     b.iter().any(|s| match &s.kind {
         StmtKind::Assign { target, value } => {
             matches!(&target.kind, ExprKind::Var(n) if n == name)

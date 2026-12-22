@@ -1,0 +1,18 @@
+// The condition changes a variable the body multiplies.
+fn go(limit: Int) -> Int {
+  var n = 0
+  var s = 0
+  while (if n < limit {
+    n += 1
+    true
+  } else {
+    false
+  }) {
+    s += n * 3
+  }
+  s
+}
+
+fn main() {
+  print(go(4))
+}
