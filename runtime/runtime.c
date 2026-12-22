@@ -768,8 +768,9 @@ void *bx_str_to_int(const BxStr *s) {
     uint64_t v = 0;
     for (; i < n; i++) {
         if (s->data[i] < '0' || s->data[i] > '9') return NULL;
-        v = v * 10 + (uint64_t)(s->data[i] - '0');
-        if (v > (uint64_t)INT64_MAX + 1) return NULL;
+        uint64_t digit = (uint64_t)(s->data[i] - '0');
+        if (v > ((uint64_t)INT64_MAX + 1 - digit) / 10) return NULL; // before multiplying, which could wrap
+        v = v * 10 + digit;
     }
     if (!neg && v > (uint64_t)INT64_MAX) return NULL;
     return bx_box(neg ? (int64_t)(0 - v) : (int64_t)v);

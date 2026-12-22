@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: `to_int()` gave a wrong number for some texts too large for an Int** (`"18446744073709551617"` gave 1); it gives `none`.
 - **Fixed on Intel/AMD Linux: the 7th and 8th parameters of a function could hold garbage**: lost when a process was paused, and never passed to functions compiled by LLVM, which crashed. Other systems were right.
 - **Security: a package could write to any file of yours**, such as your shell's settings, by shipping a symbolic link named like one of the files binx adds to a download. Packages that hold a symbolic link are now refused before anything is written, and `binx vendor` never follows one.
 - **Security: a package's address in `binx.json` could run a command**, even one deep in the tree and with only `binx check`: an address like `--upload-pack=...` was read by git as an option. Addresses now must be https, ssh or file ones, and git gets them only as addresses.
