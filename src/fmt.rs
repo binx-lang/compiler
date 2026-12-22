@@ -555,7 +555,8 @@ fn space_between(before: Option<&Tok>, prev: &Tok, cur: &Tok) -> bool {
     }
     match cur {
         LParen => !matches!(prev, Ident(_) | RParen | RBracket | Fn),
-        LBracket => !matches!(prev, Ident(_) | RParen | RBracket),
+        // `f()?[0]`: an index after the `?` that passes an error up.
+        LBracket => !matches!(prev, Ident(_) | RParen | RBracket | Question),
         _ => true,
     }
 }
@@ -584,6 +585,16 @@ mod tests {
         assert_eq!(
             f("fn main() {\nlet j = queue.job(\"a\", \"\")\n.delay(5)\n    .tries(3)\nprint(j.kind)\n}\n"),
             "fn main() {\n  let j = queue.job(\"a\", \"\")\n    .delay(5)\n    .tries(3)\n  print(j.kind)\n}\n"
+        );
+    }
+
+    #[test]
+    fn index_after_a_question_mark() {
+        // The `?` that passes an error up sticks to its index; a short
+        // if's `?` keeps its spaces.
+        assert_eq!(
+            f("fn main() {\nlet a = f()? [0]\nlet b = ok ? [1] : [2]\n}\n"),
+            "fn main() {\n  let a = f()?[0]\n  let b = ok ? [1] : [2]\n}\n"
         );
     }
 
