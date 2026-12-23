@@ -299,6 +299,89 @@ fn the_simulated_network_behaves_as_the_real_one() {
     let _ = fs::remove_dir_all(&d);
 }
 
+const TOGETHER: &str = r#"import net
+import time
+
+fn acceptor(l: net.Listener, out: Channel[String]) {
+  match l.accept() {
+    some(c) -> {
+      c.close()
+      out.send("accepted")
+    }
+    none -> out.send("no more")
+  }
+}
+
+fn reader(c: net.Conn, out: Channel[String]) {
+  out.send(c.read() ?? "end")
+}
+
+fn limited(c: net.Conn, out: Channel[String]) {
+  out.send(c.read_within(100) ?? "nothing in time")
+}
+
+fn show(out: Channel[String], n: Int) {
+  var got: List[String] = []
+  for _ in 0..n {
+    got.push(out.receive() ?? "?")
+  }
+  print(got.join(", "))
+}
+
+fn main() {
+  let l = net.listen(PORT) ?? panic("no port")
+  let out: Channel[String] = channel()
+
+  // Three processes accept on one listener; two clients come, then it closes.
+  for _ in 0..3 {
+    spawn acceptor(l, out)
+  }
+  time.sleep(50)
+  for _ in 0..2 {
+    let _ = net.connect("localhost", PORT)
+  }
+  show(out, 2)
+  l.close_listener()
+  show(out, 1)
+
+  // Three read one connection: one gives up, one gets the message, and the
+  // last sees this end closed by another process.
+  let l2 = net.listen(PORT2) ?? panic("no port")
+  let c = net.connect("localhost", PORT2) ?? panic("no connection")
+  let s = l2.accept() ?? panic("no accept")
+  spawn limited(c, out)
+  time.sleep(10)
+  spawn reader(c, out)
+  spawn reader(c, out)
+  show(out, 1)
+  s.write("hello")
+  show(out, 1)
+  time.sleep(200)
+  c.close()
+  show(out, 1)
+  s.close()
+}
+"#;
+
+/// Several processes waiting on one simulated socket: the network kept only
+/// the last one, and the others waited for ever, reported as a deadlock.
+#[test]
+fn several_processes_can_wait_on_one_socket() {
+    let d = temp("together");
+    let src = TOGETHER.replace("PORT2", "27176").replace("PORT", "27175");
+    let exe = build(&d, "together", &src);
+    let expected = "accepted, accepted\nno more\nnothing in time\nhello\nend\n";
+    assert_eq!(out(&exe, &[]), expected, "the real network");
+    for seed in 0..50 {
+        assert_eq!(
+            out(&exe, &[("BINX_SEED", &seed.to_string())]),
+            expected,
+            "seed {seed}"
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 const STUCK: &str = r#"import net
 
 fn main() {

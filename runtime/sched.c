@@ -1458,25 +1458,22 @@ int64_t bx_math_random(void) {
 int64_t bx_sim_ms(void) { return sim_now; }
 void bx_sim_yield(void) { sim_maybe_yield(); }
 
-void bx_sim_park(BxProc **slot, int64_t fd, int64_t dir) {
+// The running process waits on simulated socket `fd`, whose list of waiting
+// processes simnet.c keeps.
+void bx_sim_park(int64_t fd, int64_t dir) {
     BxProc *p = bx_current();
     if (stop_asked(p)) stop_now();
     add_io(1);
     sim_net_waits++;
-    *slot = p;
     p->io_wait = 1;
     p->waiting_on = 2;
     if (p->crefs) io_limit_arm(p, fd, dir);
 }
 
-int bx_sim_unpark(BxProc **slot) {
-    BxProc *p = *slot;
-    if (!p) return 0;
-    *slot = NULL;
+void bx_sim_unpark(BxProc *p) {
     add_io(-1);
     sim_net_waits--;
     bx_wake(p);
-    return 1;
 }
 
 // ---------------------------------------------------------------- simulated nodes (simnet.c)

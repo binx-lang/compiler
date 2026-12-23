@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: seeded runs reported a deadlock when several processes waited on one simulated socket**, like two acceptors on one listener, or when a process closed a connection another was reading.
 - **Fixed: a memory limit that processes share could stop working.** Each process that called `process.share_memory` or `process.limit_memory` after taking memory in the same turn made its group's total too small, so after a few of them a 16 MB group could hold 48 MB.
 - **Fixed: `binx.json`'s memory limit was ignored for processes started with a plain `spawn f()`**: it only worked when the `Process` was kept (`let p = spawn f()`).
 - **Fixed: a supervisor didn't restart a child stopped by its memory limit**, and the docs said both that it did and that it didn't. Going over a limit, the process's own or its group's, is a fault: `process.supervise` starts the child again, as after a crash, and it counts toward the restarts allowed. A child stopped on purpose (`stop`, a link) still isn't restarted.
