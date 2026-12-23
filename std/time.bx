@@ -273,7 +273,9 @@ type Time {
 
   // ISO 8601 (RFC 3339): 2026-12-17T14:30:05Z in UTC, 2026-12-17T09:30:05-05:00
   // elsewhere, with a fraction only when there is one (14:30:05.25Z). The same
-  // text JSON writes, and Go's RFC3339Nano.
+  // text JSON writes, and Go's RFC3339Nano. An offset that isn't whole minutes,
+  // as zones had before 1900, keeps its seconds (-05:17:32), as in Python,
+  // Java and PHP.
   fn iso(self) -> String {
     let frac = self.nanosecond()
     var s = self.format("YYYY-MM-DD[T]HH:mm:ss")
@@ -1489,12 +1491,14 @@ fn WEEKDAYS() -> List[String] {
 
 // ---------------------------------------------------------------- text
 
-// "+05:30" or "-0500" (without the colon).
+// "+05:30" or "-0500" (without the colon). Before zones had whole minutes,
+// with the seconds too: "-05:17:32" in Montreal in 1850.
 fn offset_text(seconds: Int, colon: Bool) -> String {
   let sign = if seconds < 0 { "-" } else { "+" }
   let a = if seconds < 0 { 0 - seconds } else { seconds }
   let sep = if colon { ":" } else { "" }
-  "{sign}{pad(a / 3600, 2)}{sep}{pad(a / 60 % 60, 2)}"
+  let secs = if a % 60 == 0 { "" } else { sep + pad(a % 60, 2) }
+  "{sign}{pad(a / 3600, 2)}{sep}{pad(a / 60 % 60, 2)}{secs}"
 }
 
 // Nanoseconds as a fraction without trailing zeros: 250000000 -> "25".
@@ -1545,6 +1549,7 @@ fn pad(n: Int, width: Int) -> String {
 //   2026-12-17T14:30              (seconds optional; a space instead of T works)
 //   2026-12-17T14:30:05.123Z      (any fraction, up to nanoseconds)
 //   2026-12-17T09:30:00-05:00     kept at that offset: 9:30, the same moment as 14:30 UTC
+//   1850-01-01T00:00:00-05:17:32  (an offset with seconds, as zones had before 1900)
 // Text without an offset is read as UTC. Fails with Invalid otherwise.
 fn parse(text: String) -> Time! {
   let s = text.trim()
@@ -1603,13 +1608,14 @@ fn parse(text: String) -> Time! {
     let z = s.byte(i)
     if (z == 90 or z == 122) and i + 1 == n {
       i = n
-    } else if (z == 43 or z == 45) and i + 6 == n and s.byte(i + 3) == 58 {
+    } else if (z == 43 or z == 45) and (i + 6 == n or i + 9 == n and s.byte(i + 6) == 58) and s.byte(i + 3) == 58 {
       let oh = digits(s, i + 1, 2) ?? -1
       let om = digits(s, i + 4, 2) ?? -1
-      if oh < 0 or oh > 23 or om < 0 or om > 59 {
+      let os = if i + 9 == n { digits(s, i + 7, 2) ?? -1 } else { 0 }
+      if oh < 0 or oh > 23 or om < 0 or om > 59 or os < 0 or os > 59 {
         return Invalid("not a time zone offset: \"{text}\"")
       }
-      offset = (oh * 60 + om) * 60
+      offset = (oh * 60 + om) * 60 + os
       if z == 45 {
         offset = 0 - offset
       }

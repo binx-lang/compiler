@@ -134,6 +134,7 @@ static void put_time(Buf *b, int64_t ns, int64_t off) {
         int64_t a = off < 0 ? -off : off;
         n += snprintf(buf + n, sizeof buf - (size_t)n, "%c%02lld:%02lld", off < 0 ? '-' : '+', (long long)(a / 3600),
                       (long long)(a / 60 % 60));
+        if (a % 60) n += snprintf(buf + n, sizeof buf - (size_t)n, ":%02lld", (long long)(a % 60));
     }
     buf[n++] = '"';
     put(b, buf, n);
@@ -148,7 +149,7 @@ static int num(const char *s, int at, int len, int64_t *v) {
     return 1;
 }
 
-// The text of time.parse: 2026-12-17, 2026-12-17T14:30[:05[.123]][Z|-05:00].
+// The text of time.parse: 2026-12-17, 2026-12-17T14:30[:05[.123]][Z|-05:00[:32]].
 static int parse_time(const char *s, int n, int64_t *out, int64_t *out_off) {
     int64_t y, mo, d, h = 0, mi = 0, sec = 0, frac = 0, off = 0;
     if (n < 10 || s[4] != '-' || s[7] != '-' || !num(s, 0, 4, &y) || !num(s, 5, 2, &mo) || !num(s, 8, 2, &d)) return 0;
@@ -174,10 +175,11 @@ static int parse_time(const char *s, int n, int64_t *out, int64_t *out_off) {
         }
         if (i < n) {
             if ((s[i] == 'Z' || s[i] == 'z') && i + 1 == n) i = n;
-            else if ((s[i] == '+' || s[i] == '-') && i + 6 == n && s[i + 3] == ':') {
-                int64_t oh, om;
+            else if ((s[i] == '+' || s[i] == '-') && (i + 6 == n || (i + 9 == n && s[i + 6] == ':')) && s[i + 3] == ':') {
+                int64_t oh, om, os = 0;
                 if (!num(s, i + 1, 2, &oh) || !num(s, i + 4, 2, &om) || oh > 23 || om > 59) return 0;
-                off = (oh * 60 + om) * 60 * (s[i] == '-' ? -1 : 1);
+                if (i + 9 == n && (!num(s, i + 7, 2, &os) || os > 59)) return 0;
+                off = ((oh * 60 + om) * 60 + os) * (s[i] == '-' ? -1 : 1);
                 i = n;
             } else return 0;
         }

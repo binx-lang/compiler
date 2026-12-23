@@ -1180,7 +1180,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` (`time.date_in` for a zone) |
 | `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over, as in Go: month 13 is January of the next year, day 0 the last day of the month before |
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
-| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
+| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`, `1850-01-01T00:00:00-05:17:32`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
 | `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970. Outside the range above: `Invalid` |
 
 **Reading a Time**
@@ -1193,7 +1193,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `t.year_day()` | 1 for January 1st, up to 366 |
 | `t.month_name()`, `t.weekday_name()` | `"December"`, `"Thursday"` |
 | `t.unix()`, `t.unix_ms()` | Seconds or milliseconds since 1970 |
-| `t.iso()` | `2026-12-17T14:30:05Z` in UTC, `2026-12-17T09:30:05-05:00` elsewhere, with a fraction only when there is one: the text JSON writes |
+| `t.iso()` | `2026-12-17T14:30:05Z` in UTC, `2026-12-17T09:30:05-05:00` elsewhere, with a fraction only when there is one: the text JSON writes. Before 1900, zones had offsets with seconds, and those are written too (`1850-01-01T00:00:00-05:17:32`), so the text always reads back as the same moment |
 | `t.format(layout)` | See the tokens below |
 | `t.before(u)`, `t.after(u)`, `t.same(u)` | Comparisons (`t.ns < u.ns` works too) |
 

@@ -1,0 +1,39 @@
+// Before 1900, zones had offsets with seconds: Montreal was 5 h 17 min 32 s
+// behind UTC. iso() and JSON wrote them without the seconds, so reading the
+// text back gave another moment.
+import json
+import time
+
+type Birth {
+  city: String
+  at: time.Time
+}
+
+fn main() -> ! {
+  let old = time.parse("1850-01-01T05:17:32Z")?.with_offset(-19052)
+  print("{old.iso()} {old.format("Z ZZ")}")
+  let back = time.parse(old.iso())?
+  print("the same moment: {back.same(old)}, offset {back.offset}")
+
+  let text = json.encode(Birth("Montreal", old))
+  print(text)
+  let read: Birth? = json.decode(text)
+  match read {
+    some(b) -> print("the same moment: {b.at.same(old)}, offset {b.at.offset}")
+    none -> print("not read")
+  }
+
+  // Offsets that aren't one.
+  for bad in ["-05:17:60", "-05:17:3", "-05:17:3x", "-05:17.32", "-05:1732"] {
+    let when = "1850-01-01T00:00:00{bad}"
+    let b: Birth? = json.decode("\{\"city\":\"Laval\",\"at\":\"{when}\"\}")
+    let json_reads = match b {
+      some(_) -> true
+      none -> false
+    }
+    match time.parse(when) {
+      ok(t) -> print("read {t.iso()}")
+      err(e) -> print("{e.message}, JSON reads it: {json_reads}")
+    }
+  }
+}
