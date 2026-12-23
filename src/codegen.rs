@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::check::{builtin_table, is_ref, needs_box, symbol, Callee, Checked, Type};
+use crate::check::{builtin_table, conn_bit, is_ref, needs_box, symbol, Callee, Checked, Type};
 use crate::diag::SourceMap;
 
 #[derive(Clone, Copy)]
@@ -197,6 +197,7 @@ pub fn generate(
                 words[k / 64] |= 1u64 << (k % 64);
             }
         }
+        words[0] |= conn_bit(&st.name);
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         let _ = writeln!(
             data,
@@ -480,6 +481,12 @@ impl<'a> Gen<'a> {
         self.emit("str x1, [x0, #16]");
     }
 
+    /// How the runtime hands over a message (bx_chan_recv): bit 0, in a box;
+    /// bit 1, it may hold a connection, the receiver's from now on.
+    fn recv_how(&self, item: &Type, boxed: bool) -> u8 {
+        boxed as u8 | (self.chk.holds_conn(item) as u8) << 1
+    }
+
     /// `ch.receive_within(ms)`: x0 is the answer (`answer`, a `Received[T]`
     /// type), or with None the message as an optional, for `.value()`.
     fn recv_within(&mut self, ch: &Expr, ms: &Expr, answer: Option<&Type>) {
@@ -499,7 +506,7 @@ impl<'a> Gen<'a> {
         self.load_slot(limit);
         self.emit("mov x2, x0");
         self.emit("ldr x0, [sp]");
-        self.emit(format!("mov x1, #{}", boxed as u8));
+        self.emit(format!("mov x1, #{}", self.recv_how(item, boxed)));
         self.call("bx_chan_recv_within");
         self.emit("cmp x0, #1");
         self.emit(format!("b.ne {got}"));
@@ -2280,7 +2287,7 @@ impl<'a> Gen<'a> {
                 let x = self.declare_at(key, var, item_ref);
                 self.place(&top);
                 self.load_slot(ch);
-                self.emit("mov x1, #0");
+                self.emit(format!("mov x1, #{}", self.recv_how(item, false)));
                 self.call("bx_chan_recv");
                 let got = self.label("got");
                 self.emit("cmp x0, #1");
@@ -3555,7 +3562,7 @@ impl<'a> Gen<'a> {
                     let got = self.label("got");
                     self.place(&top);
                     self.emit("ldr x0, [sp]");
-                    self.emit(format!("mov x1, #{}", boxed as u8));
+                    self.emit(format!("mov x1, #{}", self.recv_how(item, boxed)));
                     self.call("bx_chan_recv");
                     self.emit("cmp x0, #1");
                     self.emit(format!("b.ne {got}"));
@@ -4090,6 +4097,10 @@ impl<'a> Gen<'a> {
             self.push_owned(o);
             if self.val_ref(a) {
                 mask |= 1 << i;
+            }
+            // It may hold a connection, the new process's from now on.
+            if self.chk.holds_conn(self.ty(a)) {
+                mask |= 1 << (8 + i);
             }
         }
         // 2: a result, whose failure crashes the process if nothing handled

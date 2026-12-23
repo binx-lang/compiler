@@ -1240,7 +1240,6 @@ static int next_address(int64_t fd, int *e) {
 // -1 if connecting failed (the socket is then closed).
 static int64_t raw_connected(int64_t fd, const BxStr *host, int64_t port) {
     if (bx_simnet_is(fd)) return bx_simnet_connected(fd, host, port); // at once, unless a cut link holds it
-    bx_fd_own(fd);
     int e = 0;
     socklen_t len = sizeof e;
     if (getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &e, &len) < 0) e = errno;

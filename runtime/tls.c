@@ -852,7 +852,22 @@ static void close_owned(uint64_t p) {
     for (int64_t k = 0; k < n; k++) bx_ssl_close(hs[k]);
     free(hs);
 }
-static void cleanup_on(void) { bx_tls_cleanup = close_owned; }
+
+// The socket handle of a session, or -1 when it's closed (sched.c's
+// conns_given).
+extern int64_t (*bx_tls_socket)(int64_t session);
+static int64_t session_socket(int64_t sess) {
+    Session *s = session_use(sess);
+    if (!s) return -1;
+    int64_t sock = s->sock;
+    session_done(s);
+    return sock;
+}
+
+static void cleanup_on(void) {
+    bx_tls_cleanup = close_owned;
+    bx_tls_socket = session_socket;
+}
 
 // The same, for tls's read_bytes and write_bytes (binary data).
 void *bx_ssl_read_bytes(int64_t session, int64_t max) { return bx_ssl_read(session, max); }

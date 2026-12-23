@@ -66,6 +66,7 @@ static _Thread_local uintptr_t crash_pc;
 // Called with the serial of a process that crashed or was stopped.
 void (*bx_fs_cleanup)(uint64_t serial);
 void (*bx_tls_cleanup)(uint64_t serial);
+int64_t (*bx_tls_socket)(int64_t session);
 static BxWorker *workers;
 static int nworkers;
 static _Atomic unsigned rr;
@@ -715,7 +716,9 @@ typedef struct {
     _Atomic int ready[2];
     _Atomic int reg; // directions registered with gkq: bit 0 read, bit 1 write
     int drained; // the last read emptied it (only its owner reads this)
-    uint64_t owner; // serial of the process that last read or wrote it (closed if that one crashes)
+    // Serial of the process that last read or wrote it (closed if that one
+    // crashes). With OWNER_UNUSED, nobody has yet: the one it was given to.
+    uint64_t owner;
     _Atomic int stopped; // a listener told to stop accepting (bx_fd_stop)
     // The other side closed (or the connection failed). Its event may come
     // with the last data, and be used up by the read that takes that data:
@@ -749,6 +752,9 @@ void bx_fd_own(int64_t fd) {
     if (fd >= 0 && fd < nfds) SET(fds[fd].owner, bx_proc_now_serial());
 }
 
+// Set in the owner of a new connection until a process reads or writes it.
+#define OWNER_UNUSED ((uint64_t)1 << 63)
+
 // The owner of a socket the runtime is closing, since its owner crashed or
 // was stopped: nobody can keep it any more. (Serials count from 1 up.)
 #define OWNER_CLOSING UINT64_MAX
@@ -758,7 +764,9 @@ void bx_fd_own(int64_t fd) {
 // process keeping it (bx_net_keep), one happens.
 int bx_fd_claim(int64_t fd, uint64_t p) {
     if (fd < 0 || fd >= nfds) return 0;
-    return __atomic_compare_exchange_n(&fds[fd].owner, &p, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    uint64_t was = PEEK(fds[fd].owner);
+    if ((was & ~OWNER_UNUSED) != p) return 0;
+    return __atomic_compare_exchange_n(&fds[fd].owner, &was, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
 int64_t bx_fd_of(int64_t h);
@@ -773,6 +781,38 @@ int64_t bx_net_keep(int64_t h) {
         if (was == OWNER_CLOSING) return 0;
     } while (!__atomic_compare_exchange_n(&fds[fd].owner, &was, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
     return bx_fd_of(h) == fd;
+}
+
+/*
+  A process got `v`, by `spawn` or from a channel, and `v` may hold
+  connections: those nobody has read or written yet are its own from now on.
+  Otherwise one that crashed before its first read would leave the
+  connection open for ever, since it still counted as the acceptor's.
+
+  Only called for the types that can hold one (holds_conn, src/check.rs), so
+  every other spawn and message pays nothing.
+*/
+static __attribute__((noinline)) void conns_given(void *v, uint64_t to, int depth) {
+    BxHdr *h = v;
+    if (!h || ((uintptr_t)v & 1) || h->rc < 0 || depth > 16) return;
+    if (h->desc->kind == K_LIST && h->desc->refmask == LIST_REFS) {
+        BxList *l = v;
+        for (int64_t i = 0; i < l->len; i++) conns_given(l->items[i], to, depth + 1);
+    }
+    if (h->desc->kind != K_STRUCT) return;
+    BxStruct *s = v;
+    if (h->desc->nfields > 2 || !(h->desc->refmask & (CONN_NET | CONN_TLS))) {
+        for (int64_t i = 0; i < h->desc->nfields; i++)
+            if (bx_field_ref(h->desc, i)) conns_given(s->f[i], to, depth + 1);
+        return;
+    }
+    int64_t sock = (int64_t)s->f[0];
+    if (h->desc->refmask & CONN_TLS) sock = bx_tls_socket ? bx_tls_socket(sock) : -1;
+    int64_t fd = bx_fd_of(sock);
+    if (fd < 0 || fd >= nfds) return;
+    uint64_t was = PEEK(fds[fd].owner);
+    if (was == OWNER_CLOSING || !(was & OWNER_UNUSED)) return;
+    __atomic_compare_exchange_n(&fds[fd].owner, &was, to | OWNER_UNUSED, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
 // A new socket (or a reused descriptor number): clear its slot.
@@ -793,7 +833,7 @@ int64_t bx_fd_register(int64_t fd) {
     SET(s->drained, 0);
     SET(s->quiet, 0);
     atomic_store_explicit(&s->until, 0, memory_order_relaxed);
-    SET(s->owner, bx_proc_now_serial());
+    SET(s->owner, bx_proc_now_serial() | OWNER_UNUSED);
     int64_t hi = atomic_load(&fd_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&fd_hi, &hi, fd)) {
     }
@@ -2178,7 +2218,8 @@ void *bx_proc_returned(void *r) {
 
 // `spawn f(args)`. `stack` points at the arguments pushed by compiled code
 // (16 bytes apart, last one at the lowest address); `refmask` says which are
-// references. They are deep-copied for the new process, then released.
+// references (bits 0 to 7), and which of those may hold a connection (bits 8
+// to 15). They are deep-copied for the new process, then released.
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
 
 void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
@@ -2221,6 +2262,9 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
             args[i] = v;
         }
     }
+    if (__builtin_expect(refmask >> 8 != 0, 0))
+        for (int64_t i = 0; i < n; i++)
+            if (refmask >> (8 + i) & 1) conns_given((void *)args[i], p->serial, 0);
     // A new process has the memory limit the one that started it set with
     // process.limit_memory. Without one, binx.json's applies (mem_limit_of).
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
@@ -2966,7 +3010,8 @@ static __attribute__((noinline)) void unwait_if_stopping(BxChan *c) {
     c->nwait = k;
 }
 
-// Takes the next message. `box`: wrap an Int/Bool value as an optional.
+// Takes the next message. `box`: 1, wrap an Int/Bool value as an optional; 2,
+// the message may hold a connection (conns_given).
 BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     sim_maybe_yield();
     BxRecv r = {0, 0};
@@ -2997,7 +3042,10 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
         __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
         if (__builtin_expect(c->nswait > 0, 0)) room_made(c);
         bx_unlock(&c->lock);
-        if (box) r.value = (int64_t)bx_box(r.value);
+        if (box) {
+            if (box & 1) r.value = (int64_t)bx_box(r.value);
+            else conns_given((void *)r.value, bx_current()->serial, 0);
+        }
         return r;
     }
     if (c->closed) {
@@ -3639,7 +3687,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     if (bx_tls_cleanup) bx_tls_cleanup(p->serial);
     int64_t hi = atomic_load(&fd_hi);
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
-        if (PEEK(fds[fd].owner) != p->serial || !bx_fd_claim(fd, p->serial)) continue;
+        if (!bx_fd_claim(fd, p->serial)) continue;
         bx_fd_retire(fd);
         bx_fd_forget(fd);
         close((int)fd);

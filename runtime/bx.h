@@ -147,6 +147,11 @@ typedef struct {
                       // 64 per word, written right after (src/codegen.rs)
 } BxDesc;
 
+// In the refmask of the two types that are a connection, whose first field is
+// its handle: net.Conn and tls.Conn (conn_bit, src/check.rs).
+#define CONN_NET ((uint64_t)1 << 63)
+#define CONN_TLS ((uint64_t)1 << 62)
+
 // Is field `i` of a struct with descriptor `d` a reference?
 static inline int bx_field_ref(const BxDesc *d, int64_t i) {
     return i < 64 ? (int)(d->refmask >> i & 1) : (int)(d->more[(i - 64) >> 6] >> ((i - 64) & 63) & 1);

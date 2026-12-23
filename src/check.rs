@@ -678,6 +678,44 @@ impl Checked {
     pub fn is_time(&self, sid: usize) -> bool {
         is_time_struct(&self.structs[sid].name)
     }
+
+    /// May a value of type `t` hold a connection, itself or in its fields,
+    /// cases or items? Giving it to a process gives it the connection too
+    /// (conns_given, runtime/sched.c).
+    pub fn holds_conn(&self, t: &Type) -> bool {
+        let mut todo = vec![t];
+        let mut seen = HashSet::new();
+        while let Some(t) = todo.pop() {
+            match t {
+                Type::Struct(sid) if seen.insert(*sid) => {
+                    if conn_bit(&self.structs[*sid].name) != 0 {
+                        return true;
+                    }
+                    todo.extend(self.structs[*sid].fields.iter().map(|(_, t)| t));
+                }
+                Type::Enum(eid) => {
+                    for &sid in &self.enums[*eid].cases {
+                        if seen.insert(sid) {
+                            todo.extend(self.structs[sid].fields.iter().map(|(_, t)| t));
+                        }
+                    }
+                }
+                Type::List(x) | Type::Opt(x) => todo.push(x),
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+/// Is it a connection, `net.Conn` or `tls.Conn`? The bit that says so in its
+/// descriptor's mask (CONN_NET and CONN_TLS in runtime/bx.h), else 0.
+pub fn conn_bit(name: &str) -> u64 {
+    match name {
+        "net.Conn" => 1 << 63,
+        "tls.Conn" => 1 << 62,
+        _ => 0,
+    }
 }
 
 /// `time.Time` by its display name.

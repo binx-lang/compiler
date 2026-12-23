@@ -243,6 +243,44 @@ fn main() {
     );
 }
 
+/// The same for one that crashes before its first read, when the handshake
+/// hasn't begun: the client used to wait for it for ever.
+#[test]
+fn a_handler_that_crashes_before_reading_closes_its_tls_connection() {
+    let d = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls");
+    let src = r#"import net
+import tls
+
+fn handle(_c: tls.Conn) {
+  panic("before the handshake")
+}
+
+fn serve(l: tls.Listener) {
+  while true {
+    match l.accept() {
+      some(c) -> spawn handle(c)
+      none -> break
+    }
+  }
+}
+
+fn main() -> ! {
+  let l = tls.listen(PORT, "D/server.pem", "D/server.key") ?? panic("can't listen")
+  spawn serve(l)
+  let c = net.connect("localhost", PORT)
+  match c.read_bytes_within(5000) {
+    ok(_) -> print("closed")
+    err(e) -> print(e.message)
+  }
+}
+"#
+    .replace("PORT", &free_port().to_string())
+    .replace("D/", &format!("{d}/"));
+    let exe = build("tlsearly", &src);
+    let o = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "closed\n");
+}
+
 #[test]
 fn a_crashed_handler_frees_its_tls_connection() {
     let d = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls");
