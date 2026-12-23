@@ -9,10 +9,12 @@ use ports::free_port;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 fn temp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("binx-httpf-{name}-{}", std::process::id()));
@@ -78,6 +80,21 @@ fn run(name: &str, src: &str, port: u16) -> String {
         String::from_utf8_lossy(&o.stderr)
     );
     out
+}
+
+/// Closes `s` with a reset instead of a proper end.
+fn reset(s: TcpStream) {
+    extern "C" {
+        fn setsockopt(fd: i32, level: i32, name: i32, value: *const [i32; 2], len: u32) -> i32;
+    }
+    // SOL_SOCKET and SO_LINGER, on for 0 seconds.
+    let (level, name) = if cfg!(target_os = "macos") {
+        (0xffff, 0x80)
+    } else {
+        (1, 13)
+    };
+    let r = unsafe { setsockopt(s.as_raw_fd(), level, name, &[1, 0], 8) };
+    assert_eq!(r, 0);
 }
 
 /// The program's own part: `show` prints an answer or its failure.
@@ -170,4 +187,116 @@ fn a_post_is_never_sent_twice_by_itself() {
         .map(|w| count(w))
         .collect();
     assert_eq!(got, [1, 1, 2, 2, 1, 2, 2], "{seen:#?}");
+}
+
+/// A connection broken in the middle of an answer without a length gave
+/// the part that had come as the whole answer.
+#[test]
+fn a_cut_answer_is_a_failure() {
+    let (port, _) = serve(|mut s, _| {
+        let Some(r) = next_request(&mut s) else {
+            return;
+        };
+        let (head, body) = match r.as_str() {
+            "GET /broken" => ("", "partial"),
+            "GET /whole" => ("", "to the end"),
+            "GET /broken-length" => ("Content-Length: 100\r\n", "partial"),
+            "GET /short-length" => ("Content-Length: 100\r\n", "partial"),
+            "GET /wrong-length" => ("Content-Length: many\r\n", "partial"),
+            "GET /broken-chunk" => ("Transfer-Encoding: chunked\r\n", "7\r\npartial\r\n"),
+            _ => return reset(s),
+        };
+        let _ = s.write_all(format!("HTTP/1.1 200 OK\r\n{head}\r\n{body}").as_bytes());
+        // A reset can throw away what the client hasn't read yet.
+        thread::sleep(Duration::from_millis(200));
+        if r.contains("broken") {
+            reset(s);
+        }
+    });
+    let out = run(
+        "cut",
+        &format!(
+            r#"{SHOW}
+  for path in ["/broken", "/whole", "/broken-length", "/short-length", "/wrong-length", "/broken-chunk", "/nothing"] {{
+    show(path, api.get(path))
+  }}
+  show("late", api.timeout(100).get("/broken"))
+}}
+"#
+        )
+        .replace("import time\n", ""),
+        port,
+    );
+    assert_eq!(
+        out,
+        "/broken: the connection to the server broke in the middle of its answer
+/whole: 200 [to the end]
+/broken-length: the server closed the connection in the middle of its answer
+/short-length: the server closed the connection in the middle of its answer
+/wrong-length: the answer's length isn't a number: many
+/broken-chunk: the server closed the connection in the middle of its answer
+/nothing: 127.0.0.1:PORT closed the connection without answering
+late: no complete answer in time (timeout)
+"
+    );
+}
+
+/// Over TLS, an answer without a length ends with the server's goodbye.
+/// Someone on the way who closes the connection can't send one, and so
+/// can't pass a part for the whole.
+#[test]
+fn someone_on_the_way_cant_cut_an_https_answer() {
+    // On the way: passes the bytes on, and closes once the server has said
+    // nothing for a while.
+    let relay = free_port();
+    let server = free_port();
+    let l = TcpListener::bind(("127.0.0.1", relay)).unwrap();
+    thread::spawn(move || {
+        for client in l.incoming() {
+            let mut client = client.unwrap();
+            let mut from = client.try_clone().unwrap();
+            let mut back = TcpStream::connect(("127.0.0.1", server)).unwrap();
+            let mut to = back.try_clone().unwrap();
+            thread::spawn(move || std::io::copy(&mut from, &mut to));
+            back.set_read_timeout(Some(Duration::from_millis(1500)))
+                .unwrap();
+            let _ = std::io::copy(&mut back, &mut client);
+            let _ = client.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    let src = r#"import http
+import os
+import time
+import tls
+
+fn talk(l: tls.Listener) {
+  while true {
+    let c = l.accept() ?? panic("accept")
+    let whole = (c.read() ?? "").contains("/whole")
+    let _ = c.write("HTTP/1.1 200 OK\r\n\r\nto the end")
+    if not whole {
+      time.sleep(4_000)
+    }
+    c.close()
+  }
+}
+
+fn main() -> ! {
+  let dir = "DIR"
+  spawn talk(tls.listen(SERVER, "{dir}/server.pem", "{dir}/server.key")?)
+  let api = http.with_ca("{dir}/ca.pem").base_url("https://localhost:{os.args()[0]}")
+  for path in ["/whole", "/cut"] {
+    match api.get(path) {
+      ok(a) -> print("{path}: {a.code} [{a.body}]")
+      err(e) -> print("{path}: {e.message}")
+    }
+  }
+}
+"#
+    .replace("DIR", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls"))
+    .replace("SERVER", &server.to_string());
+    assert_eq!(
+        run("tls-cut", &src, relay),
+        "/whole: 200 [to the end]\n/cut: the connection to the server broke in the middle of its answer\n"
+    );
 }

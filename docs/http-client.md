@@ -106,6 +106,8 @@ let order = api.get("/orders/7")?.or_fail()?     // a 404 here fails with NotFou
 
 Failures without an answer are `Unavailable` (can't connect, the time ran out, the server closed the connection mid-answer) or `Invalid` (the answer was malformed, or larger than allowed).
 
+**You never get a part of an answer as if it were all of it.** A body shorter than its announced length is a failure, and so is a connection that breaks before the end. When an answer has no length, the end of the connection ends it: then a reset is a failure too, and over HTTPS, so is a connection that closes without TLS's goodbye, which only the server can send.
+
 ## Settings
 
 | Setting | What it does |

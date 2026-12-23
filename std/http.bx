@@ -61,6 +61,7 @@ extern fn bx_http_enforce()
 extern fn bx_http_log_err(line: String)
 extern fn bx_net_gone(h: Int) -> Bool
 extern fn bx_tls_gone(h: Int) -> Bool
+extern fn bx_io_broken() -> Bool
 
 // What `serve_with` does on SIGTERM or Ctrl+C.
 enum Shutdown {
@@ -1957,23 +1958,13 @@ type Link {
     }
   }
 
-  // Data, none when the connection closed or nothing came in `ms`. `late`
-  // tells the two apart.
-  fn link_read(self, ms: Int) -> Bytes? {
+  // Data, none when the connection closed, or broke (bx_io_broken); a
+  // failure when nothing came in `ms`.
+  fn link_read(self, ms: Int) -> Bytes?! {
     match self.secure {
-      some(c) -> {
-        let r = c.read_bytes_within(ms) catch e {
-          return none
-        }
-        r
-      }
+      some(c) -> c.read_bytes_within(ms)
       none -> match self.plain {
-        some(c) -> {
-          let r = c.read_bytes_within(ms) catch e {
-            return none
-          }
-          r
-        }
+        some(c) -> c.read_bytes_within(ms)
         none -> none
       }
     }
@@ -2059,7 +2050,8 @@ type Link {
       let got = self.chunked(rest, deadline, max)?
       body = got
     } else {
-      match (bx_http_header(head, "content-length") ?? "").to_int() {
+      let length = bx_http_header(head, "content-length") ?? ""
+      match length.to_int() {
         some(size) -> {
           if size < 0 {
             return Invalid("the answer's length is a negative number: {size}")
@@ -2076,6 +2068,9 @@ type Link {
           body = rest.slice(0, size)
         }
         none -> {
+          if length != "" {
+            return Invalid("the answer's length isn't a number: {length}")
+          }
           // No length: the body ends when the server closes.
           reusable = false
           while true {
@@ -2084,7 +2079,13 @@ type Link {
             }
             match self.more(deadline)? {
               some(b) -> rest = rest + b
-              none -> break
+              none -> {
+                // Broken off is not the end: `rest` is only a part of it.
+                if bx_io_broken() {
+                  return Unavailable("the connection to the server broke in the middle of its answer")
+                }
+                break
+              }
             }
           }
           body = rest
@@ -2109,14 +2110,8 @@ type Link {
     if left <= 0 {
       return Unavailable("no complete answer in time (timeout)")
     }
-    match self.link_read(left) {
-      some(b) -> b
-      none -> {
-        if time.now_ms() >= deadline {
-          return Unavailable("no complete answer in time (timeout)")
-        }
-        none
-      }
+    self.link_read(left) catch _ {
+      return Unavailable("no complete answer in time (timeout)")
     }
   }
 

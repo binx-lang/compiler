@@ -669,7 +669,10 @@ static _Thread_local unsigned char read_buf[65536];
 // or when the caller must park and retry (bx_io_wait_needed() tells which).
 void *bx_ssl_read(int64_t sess, int64_t max) {
     Session *s = session_use(sess);
-    if (!s) return NULL; // closed
+    if (!s) {
+        bx_current()->io_broken = 1;
+        return NULL; // closed
+    }
     bx_fd_own(s->fd);
     if (s->early) {
         // What bx_tls_gone read (one record, at most 16 KB; every caller
@@ -691,7 +694,11 @@ void *bx_ssl_read(int64_t sess, int64_t max) {
         }
         // TLS 1.3 messages that carry no data (session tickets): read on.
         if (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
-        break; // closed, failed, or WANT_READ/WRITE (wait registered)
+        // Ended, failed, or WANT_READ/WRITE (wait registered). Only the
+        // other side's goodbye is a proper end: anyone on the way can close
+        // the connection under it, to cut what it carries.
+        bx_current()->io_broken = n != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY; // 0: closed without it
+        break;
     }
     session_done(s);
     return out;

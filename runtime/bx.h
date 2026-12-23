@@ -300,6 +300,9 @@ typedef struct BxProc {
     // Seeded runs with simulated nodes (simnet.c, the sim module): the node
     // it runs on. 0 is the test itself; a new process runs on its spawner's.
     int32_t node;
+    // Why its last read from a connection gave nothing: 1 when the
+    // connection broke, 0 when the other side ended it (bx_io_broken).
+    uint8_t io_broken;
 } BxProc;
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.

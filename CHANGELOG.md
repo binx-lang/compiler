@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: the HTTP client could give a part of an answer as if it were all of it**, when the connection broke in the middle of one that announced no length. That is now a failure (`Unavailable`); over HTTPS, so is a connection closed without TLS's goodbye. A `Content-Length` that is not a number is `Invalid`.
 - **Fixed: the HTTP client could send a `POST` twice by itself**, such as a payment: when a kept connection closed without an answer, any request went again on a new one, though the server may have received it. Now only requests that change nothing when repeated do (`GET`, `HEAD`, `PUT`, `DELETE`...), and those with an `Idempotency-Key` header; a `POST` or `PATCH` fails with `Unavailable`, and `retry` still sends it again when you ask. Connections the server has closed are no longer picked. See [Connections are kept and reused](docs/http-client.md#connections-are-kept-and-reused).
 - **Fixed: a `#fragment` right after the host ended up in it** (`http://example.com#top` asked for the host `example.com#top`), and one at the end swallowed what `with_query` added. A redirect to `?page=2` keeps the path it came from.
 - **Security: `crypto.pbkdf2_sha256` and `pbkdf2_sha512` with more than 4,294,967,295 iterations did far fewer**: the count wrapped around, and 4,294,967,297 was 1. A count outside 1 to 4,294,967,295 stops the program with a clear message.
