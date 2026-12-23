@@ -505,7 +505,7 @@ let qst = (subtotal * 0.09975).round(2)        // 5.96
 print("total: {subtotal + gst + qst}")         // total: 68.65
 ```
 
-**Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, and `[9.99, 100]` as a `List[Decimal]`. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
+**Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, `[9.99, 100]` as a `List[Decimal]`, the result of a function or a closure (`-> Decimal`, `-> Decimal!`, `-> Decimal?`), and the branches of an `if`, `match` or `catch` used there. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
 
 **Precision.** A Decimal has at most 38 digits in total, and at most 38 after the point.
 

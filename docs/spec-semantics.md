@@ -309,6 +309,8 @@ There are no user-defined generic types or functions. The generic forms are exac
 3. An integer literal is accepted where a `Float` is expected, if its magnitude is at most 2^53 (so the conversion is exact). This covers a typed `let`, an argument, the other operand of an arithmetic or comparison operator whose one operand is a `Float`, and an item of a list or map literal whose other items are `Float`.
 4. A number literal (integer or decimal, of any size up to 38 digits) is accepted where a `Decimal` is expected, in the same positions, and is read exactly from its digits.
 
+Rules 3 and 4 cover every place that has a type, a function's or a closure's result included. An optional or a result of the type counts (`Float?`, `Decimal!`), and so do the values that an `if`, a `match` or a `catch` gives there: in a function returning `Decimal!`, `if member { 0.10 } else { 0 }` gives two Decimals.
+
 Only literals convert. A variable always needs an explicit conversion method:
 
 ```binx-error

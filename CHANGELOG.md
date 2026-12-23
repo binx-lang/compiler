@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: a number at the end of a closure or in a branch wasn't read as the type expected there.** A closure returning `Decimal!` can end with `1.5`, an `if` used as a `Float?` can give `3`, and a function returning `Float` can end with `3`, as a typed `let` always could.
 - **Fixed: a closure couldn't use a variable from outside and then declare one with the same name** (`let a = rate + x`, then `let rate = 100`): "already declared in this block". The same for the error of `catch NotFound(e) { let e = ... }`. The new variable hides the other from its line on, as in any inner block.
 - **Fixed: nested minus signs made the compiler slow.** Each level of `-(-(...))` or `~` doubled its work: 26 levels took 5 seconds. The time now grows with the length of the code, whatever it holds.
 - **Fixed: on Intel and AMD Linux, a program that uses `command` could let one busy process keep the others waiting.** The thread that makes processes take turns didn't start in it, and nothing said so. It starts now, and a program that can't start a thread it needs says so and stops.

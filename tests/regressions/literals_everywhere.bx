@@ -1,0 +1,131 @@
+/*
+  literals_everywhere.bx: a number written where a Decimal or a Float is
+  expected is read as one, wherever the value comes from.
+
+  `let d: Decimal = 1.5` worked, but not the same literal at the end of a
+  closure returning `Decimal!`, or in a branch of an `if` used as a `Float?`.
+*/
+
+type Item {
+  name: String
+  price: Decimal
+  weight: Float?
+}
+
+fn load(n: Int) -> Decimal! {
+  if n == 0 {
+    return NotFound("zero")
+  }
+  n.to_decimal() + 0.10
+}
+
+// A function's result.
+fn float() -> Float {
+  3
+}
+
+fn maybe_float(a: Bool) -> Float? {
+  if a {
+    3
+  } else {
+    none
+  }
+}
+
+fn price(n: Int) -> Decimal! {
+  match n {
+    0 -> 0.10
+    1 -> 12
+    2 -> Invalid("two")
+    3 -> if n > 5 { 1 } else { 9.99 }
+    _ -> load(n - 4) catch NotFound { 0.05 }
+  }
+}
+
+fn maybe_price(n: Int) -> Decimal?! {
+  if n == 0 {
+    return none
+  }
+  if n == 1 {
+    return Invalid("one")
+  }
+  1234567890123456789012.50
+}
+
+fn list(n: Int) -> List[Decimal] {
+  if n > 0 { [0.10, 2] } else { [n.to_decimal(), 3] }
+}
+
+fn rates() -> Map[String, Float] {
+  {"GST": 5, "QST": 9.975}
+}
+
+// A closure's result: written, or taken from where the closure goes.
+fn free(k: Int) -> fn(Int) -> Decimal! {
+  fn(n) {
+    if n == k {
+      return Conflict("same")
+    }
+    1.5
+  }
+}
+
+fn twice(f: fn(Int) -> Float) -> Float {
+  f(1) + f(2)
+}
+
+fn text(d: Decimal!) -> String {
+  match d {
+    ok(v) -> "{v}"
+    err(e) -> e.message
+  }
+}
+
+fn main() {
+  print(float(), " ", maybe_float(true) ?? 0.5, " ", maybe_float(false) ?? 0.5)
+  for n in 0..6 {
+    print(text(price(n)))
+  }
+  for n in 0..3 {
+    match maybe_price(n) {
+      ok(v) -> print(v ?? 0)
+      err(e) -> print(e.message)
+    }
+  }
+  for d in list(1) {
+    print(d)
+  }
+  for d in list(0) {
+    print(d)
+  }
+  print((rates()["GST"] ?? 0) + (rates()["QST"] ?? 0))
+  let f = free(2)
+  print(text(f(1)), " ", text(f(2)))
+  let g = fn(big: Bool) -> Decimal? {
+    if big { 100 } else { none }
+  }
+  print(g(true) ?? 0.5, " ", g(false) ?? 0.5)
+  print(twice(fn(n) => if n == 1 { 1 } else { 0.25 }))
+  print(twice(fn(_n) {
+    7
+  }))
+
+  // Variables, arguments, fields, items and new values.
+  let on = list(1).len() == 2
+  let a: Decimal = if on { 0.10 } else { 1 }
+  let b: Decimal? = on ? 3 : none
+  let c: Float = match list(1).len() {
+    2 -> 4
+    _ -> 0.5
+  }
+  let d: Decimal = load(0) catch 7
+  let e: List[Float?] = [1, none, on ? 2 : 0.5]
+  print(a, " ", b ?? 0.5, " ", c, " ", d, " ", e.len(), " ", e[2] ?? 0.0)
+  var item = Item("latte", on ? 5.25 : 4, on ? 1 : none)
+  print(item.price, " ", item.weight ?? 0.5)
+  item.price = if on { 6 } else { 0.01 }
+  print(item.price)
+  var prices: List[Decimal] = []
+  prices.push(on ? 1 : 2.5)
+  print(prices[0] + 0.05)
+}

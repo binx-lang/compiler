@@ -1404,6 +1404,11 @@ struct Checker {
     closure_infer: bool,
     /// The function type of a list literal's items, for closures in it.
     item_want: Option<Type>,
+    /// What the next expression's value is used as, when that is a Decimal, a
+    /// Float, or a List or Map of them: a whole-number or decimal literal that
+    /// gives the value (also from inside an `if`, a `match` or a `catch`) is
+    /// read as one.
+    num_want: Option<Type>,
     /// In a method: its type (`module.Owner`), for `private` methods.
     method_owner: Option<String>,
     /// The expression of the statement being checked, when the statement
@@ -1479,6 +1484,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         closure_want: None,
         closure_infer: false,
         item_want: None,
+        num_want: None,
         json: vec![None; nexprs],
         json_reveal: HashSet::new(),
         hidden: Vec::new(),
@@ -2506,6 +2512,7 @@ impl Checker {
         let need_value = self.ret != Type::Unit;
         if need_value {
             self.tail_want = Some(self.ret.clone());
+            self.num_want = self.number_in(&self.ret);
         }
         let body_ty = self.block(&f.body, need_value)?;
         self.end_scope();
@@ -2583,12 +2590,6 @@ impl Checker {
             }
         } else if need_value && self.fit_result(&body_ty, &self.ret.clone(), tail_id(body)) {
             // A value, or an error, for a `T!` result.
-        } else if need_value
-            && self.ret == Type::Decimal
-            && matches!(body.last().map(|s| &s.kind), Some(StmtKind::Expr(e)) if self.lit_as_decimal(e))
-        {
-            // `fn price() -> Decimal { 9.99 }`: read exactly, as in
-            // `let d: Decimal = 9.99`.
         } else if need_value {
             let ret = self.ret.clone();
             match compat(&body_ty, &ret) {
@@ -2783,6 +2784,7 @@ impl Checker {
             captures: Vec::new(),
         });
         self.scopes.push(scope);
+        self.num_want = declared.as_ref().and_then(|t| self.number_in(t));
         let body_ty = self.block(body, need_value)?;
         self.end_scope();
         let ret = match &declared {
@@ -2873,6 +2875,7 @@ impl Checker {
     fn block(&mut self, block: &Block, need_value: bool) -> R<Type> {
         self.scopes.push(HashMap::new());
         let want = self.tail_want.take();
+        let num = self.num_want.take();
         let mut result = Type::Unit;
         let mut diverged = false;
         let mut reported = false;
@@ -2914,6 +2917,9 @@ impl Checker {
                     )),
                     fix: Fix::Delete(block[i..].iter().map(|s| s.span).collect()),
                 });
+            }
+            if last && need_value && matches!(stmt.kind, StmtKind::Expr(_)) {
+                self.num_want = num.clone();
             }
             let t = self.stmt(stmt, last && need_value)?;
             if t == Type::Never {
@@ -3286,6 +3292,7 @@ impl Checker {
             return self.json_decode(e, args, want, what);
         }
         self.allow_result = self.result_of(want).is_some();
+        self.num_want = self.number_in(want);
         let t = self.expr(e, true)?;
         self.fits(e, t, want, what)
     }
@@ -3302,56 +3309,6 @@ impl Checker {
                 self.callees[e.id] = Some(Callee::ChanNamed((**item).clone()));
                 t = want.clone();
                 self.types[e.id] = t.clone();
-            }
-        }
-        let float_wanted =
-            matches!(want, Type::Float) || matches!(want, Type::Opt(x) if **x == Type::Float);
-        if t == Type::Int && float_wanted {
-            if self.lit_as_float(e) {
-                t = Type::Float;
-            }
-        }
-        let dec_wanted =
-            matches!(want, Type::Decimal) || matches!(want, Type::Opt(x) if **x == Type::Decimal);
-        if dec_wanted && self.lit_as_decimal(e) {
-            t = Type::Decimal;
-        }
-        // `let prices: List[Decimal] = [9.99, 100]`: the literals in a list
-        // literal take the wanted item type too.
-        if let (ExprKind::List(items), Type::List(wi)) = (&e.kind, want) {
-            if matches!(**wi, Type::Decimal | Type::Float) && !items.is_empty() {
-                let mut ok = true;
-                for it in items {
-                    if **wi == Type::Decimal {
-                        self.lit_as_decimal(it);
-                    } else if self.types[it.id] == Type::Int {
-                        self.lit_as_float(it);
-                    }
-                    ok &= compat(&self.types[it.id], wi) == Some(false);
-                }
-                if ok {
-                    t = want.clone();
-                    self.types[e.id] = t.clone();
-                }
-            }
-        }
-        // The same for the values of a Map literal: `{"poutine": 12.50}`.
-        if let (ExprKind::Map(entries), Type::Map(wk, wv)) = (&e.kind, want) {
-            if matches!(**wv, Type::Decimal | Type::Float) && !entries.is_empty() {
-                let mut ok = true;
-                for (k, v) in entries {
-                    if **wv == Type::Decimal {
-                        self.lit_as_decimal(v);
-                    } else if self.types[v.id] == Type::Int {
-                        self.lit_as_float(v);
-                    }
-                    ok &= compat(&self.types[v.id], wv) == Some(false)
-                        && compat(&self.types[k.id], wk) == Some(false);
-                }
-                if ok {
-                    t = want.clone();
-                    self.types[e.id] = t.clone();
-                }
             }
         }
         if self.fit_result(&t, want, Some(e.id)) {
@@ -3535,6 +3492,28 @@ impl Checker {
         Ok(r)
     }
 
+    /// The part of `want` that decides how number literals are read (see
+    /// `num_want`): `Decimal` for `Decimal`, `Decimal?` and `Decimal!`, the
+    /// whole type for a List or Map of them, `None` for any other type.
+    fn number_in(&self, want: &Type) -> Option<Type> {
+        match want {
+            Type::Float | Type::Decimal => Some(want.clone()),
+            Type::Opt(x) => self.number_in(x),
+            Type::List(x) | Type::Map(_, x) => self.number_in(x).map(|_| want.clone()),
+            Type::Enum(_) => self.result_of(want).and_then(|x| self.number_in(x)),
+            _ => None,
+        }
+    }
+
+    /// `num_want` for the items of the List literal, or the values of the Map
+    /// literal, about to be checked.
+    fn item_number(&mut self) -> Option<Type> {
+        match self.num_want.take() {
+            Some(Type::List(x) | Type::Map(_, x)) => self.number_in(&x),
+            _ => None,
+        }
+    }
+
     /// `e` is a whole-number literal that is exactly a Float (up to 2^53):
     /// it becomes one (`half(3)`, `r * 2`). Only literals: a variable needs
     /// `.to_float()`, so BinX never converts a value silently.
@@ -3581,7 +3560,27 @@ impl Checker {
 
     fn expr(&mut self, e: &Expr, need_value: bool) -> R<Type> {
         let allow = std::mem::take(&mut self.allow_result);
+        let num = match &e.kind {
+            // These read `num_want` themselves, for the values inside them.
+            ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Catch { .. }
+            | ExprKind::List(_)
+            | ExprKind::Map(_) => None,
+            _ => self.num_want.take(),
+        };
         let mut t = self.expr_inner(e, need_value)?;
+        if let Some(num) = num {
+            self.types[e.id] = t.clone();
+            let read = match num {
+                Type::Decimal => self.lit_as_decimal(e),
+                Type::Float => self.lit_as_float(e),
+                _ => false,
+            };
+            if read {
+                t = num;
+            }
+        }
         // In a function that can fail, a failure nobody handles here
         // passes up by itself: no `?` on every line.
         // What the function returns stays a result: the same type is
@@ -3707,9 +3706,11 @@ impl Checker {
                 Type::Str
             }
             ExprKind::Map(entries) => {
+                let num = self.item_number();
                 let (mut keys, mut vals) = (Vec::new(), Vec::new());
                 for (k, v) in entries {
                     keys.push((self.expr(k, true)?, Some(k.id)));
+                    self.num_want = num.clone();
                     let vt = self.expr(v, true)?;
                     if vt == Type::Unit {
                         return Err(Diag::new("this produces no value to put in a Map", v.span).help("this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here"));
@@ -3748,7 +3749,9 @@ impl Checker {
             ExprKind::List(items) => {
                 let mut branches = Vec::new();
                 let item_want = self.item_want.take();
+                let num = self.item_number();
                 for it in items {
+                    self.num_want = num.clone();
                     if matches!(it.kind, ExprKind::Closure { .. }) {
                         self.closure_want = item_want.clone();
                     }
@@ -3959,6 +3962,7 @@ impl Checker {
                 bind,
                 body,
             } => {
+                let num = self.num_want.take();
                 let vt = self.expr_result(value, true)?;
                 let Some(inner) = self.result_of(&vt).cloned() else {
                     let d = Diag::new(
@@ -3998,6 +4002,7 @@ impl Checker {
                     self.declare(b, *bs, Type::Struct(self.error_sid), false)?;
                 }
                 let unit = inner == Type::Unit;
+                self.num_want = num;
                 let bt = self.block(body, need_value && !unit)?;
                 self.end_scope();
                 self.catches.push((e.id, unit));
@@ -4778,11 +4783,14 @@ impl Checker {
                 item
             }
             ExprKind::If { cond, then, els } => {
+                let num = self.num_want.take();
                 self.condition(cond, "an `if` condition")?;
+                self.num_want = num.clone();
                 let tt = self.block(then, need_value && els.is_some())?;
                 match els {
                     None => Type::Unit,
                     Some(eb) => {
+                        self.num_want = num;
                         let et = self.block(eb, need_value)?;
                         if !need_value {
                             return Ok(if tt == Type::Never && et == Type::Never {
@@ -5286,6 +5294,7 @@ impl Checker {
     }
 
     fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm], need_value: bool) -> R<Type> {
+        let num = self.num_want.take();
         let st = self.expr_result(scrut, true)?;
         if st == Type::Opt(Box::new(Type::Never)) {
             return Err(Diag::new("this value is always none", scrut.span).help(
@@ -5350,6 +5359,7 @@ impl Checker {
                     }
                 }
             }
+            self.num_want = num.clone();
             let t = self.block(&arm.body, need_value)?;
             self.end_scope();
             branches.push((t, tail_id(&arm.body)));
