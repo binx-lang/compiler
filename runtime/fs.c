@@ -1727,16 +1727,28 @@ void *bx_fs_list(const BxStr *path) {
 
 // ---------------------------------------------------------------- env, os
 
+bx_lock_t bx_env_lock = BX_LOCK_INIT;
+
+char *bx_env_copy(const char *name) {
+    bx_lock(&bx_env_lock);
+    const char *v = getenv(name);
+    char *copy = v ? strdup(v) : NULL;
+    bx_unlock(&bx_env_lock);
+    if (v && !copy) bx_fatal("out of memory");
+    return copy;
+}
+
 BxStr *bx_env_get(const BxStr *name) {
     char n[256];
     if (name->len == 0 || (size_t)name->len >= sizeof n || memchr(name->data, 0, (size_t)name->len)) return NULL;
     memcpy(n, name->data, (size_t)name->len);
     n[name->len] = 0;
+    bx_lock(&bx_env_lock);
     const char *v = getenv(n);
-    return v ? bx_str_from(v, (int64_t)strlen(v)) : NULL;
+    BxStr *value = v ? bx_str_from(v, (int64_t)strlen(v)) : NULL;
+    bx_unlock(&bx_env_lock);
+    return value;
 }
-
-static pthread_mutex_t env_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Sets a variable; `replace` 0 keeps a value that is already set.
 int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
@@ -1757,9 +1769,9 @@ int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
     if (!v) bx_fatal("out of memory");
     memcpy(v, value->data, (size_t)value->len);
     v[value->len] = 0;
-    pthread_mutex_lock(&env_lock);
+    bx_lock(&bx_env_lock);
     int r = setenv(n, v, (int)replace);
-    pthread_mutex_unlock(&env_lock);
+    bx_unlock(&bx_env_lock);
     free(v);
     return r == 0;
 }

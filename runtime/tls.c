@@ -329,10 +329,12 @@ static Config *client_config(const char *ca_file) {
     } else {
         // SSL_CERT_FILE / SSL_CERT_DIR first, as OpenSSL and Go read them.
         int loaded = 0;
-        const char *f = getenv("SSL_CERT_FILE");
+        char *f = bx_env_copy("SSL_CERT_FILE");
         if (f && *f && mbedtls_x509_crt_parse_file(&c->cert, f) >= 0) loaded = 1;
-        const char *d = getenv("SSL_CERT_DIR");
+        char *d = bx_env_copy("SSL_CERT_DIR");
         if (!loaded && d && *d && mbedtls_x509_crt_parse_path(&c->cert, d) >= 0 && c->cert.version) loaded = 1;
+        free(f);
+        free(d);
 #ifdef __APPLE__
         if (!loaded && keychain_roots(&c->cert) > 0) loaded = 1;
 #endif
@@ -862,7 +864,22 @@ static void close_owned(uint64_t p) {
     for (int64_t k = 0; k < n; k++) bx_ssl_close(hs[k]);
     free(hs);
 }
-static void cleanup_on(void) { bx_tls_cleanup = close_owned; }
+
+// The socket handle of a session, or -1 when it's closed (sched.c's
+// conns_given).
+extern int64_t (*bx_tls_socket)(int64_t session);
+static int64_t session_socket(int64_t sess) {
+    Session *s = session_use(sess);
+    if (!s) return -1;
+    int64_t sock = s->sock;
+    session_done(s);
+    return sock;
+}
+
+static void cleanup_on(void) {
+    bx_tls_cleanup = close_owned;
+    bx_tls_socket = session_socket;
+}
 
 // The same, for tls's read_bytes and write_bytes (binary data).
 void *bx_ssl_read_bytes(int64_t session, int64_t max) { return bx_ssl_read(session, max); }

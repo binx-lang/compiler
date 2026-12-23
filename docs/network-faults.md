@@ -164,7 +164,7 @@ A mistake in them stops the program before it starts, with a message saying what
 
 The simulated network is about 400 lines of C in the runtime, in [`runtime/simnet.c`](https://github.com/binx-lang/compiler/blob/main/runtime/simnet.c):
 
-- **Sockets:** each simulated socket gets a number no real socket can have. `net`, `tls` and `http` check that number before calling the system.
+- **Sockets:** each simulated socket gets a number no real socket can have. `net`, `tls` and `http` check that number before calling the system. As on the real network, several processes can wait on one socket (acceptors on a listener): something new wakes them all, and those that find nothing wait again.
 - **Connections:** each one is two queues of messages in memory. Every message is stamped with the virtual time it arrives.
 - **The scheduler:** a reader waiting for a message is woken when that time comes. When every process is waiting, the virtual clock jumps straight to the next arrival, the next timer or the next time limit.
 - **The seed's random numbers** make every decision: a delay, a split, a reset. The same seed gives the same decisions in the same order.

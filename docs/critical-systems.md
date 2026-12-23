@@ -9,7 +9,7 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 | Does it pause to collect garbage? | No. Memory is freed by reference counting at points visible in the code. [Memory](memory.md) |
 | Can memory leak through cycles? | No: values can't point at each other, and channels that end up in each other's messages are found and freed. Every example program ends with zero leaks under a leak checker, on every change. [Memory](memory.md#the-guarantees) |
 | Can one bug take down the server? | A panic stops only its process; a supervisor restarts it. [Crashes](concurrency.md#crashes-stay-inside-their-process) |
-| Can one process eat all the memory? | Not if it has a limit: it's stopped at the limit, the rest goes on. [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
+| Can one process eat all the memory? | Not if it has a limit: it's stopped at the limit, the rest goes on, and a supervisor restarts it. [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
 | Can a queue grow without end? | Channels with a size make writers wait; binx.json can require a size on every channel. [Sized channels](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer) |
 | Can urgent work go first? | Yes: `process.set_priority(process.High)`. [Priorities](concurrency.md#priorities-urgent-work-first) |
 | Do I know every way a function can fail? | Yes: failures are values the compiler tracks, and `binx check --failures --strict` fails CI when one can stop the program. [Failures](cli.md#--failures-where-every-failure-goes) |

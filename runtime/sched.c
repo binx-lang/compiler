@@ -66,6 +66,7 @@ static _Thread_local uintptr_t crash_pc;
 // Called with the serial of a process that crashed or was stopped.
 void (*bx_fs_cleanup)(uint64_t serial);
 void (*bx_tls_cleanup)(uint64_t serial);
+int64_t (*bx_tls_socket)(int64_t session);
 static BxWorker *workers;
 static int nworkers;
 static _Atomic unsigned rr;
@@ -171,6 +172,8 @@ int bx_simnet_is(int64_t fd);
 void bx_simnet_stop(int64_t fd);
 int64_t bx_simnet_stopped(int64_t fd);
 int64_t bx_simnet_skew_ns(void);
+uint64_t *bx_simnet_owner(int64_t fd);
+void bx_simnet_crashed(uint64_t p);
 
 // ---------------------------------------------------------------- the poller
 //
@@ -191,6 +194,11 @@ static int socket_ready(int64_t fd, int dir);
 static int fd_bits(int fd);
 static void add_io(int64_t d);
 static int64_t nfds; // size of the socket table (sched.c, "sockets")
+
+// The longest the operating system is asked to wait for a deadline: a day.
+// macOS refuses a timer too far away. When it fires early, deadlines_fire
+// finds nothing due and sets it again.
+#define LONGEST_TIMER_MS ((int64_t)86400000)
 
 #if defined(__APPLE__)
 
@@ -259,6 +267,7 @@ typedef struct kevent QEvent;
 static void q_deadline(int q, int64_t ms) {
     if (sim_on) return; // sim_fire reads the deadline heap itself
     struct kevent ev;
+    if (ms > LONGEST_TIMER_MS) ms = LONGEST_TIMER_MS;
     EV_SET(&ev, DEADLINE_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, ms < 0 ? 0 : ms, (void *)DEADLINE_IDENT);
     if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot start a timer (kevent failed)");
 }
@@ -317,6 +326,7 @@ static void q_deadline(int q, int64_t ms) {
         if (epoll_ctl(q, EPOLL_CTL_ADD, deadline_fd, &ev) < 0) bx_fatal("cannot start a timer (epoll_ctl failed)");
     }
     if (ms < 0) ms = 0;
+    if (ms > LONGEST_TIMER_MS) ms = LONGEST_TIMER_MS;
     struct itimerspec its = {.it_value = {ms / 1000, ms % 1000 * 1000000 + (ms == 0)}};
     timerfd_settime(deadline_fd, 0, &its, NULL);
 }
@@ -715,7 +725,9 @@ typedef struct {
     _Atomic int ready[2];
     _Atomic int reg; // directions registered with gkq: bit 0 read, bit 1 write
     int drained; // the last read emptied it (only its owner reads this)
-    uint64_t owner; // serial of the process that last read or wrote it (closed if that one crashes)
+    // Serial of the process that last read or wrote it (closed if that one
+    // crashes). With OWNER_UNUSED, nobody has yet: the one it was given to.
+    uint64_t owner;
     _Atomic int stopped; // a listener told to stop accepting (bx_fd_stop)
     // The other side closed (or the connection failed). Its event may come
     // with the last data, and be used up by the read that takes that data:
@@ -745,8 +757,16 @@ uint64_t bx_proc_now_serial(void) {
     return bx_tls_worker && bx_tls_worker->current ? bx_tls_worker->current->serial : 0;
 }
 
+// Where the owner of `fd` is written: its slot, or the simulated network's
+// table. NULL when it has none.
+static uint64_t *owner_of(int64_t fd) {
+    if (fd >= 0 && fd < nfds) return &fds[fd].owner;
+    return bx_simnet_is(fd) ? bx_simnet_owner(fd) : NULL;
+}
+
 void bx_fd_own(int64_t fd) {
-    if (fd >= 0 && fd < nfds) SET(fds[fd].owner, bx_proc_now_serial());
+    uint64_t *owner = owner_of(fd);
+    if (owner) SET(*owner, bx_proc_now_serial());
 }
 
 // The owner of a socket the runtime is closing, since its owner crashed or
@@ -757,8 +777,11 @@ void bx_fd_own(int64_t fd) {
 // it: 1 if it was still that process's, so of closing it and another
 // process keeping it (bx_net_keep), one happens.
 int bx_fd_claim(int64_t fd, uint64_t p) {
-    if (fd < 0 || fd >= nfds) return 0;
-    return __atomic_compare_exchange_n(&fds[fd].owner, &p, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    uint64_t *owner = owner_of(fd);
+    if (!owner) return 0;
+    uint64_t was = PEEK(*owner);
+    if ((was & ~OWNER_UNUSED) != p) return 0;
+    return __atomic_compare_exchange_n(owner, &was, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
 int64_t bx_fd_of(int64_t h);
@@ -767,12 +790,45 @@ int64_t bx_fd_of(int64_t h);
 int64_t bx_net_keep(int64_t h) {
     int64_t fd = bx_fd_of(h);
     if (fd < 0) return 0;
-    if (fd >= nfds) return 1; // the simulated network: no slot
-    uint64_t was = PEEK(fds[fd].owner), me = bx_proc_now_serial();
+    uint64_t *owner = owner_of(fd);
+    if (!owner) return !bx_simnet_is(fd); // 0: a simulated one, closed
+    uint64_t was = PEEK(*owner), me = bx_proc_now_serial();
     do {
         if (was == OWNER_CLOSING) return 0;
-    } while (!__atomic_compare_exchange_n(&fds[fd].owner, &was, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    } while (!__atomic_compare_exchange_n(owner, &was, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
     return bx_fd_of(h) == fd;
+}
+
+/*
+  A process got `v`, by `spawn` or from a channel, and `v` may hold
+  connections: those nobody has read or written yet are its own from now on.
+  Otherwise one that crashed before its first read would leave the
+  connection open for ever, since it still counted as the acceptor's.
+
+  Only called for the types that can hold one (holds_conn, src/check.rs), so
+  every other spawn and message pays nothing.
+*/
+static __attribute__((noinline)) void conns_given(void *v, uint64_t to, int depth) {
+    BxHdr *h = v;
+    if (!h || ((uintptr_t)v & 1) || h->rc < 0 || depth > 16) return;
+    if (h->desc->kind == K_LIST && h->desc->refmask == LIST_REFS) {
+        BxList *l = v;
+        for (int64_t i = 0; i < l->len; i++) conns_given(l->items[i], to, depth + 1);
+    }
+    if (h->desc->kind != K_STRUCT) return;
+    BxStruct *s = v;
+    if (h->desc->nfields > 2 || !(h->desc->refmask & (CONN_NET | CONN_TLS))) {
+        for (int64_t i = 0; i < h->desc->nfields; i++)
+            if (bx_field_ref(h->desc, i)) conns_given(s->f[i], to, depth + 1);
+        return;
+    }
+    int64_t sock = (int64_t)s->f[0];
+    if (h->desc->refmask & CONN_TLS) sock = bx_tls_socket ? bx_tls_socket(sock) : -1;
+    uint64_t *owner = owner_of(bx_fd_of(sock));
+    if (!owner) return;
+    uint64_t was = PEEK(*owner);
+    if (was == OWNER_CLOSING || !(was & OWNER_UNUSED)) return;
+    __atomic_compare_exchange_n(owner, &was, to | OWNER_UNUSED, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
 // A new socket (or a reused descriptor number): clear its slot.
@@ -793,7 +849,7 @@ int64_t bx_fd_register(int64_t fd) {
     SET(s->drained, 0);
     SET(s->quiet, 0);
     atomic_store_explicit(&s->until, 0, memory_order_relaxed);
-    SET(s->owner, bx_proc_now_serial());
+    SET(s->owner, bx_proc_now_serial() | OWNER_UNUSED);
     int64_t hi = atomic_load(&fd_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&fd_hi, &hi, fd)) {
     }
@@ -1354,7 +1410,7 @@ typedef struct BxCRefs {
     // process.limit_memory: at most this many bytes (0: no limit), and
     // whether it went over (it's being stopped).
     int64_t mem_limit;
-    int mem_over; // 1: over its own limit; 2: stopped for its group's
+    _Atomic int mem_over; // 1: over its own limit; 2: stopped for its group's
     // process.share_memory: the group whose shared limit it counts toward
     // (NULL: binx.json's, if any; see group_of).
     struct BxMemGroup *group;
@@ -1460,25 +1516,22 @@ int64_t bx_math_random(void) {
 int64_t bx_sim_ms(void) { return sim_now; }
 void bx_sim_yield(void) { sim_maybe_yield(); }
 
-void bx_sim_park(BxProc **slot, int64_t fd, int64_t dir) {
+// The running process waits on simulated socket `fd`, whose list of waiting
+// processes simnet.c keeps.
+void bx_sim_park(int64_t fd, int64_t dir) {
     BxProc *p = bx_current();
     if (stop_asked(p)) stop_now();
     add_io(1);
     sim_net_waits++;
-    *slot = p;
     p->io_wait = 1;
     p->waiting_on = 2;
     if (p->crefs) io_limit_arm(p, fd, dir);
 }
 
-int bx_sim_unpark(BxProc **slot) {
-    BxProc *p = *slot;
-    if (!p) return 0;
-    *slot = NULL;
+void bx_sim_unpark(BxProc *p) {
     add_io(-1);
     sim_net_waits--;
     bx_wake(p);
-    return 1;
 }
 
 // ---------------------------------------------------------------- simulated nodes (simnet.c)
@@ -1785,9 +1838,11 @@ void bx_mem_over(void) {
         __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
         return;
     }
-    if (!p->crefs || p->crefs->mem_over) return;
-    p->crefs->mem_over = 1;
-    atomic_store(&p->crefs->stop, 1);
+    // Already stopping: for its group, or because process.stop asked (then
+    // that reason stays, and a supervisor doesn't restart it).
+    BxCRefs *c = crefs_of(p); // it has none yet when only binx.json limits it
+    if (c->mem_over || atomic_exchange(&c->stop, 1)) return;
+    c->mem_over = 1;
     atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
     __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
 }
@@ -1851,6 +1906,7 @@ static int64_t parse_size(BxStr *text, const char *fn) {
 // process.limit_memory("64 MB"): the running process (and those it starts
 // from now on) may hold at most this much memory.
 static int64_t run_budget(BxProc *p);
+static void count_so_far(BxProc *p);
 
 void bx_proc_limit_memory(BxStr *text) {
     int64_t limit = parse_size(text, "limit_memory");
@@ -1858,7 +1914,7 @@ void bx_proc_limit_memory(BxStr *text) {
     BxCRefs *c = crefs_of(p);
     c->mem_limit = limit;
     // Takes effect now, for the rest of this turn too.
-    p->mem += bx_turn_used();
+    count_so_far(p);
     bx_turn_begin(run_budget(p));
 }
 
@@ -1936,9 +1992,13 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
         BxStr *why = bx_str_from(m, n);
         g->victim = v;
         bx_lock(&stop_lock);
-        int asked = stop_locked(v, why);
-        if (asked) v->crefs->mem_over = 2;
-        else g->victim = NULL; // already stopping: wait for the next run
+        // Why, before asking: it may stop on another thread at once.
+        int asked = !atomic_load(&v->crefs->stop);
+        if (asked) {
+            v->crefs->mem_over = 2;
+            asked = stop_locked(v, why);
+        }
+        if (!asked) g->victim = NULL; // already stopping: wait for the next run
         bx_unlock(&stop_lock);
         if (!asked) bx_release(why);
     }
@@ -1957,6 +2017,17 @@ static int64_t run_budget(BxProc *p) {
         if (room < b) b = room;
     }
     return b;
+}
+
+// In the middle of p's run, before a new count starts (bx_turn_begin): what
+// it took so far is counted now, for its group too. The group's total is
+// always the sum of its members' `mem`, so that a member that leaves takes
+// away exactly what it had added.
+static void count_so_far(BxProc *p) {
+    int64_t used = bx_turn_used();
+    p->mem += used;
+    BxMemGroup *g = group_of(p);
+    if (g) atomic_fetch_add_explicit(&g->total, used, memory_order_relaxed);
 }
 
 // A member ends: its memory leaves the group.
@@ -1982,7 +2053,7 @@ static void group_leave(BxProc *p) {
 void bx_proc_share_memory(BxStr *text) {
     int64_t limit = parse_size(text, "share_memory");
     BxProc *p = bx_current();
-    p->mem += bx_turn_used();
+    count_so_far(p);
     group_leave(p);
     BxMemGroup *g = group_new(limit);
     crefs_of(p)->group = g;
@@ -2172,7 +2243,8 @@ void *bx_proc_returned(void *r) {
 
 // `spawn f(args)`. `stack` points at the arguments pushed by compiled code
 // (16 bytes apart, last one at the lowest address); `refmask` says which are
-// references. They are deep-copied for the new process, then released.
+// references (bits 0 to 7), and which of those may hold a connection (bits 8
+// to 15). They are deep-copied for the new process, then released.
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
 
 void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
@@ -2215,6 +2287,9 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
             args[i] = v;
         }
     }
+    if (__builtin_expect(refmask >> 8 != 0, 0))
+        for (int64_t i = 0; i < n; i++)
+            if (refmask >> (8 + i) & 1) conns_given((void *)args[i], p->serial, 0);
     // A new process has the memory limit the one that started it set with
     // process.limit_memory. Without one, binx.json's applies (mem_limit_of).
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
@@ -2537,6 +2612,7 @@ typedef struct {
     int64_t loops;
     char pad[CACHE_LINE - sizeof(BxShared)];
     bx_lock_t lock;
+    uint32_t swait_next; // the swait_no of the next sender that waits for room
     int64_t *buf;
     // Messages with references: each one's size in bytes (memory per
     // process: the sender stops counting it, the receiver starts), times 2,
@@ -2550,7 +2626,7 @@ typedef struct {
     BxProc **waiters; // a ring: nwait of them from whead
     int64_t whead, nwait, wcap;
     // channel(n): at most `max` messages (0: no limit), and the senders
-    // waiting for room (a ring like waiters).
+    // waiting for room, each in the slot of its number (see swait_slot).
     int64_t max;
     BxProc **swait;
     int64_t shead, nswait, swcap;
@@ -2561,7 +2637,7 @@ typedef struct {
     int64_t rn, rmask, rret;
     int64_t rargs[8];
     BxProc *proc;  // the process, until it ends (under stop_lock)
-    int stopped;   // it ended because process.stop asked it to
+    int stopped;   // it ended because it was stopped: 1 process.stop, 2 a memory limit
     int named;     // registered under a name (process.register)
 } BxChan;
 
@@ -2970,6 +3046,13 @@ static void deadline_arm(int64_t now) {
     if (dlen) q_deadline(gkq, dheap[0].at - now);
 }
 
+// The time `ms` from now. Beyond what an Int holds it's the last one there is:
+// a wait of 300 million years, which nobody will see end.
+static int64_t ms_from_now(int64_t ms) {
+    int64_t now = bx_time_now_ms();
+    return ms <= 0 ? now : ms > INT64_MAX - now ? INT64_MAX : now + ms;
+}
+
 static void deadline_set(BxProc *p, int64_t at, int64_t fd, int64_t dir) {
     BxCRefs *c = p->crefs;
     bx_lock(&dlock);
@@ -3063,7 +3146,8 @@ static int sim_fire(int64_t upto) {
         bx_unlock(&dlock);
         int64_t net = bx_simnet_next();
         if (net < next) next = net;
-        if (next == INT64_MAX) return 0;
+        // Nothing, or a wait of centuries, past what the clock's nanoseconds hold.
+        if (next > INT64_MAX / 1000000) return 0;
         if (next > sim_now) sim_ns = next * 1000000;
         upto = sim_now;
     }
@@ -3092,35 +3176,69 @@ static inline int claim_wake(BxProc *p) {
     return atomic_load(&c->t_armed) != 2;
 }
 
+// A sender woken for a room may find it taken by one that didn't wait: it then
+// waits again, in the place it had. (Keeping the room for it instead would
+// make a running sender stop at every room: with 1,000 senders on one channel
+// it took up to 1.7 times as long.)
+//
+// So each sender that begins to wait gets a number, the channel's next, and
+// waits in the slot of that number (modulo the ring's size, a power of two).
+// Coming back to its place, or leaving it, touches that slot only, however
+// many wait. The waiting ones are between numbers `shead` and `swait_next`,
+// with NULL where one has left.
+enum { SWAIT_IN = 1, SWAIT_WOKEN = 2 }; // BxProc.in_swait
+
+static inline BxProc **swait_slot(BxChan *c, uint32_t no) { return &c->swait[no & (uint32_t)(c->swcap - 1)]; }
+
+// With c locked: the first waiting sender, taken out. There is one.
+static BxProc *swait_first(BxChan *c) {
+    uint32_t no = (uint32_t)c->shead;
+    while (!*swait_slot(c, no)) no++;
+    BxProc *p = *swait_slot(c, no);
+    *swait_slot(c, no) = NULL;
+    c->shead = (uint32_t)(no + 1);
+    c->nswait--;
+    p->in_swait = 0;
+    return p;
+}
+
+// With c locked: `p` waits in the slot of its number.
+static void swait_put(BxChan *c, BxProc *p) {
+    uint32_t first = (uint32_t)c->shead, end = c->swait_next;
+    if (!c->nswait || (int32_t)(p->swait_no - first) < 0) first = p->swait_no;
+    else if (end - first > c->swcap)
+        while (!*swait_slot(c, first)) first++; // those that left the front
+    if (end - first > c->swcap) {
+        int64_t ncap = c->swcap ? c->swcap : 4;
+        while (ncap < end - first) ncap *= 2;
+        BxProc **old = c->swait, **nw = calloc((size_t)ncap, sizeof(BxProc *));
+        if (!nw) bx_fatal("out of memory");
+        for (int64_t i = 0; i < c->swcap; i++)
+            if (old[i]) nw[old[i]->swait_no & (uint32_t)(ncap - 1)] = old[i];
+        free(old);
+        c->swait = nw;
+        c->swcap = ncap;
+    }
+    c->shead = first;
+    *swait_slot(c, p->swait_no) = p;
+    c->nswait++;
+    p->in_swait = SWAIT_IN;
+}
+
 // With c locked: take `p` out of c's waiting senders.
 static void unwait_sender(BxChan *c, BxProc *p) {
-    if (!p->in_swait) return;
-    p->in_swait = 0;
-    int64_t k = 0;
-    for (int64_t i = 0; i < c->nswait; i++) {
-        BxProc *w = c->swait[(c->shead + i) % c->swcap];
-        if (w != p) c->swait[(c->shead + k++) % c->swcap] = w;
+    if (p->in_swait == SWAIT_IN) {
+        *swait_slot(c, p->swait_no) = NULL;
+        c->nswait--;
     }
-    c->nswait = k;
+    p->in_swait = 0;
 }
 
 // With c locked: the running process waits for room in c (it parks next).
 static void wait_for_room(BxChan *c) {
     BxProc *cur = bx_current();
-    unwait_sender(c, cur);
-    if (c->nswait == c->swcap) {
-        int64_t ncap = c->swcap ? c->swcap * 2 : 4;
-        BxProc **nw = malloc(sizeof(BxProc *) * (size_t)ncap);
-        if (!nw) bx_fatal("out of memory");
-        for (int64_t i = 0; i < c->nswait; i++) nw[i] = c->swait[(c->shead + i) % c->swcap];
-        free(c->swait);
-        c->swait = nw;
-        c->swcap = ncap;
-        c->shead = 0;
-    }
-    c->swait[(c->shead + c->nswait) % c->swcap] = cur;
-    c->nswait++;
-    cur->in_swait = 1;
+    if (!cur->in_swait) cur->swait_no = c->swait_next++;
+    if (cur->in_swait != SWAIT_IN) swait_put(c, cur);
     __atomic_store_n(&cur->chan_wait, 1, __ATOMIC_SEQ_CST);
 }
 
@@ -3128,11 +3246,9 @@ static void wait_for_room(BxChan *c) {
 // One asked to stop is skipped (it takes itself out when it runs).
 static void room_made(BxChan *c) {
     while (c->nswait > 0) {
-        BxProc *w = c->swait[c->shead];
-        c->shead = (c->shead + 1) % c->swcap;
-        c->nswait--;
-        w->in_swait = 0;
+        BxProc *w = swait_first(c);
         if (!stop_asked(w)) {
+            w->in_swait = SWAIT_WOKEN;
             bx_wake(w);
             return;
         }
@@ -3140,7 +3256,8 @@ static void room_made(BxChan *c) {
 }
 
 // A sender on a full channel(n): 1 if it must park (it's among the
-// waiting senders now), 0 if it can send. Stops it if it was asked to.
+// waiting senders now), 0 if it can send, 2 if it can and had waited: it keeps
+// its place until the message is in. Stops it if it was asked to.
 static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
     BxProc *cur = bx_current();
     bx_lock(&c->lock);
@@ -3153,9 +3270,13 @@ static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
         stop_now();
     }
     if (c->closed || c->len < c->max) {
-        unwait_sender(c, cur);
+        int64_t waited = cur->in_swait;
+        if (waited == SWAIT_IN) {
+            unwait_sender(c, cur);
+            cur->in_swait = SWAIT_WOKEN;
+        }
         bx_unlock(&c->lock);
-        return 0;
+        return waited ? 2 : 0;
     }
     wait_for_room(c);
     bx_unlock(&c->lock);
@@ -3183,7 +3304,8 @@ static void message_ready(BxChan *c) {
 // then calls again (it is woken when a message is taken).
 int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     sim_maybe_yield();
-    if (__builtin_expect(c->max != 0, 0) && send_must_wait(c)) return 1;
+    int64_t turn = __builtin_expect(c->max != 0, 0) ? send_must_wait(c) : 0;
+    if (turn == 1) return 1;
     int64_t copy = v, size = 0, links = 0;
     if (refs) {
         // The copy belongs to the message, not to the sender's memory.
@@ -3212,6 +3334,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         }
         return 1;
     }
+    if (__builtin_expect(turn != 0, 0)) bx_current()->in_swait = 0; // it had waited, and goes now
     c->item_refs = (int)refs;
     if (c->len == c->cap) {
         int64_t ncap = c->cap ? c->cap * 2 : 8;
@@ -3257,7 +3380,8 @@ static __attribute__((noinline)) void unwait_if_stopping(BxChan *c) {
     c->nwait = k;
 }
 
-// Takes the next message. `box`: wrap an Int/Bool value as an optional.
+// Takes the next message. `box`: 1, wrap an Int/Bool value as an optional; 2,
+// the message may hold a connection (conns_given).
 BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     sim_maybe_yield();
     BxRecv r = {0, 0};
@@ -3293,7 +3417,10 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
         if (__builtin_expect(c->nswait > 0, 0)) room_made(c);
         bx_unlock(&c->lock);
         if (links) each_link((void *)r.value, LINK_OUTSIDE, NULL, NULL);
-        if (box) r.value = (int64_t)bx_box(r.value);
+        if (box) {
+            if (box & 1) r.value = (int64_t)bx_box(r.value);
+            else conns_given((void *)r.value, bx_current()->serial, 0);
+        }
         return r;
     }
     if (c->closed) {
@@ -3350,7 +3477,7 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         bx_unlock(&c->lock);
     } else {
         cr->t_active = 1;
-        cr->t_at = bx_time_now_ms() + (ms < 0 ? 0 : ms);
+        cr->t_at = ms_from_now(ms);
     }
     BxRecv r = bx_chan_recv(c, box);
     if (r.status != 1) {
@@ -3378,7 +3505,7 @@ void bx_time_sleep_register(int64_t ms) {
     if (stop_asked(p)) stop_now();
     BxCRefs *c = crefs_of(p);
     c->t_active = 1;
-    deadline_set(p, bx_time_now_ms() + (ms < 0 ? 0 : ms), -1, 0);
+    deadline_set(p, ms_from_now(ms), -1, 0);
     __atomic_store_n(&p->chan_wait, 1, __ATOMIC_SEQ_CST);
     p->waiting_on = 1;
 }
@@ -3395,7 +3522,7 @@ void bx_time_sleep_done(void) {
 void bx_io_limit(int64_t ms) {
     BxCRefs *c = crefs_of(bx_current());
     c->t_active = 2;
-    c->t_at = bx_time_now_ms() + (ms < 0 ? 0 : ms);
+    c->t_at = ms_from_now(ms);
 }
 
 // From bx_fd_wait, about to park on a socket: arm the limit, if any.
@@ -3431,12 +3558,10 @@ void bx_chan_close(BxChan *c) {
     atomic_store_explicit(&c->closed, 1, memory_order_release);
     // Senders waiting for room: they find it closed (and panic, as any
     // send on a closed channel does).
-    for (int64_t i = 0; i < c->nswait; i++) {
-        BxProc *w = c->swait[(c->shead + i) % c->swcap];
-        w->in_swait = 0;
+    while (c->nswait > 0) {
+        BxProc *w = swait_first(c);
         if (!stop_asked(w)) bx_wake(w);
     }
-    c->nswait = 0;
     // Woken before the lock is let go: a waiter that process.stop woke early
     // takes this lock before it can end (bx_chan_recv), so it's still there.
     for (int64_t i = 0; i < n; i++) {
@@ -3775,6 +3900,13 @@ int64_t bx_proc_stopped(void *h) {
     return atomic_load_explicit(&c->closed, memory_order_acquire) && c->stopped;
 }
 
+// Was it stopped by a memory limit, its own or its group's? That's a fault,
+// which a supervisor restarts, and not somebody's decision.
+int64_t bx_proc_over_memory(void *h) {
+    BxChan *c = h;
+    return atomic_load_explicit(&c->closed, memory_order_acquire) && c->stopped == 2;
+}
+
 // For std/process.bx: the channel a Process is (closed once it ended)...
 void *bx_proc_chan(void *p) {
     atomic_fetch_add(&((BxChan *)p)->refs, 1);
@@ -3866,10 +3998,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     // Acquire: the reason was written before the flag (stop_locked).
     int stopping = p && p->crefs && atomic_load_explicit(&p->crefs->stop, memory_order_acquire);
     if (stopping && p->crefs->mem_over) { // over its memory limit, or its group's
-        if (p->crefs->mem_over == 1) {
-            if (p->crefs->stop_reason) bx_release(p->crefs->stop_reason);
-            p->crefs->stop_reason = mem_over_reason(p);
-        }
+        if (!p->crefs->stop_reason) p->crefs->stop_reason = mem_over_reason(p);
         if (!p->is_main) {
             BxStr *why = p->crefs->stop_reason;
             fflush(stdout);
@@ -3902,7 +4031,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         BxChan *c = proc_done(p);
         c->reason = p->crefs->stop_reason ? p->crefs->stop_reason : bx_str_from("asked to stop", 13);
         p->crefs->stop_reason = NULL;
-        c->stopped = 1;
+        c->stopped = p->crefs->mem_over ? 2 : 1;
     } else if (proc_done(p)) {
         // The message, as `wait()` gives it: "what (at file.bx:line)".
         char buf[1024];
@@ -3934,11 +4063,12 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     if (bx_tls_cleanup) bx_tls_cleanup(p->serial);
     int64_t hi = atomic_load(&fd_hi);
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
-        if (PEEK(fds[fd].owner) != p->serial || !bx_fd_claim(fd, p->serial)) continue;
+        if (!bx_fd_claim(fd, p->serial)) continue;
         bx_fd_retire(fd);
         bx_fd_forget(fd);
         close((int)fd);
     }
+    if (sim_on) bx_simnet_crashed(p->serial);
     if (bx_fs_cleanup) bx_fs_cleanup(p->serial);
     // What the panic was handed and owns (its message, its location text):
     // used above, so released now (the process never returns to do it).
@@ -4152,7 +4282,11 @@ static void top_cleanup(void) {
 static void *top_loop(void *arg) {
     int s = (int)(intptr_t)arg;
     for (;;) {
+#ifdef __linux__
+        int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
+#else
         int c = accept(s, NULL, NULL);
+#endif
         if (c < 0) {
             if (errno == EINTR || errno == ECONNABORTED) continue;
             return NULL;

@@ -1,0 +1,47 @@
+// native
+// A group's total stays right when its processes set a limit of their own or
+// move to another group in the middle of a run. What they had just taken
+// used to be subtracted from the total without having been added, so it sank
+// below zero, and the group could hold far more than its limit.
+
+import process
+
+// Takes 8 MB, then moves to a group of its own.
+fn mover() {
+  var xs: List[Int] = List.filled(1000000, 1)
+  process.share_memory("1 GB")
+  xs.push(1)
+}
+
+// Takes 8 MB, then sets its own limit.
+fn limiter() {
+  var xs: List[Int] = List.filled(1000000, 1)
+  process.limit_memory("1 GB")
+  xs.push(1)
+}
+
+// More than its group may hold.
+fn hog() {
+  var xs: List[Int] = []
+  for i in 0..6000000 {
+    xs.push(i)
+  }
+  print("{xs.len()} numbers")
+}
+
+fn after(name: String, moves: Bool) {
+  process.share_memory("16 MB")
+  for _ in 0..10 {
+    let p = moves ? spawn mover() : spawn limiter()
+    p.wait()
+  }
+  match (spawn hog()).wait() {
+    Stopped(why) -> print("{name}: stopped, {why.starts_with("its group went over 16 MB")}")
+    _ -> print("{name}: held 48 MB in a 16 MB group")
+  }
+}
+
+fn main() {
+  (spawn after("after moves", true)).wait()
+  (spawn after("after limits", false)).wait()
+}

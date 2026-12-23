@@ -1357,7 +1357,7 @@ fn main() {
 ```
 
 - `spawn f(args)` starts `f` as a new lightweight process and continues at once. Only your own functions can be spawned.
-- Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
+- Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash or go over a memory limit. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
 - The arguments are copied into the new process, so processes never share data.
 - `ch.send(x)` doesn't wait on a plain `channel()`, which has no fixed capacity. A channel with a size, `channel(1000)`, makes a sender wait while it's full (see [channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)).
 - `ch.receive()` waits for a message and gives `T?`, which is `none` once the channel is closed and empty. `ch.receive_within(ms)` waits at most `ms` milliseconds and answers `Message(x)`, `TimedOut` or `Closed`; `.value()` on that gives a `T?` (see [time limits](concurrency.md#time-limits-dont-wait-forever)).

@@ -1,0 +1,47 @@
+// native
+// Waits longer than the system or an Int can hold: on macOS a sleep of a few
+// centuries ended the whole program ("cannot start a timer"), and one of the
+// longest Int ended the process that slept, or didn't wait at all.
+
+import net
+import process
+import time
+
+fn sleeper(ms: Int) {
+  time.sleep(ms)
+  print("sleep({ms}) returned")
+}
+
+fn receiver(ch: Channel[Int], ms: Int) {
+  let got = ch.receive_within(ms).value() ?? -1
+  print("receive_within({ms}): {got}")
+}
+
+fn reader(c: net.Conn, ms: Int) {
+  print("read_within({ms}): {c.read_within(ms) ?? "nothing"}")
+}
+
+fn main() -> ! {
+  let l = net.listen(28481) ?? panic("port taken")
+  for ms in [9_223_372_036_854_775_807, 9_000_000_000_000_000_000, 100_000_000_000_000] {
+    let asleep = spawn sleeper(ms)
+    let ch: Channel[Int] = channel()
+    let waits = spawn receiver(ch, ms)
+    let client = net.connect("127.0.0.1", 28481)
+    let server = l.accept() ?? panic("no accept")
+    let reads = spawn reader(server, ms)
+
+    // A short wait still ends on time next to them, and they still wait.
+    time.sleep(50)
+    print("{asleep.ended()} {waits.ended()} {reads.ended()}")
+    ch.send(7)
+    waits.wait()
+    client.write("hello")
+    reads.wait()
+    asleep.stop()
+    match asleep.wait() {
+      Stopped(why) -> print("the sleeper: {why}")
+      _ -> print("the sleeper ended by itself")
+    }
+  }
+}

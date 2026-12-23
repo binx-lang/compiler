@@ -354,6 +354,7 @@ fn project(name: &str, manifest: &str, src: &str) -> (PathBuf, Output) {
 #[test]
 fn binx_json_limits_every_process_but_main() {
     let src = r#"import process
+import time
 
 fn chunk() -> String {
   var c = "Montreal, Quebec "
@@ -369,6 +370,21 @@ fn hog() {
   while true {
     parts.push("{parts.len()}" + c)
   }
+}
+
+# Holds 24 MB, and says so if nothing stopped it.
+fn quiet_hog(out: Channel[String]) {
+  spawn say_later(out)
+  var xs: List[Int] = []
+  for i in 0..3000000 {
+    xs.push(i)
+  }
+  out.send("quiet hog holds {xs.len()} numbers")
+}
+
+fn say_later(out: Channel[String]) {
+  time.sleep(500)
+  out.send("quiet hog was stopped")
 }
 
 # Raises its own limit above the project's: allowed.
@@ -390,6 +406,9 @@ fn main() {
   }
   let out: Channel[String] = channel()
   spawn bigger(out)
+  print(out.receive() ?? "nothing")
+  # Without a Process handle too (the limit used to be ignored then).
+  spawn quiet_hog(out)
   print(out.receive() ?? "nothing")
   # main isn't limited by binx.json.
   let c = chunk()
@@ -421,7 +440,7 @@ fn main() {
         assert!(o.status.success(), "{}", err(&o));
         assert_eq!(
             out(&o),
-            "hog: it used more than 8 MB, its memory limit\nbigger holds 200 parts\nmain holds 200 parts\n"
+            "hog: it used more than 8 MB, its memory limit\nbigger holds 200 parts\nquiet hog was stopped\nmain holds 200 parts\n"
         );
     }
 }

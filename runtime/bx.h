@@ -147,6 +147,11 @@ typedef struct {
                       // 64 per word, written right after (src/codegen.rs)
 } BxDesc;
 
+// In the refmask of the two types that are a connection, whose first field is
+// its handle: net.Conn and tls.Conn (conn_bit, src/check.rs).
+#define CONN_NET ((uint64_t)1 << 63)
+#define CONN_TLS ((uint64_t)1 << 62)
+
 // Is field `i` of a struct with descriptor `d` a reference?
 static inline int bx_field_ref(const BxDesc *d, int64_t i) {
     return i < 64 ? (int)(d->refmask >> i & 1) : (int)(d->more[(i - 64) >> 6] >> ((i - 64) & 63) & 1);
@@ -255,7 +260,14 @@ void bx_fd_more(int64_t fd);
 int64_t bx_io_waiting(void);
 int64_t bx_fd_before_read(int64_t fd);
 int bx_fd_late(int64_t fd);
+// The environment (fs.c): held while reading or changing it, since setting a
+// variable moves or overwrites what getenv and environ point to.
+extern bx_lock_t bx_env_lock;
+char *bx_env_copy(const char *name); // its value (the caller frees it), or NULL
 void bx_fd_own(int64_t fd);
+// Set in the owner of a new connection until a process reads or writes it.
+#define OWNER_UNUSED ((uint64_t)1 << 63)
+uint64_t bx_proc_now_serial(void);
 void bx_fd_after_read(int64_t fd, int64_t drained);
 int bx_fmt_int(char out[24], int64_t v); // decimal digits, returns the length
 int64_t bx_list_push(BxList *l, void *item, int64_t refs);
@@ -308,7 +320,8 @@ typedef struct BxProc {
     // It's in a channel's list of senders waiting for room (in_swait) or of
     // receivers waiting for a message (in_rwait). Taking itself out of the
     // list scans it, so it's done only then: with a million processes
-    // waiting on one channel, scanning on every wait was quadratic.
+    // waiting on one channel, scanning on every wait was quadratic. in_swait
+    // is SWAIT_WOKEN once it was woken to send, until it has sent.
     uint8_t in_swait, in_rwait;
     // Unique for the program's life. What a process owns (a socket, a file)
     // records this, never the process's address: a finished process's memory
@@ -320,6 +333,7 @@ typedef struct BxProc {
     // Why its last read from a connection gave nothing: 1 when the
     // connection broke, 0 when the other side ended it (bx_io_broken).
     uint8_t io_broken;
+    uint32_t swait_no; // its place among a channel's waiting senders: the lowest goes first
 } BxProc;
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.

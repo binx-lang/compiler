@@ -1348,7 +1348,7 @@ Rules:
 
 - **No optional messages.** The item type must not be an optional (`a Channel can't carry optional values`): `none` from `receive` means closed. An optional inside a message, as a field, is allowed.
 - **`Received[T]`** is a built-in enum with the cases `Message(value: T)`, `TimedOut` and `Closed`. Only `receive_within` makes its values. Its case names aren't reserved: a pattern names a case of the type being matched.
-- **Send on an unsized channel never waits.** On `channel(n)`, a sender waits while `n` messages are waiting; waiting senders resume in the order they began to wait.
+- **Send on an unsized channel never waits.** On `channel(n)`, a sender waits while `n` messages are waiting. Waiting senders are woken in the order they began to wait, one for each message taken. A process that hasn't waited may take the room before the woken one runs: that one then waits again, in the place it had, ahead of those that began to wait after it.
 - **Send on a closed channel panics** (`send on a closed channel`), including a sender that was waiting for room when the channel was closed.
 - **Messages are copied.** The receiver gets its own copy. Channels and `Process` handles inside a message are shared.
 - **Order.** Messages are received in the order they were added to the channel. Messages sent by one process to one channel are therefore received in the order that process sent them. The relative order of messages sent concurrently by different processes is unspecified. Each message is received by exactly one receiver. When several processes wait to receive on one channel, which one gets the next message is unspecified (the reference runtime serves them in the order they began to wait).
@@ -1474,7 +1474,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 | `p.stop()`, `p.stop_with(reason)` | asks `p` to stop; `wait` then gives `Stopped(reason)` (`asked to stop` by default). Stopping an ended process does nothing |
 | `process.current()` | the calling process |
 | `process.link(p)` | links the caller and `p`: if either crashes or is stopped, the other is stopped with `a linked process crashed: ...`; a normal finish stops nobody |
-| `process.supervise(children)` | restarts crashed children with their original arguments; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
+| `process.supervise(children)` | restarts children that crashed or were stopped by a memory limit (5.7), with their original arguments; a child stopped on purpose (`stop`, a link) isn't restarted; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
 | `process.register(p, name)`, `named(name)`, `unregister(name)` | process names, removed when the process ends |
 | `process.set_priority(level)` | `High`, `Normal` (default) or `Low` for the calling process |
 | `process.limit_memory(size)`, `share_memory(size)` | memory limits (5.7) |
@@ -1563,7 +1563,7 @@ Priorities are not real-time guarantees: the operating system schedules the runt
 
 ### 5.7 Memory limits
 
-`process.limit_memory(size)` sets a limit on the memory the calling process holds, and on processes it starts afterwards. `process.share_memory(size)` puts the caller and the processes it starts afterwards in a group with a shared limit. `binx.json`'s `"processes": {"memory": ...}` sets them for every process but `main`. A process over its own limit is stopped (as by `stop`) at its next preemption point, with the reason `it used more than <size>, its memory limit`. When a group is over its limit, the process of the group holding the most memory is stopped. If the process is `main`, the program ends with exit status 101. The exact amount by which a process may go over its limit before it is stopped is implementation-defined. What counts is the values a process holds; a message counts for the process that holds it.
+`process.limit_memory(size)` sets a limit on the memory the calling process holds, and on processes it starts afterwards. `process.share_memory(size)` puts the caller and the processes it starts afterwards in a group with a shared limit. `binx.json`'s `"processes": {"memory": ...}` sets them for every process but `main`. A process over its own limit is stopped (as by `stop`) at its next preemption point, with the reason `it used more than <size>, its memory limit`; `wait` gives `Stopped(reason)`, and `process.supervise` restarts it. When a group is over its limit, the process of the group holding the most memory is stopped, and restarted by `process.supervise` in the same way. If the process is `main`, the program ends with exit status 101. The exact amount by which a process may go over its limit before it is stopped is implementation-defined. What counts is the values a process holds; a message counts for the process that holds it.
 
 ### 5.8 No sharing
 

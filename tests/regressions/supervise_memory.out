@@ -1,0 +1,7 @@
+the process works on try 3
+supervisor: finished
+the group works on try 3
+supervisor: finished
+supervisor: gave up after 2 restarts within 60 seconds; the last crash: it used more than 1 MB, its memory limit
+supervisor: finished
+stopped on purpose, it ran 1 time
