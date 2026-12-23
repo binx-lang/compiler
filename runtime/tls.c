@@ -747,7 +747,10 @@ int64_t bx_tls_gone(int64_t h) {
     int64_t gone = 0;
     if (!s->early) {
         mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_now, NULL);
-        int n = mbedtls_ssl_read(&s->ssl, read_buf, sizeof read_buf);
+        int n;
+        do { // a server's session tickets carry no data: look past them
+            n = mbedtls_ssl_read(&s->ssl, read_buf, sizeof read_buf);
+        } while (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
         mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
         if (n > 0) {
             s->early = malloc((size_t)n);

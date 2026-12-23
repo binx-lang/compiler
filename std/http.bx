@@ -1126,7 +1126,9 @@ type Pending {
   }
 
   // Tries again up to `times` more times, `sleep_ms` apart, when there's no
-  // answer or the answer is 429 or 5xx. Other answers are final.
+  // answer or the answer is 429 or 5xx. Other answers are final. The server
+  // may have done what a request without an answer asked: retry a POST only
+  // when doing it twice is safe.
   fn retry(self, times: Int, sleep_ms: Int) -> Pending {
     var q = self
     q.retries = times
@@ -1350,13 +1352,17 @@ type Pending {
   private fn exchange(self, method: String, u: Url, headers: Map[String, String], body: Bytes) -> Response! {
     let key = u.pool_key(self.security)
     let deadline = time.now_ms() + self.timeout_ms
-    // A kept connection the server may have closed meanwhile: if it fails
-    // before any answer, the request goes again on a new one (once).
+    // A kept connection may close at the very moment the request goes out.
+    // The server may have received it, and done what it asks, all the same:
+    // it goes again, once and on a new connection, only when doing it twice
+    // is doing it once.
     match take_idle(if u.https or u.proxy_for() == "" { key } else { key + "|proxy" }) {
       some(l) -> {
         match self.on_link(l, method, u, headers, body, deadline) {
           Done(r) -> return r
-          Stale -> {}
+          Stale -> if not repeatable(method, headers) {
+            return Unavailable("{u.host}:{u.port} closed the connection without answering: it may have received the {method}, so it wasn't sent again (retry does that)")
+          }
         }
       }
       none -> {}
@@ -1973,6 +1979,17 @@ type Link {
     }
   }
 
+  // The server closed it, as far as this side has heard. Without waiting.
+  fn link_gone(self) -> Bool {
+    match self.secure {
+      some(c) -> bx_tls_gone(c.session)
+      none -> match self.plain {
+        some(c) -> bx_net_gone(c.fd)
+        none -> true
+      }
+    }
+  }
+
   fn link_close(self) {
     match self.secure {
       some(c) -> c.close()
@@ -2151,14 +2168,36 @@ type Link {
   }
 }
 
+// Whether a request can be sent again without being asked: the method does
+// the same when repeated (RFC 9110, 9.2.2), or the caller gave the request
+// an Idempotency-Key, by which the server knows a second one.
+private fn repeatable(method: String, headers: Map[String, String]) -> Bool {
+  match method {
+    "GET" -> return true
+    "HEAD" -> return true
+    "PUT" -> return true
+    "DELETE" -> return true
+    "OPTIONS" -> return true
+    "TRACE" -> return true
+    _ -> {}
+  }
+  for name in headers.keys() {
+    if name.lower() == "idempotency-key" {
+      return true
+    }
+  }
+  false
+}
+
 // A kept connection, unused for less than 50 s (servers close idle ones
-// after a minute or more; Go keeps them 90 s, nginx 75 s).
+// after a minute or more; Go keeps them 90 s, nginx 75 s), and which the
+// server hasn't closed.
 fn take_idle(key: String) -> Link? {
   let idle: Channel[Link] = channel_named(key)
   while true {
     match idle.receive_within(0).value() {
       some(l) -> {
-        if time.now_ms() - l.idle_since < 50_000 {
+        if time.now_ms() - l.idle_since < 50_000 and not l.link_gone() {
           return l
         }
         l.link_close()
@@ -2171,7 +2210,7 @@ fn take_idle(key: String) -> Link? {
 
 enum Tried {
   Done(result: Response!)
-  // Nothing came back on a kept connection: try a new one.
+  // The connection closed before any answer.
   Stale
 }
 

@@ -119,7 +119,7 @@ Failures without an answer are `Unavailable` (can't connect, the time ran out, t
 | `with_body(text, type)`, `with_bytes(bytes, type)`, `with_json(value)`, `with_form(map)` | The body, for `send` |
 | `timeout(ms)` | The whole request, answer included, must finish in this time. Default 30 seconds |
 | `connect_timeout(ms)` | Connecting (and the TLS handshake) must finish in this time. Default 10 seconds |
-| `retry(times, wait_ms)` | Tries again, `times` more times, waiting between tries, when the server is unreachable or answers 429 or 5xx |
+| `retry(times, wait_ms)` | Tries again, `times` more times, waiting between tries, when the server is unreachable or answers 429 or 5xx. For any method: use it with a `POST` only when doing it twice is safe ([below](#connections-are-kept-and-reused)) |
 | `without_redirecting()`, `max_redirects(n)` | Redirects are followed, up to 5 by default |
 | `max_size(bytes)` | Larger answers fail with `Invalid`, so a huge answer can't fill the memory. Default 64 MB |
 | `with_cert(cert_file, key_file)` | A client certificate, for servers that ask for one (mutual TLS, below) |
@@ -133,7 +133,17 @@ Every request also sends `User-Agent: binx/<version>` (replace it with `with_hea
 
 ## Connections are kept and reused
 
-A connection to a server stays open after its answer and is reused by the next request to the same server, from any process of the program, which avoids a new TCP connection and TLS handshake every time. A connection unused for 50 seconds is closed. If a kept connection turns out to be closed by the server, the request goes again on a new one, by itself.
+A connection to a server stays open after its answer and is reused by the next request to the same server, from any process of the program, which avoids a new TCP connection and TLS handshake every time. A connection unused for 50 seconds is closed. One the server has closed meanwhile isn't used.
+
+**A request is never sent twice behind your back when that could matter.** A server can close a kept connection at the very moment a request goes out. The client can't know whether the request arrived, so it sends it again by itself, once and on a new connection, only when repeating it changes nothing: `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS` and `TRACE`. A `POST` or a `PATCH` (a payment, an order) fails with `Unavailable` instead, and you decide: look whether it was done, or send it again.
+
+When the API takes an `Idempotency-Key` header, as payment services do, give one: the server then knows a second copy, so the client sends the request again by itself, and `retry` is safe too:
+
+```
+let r = api.with_headers({"Idempotency-Key": order.id})
+  .retry(3, 500)
+  .post("/payments", payment)?
+```
 
 ## Several requests at once: `http.pool`
 
