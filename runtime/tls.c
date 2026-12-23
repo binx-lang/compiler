@@ -329,10 +329,12 @@ static Config *client_config(const char *ca_file) {
     } else {
         // SSL_CERT_FILE / SSL_CERT_DIR first, as OpenSSL and Go read them.
         int loaded = 0;
-        const char *f = getenv("SSL_CERT_FILE");
+        char *f = bx_env_copy("SSL_CERT_FILE");
         if (f && *f && mbedtls_x509_crt_parse_file(&c->cert, f) >= 0) loaded = 1;
-        const char *d = getenv("SSL_CERT_DIR");
+        char *d = bx_env_copy("SSL_CERT_DIR");
         if (!loaded && d && *d && mbedtls_x509_crt_parse_path(&c->cert, d) >= 0 && c->cert.version) loaded = 1;
+        free(f);
+        free(d);
 #ifdef __APPLE__
         if (!loaded && keychain_roots(&c->cert) > 0) loaded = 1;
 #endif

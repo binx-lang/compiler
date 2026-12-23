@@ -243,6 +243,10 @@ void bx_fd_more(int64_t fd);
 int64_t bx_io_waiting(void);
 int64_t bx_fd_before_read(int64_t fd);
 int bx_fd_late(int64_t fd);
+// The environment (fs.c): held while reading or changing it, since setting a
+// variable moves or overwrites what getenv and environ point to.
+extern bx_lock_t bx_env_lock;
+char *bx_env_copy(const char *name); // its value (the caller frees it), or NULL
 void bx_fd_own(int64_t fd);
 // Set in the owner of a new connection until a process reads or writes it.
 #define OWNER_UNUSED ((uint64_t)1 << 63)

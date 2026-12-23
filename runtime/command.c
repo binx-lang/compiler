@@ -58,6 +58,7 @@ static size_t name_len(const char *kv, size_t len) {
 // The program's environment: this program's own (unless `inherit` is 0),
 // with `vars` ("NAME=value") added, each replacing one of the same name.
 static char **environment(const BxList *vars, int64_t inherit) {
+    bx_lock(&bx_env_lock);
     int64_t own = 0;
     if (inherit)
         while (environ[own]) own++;
@@ -77,6 +78,7 @@ static char **environment(const BxList *vars, int64_t inherit) {
         if (!out[n]) bx_fatal("out of memory");
         n++;
     }
+    bx_unlock(&bx_env_lock);
     for (int64_t j = 0; j < vars->len; j++) out[n++] = c_string((const BxStr *)vars->items[j]);
     return out;
 }
@@ -198,8 +200,8 @@ static char *find_program(const char *program, const char *folder, int *why) {
         free(p);
         return NULL;
     }
-    const char *path = getenv("PATH");
-    if (!path || !*path) path = "/usr/bin:/bin";
+    char *own = bx_env_copy("PATH");
+    const char *path = own && *own ? own : "/usr/bin:/bin";
     int seen_denied = 0;
     for (const char *at = path;;) {
         const char *end = strchr(at, ':');
@@ -216,6 +218,7 @@ static char *find_program(const char *program, const char *folder, int *why) {
         int r = runnable(full);
         if (r == 0) {
             *why = 0;
+            free(own);
             return absolute(full);
         }
         if (r == EACCES) seen_denied = 1;
@@ -223,6 +226,7 @@ static char *find_program(const char *program, const char *folder, int *why) {
         if (!end) break;
         at = end + 1;
     }
+    free(own);
     *why = seen_denied ? EACCES : ENOENT;
     return NULL;
 }
