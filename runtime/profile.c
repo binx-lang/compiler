@@ -353,7 +353,7 @@ static void dump(void) {
 static void on_stop(int sig) {
     dump();
     signal(sig, SIG_DFL);
-    raise(sig);
+    kill(getpid(), sig); // not raise: the sandbox only lets it signal itself by process
 }
 
 void bx_profile_init(void) {

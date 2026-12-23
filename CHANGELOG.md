@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **The sandbox closes more ways out:** on Linux and macOS, a sandboxed program can no longer connect to other programs' local sockets (like Docker's) or signal them. On Linux it also can't use `io_uring` to reach the network, change the permissions, owner or dates of files, read other programs' memory, type into the terminal, or, before Linux 6.2, empty files outside its folders. None of this could be done from BinX code, only by C code that was taken over. `BINX_SANDBOX_CHECK=1` tries these too.
 - **`ch.receive_within(ms)` now says why nothing came:** it answers `Message(x)`, `TimedOut` or `Closed`, where it used to give `none` for the last two. Add `.value()` to code that doesn't care: `ch.receive_within(200).value() ?? 0`.
 - **A channel can't carry optional values any more** (`Channel[Int?]`): a `none` that was sent looked like a closed channel, and the messages after it could be missed. The error shows what to send instead.
 - **Fixed: waiting for a program started with `command` kept up to two processor cores busy** until it ended, and with few cores its time limit could come late, or the program could hang. It now waits without using the processor.

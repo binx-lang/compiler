@@ -121,7 +121,7 @@ fn files_outside_the_listed_folders_are_refused() {
         let c = run(&exe, &w, true);
         assert_eq!(
             String::from_utf8_lossy(&c.stdout),
-            "sandbox: on\n  network:                blocked\n  reading /etc/passwd:    blocked\n  writing a file in /tmp: blocked\n  starting a process:     blocked\n"
+            "sandbox: on\n  network:                blocked\n  reading /etc/passwd:    blocked\n  writing a file in /tmp: blocked\n  changing permissions:   blocked\n  starting a process:     blocked\n  other programs:         blocked\n"
         );
     }
 
@@ -131,7 +131,7 @@ fn files_outside_the_listed_folders_are_refused() {
     let c = run(&exe, &w, true);
     assert_eq!(
         String::from_utf8_lossy(&c.stdout),
-        "sandbox: off (binx.json has no \"sandbox\")\n  network:                allowed\n  reading /etc/passwd:    allowed\n  writing a file in /tmp: allowed\n  starting a process:     allowed\n"
+        "sandbox: off (binx.json has no \"sandbox\")\n  network:                allowed\n  reading /etc/passwd:    allowed\n  writing a file in /tmp: allowed\n  changing permissions:   allowed\n  starting a process:     allowed\n  other programs:         allowed\n"
     );
     let o = run(&exe, &w, false);
     assert!(
@@ -183,7 +183,7 @@ fn the_network_when_allowed_and_what_the_runtime_needs() {
         let c = run(&exe, &d, true);
         assert_eq!(
             String::from_utf8_lossy(&c.stdout),
-            "sandbox: on\n  network:                allowed\n  reading /etc/passwd:    blocked\n  writing a file in /tmp: blocked\n  starting a process:     blocked\n"
+            "sandbox: on\n  network:                allowed\n  reading /etc/passwd:    blocked\n  writing a file in /tmp: blocked\n  changing permissions:   blocked\n  starting a process:     blocked\n  other programs:         blocked\n"
         );
         // `binx run` turns `binx top` on: its socket still works.
         let r = binx(&d, &["run", "main.bx"]);

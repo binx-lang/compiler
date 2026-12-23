@@ -3653,7 +3653,11 @@ static void *top_loop(void *arg) {
     }
 }
 
-static void top_start(const char *argv0) {
+static int top_socket = -1;
+
+// Opens binx top's socket. Before the sandbox starts: from then on the
+// program can't make sockets that reach other programs.
+static void top_listen(const char *argv0) {
     if (!bx_opt_top) return;
     clock_gettime(CLOCK_MONOTONIC, &top_started_at);
     const char *base = strrchr(argv0, '/');
@@ -3687,6 +3691,12 @@ static void top_start(const char *argv0) {
     }
     snprintf(top_path, sizeof top_path, "%s", a.sun_path);
     atexit(top_cleanup);
+    top_socket = s;
+}
+
+static void top_start(void) {
+    if (top_socket < 0) return;
+    int s = top_socket;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 256 << 10);
@@ -3748,6 +3758,7 @@ int main(int argc, char **argv) {
         nworkers = 1;
     }
     bx_simnet_init(sim_on);
+    top_listen(argc > 0 ? argv[0] : "");
     // binx.json's "sandbox", before any other thread starts, so the
     // system's rules cover them all (runtime/sandbox.c).
     bx_sandbox_apply();
@@ -3774,7 +3785,7 @@ int main(int argc, char **argv) {
     BxProc *m = new_proc((void *)bx_main);
     m->is_main = 1;
     top_add(m, &workers[0]);
-    top_start(argc > 0 ? argv[0] : "");
+    top_start();
     clock_gettime(CLOCK_MONOTONIC, &stats_started_at);
     workers[0].n_active = 1;
     workers[0].head = workers[0].tail = m;

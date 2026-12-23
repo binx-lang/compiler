@@ -3,7 +3,8 @@
 // declared. A bug in its own code, a package or the C code it carries
 // (the runtime, Mbed TLS) then can't reach beyond that, even when it's
 // exploited: no network unless allowed, no files outside the listed
-// folders, never starting another program.
+// folders, never starting another program, and never touching the other
+// programs of the machine (their sockets, their memory, signals to them).
 //
 //   Linux: Landlock (files; Linux 5.13 or newer) and seccomp (the rest).
 //   macOS: the system sandbox, with a profile written here.
@@ -132,8 +133,14 @@ static void enforce(void) {
     static char prof[16384];
     size_t at = 0, cap = sizeof prof;
     put(prof, cap, &at, "(version 1)\n(allow default)\n(deny process-exec*)\n(deny process-fork)\n");
-    if (!allow_net) {
-        put(prof, cap, &at, "(deny network*)\n(allow network* (remote unix-socket))\n(allow network* (local unix-socket))\n");
+    // Other programs: no signals to them, no connections to their sockets.
+    put(prof, cap, &at, "(deny signal)\n(allow signal (target self))\n");
+    put(prof, cap, &at, allow_net ? "(deny network* (remote unix-socket))\n" : "(deny network*)\n");
+    // binx top's own socket is answered, and names are looked up through
+    // the system's resolver.
+    put(prof, cap, &at, "(allow network-inbound (local unix-socket))\n");
+    if (allow_net) {
+        put(prof, cap, &at, "(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n");
     }
     // Files: nothing but what's listed, plus the system's own.
     put(prof, cap, &at, "(deny file-read-data)\n(deny file-write*)\n(allow file-read-data");
@@ -185,9 +192,12 @@ struct bx_sock_fprog {
 #define JEQ_K 0x15
 #define JSET_K 0x45
 #define RET_K 0x06
+#define AND_K 0x54
 #define S_ARCH 4
 #define S_NR 0
 #define S_ARG0 16
+#define S_ARG1 24
+#define S_ARG2 32
 #define RET_ALLOW 0x7fff0000u
 #define RET_KILL 0x80000000u
 #define RET_ERRNO(e) (0x00050000u | (uint32_t)(e))
@@ -218,16 +228,24 @@ struct bx_sock_fprog {
 #define FS_REFER (1ull << 13)
 #define FS_TRUNCATE (1ull << 14)
 
+#define SCOPE_ABSTRACT_SOCKETS (1ull << 0)
+#define SCOPE_SIGNALS (1ull << 1)
+
 struct ll_ruleset {
     uint64_t handled_access_fs;
+    uint64_t handled_access_net;
+    uint64_t scoped;
 };
 struct __attribute__((packed)) ll_path_beneath {
     uint64_t allowed_access;
     int32_t parent_fd;
 };
 
+// The version of Landlock this kernel has (each adds something).
+static long abi;
+
 static int landlock(void) {
-    long abi = syscall(LL_CREATE, NULL, 0, LL_VERSION);
+    abi = syscall(LL_CREATE, NULL, 0, LL_VERSION);
     if (abi < 1) return -1;
     uint64_t read = FS_READ_FILE | FS_READ_DIR;
     uint64_t write = FS_WRITE_FILE | FS_REMOVE_DIR | FS_REMOVE_FILE | FS_MAKE_CHAR | FS_MAKE_DIR | FS_MAKE_REG |
@@ -235,7 +253,10 @@ static int landlock(void) {
     if (abi >= 2) write |= FS_REFER;
     if (abi >= 3) write |= FS_TRUNCATE;
     struct ll_ruleset rs = {.handled_access_fs = read | write | FS_EXECUTE};
-    int fd = (int)syscall(LL_CREATE, &rs, sizeof rs, 0);
+    // Linux 6.12: no signals or hidden sockets out of the sandbox either.
+    if (abi >= 6) rs.scoped = SCOPE_ABSTRACT_SOCKETS | SCOPE_SIGNALS;
+    // An older kernel knows only the first field.
+    int fd = (int)syscall(LL_CREATE, &rs, abi >= 6 ? sizeof rs : sizeof rs.handled_access_fs, 0);
     if (fd < 0) return -1;
     for (int pass = 0; pass < 2; pass++) {
         int n = pass == 0 ? (int)(sizeof SYSTEM_READ / sizeof *SYSTEM_READ) : npaths;
@@ -265,8 +286,58 @@ static int landlock(void) {
     return 0;
 }
 
+// System calls a BinX program never makes, that would let taken-over C code
+// around the sandbox. Numbers from 424 on are the same on every processor.
+static const int NEVER[] = {
+    // Starting programs.
+    SYS_execve, SYS_execveat,
+#ifdef SYS_fork
+    SYS_fork,
+#endif
+#ifdef SYS_vfork
+    SYS_vfork,
+#endif
+    // Other programs: their memory, their open files, signals to them.
+    SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev, SYS_kcmp, SYS_tkill, SYS_rt_sigqueueinfo,
+    SYS_rt_tgsigqueueinfo, 424 /* pidfd_send_signal */, 434 /* pidfd_open */, 438 /* pidfd_getfd */,
+    440 /* process_madvise */,
+    // Shared memory and queues other programs may be using.
+    SYS_shmget, SYS_shmat, SYS_shmctl, SYS_msgget, SYS_msgsnd, SYS_msgrcv, SYS_msgctl, SYS_semget, SYS_semop,
+    SYS_semtimedop, SYS_semctl, SYS_mq_open, SYS_mq_unlink,
+    // io_uring does what other calls do (connect, open) without making them.
+    425, 426, 427,
+    // Permissions, owners, dates and attributes: Landlock doesn't check
+    // them, so they'd work on files outside the listed folders.
+#ifdef SYS_chmod
+    SYS_chmod,
+#endif
+#ifdef SYS_chown
+    SYS_chown,
+#endif
+#ifdef SYS_lchown
+    SYS_lchown,
+#endif
+#ifdef SYS_utime
+    SYS_utime,
+#endif
+#ifdef SYS_utimes
+    SYS_utimes,
+#endif
+#ifdef SYS_futimesat
+    SYS_futimesat,
+#endif
+    SYS_fchmod, SYS_fchmodat, 452 /* fchmodat2 */, SYS_fchown, SYS_fchownat, SYS_utimensat, SYS_setxattr,
+    SYS_lsetxattr, SYS_fsetxattr, SYS_removexattr, SYS_lremovexattr, SYS_fremovexattr, 463 /* setxattrat */,
+    466 /* removexattrat */, 469 /* file_setattr */,
+    // Another view of the system, or the kernel's own tools.
+    SYS_unshare, SYS_setns, SYS_mount, SYS_umount2, SYS_pivot_root, SYS_chroot, 428 /* open_tree */,
+    429 /* move_mount */, 430 /* fsopen */, 431 /* fsconfig */, 432 /* fsmount */, 433 /* fspick */,
+    442 /* mount_setattr */, SYS_bpf, SYS_perf_event_open, SYS_userfaultfd, SYS_add_key, SYS_request_key,
+    SYS_keyctl,
+};
+
 static int seccomp(void) {
-    struct bx_sock_filter f[64];
+    static struct bx_sock_filter f[2 * (sizeof NEVER / sizeof *NEVER) + 96];
     int n = 0;
 #define STMT(c, kk) (f[n++] = (struct bx_sock_filter){(c), 0, 0, (kk)})
 #define JUMP(c, kk, t, e) (f[n++] = (struct bx_sock_filter){(c), (t), (e), (kk)})
@@ -274,21 +345,15 @@ static int seccomp(void) {
     JUMP(JEQ_K, MY_ARCH, 1, 0);
     STMT(RET_K, RET_KILL);
     STMT(LD_W_ABS, S_NR);
-    // Never: starting other programs, or another process of this one.
-    JUMP(JEQ_K, SYS_execve, 0, 1);
-    STMT(RET_K, RET_ERRNO(EPERM));
-    JUMP(JEQ_K, SYS_execveat, 0, 1);
-    STMT(RET_K, RET_ERRNO(EPERM));
-#ifdef SYS_fork
-    JUMP(JEQ_K, SYS_fork, 0, 1);
-    STMT(RET_K, RET_ERRNO(EPERM));
+#if defined(__x86_64__)
+    // Intel's x32 numbering: the same calls under other numbers.
+    JUMP(JSET_K, 0x40000000u, 0, 1);
+    STMT(RET_K, RET_ERRNO(ENOSYS));
 #endif
-#ifdef SYS_vfork
-    JUMP(JEQ_K, SYS_vfork, 0, 1);
-    STMT(RET_K, RET_ERRNO(EPERM));
-#endif
-    JUMP(JEQ_K, SYS_ptrace, 0, 1);
-    STMT(RET_K, RET_ERRNO(EPERM));
+    for (size_t i = 0; i < sizeof NEVER / sizeof *NEVER; i++) {
+        JUMP(JEQ_K, (uint32_t)NEVER[i], 0, 1);
+        STMT(RET_K, RET_ERRNO(EPERM));
+    }
     // clone3's flags are out of reach of a filter: the C library falls back
     // to clone, whose flags are checked: threads only.
     JUMP(JEQ_K, 435 /* clone3 */, 0, 1);
@@ -298,14 +363,60 @@ static int seccomp(void) {
     JUMP(JSET_K, 0x00010000 /* CLONE_THREAD */, 1, 0);
     STMT(RET_K, RET_ERRNO(EPERM));
     STMT(RET_K, RET_ALLOW);
-    if (!allow_net) {
-        // Sockets: only local ones (AF_UNIX), for binx top.
-        JUMP(JEQ_K, SYS_socket, 0, 4);
+    // Signals, and limits: this program's own only.
+    const int own[] = {SYS_kill, SYS_tgkill, SYS_prlimit64};
+    for (int i = 0; i < 3; i++) {
+        JUMP(JEQ_K, (uint32_t)own[i], 0, 5);
         STMT(LD_W_ABS, S_ARG0);
-        JUMP(JEQ_K, 1 /* AF_UNIX */, 1, 0);
+        JUMP(JEQ_K, (uint32_t)getpid(), 2, 0);
+        JUMP(JEQ_K, 0, own[i] == SYS_prlimit64 ? 1 : 0, 0); // prlimit's 0 is itself; kill's isn't
         STMT(RET_K, RET_ERRNO(EPERM));
         STMT(RET_K, RET_ALLOW);
     }
+    // ioctl: not typing into the user's terminal (TIOCSTI, TIOCLINUX), nor
+    // changing a file's attributes (FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR).
+    JUMP(JEQ_K, SYS_ioctl, 0, 7);
+    STMT(LD_W_ABS, S_ARG1);
+    JUMP(JEQ_K, 0x5412, 3, 0);
+    JUMP(JEQ_K, 0x541C, 2, 0);
+    JUMP(JEQ_K, 0x40086602, 1, 0);
+    JUMP(JEQ_K, 0x401C5820, 0, 1);
+    STMT(RET_K, RET_ERRNO(EPERM));
+    STMT(RET_K, RET_ALLOW);
+    // Before Linux 6.2, Landlock doesn't check emptying a file: not by its
+    // name, nor by opening it to read.
+    if (abi < 3) {
+        JUMP(JEQ_K, SYS_truncate, 0, 1);
+        STMT(RET_K, RET_ERRNO(EPERM));
+        JUMP(JEQ_K, 437 /* openat2 */, 0, 1);
+        STMT(RET_K, RET_ERRNO(ENOSYS));
+#ifdef SYS_open
+        JUMP(JEQ_K, SYS_open, 0, 5);
+        STMT(LD_W_ABS, S_ARG1);
+        STMT(AND_K, O_TRUNC | O_ACCMODE);
+        JUMP(JEQ_K, O_TRUNC | O_RDONLY, 0, 1);
+        STMT(RET_K, RET_ERRNO(EPERM));
+        STMT(RET_K, RET_ALLOW);
+#endif
+        JUMP(JEQ_K, SYS_openat, 0, 5);
+        STMT(LD_W_ABS, S_ARG2);
+        STMT(AND_K, O_TRUNC | O_ACCMODE);
+        JUMP(JEQ_K, O_TRUNC | O_RDONLY, 0, 1);
+        STMT(RET_K, RET_ERRNO(EPERM));
+        STMT(RET_K, RET_ALLOW);
+    }
+    // Sockets: the internet's when the network is allowed (and the system's
+    // list of addresses, for name lookup), never those of other programs on
+    // this machine, like Docker's. binx top's is open already.
+    JUMP(JEQ_K, SYS_socketpair, 0, 1);
+    STMT(RET_K, RET_ERRNO(EPERM));
+    JUMP(JEQ_K, SYS_socket, 0, 6);
+    STMT(LD_W_ABS, S_ARG0);
+    JUMP(JEQ_K, 2 /* AF_INET */, 3, 0);
+    JUMP(JEQ_K, 10 /* AF_INET6 */, 2, 0);
+    JUMP(JEQ_K, 16 /* AF_NETLINK */, 1, 0);
+    STMT(RET_K, RET_ERRNO(EPERM));
+    STMT(RET_K, allow_net ? RET_ALLOW : RET_ERRNO(EPERM));
     STMT(RET_K, RET_ALLOW);
     struct bx_sock_fprog prog = {(unsigned short)n, f};
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) return -1;
@@ -329,10 +440,49 @@ static void enforce(void) { unsupported("BinX has no sandbox for this system yet
 // happened to each, and exit without running the program. For whoever
 // must show the sandbox holds (an auditor, a CI job).
 #include <netinet/in.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 static const char *verdict(int ok) { return ok ? "allowed" : "blocked"; }
+
+// Another program, started before the sandbox closes: it has a file and a
+// socket of its own in /tmp. It ends, and removes them, when this one does.
+static pid_t other = -1;
+static char other_file[64], other_socket[64];
+
+static void start_other(void) {
+    snprintf(other_file, sizeof other_file, "/tmp/binx-sandbox-other-%d", (int)getpid());
+    snprintf(other_socket, sizeof other_socket, "%s.sock", other_file);
+    int alive[2], ready[2];
+    if (pipe(alive) != 0 || pipe(ready) != 0) return;
+    other = fork();
+    if (other == 0) {
+        close(alive[1]);
+        close(ready[0]);
+        int fd = open(other_file, O_CREAT | O_WRONLY | O_EXCL, 0600);
+        int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        snprintf(a.sun_path, sizeof a.sun_path, "%s", other_socket);
+        int up = fd >= 0 && bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 1) == 0;
+        close(ready[1]);
+        char c;
+        while (up && read(alive[0], &c, 1) < 0 && errno == EINTR) {
+        }
+        unlink(other_file);
+        unlink(other_socket);
+        _exit(0);
+    }
+    close(alive[0]); // alive[1] stays open until this program ends
+    close(ready[1]);
+    char c;
+    while (read(ready[0], &c, 1) < 0 && errno == EINTR) {
+    }
+    close(ready[0]);
+}
 
 static void self_check(void) {
     // The network: a connection to this machine's discard port. Refused
@@ -361,6 +511,22 @@ static void self_check(void) {
         close(fd);
         unlink(tmp);
     }
+#ifdef __linux__
+    // io_uring can connect too: when it's there, a missing argument is what
+    // it complains about.
+    if (!net_ok && syscall(425 /* io_uring_setup */, 1, NULL) < 0 && errno == EFAULT) net_ok = 1;
+#endif
+    // Another program: the permissions of its file, its socket, a signal
+    // (0 only asks whether one could be sent).
+    int chmod_ok = chmod(other_file, 0644) == 0;
+    int us = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un ua;
+    memset(&ua, 0, sizeof ua);
+    ua.sun_family = AF_UNIX;
+    snprintf(ua.sun_path, sizeof ua.sun_path, "%s", other_socket);
+    int reach_ok = us >= 0 && connect(us, (struct sockaddr *)&ua, sizeof ua) == 0;
+    if (us >= 0) close(us);
+    int signal_ok = other > 0 && kill(other, 0) == 0;
     // Another process.
     pid_t pid = fork();
     if (pid == 0) _exit(0);
@@ -369,7 +535,9 @@ static void self_check(void) {
     printf("  network:                %s\n", verdict(net_ok));
     printf("  reading /etc/passwd:    %s\n", verdict(read_ok));
     printf("  writing a file in /tmp: %s\n", verdict(write_ok));
+    printf("  changing permissions:   %s\n", verdict(chmod_ok));
     printf("  starting a process:     %s\n", verdict(pid > 0));
+    printf("  other programs:         %s\n", verdict(reach_ok || signal_ok));
     fflush(stdout);
     bx_cov_flush();
     _exit(0);
@@ -381,6 +549,7 @@ void bx_sandbox_apply(void) {
     const char *s = bx_opt_sandbox;
     const char *check = getenv("BINX_SANDBOX_CHECK");
     int checking = check && check[0] && strcmp(check, "0") != 0;
+    if (checking) start_other();
     if (!s[0]) {
         if (checking) self_check();
         return;
@@ -415,8 +584,7 @@ void bx_sandbox_apply(void) {
     if (bx_opt_top) {
         char dir[64];
         snprintf(dir, sizeof dir, "/tmp/binx-%u", (unsigned)getuid());
-        mkdir(dir, 0700);
-        add_path(dir, 1);
+        add_path(dir, 1); // to remove its socket at the end
     }
     // A .env file where it runs: env.get reads it (std/env.bx).
     if (access(".env", F_OK) == 0) add_path(".env", 0);
