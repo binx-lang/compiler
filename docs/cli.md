@@ -552,7 +552,7 @@ error: `where` is a reserved word in edition 2027
   |    ^^^^^
   = help: edition 2027 keeps `where` for a feature to come (conditions on shared behavior, as in Rust and Swift); rename it, for example to `where_` (`binx upgrade --fix` renames it everywhere)
 ...
-and 1 call from other files to what's renamed (like `helper.where(...)`), renamed with it
+and 1 call to what's renamed (like `helper.where(...)` or `query.where(...)`), renamed with it
 
 Run `binx upgrade --fix` to see these changes as a diff and apply them.
 ```
@@ -566,7 +566,7 @@ binx upgrade --fix         # show the changes as a diff, then ask
 binx upgrade --fix --yes   # apply without asking (scripts, CI)
 ```
 
-`--fix` makes every change the report lists, everywhere it's needed (a renamed function is renamed where other files call it, and inside strings' `{...}`). Before showing you anything, it checks that every program of the project (each file with a `fn main()`) still compiles under the new rules. It then shows the changes as a diff, like `binx check --fix`, and writes them only if you answer `y`:
+`--fix` makes every change the report lists, everywhere it's needed (a renamed function is renamed where other files call it, a renamed method wherever it's called on a value of its type, and both inside strings' `{...}`). Before showing you anything, it checks that everything in the project that compiled still does under the new rules: each program (a file with a `fn main()`), library and test. It then shows the changes as a diff, like `binx check --fix`, and writes them only if you answer `y`:
 
 ```
 --- main.bx

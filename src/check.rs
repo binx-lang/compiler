@@ -697,6 +697,10 @@ pub struct Checked {
     /// Calls ending a `-> !` function whose value is dropped: a `return`
     /// goes after each (see `lower_failures`).
     pub drop_tails: Vec<usize>,
+    /// Calls on a value (`q.where("a")`) of a function or a method named with
+    /// a reserved word: where the name is, and the function's full name
+    /// (`shop.Query$where`). For `binx upgrade`, which renames both.
+    pub reserved_calls: Vec<(Span, String)>,
     pub catches: Vec<(usize, bool)>,
     pub types: Vec<Type>,
     /// Expressions whose Int/Bool value must be boxed into an optional.
@@ -1342,6 +1346,7 @@ struct Checker {
     /// The last line of a `-> !` function when it's a call with a value:
     /// the value is dropped (lowering adds a `return` after it).
     drop_tails: Vec<usize>,
+    reserved_calls: Vec<(Span, String)>,
     /// The expressions whose value the current function returns (its
     /// body's last one, through `if` and `match`): a result there is
     /// returned as it is, not unwrapped and rebuilt.
@@ -1450,6 +1455,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         allow_result: false,
         auto_try: Vec::new(),
         drop_tails: Vec::new(),
+        reserved_calls: Vec::new(),
         fn_tails: HashSet::new(),
         catches: Vec::new(),
         err_any: 0,
@@ -1916,6 +1922,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         const_uses: std::mem::take(&mut c.const_uses),
         auto_try: std::mem::take(&mut c.auto_try),
         drop_tails: std::mem::take(&mut c.drop_tails),
+        reserved_calls: std::mem::take(&mut c.reserved_calls),
         catches: std::mem::take(&mut c.catches),
         types: c.types,
         wrap: c.wrap,
@@ -2878,10 +2885,12 @@ impl Checker {
                 let fix = if simple_value {
                     Fix::Delete(vec![stmt])
                 } else {
-                    Fix::Rename {
-                        span,
-                        to: format!("_{name}"),
+                    // A name that nothing here can mean already.
+                    let mut to = format!("_{name}");
+                    while scope.contains_key(&to) || self.lookup_quiet(&to).is_some() {
+                        to.insert(0, '_');
                     }
+                    Fix::Rename { span, to }
                 };
                 (format!("`{name}` is declared but never used"), fix)
             } else {
@@ -4716,6 +4725,9 @@ impl Checker {
                             )
                             .help(help));
                         };
+                        if crate::edition::reserved(name).is_some() {
+                            self.reserved_calls.push((*name_span, key.clone()));
+                        }
                         let method = self.sigs[&key].method.clone();
                         if let Some(m) = &method {
                             let owner = qualify(&self.sigs[&key].module, &m.owner);

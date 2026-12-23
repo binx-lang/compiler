@@ -275,7 +275,8 @@ use stdlib::STD;
 
 thread_local! {
     /// `binx upgrade --fix` checks your code in the edition it moves to,
-    /// before writing anything.
+    /// before writing anything (and first in `edition::UNRESERVED`, to find
+    /// what the names it changes are).
     static OWN_EDITION: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
@@ -1088,7 +1089,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             match (ctx, &project) {
                 (Some(i), Some(p)) => p.pkgs[i].edition,
                 (None, Some(p)) => OWN_EDITION.with(|e| e.get()).unwrap_or(p.edition),
-                _ => edition::LATEST,
+                _ => OWN_EDITION.with(|e| e.get()).unwrap_or(edition::LATEST),
             }
         };
         if edition::reserves(rules) {

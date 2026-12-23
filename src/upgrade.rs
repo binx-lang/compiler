@@ -88,9 +88,17 @@ pub fn upgrade_cmd(args: &[String]) {
         ),
     }
 
-    let changes = changes(&files);
+    let mut changes = changes(&files);
+    // What to compile again with the changes made: every program, library
+    // and test that compiles now.
+    let mut entries = Vec::new();
+    if changes.values().any(|c| !c.uses.is_empty()) {
+        entries = value_calls(&files, &mut changes);
+    } else if moving {
+        entries = programs(&files);
+    }
     let n: usize = changes.values().map(|c| c.uses.len()).sum();
-    // Calls from other files to a function being renamed (`helper.where`).
+    // Calls to what's renamed (`helper.where(...)`, `query.where(...)`).
     let calls: usize = changes
         .values()
         .map(|c| c.edits.len() - c.uses.iter().filter(|(u, _)| !u.manual).count())
@@ -124,7 +132,7 @@ pub fn upgrade_cmd(args: &[String]) {
         }
         if calls > 0 && !fix {
             eprintln!(
-                "\nand {calls} call{} from other files to what's renamed (like `helper.where(...)`), renamed with it",
+                "\nand {calls} call{} to what's renamed (like `helper.where(...)` or `query.where(...)`), renamed with it",
                 if calls == 1 { "" } else { "s" }
             );
         }
@@ -166,21 +174,17 @@ pub fn upgrade_cmd(args: &[String]) {
         edited.insert(mpath, set_edition(&old, to));
     }
 
-    // Check before writing: every program of the project still compiles
-    // under the new rules. (A failure reports the error and stops here.)
-    let entries: Vec<PathBuf> = match &file {
-        // As `changes` names files, so `load` finds the edited texts.
-        Some(f) if root.is_some() => vec![f.canonicalize().unwrap_or_else(|_| f.clone())],
-        Some(f) => vec![f.clone()],
-        None => files
-            .iter()
-            .filter(|f| has_main(f, &edited))
-            .cloned()
-            .collect(),
-    };
+    // A program with an error of its own: that one, not what the changes
+    // make of it.
+    if let Some(e) = entries.iter().find(|e| e.broken) {
+        OWN_EDITION.with(|c| c.set(Some(edition::UNRESERVED)));
+        let _ = load(&e.path, &e.base);
+    }
+    // Check before writing: everything that compiled still does, under the
+    // new rules. (A failure reports the error and stops here.)
     OWN_EDITION.with(|e| e.set(Some(to)));
     for entry in &entries {
-        let _ = load(entry, &edited);
+        let _ = load(&entry.path, &entry.with(&edited));
     }
     OWN_EDITION.with(|e| e.set(None));
 
@@ -294,16 +298,24 @@ fn changes(files: &[PathBuf]) -> BTreeMap<PathBuf, FileChanges> {
         }
         // `helper.where(...)` where helper is one of the project's modules
         // that declares `where`: it's renamed there, so here too.
-        let imported: HashSet<String> = toks
-            .windows(2)
-            .filter_map(|w| match (&w[0].tok, &w[1].tok) {
-                (Tok::Import, Tok::Ident(m)) => Some(m.clone()),
-                _ => None,
+        // (`import helper as h`: `h` is what the file calls it.)
+        let imported: HashMap<String, String> = (0..toks.len())
+            .filter(|&i| toks[i].tok == Tok::Import)
+            .filter_map(|i| {
+                let word = |k: usize| match toks.get(i + k).map(|t| &t.tok) {
+                    Some(Tok::Ident(w)) => Some(w.clone()),
+                    _ => None,
+                };
+                let module = word(1)?;
+                let alias = word(3).filter(|_| word(2).as_deref() == Some("as"));
+                Some((alias.unwrap_or_else(|| module.clone()), module))
             })
             .collect();
         member_uses(&toks, &mut |module, word, span| {
-            if imported.contains(module)
-                && by_module.get(module).is_some_and(|ws| ws.contains(word))
+            let module = imported.get(module);
+            if module
+                .and_then(|m| by_module.get(m))
+                .is_some_and(|ws| ws.contains(word))
             {
                 if let Some((w, _, _)) = edition::reserved(word) {
                     edits.push((span, rename(w)));
@@ -459,16 +471,134 @@ fn with_imports(f: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Whether a file (as it will be) has a `fn main()`: a program to check.
-fn has_main(f: &Path, edited: &HashMap<PathBuf, String>) -> bool {
-    let text = edited
-        .get(f)
-        .cloned()
-        .unwrap_or_else(|| fs::read_to_string(f).unwrap_or_default());
-    lexer::lex(&text, 0).is_ok_and(|t| {
-        t.windows(2)
-            .any(|w| w[0].tok == Tok::Fn && w[1].tok == Tok::Ident("main".into()))
-    })
+/// Something to compile: a program, or a library or a test file through the
+/// `main` that `binx check` gives it (in `base`, never written).
+struct Entry {
+    path: PathBuf,
+    base: HashMap<PathBuf, String>,
+    /// It has an error already, before any change.
+    broken: bool,
+}
+
+impl Entry {
+    /// `edited`, with this entry's own `main` added to what it needs.
+    fn with(&self, edited: &HashMap<PathBuf, String>) -> HashMap<PathBuf, String> {
+        let mut all = edited.clone();
+        for (path, text) in &self.base {
+            let added = fs::read_to_string(path)
+                .ok()
+                .and_then(|own| text.strip_prefix(own.as_str()).map(str::to_string));
+            let new = match (edited.get(path), added) {
+                (Some(new), Some(added)) => format!("{new}{added}"),
+                _ => text.clone(),
+            };
+            all.insert(path.clone(), new);
+        }
+        all
+    }
+}
+
+/// The files with a `fn main()`.
+fn programs(files: &[PathBuf]) -> Vec<Entry> {
+    let main = |f: &&PathBuf| {
+        let text = fs::read_to_string(f).unwrap_or_default();
+        lexer::lex(&text, 0).is_ok_and(|t| {
+            t.windows(2)
+                .any(|w| w[0].tok == Tok::Fn && w[1].tok == Tok::Ident("main".into()))
+        })
+    };
+    files
+        .iter()
+        .filter(main)
+        .map(|f| Entry {
+            path: f.clone(),
+            base: HashMap::new(),
+            broken: false,
+        })
+        .collect()
+}
+
+/// Adds to `changes` the calls on a value (`query.where("a")`) of what is
+/// renamed. Only the type of `query` tells whose `where` that is (a package's
+/// type can have one too), so the code is compiled as it is, with no word
+/// reserved. Returns what compiled, to compile again once changed: each
+/// program (even one with errors, reported then), and each library or test
+/// file that no program uses.
+fn value_calls(files: &[PathBuf], changes: &mut BTreeMap<PathBuf, FileChanges>) -> Vec<Entry> {
+    // The declarations being renamed: (file, position) -> the new name.
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let own: HashMap<PathBuf, PathBuf> = files.iter().map(|f| (real(f), f.clone())).collect();
+    let mut renamed: HashMap<(PathBuf, usize), String> = HashMap::new();
+    for (path, c) in changes.iter() {
+        for (span, new) in &c.edits {
+            renamed.insert((real(path), span.start), new.clone());
+        }
+    }
+    let mut covered: HashSet<PathBuf> = HashSet::new();
+    let mut found: HashSet<(PathBuf, usize)> = HashSet::new();
+    let mut entries = programs(files);
+    let with_main: HashSet<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
+    let mut rest: Vec<&PathBuf> = files.iter().filter(|f| !with_main.contains(*f)).collect();
+    // Tests first: they use the library next to them.
+    rest.sort_by_key(|f| !f.to_string_lossy().ends_with("_test.bx"));
+    let mut read = |entry: &Entry, covered: &mut HashSet<PathBuf>| -> bool {
+        OWN_EDITION.with(|e| e.set(Some(edition::UNRESERVED)));
+        let loaded = crate::try_load(&entry.path, &entry.base);
+        OWN_EDITION.with(|e| e.set(None));
+        let Ok(l) = loaded else { return false };
+        // Where a position is: one of the project's files, and where in it.
+        let place = |s: Span| {
+            let f = l.sm.file_at(s.start);
+            (real(Path::new(&f.path)), s.start - f.base)
+        };
+        covered.extend(l.sm.files.iter().map(|f| real(Path::new(&f.path))));
+        let decls: HashMap<String, Span> = l
+            .prog
+            .funcs
+            .iter()
+            .map(|f| (crate::check::qualify(&f.module, &f.name), f.name_span))
+            .collect();
+        for (call, key) in &l.checked.reserved_calls {
+            let Some(new) = decls.get(key).and_then(|d| renamed.get(&place(*d))) else {
+                continue;
+            };
+            let (file, start) = place(*call);
+            let Some(c) = own.get(&file).and_then(|f| changes.get_mut(f)) else {
+                continue;
+            };
+            if found.insert((file, start)) {
+                let span = Span::new(start, start + call.end - call.start);
+                c.edits.push((span, new.clone()));
+            }
+        }
+        true
+    };
+    for e in &mut entries {
+        e.broken = !read(e, &mut covered);
+    }
+    for f in rest {
+        let text = fs::read_to_string(f).unwrap_or_default();
+        let parses =
+            lexer::lex(&text, 0).is_ok_and(|t| crate::parser::parse(t, 0, "", false).is_ok());
+        if !parses || covered.contains(&real(f)) {
+            continue;
+        }
+        let (path, base) = crate::check_entry(f);
+        let entry = Entry {
+            path,
+            base,
+            broken: false,
+        };
+        if read(&entry, &mut covered) {
+            entries.push(entry);
+        } else {
+            eprintln!(
+                "note: {} doesn't compile, so calls in it may be missed (`binx check` it after)",
+                f.display()
+            );
+        }
+    }
+    entries
 }
 
 /// A path as the user would write it: relative to where they are.
