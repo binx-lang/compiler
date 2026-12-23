@@ -1,8 +1,10 @@
 //! tls.listen_using (mutual TLS and ALPN together, as gRPC with mTLS
 //! needs) and c.peer_subject() (who the other side's certificate names).
 
+mod ports;
+use ports::free_port;
+
 use std::fs;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -15,14 +17,6 @@ fn temp(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn run(dir: &Path, src: &str) -> String {

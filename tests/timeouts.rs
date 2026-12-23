@@ -3,6 +3,9 @@
 //! shares their timer. Races between a message and its time limit must
 //! never lose or duplicate the message.
 
+mod ports;
+use ports::free_port;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -37,14 +40,6 @@ fn run(exe: &PathBuf, workers: &str) -> (String, String, Duration) {
         String::from_utf8_lossy(&out.stderr).into_owned(),
         t.elapsed(),
     )
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 #[test]

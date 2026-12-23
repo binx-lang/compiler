@@ -2,8 +2,10 @@
 //! when that process is stopped, and closes without it. (Plain connections:
 //! tests/regressions/conn_keep.bx.)
 
+mod ports;
+
+use ports::free_port;
 use std::fs;
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
 
@@ -81,11 +83,7 @@ fn a_kept_tls_connection_outlives_its_last_user() {
     let d = std::env::temp_dir().join(format!("binx-tls-keep-{}", std::process::id()));
     fs::create_dir_all(&d).unwrap();
     fs::write(d.join("main.bx"), PROGRAM).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let o = Command::new(env!("CARGO_BIN_EXE_binx"))
         .args(["run", "main.bx"])
         .arg(root.join("tests/tls"))

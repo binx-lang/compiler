@@ -1,17 +1,13 @@
 //! std/net.bx: clients and servers in one program, timing cases included.
 //! A hang here is a scheduler bug, so the program runs with a time limit.
 
+mod ports;
+use ports::free_ports;
+
 use std::fs;
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-
-fn free_ports(n: usize) -> Vec<u16> {
-    let ls: Vec<TcpListener> = (0..n)
-        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
-    ls.iter().map(|l| l.local_addr().unwrap().port()).collect()
-}
 
 const PROGRAM: &str = r#"import net
 import time

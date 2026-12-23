@@ -2,9 +2,12 @@
 //! req.body_bytes() reads an upload's exact bytes, checked by a client
 //! outside BinX that sends and reads raw bytes.
 
+mod ports;
+use ports::free_port;
+
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -32,11 +35,7 @@ fn body_of(answer: &[u8]) -> &[u8] {
 
 #[test]
 fn binary_bodies_go_both_ways_unchanged() {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let dir = std::env::temp_dir().join(format!("binx-http-binary-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

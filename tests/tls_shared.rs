@@ -5,8 +5,10 @@
 //! count, the first corrupted mbedTLS's state and the second freed memory
 //! still in use.
 
+mod ports;
+use ports::free_port;
+
 use std::fs;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,20 +18,6 @@ fn binx() -> &'static str {
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tls")
-}
-
-/// A port nothing listens on, with the one after it free too.
-fn free_port() -> u16 {
-    loop {
-        let p = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if p < 65535 && TcpListener::bind(("127.0.0.1", p + 1)).is_ok() {
-            return p;
-        }
-    }
 }
 
 const PROGRAM: &str = r#"import tls

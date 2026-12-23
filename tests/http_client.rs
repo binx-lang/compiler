@@ -4,8 +4,10 @@
 //! and fakes. One BinX program prints a line per check; curl, when
 //! installed, checks the server side agrees.
 
+mod ports;
+use ports::free_ports;
+
 use std::fs;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -22,13 +24,6 @@ fn temp(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
-}
-
-fn free_ports(n: usize) -> Vec<u16> {
-    let ls: Vec<TcpListener> = (0..n)
-        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
-    ls.iter().map(|l| l.local_addr().unwrap().port()).collect()
 }
 
 /// Runs `src` with these arguments (and environment), checks it ended
