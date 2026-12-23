@@ -1508,10 +1508,9 @@ error.
   the brackets are ignored.
 - `e?` (the postfix `?`, touching `e`) passes an error up to the caller.
 
-Neither `.` nor the postfix `?` is a continuation token, and a line that
-starts with `.` does not continue the previous one (section 3). A chain of
-postfix operators therefore stays on one line, or is split inside
-parentheses, where line breaks are ignored.
+A chain of calls can go over several lines: a line that starts with `.`
+continues the previous one (section 3.2). A postfix `?` stays at the end of
+its line, touching the value; at the start of a line, `?` is the short `if`.
 
 ```binx
 type User {
@@ -1526,9 +1525,9 @@ fn find(id: Int) -> User! {
 }
 
 fn main() -> ! {
-  let n = (find(1)?
+  let n = find(1)?
     .name
-    .len())
+    .len()
   print(n, " ", find(2)?.name)
 }
 // prints:
@@ -1917,7 +1916,7 @@ fn main() {
 // 1
 ```
 
-Only `?` and `:` at the start of a line join it to the previous one.
+Only `?`, `:` and `.` at the start of a line join it to the previous one.
 
 ### 11.7 `[` after a type name versus indexing
 

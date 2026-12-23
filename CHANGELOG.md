@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: three claims of the specification that the compiler contradicted**: a line that starts with `.` continues the one before it, a spawned function whose failure nobody handles crashes its process, and a type can have any number of fields.
 - **Fixed: code nested very deep crashed the compiler with a stack overflow**, with no file or line: 900 parentheses, or 1,800 `else if`. Chains (`a + b + c`, `a ?? b`, `else if`) can now have 20,000 steps, and blocks and parentheses can be 1,000 levels deep; past that, an error says where ([Grammar](docs/spec-grammar.md#918-how-deep-code-can-be-nested)). A long `else if` chain also builds much faster.
 - **Fixed: a type with more than 510 fields, or a function with more than about 4,000 variables, stopped the build** with an error from the assembler (`expected ... integer in range [0, 4095]`): a field or a variable that far away now takes two instructions to reach.
 - **Fixed: `dump` and `dd` crashed the program on values linked very deep**, and so did `binx interp` and the playground when they freed one or wrote it as JSON. `dump` shows 100 values inside one another, then `...`; the environment variable `BINX_DUMP_DEPTH` changes that ([Debugging](docs/language.md#debugging-with-dump-and-dd)).
