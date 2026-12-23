@@ -495,7 +495,7 @@ private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tel
   High.set_priority()
   while true {
     let last = bx_proc_mark_last(mark.id)
-    let left = last + ms - time.now_ms()
+    let left = ms - (time.now_ms() - last)
     if left > 0 {
       match mark.news.receive_within(left) {
         Closed -> break

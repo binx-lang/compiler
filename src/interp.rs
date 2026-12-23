@@ -1507,7 +1507,7 @@ impl Vm {
                 if ms <= 0 {
                     return Ok(Stop::Go);
                 }
-                let at = (self.now)() + ms;
+                let at = (self.now)().saturating_add(ms);
                 self.sleepers.push((at, pid));
                 Ok(Stop::Park)
             }
@@ -2489,7 +2489,7 @@ impl Vm {
                     unreachable!()
                 };
                 let now = (self.now)();
-                let at = *p.deadline.get_or_insert(now + ms.max(0));
+                let at = *p.deadline.get_or_insert(now.saturating_add(ms.max(0)));
                 let ch = &mut self.chans[c];
                 let got = if let Some(v) = ch.q.pop_front() {
                     Self::room(ch, &mut self.ready);

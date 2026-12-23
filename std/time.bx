@@ -877,7 +877,10 @@ fn now_ms() -> Int {
 
 // Pauses the calling process for `ms` milliseconds.
 fn sleep(ms: Int) {
-  let deadline = bx_time_now_ms() + ms
+  // No further than an Int can say: a sleep that long never ends anyway.
+  let now = bx_time_now_ms()
+  let last = 9223372036854775807
+  let deadline = ms > last - now ? last : now + ms
   var left = ms
   while left > 0 {
     bx_time_sleep_register(left)

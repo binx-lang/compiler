@@ -195,6 +195,11 @@ static int fd_bits(int fd);
 static void add_io(int64_t d);
 static int64_t nfds; // size of the socket table (sched.c, "sockets")
 
+// The longest the operating system is asked to wait for a deadline: a day.
+// macOS refuses a timer too far away. When it fires early, deadlines_fire
+// finds nothing due and sets it again.
+#define LONGEST_TIMER_MS ((int64_t)86400000)
+
 #if defined(__APPLE__)
 
 #define WAKE_IDENT 1 // EVFILT_USER event that wakes a worker sleeping in kevent()
@@ -262,6 +267,7 @@ typedef struct kevent QEvent;
 static void q_deadline(int q, int64_t ms) {
     if (sim_on) return; // sim_fire reads the deadline heap itself
     struct kevent ev;
+    if (ms > LONGEST_TIMER_MS) ms = LONGEST_TIMER_MS;
     EV_SET(&ev, DEADLINE_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, ms < 0 ? 0 : ms, (void *)DEADLINE_IDENT);
     if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot start a timer (kevent failed)");
 }
@@ -320,6 +326,7 @@ static void q_deadline(int q, int64_t ms) {
         if (epoll_ctl(q, EPOLL_CTL_ADD, deadline_fd, &ev) < 0) bx_fatal("cannot start a timer (epoll_ctl failed)");
     }
     if (ms < 0) ms = 0;
+    if (ms > LONGEST_TIMER_MS) ms = LONGEST_TIMER_MS;
     struct itimerspec its = {.it_value = {ms / 1000, ms % 1000 * 1000000 + (ms == 0)}};
     timerfd_settime(deadline_fd, 0, &its, NULL);
 }
@@ -2734,6 +2741,13 @@ static void deadline_arm(int64_t now) {
     if (dlen) q_deadline(gkq, dheap[0].at - now);
 }
 
+// The time `ms` from now. Beyond what an Int holds it's the last one there is:
+// a wait of 300 million years, which nobody will see end.
+static int64_t ms_from_now(int64_t ms) {
+    int64_t now = bx_time_now_ms();
+    return ms <= 0 ? now : ms > INT64_MAX - now ? INT64_MAX : now + ms;
+}
+
 static void deadline_set(BxProc *p, int64_t at, int64_t fd, int64_t dir) {
     BxCRefs *c = p->crefs;
     bx_lock(&dlock);
@@ -2827,7 +2841,8 @@ static int sim_fire(int64_t upto) {
         bx_unlock(&dlock);
         int64_t net = bx_simnet_next();
         if (net < next) next = net;
-        if (next == INT64_MAX) return 0;
+        // Nothing, or a wait of centuries, past what the clock's nanoseconds hold.
+        if (next > INT64_MAX / 1000000) return 0;
         if (next > sim_now) sim_ns = next * 1000000;
         upto = sim_now;
     }
@@ -3111,7 +3126,7 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         bx_unlock(&c->lock);
     } else {
         cr->t_active = 1;
-        cr->t_at = bx_time_now_ms() + (ms < 0 ? 0 : ms);
+        cr->t_at = ms_from_now(ms);
     }
     BxRecv r = bx_chan_recv(c, box);
     if (r.status != 1) {
@@ -3139,7 +3154,7 @@ void bx_time_sleep_register(int64_t ms) {
     if (stop_asked(p)) stop_now();
     BxCRefs *c = crefs_of(p);
     c->t_active = 1;
-    deadline_set(p, bx_time_now_ms() + (ms < 0 ? 0 : ms), -1, 0);
+    deadline_set(p, ms_from_now(ms), -1, 0);
     __atomic_store_n(&p->chan_wait, 1, __ATOMIC_SEQ_CST);
     p->waiting_on = 1;
 }
@@ -3156,7 +3171,7 @@ void bx_time_sleep_done(void) {
 void bx_io_limit(int64_t ms) {
     BxCRefs *c = crefs_of(bx_current());
     c->t_active = 2;
-    c->t_at = bx_time_now_ms() + (ms < 0 ? 0 : ms);
+    c->t_at = ms_from_now(ms);
 }
 
 // From bx_fd_wait, about to park on a socket: arm the limit, if any.
