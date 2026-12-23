@@ -208,12 +208,12 @@ fn main() -> ! {
   process.put("trace.report", "1")
   let spans: Channel[http.ClientSpan] = channel_named("binx.http.client")
   let _ = api.get("/missing?token=x")?
-  match spans.receive_within(1000) {
+  match spans.receive_within(1000).value() {
     some(s) -> print("span: {s.method} {s.url} {s.code} {s.parent} {s.end_ns >= s.start_ns} {s.traceparent.len()}")
     none -> print("span: none")
   }
   let _ = http.get("http://127.0.0.1:1/") catch e { http.Response(code: 0, content_type: "", body: "", headers: []) }
-  match spans.receive_within(1000) {
+  match spans.receive_within(1000).value() {
     some(s) -> print("failed span: {s.code} {s.failure.contains("refused")}")
     none -> print("failed span: none")
   }
@@ -455,7 +455,7 @@ fn why(r: http.Response!) -> String {
 fn count(counts: Channel[String]) -> Int {
   var n = 0
   while true {
-    match counts.receive_within(100) {
+    match counts.receive_within(100).value() {
       some(_) -> n += 1
       none -> return n
     }
@@ -592,7 +592,7 @@ fn pipe(from: net.Conn, to: net.Conn) {{
 fn count(c: Channel[String]) -> Int {{
   var n = 0
   while true {{
-    match c.receive_within(100) {{
+    match c.receive_within(100).value() {{
       some(_) -> n += 1
       none -> return n
     }}

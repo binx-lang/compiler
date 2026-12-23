@@ -16,7 +16,7 @@ fn main() {
   spawn importer(orders, log)
   time.sleep(30)
   var sent = 0
-  while (log.receive_within(0) ?? "") != "" {
+  while (log.receive_within(0).value() ?? "") != "" {
     sent += 1
   }
   print("sent before anything was read: {sent}")

@@ -751,7 +751,10 @@ fn type_ref_at(l: &Loaded, at: usize) -> Option<Span> {
     fn find(t: &TypeExpr, at: usize) -> Option<&str> {
         match t {
             TypeExpr::Named(n, s) => contains(*s, at).then_some(n.as_str()),
-            TypeExpr::List(x, _) | TypeExpr::Chan(x, _) | TypeExpr::Opt(x, _) => find(x, at),
+            TypeExpr::List(x, _)
+            | TypeExpr::Chan(x, _)
+            | TypeExpr::Received(x, _)
+            | TypeExpr::Opt(x, _) => find(x, at),
             TypeExpr::Res(x, _) => x.as_ref().and_then(|x| find(x, at)),
             TypeExpr::Map(k, v, _) => find(k, at).or_else(|| find(v, at)),
             TypeExpr::Fn(ps, r, _) => ps
@@ -1108,7 +1111,19 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, out: &mut Vec<Ite
         Type::Chan(x) => {
             method(out, "send", format!("send(value: {})", type_name(c, x)));
             method(out, "receive", format!("receive() -> {}?", type_name(c, x)));
+            method(
+                out,
+                "receive_within",
+                format!("receive_within(ms: Int) -> Received[{}]", type_name(c, x)),
+            );
             method(out, "close", "close()".into());
+        }
+        Type::Enum(eid) if c.received_inner.contains_key(eid) => {
+            method(
+                out,
+                "value",
+                format!("value() -> {}?", type_name(c, &c.received_inner[eid])),
+            );
         }
         _ => {}
     }

@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`ch.receive_within(ms)` now says why nothing came:** it answers `Message(x)`, `TimedOut` or `Closed`, where it used to give `none` for the last two. Add `.value()` to code that doesn't care: `ch.receive_within(200).value() ?? 0`.
+- **A channel can't carry optional values any more** (`Channel[Int?]`): a `none` that was sent looked like a closed channel, and the messages after it could be missed. The error shows what to send instead.
 - **Fixed: waiting for a program started with `command` kept up to two processor cores busy** until it ended, and with few cores its time limit could come late, or the program could hang. It now waits without using the processor.
 - **Strict network mode:** with `"strict_network": ["https://api.stripe.com", "*.example.com"]` in `binx.json`, a program connects only to the servers listed, with `*` as a wildcard. Anything else, from your code or a package, fails with `Forbidden` before the name is looked up.
 - **A package can no longer reach the network, files, environment variables or other programs unless `binx.json` says so.** `binx add` shows what a package and the packages it needs use, asks in a terminal, and writes it in `"permissions"`. A version that wants more stops the build until you run the new `binx allow <package>`. Projects without a `"permissions"` list: run `binx allow` once.

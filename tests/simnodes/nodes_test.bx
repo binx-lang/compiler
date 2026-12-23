@@ -159,7 +159,7 @@ fn test_a_node_that_crashes_itself() {
     said.send("after")
   })
   assert_eq(said.receive() ?? "", "before")
-  assert_eq(said.receive_within(1_000) ?? "nothing", "nothing")
+  assert_eq(said.receive_within(1_000).value() ?? "nothing", "nothing")
   assert_eq(n.alive(), false)
 }
 

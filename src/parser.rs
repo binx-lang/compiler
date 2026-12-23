@@ -796,11 +796,12 @@ impl Parser {
             match name.as_str() {
                 "List" => TypeExpr::List(Box::new(inner), span),
                 "Channel" => TypeExpr::Chan(Box::new(inner), span),
+                "Received" => TypeExpr::Received(Box::new(inner), span),
                 _ => return Err(Diag::new(
                     format!("`{name}` does not take a type argument"),
                     span,
                 )
-                .help("only `List[T]`, `Map[K, V]` and `Channel[T]` take them, e.g. `List[Int]`")),
+                .help("only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, e.g. `List[Int]`")),
             }
         } else {
             TypeExpr::Named(name, span)

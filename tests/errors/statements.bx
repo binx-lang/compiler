@@ -295,6 +295,27 @@ fn main() {
   let _ = c.receive_within("5 seconds")
 }
 
+// case: this pattern cannot match a value of type Received[Int]
+fn main() {
+  let c: Channel[Int] = channel()
+  match c.receive_within(200) {
+    some(n) -> print(n)
+    none -> print("nothing")
+  }
+}
+
+// case: `??` needs an optional on its left, but this is Received[Int]
+fn main() {
+  let c: Channel[Int] = channel()
+  print(c.receive_within(200) ?? 0)
+}
+
+// case: `value` takes no arguments
+fn main() {
+  let c: Channel[Int] = channel()
+  print(c.receive_within(200).value(0) ?? 0)
+}
+
 // case: `receive_within` takes 1 argument(s)
 fn main() {
   let c: Channel[Int] = channel()

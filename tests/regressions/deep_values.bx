@@ -65,8 +65,12 @@ fn drop_them() {
   print("built: {count(c)}, {t.n}, {f.inside.len()}")
 }
 
-fn echo(from: Channel[Node?], to: Channel[Node?]) {
-  to.send(from.receive() ?? none)
+type Sent {
+  chain: Node?
+}
+
+fn echo(from: Channel[Sent], to: Channel[Sent]) {
+  to.send(from.receive() ?? Sent(none))
 }
 
 fn send_trees() {
@@ -95,12 +99,12 @@ fn main() {
   let _ = p.wait()
   print("dropped")
 
-  let there: Channel[Node?] = channel()
-  let back: Channel[Node?] = channel()
+  let there: Channel[Sent] = channel()
+  let back: Channel[Sent] = channel()
   spawn echo(there, back)
   let c = chain()
-  there.send(c)
-  print("came back: {count(back.receive() ?? none)}")
+  there.send(Sent(c))
+  print("came back: {count((back.receive() ?? Sent(none)).chain)}")
   send_trees()
 
   let text = json.encode(c)

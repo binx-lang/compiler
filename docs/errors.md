@@ -530,6 +530,25 @@ error: a Map can't hold optional values
   = help: leave the key out instead: reading a missing key already gives none
 ```
 
+### a Channel can't carry optional values
+
+```binx
+fn f(c: Channel[Int?]) {
+}
+
+fn main() {
+}
+```
+
+```text
+error: a Channel can't carry optional values
+ --> app.bx:1:17
+  |
+1 | fn f(c: Channel[Int?]) {
+  |                 ^^^^
+  = help: `none` from a channel means it's closed: send a type with a `Int?` field, an enum with a case for "nothing", or use `Channel[Int!]` and send a failure like `NotFound(...)`
+```
+
 ### `Json` can only be the type of a function parameter
 
 ```binx
@@ -6434,7 +6453,7 @@ error: `Int` does not take a type argument
   |
 1 | fn f(x: Int[String]) {
   |         ^^^^^^^^^^^
-  = help: only `List[T]`, `Map[K, V]` and `Channel[T]` take them, e.g. `List[Int]`
+  = help: only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, e.g. `List[Int]`
 ```
 
 ### a type can only be optional once
@@ -8638,6 +8657,63 @@ error: the time limit (milliseconds) must be Int, but this is String
   = help: remove the quotes to write a number: `5`, not `"5"`
 ```
 
+### this pattern cannot match a value of type Received[Int]
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel()
+  match c.receive_within(200) {
+    some(n) -> print(n)
+    none -> print("nothing")
+  }
+}
+```
+
+```text
+error: this pattern cannot match a value of type Received[Int]
+ --> app.bx:4:5
+  |
+4 |     some(n) -> print(n)
+  |     ^^^^^^^
+  = help: `receive_within` answers `Message(x)`, `TimedOut` or `Closed`; for a value or none, add `.value()`
+```
+
+### `??` needs an optional on its left, but this is Received[Int]
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel()
+  print(c.receive_within(200) ?? 0)
+}
+```
+
+```text
+error: `??` needs an optional on its left, but this is Received[Int]
+ --> app.bx:3:9
+  |
+3 |   print(c.receive_within(200) ?? 0)
+  |         ^^^^^^^^^^^^^^^^^^^^^
+  = help: add `.value()` first: `ch.receive_within(200).value() ?? 0` gives the default when the time is up and when the channel is closed; use `match` to tell them apart
+```
+
+### `value` takes no arguments
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel()
+  print(c.receive_within(200).value(0) ?? 0)
+}
+```
+
+```text
+error: `value` takes no arguments
+ --> app.bx:3:9
+  |
+3 |   print(c.receive_within(200).value(0) ?? 0)
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: e.g. `jobs.receive_within(200).value() ?? 0`
+```
+
 ### `receive_within` takes 1 argument(s)
 
 ```binx
@@ -8653,7 +8729,7 @@ error: `receive_within` takes 1 argument(s)
   |
 3 |   let _ = c.receive_within()
   |           ^^^^^^^^^^^^^^^^^^
-  = help: e.g. `let job = jobs.receive_within(5000)` (none after 5 seconds)
+  = help: e.g. `jobs.receive_within(5000)` (waits at most 5 seconds)
 ```
 
 ### cannot tell what this named channel carries

@@ -147,7 +147,7 @@ fn main() -> ! {
   var said = ""
   while said == "" {
     db.cancel()
-    said = done.receive_within(50) ?? ""
+    said = done.receive_within(50).value() ?? ""
   }
   print(said)
   db.close()

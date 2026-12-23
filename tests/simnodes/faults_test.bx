@@ -49,7 +49,7 @@ fn test_crash_of_the_sender() {
     said.send("still here")
   })
   assert_eq(said.receive() ?? "", "connected")
-  assert_eq(said.receive_within(1_000) ?? "stopped", "stopped")
+  assert_eq(said.receive_within(1_000).value() ?? "stopped", "stopped")
   assert_eq(n.alive(), false)
 }
 

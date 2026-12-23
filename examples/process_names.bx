@@ -65,7 +65,7 @@ fn main() {
   }
   process.stop_with(s, "not needed")
   show("sleeper", s.wait())
-  print("nothing within 20 ms: {wake.receive_within(20) ?? -1}")
+  print("nothing within 20 ms: {wake.receive_within(20).value() ?? -1}")
 
   // A crash, then the same function started again.
   let k = spawn crasher(1)

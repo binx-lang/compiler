@@ -207,6 +207,8 @@ pub enum Callee {
     ChanRecv,
     /// `ch.receive_within(ms)`.
     ChanRecvWithin,
+    /// `.value()` on what `receive_within` answered: the message, or none.
+    ReceivedValue,
     ChanClose,
     /// Calling a function stored in a variable or parameter.
     Indirect,
@@ -708,6 +710,8 @@ pub struct Checked {
     pub error_sid: usize,
     /// For each `T!`, by its enum: the T (Unit for `!`).
     pub result_inner: HashMap<usize, Type>,
+    /// Enum -> T, for the `Received[T]` enums.
+    pub received_inner: HashMap<usize, Type>,
     pub err_sid: usize,
     /// The `ok` case of `!` (nothing, or an error), if a program uses it:
     /// a `-> !` function that finishes, or `return`s, gives this.
@@ -1185,7 +1189,7 @@ fn method_example(name: &str) -> &'static str {
         "values" => "e.g. `for age in ages.values() {`",
         "send" => "e.g. `jobs.send(job)`",
         "receive" => "e.g. `let job = jobs.receive()`",
-        "receive_within" => "e.g. `let job = jobs.receive_within(5000)` (none after 5 seconds)",
+        "receive_within" => "e.g. `jobs.receive_within(5000)` (waits at most 5 seconds)",
         _ => "e.g. `jobs.close()`",
     }
 }
@@ -1360,6 +1364,9 @@ struct Checker {
     err_any: usize,
     /// `T!` result types already made: T -> enum.
     results: HashMap<Type, usize>,
+    /// `Received[T]` types already made: T -> enum, and back.
+    received: HashMap<Type, usize>,
+    pub received_inner: HashMap<usize, Type>,
     /// Enum -> T, for the enums that are `T!` results.
     pub result_inner: HashMap<usize, Type>,
     callees: Vec<Option<Callee>>,
@@ -1455,6 +1462,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         err_any: 0,
         results: HashMap::new(),
         result_inner: HashMap::new(),
+        received: HashMap::new(),
+        received_inner: HashMap::new(),
         float_lits: Vec::new(),
         dec_lits: Vec::new(),
         debug_calls: Vec::new(),
@@ -1919,6 +1928,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         okwrap: c.okwrap,
         error_sid: c.error_sid,
         result_inner: c.result_inner,
+        received_inner: c.received_inner,
         err_sid: c.err_sid,
         unit_ok: c.results.get(&Type::Unit).map(|&eid| c.enums[eid].cases[0]),
         structs: c.structs,
@@ -2002,6 +2012,45 @@ impl Checker {
         self.results.insert(t.clone(), eid);
         self.result_inner.insert(eid, t);
         Type::Enum(eid)
+    }
+
+    /// The enum `Received[t]` that `receive_within` answers, made on first
+    /// use: `Message(value: t)`, `TimedOut` and `Closed`, in this order (the
+    /// interpreter and `ChanRecvWithin` in codegen.rs rely on it). A case is
+    /// looked up in the enum being matched, so a program's own `Closed` or
+    /// `Message` never gets in the way.
+    fn received_type(&mut self, t: Type) -> Type {
+        if let Some(&eid) = self.received.get(&t) {
+            return Type::Enum(eid);
+        }
+        let eid = self.enums.len();
+        let first = self.structs.len();
+        let cases = [
+            ("Message", vec![("value".to_string(), t.clone())]),
+            ("TimedOut", Vec::new()),
+            ("Closed", Vec::new()),
+        ];
+        for (i, (name, fields)) in cases.into_iter().enumerate() {
+            self.structs.push(StructInfo {
+                name: name.into(),
+                module: String::new(),
+                fields,
+                case_of: Some((eid, i)),
+            });
+        }
+        self.enums.push(EnumInfo {
+            name: format!("Received[{}]", self.tn(&t)),
+            module: String::new(),
+            cases: (first..first + 3).collect(),
+        });
+        self.received.insert(t.clone(), eid);
+        self.received_inner.insert(eid, t);
+        Type::Enum(eid)
+    }
+
+    /// Is `t` what `receive_within` answers?
+    fn is_received(&self, t: &Type) -> bool {
+        matches!(t, Type::Enum(eid) if self.received_inner.contains_key(eid))
     }
 
     /// For a `T!` result type: T (Unit for `!`).
@@ -2301,7 +2350,24 @@ impl Checker {
                 }
                 Ok(Type::Map(Box::new(kt), Box::new(vt)))
             }
-            TypeExpr::Chan(inner, _) => Ok(Type::Chan(Box::new(self.resolve(inner)?))),
+            TypeExpr::Chan(inner, _) => {
+                let t = self.resolve(inner)?;
+                if let Type::Opt(x) = &t {
+                    let x = self.tn(x);
+                    return Err(Diag::new(
+                        "a Channel can't carry optional values",
+                        inner.span(),
+                    )
+                    .help(format!(
+                        "`none` from a channel means it's closed: send a type with a `{x}?` field, an enum with a case for \"nothing\", or use `Channel[{x}!]` and send a failure like `NotFound(...)`"
+                    )));
+                }
+                Ok(Type::Chan(Box::new(t)))
+            }
+            TypeExpr::Received(inner, _) => {
+                let t = self.resolve(inner)?;
+                Ok(self.received_type(t))
+            }
             TypeExpr::Opt(inner, _) => Ok(Type::Opt(Box::new(self.resolve(inner)?))),
             TypeExpr::Res(inner, _) => {
                 let t = match inner {
@@ -4024,7 +4090,11 @@ impl Checker {
                             ),
                             l.span,
                         )
-                        .help("`a ?? b` gives the value inside `a`, or `b` when `a` is none (or an error)"))
+                        .help(if self.is_received(&lt) {
+                            "add `.value()` first: `ch.receive_within(200).value() ?? 0` gives the default when the time is up and when the channel is closed; use `match` to tell them apart"
+                        } else {
+                            "`a ?? b` gives the value inside `a`, or `b` when `a` is none (or an error)"
+                        }))
                     }
                 };
                 self.coerce(r, &inner, "the default after `??`")?;
@@ -4383,7 +4453,7 @@ impl Checker {
                             "send" => (1, Callee::ChanSend, Type::Unit),
                             "receive" => (0, Callee::ChanRecv, Type::Opt(Box::new(item.clone()))),
                             "receive_within" => {
-                                (1, Callee::ChanRecvWithin, Type::Opt(Box::new(item.clone())))
+                                (1, Callee::ChanRecvWithin, self.received_type(item.clone()))
                             }
                             _ => (0, Callee::ChanClose, Type::Unit),
                         };
@@ -4405,6 +4475,15 @@ impl Checker {
                         }
                         self.callees[e.id] = Some(callee);
                         ret
+                    }
+                    ("value", Type::Enum(eid)) if self.received_inner.contains_key(eid) => {
+                        no_named(args)?;
+                        if !args.is_empty() {
+                            return Err(Diag::new("`value` takes no arguments", e.span)
+                                .help("e.g. `jobs.receive_within(200).value() ?? 0`"));
+                        }
+                        self.callees[e.id] = Some(Callee::ReceivedValue);
+                        Type::Opt(Box::new(self.received_inner[eid].clone()))
                     }
                     (_, Type::Int | Type::Float | Type::Decimal | Type::Str | Type::Bytes)
                         if builtin_table(&rt).iter().any(|m| m.name == name) =>
@@ -5227,7 +5306,9 @@ impl Checker {
                     format!("this pattern cannot match a value of type {}", self.tn(&st)),
                     arm.pat_span,
                 );
-                return Err(if matches!(arm.pat, Pattern::Some(_) | Pattern::None) {
+                return Err(if self.is_received(&st) {
+                    d.help("`receive_within` answers `Message(x)`, `TimedOut` or `Closed`; for a value or none, add `.value()`")
+                } else if matches!(arm.pat, Pattern::Some(_) | Pattern::None) {
                     d.help("`some(...)` and `none` match optional values (like `User?`)")
                 } else {
                     d

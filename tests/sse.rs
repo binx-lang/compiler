@@ -583,13 +583,13 @@ fn main() -> ! {
   c.write("GET /tick HTTP/1.1\r\nHost: x\r\n\r\n")
   print(first_event(fn() => c.read_within(5000)).replace("\r\n", "|").replace("\n", "/"))
   c.close()
-  print("plain: {done.receive_within(5000) ?? "still there"}")
+  print("plain: {done.receive_within(5000).value() ?? "still there"}")
 
   let t = tls.connect_with("localhost", SECURE, "CERTS/ca.pem")
   t.write("GET /tick HTTP/1.1\r\nHost: x\r\n\r\n")
   print(first_event(fn() => t.read_within(5000)).replace("\r\n", "|").replace("\n", "/"))
   t.close()
-  print("tls: {done.receive_within(5000) ?? "still there"}")
+  print("tls: {done.receive_within(5000).value() ?? "still there"}")
 
   let c2 = net.connect("localhost", PLAIN)
   c2.write("GET /wait HTTP/1.1\r\nHost: x\r\n\r\n")

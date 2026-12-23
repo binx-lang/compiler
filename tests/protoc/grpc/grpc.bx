@@ -1263,7 +1263,7 @@ private fn finish_unary(c: Call, notes: Channel[h2.Note], body: Bytes, deadline:
         cancel_stream(inbox, id)
         return attempt_failed(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", 0)
       }
-      got = notes.receive_within(left)
+      got = notes.receive_within(left).value()
     } else {
       got = notes.receive()
     }
@@ -1597,7 +1597,7 @@ type Engine {
       if self.done and self.seen_end and not self.sending and self.want == 0 {
         // Ended and read to the end: a little longer for a last question
         // (its trailers), then the process ends.
-        got = self.notes.receive_within(30000)
+        got = self.notes.receive_within(30000).value()
         match got {
           none -> break
           some(_) -> {}
@@ -1609,7 +1609,7 @@ type Engine {
           self.answer()
           continue
         }
-        got = self.notes.receive_within(left)
+        got = self.notes.receive_within(left).value()
       } else {
         got = self.notes.receive()
       }
@@ -2451,7 +2451,7 @@ private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Chan
         }
         break
       }
-      got = inbox.receive_within(left)
+      got = inbox.receive_within(left).value()
     } else {
       got = inbox.receive()
     }
@@ -2687,7 +2687,7 @@ private fn answer_unary(s: Server, a: h2.Arrival, ctx: Context, encoding: String
   var more_head: List[String] = []
   var more_tail: List[String] = []
   while true {
-    match extra.receive_within(0) {
+    match extra.receive_within(0).value() {
       some(x) -> {
         if x[0] == "header" {
           more_head.push(x[1])
