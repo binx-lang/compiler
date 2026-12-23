@@ -139,6 +139,8 @@ sandbox: on
 
 The program really tries each one, inside its sandbox, reports what the system answered, and exits without running `main`. For the last line it starts a small program of its own first, which ends with it. Without a sandbox, every line says `allowed`.
 
+**BinX attacks its own sandbox on every change.** About 50 attacks, written in C as code that was taken over would try them, run on macOS and Linux before any change to BinX is accepted: reading a file through a link, emptying one by opening it, reaching the network through `io_uring`, connecting to another program's local socket, writing in its memory, stopping it, starting a program, typing into the terminal, undoing the sandbox. Each runs twice: without the sandbox, where it must work, and inside it, where it must fail. They are in [`tests/sandbox/attacks.c`](https://github.com/binx-lang/compiler/blob/main/tests/sandbox/attacks.c); adding one takes a function and a line.
+
 ## How it works, and where
 
 | System | Files | Network, other programs |

@@ -135,12 +135,22 @@ static void enforce(void) {
     put(prof, cap, &at, "(version 1)\n(allow default)\n(deny process-exec*)\n(deny process-fork)\n");
     // Other programs: no signals to them, no connections to their sockets.
     put(prof, cap, &at, "(deny signal)\n(allow signal (target self))\n");
+    // Nor their shared memory, nor the system's services: one of them opens
+    // applications, another holds the clipboard. Two stay, which the C
+    // library asks about users and the time zone.
+    put(prof, cap, &at, "(deny ipc-sysv*)\n(deny mach-lookup)\n(deny mach-register)\n"
+                        "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\")"
+                        " (global-name \"com.apple.system.notification_center\"))\n");
+    // Nor typing into the terminal it was started from.
+    put(prof, cap, &at, "(deny file-ioctl (ioctl-command (_IO \"t\" 114)))\n");
     put(prof, cap, &at, allow_net ? "(deny network* (remote unix-socket))\n" : "(deny network*)\n");
     // binx top's own socket is answered, and names are looked up through
     // the system's resolver.
     put(prof, cap, &at, "(allow network-inbound (local unix-socket))\n");
     if (allow_net) {
         put(prof, cap, &at, "(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n");
+        // The certificate authorities the system trusts (runtime/tls.c).
+        put(prof, cap, &at, "(allow mach-lookup (global-name \"com.apple.trustd.agent\"))\n");
     }
     // Files: nothing but what's listed, plus the system's own.
     put(prof, cap, &at, "(deny file-read-data)\n(deny file-write*)\n(allow file-read-data");
