@@ -192,3 +192,49 @@ fn one_worker_is_enough() {
         );
     }
 }
+
+/// A program that uses `command` is still shared fairly: on Intel Linux, the
+/// thread that makes busy processes give up their turn didn't start in it
+/// (this module's buffer didn't fit in that thread's stack).
+#[test]
+fn a_busy_process_still_gives_up_its_turn() {
+    let d = std::env::temp_dir().join(format!("binx-cmd-turns-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let src = r#"import command
+import time
+
+fn busy(ready: Channel[Bool]) {
+  ready.send(true)
+  let from = time.now_ms()
+  var n = 0
+  while time.now_ms() - from < 8_000 {
+    n = (n + 1) % 1000
+  }
+  print("the busy one ended first")
+}
+
+fn main() -> ! {
+  print(command.new("echo").arg("started").run()?.output().trim())
+  let ready: Channel[Bool] = channel()
+  spawn busy(ready)
+  let _ = ready.receive()
+  time.sleep(50)
+  print("main had its turn")
+}
+"#;
+    std::fs::write(d.join("main.bx"), src).unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "main.bx"])
+        .current_dir(&d)
+        .env("BINX_WORKERS", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "started\nmain had its turn\n",
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}

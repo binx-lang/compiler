@@ -87,7 +87,7 @@ Network operations (`conn.read()`, `server.accept()`), `time.sleep` and `ch.rece
 
 ## Time limits: don't wait forever
 
-A process waiting for something that never comes is stuck, and nobody notices. Every kind of wait has a version with a time limit, in milliseconds:
+A process waiting for something that never comes is stuck, and nobody notices. To be told when work stops moving, use a [landmark](stuck-work.md). To stop waiting, every kind of wait has a version with a time limit, in milliseconds:
 
 | Wait | With a time limit |
 |---|---|

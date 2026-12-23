@@ -1185,6 +1185,14 @@ struct Proc {
     locals: Vec<V>,
 }
 
+/// A landmark: when it last moved, and whether it was told as stuck.
+#[derive(Default)]
+struct Mark {
+    last: i64,
+    late: bool,
+    ended: bool,
+}
+
 struct Chan {
     q: VecDeque<V>,
     closed: bool,
@@ -1234,6 +1242,8 @@ pub struct Vm {
     crashed: i64,
     stopped: i64,
     started_at: i64,
+    /// Every landmark so far (process.landmark).
+    marks: Vec<Mark>,
     pub out: String,
     pub err: String,
     done: Option<i32>,
@@ -1320,6 +1330,7 @@ impl Vm {
             crashed: 0,
             stopped: 0,
             started_at: 0,
+            marks: Vec::new(),
             out: String::new(),
             err: String::new(),
             done: None,
@@ -1611,6 +1622,53 @@ impl Vm {
                     }
                     None => Ok(Stop::Go),
                 }
+            }
+            // Landmarks (runtime/sched.c has the compiled ones). An id is
+            // never used again here, so an ended one is only marked.
+            Some(Native::Proc(name)) if name.starts_with("bx_proc_mark_") => {
+                let now = (self.now)();
+                let id = match args.first() {
+                    Some(V::Int(id)) => *id as usize,
+                    _ => self.marks.len(),
+                };
+                let v = match name.trim_start_matches("bx_proc_mark_") {
+                    "new" => {
+                        self.marks.push(Mark::default());
+                        self.marks[id].last = now;
+                        V::Int(id as i64)
+                    }
+                    "reach" | "end" if self.marks[id].ended => V::Bool(false),
+                    what @ ("reach" | "end") => {
+                        self.marks[id].last = now;
+                        self.marks[id].ended = what == "end";
+                        V::Bool(std::mem::take(&mut self.marks[id].late))
+                    }
+                    "last" => V::Int(self.marks[id].last),
+                    "late" => {
+                        // One process runs at a time, but another can have
+                        // had its turn since the watcher looked.
+                        let ms = match args.get(1) {
+                            Some(V::Int(ms)) => *ms,
+                            _ => 0,
+                        };
+                        let m = &mut self.marks[id];
+                        let late = !m.ended && now - m.last >= ms;
+                        m.late |= late;
+                        V::Int(if m.ended { 2 } else { late as i64 })
+                    }
+                    "free" => {
+                        self.marks[id].ended = true;
+                        V::Unit
+                    }
+                    _ => {
+                        if let Some(V::Str(text)) = args.first() {
+                            self.err.push_str(&format!("{text}\n"));
+                        }
+                        V::Unit
+                    }
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(v);
+                Ok(Stop::Go)
             }
             Some(Native::Proc(name)) => {
                 let Some(V::Chan(c)) = args.first() else {

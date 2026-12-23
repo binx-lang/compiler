@@ -1,0 +1,4 @@
+# Tests compare what binx prints, and a slow machine would add its "still
+# compiling" notes. tests/waiting.rs turns them on.
+[env]
+BINX_STILL_AFTER = "0"

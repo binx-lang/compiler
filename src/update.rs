@@ -26,7 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::jsonv::{self, J};
 use crate::sha256::Sha256;
-use crate::{fail, pkg, VERSION};
+use crate::{fail, pkg, waiting, VERSION};
 
 const RELEASES: &str = "https://api.github.com/repos/binx-lang/compiler/releases/latest";
 const DAY: u64 = 24 * 60 * 60;
@@ -66,6 +66,7 @@ pub fn fetch(url: &str, out: Option<&Path>, timeout: u32) -> Result<Vec<u8>, Str
             "binx is offline (--offline), so it doesn't download {url}"
         ));
     }
+    let _w = waiting::on(format!("downloading {}", waiting::address(url)));
     let mut c = Command::new("curl");
     c.args(["-fsSL", "--max-time", &timeout.to_string()])
         .args(["-H", "Accept: application/vnd.github+json"])

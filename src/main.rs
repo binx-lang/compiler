@@ -21,6 +21,7 @@ mod explain;
 mod failures;
 mod fmt;
 mod frontend;
+mod guard;
 mod ide;
 mod imports;
 mod interp;
@@ -57,6 +58,7 @@ mod textdiff;
 mod top;
 mod update;
 mod upgrade;
+mod waiting;
 mod watch;
 mod x86;
 
@@ -174,6 +176,9 @@ usage:
   binx top [<pid>] [--once] [--all]                           watch a running program's processes
                                                               (built with --with-top, or started
                                                               by binx run), like htop
+  binx guard [--within <seconds>] [--tell <program>] [--restart] <program> [args...]
+                                                              watch a built program from outside, and
+                                                              say when it freezes, crashes or gets stuck
   binx mcp                                                    the MCP server, for AI assistants:
                                                               check, run, format and test code
   binx skills install [--project | --dir <folder>]            install the BinX skills for AI
@@ -1925,6 +1930,7 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     if objects(&cache).iter().all(|o| o.is_file()) {
         return objects(&cache);
     }
+    let _w = waiting::on("compiling BinX's runtime (once per version)");
     // Compile into a fresh folder, then move it into place in one step, so
     // two builds at once never see a half-written cache.
     let fresh = pkg::home().join("cache").join(format!(
@@ -2220,6 +2226,7 @@ fn link(prog: &Compiled, out: &Path) {
     if target::x86_64() && !target::linux() {
         fail("BinX builds for Intel and AMD processors on Linux only, so far (macOS on Intel is on the roadmap)");
     }
+    let _w = waiting::on("compiling and linking the program");
     let dir = temp_dir();
     let asm_path = dir.join("program.s");
     let asm = if target::x86_64() {
@@ -2452,6 +2459,7 @@ fn main() {
         "mcp" => mcp::serve(&args[1..]),
         "tags" => tags::cmd(&args[1..]),
         "top" => top::top_cmd(&args[1..]),
+        "guard" => guard::guard_cmd(&args[1..]),
         "skills" => skills::command(&args[1..]),
         "check" => {
             let mut fix = false;

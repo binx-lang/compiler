@@ -2339,6 +2339,167 @@ int64_t bx_time_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+// ---------------------------------------------------------------- landmarks
+//
+// process.landmark: when each piece of watched work last moved. `reached`
+// only stores the time in its slot; the process that watches it reads that
+// (std/process.bx, keep_watch). An id is the slot and how many times the
+// slot was used before, so an old id never touches a newer landmark.
+
+#define MARKS_PER_CHUNK 1024
+#define MARK_CHUNKS 16384
+
+typedef struct {
+    _Atomic uint32_t used; // how many landmarks ended here
+    _Atomic int late;      // told as stuck: the next `reached` says it moved
+    _Atomic int64_t last;  // when it last moved, in ms
+    int64_t next;          // the next free slot, or -1
+} BxMark;
+
+static _Atomic(BxMark *) mark_chunks[MARK_CHUNKS];
+static bx_lock_t mark_lock = BX_LOCK_INIT;
+static int64_t mark_free = -1, mark_count; // under mark_lock
+
+static BxMark *mark_slot(int64_t slot) {
+    return &atomic_load_explicit(&mark_chunks[slot / MARKS_PER_CHUNK], memory_order_acquire)[slot % MARKS_PER_CHUNK];
+}
+
+// The landmark `id`, or NULL if it ended.
+static BxMark *mark_of(int64_t id) {
+    BxMark *m = mark_slot(id & 0xffffffff);
+    return atomic_load(&m->used) == (uint32_t)(id >> 32) ? m : NULL;
+}
+
+int64_t bx_proc_mark_new(void) {
+    bx_lock(&mark_lock);
+    int64_t slot = mark_free;
+    if (slot >= 0) {
+        mark_free = mark_slot(slot)->next;
+    } else {
+        slot = mark_count;
+        if (slot % MARKS_PER_CHUNK == 0) {
+            BxMark *c = slot / MARKS_PER_CHUNK < MARK_CHUNKS ? calloc(MARKS_PER_CHUNK, sizeof(BxMark)) : NULL;
+            if (!c) bx_fatal("out of memory");
+            atomic_store_explicit(&mark_chunks[slot / MARKS_PER_CHUNK], c, memory_order_release);
+        }
+        mark_count++;
+    }
+    bx_unlock(&mark_lock);
+    BxMark *m = mark_slot(slot);
+    atomic_store(&m->late, 0);
+    atomic_store(&m->last, bx_time_now_ms());
+    return (int64_t)((uint64_t)atomic_load(&m->used) << 32 | (uint64_t)slot);
+}
+
+// It moved. 1 if it had been told as stuck: then its watcher must hear it.
+int64_t bx_proc_mark_reach(int64_t id) {
+    BxMark *m = mark_of(id);
+    if (!m) return 0;
+    atomic_store(&m->last, bx_time_now_ms());
+    return atomic_load(&m->late) && atomic_exchange(&m->late, 0);
+}
+
+int64_t bx_proc_mark_last(int64_t id) {
+    return atomic_load(&mark_slot(id & 0xffffffff)->last);
+}
+
+// Marks it late (1), unless it moved in the meantime (0) or `done` was called
+// (2). When `reached` or `done` comes between the two steps, it has seen
+// `late` and will say so: 1.
+int64_t bx_proc_mark_late(int64_t id, int64_t ms) {
+    BxMark *m = mark_of(id);
+    if (!m) return 2;
+    atomic_store(&m->late, 1);
+    if (mark_of(id) && bx_time_now_ms() - atomic_load(&m->last) >= ms) return 1;
+    if (!atomic_exchange(&m->late, 0)) return 1;
+    return mark_of(id) ? 0 : 2;
+}
+
+// `done`: from here on the id means nothing. 1 if it had been told as stuck.
+int64_t bx_proc_mark_end(int64_t id) {
+    BxMark *m = mark_slot(id & 0xffffffff);
+    uint32_t used = (uint32_t)(id >> 32);
+    if (!atomic_compare_exchange_strong(&m->used, &used, used + 1)) return 0;
+    atomic_store(&m->last, bx_time_now_ms());
+    return atomic_exchange(&m->late, 0);
+}
+
+// Its watcher has finished: the slot can be used again.
+void bx_proc_mark_free(int64_t id) {
+    bx_proc_mark_end(id); // when `done` never came
+    bx_lock(&mark_lock);
+    mark_slot(id & 0xffffffff)->next = mark_free;
+    mark_free = id & 0xffffffff;
+    bx_unlock(&mark_lock);
+}
+
+// `binx guard` (src/guard.rs) starts a program with the write end of a pipe
+// and its number in BINX_GUARD. The program says "+" when it starts and "."
+// every second while its scheduler moves (guard_beat, in the monitor), and
+// passes on its landmarks' warnings: "!<text>\n". -1: nobody watches.
+static int guard_fd = -1;
+
+// Never waits, and a guard that has gone away does no harm: the calling
+// thread has SIGPIPE blocked, or gets it blocked for this one write.
+static void guard_say(const char *s, size_t len) {
+    if (guard_fd < 0) return;
+    sigset_t pipe_only, old;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_only, &old);
+    if (write(guard_fd, s, len) < 0 && errno == EPIPE) {
+        sigset_t waiting;
+        int got;
+        sigpending(&waiting); // the write's own SIGPIPE, unless it's ignored
+        if (sigismember(&waiting, SIGPIPE)) sigwait(&pipe_only, &got);
+        guard_fd = -1;
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
+static void guard_init(void) {
+    const char *v = getenv("BINX_GUARD");
+    if (!v || !*v) return;
+    int fd = atoi(v);
+    unsetenv("BINX_GUARD"); // programs this one starts aren't the watched one
+    if (fd < 3 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) return;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    guard_fd = fd;
+    guard_say("+", 1);
+}
+
+// Once a second, from the monitor: is the program moving? One worker that's
+// idle with nothing queued, or that changed process since the last look, is
+// enough: a process in a long C call holds only its own worker.
+static void guard_beat(void) {
+    static int64_t next;
+    static uint64_t seen[256];
+    int64_t now = bx_time_now_ms();
+    if (now < next) return;
+    next = now + 1000;
+    int moves = 0;
+    for (int i = 0; i < nworkers; i++) {
+        BxWorker *w = &workers[i];
+        uint64_t t = atomic_load_explicit(&w->turns, memory_order_relaxed);
+        if (t != seen[i] || (atomic_load_explicit(&w->sleeping, memory_order_relaxed) && PEEK(w->qlen) == 0)) moves = 1;
+        seen[i] = t;
+    }
+    if (moves) guard_say(".", 1);
+}
+
+// A landmark's warning: one line on the standard error output, and to the
+// guard if there's one.
+void bx_proc_mark_say(const BxStr *text) {
+    fprintf(stderr, "%.*s\n", (int)text->len, text->data);
+    char line[512]; // one write under PIPE_BUF: never mixed with a beat
+    int n = snprintf(line, sizeof line, "!%.*s", (int)(text->len < 500 ? text->len : 500), text->data);
+    for (int i = 0; i < n; i++) {
+        if (line[i] == '\n') line[i] = ' ';
+    }
+    line[n] = '\n';
+    guard_say(line, (size_t)n + 1);
+}
+
 // time.zone() reads the system's time zone files (the playground can't).
 int64_t bx_time_zone_files(void) {
     return 1;
@@ -3502,6 +3663,7 @@ static void *monitor(void *arg) {
             if (q > 0 && queued[i] > 0) wake_idle();
             queued[i] = q;
         }
+        if (guard_fd >= 0 && !sim_on) guard_beat();
         // Idle programs: wake up rarely.
         struct timespec ts = {0, (busy ? TIME_SLICE_MS : 100) * 1000000L};
         nanosleep(&ts, NULL);
@@ -3758,6 +3920,15 @@ static void top_start(void) {
     pthread_attr_destroy(&attr);
 }
 
+// A thread the program can't do without: never go on, silently, without it.
+static void start_thread(pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
+    pthread_t t;
+    int err = pthread_create(&t, attr, fn, arg);
+    if (!err) return;
+    fprintf(stderr, "binx: cannot start a thread: %s\n", strerror(err));
+    exit(101);
+}
+
 int main(int argc, char **argv) {
     bx_os_set_args(argc, argv);
     // Line-buffered: each printed line appears at once, even in a log file
@@ -3801,6 +3972,7 @@ int main(int argc, char **argv) {
         sim_budget = SIM_SLICE;
         nworkers = 1;
     }
+    guard_init();
     bx_simnet_init(sim_on);
     top_listen(argc > 0 ? argv[0] : "");
     // binx.json's "sandbox", before any other thread starts, so the
@@ -3838,12 +4010,14 @@ int main(int argc, char **argv) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8 << 20); // C code (and deep frees) run here
-    pthread_t t;
-    for (int i = 1; i < nworkers; i++) pthread_create(&t, &attr, worker_loop, &workers[i]);
+    for (int i = 1; i < nworkers; i++) start_thread(&attr, worker_loop, &workers[i]);
     pthread_attr_t small;
     pthread_attr_init(&small);
-    pthread_attr_setstacksize(&small, 64 << 10);
-    pthread_create(&t, &small, monitor, NULL);
+    // Room for the runtime's thread-local buffers too: Linux takes them from
+    // the thread's stack, and refuses one they don't fit in (command.c's is
+    // 64 KB). Only the pages used cost memory.
+    pthread_attr_setstacksize(&small, 1 << 20);
+    start_thread(&small, monitor, NULL);
     worker_loop(&workers[0]);
     return 0;
 }

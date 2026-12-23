@@ -220,6 +220,8 @@ For the compiler:
 | `CC=path` | The C compiler for the runtime and linking, instead of `cc` (as for make and cargo) |
 | `BINX_CLANG=path` | Which clang compiles the number-crunching code (and, with `--target`, everything) |
 | `BINX_OFFLINE=1` | `--offline` for every command: nothing is downloaded |
+| `BINX_GUARD=number` | Set by [`binx guard`](stuck-work.md#binx-guard-the-watcher-outside) for the program it starts: where the signs of life go. Not for you to set |
+| `BINX_STILL_AFTER=seconds` | When a long download, build or test first says what it waits for (10 by default, `0`: never) |
 | `BINX_KITS=yes` / `BINX_KITS=no` | `--target` downloads a missing kit without asking (CI) / never downloads |
 | `BINX_KITS_URL=url-or-folder` | Where kits are downloaded from: a mirror, or a folder of kit files (offline computers) |
 | `BINX_KITS_SUMS=path` | A `SHA256SUMS` file to check kits against instead of the checksums inside BinX, for kits you build yourself with `kits/build.sh` |
