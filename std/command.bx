@@ -26,7 +26,7 @@ import fs
 import time
 
 extern fn bx_cmd_start(program: String, args: List[String], vars: List[String], inherit: Int, dir: String) -> List[Int]
-extern fn bx_cmd_write(id: Int, data: Bytes) -> Int
+extern fn bx_cmd_write(id: Int, data: Bytes, off: Int) -> Int
 extern fn bx_cmd_close_input(id: Int)
 extern fn bx_cmd_read(fd: Int) -> Bytes?
 extern fn bx_cmd_close_output(fd: Int)
@@ -37,6 +37,8 @@ extern fn bx_cmd_signal(id: Int, sig: Int)
 extern fn bx_cmd_release(id: Int)
 extern fn bx_cmd_text(data: Bytes) -> String
 extern fn bx_cmd_reason(err: Int) -> String
+extern fn bx_io_wait_needed() -> Bool
+extern fn bx_park()
 
 // ================================================================ the command
 
@@ -195,7 +197,7 @@ type Running {
     if self.fed {
       return Invalid("command: {self.program}'s input is closed")
     }
-    match bx_cmd_write(self.cid, data) {
+    match write_all(self.cid, data) {
       1 -> {}
       0 -> return Unavailable("command: {self.program} doesn't read its input any more")
       _ -> return Invalid("command: {self.program}'s input is closed")
@@ -278,8 +280,23 @@ type Running {
 
 // Writes the input given with `input`, then closes it.
 fn feed(cid: Int, data: Bytes) {
-  let _ = bx_cmd_write(cid, data)
+  let _ = write_all(cid, data)
   bx_cmd_close_input(cid)
+}
+
+// Writes all of `data` to a program's input: 1 when written, 0 when it
+// doesn't read any more, -1 when its input is closed on this side.
+private fn write_all(cid: Int, data: Bytes) -> Int {
+  var off = 0
+  while true {
+    off = bx_cmd_write(cid, data, off)
+    if bx_io_wait_needed() {
+      bx_park()
+    } else {
+      return if off >= 0 { 1 } else if off == -1 { -1 } else { 0 }
+    }
+  }
+  0
 }
 
 // Reads one of its outputs to the end, and sends all of it.
@@ -289,7 +306,11 @@ fn collect(fd: Int, to: Channel[Bytes]) {
   while reading {
     match bx_cmd_read(fd) {
       some(chunk) -> all = all + chunk
-      none -> reading = false
+      none -> if bx_io_wait_needed() {
+        bx_park()
+      } else {
+        reading = false
+      }
     }
   }
   bx_cmd_close_output(fd)
