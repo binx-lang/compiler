@@ -2339,6 +2339,93 @@ int64_t bx_time_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+// ---------------------------------------------------------------- landmarks
+//
+// process.landmark: when each piece of watched work last moved. `reached`
+// only stores the time in its slot; the process that watches it reads that
+// (std/process.bx, keep_watch). An id is the slot and how many times the
+// slot was used before, so an old id never touches a newer landmark.
+
+#define MARKS_PER_CHUNK 1024
+#define MARK_CHUNKS 16384
+
+typedef struct {
+    _Atomic uint32_t used; // how many landmarks ended here
+    _Atomic int late;      // told as stuck: the next `reached` says it moved
+    _Atomic int64_t last;  // when it last moved, in ms
+    int64_t next;          // the next free slot, or -1
+} BxMark;
+
+static _Atomic(BxMark *) mark_chunks[MARK_CHUNKS];
+static bx_lock_t mark_lock = BX_LOCK_INIT;
+static int64_t mark_free = -1, mark_count; // under mark_lock
+
+static BxMark *mark_slot(int64_t slot) {
+    return &atomic_load_explicit(&mark_chunks[slot / MARKS_PER_CHUNK], memory_order_acquire)[slot % MARKS_PER_CHUNK];
+}
+
+// The landmark `id`, or NULL if it ended.
+static BxMark *mark_of(int64_t id) {
+    BxMark *m = mark_slot(id & 0xffffffff);
+    return atomic_load(&m->used) == (uint32_t)(id >> 32) ? m : NULL;
+}
+
+int64_t bx_proc_mark_new(void) {
+    bx_lock(&mark_lock);
+    int64_t slot = mark_free;
+    if (slot >= 0) {
+        mark_free = mark_slot(slot)->next;
+    } else {
+        slot = mark_count;
+        if (slot % MARKS_PER_CHUNK == 0) {
+            BxMark *c = slot / MARKS_PER_CHUNK < MARK_CHUNKS ? calloc(MARKS_PER_CHUNK, sizeof(BxMark)) : NULL;
+            if (!c) bx_fatal("out of memory");
+            atomic_store_explicit(&mark_chunks[slot / MARKS_PER_CHUNK], c, memory_order_release);
+        }
+        mark_count++;
+    }
+    bx_unlock(&mark_lock);
+    BxMark *m = mark_slot(slot);
+    atomic_store(&m->late, 0);
+    atomic_store(&m->last, bx_time_now_ms());
+    return (int64_t)((uint64_t)atomic_load(&m->used) << 32 | (uint64_t)slot);
+}
+
+// It moved. 1 if it had been told as stuck: then its watcher must hear it.
+int64_t bx_proc_mark_reach(int64_t id) {
+    BxMark *m = mark_of(id);
+    if (!m) return 0;
+    atomic_store(&m->last, bx_time_now_ms());
+    return atomic_load(&m->late) && atomic_exchange(&m->late, 0);
+}
+
+int64_t bx_proc_mark_last(int64_t id) {
+    return atomic_load(&mark_slot(id & 0xffffffff)->last);
+}
+
+// Marks it late, unless it moved in the meantime: 0 then. When `reached`
+// comes between the two, it has seen `late` and will say so: 1.
+int64_t bx_proc_mark_late(int64_t id, int64_t ms) {
+    BxMark *m = mark_slot(id & 0xffffffff);
+    atomic_store(&m->late, 1);
+    if (bx_time_now_ms() - atomic_load(&m->last) >= ms) return 1;
+    return !atomic_exchange(&m->late, 0);
+}
+
+void bx_proc_mark_free(int64_t id) {
+    BxMark *m = mark_slot(id & 0xffffffff);
+    atomic_fetch_add(&m->used, 1);
+    bx_lock(&mark_lock);
+    m->next = mark_free;
+    mark_free = id & 0xffffffff;
+    bx_unlock(&mark_lock);
+}
+
+// One line on the standard error output.
+void bx_proc_mark_say(const BxStr *text) {
+    fprintf(stderr, "%.*s\n", (int)text->len, text->data);
+}
+
 // time.zone() reads the system's time zone files (the playground can't).
 int64_t bx_time_zone_files(void) {
     return 1;

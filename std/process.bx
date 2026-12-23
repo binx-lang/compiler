@@ -31,6 +31,12 @@ extern fn bx_proc_priority() -> Int
 extern fn bx_proc_stats() -> List[Int]
 extern fn bx_proc_locals() -> List[String]
 extern fn bx_proc_set_locals(values: List[String])
+extern fn bx_proc_mark_new() -> Int
+extern fn bx_proc_mark_reach(id: Int) -> Bool
+extern fn bx_proc_mark_last(id: Int) -> Int
+extern fn bx_proc_mark_late(id: Int, ms: Int) -> Bool
+extern fn bx_proc_mark_free(id: Int)
+extern fn bx_proc_mark_say(text: String)
 
 // How a process ended.
 enum Exit {
@@ -398,4 +404,125 @@ fn since(times: List[Int], from: Int) -> List[Int] {
     }
   }
   out
+}
+
+// ---------------------------------------------------------------- landmarks
+
+// What a landmark tells the function given to `landmark_with`.
+enum Alarm {
+  // Nothing was reached for `ms` milliseconds, longer than was allowed.
+  Stuck(name: String, ms: Int)
+  // It was stuck, and has just moved again, after `ms` milliseconds.
+  Moving(name: String, ms: Int)
+
+  // The alarm as one line, for a log or a message to someone.
+  fn text(self) -> String {
+    match self {
+      Stuck(name, ms) -> "\"{name}\" is stuck: no progress for {spoken(ms)}"
+      Moving(name, ms) -> "\"{name}\" is moving again, after {spoken(ms)}"
+    }
+  }
+}
+
+// Work that's being watched: `reached` each time it moves on, `done` at the
+// end. From `landmark` or `landmark_with`.
+type Landmark {
+  id: Int
+  news: Channel[Bool]
+
+  // The work moved on: its time starts again. Cheap enough for a busy loop
+  // (it writes down the time, nothing is sent).
+  fn reached(self) {
+    if bx_proc_mark_reach(self.id) {
+      self.news.send(true)
+    }
+  }
+
+  // The work is finished: nothing is watched any more. Calling it twice, or
+  // `reached` after it, does nothing.
+  fn done(self) {
+    self.news.close()
+  }
+}
+
+/*
+  Watches a piece of work: when it goes `ms` milliseconds without reaching
+  anything, BinX warns on the standard error output, once, and says so when
+  it moves again. It only warns: nothing is stopped.
+
+    let mark = process.landmark("import orders", 60_000)
+    for o in orders {
+      save(o)
+      mark.reached()
+    }
+    mark.done()
+
+  A landmark ends with the process that made it, finished or crashed.
+*/
+fn landmark(name: String, ms: Int) -> Landmark {
+  landmark_with(name, ms, fn(a: Alarm) { bx_proc_mark_say("warning: {a.text()}") })
+}
+
+// `landmark`, with your own function to tell whoever must know: it gets
+// `Stuck`, then `Moving` if the work moves again. It runs in a process of its
+// own, so it can take its time (send an email) or crash without harm.
+fn landmark_with(name: String, ms: Int, tell: fn(Alarm)) -> Landmark {
+  if ms < 1 {
+    panic("process.landmark: \"{name}\" needs a time of 1 ms or more, not {ms}")
+  }
+  let mark = Landmark(bx_proc_mark_new(), channel(2))
+  spawn keep_watch(mark, name, ms, current(), tell)
+  mark
+}
+
+// Waits next to the work, and tells when it's late.
+private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tell: fn(Alarm)) {
+  High.set_priority()
+  while true {
+    let last = bx_proc_mark_last(mark.id)
+    let left = last + ms - time.now_ms()
+    if left > 0 {
+      match mark.news.receive_within(left) {
+        Closed -> break
+        _ -> continue
+      }
+    }
+    if owner.ended() {
+      break
+    }
+    if not bx_proc_mark_late(mark.id, ms) {
+      continue
+    }
+
+    spawn tell_it(tell, Stuck(name, time.now_ms() - last))
+    // No time limit here, so BinX still notices when the whole program is
+    // stuck for good (a deadlock).
+    match mark.news.receive() {
+      some(_) -> {}
+      none -> break
+    }
+    spawn tell_it(tell, Moving(name, bx_proc_mark_last(mark.id) - last))
+  }
+  bx_proc_mark_free(mark.id)
+}
+
+private fn tell_it(tell: fn(Alarm), a: Alarm) {
+  tell(a)
+}
+
+// A time for people: "850 ms", "12 s", "3 min", "2 h 5 min".
+private fn spoken(ms: Int) -> String {
+  let s = ms / 1000
+  if ms < 1000 {
+    return "{ms} ms"
+  }
+  if s < 120 {
+    return "{s} s"
+  }
+  let min = s / 60
+  if min < 60 {
+    return "{min} min"
+  }
+  let rest = min % 60
+  if rest == 0 { "{min / 60} h" } else { "{min / 60} h {rest} min" }
 }
