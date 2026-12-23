@@ -373,6 +373,7 @@ The server answers bad input itself, before your handler runs:
 | Two answers to where the body ends: different `Content-Length`s, one together with `Transfer-Encoding`, an encoding other than `chunked` | `400 Bad Request`, then closes |
 | Request head larger than 64 KB | `431 Request Header Fields Too Large`, then closes |
 | Body larger than 16 MB | `413 Content Too Large`, then closes |
+| A client that asks before sending its body (`Expect: 100-continue`, as curl does with a big one) | `100 Continue`, then the body is read; one larger than 16 MB gets its `413` without being sent |
 
 If your handler crashes (a panic), only that connection's process stops. Its memory and socket are released, and every other connection keeps being served.
 

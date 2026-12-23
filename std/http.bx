@@ -633,6 +633,12 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   serve_stream(conn.fd, conn.fd, plain_read, plain_write, plain_close, plain_gone, handler)
 }
 
+// Whether the client waits to hear that its body is wanted (RFC 9110,
+// 10.1.1); HTTP/1.0 has no such answer.
+private fn wants_continue(head: String, version: String) -> Bool {
+  version != "HTTP/1.0" and (bx_http_header(head, "expect") ?? "").lower() == "100-continue"
+}
+
 // After a refusal, before closing: reads and drops what the client still
 // sends, until it closes too or the time is up (Limits.closing). At most
 // 16 MB, so nobody keeps a connection busy this way.
@@ -742,6 +748,13 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
           body = bx_http_bytes(buf, head_end, head_end + meta / 2)
           buf = bx_http_bytes(buf, head_end + meta / 2, buf.len())
         } else {
+          // A client that asked whether to send its body (curl, with a big
+          // one) waits for this. One too big gets its 413 without sending it.
+          if wants_continue(head, parts[3]) and buf.len() == head_end and meta / 2 <= MAX_BODY {
+            if not write(conn, "HTTP/1.1 100 Continue\r\n\r\n") {
+              break
+            }
+          }
           match read_body(buf, head_end, meta, conn, sock, read) {
             Whole(b, rest) -> {
               body = b

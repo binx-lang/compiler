@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: the HTTP server never answered `Expect: 100-continue`**, so clients that ask before sending a big body (curl) waited a second or more for nothing. They are told to go on, and a body over the limit is refused before it is sent.
 - **Security: `max_size` did not bound the memory the HTTP client used**: a gzipped answer was unpacked whole before its size was checked, so 1 MB could take 1 GB. Unpacking now stops at the limit. `gzip.decompress_up_to(data, max)` does the same for your own data, and the lines around an answer's chunks have a limit too.
 - **Fixed: the HTTP client could give a part of an answer as if it were all of it**, when the connection broke in the middle of one that announced no length. That is now a failure (`Unavailable`); over HTTPS, so is a connection closed without TLS's goodbye. A `Content-Length` that is not a number is `Invalid`.
 - **Fixed: the HTTP client could send a `POST` twice by itself**, such as a payment: when a kept connection closed without an answer, any request went again on a new one, though the server may have received it. Now only requests that change nothing when repeated do (`GET`, `HEAD`, `PUT`, `DELETE`...), and those with an `Idempotency-Key` header; a `POST` or `PATCH` fails with `Unavailable`, and `retry` still sends it again when you ask. Connections the server has closed are no longer picked. See [Connections are kept and reused](docs/http-client.md#connections-are-kept-and-reused).

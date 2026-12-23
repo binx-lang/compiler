@@ -143,5 +143,54 @@ fn bodies_arrive_whole_and_no_request_hides_in_one() {
         assert!(answers.starts_with("HTTP/1.1 400"), "{headers}: {answers}");
         assert!(!answers.contains("/hidden"), "{headers}: {answers}");
     }
+
+    // A client that asks whether to send its body (Expect: 100-continue)
+    // is told to, before it sends any of it. It used to wait in vain.
+    let exchange = |head: &str, body: &str| {
+        let mut c = connect();
+        c.write_all(head.as_bytes()).unwrap();
+        let mut first = [0u8; 4096];
+        let n = c.read(&mut first).unwrap();
+        c.write_all(body.as_bytes()).unwrap();
+        let mut rest = Vec::new();
+        let _ = c.read_to_end(&mut rest);
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (text(&first[..n]), text(&rest))
+    };
+    let expect = "Host: x\r\nConnection: close\r\nExpect: 100-Continue\r\n";
+    let go_on = "HTTP/1.1 100 Continue\r\n\r\n";
+    let (first, rest) = exchange(
+        &format!("POST /e HTTP/1.1\r\n{expect}Content-Length: 5\r\n\r\n"),
+        "Laval",
+    );
+    assert_eq!((first.as_str(), bodies(&rest)), (go_on, vec!["/e [Laval]"]));
+    let (first, rest) = exchange(
+        &format!("POST /e HTTP/1.1\r\n{expect}Transfer-Encoding: chunked\r\n\r\n"),
+        "5\r\nLaval\r\n0\r\n\r\n",
+    );
+    assert_eq!((first.as_str(), bodies(&rest)), (go_on, vec!["/e [Laval]"]));
+    // One too big is refused at once, before the client sends it.
+    let (first, _) = exchange(
+        &format!("POST /e HTTP/1.1\r\n{expect}Content-Length: 99999999\r\n\r\n"),
+        "",
+    );
+    assert!(first.starts_with("HTTP/1.1 413"), "{first}");
+    // Not for one that sends its body without waiting, has none, or speaks
+    // HTTP/1.0, which has no such answer.
+    for (raw, pause) in [
+        (
+            format!("POST /e HTTP/1.1\r\n{expect}Content-Length: 5\r\n\r\nLav|al"),
+            50,
+        ),
+        (format!("GET /e HTTP/1.1\r\n{expect}\r\n"), 0),
+        (
+            format!("POST /e HTTP/1.0\r\n{expect}Content-Length: 5\r\n\r\n|Laval"),
+            50,
+        ),
+    ] {
+        let pieces: Vec<&[u8]> = raw.split('|').map(str::as_bytes).collect();
+        let answer = ask(&pieces, pause);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{raw}: {answer}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
