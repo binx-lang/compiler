@@ -160,25 +160,54 @@ type Time {
     self.ns == other.ns
   }
 
-  // Midnight of the same day (in `t`'s zone).
+  // The first moment of the same day (in `t`'s zone): midnight, or 1:00 when
+  // the clocks went forward over it.
   fn start_of_day(self) -> Time {
-    let local = self.local_ns()
-    from_local(local - floor_mod(local, 86400000000000), self)
+    self.start_of_day_after(0)
+  }
+
+  // The first moment of the day `n` days after `t`'s.
+  private fn start_of_day_after(self, n: Int) -> Time {
+    let day = floor_div(self.local_ns(), 86400000000000)
+    when_clocks_read((day + n) * 86400000000000, self)[0]
+  }
+
+  // The last nanosecond before clocks read `local` (see from_local) for the
+  // first time after `t`.
+  private fn last_before(self, local: Int) -> Time {
+    var end = self
+    for m in when_clocks_read(local, self) {
+      end = moment(m.ns - 1, self)
+      if m.ns > self.ns {
+        break
+      }
+    }
+    end
   }
 
   // The first moment of the month.
   fn start_of_month(self) -> Time {
     let d = floor_div(self.local_ns(), 86400000000000)
-    from_local(civil_ns(year_of_days(d), month_of_days(d), 1, 0, 0, 0), self)
+    when_clocks_read(civil_ns(year_of_days(d), month_of_days(d), 1, 0, 0, 0), self)[0]
   }
 
   // Rounded down to a multiple of `d` of the local clock: `t.truncate(time.minutes(15))`.
+  // In an hour that happens twice, it stays in the one `t` is in.
   fn truncate(self, d: Duration) -> Time {
     if d.ns <= 0 {
       return self
     }
     let local = self.local_ns()
-    from_local(local - floor_mod(local, d.ns), self)
+    let past = floor_mod(local, d.ns)
+    if d.ns < 86400000000000 {
+      let start = moment(self.ns - past, self)
+      if start.offset == self.offset {
+        return start
+      }
+    }
+
+    // Whole days, or the clocks changed on the way back.
+    when_clocks_read(local - past, self)[0]
   }
 
   // Whole seconds since 1970-01-01 UTC.
@@ -352,11 +381,11 @@ type Time {
   }
 
   fn is_tomorrow(self) -> Bool {
-    self.is_same_day(moment(now().ns, self).add_days(1))
+    self.days_from(now()) == 1
   }
 
   fn is_yesterday(self) -> Bool {
-    self.is_same_day(moment(now().ns, self).add_days(-1))
+    self.days_from(now()) == -1
   }
 
   fn is_past(self) -> Bool {
@@ -379,7 +408,12 @@ type Time {
 
   // The same day as `t` sees it (`other` is seen from `t`'s zone).
   fn is_same_day(self, other: Time) -> Bool {
-    floor_div(self.local_ns(), 86400000000000) == floor_div(moment(other.ns, self).local_ns(), 86400000000000)
+    self.days_from(other) == 0
+  }
+
+  // How many calendar days `t`'s day is after `other`'s, both seen from `t`'s zone.
+  private fn days_from(self, other: Time) -> Int {
+    floor_div(self.local_ns(), 86400000000000) - floor_div(moment(other.ns, self).local_ns(), 86400000000000)
   }
 
   fn is_same_month(self, other: Time) -> Bool {
@@ -405,38 +439,50 @@ type Time {
 
   // The last nanosecond of the day: 23:59:59.999999999.
   fn end_of_day(self) -> Time {
-    moment(self.start_of_day().add_days(1).ns - 1, self)
+    let day = floor_div(self.local_ns(), 86400000000000)
+    self.last_before((day + 1) * 86400000000000)
   }
 
+  // In an hour that happens twice, the one `t` is in.
   fn start_of_hour(self) -> Time {
-    let local = self.local_ns()
-    from_local(local - floor_mod(local, 3600000000000), self)
+    self.truncate(Duration(3600000000000))
   }
 
   fn end_of_hour(self) -> Time {
-    moment(self.start_of_hour().ns + 3600000000000 - 1, self)
+    let left = 3600000000000 - floor_mod(self.local_ns(), 3600000000000)
+    let end = moment(self.ns + left - 1, self)
+    match self.zone {
+      some(z) -> if end.offset != self.offset {
+        // The clocks change before the hour is over: it ends there.
+        let from = floor_div(self.ns, 1000000000)
+        return moment(change_between(z, from, floor_div(end.ns, 1000000000)) * 1000000000 - 1, self)
+      }
+      none -> {}
+    }
+    end
   }
 
   // Monday at midnight (weeks start on Monday, as in ISO 8601).
   fn start_of_week(self) -> Time {
-    self.start_of_day().add_days(1 - self.weekday())
+    self.start_of_day_after(1 - self.weekday())
   }
 
   // Sunday at 23:59:59.999999999.
   fn end_of_week(self) -> Time {
-    self.start_of_week().add_days(6).end_of_day()
+    let day = floor_div(self.local_ns(), 86400000000000)
+    self.last_before((day + 8 - self.weekday()) * 86400000000000)
   }
 
   fn end_of_month(self) -> Time {
-    moment(self.start_of_month().add_months(1).ns - 1, self)
+    self.last_before(civil_ns(self.year(), self.month() + 1, 1, 0, 0, 0))
   }
 
   fn start_of_year(self) -> Time {
-    from_local(civil_ns(self.year(), 1, 1, 0, 0, 0), self)
+    when_clocks_read(civil_ns(self.year(), 1, 1, 0, 0, 0), self)[0]
   }
 
   fn end_of_year(self) -> Time {
-    moment(from_local(civil_ns(self.year() + 1, 1, 1, 0, 0, 0), self).ns - 1, self)
+    self.last_before(civil_ns(self.year() + 1, 1, 1, 0, 0, 0))
   }
 
   // 1 to 31: how many days the month of `t` has.
@@ -476,10 +522,11 @@ type Time {
   // Calendar months without carrying a day past the month's end: January 31
   // plus one month is February 28 (29 in a leap year).
   fn add_months_no_overflow(self, n: Int) -> Time {
-    let first = self.start_of_month().add_months(n)
-    let last = days_in_month(first.year(), first.month())
+    let first = civil_ns(self.year(), self.month() + n, 1, 0, 0, 0)
+    let days = floor_div(first, 86400000000000)
+    let last = days_in_month(year_of_days(days), month_of_days(days))
     let d = if self.day() > last { last } else { self.day() }
-    from_local(first.local_ns() + (d - 1) * 86400000000000 + floor_mod(self.local_ns(), 86400000000000), self)
+    from_local(first + (d - 1) * 86400000000000 + floor_mod(self.local_ns(), 86400000000000), self)
   }
 
   fn next_day(self) -> Time {
@@ -521,13 +568,13 @@ type Time {
   // when `t` is already one, as Carbon's next(). `t.next(time.Monday)`.
   fn next(self, w: Weekday) -> Time {
     let ahead = floor_mod(w.number() - self.weekday() - 1, 7) + 1
-    self.start_of_day().add_days(ahead)
+    self.start_of_day_after(ahead)
   }
 
   // The Monday (or other day) before `t`'s day, at midnight.
   fn previous(self, w: Weekday) -> Time {
     let back = floor_mod(self.weekday() - w.number() - 1, 7) + 1
-    self.start_of_day().add_days(0 - back)
+    self.start_of_day_after(0 - back)
   }
 
   fn diff_in_seconds(self, other: Time) -> Int {
@@ -707,9 +754,10 @@ type Zone {
     now().in_zone(self)
   }
 
-  // Midnight of a day in a zone: `time.date_in(montreal, 2026, 12, 17)`.
+  // The first moment of a day in a zone: `time.date_in(montreal, 2026, 12, 17)`.
+  // Midnight, or 1:00 when the clocks go forward over it.
   fn date_in(self, year: Int, month: Int, day: Int) -> Time {
-    self.date_time_in(year, month, day, 0, 0, 0)
+    when_clocks_read(civil_ns(year, month, day, 0, 0, 0), Time(0, 0, self))[0]
   }
 
   // A local date and time in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)`.
@@ -901,8 +949,10 @@ fn moment(ns: Int, like: Time) -> Time {
 // The moment whose local date and time (in ns since 1970, as if in UTC) is
 // `local`, as `like` sees it. Near a daylight saving change, Go's choice: the
 // offset in effect at that local time read as UTC, unless the result falls
-// outside it (a time that doesn't exist when clocks go forward is moved by
-// the gap: 2:30 becomes 3:30; one that happens twice is the second).
+// outside it. So a time that doesn't exist, when clocks go forward, moves by
+// the gap: 2:30 becomes 1:30 in Montreal and 3:30 in Paris; one that happens
+// twice is the first in Montreal and the second in Paris. For the edges of
+// days and hours, see when_clocks_read.
 fn from_local(local: Int, like: Time) -> Time {
   match like.zone {
     some(z) -> {
@@ -917,6 +967,49 @@ fn from_local(local: Int, like: Time) -> Time {
     }
     none -> Time(local - like.offset * 1000000000, like.offset, none)
   }
+}
+
+// Every moment the clocks read `local` (see from_local), as `like` sees
+// them, earliest first: one, or two when the clocks went back over it. When
+// they went forward over it, the moment they did: the first after it.
+private fn when_clocks_read(local: Int, like: Time) -> List[Time] {
+  let z = match like.zone {
+    some(z) -> z
+    none -> return [from_local(local, like)]
+  }
+
+  // The offsets in use well before and well after it.
+  let secs = floor_div(local, 1000000000)
+  let before = z.offset_at(secs - 86400)
+  let after = z.offset_at(secs + 86400)
+  var found: List[Time] = []
+  if z.offset_at(secs - before) == before {
+    found.push(Time(local - before * 1000000000, before, z))
+  }
+  if after != before and z.offset_at(secs - after) == after {
+    found.push(Time(local - after * 1000000000, after, z))
+  }
+  if found.len() == 0 {
+    found.push(moment(change_between(z, secs - after, secs - before) * 1000000000, like))
+  }
+  found
+}
+
+// The first second after `from`, and up to `to`, with another offset than
+// `from`'s, when they go from one to another between the two.
+private fn change_between(z: Zone, from: Int, to: Int) -> Int {
+  let old = z.offset_at(from)
+  var lo = from
+  var hi = to
+  while hi - lo > 1 {
+    let mid = lo + (hi - lo) / 2
+    if z.offset_at(mid) == old {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  hi
 }
 
 fn utc_moment(ns: Int) -> Time {

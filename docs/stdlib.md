@@ -1076,10 +1076,12 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 | `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database Go, PHP and Linux use): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Capitals don't matter (`"america/sao_paulo"` works, as in PHP), and `zone_name()` gives the official spelling, `America/Sao_Paulo`, on every system. Editors complete the names inside the quotes and warn about one your computer doesn't have. Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
 | `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset |
 | `time.now_in(z)`, `time.today_in(z)` | Now, or midnight today, in a zone |
-| `time.date_in(z, y, m, d)`, `time.date_time_in(z, y, m, d, h, min, s)` | A local date and time in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)` |
+| `time.date_in(z, y, m, d)`, `time.date_time_in(z, y, m, d, h, min, s)` | The first moment of a day, or a local date and time, in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)` |
 | `t.zone_name()`, `t.zone_abbr()`, `t.is_dst()` | `"America/Montreal"`, `"EST"` or `"EDT"`, and whether daylight saving time is in effect |
 
 Around a daylight saving change, a local time that doesn't exist (2:30 on the night clocks jump to 3:00) or that happens twice (1:30 on the night they go back) is resolved exactly as Go does. `t.add_days(1)` keeps the time of day across the change (that day lasts 23 or 25 hours), while `t.add(time.hours(24))` adds exactly 24 hours.
+
+**The edges of a day or an hour are real moments, and `t` is always between them.** `start_of_day()` is the first moment of the day: 1:00 on a day whose midnight the clocks skipped (São Paulo, 4 November 2018), and the first of two midnights when they went back over it (Havana). `start_of_hour()`, `end_of_hour()` and `truncate` with less than a day stay in the hour `t` is in: in Montreal on 1 November 2026, the second 1:45 (`-05:00`) starts its hour at the second 1:00.
 
 The files come from the operating system: they're on macOS and almost every Linux server (the `tzdata` package). A minimal container (`FROM scratch`, distroless) may not have them: copy `/usr/share/zoneinfo` into it, or point `ZONEINFO` to a folder with them. The playground has no zone files, so only `"UTC"` works there.
 
@@ -1203,7 +1205,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `t.add_seconds(n)`, `add_minutes`, `add_hours` | Plus `n` of them, exactly (negative goes back) |
 | `t.add_days(n)` | `n` calendar days later, at the same time of day (in a zone, across a daylight saving change too) |
 | `t.add_months(n)`, `t.add_years(n)`, `t.add_date(years, months, days)` | Calendar arithmetic. A day past the month's end carries over, as in Go and PHP: January 31 plus a month is March 3 (March 2 in a leap year) |
-| `t.start_of_day()`, `t.start_of_month()` | Midnight of that day, or of the 1st, where `t` is seen from |
+| `t.start_of_day()`, `t.start_of_month()` | The first moment of that day, or of the month, where `t` is seen from: midnight, unless the clocks skipped it |
 | `t.truncate(d)` | Rounded down to a multiple of `d`: `t.truncate(time.minutes(15))` |
 
 **Laravel-style helpers**, like Carbon's (every one gives what Carbon 3 gives for the same dates; the tests check it). They work where `t` is seen from: for a Time in Montreal's zone, `is_today()` means today in Montreal.

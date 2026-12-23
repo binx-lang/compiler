@@ -1,0 +1,65 @@
+// native
+// The edges of hours and days around clock changes: they could be an hour
+// off, and a day could start the day before.
+import time
+
+fn hour(what: String, t: time.Time) {
+  print("{what} {t.iso()}")
+  print("  hour    {t.start_of_hour().iso()} to {t.end_of_hour().iso()}")
+  print("  quarter {t.truncate(time.minutes(15)).iso()}, two hours {t.truncate(time.hours(2)).iso()}")
+  print("  inside: {t.is_between(t.start_of_hour(), t.end_of_hour())}")
+}
+
+fn day(what: String, t: time.Time) {
+  print("{what} {t.iso()}")
+  print("  day {t.start_of_day().iso()} to {t.end_of_day().iso()}")
+  print("  truncated {t.truncate(time.days(1)).iso()}, inside: {t.is_between(t.start_of_day(), t.end_of_day())}")
+}
+
+fn main() -> ! {
+  // 1:00 to 2:00 happens twice in Montreal on 1 November 2026.
+  let montreal = time.zone("America/Toronto")?
+  hour("first", time.parse("2026-11-01T05:47:00Z")?.in_zone(montreal))
+  hour("second", time.parse("2026-11-01T06:47:00Z")?.in_zone(montreal))
+  hour("jumped", time.parse("2026-03-08T07:20:00Z")?.in_zone(montreal))
+  day("25 hours", time.parse("2026-11-01T06:47:00Z")?.in_zone(montreal))
+
+  // Half an hour, in Lord Howe: 2:00 is 1:30 again.
+  let howe = time.zone("Australia/Lord_Howe")?
+  hour("half", time.parse("2026-04-04T14:45:00Z")?.in_zone(howe))
+  hour("half again", time.parse("2026-04-04T15:15:00Z")?.in_zone(howe))
+  hour("half less", time.parse("2026-10-03T15:35:00Z")?.in_zone(howe))
+
+  // Midnight never came in Sao Paulo on 4 November 2018 (a Sunday).
+  let sao_paulo = time.zone("America/Sao_Paulo")?
+  let noon = sao_paulo.date_time_in(2018, 11, 4, 12, 0, 0)
+  day("no midnight", noon)
+  day("late that day", sao_paulo.date_time_in(2018, 11, 4, 23, 30, 0))
+  day("the day before", sao_paulo.date_time_in(2018, 11, 3, 23, 30, 0))
+  print("date_in {sao_paulo.date_in(2018, 11, 4).iso()}")
+  print("next Sunday {noon.add_days(-1).next(time.Sunday).iso()}, previous {noon.add_days(1).previous(time.Sunday).iso()}")
+  print("next Monday {noon.next(time.Monday).iso()}")
+  print("week {noon.start_of_week().iso()} to {noon.end_of_week().iso()}")
+  print("month {noon.start_of_month().iso()} to {noon.end_of_month().iso()}")
+  print("year {noon.start_of_year().iso()} to {noon.end_of_year().iso()}")
+
+  // And happened twice in Havana on 3 November 2019.
+  let havana = time.zone("America/Havana")?
+  day("first midnight", time.parse("2019-11-03T04:30:00Z")?.in_zone(havana))
+  day("second midnight", time.parse("2019-11-03T05:30:00Z")?.in_zone(havana))
+  let evening = time.parse("2019-11-03T03:30:00Z")?.in_zone(havana)
+  day("the evening before", evening)
+  print("month {evening.start_of_month().iso()} to {evening.end_of_month().iso()}")
+
+  // The first of a month without a midnight: Asuncion, October 1988.
+  let asuncion = time.zone("America/Asuncion")?
+  let october_88 = asuncion.date_time_in(1988, 10, 20, 9, 0, 0)
+  print("month {october_88.start_of_month().iso()} to {october_88.end_of_month().iso()}")
+  print("next month {asuncion.date_time_in(1988, 9, 30, 9, 0, 0).next_month().iso()}")
+
+  // A minute past midnight, the clocks went back to 23:01: St. John's, 2010.
+  let st_johns = time.zone("America/St_Johns")?
+  day("before the change", time.parse("2010-11-07T02:00:00Z")?.in_zone(st_johns))
+  day("after it", time.parse("2010-11-07T03:00:00Z")?.in_zone(st_johns))
+  hour("the minute", time.parse("2010-11-07T02:30:30Z")?.in_zone(st_johns))
+}
