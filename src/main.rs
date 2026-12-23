@@ -1476,7 +1476,8 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
 }
 
 /// The whole lines a statement occupies, if nothing else shares them (a
-/// trailing comment goes with the statement). `lead`: what may come
+/// trailing comment goes with the statement, unless it goes on for more lines
+/// or has code after it). `lead`: what may come
 /// before the span on its line (`import` before a module name).
 fn whole_lines(text: &str, (a, b): (usize, usize), lead: &str) -> Option<(usize, usize, String)> {
     let start = text[..a].rfind('\n').map_or(0, |p| p + 1);
@@ -1488,7 +1489,7 @@ fn whole_lines(text: &str, (a, b): (usize, usize), lead: &str) -> Option<(usize,
     if !rest.is_empty()
         && !rest.starts_with('#')
         && !rest.starts_with("//")
-        && !rest.starts_with("/*")
+        && !(rest.starts_with("/*") && rest.find("*/") == Some(rest.len() - 2))
     {
         return None;
     }

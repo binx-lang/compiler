@@ -179,6 +179,75 @@ fn check_fix_outcomes() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// `--fix` never removes a line that could stop the program: it would run on
+/// where it used to end.
+#[test]
+fn check_fix_keeps_what_can_stop_the_program() {
+    let d = temp("fixpanic");
+    let src = "fn div(n: Int, f: Float, price: Decimal, s: String) -> Int {
+  let bad = 10 / n
+  let sum = n + 1
+  let minus = -n
+  let shift = 1 << n
+  let total = price * price
+  let text = \"{n * 2}\"
+  let list = [1, n - 1]
+  var late = 0
+  late = n * n
+  let gone = 10 / 5 + 7 % 3
+  let ten = 10
+  let hundred = ten * 10
+  let half = f / 0.0
+  let name = s + \"!\"
+  let small = n < 3 and not (n == 4)
+  let mask = ~n & 0xFF | n << 3 ^ n +% 1
+  let max = 9223372036854775807
+  let more = max + 1
+  let two = 2 /* over
+    two lines */
+  5
+}
+
+fn main() {
+  print(div(0, 1.0, 1.5, \"a\"))
+}
+";
+    fs::write(d.join("app.bx"), src).unwrap();
+    let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+    // `late` and `two` are left to the person.
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(
+        err(&o).contains("its value calls a function or could stop the program"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("app.bx")).unwrap(),
+        "fn div(n: Int, f: Float, price: Decimal, s: String) -> Int {
+  let _bad = 10 / n
+  let _sum = n + 1
+  let _minus = -n
+  let _shift = 1 << n
+  let _total = price * price
+  let _text = \"{n * 2}\"
+  let _list = [1, n - 1]
+  var late = 0
+  late = n * n
+  let max = 9223372036854775807
+  let _more = max + 1
+  let two = 2 /* over
+    two lines */
+  5
+}
+
+fn main() {
+  print(div(0, 1.0, 1.5, \"a\"))
+}
+"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// A package's module and its test file have no `main`: `--fix` checks them
 /// as `binx check` does (through a wrapper, or with the tests' `main`), and
 /// never writes either.

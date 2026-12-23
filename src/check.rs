@@ -1258,8 +1258,11 @@ struct Local {
     /// Where a `let`/`var` declared it (others aren't checked for use).
     decl: Option<Span>,
     used: std::cell::Cell<bool>,
-    /// The declaring statement, and whether its value is simple (no calls).
+    /// The declaring statement, and whether its value is simple (see
+    /// `Checker::simple`).
     stmt: Option<(Span, bool)>,
+    /// A `let` that holds this Int, whatever the program does.
+    known: Option<i64>,
     /// Plain assignments `x = value`: (statement, value is simple).
     assigns: std::cell::RefCell<Vec<(Span, bool)>>,
 }
@@ -1272,6 +1275,7 @@ impl Local {
             decl,
             used: std::cell::Cell::new(false),
             stmt: None,
+            known: None,
             assigns: Default::default(),
         }
     }
@@ -1290,29 +1294,11 @@ pub enum Fix {
     Delete(Vec<Span>),
     /// Delete the `import` line naming this module.
     DeleteImport(Span),
-    /// Rename the variable (its value has a call that must still run).
+    /// Rename the variable (its value has a call that must still run, or
+    /// could stop the program).
     Rename { span: Span, to: String },
     /// Needs a person to decide.
     Manual,
-}
-
-/// A value with no calls: removing it can't skip anything the program does.
-fn simple(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Int(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::None
-        | ExprKind::Var(_) => true,
-        ExprKind::Unary(_, x) => simple(x),
-        ExprKind::Binary(_, l, r) => simple(l) && simple(r),
-        ExprKind::List(items) => items.iter().all(simple),
-        ExprKind::Interp(parts) => parts.iter().all(|p| match p {
-            InterpPart::Expr(x) => simple(x),
-            _ => true,
-        }),
-        _ => false,
-    }
 }
 
 struct Checker {
@@ -2815,6 +2801,63 @@ impl Checker {
         Ok(Type::Func(ptys, Box::new(ret)))
     }
 
+    /// The Int that `e` always gives, when it's a number, a `let` that holds
+    /// one, or plain arithmetic on them that fits.
+    fn known(&self, e: &Expr) -> Option<i64> {
+        match &e.kind {
+            ExprKind::Int(v) if self.types[e.id] == Type::Int => Some(*v),
+            ExprKind::Var(name) => self.lookup_quiet(name)?.known,
+            ExprKind::Binary(op, l, r) => {
+                let (l, r) = (self.known(l)?, self.known(r)?);
+                match op {
+                    BinOp::Add => l.checked_add(r),
+                    BinOp::Sub => l.checked_sub(r),
+                    BinOp::Mul => l.checked_mul(r),
+                    BinOp::Div => l.checked_div(r),
+                    BinOp::Rem => l.checked_rem(r),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A value that `binx check --fix` may remove, once checked: working it
+    /// out calls nothing and can't stop the program (`10 / n` can, and so
+    /// can `a + b`, past what an Int holds).
+    fn simple(&self, e: &Expr) -> bool {
+        let float = matches!(self.types[e.id], Type::Float);
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::None
+            | ExprKind::Var(_) => true,
+            ExprKind::Unary(op, x) => (*op != UnOp::Neg || float) && self.simple(x),
+            ExprKind::Binary(op, l, r) => {
+                let safe = match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                        if self.types[e.id] == Type::Int {
+                            return self.known(e).is_some();
+                        }
+                        float || matches!(self.types[e.id], Type::Str | Type::Bytes)
+                    }
+                    // A count outside 0 to 63 stops the program.
+                    BinOp::Shl | BinOp::Shr => matches!(r.kind, ExprKind::Int(_)),
+                    _ => true,
+                };
+                safe && self.simple(l) && self.simple(r)
+            }
+            ExprKind::List(items) => items.iter().all(|x| self.simple(x)),
+            ExprKind::Interp(parts) => parts.iter().all(|p| match p {
+                InterpPart::Expr(x) => self.simple(x),
+                _ => true,
+            }),
+            _ => false,
+        }
+    }
+
     /// Finds a variable without counting it as used (assigning to it).
     fn lookup_quiet(&self, name: &str) -> Option<&Local> {
         self.scopes.iter().rev().find_map(|s| s.get(name))
@@ -2858,7 +2901,7 @@ impl Checker {
             };
             let help = match fix {
                 Fix::Manual => format!(
-                    "its value calls a function, so this needs your decision: remove it, or rename it `_{name}` everywhere to keep it on purpose"
+                    "its value calls a function or could stop the program, so this needs your decision: remove it, or rename it `_{name}` everywhere to keep it on purpose"
                 ),
                 _ => format!("remove it, or name it `_{name}` to keep it on purpose (`binx check --fix` can do this)"),
             };
@@ -3004,8 +3047,11 @@ impl Checker {
                 };
                 let diverges = self.types[value.id] == Type::Never;
                 self.declare_as(name, *name_span, declared, *mutable, true)?;
+                let removable = self.simple(value);
+                let known = if *mutable { None } else { self.known(value) };
                 if let Some(l) = self.scopes.last_mut().unwrap().get_mut(name) {
-                    l.stmt = Some((s.span, simple(value)));
+                    l.known = known;
+                    l.stmt = Some((s.span, removable));
                 }
                 Ok(if diverges { Type::Never } else { Type::Unit })
             }
@@ -3080,10 +3126,15 @@ impl Checker {
                         if !was_used {
                             l.used.set(false);
                         }
-                        l.assigns.borrow_mut().push((s.span, simple(value)));
                     }
                 }
                 self.coerce(value, &tt, "the new value")?;
+                if place.steps.is_empty() {
+                    if let Some(l) = self.lookup_quiet(place.root) {
+                        let removable = self.simple(value);
+                        l.assigns.borrow_mut().push((s.span, removable));
+                    }
+                }
                 Ok(Type::Unit)
             }
             StmtKind::While { cond, body } => {
