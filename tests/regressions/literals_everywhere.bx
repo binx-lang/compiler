@@ -57,7 +57,7 @@ fn list(n: Int) -> List[Decimal] {
 }
 
 fn rates() -> Map[String, Float] {
-  {"GST": 5, "QST": 9.975}
+  { "GST": 5, "QST": 9.975 }
 }
 
 // A closure's result: written, or taken from where the closure goes.

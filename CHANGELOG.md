@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: `binx fmt` could move a Map up to the line before it** when that line ended with a value (`let _ = save() catch w`, then `{}`), which made it a different program. Only the `{` of a block moves up now.
 - **Fixed: `binx protoc` wrote code that doesn't compile for a message or enum named like a BinX type or word**, such as `Int`, `Error` or `match`. It becomes `Int_`, as a field named `type` becomes `type_`.
 - **Fixed: `binx check --fix` could remove an unused variable whose value would have stopped the program** (`let x = 10 / n`, with `n` at 0). It renames it now, as when the value calls a function, and leaves alone a line whose comment goes on for more lines.
 - **Fixed: a number at the end of a closure or in a branch wasn't read as the type expected there.** A closure returning `Decimal!` can end with `1.5`, an `if` used as a `Float?` can give `3`, and a function returning `Float` can end with `3`, as a typed `let` always could.

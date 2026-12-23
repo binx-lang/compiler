@@ -31,6 +31,8 @@ pub struct Parser {
     /// statement takes only those it added (from its mark on): a statement
     /// nested in its value, like a `match` arm, leaves the outer ones alone.
     hoisted: Vec<Stmt>,
+    /// See `Module::low_braces`.
+    low_braces: Vec<usize>,
 }
 
 /// Parses one file of `module`. Expression ids start at `first_id`; returns
@@ -52,6 +54,7 @@ pub fn parse(
         in_arm: false,
         spans: Vec::new(),
         hoisted: Vec::new(),
+        low_braces: Vec::new(),
     };
     let m = p.module()?;
     Ok((m, p.next_id))
@@ -537,6 +540,8 @@ impl Parser {
         }
         if self.at(&Tok::Newline) && self.peek_past_newlines() == &Tok::LBrace {
             self.skip_newlines();
+            let start = self.span().start;
+            self.low_braces.push(start);
         }
         if self.at(&Tok::LBrace) {
             return Ok(self.advance().span);
@@ -740,6 +745,7 @@ impl Parser {
             funcs,
             consts,
             twins: std::mem::take(&mut self.twins),
+            low_braces: std::mem::take(&mut self.low_braces),
             spans: std::mem::take(&mut self.spans),
         })
     }
@@ -1985,6 +1991,7 @@ impl Parser {
                                 in_arm: false,
                                 spans: Vec::new(),
                                 hoisted: Vec::new(),
+                                low_braces: Vec::new(),
                             };
                             let e = sub.expr().map_err(|mut d| {
                                 d.msg = d.msg.replace("found end of file", "found `}`");

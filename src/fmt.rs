@@ -30,18 +30,19 @@ const INDENT: &str = "  ";
 pub fn format(src: &str) -> Result<String, Diag> {
     let toks = lex(src, 0)?;
     // Syntax only: the standard library's `extern fn` is allowed too.
-    crate::parser::parse(toks.clone(), 0, "", true)?;
+    let parse = |toks: &[Token]| crate::parser::parse(toks.to_vec(), 0, "", true).map(|(m, _)| m);
+    let low = parse(&toks)?.low_braces;
     // A `{` or `else` on a line of its own moves up to the line before:
     // `if x > 3 {` and `} else {`, the one BinX style.
-    let joined = join_braces(src, &toks);
+    let joined = join_braces(src, &toks, &low);
     let (joined, joined_toks) = match lex(&joined, 0) {
-        Ok(t) if crate::parser::parse(t.clone(), 0, "", true).is_ok() => (joined, t),
+        Ok(t) if parse(&t).is_ok() => (joined, t),
         _ => (src.to_string(), toks.clone()),
     };
     // A type's fields and an enum's cases go one per line, without commas.
     let spread = spread_types(&joined, &joined_toks);
     let (from, from_toks) = match lex(&spread, 0) {
-        Ok(t) if crate::parser::parse(t.clone(), 0, "", true).is_ok() => (spread.as_str(), t),
+        Ok(t) if parse(&t).is_ok() => (spread.as_str(), t),
         _ => (joined.as_str(), joined_toks),
     };
     let (_, from_comments) = lex_with_comments(from)?;
@@ -49,7 +50,9 @@ pub fn format(src: &str) -> Result<String, Diag> {
     // The safety net: same tokens, in the same order, and the same comments.
     let (again, out_comments) = lex_with_comments(&out).map_err(|_| internal())?;
     let (_, src_comments) = lex_with_comments(src)?;
-    if signature(src, &toks) != signature(&out, &again)
+    // A block's `{` that a comment keeps on its own line.
+    let out_low = parse(&again).map_err(|_| internal())?.low_braces;
+    if signature(src, &toks, &low) != signature(&out, &again, &out_low)
         || comment_texts(src, &src_comments) != comment_texts(&out, &out_comments)
     {
         return Err(internal());
@@ -82,7 +85,9 @@ fn internal() -> Diag {
 
 /// `src` with each block's `{`, and each `else`, that starts a line moved up
 /// to the end of the line before (when nothing but blank space is between).
-fn join_braces(src: &str, toks: &[Token]) -> String {
+/// `low` says which `{` are a block's: a Map can start a line too, after
+/// `let n = load() catch 0` for example.
+fn join_braces(src: &str, toks: &[Token], low: &[usize]) -> String {
     let mut out = String::with_capacity(src.len());
     let mut from = 0;
     let mut prev: Option<&Tok> = None;
@@ -93,7 +98,7 @@ fn join_braces(src: &str, toks: &[Token]) -> String {
         let starts_line = k > 0 && toks[k - 1].tok == Tok::Newline;
         let moves = starts_line
             && match &t.tok {
-                Tok::LBrace => opens_block(prev),
+                Tok::LBrace => low.binary_search(&t.span.start).is_ok(),
                 Tok::Else => prev == Some(&Tok::RBrace),
                 _ => false,
             };
@@ -118,8 +123,9 @@ fn join_braces(src: &str, toks: &[Token]) -> String {
 
 /// Tokens as comparable text: kinds and literal text, without positions.
 /// A run of line ends counts as one (blank lines don't change meaning), and
-/// so does a line end before `{` or `else` (`binx fmt` moves those up).
-fn signature(src: &str, toks: &[Token]) -> Vec<String> {
+/// so does a line end before `else` or a block's `{` (`binx fmt` moves those
+/// up).
+fn signature(src: &str, toks: &[Token], low: &[usize]) -> Vec<String> {
     let body = type_bodies(toks);
     let is_line_end = |k: usize| toks[k].tok == Tok::Newline || body.commas.contains(&k);
     let mut out: Vec<String> = Vec::new();
@@ -135,7 +141,13 @@ fn signature(src: &str, toks: &[Token]) -> Vec<String> {
             _ if body.commas.contains(&k) => "Newline".to_string(),
             _ if body.opens.contains(&k) => "TypeOpen".to_string(),
             Tok::Interp(_) => format!("interp {}", &src[t.span.start..t.span.end]),
-            Tok::Newline if matches!(next, Some(Tok::LBrace | Tok::Else)) => continue,
+            Tok::Newline if next == Some(&Tok::Else) => continue,
+            Tok::Newline
+                if next == Some(&Tok::LBrace)
+                    && low.binary_search(&toks[k + 1].span.start).is_ok() =>
+            {
+                continue
+            }
             other => format!("{other:?}"),
         };
         out.push(s);
@@ -737,5 +749,22 @@ mod tests {
         let src = "type User {\nname: String\n}\nfn main() {\nlet u = User(name: \"a {1 + 2}\")\nlet f: fn(Int) -> Int = h\n}\n";
         let once = f(src);
         assert_eq!(f(&once), once);
+    }
+
+    /// A Map on a line of its own, after a line that ends with a value, is
+    /// not the block of that line.
+    #[test]
+    fn a_map_that_starts_a_line_stays_there() {
+        let src = "fn saved(w: Int) -> Map[String, Int] {\n  let _ = save() catch w\n  {}\n}\n\nfn two() -> Map[String, Int] {\n  var n = 1\n  n = n + one()\n\n  { \"n\": n }\n}\n";
+        assert_eq!(f(src), src);
+        // A block's `{` still moves up, past blank lines too, unless a
+        // comment is in between.
+        assert_eq!(
+            f("fn f(x: Int)\n{\n  if x > 1\n\n  {\n    print(x)\n  }\n  else\n  {\n    print(2)\n  }\n}\n"),
+            "fn f(x: Int) {\n  if x > 1 {\n    print(x)\n  } else {\n    print(2)\n  }\n}\n"
+        );
+        let kept = f("fn f(x: Int) {\n  if x > 1 // why\n  {\n    print(x)\n  }\n}\n");
+        assert!(kept.contains("if x > 1 // why\n"), "{kept}");
+        assert_eq!(f(&kept), kept);
     }
 }
