@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: `sqlite` read text that is not UTF-8 as `""`**, as if the column were empty (another program can write such text). `row.bytes` gives its bytes, `row.value` a `Blob`, and `row.string` stops the program naming the column, as it does for bytes.
 - **Fixed: `time.zone("Local")` never came back with `TZ=Local`** (a stack overflow). It is the computer's own zone, as without `TZ`.
 - **Fixed: a time seen from an offset with seconds changed when written and read back.** Zones had such offsets before 1900 (Montreal, 1850: `-05:17:32`); `iso()` and JSON now write the seconds, and `time.parse` and `json.decode` read them.
 - **Fixed: the start and end of an hour or a day were wrong around clock changes**: in the hour that happens twice, `start_of_hour`, `end_of_hour` and `truncate` answered for the other one, and where midnight is skipped (São Paulo, Havana), `start_of_day`, `date_in`, `next` and `previous` gave 23:00 the day before. A time is now always between the edges of its hour, day, week, month and year.

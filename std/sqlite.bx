@@ -650,7 +650,15 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> O
       values_out.push(match bx_sqlite_column_type(st, i) {
         1 -> Integer(bx_sqlite_column_int(st, i))
         2 -> Real(bx_sqlite_column_float(st, i))
-        3 -> Text(bx_sqlite_column_bytes(st, i).to_string() ?? "")
+        3 -> {
+          // Another program may have written text that isn't UTF-8 (SQLite
+          // doesn't check): its bytes are kept as they are.
+          let b = bx_sqlite_column_bytes(st, i)
+          match b.to_string() {
+            some(s) -> Text(s)
+            none -> Blob(b)
+          }
+        }
         4 -> Blob(bx_sqlite_column_bytes(st, i))
         _ -> Null
       })
@@ -711,13 +719,13 @@ type Row {
   index: Map[String, Int]
   values: List[Value]
 
-  // The column as SQLite stored it.
+  // The column as SQLite stored it; text that isn't UTF-8 as a Blob.
   fn value(self, name: String) -> Value {
     self.values[self.position(name)]
   }
 
-  // Any column as text: none for NULL. Bytes that aren't UTF-8 text stop
-  // the program (read them with `bytes`).
+  // Any column as text: none for NULL. Bytes that aren't UTF-8 text, in a
+  // BLOB or in a TEXT, stop the program (read them with `bytes`).
   fn string(self, name: String) -> String? {
     match self.value(name) {
       Null -> none

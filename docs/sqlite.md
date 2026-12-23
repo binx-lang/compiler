@@ -96,7 +96,7 @@ Read each column by its name. Every reader gives `none` for NULL:
 
 | Method | Gives |
 |---|---|
-| `row.string(name) -> String?` | Any column as text. |
+| `row.string(name) -> String?` | Any column as text. Bytes that aren't UTF-8 stop the program, even in a TEXT column (see below). |
 | `row.int(name) -> Int?` | A whole number (also from `2.0` or the text `"7"`). |
 | `row.float(name) -> Float?` | A number. |
 | `row.decimal(name) -> Decimal?` | An exact decimal: store money as text (`"12.50"`) or as integer cents, never as REAL. |
@@ -107,6 +107,8 @@ Read each column by its name. Every reader gives `none` for NULL:
 | `row.columns_of() -> List[String]` | The names of the columns, in order. |
 
 Reading a column as something it doesn't hold (`row.int("city")` on `Laval`), or a column that isn't in the row, is a bug in the program, not something to recover from: the program stops with a message that names the column and what it holds, like `sqlite: column "city" holds Laval, not a whole number`.
+
+SQLite doesn't check that a TEXT is UTF-8, so another program can have written one that isn't (`Montréal` in Latin-1). `row.string` then stops the program (`sqlite: column "city" holds bytes that aren't UTF-8 text, not text (read it with bytes)`) instead of giving you something that isn't what is stored. When a database may hold such text, read it with `row.bytes(name)`, or look first: `row.value(name)` is a `Blob` with its bytes.
 
 
 ## Failures

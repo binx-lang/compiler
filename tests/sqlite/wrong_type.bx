@@ -6,7 +6,7 @@ import sqlite
 
 fn main() -> ! {
   let db = sqlite.open(":memory:")
-  let r = db.one("select 2.5 as f, 'Laval' as t, x'ff' as b, 3 as n, 'maybe' as w", [])
+  let r = db.one("select 2.5 as f, 'Laval' as t, x'ff' as b, cast(x'4d6f6e7472e9616c' as text) as l, 3 as n, 'maybe' as w", [])
   let which = os.args()[0]
   match which {
     "int_of_float" -> print(r.int("f") ?? 0)
@@ -17,6 +17,7 @@ fn main() -> ! {
     "decimal_of_text" -> print(r.decimal("t") ?? 0.00)
     "bool_of_int" -> print(r.bool("n") ?? false)
     "string_of_bytes" -> print(r.string("b") ?? "")
+    "string_of_latin1" -> print(r.string("l") ?? "")
     "time_of_text" -> print((r.timestamp("w") ?? panic("none")).unix())
     "time_of_float" -> print((r.timestamp("f") ?? panic("none")).unix())
     "time_of_bytes" -> print((r.timestamp("b") ?? panic("none")).unix())
