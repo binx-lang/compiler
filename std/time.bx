@@ -1103,8 +1103,9 @@ fn zone(name: String) -> Zone! {
   }
   if low == "local" {
     let tz = env.get("TZ") ?? ""
-    if tz != "" {
-      let n = if tz.starts_with(":") { tz.slice(1, tz.len()) } else { tz }
+    let n = if tz.starts_with(":") { tz.slice(1, tz.len()) } else { tz }
+    // TZ=Local says nothing more than no TZ at all.
+    if n != "" and n.lower() != "local" {
       return zone(n)
     }
     return zone_from_file("Local", "/etc/localtime")

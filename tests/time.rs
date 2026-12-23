@@ -105,6 +105,23 @@ fn the_local_zone_follows_tz() {
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), want, "TZ={tz}");
     }
+
+    // TZ=Local asked for itself without end. It's the computer's own zone,
+    // as without TZ; a container may have none (no /etc/localtime).
+    let own = |tz: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", file.to_str().unwrap()])
+            .env("NO_COLOR", "1")
+            .env("TZ", tz)
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (o.status.code(), text(&o.stdout), text(&o.stderr))
+    };
+    let want = own("");
+    for tz in ["Local", ":local", ":"] {
+        assert_eq!(own(tz), want, "TZ={tz}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

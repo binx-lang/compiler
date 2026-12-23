@@ -1160,7 +1160,7 @@ What to take from it:
 | A minimal container (`FROM scratch`, distroless) | None until you copy them in: `COPY --from=debian:bookworm /usr/share/zoneinfo /usr/share/zoneinfo`, or put them anywhere and set `ZONEINFO=/that/folder` |
 | The playground | Only `"UTC"`: `time.zone` with another name fails with `NotFound` |
 
-`time.zone("Local")` is the computer's own zone: the `TZ` environment variable when it's set (`TZ=America/Montreal ./app`), otherwise `/etc/localtime`. On a server, prefer a named zone: a server's own zone is usually UTC and can change when it's moved.
+`time.zone("Local")` is the computer's own zone: the `TZ` environment variable when it's set (`TZ=America/Montreal ./app`), otherwise `/etc/localtime` (with `TZ=Local` too). On a server, prefer a named zone: a server's own zone is usually UTC and can change when it's moved.
 
 **When something fails**
 
