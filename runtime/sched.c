@@ -2545,6 +2545,9 @@ static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
     bx_lock(&c->lock);
     if (stop_asked(cur)) {
         unwait_sender(c, cur);
+        // It may have been woken to fill the room there is: the next
+        // sender's turn.
+        if (!c->closed && c->len < c->max) room_made(c);
         bx_unlock(&c->lock);
         stop_now();
     }
@@ -2556,6 +2559,23 @@ static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
     wait_for_room(c);
     bx_unlock(&c->lock);
     return 1;
+}
+
+// With c locked, and a message in it: wake a process waiting for one.
+static void message_ready(BxChan *c) {
+    while (c->nwait > 0) {
+        BxProc *w = c->waiters[c->whead];
+        c->whead = (c->whead + 1) % c->wcap;
+        c->nwait--;
+        w->in_rwait = 0;
+        // Woken before unlocking: a waiter that process.stop woke early must
+        // take this lock before it can end, so it's never gone by now.
+        // One whose time ran out is already awake: wake the next one.
+        if (claim_wake(w)) {
+            bx_wake(w);
+            break;
+        }
+    }
 }
 
 // Sends a deep copy of `v`: 0. On a full channel(n), 1: the sender parks,
@@ -2609,19 +2629,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     if (refs) c->sizes[(c->head + c->len) % c->cap] = size;
     c->buf[(c->head + c->len) % c->cap] = copy;
     __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
-    while (c->nwait > 0) {
-        BxProc *w = c->waiters[c->whead];
-        c->whead = (c->whead + 1) % c->wcap;
-        c->nwait--;
-        w->in_rwait = 0;
-        // Woken before unlocking: a waiter that process.stop woke early must
-        // take this lock before it can end, so it's never gone by now.
-        // One whose time ran out is already awake: wake the next one.
-        if (claim_wake(w)) {
-            bx_wake(w);
-            break;
-        }
-    }
+    message_ready(c);
     bx_unlock(&c->lock);
     return 0;
 }
@@ -2665,6 +2673,12 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
     // A process asked to stop may still be in the waiters: take it out.
     if (__builtin_expect(c->nwait > 0, 0)) unwait_if_stopping(c);
     if (c->len > 0) {
+        if (__builtin_expect(stop_asked(bx_current()), 0)) {
+            // It would take the message with it: that's for the next one.
+            message_ready(c);
+            bx_unlock(&c->lock);
+            stop_now();
+        }
         r.value = c->buf[c->head];
         if (c->item_refs) bx_turn_move(-c->sizes[c->head]); // now the receiver's
         c->head = (c->head + 1) % c->cap;

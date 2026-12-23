@@ -26,8 +26,8 @@ fn route(req: http.Request) -> http.Response {
   http.text("{req.path} [{req.body}]")
 }
 
-fn main() {
-  http.serve_with(PORT, route, http.Immediate)
+fn main() -> ! {
+  http.serve_with(PORT, route, http.Immediate)?
 }
 "#;
 

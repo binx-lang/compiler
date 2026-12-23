@@ -210,11 +210,11 @@ fn listen(port: Int, cert: String, key: String) -> Listener! {
   if config == 0 {
     return error(bx_os_take_error())
   }
-  match net.listen(port) {
-    some(l) -> Listener(l, config)
-    none -> {
+  match net.listen_at(port) {
+    ok(l) -> Listener(l, config)
+    err(e) -> {
       bx_ssl_server_free(config)
-      error("could not listen on port {port}: it is taken or not allowed")
+      return e
     }
   }
 }

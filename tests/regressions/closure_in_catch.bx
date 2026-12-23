@@ -1,0 +1,15 @@
+fn risky(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("neg {n}")
+  }
+  n
+}
+
+fn main() {
+  let v = risky(-1) catch e {
+    let show = fn(p: String) => "{p}: {e.message}"
+    print(show("caught"))
+    0
+  }
+  print(v)
+}

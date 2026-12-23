@@ -73,7 +73,7 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
                 let ExprKind::Closure { params, body, .. } = kind else {
                     unreachable!()
                 };
-                let (func, decl, value) = build(&name, params, body, info, e.span, next_id);
+                let (func, decl, value) = build(&name, params, body, info, e.span, next_id, chk);
                 e.kind = value;
                 new_funcs.push(func);
                 new_types.extend(decl);
@@ -88,6 +88,32 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
     true
 }
 
+/// `t` for the second check. The numbers of `T!` types depend on the order
+/// they are first seen in, and `Error`'s comes after every struct's: both
+/// change when closures become functions and structs, so those types are
+/// written out again. The program's own types keep their numbers (the
+/// structs added here go last).
+fn rewritten(t: &Type, chk: &Checked, span: Span) -> TypeExpr {
+    let again = |t: &Type| Box::new(rewritten(t, chk, span));
+    match t {
+        Type::List(x) => TypeExpr::List(again(x), span),
+        Type::Map(k, v) => TypeExpr::Map(again(k), again(v), span),
+        Type::Chan(x) => TypeExpr::Chan(again(x), span),
+        Type::Opt(x) => TypeExpr::Opt(again(x), span),
+        Type::Func(params, ret) => TypeExpr::Fn(
+            params.iter().map(|p| rewritten(p, chk, span)).collect(),
+            (**ret != Type::Unit).then(|| again(ret)),
+            span,
+        ),
+        Type::Struct(sid) if *sid == chk.error_sid => TypeExpr::Named("Error".into(), span),
+        Type::Enum(eid) if chk.result_inner.contains_key(eid) => {
+            let inner = &chk.result_inner[eid];
+            TypeExpr::Res((*inner != Type::Unit).then(|| again(inner)), span)
+        }
+        _ => TypeExpr::Known(t.clone(), span),
+    }
+}
+
 /// The function a closure becomes, the struct of what it copies (if it
 /// copies anything), and the expression that now stands for the closure.
 fn build(
@@ -97,13 +123,14 @@ fn build(
     info: &ClosureInfo,
     span: Span,
     next_id: &mut usize,
+    chk: &Checked,
 ) -> (Func, Option<TypeDecl>, ExprKind) {
     let mut fresh = |kind: ExprKind| {
         let id = *next_id;
         *next_id += 1;
         Expr { id, kind, span }
     };
-    let known = |t: &Type| TypeExpr::Known(t.clone(), span);
+    let known = |t: &Type| rewritten(t, chk, span);
     let mut fparams: Vec<Param> = params
         .iter()
         .zip(&info.params)

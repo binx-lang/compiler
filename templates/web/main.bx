@@ -4,8 +4,8 @@ import env
 import http
 import routes
 
-fn main() {
+fn main() -> ! {
   let port = (env.get("PORT") ?? "8080").to_int() ?? 8080
-  print("{{name}}: listening on http://localhost:{port}")
-  http.serve(port, routes.handle)
+  print("{{name}}: starting on http://localhost:{port}")
+  http.serve(port, routes.handle)?
 }

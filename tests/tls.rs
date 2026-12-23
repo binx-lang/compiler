@@ -221,8 +221,8 @@ fn route(req: http.Request) -> http.Response {
   }
 }
 
-fn web(port: Int, cert: String, key: String) {
-  http.serve_tls(port, cert, key, route)
+fn web(port: Int, cert: String, key: String) -> ! {
+  http.serve_tls(port, cert, key, route)?
 }
 
 fn main() {
@@ -342,7 +342,7 @@ listen error: could not read the certificate "<d>/missing.pem": no such file
 listen error: could not read the private key "<d>/missing.key": no such file
 listen error: the private key "<d>/server-rsa.key" doesn't belong to the certificate "<d>/server.pem"
 listen error: the certificate "<d>/server.key" is not a valid PEM certificate (X509 - The CRT/CRL/CSR format is invalid, e.g. different type expected)
-listen error: could not listen on port {}: it is taken or not allowed
+listen error: port {} is already in use: stop the program that uses it, or choose another port
 sent all: true
 received: 1000000
 concurrent: 50 of 50
@@ -415,8 +415,8 @@ fn route(req: http.Request) -> http.Response {{
   http.text("hello over {{req.path}}")
 }}
 
-fn main() {{
-  http.serve_tls({port}, "{d}/server.pem", "{d}/server.key", route)
+fn main() -> ! {{
+  http.serve_tls({port}, "{d}/server.pem", "{d}/server.key", route)?
 }}
 "#
     );
@@ -482,7 +482,7 @@ fn main() {{
     let plain = build(
         &dir,
         "plain",
-        "import http\n\nfn route(req: http.Request) -> http.Response {\n  http.text(req.path)\n}\n\nfn main() {\n  http.serve(8080, route)\n}\n",
+        "import http\n\nfn route(req: http.Request) -> http.Response {\n  http.text(req.path)\n}\n\nfn main() -> ! {\n  http.serve(8080, route)?\n}\n",
     );
     let bytes = fs::read(&plain).unwrap();
     let needle = b"mbedtls";

@@ -1,0 +1,37 @@
+// native
+// A port another server uses is a failure that says so, not a silent end.
+import http
+import net
+
+fn route(_req: http.Request) -> http.Response {
+  http.text("bonjour")
+}
+
+fn why(r: !) -> String {
+  match r {
+    ok -> "served"
+    err(e) -> e.message
+  }
+}
+
+fn main() {
+  let first = net.listen(22392)
+  print(why(http.serve(22392, route)))
+  print(why(http.serve_with(70000, route, http.Immediate)))
+  match net.listen_at(22392) {
+    ok(_) -> print("listening")
+    err(e) -> print("port {e.fields["port"] ?? "?"}: {e.message}")
+  }
+
+  match first {
+    some(l) -> l.close_listener()
+    none -> print("port 22392 is in use")
+  }
+  match net.listen_at(22392) {
+    ok(l) -> {
+      print("free again: {l.port}")
+      l.close_listener()
+    }
+    err(e) -> print(e.message)
+  }
+}

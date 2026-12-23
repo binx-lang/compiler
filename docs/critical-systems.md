@@ -108,7 +108,7 @@ A service doesn't reach production until the team that runs it can see it in the
 ```
 observe.serve_metrics(9464)          // Prometheus scrapes :9464/metrics
 observe.from_env()                   // traces, metrics, logs: OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
-http.serve(8080, observe.wrap(app))  // a span and request metrics for every request
+http.serve(8080, observe.wrap(app))?  // a span and request metrics for every request
 ```
 
 The language gives the package two general pieces that any library can use:

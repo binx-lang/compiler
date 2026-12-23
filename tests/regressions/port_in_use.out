@@ -1,0 +1,4 @@
+port 22392 is already in use: stop the program that uses it, or choose another port
+70000 isn't a port: ports go from 0 to 65535
+port 22392: port 22392 is already in use: stop the program that uses it, or choose another port
+free again: 22392

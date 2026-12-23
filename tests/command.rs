@@ -166,3 +166,29 @@ fn the_permissions_list_names_it() {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Waiting for a program must leave the thread to the others: with a single
+/// worker, time limits hold, and long input goes in while output comes out.
+/// (A wait that kept the thread went unnoticed on computers with many cores.)
+#[test]
+fn one_worker_is_enough() {
+    let f =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/regressions/command_limit_with_input.bx");
+    let want = fs::read_to_string(f.with_extension("out")).unwrap();
+    for llvm in ["1", "0"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .arg("run")
+            .arg(&f)
+            .env("BINX_WORKERS", "1")
+            .env("BINX_LLVM", llvm)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            want,
+            "BINX_LLVM={llvm}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+}

@@ -46,7 +46,7 @@ fn route(req: http.Request) -> http.Response {
   http.json(Problem("not found")).status(404)
 }
 
-fn main() {
+fn main() -> ! {
   print("Listening on http://localhost:8081")
-  http.serve(8081, route)
+  http.serve(8081, route)?
 }

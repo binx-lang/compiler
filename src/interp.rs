@@ -1124,13 +1124,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             }
             c.emit(Op::Ret);
         }
-        let fails = match &f.ret {
-            Some(TypeExpr::Res(..)) => true,
-            Some(TypeExpr::Known(Type::Enum(e), _)) => {
-                chk.enums[*e].cases.get(1) == Some(&chk.err_sid)
-            }
-            _ => false,
-        };
+        let fails = matches!(&f.ret, Some(TypeExpr::Res(..)));
         funcs.push(FnCode {
             fails,
             name: f.name.clone(),
@@ -1415,6 +1409,16 @@ impl Vm {
         self.sleepers.retain(|s| s.1 != pid);
         self.timers.retain(|t| t.1 != pid);
         self.ready.retain(|&r| r != pid);
+        // It may have been woken for a message, or for room to send one,
+        // and not have run yet: that's for the next in line.
+        for ch in &mut self.chans {
+            if !ch.q.is_empty() {
+                self.ready.extend(ch.waiters.pop_front());
+            }
+            if ch.q.len() < ch.max {
+                Self::room(ch, &mut self.ready);
+            }
+        }
         self.ended(pid, Some(&reason), true);
     }
 
@@ -2116,6 +2120,11 @@ impl Vm {
                 if n < 0 {
                     return Err(format!(
                         "List.filled needs 0 or more items, but the count is {n}"
+                    ));
+                }
+                if n > i64::MAX / 16 {
+                    return Err(format!(
+                        "List.filled can't make a list of {n} items: no computer has that much memory"
                     ));
                 }
                 st.push(V::List(Rc::new(vec![v; n as usize])));

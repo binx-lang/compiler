@@ -1,0 +1,6 @@
+fn main() {
+  let n = 2305843009213693953
+  let xs = List.filled(n, 7)
+  print(xs.len())
+  print(xs[1000])
+}

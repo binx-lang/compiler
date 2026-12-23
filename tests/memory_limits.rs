@@ -214,8 +214,10 @@ fn main() {
 }
 
 /// Checks the first line says the leaker was stopped for its group, holding
-/// close to the 16 MB limit (allocators round sizes differently: 16.0 MB on
-/// macOS, 16.1 MB on Linux), and gives the other lines.
+/// most of the 16 MB, and gives the other lines. How much depends on when it
+/// happens: 16.0 MB on macOS or 16.1 MB on Linux (allocators round sizes
+/// differently) once the three steady workers are done, but they hold up to
+/// 1.5 MB each while they work.
 fn stopped_near_16_mb(out: &str) -> &str {
     let (first, rest) = out.split_once('\n').unwrap_or((out, ""));
     let prefix = "leaker: its group went over 16 MB, the memory limit its processes share, and it held the most (";
@@ -225,7 +227,7 @@ fn stopped_near_16_mb(out: &str) -> &str {
         .and_then(|n| n.parse::<f64>().ok())
         .unwrap_or_else(|| panic!("not a group stop: {first}"));
     assert!(
-        (15.0..=18.0).contains(&held),
+        (11.0..=18.0).contains(&held),
         "stopped at {held} MB: {first}"
     );
     rest

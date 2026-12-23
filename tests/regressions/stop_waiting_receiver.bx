@@ -1,0 +1,24 @@
+import process
+import time
+
+fn worker(jobs: Channel[Int], done: Channel[Int]) {
+  for j in jobs {
+    time.sleep(1)
+    done.send(j)
+  }
+}
+
+fn main() {
+  let jobs: Channel[Int] = channel()
+  let done: Channel[Int] = channel()
+  let a = spawn worker(jobs, done)
+  time.sleep(20)
+  spawn worker(jobs, done)
+  time.sleep(20)
+  jobs.send(42)                         // wakes a
+  a.stop()                              // a is stopped before it takes the job
+  match done.receive_within(3000) {
+    some(n) -> print("job {n} done")
+    none -> print("job 42 lost: the second worker is idle and never got it")
+  }
+}

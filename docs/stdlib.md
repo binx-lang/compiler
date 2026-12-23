@@ -165,8 +165,8 @@ fn route(req: http.Request) -> http.Response {
   }
 }
 
-fn main() {
-  http.serve(8080, route)
+fn main() -> ! {
+  http.serve(8080, route)?
 }
 ```
 
@@ -174,14 +174,14 @@ fn main() {
 
 | Function | Meaning |
 |---|---|
-| `http.serve(port: Int, handler: fn(http.Request) -> http.Response)` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). If the port can't be opened, it prints `http: cannot listen on port N` and returns. |
-| `http.serve_with(port, handler, shutdown)` | The same, choosing what a stop request does: `http.Graceful(seconds)` or `http.Immediate`. |
-| `http.serve_tls(port, cert, key, handler)` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used it prints why (`https: the private key "key.pem" doesn't belong to the certificate "cert.pem"`) and returns. |
-| `http.serve_tls_with(port, cert, key, handler, shutdown)` | `serve_tls`, choosing what a stop request does. |
+| `http.serve(port: Int, handler: fn(http.Request) -> http.Response) -> !` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). If the port can't be opened, it prints `http: cannot listen on port N` and returns. It fails when it can't listen: `Unavailable` when another program already uses the port ("port 8080 is already in use"), `Forbidden` when this one may not use it. With `?`, the program says so and stops; with `catch e`, it can try another port. |
+| `http.serve_with(port, handler, shutdown) -> !` | The same, choosing what a stop request does: `http.Graceful(seconds)` or `http.Immediate`. |
+| `http.serve_tls(port, cert, key, handler) -> !` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used it prints why (`https: the private key "key.pem" doesn't belong to the certificate "cert.pem"`) and returns. |
+| `http.serve_tls_with(port, cert, key, handler, shutdown) -> !` | `serve_tls`, choosing what a stop request does. |
 
 ```
-fn main() {
-  http.serve_tls(443, "/etc/letsencrypt/live/example.com/fullchain.pem", "/etc/letsencrypt/live/example.com/privkey.pem", route)
+fn main() -> ! {
+  http.serve_tls(443, "/etc/letsencrypt/live/example.com/fullchain.pem", "/etc/letsencrypt/live/example.com/privkey.pem", route)?
 }
 ```
 
@@ -198,13 +198,13 @@ When the server gets `SIGTERM` (from `kill`, Docker, Kubernetes or a system shut
 3. When none are left, or after 30 seconds at most, `serve` returns, so code after it runs (close files, flush logs), and the program exits with status 0.
 
 ```
-fn main() {
-  http.serve(8080, route)                              // graceful, 30 seconds at most
+fn main() -> ! {
+  http.serve(8080, route)?                              // graceful, 30 seconds at most
   print("bye")                                         // runs after the shutdown
 }
 
-http.serve_with(8080, route, http.Graceful(5))         // wait 5 seconds at most
-http.serve_with(8080, route, http.Immediate)           // stop everything at once (exit status 143, or 130 for Ctrl+C)
+http.serve_with(8080, route, http.Graceful(5))?         // wait 5 seconds at most
+http.serve_with(8080, route, http.Immediate)?           // stop everything at once (exit status 143, or 130 for Ctrl+C)
 ```
 
 A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second stop signal: stopping now`), so a shutdown that hangs never traps you. `SIGHUP` keeps its usual effect on a server. Docker and Kubernetes send `SIGTERM` and wait (10 and 30 seconds by default) before forcing a stop: keep your limit below theirs.
@@ -269,8 +269,8 @@ fn route(req: http.Request) -> http.Response {
   }
 }
 
-fn main() {
-  http.serve(8080, route)
+fn main() -> ! {
+  http.serve(8080, route)?
 }
 ```
 
@@ -742,6 +742,7 @@ fn main() {
 | Function | Meaning |
 |---|---|
 | `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. |
+| `net.listen_at(port) -> net.Listener!` | `listen`, saying why when it can't: `Unavailable` when another program uses the port, `Forbidden` when this one may not, `Invalid` when it isn't a port. |
 | `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. A name with several addresses (`localhost` is often `::1`, then `127.0.0.1`) has each tried in turn until one answers, as in Go and Rust. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). |
 | `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `listener.accept() -> net.Conn?` | Waits for the next client |

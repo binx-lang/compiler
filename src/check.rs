@@ -663,14 +663,11 @@ pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
 
 impl Checked {
     /// The `ok` case to finish with when a function returns `!` and its body
-    /// ends without a result of its own: written `-> !`, or a closure
-    /// lowered into a function (whose `!` is already a type).
+    /// ends without a result of its own: written `-> !`.
     pub fn unit_ok_of(&self, ret: &Option<TypeExpr>) -> Option<usize> {
         let ok = self.unit_ok?;
-        let unit = self.structs[ok].case_of.map(|(eid, _)| eid);
         match ret {
             Some(TypeExpr::Res(None, _)) => Some(ok),
-            Some(TypeExpr::Known(Type::Enum(eid), _)) if Some(*eid) == unit => Some(ok),
             _ => None,
         }
     }
@@ -709,6 +706,8 @@ pub struct Checked {
     /// `err` case that every result type shares (so an error passes from
     /// one result type to another unchanged, as `?` does).
     pub error_sid: usize,
+    /// For each `T!`, by its enum: the T (Unit for `!`).
+    pub result_inner: HashMap<usize, Type>,
     pub err_sid: usize,
     /// The `ok` case of `!` (nothing, or an error), if a program uses it:
     /// a `-> !` function that finishes, or `return`s, gives this.
@@ -1336,7 +1335,7 @@ struct Checker {
     types: Vec<Type>,
     wrap: Vec<bool>,
     okwrap: Vec<Option<usize>>,
-    error_sid: usize,
+    pub error_sid: usize,
     err_sid: usize,
     /// The built-in `Failure` enum: what kind of failure an `Error` is.
     failure_eid: usize,
@@ -1362,7 +1361,7 @@ struct Checker {
     /// `T!` result types already made: T -> enum.
     results: HashMap<Type, usize>,
     /// Enum -> T, for the enums that are `T!` results.
-    result_inner: HashMap<usize, Type>,
+    pub result_inner: HashMap<usize, Type>,
     callees: Vec<Option<Callee>>,
     fnrefs: Vec<Option<String>>,
     json: Vec<Option<Type>>,
@@ -1919,6 +1918,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         wrap: c.wrap,
         okwrap: c.okwrap,
         error_sid: c.error_sid,
+        result_inner: c.result_inner,
         err_sid: c.err_sid,
         unit_ok: c.results.get(&Type::Unit).map(|&eid| c.enums[eid].cases[0]),
         structs: c.structs,

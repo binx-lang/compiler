@@ -488,8 +488,8 @@ fn route(req: http.Request) -> http.Response {
   }
 }
 
-fn main() {
-  http.serve(8080, route)
+fn main() -> ! {
+  http.serve(8080, route)?
 }
 ```
 
@@ -501,10 +501,10 @@ Each request runs in its own process, so one slow or crashing request never bloc
 import http
 import observe
 
-fn main() {
+fn main() -> ! {
   observe.serve_metrics(9464)           // Prometheus scrapes :9464/metrics
   observe.from_env()                    // traces, metrics, logs to OTEL_EXPORTER_OTLP_ENDPOINT
-  http.serve(8080, observe.wrap(route)) // a span and request metrics for every request
+  http.serve(8080, observe.wrap(route))?  // a span and request metrics for every request
 }
 ```
 

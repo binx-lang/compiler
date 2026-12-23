@@ -6,6 +6,21 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: waiting for a program started with `command` kept up to two processor cores busy** until it ended, and with few cores its time limit could come late, or the program could hang. It now waits without using the processor.
+- **`http.serve` now fails when it can't listen, instead of printing a line and ending as if all was well**: "error: port 8080 is already in use: stop the program that uses it, or choose another port", and the program exits with a failure. It returns `!`, as do `serve_with`, `serve_tls` and `serve_tls_with`: write `http.serve(8080, route)?` in a `fn main() -> ! {`, or handle it with `catch`. On macOS it also notices a program that holds the port on one address only (Docker, PHP, Node), where both used to start. New: `net.listen_at(port)`, a `net.listen` that says why it failed.
+- **Fixed: stopping a process that a channel had just woken lost the message, or left the next sender waiting for ever.**
+- **Fixed: closures that return `T!`, or use the `e` of a `catch e`, could crash the compiler or be refused.**
+- **Fixed: `command.within(ms)` was ignored while the input was being written** to a program that does not read it.
+- **Fixed in the HTTP client:** a line break in a URL or a method could add headers to the request; a negative `Content-Length` stopped the program; connections through a plain `HTTP_PROXY` were never reused, and stayed open.
+- **Fixed in the HTTP server:** a line break in a header value could add a header of its own (such as a cookie); answers to `HEAD` requests carried a body.
+- **Fixed: arithmetic in `@unchecked(overflow)` functions gave wrong results after wrapping around** when compiled by LLVM (a hash followed by `%`, for example).
+- **Fixed: a `while` loop could use an old value of a variable that its condition changes** when the body multiplied it.
+- **Fixed: `Output.check()` could panic when a program's long error text had accents.**
+- **Fixed: when the commit of a `sqlite` transaction failed, the transaction stayed open** and the next one could not start. It is rolled back.
+- **Fixed: `json.decode` leaked memory when a `time.Time` field was given twice.**
+- **Fixed: `json.decode` into a type with more than 256 fields crashed the program.**
+- **Fixed: a loop over a huge range that pushes and leaves early ran out of memory** (or crashed), and `List.filled` with an impossible count wrote outside its memory. The loop works, and the count is a clear panic.
+- **Fixed: `to_int()` gave a wrong number for some texts too large for an Int** (`"18446744073709551617"` gave 1); it gives `none`.
 - **Fixed on Intel/AMD Linux: the 7th and 8th parameters of a function could hold garbage**: lost when a process was paused, and never passed to functions compiled by LLVM, which crashed. Other systems were right.
 - **Security: a package could write to any file of yours**, such as your shell's settings, by shipping a symbolic link named like one of the files binx adds to a download. Packages that hold a symbolic link are now refused before anything is written, and `binx vendor` never follows one.
 - **Security: a package's address in `binx.json` could run a command**, even one deep in the tree and with only `binx check`: an address like `--upload-pack=...` was read by git as an option. Addresses now must be https, ssh or file ones, and git gets them only as addresses.

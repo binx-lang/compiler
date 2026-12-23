@@ -1,0 +1,4 @@
+failed: sqlite: FOREIGN KEY constraint failed [787]
+still in a transaction: false
+row still there: 0
+second transaction ok

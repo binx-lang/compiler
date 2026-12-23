@@ -26,7 +26,7 @@ import fs
 import time
 
 extern fn bx_cmd_start(program: String, args: List[String], vars: List[String], inherit: Int, dir: String) -> List[Int]
-extern fn bx_cmd_write(id: Int, data: Bytes) -> Int
+extern fn bx_cmd_write(id: Int, data: Bytes, off: Int) -> Int
 extern fn bx_cmd_close_input(id: Int)
 extern fn bx_cmd_read(fd: Int) -> Bytes?
 extern fn bx_cmd_close_output(fd: Int)
@@ -37,6 +37,8 @@ extern fn bx_cmd_signal(id: Int, sig: Int)
 extern fn bx_cmd_release(id: Int)
 extern fn bx_cmd_text(data: Bytes) -> String
 extern fn bx_cmd_reason(err: Int) -> String
+extern fn bx_io_wait_needed() -> Bool
+extern fn bx_park()
 
 // ================================================================ the command
 
@@ -142,10 +144,11 @@ type Command {
     spawn collect(started[1], outs)
     spawn collect(started[2], errs)
 
-    let r = Running(self.program, started[0], outs, errs, self.limit, time.now_ms())
+    let r = Running(self.program, started[0], outs, errs, self.limit, time.now_ms(), self.stdin.len() > 0)
     if self.stdin.len() > 0 {
-      r.write_bytes(self.stdin) catch ignored {}
-      r.close_input()
+      // By a process of its own: a program that doesn't read it all can't
+      // hold this one past its time limit.
+      spawn feed(started[0], self.stdin)
     }
     r
   }
@@ -175,6 +178,8 @@ type Running {
   errs: Channel[Bytes]
   limit: Int
   started: Int
+  // Its input was given with `input`: `feed` writes it, then closes it.
+  fed: Bool
 
   // Its process id, as the system knows it (-1 once it was waited for).
   fn id(self) -> Int {
@@ -189,7 +194,10 @@ type Running {
   }
 
   fn write_bytes(self, data: Bytes) -> ! {
-    match bx_cmd_write(self.cid, data) {
+    if self.fed {
+      return Invalid("command: {self.program}'s input is closed")
+    }
+    match write_all(self.cid, data) {
       1 -> {}
       0 -> return Unavailable("command: {self.program} doesn't read its input any more")
       _ -> return Invalid("command: {self.program}'s input is closed")
@@ -214,7 +222,9 @@ type Running {
     if not bx_cmd_claim(self.cid) {
       return Invalid("command: {self.program} was already waited for")
     }
-    self.close_input()
+    if not self.fed {
+      self.close_input()
+    }
     let output = self.take(self.outs)?
     let errors = self.take(self.errs)?
 
@@ -268,6 +278,27 @@ type Running {
   }
 }
 
+// Writes the input given with `input`, then closes it.
+fn feed(cid: Int, data: Bytes) {
+  let _ = write_all(cid, data)
+  bx_cmd_close_input(cid)
+}
+
+// Writes all of `data` to a program's input: 1 when written, 0 when it
+// doesn't read any more, -1 when its input is closed on this side.
+private fn write_all(cid: Int, data: Bytes) -> Int {
+  var off = 0
+  while true {
+    off = bx_cmd_write(cid, data, off)
+    if bx_io_wait_needed() {
+      bx_park()
+    } else {
+      return if off >= 0 { 1 } else if off == -1 { -1 } else { 0 }
+    }
+  }
+  0
+}
+
 // Reads one of its outputs to the end, and sends all of it.
 fn collect(fd: Int, to: Channel[Bytes]) {
   var all = "".to_bytes()
@@ -275,7 +306,11 @@ fn collect(fd: Int, to: Channel[Bytes]) {
   while reading {
     match bx_cmd_read(fd) {
       some(chunk) -> all = all + chunk
-      none -> reading = false
+      none -> if bx_io_wait_needed() {
+        bx_park()
+      } else {
+        reading = false
+      }
     }
   }
   bx_cmd_close_output(fd)
@@ -321,8 +356,19 @@ type Output {
       return self
     }
     let said = self.errors().trim()
-    let tail = if said.len() > 500 { "...{said.slice(said.len() - 500, said.len())}" } else { said }
+    let tail = if said.len() > 500 { "...{last_part(said, 500)}" } else { said }
     let how = if self.signal > 0 { "was stopped by signal {self.signal}" } else { "exited with {self.code}" }
     Failed("command: the program {how}{if tail == "" { "" } else { ": {tail}" }}", {"code": "{self.code}", "signal": "{self.signal}"})
   }
+}
+
+// The end of `s`, at most `max` bytes of it, never starting inside a letter
+// of several bytes (`é`).
+fn last_part(s: String, max: Int) -> String {
+  let bytes = s.to_bytes()
+  var at = s.len() - max
+  while at < s.len() and bytes.byte(at) >= 128 and bytes.byte(at) < 192 {
+    at += 1
+  }
+  s.slice(at, s.len())
 }

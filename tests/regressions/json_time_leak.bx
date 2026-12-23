@@ -1,0 +1,21 @@
+// native
+// A repeated key of a Time field leaks the first Time (drop_value forgets kind 14).
+import json
+import process
+import time
+
+type Event {
+  at: time.Time
+}
+
+fn main() {
+  let twice = "\{\"at\":\"2026-12-17T14:30:05Z\",\"at\":\"2026-12-17T14:30:05Z\"\}"
+  let once = "\{\"at\":\"2026-12-17T14:30:05Z\"\}"
+  for text in [once, twice] {
+    let before = process.memory()
+    for _ in 0..200_000 {
+      let _e: Event? = json.decode(text)
+    }
+    print("leaks: {process.memory() - before > 1_000_000}")
+  }
+}

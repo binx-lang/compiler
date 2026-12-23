@@ -104,8 +104,8 @@ fn route(req: http.Request) -> http.Response {
   }
 }
 
-fn main() {
-  http.serve(PORT, route)
+fn main() -> ! {
+  http.serve(PORT, route)?
 }
 "#;
 

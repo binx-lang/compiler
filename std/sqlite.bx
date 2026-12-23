@@ -387,10 +387,18 @@ type Conn {
       Direct(_) -> {
         self.run("begin {mode}")?
         match work(self) {
-          ok -> self.commit()
+          ok -> match self.commit() {
+            ok -> {}
+            // A commit can fail (a deferred foreign key, a busy database)
+            // and leave the transaction open: undo it.
+            err(e) -> {
+              self.rollback() catch _ {}
+              return e
+            }
+          }
           err(e) -> {
             self.rollback() catch _ {}
-            e
+            return e
           }
         }
       }

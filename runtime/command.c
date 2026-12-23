@@ -373,24 +373,25 @@ static int64_t input_of(int64_t id) {
 }
 
 /*
-  Writes all of `data` to its input: 1 when written, 0 when it doesn't
-  read any more (it closed its input, or ended), -1 when its input is
-  closed on this side (or the program was waited for).
+  Writes `data` to its input, from `off` on: how far it got (its length when
+  all is written), -1 when its input is closed on this side (or the program
+  was waited for), -2 when it doesn't read any more (it closed its input, or
+  ended). When the program must read first, bx_io_wait_needed() says so: the
+  caller parks, then goes on from there.
 */
-int64_t bx_cmd_write(int64_t id, const BxStr *data) {
+int64_t bx_cmd_write(int64_t id, const BxStr *data, int64_t off) {
     int64_t h = input_of(id);
-    int64_t off = 0;
     for (;;) {
         int64_t fd = bx_fd_of(h);
         if (fd < 0) return -1;
-        if (off == data->len) return 1;
+        if (off >= data->len) return off;
         ssize_t n = write((int)fd, data->data + off, (size_t)(data->len - off));
         if (n > 0) {
             off += n;
         } else if (n < 0 && errno == EAGAIN) {
-            bx_fd_wait(fd, 1);
+            if (bx_fd_wait(fd, 1)) return off;
         } else if (!(n < 0 && errno == EINTR)) {
-            return 0;
+            return -2;
         }
     }
 }
@@ -407,14 +408,15 @@ void bx_cmd_close_input(int64_t id) {
 
 static _Thread_local char cmd_buf[65536]; // per worker thread, reused
 
-// The next bytes the program wrote to `fd`, waiting for some; NULL once it
-// closed it (or ended). Only `collect` reads it, once, then closes it.
+// The next bytes the program wrote to `fd`; NULL once it closed it (or
+// ended), and when there are none yet: bx_io_wait_needed() then says so, and
+// the caller parks and asks again. Only `collect` reads it, once, then closes it.
 void *bx_cmd_read(int64_t fd) {
     for (;;) {
         ssize_t n = read((int)fd, cmd_buf, sizeof cmd_buf);
         if (n > 0) return bx_str_from(cmd_buf, (int64_t)n);
         if (n < 0 && errno == EAGAIN) {
-            bx_fd_wait(fd, 0);
+            if (bx_fd_wait(fd, 0)) return NULL;
         } else if (!(n < 0 && errno == EINTR)) {
             return NULL;
         }

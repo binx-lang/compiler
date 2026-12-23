@@ -484,7 +484,7 @@ static int list_kind_of(const int64_t *item) {
 
 static void drop_value(int64_t v, const int64_t *d) {
     if (d[0] == 15) d = (const int64_t *)d[1]; // a hidden field: its real shape
-    if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10) && v) bx_release((void *)v);
+    if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10 || d[0] == 14) && v) bx_release((void *)v);
 }
 
 // One value of shape `d`. 1 on success (owned result in *out).
@@ -639,7 +639,13 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
         // Here a missing optional field must be none (0), and on an error
         // only the fields set so far may be released.
         memset(fields, 0, 8 * (size_t)n);
-        uint64_t seen[4] = {0}; // up to 256 fields
+        // Which fields were given: a bit each, on the stack up to 256 fields.
+        uint64_t few[4] = {0}, *seen = few;
+        if (n > 256) {
+            size_t bytes = (size_t)(n + 63) / 64 * 8;
+            seen = bx_alloc(bytes);
+            memset(seen, 0, bytes);
+        }
         int ok = 0;
         Buf key;
         buf_init(&key);
@@ -684,6 +690,7 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
             int64_t k = (fd[0] == 15 ? (const int64_t *)fd[1] : fd)[0];
             if (!(seen[i / 64] >> (i % 64) & 1) && k != 5 && k != 6 && k != 7) ok = 0;
         }
+        if (seen != few) bx_free(seen);
         if (!ok) {
             bx_release(s); // fields not set are 0, which release ignores
             return 0;

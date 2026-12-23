@@ -177,13 +177,30 @@ type Conn {
 }
 
 // Starts listening for TCP connections on `port` (all interfaces).
-// none if the port is taken or not allowed.
+// none if the port is taken or not allowed (`listen_at` says which).
 fn listen(port: Int) -> Listener? {
   let fd = bx_net_listen(port)
   if fd < 0 {
     none
   } else {
     Listener(fd: fd, port: port)
+  }
+}
+
+// `listen`, saying why when it can't: Unavailable when another program uses
+// the port, Forbidden when this one may not, Invalid when it isn't a port.
+// The failure's `fields["port"]` is the port.
+fn listen_at(port: Int) -> Listener! {
+  let fd = bx_net_listen(port)
+  if fd >= 0 {
+    return Listener(fd: fd, port: port)
+  }
+  let which = {"port": "{port}"}
+  match fd {
+    -1 -> Unavailable("port {port} is already in use: stop the program that uses it, or choose another port", which)
+    -2 -> Forbidden("this program may not listen on port {port} (ports below 1024 can need an administrator)", which)
+    -3 -> Invalid("{port} isn't a port: ports go from 0 to 65535", which)
+    _ -> Unavailable("can't listen on port {port}: {bx_os_take_error()}", which)
   }
 }
 
