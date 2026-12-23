@@ -461,7 +461,7 @@ static const char *verdict(int ok) { return ok ? "allowed" : "blocked"; }
 // Another program, started before the sandbox closes: it has a file and a
 // socket of its own in /tmp. It ends, and removes them, when this one does.
 static pid_t other = -1;
-static char other_file[64], other_socket[64];
+static char other_file[64], other_socket[80];
 
 static void start_other(void) {
     snprintf(other_file, sizeof other_file, "/tmp/binx-sandbox-other-%d", (int)getpid());

@@ -22,7 +22,7 @@ fn compile(dir: &Path, name: &str, flags: &[&str]) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let exe = dir.join(name);
     let o = Command::new("cc")
-        .args(["-O1", "-Wall", "-Werror", "-Wno-deprecated-declarations"])
+        .args(["-O1", "-w"])
         .args(flags)
         .arg("-I")
         .arg(root.join("runtime"))

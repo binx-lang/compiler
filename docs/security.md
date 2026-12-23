@@ -2,7 +2,7 @@
 
 BinX is designed so that whole classes of bugs can't happen, or can't go unnoticed. Some guarantees come from the compiler, before the program runs. Others come from checks while it runs, which stop the faulty process instead of letting it continue with wrong data.
 
-For an overview aimed at critical systems (memory model, real-time, supply chain, compatibility, and what BinX doesn't offer yet), see [BinX for systems that can't fail](critical-systems.md).
+For a practical guide, from a form to a locked-down server, read [Security made easy](security-guide.md). For an overview aimed at critical systems (memory model, real-time, supply chain, compatibility, and what BinX doesn't offer yet), see [BinX for systems that can't fail](critical-systems.md).
 
 ## What the compiler guarantees
 
@@ -57,7 +57,7 @@ The compiler leaves out checks it can prove are unnecessary, so safety costs les
 
 ## Network-facing code
 
-TLS (`tls`, and HTTPS with `http.serve_tls`) uses [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited library, unchanged ([`runtime/mbedtls`](https://github.com/binx-lang/compiler/tree/main/runtime/mbedtls), with its version and checksum). BinX doesn't implement any cryptography itself. A TLS client always checks the server's certificate (name, dates, trusted authority) and can't be told not to; only TLS 1.2 and 1.3 with forward-secret key exchange are allowed. See [`tls`](stdlib.md#tls-encrypted-connections).
+TLS (`tls`, and HTTPS with `http.serve_tls`) uses [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited library, unchanged ([`runtime/mbedtls`](https://github.com/binx-lang/compiler/tree/main/runtime/mbedtls), with its version and checksum). The one piece of cryptography BinX wrote itself checks old bcrypt password hashes; everything else comes from mbedTLS and [Monocypher](https://monocypher.org). A TLS client always checks the server's certificate (name, dates, trusted authority) and can't be told not to; only TLS 1.2 and 1.3 with forward-secret key exchange are allowed. See [`tls`](stdlib.md#tls-encrypted-connections).
 
 The `http` server protects your handler from malformed or oversized input:
 
