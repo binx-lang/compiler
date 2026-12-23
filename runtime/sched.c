@@ -3920,6 +3920,15 @@ static void top_start(void) {
     pthread_attr_destroy(&attr);
 }
 
+// A thread the program can't do without: never go on, silently, without it.
+static void start_thread(pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
+    pthread_t t;
+    int err = pthread_create(&t, attr, fn, arg);
+    if (!err) return;
+    fprintf(stderr, "binx: cannot start a thread: %s\n", strerror(err));
+    exit(101);
+}
+
 int main(int argc, char **argv) {
     bx_os_set_args(argc, argv);
     // Line-buffered: each printed line appears at once, even in a log file
@@ -4001,12 +4010,14 @@ int main(int argc, char **argv) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8 << 20); // C code (and deep frees) run here
-    pthread_t t;
-    for (int i = 1; i < nworkers; i++) pthread_create(&t, &attr, worker_loop, &workers[i]);
+    for (int i = 1; i < nworkers; i++) start_thread(&attr, worker_loop, &workers[i]);
     pthread_attr_t small;
     pthread_attr_init(&small);
-    pthread_attr_setstacksize(&small, 64 << 10);
-    pthread_create(&t, &small, monitor, NULL);
+    // Room for the runtime's thread-local buffers too: Linux takes them from
+    // the thread's stack, and refuses one they don't fit in (command.c's is
+    // 64 KB). Only the pages used cost memory.
+    pthread_attr_setstacksize(&small, 1 << 20);
+    start_thread(&small, monitor, NULL);
     worker_loop(&workers[0]);
     return 0;
 }
