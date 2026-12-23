@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: in seeded runs, a process that crashed or was stopped left its simulated connections open**, so the other end's wait was reported as a deadlock. They close, as real ones do.
 - **Fixed: a connection whose handler crashed before its first read or write stayed open**, and its client waited for ever: it still counted as the acceptor's. A new connection now belongs to the process it's given to, with `spawn` or through a channel, `net` and `tls` alike.
 - **Fixed: seeded runs reported a deadlock when several processes waited on one simulated socket**, like two acceptors on one listener, or when a process closed a connection another was reading.
 - **Fixed: a memory limit that processes share could stop working.** Each process that called `process.share_memory` or `process.limit_memory` after taking memory in the same turn made its group's total too small, so after a few of them a 16 MB group could hold 48 MB.

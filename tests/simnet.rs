@@ -382,6 +382,50 @@ fn several_processes_can_wait_on_one_socket() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A process that crashes or is stopped closes its simulated connections, as
+/// it closes real ones: before its first read or after it. They used to stay
+/// open, and the other end's wait was reported as a deadlock.
+#[test]
+fn a_crash_closes_simulated_connections_too() {
+    let d = temp("crashes");
+    let src = r#"import net
+import process
+
+fn handle(c: net.Conn, reads: Bool, stop: Bool) {
+  if reads {
+    let _ = c.read()
+  }
+  if stop {
+    process.current().stop()
+  }
+  panic("on purpose")
+}
+
+fn main() -> ! {
+  let l = net.listen(PORT) ?? panic("no port")
+  for reads in [true, false] {
+    for stop in [true, false] {
+      let c = net.connect("localhost", PORT)
+      c.write("x")
+      let s = l.accept() ?? panic("no accept")
+      spawn handle(s, reads, stop)
+      print("{c.read() ?? "closed"}, kept: {s.keep()}")
+    }
+  }
+}
+"#
+    .replace("PORT", "27177");
+    let exe = build(&d, "crashes", &src);
+    for env in [
+        &[][..],
+        &[("BINX_SEED", "1")][..],
+        &[("BINX_SEED", "2")][..],
+    ] {
+        assert_eq!(out(&exe, env), "closed, kept: false\n".repeat(4), "{env:?}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 const STUCK: &str = r#"import net
 
 fn main() {

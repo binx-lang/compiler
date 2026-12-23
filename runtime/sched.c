@@ -172,6 +172,8 @@ int bx_simnet_is(int64_t fd);
 void bx_simnet_stop(int64_t fd);
 int64_t bx_simnet_stopped(int64_t fd);
 int64_t bx_simnet_skew_ns(void);
+uint64_t *bx_simnet_owner(int64_t fd);
+void bx_simnet_crashed(uint64_t p);
 
 // ---------------------------------------------------------------- the poller
 //
@@ -748,12 +750,17 @@ uint64_t bx_proc_now_serial(void) {
     return bx_tls_worker && bx_tls_worker->current ? bx_tls_worker->current->serial : 0;
 }
 
-void bx_fd_own(int64_t fd) {
-    if (fd >= 0 && fd < nfds) SET(fds[fd].owner, bx_proc_now_serial());
+// Where the owner of `fd` is written: its slot, or the simulated network's
+// table. NULL when it has none.
+static uint64_t *owner_of(int64_t fd) {
+    if (fd >= 0 && fd < nfds) return &fds[fd].owner;
+    return bx_simnet_is(fd) ? bx_simnet_owner(fd) : NULL;
 }
 
-// Set in the owner of a new connection until a process reads or writes it.
-#define OWNER_UNUSED ((uint64_t)1 << 63)
+void bx_fd_own(int64_t fd) {
+    uint64_t *owner = owner_of(fd);
+    if (owner) SET(*owner, bx_proc_now_serial());
+}
 
 // The owner of a socket the runtime is closing, since its owner crashed or
 // was stopped: nobody can keep it any more. (Serials count from 1 up.)
@@ -763,10 +770,11 @@ void bx_fd_own(int64_t fd) {
 // it: 1 if it was still that process's, so of closing it and another
 // process keeping it (bx_net_keep), one happens.
 int bx_fd_claim(int64_t fd, uint64_t p) {
-    if (fd < 0 || fd >= nfds) return 0;
-    uint64_t was = PEEK(fds[fd].owner);
+    uint64_t *owner = owner_of(fd);
+    if (!owner) return 0;
+    uint64_t was = PEEK(*owner);
     if ((was & ~OWNER_UNUSED) != p) return 0;
-    return __atomic_compare_exchange_n(&fds[fd].owner, &was, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    return __atomic_compare_exchange_n(owner, &was, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
 int64_t bx_fd_of(int64_t h);
@@ -775,11 +783,12 @@ int64_t bx_fd_of(int64_t h);
 int64_t bx_net_keep(int64_t h) {
     int64_t fd = bx_fd_of(h);
     if (fd < 0) return 0;
-    if (fd >= nfds) return 1; // the simulated network: no slot
-    uint64_t was = PEEK(fds[fd].owner), me = bx_proc_now_serial();
+    uint64_t *owner = owner_of(fd);
+    if (!owner) return !bx_simnet_is(fd); // 0: a simulated one, closed
+    uint64_t was = PEEK(*owner), me = bx_proc_now_serial();
     do {
         if (was == OWNER_CLOSING) return 0;
-    } while (!__atomic_compare_exchange_n(&fds[fd].owner, &was, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    } while (!__atomic_compare_exchange_n(owner, &was, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
     return bx_fd_of(h) == fd;
 }
 
@@ -808,11 +817,11 @@ static __attribute__((noinline)) void conns_given(void *v, uint64_t to, int dept
     }
     int64_t sock = (int64_t)s->f[0];
     if (h->desc->refmask & CONN_TLS) sock = bx_tls_socket ? bx_tls_socket(sock) : -1;
-    int64_t fd = bx_fd_of(sock);
-    if (fd < 0 || fd >= nfds) return;
-    uint64_t was = PEEK(fds[fd].owner);
+    uint64_t *owner = owner_of(bx_fd_of(sock));
+    if (!owner) return;
+    uint64_t was = PEEK(*owner);
     if (was == OWNER_CLOSING || !(was & OWNER_UNUSED)) return;
-    __atomic_compare_exchange_n(&fds[fd].owner, &was, to | OWNER_UNUSED, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    __atomic_compare_exchange_n(owner, &was, to | OWNER_UNUSED, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
 // A new socket (or a reused descriptor number): clear its slot.
@@ -3692,6 +3701,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         bx_fd_forget(fd);
         close((int)fd);
     }
+    if (sim_on) bx_simnet_crashed(p->serial);
     if (bx_fs_cleanup) bx_fs_cleanup(p->serial);
     // What the panic was handed and owns (its message, its location text):
     // used above, so released now (the process never returns to do it).

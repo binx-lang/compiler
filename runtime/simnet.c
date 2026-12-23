@@ -82,6 +82,8 @@ typedef struct {
 typedef struct {
     int kind;
     int64_t port;
+    // Which process it closes with, as a real socket's (FdSlot.owner).
+    uint64_t owner;
     // The node this end belongs to, and the node of the other end.
     int32_t node, from;
     // A connect waiting for a partition to heal: the node and port it goes
@@ -191,6 +193,7 @@ static int64_t new_sock(int kind) {
     memset(s, 0, sizeof *s);
     s->kind = kind;
     s->peer = -1;
+    s->owner = bx_proc_now_serial() | OWNER_UNUSED;
     s->node = s->from = bx_sim_node_current();
     return SIM_FD_BASE + nsocks++;
 }
@@ -289,6 +292,7 @@ int64_t bx_simnet_accept(int64_t fd) {
     if (l->kind != LISTENER || l->stopped) return -1;
     if (l->head < l->npend) {
         int64_t c = l->pending[l->head++];
+        sock(c)->owner = bx_proc_now_serial() | OWNER_UNUSED;
         bx_sim_yield();
         return c;
     }
@@ -338,6 +342,7 @@ static int link_up(int64_t c, int32_t node, const BxStr *host, int64_t port) {
     SimSock *l = sock(lfd); // after new_sock, which may move the table
     sock(c)->peer = s;
     sock(s)->peer = c;
+    sock(s)->owner = 0; // nobody's until it's accepted
     sock(c)->port = sock(s)->port = port;
     sock(s)->node = node;
     sock(s)->from = sock(c)->node;
@@ -459,6 +464,7 @@ int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max) {
     link_heals();
     if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
     SimSock *s = sock(fd);
+    s->owner = bx_proc_now_serial();
     if (s->broken) return -1;
     int64_t now = bx_sim_ms(), avail = 0;
     for (Seg *g = s->in; g && g->at <= now; g = g->next) avail += g->len - g->off;
@@ -511,6 +517,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     link_heals();
     if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
     SimSock *s = sock(fd);
+    s->owner = bx_proc_now_serial();
     if (s->broken || s->connecting) return -1;
     if (s->peer < 0) {
         // As in TCP, the first write after the other end closed may still
@@ -620,6 +627,17 @@ static void close_sock(int64_t fd) {
     wake(s, 0);
     wake(s, 1);
     s->kind = FREE;
+}
+
+// Where the owner of socket `fd` is written, or NULL once it's closed.
+uint64_t *bx_simnet_owner(int64_t fd) {
+    return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == LISTENER) ? &sock(fd)->owner : NULL;
+}
+
+// Process `p` crashed or was stopped: its sockets close, as real ones do.
+void bx_simnet_crashed(uint64_t p) {
+    for (int64_t i = 0; i < nsocks; i++)
+        if ((socks[i].owner & ~OWNER_UNUSED) == p) close_sock(SIM_FD_BASE + i);
 }
 
 // ------------------------------------------------------------ cuts that heal

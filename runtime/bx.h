@@ -244,6 +244,9 @@ int64_t bx_io_waiting(void);
 int64_t bx_fd_before_read(int64_t fd);
 int bx_fd_late(int64_t fd);
 void bx_fd_own(int64_t fd);
+// Set in the owner of a new connection until a process reads or writes it.
+#define OWNER_UNUSED ((uint64_t)1 << 63)
+uint64_t bx_proc_now_serial(void);
 void bx_fd_after_read(int64_t fd, int64_t drained);
 int bx_fmt_int(char out[24], int64_t v); // decimal digits, returns the length
 int64_t bx_list_push(BxList *l, void *item, int64_t refs);
