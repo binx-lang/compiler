@@ -732,7 +732,33 @@ In a function whose return type is not a result (including `fn main()`), an unha
 
 A `-> !` function may end with any call or method call whose value is discarded; its failure still passes up.
 
-**A spawned function's failure.** When a process runs a function that returns a result (`spawn f(x)` with `f` returning `T!`), the result is discarded when the process ends, success or failure, and the process counts as `Finished`. (This is the reference implementation's behaviour; the documentation does not state it.)
+**A spawned function's failure.** When a process runs a function that returns a result (`spawn f(x)` with `f` returning `T!`), a success is discarded and the process ends as `Finished`. A failure has nobody left to handle it, so the process crashes with `a failure nothing handled: ` and the failure's message (5.1, 5.4).
+
+```binx
+import process
+
+fn save(id: Int) -> Int! {
+  if id < 0 {
+    return Invalid("bad id")
+  }
+  id
+}
+
+fn main() {
+  let good = spawn save(1)
+  let bad = spawn save(-1)
+  for p in [good, bad] {
+    match p.wait() {
+      Finished -> print("finished")
+      Crashed(why) -> print("crashed: {why}")
+      Stopped(why) -> print("stopped: {why}")
+    }
+  }
+}
+// prints:
+// finished
+// crashed: a failure nothing handled: bad id
+```
 
 ```binx
 fn find(id: Int) -> String! {
@@ -870,7 +896,7 @@ fn main() {
 
 ### 2.13 Records (`type`), enums and `Json`
 
-**Records.** `type Name { field: Type ... }` declares a record with named fields (at most 64). A value is made with all fields given, either all positionally, in declaration order (`City("Laval", 438366)`), or all by name in any order (`City(people: 438366, name: "Laval")`). Mixing is an error. `r.field` reads a field. `r.field = v` and compound assignments need the root variable to be a `var`. A record type must not contain itself through non-optional record fields (`type `Node` contains itself, so it could never be created`); `next: Node?` and `children: List[Node]` are allowed.
+**Records.** `type Name { field: Type ... }` declares a record with named fields, any number of them. A value is made with all fields given, either all positionally, in declaration order (`City("Laval", 438366)`), or all by name in any order (`City(people: 438366, name: "Laval")`). Mixing is an error. `r.field` reads a field. `r.field = v` and compound assignments need the root variable to be a `var`. A record type must not contain itself through non-optional record fields (`type `Node` contains itself, so it could never be created`); `next: Node?` and `children: List[Node]` are allowed.
 
 **Enums.** `enum Name { Case ... Case(field: Type, ...) }` declares a type whose values are one of its cases. A case with fields is made like a record (`Card("4242", 1250)`, or with names). A case without fields is written as a bare name (`Cash`, or `module.Cash`). Case names share the module's namespace with types and functions. An enum may refer to itself in a case's fields, as long as at least one of its cases can be made without a value of the enum (directly or through records): otherwise no value could ever be created, and it is an error (`` every case of `Chain` needs a `Chain` value, so none could ever be created``).
 

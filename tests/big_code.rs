@@ -206,3 +206,167 @@ fn fields_and_variables_beyond_an_instructions_reach() {
     runs(&d, "variables", &s, &format!("{sum}\n"));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `n` steps of one kind of nesting or chain, as the statements of `main`,
+/// where `x` is 3. Each prints one number.
+fn steps(shape: &str, n: usize) -> String {
+    let r = |s: &str| s.repeat(n);
+    let each = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    match shape {
+        // Chains.
+        "sum" => format!("print(x{})", r(" + 1")),
+        "text" => format!("print((\"a\"{}).len())", r(" + \"b\"")),
+        "and" => format!("print(x > 0{})", r(" and x > 0")),
+        "coalesce" => format!("let o: Int? = none\nprint({}x)", r("o ?? ")),
+        "short if" => format!("print({}x)", r("x > 5 ? 1 : ")),
+        "catch" => format!("print({}x)", r("small(x) catch ")),
+        "methods" => format!("print(\"abc\"{}.len())", r(".trim()")),
+        "else if" => format!(
+            "if x == 0 {{\nprint(0)\n}}{} else {{\nprint(x)\n}}",
+            each(&|i| format!(" else if x == {} {{\nprint({i})\n}}", i + 9))
+        ),
+        // One inside another.
+        "parentheses" => format!("print({}x{})", r("("), r(")")),
+        "right sum" => format!("print({}x{})", r("(1 + "), r(")")),
+        "minus" => format!("print({}x)", r("- ")),
+        "not" => format!("print({}(x > 0))", r("not ")),
+        "calls" => format!("print({}x{})", r("same("), r(")")),
+        "lists" => format!("let l = {}x{}\nprint(l.len())", r("["), r("]")),
+        "maps" => format!("let m = {}x{}\nprint(m.len())", r("{\"a\": "), r("}")),
+        "types" => format!("let l: {}Int{} = []\nprint(l.len())", r("List["), r("]")),
+        "if" => format!("{}print(x)\n{}", r("if x > 0 {\n"), r("}\n")),
+        "for" => format!(
+            "{}print(x)\n{}",
+            each(&|i| format!("for _i{i} in 0..1 {{\n")),
+            r("}\n")
+        ),
+        "match" => format!("print({}x\n{})", r("match x {\n9 -> 0\n_ -> "), r("}\n")),
+        "closures" => format!(
+            "{}print(x)\n{}",
+            each(&|i| format!("let f{i} = fn() {{\n")),
+            each(&|i| format!("}}\nf{}()\n", n - 1 - i))
+        ),
+        _ => unreachable!("{shape}"),
+    }
+}
+
+const CHAINS: [&str; 8] = [
+    "sum", "text", "and", "coalesce", "short if", "catch", "methods", "else if",
+];
+const NESTED: [&str; 12] = [
+    "parentheses",
+    "right sum",
+    "minus",
+    "not",
+    "calls",
+    "lists",
+    "maps",
+    "types",
+    "if",
+    "for",
+    "match",
+    "closures",
+];
+
+/// Each shape in a function of its own, called by `main`.
+fn all_steps(shapes: &[&str], n: usize) -> (String, String) {
+    let mut s = String::from(
+        "fn same(n: Int) -> Int {\n  n\n}\n\nfn small(n: Int) -> Int! {\n  if n > 2 {\n    return Invalid(\"big\")\n  }\n  n\n}\n\n",
+    );
+    let (mut main, mut expected) = (String::new(), String::new());
+    for (i, shape) in shapes.iter().enumerate() {
+        let _ = writeln!(s, "fn f{i}(x: Int) {{\n{}\n}}\n", steps(shape, n));
+        let _ = writeln!(main, "  f{i}(3)");
+        let shows = match *shape {
+            "sum" | "right sum" => (n + 3).to_string(),
+            "text" => (n + 1).to_string(),
+            "and" | "not" => "true".to_string(),
+            "lists" | "maps" => "1".to_string(),
+            "types" => "0".to_string(),
+            _ => "3".to_string(),
+        };
+        let _ = writeln!(expected, "{shows}");
+    }
+    let _ = write!(s, "fn main() {{\n{main}}}\n");
+    (s, expected)
+}
+
+/// The compiler follows the code's nesting, and ran out of stack: a crash
+/// with no file or line, from 900 parentheses or 1,800 `else if`.
+#[test]
+fn long_chains_and_deep_nesting() {
+    let d = temp("deep");
+    let (src, expected) = all_steps(&CHAINS, 3000);
+    runs(&d, "chains", &src, &expected);
+    let (src, expected) = all_steps(&NESTED, 200);
+    runs(&d, "nested", &src, &expected);
+
+    // Up to the limits, without the slower back ends.
+    let check = |src: &str| {
+        fs::write(d.join("app.bx"), src).unwrap();
+        let o = binx(&d, "1", &["interp", "app.bx"]);
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+            String::from_utf8_lossy(&o.stderr).to_string(),
+        )
+    };
+    for shape in CHAINS {
+        let (src, expected) = all_steps(&[shape], 19_900);
+        let (code, out, err) = check(&src);
+        let err: String = err.chars().take(300).collect();
+        assert_eq!((code, out), (Some(0), expected), "{shape}: {err}");
+    }
+    for shape in NESTED {
+        let (src, expected) = all_steps(&[shape], 990);
+        let (code, out, err) = check(&src);
+        let err: String = err.chars().take(300).collect();
+        assert_eq!((code, out), (Some(0), expected), "{shape}: {err}");
+    }
+
+    // Past them, however far: an error with its file and line.
+    for (shapes, limit) in [
+        (&CHAINS[..], "a chain of more than 20000 steps ends here"),
+        (
+            &NESTED[..],
+            "the code is nested more than 1000 levels deep here",
+        ),
+    ] {
+        for shape in shapes {
+            let (src, _) = all_steps(&[shape], 150_000);
+            fs::write(d.join("app.bx"), src).unwrap();
+            for command in [&["check"][..], &["build"], &["fmt", "--check"]] {
+                let o = binx(&d, "1", &[command, &["app.bx"]].concat());
+                let text = [o.stdout, o.stderr].concat();
+                let text: String = String::from_utf8_lossy(&text).chars().take(300).collect();
+                assert_eq!(o.status.code(), Some(1), "{shape}, {command:?}: {text}");
+                assert!(
+                    text.contains(limit) && text.contains("app.bx:"),
+                    "{shape}, {command:?}: {text}"
+                );
+            }
+        }
+    }
+
+    // Strings inside the values of strings.
+    let inside = |n: usize| {
+        format!(
+            "fn main() {{\n  let x = 3\n  print({}x{})\n}}\n",
+            "\"{".repeat(n),
+            "}\"".repeat(n)
+        )
+    };
+    let (code, out, err) = check(&inside(100));
+    assert_eq!((code, out.as_str()), (Some(0), "3\n"), "{err}");
+    for n in [102, 20_000] {
+        let (code, _, err) = check(&inside(n));
+        let err: String = err.chars().take(300).collect();
+        assert_eq!(code, Some(1), "{err}");
+        assert!(
+            err.contains("strings are inside one another more than 100 times here")
+                && err.contains("app.bx:3"),
+            "{err}"
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}

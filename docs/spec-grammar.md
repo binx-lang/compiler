@@ -1508,10 +1508,9 @@ error.
   the brackets are ignored.
 - `e?` (the postfix `?`, touching `e`) passes an error up to the caller.
 
-Neither `.` nor the postfix `?` is a continuation token, and a line that
-starts with `.` does not continue the previous one (section 3). A chain of
-postfix operators therefore stays on one line, or is split inside
-parentheses, where line breaks are ignored.
+A chain of calls can go over several lines: a line that starts with `.`
+continues the previous one (section 3.2). A postfix `?` stays at the end of
+its line, touching the value; at the start of a line, `?` is the short `if`.
 
 ```binx
 type User {
@@ -1526,9 +1525,9 @@ fn find(id: Int) -> User! {
 }
 
 fn main() -> ! {
-  let n = (find(1)?
+  let n = find(1)?
     .name
-    .len())
+    .len()
   print(n, " ", find(2)?.name)
 }
 // prints:
@@ -1716,6 +1715,18 @@ fn main() {
 
 Each `{...}` part of an `ISTRING` is parsed on its own, as one `Expr`, with
 condition mode off. See 4.5.
+
+### 9.18 How deep code can be nested
+
+Blocks, `match` arms, parentheses, brackets, Maps, calls, `not` and `-` can be
+inside one another up to 1,000 levels. A chain, where each step holds the one
+before it (`a + b + c`, `a and b`, `a ?? b ?? c`, `c ? a : d ? b : e`,
+`x.f().g()`, `else if`), can have 20,000 steps, counting what is inside each.
+Strings can be inside the values of other strings 100 times. Past that, the
+parser reports an error at the place ("the code is nested more than 1000 levels
+deep here", "a chain of more than 20000 steps ends here", "strings are inside
+one another more than 100 times here"). In the playground, which runs in a
+browser's smaller stack, the limits are 50 levels and 200 steps.
 
 ## 10. Patterns
 
@@ -1905,7 +1916,7 @@ fn main() {
 // 1
 ```
 
-Only `?` and `:` at the start of a line join it to the previous one.
+Only `?`, `:` and `.` at the start of a line join it to the previous one.
 
 ### 11.7 `[` after a type name versus indexing
 
