@@ -1,0 +1,11 @@
+whole: ran, 6 bytes
+argument: command: argument 2 has a zero byte, which no program can be given
+program: command: the program's name has a zero byte, which no program can be given
+variable: command: a variable given with env has a zero byte, which no program can be given
+folder: command: the folder has a zero byte, which no program can be given
+run: sqlite: the SQL has a zero byte, where SQLite would stop reading
+exec: sqlite: the SQL has a zero byte, where SQLite would stop reading
+query: sqlite: the SQL has a zero byte, where SQLite would stop reading
+rows 2, value of 3 bytes
+sqlite: the database's path has a zero byte, where SQLite would stop reading
+sqlite: the backup's path has a zero byte, where SQLite would stop reading

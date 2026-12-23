@@ -87,7 +87,7 @@ db.exec_with("insert into photos (city, size, image) values (?, ?, ?)", [
 | `sqlite.text(s)` | TEXT (UTF-8) |
 | `sqlite.blob(b)` | BLOB (bytes) |
 
-One call runs one statement. SQL with two statements (`select 1; select 2`) fails with `Invalid`, so a value that sneaks a second statement in can't run it. Use `run` for several.
+One call runs one statement. SQL with two statements (`select 1; select 2`) fails with `Invalid`, so a value that sneaks a second statement in can't run it. Use `run` for several. SQL with a zero byte (`"\0"`), where SQLite would stop reading without a word, fails with `Invalid` too, in `run` as well; a text or bytes given for a `?` may have some.
 
 
 ## Reading rows

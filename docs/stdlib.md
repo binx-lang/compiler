@@ -871,7 +871,7 @@ sent.check()?              // Failed unless it exited with 0
 | `.run() -> Output!` | Runs it to the end |
 | `.start() -> Running!` | Starts it, and gives it back while it runs |
 
-**Any exit code is an `Output`**, not a failure (as in Laravel): many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now), or runs past its time limit.
+**Any exit code is an `Output`**, not a failure (as in Laravel): many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now, `Invalid` when its name, an argument, a variable or its folder has a zero byte, where the system would cut it short), or runs past its time limit.
 
 | `Output` | |
 |---|---|

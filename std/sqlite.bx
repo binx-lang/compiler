@@ -122,6 +122,7 @@ private fn parse_path(path: String) -> Config! {
   if path == "" {
     return Invalid("sqlite: no database path (use \":memory:\" for one in memory)")
   }
+  no_zero_byte("the database's path", path)?
   if path.starts_with("file:") {
     cfg.flags = 6 | 64
     cfg.memory = path.contains("mode=memory") or path.starts_with("file::memory:")
@@ -179,6 +180,14 @@ private fn parse_path(path: String) -> Config! {
     }
   }
   cfg
+}
+
+// SQLite reads a path, and SQL, up to its first zero byte: the rest would
+// be dropped without a word. (A value given for a `?` may have some.)
+private fn no_zero_byte(what: String, text: String) -> ! {
+  if text.contains("\0") {
+    return Invalid("sqlite: {what} has a zero byte, where SQLite would stop reading")
+  }
 }
 
 private fn one_of(x: String, xs: List[String]) -> Bool {
@@ -263,6 +272,7 @@ type Conn {
         r
       }
       Direct(h) -> {
+        no_zero_byte("the SQL", sql)?
         bx_sqlite_deadline(h, self.cfg.timeout)
         let rc = bx_sqlite_exec(h, sql)
         if rc != 0 {
@@ -339,6 +349,7 @@ type Conn {
         }
       }
       Direct(h) -> {
+        no_zero_byte("the backup's path", path)?
         let to = bx_sqlite_open(path, 6)
         let _ = bx_sqlite_busy_timeout(to, self.cfg.busy_timeout)
         let opened = bx_sqlite_errcode(to)
@@ -581,6 +592,7 @@ private fn setting(h: Int, sql: String, busy_timeout: Int) -> Int {
 
 // Prepares the one statement in `sql`: Invalid when there is none, or more.
 private fn prepare_one(h: Int, sql: String) -> Int! {
+  no_zero_byte("the SQL", sql)?
   let st = bx_sqlite_prepare(h, sql)
   if st == 0 {
     let rc = bx_sqlite_errcode(h)
