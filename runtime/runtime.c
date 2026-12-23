@@ -1010,15 +1010,22 @@ int64_t bx_net_accept(int64_t h) {
     return c >= 0 ? bx_fd_handle(c) : c;
 }
 
+// What a read gives when it has nothing, and why (bx_io_broken).
+static void *read_nothing(int broken) {
+    bx_current()->io_broken = (uint8_t)broken;
+    return NULL;
+}
+
 void *bx_net_read(int64_t h, int64_t max) {
     int64_t fd = bx_fd_of(h);
-    if (fd < 0) return NULL;
+    if (fd < 0) return read_nothing(1);
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
     if (bx_simnet_is(fd)) {
         int64_t n = bx_simnet_recv(fd, read_buf, max);
-        return n > 0 ? bx_str_from(read_buf, n) : NULL;
+        return n > 0 ? bx_str_from(read_buf, n) : read_nothing(n < 0);
     }
+    int broken = 0;
     for (;;) {
         if (bx_fd_late(fd)) return NULL; // http.serve's time limits
         if (bx_fd_before_read(fd)) break; // known empty: wait for data
@@ -1029,12 +1036,13 @@ void *bx_net_read(int64_t h, int64_t max) {
             return bx_str_from(read_buf, n); // exactly the bytes received
         }
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && errno == EAGAIN && !bx_fd_wait(fd, 0)) continue;
+        broken = n < 0 && errno != EAGAIN;
+        if (n < 0 && !broken && !bx_fd_wait(fd, 0)) continue;
         break;
     }
     // Waiting, but closed meanwhile by another process: see bx_fd_kick.
     if (bx_io_waiting() && bx_fd_of(h) < 0) bx_fd_kick(fd);
-    return NULL;
+    return read_nothing(broken);
 }
 
 // The same, for net's read_bytes and write_bytes: binary data (Bytes and

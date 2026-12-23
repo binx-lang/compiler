@@ -3635,6 +3635,9 @@ fn time_iso(ns: i64, off: i64) -> String {
             a / 3600,
             a / 60 % 60
         ));
+        if a % 60 != 0 {
+            s.push_str(&format!(":{:02}", a % 60));
+        }
     }
     s
 }
@@ -3703,12 +3706,16 @@ fn time_parse(s: &str) -> Option<(i64, i64)> {
         }
         if i < n {
             if matches!(b[i], b'Z' | b'z') && i + 1 == n {
-            } else if matches!(b[i], b'+' | b'-') && i + 6 == n && b[i + 3] == b':' {
+            } else if matches!(b[i], b'+' | b'-')
+                && (i + 6 == n || i + 9 == n && b[i + 6] == b':')
+                && b[i + 3] == b':'
+            {
                 let (oh, om) = (num(i + 1, 2)?, num(i + 4, 2)?);
-                if oh > 23 || om > 59 {
+                let os = if i + 9 == n { num(i + 7, 2)? } else { 0 };
+                if oh > 23 || om > 59 || os > 59 {
                     return None;
                 }
-                off = (oh * 60 + om) * 60 * if b[i] == b'-' { -1 } else { 1 };
+                off = ((oh * 60 + om) * 60 + os) * if b[i] == b'-' { -1 } else { 1 };
             } else {
                 return None;
             }

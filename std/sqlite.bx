@@ -122,6 +122,7 @@ private fn parse_path(path: String) -> Config! {
   if path == "" {
     return Invalid("sqlite: no database path (use \":memory:\" for one in memory)")
   }
+  no_zero_byte("the database's path", path)?
   if path.starts_with("file:") {
     cfg.flags = 6 | 64
     cfg.memory = path.contains("mode=memory") or path.starts_with("file::memory:")
@@ -179,6 +180,14 @@ private fn parse_path(path: String) -> Config! {
     }
   }
   cfg
+}
+
+// SQLite reads a path, and SQL, up to its first zero byte: the rest would
+// be dropped without a word. (A value given for a `?` may have some.)
+private fn no_zero_byte(what: String, text: String) -> ! {
+  if text.contains("\0") {
+    return Invalid("sqlite: {what} has a zero byte, where SQLite would stop reading")
+  }
 }
 
 private fn one_of(x: String, xs: List[String]) -> Bool {
@@ -263,12 +272,17 @@ type Conn {
         r
       }
       Direct(h) -> {
+        no_zero_byte("the SQL", sql)?
         bx_sqlite_deadline(h, self.cfg.timeout)
         let rc = bx_sqlite_exec(h, sql)
-        bx_sqlite_deadline(h, 0)
         if rc != 0 {
-          failure(h, rc, self.cfg.timeout)?
+          // Asked before the limit is lifted: it says why it stopped.
+          failure(h, rc, self.cfg.timeout) catch e {
+            bx_sqlite_deadline(h, 0)
+            return e
+          }
         }
+        bx_sqlite_deadline(h, 0)
         bx_sqlite_info(h, 0)
       }
     }
@@ -335,6 +349,7 @@ type Conn {
         }
       }
       Direct(h) -> {
+        no_zero_byte("the backup's path", path)?
         let to = bx_sqlite_open(path, 6)
         let _ = bx_sqlite_busy_timeout(to, self.cfg.busy_timeout)
         let opened = bx_sqlite_errcode(to)
@@ -577,6 +592,7 @@ private fn setting(h: Int, sql: String, busy_timeout: Int) -> Int {
 
 // Prepares the one statement in `sql`: Invalid when there is none, or more.
 private fn prepare_one(h: Int, sql: String) -> Int! {
+  no_zero_byte("the SQL", sql)?
   let st = bx_sqlite_prepare(h, sql)
   if st == 0 {
     let rc = bx_sqlite_errcode(h)
@@ -650,7 +666,15 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> O
       values_out.push(match bx_sqlite_column_type(st, i) {
         1 -> Integer(bx_sqlite_column_int(st, i))
         2 -> Real(bx_sqlite_column_float(st, i))
-        3 -> Text(bx_sqlite_column_bytes(st, i).to_string() ?? "")
+        3 -> {
+          // Another program may have written text that isn't UTF-8 (SQLite
+          // doesn't check): its bytes are kept as they are.
+          let b = bx_sqlite_column_bytes(st, i)
+          match b.to_string() {
+            some(s) -> Text(s)
+            none -> Blob(b)
+          }
+        }
         4 -> Blob(bx_sqlite_column_bytes(st, i))
         _ -> Null
       })
@@ -659,7 +683,7 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> O
   }
   bx_sqlite_deadline(h, 0)
 
-  let changed = if bx_sqlite_stmt_info(st, 3) == 1 { 0 } else { bx_sqlite_info(h, 0) }
+  let changed = bx_sqlite_info(h, 0)
   let id = bx_sqlite_info(h, 1)
   bx_sqlite_reset(st)
   Outcome(rows, changed, id)
@@ -711,13 +735,13 @@ type Row {
   index: Map[String, Int]
   values: List[Value]
 
-  // The column as SQLite stored it.
+  // The column as SQLite stored it; text that isn't UTF-8 as a Blob.
   fn value(self, name: String) -> Value {
     self.values[self.position(name)]
   }
 
-  // Any column as text: none for NULL. Bytes that aren't UTF-8 text stop
-  // the program (read them with `bytes`).
+  // Any column as text: none for NULL. Bytes that aren't UTF-8 text, in a
+  // BLOB or in a TEXT, stop the program (read them with `bytes`).
   fn string(self, name: String) -> String? {
     match self.value(name) {
       Null -> none

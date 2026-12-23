@@ -64,9 +64,9 @@ Values always go as `?` in the SQL and are passed separately: SQLite never reads
 |---|---|
 | `db.query(sql, values) -> List[Row]!` | Every row. |
 | `db.one(sql, values) -> Row!` | The only row: `NotFound` when there's none, `Conflict` when there are more. |
-| `db.exec(sql, values) -> Int!` | How many rows an UPDATE, DELETE or INSERT changed. |
+| `db.exec(sql, values) -> Int!` | How many rows an UPDATE, DELETE or INSERT changed; 0 for a statement that changes none, like `create index`. |
 | `db.insert(sql, values) -> Int!` | The rowid (the `integer primary key`) an INSERT made. |
-| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. |
+| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. Gives how many rows the last one changed. |
 | `db.execute(sql, values) -> Outcome!` | All three at once: `.rows`, `.affected`, `.insert_id`. |
 
 `values` is a `List[String?]`: `none` is NULL, and SQLite converts text to the column's type (`"1295"` into an `integer` column is stored as the number 1295). To pass a value with its exact type, use the `_with` version of each method (`query_with`, `one_with`, `exec_with`, `insert_with`) with a `List[sqlite.Value]`:
@@ -87,7 +87,7 @@ db.exec_with("insert into photos (city, size, image) values (?, ?, ?)", [
 | `sqlite.text(s)` | TEXT (UTF-8) |
 | `sqlite.blob(b)` | BLOB (bytes) |
 
-One call runs one statement. SQL with two statements (`select 1; select 2`) fails with `Invalid`, so a value that sneaks a second statement in can't run it. Use `run` for several.
+One call runs one statement. SQL with two statements (`select 1; select 2`) fails with `Invalid`, so a value that sneaks a second statement in can't run it. Use `run` for several. SQL with a zero byte (`"\0"`), where SQLite would stop reading without a word, fails with `Invalid` too, in `run` as well; a text or bytes given for a `?` may have some.
 
 
 ## Reading rows
@@ -96,7 +96,7 @@ Read each column by its name. Every reader gives `none` for NULL:
 
 | Method | Gives |
 |---|---|
-| `row.string(name) -> String?` | Any column as text. |
+| `row.string(name) -> String?` | Any column as text. Bytes that aren't UTF-8 stop the program, even in a TEXT column (see below). |
 | `row.int(name) -> Int?` | A whole number (also from `2.0` or the text `"7"`). |
 | `row.float(name) -> Float?` | A number. |
 | `row.decimal(name) -> Decimal?` | An exact decimal: store money as text (`"12.50"`) or as integer cents, never as REAL. |
@@ -107,6 +107,8 @@ Read each column by its name. Every reader gives `none` for NULL:
 | `row.columns_of() -> List[String]` | The names of the columns, in order. |
 
 Reading a column as something it doesn't hold (`row.int("city")` on `Laval`), or a column that isn't in the row, is a bug in the program, not something to recover from: the program stops with a message that names the column and what it holds, like `sqlite: column "city" holds Laval, not a whole number`.
+
+SQLite doesn't check that a TEXT is UTF-8, so another program can have written one that isn't (`Montréal` in Latin-1). `row.string` then stops the program (`sqlite: column "city" holds bytes that aren't UTF-8 text, not text (read it with bytes)`) instead of giving you something that isn't what is stored. When a database may hold such text, read it with `row.bytes(name)`, or look first: `row.value(name)` is a `Blob` with its bytes.
 
 
 ## Failures
@@ -178,7 +180,7 @@ A statement has `fetch` (rows) and `apply` (rows changed), each with a `_with` v
 
 ## Time limits and cancelling
 
-`db.with_timeout(ms)` gives a copy of the connection whose statements stop after `ms` milliseconds, failing with `Unavailable` and `e.fields["timeout"] == "yes"`. The `timeout` setting does the same for every statement.
+`db.with_timeout(ms)` gives a copy of the connection whose statements stop after `ms` milliseconds, failing with `Unavailable` and `e.fields["timeout"] == "yes"`. The `timeout` setting does the same for every statement. With `run`, the limit is for all its statements together.
 
 ```binx
 match db.with_timeout(2_000).query(report_sql, []) {

@@ -110,6 +110,10 @@ fn a_column_read_as_the_wrong_type_stops_the_program() {
             "column \"b\" holds bytes that aren't UTF-8 text, not text (read it with bytes)",
         ),
         (
+            "string_of_latin1",
+            "column \"l\" holds bytes that aren't UTF-8 text, not text (read it with bytes)",
+        ),
+        (
             "time_of_text",
             "column \"w\" holds maybe, not a date and time",
         ),
@@ -123,7 +127,7 @@ fn a_column_read_as_the_wrong_type_stops_the_program() {
         ),
         (
             "no_column",
-            "no column \"city\" in this row (its columns: f, t, b, n, w)",
+            "no column \"city\" in this row (its columns: f, t, b, l, n, w)",
         ),
     ];
     for (arg, want) in cases {

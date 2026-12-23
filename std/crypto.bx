@@ -145,11 +145,11 @@ private fn check_seed(name: String, seed: Bytes) {
 }
 
 // PBKDF2 with HMAC-SHA-256: a key of `len` bytes (1 to 1024) from a
-// password and a salt, slowed down by `iterations` (at least 1; use 600000
-// or more to store passwords).
+// password and a salt, slowed down by `iterations` (1 to 4294967295; use
+// 600000 or more to store passwords).
 fn pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes {
-  if iterations < 1 {
-    panic("crypto.pbkdf2_sha256: iterations must be at least 1, got {iterations}")
+  if iterations < 1 or iterations > 4_294_967_295 {
+    panic("crypto.pbkdf2_sha256: iterations must be from 1 to 4294967295, got {iterations}")
   }
   if len < 1 or len > 1024 {
     panic("crypto.pbkdf2_sha256: the length must be from 1 to 1024 bytes, got {len}")
@@ -248,8 +248,8 @@ fn hmac_sha1(key: Bytes, msg: Bytes) -> Bytes {
 // SHA-512 (SCRAM-SHA-512, some password stores). Use 210000 iterations or
 // more to store passwords (OWASP).
 fn pbkdf2_sha512(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes {
-  if iterations < 1 {
-    panic("crypto.pbkdf2_sha512: iterations must be at least 1, got {iterations}")
+  if iterations < 1 or iterations > 4_294_967_295 {
+    panic("crypto.pbkdf2_sha512: iterations must be from 1 to 4294967295, got {iterations}")
   }
   if len < 1 or len > 1024 {
     panic("crypto.pbkdf2_sha512: the length must be from 1 to 1024 bytes, got {len}")

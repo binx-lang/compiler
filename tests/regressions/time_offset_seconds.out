@@ -1,0 +1,9 @@
+1850-01-01T00:00:00-05:17:32 -05:17:32 -051732
+the same moment: true, offset -19052
+{"city":"Montreal","at":"1850-01-01T00:00:00-05:17:32"}
+the same moment: true, offset -19052
+not a time zone offset: "1850-01-01T00:00:00-05:17:60", JSON reads it: false
+unexpected text after the time: "1850-01-01T00:00:00-05:17:3" (expected Z or an offset like -05:00), JSON reads it: false
+not a time zone offset: "1850-01-01T00:00:00-05:17:3x", JSON reads it: false
+unexpected text after the time: "1850-01-01T00:00:00-05:17.32" (expected Z or an offset like -05:00), JSON reads it: false
+unexpected text after the time: "1850-01-01T00:00:00-05:1732" (expected Z or an offset like -05:00), JSON reads it: false

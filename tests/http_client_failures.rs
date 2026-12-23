@@ -1,0 +1,365 @@
+//! What the HTTP client does when a server misbehaves: closes a connection
+//! with a request on its way, breaks it in the middle of an answer, or
+//! sends one that unpacks to far more than was asked for. The server is
+//! written here, in Rust, to do each of these on purpose.
+
+mod ports;
+use ports::free_port;
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-httpf-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The next request on `s`: its method and path. None at the end.
+fn next_request(s: &mut TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read(&mut b).ok()? == 0 {
+            return None;
+        }
+        head.push(b[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let length = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .map_or(0, |n| n.parse().unwrap());
+    let mut body = vec![0; length];
+    s.read_exact(&mut body).ok()?;
+    let line = head.lines().next().unwrap();
+    Some(line.rsplit_once(' ').unwrap().0.to_string())
+}
+
+/// A server that gives each connection to `talk`, and the requests it saw:
+/// `talk` adds them.
+fn serve(talk: fn(TcpStream, &Mutex<Vec<String>>)) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let port = free_port();
+    let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    thread::spawn(move || {
+        for s in l.incoming() {
+            let log = log.clone();
+            thread::spawn(move || talk(s.unwrap(), &log));
+        }
+    });
+    (port, seen)
+}
+
+/// What `src` prints, run with the server's port as its argument.
+fn run(name: &str, src: &str, port: u16) -> String {
+    let dir = temp(name);
+    fs::write(dir.join("main.bx"), src).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_binx"));
+    c.args(["run", "main.bx", &port.to_string()])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1");
+    for v in ["HTTP_PROXY", "http_proxy"] {
+        c.env_remove(v);
+    }
+    let o = c.output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        o.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    out
+}
+
+/// Closes `s` with a reset instead of a proper end.
+fn reset(s: TcpStream) {
+    extern "C" {
+        fn setsockopt(fd: i32, level: i32, name: i32, value: *const [i32; 2], len: u32) -> i32;
+    }
+    // SOL_SOCKET and SO_LINGER, on for 0 seconds.
+    let (level, name) = if cfg!(target_os = "macos") {
+        (0xffff, 0x80)
+    } else {
+        (1, 13)
+    };
+    let r = unsafe { setsockopt(s.as_raw_fd(), level, name, &[1, 0], 8) };
+    assert_eq!(r, 0);
+}
+
+/// The program's own part: `show` prints an answer or its failure.
+const SHOW: &str = r#"import http
+import os
+import time
+
+fn show(what: String, r: http.Response!) {
+  match r {
+    ok(a) -> print("{what}: {a.code} [{a.body}]")
+    err(e) -> print("{what}: {e.message.replace(os.args()[0], "PORT")}")
+  }
+}
+
+fn main() -> ! {
+  let api = http.base_url("http://127.0.0.1:{os.args()[0]}")
+"#;
+
+/// A request that got no answer on a kept connection may have been done: a
+/// POST was sent again by itself, and a payment was taken twice.
+#[test]
+fn a_post_is_never_sent_twice_by_itself() {
+    // Answers the first request of a connection; takes the second, and
+    // closes without a word. "/bye" closes after answering.
+    let (port, seen) = serve(|mut s, seen| {
+        for n in 1.. {
+            let Some(r) = next_request(&mut s) else {
+                return;
+            };
+            seen.lock().unwrap().push(format!("{r} ({n})"));
+            if n == 2 {
+                return;
+            }
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone");
+            if r.ends_with("/bye") {
+                return;
+            }
+        }
+    });
+    let out = run(
+        "twice",
+        &format!(
+            r#"{SHOW}
+  let warm = "/warm"
+  let _ = api.get(warm)?
+  show("post", api.post("/pay", 1))
+
+  let _ = api.get(warm)?
+  show("patch", api.patch("/order", 1))
+
+  // The same twice as once: sent again.
+  let _ = api.get(warm)?
+  show("get", api.get("/list"))
+  let _ = api.get("/bye")?
+  time.sleep(100)
+  let _ = api.get(warm)?
+  show("put", api.put("/order", 1))
+  let _ = api.get("/bye")?
+  time.sleep(100)
+
+  // The server closed while the connection was idle: a new one, no failure.
+  show("post after a close", api.post("/late", 1))
+
+  // Asked for: again.
+  show("key", api.with_headers({{"idempotency-key": "7"}}).post("/keyed", 1))
+  let _ = api.get("/bye")?
+  time.sleep(100)
+  let _ = api.get(warm)?
+  show("retry", api.retry(1, 10).post("/again", 1))
+}}
+"#
+        ),
+        port,
+    );
+    let lost = |m: &str| {
+        format!("127.0.0.1:PORT closed the connection without answering: it may have received the {m}, so it wasn't sent again (retry does that)")
+    };
+    assert_eq!(
+        out,
+        format!(
+            "post: {}\npatch: {}\nget: 200 [done]\nput: 200 [done]\npost after a close: 200 [done]\nkey: 200 [done]\nretry: 200 [done]\n",
+            lost("POST"),
+            lost("PATCH")
+        )
+    );
+    let seen = seen.lock().unwrap();
+    let count = |what: &str| seen.iter().filter(|r| r.contains(what)).count();
+    let got: Vec<usize> = ["/pay", "PATCH", "/list", "PUT", "/late", "/keyed", "/again"]
+        .iter()
+        .map(|w| count(w))
+        .collect();
+    assert_eq!(got, [1, 1, 2, 2, 1, 2, 2], "{seen:#?}");
+}
+
+/// A connection broken in the middle of an answer without a length gave
+/// the part that had come as the whole answer.
+#[test]
+fn a_cut_answer_is_a_failure() {
+    let (port, _) = serve(|mut s, _| {
+        let Some(r) = next_request(&mut s) else {
+            return;
+        };
+        let (head, body) = match r.as_str() {
+            "GET /broken" => ("", "partial"),
+            "GET /whole" => ("", "to the end"),
+            "GET /broken-length" => ("Content-Length: 100\r\n", "partial"),
+            "GET /short-length" => ("Content-Length: 100\r\n", "partial"),
+            "GET /wrong-length" => ("Content-Length: many\r\n", "partial"),
+            "GET /broken-chunk" => ("Transfer-Encoding: chunked\r\n", "7\r\npartial\r\n"),
+            _ => return reset(s),
+        };
+        let _ = s.write_all(format!("HTTP/1.1 200 OK\r\n{head}\r\n{body}").as_bytes());
+        // A reset can throw away what the client hasn't read yet.
+        thread::sleep(Duration::from_millis(200));
+        if r.contains("broken") {
+            reset(s);
+        }
+    });
+    let out = run(
+        "cut",
+        &format!(
+            r#"{SHOW}
+  for path in ["/broken", "/whole", "/broken-length", "/short-length", "/wrong-length", "/broken-chunk", "/nothing"] {{
+    show(path, api.get(path))
+  }}
+  show("late", api.timeout(100).get("/broken"))
+}}
+"#
+        )
+        .replace("import time\n", ""),
+        port,
+    );
+    assert_eq!(
+        out,
+        "/broken: the connection to the server broke in the middle of its answer
+/whole: 200 [to the end]
+/broken-length: the server closed the connection in the middle of its answer
+/short-length: the server closed the connection in the middle of its answer
+/wrong-length: the answer's length isn't a number: many
+/broken-chunk: the server closed the connection in the middle of its answer
+/nothing: 127.0.0.1:PORT closed the connection without answering
+late: no complete answer in time (timeout)
+"
+    );
+}
+
+/// Over TLS, an answer without a length ends with the server's goodbye.
+/// Someone on the way who closes the connection can't send one, and so
+/// can't pass a part for the whole.
+#[test]
+fn someone_on_the_way_cant_cut_an_https_answer() {
+    // On the way: passes the bytes on, and closes once the server has said
+    // nothing for a while.
+    let relay = free_port();
+    let server = free_port();
+    let l = TcpListener::bind(("127.0.0.1", relay)).unwrap();
+    thread::spawn(move || {
+        for client in l.incoming() {
+            let mut client = client.unwrap();
+            let mut from = client.try_clone().unwrap();
+            let mut back = TcpStream::connect(("127.0.0.1", server)).unwrap();
+            let mut to = back.try_clone().unwrap();
+            thread::spawn(move || std::io::copy(&mut from, &mut to));
+            back.set_read_timeout(Some(Duration::from_millis(1500)))
+                .unwrap();
+            let _ = std::io::copy(&mut back, &mut client);
+            let _ = client.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    let src = r#"import http
+import os
+import time
+import tls
+
+fn talk(l: tls.Listener) {
+  while true {
+    let c = l.accept() ?? panic("accept")
+    let whole = (c.read() ?? "").contains("/whole")
+    let _ = c.write("HTTP/1.1 200 OK\r\n\r\nto the end")
+    if not whole {
+      time.sleep(4_000)
+    }
+    c.close()
+  }
+}
+
+fn main() -> ! {
+  let dir = "DIR"
+  spawn talk(tls.listen(SERVER, "{dir}/server.pem", "{dir}/server.key")?)
+  let api = http.with_ca("{dir}/ca.pem").base_url("https://localhost:{os.args()[0]}")
+  for path in ["/whole", "/cut"] {
+    match api.get(path) {
+      ok(a) -> print("{path}: {a.code} [{a.body}]")
+      err(e) -> print("{path}: {e.message}")
+    }
+  }
+}
+"#
+    .replace("DIR", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls"))
+    .replace("SERVER", &server.to_string());
+    assert_eq!(
+        run("tls-cut", &src, relay),
+        "/whole: 200 [to the end]\n/cut: the connection to the server broke in the middle of its answer\n"
+    );
+}
+
+/// max_size was checked once a gzipped answer was unpacked, so a small
+/// one could fill the memory first; and nothing limited the lines around
+/// the chunks of an answer.
+#[test]
+fn max_size_limits_the_memory_too() {
+    let (port, _) = serve(|mut s, _| {
+        let r = next_request(&mut s).unwrap();
+        let start = if r == "GET /trailer" { "0\r\n" } else { "" };
+        let _ = s.write_all(
+            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{start}").as_bytes(),
+        );
+        // Until the client has had enough.
+        while s.write_all(&[b'1'; 16384]).is_ok() {}
+    });
+    let src = r#"import gzip
+import http
+import os
+import time
+
+// 200 MB of zeros, in 200 KB.
+fn bomb() -> Bytes {
+  var one = ("\0").to_bytes()
+  for _ in 0..20 {
+    one = one + one
+  }
+  let member = gzip.compress(one)
+  var all = member
+  for _ in 1..200 {
+    all = all + member
+  }
+  all
+}
+
+fn show(what: String, r: http.Response!) {
+  match r {
+    ok(a) -> print("{what}: {a.body.len()} bytes")
+    err(e) -> print("{what}: {e.message}")
+  }
+}
+
+fn main() {
+  let answer = http.bytes(bomb(), "text/plain").with_header("Content-Encoding", "gzip")
+  spawn http.serve(SERVER, fn(_: http.Request) => answer)
+  time.sleep(300)
+  let before = os.usage().resident
+  show("bomb", http.max_size(1_000_000).get("http://127.0.0.1:SERVER/"))
+  let raw = "http://127.0.0.1:{os.args()[0]}"
+  show("size line", http.max_size(1_000_000).get(raw + "/line"))
+  show("trailer", http.max_size(1_000_000).get(raw + "/trailer"))
+  print("memory grew by more than 50 MB: {os.usage().resident - before > 50_000_000}")
+}
+"#
+    .replace("SERVER", &free_port().to_string());
+    assert_eq!(
+        run("bomb", &src, port),
+        "bomb: the answer unpacks to more than the 1000000 bytes allowed (max_size)
+size line: a chunk's size line is larger than 64 KB
+trailer: the answer's trailer is larger than 64 KB
+memory grew by more than 50 MB: false
+"
+    );
+}

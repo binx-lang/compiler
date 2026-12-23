@@ -1,0 +1,44 @@
+// native
+// A zero byte ends a text for C code: arguments reached programs cut short,
+// and the SQL after it was dropped without a word.
+import command
+import sqlite
+
+fn run(what: String, c: command.Command) {
+  match c.run() {
+    ok(out) -> print("{what}: ran, {out.stdout.len()} bytes")
+    err(e) -> print("{what}: {e.message}")
+  }
+}
+
+fn sql(what: String, r: Int!) {
+  match r {
+    ok(n) -> print("{what}: {n}")
+    err(e) -> print("{what}: {e.message}")
+  }
+}
+
+fn main() -> ! {
+  let printf = command.new("printf")
+  run("whole", printf.args(["%s", "abcdef"]).env("CITY", "Laval").dir("/"))
+  run("argument", printf.args(["%s", "abc\0def"]))
+  run("program", command.new("printf\0x"))
+  run("variable", printf.arg("x").env("CITY", "Laval\0"))
+  run("folder", printf.arg("x").dir("/\0tmp"))
+
+  let db = sqlite.open(":memory:")
+  db.run("create table t (n integer, s text)")
+  db.exec("insert into t values (1, ?), (2, 'b')", ["a\0b"])
+  sql("run", db.run("delete from t where n = 1\0; delete from t"))
+  sql("exec", db.exec("delete from t where n = 1\0 or n = 2", []))
+  sql("query", db.exec("select 1; \0", []))
+  print("rows {db.query("select * from t", []).len()}, value of {(db.one("select s from t where n = 1", []).string("s") ?? "").len()} bytes")
+
+  match sqlite.open("shop.db\0?mode=ro") {
+    ok(_) -> print("opened")
+    err(e) -> print(e.message)
+  }
+  db.backup_to("copy.db\0.old") catch e {
+    print(e.message)
+  }
+}

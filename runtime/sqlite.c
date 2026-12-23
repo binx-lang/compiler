@@ -28,6 +28,8 @@ typedef struct Obj {
     _Atomic int64_t deadline; // a connection's: ms on the monotonic clock, 0 for none
     _Atomic int timed_out;
     int64_t tail; // a statement's: bytes of the SQL it used
+    int64_t total; // a statement's: the connection's total changes when it began
+    _Atomic int64_t changed; // a connection's: rows the last statement changed
 } Obj;
 
 static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -180,12 +182,31 @@ void *bx_sqlite_errstr(int64_t code) {
     return text_of(sqlite3_errstr((int)code));
 }
 
-// Runs `sql` (any number of statements, no values).
+// Rows a statement changed: what SQLite says after an INSERT, UPDATE or
+// DELETE. After any other it still gives the number of the one before, so
+// `before` (sqlite3_total_changes64 then) tells whether this one did
+// anything.
+static int64_t changed_since(sqlite3 *db, int64_t before) {
+    return sqlite3_total_changes64(db) == before ? 0 : sqlite3_changes64(db);
+}
+
+// Runs `sql` (any number of statements, no values), up to the first that
+// fails.
 int64_t bx_sqlite_exec(int64_t h, const BxStr *sql) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return SQLITE_MISUSE;
     char *p = c_string(sql);
-    int rc = sqlite3_exec(o->db, p, NULL, NULL, NULL);
+    int rc = SQLITE_OK;
+    o->changed = 0;
+    for (const char *at = p; rc == SQLITE_OK && *at;) {
+        sqlite3_stmt *st = NULL;
+        rc = sqlite3_prepare_v2(o->db, at, -1, &st, &at);
+        if (rc != SQLITE_OK || !st) continue; // only a comment, or nothing
+        int64_t before = sqlite3_total_changes64(o->db);
+        while (sqlite3_step(st) == SQLITE_ROW) {}
+        o->changed = changed_since(o->db, before);
+        rc = sqlite3_finalize(st);
+    }
     free(p);
     obj_put(o);
     return rc;
@@ -224,16 +245,15 @@ void bx_sqlite_interrupt(int64_t h) {
     obj_put(o);
 }
 
-// 0 changes, 1 last insert id, 2 total changes, 3 inside a transaction
-// (1) or not (0).
+// 0 the rows the last statement changed (0 for one that changes none, like
+// `create index`), 1 last insert id, 3 inside a transaction (1) or not (0).
 int64_t bx_sqlite_info(int64_t h, int64_t what) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return 0;
     int64_t v = 0;
     switch (what) {
-    case 0: v = sqlite3_changes64(o->db); break;
+    case 0: v = o->changed; break;
     case 1: v = sqlite3_last_insert_rowid(o->db); break;
-    case 2: v = sqlite3_total_changes64(o->db); break;
     case 3: v = !sqlite3_get_autocommit(o->db); break;
     }
     obj_put(o);
@@ -301,8 +321,8 @@ void bx_sqlite_finalize(int64_t h) {
     obj_put(s);
 }
 
-// 0 the bytes of SQL it used, 1 its parameters, 2 its columns, 3 whether
-// it changes nothing (1), 4 whether it's still there (1; 0 once finalized).
+// 0 the bytes of SQL it used, 1 its parameters, 2 its columns, 4 whether
+// it's still there (1; 0 once finalized).
 int64_t bx_sqlite_stmt_info(int64_t h, int64_t what) {
     Obj *s = obj_get(h, 2, 0);
     if (!s) return 0;
@@ -311,7 +331,6 @@ int64_t bx_sqlite_stmt_info(int64_t h, int64_t what) {
     case 0: v = s->tail; break;
     case 1: v = sqlite3_bind_parameter_count(s->stmt); break;
     case 2: v = sqlite3_column_count(s->stmt); break;
-    case 3: v = sqlite3_stmt_readonly(s->stmt); break;
     }
     obj_put(s);
     return v;
@@ -345,8 +364,11 @@ int64_t bx_sqlite_bind(int64_t h, int64_t i, int64_t kind, int64_t n, int64_t f,
 int64_t bx_sqlite_step(int64_t h) {
     Obj *s = obj_get(h, 2, 0);
     if (!s) return SQLITE_MISUSE;
+    sqlite3 *db = s->owner->db;
+    if (!sqlite3_stmt_busy(s->stmt)) s->total = sqlite3_total_changes64(db);
     int rc = sqlite3_step(s->stmt);
-    if (rc != SQLITE_ROW && rc != SQLITE_DONE) rc = sqlite3_extended_errcode(sqlite3_db_handle(s->stmt));
+    if (rc == SQLITE_DONE) s->owner->changed = changed_since(db, s->total);
+    else if (rc != SQLITE_ROW) rc = sqlite3_extended_errcode(db);
     obj_put(s);
     return rc;
 }

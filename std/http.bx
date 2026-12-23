@@ -61,6 +61,7 @@ extern fn bx_http_enforce()
 extern fn bx_http_log_err(line: String)
 extern fn bx_net_gone(h: Int) -> Bool
 extern fn bx_tls_gone(h: Int) -> Bool
+extern fn bx_io_broken() -> Bool
 
 // What `serve_with` does on SIGTERM or Ctrl+C.
 enum Shutdown {
@@ -632,6 +633,12 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   serve_stream(conn.fd, conn.fd, plain_read, plain_write, plain_close, plain_gone, handler)
 }
 
+// Whether the client waits to hear that its body is wanted (RFC 9110,
+// 10.1.1); HTTP/1.0 has no such answer.
+private fn wants_continue(head: String, version: String) -> Bool {
+  version != "HTTP/1.0" and (bx_http_header(head, "expect") ?? "").lower() == "100-continue"
+}
+
 // After a refusal, before closing: reads and drops what the client still
 // sends, until it closes too or the time is up (Limits.closing). At most
 // 16 MB, so nobody keeps a connection busy this way.
@@ -741,6 +748,13 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
           body = bx_http_bytes(buf, head_end, head_end + meta / 2)
           buf = bx_http_bytes(buf, head_end + meta / 2, buf.len())
         } else {
+          // A client that asked whether to send its body (curl, with a big
+          // one) waits for this. One too big gets its 413 without sending it.
+          if wants_continue(head, parts[3]) and buf.len() == head_end and meta / 2 <= MAX_BODY {
+            if not write(conn, "HTTP/1.1 100 Continue\r\n\r\n") {
+              break
+            }
+          }
           match read_body(buf, head_end, meta, conn, sock, read) {
             Whole(b, rest) -> {
               body = b
@@ -1126,7 +1140,9 @@ type Pending {
   }
 
   // Tries again up to `times` more times, `sleep_ms` apart, when there's no
-  // answer or the answer is 429 or 5xx. Other answers are final.
+  // answer or the answer is 429 or 5xx. Other answers are final. The server
+  // may have done what a request without an answer asked: retry a POST only
+  // when doing it twice is safe.
   fn retry(self, times: Int, sleep_ms: Int) -> Pending {
     var q = self
     q.retries = times
@@ -1147,7 +1163,8 @@ type Pending {
   }
 
   // Fails (Invalid) when an answer's body is larger than `bytes` (64 MB by
-  // default): a server can't make the program run out of memory.
+  // default), as sent or once unpacked: a server can't make the program run
+  // out of memory. It stops there, without unpacking the rest.
   fn max_size(self, bytes: Int) -> Pending {
     var q = self
     q.max_bytes = bytes
@@ -1293,6 +1310,7 @@ type Pending {
       full = base + path
     }
     if self.query.len() > 0 {
+      full = without_fragment(full)
       full = full + if full.contains("?") { "&" } else { "?" } + form_encode(self.query)
     }
     full
@@ -1349,13 +1367,17 @@ type Pending {
   private fn exchange(self, method: String, u: Url, headers: Map[String, String], body: Bytes) -> Response! {
     let key = u.pool_key(self.security)
     let deadline = time.now_ms() + self.timeout_ms
-    // A kept connection the server may have closed meanwhile: if it fails
-    // before any answer, the request goes again on a new one (once).
+    // A kept connection may close at the very moment the request goes out.
+    // The server may have received it, and done what it asks, all the same:
+    // it goes again, once and on a new connection, only when doing it twice
+    // is doing it once.
     match take_idle(if u.https or u.proxy_for() == "" { key } else { key + "|proxy" }) {
       some(l) -> {
         match self.on_link(l, method, u, headers, body, deadline) {
           Done(r) -> return r
-          Stale -> {}
+          Stale -> if not repeatable(method, headers) {
+            return Unavailable("{u.host}:{u.port} closed the connection without answering: it may have received the {method}, so it wasn't sent again (retry does that)")
+          }
         }
       }
       none -> {}
@@ -1821,7 +1843,7 @@ fn parse_url(url: String) -> Url! {
   if not https and not url.starts_with("http://") {
     return Invalid("not an http:// or https:// URL: {url}")
   }
-  let rest = url.slice(if https { 8 } else { 7 }, url.len())
+  let rest = without_fragment(url.slice(if https { 8 } else { 7 }, url.len()))
   let cut = rest.find("/") ?? rest.len()
   let ask = rest.find("?") ?? rest.len()
   let end = if ask < cut { ask } else { cut }
@@ -1833,8 +1855,6 @@ fn parse_url(url: String) -> Url! {
   if target == "" or target.starts_with("?") {
     target = "/" + target
   }
-  let hash = target.find("#") ?? target.len()
-  target = target.slice(0, hash)
   var host = authority
   var port = if https { 443 } else { 80 }
   // [::1]:8080, host:8080
@@ -1896,9 +1916,17 @@ fn resolve(from: String, location: String) -> String {
   if location.starts_with("/") {
     return origin + location
   }
-  // Relative to the current path's folder.
-  let path = from.slice(origin.len(), from.len())
+  let path = without_fragment(from.slice(origin.len(), from.len()))
+  if location == "" or location.starts_with("#") {
+    return origin + path
+  }
   let clean = path.slice(0, path.find("?") ?? path.len())
+  if location.starts_with("?") {
+    // The same path, with another query.
+    return origin + if clean == "" { "/" } else { clean } + location
+  }
+
+  // Relative to the current path's folder.
   var dir = "/"
   var i = clean.len() - 1
   while i >= 0 {
@@ -1911,10 +1939,15 @@ fn resolve(from: String, location: String) -> String {
   origin + dir + location
 }
 
+// A URL without its `#fragment`, which is for the client only: it's never sent.
+private fn without_fragment(url: String) -> String {
+  url.slice(0, url.find("#") ?? url.len())
+}
+
 // "https://api.example.com:8443" of a URL.
 fn origin_of(url: String) -> String {
   let start = (url.find("://") ?? -3) + 3
-  let rest = url.slice(start, url.len())
+  let rest = without_fragment(url.slice(start, url.len()))
   let end = rest.find("/") ?? rest.len()
   let ask = rest.find("?") ?? rest.len()
   url.slice(0, start + if ask < end { ask } else { end }).lower()
@@ -1939,24 +1972,25 @@ type Link {
     }
   }
 
-  // Data, none when the connection closed or nothing came in `ms`. `late`
-  // tells the two apart.
-  fn link_read(self, ms: Int) -> Bytes? {
+  // Data, none when the connection closed, or broke (bx_io_broken); a
+  // failure when nothing came in `ms`.
+  fn link_read(self, ms: Int) -> Bytes?! {
     match self.secure {
-      some(c) -> {
-        let r = c.read_bytes_within(ms) catch e {
-          return none
-        }
-        r
-      }
+      some(c) -> c.read_bytes_within(ms)
       none -> match self.plain {
-        some(c) -> {
-          let r = c.read_bytes_within(ms) catch e {
-            return none
-          }
-          r
-        }
+        some(c) -> c.read_bytes_within(ms)
         none -> none
+      }
+    }
+  }
+
+  // The server closed it, as far as this side has heard. Without waiting.
+  fn link_gone(self) -> Bool {
+    match self.secure {
+      some(c) -> bx_tls_gone(c.session)
+      none -> match self.plain {
+        some(c) -> bx_net_gone(c.fd)
+        none -> true
       }
     }
   }
@@ -2030,7 +2064,8 @@ type Link {
       let got = self.chunked(rest, deadline, max)?
       body = got
     } else {
-      match (bx_http_header(head, "content-length") ?? "").to_int() {
+      let length = bx_http_header(head, "content-length") ?? ""
+      match length.to_int() {
         some(size) -> {
           if size < 0 {
             return Invalid("the answer's length is a negative number: {size}")
@@ -2047,6 +2082,9 @@ type Link {
           body = rest.slice(0, size)
         }
         none -> {
+          if length != "" {
+            return Invalid("the answer's length isn't a number: {length}")
+          }
           // No length: the body ends when the server closes.
           reusable = false
           while true {
@@ -2055,7 +2093,13 @@ type Link {
             }
             match self.more(deadline)? {
               some(b) -> rest = rest + b
-              none -> break
+              none -> {
+                // Broken off is not the end: `rest` is only a part of it.
+                if bx_io_broken() {
+                  return Unavailable("the connection to the server broke in the middle of its answer")
+                }
+                break
+              }
             }
           }
           body = rest
@@ -2063,13 +2107,12 @@ type Link {
       }
     }
     if (bx_http_header(head, "content-encoding") ?? "").lower() == "gzip" and body.len() > 0 {
-      let plain = gzip.decompress(body) catch e {
+      body = gzip.decompress_up_to(body, if max < 0 { 0 } else { max }) catch e {
+        if e.fields.has("too_large") {
+          return Invalid("the answer unpacks to more than the {max} bytes allowed (max_size)")
+        }
         return Invalid("the answer says gzip, but isn't: {e.message}")
       }
-      if plain.len() > max {
-        return Invalid("the answer unpacks to more than the {max} bytes allowed (max_size)")
-      }
-      body = plain
     }
     Answer(code, head, body, reusable)
   }
@@ -2080,14 +2123,8 @@ type Link {
     if left <= 0 {
       return Unavailable("no complete answer in time (timeout)")
     }
-    match self.link_read(left) {
-      some(b) -> b
-      none -> {
-        if time.now_ms() >= deadline {
-          return Unavailable("no complete answer in time (timeout)")
-        }
-        none
-      }
+    self.link_read(left) catch _ {
+      return Unavailable("no complete answer in time (timeout)")
     }
   }
 
@@ -2099,6 +2136,9 @@ type Link {
     while true {
       var line_end = buf.find(crlf) ?? -1
       while line_end < 0 {
+        if buf.len() > 64 * 1024 {
+          return Invalid("a chunk's size line is larger than 64 KB")
+        }
         match self.more(deadline)? {
           some(b) -> buf = buf + b
           none -> return Unavailable("the server closed the connection in the middle of its answer")
@@ -2116,6 +2156,9 @@ type Link {
         // Trailer lines, if any, then an empty line: read up to its end, so
         // nothing of this answer is left for the next one on the connection.
         while not trailers_done(buf) {
+          if buf.len() > 64 * 1024 {
+            return Invalid("the answer's trailer is larger than 64 KB")
+          }
           match self.more(deadline)? {
             some(b) -> buf = buf + b
             none -> return Unavailable("the server closed the connection in the middle of its answer")
@@ -2139,14 +2182,36 @@ type Link {
   }
 }
 
+// Whether a request can be sent again without being asked: the method does
+// the same when repeated (RFC 9110, 9.2.2), or the caller gave the request
+// an Idempotency-Key, by which the server knows a second one.
+private fn repeatable(method: String, headers: Map[String, String]) -> Bool {
+  match method {
+    "GET" -> return true
+    "HEAD" -> return true
+    "PUT" -> return true
+    "DELETE" -> return true
+    "OPTIONS" -> return true
+    "TRACE" -> return true
+    _ -> {}
+  }
+  for name in headers.keys() {
+    if name.lower() == "idempotency-key" {
+      return true
+    }
+  }
+  false
+}
+
 // A kept connection, unused for less than 50 s (servers close idle ones
-// after a minute or more; Go keeps them 90 s, nginx 75 s).
+// after a minute or more; Go keeps them 90 s, nginx 75 s), and which the
+// server hasn't closed.
 fn take_idle(key: String) -> Link? {
   let idle: Channel[Link] = channel_named(key)
   while true {
     match idle.receive_within(0).value() {
       some(l) -> {
-        if time.now_ms() - l.idle_since < 50_000 {
+        if time.now_ms() - l.idle_since < 50_000 and not l.link_gone() {
           return l
         }
         l.link_close()
@@ -2159,7 +2224,7 @@ fn take_idle(key: String) -> Link? {
 
 enum Tried {
   Done(result: Response!)
-  // Nothing came back on a kept connection: try a new one.
+  // The connection closed before any answer.
   Stale
 }
 

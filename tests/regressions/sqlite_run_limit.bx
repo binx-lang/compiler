@@ -1,0 +1,42 @@
+// native
+// `run` past its time limit failed with "interrupted", as if another
+// process had cancelled it; and a statement that changes no rows, like
+// `create index`, gave the number of the one before.
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let slow = "with recursive c(n) as (select 1 union all select n + 1 from c) select count(*) from c"
+  match db.with_timeout(50).run("create table seen (n integer); {slow}") {
+    ok(_) -> print("ran")
+    err(e) -> print("{e.message}, timeout={e.fields["timeout"] ?? "no"}")
+  }
+
+  // The limit is lifted for what comes next.
+  print(db.run("insert into seen values (1), (2)"))
+
+  db.run("create table t (n integer)")
+  print("insert {db.exec("insert into t values (1), (2), (3)", [])}")
+  print("create index {db.exec("create index i on t (n)", [])}")
+  print("begin {db.exec("begin immediate", [])}")
+  print("update {db.exec("update t set n = n + 1 where n > 1", [])}")
+  print("the same number {db.exec("update t set n = n + 1 where n > 1", [])}")
+  print("update nothing {db.exec("update t set n = 0 where n > 100", [])}")
+  print("commit {db.exec("commit", [])}")
+
+  // `run` gives what its last statement changed, comments aside.
+  print("run {db.run("delete from t where n > 1; create index j on t (n)")}")
+  print("run {db.run("create table u (n integer); insert into u values (1), (2); -- done")}")
+  print("run {db.run("drop table u; ")}")
+
+  // Up to the first that fails.
+  match db.run("insert into t values (7); insert into nowhere values (1); insert into t values (8)") {
+    ok(_) -> print("ran")
+    err(e) -> print(e.message)
+  }
+  print(db.one("select count(*) as n from t", []).int("n") ?? 0)
+
+  let st = db.prepare("insert into t values (?)")
+  print("prepared {st.apply(["1"])} {db.exec("create table v (n integer)", [])} {st.apply(["2"])}")
+  st.release()
+}

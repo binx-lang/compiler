@@ -1567,6 +1567,13 @@ int64_t bx_io_wait_needed(void) {
     return w;
 }
 
+// After a read that gave none: whether the connection broke (reset, or a TLS
+// one that ended without the goodbye TLS asks for) rather than ended as it
+// should. What was read before may then be only a part. (std library)
+int64_t bx_io_broken(void) {
+    return bx_current()->io_broken;
+}
+
 // ---------------------------------------------------------------- stacks
 
 // Moves the running process to a bigger stack. Returns how far it moved.

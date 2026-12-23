@@ -1,0 +1,40 @@
+// native
+// A URL's #fragment became part of the host, or swallowed the query added
+// after it, and a redirect to "?page=2" lost the path.
+import http
+
+fn parts(url: String) {
+  match http.parse_url(url) {
+    ok(u) -> print("{url}: {u.host} {u.port} {u.target}")
+    err(e) -> print("{e.message}")
+  }
+}
+
+fn go(from: String, to: String) {
+  print("{from} + {to} = {http.resolve(from, to)}")
+}
+
+fn main() -> ! {
+  parts("http://example.com#top")
+  parts("https://example.com:8443#top/of?page")
+  parts("http://example.com?a=1#top")
+  parts("http://example.com/list?a=1#top")
+  parts("http://#top")
+
+  go("http://shop.ca/list?page=1", "?page=2")
+  go("http://shop.ca/a/list#top", "?page=2")
+  go("http://shop.ca", "?page=2")
+  go("http://shop.ca?page=1", "?page=2")
+  go("http://shop.ca/list?page=1#top", "#end")
+  go("http://shop.ca/list?page=1", "")
+  go("http://shop.ca/a/list?next=/b/c", "other#top")
+  go("http://shop.ca/a/list", "/b")
+  print(http.origin_of("http://Shop.ca#top"))
+
+  http.fake({"*": http.text("ok")})
+  let _ = http.with_query({"page": "2"}).get("http://shop.ca/list#top")
+  let _ = http.with_query({"page": "2"}).get("http://shop.ca/list?a=1#top")
+  for s in http.sent() {
+    print(s.url)
+  }
+}
