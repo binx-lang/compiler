@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Security: `crypto.pbkdf2_sha256` and `pbkdf2_sha512` with more than 4,294,967,295 iterations did far fewer**: the count wrapped around, and 4,294,967,297 was 1. A count outside 1 to 4,294,967,295 stops the program with a clear message.
 - **Fixed: a zero byte cut texts short without a word**: `command` started programs with half an argument, and `sqlite` dropped the SQL after it (`"delete from t where id = 1\0 and ..."`). Both now fail with `Invalid`; a text given for a `?` may still have one.
 - **Fixed in `sqlite`:** `run` past its time limit fails with `Unavailable` and `e.fields["timeout"]`, like `query`, instead of "interrupted"; and a statement that changes no rows (`create index`, `begin`) gives 0, not the number of the statement before.
 - **Fixed: `sqlite` read text that is not UTF-8 as `""`**, as if the column were empty (another program can write such text). `row.bytes` gives its bytes, `row.value` a `Blob`, and `row.string` stops the program naming the column, as it does for bytes.

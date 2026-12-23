@@ -239,7 +239,8 @@ void *bx_crypto_hmac_sha256(const BxStr *key, const BxStr *msg) {
     return bx_str_from((const char *)out, 32);
 }
 
-// The caller (std/crypto.bx) has checked 1 <= iterations and 1 <= len <= 1024.
+// The caller (std/crypto.bx) has checked 1 <= iterations < 2^32 (mbedTLS counts them
+// in 32 bits) and 1 <= len <= 1024.
 void *bx_crypto_pbkdf2_sha256(const BxStr *password, const BxStr *salt, int64_t iterations, int64_t len) {
     unsigned char out[1024];
     mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, (const unsigned char *)password->data, (size_t)password->len,
@@ -364,7 +365,7 @@ void *bx_crypto_hmac_sha1(const BxStr *key, const BxStr *msg) {
 }
 
 // PBKDF2 with HMAC-SHA-512; std/crypto.bx checked `len` (1 to 1024) and
-// `iterations` (1 or more).
+// `iterations` (1 to 2^32 - 1).
 void *bx_crypto_pbkdf2_sha512(const BxStr *password, const BxStr *salt, int64_t iterations, int64_t len) {
     unsigned char *out = malloc((size_t)len);
     if (!out) bx_fatal("out of memory");

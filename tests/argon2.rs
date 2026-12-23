@@ -315,6 +315,8 @@ fn wrong_costs_panic() {
     print(crypto.password_hash_with("x", crypto.Argon2(passes: 0)))
   } else if c == "pbkdf2_iterations" {
     print(crypto.pbkdf2_sha512(pw, salt, 0, 32).len())
+  } else if c == "pbkdf2_iterations_high" {
+    print(crypto.pbkdf2_sha512(pw, salt, 4_294_967_297, 32).len())
   } else if c == "pbkdf2_len_low" {
     print(crypto.pbkdf2_sha512(pw, salt, 1, 0).len())
   } else if c == "pbkdf2_len_high" {
@@ -338,7 +340,8 @@ fn wrong_costs_panic() {
         ("len_high", "crypto.argon2id: the length must be from 4 to 1024 bytes, got 1025"),
         ("salt", "crypto.argon2id: the salt must be at least 8 bytes, got 7"),
         ("hash_costs", "crypto.argon2id: passes must be from 1 to 4294967295, got 0"),
-        ("pbkdf2_iterations", "crypto.pbkdf2_sha512: iterations must be at least 1, got 0"),
+        ("pbkdf2_iterations", "crypto.pbkdf2_sha512: iterations must be from 1 to 4294967295, got 0"),
+        ("pbkdf2_iterations_high", "crypto.pbkdf2_sha512: iterations must be from 1 to 4294967295, got 4294967297"),
         ("pbkdf2_len_low", "crypto.pbkdf2_sha512: the length must be from 1 to 1024 bytes, got 0"),
         ("pbkdf2_len_high", "crypto.pbkdf2_sha512: the length must be from 1 to 1024 bytes, got 1025"),
     ];

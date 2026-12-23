@@ -476,7 +476,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.ed25519_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a key or signature of the wrong length: they usually come from outside. |
 | `crypto.hmac_sha256(key, msg) -> Bytes` | HMAC-SHA-256: 32 bytes only someone with the key can make (webhook signatures, tokens). |
 | `crypto.hmac_md5(key, msg) -> Bytes` | HMAC-MD5, 16 bytes: only for old protocols that ask for it (SMTP's CRAM-MD5 login). Use `hmac_sha256` for anything new. |
-| `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. |
+| `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
 | `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
 | `crypto.aes256_gcm_seal(key, nonce, plain, aad) -> Bytes` | `plain` encrypted with AES-256-GCM, followed by its 16-byte tag. `key` is 32 bytes, `nonce` 12 (never reuse a nonce with the same key: make each with `crypto.random_bytes(12)`). `aad` is extra data that isn't encrypted but must match when opening (an id, a version; `"".to_bytes()` for none). Another key or nonce length panics. |
@@ -488,7 +488,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.rsa_verify(public_key, data, signature) -> Bool` | Whether `signature` is `rsa_sign`'s signature of `data` by the key matching `public_key` (PEM). `false` for a wrong key, data or signature, or a key that isn't RSA. |
 | `crypto.rsa_public_key(private_key) -> Bytes!` | The public half of an RSA private key, as DER SubjectPublicKeyInfo: what a DKIM DNS record holds (`p=` in base64). |
 | `crypto.hmac_sha1(key, msg) -> Bytes` | HMAC-SHA-1, 20 bytes: for protocols that ask for it, such as TOTP codes (RFC 6238, the six digits of authenticator apps) and older webhook signatures. SHA-1's weakness doesn't break HMAC, but use `hmac_sha256` for anything new. |
-| `crypto.pbkdf2_sha512(password, salt, iterations, len) -> Bytes` | `pbkdf2_sha256` with HMAC-SHA-512, for protocols and password stores that ask for it (SCRAM-SHA-512). For storing passwords use 210,000 iterations or more, or better, `password_hash`. `iterations` below 1 or `len` outside 1 to 1024 panics. |
+| `crypto.pbkdf2_sha512(password, salt, iterations, len) -> Bytes` | `pbkdf2_sha256` with HMAC-SHA-512, for protocols and password stores that ask for it (SCRAM-SHA-512). For storing passwords use 210,000 iterations or more, or better, `password_hash`. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
 
 ### Passwords: Argon2id
 
