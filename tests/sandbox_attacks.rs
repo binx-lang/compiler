@@ -7,8 +7,12 @@
 //! faces all of them, on every system.
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The signal of a system call the filter kills for: 31 on Linux, 12 on macOS.
+const SIGSYS: i32 = if cfg!(target_os = "linux") { 31 } else { 12 };
 
 struct Attack {
     name: String,
@@ -74,6 +78,8 @@ fn try_it(exe: &Path, dir: &Path, name: &str, sandbox: &str) -> Option<bool> {
     match out.lines().last() {
         Some("worked") => Some(true),
         Some("failed") => Some(false),
+        // Killed by the sandbox on the spot (32-bit calls on x86-64).
+        _ if sandbox == "on" && o.status.signal() == Some(SIGSYS) => Some(false),
         _ if sandbox == "on" && err.contains("can't be enforced on this system") => {
             // Only an emulated Intel Linux may lack it.
             assert!(
