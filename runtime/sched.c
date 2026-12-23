@@ -1844,6 +1844,7 @@ static int64_t parse_size(BxStr *text, const char *fn) {
 // process.limit_memory("64 MB"): the running process (and those it starts
 // from now on) may hold at most this much memory.
 static int64_t run_budget(BxProc *p);
+static void count_so_far(BxProc *p);
 
 void bx_proc_limit_memory(BxStr *text) {
     int64_t limit = parse_size(text, "limit_memory");
@@ -1851,7 +1852,7 @@ void bx_proc_limit_memory(BxStr *text) {
     BxCRefs *c = crefs_of(p);
     c->mem_limit = limit;
     // Takes effect now, for the rest of this turn too.
-    p->mem += bx_turn_used();
+    count_so_far(p);
     bx_turn_begin(run_budget(p));
 }
 
@@ -1956,6 +1957,17 @@ static int64_t run_budget(BxProc *p) {
     return b;
 }
 
+// In the middle of p's run, before a new count starts (bx_turn_begin): what
+// it took so far is counted now, for its group too. The group's total is
+// always the sum of its members' `mem`, so that a member that leaves takes
+// away exactly what it had added.
+static void count_so_far(BxProc *p) {
+    int64_t used = bx_turn_used();
+    p->mem += used;
+    BxMemGroup *g = group_of(p);
+    if (g) atomic_fetch_add_explicit(&g->total, used, memory_order_relaxed);
+}
+
 // A member ends: its memory leaves the group.
 static void group_leave(BxProc *p) {
     BxMemGroup *g = group_of(p);
@@ -1979,7 +1991,7 @@ static void group_leave(BxProc *p) {
 void bx_proc_share_memory(BxStr *text) {
     int64_t limit = parse_size(text, "share_memory");
     BxProc *p = bx_current();
-    p->mem += bx_turn_used();
+    count_so_far(p);
     group_leave(p);
     BxMemGroup *g = group_new(limit);
     crefs_of(p)->group = g;
