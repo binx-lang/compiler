@@ -331,6 +331,7 @@ pub fn test_cmd(args: &[String]) {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(c) = cases.get(i) else { break };
                 let cov_file = opts.coverage.then(|| dir.join(format!("cov{i}")));
+                let _w = crate::waiting::on(format!("running the test \"{}\"", c.name));
                 let ran = run_seeded(&exes[c.file], c.index, timeout, cov_file.as_deref(), seeds);
                 *results[i].lock().unwrap() = Some(ran);
                 if compare_file[c.file] {

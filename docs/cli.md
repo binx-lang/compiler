@@ -929,6 +929,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | `BINX_RUNTIME_COVERAGE=1` | For compiler work: programs are built with a runtime compiled with clang's coverage counters, so `ci/coverage.sh` can measure which lines of the C runtime the tests run (macOS; the runtime gets its own cache). A sandboxed program may still write the counters' folder. |
 | `BINX_RUNTIME_PROFILE=<path>` | With `BINX_RUNTIME_COVERAGE`: where the counters go, apart from the Rust compiler's own (`%8m` merges every run into a few files). |
 | `BINX_HOME=path` | Where downloaded packages (`packages/`), the compiled runtime (`cache/`) and the last update check (`update-check`) are kept. The default is `~/.binx`. |
+| `BINX_STILL_AFTER=seconds` | A download, a build step or a test that takes long says so: `binx: still waiting for https://example.com/shop (10 s)`, again at 30 and 60 seconds, then every minute. This changes when the first note comes (10 by default); `0` turns them off. |
 | `BINX_OFFLINE=1` | Same as `--offline` on every command: nothing is downloaded (packages, kits, the update check). See [Building offline](packages.md#building-offline---offline). |
 | `BINX_NO_UPDATE_CHECK=1` | No "binx X is out" note, and no check for one. It's also off when `CI` is set and when the output isn't a terminal. |
 | `BINX_UPDATE_CHECK=1` | Checks and shows the note even when the output isn't a terminal (not in CI). |

@@ -24,6 +24,7 @@ use crate::jsonv::{self, J};
 use crate::sha256::Sha256;
 use crate::signing::Signer;
 use crate::stdlib::STD;
+use crate::waiting;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -577,6 +578,9 @@ pub fn home() -> PathBuf {
 /// Runs git. Addresses and names that come from a binx.json go after a
 /// `--`, so none is taken for an option.
 fn git(args: &[&str]) -> Result<String, String> {
+    // Only what goes over the network is given an address after `--`.
+    let url = args.iter().skip_while(|a| **a != "--").nth(1);
+    let _w = url.map(|u| waiting::on(format!("waiting for {}", waiting::address(u))));
     let out = Command::new("git")
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")

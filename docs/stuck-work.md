@@ -22,6 +22,7 @@ BinX already notices some cases by itself:
 
 - When **every** process waits on a channel that nothing can wake, the program stops with [`deadlock`](concurrency.md#deadlock-detection).
 - `binx test` stops a test that runs for more than 10 seconds (`--timeout` changes it).
+- BinX's own commands tell you what they wait for when something takes long: `binx: still waiting for https://example.com/shop (10 s)`.
 
 But when **one** process is stuck and the others go on, BinX can't know. A worker waiting for its next job looks exactly like one waiting for an answer that never comes. The first may wait all weekend; the second is a problem after a minute. Only you know which is which, and how long is too long.
 
