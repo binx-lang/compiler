@@ -95,7 +95,7 @@ fn upgrade_renames_reserved_words_in_a_project() {
         "--> main.bx:8:10",
         "--> main.bx:15:20",
         "conditions on shared behavior, as in Rust and Swift",
-        "and 1 call from other files to what's renamed",
+        "and 1 call to what's renamed",
         "Run `binx upgrade --fix`",
     ] {
         assert!(e.contains(want), "expected {want:?} in:\n{e}");
@@ -142,6 +142,110 @@ fn upgrade_renames_reserved_words_in_a_project() {
     ok(&r);
     assert!(
         err(&r).contains("ok: nothing in it needs to change"),
+        "{}",
+        err(&r)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The calls of a method that is renamed are renamed with it, but not a field
+/// of that name. Libraries and tests, which no program uses, are changed and
+/// compiled too.
+#[test]
+fn upgrade_renames_the_calls_of_a_method() {
+    let d = temp("upgrade-methods");
+    let home = d.join("home");
+    let app = d.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        app.join("binx.json"),
+        "{\n  \"name\": \"app\",\n  \"edition\": \"2027\"\n}\n",
+    )
+    .unwrap();
+    let query = "type Row {
+  where: Int
+}
+
+type Query {
+  text: String
+  n: Int = 0
+
+  fn where(self, c: String) -> Query {
+    Query(text: \"{self.text} {c}\", n: self.n + 1)
+  }
+
+  var fn yield(self, n: Int) {
+    self.text = \"{self.text}:{n}\"
+  }
+
+  fn both(self) -> Query {
+    self.where(\"a\").where(\"b\")
+  }
+}
+
+fn is(q: Query) -> Bool {
+  let row = Row(where: q.n)
+  row.where > 0
+}
+
+fn users() -> String {
+  var q = Query(text: \"select\").both()
+  q.yield(3)
+  \"{q.where(\"c\").text} {q.n} {is(q)}\"
+}
+";
+    fs::write(app.join("query.bx"), query).unwrap();
+    // A library no program imports, a test, and a program that calls the
+    // module by another name.
+    let lib = "import query\n\ntype Row {\n  n: Int\n}\n\nfn first(q: query.Query) -> String {\n  let f = fn(r: Row) => q.where(\"r{r.n}\").text\n  f(Row(1))\n}\n";
+    fs::write(app.join("lib.bx"), lib).unwrap();
+    let test = "import query\n\nfn test_where() {\n  assert_eq(query.Query(text: \"x\").where(\"y\").text, \"x y\")\n}\n";
+    fs::write(app.join("query_test.bx"), test).unwrap();
+    let main = "import query as q\n\nfn main() {\n  print(q.users())\n  print(q.is(q.Query(text: \"m\").where(\"n\")))\n}\n";
+    fs::write(app.join("main.bx"), main).unwrap();
+
+    let r = binx(&app, &home, &["upgrade", "--fix", "--yes"]);
+    ok(&r);
+    let read = |f: &str| fs::read_to_string(app.join(f)).unwrap();
+    assert_eq!(
+        read("query.bx"),
+        query
+            .replace("fn where(", "fn where_(")
+            .replace(".where(", ".where_(")
+            .replace("yield(", "yield_(")
+            .replace("fn is(", "fn is_(")
+            .replace("{is(", "{is_(")
+    );
+    assert_eq!(read("lib.bx"), lib.replace(".where(", ".where_("));
+    assert_eq!(read("query_test.bx"), test.replace(".where(", ".where_("));
+    assert_eq!(
+        read("main.bx"),
+        main.replace("q.is(", "q.is_(")
+            .replace(".where(", ".where_(")
+    );
+    let r = binx(&app, &home, &["run", "main.bx"]);
+    ok(&r);
+    assert_eq!(out(&r), "select a b:3 c 2 true\ntrue\n");
+    ok(&binx(&app, &home, &["check", "lib.bx"]));
+    ok(&binx(&app, &home, &["test"]));
+
+    // A program with an error of its own: that error, and nothing written.
+    fs::write(app.join("main.bx"), main.replace("print(", "prin(")).unwrap();
+    fs::write(app.join("query.bx"), query).unwrap();
+    let r = binx(&app, &home, &["upgrade", "--fix", "--yes"]);
+    assert_eq!(r.status.code(), Some(1));
+    assert!(err(&r).contains("`prin` is not defined"), "{}", err(&r));
+    assert_eq!(read("query.bx"), query);
+
+    // A library with one is changed, and a note says what may be missed.
+    let bad = d.join("bad");
+    fs::create_dir_all(&bad).unwrap();
+    fs::write(bad.join("binx.json"), "{\n  \"name\": \"bad\"\n}\n").unwrap();
+    let text = "type P {\n  n: Int\n\n  fn is(self) -> Int {\n    self.n\n  }\n}\n\nfn f(p: P) -> Int {\n  p.is() + missing()\n}\n";
+    fs::write(bad.join("bad.bx"), text).unwrap();
+    let r = binx(&bad, &home, &["upgrade", "--fix", "--yes"]);
+    assert!(
+        err(&r).contains("bad.bx doesn't compile, so calls in it may be missed"),
         "{}",
         err(&r)
     );

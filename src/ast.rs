@@ -70,6 +70,9 @@ pub struct Module {
     pub twins: Vec<(usize, usize)>,
     /// The span of every expression, for runtime error messages.
     pub spans: Vec<Span>,
+    /// Where each `{` is that opens a block from a line of its own (`binx fmt`
+    /// moves it up; a Map that starts a line stays there).
+    pub low_braces: Vec<usize>,
 }
 
 /// `let NAME = value` outside functions: a value fixed when the program

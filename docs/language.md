@@ -505,7 +505,7 @@ let qst = (subtotal * 0.09975).round(2)        // 5.96
 print("total: {subtotal + gst + qst}")         // total: 68.65
 ```
 
-**Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, and `[9.99, 100]` as a `List[Decimal]`. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
+**Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, `[9.99, 100]` as a `List[Decimal]`, the result of a function or a closure (`-> Decimal`, `-> Decimal!`, `-> Decimal?`), and the branches of an `if`, `match` or `catch` used there. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
 
 **Precision.** A Decimal has at most 38 digits in total, and at most 38 after the point.
 
@@ -1487,6 +1487,7 @@ dd at app.bx:5
 ```
 
 - Your own types show their field names; lists, maps and optionals show their contents (`none` when empty); strings are quoted, so spaces and special characters are visible. A value that fits in 80 columns stays on one line; a longer one gets one line per field or item.
+- Values can hold others without end (a `next: Node?` in each `Node`), so `dump` shows 100 inside one another, then `...` for what the last one holds: `next: Node { ... }`. The environment variable `BINX_DUMP_DEPTH`, 1 to 1000, changes that.
 - Channels and functions show only what they are (`<channel>`, `<function>`).
 - The output goes to standard error, so it doesn't mix with what your program prints for its users. A dump is written all at once, so dumps from different processes never interleave.
 - `dd` isn't treated as the end of the function, so you can put one in the middle of working code without the "unreachable code" error for the lines below it.

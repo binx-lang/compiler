@@ -274,7 +274,8 @@ use stdlib::STD;
 
 thread_local! {
     /// `binx upgrade --fix` checks your code in the edition it moves to,
-    /// before writing anything.
+    /// before writing anything (and first in `edition::UNRESERVED`, to find
+    /// what the names it changes are).
     static OWN_EDITION: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
@@ -1087,7 +1088,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             match (ctx, &project) {
                 (Some(i), Some(p)) => p.pkgs[i].edition,
                 (None, Some(p)) => OWN_EDITION.with(|e| e.get()).unwrap_or(p.edition),
-                _ => edition::LATEST,
+                _ => OWN_EDITION.with(|e| e.get()).unwrap_or(edition::LATEST),
             }
         };
         if edition::reserves(rules) {
@@ -1473,7 +1474,8 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
 }
 
 /// The whole lines a statement occupies, if nothing else shares them (a
-/// trailing comment goes with the statement). `lead`: what may come
+/// trailing comment goes with the statement, unless it goes on for more lines
+/// or has code after it). `lead`: what may come
 /// before the span on its line (`import` before a module name).
 fn whole_lines(text: &str, (a, b): (usize, usize), lead: &str) -> Option<(usize, usize, String)> {
     let start = text[..a].rfind('\n').map_or(0, |p| p + 1);
@@ -1485,7 +1487,7 @@ fn whole_lines(text: &str, (a, b): (usize, usize), lead: &str) -> Option<(usize,
     if !rest.is_empty()
         && !rest.starts_with('#')
         && !rest.starts_with("//")
-        && !rest.starts_with("/*")
+        && !(rest.starts_with("/*") && rest.find("*/") == Some(rest.len() - 2))
     {
         return None;
     }

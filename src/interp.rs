@@ -38,11 +38,72 @@ pub enum V {
     Bool(bool),
     Str(Rc<str>),
     Bytes(Rc<[u8]>),
-    List(Rc<Vec<V>>),
+    List(Rc<Items>),
     Map(Rc<MapV>),
-    Struct(Rc<Vec<V>>),
+    Struct(Rc<Items>),
     Chan(usize),
     Func(u32),
+}
+
+/// A list's items, or the fields of a struct.
+#[derive(Clone, Debug)]
+pub struct Items(Vec<V>);
+
+pub fn shared(v: Vec<V>) -> Rc<Items> {
+    Rc::new(Items(v))
+}
+
+impl std::ops::Deref for Items {
+    type Target = Vec<V>;
+    fn deref(&self) -> &Vec<V> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Items {
+    fn deref_mut(&mut self) -> &mut Vec<V> {
+        &mut self.0
+    }
+}
+
+/// Frees what a list, a struct or a map held. Values can be linked without
+/// end (`next: Node?`), and Rust frees one inside the other: past `NEST`
+/// levels, what's left waits in a list until the first call is back.
+fn free(held: Vec<V>) {
+    const NEST: u32 = 200;
+    thread_local! {
+        static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static LATER: std::cell::RefCell<Vec<Vec<V>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let nested = |v: &V| matches!(v, V::List(_) | V::Struct(_) | V::Map(_));
+    if !held.iter().any(nested) {
+        return;
+    }
+    let depth = DEPTH.get();
+    if depth == NEST {
+        LATER.with_borrow_mut(|l| l.push(held));
+        return;
+    }
+    DEPTH.set(depth + 1);
+    drop(held);
+    if depth == 0 {
+        while let Some(more) = LATER.with_borrow_mut(|l| l.pop()) {
+            drop(more);
+        }
+    }
+    DEPTH.set(depth);
+}
+
+impl Drop for Items {
+    fn drop(&mut self) {
+        free(std::mem::take(&mut self.0));
+    }
+}
+
+impl Drop for MapV {
+    fn drop(&mut self) {
+        free(self.pairs.drain(..).map(|(_, v)| v).collect());
+    }
 }
 
 /// A Map key: an Int or a String.
@@ -1560,13 +1621,13 @@ impl Vm {
                     0,
                     up,
                 ];
-                let l = V::List(Rc::new(v.iter().map(|&n| V::Int(n)).collect()));
+                let l = V::List(shared(v.iter().map(|&n| V::Int(n)).collect()));
                 self.procs[pid].as_mut().unwrap().stack.push(l);
                 Ok(Stop::Go)
             }
             Some(Native::Proc(name)) if name == "bx_proc_locals" => {
                 let l = self.procs[pid].as_ref().unwrap().locals.clone();
-                self.procs[pid].as_mut().unwrap().stack.push(V::List(Rc::new(l)));
+                self.procs[pid].as_mut().unwrap().stack.push(V::List(shared(l)));
                 Ok(Stop::Go)
             }
             Some(Native::Proc(name)) if name == "bx_proc_set_locals" => {
@@ -2104,6 +2165,7 @@ impl Vm {
                 let site = &self.p.dumps[i as usize];
                 let vals = st.split_off(st.len() - site.items.len());
                 let mut text = format!("{}\n", site.head);
+                let depth = dump_depth();
                 for ((src, t), v) in site.items.iter().zip(&vals) {
                     text.push_str("  ");
                     text.push_str(src);
@@ -2115,6 +2177,7 @@ impl Vm {
                             structs: &self.p.structs,
                             hidden: &self.p.hidden,
                             enums: &self.p.enums,
+                            depth,
                         },
                         2,
                         false,
@@ -2201,7 +2264,7 @@ impl Vm {
                         "List.filled can't make a list of {n} items: no computer has that much memory"
                     ));
                 }
-                st.push(V::List(Rc::new(vec![v; n as usize])));
+                st.push(V::List(shared(vec![v; n as usize])));
             }
             Op::Len => {
                 let n = match st.pop().unwrap() {
@@ -2284,7 +2347,7 @@ impl Vm {
             }
             Op::MkList(k) => {
                 let items = st.split_off(st.len() - k as usize);
-                st.push(V::List(Rc::new(items)));
+                st.push(V::List(shared(items)));
             }
             Op::MkStruct(perm) => {
                 let vals = st.split_off(st.len() - perm.len());
@@ -2292,7 +2355,7 @@ impl Vm {
                 for (v, &fi) in vals.into_iter().zip(perm.iter()) {
                     fields[fi as usize] = v;
                 }
-                st.push(V::Struct(Rc::new(fields)));
+                st.push(V::Struct(shared(fields)));
             }
             Op::Field(i) => {
                 let V::Struct(s) = st.pop().unwrap() else {
@@ -2332,7 +2395,7 @@ impl Vm {
                     .iter()
                     .map(|(k, v)| if keys { k.value() } else { v.clone() })
                     .collect();
-                st.push(V::List(Rc::new(items)));
+                st.push(V::List(shared(items)));
             }
             Op::RemovePath(slot, steps) => {
                 let k = MKey::of(&st.pop().unwrap());
@@ -2907,7 +2970,7 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             } else {
                 s.split(&*sep).map(|p| V::Str(p.into())).collect()
             };
-            V::List(Rc::new(parts))
+            V::List(shared(parts))
         }
         "trim" => {
             let b = s.as_bytes();
@@ -3016,6 +3079,18 @@ struct Tables<'a> {
     structs: &'a Structs,
     hidden: &'a [Vec<bool>],
     enums: &'a [Vec<usize>],
+    /// How many values inside one another are shown (`dump_depth`).
+    depth: usize,
+}
+
+/// `BINX_DUMP_DEPTH`, 1 to 1000: how many values inside one another `dump`
+/// shows, 100 unless it's set. As runtime/dump.c.
+fn dump_depth() -> usize {
+    std::env::var("BINX_DUMP_DEPTH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| (1..=1000).contains(n))
+        .unwrap_or(100)
 }
 
 /// `dd`/`dump` text of a value: the same as runtime/dump.c. A struct, list
@@ -3043,10 +3118,24 @@ fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mu
                 out.push_str(name);
                 return;
             }
-            let payload = V::Struct(Rc::new(vals[1..].to_vec()));
+            let payload = V::Struct(shared(vals[1..].to_vec()));
             dump_fmt(&payload, &Type::Struct(sid), tb, indent, compact, out);
         }
         (Type::Struct(_) | Type::List(_) | Type::Map(..), _) => {
+            // Each level is indented by 2 more, from 2.
+            if indent / 2 > tb.depth {
+                out.push_str(&match (t, v) {
+                    (Type::Struct(sid), _) if tb.structs[*sid].1.is_empty() => {
+                        format!("{} {{}}", tb.structs[*sid].0)
+                    }
+                    (Type::Struct(sid), _) => format!("{} {{ ... }}", tb.structs[*sid].0),
+                    (_, V::List(l)) if l.is_empty() => "[]".to_string(),
+                    (_, V::List(_)) => "[...]".to_string(),
+                    (_, V::Map(m)) if m.pairs.is_empty() => "{}".to_string(),
+                    _ => "{...}".to_string(),
+                });
+                return;
+            }
             if compact {
                 dump_composite(v, t, tb, indent, false, out);
                 return;
@@ -3158,7 +3247,7 @@ fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
                 .chunks_exact(size as usize)
                 .map(|r| V::Bytes(r.into()))
                 .collect();
-            V::List(Rc::new(recs))
+            V::List(shared(recs))
         }
         "slice" => {
             let (x, y) = (int(0), int(1));
@@ -3305,66 +3394,98 @@ fn is_hidden(hidden: &[Vec<bool>], sid: usize, i: usize) -> bool {
     hidden.get(sid).is_some_and(|h| h.get(i) == Some(&true))
 }
 
-fn json_encode(v: &V, t: &Type, structs: &Structs, hide: &Hide, out: &mut String) {
-    match (t, v) {
-        (_, V::None) => out.push_str("null"),
-        (Type::Opt(inner), v) => json_encode(v, inner, structs, hide, out),
-        (Type::Int, V::Int(n)) => out.push_str(&n.to_string()),
-        // JSON has no NaN or infinity.
-        (Type::Float, V::Float(x)) if x.is_finite() => out.push_str(&fmt_float(*x)),
-        (Type::Decimal, V::Dec(d)) => out.push_str(&d.to_string()),
-        (Type::Bool, V::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
-        (Type::Str, V::Str(s)) => json_str(s, out),
-        (Type::List(item), V::List(l)) => {
-            out.push('[');
-            for (i, x) in l.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                json_encode(x, item, structs, hide, out);
-            }
-            out.push(']');
+/// A list, map or struct being written as JSON, and how far it got.
+enum Open<'a> {
+    List(&'a [V], &'a Type),
+    Map(&'a MapV, &'a Type),
+    Struct(&'a [V], usize),
+}
+
+/// Values may be nested without end (`next: Node?`), so those being written
+/// are in a list instead of being calls inside one another.
+fn json_encode<'a>(v: &'a V, t: &'a Type, structs: &'a Structs, hide: &Hide, out: &mut String) {
+    let mut open: Vec<(Open, usize)> = Vec::new();
+    let (mut v, mut t) = (v, t);
+    loop {
+        while let (Type::Opt(inner), false) = (t, matches!(v, V::None)) {
+            t = inner;
         }
-        (Type::Map(_, vt), V::Map(m)) => {
-            out.push('{');
-            for (i, (k, v)) in m.pairs.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                match k {
-                    MKey::S(s) => json_str(s, out),
-                    MKey::I(n) => out.push_str(&format!("\"{n}\"")),
-                }
-                out.push(':');
-                json_encode(v, vt, structs, hide, out);
+        match (t, v) {
+            (Type::Int, V::Int(n)) => out.push_str(&n.to_string()),
+            // JSON has no NaN or infinity.
+            (Type::Float, V::Float(x)) if x.is_finite() => out.push_str(&fmt_float(*x)),
+            (Type::Decimal, V::Dec(d)) => out.push_str(&d.to_string()),
+            (Type::Bool, V::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+            (Type::Str, V::Str(s)) => json_str(s, out),
+            (Type::List(item), V::List(l)) => {
+                out.push('[');
+                open.push((Open::List(l, item), 0));
             }
-            out.push('}');
+            (Type::Map(_, vt), V::Map(m)) => {
+                out.push('{');
+                open.push((Open::Map(m, vt), 0));
+            }
+            (Type::Struct(sid), V::Struct(fields)) if check::is_time_struct(&structs[*sid].0) => {
+                let (V::Int(ns), V::Int(off)) = (&fields[0], &fields[1]) else {
+                    unreachable!()
+                };
+                out.push('"');
+                out.push_str(&time_iso(*ns, *off));
+                out.push('"');
+            }
+            (Type::Struct(sid), V::Struct(fields)) => {
+                out.push('{');
+                open.push((Open::Struct(fields, *sid), 0));
+            }
+            _ => out.push_str("null"),
         }
-        (Type::Struct(sid), V::Struct(fields)) if check::is_time_struct(&structs[*sid].0) => {
-            let (V::Int(ns), V::Int(off)) = (&fields[0], &fields[1]) else {
-                unreachable!()
+        // The next value of the innermost one; those with no more are closed.
+        loop {
+            let Some((o, i)) = open.last_mut() else {
+                return;
             };
-            out.push('"');
-            out.push_str(&time_iso(*ns, *off));
-            out.push('"');
-        }
-        (Type::Struct(sid), V::Struct(fields)) => {
-            out.push('{');
-            for (i, ((name, ft), x)) in structs[*sid].1.iter().zip(fields.iter()).enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                json_str(name, out);
-                out.push(':');
-                if !hide.reveal && is_hidden(hide.hidden, *sid, i) {
-                    out.push_str("\"[hidden]\"");
+            let more = match o {
+                Open::List(l, _) => *i < l.len(),
+                Open::Map(m, _) => *i < m.pairs.len(),
+                Open::Struct(_, sid) => *i < structs[*sid].1.len(),
+            };
+            if !more {
+                out.push(if matches!(o, Open::List(..)) {
+                    ']'
                 } else {
-                    json_encode(x, ft, structs, hide, out);
+                    '}'
+                });
+                open.pop();
+                continue;
+            }
+            if *i > 0 {
+                out.push(',');
+            }
+            let at = *i;
+            *i += 1;
+            match o {
+                Open::List(l, item) => (v, t) = (&l[at], item),
+                Open::Map(m, vt) => {
+                    match &m.pairs[at].0 {
+                        MKey::S(s) => json_str(s, out),
+                        MKey::I(n) => out.push_str(&format!("\"{n}\"")),
+                    }
+                    out.push(':');
+                    (v, t) = (&m.pairs[at].1, vt);
+                }
+                Open::Struct(fields, sid) => {
+                    let (name, ft) = &structs[*sid].1[at];
+                    json_str(name, out);
+                    out.push(':');
+                    if !hide.reveal && is_hidden(hide.hidden, *sid, at) {
+                        out.push_str("\"[hidden]\"");
+                        continue;
+                    }
+                    (v, t) = (&fields[at], ft);
                 }
             }
-            out.push('}');
+            break;
         }
-        _ => out.push_str("null"),
     }
 }
 
@@ -3764,7 +3885,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
         Type::Struct(sid) if check::is_time_struct(&structs[*sid].0) => {
             let s = r.string()?;
             time_parse(&s)
-                .map(|(ns, off)| V::Struct(Rc::new(vec![V::Int(ns), V::Int(off), V::None])))
+                .map(|(ns, off)| V::Struct(shared(vec![V::Int(ns), V::Int(off), V::None])))
         }
         Type::Opt(inner) => {
             if r.lit("null") {
@@ -3789,7 +3910,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
             if r.peek() == Some(b']') {
                 r.i += 1;
                 r.depth -= 1;
-                return Some(V::List(Rc::new(items)));
+                return Some(V::List(shared(items)));
             }
             loop {
                 items.push(json_decode(r, item, structs)?);
@@ -3799,7 +3920,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
                     b']' => {
                         r.i += 1;
                         r.depth -= 1;
-                        return Some(V::List(Rc::new(items)));
+                        return Some(V::List(shared(items)));
                     }
                     _ => return None,
                 }
@@ -3909,7 +4030,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
                 }
             }
             r.depth -= 1;
-            Some(V::Struct(Rc::new(out)))
+            Some(V::Struct(shared(out)))
         }
         _ => None,
     }
@@ -3936,5 +4057,5 @@ fn func_of(f: &V, args: &mut Vec<V>) -> u32 {
 fn received(case: i64, message: Option<V>) -> V {
     let mut fields = vec![V::Int(case)];
     fields.extend(message);
-    V::Struct(Rc::new(fields))
+    V::Struct(shared(fields))
 }

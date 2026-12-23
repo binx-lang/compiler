@@ -179,6 +179,135 @@ fn check_fix_outcomes() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Values can be linked without end: `dump` shows a number of them, the same
+/// text from every back end.
+#[test]
+fn dump_shows_a_number_of_levels() {
+    let d = temp("dumpdepth");
+    fs::write(
+        d.join("app.bx"),
+        "type Node {
+  n: Int
+  next: Node?
+}
+
+type Folder {
+  inside: Map[String, List[Folder]]
+}
+
+fn main() {
+  var head: Node? = none
+  var folder = Folder({})
+  for i in 0..200_000 {
+    head = Node(i, head)
+    folder = Folder({\"Laval\": [folder]})
+  }
+  dump(head)
+  dump(folder)
+}
+",
+    )
+    .unwrap();
+    for (depth, brackets) in [("2", 2), ("", 100), ("0", 100), ("1000", 1000)] {
+        for (command, llvm) in [("run", "1"), ("run", "0"), ("interp", "1")] {
+            let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+                .args([command, "app.bx"])
+                .current_dir(&d)
+                .env("BINX_LLVM", llvm)
+                .env("BINX_DUMP_DEPTH", depth)
+                .output()
+                .unwrap();
+            let e = err(&o);
+            assert!(o.status.success(), "{command} {llvm}: {e}");
+            let (nodes, folders) = e.split_once("\ndump at").unwrap();
+            // The last node shown says it holds another.
+            assert_eq!(nodes.matches("Node {").count(), brackets + 1, "{e}");
+            assert_eq!(nodes.matches("Node { ... }").count(), 1, "{e}");
+            assert_eq!(folders.matches("...").count(), 1, "{e}");
+            if depth == "2" {
+                assert_eq!(
+                    e,
+                    "dump at app.bx:17
+  head = Node { n: 199999, next: Node { n: 199998, next: Node { ... } } }
+dump at app.bx:18
+  folder = Folder { inside: {\"Laval\": [...]} }
+"
+                );
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// `--fix` never removes a line that could stop the program: it would run on
+/// where it used to end.
+#[test]
+fn check_fix_keeps_what_can_stop_the_program() {
+    let d = temp("fixpanic");
+    let src = "fn div(n: Int, f: Float, price: Decimal, s: String) -> Int {
+  let bad = 10 / n
+  let sum = n + 1
+  let minus = -n
+  let shift = 1 << n
+  let total = price * price
+  let text = \"{n * 2}\"
+  let list = [1, n - 1]
+  var late = 0
+  late = n * n
+  let gone = 10 / 5 + 7 % 3
+  let ten = 10
+  let hundred = ten * 10
+  let half = f / 0.0
+  let name = s + \"!\"
+  let small = n < 3 and not (n == 4)
+  let mask = ~n & 0xFF | n << 3 ^ n +% 1
+  let max = 9223372036854775807
+  let more = max + 1
+  let two = 2 /* over
+    two lines */
+  5
+}
+
+fn main() {
+  print(div(0, 1.0, 1.5, \"a\"))
+}
+";
+    fs::write(d.join("app.bx"), src).unwrap();
+    let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+    // `late` and `two` are left to the person.
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(
+        err(&o).contains("its value calls a function or could stop the program"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("app.bx")).unwrap(),
+        "fn div(n: Int, f: Float, price: Decimal, s: String) -> Int {
+  let _bad = 10 / n
+  let _sum = n + 1
+  let _minus = -n
+  let _shift = 1 << n
+  let _total = price * price
+  let _text = \"{n * 2}\"
+  let _list = [1, n - 1]
+  var late = 0
+  late = n * n
+  let max = 9223372036854775807
+  let _more = max + 1
+  let two = 2 /* over
+    two lines */
+  5
+}
+
+fn main() {
+  print(div(0, 1.0, 1.5, \"a\"))
+}
+"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// A package's module and its test file have no `main`: `--fix` checks them
 /// as `binx check` does (through a wrapper, or with the tests' `main`), and
 /// never writes either.

@@ -1,7 +1,5 @@
-// native
 // Values linked hundreds of thousands deep: freeing them, copying them for
-// another process and writing them as JSON must not use up the C stack.
-// (The interpreter, written in Rust, still has that limit.)
+// another process and writing them as JSON must not use up the stack.
 import json
 import process
 

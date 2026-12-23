@@ -35,6 +35,10 @@ pub const LATEST: &str = "2027";
 /// What a binx.json without `"edition"` is read in.
 pub const FIRST: &str = "2027";
 
+/// No edition of its own: the first one's rules with no word reserved, for
+/// `binx upgrade` to read code that still uses those words as names.
+pub const UNRESERVED: &str = "";
+
 /// Words edition 2027 keeps for features to come: (word, what it's for,
 /// the languages it's taken from).
 pub const RESERVED: &[(&str, &str, &str)] = &[

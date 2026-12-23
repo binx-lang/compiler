@@ -1,0 +1,34 @@
+/*
+  deep_dump.bx: `dump` of values linked hundreds of thousands deep.
+
+  It used up the stack. It shows 100 of them, then `...` for what is inside
+  (BINX_DUMP_DEPTH changes that); the errors go to standard error, so this
+  only checks that the program goes on.
+*/
+
+type Node {
+  n: Int
+  next: Node?
+}
+
+type Folder {
+  inside: Map[String, List[Folder]]
+}
+
+enum Path {
+  Here
+  Step(name: String, rest: List[Path])
+}
+
+fn main() {
+  var head: Node? = none
+  var folder = Folder({})
+  var path = Here
+  for i in 0..300_000 {
+    head = Node(i, head)
+    folder = Folder({"Laval": [folder]})
+    path = Step("Montreal", [path])
+  }
+  dump(head, folder, path)
+  print("dumped")
+}
