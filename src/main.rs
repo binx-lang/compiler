@@ -2398,7 +2398,27 @@ fn link(prog: &Compiled, out: &Path) {
     }
 }
 
+/// The compiler follows the nesting of the code, one call inside another,
+/// and `parser::MAX_DEPTH` levels need more stack than a program starts
+/// with. It's only an address range: memory is used as the stack grows.
 fn main() {
+    for mb in [1024, 256, 64] {
+        let work = std::thread::Builder::new()
+            .name("main".to_string())
+            .stack_size(mb << 20)
+            .spawn(work);
+        if let Ok(work) = work {
+            // A panic already said what happened.
+            if work.join().is_err() {
+                exit(101);
+            }
+            return;
+        }
+    }
+    work()
+}
+
+fn work() {
     // `--profile rust` is taken as `--profile=rust`.
     let mut args: Vec<String> = Vec::new();
     let mut raw = env::args().skip(1);

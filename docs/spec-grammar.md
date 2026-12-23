@@ -1717,6 +1717,18 @@ fn main() {
 Each `{...}` part of an `ISTRING` is parsed on its own, as one `Expr`, with
 condition mode off. See 4.5.
 
+### 9.18 How deep code can be nested
+
+Blocks, `match` arms, parentheses, brackets, Maps, calls, `not` and `-` can be
+inside one another up to 1,000 levels. A chain, where each step holds the one
+before it (`a + b + c`, `a and b`, `a ?? b ?? c`, `c ? a : d ? b : e`,
+`x.f().g()`, `else if`), can have 20,000 steps, counting what is inside each.
+Strings can be inside the values of other strings 100 times. Past that, the
+parser reports an error at the place ("the code is nested more than 1000 levels
+deep here", "a chain of more than 20000 steps ends here", "strings are inside
+one another more than 100 times here"). In the playground, which runs in a
+browser's smaller stack, the limits are 50 levels and 200 steps.
+
 ## 10. Patterns
 
 ```

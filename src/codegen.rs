@@ -1787,9 +1787,18 @@ impl<'a> Gen<'a> {
                     break;
                 }
             }
-            for l in &exits {
-                body = body.replace(&format!("    b {l}\n"), &epi);
+            // The end of a long `else if` chain has a label for each `if`.
+            let exits: HashSet<&str> = exits.iter().map(String::as_str).collect();
+            let mut with_exits = String::with_capacity(body.len() + 4 * epi.len());
+            for line in body.split_inclusive('\n') {
+                let to = line.strip_prefix("    b ").map(str::trim_end);
+                if to.is_some_and(|l| exits.contains(l)) {
+                    with_exits.push_str(&epi);
+                } else {
+                    with_exits.push_str(line);
+                }
             }
+            body = with_exits;
         }
         out.push_str(&body);
         let _ = writeln!(out, "{}:", self.ret_label);

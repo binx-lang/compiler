@@ -19,7 +19,7 @@ impl Span {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Diag {
     pub msg: String,
     pub span: Span,
