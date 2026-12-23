@@ -294,7 +294,10 @@ typedef struct BxProc {
     uint64_t fp, lr, sp; // @0 @8 @16  saved when it is switched out
     _Atomic int state;
     uint8_t is_main;
-    uint8_t ret_ref; // the function's result is a reference to release on exit
+    uint8_t ret_ref : 1; // the function's result is a reference to release on exit
+    // Why its last read from a connection gave nothing: 1 when the
+    // connection broke, 0 when the other side ended it (bx_io_broken).
+    uint8_t io_broken : 1;
     uint8_t io_wait; // the last runtime call asked this process to wait
     uint8_t chan_wait; // it's in a channel's waiters (bx_chan_recv): parks as ST_CHAN_WAIT
     char *stack_lo, *stack_hi;
@@ -330,11 +333,10 @@ typedef struct BxProc {
     // Seeded runs with simulated nodes (simnet.c, the sim module): the node
     // it runs on. 0 is the test itself; a new process runs on its spawner's.
     int32_t node;
-    // Why its last read from a connection gave nothing: 1 when the
-    // connection broke, 0 when the other side ended it (bx_io_broken).
-    uint8_t io_broken;
     uint32_t swait_no; // its place among a channel's waiting senders: the lowest goes first
 } BxProc;
+// Every process has one: 8 bytes more made starting processes 10% slower.
+_Static_assert(sizeof(BxProc) <= 136, "a process's record grew: is there room in a flag or a gap?");
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.
 enum { PRIO_NORMAL = 0, PRIO_HIGH = 1, PRIO_LOW = 2 };
