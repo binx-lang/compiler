@@ -46,6 +46,7 @@ extern fn bx_ssl_write(session: Int, data: String, from: Int) -> Int
 extern fn bx_ssl_close(session: Int)
 extern fn bx_ssl_read_bytes(session: Int, max: Int) -> Bytes?
 extern fn bx_ssl_write_bytes(session: Int, data: Bytes, from: Int) -> Int
+extern fn bx_ssl_keep(session: Int) -> Bool
 extern fn bx_os_take_error() -> String
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
@@ -193,6 +194,14 @@ type Conn {
       }
     }
     true
+  }
+
+  // This process keeps the connection from now on. A connection belongs to
+  // the process that read or wrote it last, and closes when that one
+  // crashes or is stopped: a pool keeps each connection that comes back,
+  // so stopping whoever used it doesn't close it. false if it's closed.
+  fn keep(self) -> Bool {
+    bx_ssl_keep(self.session)
   }
 
   // Closes the connection (telling the other side, as TLS asks).

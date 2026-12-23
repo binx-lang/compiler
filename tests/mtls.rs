@@ -3,8 +3,10 @@
 //! authority (`tls.listen_clients`). The certificates are tests/tls's.
 //! curl, when installed, checks a real client agrees.
 
+mod ports;
+use ports::free_port;
+
 use std::fs;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -21,14 +23,6 @@ fn temp(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn run(dir: &Path, src: &str, args: &[&str]) -> String {

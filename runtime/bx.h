@@ -390,7 +390,8 @@ BxProc *bx_current(void);
 // them don't link them in.
 extern void (*bx_fs_cleanup)(uint64_t serial);
 extern void (*bx_tls_cleanup)(uint64_t serial);
-uint64_t bx_fd_owner(int64_t fd);
+int bx_fd_claim(int64_t fd, uint64_t p);
+int64_t bx_net_keep(int64_t h);
 // Handles for sockets and files (sched.c): what BinX code holds instead of
 // a descriptor's number.
 int64_t bx_fd_handle(int64_t fd);

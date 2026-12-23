@@ -6,6 +6,9 @@
 //! (protobuf.bx, the same as binx-packages/protobuf's), and check.bx, which
 //! builds the same messages in BinX and compares.
 
+mod ports;
+use ports::free_port;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -468,12 +471,7 @@ fn a_typed_client_calls_a_typed_server() {
     fs::copy(src().join("rpc.bx"), out.join("rpc.bx")).unwrap();
     let want = fs::read_to_string(src().join("rpc.out")).unwrap();
     for llvm in ["1", "0"] {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-            .to_string();
+        let port = free_port().to_string();
         let r = binx()
             .args(["run", "rpc.bx", &port])
             .env("BINX_LLVM", llvm)

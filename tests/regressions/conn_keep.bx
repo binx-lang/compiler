@@ -1,0 +1,57 @@
+// native
+/*
+  A connection belongs to the process that used it last, and closes when
+  that one is stopped. A pool lends connections: with `keep()`, one that
+  came back is the pool's again, and stays open. Once it's closed, `keep()`
+  says so. (queue-mysql lost connections this way whenever a worker was
+  stopped just after giving one back.)
+*/
+import net
+import process
+import time
+
+fn echo(l: net.Listener) {
+  let c = l.accept() ?? panic("no connection")
+  while true {
+    match c.read_bytes() {
+      some(b) -> {
+        let _ = c.write_bytes(b)
+      }
+      none -> break
+    }
+  }
+  c.close()
+}
+
+fn use_it(c: net.Conn, back: Channel[net.Conn]) {
+  let _ = c.write_bytes("poutine".to_bytes())
+  let _ = c.read_bytes()
+  back.send(c)
+  time.sleep(60_000)
+}
+
+// What's left of a connection its helper gave back before being stopped.
+fn after_a_stop(l: net.Listener, port: Int, keeps: Bool) -> String {
+  let _server = spawn echo(l)
+  let first = net.connect("127.0.0.1", port) ?? panic("can't connect")
+  let back: Channel[net.Conn] = channel()
+  let w = spawn use_it(first, back)
+  let c = back.receive() ?? panic("nothing came back")
+
+  if keeps {
+    assert(c.keep())
+  }
+  w.stop()
+  let _ = w.wait()
+
+  let works = c.write_bytes("bagel".to_bytes())
+  let still = c.keep()
+  c.close()
+  "writes: {works}, can be kept: {still}, once closed: {c.keep()}"
+}
+
+fn main() {
+  let l = net.listen(23471) ?? panic("port taken")
+  print("kept:     {after_a_stop(l, 23471, true)}")
+  print("not kept: {after_a_stop(l, 23471, false)}")
+}

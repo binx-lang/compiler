@@ -823,6 +823,15 @@ BxStr *bx_ssl_peer_subject(int64_t sess) {
     return out;
 }
 
+// bx_net_keep, for a TLS connection.
+int64_t bx_ssl_keep(int64_t sess) {
+    Session *s = session_use(sess);
+    if (!s) return 0;
+    int64_t kept = bx_net_keep(s->sock);
+    session_done(s);
+    return kept;
+}
+
 // Process `p` crashed or was stopped: close the TLS sessions on sockets it
 // used last (freeing them, and closing their sockets).
 static void close_owned(uint64_t p) {
@@ -831,7 +840,7 @@ static void close_owned(uint64_t p) {
     for (int64_t i = 0; i < slot_count; i++) {
         if (!slot_session[i] || (slot_gen[i] & 0x80000000)) continue;
         Session *s = slot_ptr[i];
-        if (bx_fd_owner(s->fd) != p) continue;
+        if (!bx_fd_claim(s->fd, p)) continue;
         if (n == cap) {
             cap = cap ? cap * 2 : 8;
             hs = realloc(hs, (size_t)cap * sizeof *hs);

@@ -5,9 +5,11 @@
 //! One BinX program runs TLS servers and clients against each other; then
 //! openssl and curl, when installed, check that real clients agree.
 
+mod ports;
+use ports::free_ports;
+
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -25,14 +27,6 @@ fn temp(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
-}
-
-/// Ports nothing listens on right now.
-fn free_ports(n: usize) -> Vec<u16> {
-    let ls: Vec<TcpListener> = (0..n)
-        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
-    ls.iter().map(|l| l.local_addr().unwrap().port()).collect()
 }
 
 fn build(dir: &Path, name: &str, src: &str) -> PathBuf {

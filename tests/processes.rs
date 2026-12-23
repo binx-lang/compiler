@@ -4,6 +4,9 @@
 //! after 800,000 of them.) Stopped processes must release everything too,
 //! and a stop racing with channel traffic must never hang. The program's
 //! peak memory is read with wait4.
+mod ports;
+use ports::free_port;
+
 use std::fs;
 use std::process::Command;
 
@@ -243,11 +246,7 @@ fn main() {
 #[test]
 fn a_crashed_handler_frees_its_tls_connection() {
     let d = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let src = r#"import tls
 
 fn serve(l: tls.Listener) {
