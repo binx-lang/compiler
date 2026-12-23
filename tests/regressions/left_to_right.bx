@@ -1,0 +1,134 @@
+// Everything is evaluated from left to right: each word is printed by the
+// part of the expression it stands in.
+type Pair {
+  a: Int
+  b: Int
+
+  fn plus(self, n: Int) -> Int {
+    self.a + n
+  }
+}
+
+fn say(name: String) -> String {
+  print("  {name}")
+  name
+}
+
+fn num(name: String, n: Int) -> Int {
+  print("  {name}")
+  n
+}
+
+fn list(name: String) -> List[Int] {
+  print("  {name}")
+  [1, 2, 3]
+}
+
+fn words(name: String) -> List[String] {
+  print("  {name}")
+  ["a", "b"]
+}
+
+fn ages(name: String) -> Map[String, Int] {
+  print("  {name}")
+  {"Ana": 1}
+}
+
+fn pair(name: String) -> Pair {
+  print("  {name}")
+  Pair(1, 2)
+}
+
+fn chan(name: String, c: Channel[Int]) -> Channel[Int] {
+  print("  {name}")
+  c
+}
+
+fn dec(name: String) -> Decimal {
+  print("  {name}")
+  3.to_decimal()
+}
+
+fn real(name: String) -> Float {
+  print("  {name}")
+  2.5
+}
+
+fn maybe(name: String) -> Int? {
+  print("  {name}")
+  none
+}
+
+fn bytes(name: String) -> Bytes {
+  print("  {name}")
+  "hello".to_bytes()
+}
+
+fn three(a: Int, b: String, c: Int) -> Int {
+  a + b.len() + c
+}
+
+fn main() {
+  let c: Channel[Int] = channel()
+  print("send")
+  chan("one", c).send(num("two", 5))
+  print("receive_within")
+  print("{chan("one", c).receive_within(num("two", 50)).value() ?? 0}")
+  print("index")
+  print("{list("one")[num("two", 1)]}")
+  print("map index")
+  print("{ages("one")[say("two")] ?? 0}")
+  print("has")
+  print("{ages("one").has(say("two"))}")
+  print("join")
+  print(words("one").join(say("two")))
+  print("replace")
+  print(say("one").replace(say("two"), say("three")))
+  print("slice")
+  print(say("one").slice(num("two", 0), num("three", 2)))
+  print("byte")
+  print("{say("one").byte(num("two", 0))}")
+  print("contains")
+  print("{say("one").contains(say("two"))}")
+  print("split")
+  print("{say("one").split(say("two")).len()}")
+  print("bytes")
+  print("{bytes("one").slice(num("two", 0), num("three", 2)).len()}")
+  print("plus")
+  print("{pair("one").plus(num("two", 2))}")
+  print("string plus")
+  print(say("one") + say("two") + say("three"))
+  print("equal")
+  print("{say("one") == say("two")}")
+  print("compare")
+  print("{num("one", 1) < num("two", 2)}")
+  print("minus")
+  print("{num("one", 9) - num("two", 2) * num("three", 3)}")
+  print("decimal")
+  print("{dec("one") - dec("two")}")
+  print("float")
+  print("{real("one") / real("two")}")
+  print("float method")
+  print("{real("one").min(real("two"))}")
+  print("default")
+  print("{maybe("one") ?? num("two", 3)}")
+  print("call")
+  print("{three(num("one", 1), say("two"), num("three", 3))}")
+  print("construct")
+  print("{Pair(b: num("one", 1), a: num("two", 2)).a}")
+  print("map literal")
+  let made = {say("one"): num("two", 2), say("three"): num("four", 4)}
+  print("{made.len()}")
+  print("list literal")
+  print("{[num("one", 1), num("two", 2), num("three", 3)].len()}")
+  print("filled")
+  print("{List.filled(num("one", 2), num("two", 2)).len()}")
+  var xs = [1, 2, 3]
+  print("assign")
+  xs[num("one", 0)] = num("two", 7)
+  print("{xs[0]}")
+  var m: Map[String, Int] = {}
+  print("map assign")
+  m[say("one")] = num("two", 2)
+  print("{m.len()}")
+}

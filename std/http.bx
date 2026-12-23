@@ -56,6 +56,7 @@ extern fn bx_http_watch() -> Int
 extern fn bx_http_limit(which: Int) -> Int
 extern fn bx_http_wait(sock: Int, until: Int)
 extern fn bx_http_waited(sock: Int) -> Bool
+extern fn bx_http_closing(sock: Int) -> Int
 extern fn bx_http_enforce()
 extern fn bx_http_log_err(line: String)
 extern fn bx_net_gone(h: Int) -> Bool
@@ -83,6 +84,9 @@ type Limits {
   body: Int = 60
   // Between an answer and the client's next request.
   idle: Int = 75
+  // After refusing a request (400, 408, 413, 431): how long to go on
+  // listening, so a client that is still sending can read why.
+  closing: Int = 2
 }
 
 // Other limits for this program's servers. Call it before `serve`:
@@ -92,12 +96,14 @@ fn set_limits(l: Limits) {
   bx_http_set_limit(HEAD, l.head * 1000)
   bx_http_set_limit(BODY, l.body * 1000)
   bx_http_set_limit(IDLE, l.idle * 1000)
+  bx_http_set_limit(CLOSING, l.closing * 1000)
 }
 
 // The limits' numbers in the runtime (sched.c, http_limits).
 let HEAD = 0
 let BODY = 1
 let IDLE = 2
+let CLOSING = 3
 
 type Header {
   name: String
@@ -626,11 +632,32 @@ fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   serve_stream(conn.fd, conn.fd, plain_read, plain_write, plain_close, plain_gone, handler)
 }
 
+// After a refusal, before closing: reads and drops what the client still
+// sends, until it closes too or the time is up (Limits.closing). At most
+// 16 MB, so nobody keeps a connection busy this way.
+private fn hear_out(sock: Int) {
+  let ms = bx_http_closing(sock)
+  let until = time.now_ms() + ms
+  var dropped = 0
+  while dropped < 16_777_216 {
+    let left = until - time.now_ms()
+    if left <= 0 {
+      return
+    }
+    match net.Conn(sock).read_within(left) {
+      some(more) -> dropped += more.len()
+      none -> return
+    }
+  }
+}
+
 // One connection, plain or TLS: `read`, `write` and `close` act on `conn`,
 // and `sock` is the socket under it.
 fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response) {
   var buf = ""
   var out = ""
+  // The last answer was a refusal: see hear_out.
+  var refused = false
   // Working on a request (counted, so a graceful shutdown waits for it).
   var busy = false
   // When the head being waited for must be here, and whether that counts
@@ -644,6 +671,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
       // Need more of the request head.
       if buf.len() > 65536 {
         write(conn, out + error_response(431))
+        refused = true
         break
       }
       if out.len() > 0 {
@@ -669,6 +697,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
           // Half a head that stopped coming; a quiet connection only closes.
           if late and buf.len() > 0 {
             write(conn, error_response(408))
+            refused = true
           }
           break
         }
@@ -685,6 +714,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
     match bx_http_parse_head(buf, head_end) {
       none -> {
         write(conn, out + error_response(400))
+        refused = true
         break
       }
       some(parts) -> {
@@ -694,6 +724,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
         let meta = bx_http_meta(buf, head_end, parts[3])
         if meta == -1 {
           write(conn, out + error_response(400))
+          refused = true
           break
         }
         // About to wait for the rest of the body: the answers ready go first.
@@ -718,14 +749,17 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
             Cut -> break
             Late -> {
               write(conn, error_response(408))
+              refused = true
               break
             }
             Malformed -> {
               write(conn, out + error_response(400))
+              refused = true
               break
             }
             TooBig -> {
               write(conn, out + error_response(413))
+              refused = true
               break
             }
           }
@@ -781,6 +815,9 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
   }
   if busy {
     bx_http_busy(-1)
+  }
+  if refused {
+    hear_out(sock)
   }
   close(conn)
 }

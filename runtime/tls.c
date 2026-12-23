@@ -560,6 +560,7 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
         return n == -2 ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_NET_RECV_FAILED;
     }
     for (;;) {
+        if (bx_fd_late(s->fd)) return 0; // http.serve's time limits
         ssize_t n = recv((int)s->fd, buf, len, 0);
         if (n >= 0) return (int)n; // 0: the other side closed
         if (errno == EINTR) continue;

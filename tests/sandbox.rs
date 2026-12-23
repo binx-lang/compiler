@@ -121,7 +121,7 @@ fn files_outside_the_listed_folders_are_refused() {
         let c = run(&exe, &w, true);
         assert_eq!(
             String::from_utf8_lossy(&c.stdout),
-            "sandbox: on\n  network:                blocked\n  reading /etc/passwd:    blocked\n  writing a file in /tmp: blocked\n  starting a process:     blocked\n"
+            "sandbox: on\n  network:                blocked\n  reading /etc/passwd:    blocked\n  writing a file in /tmp: blocked\n  changing permissions:   blocked\n  starting a process:     blocked\n  other programs:         blocked\n"
         );
     }
 
@@ -131,7 +131,7 @@ fn files_outside_the_listed_folders_are_refused() {
     let c = run(&exe, &w, true);
     assert_eq!(
         String::from_utf8_lossy(&c.stdout),
-        "sandbox: off (binx.json has no \"sandbox\")\n  network:                allowed\n  reading /etc/passwd:    allowed\n  writing a file in /tmp: allowed\n  starting a process:     allowed\n"
+        "sandbox: off (binx.json has no \"sandbox\")\n  network:                allowed\n  reading /etc/passwd:    allowed\n  writing a file in /tmp: allowed\n  changing permissions:   allowed\n  starting a process:     allowed\n  other programs:         allowed\n"
     );
     let o = run(&exe, &w, false);
     assert!(
@@ -183,7 +183,7 @@ fn the_network_when_allowed_and_what_the_runtime_needs() {
         let c = run(&exe, &d, true);
         assert_eq!(
             String::from_utf8_lossy(&c.stdout),
-            "sandbox: on\n  network:                allowed\n  reading /etc/passwd:    blocked\n  writing a file in /tmp: blocked\n  starting a process:     blocked\n"
+            "sandbox: on\n  network:                allowed\n  reading /etc/passwd:    blocked\n  writing a file in /tmp: blocked\n  changing permissions:   blocked\n  starting a process:     blocked\n  other programs:         blocked\n"
         );
         // `binx run` turns `binx top` on: its socket still works.
         let r = binx(&d, &["run", "main.bx"]);
@@ -253,6 +253,45 @@ fn the_build_refuses_code_that_needs_what_the_sandbox_denies() {
         text(&o)
     );
     let _ = fs::remove_dir_all(&d);
+}
+
+/// A SQLite database in a folder it may write: opened by a relative path,
+/// with a second one attached, written, and read again. (macOS refused:
+/// SQLite asks for the working directory, which isn't listed.)
+#[test]
+fn a_sqlite_database_in_a_listed_folder_works() {
+    let d = temp("sqlite");
+    fs::create_dir_all(d.join("data")).unwrap();
+    project(
+        &d,
+        r#"{"write": ["data"]}"#,
+        r#"import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("data/shop.db")
+  db.exec("create table if not exists orders (city text)", [])
+  db.insert("insert into orders values (?)", ["Laval"])
+  db.exec("attach 'data/old.db' as old", [])
+  db.exec("create table if not exists old.orders (city text)", [])
+  print("{db.query("select * from orders", []).len()} orders")
+  let outside = sqlite.open("outside.db") catch _e {
+    print("not outside")
+    return
+  }
+  outside.close()
+}
+"#,
+    );
+    let exe = build(&d);
+    let o = run(&exe, &d, false);
+    if !enforced(&o) {
+        return;
+    }
+    assert_eq!(text(&o), "1 orders\nnot outside\n");
+    let o = run(&exe, &d, false);
+    assert_eq!(text(&o), "2 orders\nnot outside\n");
+    assert!(d.join("data/old.db").exists());
+    assert!(!d.join("outside.db").exists());
 }
 
 /// A sandboxed program never starts another (that one wouldn't be

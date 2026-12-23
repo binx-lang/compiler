@@ -1000,6 +1000,7 @@ void *bx_net_read(int64_t h, int64_t max) {
         return n > 0 ? bx_str_from(read_buf, n) : NULL;
     }
     for (;;) {
+        if (bx_fd_late(fd)) return NULL; // http.serve's time limits
         if (bx_fd_before_read(fd)) break; // known empty: wait for data
         // recv/send, not read/write: Linux's socket calls skip the generic file layer.
         ssize_t n = recv((int)fd, read_buf, (size_t)max, 0);

@@ -824,12 +824,13 @@ void bx_fd_quiet(int64_t fd) {
 // moment, so their limits cost no timer: the wait's end is noted in the
 // socket's slot (two plain writes, no lock, no system call), and one
 // process looks at all of them now and then (`http.watch_limits`). A socket
-// whose time is up is shut for reading: its reader gets the end of the
-// stream, with TLS too, and can still answer.
+// whose time is up is marked, and its reader woken: it gets the end of the
+// stream, with TLS too, and can still answer. (Not shutdown(SHUT_RD): macOS
+// then resets the connection when more data comes, and the answer is lost.)
 
 // In milliseconds, 0 for none: for a request's head, for the next part of
 // its body, for the next request.
-static _Atomic int64_t http_limits[3] = {60000, 60000, 75000};
+static _Atomic int64_t http_limits[4] = {60000, 60000, 75000, 2000};
 // bx_time_now_ms at the last look; 0 until http.serve watches (never in a
 // seeded run, whose network has no slow clients).
 static _Atomic int64_t http_clock;
@@ -887,17 +888,35 @@ int64_t bx_http_waited(int64_t h) {
     return fd >= 0 && fd < nfds ? limit_end(&fds[fd]) : 0;
 }
 
-// Shuts the sockets whose time is up. While one is LATE_NOW its owner can't
-// go on to close it, so the number can't be another connection's by then.
+// The server has said its last word on socket `h`, a refusal, while the
+// client may still be sending. Tells it nothing more will come, and gives how
+// long to keep listening before closing, in milliseconds: closed at once, the
+// system answers what still arrives with a reset, and the client may lose
+// the refusal before reading it.
+int64_t bx_http_closing(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0 || bx_simnet_is(fd)) return 0;
+    int64_t ms = RELAXED(http_limits[3]);
+    if (ms) shutdown((int)fd, SHUT_WR);
+    return ms;
+}
+
+// Is the time up for reading `fd`? Then a read gives the end of the stream.
+int bx_fd_late(int64_t fd) { return fd >= 0 && fd < nfds && RELAXED(fds[fd].until) == LATE; }
+
+// Marks the sockets whose time is up, and wakes their readers: again at each
+// look, in case one was just about to wait. While one is LATE_NOW its owner
+// can't go on to close it, so the number can't be another connection's by then.
+static int socket_ready(int64_t fd, int dir);
 void bx_http_enforce(void) {
     int64_t now = bx_time_now_ms(), hi = atomic_load(&fd_hi);
     atomic_store(&http_clock, now);
     for (int64_t fd = 0; fd <= hi; fd++) {
         int64_t v = RELAXED(fds[fd].until);
-        if (v <= 0 || v > now) continue;
+        if (v != LATE && (v <= 0 || v > now)) continue;
         if (!atomic_compare_exchange_strong(&fds[fd].until, &v, LATE_NOW)) continue;
-        shutdown((int)fd, SHUT_RD);
         atomic_store(&fds[fd].until, LATE);
+        socket_ready(fd, 0);
     }
 }
 
@@ -3653,7 +3672,11 @@ static void *top_loop(void *arg) {
     }
 }
 
-static void top_start(const char *argv0) {
+static int top_socket = -1;
+
+// Opens binx top's socket. Before the sandbox starts: from then on the
+// program can't make sockets that reach other programs.
+static void top_listen(const char *argv0) {
     if (!bx_opt_top) return;
     clock_gettime(CLOCK_MONOTONIC, &top_started_at);
     const char *base = strrchr(argv0, '/');
@@ -3687,6 +3710,12 @@ static void top_start(const char *argv0) {
     }
     snprintf(top_path, sizeof top_path, "%s", a.sun_path);
     atexit(top_cleanup);
+    top_socket = s;
+}
+
+static void top_start(void) {
+    if (top_socket < 0) return;
+    int s = top_socket;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 256 << 10);
@@ -3748,6 +3777,7 @@ int main(int argc, char **argv) {
         nworkers = 1;
     }
     bx_simnet_init(sim_on);
+    top_listen(argc > 0 ? argv[0] : "");
     // binx.json's "sandbox", before any other thread starts, so the
     // system's rules cover them all (runtime/sandbox.c).
     bx_sandbox_apply();
@@ -3774,7 +3804,7 @@ int main(int argc, char **argv) {
     BxProc *m = new_proc((void *)bx_main);
     m->is_main = 1;
     top_add(m, &workers[0]);
-    top_start(argc > 0 ? argv[0] : "");
+    top_start();
     clock_gettime(CLOCK_MONOTONIC, &stats_started_at);
     workers[0].n_active = 1;
     workers[0].head = workers[0].tail = m;

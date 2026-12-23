@@ -1,24 +1,46 @@
 import process
 import time
 
-fn worker(jobs: Channel[Int], done: Channel[Int]) {
+// A worker woken for a job and stopped before it takes it: the job goes to
+// the next one waiting. On a slow machine the first worker can really take
+// it before it's stopped; then the job was its own, and another round is
+// played. A job nobody took is the bug.
+fn worker(name: String, took: Channel[String], jobs: Channel[Int], done: Channel[Int]) {
   for j in jobs {
+    took.send(name)
     time.sleep(1)
     done.send(j)
   }
 }
 
-fn main() {
+fn round() -> String {
+  let took: Channel[String] = channel()
   let jobs: Channel[Int] = channel()
   let done: Channel[Int] = channel()
-  let a = spawn worker(jobs, done)
+  let a = spawn worker("first", took, jobs, done)
   time.sleep(20)
-  spawn worker(jobs, done)
+  spawn worker("second", took, jobs, done)
   time.sleep(20)
   jobs.send(42)                         // wakes a
   a.stop()                              // a is stopped before it takes the job
-  match done.receive_within(3000).value() {
-    some(n) -> print("job {n} done")
-    none -> print("job 42 lost: the second worker is idle and never got it")
+  match took.receive_within(3000).value() {
+    some(name) -> {
+      if name == "first" {
+        return "again"
+      }
+      "job {done.receive() ?? 0} done"
+    }
+    none -> "job 42 lost: the second worker is idle and never got it"
   }
+}
+
+fn main() {
+  for _i in 0..50 {
+    let r = round()
+    if r != "again" {
+      print(r)
+      return
+    }
+  }
+  print("the first worker always took it")
 }

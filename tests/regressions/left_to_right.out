@@ -1,0 +1,120 @@
+send
+  one
+  two
+receive_within
+  one
+  two
+5
+index
+  one
+  two
+2
+map index
+  one
+  two
+0
+has
+  one
+  two
+false
+join
+  one
+  two
+atwob
+replace
+  one
+  two
+  three
+one
+slice
+  one
+  two
+  three
+on
+byte
+  one
+  two
+111
+contains
+  one
+  two
+false
+split
+  one
+  two
+1
+bytes
+  one
+  two
+  three
+2
+plus
+  one
+  two
+3
+string plus
+  one
+  two
+  three
+onetwothree
+equal
+  one
+  two
+false
+compare
+  one
+  two
+true
+minus
+  one
+  two
+  three
+3
+decimal
+  one
+  two
+0
+float
+  one
+  two
+1.0
+float method
+  one
+  two
+2.5
+default
+  one
+  two
+3
+call
+  one
+  two
+  three
+7
+construct
+  one
+  two
+2
+map literal
+  one
+  two
+  three
+  four
+2
+list literal
+  one
+  two
+  three
+3
+filled
+  one
+  two
+2
+assign
+  one
+  two
+7
+map assign
+  one
+  two
+1
