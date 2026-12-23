@@ -511,7 +511,9 @@ fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
     for (k, v) in json.get("packages").and_then(J::obj).unwrap_or(&[]) {
         let field = |f: &str| v.get(f).and_then(J::str).map(str::to_string);
         match (field("version"), field("commit"), field("sha256")) {
-            (Some(version), Some(commit), Some(sha256)) => {
+            (Some(version), Some(commit), Some(sha256))
+                if is_hex(&commit, 7) && is_hex(&sha256, 64) =>
+            {
                 out.insert(
                     k.clone(),
                     Locked {
@@ -524,7 +526,7 @@ fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
             }
             _ => {
                 return Err(format!(
-                    "{}: entry `{k}` is incomplete; delete the file and build again",
+                    "{}: entry `{k}` is incomplete or damaged; delete that entry and build again",
                     path.display()
                 ))
             }
@@ -573,6 +575,16 @@ pub fn home() -> PathBuf {
         return PathBuf::from(h);
     }
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".binx")
+}
+
+/// Is `s` at least `min` hexadecimal digits, as a commit or a checksum is?
+fn is_hex(s: &str, min: usize) -> bool {
+    s.len() >= min && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The start of a commit or checksum, enough to tell two apart.
+fn short(hex: &str) -> &str {
+    hex.get(..12).unwrap_or(hex)
 }
 
 /// Runs git. Addresses and names that come from a binx.json go after a
@@ -664,9 +676,25 @@ fn ref_commit(url: &str, r: &str) -> Result<String, String> {
     ];
     match names.iter().find_map(|n| refs.get(n.as_str())) {
         Some(c) => Ok(c.to_string()),
-        None if r.len() >= 7 && r.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(r.to_string()),
+        None if is_hex(r, 40) => Ok(r.to_lowercase()),
+        None if is_hex(r, 7) => whole_commit(url, r),
         None => Err(format!("{url} has no branch, tag or commit `{r}`")),
     }
+}
+
+/// The whole commit for its first digits (`9ab99ad4`). Only the repository's
+/// history can tell, so it is downloaded; binx.lock keeps the answer.
+fn whole_commit(url: &str, start: &str) -> Result<String, String> {
+    let tmp = crate::private_dir("commit")?;
+    let t = tmp.to_string_lossy().into_owned();
+    let found = git(&["clone", "--quiet", "--bare", "--", url, &t])
+        .map_err(|e| format!("cannot download {url}: {e}"))
+        .and_then(|_| {
+            git(&["-C", &t, "rev-parse", "--verify", &format!("{start}^{{commit}}")])
+                .map_err(|_| format!("{url} has no branch, tag or commit `{start}`, or more than one commit starts like that"))
+        });
+    let _ = fs::remove_dir_all(&tmp);
+    found.map(|c| c.trim().to_string())
 }
 
 /// SHA-256 of the package files the compiler reads: binx.json and the .bx
@@ -1002,6 +1030,20 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     // What the last round chose, else binx.lock, if it still fits.
                     let old = chosen.get(key).and_then(|c| c.lock.clone());
                     let (version, commit) = choose(key, url, req, old.as_ref().or(lock.get(key)))?;
+                    // A release never changes: the same version with other
+                    // files is a mistake, or somebody else's work.
+                    if let Some(l) = history.get(key) {
+                        if l.version == version
+                            && l.commit != commit
+                            && Ver::parse(&version).is_some()
+                        {
+                            return Err(format!(
+                                "the tag {version} of {key} was moved: it was commit {} when binx.lock was written, and is {} now. A released version shouldn't change, so ask its author why, or use another version. If you trust the new files, delete the entry `{key}` from {LOCK} and run this again",
+                                short(&l.commit),
+                                short(&commit)
+                            ));
+                        }
+                    }
                     let (dir, got) = fetch(root, history.get(key), key, url, &version, &commit)?;
                     let sum = checksum(key, &dir)?;
                     let seen = history.get(key).and_then(|l| l.signer.as_deref());
@@ -1009,28 +1051,33 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     if let (Some(fp), None) = (&signer, seen) {
                         first_signed.insert((key.clone(), version.clone(), fp.clone()));
                     }
-                    if let Some(l) = lock.get(key) {
+                    // Against what binx.lock had, also when versions are chosen
+                    // again: a changed cache must not get into a new lock.
+                    if let Some(l) = history.get(key) {
                         if l.commit == commit && l.sha256 != sum {
                             // Before binx.lock covered inner folders, it
                             // held the sum of the package's own folder.
                             let mut own = Sha256::new();
                             hash_folder(&mut own, &dir, "")?;
-                            if own.hex() == l.sha256 {
+                            let older = own.hex() == l.sha256;
+                            if older && mode == Mode::Locked {
                                 return Err(format!(
                                     "binx.lock was written by an older binx, and doesn't cover the folders inside {key} {version}: delete {} and run `binx update`",
                                     dir.display()
                                 ));
                             }
-                            let fix = if dir.starts_with(root.join("vendor")) {
-                                "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
-                            } else {
-                                format!("the download cache in {} was changed. Delete that folder to download it again", dir.display())
-                            };
-                            return Err(format!(
+                            if !older {
+                                let fix = if dir.starts_with(root.join("vendor")) {
+                                    "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
+                                } else {
+                                    format!("the download cache in {} was changed. Delete that folder to download it again", dir.display())
+                                };
+                                return Err(format!(
                                 "the files of {key} {version} don't match binx.lock (checksum {} instead of {}): {fix}.",
-                                &sum[..12],
-                                &l.sha256[..12],
+                                short(&sum),
+                                short(&l.sha256),
                             ));
+                            }
                         }
                     }
                     let manifest =
@@ -1577,7 +1624,17 @@ pub fn update(args: &[String]) -> Result<(), String> {
     let mut changed = 0;
     for (k, l) in &new_lock {
         match old_lock.get(k) {
-            Some(o) if o.version == l.version => {}
+            Some(o) if o.version == l.version && o.commit == l.commit => {}
+            // A branch that moved on.
+            Some(o) if o.version == l.version => {
+                println!(
+                    "{k}: {} {} -> {}",
+                    l.version,
+                    short(&o.commit),
+                    short(&l.commit)
+                );
+                changed += 1;
+            }
             Some(o) => {
                 println!("{k}: {} -> {}", o.version, l.version);
                 changed += 1;

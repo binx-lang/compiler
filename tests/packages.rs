@@ -395,7 +395,7 @@ fn package_commands_and_errors() {
     fs::write(d.app.join("binx.lock"), r#"{"packages": {"x": {}}}"#).unwrap();
     d.fails(
         &["run", "main.bx"],
-        "is incomplete; delete the file and build again",
+        "is incomplete or damaged; delete that entry and build again",
     );
     fs::remove_file(d.app.join("binx.lock")).unwrap();
 
@@ -1872,5 +1872,118 @@ fn a_branch_is_chosen_by_its_whole_name() {
         src.display()
     ));
     env.fails(&["check", "main.bx"], "has no branch, tag or commit `only`");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A project using `tax` from `src`, whose place() gives `one`, tagged 1.0.0.
+fn tax_project(what: &str) -> (PathBuf, PathBuf, Env) {
+    let root = std::env::temp_dir().join(format!("binx-pkg-{what}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let env = Env::project(&root, "app");
+    fs::write(
+        env.app.join("main.bx"),
+        "import tax\n\nfn main() {\n  print(tax.place())\n}\n",
+    )
+    .unwrap();
+    let src = root.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("binx.json"), "{\"name\": \"tax\"}").unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    place(&src, "one");
+    git(&src, &["tag", "v1.0.0"]);
+    (root, src, env)
+}
+
+/// A commit where place() gives `text`.
+fn place(src: &Path, text: &str) {
+    let code = format!("fn place() -> String {{\n  \"{text}\"\n}}\n");
+    fs::write(src.join("tax.bx"), code).unwrap();
+    git(src, &["add", "-A"]);
+    git(src, &["commit", "-qm", text]);
+}
+
+fn use_tax(env: &Env, src: &Path, version: &str) {
+    env.manifest(&format!(
+        "{{\"name\": \"app\", \"dependencies\": {{\"tax\": \"file://{}@{version}\"}}}}",
+        src.display()
+    ));
+}
+
+/// `binx update` checks what it already has against binx.lock, and says when
+/// the files behind a version changed.
+#[test]
+fn update_notices_what_changed() {
+    let (root, src, env) = tax_project("changed");
+    use_tax(&env, &src, "1.0.0");
+    assert_eq!(env.run("main.bx"), "one\n");
+    let lock = || fs::read_to_string(env.app.join("binx.lock")).unwrap();
+    let first = lock();
+
+    // The download cache was changed: not taken into a new binx.lock.
+    let cached = walk(&env.home.join("packages"))
+        .into_iter()
+        .find(|p| p.ends_with("tax.bx"))
+        .unwrap();
+    let good = fs::read(&cached).unwrap();
+    fs::write(&cached, "fn place() -> String {\n  \"changed\"\n}\n").unwrap();
+    env.fails(&["update"], "don't match binx.lock");
+    env.fails(&["update", "tax"], "don't match binx.lock");
+    assert_eq!(lock(), first);
+    fs::write(&cached, good).unwrap();
+    assert!(env.binx(&["update"]).status.success());
+
+    // The tag was moved to other files.
+    place(&src, "moved");
+    git(&src, &["tag", "-f", "v1.0.0"]);
+    assert_eq!(env.run("main.bx"), "one\n");
+    env.fails(&["update"], "the tag v1.0.0 of");
+    assert_eq!(lock(), first);
+    fs::remove_file(env.app.join("binx.lock")).unwrap();
+    assert_eq!(env.run("main.bx"), "moved\n");
+
+    // A branch does move, and update says so.
+    use_tax(&env, &src, "main");
+    assert_eq!(env.run("main.bx"), "moved\n");
+    let o = env.binx(&["update"]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("everything is up to date"));
+    place(&src, "later");
+    let o = env.binx(&["update"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(out.contains(": main ") && out.contains(" -> "), "{out}");
+    assert_eq!(env.run("main.bx"), "later\n");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `@9ab99ad4`: the first digits of a commit, and binx.lock has all of it.
+#[test]
+fn a_commit_by_its_first_digits() {
+    let (root, src, env) = tax_project("short");
+    let o = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&src)
+        .output()
+        .unwrap();
+    let commit = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    place(&src, "two");
+    // With a letter: only digits would be a version.
+    let letter = commit.find(|c: char| c.is_ascii_alphabetic()).unwrap();
+    use_tax(&env, &src, &commit[..8.max(letter + 1)]);
+    assert_eq!(env.run("main.bx"), "one\n");
+    let lock = fs::read_to_string(env.app.join("binx.lock")).unwrap();
+    assert!(lock.contains(&commit), "{lock}");
+    use_tax(&env, &src, "abcdef0");
+    env.fails(
+        &["check", "main.bx"],
+        "has no branch, tag or commit `abcdef0`",
+    );
+
+    // A binx.lock cut short is an error with a way out, not a crash.
+    use_tax(&env, &src, "1.0.0");
+    assert_eq!(env.run("main.bx"), "one\n");
+    let path = env.app.join("binx.lock");
+    let lock = fs::read_to_string(&path).unwrap();
+    let at = lock.find("\"sha256\": \"").unwrap() + 11;
+    fs::write(&path, format!("{}abc{}", &lock[..at], &lock[at + 64..])).unwrap();
+    env.fails(&["check", "main.bx"], "is incomplete or damaged");
     let _ = fs::remove_dir_all(&root);
 }

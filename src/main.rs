@@ -67,7 +67,6 @@ use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 /// The runtime, built into the compiler and linked into every program.
@@ -1404,9 +1403,7 @@ fn failures_at(file: &Path, rev: &str) -> Vec<failures::FnReport> {
         .strip_prefix(std::fs::canonicalize(&top).unwrap_or(top.clone()))
         .unwrap_or(&abs)
         .to_path_buf();
-    let tmp = std::env::temp_dir().join(format!("binx-since-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap_or_else(|e| fail(format!("{}: {e}", tmp.display())));
+    let tmp = private_dir("since").unwrap_or_else(|e| fail(e));
     let archive = Command::new("git")
         .arg("-C")
         .arg(&top)
@@ -1698,13 +1695,26 @@ fn fmt_cmd(args: &[String]) {
 }
 
 fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = env::temp_dir().join(format!("binx-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap_or_else(|e| fail(format!("cannot create temp dir: {e}")));
-    dir
+    private_dir("build").unwrap_or_else(|e| fail(e))
+}
+
+/// A new temporary folder only this user can open. The temporary folder is
+/// shared by everybody on the computer, so the name can't be guessed, and one
+/// that exists already is never used: somebody else may have put it there.
+pub fn private_dir(what: &str) -> Result<PathBuf, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut random = [0u8; 12];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut random))
+        .map_err(|e| format!("cannot read /dev/urandom: {e}"))?;
+    let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = env::temp_dir().join(format!("binx-{what}-{}-{name}", std::process::id()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
 /// The compiler for compute functions' LLVM IR, if any.

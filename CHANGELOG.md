@@ -6,6 +6,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Security: `binx update` accepted a changed download cache, and hid a tag that had moved.** It wrote the changed files' checksum into a new `binx.lock`, and said "everything is up to date" when a version's tag pointed to other files. Both now stop it, with what to do; a branch that moved on is listed with its old and new commits.
+- **A package can be named by a commit's first digits** (`github.com/acme/money@9ab99ad4`), as the docs said; it always failed. A damaged `binx.lock` is an error with a way out, not a crash.
+- **Security: temporary folders have names nobody can guess, and only you can open them.** `--since`, signature checks and the AI tools used names another person on a shared computer could have prepared.
 - **Fixed: on Linux, a name with many addresses could be "no such host"**: an answer too long for one packet comes cut short, and is now asked for again over TCP. A name server that gives no answer is no longer reported as "no such host" either.
 - **Security: on Linux, answers to name lookups were easier to forge than they should be**: the numbers of the queries could be guessed. They now come from the system's secure generator, and an answer must repeat the question.
 - **Fixed: the HTTP server never answered `Expect: 100-continue`**, so clients that ask before sending a big body (curl) waited a second or more for nothing. They are told to go on, and a body over the limit is refused before it is sent.

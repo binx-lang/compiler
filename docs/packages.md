@@ -129,7 +129,7 @@ Sources:
 |---|---|
 | `github.com/acme/money@1.2.0` | A git repository (any host), at version 1.2.0 or a newer 1.x. |
 | `https://git.example.com/team/money.git@1.2.0` | The same, with a full URL. |
-| `github.com/acme/money@main` | Exactly the branch, tag or commit named, never another version. A branch comes before a tag of the same name. |
+| `github.com/acme/money@main` | Exactly the branch, tag or commit named, never another version. A branch comes before a tag of the same name. A commit can be its first 7 digits or more (`@9ab99ad4`); `binx.lock` records all of it. |
 | `../money` | A folder on your computer, read as it is on every build. Handy for developing a package next to the app that uses it. Not locked. |
 
 ## Versions
@@ -185,7 +185,8 @@ A package marked "via a package" stays at the version the package that needs it 
 `binx.lock` records the exact version of every package your program uses, directly or through other packages: the git commit, and a SHA-256 checksum of its files. **Commit it**, as you would `composer.lock`.
 
 - **Builds are reproducible.** Every build, on every computer, uses the commits in the lock, until you run `binx add`, `binx remove` or `binx update`, or raise a version in `binx.json` yourself.
-- **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked.
+- **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked, and `binx update` stops and tells you the tag moved.
+- **The downloads are checked against it**, on every build and by `binx update` too: files that changed on your computer never get into a new lock.
 - **A package stays in its folder.** One that holds a symbolic link, or that depends on a folder outside itself (`../other`), is refused, since it could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
 - **Changed files stop the build.** Before using a package, BinX checks its files against the checksum in the lock, those of the folders inside it that it uses (`"parser": "./parser"`) included. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
 

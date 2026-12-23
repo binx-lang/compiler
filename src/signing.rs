@@ -187,16 +187,7 @@ pub fn signer(repo: &Path, commit: &str, version: &str, what: &str) -> Result<Si
 /// Checks an SSH signature (`ssh-keygen -Y`) of `payload` in namespace
 /// `ns`: the signing key's fingerprint, or why not.
 pub fn check(payload: &[u8], sig: &[u8], ns: &str) -> Result<String, String> {
-    let dir = std::env::temp_dir().join(format!(
-        "binx-sig-{}-{}",
-        std::process::id(),
-        &{
-            let mut h = crate::sha256::Sha256::new();
-            h.update(sig);
-            h.hex()
-        }[..16]
-    ));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = crate::private_dir("sig")?;
     let sig_file = dir.join("sig");
     std::fs::write(&sig_file, sig).map_err(|e| e.to_string())?;
     let child = Command::new("ssh-keygen")
