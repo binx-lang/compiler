@@ -517,6 +517,97 @@ fn vendored_and_cached_copies_keep_their_signer() {
     );
 }
 
+/// An old signed tag, listed again as a newer version by someone who can
+/// push but hasn't the key, is refused: its author signed another number.
+#[test]
+fn an_old_signed_tag_cannot_return_as_a_new_version() {
+    let lab = Lab::new("replay");
+    let (author, _) = lab.key("author");
+    let (url, src) = lab.package();
+    lab.release(&src, "1.0.0", 2, Some(&author));
+    lab.release(&src, "1.1.0", 3, Some(&author));
+    let app = lab.app(&url, "1.1.0", "");
+    lab.ok(env!("CARGO_BIN_EXE_binx"), &app, &["run", "main.bx"]);
+    let before = fs::read_to_string(app.join("binx.lock")).unwrap();
+
+    lab.ok(
+        "git",
+        &src,
+        &["push", "-q", "origin", "v1.0.0:refs/tags/v1.9.0"],
+    );
+    let o = lab.binx(&app, &["update"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("tag v1.9.0 was signed as v1.0.0"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(fs::read_to_string(app.join("binx.lock")).unwrap(), before);
+    let o = lab.binx(&app, &["run", "main.bx"]);
+    assert!(text(&o).ends_with("63\n"), "{}", text(&o));
+}
+
+/// A copy in vendor/ follows the same rules as a download: binx.lock says
+/// who signed it, and a copy it has no signer for isn't signed.
+#[test]
+fn vendored_copies_follow_the_rules() {
+    let lab = Lab::new("vendor-rules");
+    let (author, author_fp) = lab.key("author");
+    let (_, other_fp) = lab.key("other");
+    let (url, src) = lab.package();
+    let pkg = key_of(&url);
+    lab.release(&src, "1.0.0", 2, None);
+    lab.release(&src, "1.1.0", 3, Some(&author));
+    let binx = env!("CARGO_BIN_EXE_binx");
+    let settings = |app: &Path, version: &str, extra: &str| {
+        fs::write(
+            app.join("binx.json"),
+            format!("{{\"name\": \"app\", \"dependencies\": {{\"money\": \"{url}@{version}\"}}{extra}}}"),
+        )
+        .unwrap();
+    };
+    let listed = |fp: &str| format!(", \"signers\": {{\"{pkg}\": [\"{fp}\"]}}");
+    let refused = |app: &Path, why: &str| {
+        for command in [&["run", "main.bx"][..], &["verify"], &["vendor"]] {
+            let o = lab.binx(app, command);
+            assert!(!o.status.success(), "{command:?}: {}", text(&o));
+            assert!(text(&o).contains(why), "{command:?}: {}", text(&o));
+        }
+    };
+
+    // Not signed.
+    let app = lab.app(&url, "1.0.0", "");
+    lab.ok(binx, &app, &["vendor"]);
+    lab.ok(binx, &app, &["run", "main.bx"]);
+    settings(&app, "1.0.0", ", \"signatures\": \"required\"");
+    refused(&app, "binx.lock has no signer for it");
+    settings(&app, "1.0.0", &listed(&author_fp));
+    refused(&app, "binx.lock has no signer for it");
+    settings(&app, "1.0.0", ", \"signatures\": \"pinned\"");
+    refused(&app, "every package needs its signers listed");
+
+    // Signed.
+    let app = lab.app(&url, "1.1.0", "");
+    lab.ok(binx, &app, &["vendor"]);
+    settings(&app, "1.1.0", ", \"signatures\": \"required\"");
+    lab.ok(binx, &app, &["run", "main.bx"]);
+    settings(&app, "1.1.0", &listed(&author_fp));
+    lab.ok(binx, &app, &["run", "main.bx"]);
+    settings(&app, "1.1.0", &listed(&other_fp));
+    refused(&app, "isn't one of the keys binx.json lists");
+
+    // A copy binx.lock knows nothing about (its entry was removed): the
+    // signature is read from the repository, never assumed.
+    settings(&app, "1.1.0", "");
+    fs::remove_file(app.join("binx.lock")).unwrap();
+    let v = lab.binx(&app, &["verify"]);
+    assert!(
+        text(&v).contains(&format!("{pkg} v1.1.0: signed by {author_fp}")),
+        "{}",
+        text(&v)
+    );
+}
+
 #[test]
 fn binx_sign_explains_its_mistakes() {
     let lab = Lab::new("sign");

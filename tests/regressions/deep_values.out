@@ -1,0 +1,6 @@
+built: 400000, 399999, 1
+dropped
+came back: 400000
+a tree: 399999, 2 below, true
+a folder: true
+JSON: 7888894 bytes, {"n":399999,"next":{"n":399998,"next":{"...

@@ -13,6 +13,7 @@ binx add github.com/acme/money --as cash    # import it as `cash`
 binx update                                 # newest versions, same major version
 binx update money                           # only that one
 binx remove money
+binx allow postgres                         # let a package use what it needs (the network, files...)
 binx outdated                               # which packages have newer versions
 binx deps                                   # every package, as a tree
 binx why fmtx                               # why a package is in the project
@@ -128,7 +129,7 @@ Sources:
 |---|---|
 | `github.com/acme/money@1.2.0` | A git repository (any host), at version 1.2.0 or a newer 1.x. |
 | `https://git.example.com/team/money.git@1.2.0` | The same, with a full URL. |
-| `github.com/acme/money@main` | Exactly the branch, tag or commit named, never another version. |
+| `github.com/acme/money@main` | Exactly the branch, tag or commit named, never another version. A branch comes before a tag of the same name. |
 | `../money` | A folder on your computer, read as it is on every build. Handy for developing a package next to the app that uses it. Not locked. |
 
 ## Versions
@@ -185,8 +186,8 @@ A package marked "via a package" stays at the version the package that needs it 
 
 - **Builds are reproducible.** Every build, on every computer, uses the commits in the lock, until you run `binx add`, `binx remove` or `binx update`, or raise a version in `binx.json` yourself.
 - **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked.
-- **A package stays in its folder.** One that holds a symbolic link is refused, since the link could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
-- **Changed files stop the build.** Before using a package, BinX checks its files against the checksum in the lock. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
+- **A package stays in its folder.** One that holds a symbolic link, or that depends on a folder outside itself (`../other`), is refused, since it could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
+- **Changed files stop the build.** Before using a package, BinX checks its files against the checksum in the lock, those of the folders inside it that it uses (`"parser": "./parser"`) included. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
 
 ## Signed packages
 
@@ -218,6 +219,7 @@ From then on:
 | A new version, signed by the same key | Used |
 | A new version signed by **another key** | Refused: someone else may have published it. If the author really changed keys, they'll say so somewhere you trust; then you add the new key to `"signers"` |
 | A new version **not signed**, after signed ones | Refused, for the same reason |
+| An old signed tag, published again as a newer version | Refused: the number is part of what the author signed |
 | A tag changed after it was signed | Refused: the signature no longer matches, so these may not be the author's files. Nothing of it stays in the download cache |
 | `binx update` meets one of these | Stops, and leaves `binx.json` and `binx.lock` as they were |
 
@@ -234,6 +236,8 @@ From then on:
 - `"signatures": "required"`: every downloaded package must be signed.
 - `"signatures": "pinned"`: every downloaded package must be signed by a key listed for it in `"signers"`. This is the strictest: nothing is trusted on first use.
 - `"signers"` lists, for each package, the keys allowed to sign it, by fingerprint. A listed package must be signed by one of them, whatever `"signatures"` says. Listing two keys lets an author move to a new key.
+
+A copy in `vendor/` follows the same rules. It holds no signature of its own, so `binx.lock` says who signed it when it was downloaded; without a signer there, it counts as not signed.
 
 **Seeing it all:** `binx verify` lists each package with its signer, and where that trust comes from:
 
@@ -279,10 +283,17 @@ package money:
 package postgres: network, environment
   network      import net   ~/.binx/packages/github.com/binx-packages/postgres@.../postgres.bx:42
   network      import tls   ~/.binx/packages/github.com/binx-packages/postgres@.../postgres.bx:45
-binx.json has no "permissions": packages may use anything (add one to make the build check it)
+binx.json allows: postgres [network, environment]
 ```
 
-**Limit it**, in `binx.json`:
+**A package may use only what `binx.json` lists.** `binx add` shows what the package uses, and what the packages *it* needs use. In a terminal it asks first, and answering no adds nothing:
+
+```
+$ binx add github.com/binx-packages/postgres
+postgres wants to use the network and environment variables and .env files
+allow it? [y/N] y
+allowed, in binx.json's "permissions"
+```
 
 ```json
 "permissions": {
@@ -291,7 +302,9 @@ binx.json has no "permissions": packages may use anything (add one to make the b
 }
 ```
 
-From then on, `binx build`, `binx run`, `binx test` and `binx check` stop if a package reaches beyond its list, for example after an update that adds `import fs`:
+Without a terminal (a script, an AI assistant), `binx add` prints the same lines and writes them down: look at `binx.json`'s changes before you commit.
+
+**An update that wants more stops the build.** A version of `money` that suddenly reads files is the first thing an attacker's version would do, so `binx update` says it and doesn't allow it, and `binx build`, `binx run`, `binx test` and `binx check` stop:
 
 ```
 error: the package money uses files (`import fs`), which binx.json doesn't allow it
@@ -299,10 +312,12 @@ error: the package money uses files (`import fs`), which binx.json doesn't allow
   |
 3 | import fs
   |        ^^
-  = help: if money should reach files, add it in binx.json: "permissions": {"money": ["files"]}
+  = help: if money should reach files, run `binx allow money`, or add it in binx.json: "permissions": {"money": ["files"]}
 ```
 
-- A package the list doesn't name may reach nothing.
+`binx allow money` accepts what it uses now; `binx allow` alone, what every package uses. `binx remove` takes a package's permissions away with it.
+
+- A package the list doesn't name may reach nothing, and neither may any package when there is no list.
 - Your own code isn't limited: the list is about code you didn't write.
 - It's decided when compiling, so it costs nothing when the program runs, and it can't be bypassed at run time: there is no other way to reach the network or files.
 - Combined with [`binx audit`](#security-binx-audit) and the checksums in [`binx.lock`](#binxlock), you know what each package does, that it has no known problems, and that its code is the code you reviewed.

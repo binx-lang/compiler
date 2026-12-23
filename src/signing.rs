@@ -26,8 +26,9 @@ pub enum Signer {
     /// No signed tag for this version (an unsigned or lightweight tag, a
     /// branch, or a commit).
     Unsigned,
-    /// Not known from the files (a vendored copy): binx.lock's word stands.
-    FromLock,
+    /// Not known from the files (a vendored copy): what binx.lock recorded
+    /// for this same commit, when it was downloaded.
+    FromLock(Option<String>),
 }
 
 impl Signer {
@@ -165,6 +166,19 @@ pub fn signer(repo: &Path, commit: &str, version: &str, what: &str) -> Result<Si
         return Ok(Signer::Unsigned); // not signed, or signed with GPG
     };
     let (payload, sig) = body.split_at(at);
+    // The tag's own name is inside what was signed. The name git lists it
+    // under isn't: anyone who can push could list an old signed tag again
+    // as a new version.
+    let signed_as = String::from_utf8_lossy(payload)
+        .lines()
+        .take_while(|l| !l.is_empty())
+        .find_map(|l| l.strip_prefix("tag ").map(str::to_string))
+        .unwrap_or_default();
+    if signed_as != tag {
+        return Err(format!(
+            "{what}'s tag {tag} was signed as {signed_as}: someone published an old signed version again under a new number. Don't use this version"
+        ));
+    }
     check(payload, sig, "git").map(Signer::Signed).map_err(|why| {
         format!("the signature on {what}'s tag {tag} doesn't check out ({why}): the tag was changed after it was signed, so these may not be its author's files. Don't use this version")
     })
@@ -238,8 +252,12 @@ pub fn decide(
     seen: Option<&str>,
     policy: &Policy,
 ) -> Result<Option<String>, String> {
+    let mut unsigned = "isn't signed";
     let got = match got {
-        Signer::FromLock => return Ok(seen.map(str::to_string)),
+        Signer::FromLock(fp) => {
+            unsigned = "is copied in vendor/, and binx.lock has no signer for it (if it was locked by an older binx, delete that copy and run `binx vendor` to check it)";
+            fp.as_deref()
+        }
         Signer::Signed(fp) => Some(fp.as_str()),
         Signer::Unsigned => None,
     };
@@ -251,7 +269,7 @@ pub fn decide(
                 listed.join(", ")
             )),
             None => Err(format!(
-                "{key} {version} isn't signed, but binx.json lists the keys that sign it under \"signers\". Someone else may have published this version: don't use it until its author confirms it"
+                "{key} {version} {unsigned}, but binx.json lists the keys that sign it under \"signers\". Someone else may have published this version: don't use it until its author confirms it"
             )),
         };
     }
@@ -268,7 +286,7 @@ pub fn decide(
             "{key} {version} isn't signed, but binx.lock says its earlier versions were signed by {old}. Someone else may have published this version: don't use it until its author confirms it"
         )),
         (None, None) if policy.rule == Rule::Required => Err(format!(
-            "{key} {version} isn't signed, and binx.json says \"signatures\": \"required\". Pick a signed version, or ask its author to sign their releases (`binx sign`)"
+            "{key} {version} {unsigned}, and binx.json says \"signatures\": \"required\". Pick a signed version, or ask its author to sign their releases (`binx sign`)"
         )),
         (fp, _) => Ok(fp.map(str::to_string)),
     }

@@ -189,6 +189,14 @@ HTTPS uses [`tls`](#tls-encrypted-connections), so it has the same guarantees. P
 
 Each connection runs in its own lightweight process, so a slow client never holds up the others. Connections are kept alive between requests (HTTP/1.1 keep-alive), and pipelined requests are answered in order.
 
+**Slow clients** can't hold a server's connections for ever. A request's head must arrive within 60 seconds, its body may not stop arriving for 60 seconds (either is answered `408 Request Timeout`), and a connection with no new request closes after 75 seconds: nginx's limits. `http.set_limits`, called before `serve`, picks others, in seconds; 0 is no limit:
+
+```
+http.set_limits(http.Limits(head: 10, body: 30, idle: 120))   // each has its default: 60, 60 and 75
+```
+
+They cover only what the client sends: a handler, and an answer it streams, take the time they need. Behind a load balancer, keep `idle` above the balancer's own (60 seconds on AWS), so it never uses a connection the server is closing. Seeded tests (`binx test --seed`) have no limits.
+
 ### Stopping: graceful shutdown
 
 When the server gets `SIGTERM` (from `kill`, Docker, Kubernetes or a system shutdown) or Ctrl+C, it shuts down the way Go's servers do:
@@ -743,7 +751,7 @@ fn main() {
 |---|---|
 | `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. |
 | `net.listen_at(port) -> net.Listener!` | `listen`, saying why when it can't: `Unavailable` when another program uses the port, `Forbidden` when this one may not, `Invalid` when it isn't a port. |
-| `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. A name with several addresses (`localhost` is often `::1`, then `127.0.0.1`) has each tried in turn until one answers, as in Go and Rust. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). |
+| `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. A name with several addresses (`localhost` is often `::1`, then `127.0.0.1`) has each tried in turn until one answers, as in Go and Rust. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). In [strict network mode](sandbox.md#strict-network-mode), a server that isn't listed is `Forbidden`. |
 | `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `listener.accept() -> net.Conn?` | Waits for the next client |
 | `conn.read() -> String?` | Up to 64 KB of what the client sent. `none` once the client closed the connection, or on error. |
@@ -799,7 +807,7 @@ fn main() {
 }
 ```
 
-They run where the program does, so the [playground](playground.md) and `binx repl` can't use them.
+They run where the program does, so the playground and `binx repl` can't use them.
 
 **Signals.** By default a `SIGTERM` or Ctrl+C ends a BinX program at once, as in C, Rust and Go. To finish your work first, like Laravel's queue workers do, listen for them:
 

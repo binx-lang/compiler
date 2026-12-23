@@ -1,0 +1,108 @@
+// native
+// Values linked hundreds of thousands deep: freeing them, copying them for
+// another process and writing them as JSON must not use up the C stack.
+// (The interpreter, written in Rust, still has that limit.)
+import json
+import process
+
+let DEEP = 400_000
+
+type Node {
+  n: Int
+  next: Node?
+}
+
+// Linked through a list, a map, and a channel's messages.
+type Tree {
+  n: Int
+  below: List[Tree]
+}
+
+type Folder {
+  inside: Map[String, Folder]
+}
+
+type Letter {
+  replies: Channel[Letter]
+}
+
+fn chain() -> Node? {
+  var head: Node? = none
+  for i in 0..DEEP {
+    head = Node(i, head)
+  }
+  head
+}
+
+fn count(first: Node?) -> Int {
+  var at = first
+  var n = 0
+  var more = true
+  while more {
+    match at {
+      some(x) -> {
+        n += 1
+        at = x.next
+      }
+      none -> more = false
+    }
+  }
+  n
+}
+
+fn drop_them() {
+  let c = chain()
+  var t = Tree(0, [])
+  var f = Folder({})
+  var l = Letter(channel())
+  for i in 0..DEEP {
+    t = Tree(i, [t])
+    f = Folder({"Laval": f})
+    let replies: Channel[Letter] = channel()
+    replies.send(l)
+    l = Letter(replies)
+  }
+  print("built: {count(c)}, {t.n}, {f.inside.len()}")
+}
+
+fn echo(from: Channel[Node?], to: Channel[Node?]) {
+  to.send(from.receive() ?? none)
+}
+
+fn send_trees() {
+  var t = Tree(0, [])
+  var f = Folder({})
+  for i in 0..DEEP {
+    t = Tree(i, [t, Tree(i, [])])
+    f = Folder({"Laval": f, "Gatineau": Folder({})})
+  }
+  let trees: Channel[Tree] = channel()
+  let folders: Channel[Folder] = channel()
+  trees.send(t)
+  folders.send(f)
+  match trees.receive() {
+    some(x) -> print("a tree: {x.n}, {x.below.len()} below, {json.encode(x) == json.encode(t)}")
+    none -> print("no tree")
+  }
+  match folders.receive() {
+    some(x) -> print("a folder: {json.encode(x) == json.encode(f)}")
+    none -> print("no folder")
+  }
+}
+
+fn main() {
+  let p = spawn drop_them()
+  let _ = p.wait()
+  print("dropped")
+
+  let there: Channel[Node?] = channel()
+  let back: Channel[Node?] = channel()
+  spawn echo(there, back)
+  let c = chain()
+  there.send(c)
+  print("came back: {count(back.receive() ?? none)}")
+  send_trees()
+
+  let text = json.encode(c)
+  print("JSON: {text.len()} bytes, {text.slice(0, 40)}...")
+}

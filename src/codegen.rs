@@ -80,6 +80,7 @@ pub fn generate(
     proc_memory: i64,
     proc_together: i64,
     sandbox: &str,
+    hosts: &str,
     coverage: Option<&mut Vec<usize>>,
 ) -> String {
     let want_cov = coverage.is_some();
@@ -270,6 +271,12 @@ pub fn generate(
         data,
         ".globl _bx_opt_sandbox\n_bx_opt_sandbox:\n    .asciz \"{}\"\n.p2align 3",
         escape(sandbox)
+    );
+    // binx.json's `"strict_network"`, for runtime/hosts.c (empty: off).
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_hosts\n_bx_opt_hosts:\n    .asciz \"{}\"\n.p2align 3",
+        escape(hosts)
     );
     // `binx test --coverage`: one byte per counted statement, written out by
     // the runtime at exit (runtime/runtime.c, bx_cov_init).

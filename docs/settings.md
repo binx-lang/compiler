@@ -43,6 +43,7 @@ Three rules hold for all of them:
     "read": ["config"],
     "write": ["data"]
   },
+  "strict_network": ["https://api.stripe.com", "*.example.com"],
   "tasks": {
     "dev": "binx run --watch server.bx",
     "check": ["binx fmt --check", "binx test"]
@@ -67,7 +68,8 @@ Three rules hold for all of them:
 | `signatures` | How strict package signatures are | `"checked"`: a signer, once seen, can't change; `"required"`: every package signed; `"pinned"`: signed by a key listed in `signers` | `"checked"` | [Signed packages](packages.md#signed-packages) |
 | `signers` | The keys allowed to sign each package, by fingerprint | `{"github.com/acme/money": ["SHA256:..."]}` | none: the first signer seen is recorded in binx.lock | [Signed packages](packages.md#signed-packages) |
 | `sandbox` | What the operating system lets the program do, from its first line: the network or not, which folders it reads and writes, never starting other programs. Code that needs more is a build error at its `import` | `true` (nothing), `{"network": true, "read": [...], "write": [...], "unsupported": "warn"}` | none | [The sandbox](sandbox.md) |
-| `permissions` | What each package may reach: the network, files, environment variables, other programs, C code. A package reaching more, or one the list doesn't name, is a build error at its `import` line | `{"postgres": ["network"], "money": []}`; kinds `"network"`, `"files"`, `"environment"`, `"programs"`, `"c"` | none: packages may reach anything (`binx check --permissions` lists what they do) | [Permissions](packages.md#permissions-what-a-package-can-reach) |
+| `strict_network` | Strict network mode: the only servers the program may connect to. Anything else fails with `Forbidden`, whichever package asks | a list like `["https://api.stripe.com", "*.example.com", "https://api.example.com/v1/*", "db.example.com:5432"]`; `[]` or `true`: none | off: any server | [Strict network mode](sandbox.md#strict-network-mode) |
+| `permissions` | What each package may reach: the network, files, environment variables, other programs, C code. A package reaching more, or one the list doesn't name, is a build error at its `import` line | `{"postgres": ["network"], "money": []}`; kinds `"network"`, `"files"`, `"environment"`, `"programs"`, `"c"` | none: packages may reach nothing (`binx add` and `binx allow` write the list, `binx check --permissions` shows what each uses) | [Permissions](packages.md#permissions-what-a-package-can-reach) |
 
 Sizes are written as text: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
 

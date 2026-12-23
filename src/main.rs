@@ -111,6 +111,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("signal.c", include_str!("../runtime/signal.c")),
     ("simnet.c", include_str!("../runtime/simnet.c")),
     ("sandbox.c", include_str!("../runtime/sandbox.c")),
+    ("hosts.c", include_str!("../runtime/hosts.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
 ];
@@ -192,6 +193,8 @@ packages (binx.json and binx.lock, in your project's folder):
   binx init [name]                                            start a project: create binx.json
   binx add <repository>[@version] [--as name]                 add a package, e.g.
                                                               binx add github.com/acme/money
+  binx allow [name...]                                        let packages use what they need (the
+                                                              network, files...), in binx.json
   binx remove <name>                                          remove a package
   binx update [name]                                          newest versions with the same
                                                               major version
@@ -452,6 +455,8 @@ struct Loaded {
     sized_channels: bool,
     /// binx.json's `"sandbox"`.
     sandbox: Option<pkg::Sandbox>,
+    /// binx.json's `"strict_network"`: the only servers it may connect to.
+    hosts: Option<Vec<pkg::Host>>,
 }
 
 /// binx.json's rules about what the program may do: packages reaching
@@ -461,16 +466,22 @@ struct Loaded {
 fn enforce_rules(l: &Loaded) {
     let color = std::io::stderr().is_terminal();
     let mut errors = 0;
-    if let Some(allowed) = &l.allowed {
+    {
+        // Without "permissions" in binx.json, packages may use nothing.
+        let none = HashMap::new();
+        let allowed = l.allowed.as_ref().unwrap_or(&none);
+        let mut said: Vec<(&String, &str)> = Vec::new();
         for u in &l.uses {
             // Your own code may use anything: the list is about packages.
             let Some(owner) = &u.owner else { continue };
             let ok = allowed
                 .get(owner)
                 .is_some_and(|ks| ks.iter().any(|k| k == u.kind));
-            if ok {
+            // Once for each package and permission, not at every import.
+            if ok || said.contains(&(owner, u.kind)) {
                 continue;
             }
+            said.push((owner, u.kind));
             let listed = allowed.get(owner).map_or(String::new(), |ks| {
                 ks.iter()
                     .map(|k| format!("\"{k}\""))
@@ -479,7 +490,7 @@ fn enforce_rules(l: &Loaded) {
             });
             let help = if allowed.contains_key(owner) {
                 format!(
-                    "if {owner} should reach {}, add it in binx.json: \"permissions\": {{\"{owner}\": [{}{}\"{}\"]}}",
+                    "if {owner} should reach {}, run `binx allow {owner}`, or add it in binx.json: \"permissions\": {{\"{owner}\": [{}{}\"{}\"]}}",
                     permissions::meaning(u.kind),
                     listed,
                     if listed.is_empty() { "" } else { ", " },
@@ -487,7 +498,7 @@ fn enforce_rules(l: &Loaded) {
                 )
             } else {
                 format!(
-                    "binx.json's \"permissions\" doesn't list {owner}; if it should reach {}, add \"{owner}\": [\"{}\"]",
+                    "binx.json's \"permissions\" doesn't list {owner}; if it should reach {}, run `binx allow {owner}`, or add \"{owner}\": [\"{}\"]",
                     permissions::meaning(u.kind),
                     u.kind
                 )
@@ -628,7 +639,7 @@ fn permissions_report(l: &Loaded) {
             }
         );
     } else {
-        println!("binx.json has no \"permissions\": packages may use anything (add one to make the build check it)");
+        println!("binx.json has no \"permissions\": packages may use nothing (`binx allow` lets them use what they use today)");
     }
 }
 
@@ -729,6 +740,17 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         lines.push(format!(
             "  sandboxed by the system: {}, never starting other programs (binx.json \"sandbox\")",
             can.join(", ")
+        ));
+    }
+    if let Some(hosts) = &l.hosts {
+        let list: Vec<&str> = hosts.iter().map(|h| h.written.as_str()).collect();
+        lines.push(format!(
+            "  connects only to: {} (binx.json \"strict_network\")",
+            if list.is_empty() {
+                "nothing".to_string()
+            } else {
+                list.join(", ")
+            }
         ));
     }
     for (span, pkg) in &l.ignored {
@@ -854,6 +876,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_memory,
         proc_together,
         sandbox,
+        hosts,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not.
@@ -895,6 +918,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_memory.map_or(0, |(b, _)| b),
         proc_together.map_or(0, |(b, _)| b),
         &sandbox.as_ref().map_or(String::new(), |s| s.encode()),
+        &hosts
+            .as_ref()
+            .map_or(String::new(), |h| pkg::encode_hosts(h)),
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -1324,6 +1350,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         allowed: project.as_ref().and_then(|p| p.permissions.clone()),
         sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
         sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
+        hosts: project.as_ref().and_then(|p| p.hosts.clone()),
     })
 }
 
@@ -2290,6 +2317,8 @@ fn link(prog: &Compiled, out: &Path) {
                 // A loop the optimizer was asked to unroll but couldn't is
                 // still correct: no warning for it.
                 c.args(["-O2", "-S", "-Wno-override-module", "-Wno-pass-failed"]);
+                let size = format!("-pragma-unroll-threshold={}", llvm::UNROLL_SIZE);
+                c.args(["-mllvm", &size]);
                 if !target::linux() {
                     c.arg("-mmacosx-version-min=11.0");
                 }
@@ -2526,11 +2555,12 @@ fn main() {
                 fail(e)
             }
         }
-        "init" | "add" | "remove" | "update" => {
+        "init" | "add" | "allow" | "remove" | "update" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {
                 "init" => pkg::init(rest),
                 "add" => pkg::add(rest),
+                "allow" => pkg::allow(rest),
                 "remove" => pkg::remove(rest),
                 _ => pkg::update(rest),
             };

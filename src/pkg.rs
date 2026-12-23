@@ -54,12 +54,15 @@ pub struct Project {
     /// `"build": {"top": true}`: programs `binx top` can connect to.
     pub top: Option<bool>,
     /// `"permissions": {"postgres": ["network"]}`: what each package may
-    /// use (src/permissions.rs). None: anything, as listed by `binx check
-    /// --permissions`.
+    /// use (src/permissions.rs). One it doesn't list may use nothing; None
+    /// (no "permissions" in binx.json) lists nobody.
     pub permissions: Option<HashMap<String, Vec<String>>>,
     /// `"sandbox"`: what the program may do, enforced by the operating
     /// system from its first instruction (runtime/sandbox.c).
     pub sandbox: Option<Sandbox>,
+    /// `"strict_network"`: the only servers the program may connect to
+    /// (runtime/hosts.c). None: any.
+    pub hosts: Option<Vec<Host>>,
     /// `"processes": {"channels": "sized"}`: every channel needs a size.
     pub sized_channels: bool,
 }
@@ -634,44 +637,103 @@ fn tags(url: &str) -> Result<Vec<(Ver, String, String)>, String> {
     Ok(out)
 }
 
-/// The commit of `r` (a branch, a tag, or a commit itself).
+/// The commit of `r` (a branch, a tag, or a commit itself). Git lists every
+/// ref that ends in `/r`, so `main` brings `feature/main` too: only the one
+/// with exactly that name counts, a branch before a tag.
 fn ref_commit(url: &str, r: &str) -> Result<String, String> {
-    let text = git(&["ls-remote", "--", url, r]).map_err(|e| format!("cannot reach {url}: {e}"))?;
-    let mut found = None;
-    for line in text.lines() {
-        if let Some((sha, name)) = line.split_once('\t') {
-            if name.ends_with("^{}") || found.is_none() {
-                found = Some(sha.to_string());
-            }
-        }
-    }
-    match found {
-        Some(c) => Ok(c),
+    // `^{}`: the commit an annotated tag points to.
+    let text = git(&["ls-remote", "--", url, r, &format!("{r}^{{}}")])
+        .map_err(|e| format!("cannot reach {url}: {e}"))?;
+    let refs: HashMap<&str, &str> = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(sha, name)| (name, sha))
+        .collect();
+    let names = [
+        format!("{r}^{{}}"),
+        r.to_string(),
+        format!("refs/{r}^{{}}"),
+        format!("refs/{r}"),
+        format!("refs/heads/{r}"),
+        format!("refs/tags/{r}^{{}}"),
+        format!("refs/tags/{r}"),
+    ];
+    match names.iter().find_map(|n| refs.get(n.as_str())) {
+        Some(c) => Ok(c.to_string()),
         None if r.len() >= 7 && r.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(r.to_string()),
         None => Err(format!("{url} has no branch, tag or commit `{r}`")),
     }
 }
 
 /// SHA-256 of the package files the compiler reads: binx.json and the .bx
-/// files in the package's folder, by name.
-fn checksum(dir: &Path) -> Result<String, String> {
+/// files in the package's folder, by name, then those of the folders inside
+/// it that it uses as packages of its own (`"parser": "./parser"`).
+fn checksum(key: &str, dir: &Path) -> Result<String, String> {
+    let mut h = Sha256::new();
+    hash_folder(&mut h, dir, "")?;
+    for (name, path) in inner_folders(key, dir)? {
+        hash_folder(&mut h, &path, &format!("{name}/"))?;
+    }
+    Ok(h.hex())
+}
+
+fn hash_folder(h: &mut Sha256, dir: &Path, prefix: &str) -> Result<(), String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n == MANIFEST || n.ends_with(".bx"))
         .collect();
     names.sort();
-    let mut h = Sha256::new();
     for n in names {
+        // Refused on download (`no_links`), so this one came later.
+        if dir.join(&n).is_symlink() {
+            return Err(format!(
+                "{} is a symbolic link, which a package can't have: delete that folder to download it again",
+                dir.join(&n).display()
+            ));
+        }
         let data = fs::read(dir.join(&n)).map_err(|e| format!("cannot read {n}: {e}"))?;
+        h.update(prefix.as_bytes());
         h.update(n.as_bytes());
         h.update(&[0]);
         h.update(&(data.len() as u64).to_be_bytes());
         h.update(&data);
     }
-    Ok(h.hex())
+    Ok(())
+}
+
+/// The folders inside a downloaded package that it uses as packages, and
+/// that those use, by their path in it. One outside the package is refused:
+/// its files aren't in the download, so nothing could vouch for them.
+fn inner_folders(key: &str, dir: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    let root = dir
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let mut found = BTreeMap::new();
+    let mut todo = vec![root.clone()];
+    while let Some(at) = todo.pop() {
+        // A binx.json that can't be read is reported where it's used.
+        let Ok(manifest) = read_manifest(&at) else {
+            continue;
+        };
+        for (alias, text) in &manifest.deps {
+            let Source::Path(p) = parse_spec(text, &at)?.src else {
+                continue; // from a repository: binx.lock has its own entry
+            };
+            let Ok(inside) = p.strip_prefix(&root) else {
+                return Err(format!(
+                    "package {key}: its dependency `{alias}` is the folder `{text}`, outside the package. Its author can name the repository it's published in instead, like \"github.com/acme/{alias}@1.0.0\""
+                ));
+            };
+            let name = inside.to_string_lossy().into_owned();
+            if p != root && found.insert(name, p.clone()).is_none() {
+                todo.push(p);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Where package `key` at `commit` lives, relative to the shared store
@@ -716,18 +778,21 @@ fn no_links(repo: &str, commit: &str, key: &str) -> Result<(), String> {
 /// `binx vendor` put them there, else from the shared store, downloading
 /// them into it if needed. `version` is recorded for `binx packages`.
 /// Also who signed that version's tag, checked when it was downloaded.
+/// `vendor/` holds no signatures, so it is used only for the commit in
+/// `locked`, whose signer binx.lock recorded.
 fn fetch(
-    root: Option<&Path>,
+    root: &Path,
+    locked: Option<&Locked>,
     key: &str,
     url: &str,
     version: &str,
     commit: &str,
 ) -> Result<(PathBuf, Signer), String> {
     let rel = store_path(key, commit)?;
-    if let Some(r) = root {
-        let v = r.join("vendor").join(&rel);
+    if let Some(l) = locked.filter(|l| l.commit == commit) {
+        let v = root.join("vendor").join(&rel);
         if v.join(MANIFEST).is_file() {
-            return Ok((v, Signer::FromLock));
+            return Ok((v, Signer::FromLock(l.signer.clone())));
         }
     }
     let dir = home().join("packages").join(&rel);
@@ -933,8 +998,8 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     // What the last round chose, else binx.lock, if it still fits.
                     let old = chosen.get(key).and_then(|c| c.lock.clone());
                     let (version, commit) = choose(key, url, req, old.as_ref().or(lock.get(key)))?;
-                    let (dir, got) = fetch(Some(root), key, url, &version, &commit)?;
-                    let sum = checksum(&dir)?;
+                    let (dir, got) = fetch(root, history.get(key), key, url, &version, &commit)?;
+                    let sum = checksum(key, &dir)?;
                     let seen = history.get(key).and_then(|l| l.signer.as_deref());
                     let signer = crate::signing::decide(key, &version, &got, seen, &policy)?;
                     if let (Some(fp), None) = (&signer, seen) {
@@ -942,6 +1007,16 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     }
                     if let Some(l) = lock.get(key) {
                         if l.commit == commit && l.sha256 != sum {
+                            // Before binx.lock covered inner folders, it
+                            // held the sum of the package's own folder.
+                            let mut own = Sha256::new();
+                            hash_folder(&mut own, &dir, "")?;
+                            if own.hex() == l.sha256 {
+                                return Err(format!(
+                                    "binx.lock was written by an older binx, and doesn't cover the folders inside {key} {version}: delete {} and run `binx update`",
+                                    dir.display()
+                                ));
+                            }
                             let fix = if dir.starts_with(root.join("vendor")) {
                                 "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
                             } else {
@@ -1221,8 +1296,13 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         None => None,
         Some(v) => sandbox(v, &root.join(MANIFEST))?,
     };
+    let hosts = match manifest.json.get("strict_network") {
+        None | Some(J::Bool(false)) => None,
+        Some(v) => Some(strict_network(v, &root.join(MANIFEST))?),
+    };
     Ok(Some(Project {
         sandbox,
+        hosts,
         edition: manifest.edition,
         deps,
         pkgs,
@@ -1367,7 +1447,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
         Source::Path(p) => read_manifest(p)?.name,
         Source::Git { key, url } => {
             let (version, commit) = choose(key, url, req.as_ref().expect("set above"), None)?;
-            read_manifest(&fetch(None, key, url, &version, &commit)?.0)
+            read_manifest(&fetch(&root, None, key, url, &version, &commit)?.0)
                 .map_err(|e| format!("package {key}: {e}"))?
                 .name
         }
@@ -1387,8 +1467,18 @@ pub fn add(args: &[String]) -> Result<(), String> {
     let before = m.json.clone();
     set_dep(&mut m, &alias, &shown);
     write_manifest(&root, &m)?;
-    match resolve(&root, Mode::Locked) {
-        Ok(_) => {
+    let done = resolve(&root, Mode::Locked).and_then(|_| {
+        let new = missing(&root, &m, Some(&alias))?;
+        grant(&root, &mut m, &new)
+    });
+    match done {
+        Ok(false) => {
+            m.json = before;
+            write_manifest(&root, &m)?;
+            resolve(&root, Mode::Locked)?;
+            Err(format!("{shown} wasn't added"))
+        }
+        Ok(true) => {
             let how = if alias == name {
                 String::new()
             } else {
@@ -1422,7 +1512,15 @@ pub fn remove(args: &[String]) -> Result<(), String> {
         return Err(format!("`{alias}` isn't a dependency in {MANIFEST}"));
     }
     write_manifest(&root, &m)?;
-    resolve(&root, Mode::Locked)?;
+    let (_, left) = resolve(&root, Mode::Locked)?;
+    // What packages that are gone could use goes too: a later package with
+    // the same name must ask again.
+    if let J::Obj(kv) = &mut m.json {
+        if let Some((_, J::Obj(allowed))) = kv.iter_mut().find(|(k, _)| k == "permissions") {
+            allowed.retain(|(name, _)| left.values().any(|c| c.manifest.name == *name));
+            write_manifest(&root, &m)?;
+        }
+    }
     println!("removed `{alias}`");
     Ok(())
 }
@@ -1489,12 +1587,200 @@ pub fn update(args: &[String]) -> Result<(), String> {
     if changed == 0 {
         println!("everything is up to date");
     }
+    // A new version that wants more isn't given it: that's for a person to
+    // decide, and the build stops until then.
+    let m = read_manifest(&root)?;
+    for (name, kinds) in missing(&root, &m, None)? {
+        println!(
+            "{name} wants to use {}, which binx.json doesn't allow: if it should, run `binx allow {name}`",
+            meanings(&kinds)
+        );
+    }
+    Ok(())
+}
+
+/// A package's name, and the permissions it needs.
+type Wants = Vec<(String, Vec<&'static str>)>;
+
+/// What the project's packages use that binx.json doesn't allow them: of
+/// all of them, or of dependency `only` and the packages it uses. Follows
+/// the imports from each package's entry module, as a build does.
+fn missing(root: &Path, m: &Manifest, only: Option<&str>) -> Result<Wants, String> {
+    let Some(p) = project_for(&root.join("main.bx"))? else {
+        return Ok(Vec::new());
+    };
+    let mut queue: Vec<(usize, String)> = Vec::new();
+    for (alias, _) in &m.deps {
+        if only.is_none_or(|o| o == alias) {
+            let i = p.deps[alias];
+            queue.push((i, p.pkgs[i].name.clone()));
+        }
+    }
+    let mut seen: BTreeSet<(usize, String)> = queue.iter().cloned().collect();
+    let mut uses: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    while let Some((i, module)) = queue.pop() {
+        let pkg = &p.pkgs[i];
+        // A file that isn't there or isn't valid is for the build to report.
+        let Ok(text) = fs::read_to_string(pkg.dir.join(format!("{module}.bx"))) else {
+            continue;
+        };
+        let Some((parsed, _)) = crate::lexer::lex(&text, 0)
+            .ok()
+            .and_then(|t| crate::parser::parse(t, 0, &module, false).ok())
+        else {
+            continue;
+        };
+        for import in parsed.imports {
+            let name = import.module;
+            if crate::stdlib::STD.iter().any(|(n, _)| *n == name) {
+                if let Some(kind) = crate::permissions::of_import(&name) {
+                    uses.entry(pkg.name.clone()).or_default().insert(kind);
+                }
+                continue;
+            }
+            let next = match pkg.deps.get(&name) {
+                Some(&j) => (j, p.pkgs[j].name.clone()),
+                None => (i, name),
+            };
+            if seen.insert(next.clone()) {
+                queue.push(next);
+            }
+        }
+    }
+    let allowed = p.permissions.unwrap_or_default();
+    Ok(uses
+        .into_iter()
+        .filter_map(|(name, kinds)| {
+            let has = allowed.get(&name);
+            let new: Vec<&'static str> = crate::permissions::KINDS
+                .iter()
+                .map(|(k, _)| *k)
+                .filter(|k| kinds.contains(k) && !has.is_some_and(|h| h.iter().any(|x| x == k)))
+                .collect();
+            (!new.is_empty()).then_some((name, new))
+        })
+        .collect())
+}
+
+/// "the network and files", for messages.
+fn meanings(kinds: &[&str]) -> String {
+    let words: Vec<&str> = kinds
+        .iter()
+        .map(|k| crate::permissions::meaning(k))
+        .collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => words.concat(),
+    }
+}
+
+/// Shows what packages want and writes it in binx.json's "permissions". In
+/// a terminal it asks first: false when the answer is no. Without one (a
+/// script, an assistant), the command itself is the answer.
+fn grant(root: &Path, m: &mut Manifest, new: &Wants) -> Result<bool, String> {
+    if new.is_empty() {
+        return Ok(true);
+    }
+    for (name, kinds) in new {
+        println!("{name} wants to use {}", meanings(kinds));
+    }
+    use std::io::{BufRead, IsTerminal, Write};
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        print!("allow it? [y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Ok(false);
+        }
+    }
+    if m.json.get("permissions").is_none() {
+        m.json.set("permissions", J::Obj(Vec::new()));
+    }
+    if let J::Obj(kv) = &mut m.json {
+        if let Some((_, allowed)) = kv.iter_mut().find(|(k, _)| k == "permissions") {
+            for (name, kinds) in new {
+                let mut list = match allowed.get(name) {
+                    Some(J::Arr(old)) => old.clone(),
+                    _ => Vec::new(),
+                };
+                list.extend(kinds.iter().map(|k| J::Str(k.to_string())));
+                allowed.set(name, J::Arr(list));
+            }
+        }
+    }
+    write_manifest(root, m)?;
+    println!("allowed, in {MANIFEST}'s \"permissions\"");
+    Ok(true)
+}
+
+/// `binx allow [package...]`: lets packages use what their code uses today.
+pub fn allow(args: &[String]) -> Result<(), String> {
+    let root = project_root()?;
+    let mut m = read_manifest(&root)?;
+    let (_, chosen) = resolve(&root, Mode::Locked)?;
+    for a in args {
+        if !chosen.values().any(|c| c.manifest.name == *a) {
+            return Err(format!(
+                "`{a}` isn't a package of this project (`binx deps` lists them)"
+            ));
+        }
+    }
+    let mut new = missing(&root, &m, None)?;
+    new.retain(|(name, _)| args.is_empty() || args.contains(name));
+    if new.is_empty() {
+        println!("nothing to allow: binx.json already covers what they use");
+        return Ok(());
+    }
+    if !grant(&root, &mut m, &new)? {
+        return Err("nothing was allowed".into());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A binx.lock from before inner folders were covered is told apart
+    /// from changed files.
+    #[test]
+    fn a_lock_without_inner_folders() {
+        let root = std::env::temp_dir().join(format!("binx-old-lock-{}", std::process::id()));
+        let commit = "0123456789abcdef";
+        let dir = root.join(format!("vendor/github.com/acme/tax@{commit}"));
+        fs::create_dir_all(dir.join("rates")).unwrap();
+        let write = |p: PathBuf, text: &str| fs::write(p, text).unwrap();
+        write(
+            root.join(MANIFEST),
+            r#"{"name": "app", "dependencies": {"tax": "github.com/acme/tax@1.0.0"}}"#,
+        );
+        write(
+            dir.join(MANIFEST),
+            r#"{"name": "tax", "dependencies": {"rates": "./rates"}}"#,
+        );
+        write(dir.join("tax.bx"), "");
+        write(dir.join("rates").join(MANIFEST), r#"{"name": "rates"}"#);
+        write(dir.join("rates/rates.bx"), "");
+        let lock = |sha256: String| {
+            let l = Locked {
+                version: "v1.0.0".into(),
+                commit: commit.into(),
+                sha256,
+                signer: None,
+            };
+            write_lock(&root, &BTreeMap::from([("github.com/acme/tax".into(), l)])).unwrap();
+            resolve(&root, Mode::Locked).err().unwrap_or_default()
+        };
+        assert_eq!(lock(checksum("tax", &dir).unwrap()), "");
+        let mut own = Sha256::new();
+        hash_folder(&mut own, &dir, "").unwrap();
+        let old = lock(own.hex());
+        assert!(old.contains("was written by an older binx"), "{old}");
+        let changed = lock("0".repeat(64));
+        assert!(changed.contains("don't match binx.lock"), "{changed}");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn specs_and_versions() {
@@ -2247,6 +2533,116 @@ pub fn outdated(args: &[String]) -> Result<(), String> {
         println!("{n}");
     }
     Ok(())
+}
+
+/// One entry of binx.json's `"strict_network"`: `api.stripe.com`,
+/// `*.example.com:443`, `https://api.example.com/v1/*`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Host {
+    /// As binx.json says it.
+    pub written: String,
+    /// `http`, `https` or `any`.
+    scheme: &'static str,
+    host: String,
+    /// 0: any.
+    port: u16,
+    /// Empty: any.
+    path: String,
+}
+
+/// What the runtime reads (runtime/hosts.c, bx_opt_hosts).
+pub fn encode_hosts(hosts: &[Host]) -> String {
+    let mut s = String::from("strict\n");
+    for h in hosts {
+        let path = if h.path.is_empty() { "-" } else { &h.path };
+        s.push_str(&format!("{} {} {} {path}\n", h.scheme, h.host, h.port));
+    }
+    s
+}
+
+/// `"strict_network": ["https://api.stripe.com", "*.example.com"]`; `true`
+/// is an empty list (no server at all).
+pub fn strict_network(v: &J, file: &Path) -> Result<Vec<Host>, String> {
+    let bad = |why: &str| format!("{}: \"strict_network\" {why}", file.display());
+    let list = match v {
+        J::Bool(true) => return Ok(Vec::new()),
+        J::Arr(xs) => xs,
+        _ => {
+            return Err(bad(
+                "lists the servers the program may connect to, like [\"https://api.stripe.com\", \"*.example.com\"]",
+            ))
+        }
+    };
+    list.iter()
+        .map(|x| {
+            let text = x.str().ok_or_else(|| {
+                bad("lists addresses, each a text like \"https://api.stripe.com\"")
+            })?;
+            host_entry(text).map_err(|why| bad(&format!("can't use \"{text}\": {why}")))
+        })
+        .collect()
+}
+
+fn host_entry(text: &str) -> Result<Host, String> {
+    if text.is_empty() || !text.bytes().all(|b| (0x21..0x7f).contains(&b)) {
+        return Err("an address has no spaces or accents (write a name like münchen.de as xn--mnchen-3ya.de)".into());
+    }
+    let (scheme, rest) = match text.split_once("://") {
+        None => ("any", text),
+        Some(("http", r)) => ("http", r),
+        Some(("https", r)) => ("https", r),
+        Some((s, _)) => {
+            return Err(format!(
+                "`{s}://` isn't http:// or https://; for another kind of server, write its name and port, like db.example.com:5432"
+            ))
+        }
+    };
+    let (place, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if !path.is_empty() && scheme == "any" {
+        return Err("a path needs http:// or https:// in front".into());
+    }
+    if rest.contains(['?', '#', '@']) {
+        return Err("leave out what follows `?` or `#`, and any user name: only the server and the path are compared".into());
+    }
+    // [::1]:8080, host:8080, host
+    let (host, port) = if let Some(r) = place.strip_prefix('[') {
+        let (h, after) = r.split_once(']').ok_or("the `[` isn't closed")?;
+        (h, after.strip_prefix(':'))
+    } else {
+        match place.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (place, None),
+        }
+    };
+    if host.is_empty() {
+        return Err("it has no server name".into());
+    }
+    let port = match port {
+        None => match scheme {
+            "http" => 80,
+            "https" => 443,
+            _ => 0,
+        },
+        Some("*") => 0,
+        Some(p) => p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| {
+            format!("`{p}` isn't a port: a number from 1 to 65535, or `*` for any")
+        })?,
+    };
+    Ok(Host {
+        written: text.to_string(),
+        scheme,
+        host: host.to_lowercase(),
+        port,
+        // `https://example.com/` is the whole site, as people write it.
+        path: if path == "/" {
+            String::new()
+        } else {
+            path.to_string()
+        },
+    })
 }
 
 /// binx.json's `"sandbox"`: what the operating system lets the program do.

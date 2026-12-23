@@ -243,6 +243,10 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
             s.extend_from_slice(body);
             string(&s)
         }
+        // No slow clients where there's no network.
+        "bx_http_limit" => V::Int(0),
+        "bx_http_wait" => V::Unit,
+        "bx_http_waited" => V::Bool(false),
         _ => return None,
     })
 }

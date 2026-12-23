@@ -918,8 +918,11 @@ fn has_loop(b: &Block) -> bool {
     })
 }
 
-/// How deeply loops nest inside a block: 0 with no loop, 1 with loops that
-/// have no loop inside, and so on.
+/// How large LLVM may make a loop by the copies asked for here, in its own
+/// instructions (clang's `-pragma-unroll-threshold`; its default is 16384,
+/// which still takes seconds when such loops nest through calls).
+pub const UNROLL_SIZE: usize = 4096;
+
 /// Above this many statements (counted inside `if` and `match` too), a
 /// time-sliced loop isn't asked to unroll: the copies would cost more in
 /// code size than they save.
@@ -948,6 +951,8 @@ fn stmt_count(b: &Block) -> usize {
         .sum()
 }
 
+/// How deeply loops nest inside a block: 0 with no loop, 1 with loops that
+/// have no loop inside, and so on.
 fn loop_depth(b: &Block) -> usize {
     fn expr(e: &Expr) -> usize {
         match &e.kind {
@@ -2521,10 +2526,11 @@ pub fn generate(
          !9 = !{!\"llvm.loop.interleave.count\", i32 4}\n\
          !10 = !{!\"Float item\", !1, i64 0}\n\
          !11 = !{!10, !10, i64 0}\n\
-         !12 = !{!\"llvm.loop.unroll.full\"}\n\
+         !12 = !{!\"llvm.loop.unroll.enable\"}\n\
          !13 = !{!\"String byte\", !1, i64 0}\n\
          !14 = !{!13, !13, i64 0}\n\
-         !15 = !{!\"llvm.loop.unroll.count\", i32 8}\n"
+         !15 = !{!\"llvm.loop.unroll.count\", i32 8}\n\
+         !16 = !{!\"llvm.loop.unroll.runtime.disable\"}\n"
             .replace(
                 "#FEATURES",
                 // ARM: x27 (sp during C calls) and x28 (the worker) stay ours.
@@ -3941,10 +3947,13 @@ impl Fg<'_> {
             // the `i` loop and the `j` loop inside it. Not for a loop with
             // loops two levels deep inside: LLVM also unrolls when it only
             // knows the bound (SHORT), and over four nested loops that took
-            // its GVN pass 20 s for the Game of Life's `step`.
+            // its GVN pass 20 s for the Game of Life's `step`. And only up
+            // to UNROLL_SIZE: `enable` heeds it, `full` copied 33 turns of
+            // a `while` of 16, in a function called from a loop of 30, and
+            // GVN and jump threading took a minute over them.
             let m = format!("!{}", 100 + self.globals.next_meta);
             self.globals.next_meta += 1;
-            let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !12}}");
+            let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !12, !16}}");
             self.term(format!("br label %{head}, !llvm.loop {m}"));
         } else if !short
             && !self.terminated

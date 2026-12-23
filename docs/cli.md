@@ -10,6 +10,7 @@ binx init [name]
 binx add <repository or folder>[@version] [--as name]
 binx remove <name>
 binx update [name]
+binx allow [name]
 binx --version
 ```
 
@@ -453,7 +454,7 @@ error: this code never runs
 binx check --permissions app.bx
 ```
 
-Lists what your code and each package reach (the network, files, environment variables) and through which `import`, then what binx.json's `"permissions"` allows. See [Permissions](packages.md#permissions-what-a-package-can-reach).
+Lists what your code and each package reach (the network, files, environment variables) and through which `import`, then what binx.json's `"permissions"` allows. Anything a package uses that isn't allowed is then an error; [`binx allow`](#packages-binx-init-add-remove-update-allow) accepts it. See [Permissions](packages.md#permissions-what-a-package-can-reach).
 
 ### `--failures`: where every failure goes
 
@@ -864,20 +865,22 @@ binx profile --pprof cpu.pb app.bx   # also write the profile in pprof's format 
 ```
 
 For a server, send it traffic, then press Ctrl-C. The flame graph is kept in `~/.binx/profiles`.
-## Packages: `binx init`, `add`, `remove`, `update`
+## Packages: `binx init`, `add`, `remove`, `update`, `allow`
 
 These work on the `binx.json` and `binx.lock` of the project you're in (the nearest folder at or above the current one with a `binx.json`). See [Packages](packages.md) for the whole story.
 
 | Command | What it does |
 |---|---|
 | `binx init [name]` | Creates `binx.json` in the current folder. The name defaults to the folder's. |
-| `binx add github.com/acme/money` | Adds the newest version of a package and writes it into `binx.json` and `binx.lock`. |
+| `binx add github.com/acme/money` | Adds the newest version of a package and writes it into `binx.json` and `binx.lock`. If it (or a package it needs) uses the network, files, environment variables or other programs, it says so and asks first; without a terminal, it writes the permissions and prints them. |
 | `binx add github.com/acme/money@1.2.0` | Adds version 1.2.0 or a newer 1.x. `@main` or `@<commit>` pins exactly. |
 | `binx add ../money` | Adds a package from a folder on your computer. |
 | `binx add ... --as cash` | Imports it as `cash` instead of its own name. |
-| `binx remove money` | Removes a dependency (and, from the lock, what only it needed). |
-| `binx update` | Moves every dependency to its newest version with the same major version. |
+| `binx remove money` | Removes a dependency, its permissions, and, from the lock, what only it needed. |
+| `binx update` | Moves every dependency to its newest version with the same major version. A version that wants more than `binx.json` allows is announced, not allowed: the build stops until `binx allow`. |
 | `binx update money` | The same, for one dependency. |
+| `binx allow money` | Lets a package use what it uses now (the network, files...), written in `binx.json`'s [`"permissions"`](packages.md#permissions-what-a-package-can-reach). |
+| `binx allow` | The same, for every package of the project. |
 | `binx vendor` | Copies the project's packages into `vendor/`, so it builds without the shared store or the network. |
 | `binx packages` | Lists the packages downloaded on this computer (shared by all projects): name, version, commit, size, date. |
 | `binx packages remove tax[@1.0.0]` | Removes every version of a package, or one version. Projects download it again when needed. |

@@ -159,7 +159,7 @@ counter_test.bx
 | Connections to other hosts (a database, an API) | **Real**: only as repeatable as the server. While a process waits on one, real time passes, so a time limit can't run out before the network answers |
 | A process computing without sending or receiving | Interrupted after a fixed amount of work (100,000 function calls and loop turns), not after 10 ms of real time: the same place every run, however busy the machine is. The virtual clock moves 10 ms per interruption |
 
-Without `--seed` or `--seeds`, nothing changes: tests run on every core with the real clock. The same works for any program: `BINX_SEED=3 ./app` runs it the way seed 3 does (see [the environment variables](cli.md#environment-variables)). It's for finding and replaying bugs, not for production: a seeded program runs on one thread.
+Without `--seed` or `--seeds`, nothing changes: tests run on every core with the real clock. The same works for any program: `BINX_SEED=3 ./app` runs it the way seed 3 does (see [the environment variables](cli.md#environment-variables-for-compiled-programs)). It's for finding and replaying bugs, not for production: a seeded program runs on one thread.
 
 **In CI**, `binx test --seeds 100` on every push and a larger number nightly is a good habit for code with several processes talking to each other. For code that talks over the network, add `--faults all`: see [Network failures you can replay](network-faults.md).
 

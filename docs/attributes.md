@@ -90,7 +90,7 @@ private fn mix(h: Int, b: Int) -> Int {
 | `@unchecked` | Both of the above (also written `@unchecked(overflow, bounds)`) | both |
 | `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere: for code that handles money or input from outside | none: it adds safety |
 
-When to use which, measured on BinX's own benchmarks: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binx-equivalents). In short: none of them until a measurement (`binx bench`, `binx profile`) points at one function, and then only on that function.
+When to use which, measured on BinX's own benchmarks: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binxs-equivalents). In short: none of them until a measurement (`binx bench`, `binx profile`) points at one function, and then only on that function.
 
 `@inline`, `@noinline` and `@cold` are hints for where the function is compiled by LLVM (number-crunching code and hot loops); elsewhere they change nothing. BinX already inlines small helpers by itself.
 

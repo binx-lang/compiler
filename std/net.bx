@@ -204,13 +204,23 @@ fn listen_at(port: Int) -> Listener! {
   }
 }
 
+// Why bx_net_connect gave no socket: Forbidden when binx.json's
+// "strict_network" doesn't list the server.
+private fn not_connected(fd: Int) -> Conn! {
+  let why = bx_os_take_error()
+  if fd == -5 {
+    return Forbidden(why)
+  }
+  error(why)
+}
+
 // Connects to `host` (a name or an IP address) on `port`. The error says
 // why it couldn't: no such host, connection refused, unreachable.
 // (Looking up the name waits on the thread, not just the process.)
 fn connect(host: String, port: Int) -> Conn! {
   let fd = bx_net_connect(host, port)
   if fd < 0 {
-    return error(bx_os_take_error())
+    return not_connected(fd)
   }
   while true {
     let r = bx_net_connected(fd, host, port)
@@ -232,7 +242,7 @@ fn connect(host: String, port: Int) -> Conn! {
 fn connect_within(host: String, port: Int, ms: Int) -> Conn! {
   let fd = bx_net_connect(host, port)
   if fd < 0 {
-    return error(bx_os_take_error())
+    return not_connected(fd)
   }
 
   bx_io_limit(ms)

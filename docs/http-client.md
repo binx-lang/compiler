@@ -88,7 +88,7 @@ if r.code == 404 {
 }
 ```
 
-When any error status should be a failure, add `.or_fail()`. The status becomes the [failure kind](language.md#errors) you already know:
+When any error status should be a failure, add `.or_fail()`. The status becomes the [failure kind](language.md#errors-t-catch-and-failure-kinds) you already know:
 
 | Status | Kind |
 |---|---|
