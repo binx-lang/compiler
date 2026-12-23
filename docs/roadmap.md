@@ -229,6 +229,7 @@ The path to running systems at Erlang's scale (as at WhatsApp or Discord).
      - **The kernel's way of sharing**: atomics, spinlocks, mutexes and RCU, raw pointers and `volatile` access, only in this mode.
      - **C's layout and calls**: `@repr(c)` types laid out exactly as C lays them out, calls to C functions and inline functions, and BinX declarations generated from the kernel's C headers (as Rust's bindgen does).
      - **First milestone**: an out-of-tree Linux kernel module written in BinX that loads, works and unloads cleanly, built for ARM64 and x86-64. Getting into the kernel itself is the kernel maintainers' decision, after years of such modules working.
+127. ✅ **Stuck work says so**: `process.landmark("import orders", 60_000)` warns when a piece of work stops moving, or tells your own function; `binx guard ./app` watches a whole program from outside, tells someone when it freezes or crashes, and can start it again; and BinX's own commands say what they wait for ([When work gets stuck](stuck-work.md)).
 
 ## Science and data work
 
