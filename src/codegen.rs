@@ -487,11 +487,12 @@ impl<'a> Gen<'a> {
             unreachable!("checked: a channel")
         };
         let boxed = answer.is_none() && needs_box(item);
+        // The channel first: everything goes from left to right.
+        let owned = self.base(ch);
+        self.push_owned(owned);
         self.expr(ms, true);
         let limit = self.new_slot(false);
         self.store_slot(limit);
-        let owned = self.base(ch);
-        self.push_owned(owned);
         let top = self.label("recv");
         let got = self.label("got");
         self.place(&top);

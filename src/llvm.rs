@@ -741,36 +741,48 @@ fn record_loop(chk: &Checked, cond: &Expr, body: &Block) -> Option<Record> {
     Some(rec)
 }
 
-/// Does `body` change list `name` (push, or assign to an item)?
+/// Does `body` change list `name` anywhere, at any depth: a push, an item
+/// assigned, or another list put in it? (`len` is the only method that
+/// leaves it as it is.)
 fn mutates(body: &Block, name: &str) -> bool {
     fn in_expr(e: &Expr, name: &str) -> bool {
+        if let ExprKind::Method { recv, name: m, .. } = &e.kind {
+            if m != "len" && matches!(&recv.kind, ExprKind::Var(n) if n == name) {
+                return true;
+            }
+        }
+        let found = std::cell::Cell::new(false);
+        crate::codegen::each_child(
+            e,
+            &mut |x| found.set(found.get() || in_expr(x, name)),
+            &mut |b| found.set(found.get() || mutates(b, name)),
+        );
+        found.get()
+    }
+    /// The variable an assignment changes: `xs`, `xs[i]`.
+    fn root(e: &Expr) -> Option<&str> {
         match &e.kind {
-            ExprKind::Method { recv, args, .. } => {
-                matches!(&recv.kind, ExprKind::Var(n) if n == name)
-                    || in_expr(recv, name)
-                    || args.iter().any(|a| in_expr(&a.value, name))
-            }
-            ExprKind::If { then, els, cond } => {
-                in_expr(cond, name)
-                    || mutates(then, name)
-                    || els.as_ref().is_some_and(|b| mutates(b, name))
-            }
-            ExprKind::Match { scrut, arms } => {
-                in_expr(scrut, name) || arms.iter().any(|a| mutates(&a.body, name))
-            }
-            _ => false,
+            ExprKind::Var(n) => Some(n),
+            ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => root(base),
+            _ => None,
         }
     }
     body.iter().any(|s| match &s.kind {
         StmtKind::Assign { target, value } => {
-            matches!(&target.kind, ExprKind::Index { base, .. } if matches!(&base.kind, ExprKind::Var(n) if n == name))
-                || in_expr(value, name)
+            root(target) == Some(name) || in_expr(target, name) || in_expr(value, name)
         }
         StmtKind::While { cond, body } => in_expr(cond, name) || mutates(body, name),
-        StmtKind::For { body, .. } => mutates(body, name),
-        StmtKind::Expr(e) | StmtKind::Let { value: e, .. } => in_expr(e, name),
-        StmtKind::Return(Some(e)) => in_expr(e, name),
-        _ => false,
+        StmtKind::For { iter, body, .. } => {
+            (match iter {
+                ForIter::Range(a, b) => in_expr(a, name) || in_expr(b, name),
+                ForIter::List(x) => in_expr(x, name),
+            }) || mutates(body, name)
+        }
+        StmtKind::Spawn(e)
+        | StmtKind::Expr(e)
+        | StmtKind::Let { value: e, .. }
+        | StmtKind::Return(Some(e)) => in_expr(e, name),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
     })
 }
 
