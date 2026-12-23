@@ -1678,6 +1678,8 @@ impl Vm {
                     "bx_proc_chan" => V::Chan(*c),
                     "bx_proc_stopped" => V::Bool(self.chans[*c].closed && self.chans[*c].stopped),
                     "bx_proc_ended" => V::Bool(self.chans[*c].closed),
+                    // Memory limits need a compiled program.
+                    "bx_proc_over_memory" => V::Bool(false),
                     "bx_proc_register" => {
                         let Some(V::Str(n)) = args.get(1) else {
                             unreachable!("checked: a String")

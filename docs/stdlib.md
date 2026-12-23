@@ -928,14 +928,14 @@ match worker.wait() {
 | `process.register(p: Process, name: String) -> Bool` | Gives the process a name to be found by. `false` if another running process has it. The name goes when the process ends. |
 | `process.named(name: String) -> Process?` | The running process registered as `name`. |
 | `process.unregister(name: String)` | Takes the name away (the process keeps running). |
-| `process.limit_memory(size: String)` | The running process may hold at most `size`: `"64 MB"`, `"512 KB"`, `"2 GB"` (B, KB, MB, GB, any case; `"64M"` works too). Going over stops it, as `stop` does, with the reason `it used more than 64 MB, its memory limit`; the rest of the program keeps running. Processes it starts afterwards get the same limit. See [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped). |
+| `process.limit_memory(size: String)` | The running process may hold at most `size`: `"64 MB"`, `"512 KB"`, `"2 GB"` (B, KB, MB, GB, any case; `"64M"` works too). Going over stops it, as `stop` does, with the reason `it used more than 64 MB, its memory limit`; the rest of the program keeps running, and a supervisor restarts it. Processes it starts afterwards get the same limit. See [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped). |
 | `process.share_memory(size: String)` | The running process and the ones it starts from now on may hold at most `size` together. When the group goes over, the one holding the most is stopped (usually the one that leaks), with the reason `its group went over 2 GB, the memory limit its processes share, and it held the most (1.4 GB)`. Works with `limit_memory`: each can have its own limit too. |
 | `process.memory() -> Int` | Bytes of memory the running process holds now. |
 | `process.set_priority(level)` | How urgent the running process is: `process.High`, `process.Normal` (every process starts there) or `process.Low`. High runs before the others; Low runs when nothing else waits, and after every 8 normal turns. See [priorities](concurrency.md#priorities-urgent-work-first). |
 | `process.priority() -> process.Priority` | The running process's priority. |
 | `process.current() -> Process` | The running process itself, to hand to others so they can watch or stop it. |
 | `process.link(p: Process)` | Links the current process and `p`: if either crashes or is stopped, the other is stopped too. |
-| `process.supervise(children: List[Process]) -> Exit` | Restarts any child that crashes. `Finished` once all have finished normally (or were stopped); `Crashed` if they crash more than 5 times within 10 seconds, after stopping the others. |
+| `process.supervise(children: List[Process]) -> Exit` | Restarts any child that crashes or is stopped by a memory limit. `Finished` once all have finished normally (or were stopped on purpose, which isn't undone); `Crashed` if that takes more than 5 restarts within 10 seconds, after stopping the others. |
 | `process.supervise_with(children, max_restarts: Int, seconds: Int) -> Exit` | The same, with your own limit. |
 
 `enum Exit { Finished, Crashed(message: String), Stopped(reason: String) }`. More in the [concurrency guide](concurrency.md#supervisors-restart-what-crashes).

@@ -1474,7 +1474,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 | `p.stop()`, `p.stop_with(reason)` | asks `p` to stop; `wait` then gives `Stopped(reason)` (`asked to stop` by default). Stopping an ended process does nothing |
 | `process.current()` | the calling process |
 | `process.link(p)` | links the caller and `p`: if either crashes or is stopped, the other is stopped with `a linked process crashed: ...`; a normal finish stops nobody |
-| `process.supervise(children)` | restarts crashed children with their original arguments; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
+| `process.supervise(children)` | restarts children that crashed or were stopped by a memory limit (5.7), with their original arguments; a child stopped on purpose (`stop`, a link) isn't restarted; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
 | `process.register(p, name)`, `named(name)`, `unregister(name)` | process names, removed when the process ends |
 | `process.set_priority(level)` | `High`, `Normal` (default) or `Low` for the calling process |
 | `process.limit_memory(size)`, `share_memory(size)` | memory limits (5.7) |
@@ -1563,7 +1563,7 @@ Priorities are not real-time guarantees: the operating system schedules the runt
 
 ### 5.7 Memory limits
 
-`process.limit_memory(size)` sets a limit on the memory the calling process holds, and on processes it starts afterwards. `process.share_memory(size)` puts the caller and the processes it starts afterwards in a group with a shared limit. `binx.json`'s `"processes": {"memory": ...}` sets them for every process but `main`. A process over its own limit is stopped (as by `stop`) at its next preemption point, with the reason `it used more than <size>, its memory limit`. When a group is over its limit, the process of the group holding the most memory is stopped. If the process is `main`, the program ends with exit status 101. The exact amount by which a process may go over its limit before it is stopped is implementation-defined. What counts is the values a process holds; a message counts for the process that holds it.
+`process.limit_memory(size)` sets a limit on the memory the calling process holds, and on processes it starts afterwards. `process.share_memory(size)` puts the caller and the processes it starts afterwards in a group with a shared limit. `binx.json`'s `"processes": {"memory": ...}` sets them for every process but `main`. A process over its own limit is stopped (as by `stop`) at its next preemption point, with the reason `it used more than <size>, its memory limit`; `wait` gives `Stopped(reason)`, and `process.supervise` restarts it. When a group is over its limit, the process of the group holding the most memory is stopped, and restarted by `process.supervise` in the same way. If the process is `main`, the program ends with exit status 101. The exact amount by which a process may go over its limit before it is stopped is implementation-defined. What counts is the values a process holds; a message counts for the process that holds it.
 
 ### 5.8 No sharing
 

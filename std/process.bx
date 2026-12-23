@@ -19,6 +19,7 @@ extern fn bx_proc_restart(p: Process) -> Process
 extern fn bx_proc_stop(p: Process, reason: String?)
 extern fn bx_proc_self() -> Process
 extern fn bx_proc_stopped(p: Process) -> Bool
+extern fn bx_proc_over_memory(p: Process) -> Bool
 extern fn bx_proc_ended(p: Process) -> Bool
 extern fn bx_proc_register(p: Process, name: String) -> Bool
 extern fn bx_proc_named(name: String) -> Process?
@@ -45,7 +46,8 @@ enum Exit {
   Finished
   // It stopped on a panic: the message, with the file and line.
   Crashed(message: String)
-  // It was stopped on purpose (`stop`, a link, or its supervisor), and why.
+  // It was stopped, and why: on purpose (`stop`, a link, its supervisor), or
+  // by a memory limit.
   Stopped(reason: String)
 }
 
@@ -120,7 +122,7 @@ fn stop_with(p: Process, reason: String) {
 
 // Limits the memory this process may hold, e.g. "64 MB" (also KB, GB or B;
 // "64M" works too). Going over stops it, as `stop` does, with the reason
-// "it used more than 64 MB, its memory limit": a supervisor can restart it,
+// "it used more than 64 MB, its memory limit": a supervisor restarts it,
 // and the rest of the program keeps running. Processes it starts afterwards
 // get the same limit.
 fn limit_memory(size: String) {
@@ -337,12 +339,13 @@ fn restart(p: Process) -> Process {
   bx_proc_restart(p)
 }
 
-// Keeps processes running, as an Erlang supervisor does: when one crashes it
-// is started again, with the arguments it first had. Returns `Finished` once
-// every process has finished normally. If they crash too often (5 restarts
-// within 10 seconds), it stops restarting, stops the other processes, and
-// returns `Crashed` with the last crash: something is wrong that restarting
-// won't fix. A process stopped on purpose (`stop`) isn't restarted. Run it in a process
+// Keeps processes running, as an Erlang supervisor does: when one crashes, or
+// is stopped by a memory limit, it is started again, with the arguments it
+// first had. Returns `Finished` once none is left to run: each finished
+// normally or was stopped on purpose (`stop`, a link), which is a decision and
+// not undone. If they fail too often (5 restarts within 10 seconds), it stops
+// restarting, stops the other processes, and returns `Crashed` with the last
+// failure: something is wrong that restarting won't fix. Run it in a process
 // of its own to supervise in the background, or under another supervisor
 // (with `panic` on `Crashed`) to build a tree.
 fn supervise(children: List[Process]) -> Exit {
@@ -365,10 +368,9 @@ fn supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> E
       some(x) -> x
       none -> panic("process.supervise: the channel closed")
     }
-    match e.exit {
-      Finished -> running -= 1
-      Stopped(_) -> running -= 1
-      Crashed(message) -> {
+    match e.fault {
+      none -> running -= 1
+      some(message) -> {
         let now = time.now_ms()
         restarts = since(restarts, now - seconds * 1000)
         if restarts.len() >= max_restarts {
@@ -389,11 +391,19 @@ fn supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> E
 
 type Ended {
   index: Int
-  exit: Exit
+  // Why it must be started again; none when it finished or was stopped on
+  // purpose.
+  fault: String?
 }
 
 fn report_ended(p: Process, index: Int, out: Channel[Ended]) {
-  out.send(Ended(index, wait(p)))
+  var fault: String? = none
+  match wait(p) {
+    Crashed(message) -> fault = message
+    Stopped(reason) -> if bx_proc_over_memory(p) { fault = reason }
+    Finished -> {}
+  }
+  out.send(Ended(index, fault))
 }
 
 // The times (ms) at or after `from`.

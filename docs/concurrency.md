@@ -163,7 +163,7 @@ process stopped: it used more than 256 MB, its memory limit
 ```
 
 - The size has its unit: `"64 MB"`, `"512 KB"`, `"2 GB"`, `"100 B"`, in any case, with or without a space; `"64M"` works too (as PHP writes it). Anything else stops the program with a message saying what to write.
-- A process over its limit stops as [`stop`](#stopping-a-process) stops it, at its next function call or loop turn, with the reason `it used more than 256 MB, its memory limit`. `wait()` gives `Stopped(reason)`, and a supervisor restarts it like any stopped child. When `main` goes over its limit, the program ends with exit code 101.
+- A process over its limit stops as [`stop`](#stopping-a-process) stops it, at its next function call or loop turn, with the reason `it used more than 256 MB, its memory limit`. `wait()` gives `Stopped(reason)`. Going over a limit is a fault, not a decision, so [a supervisor restarts it](#supervisors-restart-what-crashes), like a child that crashed. When `main` goes over its limit, the program ends with exit code 101.
 - The limit is inherited: processes started after `limit_memory` get the same one. A process can call `limit_memory` itself for a different size (a report worker that needs `"2 GB"`).
 - There's no limit unless you set one: any default would be wrong for some program.
 - **For the whole project**, set it once in `binx.json`, with no code:
@@ -339,11 +339,11 @@ fn main() {
 }
 ```
 
-- When a child crashes, it's started again: the same function, with the arguments it was first given (a `Process` keeps its own copy of them; `p.restart()` does this by hand).
-- `supervise` returns `Finished` once every child has finished normally.
+- When a child crashes, or is stopped by a [memory limit](#memory-limits-a-runaway-process-is-stopped) (its own or its group's), it's started again: the same function, with the arguments it was first given (a `Process` keeps its own copy of them; `p.restart()` does this by hand).
+- `supervise` returns `Finished` once no child is left to run: each has finished normally or was stopped on purpose.
 - **It gives up when restarting doesn't help:** after 5 restarts within 10 seconds it stops restarting and returns `Crashed`, with the last crash. Something is wrong that a restart won't fix (the database is gone, the config is broken), and looping forever would hide it. `process.supervise_with(children, max_restarts, seconds)` sets your own limit.
 - **When it gives up, it stops the other children too**, with the reason `its supervisor gave up`, so nothing is left running half-alone.
-- A child stopped on purpose (`stop`) isn't restarted: that was a decision, not a crash.
+- A child stopped on purpose (`stop`, or a [link](#links-processes-that-live-and-die-together)) isn't restarted: that was a decision, not a fault. If it goes over its memory limit after it was asked to stop, it stays stopped.
 - **Trees:** run a supervisor in a process of its own, and `panic` when it gives up, to have a supervisor above restart the whole group.
 
 ## Priorities: urgent work first

@@ -1352,7 +1352,7 @@ typedef struct BxCRefs {
     // process.limit_memory: at most this many bytes (0: no limit), and
     // whether it went over (it's being stopped).
     int64_t mem_limit;
-    int mem_over; // 1: over its own limit; 2: stopped for its group's
+    _Atomic int mem_over; // 1: over its own limit; 2: stopped for its group's
     // process.share_memory: the group whose shared limit it counts toward
     // (NULL: binx.json's, if any; see group_of).
     struct BxMemGroup *group;
@@ -1776,9 +1776,10 @@ void bx_mem_over(void) {
         __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
         return;
     }
-    if (!p->crefs || p->crefs->mem_over) return;
+    // Already stopping: for its group, or because process.stop asked (then
+    // that reason stays, and a supervisor doesn't restart it).
+    if (!p->crefs || p->crefs->mem_over || atomic_exchange(&p->crefs->stop, 1)) return;
     p->crefs->mem_over = 1;
-    atomic_store(&p->crefs->stop, 1);
     atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
     __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
 }
@@ -1927,9 +1928,13 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
         BxStr *why = bx_str_from(m, n);
         g->victim = v;
         bx_lock(&stop_lock);
-        int asked = stop_locked(v, why);
-        if (asked) v->crefs->mem_over = 2;
-        else g->victim = NULL; // already stopping: wait for the next run
+        // Why, before asking: it may stop on another thread at once.
+        int asked = !atomic_load(&v->crefs->stop);
+        if (asked) {
+            v->crefs->mem_over = 2;
+            asked = stop_locked(v, why);
+        }
+        if (!asked) g->victim = NULL; // already stopping: wait for the next run
         bx_unlock(&stop_lock);
         if (!asked) bx_release(why);
     }
@@ -2548,7 +2553,7 @@ typedef struct {
     int64_t rn, rmask, rret;
     int64_t rargs[8];
     BxProc *proc;  // the process, until it ends (under stop_lock)
-    int stopped;   // it ended because process.stop asked it to
+    int stopped;   // it ended because it was stopped: 1 process.stop, 2 a memory limit
     int named;     // registered under a name (process.register)
 } BxChan;
 
@@ -3461,6 +3466,13 @@ int64_t bx_proc_stopped(void *h) {
     return atomic_load_explicit(&c->closed, memory_order_acquire) && c->stopped;
 }
 
+// Was it stopped by a memory limit, its own or its group's? That's a fault,
+// which a supervisor restarts, and not somebody's decision.
+int64_t bx_proc_over_memory(void *h) {
+    BxChan *c = h;
+    return atomic_load_explicit(&c->closed, memory_order_acquire) && c->stopped == 2;
+}
+
 // For std/process.bx: the channel a Process is (closed once it ended)...
 void *bx_proc_chan(void *p) {
     atomic_fetch_add(&((BxChan *)p)->refs, 1);
@@ -3552,10 +3564,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     // Acquire: the reason was written before the flag (stop_locked).
     int stopping = p && p->crefs && atomic_load_explicit(&p->crefs->stop, memory_order_acquire);
     if (stopping && p->crefs->mem_over) { // over its memory limit, or its group's
-        if (p->crefs->mem_over == 1) {
-            if (p->crefs->stop_reason) bx_release(p->crefs->stop_reason);
-            p->crefs->stop_reason = mem_over_reason(p);
-        }
+        if (!p->crefs->stop_reason) p->crefs->stop_reason = mem_over_reason(p);
         if (!p->is_main) {
             BxStr *why = p->crefs->stop_reason;
             fflush(stdout);
@@ -3588,7 +3597,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         BxChan *c = proc_done(p);
         c->reason = p->crefs->stop_reason ? p->crefs->stop_reason : bx_str_from("asked to stop", 13);
         p->crefs->stop_reason = NULL;
-        c->stopped = 1;
+        c->stopped = p->crefs->mem_over ? 2 : 1;
     } else if (proc_done(p)) {
         // The message, as `wait()` gives it: "what (at file.bx:line)".
         char buf[1024];
