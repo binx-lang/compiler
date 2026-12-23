@@ -149,8 +149,9 @@ static void enforce(void) {
     put(prof, cap, &at, "(allow network-inbound (local unix-socket))\n");
     if (allow_net) {
         put(prof, cap, &at, "(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n");
-        // The certificate authorities the system trusts (runtime/tls.c).
-        put(prof, cap, &at, "(allow mach-lookup (global-name \"com.apple.trustd.agent\"))\n");
+        // The certificate authorities the system trusts (runtime/tls.c). The
+        // user's keychains stay closed: they are files, and none is listed.
+        put(prof, cap, &at, "(allow mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.trustd.agent\"))\n");
     }
     // Files: nothing but what's listed, plus the system's own.
     put(prof, cap, &at, "(deny file-read-data)\n(deny file-write*)\n(allow file-read-data");
