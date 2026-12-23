@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: `time.format` and `time.parse_format` stopped the program at a letter with an accent**: in a layout (`"D/MM/YYYY à HH[h]mm"`), or in text that is not a time (`"1:30 é"`). Accents in a layout are copied, and text that does not match fails with `Invalid`.
 - **Fixed: on Intel and AMD Linux, a program that uses `command` could let one busy process keep the others waiting.** The thread that makes processes take turns didn't start in it, and nothing said so. It starts now, and a program that can't start a thread it needs says so and stops.
 - **Stuck work says so.** `process.landmark("import orders", 60_000)` warns when a piece of work goes 60 seconds without `mark.reached()`, and again when it moves; `process.landmark_with` calls your own function, to tell whoever must know. `binx guard ./app` watches a whole program from outside, for when it freezes: it can run an alert program (`--tell`) and start it again (`--restart`). BinX's own commands say what they're waiting for when a download, a build or a test takes long. [When work gets stuck](docs/stuck-work.md) shows how, where and why.
 - **Fixed: two places didn't go from left to right.** `chan().receive_within(ms())` called `ms` before `chan`, and a loop over a list saw a change made to that list inside a larger expression, like `1 + (if ... { xs[2] = 100 ... })`, in functions compiled with LLVM.

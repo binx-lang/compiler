@@ -1415,10 +1415,18 @@ fn fraction_text(ns: Int) -> String {
   pad(f, width)
 }
 
-// How many times the byte at `i` repeats from there.
+// How many times the byte at `i` repeats from there. Letters with accents
+// and other characters of several bytes are never tokens: all the ones in a
+// row are one run, so none is cut in half.
 fn run_length(s: String, i: Int) -> Int {
   let c = s.byte(i)
   var j = i + 1
+  if c >= 128 {
+    while j < s.len() and s.byte(j) >= 128 {
+      j = j + 1
+    }
+    return j - i
+  }
   while j < s.len() and s.byte(j) == c {
     j = j + 1
   }
@@ -1575,10 +1583,10 @@ fn parse_format(text: String, layout: String) -> Time! {
       continue
     }
     if tok == "A" or tok == "a" {
-      let two = if p + 2 <= text.len() { text.slice(p, p + 2).lower() } else { "" }
-      if two == "am" {
+      let two = text.slice(p, text.len()).lower()
+      if two.starts_with("am") {
         pm = 0
-      } else if two == "pm" {
+      } else if two.starts_with("pm") {
         pm = 1
       } else {
         return mismatch(text, layout)
