@@ -1019,7 +1019,9 @@ pub fn lower_failures(prog: &mut Program, checked: &Checked, next_id: &mut usize
             Some((k, ks)) => {
                 let err_name = format!("_$err{}", e.id);
                 let mut handled = Vec::new();
+                let mut body = body;
                 if let Some((b, bs)) = bind {
+                    body = crate::closures::hiding(body, &[&b], span, &mut |k| fresh(k, span));
                     handled.push(Stmt {
                         kind: StmtKind::Let {
                             name: b,
