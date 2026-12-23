@@ -370,3 +370,33 @@ fn long_chains_and_deep_nesting() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A chain of small functions, each calling the one before it: every one used
+/// to be compiled with a copy of all the others in it (over a minute for these).
+#[test]
+fn a_long_chain_of_small_functions() {
+    let d = temp("chain");
+    let mut s = String::from("fn f0(x: Int) -> Int {\n  x + 1\n}\n");
+    for i in 1..1000 {
+        let _ = write!(
+            s,
+            "\nfn f{i}(x: Int) -> Int {{\n  f{}(x) + {i}\n}}\n",
+            i - 1
+        );
+    }
+    s.push_str("\nfn main() {\n  print(f999(1))\n}\n");
+    runs(&d, "chain", &s, "499502\n");
+
+    // At most 8 levels are always inlined, then LLVM decides.
+    let o = binx(&d, "1", &["build", "app.bx", "-o", "app", "--emit-asm"]);
+    assert!(o.status.success());
+    let ir = fs::read_to_string(d.join("app.ll")).unwrap();
+    let count = |end: &str| {
+        ir.lines()
+            .filter(|l| l.starts_with("define") && l.ends_with(end))
+            .count()
+    };
+    assert!(count(" #1 {") > 800, "{}", count(" #1 {"));
+    assert!(count(" #0 {") >= 1000 / 9, "{}", count(" #0 {"));
+    let _ = fs::remove_dir_all(&d);
+}

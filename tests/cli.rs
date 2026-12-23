@@ -823,6 +823,15 @@ fn signals_and_graceful_shutdown() {
         "immediate",
         &format!("{slow}fn main() -> ! {{\n  http.serve_with({port}, route, http.Immediate)?\n  print(\"not reached\")\n}}\n"),
     );
+    // An answer first: until it accepts connections, a server may not listen
+    // for signals yet, and TERM simply ends it.
+    let mut first = connect(port);
+    first
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut answer = String::new();
+    first.read_to_string(&mut answer).unwrap();
+    assert!(answer.ends_with("done /"), "{answer}");
     let mut c = connect(port);
     c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
