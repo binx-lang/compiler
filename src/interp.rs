@@ -1178,6 +1178,9 @@ struct Proc {
     done: Option<usize>,
     /// The deadline of the `receive_within` it's in.
     deadline: Option<i64>,
+    /// Its place among the senders waiting for room in a channel, from when
+    /// it began to wait until it has sent.
+    send_place: Option<u64>,
     /// process.set_priority: 0 normal, 1 high, 2 low (as the runtime).
     prio: u8,
     /// process.put: name, value, name, value... (Strings), copied to every
@@ -1200,7 +1203,9 @@ struct Chan {
     /// `channel(n)`: at most n messages (0: no limit), and the senders
     /// waiting for room.
     max: usize,
-    senders: VecDeque<usize>,
+    /// Each with its place, the lowest first (Proc::send_place).
+    senders: VecDeque<(u64, usize)>,
+    next_place: u64,
     /// A Process handle: why its process crashed.
     reason: Option<Rc<str>>,
     /// A Process handle: its function and first arguments (process.restart).
@@ -1312,6 +1317,7 @@ impl Vm {
             main: true,
             done: None,
             deadline: None,
+            send_place: None,
             prio: 0,
             locals: Vec::new(),
         };
@@ -1362,6 +1368,7 @@ impl Vm {
             waiters: VecDeque::new(),
             max: 0,
             senders: VecDeque::new(),
+            next_place: 0,
             reason: None,
             restart: None,
             stopped: false,
@@ -1372,7 +1379,7 @@ impl Vm {
     /// A message was taken from `ch`: a sender waiting for room can go on.
     /// (A waiting sender is always alive: stopping one takes it out.)
     fn room(ch: &mut Chan, ready: &mut VecDeque<usize>) {
-        if let Some(w) = ch.senders.pop_front() {
+        if let Some((_, w)) = ch.senders.pop_front() {
             ready.push_back(w);
         }
     }
@@ -1381,7 +1388,7 @@ impl Vm {
         let ch = &mut self.chans[c];
         ch.closed = true;
         let mut all = std::mem::take(&mut ch.waiters);
-        all.extend(std::mem::take(&mut ch.senders));
+        all.extend(std::mem::take(&mut ch.senders).into_iter().map(|(_, w)| w));
         for w in all {
             if self.procs[w].is_some() {
                 self.ready.push_back(w);
@@ -1421,7 +1428,7 @@ impl Vm {
         }
         for ch in &mut self.chans {
             ch.waiters.retain(|&w| w != pid);
-            ch.senders.retain(|&w| w != pid);
+            ch.senders.retain(|&(_, w)| w != pid);
         }
         self.sleepers.retain(|s| s.1 != pid);
         self.timers.retain(|t| t.1 != pid);
@@ -1463,6 +1470,7 @@ impl Vm {
             main: false,
             done,
             deadline: None,
+            send_place: None,
             prio: 0,
             locals,
         });
@@ -2439,8 +2447,15 @@ impl Vm {
                 }
                 if ch.max > 0 && ch.q.len() >= ch.max {
                     // Full: wait for room, then run this instruction again.
-                    if !ch.senders.contains(&pid) {
-                        ch.senders.push_back(pid);
+                    // Woken, but the room was taken meanwhile: it keeps the
+                    // place it had.
+                    let place = *p.send_place.get_or_insert_with(|| {
+                        ch.next_place += 1;
+                        ch.next_place
+                    });
+                    let at = ch.senders.partition_point(|&(n, _)| n < place);
+                    if ch.senders.get(at) != Some(&(place, pid)) {
+                        ch.senders.insert(at, (place, pid));
                     }
                     p.frames.last_mut().unwrap().pc = pc;
                     return Ok(Stop::Park);
@@ -2449,6 +2464,7 @@ impl Vm {
                 st.pop();
                 st.push(V::Unit);
                 ch.q.push_back(v);
+                p.send_place = None;
                 while let Some(w) = ch.waiters.pop_front() {
                     if self.procs[w].is_some() {
                         self.ready.push_back(w);

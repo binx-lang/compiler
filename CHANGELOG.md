@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: senders waiting for room in a sized channel could lose their place.** One that was woken, but found the room just taken by a process that hadn't waited, went to the end of the line; it keeps its place now.
 - **Fixed: on macOS, a very long `time.sleep` or time limit ended the whole program** ("cannot start a timer"), and one near the largest `Int` crashed the process that slept, or didn't wait at all. They wait now, for as long as they say.
 - **Fixed: on Linux, a program started with `command` inherited the open sockets**: the listening port, which then stayed taken if this program restarted before the other ended, and every connection made with `net.connect` (so a database or an API could seem still connected).
 - **Fixed: in seeded runs, a process that crashed or was stopped left its simulated connections open**, so the other end's wait was reported as a deadlock. They close, as real ones do.

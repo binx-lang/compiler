@@ -1348,7 +1348,7 @@ Rules:
 
 - **No optional messages.** The item type must not be an optional (`a Channel can't carry optional values`): `none` from `receive` means closed. An optional inside a message, as a field, is allowed.
 - **`Received[T]`** is a built-in enum with the cases `Message(value: T)`, `TimedOut` and `Closed`. Only `receive_within` makes its values. Its case names aren't reserved: a pattern names a case of the type being matched.
-- **Send on an unsized channel never waits.** On `channel(n)`, a sender waits while `n` messages are waiting; waiting senders resume in the order they began to wait.
+- **Send on an unsized channel never waits.** On `channel(n)`, a sender waits while `n` messages are waiting. Waiting senders are woken in the order they began to wait, one for each message taken. A process that hasn't waited may take the room before the woken one runs: that one then waits again, in the place it had, ahead of those that began to wait after it.
 - **Send on a closed channel panics** (`send on a closed channel`), including a sender that was waiting for room when the channel was closed.
 - **Messages are copied.** The receiver gets its own copy. Channels and `Process` handles inside a message are shared.
 - **Order.** Messages are received in the order they were added to the channel. Messages sent by one process to one channel are therefore received in the order that process sent them. The relative order of messages sent concurrently by different processes is unspecified. Each message is received by exactly one receiver. When several processes wait to receive on one channel, which one gets the next message is unspecified (the reference runtime serves them in the order they began to wait).

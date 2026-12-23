@@ -286,3 +286,47 @@ fn main() {
         );
     }
 }
+
+/// Several senders woken at once that all find their room taken wait again in
+/// the order they had, ahead of those that came after them.
+#[test]
+fn senders_that_lose_their_room_keep_their_place() {
+    let src = r#"import time
+
+fn sender(ch: Channel[Int], n: Int) {
+  ch.send(n)
+}
+
+fn main() {
+  let ch: Channel[Int] = channel(3)
+  for _ in 0..3 {
+    ch.send(0)
+  }
+  for i in 1..7 {
+    spawn sender(ch, i)
+    time.sleep(5)
+  }
+
+  // Three are woken, and main takes the three rooms before they run.
+  for _ in 0..3 {
+    let _ = ch.receive()
+  }
+  for i in 0..3 {
+    ch.send(100 + i)
+  }
+  time.sleep(5)
+  var got: List[String] = []
+  for _ in 0..9 {
+    got.push("{ch.receive() ?? -1}")
+    time.sleep(5)
+  }
+  print(got.join(" "))
+}
+"#;
+    for (how, out, err) in everywhere("places", src) {
+        // With several workers, some may take their rooms before main does.
+        if how != "8 worker(s)" {
+            assert_eq!(out, "100 101 102 1 2 3 4 5 6\n", "{how}: {err}");
+        }
+    }
+}

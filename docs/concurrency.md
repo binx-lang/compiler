@@ -132,7 +132,7 @@ for order in jobs {
 }
 ```
 
-- A sender waits only while the channel is full, and goes on as soon as a reader takes a message. It's woken in the order it began to wait.
+- A sender waits only while the channel is full, and goes on as soon as a reader takes a message. Waiting senders are woken in the order they began to wait, and one that finds its room already taken by another process keeps its place in the line.
 - Closing the channel wakes waiting senders: their `send` fails, as any send on a closed channel does. A waiting sender can be stopped (`p.stop()`) like any waiting process.
 - A channel that's full while nobody will ever read it is a [deadlock](#deadlock-detection), reported as such.
 - `channel(0)` or a negative size stops the program: `a channel's size must be at least 1`.

@@ -2602,6 +2602,7 @@ typedef struct {
     _Atomic int64_t refs;
     char pad[CACHE_LINE - sizeof(BxHdr) - sizeof(int64_t)];
     bx_lock_t lock;
+    uint32_t swait_next; // the swait_no of the next sender that waits for room
     int64_t *buf;
     // Messages with references: each one's size in bytes (memory per
     // process: the sender stops counting it, the receiver starts).
@@ -2612,7 +2613,7 @@ typedef struct {
     BxProc **waiters; // a ring: nwait of them from whead
     int64_t whead, nwait, wcap;
     // channel(n): at most `max` messages (0: no limit), and the senders
-    // waiting for room (a ring like waiters).
+    // waiting for room, each in the slot of its number (see swait_slot).
     int64_t max;
     BxProc **swait;
     int64_t shead, nswait, swcap;
@@ -2871,35 +2872,69 @@ static inline int claim_wake(BxProc *p) {
     return atomic_load(&c->t_armed) != 2;
 }
 
+// A sender woken for a room may find it taken by one that didn't wait: it then
+// waits again, in the place it had. (Keeping the room for it instead would
+// make a running sender stop at every room: with 1,000 senders on one channel
+// it took up to 1.7 times as long.)
+//
+// So each sender that begins to wait gets a number, the channel's next, and
+// waits in the slot of that number (modulo the ring's size, a power of two).
+// Coming back to its place, or leaving it, touches that slot only, however
+// many wait. The waiting ones are between numbers `shead` and `swait_next`,
+// with NULL where one has left.
+enum { SWAIT_IN = 1, SWAIT_WOKEN = 2 }; // BxProc.in_swait
+
+static inline BxProc **swait_slot(BxChan *c, uint32_t no) { return &c->swait[no & (uint32_t)(c->swcap - 1)]; }
+
+// With c locked: the first waiting sender, taken out. There is one.
+static BxProc *swait_first(BxChan *c) {
+    uint32_t no = (uint32_t)c->shead;
+    while (!*swait_slot(c, no)) no++;
+    BxProc *p = *swait_slot(c, no);
+    *swait_slot(c, no) = NULL;
+    c->shead = (uint32_t)(no + 1);
+    c->nswait--;
+    p->in_swait = 0;
+    return p;
+}
+
+// With c locked: `p` waits in the slot of its number.
+static void swait_put(BxChan *c, BxProc *p) {
+    uint32_t first = (uint32_t)c->shead, end = c->swait_next;
+    if (!c->nswait || (int32_t)(p->swait_no - first) < 0) first = p->swait_no;
+    else if (end - first > c->swcap)
+        while (!*swait_slot(c, first)) first++; // those that left the front
+    if (end - first > c->swcap) {
+        int64_t ncap = c->swcap ? c->swcap : 4;
+        while (ncap < end - first) ncap *= 2;
+        BxProc **old = c->swait, **nw = calloc((size_t)ncap, sizeof(BxProc *));
+        if (!nw) bx_fatal("out of memory");
+        for (int64_t i = 0; i < c->swcap; i++)
+            if (old[i]) nw[old[i]->swait_no & (uint32_t)(ncap - 1)] = old[i];
+        free(old);
+        c->swait = nw;
+        c->swcap = ncap;
+    }
+    c->shead = first;
+    *swait_slot(c, p->swait_no) = p;
+    c->nswait++;
+    p->in_swait = SWAIT_IN;
+}
+
 // With c locked: take `p` out of c's waiting senders.
 static void unwait_sender(BxChan *c, BxProc *p) {
-    if (!p->in_swait) return;
-    p->in_swait = 0;
-    int64_t k = 0;
-    for (int64_t i = 0; i < c->nswait; i++) {
-        BxProc *w = c->swait[(c->shead + i) % c->swcap];
-        if (w != p) c->swait[(c->shead + k++) % c->swcap] = w;
+    if (p->in_swait == SWAIT_IN) {
+        *swait_slot(c, p->swait_no) = NULL;
+        c->nswait--;
     }
-    c->nswait = k;
+    p->in_swait = 0;
 }
 
 // With c locked: the running process waits for room in c (it parks next).
 static void wait_for_room(BxChan *c) {
     BxProc *cur = bx_current();
-    unwait_sender(c, cur);
-    if (c->nswait == c->swcap) {
-        int64_t ncap = c->swcap ? c->swcap * 2 : 4;
-        BxProc **nw = malloc(sizeof(BxProc *) * (size_t)ncap);
-        if (!nw) bx_fatal("out of memory");
-        for (int64_t i = 0; i < c->nswait; i++) nw[i] = c->swait[(c->shead + i) % c->swcap];
-        free(c->swait);
-        c->swait = nw;
-        c->swcap = ncap;
-        c->shead = 0;
-    }
-    c->swait[(c->shead + c->nswait) % c->swcap] = cur;
-    c->nswait++;
-    cur->in_swait = 1;
+    if (!cur->in_swait) cur->swait_no = c->swait_next++;
+    if (cur->in_swait != SWAIT_IN) swait_put(c, cur);
     __atomic_store_n(&cur->chan_wait, 1, __ATOMIC_SEQ_CST);
 }
 
@@ -2907,11 +2942,9 @@ static void wait_for_room(BxChan *c) {
 // One asked to stop is skipped (it takes itself out when it runs).
 static void room_made(BxChan *c) {
     while (c->nswait > 0) {
-        BxProc *w = c->swait[c->shead];
-        c->shead = (c->shead + 1) % c->swcap;
-        c->nswait--;
-        w->in_swait = 0;
+        BxProc *w = swait_first(c);
         if (!stop_asked(w)) {
+            w->in_swait = SWAIT_WOKEN;
             bx_wake(w);
             return;
         }
@@ -2919,7 +2952,8 @@ static void room_made(BxChan *c) {
 }
 
 // A sender on a full channel(n): 1 if it must park (it's among the
-// waiting senders now), 0 if it can send. Stops it if it was asked to.
+// waiting senders now), 0 if it can send, 2 if it can and had waited: it keeps
+// its place until the message is in. Stops it if it was asked to.
 static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
     BxProc *cur = bx_current();
     bx_lock(&c->lock);
@@ -2932,9 +2966,13 @@ static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
         stop_now();
     }
     if (c->closed || c->len < c->max) {
-        unwait_sender(c, cur);
+        int64_t waited = cur->in_swait;
+        if (waited == SWAIT_IN) {
+            unwait_sender(c, cur);
+            cur->in_swait = SWAIT_WOKEN;
+        }
         bx_unlock(&c->lock);
-        return 0;
+        return waited ? 2 : 0;
     }
     wait_for_room(c);
     bx_unlock(&c->lock);
@@ -2962,7 +3000,8 @@ static void message_ready(BxChan *c) {
 // then calls again (it is woken when a message is taken).
 int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     sim_maybe_yield();
-    if (__builtin_expect(c->max != 0, 0) && send_must_wait(c)) return 1;
+    int64_t turn = __builtin_expect(c->max != 0, 0) ? send_must_wait(c) : 0;
+    if (turn == 1) return 1;
     int64_t copy = v, size = 0;
     if (refs) {
         // The copy belongs to the message, not to the sender's memory.
@@ -2989,6 +3028,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         }
         return 1;
     }
+    if (__builtin_expect(turn != 0, 0)) bx_current()->in_swait = 0; // it had waited, and goes now
     c->item_refs = (int)refs;
     if (c->len == c->cap) {
         int64_t ncap = c->cap ? c->cap * 2 : 8;
@@ -3207,12 +3247,10 @@ void bx_chan_close(BxChan *c) {
     atomic_store_explicit(&c->closed, 1, memory_order_release);
     // Senders waiting for room: they find it closed (and panic, as any
     // send on a closed channel does).
-    for (int64_t i = 0; i < c->nswait; i++) {
-        BxProc *w = c->swait[(c->shead + i) % c->swcap];
-        w->in_swait = 0;
+    while (c->nswait > 0) {
+        BxProc *w = swait_first(c);
         if (!stop_asked(w)) bx_wake(w);
     }
-    c->nswait = 0;
     // Woken before the lock is let go: a waiter that process.stop woke early
     // takes this lock before it can end (bx_chan_recv), so it's still there.
     for (int64_t i = 0; i < n; i++) {

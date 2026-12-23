@@ -299,7 +299,8 @@ typedef struct BxProc {
     // It's in a channel's list of senders waiting for room (in_swait) or of
     // receivers waiting for a message (in_rwait). Taking itself out of the
     // list scans it, so it's done only then: with a million processes
-    // waiting on one channel, scanning on every wait was quadratic.
+    // waiting on one channel, scanning on every wait was quadratic. in_swait
+    // is SWAIT_WOKEN once it was woken to send, until it has sent.
     uint8_t in_swait, in_rwait;
     // Unique for the program's life. What a process owns (a socket, a file)
     // records this, never the process's address: a finished process's memory
@@ -308,6 +309,7 @@ typedef struct BxProc {
     // Seeded runs with simulated nodes (simnet.c, the sim module): the node
     // it runs on. 0 is the test itself; a new process runs on its spawner's.
     int32_t node;
+    uint32_t swait_no; // its place among a channel's waiting senders: the lowest goes first
 } BxProc;
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.
