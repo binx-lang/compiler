@@ -76,7 +76,7 @@ fn main() {
   spawn producer(ch, sent)
   time.sleep(50)
   var n = 0
-  while (sent.receive_within(0) ?? -1) >= 0 {
+  while (sent.receive_within(0).value() ?? -1) >= 0 {
     n += 1
   }
   print("sent before anyone read: {n}")
@@ -230,7 +230,7 @@ fn many_waiting_senders_and_receivers_stay_fast() {
 }
 
 fn receiver(inp: Channel[Int], done: Channel[Int]) {
-  done.send(inp.receive_within(60000) ?? 0)
+  done.send(inp.receive_within(60000).value() ?? 0)
 }
 
 fn main() {

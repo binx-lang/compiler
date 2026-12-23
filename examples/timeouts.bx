@@ -1,7 +1,8 @@
 // Time limits: wait for a message, or a process, but not forever.
 //
-// `receive_within(ms)` and `wait_within(ms)` give none when the time is up,
-// so a stuck worker is noticed, not forgotten.
+// `receive_within(ms)` says whether a message came, the time ran out or the
+// channel was closed; `wait_within(ms)` gives none when the time is up. So a
+// stuck worker is noticed, not forgotten.
 
 import process
 import time
@@ -20,11 +21,12 @@ fn main() {
   var n = 0
   while n < 2 {
     match quotes.receive_within(200) {
-      some(q) -> print(q)
-      none -> {
+      Message(q) -> print(q)
+      TimedOut -> {
         print("no more quotes within 200 ms")
         break
       }
+      Closed -> break
     }
     n += 1
   }

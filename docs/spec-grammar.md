@@ -952,13 +952,13 @@ Type      = "!"                                    (* nothing, or an error *)
           | BaseType [ "?"t | "?"p ] [ "!" ] ;
 FnType    = "fn" "(" [ Type { "," Type } [ "," ] ] ")" [ "->" Type ] ;
 BaseType  = "Map" "[" Type "," Type "]"
-          | ( "List" | "Channel" ) "[" Type "]"
+          | ( "List" | "Channel" | "Received" ) "[" Type "]"
           | TypeName ;
 TypeName  = IDENT [ "." IDENT ] ;                  (* "shapes.Rect": a type of another module *)
 ```
 
 - **Type arguments** are written in square brackets. Only `List[T]`,
-  `Channel[T]` and `Map[K, V]` take them. Any other name followed by `[` is
+  `Channel[T]`, `Received[T]` and `Map[K, V]` take them. Any other name followed by `[` is
   an error ("`Set` does not take a type argument"). A qualified name
   (`m.List`) does not take type arguments.
 - **Optional** `T?` and **result** `T!` are suffixes. At most one `?` and one

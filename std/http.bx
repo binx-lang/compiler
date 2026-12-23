@@ -1644,7 +1644,12 @@ fn sent_list() -> String {
 type FakeAsk {
   request: Sent?
   list_to: Channel[List[Sent]]
-  answer_to: Channel[Response?]?
+  answer_to: Channel[FakeAnswer]?
+}
+
+// Its answer: none when it has no response for that address.
+type FakeAnswer {
+  response: Response?
 }
 
 fn fake_book(responses: Map[String, Response], book: Channel[FakeAsk]) {
@@ -1654,7 +1659,7 @@ fn fake_book(responses: Map[String, Response], book: Channel[FakeAsk]) {
       some(s) -> {
         seen.push(s)
         match ask.answer_to {
-          some(to) -> to.send(fake_answer(responses, s.url))
+          some(to) -> to.send(FakeAnswer(fake_answer(responses, s.url)))
           none -> {}
         }
       }
@@ -1709,12 +1714,13 @@ fn faked(method: String, url: String, headers: Map[String, String], body: Bytes)
     return none
   }
   let book: Channel[FakeAsk] = channel_named(name)
-  let reply: Channel[Response?] = channel()
+  let reply: Channel[FakeAnswer] = channel()
   let s = Sent(method, url, headers, body.to_string() ?? "")
   let unused: Channel[List[Sent]] = channel()
   book.send(FakeAsk(s, unused, reply))
-  match reply.receive() {
-    some(r) -> r
+  let answer = reply.receive() ?? FakeAnswer(none)
+  match answer.response {
+    some(_) -> answer.response
     none -> NotFound("http.fake has no response for {method} {url}")
   }
 }
@@ -2101,7 +2107,7 @@ type Link {
 fn take_idle(key: String) -> Link? {
   let idle: Channel[Link] = channel_named(key)
   while true {
-    match idle.receive_within(0) {
+    match idle.receive_within(0).value() {
       some(l) -> {
         if time.now_ms() - l.idle_since < 50_000 {
           return l

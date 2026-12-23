@@ -17,7 +17,7 @@ fn main() {
   time.sleep(20)
   jobs.send(42)                         // wakes a
   a.stop()                              // a is stopped before it takes the job
-  match done.receive_within(3000) {
+  match done.receive_within(3000).value() {
     some(n) -> print("job {n} done")
     none -> print("job 42 lost: the second worker is idle and never got it")
   }

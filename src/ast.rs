@@ -195,6 +195,8 @@ pub enum TypeExpr {
     /// `Map[K, V]`.
     Map(Box<TypeExpr>, Box<TypeExpr>, Span),
     Chan(Box<TypeExpr>, Span),
+    /// `Received[T]`: what `ch.receive_within(ms)` answers.
+    Received(Box<TypeExpr>, Span),
     Opt(Box<TypeExpr>, Span),
     /// `T!`: a T, or an error. `!` alone (`-> !`): nothing, or an error.
     Res(Option<Box<TypeExpr>>, Span),
@@ -213,6 +215,7 @@ impl TypeExpr {
             TypeExpr::List(x, _) => format!("List[{}]", x.written()),
             TypeExpr::Map(k, v, _) => format!("Map[{}, {}]", k.written(), v.written()),
             TypeExpr::Chan(x, _) => format!("Channel[{}]", x.written()),
+            TypeExpr::Received(x, _) => format!("Received[{}]", x.written()),
             TypeExpr::Opt(x, _) => format!("{}?", x.written()),
             TypeExpr::Res(Some(x), _) => format!("{}!", x.written()),
             TypeExpr::Res(None, _) => "!".into(),
@@ -233,6 +236,7 @@ impl TypeExpr {
             | TypeExpr::List(_, s)
             | TypeExpr::Map(_, _, s)
             | TypeExpr::Chan(_, s)
+            | TypeExpr::Received(_, s)
             | TypeExpr::Opt(_, s)
             | TypeExpr::Res(_, s)
             | TypeExpr::Fn(_, _, s)

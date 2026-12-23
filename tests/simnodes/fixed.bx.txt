@@ -90,7 +90,7 @@ fn test_an_order_is_charged_once() {
   // Whatever happened, order 1043 is charged at most once.
   var n = 0
   while true {
-    match charges.receive_within(15_000) {
+    match charges.receive_within(15_000).value() {
       some(_) -> n += 1
       none -> break
     }

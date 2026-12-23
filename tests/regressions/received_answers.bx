@@ -1,0 +1,124 @@
+// What `receive_within` answers: Message, TimedOut or Closed.
+import time
+
+// The program's own cases may have the same names.
+enum Link {
+  Closed
+  Message(text: String)
+}
+
+type Reading {
+  celsius: Int?
+}
+
+fn late(c: Channel[Int]) {
+  time.sleep(200)
+  c.send(7)
+  c.close()
+}
+
+fn ask(c: Channel[Int], ms: Int) -> Received[Int] {
+  c.receive_within(ms)
+}
+
+fn show(r: Received[Int]) -> String {
+  match r {
+    Message(v) -> "message {v}"
+    TimedOut -> "timed out"
+    Closed -> "closed"
+  }
+}
+
+fn numbers() {
+  let c: Channel[Int] = channel()
+  spawn late(c)
+  print(show(ask(c, 20)))
+  print(show(ask(c, 5000)))
+  print(show(ask(c, 20)))
+  print(show(ask(c, 5000)))
+}
+
+fn both_names() {
+  let links: Channel[Link] = channel()
+  links.send(Closed)
+  links.send(Message("hello"))
+  links.close()
+
+  for i in 0..3 {
+    match links.receive_within(1000) {
+      Message(link) -> {
+        match link {
+          Message(text) -> print("{i}: my message {text}")
+          Closed -> print("{i}: my closed")
+        }
+      }
+      TimedOut -> print("{i}: timed out")
+      Closed -> print("{i}: channel closed")
+    }
+  }
+}
+
+fn values() {
+  let ints: Channel[Int] = channel()
+  ints.send(0)
+  ints.send(5)
+  print("{ints.receive_within(1000).value() ?? -1}")
+  let kept = ints.receive_within(1000)
+  print("{kept.value() ?? -1} {kept.value() ?? -1}")
+  print("{ints.receive_within(10).value() ?? -1}")
+  let late = ints.receive_within(10)
+  print("{late.value() ?? -1}")
+  ints.close()
+  print("{ints.receive_within(10).value() ?? -1}")
+
+  let names: Channel[String] = channel()
+  names.send("Montréal" + "!")
+  names.send("Laval" + "!")
+  print(names.receive_within(1000).value() ?? "none")
+  let second = names.receive_within(1000)
+  print(second.value() ?? "none")
+  print(names.receive_within(10).value() ?? "none")
+}
+
+fn nothing_inside() {
+  let c: Channel[Reading] = channel()
+  c.send(Reading(celsius: none))
+  match c.receive_within(1000) {
+    Message(r) -> print("reading {r.celsius ?? -1}")
+    TimedOut -> print("timed out")
+    Closed -> print("closed")
+  }
+}
+
+fn failures() {
+  let c: Channel[Int!] = channel()
+  let lost: Int! = NotFound("no user")
+  c.send(lost)
+  match c.receive_within(1000) {
+    Message(r) -> {
+      match r {
+        ok(v) -> print("{v}")
+        err(e) -> print("failed: {e.message}")
+      }
+    }
+    TimedOut -> print("timed out")
+    Closed -> print("closed")
+  }
+}
+
+fn in_a_closure() {
+  let c: Channel[Int] = channel()
+  c.close()
+  let answer = c.receive_within(10)
+  let tell = fn() -> String { show(answer) }
+  print(tell())
+}
+
+fn main() {
+  numbers()
+  both_names()
+  values()
+  nothing_inside()
+  failures()
+  in_a_closure()
+}

@@ -1330,7 +1330,7 @@ private fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Ch
 
   while not m.closed {
     let wait = m.next_timer()
-    let got = if wait < 0 { inbox.receive() } else { inbox.receive_within(wait) }
+    let got = if wait < 0 { inbox.receive() } else { inbox.receive_within(wait).value() }
     match got {
       some(e) -> m.handle(e)
       none -> {}

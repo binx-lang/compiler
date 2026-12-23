@@ -105,6 +105,9 @@ fn rewritten(t: &Type, chk: &Checked, span: Span) -> TypeExpr {
             (**ret != Type::Unit).then(|| again(ret)),
             span,
         ),
+        Type::Enum(eid) if chk.received_inner.contains_key(eid) => {
+            TypeExpr::Received(again(&chk.received_inner[eid]), span)
+        }
         Type::Struct(sid) if *sid == chk.error_sid => TypeExpr::Named("Error".into(), span),
         Type::Enum(eid) if chk.result_inner.contains_key(eid) => {
             let inner = &chk.result_inner[eid];

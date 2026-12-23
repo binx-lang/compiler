@@ -52,11 +52,34 @@ fn main() {
 | `ch.send(x)` | Adds a message. On `channel()` it never waits; on `channel(n)` it waits while n messages are waiting. Sending on a closed channel stops the process. |
 | `ch.receive() -> T?` | Waits for the next message. `none` once the channel is closed and empty. |
 | `let ch: Channel[T] = channel_named("mailer")` | The channel with that name, shared by the whole program: made by the first call, the same one after. See [names](#names-find-a-service-after-it-restarts). |
-| `ch.receive_within(ms) -> T?` | The same, but waits at most `ms` milliseconds: `none` if nothing came in time. See [time limits](#time-limits-dont-wait-forever). |
+| `ch.receive_within(ms)` | The same, but waits at most `ms` milliseconds, and answers `Message(x)`, `TimedOut` or `Closed`. See [time limits](#time-limits-dont-wait-forever). |
 | `for x in ch` | Receives until the channel is closed and empty |
 | `ch.close()` | No more messages. Waiting receivers wake up with `none`. |
 
 Values are **copied** when they're sent and when they're passed to `spawn`. Afterwards the sender and the receiver each have their own data, so two processes can never change the same value. Data races, and the locks to prevent them, don't exist in BinX code.
+
+### When there is nothing to send
+
+A channel can't carry optional values: `Channel[Int?]` is an error, because `none` from a channel means it's closed, and nobody could tell the two apart. Say what happened instead, in one of three ways:
+
+```
+// 1. An enum, when there's a reason
+enum Reading {
+  Celsius(degrees: Int)
+  Failed
+}
+
+// 2. A type with an optional field, when a value may simply be missing
+type Measure {
+  sensor: String
+  celsius: Int?
+}
+
+// 3. A failure, with no type of your own
+let users: Channel[String!] = channel()
+let missing: String! = NotFound("no user 7")
+users.send(missing)
+```
 
 ## Waiting without blocking
 
@@ -64,24 +87,37 @@ Network operations (`conn.read()`, `server.accept()`), `time.sleep` and `ch.rece
 
 ## Time limits: don't wait forever
 
-A process waiting for something that never comes is stuck, and nobody notices. Every kind of wait has a version with a time limit, in milliseconds, that gives `none` when the time is up:
+A process waiting for something that never comes is stuck, and nobody notices. Every kind of wait has a version with a time limit, in milliseconds:
 
 | Wait | With a time limit |
 |---|---|
-| `ch.receive()` | `ch.receive_within(5000)` |
+| `ch.receive()` | `ch.receive_within(5000)`: `Message(x)`, `TimedOut` or `Closed` |
 | `p.wait()` (a process) | `p.wait_within(5000)`: `none` if it's still running (it keeps running; `stop` it if it should end) |
 | `conn.read()` (`net`, `tls`) | `conn.read_within(5000)`: `none` if nothing arrived; the connection stays open |
 
 ```
 match quotes.receive_within(200) {
-  some(q) -> print(q)
-  none -> print("no quote within 200 ms")
+  Message(q) -> print(q)
+  TimedOut -> print("no quote within 200 ms")
+  Closed -> print("no more quotes")
 }
 ```
 
+`TimedOut` means a message may still come: the channel stays open, and a late message is there for the next read. `Closed` means none ever will.
+
+When the reason doesn't matter, `.value()` gives the message, or `none` for both of the others:
+
+```
+let price = prices.receive_within(200).value() ?? 0
+```
+
+- With no time limit, use `receive()` or `for x in ch`: they wait as long as it takes, which costs nothing. A doorbell may stay silent for a week.
+- The answer's type is written `Received[T]`, for a function that returns it: `fn ask(...) -> Received[Int]`.
+- Your own enums can have cases named `Message`, `TimedOut` or `Closed` too: a `match` always means the cases of the value it looks at.
+
 - A message that arrives just as the time runs out is never lost: either `receive_within` returns it, or it stays in the channel for the next `receive`. A test races thousands of them to check.
 - `0` (or less) takes only what's already there, without waiting.
-- On a closed channel, `receive_within` gives `none` at once, as `receive` does.
+- On a closed and empty channel, `receive_within` answers `Closed` at once. Messages sent before the close still come first.
 - All these waits, and `time.sleep`, share one timer in the runtime (as in Go), not one per wait: 200,000 sleeping processes take a quarter of a second, and a server can put a limit on every read.
 
 ## Channels with a size: a slow reader slows the writer

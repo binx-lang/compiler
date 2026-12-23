@@ -53,7 +53,7 @@ fn main() {
   // Ten minutes, and a time limit that runs out: both on the virtual clock.
   time.sleep(600000)
   let never: Channel[Int] = channel()
-  let late = never.receive_within(5000)
+  let late = never.receive_within(5000).value()
   print("{order} {time.now_ms() - start >= 605000} {late ?? -1} {time.now().year()}")
 }
 "#;

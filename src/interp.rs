@@ -189,6 +189,8 @@ enum Op {
     Recv,
     /// `ch.receive_within(ms)`: the channel and the limit are on the stack.
     RecvWithin,
+    /// `.value()` on what it answered: the message, or none.
+    ReceivedValue,
     Close,
     /// A function, its number of arguments, and whether the Process is kept.
     Spawn(u32, u32, bool),
@@ -866,6 +868,10 @@ impl<'a> Comp<'a> {
                         self.expr(recv);
                         self.expr(&args[0].value);
                         self.emit(Op::RecvWithin);
+                    }
+                    Callee::ReceivedValue => {
+                        self.expr(recv);
+                        self.emit(Op::ReceivedValue);
                     }
                     Callee::ChanClose => {
                         self.expr(recv);
@@ -2409,6 +2415,12 @@ impl Vm {
                     return Ok(Stop::Park);
                 }
             }
+            Op::ReceivedValue => {
+                let V::Struct(r) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                st.push(r.get(1).cloned().unwrap_or(V::None));
+            }
             Op::RecvWithin => {
                 let V::Int(ms) = st[st.len() - 1] else {
                     unreachable!()
@@ -2421,10 +2433,10 @@ impl Vm {
                 let ch = &mut self.chans[c];
                 let got = if let Some(v) = ch.q.pop_front() {
                     Self::room(ch, &mut self.ready);
-                    Some(v)
+                    Some(received(0, Some(v)))
                 } else if ch.closed || now >= at {
                     ch.waiters.retain(|&w| w != pid);
-                    Some(V::None)
+                    Some(received(if ch.closed { 2 } else { 1 }, None))
                 } else {
                     None
                 };
@@ -3835,4 +3847,11 @@ fn func_of(f: &V, args: &mut Vec<V>) -> u32 {
         },
         _ => unreachable!("a function value"),
     }
+}
+
+/// A case of `Received[T]`: 0 `Message`, 1 `TimedOut`, 2 `Closed`.
+fn received(case: i64, message: Option<V>) -> V {
+    let mut fields = vec![V::Int(case)];
+    fields.extend(message);
+    V::Struct(Rc::new(fields))
 }

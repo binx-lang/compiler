@@ -265,8 +265,9 @@ type Running {
     }
     let left = self.limit - (time.now_ms() - self.started)
     match from.receive_within(if left > 0 { left } else { 0 }) {
-      some(b) -> b
-      none -> Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
+      Message(b) -> b
+      Closed -> "".to_bytes()
+      TimedOut -> Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
     }
   }
 

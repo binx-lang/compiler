@@ -60,7 +60,7 @@ fn sender(c: Channel[Int], ms: Int, v: Int, sent: Channel[Int]) {
 }
 
 fn receiver(c: Channel[Int], ms: Int, out: Channel[Int]) {
-  out.send(c.receive_within(ms) ?? -1)
+  out.send(c.receive_within(ms).value() ?? -1)
 }
 
 fn main() {

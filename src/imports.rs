@@ -389,7 +389,10 @@ fn ty(
                 *n = format!("{m}.{n}");
             }
         }
-        TypeExpr::List(x, _) | TypeExpr::Chan(x, _) | TypeExpr::Opt(x, _) => ty(x, names, used),
+        TypeExpr::List(x, _)
+        | TypeExpr::Chan(x, _)
+        | TypeExpr::Received(x, _)
+        | TypeExpr::Opt(x, _) => ty(x, names, used),
         TypeExpr::Map(k, v, _) => {
             ty(k, names, used);
             ty(v, names, used);

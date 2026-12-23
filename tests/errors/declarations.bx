@@ -124,6 +124,13 @@ fn f(m: Map[String, Int?]) {
 fn main() {
 }
 
+// case: a Channel can't carry optional values
+fn f(c: Channel[Int?]) {
+}
+
+fn main() {
+}
+
 // case: `Json` can only be the type of a function parameter
 fn f() -> Json {
   1

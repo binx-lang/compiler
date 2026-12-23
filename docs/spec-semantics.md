@@ -300,7 +300,7 @@ fn main() {
 | `Error`, `Failure` | built-in record and enum (2.11) | no | no | no | no | no |
 | `Json` | only as a parameter type (2.13) | | | | | |
 
-There are no user-defined generic types or functions. The generic forms are exactly `List[T]`, `Map[K, V]`, `Channel[T]`, `T?`, `T!` and function types.
+There are no user-defined generic types or functions. The generic forms are exactly `List[T]`, `Map[K, V]`, `Channel[T]`, `Received[T]`, `T?`, `T!` and function types.
 
 **No implicit conversions.** A value of one type is never used as another type, with these exceptions only:
 
@@ -1339,12 +1339,15 @@ A channel is a shared FIFO queue of messages of one type.
 | `channel_named(name)` | the program's one channel with that name, made on first use; every later call from any process gives the same channel |
 | `ch.send(x)` | adds a deep copy of `x` at the end |
 | `ch.receive()` | `T?`: takes the first message, waiting while the channel is open and empty; `none` once it is closed and empty |
-| `ch.receive_within(ms)` | as `receive`, but waits at most `ms` milliseconds; `none` if nothing came in time (`ms <= 0` takes only what is already there) |
+| `ch.receive_within(ms)` | `Received[T]`: `Message(x)` with the first message, waiting at most `ms` milliseconds for it; `Closed` once the channel is closed and empty; `TimedOut` if nothing came in time (`ms <= 0` takes only what is already there). When both hold, the answer is `Closed` |
+| `r.value()` | on a `Received[T]`, `T?`: the message, or `none` for `TimedOut` and `Closed` |
 | `ch.close()` | closes the channel; closing a closed channel does nothing |
 | `for x in ch` | receives until `receive` would give `none` |
 
 Rules:
 
+- **No optional messages.** The item type must not be an optional (`a Channel can't carry optional values`): `none` from `receive` means closed. An optional inside a message, as a field, is allowed.
+- **`Received[T]`** is a built-in enum with the cases `Message(value: T)`, `TimedOut` and `Closed`. Only `receive_within` makes its values. Its case names aren't reserved: a pattern names a case of the type being matched.
 - **Send on an unsized channel never waits.** On `channel(n)`, a sender waits while `n` messages are waiting; waiting senders resume in the order they began to wait.
 - **Send on a closed channel panics** (`send on a closed channel`), including a sender that was waiting for room when the channel was closed.
 - **Messages are copied.** The receiver gets its own copy. Channels and `Process` handles inside a message are shared.
@@ -1420,8 +1423,9 @@ fn main() {
 fn main() {
   let quotes: Channel[String] = channel()
   match quotes.receive_within(20) {
-    some(q) -> print(q)
-    none -> print("no quote within 20 ms")
+    Message(q) -> print(q)
+    TimedOut -> print("no quote within 20 ms")
+    Closed -> print("no more quotes")
   }
 }
 

@@ -480,6 +480,59 @@ impl<'a> Gen<'a> {
         self.emit("str x1, [x0, #16]");
     }
 
+    /// `ch.receive_within(ms)`: x0 is the answer (`answer`, a `Received[T]`
+    /// type), or with None the message as an optional, for `.value()`.
+    fn recv_within(&mut self, ch: &Expr, ms: &Expr, answer: Option<&Type>) {
+        let Type::Chan(item) = self.ty(ch) else {
+            unreachable!("checked: a channel")
+        };
+        let boxed = answer.is_none() && needs_box(item);
+        self.expr(ms, true);
+        let limit = self.new_slot(false);
+        self.store_slot(limit);
+        let owned = self.base(ch);
+        self.push_owned(owned);
+        let top = self.label("recv");
+        let got = self.label("got");
+        self.place(&top);
+        self.load_slot(limit);
+        self.emit("mov x2, x0");
+        self.emit("ldr x0, [sp]");
+        self.emit(format!("mov x1, #{}", boxed as u8));
+        self.call("bx_chan_recv_within");
+        self.emit("cmp x0, #1");
+        self.emit(format!("b.ne {got}"));
+        self.emit("bl _bx_park");
+        self.emit(format!("b {top}"));
+        self.place(&got);
+        if let Some(t) = answer {
+            // The status: 0 a message (in x1), 2 closed, 3 the time is up.
+            let Type::Enum(eid) = t else {
+                unreachable!("checked: a Received")
+            };
+            let cases = self.chk.enums[*eid].cases.clone();
+            let closed = self.label("closed");
+            let late = self.label("late");
+            let done = self.label("answered");
+            self.emit("cmp x0, #2");
+            self.emit(format!("b.eq {closed}"));
+            self.emit("cmp x0, #3");
+            self.emit(format!("b.eq {late}"));
+            self.emit("mov x0, x1");
+            self.wrap_in(cases[0]);
+            self.emit(format!("b {done}"));
+            self.place(&late);
+            self.wrap_in(cases[1]);
+            self.emit(format!("b {done}"));
+            self.place(&closed);
+            self.wrap_in(cases[2]);
+            self.place(&done);
+        } else {
+            self.emit("mov x0, x1");
+        }
+        self.drop_base(owned);
+    }
+
     /// The value type inside result `e` (`Int` for `Int!`, Unit for `!`).
     fn ok_type(&self, e: &Expr) -> Type {
         let Type::Enum(eid) = self.ty(e) else {
@@ -3511,30 +3564,38 @@ impl<'a> Gen<'a> {
                     self.emit("mov x0, x1");
                     self.drop_base(owned);
                 }
-                Callee::ChanRecvWithin => {
-                    let Type::Chan(item) = self.ty(recv) else {
-                        unreachable!()
+                Callee::ChanRecvWithin => self.recv_within(recv, &args[0].value, Some(self.ty(e))),
+                Callee::ReceivedValue => {
+                    // `ch.receive_within(ms).value()`: no answer is built,
+                    // just the optional.
+                    if let ExprKind::Method { recv: ch, args, .. } = &recv.kind {
+                        if matches!(self.chk.callees[recv.id], Some(Callee::ChanRecvWithin)) {
+                            return self.recv_within(ch, &args[0].value, None);
+                        }
+                    }
+                    let Type::Enum(eid) = self.ty(recv) else {
+                        unreachable!("checked: a Received")
                     };
-                    let boxed = needs_box(item);
-                    self.expr(&args[0].value, true);
-                    let ms = self.new_slot(false);
-                    self.store_slot(ms);
+                    let message = self.chk.enums[*eid].cases[0];
+                    let item = self.chk.structs[message].fields[0].1.clone();
                     let owned = self.base(recv);
                     self.push_owned(owned);
-                    let top = self.label("recv");
-                    let got = self.label("got");
-                    self.place(&top);
-                    self.load_slot(ms);
-                    self.emit("mov x2, x0");
-                    self.emit("ldr x0, [sp]");
-                    self.emit(format!("mov x1, #{}", boxed as u8));
-                    self.call("bx_chan_recv_within");
-                    self.emit("cmp x0, #1");
-                    self.emit(format!("b.ne {got}"));
-                    self.emit("bl _bx_park");
-                    self.emit(format!("b {top}"));
-                    self.place(&got);
-                    self.emit("mov x0, x1");
+                    let nothing = self.label("novalue");
+                    let done = self.label("value");
+                    self.emit("ldr x1, [x0, #8]");
+                    self.load_addr("x2", &format!("Ldesc{message}"));
+                    self.emit("cmp x1, x2");
+                    self.emit(format!("b.ne {nothing}"));
+                    self.emit("ldr x0, [x0, #16]");
+                    if needs_box(&item) {
+                        self.call("bx_box");
+                    } else {
+                        self.retain_x0();
+                    }
+                    self.emit(format!("b {done}"));
+                    self.place(&nothing);
+                    self.emit("mov x0, #0");
+                    self.place(&done);
                     self.drop_base(owned);
                 }
                 Callee::ChanClose => self.call_fn("_bx_chan_close", true, &[recv], &[]),
@@ -4481,6 +4542,7 @@ fn param_is_ref(t: &TypeExpr) -> bool {
         TypeExpr::List(..)
         | TypeExpr::Map(..)
         | TypeExpr::Chan(..)
+        | TypeExpr::Received(..)
         | TypeExpr::Opt(..)
         | TypeExpr::Res(..) => true,
         TypeExpr::Fn(..) => true,
