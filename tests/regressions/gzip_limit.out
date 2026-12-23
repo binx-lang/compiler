@@ -1,0 +1,10 @@
+fits: 9 bytes
+fits exactly: 9 bytes
+one too many: it unpacks to more than 8 bytes, too large: yes
+nothing allowed: it unpacks to more than 0 bytes, too large: yes
+empty: 0 bytes
+no limit: 9 bytes
+not gzip: it is not gzip data, too large: no
+bomb: it unpacks to more than 1000000 bytes, too large: yes
+memory grew by more than 50 MB: false
+the first MB is one member: 1048576 bytes

@@ -602,8 +602,10 @@ static ssize_t gz_read(Gz *z, unsigned char *dst, size_t cap) {
 // ---------------------------------------------------------------- gzip in memory
 
 // gzip.decompress: every member of `data`, into one buffer. NULL (with the
-// reason as the process's error) if it is not gzip or is damaged.
-BxStr *bx_gzip_decompress(const BxStr *data) {
+// reason as the process's error) if it is not gzip, is damaged, or unpacks
+// to more than `max` bytes (0 or more): it stops there, so a small bomb
+// can't fill the memory.
+BxStr *bx_gzip_decompress(const BxStr *data, int64_t max) {
     clear_err();
     pthread_once(&crc_once, crc_init);
     Gz *z = calloc(1, sizeof(Gz));
@@ -616,12 +618,21 @@ BxStr *bx_gzip_decompress(const BxStr *data) {
         set_err_text("it is not gzip data", 19);
         return NULL;
     }
-    size_t cap = (size_t)data->len * 4 + 64, len = 0;
+    // Room for one byte past the limit, which tells that there is more.
+    size_t most = max < INT64_MAX - 65536 ? (size_t)max + 1 : (size_t)INT64_MAX;
+    size_t cap = (size_t)data->len * 4 + 65536, len = 0;
+    if (cap > most) cap = most;
     unsigned char *out = malloc(cap);
     if (!out) bx_fatal("out of memory");
     for (;;) {
-        if (cap - len < 65536) {
-            cap *= 2;
+        if (len > (size_t)max) {
+            set_err_text("it unpacks to more than the limit", 33);
+            free(out);
+            free(z);
+            return NULL;
+        }
+        if (cap - len < 65536 && cap < most) {
+            cap = cap < most / 2 ? cap * 2 : most;
             out = realloc(out, cap);
             if (!out) bx_fatal("out of memory");
         }

@@ -620,6 +620,7 @@ let back = gzip.decompress(small)?          // the same bytes again
 | `gzip.compress(data) -> Bytes` | The data compressed at the default level, 6 (zlib's and gzip's default, with the same results in size) |
 | `gzip.compress_level(data, level) -> Bytes` | At a level from 0 (stored as it is, fastest) to 9 (smallest, slowest); outside 0 to 9, the nearest |
 | `gzip.decompress(data) -> Bytes!` | The original data, every member of it if there are several. Fails with `Invalid` if it isn't gzip, is cut short, or its checksum doesn't match. |
+| `gzip.decompress_up_to(data, max) -> Bytes!` | The same, for data from someone else: 1 MB of gzip can hold 1 GB. It stops at `max` bytes and fails with `Invalid` and `e.fields["too_large"]`, so the rest never takes memory. The [HTTP client](http-client.md) uses it for gzipped answers |
 
 The same data always gives the same bytes (the header holds no time or file name), so compressed files can be compared and cached. Files ending in `.gz` don't need this module: `fs.read` and `fs.open` decompress them as they read. It is all in BinX's runtime: nothing to install.
 

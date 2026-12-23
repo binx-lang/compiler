@@ -1150,7 +1150,8 @@ type Pending {
   }
 
   // Fails (Invalid) when an answer's body is larger than `bytes` (64 MB by
-  // default): a server can't make the program run out of memory.
+  // default), as sent or once unpacked: a server can't make the program run
+  // out of memory. It stops there, without unpacking the rest.
   fn max_size(self, bytes: Int) -> Pending {
     var q = self
     q.max_bytes = bytes
@@ -2093,13 +2094,12 @@ type Link {
       }
     }
     if (bx_http_header(head, "content-encoding") ?? "").lower() == "gzip" and body.len() > 0 {
-      let plain = gzip.decompress(body) catch e {
+      body = gzip.decompress_up_to(body, if max < 0 { 0 } else { max }) catch e {
+        if e.fields.has("too_large") {
+          return Invalid("the answer unpacks to more than the {max} bytes allowed (max_size)")
+        }
         return Invalid("the answer says gzip, but isn't: {e.message}")
       }
-      if plain.len() > max {
-        return Invalid("the answer unpacks to more than the {max} bytes allowed (max_size)")
-      }
-      body = plain
     }
     Answer(code, head, body, reusable)
   }
@@ -2123,6 +2123,9 @@ type Link {
     while true {
       var line_end = buf.find(crlf) ?? -1
       while line_end < 0 {
+        if buf.len() > 64 * 1024 {
+          return Invalid("a chunk's size line is larger than 64 KB")
+        }
         match self.more(deadline)? {
           some(b) -> buf = buf + b
           none -> return Unavailable("the server closed the connection in the middle of its answer")
@@ -2140,6 +2143,9 @@ type Link {
         // Trailer lines, if any, then an empty line: read up to its end, so
         // nothing of this answer is left for the next one on the connection.
         while not trailers_done(buf) {
+          if buf.len() > 64 * 1024 {
+            return Invalid("the answer's trailer is larger than 64 KB")
+          }
           match self.more(deadline)? {
             some(b) -> buf = buf + b
             none -> return Unavailable("the server closed the connection in the middle of its answer")

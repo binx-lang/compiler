@@ -300,3 +300,66 @@ fn main() -> ! {
         "/whole: 200 [to the end]\n/cut: the connection to the server broke in the middle of its answer\n"
     );
 }
+
+/// max_size was checked once a gzipped answer was unpacked, so a small
+/// one could fill the memory first; and nothing limited the lines around
+/// the chunks of an answer.
+#[test]
+fn max_size_limits_the_memory_too() {
+    let (port, _) = serve(|mut s, _| {
+        let r = next_request(&mut s).unwrap();
+        let start = if r == "GET /trailer" { "0\r\n" } else { "" };
+        let _ = s.write_all(
+            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{start}").as_bytes(),
+        );
+        // Until the client has had enough.
+        while s.write_all(&[b'1'; 16384]).is_ok() {}
+    });
+    let src = r#"import gzip
+import http
+import os
+import time
+
+// 200 MB of zeros, in 200 KB.
+fn bomb() -> Bytes {
+  var one = ("\0").to_bytes()
+  for _ in 0..20 {
+    one = one + one
+  }
+  let member = gzip.compress(one)
+  var all = member
+  for _ in 1..200 {
+    all = all + member
+  }
+  all
+}
+
+fn show(what: String, r: http.Response!) {
+  match r {
+    ok(a) -> print("{what}: {a.body.len()} bytes")
+    err(e) -> print("{what}: {e.message}")
+  }
+}
+
+fn main() {
+  let answer = http.bytes(bomb(), "text/plain").with_header("Content-Encoding", "gzip")
+  spawn http.serve(SERVER, fn(_: http.Request) => answer)
+  time.sleep(300)
+  let before = os.usage().resident
+  show("bomb", http.max_size(1_000_000).get("http://127.0.0.1:SERVER/"))
+  let raw = "http://127.0.0.1:{os.args()[0]}"
+  show("size line", http.max_size(1_000_000).get(raw + "/line"))
+  show("trailer", http.max_size(1_000_000).get(raw + "/trailer"))
+  print("memory grew by more than 50 MB: {os.usage().resident - before > 50_000_000}")
+}
+"#
+    .replace("SERVER", &free_port().to_string());
+    assert_eq!(
+        run("bomb", &src, port),
+        "bomb: the answer unpacks to more than the 1000000 bytes allowed (max_size)
+size line: a chunk's size line is larger than 64 KB
+trailer: the answer's trailer is larger than 64 KB
+memory grew by more than 50 MB: false
+"
+    );
+}

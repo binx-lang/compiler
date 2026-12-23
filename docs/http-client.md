@@ -123,7 +123,7 @@ Failures without an answer are `Unavailable` (can't connect, the time ran out, t
 | `connect_timeout(ms)` | Connecting (and the TLS handshake) must finish in this time. Default 10 seconds |
 | `retry(times, wait_ms)` | Tries again, `times` more times, waiting between tries, when the server is unreachable or answers 429 or 5xx. For any method: use it with a `POST` only when doing it twice is safe ([below](#connections-are-kept-and-reused)) |
 | `without_redirecting()`, `max_redirects(n)` | Redirects are followed, up to 5 by default |
-| `max_size(bytes)` | Larger answers fail with `Invalid`, so a huge answer can't fill the memory. Default 64 MB |
+| `max_size(bytes)` | Larger answers fail with `Invalid`, so a huge answer can't fill the memory. A gzipped one counts unpacked, and unpacking stops at the limit: a small answer that holds gigabytes is refused too. Default 64 MB |
 | `with_cert(cert_file, key_file)` | A client certificate, for servers that ask for one (mutual TLS, below) |
 | `with_ca(file)` | Trust this certificate authority for the server's certificate, instead of the system's |
 

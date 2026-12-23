@@ -10,7 +10,7 @@
 // fs.open already, decompressed as they're read.
 
 extern fn bx_gzip_compress(data: Bytes, level: Int) -> Bytes
-extern fn bx_gzip_decompress(data: Bytes) -> Bytes?
+extern fn bx_gzip_decompress(data: Bytes, max: Int) -> Bytes?
 extern fn bx_os_take_error() -> String
 
 // The data compressed at the default level (6, as gzip's and zlib's). The
@@ -26,10 +26,29 @@ fn compress_level(data: Bytes, level: Int) -> Bytes {
 }
 
 // The original data, from gzip (every member, if there are several).
-// Fails if it isn't gzip, or is damaged.
+// Fails if it isn't gzip, or is damaged. For data from someone else, use
+// decompress_up_to: 1 MB of gzip can hold 1 GB.
 fn decompress(data: Bytes) -> Bytes! {
-  match bx_gzip_decompress(data) {
+  match bx_gzip_decompress(data, 9_223_372_036_854_775_807) {
     some(out) -> out
     none -> Invalid(bx_os_take_error())
+  }
+}
+
+// `decompress`, but never more than `max` bytes: past them it stops, and
+// fails with Invalid and e.fields["too_large"] = "yes".
+fn decompress_up_to(data: Bytes, max: Int) -> Bytes! {
+  if max < 0 {
+    panic("gzip.decompress_up_to: the limit can't be negative, got {max}")
+  }
+  match bx_gzip_decompress(data, max) {
+    some(out) -> out
+    none -> {
+      let why = bx_os_take_error()
+      if why == "it unpacks to more than the limit" {
+        return Invalid("it unpacks to more than {max} bytes", {"too_large": "yes"})
+      }
+      Invalid(why)
+    }
   }
 }
