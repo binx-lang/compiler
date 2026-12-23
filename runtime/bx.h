@@ -237,6 +237,7 @@ void bx_fd_kick(int64_t fd);
 void bx_fd_more(int64_t fd);
 int64_t bx_io_waiting(void);
 int64_t bx_fd_before_read(int64_t fd);
+int bx_fd_late(int64_t fd);
 void bx_fd_own(int64_t fd);
 void bx_fd_after_read(int64_t fd, int64_t drained);
 int bx_fmt_int(char out[24], int64_t v); // decimal digits, returns the length

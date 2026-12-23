@@ -195,6 +195,8 @@ Each connection runs in its own lightweight process, so a slow client never hold
 http.set_limits(http.Limits(head: 10, body: 30, idle: 120))   // each has its default: 60, 60 and 75
 ```
 
+**A refused client can read why.** After a `400`, `408`, `413` or `431`, the server goes on listening for up to 2 seconds (`closing` in `http.Limits`; 0 closes at once) before it closes the connection: closed while the client is still sending, the system may throw the answer away, and an upload that's too big would look like a broken connection.
+
 They cover only what the client sends: a handler, and an answer it streams, take the time they need. Behind a load balancer, keep `idle` above the balancer's own (60 seconds on AWS), so it never uses a connection the server is closing. Seeded tests (`binx test --seed`) have no limits.
 
 ### Stopping: graceful shutdown

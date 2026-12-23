@@ -1,0 +1,55 @@
+// native
+// A slow client whose time is up is told why (408), though it is still
+// sending when the server closes: the reason used to get lost.
+import http
+import net
+import time
+
+let PORT = 23419
+
+fn serve() {
+  http.set_limits(http.Limits(head: 1))
+  http.serve(PORT, fn(_r: http.Request) => http.text("ok")) catch e {
+    print(e.message)
+  }
+}
+
+// Sends a little of a head every 20 ms, until after its time is up, and
+// only then reads.
+fn drip(ms: Int, said: Channel[Bool]) {
+  let c = net.connect("127.0.0.1", PORT) catch _e {
+    said.send(false)
+    return
+  }
+  c.write("GET / HTTP/1.1\r\n")
+  let until = time.now_ms() + ms
+  while time.now_ms() < until {
+    c.write("A: 1\r\n")
+    time.sleep(20)
+  }
+  var got = ""
+  while true {
+    match c.read_within(5_000) {
+      some(more) -> got = got + more
+      none -> break
+    }
+  }
+  c.close()
+  said.send(got.starts_with("HTTP/1.1 408 "))
+}
+
+fn main() {
+  spawn serve()
+  time.sleep(300)
+  let said: Channel[Bool] = channel()
+  for i in 0..40 {
+    spawn drip(1000 + i * 10, said)
+  }
+  var told = 0
+  for _i in 0..40 {
+    if said.receive() ?? false {
+      told++
+    }
+  }
+  print("{told} of 40 slow clients were told why")
+}
