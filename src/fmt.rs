@@ -562,8 +562,9 @@ fn space_between(before: Option<&Tok>, prev: &Tok, cur: &Tok) -> bool {
         return false;
     }
     // A unary minus sticks to its operand: `-1`, `f(-x)`, `a * -b`.
+    // Not to another one: `--5` would read as the `--` of `i--`.
     if *prev == Minus && !before.is_some_and(ends_value) {
-        return false;
+        return *cur == Minus;
     }
     match cur {
         LParen => !matches!(prev, Ident(_) | RParen | RBracket | Fn),
@@ -766,5 +767,13 @@ mod tests {
         let kept = f("fn f(x: Int) {\n  if x > 1 // why\n  {\n    print(x)\n  }\n}\n");
         assert!(kept.contains("if x > 1 // why\n"), "{kept}");
         assert_eq!(f(&kept), kept);
+    }
+
+    #[test]
+    fn two_minus_signs_stay_apart() {
+        assert_eq!(
+            f("fn main() {\nvar x = 1\nprint(- -5, - - -x, 3 -  - -x, -(-x), ~ - -x)\nx--\n}\n"),
+            "fn main() {\n  var x = 1\n  print(- -5, - - -x, 3 - - -x, -(-x), ~- -x)\n  x--\n}\n"
+        );
     }
 }
