@@ -3284,7 +3284,14 @@ impl Checker {
             return self.json_decode(e, args, want, what);
         }
         self.allow_result = self.result_of(want).is_some();
-        let mut t = self.expr(e, true)?;
+        let t = self.expr(e, true)?;
+        self.fits(e, t, want, what)
+    }
+
+    /// The rest of `coerce`, for an expression already checked: `t` is its
+    /// type. An expression is checked once: checking it again to compare its
+    /// type would double the work at every level of `-(-(-x))`.
+    fn fits(&mut self, e: &Expr, mut t: Type, want: &Type, what: &str) -> R<()> {
         // `channel_named(...)` takes its item type from here.
         if let (Some(Callee::ChanNamed(Type::Never)), Type::Chan(item)) =
             (&self.callees[e.id], want)
@@ -3775,7 +3782,7 @@ impl Checker {
                     if matches!(t, Type::Float | Type::Decimal) {
                         t
                     } else {
-                        self.coerce(inner, &Type::Int, "the operand of `-`")?;
+                        self.fits(inner, t, &Type::Int, "the operand of `-`")?;
                         Type::Int
                     }
                 }
@@ -3789,7 +3796,7 @@ impl Checker {
                         return Err(Diag::new("`~` flips the bits of an Int", e.span)
                             .help("to negate a Bool, write `not`: `not done`"));
                     }
-                    self.coerce(inner, &Type::Int, "the operand of `~`")?;
+                    self.fits(inner, t, &Type::Int, "the operand of `~`")?;
                     Type::Int
                 }
             },
