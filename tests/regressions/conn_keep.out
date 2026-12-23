@@ -1,0 +1,2 @@
+kept:     writes: true, can be kept: true, once closed: false
+not kept: writes: false, can be kept: false, once closed: false

@@ -21,6 +21,7 @@ extern fn bx_net_read(fd: Int, max: Int) -> String?
 extern fn bx_net_write(fd: Int, data: String, from: Int) -> Int
 extern fn bx_net_read_bytes(fd: Int, max: Int) -> Bytes?
 extern fn bx_net_write_bytes(fd: Int, data: Bytes, from: Int) -> Int
+extern fn bx_net_keep(fd: Int) -> Bool
 extern fn bx_net_close(fd: Int)
 extern fn bx_net_connect(host: String, port: Int) -> Int
 extern fn bx_net_connected(fd: Int, host: String, port: Int) -> Int
@@ -169,6 +170,14 @@ type Conn {
       }
     }
     true
+  }
+
+  // This process keeps the connection from now on. A connection belongs to
+  // the process that read or wrote it last, and closes when that one
+  // crashes or is stopped: a pool keeps each connection that comes back,
+  // so stopping whoever used it doesn't close it. false if it's closed.
+  fn keep(self) -> Bool {
+    bx_net_keep(self.fd)
   }
 
   fn close(self) {

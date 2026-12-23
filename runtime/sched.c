@@ -749,6 +749,32 @@ void bx_fd_own(int64_t fd) {
     if (fd >= 0 && fd < nfds) SET(fds[fd].owner, bx_proc_now_serial());
 }
 
+// The owner of a socket the runtime is closing, since its owner crashed or
+// was stopped: nobody can keep it any more. (Serials count from 1 up.)
+#define OWNER_CLOSING UINT64_MAX
+
+// Takes `fd` from the process `p`, which crashed or was stopped, to close
+// it: 1 if it was still that process's, so of closing it and another
+// process keeping it (bx_net_keep), one happens.
+int bx_fd_claim(int64_t fd, uint64_t p) {
+    if (fd < 0 || fd >= nfds) return 0;
+    return __atomic_compare_exchange_n(&fds[fd].owner, &p, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+}
+
+int64_t bx_fd_of(int64_t h);
+// conn.keep(): the connection is the calling process's from now on, though
+// another read or wrote it last. 0 if it's closed, or being closed.
+int64_t bx_net_keep(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0) return 0;
+    if (fd >= nfds) return 1; // the simulated network: no slot
+    uint64_t was = PEEK(fds[fd].owner), me = bx_proc_now_serial();
+    do {
+        if (was == OWNER_CLOSING) return 0;
+    } while (!__atomic_compare_exchange_n(&fds[fd].owner, &was, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    return bx_fd_of(h) == fd;
+}
+
 // A new socket (or a reused descriptor number): clear its slot.
 int64_t bx_fd_register(int64_t fd) {
     if (fd < 0 || fd >= nfds) return 0;
@@ -2284,7 +2310,6 @@ static void *worker_loop(void *arg) {
 // ---------------------------------------------------------------- I/O and timers
 
 // The process that last read or wrote socket `fd` (tls.c's crash cleanup).
-uint64_t bx_fd_owner(int64_t fd) { return fd >= 0 && fd < nfds ? PEEK(fds[fd].owner) : 0; }
 
 // Wake the current process when `fd` is ready. It must park right after.
 void bx_io_register(int fd, int dir) {
@@ -3434,7 +3459,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     if (bx_tls_cleanup) bx_tls_cleanup(p->serial);
     int64_t hi = atomic_load(&fd_hi);
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
-        if (PEEK(fds[fd].owner) != p->serial) continue;
+        if (PEEK(fds[fd].owner) != p->serial || !bx_fd_claim(fd, p->serial)) continue;
         bx_fd_retire(fd);
         bx_fd_forget(fd);
         close((int)fd);

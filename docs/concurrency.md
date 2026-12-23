@@ -270,7 +270,7 @@ The runtime cleans up after it, so nothing leaks, whether the process crashed or
 | Files | what it wrote is flushed to disk, then the file is closed |
 | Its timers (`time.sleep`) | dropped |
 
-A file counts as the process's if that process was the last to use it. When the whole program ends, however it ends, files still open are flushed too, so a forgotten `close` never loses data. Each row has a test that crashes or stops a process holding it and checks the memory and the data afterwards.
+A file or a connection counts as the process's if that process was the last to use it. To take back a connection another process used, as a pool does, call [`conn.keep()`](stdlib.md#net-tcp). When the whole program ends, however it ends, files still open are flushed too, so a forgotten `close` never loses data. Each row has a test that crashes or stops a process holding it and checks the memory and the data afterwards.
 
 In a web server, one request that triggers a bug produces one dropped connection, and every other connection keeps going.
 

@@ -762,6 +762,7 @@ fn main() {
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary protocols (database drivers, file formats): any byte values. |
 | `conn.read_bytes_within(ms: Int) -> Bytes?!` | As `read_bytes`, but waits at most `ms` milliseconds. It tells the three outcomes apart: the data, `none` when the other side closed the connection, or an `Unavailable` failure when nothing arrived in time (the connection stays open: read again, or close it). Database drivers use it for their time limits. |
 | `conn.read_bytes_up_to(max: Int) -> Bytes?` | As `read_bytes`, but never more than `max` bytes: for a server that must stop at an exact point, like where TLS starts after a plain request (MySQL's SSLRequest, SMTP's STARTTLS), then hands the connection to `tls.wrap`. Stops the program if `max` is under 1. |
+| `conn.keep() -> Bool` | This process keeps the connection from now on. A connection belongs to the process that read or wrote it last, and closes when that one crashes or is stopped; a pool that lends connections calls `keep` on each one that comes back, so stopping whoever used it doesn't close it. `false` if it's closed already: don't lend it again. The same on a `tls` connection |
 | `conn.close()` | Closes the connection |
 | `listener.close_listener()` | Stops listening |
 
