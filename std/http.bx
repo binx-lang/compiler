@@ -1293,6 +1293,7 @@ type Pending {
       full = base + path
     }
     if self.query.len() > 0 {
+      full = without_fragment(full)
       full = full + if full.contains("?") { "&" } else { "?" } + form_encode(self.query)
     }
     full
@@ -1821,7 +1822,7 @@ fn parse_url(url: String) -> Url! {
   if not https and not url.starts_with("http://") {
     return Invalid("not an http:// or https:// URL: {url}")
   }
-  let rest = url.slice(if https { 8 } else { 7 }, url.len())
+  let rest = without_fragment(url.slice(if https { 8 } else { 7 }, url.len()))
   let cut = rest.find("/") ?? rest.len()
   let ask = rest.find("?") ?? rest.len()
   let end = if ask < cut { ask } else { cut }
@@ -1833,8 +1834,6 @@ fn parse_url(url: String) -> Url! {
   if target == "" or target.starts_with("?") {
     target = "/" + target
   }
-  let hash = target.find("#") ?? target.len()
-  target = target.slice(0, hash)
   var host = authority
   var port = if https { 443 } else { 80 }
   // [::1]:8080, host:8080
@@ -1896,9 +1895,17 @@ fn resolve(from: String, location: String) -> String {
   if location.starts_with("/") {
     return origin + location
   }
-  // Relative to the current path's folder.
-  let path = from.slice(origin.len(), from.len())
+  let path = without_fragment(from.slice(origin.len(), from.len()))
+  if location == "" or location.starts_with("#") {
+    return origin + path
+  }
   let clean = path.slice(0, path.find("?") ?? path.len())
+  if location.starts_with("?") {
+    // The same path, with another query.
+    return origin + if clean == "" { "/" } else { clean } + location
+  }
+
+  // Relative to the current path's folder.
   var dir = "/"
   var i = clean.len() - 1
   while i >= 0 {
@@ -1911,10 +1918,15 @@ fn resolve(from: String, location: String) -> String {
   origin + dir + location
 }
 
+// A URL without its `#fragment`, which is for the client only: it's never sent.
+private fn without_fragment(url: String) -> String {
+  url.slice(0, url.find("#") ?? url.len())
+}
+
 // "https://api.example.com:8443" of a URL.
 fn origin_of(url: String) -> String {
   let start = (url.find("://") ?? -3) + 3
-  let rest = url.slice(start, url.len())
+  let rest = without_fragment(url.slice(start, url.len()))
   let end = rest.find("/") ?? rest.len()
   let ask = rest.find("?") ?? rest.len()
   url.slice(0, start + if ask < end { ask } else { end }).lower()
