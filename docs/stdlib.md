@@ -965,6 +965,29 @@ fn log(message: String) {
 
 A change is seen only by the process that makes it and the processes it starts afterwards: processes already started keep their copy, and the one that started it never sees it. A process restarted with `p.restart()` gets the values of the process that restarts it (usually its supervisor), like any new process. Values are text: keep them few and small, since each `spawn` copies them. A program that never calls `process.put` pays nothing for this.
 
+**Landmarks: be told when work is stuck**
+
+```
+let mark = process.landmark("import orders", 60_000)
+for o in orders {
+  save(o)
+  mark.reached()
+}
+mark.done()
+```
+
+When nothing is reached for 60 seconds, BinX prints `warning: "import orders" is stuck: no progress for 60 s`, and tells when it moves again. It never stops anything. [When work gets stuck](stuck-work.md) shows where to use them.
+
+| Function | What it does |
+|---|---|
+| `process.landmark(name: String, ms: Int) -> process.Landmark` | Watches a piece of work of this process. `ms`: the longest time without progress that's normal (1 or more, or it panics). |
+| `process.landmark_with(name: String, ms: Int, tell: fn(process.Alarm)) -> process.Landmark` | The same, calling `tell` instead of printing. |
+| `mark.reached()` | The work moved on: the time starts again. |
+| `mark.done()` | The work is finished. |
+| `alarm.text() -> String` | The alarm as one line. |
+
+`enum Alarm { Stuck(name: String, ms: Int), Moving(name: String, ms: Int) }`.
+
 **The whole program: `process.stats()`**
 
 ```

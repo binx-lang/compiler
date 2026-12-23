@@ -1637,17 +1637,24 @@ impl Vm {
                         self.marks[id].last = now;
                         V::Int(id as i64)
                     }
-                    "reach" if self.marks[id].ended => V::Bool(false),
-                    "reach" => {
+                    "reach" | "end" if self.marks[id].ended => V::Bool(false),
+                    what @ ("reach" | "end") => {
                         self.marks[id].last = now;
+                        self.marks[id].ended = what == "end";
                         V::Bool(std::mem::take(&mut self.marks[id].late))
                     }
                     "last" => V::Int(self.marks[id].last),
                     "late" => {
-                        // One process runs at a time: nothing moved since
-                        // the watcher looked.
-                        self.marks[id].late = true;
-                        V::Bool(true)
+                        // One process runs at a time, but another can have
+                        // had its turn since the watcher looked.
+                        let ms = match args.get(1) {
+                            Some(V::Int(ms)) => *ms,
+                            _ => 0,
+                        };
+                        let m = &mut self.marks[id];
+                        let late = !m.ended && now - m.last >= ms;
+                        m.late |= late;
+                        V::Int(if m.ended { 2 } else { late as i64 })
                     }
                     "free" => {
                         self.marks[id].ended = true;

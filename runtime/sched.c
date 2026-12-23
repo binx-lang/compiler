@@ -2403,20 +2403,32 @@ int64_t bx_proc_mark_last(int64_t id) {
     return atomic_load(&mark_slot(id & 0xffffffff)->last);
 }
 
-// Marks it late, unless it moved in the meantime: 0 then. When `reached`
-// comes between the two, it has seen `late` and will say so: 1.
+// Marks it late (1), unless it moved in the meantime (0) or `done` was called
+// (2). When `reached` or `done` comes between the two steps, it has seen
+// `late` and will say so: 1.
 int64_t bx_proc_mark_late(int64_t id, int64_t ms) {
-    BxMark *m = mark_slot(id & 0xffffffff);
+    BxMark *m = mark_of(id);
+    if (!m) return 2;
     atomic_store(&m->late, 1);
-    if (bx_time_now_ms() - atomic_load(&m->last) >= ms) return 1;
-    return !atomic_exchange(&m->late, 0);
+    if (mark_of(id) && bx_time_now_ms() - atomic_load(&m->last) >= ms) return 1;
+    if (!atomic_exchange(&m->late, 0)) return 1;
+    return mark_of(id) ? 0 : 2;
 }
 
-void bx_proc_mark_free(int64_t id) {
+// `done`: from here on the id means nothing. 1 if it had been told as stuck.
+int64_t bx_proc_mark_end(int64_t id) {
     BxMark *m = mark_slot(id & 0xffffffff);
-    atomic_fetch_add(&m->used, 1);
+    uint32_t used = (uint32_t)(id >> 32);
+    if (!atomic_compare_exchange_strong(&m->used, &used, used + 1)) return 0;
+    atomic_store(&m->last, bx_time_now_ms());
+    return atomic_exchange(&m->late, 0);
+}
+
+// Its watcher has finished: the slot can be used again.
+void bx_proc_mark_free(int64_t id) {
+    bx_proc_mark_end(id); // when `done` never came
     bx_lock(&mark_lock);
-    m->next = mark_free;
+    mark_slot(id & 0xffffffff)->next = mark_free;
     mark_free = id & 0xffffffff;
     bx_unlock(&mark_lock);
 }

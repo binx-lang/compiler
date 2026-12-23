@@ -34,7 +34,8 @@ extern fn bx_proc_set_locals(values: List[String])
 extern fn bx_proc_mark_new() -> Int
 extern fn bx_proc_mark_reach(id: Int) -> Bool
 extern fn bx_proc_mark_last(id: Int) -> Int
-extern fn bx_proc_mark_late(id: Int, ms: Int) -> Bool
+extern fn bx_proc_mark_late(id: Int, ms: Int) -> Int
+extern fn bx_proc_mark_end(id: Int) -> Bool
 extern fn bx_proc_mark_free(id: Int)
 extern fn bx_proc_mark_say(text: String)
 
@@ -412,7 +413,8 @@ fn since(times: List[Int], from: Int) -> List[Int] {
 enum Alarm {
   // Nothing was reached for `ms` milliseconds, longer than was allowed.
   Stuck(name: String, ms: Int)
-  // It was stuck, and has just moved again, after `ms` milliseconds.
+  // It was stuck, and has just moved again (or finished), after `ms`
+  // milliseconds.
   Moving(name: String, ms: Int)
 
   // The alarm as one line, for a log or a message to someone.
@@ -441,6 +443,9 @@ type Landmark {
   // The work is finished: nothing is watched any more. Calling it twice, or
   // `reached` after it, does nothing.
   fn done(self) {
+    if bx_proc_mark_end(self.id) {
+      self.news.send(true)
+    }
     self.news.close()
   }
 }
@@ -490,18 +495,18 @@ private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tel
     if owner.ended() {
       break
     }
-    if not bx_proc_mark_late(mark.id, ms) {
-      continue
-    }
 
-    spawn tell_it(tell, Stuck(name, time.now_ms() - last))
+    match bx_proc_mark_late(mark.id, ms) {
+      0 -> continue       // it moved just now
+      1 -> spawn tell_it(tell, Stuck(name, time.now_ms() - last))
+      _ -> {}             // `done` was called just now: its news is coming
+    }
     // No time limit here, so BinX still notices when the whole program is
     // stuck for good (a deadlock).
     match mark.news.receive() {
-      some(_) -> {}
+      some(_) -> spawn tell_it(tell, Moving(name, bx_proc_mark_last(mark.id) - last))
       none -> break
     }
-    spawn tell_it(tell, Moving(name, bx_proc_mark_last(mark.id) - last))
   }
   bx_proc_mark_free(mark.id)
 }

@@ -69,6 +69,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 | [The language](docs/language.md) | Every feature, with examples |
 | [Standard library](docs/stdlib.md) | `http`, `json`, `net`, `time`, `math` |
 | [Concurrency](docs/concurrency.md) | Processes, channels, crash isolation |
+| [When work gets stuck](docs/stuck-work.md) | Landmarks and `binx guard`: be told when work stops moving |
 | [Safety and security](docs/security.md) | What BinX guarantees, and what `--unchecked` gives up |
 | [Testing](docs/testing.md) | `binx test`, `assert`, `assert_eq` and `panic` |
 | [Packages](docs/packages.md) | `binx add`, `binx.json`, `binx.lock` |

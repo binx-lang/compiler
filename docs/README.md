@@ -14,6 +14,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [SQLite](sqlite.md) | A database in a file, built in: queries, transactions, prepared statements, backups, time limits and pools |
 | [Calling other servers: the HTTP client](http-client.md) | `http.get(url)`: tokens, JSON, forms, time limits, retries, redirects, kept connections, several requests at once, mutual TLS, proxies, tracing, and fakes for tests, like Laravel's client |
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
+| [When work gets stuck](stuck-work.md) | Landmarks and `binx guard`: be told when work stops moving or the program freezes |
 | [Security made easy](security-guide.md) | The practical guide: forms, SQL, secrets, packages, and locking a program down |
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |
 | [For systems that can't fail](critical-systems.md) | What BinX guarantees for payment, control, telecom or medical software: memory, real-time, the boundary with C, supply chain, compatibility, and the gaps |
