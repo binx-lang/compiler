@@ -143,6 +143,8 @@ pub fn generate(
         frames: String::new(),
         frame_data: String::new(),
         nframes: 0,
+        // The object's header is 16 bytes, each field 8.
+        big_types: chk.structs.iter().any(|s| 16 + 8 * s.fields.len() > 4095),
     };
 
     let mut text = String::new();
@@ -427,6 +429,65 @@ struct Gen<'a> {
     /// Functions used as values: each gets an immortal object holding its
     /// address (label `Lfnobj{i}`), the same shape as a closure.
     fn_objs: Vec<String>,
+    /// A type of the program has fields too far for one instruction
+    /// (`far_offsets`).
+    big_types: bool,
+}
+
+/// An instruction holds an offset of up to 4095 (`add`, `sub`, bytes) or
+/// 32760 (`ldr`, `str`). A field or a variable further away than that is
+/// reached in two steps. x86-64 needs none of this: its offsets are 32 bits.
+fn far_offsets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    for line in text.lines() {
+        if far_offset(line, &mut out).is_none() {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Writes `line` in two steps, if it needs them.
+fn far_offset(line: &str, out: &mut String) -> Option<()> {
+    let number = |s: &str| s.strip_prefix('#')?.parse::<usize>().ok();
+    let (op, rest) = line.trim_start().split_once(' ')?;
+    if op == "add" || op == "sub" {
+        let (to, rest) = rest.split_once(", ")?;
+        let (from, by) = rest.split_once(", ")?;
+        let by = number(by).filter(|n| *n > 4095)?;
+        assert!(by < 1 << 24, "an offset of {by} bytes");
+        let _ = writeln!(out, "    {op} {to}, {from}, #{}, lsl #12", by >> 12);
+        if by & 4095 != 0 {
+            let _ = writeln!(out, "    {op} {to}, {to}, #{}", by & 4095);
+        }
+        return Some(());
+    }
+    let limit = match op {
+        "ldr" | "str" => 32760,
+        "ldrb" | "strb" => 4095,
+        _ => return None,
+    };
+    let (reg, at) = rest.split_once(", [")?;
+    let (base, off) = at.strip_suffix(']')?.split_once(", ")?;
+    let off = number(off).filter(|n| *n > limit)?;
+    assert!(off < 1 << 24, "an offset of {off} bytes");
+    // A register being loaded can hold the address first; x16 is free
+    // otherwise (as in `slot_op`).
+    let by_way = if op == "ldr" && reg.starts_with('x') {
+        reg
+    } else if reg == "x16" {
+        "x17"
+    } else {
+        "x16"
+    };
+    let _ = writeln!(
+        out,
+        "    add {by_way}, {base}, #{}, lsl #12\n    {op} {reg}, [{by_way}, #{}]",
+        off >> 12,
+        off & 4095
+    );
+    Some(())
 }
 
 /// Calls C function `sym` on the worker's stack (x27 keeps the process sp;
@@ -1842,6 +1903,9 @@ impl<'a> Gen<'a> {
             escape(crate::records::shown_name(&f.name))
         );
         self.nframes += 1;
+        if (need > 4095 || self.big_types) && !crate::target::x86_64() {
+            out = far_offsets(&out);
+        }
         self.long_branches(out)
     }
 

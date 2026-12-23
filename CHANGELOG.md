@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: a type with more than 510 fields, or a function with more than about 4,000 variables, stopped the build** with an error from the assembler (`expected ... integer in range [0, 4095]`): a field or a variable that far away now takes two instructions to reach.
 - **Fixed: `dump` and `dd` crashed the program on values linked very deep**, and so did `binx interp` and the playground when they freed one or wrote it as JSON. `dump` shows 100 values inside one another, then `...`; the environment variable `BINX_DUMP_DEPTH` changes that ([Debugging](docs/language.md#debugging-with-dump-and-dd)).
 - **Fixed: `binx upgrade --fix` renamed a method but not its calls** (`query.where("a")`), nor calls through `import helper as h`, and wrote a library that no longer compiled. It renames them all, and compiles the project's libraries and tests again too before it writes anything.
 - **Fixed: `binx fmt` refused a file with two minus signs in a row** (`- -5`).
