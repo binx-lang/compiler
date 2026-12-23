@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: `dump` and `dd` crashed the program on values linked very deep**, and so did `binx interp` and the playground when they freed one or wrote it as JSON. `dump` shows 100 values inside one another, then `...`; the environment variable `BINX_DUMP_DEPTH` changes that ([Debugging](docs/language.md#debugging-with-dump-and-dd)).
 - **Fixed: `binx upgrade --fix` renamed a method but not its calls** (`query.where("a")`), nor calls through `import helper as h`, and wrote a library that no longer compiled. It renames them all, and compiles the project's libraries and tests again too before it writes anything.
 - **Fixed: `binx fmt` refused a file with two minus signs in a row** (`- -5`).
 - **Fixed: `binx fmt` could move a Map up to the line before it** when that line ended with a value (`let _ = save() catch w`, then `{}`), which made it a different program. Only the `{` of a block moves up now.

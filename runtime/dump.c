@@ -8,6 +8,8 @@
 // dump_desc in src/codegen.rs). A struct, list or map that fits in 80
 // columns stays on one line; a longer one gets one line per item, indented.
 // The interpreter (src/interp.rs, dump_fmt) gives exactly the same text.
+// Past `depth` values inside one another, `...` stands for the rest: a list
+// of a million `next: Node?` can't be read, nor its indentation written.
 // The whole dump is built first and written to stderr at once, so dumps
 // from different processes never mix.
 
@@ -24,7 +26,19 @@ typedef struct {
     size_t len, cap;
 } DBuf;
 
+enum { DEPTH = 100, MAX_DEPTH = 1000 };
+
 static _Thread_local DBuf out; // the dump being built
+static _Thread_local int depth = DEPTH; // values shown inside one another
+
+// `BINX_DUMP_DEPTH`, 1 to 1000. The interpreter reads it the same way.
+static int depth_wanted(void) {
+    const char *e = getenv("BINX_DUMP_DEPTH");
+    if (!e || !*e) return DEPTH;
+    char *end;
+    long n = strtol(e, &end, 10);
+    return *end || n < 1 || n > MAX_DEPTH ? DEPTH : (int)n;
+}
 
 static void dput(DBuf *b, const char *s, size_t n) {
     if (b->len + n > b->cap) {
@@ -166,6 +180,19 @@ static void fmt_composite(DBuf *b, int64_t v, const int64_t *d, int indent, int 
     dputs(b, "}");
 }
 
+// A struct, list or map too deep to show: what it is, and whether it's empty.
+static void elide(DBuf *b, int64_t v, const int64_t *d) {
+    if (d[0] == 3) {
+        dstr(b, (const BxStr *)d[1]);
+        dputs(b, d[2] ? " { ... }" : " {}");
+    } else if (d[0] == 4) {
+        dputs(b, ((const BxList *)v)->len ? "[...]" : "[]");
+    } else {
+        int64_t pos = 0, k, val;
+        dputs(b, bx_map_next((const void *)v, &pos, &k, &val) ? "{...}" : "{}");
+    }
+}
+
 static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
     switch (d[0]) {
     case 0: dint(b, v); return;
@@ -196,6 +223,11 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
     default: break;
     }
     if (!composite(d)) return;
+    // Each level is indented by 2 more, from 2.
+    if (indent / 2 > depth) {
+        elide(b, v, d);
+        return;
+    }
     if (compact) {
         fmt_composite(b, v, d, indent, 0);
         return;
@@ -211,6 +243,7 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
 // `head`: "dump at app.bx:12" or "dd at app.bx:12".
 void bx_dump_begin(const BxStr *head) {
     out.len = 0;
+    depth = depth_wanted();
     dstr(&out, head);
     dput(&out, "\n", 1);
 }

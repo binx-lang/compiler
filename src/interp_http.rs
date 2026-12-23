@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use crate::interp::V;
+use crate::interp::{shared, V};
 
 fn bytes(v: &V) -> &[u8] {
     match v {
@@ -116,7 +116,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                     Some(q) => (&target[..q], &target[q + 1..]),
                     None => (target, &b""[..]),
                 };
-                Some(V::List(Rc::new(vec![
+                Some(V::List(shared(vec![
                     string(&line[..sp1]),
                     string(path),
                     string(query),
@@ -222,7 +222,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 out.push(string(&n.to_ascii_lowercase()));
                 out.push(string(v));
             }
-            V::List(Rc::new(out))
+            V::List(shared(out))
         }
         "bx_http_response" => {
             let body = bytes(&args[3]);

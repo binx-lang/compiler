@@ -1487,6 +1487,7 @@ dd at app.bx:5
 ```
 
 - Your own types show their field names; lists, maps and optionals show their contents (`none` when empty); strings are quoted, so spaces and special characters are visible. A value that fits in 80 columns stays on one line; a longer one gets one line per field or item.
+- Values can hold others without end (a `next: Node?` in each `Node`), so `dump` shows 100 inside one another, then `...` for what the last one holds: `next: Node { ... }`. The environment variable `BINX_DUMP_DEPTH`, 1 to 1000, changes that.
 - Channels and functions show only what they are (`<channel>`, `<function>`).
 - The output goes to standard error, so it doesn't mix with what your program prints for its users. A dump is written all at once, so dumps from different processes never interleave.
 - `dd` isn't treated as the end of the function, so you can put one in the middle of working code without the "unreachable code" error for the lines below it.
