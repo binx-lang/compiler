@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: `binx.json`'s memory limit was ignored for processes started with a plain `spawn f()`**: it only worked when the `Process` was kept (`let p = spawn f()`).
 - **Fixed: a supervisor didn't restart a child stopped by its memory limit**, and the docs said both that it did and that it didn't. Going over a limit, the process's own or its group's, is a fault: `process.supervise` starts the child again, as after a crash, and it counts toward the restarts allowed. A child stopped on purpose (`stop`, a link) still isn't restarted.
 - **Fixed: on Intel and AMD Linux, a program that uses `command` could let one busy process keep the others waiting.** The thread that makes processes take turns didn't start in it, and nothing said so. It starts now, and a program that can't start a thread it needs says so and stops.
 - **Stuck work says so.** `process.landmark("import orders", 60_000)` warns when a piece of work goes 60 seconds without `mark.reached()`, and again when it moves; `process.landmark_with` calls your own function, to tell whoever must know. `binx guard ./app` watches a whole program from outside, for when it freezes: it can run an alert program (`--tell`) and start it again (`--restart`). BinX's own commands say what they're waiting for when a download, a build or a test takes long. [When work gets stuck](docs/stuck-work.md) shows how, where and why.

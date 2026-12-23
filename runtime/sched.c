@@ -1778,8 +1778,9 @@ void bx_mem_over(void) {
     }
     // Already stopping: for its group, or because process.stop asked (then
     // that reason stays, and a supervisor doesn't restart it).
-    if (!p->crefs || p->crefs->mem_over || atomic_exchange(&p->crefs->stop, 1)) return;
-    p->crefs->mem_over = 1;
+    BxCRefs *c = crefs_of(p); // it has none yet when only binx.json limits it
+    if (c->mem_over || atomic_exchange(&c->stop, 1)) return;
+    c->mem_over = 1;
     atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
     __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
 }
