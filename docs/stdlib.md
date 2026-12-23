@@ -770,7 +770,7 @@ fn main() {
 
 Every operation that can fail returns an optional, a result or a `Bool`, so a failure can't go unnoticed. Calls that would block park only the calling process; its thread meanwhile runs other processes.
 
-Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, as Go does, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). On macOS it uses the system's.
+Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, as Go does, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). An answer too long for one packet (a name with dozens of addresses) is asked for again over TCP. On macOS it uses the system's.
 
 ## `os`: the running program
 

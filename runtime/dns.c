@@ -6,13 +6,15 @@
 // statically and glibc's getaddrinfo then needs glibc's shared libraries
 // where the program runs (absent on Alpine and in `scratch` containers).
 // It reads /etc/hosts, then asks the nameservers in /etc/resolv.conf over
-// UDP (A and AAAA records), with its `search` domains and `ndots`, so
-// Kubernetes service names work. The lookup waits on the thread (at most
-// resolv.conf's timeout × attempts per nameserver).
+// UDP (A and AAAA records), and again over TCP when the answer didn't fit,
+// with its `search` domains and `ndots`, so Kubernetes service names work.
+// The lookup waits on the thread (at most resolv.conf's timeout × attempts
+// per nameserver, twice that with TCP).
 
 #include "bx.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -73,8 +75,16 @@ int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, sock
 
 #else
 
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/random.h>
 #include <time.h>
+
+// Others in tests/dns.rs, which has a name server of its own.
+#ifndef BX_RESOLV_CONF
+#define BX_RESOLV_CONF "/etc/resolv.conf"
+#define BX_DNS_PORT 53
+#endif
 
 // ---------------------------------------------------------------- /etc/hosts
 
@@ -190,11 +200,22 @@ static int skip_name(const unsigned char *m, int n, int p) {
     return -1;
 }
 
+// Whether `m` answers the query `q`: its number, and its question. Anyone
+// can send this socket a message; only who saw the query knows both.
+static int answers(const unsigned char *m, int n, const unsigned char *q, int qn) {
+    if (n < 12 || m[0] != q[0] || m[1] != q[1] || !(m[2] & 0x80)) return 0;
+    int asked = (m[4] << 8) | m[5];
+    if (asked == 0) return (m[3] & 0x0f) != 0; // a failure may leave the question out
+    if (asked != 1 || n < qn) return 0;
+    for (int i = 12; i < qn; i++)
+        if (tolower(m[i]) != tolower(q[i])) return 0;
+    return 1;
+}
+
 // The addresses in an answer. -1: the name doesn't exist (NXDOMAIN), -2: a
 // bad or failed answer, else how many were added.
-static int parse_answer(const unsigned char *m, int n, uint16_t id, uint16_t qtype, int port,
-                        struct sockaddr_storage *out, socklen_t *lens, int max) {
-    if (n < 12 || ((m[0] << 8) | m[1]) != id || !(m[2] & 0x80)) return -2;
+static int parse_answer(const unsigned char *m, int n, uint16_t qtype, int port, struct sockaddr_storage *out,
+                        socklen_t *lens, int max) {
     int rcode = m[3] & 0x0f;
     if (rcode == 3) return -1;
     if (rcode != 0) return -2;
@@ -233,16 +254,75 @@ static int parse_answer(const unsigned char *m, int n, uint16_t id, uint16_t qty
     return count;
 }
 
+// A query's number, from the system's secure generator: who can guess it
+// can answer in the name server's place.
 static uint16_t query_id(void) {
-    static _Thread_local uint32_t x;
-    if (!x) {
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        x = (uint32_t)ts.tv_nsec ^ (uint32_t)getpid() ^ (uint32_t)(uintptr_t)&ts;
-        if (!x) x = 1;
+    uint16_t id;
+    while (getrandom(&id, sizeof id, 0) != (ssize_t)sizeof id) {
+        if (errno != EINTR) bx_fatal("the operating system gave no random bytes for a name lookup");
     }
-    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
-    return (uint16_t)x;
+    return id;
+}
+
+// What's left of `ms` milliseconds since `start` (0 or less: nothing).
+static int left_of(const struct timespec *start, long ms) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int)(ms - ((now.tv_sec - start->tv_sec) * 1000L + (now.tv_nsec - start->tv_nsec) / 1000000L));
+}
+
+// Waits until `fd` is ready for `events`: 1, or 0 when the time is up.
+static int ready(int fd, short events, const struct timespec *start, long ms) {
+    for (;;) {
+        int left = left_of(start, ms);
+        if (left <= 0) return 0;
+        struct pollfd pf = {fd, events, 0};
+        int r = poll(&pf, 1, left);
+        if (r > 0) return 1;
+        if (r == 0 || errno != EINTR) return 0;
+    }
+}
+
+// Reads or writes all `n` bytes at `buf`: 1, or 0 when it couldn't in time.
+static int all_of(int fd, unsigned char *buf, int n, int writing, const struct timespec *start, long ms) {
+    for (int done = 0; done < n;) {
+        ssize_t k = writing ? send(fd, buf + done, (size_t)(n - done), MSG_NOSIGNAL)
+                            : recv(fd, buf + done, (size_t)(n - done), 0);
+        if (k > 0) done += (int)k;
+        else if (k == 0) return 0;
+        else if (errno == EAGAIN) {
+            if (!ready(fd, writing ? POLLOUT : POLLIN, start, ms)) return 0;
+        } else if (errno != EINTR) return 0;
+    }
+    return 1;
+}
+
+// The same query over TCP, for an answer too long for UDP: each message has
+// its length in front. As parse_answer, or -2 when none came.
+static int ask_tcp(const struct sockaddr_storage *ns, socklen_t nslen, long ms, const unsigned char *q, int qn,
+                   uint16_t qtype, int port, struct sockaddr_storage *out, socklen_t *lens, int max) {
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    int fd = socket(ns->ss_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -2;
+    int got = -2, err = 0, n;
+    socklen_t size = sizeof err;
+    unsigned char head[2] = {(unsigned char)(qn >> 8), (unsigned char)qn}, *m = NULL;
+    if (connect(fd, (const struct sockaddr *)ns, nslen) < 0 &&
+        (errno != EINPROGRESS || !ready(fd, POLLOUT, &start, ms) ||
+         getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size) < 0 || err != 0))
+        goto done;
+    if (!all_of(fd, head, 2, 1, &start, ms) || !all_of(fd, (unsigned char *)q, qn, 1, &start, ms) ||
+        !all_of(fd, head, 2, 0, &start, ms))
+        goto done;
+    n = (head[0] << 8) | head[1];
+    m = malloc((size_t)n + 1);
+    if (!m) bx_fatal("out of memory");
+    if (all_of(fd, m, n, 0, &start, ms) && answers(m, n, q, qn)) got = parse_answer(m, n, qtype, port, out, lens, max);
+done:
+    free(m);
+    close(fd);
+    return got;
 }
 
 // Asks the nameservers about `name` (type 1 = A, 28 = AAAA).
@@ -250,16 +330,14 @@ static uint16_t query_id(void) {
 static int ask(const Conf *c, const char *name, uint16_t qtype, int port, struct sockaddr_storage *out,
                socklen_t *lens, int max) {
     unsigned char q[512], r[1500];
-    int result = -2;
     for (int attempt = 0; attempt < c->attempts; attempt++) {
         for (int s = 0; s < c->nservers; s++) {
             struct sockaddr_storage ns;
             socklen_t nslen;
-            if (!add_numeric(c->servers[s], 53, &ns, &nslen)) continue;
-            int fd = socket(ns.ss_family, SOCK_DGRAM, 0);
+            if (!add_numeric(c->servers[s], BX_DNS_PORT, &ns, &nslen)) continue;
+            int fd = socket(ns.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
             if (fd < 0) continue;
-            uint16_t id = query_id();
-            int qn = make_query(q, sizeof q, id, name, qtype);
+            int qn = make_query(q, sizeof q, query_id(), name, qtype);
             if (qn == 0) {
                 close(fd);
                 return -1;
@@ -268,30 +346,29 @@ static int ask(const Conf *c, const char *name, uint16_t qtype, int port, struct
                 close(fd);
                 continue;
             }
-            struct timespec start, now;
+            struct timespec start;
             clock_gettime(CLOCK_MONOTONIC, &start);
-            for (;;) {
-                clock_gettime(CLOCK_MONOTONIC, &now);
-                long left = c->timeout * 1000L - ((now.tv_sec - start.tv_sec) * 1000L + (now.tv_nsec - start.tv_nsec) / 1000000L);
-                if (left <= 0) break;
-                struct pollfd pf = {fd, POLLIN, 0};
-                int pr = poll(&pf, 1, (int)left);
-                if (pr < 0 && errno == EINTR) continue;
-                if (pr <= 0) break;
-                ssize_t rn = recv(fd, r, sizeof r, 0);
-                if (rn < 0) break;
-                int got = parse_answer(r, (int)rn, id, qtype, port, out, lens, max);
-                if (got == -2 && rn >= 2 && ((r[0] << 8) | r[1]) != id) continue; // someone else's
-                close(fd);
-                if (got >= 0 || got == -1) return got;
-                result = -2;
-                goto next_server;
+            ssize_t rn = 0;
+            while (ready(fd, POLLIN, &start, c->timeout * 1000L)) {
+                rn = recv(fd, r, sizeof r, 0);
+                if (rn < 0 || answers(r, (int)rn, q, qn)) break;
+                rn = 0; // someone else's: go on waiting
             }
             close(fd);
-        next_server:;
+            if (rn <= 0) continue;
+
+            int got = -2;
+            if (r[2] & 0x02) // cut short to fit: the whole answer comes over TCP
+                got = ask_tcp(&ns, nslen, c->timeout * 1000L, q, qn, qtype, port, out, lens, max);
+            if (got == -2) {
+                got = parse_answer(r, (int)rn, qtype, port, out, lens, max);
+                // Cut, with no address in what came: not a "there is none".
+                if (got == 0 && (r[2] & 0x02)) got = -2;
+            }
+            if (got >= 0 || got == -1) return got;
         }
     }
-    return result;
+    return -2;
 }
 
 int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, socklen_t *lens, int max,
@@ -310,7 +387,7 @@ int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, sock
         return 2;
     }
     Conf c;
-    read_conf("/etc/resolv.conf", &c);
+    read_conf(BX_RESOLV_CONF, &c);
     // The names to try, in order (as glibc and Go do).
     char names[8][300];
     int nn = 0;
@@ -331,7 +408,9 @@ int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, sock
         int b = ask(&c, names[i], 28, port, out + got, lens + got, max - got);
         if (b > 0) got += b;
         if (got > 0) return got;
-        if (a == -2 && b == -2) failed = 1;
+        // One said there's no such name; else a question without an answer
+        // leaves it open.
+        if (a != -1 && b != -1 && (a == -2 || b == -2)) failed = 1;
     }
     *why = failed ? "the name servers in /etc/resolv.conf didn't answer" : "no such host";
     return 0;
