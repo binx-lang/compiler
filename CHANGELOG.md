@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: waiting for a program started with `command` kept up to two processor cores busy** until it ended, and with few cores its time limit could come late, or the program could hang. It now waits without using the processor.
 - **`http.serve` now fails when it can't listen, instead of printing a line and ending as if all was well**: "error: port 8080 is already in use: stop the program that uses it, or choose another port", and the program exits with a failure. It returns `!`, as do `serve_with`, `serve_tls` and `serve_tls_with`: write `http.serve(8080, route)?` in a `fn main() -> ! {`, or handle it with `catch`. On macOS it also notices a program that holds the port on one address only (Docker, PHP, Node), where both used to start. New: `net.listen_at(port)`, a `net.listen` that says why it failed.
 - **Fixed: stopping a process that a channel had just woken lost the message, or left the next sender waiting for ever.**
 - **Fixed: closures that return `T!`, or use the `e` of a `catch e`, could crash the compiler or be refused.**
