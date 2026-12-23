@@ -1,0 +1,176 @@
+// native
+// Channels that hold one another: found and freed when the last process that
+// could read them lets go. Each round would keep 80 KB or more if not.
+import process
+
+type Box {
+  ch: Channel[Box]?
+  data: List[Int]
+}
+
+type Job {
+  worker: Process?
+  back: Channel[Job]?
+  data: List[Int]
+}
+
+enum Tree {
+  Leaf(data: List[Int])
+  Node(kids: Map[String, Channel[Tree]])
+}
+
+fn big() -> List[Int] {
+  List.filled(10000, 7)
+}
+
+// A channel in its own message.
+fn itself() {
+  let ch: Channel[Box] = channel()
+  ch.send(Box(ch: ch, data: big()))
+}
+
+// Three channels, each in the next one's message.
+fn ring() {
+  let a: Channel[Box] = channel()
+  let b: Channel[Box] = channel()
+  let c: Channel[Box] = channel(4)
+  a.send(Box(ch: b, data: big()))
+  b.send(Box(ch: c, data: big()))
+  c.send(Box(ch: a, data: big()))
+}
+
+// Through a map inside an enum.
+fn tree() {
+  let t: Channel[Tree] = channel()
+  t.send(Node({"me": t}))
+  t.send(Leaf(big()))
+}
+
+// A Process handle keeps its arguments, and a message keeps the handle.
+fn job(_mine: Channel[Job]) {
+}
+
+fn handle() {
+  let ch: Channel[Job] = channel()
+  let p = spawn job(ch)
+  let _ = p.wait()
+  ch.send(Job(worker: p, back: none, data: big()))
+}
+
+// Both ends let go at the same time.
+fn holder(a: Channel[Box], b: Channel[Box]) {
+  a.send(Box(ch: b, data: big()))
+}
+
+fn together() {
+  let a: Channel[Box] = channel()
+  let b: Channel[Box] = channel()
+  let one = spawn holder(a, b)
+  let two = spawn holder(b, a)
+  let _ = one.wait()
+  let _ = two.wait()
+}
+
+// Not a loop any more, or not a dead one: every message must arrive.
+fn alive() -> Int {
+  let a: Channel[Box] = channel()
+  let b: Channel[Box] = channel()
+  a.send(Box(ch: b, data: [1]))
+  b.send(Box(ch: a, data: [2]))
+  var sum = 0
+  var next = a
+  for _i in 0..6 {
+    match next.receive() {
+      some(box) -> {
+        sum = sum * 10 + box.data[0]
+        let from = next
+        next = box.ch ?? a
+        from.send(box)
+      }
+      none -> {
+      }
+    }
+  }
+  sum
+}
+
+// Many messages: too many to follow each time, so they're searched later,
+// together, while other channels that hold each other stay in use.
+fn many() {
+  let a: Channel[Box] = channel()
+  let b: Channel[Box] = channel()
+  for i in 0..1000 {
+    a.send(Box(ch: b, data: List.filled(20, i)))
+  }
+  b.send(Box(ch: a, data: []))
+}
+
+fn kept_alive() -> Int {
+  let keep: Channel[Box] = channel()
+  for i in 0..2000 {
+    let c: Channel[Box] = channel()
+    c.send(Box(ch: keep, data: [i]))
+    keep.send(Box(ch: c, data: []))
+  }
+  for _i in 0..500 {
+    many()
+  }
+  var sum = 0
+  for _i in 0..2000 {
+    match keep.receive() {
+      some(outer) -> {
+        match outer.ch {
+          some(c) -> {
+            match c.receive() {
+              some(inner) -> sum += inner.data[0]
+              none -> {
+              }
+            }
+          }
+          none -> {
+          }
+        }
+      }
+      none -> {
+      }
+    }
+  }
+  sum
+}
+
+fn grown(name: String, before: Int) {
+  let mb = (process.stats().memory - before) / 1048576
+  print("{name}: {mb < 12 ? "freed" : "{mb} MB kept"}")
+}
+
+fn main() {
+  let start = process.stats().memory
+  for _i in 0..500 {
+    itself()
+  }
+  grown("a channel in its own message", start)
+  for _i in 0..500 {
+    ring()
+  }
+  grown("three channels in a ring", start)
+  for _i in 0..500 {
+    tree()
+  }
+  grown("in a map, in an enum", start)
+  for _i in 0..500 {
+    handle()
+  }
+  grown("through a Process", start)
+  for _i in 0..500 {
+    together()
+  }
+  grown("let go by two processes at once", start)
+  for _i in 0..500 {
+    if alive() != 121212 {
+      print("a message went missing")
+    }
+  }
+  grown("read, and sent back", start)
+  print("still there: {kept_alive()}")
+  grown("loops of many messages", start)
+}

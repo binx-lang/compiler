@@ -320,11 +320,6 @@ void *bx_realloc(void *p, size_t size) {
 
 // ---------------------------------------------------------------- refcounts
 
-typedef struct {
-    BxHdr h;
-    _Atomic int64_t refs; // channels: shared count (see sched.c)
-} BxShared;
-
 void *bx_retain(void *o) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
@@ -357,7 +352,8 @@ void bx_release(void *o) {
     if (h->rc > 0) {
         if (--h->rc == 0) bx_drop_all(h);
     } else if (h->rc == RC_SHARED) {
-        if (atomic_fetch_sub(&((BxShared *)h)->refs, 1) == 1) bx_drop_all(h);
+        if (((BxShared *)h)->loops ? bx_loop_let_go(h) : atomic_fetch_sub(&((BxShared *)h)->refs, 1) == 1)
+            bx_drop_all(h);
     }
 }
 
@@ -367,7 +363,9 @@ void bx_release_in(void *o, int depth, BxHdr **later) {
     if (!h || ((uintptr_t)o & 1)) return;
     if (h->rc > 0) {
         if (--h->rc) return;
-    } else if (h->rc != RC_SHARED || atomic_fetch_sub(&((BxShared *)h)->refs, 1) != 1) {
+    } else if (h->rc != RC_SHARED) {
+        return;
+    } else if (((BxShared *)h)->loops ? !bx_loop_let_go(h) : atomic_fetch_sub(&((BxShared *)h)->refs, 1) != 1) {
         return;
     }
     if (__builtin_expect(depth < NEST, 1)) {
@@ -382,6 +380,8 @@ void bx_release_in(void *o, int depth, BxHdr **later) {
 struct BxLater {
     void ***at;
     int64_t n, cap;
+    int inside;    // the copy goes into a message (BxShared)
+    int64_t links; // then: how many channels with `loops` it holds
 };
 
 static void *copy_value(void *o, int depth, struct BxLater *later);
@@ -402,21 +402,41 @@ void bx_copy_in(void **at, int depth, struct BxLater *later) {
 
 // A copy of `o` sharing nothing with it, for another process (spawn, send).
 // Literals are immutable and channels are shared on purpose: both are reused.
+static void *copy_all(void *o, struct BxLater *later) {
+    void *c = copy_value(o, 0, later);
+    while (__builtin_expect(later->n > 0, 0)) {
+        void **at = later->at[--later->n];
+        *at = copy_value(*at, 0, later);
+    }
+    free(later->at);
+    return c;
+}
+
 void *bx_deep_copy(void *o) {
     struct BxLater later = {0};
-    void *c = copy_value(o, 0, &later);
-    while (__builtin_expect(later.n > 0, 0)) {
-        void **at = later.at[--later.n];
-        *at = copy_value(*at, 0, &later);
-    }
-    free(later.at);
+    return copy_all(o, &later);
+}
+
+// The same, for a copy a channel or a Process handle will hold: the channels
+// in it that could be part of a loop are counted, and know they're inside.
+void *bx_deep_copy_inside(void *o, int64_t *links) {
+    struct BxLater later = {.inside = 1};
+    void *c = copy_all(o, &later);
+    *links = later.links;
     return c;
 }
 
 static void *copy_value(void *o, int depth, struct BxLater *later) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
-    if (h->rc < 0) return bx_retain(o);
+    if (h->rc < 0) {
+        if (h->rc == RC_SHARED && later->inside && ((BxShared *)h)->loops) {
+            later->links++;
+            atomic_fetch_add(&((BxShared *)h)->refs, 1 + BX_INSIDE);
+            return o;
+        }
+        return bx_retain(o);
+    }
     switch (h->desc->kind) {
     case K_STR: {
         BxStr *s = o;

@@ -1210,6 +1210,7 @@ static int poll_io(BxWorker *w, const struct timespec *timeout) {
 }
 
 // Called by an idle worker: is every process stuck on a channel for good?
+static void loops_when_idle(void); // below, with channels
 static void check_deadlock(void) {
     for (int round = 0; round < 2; round++) {
         int64_t act = 0, io = 0;
@@ -1312,6 +1313,7 @@ static BxProc *find_work(BxWorker *w) {
                 woke = 0;
             }
             if (woke == 0 && !has_queued(w)) {
+                if (!sim_on) loops_when_idle();
                 atomic_store(&w->sleeping, SLEEPING);
                 check_deadlock();
                 atomic_store(&w->sleeping, AWAKE);
@@ -2523,14 +2525,18 @@ int64_t bx_time_wall_ns(void) {
 #define CACHE_LINE 128
 
 typedef struct {
-    BxHdr h; // rc = RC_SHARED
+    BxHdr h; // rc = RC_SHARED; these three are a BxShared (bx.h)
     _Atomic int64_t refs;
-    char pad[CACHE_LINE - sizeof(BxHdr) - sizeof(int64_t)];
+    int64_t loops;
+    char pad[CACHE_LINE - sizeof(BxShared)];
     bx_lock_t lock;
     int64_t *buf;
     // Messages with references: each one's size in bytes (memory per
-    // process: the sender stops counting it, the receiver starts).
+    // process: the sender stops counting it, the receiver starts), times 2,
+    // plus 1 if it holds a channel that could be part of a loop.
     int64_t *sizes;
+    int64_t seen;  // the search for loops: its place in the search, or 0,
+    int64_t later; // and its place among those to search later, plus 1, or 0
     int64_t cap, head, len; // len: written under the lock, read without it
     int item_refs;
     _Atomic int closed;
@@ -2580,14 +2586,305 @@ void *bx_chan_new_max(int64_t n) {
     return c;
 }
 
+// ---------------------------------------------------------------- loops
+//
+// A channel in one of its own messages, or two channels in each other's,
+// keep each other alive with nobody left who could read them. When the last
+// reference outside messages goes (bx.h, BxShared), this follows the messages
+// from that channel. What it finds is a dead loop if every reference to every
+// channel in it is in a message of another one of them; then their messages
+// are freed, and counting frees the rest.
+//
+// The channels found stay locked meanwhile, so no message moves. Only this
+// search locks more than one channel, and only one search runs at a time.
+//
+// Following many messages every time would be slow (a chain of channels, each
+// in the next one's message, would be followed from the start for every one
+// added). So a search stops after LOOP_BUDGET steps and its channel waits in
+// `later`; all of those are searched together once the steps they used up add
+// up to what the last such search spent on channels that were alive, or once
+// the program has nothing else to do.
+
+// A channel for messages whose type can lead back to the channel.
+void *bx_chan_loops(void *o) {
+    ((BxChan *)o)->loops = 1;
+    return o;
+}
+
+typedef struct {
+    void **v;
+    int64_t n, cap;
+    int borrowed; // v isn't from malloc
+} Pile;
+
+static void pile_add(Pile *p, void *v) {
+    if (p->n == p->cap) {
+        p->cap = p->cap ? p->cap * 2 : 32;
+        void **v = realloc(p->borrowed ? NULL : p->v, sizeof(void *) * (size_t)p->cap);
+        if (!v) bx_fatal("out of memory");
+        if (p->borrowed) memcpy(v, p->v, sizeof(void *) * (size_t)p->n);
+        p->borrowed = 0;
+        p->v = v;
+    }
+    p->v[p->n++] = v;
+}
+
+typedef struct {
+    BxChan *c;
+    int64_t found; // references to it seen in the others' messages
+    int live;
+} LoopNode;
+
+typedef struct {
+    LoopNode *v;
+    int64_t n, cap;
+    int64_t steps, budget; // how much it followed, and may follow
+} Loop;
+
+enum { LOOP_BUDGET = 64 };
+static bx_lock_t loop_lock;
+// Channels to search later, under loop_lock. They hold no reference: one that
+// is freed takes itself out.
+static BxChan **later;
+static _Atomic int64_t nlater; // idle workers read it without the lock
+static int64_t later_cap;
+static int64_t later_steps;  // used up by the searches that stopped
+static int64_t later_at;     // search them once later_steps gets here
+
+enum { LINK_OUTSIDE, LINK_COUNT, LINK_LIVE };
+
+static void loop_add(Loop *l, BxChan *c, int64_t found) {
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 16;
+        l->v = realloc(l->v, sizeof(LoopNode) * (size_t)l->cap);
+        if (!l->v) bx_fatal("out of memory");
+    }
+    l->v[l->n++] = (LoopNode){c, found, 0};
+    c->seen = l->n;
+}
+
+static inline int64_t all_refs(int64_t w) { return w & (BX_INSIDE - 1); }
+static inline int64_t inside_refs(int64_t w) { return w >> 32; }
+
+static void one_link(BxChan *c, int what, Loop *l, Pile *live) {
+    if (!c->loops) return;
+    if (what == LINK_OUTSIDE) {
+        atomic_fetch_sub(&c->refs, BX_INSIDE);
+    } else if (what == LINK_COUNT) {
+        int64_t w = atomic_load(&c->refs);
+        if (c->seen) l->v[c->seen - 1].found++;
+        else if (all_refs(w) == inside_refs(w)) loop_add(l, c, 1);
+        // else a process holds it: it's alive, and so is what it holds,
+        // which will be found fewer times than it's referred to.
+    } else if (c->seen && !l->v[c->seen - 1].live) {
+        l->v[c->seen - 1].live = 1;
+        pile_add(live, c);
+    }
+}
+
+// Every channel in the value `v` (a message, or an argument).
+static void each_link(void *v, int what, Loop *l, Pile *live) {
+    void *few[32]; // most messages are small: no allocation
+    Pile todo = {few, 0, 32, 1};
+    for (;;) {
+        BxHdr *h = v;
+        if (what == LINK_COUNT && ++l->steps > l->budget) break;
+        if (h && !((uintptr_t)v & 1) && h->rc != RC_IMMORTAL) {
+            if (h->rc == RC_SHARED) {
+                one_link(v, what, l, live);
+            } else if (h->desc->kind == K_STRUCT) {
+                for (int64_t i = 0; i < h->desc->nfields; i++)
+                    if (bx_field_ref(h->desc, i)) pile_add(&todo, ((BxStruct *)h)->f[i]);
+            } else if (h->desc->kind == K_LIST && h->desc->refmask == LIST_REFS) {
+                for (int64_t i = 0; i < ((BxList *)h)->len; i++) pile_add(&todo, ((BxList *)h)->items[i]);
+            } else if (h->desc->kind == K_MAP && h->desc->refmask & 2) {
+                int64_t pos = 0, key, val;
+                while (bx_map_next(h, &pos, &key, &val)) pile_add(&todo, (void *)val);
+            }
+        }
+        if (!todo.n) break;
+        v = todo.v[--todo.n];
+    }
+    if (!todo.borrowed) free(todo.v);
+}
+
+// Every channel that `c` holds: in its messages, and in the arguments a
+// Process handle keeps.
+static void links_of(BxChan *c, int what, Loop *l, Pile *live) {
+    if (c->item_refs)
+        for (int64_t i = 0; i < c->len; i++) {
+            int64_t k = (c->head + i) % c->cap;
+            if (what == LINK_COUNT && ++l->steps > l->budget) return;
+            if (c->sizes[k] & 1) each_link((void *)c->buf[k], what, l, live);
+        }
+    if (c->loops)
+        for (int64_t i = 0; i < c->rn; i++)
+            if (c->rmask >> i & 1) each_link((void *)c->rargs[i], what, l, live);
+}
+
+// With loop_lock held: moves what the dead loops among `l` hold to `out`. The
+// channels to start from are in `l`, with `found` at 1 for one the caller
+// still holds. -1 if the budget ran out (then nothing changed), else how many
+// steps went to channels that are alive.
+static int64_t loop_search(Loop *l, Pile *out) {
+    Pile live = {0};
+    int64_t locked = 0, alive = 0;
+    for (; locked < l->n && l->steps <= l->budget; locked++) {
+        BxChan *at = l->v[locked].c;
+        bx_lock(&at->lock);
+        l->steps++;
+        links_of(at, LINK_COUNT, l, NULL);
+    }
+    int done = l->steps <= l->budget;
+    if (done) {
+        for (int64_t i = 0; i < l->n; i++)
+            if (all_refs(atomic_load(&l->v[i].c->refs)) != l->v[i].found) {
+                l->v[i].live = 1;
+                pile_add(&live, l->v[i].c);
+            }
+        while (live.n) {
+            BxChan *at = live.v[--live.n];
+            alive += 1 + at->len;
+            links_of(at, LINK_LIVE, l, &live);
+        }
+    }
+    for (int64_t i = 0; i < l->n; i++) {
+        BxChan *at = l->v[i].c;
+        if (done && !l->v[i].live) {
+            links_of(at, LINK_OUTSIDE, NULL, NULL);
+            if (at->item_refs)
+                for (int64_t k = 0; k < at->len; k++) {
+                    int64_t m = (at->head + k) % at->cap;
+                    bx_turn_move(-(at->sizes[m] >> 1)); // as in bx_chan_free
+                    pile_add(out, (void *)at->buf[m]);
+                }
+            __atomic_store_n(&at->len, 0, __ATOMIC_RELAXED);
+            for (int64_t k = 0; k < at->rn; k++)
+                if (at->rmask >> k & 1) pile_add(out, (void *)at->rargs[k]);
+            at->rn = 0;
+        }
+        at->seen = 0;
+        if (i < locked) bx_unlock(&at->lock);
+    }
+    free(live.v);
+    return done ? alive : -1;
+}
+
+// With loop_lock held: `c` is searched later, or not any more.
+static void later_add(BxChan *c) {
+    if (c->later) return;
+    if (nlater == later_cap) {
+        later_cap = later_cap ? later_cap * 2 : 64;
+        later = realloc(later, sizeof(BxChan *) * (size_t)later_cap);
+        if (!later) bx_fatal("out of memory");
+    }
+    later[nlater] = c;
+    __atomic_store_n(&c->later, ++nlater, __ATOMIC_RELAXED);
+}
+
+static void later_remove(BxChan *c) {
+    if (!c->later) return;
+    BxChan *last = later[--nlater];
+    later[c->later - 1] = last;
+    last->later = c->later;
+    c->later = 0;
+}
+
+// With loop_lock held: searches all of `later`. A channel that turns out to
+// be alive needs no more searching: whoever lets go of what keeps it alive
+// searches again.
+static void later_search(Pile *out) {
+    Loop l = {.budget = INT64_MAX};
+    for (int64_t i = 0; i < nlater; i++) {
+        int64_t w = atomic_load(&later[i]->refs);
+        // Held by a process, or being freed right now: not a dead loop.
+        if (all_refs(w) && all_refs(w) == inside_refs(w)) loop_add(&l, later[i], 0);
+    }
+    later_at = loop_search(&l, out);
+    // Only now: a channel among these isn't freed before (bx_chan_free waits).
+    for (int64_t i = 0; i < nlater; i++) __atomic_store_n(&later[i]->later, 0, __ATOMIC_RELEASE);
+    nlater = 0;
+    later_steps = 0;
+    free(l.v);
+}
+
+static void drop_pile(Pile *p) {
+    for (int64_t i = 0; i < p->n; i++) bx_release(p->v[i]);
+    free(p->v);
+}
+
+// From a worker with nothing to do: the searches that were left for later.
+static void loops_when_idle(void) {
+    if (!atomic_load_explicit(&nlater, memory_order_relaxed) || !bx_trylock(&loop_lock)) return;
+    Pile out = {0};
+    later_search(&out);
+    bx_unlock(&loop_lock);
+    drop_pile(&out);
+}
+
+// Gives up one reference to a channel with `loops`: 1 if it was the last one,
+// and the caller must free it.
+int bx_loop_let_go(void *o) {
+    BxChan *c = o;
+    int locked = 0;
+    int64_t w = atomic_load(&c->refs);
+    for (;;) {
+        // The exchange fails if anything changed since: a message with this
+        // channel was sent or taken, or another process let go of it too.
+        int maybe = inside_refs(w) > 0 && all_refs(w) - 1 == inside_refs(w);
+        if (!maybe) {
+            if (!atomic_compare_exchange_weak(&c->refs, &w, w - 1)) continue;
+            break;
+        }
+        if (!locked) {
+            bx_lock(&loop_lock);
+            locked = 1;
+            w = atomic_load(&c->refs);
+            continue;
+        }
+        Pile out = {0};
+        Loop l = {.budget = LOOP_BUDGET};
+        loop_add(&l, c, 1); // 1: the caller's
+        int64_t alive = loop_search(&l, &out);
+        free(l.v);
+        if (out.n) { // a dead loop
+            bx_unlock(&loop_lock);
+            locked = 0;
+            drop_pile(&out);
+            w = atomic_load(&c->refs);
+            continue;
+        }
+        if (alive < 0) later_add(c);
+        if (!atomic_compare_exchange_strong(&c->refs, &w, w - 1)) continue;
+        if (alive < 0) {
+            later_steps += LOOP_BUDGET;
+            if (later_steps >= later_at) later_search(&out);
+            bx_unlock(&loop_lock);
+            drop_pile(&out);
+            return 0; // others referred to it, in messages
+        }
+        break;
+    }
+    if (locked) bx_unlock(&loop_lock);
+    return all_refs(w) == 1;
+}
+
 // From bx_drop (runtime.c): nothing refers to the channel any more.
 void bx_chan_free(void *o, int depth, BxHdr **later) {
     BxChan *c = o;
+    if (c->loops) {
+        if (__atomic_load_n(&c->later, __ATOMIC_ACQUIRE)) {
+            bx_lock(&loop_lock);
+            later_remove(c);
+            bx_unlock(&loop_lock);
+        }
+        links_of(c, LINK_OUTSIDE, NULL, NULL);
+    }
     free(c->swait);
     for (int64_t i = 0; i < c->len; i++)
         if (c->item_refs) {
             int64_t k = (c->head + i) % c->cap;
-            bx_turn_move(-c->sizes[k]); // whoever frees the channel isn't charged
+            bx_turn_move(-(c->sizes[k] >> 1)); // whoever frees the channel isn't charged
             bx_release_in((void *)c->buf[k], depth, later);
         }
     free(c->buf);
@@ -2880,11 +3177,11 @@ static void message_ready(BxChan *c) {
 int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     sim_maybe_yield();
     if (__builtin_expect(c->max != 0, 0) && send_must_wait(c)) return 1;
-    int64_t copy = v, size = 0;
+    int64_t copy = v, size = 0, links = 0;
     if (refs) {
         // The copy belongs to the message, not to the sender's memory.
         int64_t before = bx_turn_used();
-        copy = (int64_t)bx_deep_copy((void *)v);
+        copy = (int64_t)(c->loops ? bx_deep_copy_inside((void *)v, &links) : bx_deep_copy((void *)v));
         size = bx_turn_used() - before;
         bx_turn_move(size);
     }
@@ -2892,6 +3189,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     if (c->closed) {
         bx_unlock(&c->lock);
         if (refs) {
+            if (links) each_link((void *)copy, LINK_OUTSIDE, NULL, NULL);
             bx_turn_move(-size);
             bx_release((void *)copy);
         }
@@ -2901,6 +3199,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         wait_for_room(c);
         bx_unlock(&c->lock);
         if (refs) {
+            if (links) each_link((void *)copy, LINK_OUTSIDE, NULL, NULL);
             bx_turn_move(-size);
             bx_release((void *)copy);
         }
@@ -2923,7 +3222,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         c->cap = ncap;
         c->head = 0;
     }
-    if (refs) c->sizes[(c->head + c->len) % c->cap] = size;
+    if (refs) c->sizes[(c->head + c->len) % c->cap] = size * 2 + (links > 0);
     c->buf[(c->head + c->len) % c->cap] = copy;
     __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
     message_ready(c);
@@ -2977,11 +3276,16 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
             stop_now();
         }
         r.value = c->buf[c->head];
-        if (c->item_refs) bx_turn_move(-c->sizes[c->head]); // now the receiver's
+        int64_t links = 0;
+        if (c->item_refs) {
+            bx_turn_move(-(c->sizes[c->head] >> 1)); // now the receiver's
+            links = c->sizes[c->head] & 1;
+        }
         c->head = (c->head + 1) % c->cap;
         __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
         if (__builtin_expect(c->nswait > 0, 0)) room_made(c);
         bx_unlock(&c->lock);
+        if (links) each_link((void *)r.value, LINK_OUTSIDE, NULL, NULL);
         if (box) r.value = (int64_t)bx_box(r.value);
         return r;
     }
@@ -3149,7 +3453,10 @@ static void *proc_handle_new(BxProc *p, void *fn, int64_t n, int64_t refmask, in
     c->rret = ret_ref;
     for (int64_t i = 0; i < n; i++) {
         int64_t v = stack[(n - 1 - i) * 2];
-        c->rargs[i] = refmask >> i & 1 ? (int64_t)bx_deep_copy((void *)v) : v;
+        int64_t links = 0;
+        c->rargs[i] = refmask >> i & 1 ? (int64_t)bx_deep_copy_inside((void *)v, &links) : v;
+        // Its process may send this handle to a channel it was given.
+        if (links) c->loops = 1;
     }
     return c;
 }
@@ -3186,7 +3493,7 @@ static void proc_ended(BxProc *p) {
     int named = c->named;
     bx_unlock(&names_lock);
     if (named) names_forget(c); // after bx_crash set c->reason: whoever sees it closed reads it
-    if (atomic_fetch_sub(&c->refs, 1) == 1) bx_drop_all(c);
+    bx_release(c);
 }
 
 // ---------------------------------------------------------------- names
@@ -3295,7 +3602,7 @@ void bx_proc_unregister(const BxStr *name) {
     if (e) *at = e->next;
     bx_unlock(&names_lock);
     if (e) {
-        if (atomic_fetch_sub(&e->c->refs, 1) == 1) bx_drop_all(e->c);
+        bx_release(e->c);
         free(e);
     }
 }
@@ -3321,7 +3628,7 @@ static void names_forget(BxChan *h) {
     while (gone) {
         Name *e = gone;
         gone = e->next;
-        if (atomic_fetch_sub(&e->c->refs, 1) == 1) bx_drop_all(e->c);
+        bx_release(e->c);
         free(e);
     }
 }

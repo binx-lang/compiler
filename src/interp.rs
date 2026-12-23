@@ -764,10 +764,10 @@ impl<'a> Comp<'a> {
                         self.dumps.push(site);
                         self.emit(Op::Dump(self.dumps.len() as u32 - 1));
                     }
-                    Callee::ChanNew if args.is_empty() => {
+                    Callee::ChanNew(_) if args.is_empty() => {
                         self.emit(Op::ChanNew);
                     }
-                    Callee::ChanNew => {
+                    Callee::ChanNew(_) => {
                         self.expr(&args[0].value);
                         self.emit(Op::ChanNewMax);
                     }

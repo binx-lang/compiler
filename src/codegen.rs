@@ -3614,7 +3614,7 @@ impl<'a> Gen<'a> {
                 Callee::Print
                 | Callee::Dump { .. }
                 | Callee::Panic
-                | Callee::ChanNew
+                | Callee::ChanNew(_)
                 | Callee::ChanNamed(_)
                 | Callee::ListFilled
                 | Callee::StrFromBytes
@@ -3958,10 +3958,16 @@ impl<'a> Gen<'a> {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.call_fn(&sym, ext, &all, &[]);
             }
-            Callee::ChanNew if args.is_empty() => self.call("bx_chan_new"),
-            Callee::ChanNew => {
-                self.expr(&args[0].value, true);
-                self.call("bx_chan_new_max");
+            Callee::ChanNew(item) => {
+                if args.is_empty() {
+                    self.call("bx_chan_new");
+                } else {
+                    self.expr(&args[0].value, true);
+                    self.call("bx_chan_new_max");
+                }
+                if self.chk.channel_loops(&item) {
+                    self.call("bx_chan_loops");
+                }
             }
             Callee::ChanNamed(item) => {
                 let refs = is_ref(&item) as i64;

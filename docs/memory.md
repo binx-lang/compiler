@@ -11,12 +11,33 @@ Every value counts how many places use it (**reference counting**), and is freed
 | Guarantee | Why it holds |
 |---|---|
 | **No pauses.** Nothing stops the program to look for garbage. | There is no collector: each value is freed by the code that drops its last use. |
-| **No leaks from cycles.** | A cycle needs two values that point at each other. BinX has no references to changeable values, only copies, so no value can point back at another. |
+| **No leaks from cycles.** | A cycle needs two values that point at each other. BinX has no references to changeable values, only copies, so no value can point back at another. A channel is the one thing that is shared, and it can hold a message that holds the same channel: BinX finds those loops and frees them (see [Channels that hold each other](#channels-that-hold-each-other)). |
 | **No leaks, checked on every change.** | Every example program (over a hundred, including ones where processes crash, are stopped, or go over their memory limit) runs under macOS's `leaks` checker and must end with zero leaks: [tests/leaks.rs](../tests/leaks.rs). |
 | **No use after free, no double free.** | Nothing is freed by hand. A value lives as long as something uses it. |
 | **No data races.** | A value belongs to one process. Counts are changed by one thread at a time, so they need no atomic instructions. Channels, which are shared on purpose, are locked. |
 | **A crashed process frees everything it held.** | Its values, its stack, its sockets and its unread messages are released when it stops ([what a crash releases](concurrency.md#crashes-stay-inside-their-process)). |
 | **A runaway process can be stopped before it takes the machine.** | [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped), per process or shared by a group, set in code or in `binx.json`. |
+
+## Channels that hold each other
+
+A channel can be sent through a channel: a request carries the channel its answer goes to. So a channel can end up in one of its own messages, or two channels in each other's:
+
+```binx
+type Msg {
+  text: String
+  from: Channel[Msg]
+}
+
+fn worker(boss: Channel[Msg]) {
+  let me: Channel[Msg] = channel()
+  me.send(Msg("remind myself later", me))    // `me` holds a message that holds `me`
+  boss.send(Msg("ready", me))
+}
+```
+
+When the last process that could read such a channel lets go of it, its unread messages can never be read by anyone. Counting alone would keep them for ever, because the channel is still "used" by its own message. BinX looks for that at the moment the last process lets go, and frees the whole loop, however many channels it goes through. A message somebody can still read is never touched.
+
+You pay for this only where it can happen. The compiler knows from its type whether a channel could ever lead back to itself: a `Channel[Int]`, a `Channel[Request]` whose requests carry a `Channel[Response]`, and most others can't, and work exactly as before. The ones that can (a type with a channel of that same type inside, or with a function or a `Process`) count which of their references are in messages, a few nanoseconds per message, and search only when no process holds the channel any more. A loop of more than a few dozen messages is freed a little later, together with others like it, or as soon as the program has a quiet moment. There is no pause for the rest of the program.
 
 ## What it costs, and when
 

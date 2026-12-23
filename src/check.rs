@@ -73,6 +73,40 @@ pub fn is_ref(t: &Type) -> bool {
     )
 }
 
+impl Checked {
+    /// Can a message of this channel lead back to the channel itself (a type
+    /// with a channel of its own type, or a function or a Process, which may
+    /// hold anything)? Only such channels can form loops (runtime/sched.c).
+    /// `item` is Never where the type wasn't known yet: then it might.
+    pub fn channel_loops(&self, item: &Type) -> bool {
+        let mut seen: Vec<&Type> = Vec::new();
+        let mut todo: Vec<&Type> = vec![item];
+        while let Some(t) = todo.pop() {
+            if matches!(t, Type::Chan(x) if **x == *item)
+                || matches!(t, Type::Func(..) | Type::Proc | Type::Never)
+            {
+                return true;
+            }
+            if seen.contains(&t) {
+                continue;
+            }
+            seen.push(t);
+            match t {
+                Type::Struct(s) => todo.extend(self.structs[*s].fields.iter().map(|(_, t)| t)),
+                Type::Enum(e) => {
+                    for c in &self.enums[*e].cases {
+                        todo.extend(self.structs[*c].fields.iter().map(|(_, t)| t));
+                    }
+                }
+                Type::List(t) | Type::Opt(t) | Type::Chan(t) => todo.push(t),
+                Type::Map(_, v) => todo.push(v),
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
 /// Optionals of these types are stored as a heap "box" (null = none).
 pub fn needs_box(t: &Type) -> bool {
     matches!(t, Type::Int | Type::Float | Type::Bool)
@@ -199,7 +233,8 @@ pub enum Callee {
     MapRemove,
     MapKeys,
     MapValues,
-    ChanNew,
+    /// `channel()`, with its item type (Never while it isn't known).
+    ChanNew(Type),
     /// `channel_named("mailer")`: the channel's item type, known once the
     /// call is used where a `Channel[T]` is wanted.
     ChanNamed(Type),
@@ -3295,6 +3330,13 @@ impl Checker {
                 self.types[e.id] = t.clone();
             }
         }
+        // So does `channel()`: is it one that could hold itself?
+        if let Some(Callee::ChanNew(made)) = &mut self.callees[e.id] {
+            let chan = if let Type::Opt(t) = want { t } else { want };
+            if let Type::Chan(item) = chan {
+                *made = (**item).clone();
+            }
+        }
         let float_wanted =
             matches!(want, Type::Float) || matches!(want, Type::Opt(x) if **x == Type::Float);
         if t == Type::Int && float_wanted {
@@ -4237,7 +4279,7 @@ impl Checker {
                     } else {
                         self.unsized_chans.push((e.span, self.module.clone()));
                     }
-                    self.callees[e.id] = Some(Callee::ChanNew);
+                    self.callees[e.id] = Some(Callee::ChanNew(Type::Never));
                     return Ok(Type::Chan(Box::new(Type::Never)));
                 }
                 if name == "channel_named" {

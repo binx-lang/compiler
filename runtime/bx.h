@@ -157,6 +157,22 @@ typedef struct {
     const BxDesc *desc;
 } BxHdr;
 
+// How channels and Process handles start (BxChan in sched.c).
+//
+// Values can't point back at one another, but a channel can hold a message
+// that holds the same channel: a loop, which counting alone never frees. So
+// a channel whose type allows it (`loops`, known when it's made) also counts
+// how many of its references are inside messages: the upper half of `refs`.
+// When the last one outside goes, bx_loop_let_go (sched.c) looks for a loop.
+// Every other channel only pays for reading `loops`.
+typedef struct {
+    BxHdr h;
+    _Atomic int64_t refs; // all of them, + BX_INSIDE for each one in a message
+    int64_t loops;        // never changes
+} BxShared;
+#define BX_INSIDE ((int64_t)1 << 32)
+int bx_loop_let_go(void *o);
+
 typedef struct {
     BxHdr h;
     int64_t len;
@@ -212,6 +228,7 @@ void *bx_dec_copy(const void *d);
 int bx_dec_fmt(char *out, const void *d);         // needs 48 bytes
 void *bx_dec_parse(const char *p, int64_t n);    // NULL if it doesn't fit
 void *bx_deep_copy(void *o);
+void *bx_deep_copy_inside(void *o, int64_t *links);
 void bx_chan_free(void *o, int depth, BxHdr **later);
 // Freeing and copying what a value holds (runtime.c, NEST).
 void bx_drop_all(void *o);

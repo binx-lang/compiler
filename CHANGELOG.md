@@ -37,6 +37,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: a `while` loop could use an old value of a variable that its condition changes** when the body multiplied it.
 - **Fixed: `Output.check()` could panic when a program's long error text had accents.**
 - **Fixed: when the commit of a `sqlite` transaction failed, the transaction stayed open** and the next one could not start. It is rolled back.
+- **Fixed: channels that hold each other leaked.** A channel with an unread message that holds the same channel (a worker that messages its own inbox and then ends), or several channels in each other's messages, stayed in memory for ever: 500 of them kept 407 MB, now 4 MB. BinX finds these loops when the last process lets go, and frees them; channels whose type can't form one (nearly all) pay nothing ([Memory](docs/memory.md#channels-that-hold-each-other)).
 - **Fixed: `json.decode` leaked memory when a `time.Time` field was given twice.**
 - **Fixed: `json.decode` into a type with more than 256 fields crashed the program.**
 - **Fixed: a loop over a huge range that pushes and leaves early ran out of memory** (or crashed), and `List.filled` with an impossible count wrote outside its memory. The loop works, and the count is a clear panic.
