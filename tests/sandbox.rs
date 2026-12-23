@@ -255,6 +255,45 @@ fn the_build_refuses_code_that_needs_what_the_sandbox_denies() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A SQLite database in a folder it may write: opened by a relative path,
+/// with a second one attached, written, and read again. (macOS refused:
+/// SQLite asks for the working directory, which isn't listed.)
+#[test]
+fn a_sqlite_database_in_a_listed_folder_works() {
+    let d = temp("sqlite");
+    fs::create_dir_all(d.join("data")).unwrap();
+    project(
+        &d,
+        r#"{"write": ["data"]}"#,
+        r#"import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("data/shop.db")
+  db.exec("create table if not exists orders (city text)", [])
+  db.insert("insert into orders values (?)", ["Laval"])
+  db.exec("attach 'data/old.db' as old", [])
+  db.exec("create table if not exists old.orders (city text)", [])
+  print("{db.query("select * from orders", []).len()} orders")
+  let outside = sqlite.open("outside.db") catch _e {
+    print("not outside")
+    return
+  }
+  outside.close()
+}
+"#,
+    );
+    let exe = build(&d);
+    let o = run(&exe, &d, false);
+    if !enforced(&o) {
+        return;
+    }
+    assert_eq!(text(&o), "1 orders\nnot outside\n");
+    let o = run(&exe, &d, false);
+    assert_eq!(text(&o), "2 orders\nnot outside\n");
+    assert!(d.join("data/old.db").exists());
+    assert!(!d.join("outside.db").exists());
+}
+
 /// A sandboxed program never starts another (that one wouldn't be
 /// sandboxed): `import command` is refused at the build, and a SQLite
 /// database counts as files.

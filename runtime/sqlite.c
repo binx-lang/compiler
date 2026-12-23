@@ -124,8 +124,20 @@ static char *c_string(const BxStr *s) {
 
 // ---------------------------------------------------------------- connections
 
+// SQLite asks for the working directory to make a path whole (a database's,
+// an ATTACHed one's), which macOS refuses in a sandbox (runtime/sandbox.c).
+char *bx_sandbox_getcwd(char *buf, size_t size);
+
+static void use_our_getcwd(void) {
+    sqlite3_initialize();
+    sqlite3_vfs *v = sqlite3_vfs_find(NULL);
+    if (v) v->xSetSystemCall(v, "getcwd", (sqlite3_syscall_ptr)bx_sandbox_getcwd);
+}
+
 // A handle even when opening failed: read its error, then close it.
 int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, use_our_getcwd);
     char *p = c_string(path);
     sqlite3 *db = NULL;
     sqlite3_open_v2(p, &db, (int)flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE, NULL);

@@ -556,6 +556,19 @@ static void self_check(void) {
 
 // Called once by main(), before the worker threads start: the rules then
 // hold for every thread.
+// Where the program started, taken before the sandbox: macOS's getcwd reads
+// the folder itself, which may not be listed. Empty without a sandbox.
+static char started_in[PATH_MAX];
+
+char *bx_sandbox_getcwd(char *buf, size_t size) {
+    if (!started_in[0]) return getcwd(buf, size);
+    if (strlen(started_in) >= size) {
+        errno = ERANGE;
+        return NULL;
+    }
+    return strcpy(buf, started_in);
+}
+
 void bx_sandbox_apply(void) {
     const char *s = bx_opt_sandbox;
     const char *check = getenv("BINX_SANDBOX_CHECK");
@@ -599,6 +612,7 @@ void bx_sandbox_apply(void) {
     }
     // A .env file where it runs: env.get reads it (std/env.bx).
     if (access(".env", F_OK) == 0) add_path(".env", 0);
+    if (!getcwd(started_in, sizeof started_in)) started_in[0] = 0;
     enforce();
     if (checking) self_check();
 }
