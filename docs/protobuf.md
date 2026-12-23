@@ -112,7 +112,7 @@ A mistake in a `.proto` file stops binx with the file, the line and the column, 
 
 Enum cases start with the enum's name (`OrderStatusPaid`), and the enum's own prefix in the `.proto` file (`STATUS_`) is dropped, so cases of different enums never clash. Two names for one number (`allow_alias`) give one case, the first name's.
 
-**Names.** A message, enum or oneof becomes one BinX name, the names it's inside joined: two of them that would end up the same (`Order.Line` and `OrderLine`) stop binx with both named.
+**Names.** A message, enum or oneof becomes one BinX name, the names it's inside joined: two of them that would end up the same (`Order.Line` and `OrderLine`) stop binx with both named. A name that BinX uses itself gets a `_`: a message called `Int` or `Error` is `Int_` or `Error_`, as a field called `type` is `type_`.
 
 ## Reading messages
 

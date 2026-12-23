@@ -1772,7 +1772,15 @@ impl<'a> Gen<'a> {
     }
 }
 
-/// `shop.v1.Order.Line` in a file of package `shop.v1` -> `OrderLine`.
+/// Types that every BinX program has: a message or an enum with one of these
+/// names gets a `_`, like a field named with a keyword.
+const BUILT_IN_TYPES: &[&str] = &[
+    "Int", "Float", "Decimal", "Bool", "String", "Bytes", "List", "Map", "Channel", "Received",
+    "Json", "Error", "Process",
+];
+
+/// `shop.v1.Order.Line` in a file of package `shop.v1` -> `OrderLine`;
+/// `Int` -> `Int_`.
 fn local_name(file: &File, full: &str) -> String {
     let rest = if file.package.is_empty() {
         full
@@ -1780,7 +1788,12 @@ fn local_name(file: &File, full: &str) -> String {
         full.strip_prefix(&format!("{}.", file.package))
             .unwrap_or(full)
     };
-    rest.split('.').collect::<String>()
+    let name = rest.split('.').collect::<String>();
+    if BUILT_IN_TYPES.contains(&name.as_str()) {
+        format!("{name}_")
+    } else {
+        field_ident(&name)
+    }
 }
 
 /// The BinX case for enum value `value`: `Status` + `STATUS_PAID` -> `StatusPaid`.

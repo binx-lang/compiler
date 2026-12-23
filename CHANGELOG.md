@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: `binx protoc` wrote code that doesn't compile for a message or enum named like a BinX type or word**, such as `Int`, `Error` or `match`. It becomes `Int_`, as a field named `type` becomes `type_`.
 - **Fixed: `binx check --fix` could remove an unused variable whose value would have stopped the program** (`let x = 10 / n`, with `n` at 0). It renames it now, as when the value calls a function, and leaves alone a line whose comment goes on for more lines.
 - **Fixed: a number at the end of a closure or in a branch wasn't read as the type expected there.** A closure returning `Decimal!` can end with `1.5`, an `if` used as a `Float?` can give `3`, and a function returning `Float` can end with `3`, as a typed `let` always could.
 - **Fixed: a closure couldn't use a variable from outside and then declare one with the same name** (`let a = rate + x`, then `let rate = 100`): "already declared in this block". The same for the error of `catch NotFound(e) { let e = ... }`. The new variable hides the other from its line on, as in any inner block.
