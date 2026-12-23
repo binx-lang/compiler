@@ -2421,9 +2421,71 @@ void bx_proc_mark_free(int64_t id) {
     bx_unlock(&mark_lock);
 }
 
-// One line on the standard error output.
+// `binx guard` (src/guard.rs) starts a program with the write end of a pipe
+// and its number in BINX_GUARD. The program says "+" when it starts and "."
+// every second while its scheduler moves (guard_beat, in the monitor), and
+// passes on its landmarks' warnings: "!<text>\n". -1: nobody watches.
+static int guard_fd = -1;
+
+// Never waits, and a guard that has gone away does no harm: the calling
+// thread has SIGPIPE blocked, or gets it blocked for this one write.
+static void guard_say(const char *s, size_t len) {
+    if (guard_fd < 0) return;
+    sigset_t pipe_only, old;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_only, &old);
+    if (write(guard_fd, s, len) < 0 && errno == EPIPE) {
+        sigset_t waiting;
+        int got;
+        sigpending(&waiting); // the write's own SIGPIPE, unless it's ignored
+        if (sigismember(&waiting, SIGPIPE)) sigwait(&pipe_only, &got);
+        guard_fd = -1;
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
+static void guard_init(void) {
+    const char *v = getenv("BINX_GUARD");
+    if (!v || !*v) return;
+    int fd = atoi(v);
+    unsetenv("BINX_GUARD"); // programs this one starts aren't the watched one
+    if (fd < 3 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) return;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    guard_fd = fd;
+    guard_say("+", 1);
+}
+
+// Once a second, from the monitor: is the program moving? One worker that's
+// idle with nothing queued, or that changed process since the last look, is
+// enough: a process in a long C call holds only its own worker.
+static void guard_beat(void) {
+    static int64_t next;
+    static uint64_t seen[256];
+    int64_t now = bx_time_now_ms();
+    if (now < next) return;
+    next = now + 1000;
+    int moves = 0;
+    for (int i = 0; i < nworkers; i++) {
+        BxWorker *w = &workers[i];
+        uint64_t t = atomic_load_explicit(&w->turns, memory_order_relaxed);
+        if (t != seen[i] || (atomic_load_explicit(&w->sleeping, memory_order_relaxed) && PEEK(w->qlen) == 0)) moves = 1;
+        seen[i] = t;
+    }
+    if (moves) guard_say(".", 1);
+}
+
+// A landmark's warning: one line on the standard error output, and to the
+// guard if there's one.
 void bx_proc_mark_say(const BxStr *text) {
     fprintf(stderr, "%.*s\n", (int)text->len, text->data);
+    char line[512]; // one write under PIPE_BUF: never mixed with a beat
+    int n = snprintf(line, sizeof line, "!%.*s", (int)(text->len < 500 ? text->len : 500), text->data);
+    for (int i = 0; i < n; i++) {
+        if (line[i] == '\n') line[i] = ' ';
+    }
+    line[n] = '\n';
+    guard_say(line, (size_t)n + 1);
 }
 
 // time.zone() reads the system's time zone files (the playground can't).
@@ -3589,6 +3651,7 @@ static void *monitor(void *arg) {
             if (q > 0 && queued[i] > 0) wake_idle();
             queued[i] = q;
         }
+        if (guard_fd >= 0 && !sim_on) guard_beat();
         // Idle programs: wake up rarely.
         struct timespec ts = {0, (busy ? TIME_SLICE_MS : 100) * 1000000L};
         nanosleep(&ts, NULL);
@@ -3888,6 +3951,7 @@ int main(int argc, char **argv) {
         sim_budget = SIM_SLICE;
         nworkers = 1;
     }
+    guard_init();
     bx_simnet_init(sim_on);
     top_listen(argc > 0 ? argv[0] : "");
     // binx.json's "sandbox", before any other thread starts, so the

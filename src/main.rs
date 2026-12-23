@@ -21,6 +21,7 @@ mod explain;
 mod failures;
 mod fmt;
 mod frontend;
+mod guard;
 mod ide;
 mod imports;
 mod interp;
@@ -174,6 +175,9 @@ usage:
   binx top [<pid>] [--once] [--all]                           watch a running program's processes
                                                               (built with --with-top, or started
                                                               by binx run), like htop
+  binx guard [--within <seconds>] [--tell <program>] [--restart] <program> [args...]
+                                                              watch a built program from outside, and
+                                                              say when it freezes, crashes or gets stuck
   binx mcp                                                    the MCP server, for AI assistants:
                                                               check, run, format and test code
   binx skills install [--project | --dir <folder>]            install the BinX skills for AI
@@ -2452,6 +2456,7 @@ fn main() {
         "mcp" => mcp::serve(&args[1..]),
         "tags" => tags::cmd(&args[1..]),
         "top" => top::top_cmd(&args[1..]),
+        "guard" => guard::guard_cmd(&args[1..]),
         "skills" => skills::command(&args[1..]),
         "check" => {
             let mut fix = false;

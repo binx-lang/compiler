@@ -90,8 +90,21 @@ fn changed(
     out
 }
 
+/// From here on, being asked to stop is noted (`asked_to_stop`), not obeyed
+/// at once: the program that was started must be stopped first.
+pub fn listen_for_stop() {
+    for sig in [SIGHUP, SIGINT, SIGTERM] {
+        // SAFETY: the handler only stores to an atomic.
+        unsafe { signal(sig, on_signal) };
+    }
+}
+
+pub fn asked_to_stop() -> bool {
+    STOPPING.load(Ordering::SeqCst)
+}
+
 /// Asks the program to stop, and makes sure it has.
-fn stop(child: &mut Child) {
+pub fn stop(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
@@ -159,12 +172,7 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    for sig in [SIGHUP, SIGINT, SIGTERM] {
-        // SAFETY: the handler only stores to an atomic.
-        unsafe {
-            signal(sig, on_signal);
-        }
-    }
+    listen_for_stop();
     let mut child: Option<Child> = None;
     let mut ended = false;
     let mut turn = 0u32;
@@ -209,7 +217,7 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
         // Wait for a change (noting when the program ends on its own).
         let what = loop {
             sleep(POLL);
-            if STOPPING.load(Ordering::SeqCst) {
+            if asked_to_stop() {
                 if let Some(mut c) = child.take() {
                     stop(&mut c);
                 }
