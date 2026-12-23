@@ -294,7 +294,9 @@ typedef struct BxProc {
     uint64_t fp, lr, sp; // @0 @8 @16  saved when it is switched out
     _Atomic int state;
     uint8_t is_main;
-    uint8_t ret_ref : 1; // the function's result is a reference to release on exit
+    // The function's result, on exit: 0, nothing to do; 1, a reference to
+    // release; 2, one that may be a failure (then the process crashed).
+    uint8_t ret_ref : 7;
     // Why its last read from a connection gave nothing: 1 when the
     // connection broke, 0 when the other side ended it (bx_io_broken).
     uint8_t io_broken : 1;
