@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed in `sqlite`:** `run` past its time limit fails with `Unavailable` and `e.fields["timeout"]`, like `query`, instead of "interrupted"; and a statement that changes no rows (`create index`, `begin`) gives 0, not the number of the statement before.
 - **Fixed: `sqlite` read text that is not UTF-8 as `""`**, as if the column were empty (another program can write such text). `row.bytes` gives its bytes, `row.value` a `Blob`, and `row.string` stops the program naming the column, as it does for bytes.
 - **Fixed: `time.zone("Local")` never came back with `TZ=Local`** (a stack overflow). It is the computer's own zone, as without `TZ`.
 - **Fixed: a time seen from an offset with seconds changed when written and read back.** Zones had such offsets before 1900 (Montreal, 1850: `-05:17:32`); `iso()` and JSON now write the seconds, and `time.parse` and `json.decode` read them.

@@ -64,9 +64,9 @@ Values always go as `?` in the SQL and are passed separately: SQLite never reads
 |---|---|
 | `db.query(sql, values) -> List[Row]!` | Every row. |
 | `db.one(sql, values) -> Row!` | The only row: `NotFound` when there's none, `Conflict` when there are more. |
-| `db.exec(sql, values) -> Int!` | How many rows an UPDATE, DELETE or INSERT changed. |
+| `db.exec(sql, values) -> Int!` | How many rows an UPDATE, DELETE or INSERT changed; 0 for a statement that changes none, like `create index`. |
 | `db.insert(sql, values) -> Int!` | The rowid (the `integer primary key`) an INSERT made. |
-| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. |
+| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. Gives how many rows the last one changed. |
 | `db.execute(sql, values) -> Outcome!` | All three at once: `.rows`, `.affected`, `.insert_id`. |
 
 `values` is a `List[String?]`: `none` is NULL, and SQLite converts text to the column's type (`"1295"` into an `integer` column is stored as the number 1295). To pass a value with its exact type, use the `_with` version of each method (`query_with`, `one_with`, `exec_with`, `insert_with`) with a `List[sqlite.Value]`:
@@ -180,7 +180,7 @@ A statement has `fetch` (rows) and `apply` (rows changed), each with a `_with` v
 
 ## Time limits and cancelling
 
-`db.with_timeout(ms)` gives a copy of the connection whose statements stop after `ms` milliseconds, failing with `Unavailable` and `e.fields["timeout"] == "yes"`. The `timeout` setting does the same for every statement.
+`db.with_timeout(ms)` gives a copy of the connection whose statements stop after `ms` milliseconds, failing with `Unavailable` and `e.fields["timeout"] == "yes"`. The `timeout` setting does the same for every statement. With `run`, the limit is for all its statements together.
 
 ```binx
 match db.with_timeout(2_000).query(report_sql, []) {

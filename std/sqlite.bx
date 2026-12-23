@@ -265,10 +265,14 @@ type Conn {
       Direct(h) -> {
         bx_sqlite_deadline(h, self.cfg.timeout)
         let rc = bx_sqlite_exec(h, sql)
-        bx_sqlite_deadline(h, 0)
         if rc != 0 {
-          failure(h, rc, self.cfg.timeout)?
+          // Asked before the limit is lifted: it says why it stopped.
+          failure(h, rc, self.cfg.timeout) catch e {
+            bx_sqlite_deadline(h, 0)
+            return e
+          }
         }
+        bx_sqlite_deadline(h, 0)
         bx_sqlite_info(h, 0)
       }
     }
@@ -667,7 +671,7 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> O
   }
   bx_sqlite_deadline(h, 0)
 
-  let changed = if bx_sqlite_stmt_info(st, 3) == 1 { 0 } else { bx_sqlite_info(h, 0) }
+  let changed = bx_sqlite_info(h, 0)
   let id = bx_sqlite_info(h, 1)
   bx_sqlite_reset(st)
   Outcome(rows, changed, id)
