@@ -859,6 +859,8 @@ sent.check()?              // Failed unless it exited with 0
 
 **No shell, ever.** Each argument reaches the program exactly as it is: a user's text can't turn into another command, because `;`, `|`, `&&`, `$(...)` and `*` are only characters. To run a shell line on purpose, name the shell: `command.new("sh").args(["-c", line])`.
 
+The program gets its three standard files and nothing else that's open here: no listening port, no connection, no file.
+
 | On the command | Does |
 |---|---|
 | `command.new(program)` | The program, looked up in PATH unless it has a `/` |

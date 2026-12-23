@@ -863,6 +863,17 @@ void *bx_str_to_int(const BxStr *s) {
 // bx_io_wait_needed(); the std library then parks and retries. The thread
 // meanwhile runs other processes.
 
+// A new TCP socket. Programs started later (`command`) don't get it: on Linux
+// it's made that way, with no call more; on macOS, command.c starts them with
+// nothing but their three standard files.
+static int tcp_socket(int family) {
+#if defined(__linux__)
+    return socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
+    return socket(family, SOCK_STREAM, 0);
+#endif
+}
+
 static void set_nonblocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
 
 // The simulated network of seeded runs (simnet.c): its sockets have
@@ -899,7 +910,7 @@ static int port_used_elsewhere(int64_t port) {
     struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port), .sin6_addr = in6addr_loopback};
     for (int i = 0; i < 3; i++) { // every IPv4 address, 127.0.0.1, ::1
         v4.sin_addr.s_addr = htonl(i == 0 ? INADDR_ANY : INADDR_LOOPBACK);
-        int fd = socket(i < 2 ? AF_INET : AF_INET6, SOCK_STREAM, 0), on = 1;
+        int fd = tcp_socket(i < 2 ? AF_INET : AF_INET6), on = 1;
         if (fd < 0) continue;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
         int bad = i < 2 ? bind(fd, (struct sockaddr *)&v4, sizeof v4) : bind(fd, (struct sockaddr *)&v6, sizeof v6);
@@ -918,7 +929,7 @@ static int64_t raw_listen(int64_t port) {
 #ifdef __APPLE__
     if (port != 0 && port_used_elsewhere(port)) return PORT_IN_USE;
 #endif
-    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    int fd = tcp_socket(AF_INET6);
     if (fd < 0) return listen_failed(errno);
     int on = 1, off = 0;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
@@ -1146,7 +1157,7 @@ static Pending *pending_take(int64_t fd) {
 // A socket for one address, its connect started. -1 (errno set) if it
 // failed at once.
 static int start_connect(struct sockaddr_storage *addr, socklen_t len) {
-    int fd = socket(addr->ss_family, SOCK_STREAM, 0);
+    int fd = tcp_socket(addr->ss_family);
     if (fd < 0) return -1;
     set_nonblocking(fd);
     int on = 1;
@@ -1219,7 +1230,11 @@ static int next_address(int64_t fd, int *e) {
         }
         // The new socket takes the old one's number: BinX code holds it.
         bx_fd_forget(fd);
+#if defined(__linux__)
+        dup3(other, (int)fd, O_CLOEXEC); // dup2's copy would reach started programs
+#else
         dup2(other, (int)fd);
+#endif
         close(other);
         bx_fd_register(fd);
         if (p->next < p->n) {

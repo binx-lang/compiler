@@ -238,3 +238,48 @@ fn main() -> ! {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A program started with `command` gets its three standard files and no
+/// socket of the program that starts it: neither the listener (its port
+/// would stay taken after a restart), nor accepted connections, nor those
+/// it made, whichever of a name's addresses answered.
+#[test]
+fn a_started_program_inherits_no_sockets() {
+    let d = temp("sockets");
+    // On 127.0.0.1 only: `localhost` is often ::1 first, which refuses, and
+    // the next address takes its place on the same descriptor number.
+    let v4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let src = r#"import command
+import net
+
+fn main() -> ! {
+  let l = net.listen(PORT) ?? panic("port taken")
+  let made = net.connect("127.0.0.1", PORT)
+  let accepted = l.accept() ?? panic("no accept")
+  let other = net.connect("localhost", OTHER)
+  let look = "n=0; i=3; while [ $i -lt 200 ]; do if [ -S /dev/fd/$i ]; then n=$((n+1)); fi; i=$((i+1)); done; echo $n sockets"
+  let out = command.new("sh").args(["-c", look]).run()
+  print(out.output().trim())
+  other.close()
+  accepted.close()
+  made.close()
+  l.close_listener()
+}
+"#
+    .replace("PORT", "28471")
+    .replace("OTHER", &v4.local_addr().unwrap().port().to_string());
+    let file = d.join("sockets.bx");
+    fs::write(&file, src).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "0 sockets\n",
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = fs::remove_dir_all(&d);
+}

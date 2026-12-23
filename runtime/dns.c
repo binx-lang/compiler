@@ -256,7 +256,7 @@ static int ask(const Conf *c, const char *name, uint16_t qtype, int port, struct
             struct sockaddr_storage ns;
             socklen_t nslen;
             if (!add_numeric(c->servers[s], 53, &ns, &nslen)) continue;
-            int fd = socket(ns.ss_family, SOCK_DGRAM, 0);
+            int fd = socket(ns.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
             if (fd < 0) continue;
             uint16_t id = query_id();
             int qn = make_query(q, sizeof q, id, name, qtype);

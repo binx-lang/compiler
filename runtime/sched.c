@@ -3915,7 +3915,11 @@ static void top_cleanup(void) {
 static void *top_loop(void *arg) {
     int s = (int)(intptr_t)arg;
     for (;;) {
+#ifdef __linux__
+        int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
+#else
         int c = accept(s, NULL, NULL);
+#endif
         if (c < 0) {
             if (errno == EINTR || errno == ECONNABORTED) continue;
             return NULL;
