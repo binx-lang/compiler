@@ -147,7 +147,7 @@ Other commands:
 | `binx repl` | Type BinX and see the results at once (`:show`, `:reset`, `:help`, `:quit`) |
 | `binx explain <error message>` | An error explained: a program that causes it, what binx prints, the fix (`--list`: every error) |
 | `binx report [--info] [program]` | Open a bug report with your setup filled in (`--info`: print it; a program: how it was built) |
-| `binx protoc <file.proto>... [-I <folder>] [-o <folder>]` | BinX code from Protocol Buffers files, for every file they import too; `-I` (or `--include`) where imports are found, `-o` (or `--out`) where the code goes ([Protocol Buffers](protobuf.md#binx-protoc)) |
+| `binx protoc <file.proto>... [-I <folder>] [-o <folder>] [--full-names]` | BinX code from Protocol Buffers files, for every file they import too; `-I` (or `--include`) where imports are found, `-o` (or `--out`) where the code goes, `--full-names` to name modules after their file's whole path ([Protocol Buffers](protobuf.md#binx-protoc)) |
 | `binx tags [<name>...] [--json] [--all] [--in <folder>]` | List the code marked `#[Tag(...)]`: every tag, or each place with all the names given; `--json` for tools, `--all` also reads downloaded packages, `--in` another folder ([`binx tags`](cli.md#binx-tags)) |
 | `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |

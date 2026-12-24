@@ -202,7 +202,8 @@ fn every_kind_of_declaration_is_read() {
 syntax = "proto2";
 package shop.v1;
 option java_package = "com.example";
-option (my.ext).deep = { a: 1 b { c: "{}" } };
+option (about).deep = { a: 1 b { c: "{}" } };
+import "google/protobuf/descriptor.proto";
 import public "shop/b.proto";
 import weak "shop/b.proto";
 
@@ -214,6 +215,13 @@ enum Kind {
   reserved 5 to 9, 20;
   reserved "OLD";
 }
+
+message About {
+  message Deep { optional int32 a = 1; optional B b = 2; }
+  message B { optional string c = 1; }
+  optional Deep deep = 1;
+}
+extend google.protobuf.FileOptions { optional About about = 50000; }
 
 message A {
   option deprecated = true;
@@ -346,7 +354,7 @@ fn set_file(set: &[u8]) -> Vec<u8> {
 
 #[test]
 fn descriptors_match_protoc_byte_for_byte() {
-    let cases: [(&str, &[&str], &str, &str); 7] = [
+    let cases: [(&str, &[&str], &str, &str); 9] = [
         (".", &["shop.proto"], "shop_pb.bx", "shop.desc"),
         (".", &["all.proto"], "all_pb.bx", "all.desc"),
         (".", &["old.proto"], "old_pb.bx", "old.desc"),
@@ -358,6 +366,18 @@ fn descriptors_match_protoc_byte_for_byte() {
             &["desc/three.proto"],
             "three_pb.bx",
             "desc/three.desc",
+        ),
+        (
+            "desc",
+            &["desc/options.proto"],
+            "options_pb.bx",
+            "desc/options.desc",
+        ),
+        (
+            "desc",
+            &["desc/old_options.proto"],
+            "old_options_pb.bx",
+            "desc/old_options.desc",
         ),
     ];
     for (include, files, module, desc) in cases {
@@ -600,4 +620,194 @@ fn main() -> ! {
     // protoc --encode=Box writes the same bytes.
     assert_eq!(said, "0a0201001202ac021a010120ac022000 2 300 1 2\n");
     let _ = fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_program_can_read_its_methods_options() {
+    let (ok, said, d) = protoc(&[(
+        "shop.proto",
+        "syntax = \"proto3\";
+package shop;
+import \"google/protobuf/descriptor.proto\";
+message Policy { bool admin_only = 1; string topic = 2; }
+extend google.protobuf.MethodOptions { Policy policy = 50001; }
+message Order {}
+service Orders {
+  rpc Get(Order) returns (Order) { option idempotency_level = NO_SIDE_EFFECTS; }
+  rpc Drop(Order) returns (Order) { option (policy) = { admin_only: true, topic: \"orders\" }; }
+}
+",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        "import descriptor_pb
+import protobuf
+import shop_pb
+
+fn main() -> ! {
+  let file = descriptor_pb.decode_file_descriptor_proto(shop_pb.file_descriptor())
+  for m in file.service[0].method {
+    let o = m.options ?? descriptor_pb.MethodOptions()
+    let level = o.get_idempotency_level().number()
+    var topic = \"none\"
+    for f in protobuf.fields(o.unknown_fields) {
+      if f.number == 50001 {
+        topic = shop_pb.decode_policy(f.bytes()).topic
+      }
+    }
+    print(\"{m.name ?? \"\"} {level} {topic}\")
+  }
+}
+",
+    );
+    assert_eq!(said, "Get 1 none\nDrop 0 orders\n");
+    let _ = fs::remove_dir_all(d);
+}
+
+#[test]
+fn wrong_options_say_what_and_where() {
+    let head = "syntax = \"proto3\";
+import \"google/protobuf/any.proto\";
+import \"google/protobuf/descriptor.proto\";
+enum E { E_NONE = 0; }
+message P { int32 n = 1; repeated int32 list = 2; map<string, P> map = 3; P p = 4; bool on = 5;
+  string s = 6; double d = 7; uint32 u = 8; E e = 9; repeated P ps = 10; google.protobuf.Any any = 11; bytes b = 12; }
+extend google.protobuf.MessageOptions { P p = 50000; }
+extend google.protobuf.FieldOptions { P field = 50000; }
+";
+    let cases: &[(&str, &str)] = &[
+        ("(nowhere) = 1", "a.proto:9:20: unknown option `(nowhere)` (no imported file has an `extend google.protobuf.MessageOptions` with it)"),
+        ("nowhere = 1", "a.proto:9:20: google.protobuf.MessageOptions has no `nowhere`"),
+        ("(field).n = 1", "`field` extends google.protobuf.FieldOptions, not google.protobuf.MessageOptions"),
+        ("(p).nope = 1", "P has no `nope`"),
+        ("(p).n.x = 1", "`n` isn't a single message"),
+        ("(p).ps.n = 1", "`ps` isn't a single message"),
+        ("(p) = 1", "`p` is a message: `{ ... }`"),
+        ("(p).map = 1", "`map` is a map: `{ key: ..., value: ... }`"),
+        ("(p).map = { kee: 1 }", "a map has a `key` and a `value`, not `kee`"),
+        ("(p).n = 3000000000", "`n` is a whole number from -2147483648 to 2147483647"),
+        ("(p).n = \"a\"", "`n` is a whole number"),
+        ("(p).u = -1", "`u` is a whole number from 0 to 4294967295"),
+        ("(p).on = 3", "`on` is true or false"),
+        ("(p).s = 3", "`s` is text in quotes"),
+        ("(p).b = 3", "`b` is text in quotes"),
+        ("(p).d = \"a\"", "`d` is a number"),
+        ("(p).e = E_MORE", "`e` is one of E's values"),
+        ("(p).e = \"a\"", "`e` is one of E's values"),
+        ("(p) = { n: 1 n: 2 }", "`n` is set twice"),
+        ("(p) = { n: [1] }", "`n` holds one value, not a list"),
+        ("(p) = { n }", "expected `:`, found `}`"),
+        ("(p) = { n: : }", "expected a value, found `:`"),
+        ("(p) = { n: 1", "expected a name, found the end of the file"),
+        ("(p) = { n:", "expected a value, found the end of the file"),
+        ("(p) = { [no.ext]: 1 }", "unknown option `(no.ext)`"),
+        ("(p) = { p { [a.b/P] {} } }", "`[a.b/P]` goes in a google.protobuf.Any"),
+        ("(p) = { any { [a.b/Q] {} } }", "no imported file has the message Q"),
+    ];
+    for (option, want) in cases {
+        let end = if option.contains('{') && !option.contains('}') {
+            ""
+        } else {
+            "; }"
+        };
+        let text = format!("{head}message M {{ option {option}{end}");
+        let (ok, said, d) = protoc(&[("a.proto", &text)]);
+        assert!(!ok, "{option}: no error");
+        assert!(said.contains(want), "{option}:\nwant {want}\ngot  {said}");
+        let _ = fs::remove_dir_all(d);
+    }
+    // Twice, and one inside another without end.
+    let twice = format!("{head}message M {{ option (p).n = 1; option (p).n = 2; }}");
+    let (ok, said, _) = protoc(&[("a.proto", &twice)]);
+    assert!(!ok && said.contains("option `n` is set twice"), "{said}");
+    let deep = format!(
+        "{head}message M {{ option (p) = {{ {} ",
+        "p { ".repeat(5000)
+    );
+    let (ok, said, _) = protoc(&[("a.proto", &deep)]);
+    assert!(!ok && said.contains("more than 100 deep"), "{said}");
+}
+
+#[test]
+fn files_with_the_same_name_get_their_folders_names() {
+    let m = |package: &str, more: &str| {
+        format!(
+            "syntax = \"proto3\";\npackage {package};\nmessage Paid {{ int32 id = 1; }}\n{more}"
+        )
+    };
+    let main = "syntax = \"proto3\";
+import \"shop/v1/events.proto\";
+import \"billing/v1/events.proto\";
+import \"events.proto\";
+import \"shop/v1/order.proto\";
+message All { shop.Paid shop = 1; billing.Paid billing = 2; top.Paid top = 3; order.Paid order = 4; }
+";
+    let files = [
+        ("all.proto", main.to_string()),
+        ("shop/v1/events.proto", m("shop", "")),
+        ("billing/v1/events.proto", m("billing", "")),
+        ("events.proto", m("top", "")),
+        ("shop/v1/order.proto", m("order", "")),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let (ok, said, d) = protoc(&files);
+    assert!(ok, "{said}");
+    // As many folders as it takes, and none where the name is the only one.
+    let said = run_app(
+        &d,
+        "import all_pb
+import billing_v1_events_pb
+import events_pb
+import order_pb
+import shop_v1_events_pb
+
+fn main() {
+  let all = all_pb.All(
+    shop: shop_v1_events_pb.Paid(id: 1),
+    billing: billing_v1_events_pb.Paid(id: 2),
+    top: events_pb.Paid(id: 3),
+    order: order_pb.Paid(id: 4)
+  )
+  print(all.encode().hex())
+}
+",
+    );
+    assert_eq!(
+        said,
+        "0a0208011202080 21a0208032202080 4\n".replace(' ', "")
+    );
+
+    // --full-names: the whole path, whichever files are together.
+    let r = binx()
+        .args([
+            "protoc",
+            "shop/v1/order.proto",
+            "-I",
+            ".",
+            "-o",
+            "full",
+            "--full-names",
+        ])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let named = String::from_utf8_lossy(&r.stdout).into_owned();
+    assert!(named.contains("shop_v1_order_pb.bx"), "{named}");
+    let _ = fs::remove_dir_all(d);
+
+    // Names that are the same once written as a module still stop.
+    let (ok, said, _) = protoc(&[
+        (
+            "all.proto",
+            "syntax = \"proto3\";\nimport \"a_b.proto\";\nimport \"a-b.proto\";\n",
+        ),
+        ("a_b.proto", "syntax = \"proto3\";\n"),
+        ("a-b.proto", "syntax = \"proto3\";\n"),
+    ]);
+    assert!(
+        !ok && said.contains("would both be written to a_b_pb.bx: rename one of them"),
+        "{said}"
+    );
 }
