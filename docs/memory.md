@@ -45,7 +45,7 @@ Reference counting moves the cost of freeing to a predictable place instead of r
 
 - **Freeing a value costs work proportional to what it holds.** Dropping a list of a million strings frees a million strings, right there. That's a burst you can see in the code, not a pause that arrives at a random moment. To keep the burst out of a latency-sensitive path, drop the big value somewhere else: in another process, or after the reply is sent.
 - **Copying a message costs work proportional to its size.** A message is deep-copied into the receiver, so sending a 10 MB list copies 10 MB. Send what the receiver needs, or keep big data in the process that owns it and send requests to it.
-- **Copy-on-write is cheap until you keep two versions.** Passing a big list to a function costs nothing. Changing a list while an old copy of it is still alive copies it once.
+- **Copy-on-write is cheap until you keep two versions.** Passing a big list to a function costs nothing. Changing a list while an old copy of it is still alive copies it once. Changing one that nobody else holds, through a `var fn` or `xs = add(xs, n)`, copies nothing.
 
 ## Where memory comes from
 
