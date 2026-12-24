@@ -3879,8 +3879,7 @@ void *bx_proc_self(void) {
     BxProc *p = bx_current();
     crefs_of(p);
     if (!p->crefs->done) {
-        BxChan *c = bx_chan_new();
-        atomic_store(&c->refs, 2);
+        BxChan *c = bx_chan_new(); // its one reference: let go in proc_ended
         bx_lock(&stop_lock);
         c->proc = p;
         p->crefs->done = c;
