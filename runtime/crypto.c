@@ -609,7 +609,8 @@ void *bx_crypto_argon2id(const BxStr *password, const BxStr *salt, int64_t sizes
 
 /*
   ECDSA on P-256 (secp256r1, NIST's curve: JWT's ES256, WebAuthn, TLS),
-  with SHA-256, from mbedTLS: constant-time point multiplication, and
+  with SHA-256: keys by mbedTLS, and the signatures themselves by p256/p256.c
+  (mbedTLS calls it, see p256/p256_ecdsa.c), in constant time, with
   deterministic signatures (RFC 6979), so no weak random number can leak
   the key. Keys travel as DER: PKCS#8 private keys (SEC1 "EC PRIVATE KEY"
   is read too) and SubjectPublicKeyInfo public keys; std/crypto.bx turns

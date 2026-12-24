@@ -559,7 +559,9 @@ Keys are PEM text: private keys as `-----BEGIN PRIVATE KEY-----` (PKCS#8, what O
 | `crypto.p256_to_jwk(key) -> String!` | A key (private or public PEM) as a JSON Web Key (RFC 7517): `{"kty":"EC","crv":"P-256","x":"...","y":"..."}`, with `"d"` too for a private key. For a JWKS endpoint, publish only public ones. |
 | `crypto.p256_from_jwk(jwk) -> String!` | A JSON Web Key as PEM: a private key when it has `"d"`, else a public one. `Invalid` when it isn't a P-256 key (`"kty"` `"EC"`, `"crv"` `"P-256"`), `x` and `y` aren't 32 bytes of base64url, the point isn't on the curve, or `"d"` doesn't match it. |
 
-Checked against all 746 of Project Wycheproof's P-256 vectors, RFC 6979's signature, and OpenSSL both ways (`tests/p256.rs`).
+**Speed.** On an Apple M1, `p256_sign` takes about 26 microseconds and `p256_verify` 52, reading the key from PEM included. The first use in a program takes 0.2 ms more, to work out a table.
+
+Checked against all 746 of Project Wycheproof's P-256 vectors, RFC 6979's signature, OpenSSL both ways, and arithmetic proven correct (`tests/p256.rs`, [`runtime/p256`](https://github.com/binx-lang/compiler/tree/main/runtime/p256)).
 
 ### Encrypting
 
