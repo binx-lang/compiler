@@ -1,5 +1,5 @@
 // Lists the vendored mbedTLS and Monocypher files (runtime/mbedtls,
-// runtime/monocypher) for the compiler to embed: main.rs includes the
+// runtime/monocypher) and P-256 (runtime/p256) for the compiler to embed: main.rs includes the
 // generated list, and writes the files out to compile them the first time a
 // program uses TLS. SQLite (runtime/sqlite) is embedded by main.rs itself.
 
@@ -31,6 +31,7 @@ fn main() {
     let mut files = Vec::new();
     walk(&root.join("mbedtls"), &root, &mut files);
     walk(&root.join("monocypher"), &root, &mut files);
+    walk(&root.join("p256"), &root, &mut files);
     let mut code = String::from("&[\n");
     for f in &files {
         code.push_str(&format!(

@@ -85,3 +85,8 @@
 #undef MBEDTLS_VERSION_FEATURES
 #undef MBEDTLS_SSL_CACHE_C
 #undef MBEDTLS_SSL_TICKET_C
+
+/* ECDSA with P-256 is p256/p256.c, ten times faster; p256/p256_ecdsa.c hands
+ * the other curves to mbedTLS's own code. */
+#define MBEDTLS_ECDSA_SIGN_ALT
+#define MBEDTLS_ECDSA_VERIFY_ALT
