@@ -372,3 +372,31 @@ memory grew by more than 50 MB: false
 "
     );
 }
+
+/// A server that stops reading a big upload held the client for as long as
+/// it liked: `timeout` only counted once the request was sent.
+#[test]
+fn timeout_covers_an_upload_nobody_reads() {
+    let (port, seen) = serve(|s, seen| {
+        seen.lock().unwrap().push("connected".to_string());
+        thread::sleep(Duration::from_secs(8));
+        drop(s);
+    });
+    let src = format!(
+        r#"{SHOW}  var data = "0123456789abcdef".to_bytes()
+  while data.len() < 16_777_216 {{
+    data = data + data
+  }}
+  let t = time.now_ms()
+  show("upload", api.with_bytes(data, "text/plain").timeout(500).send("PUT", "/orders"))
+  print("gave up in time: {{time.now_ms() - t < 6_000}}")
+}}
+"#
+    );
+    assert_eq!(
+        run("upload", &src, port),
+        "upload: no complete answer in time (timeout)\ngave up in time: true\n"
+    );
+    // Not sent again: the server may have got enough of it to act on.
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}

@@ -350,3 +350,48 @@ fn the_docs_describe_it() {
         assert!(docs.contains(f), "docs/stdlib.md doesn't mention {f}");
     }
 }
+
+/// `fs.read_raw` and `fs.open_raw` give a gzip file as it is on the disk;
+/// everything else unpacks it.
+#[test]
+fn a_gzip_file_can_be_read_still_packed() {
+    let dir = temp("raw");
+    let src = r#"import fs
+import gzip
+
+fn main() -> ! {
+  let packed = gzip.compress("Montreal, 42 orders".to_bytes())
+  fs.write_bytes("orders.gz", packed)
+  print("{fs.read_raw("orders.gz") == packed} {fs.read("orders.gz")}")
+
+  let f = fs.open_raw("orders.gz")
+  let start = f.read_block(2)
+  match start {
+    some(first) -> print(first.hex())
+    none -> print("empty")
+  }
+  f.seek(0)
+  let whole = f.read_block(1_000_000)
+  match whole {
+    some(all) -> print(all == packed)
+    none -> print("empty")
+  }
+  f.close()
+
+  fs.write("plain.txt", "allo")
+  print(fs.read_raw("plain.txt").to_string() ?? "?")
+  fs.read_raw("nothing.gz") catch e {
+    print(e.message)
+    return
+  }
+}
+"#;
+    for llvm in [true, false] {
+        let out = run(&dir, src, llvm);
+        assert!(
+            out.starts_with("true Montreal, 42 orders\n1f8b\ntrue\nallo\ncould not open \"nothing.gz\": no such file"),
+            "{out}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

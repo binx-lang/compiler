@@ -69,6 +69,27 @@ static int round_away_ok(double x, const char *sci, int nd) {
     return strtod(up, NULL) == x;
 }
 
+// `sci`, x in 16 digits, doesn't read back as x: does the next text of 16
+// digits, away from zero? Then it's `sci` from now on. Only for a power of
+// two: the numbers after it are twice as far apart as those before, so the
+// nearest text, on the near side, can miss while one farther away doesn't
+// (2^-24 is 5.960464477539063e-8, and ...062 is another number).
+static int next_text(double x, char *sci, size_t size) {
+    int e;
+    if (frexp(fabs(x), &e) != 0.5) return 0;
+    int64_t digits = 0;
+    const char *q = sci + (sci[0] == '-');
+    for (; *q != 'e'; q++)
+        if (*q != '.') digits = digits * 10 + (*q - '0');
+    char up[40], text[24];
+    // (Never 9999999999999999: no power of two is written so.)
+    snprintf(text, sizeof text, "%lld", (long long)digits + 1);
+    snprintf(up, sizeof up, "%s%c.%s%s", x < 0 ? "-" : "", text[0], text + 1, q);
+    if (strtod(up, NULL) != x) return 0;
+    snprintf(sci, size, "%s", up);
+    return 1;
+}
+
 // How a Float is written: the shortest digits that read back as the same
 // number, positional when 1e-4 <= |x| < 1e16 ("0.1", "1.0", "123.456",
 // "0.0001"), otherwise scientific ("1e16", "1e-5", "1.5e-7"); "NaN",
@@ -83,6 +104,7 @@ int bx_fmt_float(char *out, double x) {
     for (int p = 0; p < 17; p++) {
         snprintf(sci, sizeof sci, "%.*e", p, x);
         if (strtod(sci, NULL) == x) break;
+        if (p == 15 && next_text(x, sci, sizeof sci)) break;
     }
     // sci = [-]d[.ddd]e[+-]XX
     char digits[20];

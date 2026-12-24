@@ -110,6 +110,7 @@ fn main() {
 | `fs.write(path, text) -> !` | Creates the file, or replaces what it holds |
 | `fs.append(path, text) -> !` | Adds to the end, creating the file if needed |
 | `fs.read_bytes(path) -> Bytes!` | The whole file as [Bytes](language.md#bytes) (decompressed if it is gzip): for data that isn't text |
+| `fs.read_raw(path) -> Bytes!` | The whole file as it is on the disk: a gzip file stays packed. To copy it, hash it or send it |
 | `fs.write_bytes(path, data) -> !` | Creates the file, or replaces what it holds, with these Bytes |
 
 **Streaming** (for files of any size: only one line or chunk is in memory at a time)
@@ -117,6 +118,7 @@ fn main() {
 | Function | Meaning |
 |---|---|
 | `fs.open(path) -> fs.File!` | Opens a file to read |
+| `fs.open_raw(path) -> fs.File!` | `fs.open`, but a gzip file is read as it is on the disk, still packed |
 | `fs.create(path) -> fs.File!` | Creates a file to write, or empties an existing one |
 | `fs.open_append(path) -> fs.File!` | Opens a file to add to its end, creating it if needed |
 | `file.read_line() -> String?!` | The next line without its `\n` or `\r\n`; `none` at the end |
@@ -411,6 +413,7 @@ fn main() {
 | `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time. The connection stays open. |
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary data. |
 | `conn.read_bytes_within(ms: Int) -> Bytes?!` | As `read_bytes`, but waits at most `ms` milliseconds. It tells the three outcomes apart: the data, `none` when the other side closed the connection, or an `Unavailable` failure when nothing arrived in time (the connection stays open). |
+| `conn.write_bytes_within(data, ms: Int) -> Bool!` | As `write_bytes`, but gives up after `ms` milliseconds with an `Unavailable` failure: `write_bytes` waits for as long as the other side doesn't read. Part of the data may have been sent, so close the connection then. |
 | `listener.close_listener()` | Stops listening. |
 
 **Client settings and mutual TLS (mTLS).** For more than the defaults, put the settings in a `tls.Client` and connect with `tls.connect_using`. Mutual TLS means the client shows a certificate too, so the server knows who is calling; payment networks, open banking and many partner APIs require it.
@@ -800,6 +803,7 @@ fn main() {
 | `conn.write(data) -> Bool` | Sends all of `data`. `false` if the connection is broken. |
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary protocols (database drivers, file formats): any byte values. |
 | `conn.read_bytes_within(ms: Int) -> Bytes?!` | As `read_bytes`, but waits at most `ms` milliseconds. It tells the three outcomes apart: the data, `none` when the other side closed the connection, or an `Unavailable` failure when nothing arrived in time (the connection stays open: read again, or close it). Database drivers use it for their time limits. |
+| `conn.write_bytes_within(data, ms: Int) -> Bool!` | As `write_bytes`, but gives up after `ms` milliseconds with an `Unavailable` failure: `write_bytes` waits for as long as the other side doesn't read. Part of the data may have been sent, so close the connection then. |
 | `conn.read_bytes_up_to(max: Int) -> Bytes?` | As `read_bytes`, but never more than `max` bytes: for a server that must stop at an exact point, like where TLS starts after a plain request (MySQL's SSLRequest, SMTP's STARTTLS), then hands the connection to `tls.wrap`. Stops the program if `max` is under 1. |
 | `conn.keep() -> Bool` | This process keeps the connection from now on. A connection belongs to the process that read or wrote it last (before that, to the one that got it last, with `spawn` or from a channel), and closes when that one crashes or is stopped; a pool that lends connections calls `keep` on each one that comes back, so stopping whoever used it doesn't close it. `false` if it's closed already: don't lend it again. The same on a `tls` connection |
 | `conn.close()` | Closes the connection |

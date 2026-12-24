@@ -1,0 +1,26 @@
+// Powers of two whose nearest text of 16 digits reads back as another number:
+// they were printed with 17 digits, though the next text of 16 works.
+
+fn main() {
+  let x = 1.0 / 16777216.0
+  print("{x} {0.0 - x} {("{x}".to_float() ?? 0.0) == x}")
+
+  // Every power of two from 2^-1074 to 2^1023: as many digits in all as the
+  // interpreter's (Rust's) texts have, and each reads back.
+  var digits = 0
+  var p = 1.0
+  while p > 0.0 {
+    let text = "{p}"
+    digits += text.len()
+    assert((text.to_float() ?? 0.0) == p, text)
+    p = p / 2.0
+  }
+  p = 1.0
+  for _ in 0..1024 {
+    let text = "{p}"
+    digits += text.len()
+    assert((text.to_float() ?? 0.0) == p, text)
+    p = p * 2.0
+  }
+  print(digits)
+}

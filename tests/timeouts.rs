@@ -349,3 +349,127 @@ fn a_deadlock_is_reported_once() {
         assert_eq!(err.matches("deadlock").count(), 1, "{err}");
     }
 }
+
+/// `write_bytes_within`, on plain and TLS connections: a server that stops
+/// reading doesn't hold the writer, one that is only slow gets everything
+/// (and the limit is over for the next read), and a closed one is `false`.
+#[test]
+fn writes_give_up_in_time() {
+    let exe = build(
+        "writes",
+        &r##"import net
+import time
+import tls
+
+let SIZE = 16_777_216
+
+// The first client is read once and no more, the second late but whole, the third
+// finds the connection closed.
+fn plain_server(l: net.Listener) {
+  let deaf = l.accept() ?? panic("accept")
+  let _ = deaf.read()
+  let slow = l.accept() ?? panic("accept")
+  time.sleep(200)
+  var got = 0
+  while got < SIZE {
+    let part = slow.read_bytes() ?? panic("cut")
+    got += part.len()
+  }
+  let _ = slow.write("{got}")
+  let gone = l.accept() ?? panic("accept")
+  let _ = gone.read()
+  gone.close()
+  time.sleep(500)
+  slow.close()
+  deaf.close()
+}
+
+fn plain_client(data: Bytes) -> ! {
+  let deaf = net.connect("127.0.0.1", PORT)
+  let _ = deaf.write("allo")
+  let t0 = time.now_ms()
+  print("plain: {said(deaf.write_bytes_within(data, 200))} {time.now_ms() - t0 < 5_000}")
+
+  let slow = net.connect("127.0.0.1", PORT)
+  print("plain: {said(slow.write_bytes_within(data, 60_000))} {(slow.read_within(60_000) ?? "nothing") == "{SIZE}"}")
+
+  let gone = net.connect("127.0.0.1", PORT)
+  let _ = gone.write("allo")
+  let _ = gone.read()
+  print("plain: {said(gone.write_bytes_within(data, 60_000))}")
+  gone.close()
+  slow.close()
+  deaf.close()
+}
+
+// The first client is read once and no more, the second late but whole, the third
+// finds the connection closed.
+fn tls_server(l: tls.Listener) {
+  let deaf = l.accept() ?? panic("accept")
+  let _ = deaf.read()
+  let slow = l.accept() ?? panic("accept")
+  time.sleep(200)
+  var got = 0
+  while got < SIZE {
+    let part = slow.read_bytes() ?? panic("cut")
+    got += part.len()
+  }
+  let _ = slow.write("{got}")
+  let gone = l.accept() ?? panic("accept")
+  let _ = gone.read()
+  gone.close()
+  time.sleep(500)
+  slow.close()
+  deaf.close()
+}
+
+fn tls_client(data: Bytes) -> ! {
+  let deaf = tls.connect_with("localhost", TPORT, "D/ca.pem")
+  let _ = deaf.write("allo")
+  let t0 = time.now_ms()
+  print("tls: {said(deaf.write_bytes_within(data, 200))} {time.now_ms() - t0 < 5_000}")
+
+  let slow = tls.connect_with("localhost", TPORT, "D/ca.pem")
+  print("tls: {said(slow.write_bytes_within(data, 60_000))} {(slow.read_within(60_000) ?? "nothing") == "{SIZE}"}")
+
+  let gone = tls.connect_with("localhost", TPORT, "D/ca.pem")
+  let _ = gone.write("allo")
+  let _ = gone.read()
+  print("tls: {said(gone.write_bytes_within(data, 60_000))}")
+  gone.close()
+  slow.close()
+  deaf.close()
+}
+
+fn said(r: Bool!) -> String {
+  match r {
+    ok(sent) -> "{sent}"
+    err(e) -> e.message
+  }
+}
+
+fn main() -> ! {
+  var data = "0123456789abcdef".to_bytes()
+  while data.len() < SIZE {
+    data = data + data
+  }
+  let l = net.listen(PORT) ?? panic("listen")
+  spawn plain_server(l)
+  plain_client(data)
+  let s = tls.listen(TPORT, "D/server.pem", "D/server.key") ?? panic("listen")
+  spawn tls_server(s)
+  tls_client(data)
+}
+"##
+            .replace("TPORT", &free_port().to_string())
+            .replace("PORT", &free_port().to_string())
+            .replace("D/", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls/")),
+    );
+    let (out, err, _) = run(&exe, "4");
+    assert_eq!(
+        out,
+        "plain: the data wasn't taken within 200 ms true\nplain: true true\nplain: false\n\
+         tls: the data wasn't taken within 200 ms true\ntls: true true\ntls: false\n",
+        "{err}"
+    );
+}
