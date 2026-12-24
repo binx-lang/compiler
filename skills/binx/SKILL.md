@@ -238,6 +238,7 @@ These are the mistakes code written from habit (PHP, JavaScript, Go, Rust, Pytho
 | `class User { ... }` | `type User { name: String }` plus functions; `u.f()` calls `f(u)` |
 | `throw` / `try` / `catch (Exception $e)` | a result type `T!`: `return NotFound("...")`, and `catch` where you handle it |
 | `let j = i++` | `i++` only as a statement on its own line |
+| "gives String, and nothing uses it" | a call's answer was dropped: use it (`x = f(x)`, as values are copied), or `let _ = f()`; mark your own function `@ignorable` if its answer is a detail |
 | an unused variable or import | remove it (it's an error, as in Go), or name it `_x` / `let _ = f()` |
 | `if count { ... }` (truthy) | `if count > 0 { ... }`: conditions must be `Bool` |
 | `xs == ys` on lists, printing a list or an enum | compare or print item by item; `match` on enums |

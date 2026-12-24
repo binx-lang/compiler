@@ -1486,6 +1486,8 @@ struct Checker {
     /// `x.m(...)` calls of `var fn`s: lowered to `x = x.m(...)`.
     var_calls: Vec<usize>,
     /// Lines that calculate something nobody uses.
+    /// The symbols of the functions marked `@ignorable`.
+    ignorable: HashSet<String>,
     nowhere: Vec<Diag>,
     /// Uses of constants (`MAX`, `http.MAX`): lowered to calls of their
     /// hidden functions (consts.rs).
@@ -1572,6 +1574,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         stmt_expr: None,
         var_calls: Vec::new(),
         nowhere: Vec::new(),
+        ignorable: HashSet::new(),
         const_uses: Vec::new(),
         consts: prog
             .consts
@@ -1920,7 +1923,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             Sig {
                 params,
                 ret,
-                sym,
+                sym: sym.clone(),
                 ext: f.is_extern,
                 module: f.module.clone(),
                 method: f.method.clone(),
@@ -1928,6 +1931,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 order,
             },
         );
+        if f.attr("ignorable").is_some() {
+            c.ignorable.insert(sym);
+        }
     }
 
     match prog
@@ -2643,6 +2649,7 @@ impl Checker {
                             self.auto_try.push(e.id);
                         }
                         self.drop_tails.push(e.id);
+                        self.answer_ignored(e, &body_ty);
                         true
                     }
                     _ => false,
@@ -3358,6 +3365,7 @@ impl Checker {
                 }
                 if !need_value {
                     self.goes_nowhere(e);
+                    self.answer_ignored(e, &t);
                 }
                 Ok(t)
             }
@@ -3422,6 +3430,39 @@ impl Checker {
         // its `else`, whose value was meant to be the function's result).
         self.nowhere
             .push(Diag::new("the result of this line goes nowhere", e.span).help(help));
+    }
+
+    /// `greet(user)` on a line of its own, when `greet` gives a text back: the
+    /// answer is lost, often by mistake. Not when the call can fail (it's there
+    /// for what it does, and its failure isn't lost), nor when the function is
+    /// marked `@ignorable`.
+    fn answer_ignored(&mut self, e: &Expr, t: &Type) {
+        if !matches!(e.kind, ExprKind::Call { .. } | ExprKind::Method { .. })
+            || matches!(t, Type::Unit | Type::Never)
+            || self.result_of(t).is_some()
+            || self.auto_try.last() == Some(&e.id)
+        {
+            return;
+        }
+        let fine = match &self.callees[e.id] {
+            // Removing, or waiting for a message, is something done.
+            Some(Callee::MapRemove | Callee::ChanRecv) => true,
+            Some(Callee::Func { sym, .. }) => self.ignorable.contains(sym),
+            _ => false,
+        };
+        if fine {
+            return;
+        }
+        let call = call_text(e);
+        self.nowhere.push(
+            Diag::new(
+                format!("`{call}` gives {}, and nothing uses it", self.tn(t)),
+                e.span,
+            )
+            .help(format!(
+                "keep it (`let answer = {call}`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = {call}`"
+            )),
+        );
     }
 
     /// A `T!` result used as a statement: its error would be lost.

@@ -847,6 +847,7 @@ followed by a line break, and the settings must be followed by `fn` (not
 | `@inline` | none |
 | `@noinline` | none |
 | `@cold` | none |
+| `@ignorable` | none |
 | `@checked` | none |
 | `@unchecked` | `overflow`, `bounds` (zero, one or both) |
 

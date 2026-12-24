@@ -1,0 +1,60 @@
+// What a call gives back may be left unused when the call can fail, when the
+// function says so with `@ignorable`, when it removes or waits, or with
+// `let _ =`. Anything else is refused (tests/errors/statements.bx).
+import process
+
+type Counter {
+  name: String
+
+  @ignorable
+  fn count(self, n: Int) -> Int {
+    print("{self.name} {n}")
+    n + 1
+  }
+}
+
+@ignorable
+fn log(text: String) -> Bool {
+  print(text)
+  true
+}
+
+fn save(n: Int) -> Int! {
+  if n > 1 {
+    return Invalid("no {n}")
+  }
+  print("saved {n}")
+  n
+}
+
+fn work(done: Channel[Int]) {
+  done.send(1)
+}
+
+fn all() -> ! {
+  save(1)
+  save(2) catch e { print(e.message) }
+  save(3)
+}
+
+fn last() -> ! {
+  log("last line")
+}
+
+fn main() {
+  log("start")
+  Counter("trucks").count(3)
+  let _ = "a,b".split(",")
+
+  var stock = {"latte": 3}
+  stock.remove("latte")
+
+  let done: Channel[Int] = channel()
+  let p = spawn work(done)
+  done.receive()
+  p.wait()
+  p.wait_within(10)
+
+  last() catch _ {}
+  all() catch e { print("up: {e.message}") }
+}

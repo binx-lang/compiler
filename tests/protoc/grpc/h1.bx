@@ -678,7 +678,7 @@ type ServerWriter {
   // A failed write needs nothing here: the reader sees the connection
   // end, and says Lost.
   var fn write(self, data: Bytes) {
-    self.link.write(data)
+    let _ = self.link.write(data)
   }
 }
 
@@ -972,7 +972,7 @@ type ClientWriter {
             out = out + "0\r\n\r\n".to_bytes()
             self.sent_all = true
           }
-          self.link.write(out)
+          let _ = self.link.write(out)
         }
         match self.notes {
           some(n) -> n.send(h2.Written)
@@ -1026,7 +1026,7 @@ type ClientWriter {
     self.notes = notes
     self.sent_all = whole
     self.answered = false
-    self.link.write((head + more + CRLF).to_bytes() + body)
+    let _ = self.link.write((head + more + CRLF).to_bytes() + body)
     self.call += 1
     // Before the reader gets the call: a fast answer never comes first.
     notes.send(h2.Opened(self.call, self.inbox))

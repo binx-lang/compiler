@@ -54,6 +54,7 @@ enum Exit {
 // Waits until the process has ended, then says how. Waiting for one that has
 // already ended returns at once, and any number of processes can wait for the
 // same one.
+@ignorable
 fn wait(p: Process) -> Exit {
   let done = bx_proc_chan(p)
   for _ in done {
@@ -66,6 +67,7 @@ fn wait(p: Process) -> Exit {
 
 // As `wait`, but gives up after `ms` milliseconds: none if the process is
 // still running then (it keeps running; `stop` it if it should end).
+@ignorable
 fn wait_within(p: Process, ms: Int) -> Exit? {
   let _ = bx_proc_chan(p).receive_within(ms)
   if not bx_proc_ended(p) {

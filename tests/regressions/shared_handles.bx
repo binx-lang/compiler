@@ -46,7 +46,7 @@ fn restarter(p: Process, id: Int, out: Channel[Int]) {
   var bad = 0
   for i in 0..20000 {
     let mine = "a string of my own {i}{id}"
-    p.restart()
+    let _ = p.restart()
     if mine != "a string of my own {i}{id}" {
       bad += 1
     }
