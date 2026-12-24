@@ -936,6 +936,9 @@ type ClientWriter {
   o: Options
   next: Channel[Channel[h2.Note]]
   notes: Channel[h2.Note]? = none
+  // The number of the call it carries. Each gets its own, so that what the
+  // one before says late (that it's cancelled) never touches this one.
+  call: Int = 0
   sent_all: Bool = false
   answered: Bool = false
   closing: Bool = false
@@ -959,7 +962,10 @@ type ClientWriter {
         self.ask(fields, more, h2.empty(), end, notes)
       }
       Ask(fields, body, notes) -> self.ask(fields, "content-length: {body.len()}\r\n", body, true, notes)
-      Send(_, data, end) -> {
+      Send(id, data, end) -> {
+        if id != self.call {
+          return
+        }
         if not self.sent_all and has_notes(self.notes) {
           var out = if data.len() > 0 { chunk(data) } else { h2.empty() }
           if end {
@@ -983,9 +989,12 @@ type ClientWriter {
         }
         self.idle()
       }
-      Cancel(_, _) -> {
-        self.notes = none
-        self.closed = true
+      Cancel(id, _) -> {
+        // A call that already ended has nothing to cancel.
+        if id == self.call and has_notes(self.notes) {
+          self.notes = none
+          self.closed = true
+        }
       }
       Lost(why, _) -> {
         self.why = why
@@ -1018,8 +1027,10 @@ type ClientWriter {
     self.sent_all = whole
     self.answered = false
     self.link.write((head + more + CRLF).to_bytes() + body)
+    self.call += 1
+    // Before the reader gets the call: a fast answer never comes first.
+    notes.send(h2.Opened(self.call, self.inbox))
     self.next.send(notes)
-    notes.send(h2.Opened(1, self.inbox))
   }
 
   // The call ended: free for the next one.

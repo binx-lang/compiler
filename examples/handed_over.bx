@@ -1,0 +1,224 @@
+// `x.add(1)` of a `var fn`, and `x = add(x, 1)`, change the value in place
+// when nobody else holds it. When somebody does, they keep what they had.
+
+import process
+
+type Writer {
+  out: List[Int] = []
+  names: Map[String, Int] = {}
+  text: String = ""
+
+  var fn add(self, n: Int) {
+    self.out.push(n)
+    self.names["n{n}"] = n
+    self.text = self.text + "{n},"
+  }
+
+  // Looks at `other`, which may be the very same value.
+  var fn add_all(self, other: Writer) {
+    for n in other.out {
+      self.out.push(n * 10)
+    }
+  }
+
+  var fn both(self, n: Int) {
+    self.add(n)
+    self.add(n + 1)
+  }
+
+  var fn deep(self, n: Int) {
+    if n > 0 {
+      self.out.push(n)
+      self.deep(n - 1)
+    }
+  }
+
+  fn show(self) -> String {
+    "{shown(self.out)} {self.names.len()} {self.text}"
+  }
+}
+
+type Page {
+  head: Writer = Writer()
+  body: Writer = Writer()
+  best: Writer? = none
+
+  var fn line(self, n: Int) {
+    self.head.add(n)
+    self.body.both(n)
+  }
+}
+
+type Book {
+  page: Page = Page()
+  count: Int = 0
+}
+
+fn shown(xs: List[Int]) -> String {
+  var out: List[String] = []
+  for x in xs {
+    out.push("{x}")
+  }
+  "[" + out.join(" ") + "]"
+}
+
+fn push(xs: List[Int], n: Int) -> List[Int] {
+  var out = xs
+  out.push(n)
+  out
+}
+
+fn join(a: List[Int], b: List[Int], n: Int) -> List[Int] {
+  var out = a
+  out.push(b.len() + n)
+  out
+}
+
+fn grow(s: String, by: String) -> String {
+  s + by
+}
+
+fn put(m: Map[String, List[Int]], key: String, n: Int) -> Map[String, List[Int]] {
+  var out = m
+  var items = out[key] ?? []
+  items.push(n)
+  out[key] = items
+  out
+}
+
+fn maybe(xs: List[Int]?, n: Int) -> List[Int]? {
+  match xs {
+    some(l) -> push(l, n)
+    none -> if n > 1 { [n] } else { none }
+  }
+}
+
+fn total(xs: List[Int]) -> Int {
+  var sum = 0
+  for x in xs {
+    sum += x
+  }
+  sum
+}
+
+fn main() {
+  // Copies made before keep what they had.
+  var w = Writer()
+  w.add(1)
+  let before = w
+  w.add(2)
+  let kept = [w, before]
+  w.both(3)
+  print(before.show())
+  print(w.show())
+  print(kept[0].show())
+
+  // The value itself among the arguments.
+  w.add_all(w)
+  print(w.show())
+  var xs = [1, 2]
+  xs = join(xs, xs, xs.len())
+  xs = join(push(xs, 7), xs, 0)
+  xs = push(xs, total(xs))
+  print(shown(xs))
+
+  // Fields, and what's around them shared.
+  var book = Book()
+  book.page.line(1)
+  let old = book
+  book.page.line(5)
+  book.page.head.add(9)
+  let page = book.page
+  book.page.body.add_all(book.page.body)
+  book.count += 1
+  print("{old.page.head.show()} | {old.page.body.show()} | {old.count}")
+  print("{book.page.head.show()} | {book.page.body.show()} | {book.count}")
+  print(page.body.show())
+
+  // In a list: through a copy.
+  var pages = [Page(), Page()]
+  var first = pages[0]
+  first.line(2)
+  pages[0] = first
+  first.line(3)
+  print("{pages[0].head.show()} | {pages[1].head.show()} | {first.head.show()}")
+
+  // Text, maps, optionals, constants.
+  var s = "a"
+  let a = s
+  for i in 0..3 {
+    s = grow(s, "{i}")
+  }
+  print("{a} {s}")
+  var m: Map[String, List[Int]] = {}
+  for i in 0..6 {
+    m = put(m, "k{i % 2}", i)
+  }
+  print("{shown(m["k0"] ?? [])} {shown(m["k1"] ?? [])}")
+  var o: List[Int]? = none
+  for i in 0..4 {
+    o = maybe(o, i)
+  }
+  print(shown(o ?? []))
+  var fixed = [1, 2, 3]
+  for _ in 0..2 {
+    fixed = push(fixed, 4)
+  }
+  print(shown(fixed))
+
+  // Recursion, and a process with its own copy.
+  var d = Writer()
+  d.deep(5)
+  print(d.show())
+  let ch: Channel[String] = channel()
+  spawn worker(d, ch)
+  d.add(6)
+  print(ch.receive() ?? "")
+  print(d.show())
+
+  // A crash in the middle of the call: what was handed over is freed once.
+  for how in 0..4 {
+    let p = spawn crash(how)
+    match p.wait() {
+      Crashed(message) -> print("crashed: {message}")
+      _ -> print("finished")
+    }
+  }
+}
+
+fn worker(w: Writer, ch: Channel[String]) {
+  var mine = w
+  mine.add(100)
+  ch.send(mine.show())
+}
+
+type Fragile {
+  w: Writer = Writer()
+
+  var fn fall(self, at: Int) {
+    self.w.add(1)
+    self.w.out[at] = 1
+  }
+}
+
+type Outer {
+  f: Fragile = Fragile()
+  log: List[String] = ["Montréal"]
+}
+
+fn crash(how: Int) {
+  var f = Fragile()
+  var o = Outer()
+  o.f.w.add(3)
+  let shared = o
+  match how {
+    0 -> f.fall(5)
+    1 -> o.f.fall(7)
+    2 -> {
+      o.log.push("Laval")
+      o.f.fall(9)
+    }
+    _ -> f.fall(0)
+  }
+  print("{shared.f.w.show()} {f.w.show()} {o.log.join(" ")}")
+}
