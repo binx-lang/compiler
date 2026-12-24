@@ -177,6 +177,11 @@ static Config *config_new(int endpoint) {
     mbedtls_x509_crt_init(&c->other);
     mbedtls_ssl_config_defaults(&c->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &drbg);
+    // The key exchanges browsers and servers use, quickest first: without
+    // P-521, which is slow enough to help someone overload a server.
+    static const uint16_t groups[] = {MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+                                      MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_NONE};
+    mbedtls_ssl_conf_groups(&c->conf, groups);
     // TLS 1.2 at least: 1.0 and 1.1 are broken and switched off everywhere.
     mbedtls_ssl_conf_min_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
     c->refs = 1;

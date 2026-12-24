@@ -28,6 +28,7 @@ extern fn bx_crypto_rsa_encrypt(pem: String, data: Bytes) -> Bytes?
 extern fn bx_crypto_rsa_sign(pem: String, data: Bytes, bits: Int, pss: Bool) -> Bytes?
 extern fn bx_crypto_rsa_verify(pem: String, data: Bytes, sig: Bytes, bits: Int, pss: Bool) -> Bool
 extern fn bx_crypto_rsa_public_key(pem: String) -> Bytes?
+extern fn bx_crypto_rsa_generate(bits: Int) -> Bytes?
 extern fn bx_crypto_hmac_md5(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_hmac_sha256(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
@@ -277,6 +278,30 @@ fn rsa_public_key(private_key: String) -> Bytes! {
     some(b) -> b
     none -> Invalid("crypto.rsa_public_key: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)")
   }
+}
+
+// The same as PEM: what rsa_verify, rsa_encrypt and other programs read.
+fn rsa_public_pem(private_key: String) -> String! {
+  let der = rsa_public_key(private_key) catch _ {
+    return Invalid("crypto.rsa_public_pem: not an RSA private key in PEM")
+  }
+  pem("PUBLIC KEY", der)
+}
+
+/*
+  A new RSA private key, as PEM (PKCS#8, not encrypted): keep it secret.
+  `bits` is its size: 2048 is enough today, 3072 to keep signatures valid
+  past 2030, 4096 at most in practice. It takes a noticeable time, more for a
+  larger key: make one and store it, never one per request. Where you can
+  choose, an Ed25519 or P-256 key is as strong, smaller and quicker.
+
+  Panics when `bits` isn't 2048 to 8192 and a multiple of 8.
+*/
+fn rsa_generate(bits: Int) -> String {
+  if bits < 2048 or bits > 8192 or bits % 8 != 0 {
+    panic("crypto.rsa_generate: an RSA key has 2048 to 8192 bits, a multiple of 8, got {bits}")
+  }
+  pem("PRIVATE KEY", bx_crypto_rsa_generate(bits) ?? panic("crypto.rsa_generate: the system gave no random numbers"))
 }
 
 // HMAC-MD5 of `msg` with `key`: 16 bytes. Only for old protocols that ask
@@ -664,7 +689,95 @@ fn p384_from_jwk(jwk: String) -> String! {
   ec_from_jwk("p384_from_jwk", 384, jwk)
 }
 
-// What the two curves share: `bits` is the curve's size, `name` the function
+// ---------------------------------------------------------------- P-521
+
+/*
+  P-521 with SHA-512: the largest of the three, with the same functions, for
+  JWT's ES512 and the few certificates and security keys that use it. It's
+  the slowest, and P-256 is strong enough for keys of your own. (521 is right:
+  its numbers take 66 bytes, the first of which is 0 or 1.)
+*/
+
+// A new private key, as PEM.
+fn p521_generate() -> String {
+  ec_generate(521)
+}
+
+// The public key, as PEM, of a private key (PEM). Invalid when it isn't a
+// P-521 private key.
+fn p521_public_key(private_key: String) -> String! {
+  ec_public_key("p521_public_key", 521, private_key)
+}
+
+/*
+  The signature of `data` with a private key (PEM): r and s, 66 bytes
+  each, as JWS (ES512) and WebAuthn's COSE keys want it. The same key and
+  data always give the same signature (RFC 6979). Invalid when the key
+  isn't a P-521 private key.
+*/
+fn p521_sign(private_key: String, data: Bytes) -> Bytes! {
+  ec_sign("p521_sign", 521, private_key, data, 512, false)
+}
+
+// p521_sign, with the signature in DER (ASN.1): what X.509, TLS, OpenSSL's
+// `dgst -sign`, Java and most libraries write by default.
+fn p521_sign_der(private_key: String, data: Bytes) -> Bytes! {
+  ec_sign("p521_sign_der", 521, private_key, data, 512, true)
+}
+
+// Whether `signature` (132 bytes: r and s) signs `data` for `public_key`
+// (PEM). false for a wrong key, data or signature, and for anything
+// malformed.
+fn p521_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool {
+  bx_crypto_ec_verify(521, public_key, data, signature, 512, false)
+}
+
+// p521_verify for a DER signature (WebAuthn assertions, X.509).
+fn p521_verify_der(public_key: String, data: Bytes, signature: Bytes) -> Bool {
+  bx_crypto_ec_verify(521, public_key, data, signature, 512, true)
+}
+
+// p521_verify_der for a signature made with the hash you choose: some web
+// certificates pair P-521 with SHA-256 or SHA-384.
+fn p521_verify_der_with(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool {
+  bx_crypto_ec_verify(521, public_key, data, signature, bits_of(hash), true)
+}
+
+// The public point of a public key (PEM), uncompressed: 0x04, then x and
+// y, 66 bytes each (133 bytes). Invalid when it isn't a P-521 public key.
+fn p521_point(public_key: String) -> Bytes! {
+  ec_point("p521_point", 521, public_key)
+}
+
+// A public key (PEM) from its point: 133 bytes uncompressed (0x04, x, y),
+// or 67 compressed (0x02 or 0x03, x). Invalid when the point isn't on the
+// curve.
+fn p521_from_point(point: Bytes) -> String! {
+  ec_from_point("p521_from_point", 521, point)
+}
+
+/*
+  A key (PEM) as a JSON Web Key (RFC 7517), the form JWKS endpoints and
+  WebCrypto use:
+
+    {"kty":"EC","crv":"P-521","x":"...","y":"..."}
+
+  with "d" too for a private key. Invalid when it isn't a P-521 key.
+*/
+fn p521_to_jwk(key: String) -> String! {
+  ec_to_jwk("p521_to_jwk", 521, key)
+}
+
+/*
+  A JSON Web Key as PEM: a private key when it has "d", else a public one.
+  Invalid when it isn't a P-521 key ("kty" "EC", "crv" "P-521"), or its
+  point isn't on the curve, or "d" doesn't match it.
+*/
+fn p521_from_jwk(jwk: String) -> String! {
+  ec_from_jwk("p521_from_jwk", 521, jwk)
+}
+
+// What the three curves share: `bits` is the curve's size, `name` the function
 // that was called, for its message.
 
 private fn ec_generate(bits: Int) -> String {
@@ -705,7 +818,7 @@ private fn ec_to_jwk(name: String, bits: Int, key: String) -> String! {
   let private_key = key.contains("PRIVATE KEY")
   let public_pem = if private_key { ec_public_key(name, bits, key) } else { key }
   let point = ec_point(name, bits, public_pem)
-  let n = bits / 8
+  let n = (bits + 7) / 8
   let x = base64.url_encode(point.slice(1, n + 1))
   let y = base64.url_encode(point.slice(n + 1, 2 * n + 1))
   if not private_key {
@@ -730,7 +843,7 @@ private fn ec_from_jwk(name: String, bits: Int, jwk: String) -> String! {
   if k.kty != "EC" or k.crv != "P-{bits}" {
     return Invalid("crypto.{name}: not a P-{bits} JSON Web Key (\"kty\" must be \"EC\" and \"crv\" \"P-{bits}\")")
   }
-  let n = bits / 8
+  let n = (bits + 7) / 8
   let x = base64.url_decode(k.x) ?? "".to_bytes()
   let y = base64.url_decode(k.y) ?? "".to_bytes()
   if x.len() != n or y.len() != n {
