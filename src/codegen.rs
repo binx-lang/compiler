@@ -4135,7 +4135,7 @@ impl<'a> Gen<'a> {
         if !is_ref(self.ty(target)) {
             return None;
         }
-        handed_over(self.chk, target, value)
+        crate::check::handed_over(self.chk, target, value)
             .filter(|a| !self.converted(a))
             .map(|a| (target.clone(), a as *const Expr))
     }
@@ -5156,38 +5156,6 @@ fn quiet(chk: &Checked, e: &Expr) -> bool {
             ok.get()
         }
     }
-}
-
-/// `x = f(x, ...)`, which `x.m(...)` of a `var fn` is too, where the function
-/// called is BinX's own: the argument that is `x`. `x` is a variable or a
-/// field of one. The call's result replaces it, so the caller can let go of
-/// it for the call, and the function changes it in place instead of copying.
-pub fn handed_over<'e>(chk: &Checked, target: &Expr, value: &'e Expr) -> Option<&'e Expr> {
-    fn same(a: &Expr, b: &Expr) -> bool {
-        match (&a.kind, &b.kind) {
-            (ExprKind::Var(a), ExprKind::Var(b)) => a == b,
-            (
-                ExprKind::Field {
-                    base: a, name: x, ..
-                },
-                ExprKind::Field {
-                    base: b, name: y, ..
-                },
-            ) => x == y && same(a, b),
-            _ => false,
-        }
-    }
-    if !matches!(chk.callees[value.id], Some(Callee::Func { .. })) {
-        return None;
-    }
-    let (recv, args) = match &value.kind {
-        ExprKind::Call { args, .. } => (None, args),
-        ExprKind::Method { recv, args, .. } => (Some(&**recv), args),
-        _ => return None,
-    };
-    recv.into_iter()
-        .chain(args.iter().map(|a| &a.value))
-        .find(|a| same(target, a))
 }
 
 /// Variables changed by a block inside an expression, where an operand

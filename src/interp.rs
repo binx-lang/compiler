@@ -241,7 +241,7 @@ enum Op {
     Index(u32),
     StorePath(u32, Rc<[PStep]>),
     /// Lets go of a variable, or a field of one, whose value was just loaded
-    /// for a call that replaces it (codegen.rs's `handed_over`).
+    /// for a call that replaces it (check.rs's `handed_over`).
     Give(u32),
     GivePath(u32, Rc<[PStep]>),
     PushPath(u32, Rc<[PStep]>),
@@ -407,7 +407,7 @@ impl<'a> Comp<'a> {
                 let p = as_place(target).expect("checked: assignment target is a place");
                 let root = self.slot(p.root);
                 if p.steps.is_empty() {
-                    self.giving = crate::codegen::handed_over(self.chk, target, value)
+                    self.giving = crate::check::handed_over(self.chk, target, value)
                         .map(|_| (value.id, Op::Give(root)));
                     self.expr(value);
                     self.emit(Op::Store(root));
@@ -416,7 +416,7 @@ impl<'a> Comp<'a> {
                     let indexes = p.steps.iter().filter(|s| matches!(s, Step::Index { .. }));
                     let n = indexes.count();
                     self.held += n;
-                    self.giving = crate::codegen::handed_over(self.chk, target, value)
+                    self.giving = crate::check::handed_over(self.chk, target, value)
                         .map(|_| (value.id, Op::GivePath(root, steps.clone())));
                     self.expr(value);
                     self.held -= n;
