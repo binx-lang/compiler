@@ -32,10 +32,10 @@ fn src() -> PathBuf {
 }
 
 /// The packages generated code imports, next to it: protobuf, and grpc
-/// (with its HTTP/2 and HPACK) for files with services.
+/// (with its HTTP/1.1, HTTP/2 and HPACK) for files with services.
 fn packages_into(dir: &Path) {
     fs::copy(src().join("protobuf.bx"), dir.join("protobuf.bx")).unwrap();
-    for f in ["grpc.bx", "h2.bx", "hpack.bx"] {
+    for f in ["grpc.bx", "h1.bx", "h2.bx", "hpack.bx"] {
         fs::copy(src().join("grpc").join(f), dir.join(f)).unwrap();
     }
 }
@@ -118,6 +118,7 @@ fn the_copies_are_the_published_packages() {
     for (package, name, copy) in [
         ("protobuf", "protobuf.bx", "protobuf.bx"),
         ("grpc", "grpc.bx", "grpc/grpc.bx"),
+        ("grpc", "h1.bx", "grpc/h1.bx"),
         ("grpc", "h2.bx", "grpc/h2.bx"),
         ("grpc", "hpack.bx", "grpc/hpack.bx"),
     ] {
