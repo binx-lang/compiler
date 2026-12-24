@@ -205,7 +205,7 @@ fn a_cut_answer_is_a_failure() {
             return;
         };
         let (head, body) = match r.as_str() {
-            "GET /broken" => ("", "partial"),
+            "GET /broken" | "GET /broken-late" => ("", "partial"),
             "GET /whole" => ("", "to the end"),
             "GET /broken-length" => ("Content-Length: 100\r\n", "partial"),
             "GET /short-length" => ("Content-Length: 100\r\n", "partial"),
@@ -215,7 +215,9 @@ fn a_cut_answer_is_a_failure() {
         };
         let _ = s.write_all(format!("HTTP/1.1 200 OK\r\n{head}\r\n{body}").as_bytes());
         // A reset can throw away what the client hasn't read yet.
-        thread::sleep(Duration::from_millis(200));
+        // For "late", long after the client's 100 ms, however busy the computer.
+        let wait = if r == "GET /broken-late" { 10_000 } else { 200 };
+        thread::sleep(Duration::from_millis(wait));
         if r.contains("broken") {
             reset(s);
         }
@@ -227,7 +229,7 @@ fn a_cut_answer_is_a_failure() {
   for path in ["/broken", "/whole", "/broken-length", "/short-length", "/wrong-length", "/broken-chunk", "/nothing"] {{
     show(path, api.get(path))
   }}
-  show("late", api.timeout(100).get("/broken"))
+  show("late", api.timeout(100).get("/broken-late"))
 }}
 "#
         )
