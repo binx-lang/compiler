@@ -337,9 +337,9 @@ point of a private key: crypto.p256_point: not a P-256 public key in PEM
 from 64 bytes: crypto.p256_from_point: not a point on P-256 (64 bytes)
 from nothing: crypto.p256_from_point: not a point on P-256 (0 bytes)
 from off the curve: crypto.p256_from_point: not a point on P-256 (65 bytes)
-jwk of garbage: crypto.p256_point: not a P-256 public key in PEM
-jwk of a bad private key: crypto.p256_public_key: {pem_err}
-jwk of RSA: crypto.p256_point: not a P-256 public key in PEM
+jwk of garbage: crypto.p256_to_jwk: not a P-256 public key in PEM
+jwk of a bad private key: crypto.p256_to_jwk: {pem_err}
+jwk of RSA: crypto.p256_to_jwk: not a P-256 public key in PEM
 false
 false
 false
@@ -416,7 +416,7 @@ P-384: {not_jwk}
 x in standard base64: {xy}
 short y: {xy}
 y not base64url: {xy}
-off the curve: crypto.p256_from_point: not a point on P-256 (65 bytes)
+off the curve: crypto.p256_from_jwk: not a point on P-256 (65 bytes)
 d not base64url: {d32}
 d short: {d32}
 d zero: {not_d}
