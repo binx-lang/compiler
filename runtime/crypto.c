@@ -46,6 +46,19 @@ void *bx_crypto_sha512(const BxStr *data) {
     return bx_str_from((const char *)out, 64);
 }
 
+void *bx_crypto_sha384(const BxStr *data) {
+    unsigned char out[64];
+    mbedtls_sha512((const unsigned char *)data->data, (size_t)data->len, out, 1);
+    return bx_str_from((const char *)out, 48);
+}
+
+void *bx_crypto_hmac_sha384(const BxStr *key, const BxStr *msg) {
+    unsigned char out[48];
+    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA384), (const unsigned char *)key->data,
+                    (size_t)key->len, (const unsigned char *)msg->data, (size_t)msg->len, out);
+    return bx_str_from((const char *)out, 48);
+}
+
 void *bx_crypto_hmac_sha512(const BxStr *key, const BxStr *msg) {
     unsigned char out[64];
     mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA512), (const unsigned char *)key->data,
@@ -195,42 +208,65 @@ static int rsa_private(mbedtls_pk_context *pk, const BxStr *pem) {
     return 0;
 }
 
-// The RSASSA-PKCS1-v1_5 signature of `data` with SHA-256 (RS256, DKIM's
-// rsa-sha256), made with the RSA private key in `pem`. NULL when it isn't one.
-void *bx_crypto_rsa_sign_sha256(const BxStr *pem, const BxStr *data) {
+// SHA-256, SHA-384 or SHA-512 (`bits`, which std/crypto.bx gives) of `data`
+// into `out`: its length; `*type` is mbedTLS's name for it.
+static size_t hash_of(int64_t bits, const BxStr *data, unsigned char out[64], mbedtls_md_type_t *type) {
+    const unsigned char *in = (const unsigned char *)data->data;
+    if (bits == 256) {
+        *type = MBEDTLS_MD_SHA256;
+        mbedtls_sha256(in, (size_t)data->len, out, 0);
+    } else {
+        *type = bits == 384 ? MBEDTLS_MD_SHA384 : MBEDTLS_MD_SHA512;
+        mbedtls_sha512(in, (size_t)data->len, out, bits == 384);
+    }
+    return (size_t)bits / 8;
+}
+
+// The RSA signature of `data` hashed with SHA-`bits`, by the private key in
+// `pem`: RSASSA-PKCS1-v1_5 (RS256, DKIM), or RSASSA-PSS with `pss` 1 (PS256),
+// whose salt is as long as the hash. NULL when the key isn't an RSA one, or
+// is too short for the hash.
+void *bx_crypto_rsa_sign(const BxStr *pem, const BxStr *data, int64_t bits, int64_t pss) {
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     void *result = NULL;
     if (rsa_private(&pk, pem) == 0) {
         mbedtls_rsa_context *rsa = mbedtls_pk_rsa(pk);
-        unsigned char hash[32];
-        unsigned char sig[MBEDTLS_MPI_MAX_SIZE];
-        size_t olen = 0;
-        if (mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE) == 0 &&
-            mbedtls_sha256((const unsigned char *)data->data, (size_t)data->len, hash, 0) == 0 &&
-            mbedtls_pk_sign(&pk, MBEDTLS_MD_SHA256, hash, sizeof hash, sig, sizeof sig, &olen, os_random, NULL) ==
-                0) {
-            result = bx_str_from((const char *)sig, (int64_t)olen);
+        unsigned char hash[64], sig[MBEDTLS_MPI_MAX_SIZE];
+        mbedtls_md_type_t type;
+        size_t n = hash_of(bits, data, hash, &type);
+        int rc = mbedtls_rsa_set_padding(rsa, pss ? MBEDTLS_RSA_PKCS_V21 : MBEDTLS_RSA_PKCS_V15,
+                                         pss ? type : MBEDTLS_MD_NONE);
+        if (rc == 0) {
+            rc = pss ? mbedtls_rsa_rsassa_pss_sign_ext(rsa, os_random, NULL, type, (unsigned)n, hash, (int)n, sig)
+                     : mbedtls_rsa_pkcs1_sign(rsa, os_random, NULL, type, (unsigned)n, hash, sig);
         }
+        if (rc == 0) result = bx_str_from((const char *)sig, (int64_t)mbedtls_rsa_get_len(rsa));
     }
     mbedtls_pk_free(&pk);
     return result;
 }
 
-// Whether `sig` is the RSASSA-PKCS1-v1_5 SHA-256 signature of `data` by the
-// RSA public key in `pem`. 0 when it isn't, or the key isn't one.
-int64_t bx_crypto_rsa_verify_sha256(const BxStr *pem, const BxStr *data, const BxStr *sig) {
+// Whether `sig` is such a signature of `data` by the RSA public key in `pem`.
+// 0 when it isn't, or the key isn't one. A PSS salt must be as long as the
+// hash, as JWT, TLS and web certificates ask.
+int64_t bx_crypto_rsa_verify(const BxStr *pem, const BxStr *data, const BxStr *sig, int64_t bits, int64_t pss) {
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     char *text = pem_text(pem);
     int64_t ok = 0;
-    unsigned char hash[32];
     if (mbedtls_pk_parse_public_key(&pk, (const unsigned char *)text, (size_t)pem->len + 1) == 0 &&
-        mbedtls_pk_get_type(&pk) == MBEDTLS_PK_RSA &&
-        mbedtls_rsa_set_padding(mbedtls_pk_rsa(pk), MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE) == 0 &&
-        mbedtls_sha256((const unsigned char *)data->data, (size_t)data->len, hash, 0) == 0) {
-        ok = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, sizeof hash, (const unsigned char *)sig->data,
-                               (size_t)sig->len) == 0;
+        mbedtls_pk_get_type(&pk) == MBEDTLS_PK_RSA) {
+        mbedtls_rsa_context *rsa = mbedtls_pk_rsa(pk);
+        unsigned char hash[64];
+        mbedtls_md_type_t type;
+        size_t n = hash_of(bits, data, hash, &type);
+        const unsigned char *given = (const unsigned char *)sig->data;
+        ok = (size_t)sig->len == mbedtls_rsa_get_len(rsa) &&
+             mbedtls_rsa_set_padding(rsa, pss ? MBEDTLS_RSA_PKCS_V21 : MBEDTLS_RSA_PKCS_V15,
+                                     pss ? type : MBEDTLS_MD_NONE) == 0 &&
+             (pss ? mbedtls_rsa_rsassa_pss_verify_ext(rsa, type, (unsigned)n, hash, type, (int)n, given)
+                  : mbedtls_rsa_pkcs1_verify(rsa, type, (unsigned)n, hash, given)) == 0;
     }
     free(text);
     mbedtls_pk_free(&pk);
@@ -605,20 +641,25 @@ void *bx_crypto_argon2id(const BxStr *password, const BxStr *salt, int64_t sizes
     return s;
 }
 
-// ---------------------------------------------------------------- ECDSA P-256
+// ---------------------------------------------------------------- ECDSA P-256 and P-384
 
 /*
-  ECDSA on P-256 (secp256r1, NIST's curve: JWT's ES256, WebAuthn, TLS),
-  with SHA-256, from mbedTLS: constant-time point multiplication, and
+  ECDSA on P-256 and P-384 (secp256r1 and secp384r1, NIST's curves: JWT's
+  ES256 and ES384, WebAuthn, TLS), from mbedTLS: constant-time point multiplication, and
   deterministic signatures (RFC 6979), so no weak random number can leak
   the key. Keys travel as DER: PKCS#8 private keys (SEC1 "EC PRIVATE KEY"
   is read too) and SubjectPublicKeyInfo public keys; std/crypto.bx turns
   them into PEM and back.
 */
 
-// A P-256 key from DER or PEM (`text` NUL-terminated for PEM): 0 when it
+// The curve of `bits` (256 or 384, which std/crypto.bx gives).
+static mbedtls_ecp_group_id curve_of(int64_t bits) {
+    return bits == 256 ? MBEDTLS_ECP_DP_SECP256R1 : MBEDTLS_ECP_DP_SECP384R1;
+}
+
+// A key on that curve from DER or PEM (`text` NUL-terminated for PEM): 0 when it
 // is one, -1 otherwise. `private_key` asks for a private one.
-static int p256_load(mbedtls_pk_context *pk, const BxStr *key, int private_key) {
+static int ec_load(mbedtls_pk_context *pk, int64_t bits, const BxStr *key, int private_key) {
     mbedtls_pk_init(pk);
     // PEM needs its terminating NUL counted; DER is read as it is.
     char *text = malloc((size_t)key->len + 1);
@@ -632,66 +673,67 @@ static int p256_load(mbedtls_pk_context *pk, const BxStr *key, int private_key) 
     mbedtls_platform_zeroize(text, (size_t)key->len + 1);
     free(text);
     if (rc != 0 || mbedtls_pk_get_type(pk) != MBEDTLS_PK_ECKEY ||
-        mbedtls_pk_ec(*pk)->MBEDTLS_PRIVATE(grp).id != MBEDTLS_ECP_DP_SECP256R1) {
+        mbedtls_pk_ec(*pk)->MBEDTLS_PRIVATE(grp).id != curve_of(bits)) {
         mbedtls_pk_free(pk);
         return -1;
     }
     return 0;
 }
 
-// The PKCS#8 DER of a P-256 private key, around its SEC1 DER: the version
-// 0, the algorithm (id-ecPublicKey, prime256v1), and SEC1 in an OCTET
-// STRING. mbedTLS writes SEC1 only; Go, OpenSSL and Java read PKCS#8.
-static void *p256_pkcs8(mbedtls_pk_context *pk) {
-    unsigned char buf[256];
-    int n = mbedtls_pk_write_key_der(pk, buf, sizeof buf);
-    if (n <= 0 || n > 127) return NULL;
-    const unsigned char head[] = {0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
-                                  0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
-    unsigned char out[200];
-    size_t inner = sizeof head + 2 + (size_t)n;
+// A DER tag and length (below 256) at `out`: how many bytes that took.
+static size_t der_head(unsigned char *out, unsigned char tag, size_t len) {
     size_t at = 0;
-    out[at++] = 0x30;
-    out[at++] = 0x81;
-    out[at++] = (unsigned char)inner;
-    memcpy(out + at, head, sizeof head);
-    at += sizeof head;
-    out[at++] = 0x04;
-    out[at++] = (unsigned char)n;
-    memcpy(out + at, buf + sizeof buf - (size_t)n, (size_t)n);
+    out[at++] = tag;
+    if (len > 127) out[at++] = 0x81;
+    out[at++] = (unsigned char)len;
+    return at;
+}
+
+// The PKCS#8 DER of a private key, around its SEC1 DER: the version 0, the
+// algorithm (id-ecPublicKey and the curve), and SEC1 in an OCTET STRING.
+// mbedTLS writes SEC1 only; Go, OpenSSL and Java read PKCS#8.
+static void *ec_pkcs8(mbedtls_pk_context *pk, int64_t bits) {
+    static const unsigned char p256[] = {0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+                                         0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
+    static const unsigned char p384[] = {0x02, 0x01, 0x00, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce,
+                                         0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22};
+    const unsigned char *head = bits == 256 ? p256 : p384;
+    size_t head_len = bits == 256 ? sizeof p256 : sizeof p384;
+    // SEC1 is 121 bytes for P-256 and 167 for P-384.
+    unsigned char sec1[200], out[240], octets[3];
+    int n = mbedtls_pk_write_key_der(pk, sec1, sizeof sec1);
+    if (n <= 0) return NULL;
+    size_t octets_len = der_head(octets, 0x04, (size_t)n);
+    size_t at = der_head(out, 0x30, head_len + octets_len + (size_t)n);
+    memcpy(out + at, head, head_len);
+    at += head_len;
+    memcpy(out + at, octets, octets_len);
+    at += octets_len;
+    memcpy(out + at, sec1 + sizeof sec1 - (size_t)n, (size_t)n);
     at += (size_t)n;
     void *s = bx_str_from((const char *)out, (int64_t)at);
-    mbedtls_platform_zeroize(buf, sizeof buf);
+    mbedtls_platform_zeroize(sec1, sizeof sec1);
     mbedtls_platform_zeroize(out, sizeof out);
     return s;
 }
 
-// A new P-256 private key, as PKCS#8 DER.
-void *bx_crypto_p256_generate(void) {
+// A new private key, as PKCS#8 DER.
+void *bx_crypto_ec_generate(int64_t bits) {
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     void *s = NULL;
     if (mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) == 0 &&
-        mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(pk), os_random, NULL) == 0) {
-        s = p256_pkcs8(&pk);
+        mbedtls_ecp_gen_key(curve_of(bits), mbedtls_pk_ec(pk), os_random, NULL) == 0) {
+        s = ec_pkcs8(&pk, bits);
     }
     mbedtls_pk_free(&pk);
     return s;
 }
 
-// A private key (PEM or DER) as PKCS#8 DER: NULL when it isn't a P-256 one.
-void *bx_crypto_p256_private_der(const BxStr *key) {
-    mbedtls_pk_context pk;
-    if (p256_load(&pk, key, 1) != 0) return NULL;
-    void *s = p256_pkcs8(&pk);
-    mbedtls_pk_free(&pk);
-    return s;
-}
-
 // The public key (SubjectPublicKeyInfo DER) of a private or public key.
-void *bx_crypto_p256_public_der(const BxStr *key, int64_t private_key) {
+void *bx_crypto_ec_public_der(int64_t bits, const BxStr *key, int64_t private_key) {
     mbedtls_pk_context pk;
-    if (p256_load(&pk, key, (int)private_key) != 0) return NULL;
+    if (ec_load(&pk, bits, key, (int)private_key) != 0) return NULL;
     unsigned char buf[200];
     int n = mbedtls_pk_write_pubkey_der(&pk, buf, sizeof buf);
     mbedtls_pk_free(&pk);
@@ -699,21 +741,21 @@ void *bx_crypto_p256_public_der(const BxStr *key, int64_t private_key) {
     return bx_str_from((const char *)buf + sizeof buf - (size_t)n, n);
 }
 
-// The public point, uncompressed (0x04, x, y: 65 bytes), of a public key.
-void *bx_crypto_p256_point(const BxStr *key) {
+// The public point, uncompressed (0x04, x, y: 65 or 97 bytes), of a public key.
+void *bx_crypto_ec_point(int64_t bits, const BxStr *key) {
     mbedtls_pk_context pk;
-    if (p256_load(&pk, key, 0) != 0) return NULL;
-    unsigned char buf[65];
+    if (ec_load(&pk, bits, key, 0) != 0) return NULL;
+    unsigned char buf[97];
     size_t n = 0;
     int rc = mbedtls_ecp_write_public_key(mbedtls_pk_ec(pk), MBEDTLS_ECP_PF_UNCOMPRESSED, &n, buf, sizeof buf);
     mbedtls_pk_free(&pk);
-    if (rc != 0 || n != 65) return NULL;
-    return bx_str_from((const char *)buf, 65);
+    if (rc != 0) return NULL;
+    return bx_str_from((const char *)buf, (int64_t)n);
 }
 
 // A public key (SubjectPublicKeyInfo DER) from an uncompressed or
 // compressed point; NULL when the point isn't on the curve.
-void *bx_crypto_p256_from_point(const BxStr *point) {
+void *bx_crypto_ec_from_point(int64_t bits, const BxStr *point) {
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     void *s = NULL;
@@ -721,7 +763,7 @@ void *bx_crypto_p256_from_point(const BxStr *point) {
         mbedtls_ecp_keypair *ec = mbedtls_pk_ec(pk);
         mbedtls_ecp_point q;
         mbedtls_ecp_point_init(&q);
-        if (mbedtls_ecp_group_load(&ec->MBEDTLS_PRIVATE(grp), MBEDTLS_ECP_DP_SECP256R1) == 0 &&
+        if (mbedtls_ecp_group_load(&ec->MBEDTLS_PRIVATE(grp), curve_of(bits)) == 0 &&
             mbedtls_ecp_point_read_binary(&ec->MBEDTLS_PRIVATE(grp), &q, (const unsigned char *)point->data,
                                           (size_t)point->len) == 0 &&
             mbedtls_ecp_check_pubkey(&ec->MBEDTLS_PRIVATE(grp), &q) == 0 &&
@@ -736,41 +778,42 @@ void *bx_crypto_p256_from_point(const BxStr *point) {
     return s;
 }
 
-// The private scalar d (32 bytes) of a private key.
-void *bx_crypto_p256_scalar(const BxStr *key) {
+// The private scalar d (32 or 48 bytes) of a private key.
+void *bx_crypto_ec_scalar(int64_t bits, const BxStr *key) {
     mbedtls_pk_context pk;
-    if (p256_load(&pk, key, 1) != 0) return NULL;
-    unsigned char d[32];
-    int rc = mbedtls_mpi_write_binary(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(d), d, 32);
+    if (ec_load(&pk, bits, key, 1) != 0) return NULL;
+    unsigned char d[48];
+    size_t n = (size_t)bits / 8;
+    int rc = mbedtls_mpi_write_binary(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(d), d, n);
     mbedtls_pk_free(&pk);
     if (rc != 0) return NULL;
-    void *s = bx_str_from((const char *)d, 32);
-    mbedtls_platform_zeroize(d, 32);
+    void *s = bx_str_from((const char *)d, (int64_t)n);
+    mbedtls_platform_zeroize(d, sizeof d);
     return s;
 }
 
-// A private key (PKCS#8 DER) from its 32-byte scalar; NULL when it's out
+// A private key (PKCS#8 DER) from its scalar; NULL when it's out
 // of range (0, or not below the curve's order).
-void *bx_crypto_p256_from_scalar(const BxStr *d) {
+void *bx_crypto_ec_from_scalar(int64_t bits, const BxStr *d) {
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     void *s = NULL;
     if (mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) == 0) {
         mbedtls_ecp_keypair *ec = mbedtls_pk_ec(pk);
-        if (mbedtls_ecp_read_key(MBEDTLS_ECP_DP_SECP256R1, ec, (const unsigned char *)d->data, (size_t)d->len) == 0 &&
+        if (mbedtls_ecp_read_key(curve_of(bits), ec, (const unsigned char *)d->data, (size_t)d->len) == 0 &&
             mbedtls_ecp_keypair_calc_public(ec, os_random, NULL) == 0) {
-            s = p256_pkcs8(&pk);
+            s = ec_pkcs8(&pk, bits);
         }
     }
     mbedtls_pk_free(&pk);
     return s;
 }
 
-// r and s (each at most 32 bytes) as DER, a SEQUENCE of two INTEGERs, at
+// r and s (each at most 48 bytes) as DER, a SEQUENCE of two INTEGERs, at
 // the end of `buf`: its length; `*at` is where it starts. It fits (at most
-// 72 bytes), so the writes can't fail.
-static size_t p256_der(const mbedtls_mpi *r, const mbedtls_mpi *s, unsigned char buf[80], unsigned char **at) {
-    unsigned char *p = buf + 80;
+// 104 bytes), so the writes can't fail.
+static size_t ec_der(const mbedtls_mpi *r, const mbedtls_mpi *s, unsigned char buf[120], unsigned char **at) {
+    unsigned char *p = buf + 120;
     size_t len = (size_t)mbedtls_asn1_write_mpi(&p, buf, s);
     len += (size_t)mbedtls_asn1_write_mpi(&p, buf, r);
     len += (size_t)mbedtls_asn1_write_len(&p, buf, len);
@@ -779,31 +822,33 @@ static size_t p256_der(const mbedtls_mpi *r, const mbedtls_mpi *s, unsigned char
     return len;
 }
 
-// The signature of SHA-256(data): r and s, 32 bytes each (JWS, WebAuthn's
-// COSE), or DER (`der` 1: X.509, TLS, most libraries' default). NULL when
-// the key isn't a P-256 private key.
-void *bx_crypto_p256_sign(const BxStr *key, const BxStr *data, int64_t der) {
+// The signature of `data` hashed with SHA-`hash_bits`: r and s, 32 or 48
+// bytes each (JWS, WebAuthn's COSE), or DER (`der` 1: X.509, TLS, most
+// libraries' default). NULL when the key isn't a private one on the curve.
+void *bx_crypto_ec_sign(int64_t bits, const BxStr *key, const BxStr *data, int64_t hash_bits, int64_t der) {
     mbedtls_pk_context pk;
-    if (p256_load(&pk, key, 1) != 0) return NULL;
-    unsigned char hash[32];
-    mbedtls_sha256((const unsigned char *)data->data, (size_t)data->len, hash, 0);
+    if (ec_load(&pk, bits, key, 1) != 0) return NULL;
+    unsigned char hash[64];
+    mbedtls_md_type_t type;
+    size_t hash_len = hash_of(hash_bits, data, hash, &type);
     mbedtls_ecp_keypair *ec = mbedtls_pk_ec(pk);
     mbedtls_mpi r, s;
     mbedtls_mpi_init(&r);
     mbedtls_mpi_init(&s);
-    // Can't fail with a loaded P-256 key (RFC 6979 needs no random numbers).
-    mbedtls_ecdsa_sign_det_ext(&ec->MBEDTLS_PRIVATE(grp), &r, &s, &ec->MBEDTLS_PRIVATE(d), hash, 32,
-                               MBEDTLS_MD_SHA256, os_random, NULL);
+    // Can't fail with a loaded key (RFC 6979 needs no random numbers).
+    mbedtls_ecdsa_sign_det_ext(&ec->MBEDTLS_PRIVATE(grp), &r, &s, &ec->MBEDTLS_PRIVATE(d), hash, hash_len, type,
+                               os_random, NULL);
     void *out;
     if (der) {
-        unsigned char buf[80], *at;
-        size_t n = p256_der(&r, &s, buf, &at);
+        unsigned char buf[120], *at;
+        size_t n = ec_der(&r, &s, buf, &at);
         out = bx_str_from((const char *)at, (int64_t)n);
     } else {
-        unsigned char raw[64];
-        mbedtls_mpi_write_binary(&r, raw, 32);
-        mbedtls_mpi_write_binary(&s, raw + 32, 32);
-        out = bx_str_from((const char *)raw, 64);
+        unsigned char raw[96];
+        size_t n = (size_t)bits / 8;
+        mbedtls_mpi_write_binary(&r, raw, n);
+        mbedtls_mpi_write_binary(&s, raw + n, n);
+        out = bx_str_from((const char *)raw, (int64_t)(2 * n));
     }
     mbedtls_mpi_free(&r);
     mbedtls_mpi_free(&s);
@@ -815,38 +860,39 @@ void *bx_crypto_p256_sign(const BxStr *key, const BxStr *data, int64_t der) {
 // lengths, no extra zeros, nothing after it; as Go and Wycheproof want, so
 // one signature has one encoding), -1 otherwise. mbedTLS alone also takes
 // BER forms.
-static int p256_read_der(const BxStr *sig, mbedtls_mpi *r, mbedtls_mpi *s) {
+static int ec_read_der(int64_t bits, const BxStr *sig, mbedtls_mpi *r, mbedtls_mpi *s) {
     unsigned char *p = (unsigned char *)sig->data, *end = p + sig->len;
     size_t len = 0;
     if (mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0 ||
         p + len != end || mbedtls_asn1_get_mpi(&p, end, r) != 0 || mbedtls_asn1_get_mpi(&p, end, s) != 0 ||
-        p != end || mbedtls_mpi_size(r) > 32 || mbedtls_mpi_size(s) > 32) {
+        p != end || mbedtls_mpi_size(r) > (size_t)bits / 8 || mbedtls_mpi_size(s) > (size_t)bits / 8) {
         return -1;
     }
-    unsigned char buf[80], *at;
-    size_t n = p256_der(r, s, buf, &at);
+    unsigned char buf[120], *at;
+    size_t n = ec_der(r, s, buf, &at);
     return n == (size_t)sig->len && memcmp(at, sig->data, n) == 0 ? 0 : -1;
 }
 
-// Whether `sig` (r and s, 64 bytes; or DER with `der` 1) signs
-// SHA-256(data) for the P-256 public key `key`. False, never a crash, for
-// anything malformed.
-int64_t bx_crypto_p256_verify(const BxStr *key, const BxStr *data, const BxStr *sig, int64_t der) {
+// Whether `sig` (r and s, 32 or 48 bytes each; or DER with `der` 1) signs
+// `data`, hashed with SHA-`hash_bits`, for the public key `key`. False, never
+// a crash, for anything malformed.
+int64_t bx_crypto_ec_verify(int64_t bits, const BxStr *key, const BxStr *data, const BxStr *sig, int64_t hash_bits,
+                            int64_t der) {
     mbedtls_pk_context pk;
-    if (p256_load(&pk, key, 0) != 0) return 0;
-    unsigned char hash[32];
-    mbedtls_sha256((const unsigned char *)data->data, (size_t)data->len, hash, 0);
+    if (ec_load(&pk, bits, key, 0) != 0) return 0;
+    unsigned char hash[64];
+    mbedtls_md_type_t type;
+    size_t hash_len = hash_of(hash_bits, data, hash, &type), n = (size_t)bits / 8;
+    const unsigned char *given = (const unsigned char *)sig->data;
     mbedtls_mpi r, s;
     mbedtls_mpi_init(&r);
     mbedtls_mpi_init(&s);
-    int read = der ? p256_read_der(sig, &r, &s)
-               : sig->len == 64 && mbedtls_mpi_read_binary(&r, (const unsigned char *)sig->data, 32) == 0 &&
-                         mbedtls_mpi_read_binary(&s, (const unsigned char *)sig->data + 32, 32) == 0
-                   ? 0
-                   : -1;
+    int read = der ? ec_read_der(bits, sig, &r, &s) == 0
+                   : (size_t)sig->len == 2 * n && mbedtls_mpi_read_binary(&r, given, n) == 0 &&
+                         mbedtls_mpi_read_binary(&s, given + n, n) == 0;
     mbedtls_ecp_keypair *ec = mbedtls_pk_ec(pk);
-    int ok = read == 0 &&
-             mbedtls_ecdsa_verify(&ec->MBEDTLS_PRIVATE(grp), hash, 32, &ec->MBEDTLS_PRIVATE(Q), &r, &s) == 0;
+    int ok = read && mbedtls_ecdsa_verify(&ec->MBEDTLS_PRIVATE(grp), hash, hash_len, &ec->MBEDTLS_PRIVATE(Q), &r,
+                                          &s) == 0;
     mbedtls_mpi_free(&r);
     mbedtls_mpi_free(&s);
     mbedtls_pk_free(&pk);

@@ -18,13 +18,15 @@ extern fn bx_crypto_sha1(data: Bytes) -> Bytes
 extern fn bx_crypto_sha512(data: Bytes) -> Bytes
 extern fn bx_crypto_aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
 extern fn bx_crypto_aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+extern fn bx_crypto_sha384(data: Bytes) -> Bytes
+extern fn bx_crypto_hmac_sha384(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_hmac_sha512(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_public_key(seed: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
 extern fn bx_crypto_rsa_encrypt(pem: String, data: Bytes) -> Bytes?
-extern fn bx_crypto_rsa_sign_sha256(pem: String, data: Bytes) -> Bytes?
-extern fn bx_crypto_rsa_verify_sha256(pem: String, data: Bytes, sig: Bytes) -> Bool
+extern fn bx_crypto_rsa_sign(pem: String, data: Bytes, bits: Int, pss: Bool) -> Bytes?
+extern fn bx_crypto_rsa_verify(pem: String, data: Bytes, sig: Bytes, bits: Int, pss: Bool) -> Bool
 extern fn bx_crypto_rsa_public_key(pem: String) -> Bytes?
 extern fn bx_crypto_hmac_md5(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_hmac_sha256(key: Bytes, msg: Bytes) -> Bytes
@@ -37,14 +39,14 @@ extern fn bx_crypto_pbkdf2_sha512(password: Bytes, salt: Bytes, iterations: Int,
 // sizes = memory_kib * 2048 + len, work = passes * 16_777_216 + lanes.
 extern fn bx_crypto_argon2id(password: Bytes, salt: Bytes, sizes: Int, work: Int, secret: Bytes, data: Bytes) -> Bytes?
 extern fn bx_crypto_bcrypt_verify(password: String, hash: String) -> Bool
-extern fn bx_crypto_p256_generate() -> Bytes?
-extern fn bx_crypto_p256_public_der(key: String, private_key: Bool) -> Bytes?
-extern fn bx_crypto_p256_point(key: String) -> Bytes?
-extern fn bx_crypto_p256_from_point(point: Bytes) -> Bytes?
-extern fn bx_crypto_p256_scalar(key: String) -> Bytes?
-extern fn bx_crypto_p256_from_scalar(d: Bytes) -> Bytes?
-extern fn bx_crypto_p256_sign(key: String, data: Bytes, der: Bool) -> Bytes?
-extern fn bx_crypto_p256_verify(key: String, data: Bytes, sig: Bytes, der: Bool) -> Bool
+extern fn bx_crypto_ec_generate(bits: Int) -> Bytes?
+extern fn bx_crypto_ec_public_der(bits: Int, key: String, private_key: Bool) -> Bytes?
+extern fn bx_crypto_ec_point(bits: Int, key: String) -> Bytes?
+extern fn bx_crypto_ec_from_point(bits: Int, point: Bytes) -> Bytes?
+extern fn bx_crypto_ec_scalar(bits: Int, key: String) -> Bytes?
+extern fn bx_crypto_ec_from_scalar(bits: Int, d: Bytes) -> Bytes?
+extern fn bx_crypto_ec_sign(bits: Int, key: String, data: Bytes, hash: Int, der: Bool) -> Bytes?
+extern fn bx_crypto_ec_verify(bits: Int, key: String, data: Bytes, sig: Bytes, hash: Int, der: Bool) -> Bool
 
 // The SHA-256 hash of `data`: 32 bytes.
 fn sha256(data: Bytes) -> Bytes {
@@ -55,6 +57,35 @@ fn sha256(data: Bytes) -> Bytes {
 // can make (signing webhooks, tokens).
 fn hmac_sha256(key: Bytes, msg: Bytes) -> Bytes {
   bx_crypto_hmac_sha256(key, msg)
+}
+
+// The SHA-384 hash of `data` (48 bytes): SHA-512's shorter sister, used by
+// P-384 signatures and many web certificates.
+fn sha384(data: Bytes) -> Bytes {
+  bx_crypto_sha384(data)
+}
+
+// The HMAC of `msg` with SHA-384 (48 bytes): JWT's HS384.
+fn hmac_sha384(key: Bytes, msg: Bytes) -> Bytes {
+  bx_crypto_hmac_sha384(key, msg)
+}
+
+/*
+  The hash a signature is made with, for the functions that let you choose:
+  crypto.rsa_sign_with(key, data, crypto.Sha384).
+*/
+enum Hash {
+  Sha256
+  Sha384
+  Sha512
+}
+
+private fn bits_of(hash: Hash) -> Int {
+  match hash {
+    Sha256 -> 256
+    Sha384 -> 384
+    Sha512 -> 512
+  }
 }
 
 // The SHA-512 hash of `data`: 64 bytes.
@@ -193,7 +224,7 @@ fn rsa_encrypt(public_key: String, data: Bytes) -> Bytes! {
   Invalid when the key isn't one.
 */
 fn rsa_sign(private_key: String, data: Bytes) -> Bytes! {
-  match bx_crypto_rsa_sign_sha256(private_key, data) {
+  match bx_crypto_rsa_sign(private_key, data, 256, false) {
     some(b) -> b
     none -> Invalid("crypto.rsa_sign: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)")
   }
@@ -202,7 +233,41 @@ fn rsa_sign(private_key: String, data: Bytes) -> Bytes! {
 // Whether `signature` is rsa_sign's signature of `data` by the private key
 // matching `public_key` (PEM). false for a wrong key, data or signature.
 fn rsa_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool {
-  bx_crypto_rsa_verify_sha256(public_key, data, signature)
+  bx_crypto_rsa_verify(public_key, data, signature, 256, false)
+}
+
+// rsa_sign with the hash you choose: JWT's RS384 and RS512, and web
+// certificates. Invalid when the key isn't an RSA private key, or is too
+// short for the hash.
+fn rsa_sign_with(private_key: String, data: Bytes, hash: Hash) -> Bytes! {
+  match bx_crypto_rsa_sign(private_key, data, bits_of(hash), false) {
+    some(b) -> b
+    none -> Invalid("crypto.rsa_sign_with: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one), or too short for the hash")
+  }
+}
+
+// rsa_verify for a signature made with that hash.
+fn rsa_verify_with(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool {
+  bx_crypto_rsa_verify(public_key, data, signature, bits_of(hash), false)
+}
+
+/*
+  The RSA signature of `data` with the newer padding, RSASSA-PSS (JWT's
+  PS256, PS384 and PS512, and TLS 1.3): a random salt as long as the hash,
+  so each call gives different bytes. Invalid when the key isn't an RSA
+  private key, or is too short for the hash.
+*/
+fn rsa_pss_sign(private_key: String, data: Bytes, hash: Hash) -> Bytes! {
+  match bx_crypto_rsa_sign(private_key, data, bits_of(hash), true) {
+    some(b) -> b
+    none -> Invalid("crypto.rsa_pss_sign: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one), or too short for the hash")
+  }
+}
+
+// Whether `signature` is an RSASSA-PSS one of `data` by the private key
+// matching `public_key` (PEM), with that hash and a salt as long as it.
+fn rsa_pss_verify(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool {
+  bx_crypto_rsa_verify(public_key, data, signature, bits_of(hash), true)
 }
 
 // The public half of an RSA private key (PEM), as DER SubjectPublicKeyInfo:
@@ -435,18 +500,13 @@ private fn from_bare64(text: String) -> Bytes? {
 
 // A new private key, as PEM.
 fn p256_generate() -> String {
-  // The operating system's generator doesn't fail; mbedTLS can't either
-  // with a correct curve.
-  pem("PRIVATE KEY", bx_crypto_p256_generate() ?? "".to_bytes())
+  ec_generate(256)
 }
 
 // The public key, as PEM, of a private key (PEM). Invalid when it isn't a
 // P-256 private key.
 fn p256_public_key(private_key: String) -> String! {
-  match bx_crypto_p256_public_der(private_key, true) {
-    some(der) -> pem("PUBLIC KEY", der)
-    none -> Invalid("crypto.p256_public_key: not a P-256 private key in PEM (an unencrypted PKCS#8 or SEC1 one)")
-  }
+  ec_public_key("p256_public_key", 256, private_key)
 }
 
 /*
@@ -456,50 +516,44 @@ fn p256_public_key(private_key: String) -> String! {
   isn't a P-256 private key.
 */
 fn p256_sign(private_key: String, data: Bytes) -> Bytes! {
-  match bx_crypto_p256_sign(private_key, data, false) {
-    some(sig) -> sig
-    none -> Invalid("crypto.p256_sign: not a P-256 private key in PEM (an unencrypted PKCS#8 or SEC1 one)")
-  }
+  ec_sign("p256_sign", 256, private_key, data, 256, false)
 }
 
 // p256_sign, with the signature in DER (ASN.1): what X.509, TLS, OpenSSL's
 // `dgst -sign`, Java and most libraries write by default.
 fn p256_sign_der(private_key: String, data: Bytes) -> Bytes! {
-  match bx_crypto_p256_sign(private_key, data, true) {
-    some(sig) -> sig
-    none -> Invalid("crypto.p256_sign_der: not a P-256 private key in PEM (an unencrypted PKCS#8 or SEC1 one)")
-  }
+  ec_sign("p256_sign_der", 256, private_key, data, 256, true)
 }
 
 // Whether `signature` (64 bytes: r and s) signs `data` for `public_key`
 // (PEM). false for a wrong key, data or signature, and for anything
 // malformed.
 fn p256_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool {
-  bx_crypto_p256_verify(public_key, data, signature, false)
+  bx_crypto_ec_verify(256, public_key, data, signature, 256, false)
 }
 
 // p256_verify for a DER signature (WebAuthn assertions, X.509).
 fn p256_verify_der(public_key: String, data: Bytes, signature: Bytes) -> Bool {
-  bx_crypto_p256_verify(public_key, data, signature, true)
+  bx_crypto_ec_verify(256, public_key, data, signature, 256, true)
+}
+
+// p256_verify_der for a signature made with the hash you choose: some web
+// certificates pair P-256 with SHA-384 or SHA-512.
+fn p256_verify_der_with(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool {
+  bx_crypto_ec_verify(256, public_key, data, signature, bits_of(hash), true)
 }
 
 // The public point of a public key (PEM), uncompressed: 0x04, then x and
 // y, 32 bytes each (65 bytes). Invalid when it isn't a P-256 public key.
 fn p256_point(public_key: String) -> Bytes! {
-  match bx_crypto_p256_point(public_key) {
-    some(point) -> point
-    none -> Invalid("crypto.p256_point: not a P-256 public key in PEM")
-  }
+  ec_point("p256_point", 256, public_key)
 }
 
 // A public key (PEM) from its point: 65 bytes uncompressed (0x04, x, y),
 // or 33 compressed (0x02 or 0x03, x). Invalid when the point isn't on the
 // curve.
 fn p256_from_point(point: Bytes) -> String! {
-  match bx_crypto_p256_from_point(point) {
-    some(der) -> pem("PUBLIC KEY", der)
-    none -> Invalid("crypto.p256_from_point: not a point on P-256 ({point.len()} bytes)")
-  }
+  ec_from_point("p256_from_point", 256, point)
 }
 
 /*
@@ -511,25 +565,7 @@ fn p256_from_point(point: Bytes) -> String! {
   with "d" too for a private key. Invalid when it isn't a P-256 key.
 */
 fn p256_to_jwk(key: String) -> String! {
-  let private_key = key.contains("PRIVATE KEY")
-  let public_pem = if private_key { p256_public_key(key) } else { key }
-  let point = p256_point(public_pem)
-  let x = base64.url_encode(point.slice(1, 33))
-  let y = base64.url_encode(point.slice(33, 65))
-  if not private_key {
-    return "\{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"{x}\",\"y\":\"{y}\"\}"
-  }
-  let d = bx_crypto_p256_scalar(key) ?? "".to_bytes()
-  "\{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"{x}\",\"y\":\"{y}\",\"d\":\"{base64.url_encode(d)}\"\}"
-}
-
-// A JSON Web Key as JSON holds it (read by p256_from_jwk).
-type Jwk {
-  kty: String
-  crv: String
-  x: String
-  y: String
-  d: String?
+  ec_to_jwk("p256_to_jwk", 256, key)
 }
 
 /*
@@ -538,32 +574,184 @@ type Jwk {
   point isn't on the curve, or "d" doesn't match it.
 */
 fn p256_from_jwk(jwk: String) -> String! {
+  ec_from_jwk("p256_from_jwk", 256, jwk)
+}
+
+// ---------------------------------------------------------------- P-384
+
+/*
+  P-384 with SHA-384: P-256's bigger sister, with the same functions. Web
+  certificate authorities, Apple's attestations and JWT's ES384 use it. It's
+  slower than P-256, which is strong enough for keys of your own.
+*/
+
+// A new private key, as PEM.
+fn p384_generate() -> String {
+  ec_generate(384)
+}
+
+// The public key, as PEM, of a private key (PEM). Invalid when it isn't a
+// P-384 private key.
+fn p384_public_key(private_key: String) -> String! {
+  ec_public_key("p384_public_key", 384, private_key)
+}
+
+/*
+  The signature of `data` with a private key (PEM): r and s, 48 bytes
+  each, as JWS (ES384) and WebAuthn's COSE keys want it. The same key and
+  data always give the same signature (RFC 6979). Invalid when the key
+  isn't a P-384 private key.
+*/
+fn p384_sign(private_key: String, data: Bytes) -> Bytes! {
+  ec_sign("p384_sign", 384, private_key, data, 384, false)
+}
+
+// p384_sign, with the signature in DER (ASN.1): what X.509, TLS, OpenSSL's
+// `dgst -sign`, Java and most libraries write by default.
+fn p384_sign_der(private_key: String, data: Bytes) -> Bytes! {
+  ec_sign("p384_sign_der", 384, private_key, data, 384, true)
+}
+
+// Whether `signature` (96 bytes: r and s) signs `data` for `public_key`
+// (PEM). false for a wrong key, data or signature, and for anything
+// malformed.
+fn p384_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool {
+  bx_crypto_ec_verify(384, public_key, data, signature, 384, false)
+}
+
+// p384_verify for a DER signature (WebAuthn assertions, X.509).
+fn p384_verify_der(public_key: String, data: Bytes, signature: Bytes) -> Bool {
+  bx_crypto_ec_verify(384, public_key, data, signature, 384, true)
+}
+
+// p384_verify_der for a signature made with the hash you choose: some web
+// certificates pair P-384 with SHA-256 or SHA-512.
+fn p384_verify_der_with(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool {
+  bx_crypto_ec_verify(384, public_key, data, signature, bits_of(hash), true)
+}
+
+// The public point of a public key (PEM), uncompressed: 0x04, then x and
+// y, 48 bytes each (97 bytes). Invalid when it isn't a P-384 public key.
+fn p384_point(public_key: String) -> Bytes! {
+  ec_point("p384_point", 384, public_key)
+}
+
+// A public key (PEM) from its point: 97 bytes uncompressed (0x04, x, y),
+// or 49 compressed (0x02 or 0x03, x). Invalid when the point isn't on the
+// curve.
+fn p384_from_point(point: Bytes) -> String! {
+  ec_from_point("p384_from_point", 384, point)
+}
+
+/*
+  A key (PEM) as a JSON Web Key (RFC 7517), the form JWKS endpoints and
+  WebCrypto use:
+
+    {"kty":"EC","crv":"P-384","x":"...","y":"..."}
+
+  with "d" too for a private key. Invalid when it isn't a P-384 key.
+*/
+fn p384_to_jwk(key: String) -> String! {
+  ec_to_jwk("p384_to_jwk", 384, key)
+}
+
+/*
+  A JSON Web Key as PEM: a private key when it has "d", else a public one.
+  Invalid when it isn't a P-384 key ("kty" "EC", "crv" "P-384"), or its
+  point isn't on the curve, or "d" doesn't match it.
+*/
+fn p384_from_jwk(jwk: String) -> String! {
+  ec_from_jwk("p384_from_jwk", 384, jwk)
+}
+
+// What the two curves share: `bits` is the curve's size, `name` the function
+// that was called, for its message.
+
+private fn ec_generate(bits: Int) -> String {
+  // The operating system's generator doesn't fail; mbedTLS can't either
+  // with a correct curve.
+  pem("PRIVATE KEY", bx_crypto_ec_generate(bits) ?? "".to_bytes())
+}
+
+private fn ec_public_key(name: String, bits: Int, private_key: String) -> String! {
+  match bx_crypto_ec_public_der(bits, private_key, true) {
+    some(der) -> pem("PUBLIC KEY", der)
+    none -> Invalid("crypto.{name}: not a P-{bits} private key in PEM (an unencrypted PKCS#8 or SEC1 one)")
+  }
+}
+
+private fn ec_sign(name: String, bits: Int, private_key: String, data: Bytes, hash: Int, der: Bool) -> Bytes! {
+  match bx_crypto_ec_sign(bits, private_key, data, hash, der) {
+    some(sig) -> sig
+    none -> Invalid("crypto.{name}: not a P-{bits} private key in PEM (an unencrypted PKCS#8 or SEC1 one)")
+  }
+}
+
+private fn ec_point(name: String, bits: Int, public_key: String) -> Bytes! {
+  match bx_crypto_ec_point(bits, public_key) {
+    some(point) -> point
+    none -> Invalid("crypto.{name}: not a P-{bits} public key in PEM")
+  }
+}
+
+private fn ec_from_point(name: String, bits: Int, point: Bytes) -> String! {
+  match bx_crypto_ec_from_point(bits, point) {
+    some(der) -> pem("PUBLIC KEY", der)
+    none -> Invalid("crypto.{name}: not a point on P-{bits} ({point.len()} bytes)")
+  }
+}
+
+private fn ec_to_jwk(name: String, bits: Int, key: String) -> String! {
+  let private_key = key.contains("PRIVATE KEY")
+  let public_pem = if private_key { ec_public_key(name, bits, key) } else { key }
+  let point = ec_point(name, bits, public_pem)
+  let n = bits / 8
+  let x = base64.url_encode(point.slice(1, n + 1))
+  let y = base64.url_encode(point.slice(n + 1, 2 * n + 1))
+  if not private_key {
+    return "\{\"kty\":\"EC\",\"crv\":\"P-{bits}\",\"x\":\"{x}\",\"y\":\"{y}\"\}"
+  }
+  let d = bx_crypto_ec_scalar(bits, key) ?? "".to_bytes()
+  "\{\"kty\":\"EC\",\"crv\":\"P-{bits}\",\"x\":\"{x}\",\"y\":\"{y}\",\"d\":\"{base64.url_encode(d)}\"\}"
+}
+
+// A JSON Web Key as JSON holds it (read by ec_from_jwk).
+type Jwk {
+  kty: String
+  crv: String
+  x: String
+  y: String
+  d: String?
+}
+
+private fn ec_from_jwk(name: String, bits: Int, jwk: String) -> String! {
   let parsed: Jwk? = json.decode(jwk)
   let k = parsed ?? Jwk("", "", "", "", none)
-  if k.kty != "EC" or k.crv != "P-256" {
-    return Invalid("crypto.p256_from_jwk: not a P-256 JSON Web Key (\"kty\" must be \"EC\" and \"crv\" \"P-256\")")
+  if k.kty != "EC" or k.crv != "P-{bits}" {
+    return Invalid("crypto.{name}: not a P-{bits} JSON Web Key (\"kty\" must be \"EC\" and \"crv\" \"P-{bits}\")")
   }
+  let n = bits / 8
   let x = base64.url_decode(k.x) ?? "".to_bytes()
   let y = base64.url_decode(k.y) ?? "".to_bytes()
-  if x.len() != 32 or y.len() != 32 {
-    return Invalid("crypto.p256_from_jwk: \"x\" and \"y\" must be 32 bytes each, in base64url")
+  if x.len() != n or y.len() != n {
+    return Invalid("crypto.{name}: \"x\" and \"y\" must be {n} bytes each, in base64url")
   }
   let prefix = Bytes.from_list([4]) ?? "".to_bytes()
-  let public_pem = p256_from_point(prefix + x + y)
+  let public_pem = ec_from_point(name, bits, prefix + x + y)
   match k.d {
     none -> public_pem
     some(text) -> {
       let d = base64.url_decode(text) ?? "".to_bytes()
-      if d.len() != 32 {
-        return Invalid("crypto.p256_from_jwk: \"d\" must be 32 bytes, in base64url")
+      if d.len() != n {
+        return Invalid("crypto.{name}: \"d\" must be {n} bytes, in base64url")
       }
-      let der = bx_crypto_p256_from_scalar(d) ?? "".to_bytes()
+      let der = bx_crypto_ec_from_scalar(bits, d) ?? "".to_bytes()
       if der.len() == 0 {
-        return Invalid("crypto.p256_from_jwk: \"d\" isn't a P-256 private key")
+        return Invalid("crypto.{name}: \"d\" isn't a P-{bits} private key")
       }
       let private_pem = pem("PRIVATE KEY", der)
-      if p256_public_key(private_pem) != public_pem {
-        return Invalid("crypto.p256_from_jwk: \"d\" doesn't match \"x\" and \"y\"")
+      if ec_public_key(name, bits, private_pem) != public_pem {
+        return Invalid("crypto.{name}: \"d\" doesn't match \"x\" and \"y\"")
       }
       private_pem
     }
