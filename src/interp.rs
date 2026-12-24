@@ -240,6 +240,10 @@ enum Op {
     Field(u32),
     Index(u32),
     StorePath(u32, Rc<[PStep]>),
+    /// Lets go of a variable, or a field of one, whose value was just loaded
+    /// for a call that replaces it (check.rs's `handed_over`).
+    Give(u32),
+    GivePath(u32, Rc<[PStep]>),
     PushPath(u32, Rc<[PStep]>),
     IncLocal(u32),
     ChanNew,
@@ -310,6 +314,8 @@ struct Comp<'a> {
     /// and `continue` in `total += match p { ... }` drop them. (Leaving a
     /// larger calculation is an error: calc.rs.)
     held: usize,
+    /// For the call with this id: what to let go of just before it.
+    giving: Option<(usize, Op)>,
     /// In a `-> !` function: the `ok` case for finishing without a result.
     unit_ok: Option<usize>,
     /// `@unchecked(overflow)`: Int `+ - *` wrap around, as compiled code
@@ -401,6 +407,8 @@ impl<'a> Comp<'a> {
                 let p = as_place(target).expect("checked: assignment target is a place");
                 let root = self.slot(p.root);
                 if p.steps.is_empty() {
+                    self.giving = crate::check::handed_over(self.chk, target, value)
+                        .map(|_| (value.id, Op::Give(root)));
                     self.expr(value);
                     self.emit(Op::Store(root));
                 } else {
@@ -408,6 +416,8 @@ impl<'a> Comp<'a> {
                     let indexes = p.steps.iter().filter(|s| matches!(s, Step::Index { .. }));
                     let n = indexes.count();
                     self.held += n;
+                    self.giving = crate::check::handed_over(self.chk, target, value)
+                        .map(|_| (value.id, Op::GivePath(root, steps.clone())));
                     self.expr(value);
                     self.held -= n;
                     self.emit(Op::StorePath(root, steps));
@@ -574,6 +584,14 @@ impl<'a> Comp<'a> {
     }
 
     /// Pushes the index of every `[index]` step, and returns the steps.
+    /// Before the call `e`: lets go of what its result replaces.
+    fn give(&mut self, e: &Expr) {
+        if self.giving.as_ref().is_some_and(|(id, _)| *id == e.id) {
+            let (_, op) = self.giving.take().unwrap();
+            self.emit(op);
+        }
+    }
+
     fn place_steps(&mut self, p: &Place) -> Rc<[PStep]> {
         let mut steps = Vec::new();
         for s in &p.steps {
@@ -870,6 +888,7 @@ impl<'a> Comp<'a> {
                     Callee::Func { sym, .. } => {
                         let f = self.func(&sym);
                         self.args(args);
+                        self.give(e);
                         self.emit(Op::Call(f, args.len() as u32));
                     }
                     c => panic!("interp: unexpected callee {c:?} for a call"),
@@ -883,6 +902,7 @@ impl<'a> Comp<'a> {
                             self.expr(recv);
                         }
                         self.args(args);
+                        self.give(e);
                         self.emit(Op::Call(f, (args.len() + ufcs as usize) as u32));
                     }
                     Callee::Ctor(sid) => self.construct(sid, args),
@@ -1194,6 +1214,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             nlocals: 0,
             loops: Vec::new(),
             held: 0,
+            giving: None,
             unit_ok: chk.unit_ok_of(&f.ret),
             wrap: f.unchecked("overflow"),
         };
@@ -2456,6 +2477,11 @@ impl Vm {
                     return Err(self.out_of_bounds(pos, i, l.len()));
                 }
                 st.push(l[i as usize].clone());
+            }
+            Op::Give(slot) => st[base + slot as usize] = V::Unit,
+            Op::GivePath(slot, steps) => {
+                let root = &mut st[base + slot as usize];
+                let _ = write_path(root, &steps, &[], |t| *t = V::Unit);
             }
             Op::StorePath(slot, steps) => {
                 let v = st.pop().unwrap();

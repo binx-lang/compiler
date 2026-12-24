@@ -123,6 +123,7 @@ pub fn generate(
         traps: Vec::new(),
         loops: Vec::new(),
         restless: HashSet::new(),
+        giving: None,
         settled: Vec::new(),
         unique: Vec::new(),
         len_regs: Vec::new(),
@@ -368,6 +369,8 @@ struct Gen<'a> {
     /// Variables changed by a block inside an expression, while an operand
     /// before that block can be waiting (see `restless_names`).
     restless: HashSet<String>,
+    /// `x = f(x, ...)`: the place and the argument to hand over (see `give`).
+    giving: Option<(Expr, *const Expr)>,
     /// Index expressions of a place already evaluated, into a slot
     /// (see `settle_indexes`): (expression id, slot, is a reference).
     settled: Vec<(usize, usize, bool)>,
@@ -2039,7 +2042,9 @@ impl<'a> Gen<'a> {
             {
                 // Plain `x = value`: the slot releases the old value itself.
                 let root = self.lookup(as_place(target).unwrap().root);
+                self.giving = self.handed_over(target, value);
                 self.expr(value, true);
+                self.giving = None;
                 self.store_slot_dead(root);
             }
             StmtKind::Assign { target, value }
@@ -2116,7 +2121,9 @@ impl<'a> Gen<'a> {
             }
             StmtKind::Assign { target, value } => {
                 let mark = self.settle_indexes(target);
+                self.giving = self.handed_over(target, value);
                 self.expr(value, true);
+                self.giving = None;
                 let o = self.val_ref(value);
                 self.push_owned(o);
                 let byte = self.place_addr(target);
@@ -4076,6 +4083,8 @@ impl<'a> Gen<'a> {
     /// C functions (`ext`) only borrow them, so the caller releases afterwards.
     fn call_fn(&mut self, sym: &str, ext: bool, args: &[&Expr], extra: &[i64]) {
         let n = args.len();
+        // Taken before the arguments, whose own calls must not see it.
+        let giving = self.giving.take();
         if sym == "_bx_park" {
             // Switches processes: must run on the process stack.
             self.emit("bl _bx_park");
@@ -4083,6 +4092,11 @@ impl<'a> Gen<'a> {
         }
         if !ext {
             self.args_to_regs(args);
+            if let Some((target, arg)) = giving {
+                if args.iter().any(|a| std::ptr::eq(*a, arg)) {
+                    self.give(&target, args);
+                }
+            }
             self.emit(format!("bl {sym}"));
             let site = self.call_site();
             self.body.push_str(&site);
@@ -4114,6 +4128,58 @@ impl<'a> Gen<'a> {
             self.pop("x0");
         }
         self.sp_add(16 * n);
+    }
+
+    /// What `give` needs for `target = value`, if `handed_over` says so.
+    fn handed_over(&self, target: &Expr, value: &Expr) -> Option<(Expr, *const Expr)> {
+        if !is_ref(self.ty(target)) {
+            return None;
+        }
+        crate::check::handed_over(self.chk, target, value)
+            .filter(|a| !self.converted(a))
+            .map(|a| (target.clone(), a as *const Expr))
+    }
+
+    /// The arguments are in their registers, one of them the value of
+    /// `target`, which the call's result replaces. Lets go of the target's
+    /// own reference and leaves it empty, so the function can hold the only
+    /// one and change the value in place instead of copying it. (A crash in
+    /// the function finds an empty place, which is nothing to release.)
+    fn give(&mut self, target: &Expr, args: &[&Expr]) {
+        let place = as_place(target).expect("checked place");
+        let slot = place.steps.is_empty().then(|| self.lookup(place.root));
+        if let Some(slot) = slot {
+            self.slot_op("ldr", "x16", slot);
+        } else {
+            // Finding a field can unshare what's around it: the arguments
+            // wait on the stack.
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    self.emit(format!("mov x0, x{i}"));
+                }
+                self.push_owned(self.val_ref(a));
+            }
+            self.place_addr(target);
+            self.emit("ldr x16, [x0]");
+        }
+        let keep = self.label("keep");
+        self.emit(format!("cbz x16, {keep}"));
+        self.emit(format!("tbnz x16, #0, {keep}"));
+        self.emit("ldr x17, [x16]");
+        self.emit("cmp x17, #1");
+        self.emit(format!("b.le {keep}"));
+        self.emit("sub x17, x17, #1");
+        self.emit("str x17, [x16]");
+        match slot {
+            Some(slot) => self.slot_op("str", "xzr", slot),
+            None => self.emit("str xzr, [x0]"),
+        }
+        self.place(&keep);
+        if slot.is_none() {
+            for i in (0..args.len()).rev() {
+                self.pop(&format!("x{i}"));
+            }
+        }
     }
 
     /// Evaluates call arguments into x0..x7. Constants and Int/Bool

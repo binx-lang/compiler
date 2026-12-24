@@ -411,6 +411,8 @@ type Manager {
   forgotten: Bool = false
   options: Options
   peer: Settings
+  // The other side's SETTINGS came (a server needs nothing from them to start).
+  heard_settings: Bool
   streams: Map[Int, Stream]
   // The connection's own windows: what this side may send, what the peer
   // may, and what was read and not given back yet.
@@ -443,10 +445,11 @@ type Manager {
   peer_closing: Bool
   peer_last: Int
   closed: Bool
-  // Frames not written to the socket yet, and the streams opened by them:
+  // Frames not written to the socket yet, and the first stream opened by
+  // them (0: none; numbers only go up, so the later ones are new too):
   // the other side can't have started those.
   out: Bytes
-  opened: List[Int]
+  first_opened: Int
   // Timers.
   last_heard: Int
   ping_sent: Int
@@ -479,7 +482,7 @@ type Manager {
       self.lose("the connection closed")
       return
     }
-    self.opened = []
+    self.first_opened = 0
   }
 
   // A header block, split into CONTINUATION frames when it's bigger than
@@ -541,11 +544,11 @@ type Manager {
     if not self.closed {
       self.closed = true
       self.say_ended()
-      let unwritten = self.opened
+      let unwritten = self.first_opened
       for id in self.streams.keys() {
         match self.streams[id] {
           some(st) -> {
-            st.notes.send(Gone(why, has(unwritten, id)))
+            st.notes.send(Gone(why, unwritten > 0 and id >= unwritten))
             match st.owner {
               some(p) -> p.stop()
               none -> {}
@@ -669,8 +672,8 @@ type Manager {
       notes.send(Gone("the connection is closing: open a new one", true))
       return
     }
-    if self.peer.max_streams >= 0 and self.own_streams() >= self.peer.max_streams {
-      // The peer's limit: the call waits for a stream to end.
+    if not self.may_open() {
+      // The call waits: for the server's first word, or a stream to end.
       self.queued_fields.push(fields)
       self.queued_end.push(end)
       self.queued_body.push(body)
@@ -694,7 +697,9 @@ type Manager {
     self.send_headers(id, fields, end)
     // Writing them may lose the connection, which tells the stream so.
     if not self.closed {
-      self.opened.push(id)
+      if self.first_opened == 0 {
+        self.first_opened = id
+      }
       notes.send(Opened(id, self.inbox))
       match body {
         some(b) -> {
@@ -708,27 +713,31 @@ type Manager {
     }
   }
 
+  /*
+    May this side open a stream now? Not over the other side's limit. And
+    a client waits for the server's SETTINGS, as Go's does: a connection
+    accepted by the operating system may have no server behind it any more,
+    and a call never sent is safe to send again on another.
+  */
+  fn may_open(self) -> Bool {
+    self.heard_settings and (self.peer.max_streams < 0 or self.own_streams() < self.peer.max_streams)
+  }
+
+  // Opens the calls waiting, in order; the ones over the limit wait again.
   var fn open_queued(self) {
-    while self.queued_notes.len() > 0 and (self.peer.max_streams < 0 or self.own_streams() < self.peer.max_streams) {
-      let fields = self.queued_fields[0]
-      let end = self.queued_end[0]
-      let body = self.queued_body[0]
-      let notes = self.queued_notes[0]
-      var f: List[List[String]] = []
-      var e: List[Bool] = []
-      var b: List[Bytes?] = []
-      var n: List[Channel[Note]] = []
-      for i in 1..self.queued_notes.len() {
-        f.push(self.queued_fields[i])
-        e.push(self.queued_end[i])
-        b.push(self.queued_body[i])
-        n.push(self.queued_notes[i])
-      }
-      self.queued_fields = f
-      self.queued_end = e
-      self.queued_body = b
-      self.queued_notes = n
-      self.open(fields, end, body, notes)
+    if self.queued_notes.len() == 0 or not self.may_open() {
+      return
+    }
+    let fields = self.queued_fields
+    let ends = self.queued_end
+    let bodies = self.queued_body
+    let notes = self.queued_notes
+    self.queued_fields = []
+    self.queued_end = []
+    self.queued_body = []
+    self.queued_notes = []
+    for i in 0..notes.len() {
+      self.open(fields[i], ends[i], bodies[i], notes[i])
     }
   }
 
@@ -1164,6 +1173,7 @@ type Manager {
       // (the header list size) and unknown settings change nothing.
     }
 
+    self.heard_settings = true
     self.write(frame_bytes(SETTINGS, ACK, 0, empty()))
     self.flush_all()
     self.open_queued()
@@ -1348,6 +1358,7 @@ fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Channel[Ar
     inbox: inbox,
     options: options,
     peer: Settings(),
+    heard_settings: options.server,
     streams: {},
     window: DEFAULT_WINDOW,
     room: CONNECTION_WINDOW,
@@ -1370,7 +1381,7 @@ fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Channel[Ar
     peer_last: MAX_WINDOW,
     closed: false,
     out: empty(),
-    opened: [],
+    first_opened: 0,
     last_heard: now,
     ping_sent: 0,
     started: now,
@@ -1457,15 +1468,6 @@ fn refuse(e: Event, why: String) {
     some(notes) -> notes.send(Gone(why, true))
     none -> {}
   }
-}
-
-private fn has(ids: List[Int], id: Int) -> Bool {
-  for x in ids {
-    if x == id {
-      return true
-    }
-  }
-  false
 }
 
 private fn smaller(a: Int, b: Int) -> Int {
