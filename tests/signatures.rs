@@ -412,3 +412,23 @@ false false
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Each function is in the standard library's docs.
+#[test]
+fn the_docs_describe_it() {
+    let docs = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/stdlib.md")).unwrap();
+    let library =
+        fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/std/crypto.bx")).unwrap();
+    let mut seen = 0;
+    for line in library.lines().filter(|l| l.starts_with("fn ")) {
+        let name = line[3..].split('(').next().unwrap();
+        if ["sha384", "p384_", "rsa_"].iter().any(|n| name.contains(n)) || name.ends_with("_with") {
+            assert!(
+                docs.contains(&format!("crypto.{name}(")),
+                "docs/stdlib.md doesn't mention crypto.{name}"
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 18, "{seen}");
+}

@@ -472,6 +472,8 @@ if not crypto.equal(signature, claimed) {
 | `crypto.sha256(data) -> Bytes` | The SHA-256 hash: 32 bytes. |
 | `crypto.sha512(data) -> Bytes` | The SHA-512 hash: 64 bytes. |
 | `crypto.hmac_sha512(key, msg) -> Bytes` | HMAC-SHA-512: 64 bytes. |
+| `crypto.sha384(data) -> Bytes` | The SHA-384 hash: 48 bytes. |
+| `crypto.hmac_sha384(key, msg) -> Bytes` | HMAC-SHA-384: 48 bytes (JWT's HS384). |
 | `crypto.ed25519_public_key(seed) -> Bytes` | The 32-byte public key of a 32-byte secret seed (make a seed with `crypto.random_bytes(32)`). Another length panics. |
 | `crypto.ed25519_sign(seed, msg) -> Bytes` | The 64-byte Ed25519 signature (RFC 8032) of `msg`. The same seed and message always give the same signature. |
 | `crypto.ed25519_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a key or signature of the wrong length: they usually come from outside. Also `false` for a key or signature written in a way RFC 8032 forbids, and for the few weak keys (points of small order) for which one signature holds for many messages. |
@@ -487,6 +489,10 @@ if not crypto.equal(signature, claimed) {
 | `crypto.rsa_encrypt(public_key, data) -> Bytes!` | `data` encrypted with an RSA public key in PEM (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), OAEP padding with SHA-1 (OpenSSL's `RSA_PKCS1_OAEP_PADDING`, what MySQL expects). Different bytes each time. `Invalid` for a key that isn't an RSA public key, or data longer than the key's size in bytes minus 42 (214 for a 2048-bit key). |
 | `crypto.rsa_sign(private_key, data) -> Bytes!` | The RSA signature of `data`: RSASSA-PKCS1-v1_5 with SHA-256 (JWT's RS256, DKIM's `rsa-sha256`), with an unencrypted RSA private key in PEM (`BEGIN PRIVATE KEY` or `BEGIN RSA PRIVATE KEY`). The same key and data always give the same signature, byte for byte what OpenSSL gives. Invalid when the key isn't one. |
 | `crypto.rsa_verify(public_key, data, signature) -> Bool` | Whether `signature` is `rsa_sign`'s signature of `data` by the key matching `public_key` (PEM). `false` for a wrong key, data or signature, or a key that isn't RSA. |
+| `crypto.rsa_sign_with(private_key, data, hash) -> Bytes!` | `rsa_sign` with the hash you choose: `crypto.Sha256`, `crypto.Sha384` or `crypto.Sha512` (JWT's RS384 and RS512). `Invalid` too when the key is too short for the hash. |
+| `crypto.rsa_verify_with(public_key, data, signature, hash) -> Bool` | `rsa_verify` for a signature made with that hash. |
+| `crypto.rsa_pss_sign(private_key, data, hash) -> Bytes!` | The RSA signature with the newer padding, RSASSA-PSS (JWT's PS256, PS384 and PS512, TLS 1.3). Its random salt is as long as the hash, so each call gives different bytes. |
+| `crypto.rsa_pss_verify(public_key, data, signature, hash) -> Bool` | Whether `signature` is one `rsa_pss_sign` could have made: a salt of another length is refused, as JWT asks. |
 | `crypto.rsa_public_key(private_key) -> Bytes!` | The public half of an RSA private key, as DER SubjectPublicKeyInfo: what a DKIM DNS record holds (`p=` in base64). |
 | `crypto.hmac_sha1(key, msg) -> Bytes` | HMAC-SHA-1, 20 bytes: for protocols that ask for it, such as TOTP codes (RFC 6238, the six digits of authenticator apps) and older webhook signatures. SHA-1's weakness doesn't break HMAC, but use `hmac_sha256` for anything new. |
 | `crypto.pbkdf2_sha512(password, salt, iterations, len) -> Bytes` | `pbkdf2_sha256` with HMAC-SHA-512, for protocols and password stores that ask for it (SCRAM-SHA-512). For storing passwords use 210,000 iterations or more, or better, `password_hash`. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
@@ -560,6 +566,28 @@ Keys are PEM text: private keys as `-----BEGIN PRIVATE KEY-----` (PKCS#8, what O
 | `crypto.p256_from_jwk(jwk) -> String!` | A JSON Web Key as PEM: a private key when it has `"d"`, else a public one. `Invalid` when it isn't a P-256 key (`"kty"` `"EC"`, `"crv"` `"P-256"`), `x` and `y` aren't 32 bytes of base64url, the point isn't on the curve, or `"d"` doesn't match it. |
 
 Checked against all 746 of Project Wycheproof's P-256 vectors, RFC 6979's signature, and OpenSSL both ways (`tests/p256.rs`).
+
+### Signatures with P-384 (ECDSA): JWT's ES384 and web certificates
+
+P-384 is P-256's bigger sister, with SHA-384. Many web certificate authorities sign with it, and so does Apple for passkeys. For keys of your own, P-256 is strong enough and much faster.
+
+```binx
+import crypto
+
+fn main() -> ! {
+  let key = crypto.p384_generate()               // keep it secret (PEM)
+  let public_key = crypto.p384_public_key(key)   // share this one
+  let order = "Montreal, 42 orders".to_bytes()
+  let signature = crypto.p384_sign(key, order)   // 96 bytes: r and s
+  print(crypto.p384_verify(public_key, order, signature))   // true
+}
+```
+
+The functions are P-256's, with `p384` in the name: `crypto.p384_generate()`, `crypto.p384_public_key(private_key)`, `crypto.p384_sign(private_key, data)`, `crypto.p384_sign_der(private_key, data)`, `crypto.p384_verify(public_key, data, signature)`, `crypto.p384_verify_der(public_key, data, signature)`, `crypto.p384_point(public_key)`, `crypto.p384_from_point(point)`, `crypto.p384_to_jwk(key)` and `crypto.p384_from_jwk(jwk)`. Only the sizes differ: a signature is 96 bytes, and a point 97 (49 compressed).
+
+Some certificates pair a curve with another hash. For those, `crypto.p256_verify_der_with(public_key, data, signature, hash)` and `crypto.p384_verify_der_with(...)` take `crypto.Sha256`, `crypto.Sha384` or `crypto.Sha512`.
+
+These and the RSA functions are checked against 3,487 of Project Wycheproof's vectors, RFC 6979's signatures, and OpenSSL both ways (`tests/signatures.rs`).
 
 ### Encrypting
 
