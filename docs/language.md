@@ -527,7 +527,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 | Method | Result | Example |
 |---|---|---|
 | `n.to_float()` | `Float`, from an `Int` | `7.to_float()` is `7.0` |
-| `x.to_int()` | `Int?`: toward zero; `none` for `NaN`, infinity or out of range | `(-7.9).to_int()` is `-7` |
+| `x.to_int()` | `Int?`: toward zero; `none` for `NaN`, infinity or out of range. With `??` or `match` right there, it costs a loop nothing extra | `(-7.9).to_int()` is `-7` |
 | `x.round()` | `Float`: nearest whole number, halves away from zero | `2.5.round()` is `3.0` |
 | `x.floor()` / `x.ceil()` / `x.trunc()` | `Float`: down, up, toward zero | `(-7.5).floor()` is `-8.0` |
 | `x.abs()` | `Float` | |

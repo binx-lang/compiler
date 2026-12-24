@@ -39,7 +39,7 @@ const ROUND_TRIPS: &str = r#"import crypto
 import gzip
 
 fn check(name: String, data: Bytes) {
-  for level in [-3, 0, 1, 4, 6, 9, 12] {
+  for level in [-3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12] {
     let z = gzip.compress_level(data, level)
     let back = gzip.decompress(z) ?? panic("{name}, level {level}: can't decompress")
     if back != data {
@@ -72,6 +72,39 @@ fn main() {
     check("text {size}", t.to_bytes().slice(0, size))
     check("random {size}", crypto.random_bytes(size))
   }
+
+  // Noise around a few values, which copies hardly help, then text, then
+  // noise that comes again exactly as far back as a copy can reach.
+  var mixed: List[Int] = []
+  var seed = 7
+  for k in 0..250_000 {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+    let noise = (seed >> 16) % 7 * ((seed >> 20) % 3)
+    mixed.push(if k < 90_000 { noise } else if k < 150_000 { k / 9 % 90 } else { k < 183_000 ? seed >> 23 : mixed[k - 32_768] })
+  }
+  check("mixed", Bytes.from_list(mixed) ?? panic("bytes"))
+
+  // Each value 1.6 times as common as the one before, shuffled: the ideal
+  // codes would be longer than the 15 bits deflate allows.
+  var steep: List[Int] = []
+  var count = 1
+  var next = 1
+  for v in 0..20 {
+    for _k in 0..count {
+      steep.push(v * 11)
+    }
+    let sum = count + next
+    count = next
+    next = sum
+  }
+  for k in 1..steep.len() {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+    let j = (seed >> 8) % (k + 1)
+    let was = steep[k]
+    steep[k] = steep[j]
+    steep[j] = was
+  }
+  check("steep", Bytes.from_list(steep) ?? panic("bytes"))
 }
 "#;
 
@@ -80,7 +113,7 @@ fn every_kind_of_data_comes_back_exactly() {
     for llvm in [true, false] {
         let d = temp(if llvm { "trips-llvm" } else { "trips-own" });
         let out = run(&d, ROUND_TRIPS, llvm);
-        assert_eq!(out.lines().count(), 30, "{out}");
+        assert_eq!(out.lines().count(), 32, "{out}");
         assert!(out.lines().all(|l| l.ends_with(": ok")), "{out}");
     }
 }
@@ -135,6 +168,60 @@ fn main() -> ! {
         gzip6.stdout.len()
     );
     assert!(fs::metadata(d.join("binx0.gz")).unwrap().len() > plain.len() as u64);
+}
+
+/// A photo's rows, as PNG filters them: small differences, noise all the
+/// way. A short copy from far back costs more than the bytes it saves, so
+/// weighing them makes it clearly smaller than gzip's, at every level.
+#[test]
+fn photos_come_out_smaller_than_gzips() {
+    let d = temp("photo");
+    let mut plain = Vec::new();
+    let mut seed = 1u64;
+    while plain.len() < 400_000 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        // Mostly near 0, on both sides of it.
+        let size = (seed as u8).trailing_ones() * 2 + (seed >> 8) as u32 % 3;
+        let v = if seed >> 63 == 1 {
+            -(size as i32)
+        } else {
+            size as i32
+        };
+        plain.push(v as u8);
+    }
+    fs::write(d.join("photo.raw"), &plain).unwrap();
+    run(
+        &d,
+        r#"import fs
+import gzip
+
+fn main() -> ! {
+  let plain = fs.read_bytes("photo.raw")?
+  for level in 1..10 {
+    fs.write_bytes("binx{level}.gz", gzip.compress_level(plain, level))?
+  }
+}
+"#,
+        true,
+    );
+    let size = |args: &[&str]| {
+        let o = Command::new("gzip")
+            .args(args)
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        o.stdout
+    };
+    let best = size(&["-9", "-n", "-c", "photo.raw"]).len();
+    for level in 1..10 {
+        let name = format!("binx{level}.gz");
+        assert_eq!(size(&["-d", "-c", &name]), plain, "level {level}");
+        let ours = fs::metadata(d.join(&name)).unwrap().len() as usize;
+        assert!(ours * 100 < best * 97, "level {level}: {ours} vs {best}");
+    }
 }
 
 #[test]

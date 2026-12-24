@@ -507,6 +507,16 @@ impl Free {
             }
             return;
         }
+        // `match x { some(n) -> ... }`: n is the arm's own.
+        if let ExprKind::Match { scrut, arms } = &e.kind {
+            self.expr(scrut, chk);
+            for a in arms {
+                self.inner.push(a.pat.binds().iter().cloned().collect());
+                self.block(&a.body, chk);
+                self.inner.pop();
+            }
+            return;
+        }
         let me = std::cell::RefCell::new(self);
         crate::codegen::each_child(e, &mut |x| me.borrow_mut().expr(x, chk), &mut |b| {
             me.borrow_mut().block(b, chk)
@@ -613,6 +623,23 @@ mod tests {
                 ("b", CapKind::Str, false),
                 ("t", CapKind::Scalar, true),
                 ("r", CapKind::Scalar, true),
+            ]
+        );
+    }
+
+    /// A Float made an Int (`x.to_int()`, with `??` or `match`) doesn't keep
+    /// a loop back, and the name an arm gives the Int is the arm's own.
+    #[test]
+    fn floats_made_ints() {
+        let src = "fn f(xs: List[Float], d: Int) {\n  var t = 0\n  for x in xs {\n    t += x.to_int() ?? d\n    match (x * 2.0).to_int() {\n      some(k) -> { t += k }\n      none -> { t++ }\n    }\n  }\n  print(t)\n}\n\nfn main() {\n  f([1.5], 2)\n}\n";
+        let o = outlined(src);
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert_eq!(
+            kinds(&o[0].1),
+            vec![
+                ("xs", CapKind::List, false),
+                ("t", CapKind::Scalar, true),
+                ("d", CapKind::Scalar, false),
             ]
         );
     }

@@ -23,4 +23,12 @@ kits=""
 # The container is a throwaway test machine with the source read-only.
 exec docker run --rm --platform "linux/$arch" --ulimit nofile=65536:65536 --security-opt seccomp=unconfined $kits \
   -v "$PWD":/src:ro -v "binx-linux-$arch-target":/target -e CARGO_TARGET_DIR=/target -w /src \
-  "$image" cargo test --release "$@"
+  -e BINX_FROM="$PWD" "$image" sh -c '
+    # Cargo goes by file dates: after a run from another copy of the
+    # repository (a git worktree), it could take that one for this one.
+    if [ "$(cat /target/built-from 2>/dev/null)" != "$BINX_FROM" ]; then
+      rm -f /target/built-from
+      cargo clean --release -p binx
+      echo "$BINX_FROM" > /target/built-from
+    fi
+    exec cargo test --release "$@"' sh "$@"
