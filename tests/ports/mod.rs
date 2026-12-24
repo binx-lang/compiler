@@ -2,8 +2,12 @@
 //! those from the range it also gives outgoing connections (32768 up on
 //! Linux, 49152 up on macOS), so another program could take one between
 //! choosing it and listening on it.
+//!
+//! Whether one is free is found by connecting to it, not by listening on
+//! it: on macOS, a program that another test starts at that very moment
+//! inherits the listening socket, and holds the port until it ends.
 
-use std::net::TcpListener;
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -17,8 +21,8 @@ pub fn free_port() -> u16 {
             .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
         let p = 12000 + (n % 3000) as u16 * 2;
         if [p, p + 1].iter().all(|p| {
-            TcpListener::bind(("127.0.0.1", *p)).is_ok()
-                && TcpListener::bind(("0.0.0.0", *p)).is_ok()
+            TcpStream::connect(("127.0.0.1", *p)).is_err()
+                && TcpStream::connect(("::1", *p)).is_err()
         }) {
             return p;
         }
