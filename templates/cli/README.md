@@ -12,3 +12,5 @@ binx build main.bx -o {{name}}       # one file, nothing to install
 - `greet.bx`: the tool's work.
 - `main.bx`: reads the arguments and prints.
 - `greet_test.bx`: the tests.
+
+The program runs in a sandbox: no network, no files. The day it needs them, allow them in `"sandbox"`, in `binx.json` ([how](https://binx-lang.org/docs/sandbox)).

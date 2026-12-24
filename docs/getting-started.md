@@ -112,6 +112,8 @@ binx test
 
 See [`binx new`](cli.md#binx-new) for what each template contains.
 
+A new program starts in a [sandbox](sandbox.md): the operating system lets it do only what its `binx.json` lists. The web server may use the network; reading a file means adding its folder to `"read"`, and the build tells you so.
+
 ## Coming from PHP
 
 For the full side-by-side guide, see [BinX for PHP developers](from-php.md). The short version:

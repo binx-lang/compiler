@@ -18,6 +18,9 @@ struct Template {
     next: &'static [&'static str],
     /// binx.json's starting tasks (`binx task dev`); `{{name}}` as above.
     tasks: &'static [(&'static str, &'static str)],
+    /// binx.json's "sandbox": the project starts with only what the template
+    /// needs. None for a package: its users' projects decide.
+    network: Option<bool>,
 }
 
 const TEMPLATES: &[Template] = &[
@@ -30,6 +33,7 @@ const TEMPLATES: &[Template] = &[
         ],
         next: &["binx run main.bx"],
         tasks: &[("dev", "binx run --watch main.bx")],
+        network: Some(false),
     },
     Template {
         name: "web",
@@ -49,6 +53,7 @@ const TEMPLATES: &[Template] = &[
             ("test", "binx test"),
             ("build", "binx build main.bx -o build/{{name}}"),
         ],
+        network: Some(true),
     },
     Template {
         name: "cli",
@@ -67,6 +72,7 @@ const TEMPLATES: &[Template] = &[
             ("test", "binx test"),
             ("build", "binx build main.bx -o build/{{name}}"),
         ],
+        network: Some(false),
     },
     Template {
         name: "lib",
@@ -78,6 +84,7 @@ const TEMPLATES: &[Template] = &[
         ],
         next: &["binx test"],
         tasks: &[("test", "binx test")],
+        network: None,
     },
 ];
 
@@ -221,6 +228,18 @@ fn create(template: &str, name: &str, dir: &Path) -> Result<(), String> {
         })
         .collect();
     manifest.set("tasks", crate::jsonv::J::Obj(tasks));
+    if let Some(network) = t.network {
+        use crate::jsonv::J;
+        // "warn": on a system that can't enforce it, a first program still
+        // runs, and says so.
+        let sandbox = vec![
+            ("network".to_string(), J::Bool(network)),
+            ("read".to_string(), J::Arr(Vec::new())),
+            ("write".to_string(), J::Arr(Vec::new())),
+            ("unsupported".to_string(), J::Str("warn".into())),
+        ];
+        manifest.set("sandbox", J::Obj(sandbox));
+    }
     write(pkg::MANIFEST, &manifest.pretty())?;
     for (path, text) in t.files {
         let path = match path.strip_prefix("lib") {

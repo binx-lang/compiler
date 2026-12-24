@@ -12,6 +12,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: the interpreter and the playground could give a wrong result** when `continue` or `break` left the value of `total += ...` in a loop inside a larger calculation.
 - **The last fields with a default can be left out in order too** ([docs](docs/language.md#default-values)): `http.Response(200, "saved")`. So a type can get a new field, at the end and with a default, without breaking the code that builds it.
 - **Fields and methods can have any name**, the language's own words included ([docs](docs/language.md#your-own-types)): `type: String` reads JSON's `"type"`, and `event.type` uses it.
+- **New projects are safe from the start** ([docs](docs/sandbox.md)): `binx new` turns the sandbox on, allowing only what the template needs. A new web server can't read your SSH keys, whatever a package or a bug tries.
 - **Lists have the tools you reach for** ([docs](docs/language.md#the-list-tools)): `contains`, `find`, `first`, `last`, `slice`, `sort`, `sort_by`, `sort_with`, `reverse`, `pop`, `insert`, `remove_at` and `truncate`. Sorting is stable and fast: a million numbers in 6.6 ms, a million texts in about 25 ms.
 - **`==` compares types, enums, lists and Maps** ([docs](docs/language.md#comparing-with-)), everything in them included: `status == Waiting`, `[1, 2] == xs`.
 - **Texts have an order** ([docs](docs/language.md#strings)): `a.name < b.name`, byte by byte. `Bytes` too.
