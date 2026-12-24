@@ -70,6 +70,9 @@ const CHUNK: i64 = 4096;
 const SHORT: i64 = 64;
 /// At most this many nested loops get the short copy (see `for_loop`).
 const MAX_DUPS: usize = 3;
+/// A `for` with at least this many levels of loops inside it checks the time
+/// slice at every turn, instead of running in chunks: see `for_loop`.
+const DEEP: usize = 3;
 
 /// What a compute function's parameter, result or variable holds.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -3897,6 +3900,17 @@ impl Fg<'_> {
     }
 
     fn for_loop(&mut self, var: &str, start: &str, endv: &str, over: Option<V>, body: &Block) {
+        if loop_depth(body) >= DEEP {
+            // The outer loops of a deep nest. Running in chunks makes each one
+            // two loops for LLVM, whose time grows much faster than the depth
+            // (300 levels: 2.2 s, or 0.4 s without). The chunks keep a check
+            // out of the innermost loops, where the time goes; out here a check
+            // at every turn costs nothing next to the loops inside. (Not every
+            // CHUNK turns: the loops inside may be too short to check, and
+            // other processes waited 300 ms.)
+            self.for_loop_impl(var, start, endv, over, body, false);
+            return;
+        }
         if self.dups >= MAX_DUPS {
             // Each level doubles the copies of the loops inside it: past a
             // few levels, only the time-sliced copy.
@@ -4032,6 +4046,9 @@ impl Fg<'_> {
         // i < end <= Int.MAX: adding 1 can't overflow.
         self.ins(format!("{y} = add nsw i64 {x}, 1"));
         self.ins(format!("store i64 {y}, ptr {i}"));
+        if self.preempt && loop_depth(body) >= DEEP {
+            self.yield_check();
+        }
         if !self.terminated && scalar_multiplies(self.chk, body) {
             // ARM's vector unit has no 64-bit integer multiply, and LLVM's
             // cost model often vectorizes such loops anyway, moving every

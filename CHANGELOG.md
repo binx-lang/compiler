@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Loops deep inside one another build about 4 times faster**: 300 levels took 2.1 seconds, and take 0.6. Programs run as fast as before, and the loops still let other processes run.
 - **Fixed: a long chain of small functions, each calling the next, took minutes to build**: each was compiled with the code of all the others in it. 1,000 of them now build in under 2 seconds, and programs without such chains compile to the same code as before.
 - **Security: `binx update` accepted a changed download cache, and hid a tag that had moved.** It wrote the changed files' checksum into a new `binx.lock`, and said "everything is up to date" when a version's tag pointed to other files. Both now stop it, with what to do; a branch that moved on is listed with its old and new commits.
 - **A package can be named by a commit's first digits** (`github.com/acme/money@9ab99ad4`), as the docs said; it always failed. A damaged `binx.lock` is an error with a way out, not a crash.
