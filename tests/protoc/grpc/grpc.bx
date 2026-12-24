@@ -2464,6 +2464,14 @@ private fn ask(notes: Channel[h2.Note], answers: Channel[Outcome], kind: Int, da
   answers.receive() ?? outcome_failed(CANCELLED, "the call has ended", "")
 }
 
+// The same for what gives nothing back: fails when the call's keeper says no.
+private fn tell(notes: Channel[h2.Note], answers: Channel[Outcome], kind: Int, data: Bytes) -> ! {
+  let o = ask(notes, answers, kind, data)
+  if not o.ok {
+    failure(o.code, o.text, o.details)?
+  }
+}
+
 // Two strings in one Bytes, for SET_HEADER and SET_TRAILER.
 private fn pair_bytes(a: String, b: String) -> Bytes {
   a.to_bytes() + (Bytes.from_list([0]) ?? h2.empty()) + b.to_bytes()
@@ -3612,30 +3620,24 @@ type ServerStream {
   }
 
   fn send(self, message: Bytes) -> ! {
-    let o = ask(self.notes, self.sends, SEND, self.codec.out(self.codec.output, message)?)
-    if not o.ok {
-      failure(o.code, o.text, o.details)?
-    }
+    tell(self.notes, self.sends, SEND, self.codec.out(self.codec.output, message)?)?
   }
 
   // A header for the answer: before the first message.
   fn set_header(self, name: String, value: String) -> ! {
     check_metadata(name, value)?
-    let o = ask(self.notes, self.sends, SET_HEADER, pair_bytes(name, value))
-    if not o.ok {
-      failure(o.code, o.text, o.details)?
-    }
+    tell(self.notes, self.sends, SET_HEADER, pair_bytes(name, value))?
   }
 
   // Sends the headers now, before any message.
   fn send_headers(self) -> ! {
-    ask(self.notes, self.sends, SEND_HEADERS, h2.empty())
+    tell(self.notes, self.sends, SEND_HEADERS, h2.empty())?
   }
 
   // A trailer, sent when the handler returns.
   fn set_trailer(self, name: String, value: String) -> ! {
     check_metadata(name, value)?
-    ask(self.notes, self.sends, SET_TRAILER, pair_bytes(name, value))
+    tell(self.notes, self.sends, SET_TRAILER, pair_bytes(name, value))?
   }
 
   // The same stream, with another Context: for stream interceptors.
