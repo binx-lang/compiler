@@ -150,6 +150,105 @@ fn fmt_command() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// `--fix` puts a calculation over several lines in parentheses, whatever is
+/// in it, and the program does what it did.
+#[test]
+fn check_fix_writes_parentheses() {
+    let d = temp("fix-split");
+    let before = r#"fn find(id: Int) -> Int? {
+  id > 1 ? id : none
+}
+
+fn main() {
+  let price = 100
+  let tax = 5
+  let total = price * 2 +
+    tax - // the discount
+    30
+  let same = (price + 1) *
+    (tax +
+      1)
+  if total > 0 and
+    not
+      (same < 0) or
+    tax == 0 {
+    print("{total} {same}")
+  }
+  var n = find(1) ??
+    find(2) ??
+    0
+  n += if tax > 1 and
+    tax < 9 {
+    let part = 10 -
+      1
+    part
+  } else {
+    0
+  }
+  let f = fn(x: Int) => x +
+    1
+  while n +
+    1 < 20 {
+    n = f(n) +
+      -1 -
+      -2
+  }
+  print(n)
+}
+"#;
+    let after = r#"fn find(id: Int) -> Int? {
+  id > 1 ? id : none
+}
+
+fn main() {
+  let price = 100
+  let tax = 5
+  let total = (
+    price * 2
+    + tax // the discount
+    - 30
+  )
+  let same = (
+    (price + 1)
+    * (tax +
+      1)
+  )
+  if (
+    total > 0
+    and not
+    (same < 0)
+    or tax == 0
+  ) {
+    print("{total} {same}")
+  }
+"#;
+    fs::write(d.join("app.bx"), before).unwrap();
+    // `binx fmt` takes it as it is; a tidy file stays tidy.
+    let o = binx(&d, &["fmt", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = binx(&d, &["check", "app.bx"]);
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("calculations without parentheses: run `binx check --fix app.bx`"),
+        "{}",
+        err(&o)
+    );
+    let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let new = fs::read_to_string(d.join("app.bx")).unwrap();
+    assert!(new.starts_with(after), "{new}");
+    let o = binx(&d, &["fmt", "--check", "app.bx"]);
+    assert!(o.status.success(), "{new}\n{}", err(&o));
+    let o = binx(&d, &["run", "app.bx"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "175 606\n19\n",
+        "{new}\n{}",
+        err(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn check_fix_outcomes() {
     let d = temp("fix");

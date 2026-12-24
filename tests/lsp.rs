@@ -477,6 +477,23 @@ fn files_that_dont_compile_yet() {
         "{m}"
     );
     assert_eq!(m.matches("reserved word").count(), 2, "{m}");
+    // A calculation's errors, as errors: unused code is greyed (tag 1).
+    for (code, error) in [
+        ("let b = a +\n    1", "without parentheses"),
+        ("let b = a\n    - 1", "goes nowhere"),
+    ] {
+        lsp.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+                json(&format!(
+                    "fn main() {{\n  let a = 1\n  {code}\n  print(b)\n}}\n"
+                ))
+            ),
+        );
+        let m = lsp.diagnostics(&uri);
+        assert!(m.contains(error) && !m.contains("\"tags\""), "{m}");
+    }
     let _ = lsp.request("shutdown", "null");
     lsp.notify("exit", "null");
     assert!(lsp.child.wait().unwrap().success());

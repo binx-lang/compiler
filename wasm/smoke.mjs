@@ -67,6 +67,19 @@ if (out !== "Montreal: 350\ntrue\n") {
   console.error(`expected "Montreal: 350" and "true", got ${JSON.stringify(out)}`);
   process.exit(1);
 }
+// Calculations: their three errors, none of them "unused" (shown greyed).
+const strict = [
+  ["let b = a\n    - 1\n  print(b)", /goes nowhere/],
+  ["let b = a +\n    1\n  print(b)", /without parentheses/],
+  ["print(a + (if a > 0 {\n    a = 2\n    a\n  } else {\n    0\n  }))", /changes `a` in the middle/],
+];
+for (const [code, message] of strict) {
+  const [first] = call(w.binx_check, `fn main() {\n  var a = 1\n  a += 1\n  ${code}\n}\n`).diagnostics;
+  if (first?.kind !== "error" || !message.test(first.message)) {
+    console.error("calculation:", JSON.stringify(first));
+    process.exit(1);
+  }
+}
 // As the page does: a check as you type, then completion from it.
 const checked = call(w.binx_check, src);
 if (checked.diagnostics.length > 0) {
