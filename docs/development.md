@@ -43,6 +43,7 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `runtime/runtime.c` | Reference counting, copy-on-write, strings, lists, printing, networking primitives and panics. |
 | `runtime/sched.c` | The process scheduler, channels, stack growth, kqueue/epoll I/O, timers, preemption, deadlock detection and crash isolation. Also `main()`. |
 | `runtime/switch.s` | Assembly for switching between processes. |
+| `runtime/deflate.c` | The compressor behind `gzip.compress` (the comment at its top says how it works). Decompressing is in `runtime/fs.c`. |
 | `runtime/http.c`, `runtime/json.c` | Fast C helpers for the `http` and `json` modules. |
 | `std/*.bx` | The standard library, in BinX. |
 | `examples/` | Example programs, each with its expected output (`.out`). They're the test suite. |

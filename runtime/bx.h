@@ -214,6 +214,10 @@ void *bx_retain(void *o);
 void *bx_list_filled(int64_t n, int64_t v, int64_t kind);
 void bx_release(void *o);
 void *bx_box(int64_t v);
+// The compressor behind gzip.compress (runtime/deflate.c). The caller
+// frees what it gives.
+unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t before, size_t after, size_t *len);
+
 // Floats (runtime/float.c).
 int bx_fmt_float(char *out, double x);
 int bx_float_syntax(const char *p, int64_t n);
