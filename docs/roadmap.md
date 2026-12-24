@@ -116,6 +116,7 @@ In order:
     - The goal: beat C on matrix work, not just tie it. C has neither multi-dimensional arrays nor a no-aliasing guarantee, and relies on hand-tuned libraries.
 13. **More of the language through LLVM**: structs and strings in compute functions; more checks proven unnecessary.
     - ✅ Strings read with `len()` and `byte(i)`; hot loops lifted out of functions that print or read files (loop outlining); bounds and overflow checks tested once before a loop where possible.
+    - ✅ `x.to_int() ?? 0`, and `match` on `x.to_int()`, for a Float.
     - Next: structs, `Float` lists in outlined loops, loops that push.
 14. **Self-hosting** (long term): BinX's compiler written in BinX. Needs enums with data (item 45), and file and process access in the standard library first (`Map` is done).
 32. **Build settings in the code, always visible**: so a program doesn't depend on someone remembering the right flags.

@@ -1,0 +1,127 @@
+// Loops that turn Floats into Ints: `x.to_int()` with `??` and with
+// `match`, for numbers, NaN, infinities and what's outside Int's range.
+// LLVM compiles such loops whole; every back end must agree.
+
+// Every kind of Float, the edges of Int's range from both sides included.
+fn floats() -> List[Float] {
+  let zero = 0.0
+  [
+    0.0,
+    -0.0,
+    0.9,
+    -0.9,
+    1.5,
+    -1.5,
+    123456789.987,
+    9007199254740993.0,
+    9223372036854774784.0,
+    9223372036854775807.0,
+    9223372036854775808.0,
+    -9223372036854775807.0,
+    -9223372036854775808.0,
+    -9223372036854777856.0,
+    1.0e300,
+    -1.0e300,
+    5.0e-324,
+    1.0 / zero,
+    -1.0 / zero,
+    zero / zero,
+  ]
+}
+
+fn with_default(xs: List[Float], out: List[Int]) -> List[Int] {
+  var ys = out
+  for i in 0..xs.len() {
+    ys[i] = xs[i].to_int() ?? -7
+  }
+  ys
+}
+
+// The default is only worked out when it's needed: it may stop the program.
+fn careful(xs: List[Float], d: Int) -> Int {
+  var sum = 0
+  for i in 0..xs.len() {
+    sum = sum ^ (xs[i].to_int() ?? 100 / d)
+  }
+  sum
+}
+
+fn matched(xs: List[Float]) -> Int {
+  var none_seen = 0
+  var sum = 0
+  for x in xs {
+    match x.to_int() {
+      some(n) -> {
+        sum = sum ^ n
+      }
+      none -> {
+        none_seen++
+      }
+    }
+  }
+  sum ^ (none_seen << 40)
+}
+
+// As a value, with the arms the other way round, `_`, and `continue`.
+fn others(xs: List[Float]) -> Int {
+  var a = 0
+  for x in xs {
+    let one = match x.to_int() {
+      none -> 11
+      some(k) -> k % 1000
+    }
+    let two = match (x * 0.5).to_int() {
+      some(_) -> 1
+      _ -> 2
+    }
+    let three = match x.to_int() {
+      _ -> 3
+    }
+    let n = match x.to_int() {
+      some(n) -> n % 10
+      none -> continue
+    }
+    a = a * 3 % 1_000_003 + one + two + three + n
+  }
+  a
+}
+
+fn halves(n: Int) -> Int {
+  var sum = 0
+  for i in 0..n {
+    sum += (i.to_float() * 0.25).to_int() ?? 0
+  }
+  sum
+}
+
+fn main() {
+  let xs = floats()
+  let out = with_default(xs, List.filled(xs.len(), 0))
+  for i in 0..xs.len() {
+    print("{xs[i]}: {out[i]}")
+  }
+  print(careful([1.5, -2.5, 1.0e10], 0))
+  print(careful(xs, 5))
+  print(matched(xs))
+  print(others(xs))
+  print(halves(1000))
+
+  // The same inside a function that prints: only the loop is compiled whole.
+  var ys = List.filled(xs.len(), 0)
+  var n = 5
+  for i in 0..xs.len() {
+    ys[i] = xs[i].to_int() ?? n
+    match (xs[i] / 3.0).to_int() {
+      some(m) -> {
+        n = (n + m) % 97
+      }
+      none -> {
+        n++
+      }
+    }
+  }
+  for y in ys {
+    print(y)
+  }
+  print(n)
+}

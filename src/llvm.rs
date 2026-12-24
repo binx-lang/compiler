@@ -592,6 +592,22 @@ impl Scan<'_> {
             ExprKind::If { cond, then, els } => {
                 self.expr(cond) && self.block(then) && els.as_ref().is_none_or(|b| self.block(b))
             }
+            // `x.to_int() ?? 0` on a Float: no optional is made.
+            ExprKind::Coalesce(l, r) => self.float_to_int(l) && self.scalar(e) && self.expr(r),
+            // `match x.to_int() { some(n) -> ...  none -> ... }`, the same.
+            ExprKind::Match { scrut, arms } if to_int_of(self.chk, scrut).is_some() => {
+                self.float_to_int(scrut)
+                    && arms.iter().all(|a| {
+                        self.scopes.push(HashMap::new());
+                        if let Pattern::Some(n) = &a.pat {
+                            let names = self.scopes.last_mut().unwrap();
+                            names.insert(n.clone(), Var::Scalar);
+                        }
+                        let ok = self.block(&a.body);
+                        self.scopes.pop();
+                        ok
+                    })
+            }
             ExprKind::Match { scrut, arms } => {
                 self.scalar(scrut)
                     && self.kind(scrut) != Some(K::Dec)
@@ -604,6 +620,14 @@ impl Scan<'_> {
                     })
             }
             _ => false,
+        }
+    }
+
+    /// `x.to_int()` on a Float that can be computed here, used as it is.
+    fn float_to_int(&mut self, e: &Expr) -> bool {
+        match to_int_of(self.chk, e) {
+            Some(x) => !self.chk.wrap[e.id] && self.expr(x),
+            None => false,
         }
     }
 
@@ -2026,8 +2050,21 @@ fn float_op(chk: &Checked, e: &Expr) -> Option<(&'static str, bool)> {
         "trunc" => ("trunc", true),
         "min" => ("minnum", true),
         "max" => ("maxnum", true),
-        _ => return None, // to_int (an optional), fixed (a String)
+        _ => return None, // to_int (an optional: `to_int_of`), fixed (a String)
     })
+}
+
+/// The Float `x` of `x.to_int()`: an optional, which only `??` and `match`
+/// take apart in compute functions.
+fn to_int_of<'a>(chk: &Checked, e: &'a Expr) -> Option<&'a Expr> {
+    match (&e.kind, &chk.callees[e.id]) {
+        (ExprKind::Method { recv, .. }, Some(Callee::FloatMethod(i)))
+            if crate::check::FLOAT_METHODS[*i].name == "to_int" =>
+        {
+            Some(recv)
+        }
+        _ => None,
+    }
 }
 
 /// An innermost loop body (no loop inside it) that multiplies whole
@@ -4380,7 +4417,24 @@ impl Fg<'_> {
                 self.if_expr(e, &yes, then, els.as_ref())
             }
             ExprKind::If { cond, then, els } => self.if_expr(e, cond, then, els.as_ref()),
-            ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms),
+            ExprKind::Match { scrut, arms } => match to_int_of(self.chk, scrut) {
+                Some(x) => self.match_to_int(e, x, arms),
+                None => self.match_expr(e, scrut, arms),
+            },
+            ExprKind::Coalesce(l, r) => {
+                let x = to_int_of(self.chk, l).expect("checked by Scan");
+                let slot = self.result_slot(e);
+                let (n, none) = self.float_to_int(x);
+                self.store_result(&slot, n);
+                let end = self.label("coal");
+                self.br(&end);
+                self.terminated = true;
+                self.start(&none);
+                let v = self.expr(r);
+                self.store_result(&slot, v);
+                self.start(&end);
+                self.load_result(slot)
+            }
             _ => unreachable!("checked by Scan"),
         }
     }
@@ -5095,6 +5149,59 @@ impl Fg<'_> {
         self.load_result(slot)
     }
 
+    /// `x.to_int()`, toward zero: goes on with the Int, or at the label it
+    /// gives when `x` has none (NaN, an infinity, or outside Int's range:
+    /// the test of runtime/float.c's bx_float_to_int).
+    fn float_to_int(&mut self, x: &Expr) -> (V, String) {
+        let v = self.expr(x).0;
+        let (lo, hi, ok, n) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        let (some, none) = (self.label("some"), self.label("none"));
+        // -2^63 and 2^63, the first number too large.
+        self.ins(format!("{lo} = fcmp oge double {v}, 0xC3E0000000000000"));
+        self.ins(format!("{hi} = fcmp olt double {v}, 0x43E0000000000000"));
+        self.ins(format!("{ok} = and i1 {lo}, {hi}"));
+        self.term(format!("br i1 {ok}, label %{some}, label %{none}"));
+        self.start(&some);
+        self.ins(format!("{n} = fptosi double {v} to i64"));
+        (V(n, Some(K::Int)), none)
+    }
+
+    /// `match x.to_int() { some(n) -> ...  none -> ... }`: the first arm
+    /// that takes a number, and the first that takes none.
+    fn match_to_int(&mut self, e: &Expr, x: &Expr, arms: &[Arm]) -> V {
+        let slot = self.result_slot(e);
+        let (n, none) = self.float_to_int(x);
+        let end = self.label("mend");
+        let takes = |some: bool| {
+            arms.iter().find(|a| match a.pat {
+                Pattern::Wildcard => true,
+                Pattern::Some(_) => some,
+                _ => !some,
+            })
+        };
+
+        let arm = takes(true).expect("checked: every value has an arm");
+        self.scopes.push(HashMap::new());
+        if let Pattern::Some(name) = &arm.pat {
+            let a = self.alloca(K::Int);
+            self.store_var(&a, K::Int, &n);
+            let names = self.scopes.last_mut().unwrap();
+            names.insert(name.clone(), (a, K::Int));
+        }
+        let v = self.block(&arm.body, slot.is_some());
+        self.scopes.pop();
+        self.store_result(&slot, v);
+        self.br(&end);
+        self.terminated = true;
+
+        self.start(&none);
+        let arm = takes(false).expect("checked: every value has an arm");
+        let v = self.block(&arm.body, slot.is_some());
+        self.store_result(&slot, v);
+        self.start(&end);
+        self.load_result(slot)
+    }
+
     fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm]) -> V {
         let slot = self.result_slot(e);
         let sv = self.expr(scrut);
@@ -5140,7 +5247,7 @@ fn owns_lists(chk: &Checked, b: &Block) -> bool {
         match &e.kind {
             ExprKind::List(_) => true,
             ExprKind::Unary(_, x) => expr(chk, x),
-            ExprKind::Binary(_, l, r) => expr(chk, l) || expr(chk, r),
+            ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) => expr(chk, l) || expr(chk, r),
             ExprKind::Index { index, .. } => expr(chk, index),
             ExprKind::Call { args, .. } => args.iter().any(|a| expr(chk, &a.value)),
             ExprKind::Method { recv, args, .. } => {
