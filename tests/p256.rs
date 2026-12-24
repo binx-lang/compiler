@@ -3,7 +3,8 @@
 //! signatures), RFC 6979's deterministic signature, OpenSSL signing what
 //! BinX checks and checking what BinX signs (PKCS#8 and SEC1 keys), JSON
 //! Web Keys both ways, compressed points, and what wrong keys, points and
-//! signatures give. Compiled with LLVM and with BinX's own code generator.
+//! signatures give; and runtime/p256 against fiat-crypto and mbedTLS
+//! (tests/p256/compare.c). Compiled with LLVM and with BinX's own code generator.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -604,4 +605,39 @@ fn the_docs_describe_it() {
     ] {
         assert!(docs.contains(f), "docs/stdlib.md doesn't mention {f}");
     }
+}
+
+/// runtime/p256's arithmetic and signatures against fiat-crypto's proven
+/// arithmetic and mbedTLS (tests/p256/compare.c), with a new seed each time.
+#[test]
+fn the_same_as_proven_arithmetic_and_as_mbedtls() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = temp("compare");
+    let library = fs::read_dir(root.join("runtime/mbedtls/library"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|f| f.extension().is_some_and(|e| e == "c"));
+    let o = Command::new("clang")
+        .current_dir(root.join("runtime"))
+        .args(["-O2", "-w", "-pthread", "-I.", "-I../tests/p256"])
+        .args(["-Imbedtls/include", "-Imbedtls/library"])
+        .arg("-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"")
+        .args(["../tests/p256/compare.c", "p256/ecdsa_any.c"])
+        .arg("p256/p256_ecdsa.c")
+        .args(library)
+        .arg("-o")
+        .arg(dir.join("compare"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let o = Command::new(dir.join("compare"))
+        .args(["1000000", "1000", &seed.to_string()])
+        .output()
+        .unwrap();
+    assert_eq!(text(&o), "ok\n", "seed {seed}");
+    let _ = fs::remove_dir_all(&dir);
 }
