@@ -1621,6 +1621,19 @@ int64_t bx_fs_remove(const BxStr *path) {
     return 1;
 }
 
+// Gives the file or folder `from` the name `to`, in one step: whoever opens
+// `to` finds the old file or the new one, whole.
+int64_t bx_fs_rename(const BxStr *from, const BxStr *to) {
+    clear_err();
+    char a[1024], b[1024];
+    if (!cpath(from, a, sizeof a, "rename") || !cpath(to, b, sizeof b, "rename to")) return 0;
+    if (rename(a, b) < 0) {
+        set_errno("rename", a, errno);
+        return 0;
+    }
+    return 1;
+}
+
 // Removes `p` and, if it is a folder, everything in it. Symbolic links are
 // removed, never followed, so nothing outside the folder is touched.
 static int remove_tree(char *p, size_t len, size_t cap) {

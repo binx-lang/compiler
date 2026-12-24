@@ -49,7 +49,7 @@ In order:
 79. **A PostgreSQL connection pool, and rows read into types** (the second database layer below).
 80. **A flexible JSON value**, for answers that aren't one fixed type (`map[string]any` in Go, 442 uses).
 81. **Routes with parameters**: `GET /airline/{id}`, and query strings read into values.
-82. ~~**An HTTP client**~~ ✅ [`http.request()`](http-client.md): chained settings like Laravel's, time limits, retries, redirects, kept connections, `http.pool`, mutual TLS, proxies, trace headers and `http.fake`. Next: HTTP/2, and cookies kept between requests.
+82. ~~**An HTTP client**~~ ✅ [`http.request()`](http-client.md): chained settings like Laravel's, time limits, retries, redirects, [downloads to a file](http-client.md#large-downloads), kept connections, `http.pool`, mutual TLS, proxies, trace headers and `http.fake`. Next: HTTP/2, and cookies kept between requests.
 83. **Live updates** (✅ Server-Sent Events, item 36) and **`select`** (item 38).
 84. **Cryptography** (item 44): ✅ ECDSA P-256, ✅ RSA signatures, ✅ AES-GCM, ✅ Argon2id passwords (new hashes are Argon2id; PHP's Argon2id and bcrypt hashes are checked), then certificates, HKDF and ECDH, for app-store receipts and web push.
 85. **The rest**: sorting with a comparison, random numbers, regular expressions (item 35), constants at the top level, and files built into the program.

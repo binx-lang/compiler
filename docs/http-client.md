@@ -123,11 +123,43 @@ Failures without an answer are `Unavailable` (can't connect, the time ran out, t
 | `connect_timeout(ms)` | Connecting (and the TLS handshake) must finish in this time. Default 10 seconds |
 | `retry(times, wait_ms)` | Tries again, `times` more times, waiting between tries, when the server is unreachable or answers 429 or 5xx. For any method: use it with a `POST` only when doing it twice is safe ([below](#connections-are-kept-and-reused)) |
 | `without_redirecting()`, `max_redirects(n)` | Redirects are followed, up to 5 by default |
-| `max_size(bytes)` | Larger answers fail with `Invalid`, so a huge answer can't fill the memory. A gzipped one counts unpacked, and unpacking stops at the limit: a small answer that holds gigabytes is refused too. Default 64 MB |
+| `max_size(bytes)` | Larger answers fail with `Invalid`, so a huge answer can't fill the memory. A gzipped one counts unpacked, and unpacking stops at the limit: a small answer that holds gigabytes is refused too. Default 64 MB, and no limit with `sink` and `each_part` |
+| `sink(path)`, `each_part(give)` | The answer goes to a file, or to a function piece by piece, instead of into memory ([below](#large-downloads)) |
 | `with_cert(cert_file, key_file)` | A client certificate, for servers that ask for one (mutual TLS, below) |
 | `with_ca(file)` | Trust this certificate authority for the server's certificate, instead of the system's |
 
 Every request also sends `User-Agent: binx/<version>` (replace it with `with_headers`) and `Accept-Encoding: gzip`. Gzipped answers are unpacked for you.
+
+## Large downloads
+
+An answer is kept in memory, up to 64 MB. `sink` writes it to a file as it comes instead, so a file of any size takes little memory:
+
+```
+let r = http.sink("orders.csv").get("https://example.com/orders.csv")?
+if r.failed() {
+  print("no file: {r.code} {r.body}")
+}
+```
+
+- **The file is whole, or it isn't there.** Until the download is complete, it's in a file beside it whose name ends in `.part`, removed if the download fails. A file that was already there is replaced only then.
+- Only a successful answer (2xx) is written. Any other is a normal answer, with its text in `r.body`, and touches no file.
+- `timeout` is how long the server may stay silent, not how long the whole download may take.
+- There's no size limit, unless you set `max_size`.
+- The file holds what the server sent: nothing is unpacked. BinX asks for the answer not to be gzipped.
+
+`each_part` calls your function with each piece, in order, to do something else with them:
+
+```
+fn count(piece: Bytes) -> ! {
+  print("{piece.len()} bytes more")
+}
+
+fn main() -> ! {
+  http.each_part(count).get("https://example.com/orders.csv")?
+}
+```
+
+When your function fails, the download stops and fails with that. If the connection breaks once pieces may have been given, the failure has `e.fields["partial"]`, and `retry` doesn't start over: the first pieces would come twice.
 
 ## Redirects
 
