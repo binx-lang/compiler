@@ -1,0 +1,1041 @@
+/*
+  HTTP/1.1 (RFC 9112) for the calls HTTP/2 carries: Connect and gRPC-Web
+  work over it, as browsers, curl and many proxies need.
+
+  It speaks to the rest of the package the way h2.bx does, with the same
+  events, so a call doesn't know which one carries it:
+
+  - a server connection hands each request over as an `h2.Arrival`, and
+    takes its answer as `Head`, `Send` and `Reply` events;
+  - a client connection takes an `Open`, then `Send`s, and answers on the
+    call's channel with `Headers` and `Data`.
+
+  One request at a time on a connection: a pipelined request waits for
+  the answer before it. A body whose length isn't known goes chunked. A
+  client's pool keeps idle connections for the next calls.
+
+  Each connection is two processes: a reader, and the writer that owns
+  the connection's state and is the only one writing to it.
+*/
+
+import time
+import process
+import h2
+
+// ---------------------------------------------------------------- settings
+
+type Options {
+  // How long a kept-alive connection waits for its next request (a
+  // server), or an idle one is kept (a client's pool).
+  idle_ms: Int = 120000
+  // How long a request's head may take once it started arriving.
+  head_ms: Int = 30000
+  // The largest head: the request or status line, and the headers.
+  head_limit: Int = 65536
+  // How much of a request's body is read ahead of the code taking it.
+  read_ahead: Int = 1048576
+  // A client's pool keeps at most this many idle connections.
+  pool_size: Int = 64
+  // Where to say the connection ended (Ended) or is free again (Idle).
+  report: Channel[h2.Event]? = none
+  generation: Int = 0
+  // "http" or "https": a server's :scheme.
+  scheme: String = "http"
+  // Who the client's certificate names (mutual TLS), for arrivals.
+  peer: String = ""
+}
+
+let CRLF = "\r\n"
+
+// A response's or request's end, from a reader to its writer: the
+// stream, and whether the connection must close after it.
+let BODY_DONE = 1
+let MUST_CLOSE = 2
+
+// ---------------------------------------------------------------- reading
+
+// Bytes read so far, and how reading ended if it did.
+type Got {
+  buf: Bytes
+  // Reading stopped: the other side closed, a time limit passed, or the
+  // head grew past its limit.
+  failed: Bool = false
+  why: String = ""
+}
+
+// Reads more until `buf` has `n` bytes (within `ms`, -1 for no limit).
+private fn read_to(link: h2.Link, buf: Bytes, n: Int, ms: Int) -> Got {
+  var b = buf
+  let deadline = if ms >= 0 { time.now_ms() + ms } else { 0 }
+  while b.len() < n {
+    // Waits a second at a time, so a stopped process ends promptly.
+    var wait = 1000
+    if ms >= 0 {
+      wait = deadline - time.now_ms()
+      if wait <= 0 {
+        return Got(buf: b, failed: true, why: "nothing came in time")
+      }
+    }
+    match link.read_within(wait) {
+      ok(got) -> {
+        match got {
+          some(x) -> b = b + x
+          none -> return Got(buf: b, failed: true, why: "the other side closed the connection")
+        }
+      }
+      err(_) -> {}
+    }
+  }
+  Got(buf: b)
+}
+
+// Reads until `buf` holds a blank line (a head's end), at most `limit`
+// bytes.
+private fn read_head(link: h2.Link, buf: Bytes, limit: Int, ms: Int) -> Got {
+  let end = "\r\n\r\n".to_bytes()
+  var b = buf
+  while true {
+    match b.find(end) {
+      some(i) -> {
+        if i > limit {
+          return Got(buf: b, failed: true, why: "a head over {limit} bytes")
+        }
+        return Got(buf: b)
+      }
+      none -> {}
+    }
+    if b.len() > limit {
+      return Got(buf: b, failed: true, why: "a head over {limit} bytes")
+    }
+    let g = read_to(link, b, b.len() + 1, ms)
+    if g.failed {
+      return g
+    }
+    b = g.buf
+  }
+}
+
+// A head: its first line, and its headers as lowercase name, value pairs.
+type Head {
+  line: List[String]
+  fields: List[String]
+  // Where the body starts in the buffer.
+  next: Int
+  problem: String = ""
+}
+
+private fn parse_head(buf: Bytes) -> Head {
+  let at = buf.find("\r\n\r\n".to_bytes()) ?? 0
+  let text = match buf.slice(0, at).to_string() {
+    some(t) -> t
+    none -> return Head(line: [], fields: [], next: 0, problem: "a head that isn't text")
+  }
+  let lines = text.split(CRLF)
+  var fields: List[String] = []
+  for i in 1..lines.len() {
+    let l = lines[i]
+    let colon = l.find(":") ?? -1
+    if colon <= 0 or l.starts_with(" ") or l.starts_with("\t") {
+      return Head(line: [], fields: [], next: 0, problem: "a broken header line: `{l}`")
+    }
+    fields.push(l.slice(0, colon).trim().lower())
+    fields.push(l.slice(colon + 1, l.len()).trim())
+  }
+  Head(line: lines[0].split(" "), fields: fields, next: at + 4)
+}
+
+private fn header(fields: List[String], name: String) -> String {
+  var i = 0
+  while i + 1 < fields.len() {
+    if fields[i] == name {
+      return fields[i + 1]
+    }
+    i += 2
+  }
+  ""
+}
+
+// Is `token` among a header's comma-separated values?
+private fn has_token(value: String, token: String) -> Bool {
+  for v in value.lower().split(",") {
+    if v.trim() == token {
+      return true
+    }
+  }
+  false
+}
+
+// How a body's length is known.
+type Framing {
+  chunked: Bool = false
+  // The length with content-length; -1 when the body runs to the close.
+  length: Int = 0
+  problem: String = ""
+}
+
+private fn framing(fields: List[String], to_close: Bool) -> Framing {
+  if has_token(header(fields, "transfer-encoding"), "chunked") {
+    return Framing(chunked: true)
+  }
+  let cl = header(fields, "content-length")
+  if cl != "" {
+    let n = cl.to_int() ?? -1
+    if n < 0 or cl.starts_with("+") {
+      return Framing(problem: "a broken content-length: `{cl}`")
+    }
+    return Framing(length: n)
+  }
+  Framing(length: if to_close { -1 } else { 0 })
+}
+
+/*
+  Reads a body and hands it to `notes` as Data, the last with `end`
+  (chunked trailers come as Headers with `end`). Waits for `credit`
+  (bytes taken) when `ahead` bytes are waiting. Gives the bytes after the
+  body, or failed.
+*/
+private fn read_body(link: h2.Link, buf: Bytes, f: Framing, notes: Channel[h2.Note], credit: Channel[Int]?, ahead: Int) -> Got {
+  var b = buf
+  var waiting = 0
+  if not f.chunked {
+    var left = f.length
+    while left != 0 {
+      if b.len() == 0 {
+        let g = read_to(link, b, 1, -1)
+        if g.failed {
+          if left < 0 {
+            // A body that runs to the close ends with it.
+            notes.send(h2.Data(h2.empty(), true))
+            return Got(buf: h2.empty())
+          }
+          return g
+        }
+        b = g.buf
+      }
+      let n = if left < 0 or b.len() < left { b.len() } else { left }
+      let piece = b.slice(0, n)
+      b = b.slice(n, b.len())
+      if left > 0 {
+        left -= n
+      }
+      notes.send(h2.Data(piece, left == 0))
+      waiting = wait_credit(credit, waiting + n, ahead)
+    }
+    return Got(buf: b)
+  }
+
+  while true {
+    let line = read_line(link, b)
+    if line.failed {
+      return line
+    }
+    let text = line.why
+    b = line.buf
+    let size_text = (text.split(";")[0]).trim()
+    let size = hex_number(size_text)
+    if size < 0 {
+      return Got(buf: b, failed: true, why: "a broken chunk size: `{text}`")
+    }
+    if size == 0 {
+      // Trailers, up to a blank line.
+      var trailers: List[String] = []
+      while true {
+        let t = read_line(link, b)
+        if t.failed {
+          return t
+        }
+        b = t.buf
+        if t.why == "" {
+          break
+        }
+        let colon = t.why.find(":") ?? -1
+        if colon > 0 {
+          trailers.push(t.why.slice(0, colon).trim().lower())
+          trailers.push(t.why.slice(colon + 1, t.why.len()).trim())
+        }
+      }
+      if trailers.len() > 0 {
+        notes.send(h2.Headers(trailers, true))
+      } else {
+        notes.send(h2.Data(h2.empty(), true))
+      }
+      return Got(buf: b)
+    }
+    let g = read_to(link, b, size + 2, -1)
+    if g.failed {
+      return g
+    }
+    b = g.buf
+    if b.slice(size, size + 2) != CRLF.to_bytes() {
+      return Got(buf: b, failed: true, why: "a chunk that doesn't end with CRLF")
+    }
+    notes.send(h2.Data(b.slice(0, size), false))
+    b = b.slice(size + 2, b.len())
+    waiting = wait_credit(credit, waiting + size, ahead)
+  }
+}
+
+// Waits until the reader of a body took enough of it; what's left owed.
+private fn wait_credit(credit: Channel[Int]?, waiting: Int, ahead: Int) -> Int {
+  var w = waiting
+  match credit {
+    some(ch) -> {
+      while w > ahead {
+        w -= ch.receive() ?? w
+      }
+    }
+    none -> {}
+  }
+  w
+}
+
+// One line (without its CRLF, in `why`), and the bytes after it.
+private fn read_line(link: h2.Link, buf: Bytes) -> Got {
+  var b = buf
+  let crlf = CRLF.to_bytes()
+  while true {
+    match b.find(crlf) {
+      some(i) -> return Got(buf: b.slice(i + 2, b.len()), why: b.slice(0, i).to_string() ?? "")
+      none -> {}
+    }
+    if b.len() > 4096 {
+      return Got(buf: b, failed: true, why: "a chunk line over 4096 bytes")
+    }
+    let g = read_to(link, b, b.len() + 1, -1)
+    if g.failed {
+      return g
+    }
+    b = g.buf
+  }
+}
+
+// Hexadecimal digits as a number; -1 if they aren't.
+private fn hex_number(text: String) -> Int {
+  if text == "" or text.len() > 15 {
+    return -1
+  }
+  var n = 0
+  for i in 0..text.len() {
+    let c = text.byte(i)
+    var d = -1
+    if c >= 48 and c <= 57 {
+      d = c - 48
+    } else if c >= 97 and c <= 102 {
+      d = c - 87
+    } else if c >= 65 and c <= 70 {
+      d = c - 55
+    }
+    if d < 0 {
+      return -1
+    }
+    n = n * 16 + d
+  }
+  n
+}
+
+private fn hex_text(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  var out: List[String] = []
+  var v = n
+  while v > 0 {
+    out.push(digits.slice(v % 16, v % 16 + 1))
+    v = v / 16
+  }
+  var rev: List[String] = []
+  var i = out.len() - 1
+  while i >= 0 {
+    rev.push(out[i])
+    i -= 1
+  }
+  rev.join("")
+}
+
+// A body piece, chunked (never empty: that's the end).
+private fn chunk(data: Bytes) -> Bytes {
+  "{hex_text(data.len())}\r\n".to_bytes() + data + CRLF.to_bytes()
+}
+
+// Header lines for fields, without the pseudo-headers (":status"...).
+private fn header_lines(fields: List[String]) -> String {
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < fields.len() {
+    if not fields[i].starts_with(":") {
+      out.push("{fields[i]}: {fields[i + 1]}\r\n")
+    }
+    i += 2
+  }
+  out.join("")
+}
+
+// The reason phrase of a status line.
+fn reason(status: Int) -> String {
+  match status {
+    100 -> "Continue"
+    200 -> "OK"
+    400 -> "Bad Request"
+    401 -> "Unauthorized"
+    403 -> "Forbidden"
+    404 -> "Not Found"
+    405 -> "Method Not Allowed"
+    408 -> "Request Timeout"
+    409 -> "Conflict"
+    412 -> "Precondition Failed"
+    413 -> "Content Too Large"
+    415 -> "Unsupported Media Type"
+    429 -> "Too Many Requests"
+    431 -> "Request Header Fields Too Large"
+    499 -> "Client Closed Request"
+    500 -> "Internal Server Error"
+    501 -> "Not Implemented"
+    502 -> "Bad Gateway"
+    503 -> "Service Unavailable"
+    504 -> "Gateway Timeout"
+    505 -> "HTTP Version Not Supported"
+    _ -> "Status {status}"
+  }
+}
+
+// ---------------------------------------------------------------- the server side
+
+/*
+  Serves HTTP/1.1 on `link`, in this process, with `inbox` made earlier
+  (the server's list of connections knows it). `first` is what was read
+  to tell HTTP/1.1 from HTTP/2. Each request goes to `arrivals`.
+*/
+fn serve(link: h2.Link, first: Bytes, inbox: Channel[h2.Event], o: Options, arrivals: Channel[h2.Arrival]) {
+  let go: Channel[Bool] = channel()
+  let credit: Channel[Int] = channel()
+  let reader = spawn read_requests(link, first, inbox, o, go, credit)
+  var w = ServerWriter(link: link, inbox: inbox, o: o, arrivals: arrivals, go: go, credit: credit)
+  w.run()
+  reader.stop()
+  link.close()
+  match o.report {
+    some(r) -> r.send(h2.Ended(o.generation))
+    none -> {}
+  }
+}
+
+// The reader: each request's head as Open, its body as Data on its notes.
+private fn read_requests(link: h2.Link, first: Bytes, inbox: Channel[h2.Event], o: Options, go: Channel[Bool], credit: Channel[Int]) {
+  var buf = first
+  var stream = 1
+  while true {
+    // The next request: idle_ms for its first byte, head_ms for the rest.
+    if buf.len() == 0 {
+      let g = read_to(link, buf, 1, o.idle_ms)
+      if g.failed {
+        inbox.send(h2.Lost(g.why, h2.NO_ERROR))
+        return
+      }
+      buf = g.buf
+    }
+    let g = read_head(link, buf, o.head_limit, o.head_ms)
+    if g.failed {
+      let code = if g.why.starts_with("a head over") { h2.ENHANCE_YOUR_CALM } else { h2.NO_ERROR }
+      inbox.send(h2.Lost(g.why, code))
+      return
+    }
+    let h = parse_head(g.buf)
+    if h.problem != "" or h.line.len() != 3 or not h.line[2].starts_with("HTTP/1.") {
+      inbox.send(h2.Lost("not an HTTP/1.1 request", h2.PROTOCOL_ERROR))
+      return
+    }
+    buf = g.buf.slice(h.next, g.buf.len())
+    let f = framing(h.fields, false)
+    if f.problem != "" {
+      inbox.send(h2.Lost(f.problem, h2.PROTOCOL_ERROR))
+      return
+    }
+    let version = h.line[2]
+    let conn = header(h.fields, "connection")
+    let close = has_token(conn, "close") or (version == "HTTP/1.0" and not has_token(conn, "keep-alive"))
+
+    var fields = [":method", h.line[0], ":path", h.line[1], ":scheme", o.scheme, ":authority", header(h.fields, "host")]
+    var i = 0
+    while i + 1 < h.fields.len() {
+      let n = h.fields[i]
+      if n != "host" and n != "connection" and n != "transfer-encoding" and n != "keep-alive" and n != "upgrade" {
+        fields.push(n)
+        fields.push(h.fields[i + 1])
+      }
+      i += 2
+    }
+    if close {
+      fields.push(":close")
+      fields.push("1")
+    }
+    let empty_body = not f.chunked and f.length == 0
+    let notes: Channel[h2.Note] = channel()
+    inbox.send(h2.Open(fields, empty_body, notes))
+    if not empty_body {
+      let b = read_body(link, buf, f, notes, credit, o.read_ahead)
+      if b.failed {
+        inbox.send(h2.Lost(b.why, h2.NO_ERROR))
+        return
+      }
+      buf = b.buf
+    }
+    inbox.send(h2.In(h2.Frame(h2.DATA, BODY_DONE, stream, h2.empty())))
+    stream += 1
+
+    // The next request waits for this one's answer (the writer stops
+    // this process when the connection ends instead).
+    go.receive()
+  }
+}
+
+// A server connection's state: the request being answered.
+type ServerWriter {
+  link: h2.Link
+  inbox: Channel[h2.Event]
+  o: Options
+  arrivals: Channel[h2.Arrival]
+  go: Channel[Bool]
+  credit: Channel[Int]
+  stream: Int = 0
+  notes: Channel[h2.Note]? = none
+  owner: Process? = none
+  // The request asked for the connection to close after its answer.
+  close_after: Bool = false
+  // The request's body was read to its end.
+  body_done: Bool = false
+  // The answer: its head was written, chunked, and all of it.
+  head_sent: Bool = false
+  chunked: Bool = false
+  answered: Bool = true
+  // Stop after the current answer (a graceful stop).
+  closing: Bool = false
+  closed: Bool = false
+
+  var fn run(self) {
+    while not self.closed {
+      self.handle(self.inbox.receive() ?? h2.Shut(true))
+    }
+  }
+
+  var fn handle(self, e: h2.Event) {
+    match e {
+      Open(fields, end, notes) -> {
+        self.stream += 1
+        self.notes = notes
+        self.owner = none
+        self.close_after = false
+        var clean: List[String] = []
+        var i = 0
+        while i + 1 < fields.len() {
+          if fields[i] == ":close" {
+            self.close_after = true
+          } else {
+            clean.push(fields[i])
+            clean.push(fields[i + 1])
+          }
+          i += 2
+        }
+        self.body_done = end
+        self.head_sent = false
+        self.chunked = false
+        self.answered = false
+        if has_token(header(clean, "expect"), "100-continue") {
+          self.write("HTTP/1.1 100 Continue\r\n\r\n".to_bytes())
+        }
+        self.arrivals.send(h2.Arrival(
+          stream: self.stream,
+          fields: clean,
+          end: end,
+          notes: notes,
+          inbox: self.inbox,
+          peer: self.o.peer,
+        ))
+      }
+      In(f) -> {
+        if f.flags == BODY_DONE {
+          self.body_done = true
+          if self.answered {
+            self.next()
+          }
+        }
+      }
+      // The call's process, stopped if the client goes away.
+      Owner(_, p) -> self.owner = p
+      Head(_, fields, end) -> self.head(fields, end)
+      // Always after a Head (the engine sends its headers first).
+      Send(_, data, end) -> {
+        if not self.answered {
+          if data.len() > 0 {
+            self.write(if self.chunked { chunk(data) } else { data })
+          }
+          if end {
+            self.finish([])
+          }
+        }
+        match self.notes {
+          some(n) -> n.send(h2.Written)
+          none -> {}
+        }
+      }
+      Reply(_, head, data, _) -> {
+        if not self.answered and not self.head_sent {
+          let status = header(head, ":status")
+          let close = if self.close_after or self.closing { "connection: close\r\n" } else { "" }
+          self.write("HTTP/1.1 {status} {reason(status.to_int() ?? 200)}\r\n{header_lines(head)}{close}content-length: {data.len()}\r\n\r\n".to_bytes() + data)
+          self.head_sent = true
+          self.done()
+        }
+      }
+      Took(_, n) -> {
+        if not self.body_done {
+          self.credit.send(n)
+        }
+      }
+      Lost(why, code) -> {
+        if not self.answered {
+          // The client went away: the call is cancelled.
+          match self.notes {
+            some(n) -> n.send(h2.Reset(h2.CANCEL))
+            none -> {}
+          }
+          match self.owner {
+            some(p) -> p.stop()
+            none -> {}
+          }
+        } else if code == h2.PROTOCOL_ERROR {
+          self.write("HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain\r\nconnection: close\r\ncontent-length: {why.len()}\r\n\r\n{why}".to_bytes())
+        } else if code == h2.ENHANCE_YOUR_CALM {
+          self.write("HTTP/1.1 431 Request Header Fields Too Large\r\nconnection: close\r\ncontent-length: 0\r\n\r\n".to_bytes())
+        }
+        self.closed = true
+      }
+      Shut(now) -> {
+        if now or self.answered {
+          self.closed = true
+        } else {
+          self.closing = true
+        }
+      }
+      _ -> {}
+    }
+  }
+
+  // An answer's head; `end`: nothing follows. Later, trailers.
+  var fn head(self, fields: List[String], end: Bool) {
+    if self.head_sent {
+      // Trailers (only a chunked body carries them); nothing once answered.
+      if not self.answered {
+        self.finish(fields)
+      }
+      return
+    }
+    let status = header(fields, ":status").to_int() ?? 200
+    let bodiless = status == 204 or status == 304 or status < 200
+    var head = "HTTP/1.1 {status} {reason(status)}\r\n{header_lines(fields)}"
+    if self.close_after or self.closing {
+      head = head + "connection: close\r\n"
+    }
+    if end {
+      if not bodiless {
+        head = head + "content-length: 0\r\n"
+      }
+      self.write((head + CRLF).to_bytes())
+      self.head_sent = true
+      self.done()
+      return
+    }
+    self.chunked = header(fields, "content-length") == ""
+    if self.chunked {
+      head = head + "transfer-encoding: chunked\r\n"
+    }
+    self.write((head + CRLF).to_bytes())
+    self.head_sent = true
+  }
+
+  // The end of a body begun with head: the last chunk, and trailers.
+  var fn finish(self, trailers: List[String]) {
+    if self.chunked {
+      self.write("0\r\n{header_lines(trailers)}\r\n".to_bytes())
+    }
+    self.done()
+  }
+
+  var fn done(self) {
+    self.answered = true
+    self.notes = none
+    if self.body_done {
+      self.next()
+    }
+  }
+
+  // The answer and the request are both whole: the next one, or the end.
+  var fn next(self) {
+    if self.close_after or self.closing {
+      self.closed = true
+      return
+    }
+    self.go.send(true)
+  }
+
+  // A failed write needs nothing here: the reader sees the connection
+  // end, and says Lost.
+  var fn write(self, data: Bytes) {
+    self.link.write(data)
+  }
+}
+
+// ---------------------------------------------------------------- the client side
+
+/*
+  A client's HTTP/1.1 connections to its servers: `open(i)` connects to
+  server `i` of `servers`. Calls come as Open events on the returned
+  inbox; each takes an idle connection, or a new one.
+*/
+fn pool(open: fn(Int) -> h2.Link!, servers: Int, o: Options, first: List[h2.Link?]) -> Channel[h2.Event] {
+  let inbox: Channel[h2.Event] = channel()
+  spawn run_pool(open, servers, o, inbox, first)
+  inbox
+}
+
+private fn run_pool(open: fn(Int) -> h2.Link!, servers: Int, o: Options, inbox: Channel[h2.Event], first: List[h2.Link?]) {
+  var idle: List[Int] = []
+  var conns: Map[Int, Channel[h2.Event]] = {}
+  var gen = 0
+  // Connections made while connecting, to check the servers answer.
+  for l in first {
+    match l {
+      some(link) -> {
+        gen += 1
+        var co = o
+        co.report = inbox
+        co.generation = gen
+        conns[gen] = start_client(link, co)
+        idle.push(gen)
+      }
+      none -> {}
+    }
+  }
+  var turn = 0
+  var closed = false
+  for e in inbox {
+    match e {
+      Idle(g) -> {
+        if conns.has(g) {
+          if closed or idle.len() >= o.pool_size {
+            close_conn(conns, g)
+            conns.remove(g)
+          } else {
+            idle.push(g)
+          }
+        }
+      }
+      Ended(g) -> {
+        conns.remove(g)
+        idle = without(idle, g)
+      }
+      Shut(now) -> {
+        closed = true
+        for g in conns.keys() {
+          match conns[g] {
+            some(c) -> c.send(h2.Shut(now))
+            none -> {}
+          }
+        }
+        idle = []
+      }
+      // A new call: nothing else comes here.
+      _ -> {
+        let notes = h2.caller(e) ?? channel()
+        if closed {
+          notes.send(h2.Gone("this client was closed", false))
+          continue
+        }
+        var conn: Channel[h2.Event]? = none
+        while idle.len() > 0 and not has_value(conn) {
+          let g = idle[idle.len() - 1]
+          idle = without_last(idle)
+          conn = conns[g]
+        }
+        match conn {
+          some(c) -> c.send(e)
+          none -> {
+            let i = turn % servers
+            turn += 1
+            match open(i) {
+              ok(link) -> {
+                gen += 1
+                var co = o
+                co.report = inbox
+                co.generation = gen
+                let c = start_client(link, co)
+                conns[gen] = c
+                c.send(e)
+              }
+              err(x) -> notes.send(h2.Gone(x.message, false))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+private fn has_value(c: Channel[h2.Event]?) -> Bool {
+  match c {
+    some(_) -> true
+    none -> false
+  }
+}
+
+private fn close_conn(conns: Map[Int, Channel[h2.Event]], g: Int) {
+  match conns[g] {
+    some(c) -> c.send(h2.Shut(true))
+    none -> {}
+  }
+}
+
+private fn without_last(xs: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  for i in 0..xs.len() - 1 {
+    out.push(xs[i])
+  }
+  out
+}
+
+private fn without(xs: List[Int], x: Int) -> List[Int] {
+  var out: List[Int] = []
+  for y in xs {
+    if y != x {
+      out.push(y)
+    }
+  }
+  out
+}
+
+// One client connection: its writer, and a reader for the answers.
+fn start_client(link: h2.Link, o: Options) -> Channel[h2.Event] {
+  let inbox: Channel[h2.Event] = channel()
+  spawn run_client(link, inbox, o)
+  inbox
+}
+
+private fn run_client(link: h2.Link, inbox: Channel[h2.Event], o: Options) {
+  let next: Channel[Channel[h2.Note]] = channel()
+  let reader = spawn read_responses(link, inbox, next)
+  var w = ClientWriter(link: link, inbox: inbox, o: o, next: next)
+  w.run()
+  reader.stop()
+  link.close()
+  match o.report {
+    some(r) -> r.send(h2.Ended(o.generation))
+    none -> {}
+  }
+  match w.notes {
+    some(n) -> n.send(h2.Gone(w.why, false))
+    none -> {}
+  }
+  // Calls the pool sent before it heard Ended.
+  while true {
+    match inbox.receive_within(0).value() {
+      some(e) -> h2.refuse(e, "the connection closed")
+      none -> return
+    }
+  }
+}
+
+// The reader: each answer's head as Headers, its body as Data.
+private fn read_responses(link: h2.Link, inbox: Channel[h2.Event], next: Channel[Channel[h2.Note]]) {
+  var buf = h2.empty()
+  while true {
+    // Idle: a closed connection is noticed now, not at the next call.
+    var current: Channel[h2.Note]? = none
+    if buf.len() > 0 {
+      inbox.send(h2.Lost("the server sent something with no request", h2.PROTOCOL_ERROR))
+      return
+    }
+    while not has_notes(current) {
+      current = next.receive_within(1000).value()
+      if not has_notes(current) {
+        match link.read_within(0) {
+          ok(got) -> {
+            match got {
+              some(_) -> {
+                inbox.send(h2.Lost("the server sent something with no request", h2.PROTOCOL_ERROR))
+                return
+              }
+              none -> {
+                inbox.send(h2.Lost("the server closed the connection", h2.NO_ERROR))
+                return
+              }
+            }
+          }
+          err(_) -> {}
+        }
+      }
+    }
+    let notes = current ?? channel()
+
+    // The head; 1xx answers (100 Continue) are skipped.
+    var h = Head(line: [], fields: [], next: 0)
+    var status = 0
+    while status < 200 {
+      let g = read_head(link, buf, 65536, -1)
+      if g.failed {
+        inbox.send(h2.Lost(g.why, h2.NO_ERROR))
+        return
+      }
+      h = parse_head(g.buf)
+      if h.problem != "" or h.line.len() < 2 or not h.line[0].starts_with("HTTP/1.") {
+        inbox.send(h2.Lost("the server's answer isn't HTTP/1.1", h2.PROTOCOL_ERROR))
+        return
+      }
+      status = h.line[1].to_int() ?? 0
+      buf = g.buf.slice(h.next, g.buf.len())
+      if status < 100 {
+        inbox.send(h2.Lost("a broken status line", h2.PROTOCOL_ERROR))
+        return
+      }
+    }
+    let close = has_token(header(h.fields, "connection"), "close") or h.line[0] == "HTTP/1.0"
+    let f = if status == 204 or status == 304 { Framing(length: 0) } else { framing(h.fields, true) }
+    if f.problem != "" {
+      inbox.send(h2.Lost(f.problem, h2.PROTOCOL_ERROR))
+      return
+    }
+    var fields = [":status", "{status}"]
+    for x in h.fields {
+      fields.push(x)
+    }
+    let bodiless = not f.chunked and f.length == 0
+    notes.send(h2.Headers(fields, bodiless))
+    if not bodiless {
+      let b = read_body(link, buf, f, notes, none, 0)
+      if b.failed {
+        inbox.send(h2.Lost(b.why, h2.NO_ERROR))
+        return
+      }
+      buf = b.buf
+    }
+    let flags = if close or f.length < 0 { BODY_DONE | MUST_CLOSE } else { BODY_DONE }
+    inbox.send(h2.In(h2.Frame(h2.DATA, flags, 1, h2.empty())))
+    if flags != BODY_DONE {
+      return
+    }
+  }
+}
+
+private fn has_notes(c: Channel[h2.Note]?) -> Bool {
+  match c {
+    some(_) -> true
+    none -> false
+  }
+}
+
+// A client connection's state: the call it carries.
+type ClientWriter {
+  link: h2.Link
+  inbox: Channel[h2.Event]
+  o: Options
+  next: Channel[Channel[h2.Note]]
+  notes: Channel[h2.Note]? = none
+  sent_all: Bool = false
+  answered: Bool = false
+  closing: Bool = false
+  closed: Bool = false
+  // Why the connection ended, for the call on it.
+  why: String = "the connection closed"
+
+  var fn run(self) {
+    while not self.closed {
+      self.handle(self.inbox.receive() ?? h2.Shut(true))
+    }
+  }
+
+  // The pool gives a connection a call only when it's idle. A failed
+  // write needs nothing here: the reader sees the connection end.
+  var fn handle(self, e: h2.Event) {
+    match e {
+      Open(fields, end, notes) -> {
+        // A GET has no body; any other call's is chunked.
+        let more = if end { "" } else { "transfer-encoding: chunked\r\n" }
+        self.ask(fields, more, h2.empty(), end, notes)
+      }
+      Ask(fields, body, notes) -> self.ask(fields, "content-length: {body.len()}\r\n", body, true, notes)
+      Send(_, data, end) -> {
+        if not self.sent_all and has_notes(self.notes) {
+          var out = if data.len() > 0 { chunk(data) } else { h2.empty() }
+          if end {
+            out = out + "0\r\n\r\n".to_bytes()
+            self.sent_all = true
+          }
+          self.link.write(out)
+        }
+        match self.notes {
+          some(n) -> n.send(h2.Written)
+          none -> {}
+        }
+      }
+      In(f) -> {
+        self.answered = true
+        if f.flags != BODY_DONE or not self.sent_all {
+          // The server closes, or answered before the request ended.
+          self.notes = none
+          self.closed = true
+          return
+        }
+        self.idle()
+      }
+      Cancel(_, _) -> {
+        self.notes = none
+        self.closed = true
+      }
+      Lost(why, _) -> {
+        self.why = why
+        self.closed = true
+      }
+      Shut(now) -> {
+        if now or not has_notes(self.notes) {
+          self.notes = none
+          self.closed = true
+        } else {
+          self.closing = true
+        }
+      }
+      _ -> {}
+    }
+  }
+
+  // Writes a request's head, and `body` with it; `whole`: nothing follows.
+  var fn ask(self, fields: List[String], more: String, body: Bytes, whole: Bool, notes: Channel[h2.Note]) {
+    var head = "{header(fields, ":method")} {header(fields, ":path")} HTTP/1.1\r\nhost: {header(fields, ":authority")}\r\n"
+    var i = 0
+    while i + 1 < fields.len() {
+      let n = fields[i]
+      if not n.starts_with(":") and n != "te" {
+        head = head + "{n}: {fields[i + 1]}\r\n"
+      }
+      i += 2
+    }
+    self.notes = notes
+    self.sent_all = whole
+    self.answered = false
+    self.link.write((head + more + CRLF).to_bytes() + body)
+    self.next.send(notes)
+    notes.send(h2.Opened(1, self.inbox))
+  }
+
+  // The call ended: free for the next one.
+  var fn idle(self) {
+    self.notes = none
+    if self.closing {
+      self.closed = true
+      return
+    }
+    self.say_idle()
+  }
+
+  var fn say_idle(self) {
+    match self.o.report {
+      some(r) -> r.send(h2.Idle(self.o.generation))
+      none -> {}
+    }
+  }
+}

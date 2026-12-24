@@ -1951,6 +1951,13 @@ fn update_notices_what_changed() {
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(out.contains(": main ") && out.contains(" -> "), "{out}");
     assert_eq!(env.run("main.bx"), "later\n");
+
+    // By its name too: it said "everything is up to date".
+    place(&src, "last");
+    let o = env.binx(&["update", "tax"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(out.contains(": main ") && out.contains(" -> "), "{out}");
+    assert_eq!(env.run("main.bx"), "last\n");
     let _ = fs::remove_dir_all(&root);
 }
 

@@ -130,7 +130,8 @@ fn ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes {
 
 // Whether `signature` is `msg` signed by the owner of `public_key`. False,
 // never a panic, for a key that isn't 32 bytes or a signature that isn't 64:
-// both usually come from outside.
+// both usually come from outside. False too for a point written in a way RFC
+// 8032 forbids, and for the few weak keys anyone can sign for.
 fn ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool {
   if public_key.len() != 32 or signature.len() != 64 {
     return false

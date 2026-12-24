@@ -893,12 +893,14 @@ struct Chosen {
     lock: Option<Locked>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Mode {
     /// Use binx.lock wherever it still fits binx.json.
     Locked,
     /// Ignore the lock: choose versions again (`binx update`).
     Fresh,
+    /// The same for this package alone (`binx update name`).
+    FreshOnly(String),
 }
 
 /// Highest requirement of two for one package. Err if they can't both hold.
@@ -976,11 +978,14 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
     // Who signed each package before: kept even when choosing versions
     // again (`binx update`), so a new version can't drop its signature.
     let history = read_lock(root)?;
-    let lock = if mode == Mode::Locked {
-        history.clone()
-    } else {
-        BTreeMap::new()
-    };
+    let mut lock = history.clone();
+    match &mode {
+        Mode::Locked => {}
+        Mode::Fresh => lock.clear(),
+        Mode::FreshOnly(key) => {
+            lock.remove(key);
+        }
+    }
     let mut first_signed: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut chosen: BTreeMap<String, Chosen> = BTreeMap::new();
     // Repeat until the choice is stable: each round collects the
@@ -1609,10 +1614,10 @@ pub fn update(args: &[String]) -> Result<(), String> {
     // can't be downloaded), binx.json goes back as it was.
     let before = fs::read(root.join(MANIFEST)).ok();
     write_manifest(&root, &m)?;
-    let mode = if only.is_some() {
-        Mode::Locked
-    } else {
-        Mode::Fresh
+    let named = only.and_then(|o| m.deps.iter().find(|(a, _)| a == o));
+    let mode = match named {
+        Some((_, text)) => Mode::FreshOnly(parse_spec(text, &root)?.src.key()),
+        None => Mode::Fresh,
     };
     if let Err(e) = resolve(&root, mode) {
         if let Some(b) = before {

@@ -25,6 +25,7 @@
   writes and reads.
 */
 
+import base64
 import math
 
 // ---------------------------------------------------------------- limits
@@ -622,4 +623,2333 @@ private fn wire_name(wire: Int) -> String {
     5 -> "32-bit value"
     _ -> "wire type {wire}"
   }
+}
+
+// ================================================================ descriptors
+
+/*
+  What a `.proto` file says, read at run time from its descriptor (the
+  `file_descriptor()` every module `binx protoc` writes gives): every
+  message's fields, every enum's names, every service's methods. The JSON
+  mapping below works from it, so generated code needs no JSON of its own.
+
+    let types = protobuf.registry([orders_pb.file_descriptor()])?
+    let text = types.to_json("shop.v1.Order", order.encode())?
+    let back = orders_pb.decode_order(types.from_json("shop.v1.Order", text)?)?
+*/
+
+// A field's type, as descriptor.proto numbers them.
+let TYPE_DOUBLE = 1
+let TYPE_FLOAT = 2
+let TYPE_INT64 = 3
+let TYPE_UINT64 = 4
+let TYPE_INT32 = 5
+let TYPE_FIXED64 = 6
+let TYPE_FIXED32 = 7
+let TYPE_BOOL = 8
+let TYPE_STRING = 9
+let TYPE_GROUP = 10
+let TYPE_MESSAGE = 11
+let TYPE_BYTES = 12
+let TYPE_UINT32 = 13
+let TYPE_ENUM = 14
+let TYPE_SFIXED32 = 15
+let TYPE_SFIXED64 = 16
+let TYPE_SINT32 = 17
+let TYPE_SINT64 = 18
+
+// A method's idempotency_level option.
+let NO_SIDE_EFFECTS = 1
+let IDEMPOTENT = 2
+
+// One field of a message.
+type FieldInfo {
+  name: String
+  json_name: String
+  number: Int
+  kind: Int
+  repeated: Bool = false
+  // The message or enum type's full name (`shop.v1.Order`), for those kinds.
+  type_name: String = ""
+  // The oneof it belongs to, by position (-1: none; proto3 `optional`
+  // fields are in none).
+  oneof: Int = -1
+  // "Not set" and "set to its default" differ: messages, oneofs, proto2
+  // fields and proto3 `optional` ones.
+  presence: Bool = false
+  // Repeated numbers written packed (proto3's default).
+  packed: Bool = false
+}
+
+// One message type: its fields in the order the file lists them.
+type MessageInfo {
+  name: String
+  fields: List[FieldInfo] = []
+  oneofs: List[String] = []
+  // The hidden message a `map<K, V>` field is made of.
+  map_entry: Bool = false
+  // Field positions by number, and by name (both the .proto name and the
+  // JSON one).
+  numbers: Map[Int, Int] = {}
+  names: Map[String, Int] = {}
+}
+
+// One enum type: its names and their numbers, in order.
+type EnumInfo {
+  name: String
+  names: List[String] = []
+  numbers: List[Int] = []
+}
+
+// One method of a service.
+type Method {
+  // "/shop.v1.Orders/Get", as gRPC and Connect call it.
+  path: String
+  input: String
+  output: String
+  client_streaming: Bool = false
+  server_streaming: Bool = false
+  // NO_SIDE_EFFECTS lets Connect clients call it with GET; 0 when unset.
+  idempotency: Int = 0
+}
+
+/*
+  How `to_json` and `from_json` work. Every setting is off by default,
+  which is the canonical mapping.
+*/
+type JsonOptions {
+  // Write fields without presence even when they hold their default
+  // (0, "", false, [] and {}): Go's EmitDefaultValues.
+  emit_defaults: Bool = false
+  // Names as the .proto file writes them (`order_id`), not lowerCamelCase.
+  proto_names: Bool = false
+  // Enums as numbers, not names.
+  enum_numbers: Bool = false
+  // Reading: skip fields and enum names this file doesn't know, instead
+  // of failing.
+  ignore_unknown: Bool = false
+  // How deep messages and JSON may nest.
+  max_depth: Int = 100
+}
+
+/*
+  Every message, enum and method of some .proto files, to turn messages
+  into JSON and back. The well-known types (Timestamp, Duration, Struct,
+  Value, ListValue, the wrappers, FieldMask, Any and Empty) are known
+  without their files.
+*/
+type Registry {
+  messages: Map[String, MessageInfo] = {}
+  enums: Map[String, EnumInfo] = {}
+  methods: Map[String, Method] = {}
+
+  // A message type's fields, or none if no file here declares it.
+  fn message(self, name: String) -> MessageInfo? {
+    self.messages[name]
+  }
+
+  fn enum_info(self, name: String) -> EnumInfo? {
+    self.enums[name]
+  }
+
+  // A method by its path, "/shop.v1.Orders/Get".
+  fn method(self, path: String) -> Method? {
+    self.methods[path]
+  }
+
+  /*
+    A copy where `method` ("/package.Service/Method") has this
+    idempotency_level (NO_SIDE_EFFECTS or IDEMPOTENT): for descriptors
+    that lost their method options. Unknown methods are left alone.
+  */
+  fn idempotency(self, method: String, level: Int) -> Registry {
+    var r = self
+    match r.methods[method] {
+      some(m) -> {
+        var x = m
+        x.idempotency = level
+        r.methods[method] = x
+      }
+      none -> {}
+    }
+    r
+  }
+
+  // Is this message type known (declared, or well-known)?
+  fn has(self, name: String) -> Bool {
+    self.messages.has(name) or well_known(name)
+  }
+
+  // A message, in protobuf's binary format, as canonical proto3 JSON.
+  fn to_json(self, type_name: String, message: Bytes) -> String! {
+    message_json(self, type_name, message, JsonOptions(), 0)
+  }
+
+  fn to_json_with(self, type_name: String, message: Bytes, options: JsonOptions) -> String! {
+    message_json(self, type_name, message, options, 0)
+  }
+
+  // JSON text as the message's binary format, for its generated decode.
+  fn from_json(self, type_name: String, text: String) -> Bytes! {
+    self.from_json_with(type_name, text, JsonOptions())
+  }
+
+  fn from_json_with(self, type_name: String, text: String, options: JsonOptions) -> Bytes! {
+    let doc = read_json(text, options.max_depth)?
+    let root = doc.nodes[doc.nodes.len() - 1]
+    if root.kind != J_OBJECT and not well_known(type_name) {
+      return Invalid("protobuf JSON: {type_name} is a JSON object, not {kind_name(root.kind)}")
+    }
+    json_message(self, type_name, doc, doc.nodes.len() - 1, options, 0)
+  }
+}
+
+/*
+  The registry of these files' descriptors (each generated module's
+  `file_descriptor()`). Files another one imports must be there too,
+  except the well-known types. A broken descriptor is Invalid.
+*/
+fn registry(descriptors: List[Bytes]) -> Registry! {
+  var r = Registry()
+  for d in descriptors {
+    r = add_file(r, d)
+  }
+  r
+}
+
+// The JSON settings, to change with `var`: all off.
+fn json_options() -> JsonOptions {
+  JsonOptions()
+}
+
+private fn add_file(reg: Registry, d: Bytes) -> Registry! {
+  var r = reg
+  var package = ""
+  var syntax = ""
+  for f in fields(d) {
+    if f.number == 2 {
+      package = f.string()
+    } else if f.number == 12 {
+      syntax = f.string()
+    }
+  }
+  let prefix = if package == "" { "" } else { package + "." }
+  let proto3 = syntax == "proto3"
+  for f in fields(d) {
+    if f.number == 4 {
+      r = add_message(r, prefix, f.bytes(), proto3)
+    } else if f.number == 5 {
+      r = add_enum(r, prefix, f.bytes())
+    } else if f.number == 6 {
+      r = add_service(r, prefix, f.bytes())
+    }
+  }
+  r
+}
+
+private fn add_message(reg: Registry, prefix: String, d: Bytes, proto3: Bool) -> Registry! {
+  var r = reg
+  var name = ""
+  for f in fields(d) {
+    if f.number == 1 {
+      name = f.string()
+    }
+  }
+  let full = prefix + name
+  var m = MessageInfo(name: full)
+  for f in fields(d) {
+    if f.number == 2 {
+      let fi = field_info(f.bytes(), proto3)
+      m.numbers[fi.number] = m.fields.len()
+      m.names[fi.name] = m.fields.len()
+      m.names[fi.json_name] = m.fields.len()
+      m.fields.push(fi)
+    } else if f.number == 3 {
+      r = add_message(r, full + ".", f.bytes(), proto3)
+    } else if f.number == 4 {
+      r = add_enum(r, full + ".", f.bytes())
+    } else if f.number == 7 {
+      for o in fields(f.bytes()) {
+        if o.number == 7 and o.wire == VARINT {
+          m.map_entry = o.bool()
+        }
+      }
+    } else if f.number == 8 {
+      var oneof = ""
+      for o in fields(f.bytes()) {
+        if o.number == 1 {
+          oneof = o.string()
+        }
+      }
+      m.oneofs.push(oneof)
+    }
+  }
+  r.messages[full] = m
+  r
+}
+
+private fn field_info(d: Bytes, proto3: Bool) -> FieldInfo! {
+  var fi = FieldInfo(name: "", json_name: "", number: 0, kind: 0)
+  var label = 1
+  var in_oneof = -1
+  var optional3 = false
+  var packed_set = false
+  var packed = false
+  for f in fields(d) {
+    match f.number {
+      1 -> fi.name = f.string()
+      3 -> fi.number = f.int32()
+      4 -> label = f.int32()
+      5 -> fi.kind = f.int32()
+      6 -> {
+        let t = f.string()
+        fi.type_name = if t.starts_with(".") { t.slice(1, t.len()) } else { t }
+      }
+      9 -> in_oneof = f.int32()
+      10 -> fi.json_name = f.string()
+      17 -> optional3 = f.bool()
+      8 -> {
+        for o in fields(f.bytes()) {
+          if o.number == 2 and o.wire == VARINT {
+            packed_set = true
+            packed = o.bool()
+          }
+        }
+      }
+      _ -> {}
+    }
+  }
+  if fi.json_name == "" {
+    fi.json_name = camel_name(fi.name)
+  }
+  fi.repeated = label == 3
+  let message_kind = fi.kind == TYPE_MESSAGE or fi.kind == TYPE_GROUP
+  if optional3 {
+    fi.presence = true
+  } else if in_oneof >= 0 {
+    fi.oneof = in_oneof
+    fi.presence = true
+  } else if not fi.repeated {
+    fi.presence = message_kind or not proto3
+  }
+  let numeric = not message_kind and fi.kind != TYPE_STRING and fi.kind != TYPE_BYTES
+  fi.packed = if packed_set { packed } else { proto3 and fi.repeated and numeric }
+  fi
+}
+
+private fn add_enum(reg: Registry, prefix: String, d: Bytes) -> Registry! {
+  var r = reg
+  var e = EnumInfo(name: "")
+  for f in fields(d) {
+    if f.number == 1 {
+      e.name = prefix + f.string()
+    } else if f.number == 2 {
+      var name = ""
+      var number = 0
+      for v in fields(f.bytes()) {
+        if v.number == 1 {
+          name = v.string()
+        } else if v.number == 2 {
+          number = v.int32()
+        }
+      }
+      e.names.push(name)
+      e.numbers.push(number)
+    }
+  }
+  r.enums[e.name] = e
+  r
+}
+
+private fn add_service(reg: Registry, prefix: String, d: Bytes) -> Registry! {
+  var r = reg
+  var service = ""
+  for f in fields(d) {
+    if f.number == 1 {
+      service = prefix + f.string()
+    }
+  }
+  for f in fields(d) {
+    if f.number != 2 {
+      continue
+    }
+    var m = Method(path: "", input: "", output: "")
+    var name = ""
+    for x in fields(f.bytes()) {
+      match x.number {
+        1 -> name = x.string()
+        2 -> m.input = without_dot(x.string())
+        3 -> m.output = without_dot(x.string())
+        5 -> m.client_streaming = x.bool()
+        6 -> m.server_streaming = x.bool()
+        4 -> {
+          for o in fields(x.bytes()) {
+            if o.number == 34 and o.wire == VARINT {
+              m.idempotency = o.int32()
+            }
+          }
+        }
+        _ -> {}
+      }
+    }
+    m.path = "/{service}/{name}"
+    r.methods[m.path] = m
+  }
+  r
+}
+
+private fn without_dot(t: String) -> String {
+  if t.starts_with(".") { t.slice(1, t.len()) } else { t }
+}
+
+// protoc's JSON name: `order_id` is `orderId`.
+private fn camel_name(name: String) -> String {
+  var out: List[String] = []
+  var up = false
+  for i in 0..name.len() {
+    let c = name.slice(i, i + 1)
+    if c == "_" {
+      up = true
+    } else if up {
+      out.push(c.upper())
+      up = false
+    } else {
+      out.push(c)
+    }
+  }
+  out.join("")
+}
+
+// FieldMask's path back: `orderId` is `order_id`.
+private fn snake_name(name: String) -> String {
+  var out: List[String] = []
+  for i in 0..name.len() {
+    let c = name.byte(i)
+    if c >= 65 and c <= 90 {
+      out.push("_")
+      out.push(name.slice(i, i + 1).lower())
+    } else {
+      out.push(name.slice(i, i + 1))
+    }
+  }
+  out.join("")
+}
+
+// ================================================================ JSON: writing
+
+private fn well_known(name: String) -> Bool {
+  if not name.starts_with("google.protobuf.") {
+    return false
+  }
+  match name.slice(16, name.len()) {
+    "Any" -> true
+    "Timestamp" -> true
+    "Duration" -> true
+    "Struct" -> true
+    "Value" -> true
+    "ListValue" -> true
+    "FieldMask" -> true
+    "Empty" -> true
+    "DoubleValue" -> true
+    "FloatValue" -> true
+    "Int64Value" -> true
+    "UInt64Value" -> true
+    "Int32Value" -> true
+    "UInt32Value" -> true
+    "BoolValue" -> true
+    "StringValue" -> true
+    "BytesValue" -> true
+    _ -> false
+  }
+}
+
+// A message's JSON object (or a well-known type's own JSON).
+private fn message_json(r: Registry, name: String, data: Bytes, o: JsonOptions, depth: Int) -> String! {
+  if depth > o.max_depth {
+    return Invalid("protobuf JSON: messages nested more than {o.max_depth} deep")
+  }
+  if well_known(name) {
+    return known_json(r, name, data, o, depth)
+  }
+  let m = match r.messages[name] {
+    some(x) -> x
+    none -> return NotFound("protobuf JSON: no message type {name} in the registry")
+  }
+  let all = fields(data)
+  var parts: List[String] = []
+  for fi in m.fields {
+    var got: List[Field] = []
+    for f in all {
+      if f.number == fi.number {
+        got.push(f)
+      }
+    }
+    let key = if o.proto_names { fi.name } else { fi.json_name }
+    match field_json(r, fi, got, o, depth)? {
+      some(v) -> parts.push(quote(key) + ":" + v)
+      none -> {}
+    }
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
+// The JSON of one field, from every time it's on the wire; none when it
+// isn't written.
+private fn field_json(r: Registry, fi: FieldInfo, got: List[Field], o: JsonOptions, depth: Int) -> String?! {
+  let message_kind = fi.kind == TYPE_MESSAGE or fi.kind == TYPE_GROUP
+  let entry = if fi.kind == TYPE_MESSAGE { r.messages[fi.type_name] } else { none }
+  let is_map = match entry {
+    some(e) -> e.map_entry and fi.repeated
+    none -> false
+  }
+  if is_map {
+    var entries: List[Field] = []
+    for f in got {
+      if f.wire == LENGTH {
+        entries.push(f)
+      }
+    }
+    if entries.len() == 0 {
+      return if o.emit_defaults { "\{\}" } else { none }
+    }
+    let e = entry ?? MessageInfo(name: "")
+    return map_json(r, e, entries, o, depth)?
+  }
+
+  if fi.repeated {
+    var values: List[String] = []
+    for f in got {
+      if message_kind {
+        if f.wire == wire_of(fi.kind) {
+          values.push(message_json(r, fi.type_name, f.bytes(), o, depth + 1)?)
+        }
+      } else {
+        for x in expand(f, fi.kind) {
+          values.push(scalar_json(r, fi, x, o)?)
+        }
+      }
+    }
+    if values.len() == 0 {
+      return if o.emit_defaults { "[]" } else { none }
+    }
+    return "[" + values.join(",") + "]"
+  }
+
+  // A message field seen more than once is merged: its parts, together.
+  if message_kind {
+    var pieces: List[Bytes] = []
+    for f in got {
+      if f.wire == wire_of(fi.kind) {
+        pieces.push(f.bytes())
+      }
+    }
+    if pieces.len() == 0 {
+      return none
+    }
+    return message_json(r, fi.type_name, joined(pieces), o, depth + 1)?
+  }
+
+  var last: Field? = none
+  for f in got {
+    if f.wire == wire_of(fi.kind) {
+      last = f
+    }
+  }
+  match last {
+    some(f) -> {
+      if not fi.presence and not o.emit_defaults and is_zero(f) {
+        return none
+      }
+      let v = scalar_json(r, fi, f, o)?
+      v
+    }
+    none -> {
+      if fi.presence or not o.emit_defaults {
+        return none
+      }
+      let v = default_json(r, fi, o)?
+      v
+    }
+  }
+}
+
+// A map field: an object, keys in order, the last entry for a key winning.
+private fn map_json(r: Registry, e: MessageInfo, got: List[Field], o: JsonOptions, depth: Int) -> String! {
+  if e.fields.len() != 2 {
+    return Invalid("protobuf JSON: map entry {e.name} doesn't have a key and a value")
+  }
+  let kf = e.fields[0]
+  let vf = e.fields[1]
+  var keys: List[String] = []
+  var values: Map[String, String] = {}
+  for g in got {
+    var key: Field? = none
+    var value: List[Field] = []
+    for f in fields(g.bytes()) {
+      if f.number == 1 and f.wire == wire_of(kf.kind) {
+        key = f
+      } else if f.number == 2 {
+        value.push(f)
+      }
+    }
+    let k = match key {
+      some(f) -> key_text(kf, f)?
+      none -> key_text(kf, Field(1, wire_of(kf.kind), 0, "".to_bytes(), 0, 0, 0))?
+    }
+    var forced = vf
+    forced.presence = false
+    let v = match field_json(r, forced, value, o, depth + 1)? {
+      some(x) -> x
+      none -> {
+        if vf.kind == TYPE_MESSAGE {
+          message_json(r, vf.type_name, "".to_bytes(), o, depth + 1)?
+        } else {
+          default_json(r, vf, o)?
+        }
+      }
+    }
+    if not values.has(k) {
+      keys.push(k)
+    }
+    values[k] = v
+  }
+  let ordered = sorted(keys, kf.kind == TYPE_STRING or kf.kind == TYPE_BOOL)
+  var parts: List[String] = []
+  for k in ordered {
+    parts.push(quote(k) + ":" + (values[k] ?? "null"))
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
+// A map key as JSON's object key: the text of a number, a bool or a string.
+private fn key_text(kf: FieldInfo, f: Field) -> String! {
+  if kf.kind == TYPE_STRING {
+    return f.string()
+  }
+  if kf.kind == TYPE_BOOL {
+    return if f.bool() { "true" } else { "false" }
+  }
+  number_text(kf.kind, f)
+}
+
+// Keys in order: text byte by byte, numbers by value.
+private fn sorted(keys: List[String], as_text: Bool) -> List[String] {
+  var out = keys
+  for i in 1..out.len() {
+    var j = i
+    while j > 0 and before(out[j], out[j - 1], as_text) {
+      let t = out[j]
+      out[j] = out[j - 1]
+      out[j - 1] = t
+      j -= 1
+    }
+  }
+  out
+}
+
+private fn before(a: String, b: String, as_text: Bool) -> Bool {
+  if not as_text {
+    // Whole numbers: a minus sign first, then by length, then by digits.
+    let na = a.starts_with("-")
+    let nb = b.starts_with("-")
+    if na != nb {
+      return na
+    }
+    if a.len() != b.len() {
+      return if na { a.len() > b.len() } else { a.len() < b.len() }
+    }
+    let less = text_before(a, b)
+    return if na { text_before(b, a) } else { less }
+  }
+  text_before(a, b)
+}
+
+private fn text_before(a: String, b: String) -> Bool {
+  let n = if a.len() < b.len() { a.len() } else { b.len() }
+  for i in 0..n {
+    if a.byte(i) != b.byte(i) {
+      return a.byte(i) < b.byte(i)
+    }
+  }
+  a.len() < b.len()
+}
+
+// The wire type a field of this kind is stored as.
+private fn wire_of(kind: Int) -> Int {
+  match kind {
+    1 -> FIXED64
+    6 -> FIXED64
+    16 -> FIXED64
+    2 -> FIXED32
+    7 -> FIXED32
+    15 -> FIXED32
+    9 -> LENGTH
+    11 -> LENGTH
+    12 -> LENGTH
+    10 -> GROUP_START
+    _ -> VARINT
+  }
+}
+
+// The values of a repeated number field: packed into one field, or one.
+private fn expand(f: Field, kind: Int) -> List[Field]! {
+  let wire = wire_of(kind)
+  if f.wire == wire {
+    return [f]
+  }
+  var out: List[Field] = []
+  if f.wire != LENGTH or wire == LENGTH {
+    return out
+  }
+  let data = f.bytes()
+  var at = 0
+  while at < data.len() {
+    if wire == VARINT {
+      let v = read_varint(data, at)
+      if v.next < 0 {
+        return Invalid("protobuf: field {f.number} has a broken packed number")
+      }
+      out.push(Field(f.number, VARINT, v.value, data, at, at, v.next))
+      at = v.next
+    } else {
+      let size = if wire == FIXED64 { 8 } else { 4 }
+      if at + size > data.len() {
+        return Invalid("protobuf: field {f.number} has {data.len()} bytes, not a whole number of {size}-byte values")
+      }
+      out.push(Field(f.number, wire, read_le(data, at, size), data, at, at, at + size))
+      at += size
+    }
+  }
+  out
+}
+
+// A value that a proto3 field without presence doesn't write.
+private fn is_zero(f: Field) -> Bool {
+  if f.wire == LENGTH {
+    return f.end == f.data_at
+  }
+  f.value == 0
+}
+
+// One value of a field that isn't a message.
+private fn scalar_json(r: Registry, fi: FieldInfo, f: Field, o: JsonOptions) -> String! {
+  match fi.kind {
+    8 -> if f.bool() { "true" } else { "false" }
+    9 -> quote(f.string())
+    12 -> "\"" + base64.encode(f.bytes()) + "\""
+    1 -> float_json(f.double(), false)
+    2 -> float_json(f.float(), true)
+    14 -> enum_json(r, fi.type_name, f.int32(), o)
+    3 -> "\"" + number_text(fi.kind, f)? + "\""
+    4 -> "\"" + number_text(fi.kind, f)? + "\""
+    6 -> "\"" + number_text(fi.kind, f)? + "\""
+    16 -> "\"" + number_text(fi.kind, f)? + "\""
+    18 -> "\"" + number_text(fi.kind, f)? + "\""
+    _ -> number_text(fi.kind, f)
+  }
+}
+
+// A whole number field's value as decimal text.
+private fn number_text(kind: Int, f: Field) -> String! {
+  match kind {
+    5 -> "{f.int32()}"
+    15 -> "{f.int32()}"
+    17 -> "{f.sint32()}"
+    13 -> "{f.uint32()}"
+    7 -> "{f.fixed32()}"
+    18 -> "{f.sint()}"
+    4 -> unsigned_text(f.value)
+    6 -> unsigned_text(f.value)
+    3 -> "{f.value}"
+    16 -> "{f.value}"
+    _ -> Invalid("protobuf JSON: type {kind} isn't a whole number")
+  }
+}
+
+// An unsigned 64-bit number held in an Int (negative above 2^63 - 1).
+private fn unsigned_text(n: Int) -> String {
+  if n >= 0 {
+    return "{n}"
+  }
+  // n / 10, unsigned: halve without the sign, then divide by 5.
+  let q = ((n >> 1) & 9223372036854775807) / 5
+  let rest = n -% q *% 10
+  "{q}{rest}"
+}
+
+private fn enum_json(r: Registry, type_name: String, n: Int, o: JsonOptions) -> String {
+  if type_name == "google.protobuf.NullValue" {
+    return "null"
+  }
+  if o.enum_numbers {
+    return "{n}"
+  }
+  match r.enums[type_name] {
+    some(e) -> {
+      for i in 0..e.numbers.len() {
+        if e.numbers[i] == n {
+          return "\"" + e.names[i] + "\""
+        }
+      }
+      "{n}"
+    }
+    none -> "{n}"
+  }
+}
+
+// The default value's JSON, for emit_defaults.
+private fn default_json(r: Registry, fi: FieldInfo, o: JsonOptions) -> String! {
+  match fi.kind {
+    8 -> "false"
+    9 -> "\"\""
+    12 -> "\"\""
+    1 -> "0"
+    2 -> "0"
+    14 -> enum_json(r, fi.type_name, 0, o)
+    3 -> "\"0\""
+    4 -> "\"0\""
+    6 -> "\"0\""
+    16 -> "\"0\""
+    18 -> "\"0\""
+    _ -> "0"
+  }
+}
+
+/*
+  A float as JSON: the shortest decimal that reads back as the same value
+  (for a 32-bit float, the same 32-bit float), written as JavaScript does;
+  "NaN", "Infinity" and "-Infinity" as strings.
+*/
+private fn float_json(x: Float, single: Bool) -> String {
+  if x.is_nan() {
+    return "\"NaN\""
+  }
+  if x > 1.7976931348623157e308 {
+    return "\"Infinity\""
+  }
+  if x < -1.7976931348623157e308 {
+    return "\"-Infinity\""
+  }
+  let d = digits_of(x)
+  if not single {
+    return number_from_digits(d)
+  }
+  let bits = math.float32_bits(x)
+  for p in 1..d.digits.len() {
+    let shorter = rounded(d, p)
+    let text = number_from_digits(shorter)
+    if math.float32_bits(text.to_float() ?? 0.0) == bits {
+      return text
+    }
+  }
+  number_from_digits(d)
+}
+
+// A number's decimal digits: 0.d1d2d3... times 10^exp.
+type Digits {
+  negative: Bool
+  digits: String
+  exp: Int
+}
+
+// The digits of BinX's own shortest text for `x` ("1.5e-7", "123.25").
+private fn digits_of(x: Float) -> Digits {
+  var text = "{x}"
+  let negative = text.starts_with("-")
+  if negative {
+    text = text.slice(1, text.len())
+  }
+  var exp = 0
+  match text.find("e") {
+    some(i) -> {
+      exp = text.slice(i + 1, text.len()).to_int() ?? 0
+      text = text.slice(0, i)
+    }
+    none -> {}
+  }
+  var whole = text
+  var frac = ""
+  match text.find(".") {
+    some(i) -> {
+      whole = text.slice(0, i)
+      frac = text.slice(i + 1, text.len())
+    }
+    none -> {}
+  }
+  var all = whole + frac
+  exp += whole.len()
+  // No zeros in front, none behind.
+  var start = 0
+  while start < all.len() - 1 and all.byte(start) == 48 {
+    start += 1
+    exp -= 1
+  }
+  all = all.slice(start, all.len())
+  var end = all.len()
+  while end > 1 and all.byte(end - 1) == 48 {
+    end -= 1
+  }
+  all = all.slice(0, end)
+  if all == "0" {
+    exp = 1
+  }
+  Digits(negative, all, exp)
+}
+
+// The digits rounded to `p` of them (half up).
+private fn rounded(d: Digits, p: Int) -> Digits {
+  if p >= d.digits.len() {
+    return d
+  }
+  var ds: List[Int] = []
+  for i in 0..p {
+    ds.push(d.digits.byte(i) - 48)
+  }
+  var exp = d.exp
+  if d.digits.byte(p) >= 53 {
+    var i = p - 1
+    var carry = true
+    while carry and i >= 0 {
+      ds[i] = ds[i] + 1
+      if ds[i] == 10 {
+        ds[i] = 0
+        i -= 1
+      } else {
+        carry = false
+      }
+    }
+    if carry {
+      var more = [1]
+      for x in ds {
+        more.push(x)
+      }
+      ds = more
+      exp += 1
+    }
+  }
+  var out: List[String] = []
+  for x in ds {
+    out.push("{x}")
+  }
+  var text = out.join("")
+  var end = text.len()
+  while end > 1 and text.byte(end - 1) == 48 {
+    end -= 1
+  }
+  Digits(d.negative, text.slice(0, end), exp)
+}
+
+// Digits as JavaScript writes the number: plain from 1e-7 up to 1e21,
+// with an exponent outside.
+private fn number_from_digits(d: Digits) -> String {
+  let sign = if d.negative { "-" } else { "" }
+  let n = d.digits.len()
+  if d.digits == "0" {
+    return sign + "0"
+  }
+  if d.exp > 21 or d.exp < -5 {
+    let e = d.exp - 1
+    let mantissa = if n == 1 { d.digits } else { d.digits.slice(0, 1) + "." + d.digits.slice(1, n) }
+    return sign + mantissa + "e" + (if e >= 0 { "+" } else { "-" }) + "{if e >= 0 { e } else { -e }}"
+  }
+  if d.exp <= 0 {
+    return sign + "0." + zeros(-d.exp) + d.digits
+  }
+  if d.exp >= n {
+    return sign + d.digits + zeros(d.exp - n)
+  }
+  sign + d.digits.slice(0, d.exp) + "." + d.digits.slice(d.exp, n)
+}
+
+private fn zeros(n: Int) -> String {
+  var out: List[String] = []
+  for _ in 0..n {
+    out.push("0")
+  }
+  out.join("")
+}
+
+// Text as a JSON string, quotes included.
+private fn quote(s: String) -> String {
+  var plain = true
+  for i in 0..s.len() {
+    let c = s.byte(i)
+    if c < 32 or c == 34 or c == 92 {
+      plain = false
+      break
+    }
+  }
+  if plain {
+    return "\"" + s + "\""
+  }
+  let hex = "0123456789abcdef"
+  var out: List[String] = ["\""]
+  var from = 0
+  for i in 0..s.len() {
+    let c = s.byte(i)
+    if c < 32 or c == 34 or c == 92 {
+      out.push(s.slice(from, i))
+      from = i + 1
+      match c {
+        34 -> out.push("\\\"")
+        92 -> out.push("\\\\")
+        10 -> out.push("\\n")
+        13 -> out.push("\\r")
+        9 -> out.push("\\t")
+        8 -> out.push("\\b")
+        12 -> out.push("\\f")
+        _ -> out.push("\\u00" + hex.slice(c >> 4, (c >> 4) + 1) + hex.slice(c & 15, (c & 15) + 1))
+      }
+    }
+  }
+  out.push(s.slice(from, s.len()))
+  out.push("\"")
+  out.join("")
+}
+
+// Byte strings joined two by two (joining one at a time is quadratic).
+private fn joined(parts: List[Bytes]) -> Bytes {
+  if parts.len() == 0 {
+    return "".to_bytes()
+  }
+  var level = parts
+  while level.len() > 1 {
+    var next: List[Bytes] = []
+    var i = 0
+    while i + 1 < level.len() {
+      next.push(level[i] + level[i + 1])
+      i += 2
+    }
+    if i < level.len() {
+      next.push(level[i])
+    }
+    level = next
+  }
+  level[0]
+}
+
+// ================================================================ JSON: well-known types
+
+// The last value of field `number` with this wire type, or none.
+private fn last_of(all: List[Field], number: Int, wire: Int) -> Field? {
+  var out: Field? = none
+  for f in all {
+    if f.number == number and f.wire == wire {
+      out = f
+    }
+  }
+  out
+}
+
+private fn int_of(all: List[Field], number: Int) -> Int {
+  match last_of(all, number, VARINT) {
+    some(f) -> f.value
+    none -> 0
+  }
+}
+
+// The well-known types, each with a JSON of its own.
+private fn known_json(r: Registry, name: String, data: Bytes, o: JsonOptions, depth: Int) -> String! {
+  let all = fields(data)
+  let short = name.slice(16, name.len())
+  match short {
+    "Timestamp" -> timestamp_text(int_of(all, 1), signed32(int_of(all, 2)))
+    "Duration" -> duration_text(int_of(all, 1), signed32(int_of(all, 2)))
+    "Empty" -> "\{\}"
+    "FieldMask" -> {
+      var paths: List[String] = []
+      for f in all {
+        if f.number == 1 and f.wire == LENGTH {
+          let p = f.string()
+          let camel = camel_name(p)
+          if snake_name(camel) != p {
+            return Invalid("protobuf JSON: FieldMask path `{p}` can't be written in JSON")
+          }
+          paths.push(camel)
+        }
+      }
+      quote(paths.join(","))
+    }
+    "Struct" -> struct_json(r, all, o, depth)
+    "ListValue" -> list_json(r, all, o, depth)
+    "Value" -> value_json(r, all, o, depth)
+    "Any" -> any_json(r, all, o, depth)
+    _ -> wrapper_json(r, short, all, o)
+  }
+}
+
+private fn wrapper_json(r: Registry, short: String, all: List[Field], o: JsonOptions) -> String! {
+  let kind = wrapper_kind(short)
+  let fi = FieldInfo(name: "value", json_name: "value", number: 1, kind: kind)
+  match last_of(all, 1, wire_of(kind)) {
+    some(f) -> scalar_json(r, fi, f, o)
+    none -> default_json(r, fi, o)
+  }
+}
+
+private fn wrapper_kind(short: String) -> Int {
+  match short {
+    "DoubleValue" -> TYPE_DOUBLE
+    "FloatValue" -> TYPE_FLOAT
+    "Int64Value" -> TYPE_INT64
+    "UInt64Value" -> TYPE_UINT64
+    "Int32Value" -> TYPE_INT32
+    "UInt32Value" -> TYPE_UINT32
+    "BoolValue" -> TYPE_BOOL
+    "StringValue" -> TYPE_STRING
+    _ -> TYPE_BYTES
+  }
+}
+
+private fn struct_json(r: Registry, all: List[Field], o: JsonOptions, depth: Int) -> String! {
+  var keys: List[String] = []
+  var values: Map[String, String] = {}
+  for f in all {
+    if f.number != 1 or f.wire != LENGTH {
+      continue
+    }
+    let entry = fields(f.bytes())
+    let k = match last_of(entry, 1, LENGTH) {
+      some(x) -> x.string()
+      none -> ""
+    }
+    var pieces: List[Bytes] = []
+    for x in entry {
+      if x.number == 2 and x.wire == LENGTH {
+        pieces.push(x.bytes())
+      }
+    }
+    let v = message_json(r, "google.protobuf.Value", joined(pieces), o, depth + 1)
+    if not values.has(k) {
+      keys.push(k)
+    }
+    values[k] = v
+  }
+  var parts: List[String] = []
+  for k in sorted(keys, true) {
+    parts.push(quote(k) + ":" + (values[k] ?? "null"))
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
+private fn list_json(r: Registry, all: List[Field], o: JsonOptions, depth: Int) -> String! {
+  var parts: List[String] = []
+  for f in all {
+    if f.number == 1 and f.wire == LENGTH {
+      parts.push(message_json(r, "google.protobuf.Value", f.bytes(), o, depth + 1)?)
+    }
+  }
+  "[" + parts.join(",") + "]"
+}
+
+// google.protobuf.Value: whichever of its kinds was set last.
+private fn value_json(r: Registry, all: List[Field], o: JsonOptions, depth: Int) -> String! {
+  var last: Field? = none
+  for f in all {
+    if f.number >= 1 and f.number <= 6 {
+      last = f
+    }
+  }
+  let f = match last {
+    some(x) -> x
+    none -> return Invalid("protobuf JSON: a google.protobuf.Value with no value set")
+  }
+  match f.number {
+    1 -> "null"
+    2 -> {
+      let x = f.double()
+      if x.is_nan() or x > 1.7976931348623157e308 or x < -1.7976931348623157e308 {
+        return Invalid("protobuf JSON: a google.protobuf.Value can't hold NaN or Infinity")
+      }
+      float_json(x, false)
+    }
+    3 -> quote(f.string())
+    4 -> if f.bool() { "true" } else { "false" }
+    5 -> message_json(r, "google.protobuf.Struct", f.bytes(), o, depth + 1)
+    _ -> message_json(r, "google.protobuf.ListValue", f.bytes(), o, depth + 1)
+  }
+}
+
+// google.protobuf.Any: "@type", then the message's fields, or its own
+// JSON under "value" for a well-known type.
+private fn any_json(r: Registry, all: List[Field], o: JsonOptions, depth: Int) -> String! {
+  let url = match last_of(all, 1, LENGTH) {
+    some(f) -> f.string()
+    none -> ""
+  }
+  var pieces: List[Bytes] = []
+  for f in all {
+    if f.number == 2 and f.wire == LENGTH {
+      pieces.push(f.bytes())
+    }
+  }
+  let value = joined(pieces)
+  if url == "" {
+    if value.len() == 0 {
+      return "\{\}"
+    }
+    return Invalid("protobuf JSON: a google.protobuf.Any with a value but no type_url")
+  }
+  let name = type_of_url(url)
+  if not r.has(name) {
+    return NotFound("protobuf JSON: no message type {name} in the registry, for an Any")
+  }
+  let inner = message_json(r, name, value, o, depth + 1)?
+  let head = "\{\"@type\":" + quote(url)
+  if well_known(name) {
+    return head + ",\"value\":" + inner + "\}"
+  }
+  if inner == "\{\}" {
+    return head + "\}"
+  }
+  head + "," + inner.slice(1, inner.len())
+}
+
+// The message name in an Any's type URL: after its last `/`.
+private fn type_of_url(url: String) -> String {
+  var at = 0
+  for i in 0..url.len() {
+    if url.byte(i) == 47 {
+      at = i + 1
+    }
+  }
+  url.slice(at, url.len())
+}
+
+// The earliest and latest Timestamp: years 1 to 9999.
+let MIN_SECONDS = -62135596800
+let MAX_SECONDS = 253402300799
+// A Duration's limit: about 10,000 years.
+let MAX_DURATION = 315576000000
+
+// RFC 3339 in UTC, with 0, 3, 6 or 9 digits of fractions.
+private fn timestamp_text(seconds: Int, nanos: Int) -> String! {
+  if seconds < MIN_SECONDS or seconds > MAX_SECONDS or nanos < 0 or nanos > 999999999 {
+    return Invalid("protobuf JSON: a Timestamp out of range (seconds {seconds}, nanos {nanos})")
+  }
+  var days = seconds / 86400
+  var rest = seconds % 86400
+  if rest < 0 {
+    rest += 86400
+    days -= 1
+  }
+  let z = days + 719468
+  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = if mp < 10 { mp + 3 } else { mp - 9 }
+  let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+  let clock = "{pad(rest / 3600, 2)}:{pad(rest / 60 % 60, 2)}:{pad(rest % 60, 2)}"
+  "\"{pad(year, 4)}-{pad(month, 2)}-{pad(day, 2)}T{clock}{fraction(nanos)}Z\""
+}
+
+// "1.5s", "-0.000001s": seconds with 0, 3, 6 or 9 digits of fraction.
+private fn duration_text(seconds: Int, nanos: Int) -> String! {
+  if seconds < -MAX_DURATION or seconds > MAX_DURATION or nanos <= -1000000000 or nanos >= 1000000000 or (seconds > 0 and nanos < 0) or (seconds < 0 and nanos > 0) {
+    return Invalid("protobuf JSON: a Duration out of range (seconds {seconds}, nanos {nanos})")
+  }
+  let negative = seconds < 0 or nanos < 0
+  let s = if seconds < 0 { -seconds } else { seconds }
+  let n = if nanos < 0 { -nanos } else { nanos }
+  "\"{if negative { "-" } else { "" }}{s}{fraction(n)}s\""
+}
+
+// Nanoseconds as a fraction: "", ".5" is ".500", then 6 or 9 digits.
+private fn fraction(nanos: Int) -> String {
+  if nanos == 0 {
+    return ""
+  }
+  if nanos % 1000000 == 0 {
+    return "." + pad(nanos / 1000000, 3)
+  }
+  if nanos % 1000 == 0 {
+    return "." + pad(nanos / 1000, 6)
+  }
+  "." + pad(nanos, 9)
+}
+
+private fn pad(n: Int, width: Int) -> String {
+  let text = "{n}"
+  zeros(width - text.len()) + text
+}
+
+// ================================================================ JSON: reading text
+
+// What a JSON node is.
+let J_NULL = 0
+let J_BOOL = 1
+let J_NUMBER = 2
+let J_STRING = 3
+let J_ARRAY = 4
+let J_OBJECT = 5
+
+/*
+  One JSON value. Numbers keep their text, so 64-bit numbers lose
+  nothing; strings are already unescaped. An array's or object's values
+  are other nodes, by position.
+*/
+type JsonNode {
+  kind: Int
+  text: String = ""
+  kids: List[Int] = []
+  keys: List[String] = []
+}
+
+// A JSON text read into nodes; the last one is the whole value.
+type JsonDoc {
+  nodes: List[JsonNode]
+
+  // The whole value's position.
+  fn root(self) -> Int {
+    self.nodes.len() - 1
+  }
+
+  fn node(self, at: Int) -> JsonNode {
+    self.nodes[at]
+  }
+
+  // The value of `key` in the object at `at`, by position; none if it
+  // isn't an object or has no such key.
+  fn get(self, at: Int, key: String) -> Int? {
+    let n = self.nodes[at]
+    for i in 0..n.keys.len() {
+      if n.keys[i] == key {
+        return n.kids[i]
+      }
+    }
+    none
+  }
+}
+
+/*
+  Any JSON text, read into nodes (nested at most 100 deep): for packages
+  that speak JSON around messages, like Connect's errors.
+
+    let doc = protobuf.parse_json(text)?
+    match doc.get(doc.root(), "code") {
+      some(at) -> print(doc.node(at).text)
+      none -> {}
+    }
+*/
+fn parse_json(text: String) -> JsonDoc! {
+  read_json(text, 100)
+}
+
+// Text as a JSON string, quotes included.
+fn json_quote(text: String) -> String {
+  quote(text)
+}
+
+private fn kind_name(kind: Int) -> String {
+  match kind {
+    0 -> "null"
+    1 -> "a bool"
+    2 -> "a number"
+    3 -> "a string"
+    4 -> "an array"
+    _ -> "an object"
+  }
+}
+
+private fn read_json(text: String, max_depth: Int) -> JsonDoc! {
+  var p = JsonReader(src: text.to_bytes(), limit: max_depth)
+  p.skip_space()
+  p.value(0)
+  if p.problem == "" {
+    p.skip_space()
+    if p.at < p.src.len() {
+      p.problem = "more after the JSON value, at byte {p.at}"
+    }
+  }
+  if p.problem != "" {
+    return Invalid("protobuf JSON: {p.problem}")
+  }
+  JsonDoc(p.nodes)
+}
+
+// Reads JSON one value at a time; the first mistake stops it.
+type JsonReader {
+  src: Bytes
+  limit: Int
+  at: Int = 0
+  nodes: List[JsonNode] = []
+  problem: String = ""
+  // What string() and hex4() read last.
+  last_string: String = ""
+  last_hex: Int = 0
+
+  var fn skip_space(self) {
+    while self.at < self.src.len() {
+      let c = self.src.byte(self.at)
+      if c != 32 and c != 9 and c != 10 and c != 13 {
+        return
+      }
+      self.at += 1
+    }
+  }
+
+  var fn fail(self, why: String) {
+    if self.problem == "" {
+      self.problem = why
+    }
+  }
+
+  var fn value(self, depth: Int) {
+    if depth > self.limit {
+      self.fail("JSON nested more than {self.limit} deep")
+      return
+    }
+    if self.at >= self.src.len() {
+      self.fail("the JSON ends where a value should be")
+      return
+    }
+    let c = self.src.byte(self.at)
+    if c == 123 {
+      self.object(depth)
+    } else if c == 91 {
+      self.array(depth)
+    } else if c == 34 {
+      self.string()
+      if self.problem == "" {
+        self.nodes.push(JsonNode(kind: J_STRING, text: self.last_string))
+      }
+    } else if c == 116 {
+      self.word("true", J_BOOL)
+    } else if c == 102 {
+      self.word("false", J_BOOL)
+    } else if c == 110 {
+      self.word("null", J_NULL)
+    } else if c == 45 or (c >= 48 and c <= 57) {
+      self.number()
+    } else {
+      self.fail("unexpected `{self.src.slice(self.at, self.at + 1).to_string() ?? "?"}` at byte {self.at}")
+    }
+  }
+
+  var fn word(self, w: String, kind: Int) {
+    if self.at + w.len() <= self.src.len() and self.src.slice(self.at, self.at + w.len()) == w.to_bytes() {
+      self.at += w.len()
+      self.nodes.push(JsonNode(kind: kind, text: w))
+    } else {
+      self.fail("unexpected text at byte {self.at}")
+    }
+  }
+
+  var fn number(self) {
+    let start = self.at
+    if self.src.byte(self.at) == 45 {
+      self.at += 1
+    }
+    let int_start = self.at
+    self.digits()
+    let int_len = self.at - int_start
+    if int_len == 0 or (int_len > 1 and self.src.byte(int_start) == 48) {
+      self.fail("a broken number at byte {start}")
+      return
+    }
+    if self.at < self.src.len() and self.src.byte(self.at) == 46 {
+      self.at += 1
+      let f = self.at
+      self.digits()
+      if self.at == f {
+        self.fail("a broken number at byte {start}")
+        return
+      }
+    }
+    if self.at < self.src.len() and (self.src.byte(self.at) == 101 or self.src.byte(self.at) == 69) {
+      self.at += 1
+      if self.at < self.src.len() and (self.src.byte(self.at) == 43 or self.src.byte(self.at) == 45) {
+        self.at += 1
+      }
+      let e = self.at
+      self.digits()
+      if self.at == e {
+        self.fail("a broken number at byte {start}")
+        return
+      }
+    }
+    self.nodes.push(JsonNode(kind: J_NUMBER, text: self.src.slice(start, self.at).to_string() ?? ""))
+  }
+
+  var fn digits(self) {
+    while self.at < self.src.len() and self.src.byte(self.at) >= 48 and self.src.byte(self.at) <= 57 {
+      self.at += 1
+    }
+  }
+
+  // The string at `at` (its quote), unescaped, into last_string.
+  var fn string(self) {
+    self.at += 1
+    let start = self.at
+    // Most strings have no escapes: a slice of the text.
+    while self.at < self.src.len() {
+      let c = self.src.byte(self.at)
+      if c == 34 {
+        self.last_string = self.src.slice(start, self.at).to_string() ?? ""
+        self.at += 1
+        return
+      }
+      if c == 92 or c < 32 {
+        break
+      }
+      self.at += 1
+    }
+    var out: List[Int] = []
+    for i in start..self.at {
+      out.push(self.src.byte(i))
+    }
+    while self.at < self.src.len() {
+      let c = self.src.byte(self.at)
+      if c == 34 {
+        self.at += 1
+        // Valid UTF-8 went in, and escapes add only whole characters.
+        self.last_string = (Bytes.from_list(out) ?? "".to_bytes()).to_string() ?? ""
+        return
+      }
+      if c < 32 {
+        self.fail("a control character inside a string, at byte {self.at}")
+        return
+      }
+      if c != 92 {
+        out.push(c)
+        self.at += 1
+        continue
+      }
+      if self.at + 1 >= self.src.len() {
+        break
+      }
+      let e = self.src.byte(self.at + 1)
+      self.at += 2
+      match e {
+        34 -> out.push(34)
+        92 -> out.push(92)
+        47 -> out.push(47)
+        98 -> out.push(8)
+        102 -> out.push(12)
+        110 -> out.push(10)
+        114 -> out.push(13)
+        116 -> out.push(9)
+        117 -> {
+          self.hex4()
+          var cp = self.last_hex
+          if cp >= 55296 and cp <= 56319 {
+            // A surrogate pair: the second half follows as \uDC00..\uDFFF.
+            if self.at + 1 < self.src.len() and self.src.byte(self.at) == 92 and self.src.byte(self.at + 1) == 117 {
+              self.at += 2
+              self.hex4()
+              let low = self.last_hex
+              if low < 56320 or low > 57343 {
+                self.fail("a broken surrogate pair in a string")
+                return
+              }
+              cp = 65536 + ((cp - 55296) << 10) + (low - 56320)
+            } else {
+              self.fail("a lone surrogate in a string")
+              return
+            }
+          } else if cp >= 56320 and cp <= 57343 {
+            self.fail("a lone surrogate in a string")
+            return
+          }
+          if cp < 0 {
+            return
+          }
+          for b in utf8(cp) {
+            out.push(b)
+          }
+        }
+        _ -> {
+          self.fail("an unknown escape in a string, at byte {self.at - 2}")
+          return
+        }
+      }
+    }
+    self.fail("a string with no end")
+  }
+
+  // Four hex digits at `at`, into last_hex (-1, and a problem, if not).
+  var fn hex4(self) {
+    self.last_hex = -1
+    if self.at + 4 > self.src.len() {
+      self.fail("a broken \\u escape at byte {self.at}")
+      return
+    }
+    var v = 0
+    for i in 0..4 {
+      let d = hex_digit(self.src.byte(self.at + i))
+      if d < 0 {
+        self.fail("a broken \\u escape at byte {self.at}")
+        return
+      }
+      v = v * 16 + d
+    }
+    self.at += 4
+    self.last_hex = v
+  }
+
+  var fn array(self, depth: Int) {
+    self.at += 1
+    var kids: List[Int] = []
+    self.skip_space()
+    if self.at < self.src.len() and self.src.byte(self.at) == 93 {
+      self.at += 1
+      self.nodes.push(JsonNode(kind: J_ARRAY, kids: kids))
+      return
+    }
+    while self.problem == "" {
+      self.skip_space()
+      self.value(depth + 1)
+      kids.push(self.nodes.len() - 1)
+      self.skip_space()
+      if self.at >= self.src.len() {
+        self.fail("an array with no end")
+      } else if self.src.byte(self.at) == 44 {
+        self.at += 1
+      } else if self.src.byte(self.at) == 93 {
+        self.at += 1
+        self.nodes.push(JsonNode(kind: J_ARRAY, kids: kids))
+        return
+      } else {
+        self.fail("expected , or ] at byte {self.at}")
+      }
+    }
+  }
+
+  var fn object(self, depth: Int) {
+    self.at += 1
+    var kids: List[Int] = []
+    var keys: List[String] = []
+    self.skip_space()
+    if self.at < self.src.len() and self.src.byte(self.at) == 125 {
+      self.at += 1
+      self.nodes.push(JsonNode(kind: J_OBJECT, kids: kids, keys: keys))
+      return
+    }
+    while self.problem == "" {
+      self.skip_space()
+      if self.at >= self.src.len() or self.src.byte(self.at) != 34 {
+        self.fail("expected a key at byte {self.at}")
+        return
+      }
+      self.string()
+      keys.push(self.last_string)
+      self.skip_space()
+      if self.at >= self.src.len() or self.src.byte(self.at) != 58 {
+        self.fail("expected : at byte {self.at}")
+        return
+      }
+      self.at += 1
+      self.skip_space()
+      self.value(depth + 1)
+      kids.push(self.nodes.len() - 1)
+      self.skip_space()
+      if self.at >= self.src.len() {
+        self.fail("an object with no end")
+      } else if self.src.byte(self.at) == 44 {
+        self.at += 1
+      } else if self.src.byte(self.at) == 125 {
+        self.at += 1
+        self.nodes.push(JsonNode(kind: J_OBJECT, kids: kids, keys: keys))
+        return
+      } else {
+        self.fail("expected , or \} at byte {self.at}")
+      }
+    }
+  }
+}
+
+private fn hex_digit(x: Int) -> Int {
+  if x >= 48 and x <= 57 {
+    return x - 48
+  }
+  if x >= 65 and x <= 70 {
+    return x - 55
+  }
+  if x >= 97 and x <= 102 {
+    return x - 87
+  }
+  -1
+}
+
+// A code point as UTF-8 bytes.
+private fn utf8(cp: Int) -> List[Int] {
+  if cp < 128 {
+    return [cp]
+  }
+  if cp < 2048 {
+    return [192 | (cp >> 6), 128 | (cp & 63)]
+  }
+  if cp < 65536 {
+    return [224 | (cp >> 12), 128 | ((cp >> 6) & 63), 128 | (cp & 63)]
+  }
+  [240 | (cp >> 18), 128 | ((cp >> 12) & 63), 128 | ((cp >> 6) & 63), 128 | (cp & 63)]
+}
+
+// ================================================================ JSON: reading messages
+
+// A JSON object as a message's binary format: fields in the file's order.
+// (The JSON reader's own depth limit already bounds the nesting.)
+private fn json_message(r: Registry, name: String, d: JsonDoc, at: Int, o: JsonOptions, depth: Int) -> Bytes! {
+  if well_known(name) {
+    return known_from_json(r, name, d, at, o, depth)
+  }
+  object_fields(r, name, d, at, o, depth, false)
+}
+
+// An object's fields as `name`'s; `any`: skip its "@type" key.
+private fn object_fields(r: Registry, name: String, d: JsonDoc, at: Int, o: JsonOptions, depth: Int, any: Bool) -> Bytes! {
+  let m = match r.messages[name] {
+    some(x) -> x
+    none -> return NotFound("protobuf JSON: no message type {name} in the registry")
+  }
+  let node = d.nodes[at]
+  if node.kind != J_OBJECT {
+    return Invalid("protobuf JSON: {name} is a JSON object, not {kind_name(node.kind)}")
+  }
+  var parts: Map[Int, Bytes] = {}
+  var oneofs: Map[Int, String] = {}
+  for k in 0..node.keys.len() {
+    let key = node.keys[k]
+    if any and key == "@type" {
+      continue
+    }
+    let i = match m.names[key] {
+      some(x) -> x
+      none -> {
+        if o.ignore_unknown {
+          continue
+        }
+        return Invalid("protobuf JSON: {name} has no field `{key}`")
+      }
+    }
+    if parts.has(i) {
+      return Invalid("protobuf JSON: field `{m.fields[i].name}` of {name} is there twice")
+    }
+    let fi = m.fields[i]
+    let value = d.nodes[node.kids[k]]
+    let null_ok = fi.type_name == "google.protobuf.Value" or fi.type_name == "google.protobuf.NullValue"
+    if value.kind == J_NULL and not (null_ok and not fi.repeated) {
+      // null: the field isn't set.
+      parts[i] = "".to_bytes()
+      continue
+    }
+    if fi.oneof >= 0 {
+      match oneofs[fi.oneof] {
+        some(other) -> return Invalid("protobuf JSON: `{other}` and `{fi.name}` of {name} are in the same oneof")
+        none -> oneofs[fi.oneof] = fi.name
+      }
+    }
+    parts[i] = field_from_json(r, fi, d, node.kids[k], o, depth)?
+  }
+  // The file's order, oneofs last (as Go writes them).
+  var out: List[Bytes] = []
+  for pass in 0..2 {
+    for i in 0..m.fields.len() {
+      if (m.fields[i].oneof >= 0) == (pass == 1) {
+        match parts[i] {
+          some(b) -> out.push(b)
+          none -> {}
+        }
+      }
+    }
+  }
+  joined(out)
+}
+
+// One field's bytes on the wire, from its JSON value.
+private fn field_from_json(r: Registry, fi: FieldInfo, d: JsonDoc, at: Int, o: JsonOptions, depth: Int) -> Bytes! {
+  let node = d.nodes[at]
+  let entry = if fi.kind == TYPE_MESSAGE { r.messages[fi.type_name] } else { none }
+  var w = writer()
+  match entry {
+    some(e) -> {
+      if e.map_entry and fi.repeated {
+        if node.kind != J_OBJECT {
+          return Invalid("protobuf JSON: map field `{fi.name}` is a JSON object, not {kind_name(node.kind)}")
+        }
+        if e.fields.len() != 2 {
+          return Invalid("protobuf JSON: map entry {e.name} doesn't have a key and a value")
+        }
+        for k in 0..node.keys.len() {
+          var kf = e.fields[0]
+          kf.presence = true
+          var vf = e.fields[1]
+          vf.presence = true
+          let key = key_bytes(kf, node.keys[k])?
+          let v = d.nodes[node.kids[k]]
+          if v.kind == J_NULL and vf.type_name != "google.protobuf.Value" {
+            return Invalid("protobuf JSON: map field `{fi.name}` has null for key `{node.keys[k]}`")
+          }
+          let value = one_value(r, vf, d, node.kids[k], o, depth)?
+          w.message(fi.number, key + value)
+        }
+        return w.done()
+      }
+    }
+    none -> {}
+  }
+
+  if fi.repeated {
+    if node.kind != J_ARRAY {
+      return Invalid("protobuf JSON: repeated field `{fi.name}` is a JSON array, not {kind_name(node.kind)}")
+    }
+    var one = fi
+    one.presence = true
+    if not fi.packed {
+      for kid in node.kids {
+        if d.nodes[kid].kind == J_NULL and fi.type_name != "google.protobuf.Value" {
+          return Invalid("protobuf JSON: repeated field `{fi.name}` has a null")
+        }
+        w.raw(one_value(r, one, d, kid, o, depth)?)
+      }
+      return w.done()
+    }
+    // Packed: the values without their keys, in one field.
+    var inner: List[Bytes] = []
+    for kid in node.kids {
+      let s = scalar_from_json(r, fi, d.nodes[kid], o)?
+      if not s.skip {
+        let b = scalar_bytes(fi.kind, 1, s)
+        inner.push(b.slice(1, b.len()))
+      }
+    }
+    if inner.len() == 0 {
+      return w.done()
+    }
+    w.bytes(fi.number, joined(inner))
+    return w.done()
+  }
+  one_value(r, fi, d, at, o, depth)
+}
+
+// A single value with its key; nothing for a default without presence.
+private fn one_value(r: Registry, fi: FieldInfo, d: JsonDoc, at: Int, o: JsonOptions, depth: Int) -> Bytes! {
+  var w = writer()
+  if fi.kind == TYPE_MESSAGE or fi.kind == TYPE_GROUP {
+    let inner = json_message(r, fi.type_name, d, at, o, depth + 1)?
+    if fi.kind == TYPE_GROUP {
+      w.group(fi.number, inner)
+    } else {
+      w.message(fi.number, inner)
+    }
+    return w.done()
+  }
+  let s = scalar_from_json(r, fi, d.nodes[at], o)?
+  if s.skip or (s.zero and not fi.presence) {
+    return w.done()
+  }
+  scalar_bytes(fi.kind, fi.number, s)
+}
+
+// A value read from JSON, before it's written: one of these is used, by
+// the field's kind.
+type Scalar {
+  i: Int = 0
+  x: Float = 0.0
+  b: Bool = false
+  raw: Bytes = "".to_bytes()
+  // Its type's default, which proto3 doesn't write.
+  zero: Bool = false
+  // An enum name this file doesn't know, skipped (ignore_unknown).
+  skip: Bool = false
+}
+
+private fn scalar_bytes(kind: Int, number: Int, s: Scalar) -> Bytes {
+  var w = writer()
+  match kind {
+    1 -> w.double(number, s.x)
+    2 -> w.float(number, s.x)
+    8 -> w.bool(number, s.b)
+    9 -> w.bytes(number, s.raw)
+    12 -> w.bytes(number, s.raw)
+    6 -> w.fixed64(number, s.i)
+    16 -> w.fixed64(number, s.i)
+    7 -> w.fixed32(number, s.i)
+    15 -> w.fixed32(number, s.i)
+    17 -> w.sint(number, s.i)
+    18 -> w.sint(number, s.i)
+    _ -> w.int(number, s.i)
+  }
+  w.done()
+}
+
+private fn scalar_from_json(r: Registry, fi: FieldInfo, node: JsonNode, o: JsonOptions) -> Scalar! {
+  let what = "field `{fi.name}`"
+  match fi.kind {
+    8 -> {
+      if node.kind != J_BOOL {
+        return Invalid("protobuf JSON: {what} is true or false, not {kind_name(node.kind)}")
+      }
+      Scalar(b: node.text == "true", zero: node.text == "false")
+    }
+    9 -> {
+      if node.kind != J_STRING {
+        return Invalid("protobuf JSON: {what} is a string, not {kind_name(node.kind)}")
+      }
+      Scalar(raw: node.text.to_bytes(), zero: node.text == "")
+    }
+    12 -> {
+      if node.kind != J_STRING {
+        return Invalid("protobuf JSON: {what} is base64 text, not {kind_name(node.kind)}")
+      }
+      let b = match unbase64(node.text) {
+        some(x) -> x
+        none -> return Invalid("protobuf JSON: {what} isn't base64")
+      }
+      Scalar(raw: b, zero: b.len() == 0)
+    }
+    1 -> float_from_json(node, false, what)
+    2 -> float_from_json(node, true, what)
+    14 -> enum_from_json(r, fi, node, o)
+    _ -> {
+      if node.kind != J_NUMBER and node.kind != J_STRING {
+        return Invalid("protobuf JSON: {what} is a number, not {kind_name(node.kind)}")
+      }
+      let n = whole_number(node.text, fi.kind, what)?
+      Scalar(i: n, zero: n == 0)
+    }
+  }
+}
+
+private fn float_from_json(node: JsonNode, single: Bool, what: String) -> Scalar! {
+  var x = 0.0
+  if node.kind == J_STRING {
+    match node.text {
+      "NaN" -> x = 0.0 / 0.0
+      "Infinity" -> x = 1.0 / 0.0
+      "-Infinity" -> x = -1.0 / 0.0
+      _ -> {
+        if not number_like(node.text) {
+          return Invalid("protobuf JSON: {what} is a number, not `{node.text}`")
+        }
+        x = node.text.to_float() ?? 1.0 / 0.0
+      }
+    }
+  } else if node.kind == J_NUMBER {
+    // Too big for a Float: out of range below.
+    x = node.text.to_float() ?? 1.0 / 0.0
+  } else {
+    return Invalid("protobuf JSON: {what} is a number, not {kind_name(node.kind)}")
+  }
+  if node.kind == J_NUMBER or (node.text != "Infinity" and node.text != "-Infinity") {
+    // A float32 rounds to its largest value up to half a step above it.
+    let limit = if single { 3.4028235677973366e38 } else { 1.7976931348623157e308 }
+    if not x.is_nan() and (x > limit or x < -limit) {
+      return Invalid("protobuf JSON: {what} is out of range: {node.text}")
+    }
+  }
+  Scalar(x: x, zero: math.float_bits(x) == 0)
+}
+
+// Text that is a JSON number, as a string's contents may be.
+private fn number_like(text: String) -> Bool {
+  var p = JsonReader(src: text.to_bytes(), limit: 1)
+  if text == "" or not (text.byte(0) == 45 or (text.byte(0) >= 48 and text.byte(0) <= 57)) {
+    return false
+  }
+  p.number()
+  p.problem == "" and p.at == text.len()
+}
+
+private fn enum_from_json(r: Registry, fi: FieldInfo, node: JsonNode, o: JsonOptions) -> Scalar! {
+  if fi.type_name == "google.protobuf.NullValue" {
+    if node.kind == J_NULL or (node.kind == J_STRING and node.text == "NULL_VALUE") {
+      return Scalar(zero: true)
+    }
+  }
+  if node.kind == J_NUMBER {
+    let n = whole_number(node.text, TYPE_INT32, "field `{fi.name}`")?
+    return Scalar(i: n, zero: n == 0)
+  }
+  if node.kind != J_STRING {
+    return Invalid("protobuf JSON: enum field `{fi.name}` is a name or a number, not {kind_name(node.kind)}")
+  }
+  match r.enums[fi.type_name] {
+    some(e) -> {
+      for i in 0..e.names.len() {
+        if e.names[i] == node.text {
+          return Scalar(i: e.numbers[i], zero: e.numbers[i] == 0)
+        }
+      }
+    }
+    none -> {}
+  }
+  if o.ignore_unknown {
+    return Scalar(skip: true)
+  }
+  Invalid("protobuf JSON: `{node.text}` isn't a value of enum {fi.type_name}")
+}
+
+/*
+  A whole number from JSON: a number or a string, with a fraction or an
+  exponent as long as the value is whole ("1e3", "2.0"), and within the
+  field's range. uint64 above 2^63 - 1 becomes the negative Int with the
+  same bits, as the wire format keeps it.
+*/
+private fn whole_number(text: String, kind: Int, what: String) -> Int! {
+  if not number_like(text) {
+    return Invalid("protobuf JSON: {what} is a whole number, not `{text}`")
+  }
+  let negative = text.starts_with("-")
+  var body = if negative { text.slice(1, text.len()) } else { text }
+  var exp = 0
+  match body.replace("E", "e").find("e") {
+    some(i) -> {
+      let e = body.slice(i + 1, body.len())
+      exp = (if e.starts_with("+") { e.slice(1, e.len()) } else { e }).to_int() ?? 99999
+      body = body.slice(0, i)
+    }
+    none -> {}
+  }
+  var digits = body
+  match body.find(".") {
+    some(i) -> {
+      digits = body.slice(0, i) + body.slice(i + 1, body.len())
+      exp -= body.len() - i - 1
+    }
+    none -> {}
+  }
+  // Drop zeros in front; then the value is digits * 10^exp.
+  var start = 0
+  while start < digits.len() - 1 and digits.byte(start) == 48 {
+    start += 1
+  }
+  digits = digits.slice(start, digits.len())
+  if exp < 0 {
+    if -exp > digits.len() + 1 {
+      if digits != "0" {
+        return Invalid("protobuf JSON: {what} isn't a whole number: {text}")
+      }
+      digits = "0"
+    } else {
+      let cut = digits.len() + exp
+      let tail = if cut > 0 { digits.slice(cut, digits.len()) } else { digits }
+      for i in 0..tail.len() {
+        if tail.byte(i) != 48 {
+          return Invalid("protobuf JSON: {what} isn't a whole number: {text}")
+        }
+      }
+      digits = if cut > 0 { digits.slice(0, cut) } else { "0" }
+    }
+  } else if exp > 0 {
+    if exp > 20 {
+      if digits != "0" {
+        return Invalid("protobuf JSON: {what} is out of range: {text}")
+      }
+    } else {
+      digits = digits + zeros(exp)
+    }
+  }
+  let unsigned = kind == TYPE_UINT32 or kind == TYPE_UINT64 or kind == TYPE_FIXED32 or kind == TYPE_FIXED64
+  let wide = kind == TYPE_INT64 or kind == TYPE_UINT64 or kind == TYPE_FIXED64 or kind == TYPE_SFIXED64 or kind == TYPE_SINT64
+  if negative and unsigned and digits != "0" {
+    return Invalid("protobuf JSON: {what} can't be negative: {text}")
+  }
+  let limit = if not wide {
+    if unsigned { "4294967295" } else if negative { "2147483648" } else { "2147483647" }
+  } else {
+    if unsigned { "18446744073709551615" } else if negative { "9223372036854775808" } else { "9223372036854775807" }
+  }
+  if digits.len() > limit.len() or (digits.len() == limit.len() and text_before(limit, digits)) {
+    return Invalid("protobuf JSON: {what} is out of range: {text}")
+  }
+  // Digit by digit, wrapping: uint64's top half ends up negative.
+  var n = 0
+  for i in 0..digits.len() {
+    n = n *% 10 +% (digits.byte(i) - 48)
+  }
+  if negative { 0 -% n } else { n }
+}
+
+// A map key from its JSON text, as the entry's field 1.
+private fn key_bytes(kf: FieldInfo, key: String) -> Bytes! {
+  if kf.kind == TYPE_STRING {
+    return scalar_bytes(kf.kind, 1, Scalar(raw: key.to_bytes()))
+  }
+  if kf.kind == TYPE_BOOL {
+    if key != "true" and key != "false" {
+      return Invalid("protobuf JSON: a bool map key is true or false, not `{key}`")
+    }
+    return scalar_bytes(kf.kind, 1, Scalar(b: key == "true"))
+  }
+  scalar_bytes(kf.kind, 1, Scalar(i: whole_number(key, kf.kind, "map key")?))
+}
+
+// base64, standard or URL-safe, with or without padding.
+private fn unbase64(text: String) -> Bytes? {
+  var t = text.replace("-", "+").replace("_", "/")
+  while t.len() % 4 != 0 {
+    t = t + "="
+  }
+  base64.decode(t)
+}
+
+// ================================================================ JSON: reading well-known types
+
+private fn known_from_json(r: Registry, name: String, d: JsonDoc, at: Int, o: JsonOptions, depth: Int) -> Bytes! {
+  let node = d.nodes[at]
+  let short = name.slice(16, name.len())
+  var w = writer()
+  match short {
+    "Timestamp" -> {
+      if node.kind != J_STRING {
+        return Invalid("protobuf JSON: a Timestamp is RFC 3339 text, not {kind_name(node.kind)}")
+      }
+      let t = parse_timestamp(node.text)?
+      if t.seconds != 0 {
+        w.int(1, t.seconds)
+      }
+      if t.nanos != 0 {
+        w.int(2, t.nanos)
+      }
+    }
+    "Duration" -> {
+      if node.kind != J_STRING {
+        return Invalid("protobuf JSON: a Duration is text like \"1.5s\", not {kind_name(node.kind)}")
+      }
+      let t = parse_duration(node.text)?
+      if t.seconds != 0 {
+        w.int(1, t.seconds)
+      }
+      if t.nanos != 0 {
+        w.int(2, t.nanos)
+      }
+    }
+    "FieldMask" -> {
+      if node.kind != J_STRING {
+        return Invalid("protobuf JSON: a FieldMask is text, not {kind_name(node.kind)}")
+      }
+      if node.text != "" {
+        for p in node.text.split(",") {
+          if p.contains("_") {
+            return Invalid("protobuf JSON: FieldMask path `{p}` is lowerCamelCase in JSON")
+          }
+          w.string(1, snake_name(p))
+        }
+      }
+    }
+    "Empty" -> {
+      if node.kind != J_OBJECT {
+        return Invalid("protobuf JSON: an Empty is \{\}, not {kind_name(node.kind)}")
+      }
+      if node.keys.len() > 0 and not o.ignore_unknown {
+        return Invalid("protobuf JSON: google.protobuf.Empty has no field `{node.keys[0]}`")
+      }
+    }
+    "Struct" -> {
+      if node.kind != J_OBJECT {
+        return Invalid("protobuf JSON: a Struct is a JSON object, not {kind_name(node.kind)}")
+      }
+      for k in 0..node.keys.len() {
+        var entry = writer()
+        entry.string(1, node.keys[k])
+        entry.message(2, known_from_json(r, "google.protobuf.Value", d, node.kids[k], o, depth + 1)?)
+        w.message(1, entry.done())
+      }
+    }
+    "ListValue" -> {
+      if node.kind != J_ARRAY {
+        return Invalid("protobuf JSON: a ListValue is a JSON array, not {kind_name(node.kind)}")
+      }
+      for kid in node.kids {
+        w.message(1, known_from_json(r, "google.protobuf.Value", d, kid, o, depth + 1)?)
+      }
+    }
+    "Value" -> {
+      match node.kind {
+        0 -> w.int(1, 0)
+        1 -> w.bool(4, node.text == "true")
+        2 -> w.double(2, node.text.to_float() ?? 0.0)
+        3 -> w.string(3, node.text)
+        4 -> w.message(6, known_from_json(r, "google.protobuf.ListValue", d, at, o, depth + 1)?)
+        _ -> w.message(5, known_from_json(r, "google.protobuf.Struct", d, at, o, depth + 1)?)
+      }
+    }
+    "Any" -> return any_from_json(r, d, at, o, depth)
+    _ -> {
+      let kind = wrapper_kind(short)
+      let fi = FieldInfo(name: "value", json_name: "value", number: 1, kind: kind)
+      let s = scalar_from_json(r, fi, node, o)?
+      if not s.zero {
+        w.raw(scalar_bytes(kind, 1, s))
+      }
+    }
+  }
+  w.done()
+}
+
+private fn any_from_json(r: Registry, d: JsonDoc, at: Int, o: JsonOptions, depth: Int) -> Bytes! {
+  let node = d.nodes[at]
+  if node.kind != J_OBJECT {
+    return Invalid("protobuf JSON: an Any is a JSON object, not {kind_name(node.kind)}")
+  }
+  if node.keys.len() == 0 {
+    return "".to_bytes()
+  }
+  var url = ""
+  var value_at = -1
+  for k in 0..node.keys.len() {
+    if node.keys[k] == "@type" {
+      let t = d.nodes[node.kids[k]]
+      if t.kind != J_STRING {
+        return Invalid("protobuf JSON: an Any's @type is text")
+      }
+      url = t.text
+    } else if node.keys[k] == "value" {
+      value_at = node.kids[k]
+    }
+  }
+  if url == "" {
+    return Invalid("protobuf JSON: an Any needs its @type")
+  }
+  let name = type_of_url(url)
+  if not r.has(name) {
+    return NotFound("protobuf JSON: no message type {name} in the registry, for an Any")
+  }
+  var inner = "".to_bytes()
+  if well_known(name) {
+    if value_at < 0 {
+      return Invalid("protobuf JSON: an Any holding {name} keeps it under \"value\"")
+    }
+    for k in node.keys {
+      if k != "@type" and k != "value" and not o.ignore_unknown {
+        return Invalid("protobuf JSON: an Any holding {name} has only @type and value, not `{k}`")
+      }
+    }
+    inner = known_from_json(r, name, d, value_at, o, depth + 1)?
+  } else {
+    inner = object_fields(r, name, d, at, o, depth + 1, true)?
+  }
+  var w = writer()
+  w.string(1, url)
+  if inner.len() > 0 {
+    w.bytes(2, inner)
+  }
+  w.done()
+}
+
+// Seconds and nanoseconds: a Timestamp's or a Duration's.
+type Instant {
+  seconds: Int
+  nanos: Int
+}
+
+// RFC 3339: "2026-12-21T09:30:00.5-05:00", any offset, 0 to 9 digits of
+// fractions.
+private fn parse_timestamp(text: String) -> Instant! {
+  let bad: Instant! = Invalid("protobuf JSON: `{text}` isn't an RFC 3339 time like 2026-12-21T14:30:00Z")
+  if text.len() < 20 or text.byte(4) != 45 or text.byte(7) != 45 or (text.byte(10) != 84 and text.byte(10) != 116) or text.byte(13) != 58 or text.byte(16) != 58 {
+    return bad
+  }
+  let year = digits_at(text, 0, 4)
+  let month = digits_at(text, 5, 2)
+  let day = digits_at(text, 8, 2)
+  let hour = digits_at(text, 11, 2)
+  let minute = digits_at(text, 14, 2)
+  let second = digits_at(text, 17, 2)
+  if year < 1 or month < 1 or month > 12 or day < 1 or day > 31 or hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+    return bad
+  }
+  var at = 19
+  var nanos = 0
+  if text.byte(at) == 46 {
+    at += 1
+    let start = at
+    while at < text.len() and text.byte(at) >= 48 and text.byte(at) <= 57 {
+      at += 1
+    }
+    let n = at - start
+    if n == 0 or n > 9 {
+      return bad
+    }
+    nanos = digits_at(text, start, n)
+    for _ in n..9 {
+      nanos = nanos * 10
+    }
+  }
+  var offset = 0
+  let rest = text.slice(at, text.len())
+  if rest == "Z" or rest == "z" {
+    offset = 0
+  } else if rest.len() == 6 and (rest.byte(0) == 43 or rest.byte(0) == 45) and rest.byte(3) == 58 {
+    let oh = digits_at(rest, 1, 2)
+    let om = digits_at(rest, 4, 2)
+    if oh < 0 or oh > 23 or om < 0 or om > 59 {
+      return bad
+    }
+    offset = (oh * 60 + om) * 60
+    if rest.byte(0) == 45 {
+      offset = -offset
+    }
+  } else {
+    return bad
+  }
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = (if y >= 0 { y } else { y - 399 }) / 400
+  let yoe = y - era * 400
+  let mp = if month > 2 { month - 3 } else { month + 9 }
+  let doy = (153 * mp + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  let days = era * 146097 + doe - 719468
+  let seconds = days * 86400 + hour * 3600 + minute * 60 + second - offset
+  if seconds < MIN_SECONDS or seconds > MAX_SECONDS {
+    return Invalid("protobuf JSON: `{text}` is out of a Timestamp's range (years 1 to 9999)")
+  }
+  Instant(seconds, nanos)
+}
+
+// `n` digits at `at` (the caller checked the length), or -1.
+private fn digits_at(text: String, at: Int, n: Int) -> Int {
+  var v = 0
+  for i in at..at + n {
+    let c = text.byte(i)
+    if c < 48 or c > 57 {
+      return -1
+    }
+    v = v * 10 + c - 48
+  }
+  v
+}
+
+// "1.5s", "-0.25s", "3s".
+private fn parse_duration(text: String) -> Instant! {
+  let bad: Instant! = Invalid("protobuf JSON: `{text}` isn't a Duration like \"1.5s\"")
+  if not text.ends_with("s") {
+    return bad
+  }
+  var body = text.slice(0, text.len() - 1)
+  let negative = body.starts_with("-")
+  if negative {
+    body = body.slice(1, body.len())
+  }
+  var whole = body
+  var frac = ""
+  match body.find(".") {
+    some(i) -> {
+      whole = body.slice(0, i)
+      frac = body.slice(i + 1, body.len())
+      if frac == "" or frac.len() > 9 {
+        return bad
+      }
+    }
+    none -> {}
+  }
+  if whole == "" or whole.len() > 12 {
+    return bad
+  }
+  let seconds = digits_at(whole, 0, whole.len())
+  var nanos = if frac == "" { 0 } else { digits_at(frac, 0, frac.len()) }
+  if seconds < 0 or nanos < 0 {
+    return bad
+  }
+  for _ in frac.len()..9 {
+    nanos = nanos * 10
+  }
+  if seconds > MAX_DURATION {
+    return Invalid("protobuf JSON: `{text}` is out of a Duration's range")
+  }
+  if negative { Instant(-seconds, -nanos) } else { Instant(seconds, nanos) }
 }

@@ -10,6 +10,10 @@
 
   Works with `binx protoc`: the code it writes for a .proto file's
   services calls these functions.
+
+  One server speaks three protocols on the same port, as connect-go does:
+  gRPC (HTTP/2), gRPC-Web, and Connect (connectrpc.com), the last two over
+  HTTP/1.1 too, with binary or JSON messages. A client picks one.
 */
 
 import base64
@@ -20,12 +24,22 @@ import os
 import process
 import time
 import tls
+import h1
 import h2
+import protobuf
 
 let VERSION = "0.1.0"
 
 // Why a call on a closed client fails (CANCELLED, as in Go).
 let CLIENT_CLOSED = "this client was closed"
+
+// Why a call stopped by its Canceller fails (CANCELLED).
+let CALL_CANCELLED = "the call was cancelled"
+
+// The protocols a call can speak (Dial.protocol).
+let GRPC = 0
+let GRPC_WEB = 1
+let CONNECT = 2
 
 // ---------------------------------------------------------------- status codes
 
@@ -103,8 +117,19 @@ fn details_of(e: Error) -> Bytes? {
 // The failure for a status a call ended with: its kind from the code, its
 // fields with the exact code, its name and its details.
 fn failure(c: Int, message: String, details: String) -> ! {
+  failure_meta(c, message, details, Metadata(), Metadata())?
+}
+
+// `failure`, with the headers and trailers the server sent with it.
+private fn failure_meta(c: Int, message: String, details: String, head: Metadata, tail: Metadata) -> ! {
   let text = if message == "" { code_name(c) } else { message }
-  let fields = error_fields(c, details)
+  var fields = error_fields(c, details)
+  if head.pairs.len() > 0 {
+    fields["grpc-headers"] = head.pairs.join("\n")
+  }
+  if tail.pairs.len() > 0 {
+    fields["grpc-trailers"] = tail.pairs.join("\n")
+  }
   match c {
     5 -> NotFound(text, fields)
     3 -> Invalid(text, fields)
@@ -118,6 +143,25 @@ fn failure(c: Int, message: String, details: String) -> ! {
     4 -> Unavailable(text, fields)
     8 -> Unavailable(text, fields)
     _ -> Failed(text, fields)
+  }
+}
+
+/*
+  The headers and the trailers a failed unary call came back with
+  (connect-go's err.Meta()): what the server set before failing.
+*/
+fn headers_of(e: Error) -> Metadata {
+  meta_field(e, "grpc-headers")
+}
+
+fn trailers_of(e: Error) -> Metadata {
+  meta_field(e, "grpc-trailers")
+}
+
+private fn meta_field(e: Error, name: String) -> Metadata {
+  match e.fields[name] {
+    some(text) -> Metadata(text.split("\n"))
+    none -> Metadata()
   }
 }
 
@@ -196,7 +240,24 @@ type Metadata {
 
 // The headers gRPC itself uses: never metadata of the program's.
 private fn reserved(name: String) -> Bool {
-  name.starts_with(":") or name == "te" or name == "content-type" or name == "grpc-timeout" or name == "grpc-encoding" or name == "grpc-accept-encoding" or name == "grpc-status" or name == "grpc-message" or name == "grpc-status-details-bin"
+  if name.starts_with(":") or name.starts_with("connect-") {
+    return true
+  }
+  match name {
+    "te" -> true
+    "content-type" -> true
+    "content-length" -> true
+    "content-encoding" -> true
+    "accept-encoding" -> true
+    "grpc-timeout" -> true
+    "grpc-encoding" -> true
+    "grpc-accept-encoding" -> true
+    "grpc-status" -> true
+    "grpc-message" -> true
+    "grpc-status-details-bin" -> true
+    "x-grpc-web" -> true
+    _ -> false
+  }
 }
 
 // What a program may send: a lowercase name of letters, digits, `-`,
@@ -269,8 +330,14 @@ private fn unbase64(text: String) -> Bytes? {
   4 bytes, then the message.
 */
 private fn framed(message: Bytes, compressed: Bool) -> Bytes {
+  envelope(if compressed { 1 } else { 0 }, message)
+}
+
+// A message behind its flag byte and length (Connect's end of stream:
+// flag 2; gRPC-Web's trailers: 128).
+private fn envelope(flag: Int, message: Bytes) -> Bytes {
   let n = message.len()
-  let head = [if compressed { 1 } else { 0 }, (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]
+  let head = [flag, (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]
   (Bytes.from_list(head) ?? h2.empty()) + message
 }
 
@@ -281,21 +348,26 @@ type Split {
   next: Int
   // A message longer than allowed starts here: its length, or -1.
   too_big: Int
-  // A compressed flag other than 0 or 1.
+  // A flag byte with bits the protocol doesn't allow.
   broken: Bool
+  // Each message's flag byte (Connect's end of stream is 2, gRPC-Web's
+  // trailers 128; 1 is compressed).
+  flags: List[Int]
 }
 
-private fn split(buf: Bytes, at: Int, max: Int) -> Split {
-  var out = Split([], [], at, -1, false)
+// `allowed`: the flag bits the protocol uses (gRPC: 1).
+private fn split(buf: Bytes, at: Int, max: Int, allowed: Int) -> Split {
+  var out = Split([], [], at, -1, false, [])
   var i = at
   while buf.len() - i >= 5 {
     let flag = buf.byte(i)
     let n = buf.uint32_be(i + 1)
-    if flag > 1 {
+    if flag & (255 - allowed) != 0 {
       out.broken = true
       return out
     }
-    if max >= 0 and n > max {
+    // Only messages count against the limit, not trailers or the end.
+    if max >= 0 and n > max and flag & 130 == 0 {
       out.too_big = n
       return out
     }
@@ -303,7 +375,8 @@ private fn split(buf: Bytes, at: Int, max: Int) -> Split {
       break
     }
     out.messages.push(buf.slice(i + 5, i + 5 + n))
-    out.compressed.push(flag == 1)
+    out.compressed.push(flag & 1 == 1)
+    out.flags.push(flag)
     i += 5 + n
   }
   out.next = i
@@ -429,6 +502,427 @@ private fn http_code(status: Int) -> Int {
   }
 }
 
+// ---------------------------------------------------------------- Connect
+
+/*
+  Connect (connectrpc.com/docs/protocol): unary calls are a plain POST
+  (or GET) whose body is the message; errors are JSON with an HTTP
+  status; streams use gRPC's 5-byte envelopes and end with a JSON
+  message. Its codes are gRPC's, named in snake_case.
+*/
+let CONNECT_NAMES = ["ok", "canceled", "unknown", "invalid_argument", "deadline_exceeded", "not_found",
+  "already_exists", "permission_denied", "resource_exhausted", "failed_precondition", "aborted",
+  "out_of_range", "unimplemented", "internal", "unavailable", "data_loss", "unauthenticated"]
+
+// A code's name in Connect: `not_found`.
+fn connect_name(code: Int) -> String {
+  if code >= 0 and code < CONNECT_NAMES.len() { CONNECT_NAMES[code] } else { "unknown" }
+}
+
+// The code a Connect name stands for (UNKNOWN for a name it doesn't know).
+fn connect_code(name: String) -> Int {
+  let c = known_connect_code(name)
+  if c < 0 { UNKNOWN } else { c }
+}
+
+private fn known_connect_code(name: String) -> Int {
+  for i in 1..CONNECT_NAMES.len() {
+    if CONNECT_NAMES[i] == name {
+      return i
+    }
+  }
+  -1
+}
+
+// The HTTP status of a Connect unary call's error.
+fn http_status(code: Int) -> Int {
+  match code {
+    1 -> 499
+    3 -> 400
+    4 -> 504
+    5 -> 404
+    6 -> 409
+    7 -> 403
+    8 -> 429
+    9 -> 400
+    10 -> 409
+    11 -> 400
+    12 -> 501
+    14 -> 503
+    16 -> 401
+    _ -> 500
+  }
+}
+
+// What a Connect answer's HTTP status means, when it has no JSON error.
+private fn connect_http_code(status: Int) -> Int {
+  match status {
+    400 -> INTERNAL
+    401 -> UNAUTHENTICATED
+    403 -> PERMISSION_DENIED
+    404 -> UNIMPLEMENTED
+    429 -> UNAVAILABLE
+    502 -> UNAVAILABLE
+    503 -> UNAVAILABLE
+    504 -> UNAVAILABLE
+    _ -> UNKNOWN
+  }
+}
+
+/*
+  A Connect error as JSON: `{"code":"not_found","message":"...",
+  "details":[{"type":"...","value":"..."}]}`. The details come from the
+  google.rpc.Status a failure carries (grpc-status-details-bin).
+*/
+private fn connect_error_json(code: Int, text: String, details: String) -> String {
+  var parts = ["\"code\":" + protobuf.json_quote(connect_name(code))]
+  if text != "" {
+    parts.push("\"message\":" + protobuf.json_quote(text))
+  }
+  let d = details_json(details)
+  if d != "" {
+    parts.push("\"details\":[" + d + "]")
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
+// The Anys of a google.rpc.Status (base64), as Connect's detail objects.
+private fn details_json(details: String) -> String {
+  if details == "" {
+    return ""
+  }
+  let status = unbase64(details) ?? h2.empty()
+  let all = protobuf.fields(status) catch {
+    return ""
+  }
+  var out: List[String] = []
+  for f in all {
+    if f.number != 3 or f.wire != protobuf.LENGTH {
+      continue
+    }
+    var url = ""
+    var value = h2.empty()
+    let any = protobuf.fields(f.bytes()) catch {
+      continue
+    }
+    for x in any {
+      if x.number == 1 and x.wire == protobuf.LENGTH {
+        url = x.bytes().to_string() ?? ""
+      } else if x.number == 2 and x.wire == protobuf.LENGTH {
+        value = x.bytes()
+      }
+    }
+    let name = match url.find("/") {
+      some(_) -> url.slice(last_slash(url) + 1, url.len())
+      none -> url
+    }
+    out.push("\{\"type\":" + protobuf.json_quote(name) + ",\"value\":" + protobuf.json_quote(base64.encode(value).replace("=", "")) + "\}")
+  }
+  out.join(",")
+}
+
+private fn last_slash(url: String) -> Int {
+  var at = -1
+  for i in 0..url.len() {
+    if url.byte(i) == 47 {
+      at = i
+    }
+  }
+  at
+}
+
+// A Connect error read back: its code, message and details (as a
+// google.rpc.Status, base64, so details_of works for every protocol).
+type ConnectError {
+  code: Int
+  text: String
+  details: String
+}
+
+/*
+  `fallback`: the code when the JSON has none or one it doesn't know (a
+  unary call's comes from its HTTP status; a stream's is UNKNOWN).
+*/
+private fn read_connect_error(doc: protobuf.JsonDoc, at: Int, fallback: Int) -> ConnectError? {
+  if doc.node(at).kind != protobuf.J_OBJECT {
+    return none
+  }
+  var code = fallback
+  match doc.get(at, "code") {
+    some(c) -> {
+      if doc.node(c).kind == protobuf.J_STRING {
+        let known = known_connect_code(doc.node(c).text)
+        if known > 0 {
+          code = known
+        }
+      }
+    }
+    none -> {}
+  }
+  var text = ""
+  match doc.get(at, "message") {
+    some(m) -> {
+      if doc.node(m).kind == protobuf.J_STRING {
+        text = doc.node(m).text
+      }
+    }
+    none -> {}
+  }
+  var anys: List[Bytes] = []
+  match doc.get(at, "details") {
+    some(d) -> {
+      for kid in doc.node(d).kids {
+        var w = protobuf.writer()
+        match doc.get(kid, "type") {
+          some(t) -> w.string(1, "type.googleapis.com/" + doc.node(t).text)
+          none -> {}
+        }
+        match doc.get(kid, "value") {
+          some(v) -> w.bytes(2, unbase64(doc.node(v).text) ?? h2.empty())
+          none -> {}
+        }
+        anys.push(w.done())
+      }
+    }
+    none -> {}
+  }
+  var details = ""
+  if anys.len() > 0 {
+    var st = protobuf.writer()
+    st.int(1, code)
+    if text != "" {
+      st.string(2, text)
+    }
+    for a in anys {
+      st.message(3, a)
+    }
+    details = base64.encode(st.done())
+  }
+  ConnectError(code, text, details)
+}
+
+// Metadata as Connect's end-of-stream JSON: `{"name":["value"]}`.
+private fn metadata_json(pairs: List[String]) -> String {
+  var names: List[String] = []
+  var values: Map[String, List[String]] = {}
+  var i = 0
+  while i + 1 < pairs.len() {
+    let n = pairs[i]
+    if not values.has(n) {
+      names.push(n)
+      values[n] = []
+    }
+    var l = values[n] ?? []
+    l.push(protobuf.json_quote(pairs[i + 1]))
+    values[n] = l
+    i += 2
+  }
+  var parts: List[String] = []
+  for n in names {
+    parts.push(protobuf.json_quote(n) + ":[" + (values[n] ?? []).join(",") + "]")
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
+// The pairs of an end-of-stream message's "metadata" object.
+private fn metadata_from_json(doc: protobuf.JsonDoc, at: Int) -> List[String] {
+  var out: List[String] = []
+  let n = doc.node(at)
+  for k in 0..n.keys.len() {
+    for v in doc.node(n.kids[k]).kids {
+      out.push(n.keys[k].lower())
+      out.push(doc.node(v).text)
+    }
+  }
+  out
+}
+
+// ---------------------------------------------------------------- codecs
+
+/*
+  How a call's messages travel: protobuf's binary format, or its JSON
+  (with a registry of the .proto files' types). Handlers and generated
+  code always see the binary format; JSON is turned into it at the edge.
+*/
+type Codec {
+  json: Bool = false
+  registry: protobuf.Registry? = none
+  // The method's request and answer types.
+  input: String = ""
+  output: String = ""
+
+  // A message of `type_name` as it goes on the wire.
+  fn out(self, type_name: String, message: Bytes) -> Bytes! {
+    if not self.json {
+      return message
+    }
+    match self.registry {
+      some(r) -> r.to_json(type_name, message)?.to_bytes()
+      none -> message
+    }
+  }
+
+  // A message from the wire, in the binary format.
+  fn back(self, type_name: String, message: Bytes) -> Bytes! {
+    if not self.json {
+      return message
+    }
+    let text = match message.to_string() {
+      some(t) -> t
+      none -> return Invalid("a JSON message that isn't UTF-8 text")
+    }
+    match self.registry {
+      some(r) -> r.from_json(type_name, text)
+      none -> message
+    }
+  }
+
+  // The content type's suffix: "proto" or "json".
+  fn name(self) -> String {
+    if self.json { "json" } else { "proto" }
+  }
+}
+
+// The codec for `method` with these types, or none when JSON can't be
+// spoken (no registry, or it doesn't know the method).
+private fn codec_for(json: Bool, registry: protobuf.Registry?, method: String) -> Codec? {
+  var c = Codec(json: json, registry: registry)
+  match registry {
+    some(r) -> {
+      match r.method(method) {
+        some(m) -> {
+          c.input = m.input
+          c.output = m.output
+        }
+        none -> {
+          if json {
+            return none
+          }
+        }
+      }
+    }
+    none -> {
+      if json {
+        return none
+      }
+    }
+  }
+  c
+}
+
+/*
+  Does an answer's content type fit what was asked? OK; UNKNOWN when it
+  isn't the protocol's at all (a proxy's page); INTERNAL when it is, with
+  the other codec.
+*/
+private fn content_type_code(protocol: Int, content_type: String, json: Bool, streaming: Bool) -> Int {
+  let ct = media_type(content_type)
+  let codec = if json { "json" } else { "proto" }
+  if json and not charset_ok(content_type) {
+    return INTERNAL
+  }
+  var family = "application/grpc"
+  if protocol == CONNECT {
+    family = if streaming { "application/connect+" } else { "application/" }
+    if ct == family + codec {
+      return OK
+    }
+    if streaming and ct.starts_with(family) or not streaming and (ct == "application/proto" or ct == "application/json") {
+      return INTERNAL
+    }
+    return UNKNOWN
+  }
+  if protocol == GRPC_WEB {
+    family = "application/grpc-web"
+  } else if ct.starts_with("application/grpc-web") {
+    return UNKNOWN
+  }
+  if not ct.starts_with(family) {
+    return UNKNOWN
+  }
+  let sub = ct.slice(family.len(), ct.len())
+  if sub == "+" + codec or sub == "" and not json {
+    return OK
+  }
+  INTERNAL
+}
+
+// "application/connect+json; charset=utf-8" is "application/connect+json".
+private fn media_type(content_type: String) -> String {
+  let base = match content_type.find(";") {
+    some(i) -> content_type.slice(0, i)
+    none -> content_type
+  }
+  base.trim().lower()
+}
+
+// A query string's values, as name, value pairs (percent-decoded, `+`
+// as a space).
+private fn query_pairs(query: String) -> List[String] {
+  var out: List[String] = []
+  if query == "" {
+    return out
+  }
+  for part in query.split("&") {
+    if part == "" {
+      continue
+    }
+    match part.find("=") {
+      some(i) -> {
+        out.push(percent_decode(part.slice(0, i).replace("+", " ")))
+        out.push(percent_decode(part.slice(i + 1, part.len()).replace("+", " ")))
+      }
+      none -> {
+        out.push(percent_decode(part.replace("+", " ")))
+        out.push("")
+      }
+    }
+  }
+  out
+}
+
+// Text for a URL's query: letters, digits and `-_.~` as they are.
+private fn query_escape(text: String) -> String {
+  var out: List[String] = []
+  let hex = "0123456789ABCDEF"
+  let b = text.to_bytes()
+  for i in 0..b.len() {
+    let x = b.byte(i)
+    let plain = (x >= 65 and x <= 90) or (x >= 97 and x <= 122) or (x >= 48 and x <= 57) or x == 45 or x == 95 or x == 46 or x == 126
+    if plain {
+      out.push(b.slice(i, i + 1).to_string() ?? "")
+    } else {
+      out.push("%" + hex.slice(x >> 4, (x >> 4) + 1) + hex.slice(x & 15, (x & 15) + 1))
+    }
+  }
+  out.join("")
+}
+
+// gRPC-Web's trailers, inside the body: HTTP/1-style header lines.
+private fn trailer_block(pairs: List[String]) -> Bytes {
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < pairs.len() {
+    out.push("{pairs[i]}: {pairs[i + 1]}\r\n")
+    i += 2
+  }
+  out.join("").to_bytes()
+}
+
+private fn read_trailer_block(b: Bytes) -> List[String] {
+  var out: List[String] = []
+  for line in (b.to_string() ?? "").split("\r\n") {
+    match line.find(":") {
+      some(i) -> {
+        out.push(line.slice(0, i).trim().lower())
+        out.push(line.slice(i + 1, line.len()).trim())
+      }
+      none -> {}
+    }
+  }
+  out
+}
+
 // ---------------------------------------------------------------- connecting
 
 /*
@@ -472,8 +966,94 @@ type Dial {
   // Interceptors, the first added outermost.
   unary_wrap: List[fn(Call, String, Bytes, fn(Call, String, Bytes) -> Reply!) -> Reply!] = []
   stream_wrap: List[fn(Call, String, fn(Call, String) -> Stream!) -> Stream!] = []
+  // The protocol (GRPC, GRPC_WEB or CONNECT), over HTTP/1.1 or HTTP/2,
+  // with JSON or binary messages and the types to read JSON with.
+  proto_kind: Int = 0
+  use_http1: Bool = false
+  json_on: Bool = false
+  types: protobuf.Registry? = none
+  // Connect's GET for methods without side effects, up to this URL size
+  // (0: any size).
+  get_on: Bool = false
+  get_limit: Int = 0
+  // Messages smaller than this aren't compressed.
+  gzip_min: Int = 0
+  // HTTP/1.1: idle connections kept for the next calls.
+  pool_limit: Int = 64
   // A mistake in the settings, reported by connect().
   problem: String = ""
+
+  /*
+    The protocol calls speak: GRPC (the default), GRPC_WEB, or CONNECT
+    (connectrpc.com). Connect and gRPC-Web work over HTTP/1.1 too.
+  */
+  fn protocol(self, p: Int) -> Dial {
+    var d = self
+    if p < GRPC or p > CONNECT {
+      d.problem = "protocol takes grpc.GRPC, grpc.GRPC_WEB or grpc.CONNECT, not {p}"
+    }
+    d.proto_kind = p
+    d
+  }
+
+  // HTTP/1.1 instead of HTTP/2 (Connect and gRPC-Web only), with a pool
+  // of connections: one call at a time on each.
+  fn http1(self) -> Dial {
+    var d = self
+    d.use_http1 = true
+    d
+  }
+
+  // The most idle HTTP/1.1 connections kept for later calls (64).
+  fn max_idle_connections(self, n: Int) -> Dial {
+    var d = self
+    d.pool_limit = n
+    d
+  }
+
+  /*
+    The .proto files' types (protobuf.registry of the generated modules'
+    file_descriptor()): needed for JSON, and tells which methods have no
+    side effects (for http_get).
+  */
+  fn registry(self, r: protobuf.Registry) -> Dial {
+    var d = self
+    d.types = r
+    d
+  }
+
+  // Messages as JSON (proto3's canonical mapping), not binary: needs
+  // `registry`.
+  fn json(self) -> Dial {
+    var d = self
+    d.json_on = true
+    d
+  }
+
+  /*
+    Connect only: unary calls to methods marked `option
+    idempotency_level = NO_SIDE_EFFECTS` (in the registry) go as GET, so
+    caches and CDNs can keep their answers. `max_get_url` caps the URL:
+    a longer one goes as POST.
+  */
+  fn http_get(self) -> Dial {
+    var d = self
+    d.get_on = true
+    d
+  }
+
+  fn max_get_url(self, bytes: Int) -> Dial {
+    var d = self
+    d.get_limit = bytes
+    d
+  }
+
+  // With compress(): messages smaller than `bytes` go uncompressed.
+  fn compress_min(self, bytes: Int) -> Dial {
+    var d = self
+    d.gzip_min = bytes
+    d
+  }
 
   // TLS, checked against the system's certificate authorities.
   fn secure(self) -> Dial {
@@ -602,6 +1182,12 @@ type Dial {
     if self.problem != "" {
       return Invalid(self.problem)
     }
+    if self.json_on and not has_registry(self.types) {
+      return Invalid("json() needs registry(...): the .proto files' types")
+    }
+    if self.use_http1 and self.proto_kind == GRPC {
+      return Invalid("gRPC needs HTTP/2: use protocol(grpc.CONNECT) or protocol(grpc.GRPC_WEB) with http1()")
+    }
     // At least one server answers, or connecting fails now.
     var links: List[h2.Link?] = []
     var up = false
@@ -624,6 +1210,13 @@ type Dial {
     }
     if not up {
       failure(UNAVAILABLE, why, "")?
+    }
+    if self.use_http1 {
+      let d = self
+      let o = h1.Options(pool_size: self.pool_limit)
+      return Client(h1.pool(fn(i: Int) -> h2.Link! {
+        open_link(d, i)
+      }, self.hosts.len(), o, links), self)
     }
     let keeper: Channel[h2.Event] = channel()
     spawn keep(self, keeper, links)
@@ -677,6 +1270,13 @@ type Dial {
     var d = self
     d.stream_wrap.push(f)
     d
+  }
+}
+
+private fn has_registry(r: protobuf.Registry?) -> Bool {
+  match r {
+    some(_) -> true
+    none -> false
   }
 }
 
@@ -757,7 +1357,7 @@ private fn open_link(d: Dial, i: Int) -> h2.Link! {
   c.ca_file = d.ca
   c.cert = d.cert_file
   c.key = d.key_file
-  c.protocols = ["h2"]
+  c.protocols = if d.use_http1 { ["http/1.1"] } else { ["h2"] }
   let conn = match tls.connect_using(host, port, c, d.connect_limit) {
     ok(x) -> x
     err(e) -> return Unavailable("can't connect to {address} with TLS: {e.message}", error_fields(UNAVAILABLE, ""))
@@ -810,7 +1410,32 @@ private fn keep(d: Dial, inbox: Channel[h2.Event], links: List[h2.Link?]) {
   // The keeper's inbox is never closed: it lives as long as the client.
   for e in inbox {
     match e {
-      Open(fields, end, notes) -> {
+      Ended(g) -> {
+        for i in 0..n {
+          if gens[i] == g {
+            conns[i] = none
+          }
+        }
+        // Nothing more will go to it: its process may end.
+        match live[g] {
+          some(c) -> c.send(h2.Forgotten)
+          none -> {}
+        }
+        live.remove(g)
+      }
+      Shut(now) -> {
+        closed = true
+        for i in 0..n {
+          match conns[i] {
+            some(c) -> c.send(h2.Shut(now))
+            none -> {}
+          }
+          conns[i] = none
+        }
+      }
+      // A new call: nothing else comes here.
+      _ -> {
+        let notes = h2.caller(e) ?? channel()
         if closed {
           notes.send(h2.Gone(CLIENT_CLOSED, false))
           continue
@@ -880,34 +1505,10 @@ private fn keep(d: Dial, inbox: Channel[h2.Event], links: List[h2.Link?]) {
         }
         turn = (chosen + 1) % n
         match conns[chosen] {
-          some(c) -> c.send(h2.Open(fields, end, notes))
+          some(c) -> c.send(e)
           none -> {}
         }
       }
-      Ended(g) -> {
-        for i in 0..n {
-          if gens[i] == g {
-            conns[i] = none
-          }
-        }
-        // Nothing more will go to it: its process may end.
-        match live[g] {
-          some(c) -> c.send(h2.Forgotten)
-          none -> {}
-        }
-        live.remove(g)
-      }
-      Shut(now) -> {
-        closed = true
-        for i in 0..n {
-          match conns[i] {
-            some(c) -> c.send(h2.Shut(now))
-            none -> {}
-          }
-          conns[i] = none
-        }
-      }
-      _ -> {}
     }
   }
 }
@@ -997,6 +1598,64 @@ type Client {
   }
 }
 
+/*
+  Cancels calls from another process (connect-go's context cancel):
+
+      let stop = grpc.canceller()
+      spawn later(stop)                  // calls stop.cancel()
+      api.options().cancel_with(stop).call(...)   // fails with CANCELLED
+
+  A Canceller is for good: calls given one after cancel() fail at once.
+*/
+type Canceller {
+  watch: Channel[Channel[h2.Note]]
+  fired: Channel[Bool]
+
+  // Ends every call watching it, now and later.
+  fn cancel(self) {
+    match self.fired.receive_within(0).value() {
+      some(_) -> {}
+      none -> {}
+    }
+    self.fired.send(true)
+    while true {
+      match self.watch.receive_within(0).value() {
+        some(notes) -> notes.send(h2.Gone(CALL_CANCELLED, false))
+        none -> break
+      }
+    }
+  }
+
+  // Has cancel() been called?
+  fn cancelled(self) -> Bool {
+    match self.fired.receive_within(0).value() {
+      some(x) -> {
+        self.fired.send(x)
+        true
+      }
+      none -> false
+    }
+  }
+}
+
+fn canceller() -> Canceller {
+  Canceller(watch: channel(), fired: channel(1))
+}
+
+// A call's attempt watches the Canceller: registered first, then the
+// flag read, so a cancel() at any moment reaches it.
+private fn watch_cancel(stop: Canceller?, notes: Channel[h2.Note]) {
+  match stop {
+    some(x) -> {
+      x.watch.send(notes)
+      if x.cancelled() {
+        notes.send(h2.Gone(CALL_CANCELLED, false))
+      }
+    }
+    none -> {}
+  }
+}
+
 // One call's settings.
 type Call {
   client: Client
@@ -1007,6 +1666,24 @@ type Call {
   retry_max: Int
   retry_codes: List[Int]
   problem: String
+  // Connect: this call goes as GET (http_get, or the Dial's setting for a
+  // method without side effects).
+  get_on: Bool = false
+  stopper: Canceller? = none
+
+  // Stopped by `stop.cancel()`, from any process.
+  fn cancel_with(self, stop: Canceller) -> Call {
+    var c = self
+    c.stopper = stop
+    c
+  }
+
+  // Connect: this unary call as GET, whatever the method's options say.
+  fn http_get(self) -> Call {
+    var c = self
+    c.get_on = true
+    c
+  }
 
   // The call's metadata so far, for interceptors.
   fn metadata_so_far(self) -> Metadata {
@@ -1131,26 +1808,89 @@ type Reply {
   trailers: Metadata
 }
 
-// The headers a call starts with.
-private fn request_fields(c: Call, method: String, left_ms: Int) -> List[String] {
+// The headers a call starts with, for its protocol. `zip`: its body is
+// gzipped (a Connect unary call says so in content-encoding).
+private fn request_fields(c: Call, method: String, left_ms: Int, streaming: Bool, zip: Bool) -> List[String] {
   let d = c.client.dial
   let authority = if d.authority_name != "" { d.authority_name } else { "{d.host}:{d.port}" }
   let agent = if d.agent != "" { "{d.agent} grpc-binx/{VERSION}" } else { "grpc-binx/{VERSION}" }
-  var f = [":method", "POST", ":scheme", if d.use_tls { "https" } else { "http" }, ":path", method,
-    ":authority", authority, "content-type", "application/grpc", "te", "trailers", "user-agent", agent,
-    "grpc-accept-encoding", "gzip"]
-  if c.gzip_on {
-    f.push("grpc-encoding")
+  let codec = if d.json_on { "json" } else { "proto" }
+  let scheme = if d.use_tls { "https" } else { "http" }
+  var f = [":method", "POST", ":scheme", scheme, ":path", method, ":authority", authority]
+  if d.proto_kind == CONNECT {
+    if not streaming {
+      f.push("content-type")
+      f.push("application/{codec}")
+      f.push("accept-encoding")
+      f.push("gzip")
+      if zip {
+        f.push("content-encoding")
+        f.push("gzip")
+      }
+    } else {
+      f.push("content-type")
+      f.push("application/connect+{codec}")
+      f.push("connect-accept-encoding")
+      f.push("gzip")
+      if c.gzip_on {
+        f.push("connect-content-encoding")
+        f.push("gzip")
+      }
+    }
+    f.push("connect-protocol-version")
+    f.push("1")
+    f.push("user-agent")
+    f.push(agent)
+    if left_ms > 0 {
+      f.push("connect-timeout-ms")
+      f.push("{left_ms}")
+    }
+  } else {
+    let web = d.proto_kind == GRPC_WEB
+    f.push("content-type")
+    f.push(if web { "application/grpc-web+{codec}" } else if d.json_on { "application/grpc+json" } else { "application/grpc" })
+    if web {
+      f.push("x-grpc-web")
+      f.push("1")
+    } else {
+      f.push("te")
+      f.push("trailers")
+    }
+    f.push("user-agent")
+    f.push(agent)
+    f.push("grpc-accept-encoding")
     f.push("gzip")
-  }
-  if left_ms > 0 {
-    f.push("grpc-timeout")
-    f.push(timeout_text(left_ms))
+    if c.gzip_on {
+      f.push("grpc-encoding")
+      f.push("gzip")
+    }
+    if left_ms > 0 {
+      f.push("grpc-timeout")
+      f.push(timeout_text(left_ms))
+    }
   }
   for x in c.meta {
     f.push(x)
   }
   f
+}
+
+// A Connect GET's headers: the message is in the URL.
+private fn get_fields(c: Call, path: String, left_ms: Int) -> List[String] {
+  var f = request_fields(c, path, left_ms, false, false)
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < f.len() {
+    if f[i] == ":method" {
+      out.push(":method")
+      out.push("GET")
+    } else if f[i] != "content-type" and f[i] != "connect-protocol-version" {
+      out.push(f[i])
+      out.push(f[i + 1])
+    }
+    i += 2
+  }
+  out
 }
 
 // A method is "/package.Service/Method".
@@ -1187,10 +1927,35 @@ private fn unary(c: Call, method: String, request: Bytes) -> Reply! {
   if d.max_out >= 0 and request.len() > d.max_out {
     failure(RESOURCE_EXHAUSTED, "the request is {request.len()} bytes, over the {d.max_out} this client sends", "")?
   }
+  let codec = match codec_for(d.json_on, d.types, method) {
+    some(x) -> x
+    none -> return Invalid("JSON needs {method}'s types: the registry doesn't have it")
+  }
+  let message = codec.out(codec.input, request)?
+  let zip = c.gzip_on and message.len() >= d.gzip_min
+  let packed = if zip { gzip.compress(message) } else { message }
+
+  // Connect's GET: the message in the URL, when it fits.
+  var get_path = ""
+  if d.proto_kind == CONNECT and (c.get_on or (d.get_on and side_effect_free(d, method))) {
+    let encoded = if codec.json and not zip { query_escape(message.to_string() ?? "") } else { base64.encode(packed).replace("+", "-").replace("/", "_").replace("=", "") }
+    // The order Connect recommends, for caches.
+    var q = "{method}?connect=v1"
+    if not codec.json or zip {
+      q = q + "&base64=1"
+    }
+    if zip {
+      q = q + "&compression=gzip"
+    }
+    q = q + "&encoding={codec.name()}&message={encoded}"
+    if d.get_limit <= 0 or q.len() <= d.get_limit {
+      get_path = q
+    }
+  }
+  let body = if d.proto_kind == CONNECT { packed } else { framed(packed, zip) }
 
   let started = time.now_ms()
   let deadline = if c.deadline_ms > 0 { started + c.deadline_ms } else { 0 }
-  let body = if c.gzip_on { framed(gzip.compress(request), true) } else { framed(request, false) }
   var tries = 0
   var pause = 100
   var policy_tries = 1
@@ -1206,8 +1971,17 @@ private fn unary(c: Call, method: String, request: Bytes) -> Reply! {
       }
     }
     let notes: Channel[h2.Note] = channel()
-    c.client.keeper.send(h2.Open(request_fields(c, method, left), false, notes))
-    var a = finish_unary(c, notes, body, deadline)
+    watch_cancel(c.stopper, notes)
+    let get = get_path != ""
+    let fields = if get { get_fields(c, get_path, left) } else { request_fields(c, method, left, false, zip) }
+    c.client.keeper.send(if get { h2.Open(fields, true, notes) } else { h2.Ask(fields, body, notes) })
+    var a = if d.proto_kind == GRPC { finish_unary(c, notes, deadline) } else { finish_other(c, notes, deadline, codec) }
+    if a.code == OK and d.proto_kind == GRPC and codec.json {
+      match codec.back(codec.output, a.reply.message) {
+        ok(m) -> a.reply.message = m
+        err(e) -> a = attempt_failed(INTERNAL, "the answer can't be read: {e.message}", 0)
+      }
+    }
     if a.code == OK {
       return a.reply
     }
@@ -1236,18 +2010,277 @@ private fn unary(c: Call, method: String, request: Bytes) -> Reply! {
       let jitter = policy_pause * (math.random_int(0, 40) - 20) / 100
       var wait = policy_pause + jitter
       if deadline > 0 and deadline - time.now_ms() < wait {
-        failure(a.code, a.text, a.details)?
+        failure_with(a)?
       }
       time.sleep(wait)
       policy_pause = if policy_pause * 2 > 5000 { 5000 } else { policy_pause * 2 }
       continue
     }
-    failure(a.code, a.text, a.details)?
+    failure_with(a)?
   }
 }
 
+// An attempt's failure, with the metadata the server sent with it.
+private fn failure_with(a: Attempt) -> ! {
+  failure_meta(a.code, a.text, a.details, a.reply.headers, a.reply.trailers)?
+}
+
+// A client-streaming method, by the registry: one answer.
+private fn one_answer(d: Dial, method: String) -> Bool {
+  match d.types {
+    some(r) -> {
+      match r.method(method) {
+        some(m) -> m.client_streaming and not m.server_streaming
+        none -> false
+      }
+    }
+    none -> false
+  }
+}
+
+// Does the registry say `method` has no side effects (Connect's GET)?
+private fn side_effect_free(d: Dial, method: String) -> Bool {
+  match d.types {
+    some(r) -> {
+      match r.method(method) {
+        some(m) -> m.idempotency == protobuf.NO_SIDE_EFFECTS
+        none -> false
+      }
+    }
+    none -> false
+  }
+}
+
+/*
+  A Connect or gRPC-Web unary call: the whole answer (head, body,
+  trailers), then what it means for the protocol.
+*/
+private fn finish_other(c: Call, notes: Channel[h2.Note], deadline: Int, codec: Codec) -> Attempt {
+  let max_in = c.client.dial.max_in
+  var id = 0
+  var inbox: Channel[h2.Event]? = none
+  var headers: List[String] = []
+  var trailers: List[String] = []
+  var got_headers = false
+  var buf = h2.empty()
+
+  while true {
+    var got: h2.Note? = none
+    if deadline > 0 {
+      let left = deadline - time.now_ms()
+      if left <= 0 {
+        cancel_stream(inbox, id)
+        return attempt_failed(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", 0)
+      }
+      got = notes.receive_within(left).value()
+    } else {
+      got = notes.receive()
+    }
+    var ended = false
+    match got {
+      none -> {}
+      some(n) -> {
+        match n {
+          Opened(sid, mgr) -> {
+            id = sid
+            inbox = mgr
+          }
+          Headers(fields, end) -> {
+            if not got_headers {
+              got_headers = true
+              headers = fields
+            } else {
+              trailers = fields
+            }
+            ended = end
+          }
+          Data(bytes, end) -> {
+            buf = buf + bytes
+            match inbox {
+              some(mgr) -> mgr.send(h2.Took(id, bytes.len()))
+              none -> {}
+            }
+            if max_in >= 0 and buf.len() > max_in + 65536 {
+              cancel_stream(inbox, id)
+              return attempt_failed(RESOURCE_EXHAUSTED, "the answer is over the {max_in} bytes this client accepts", 0)
+            }
+            ended = end
+          }
+          Reset(code) -> {
+            if code == h2.REFUSED_STREAM and not got_headers {
+              return attempt_failed(UNAVAILABLE, "the server refused the call before starting it", 1)
+            }
+            if code == h2.CANCEL {
+              return attempt_failed(CANCELLED, "the server cancelled the call", 0)
+            }
+            return attempt_failed(INTERNAL, "the server ended the call with HTTP/2 error {code}", 0)
+          }
+          Gone(why, unprocessed) -> {
+            if why == CALL_CANCELLED {
+              cancel_stream(inbox, id)
+              return attempt_failed(CANCELLED, why, 0)
+            }
+            if why == CLIENT_CLOSED {
+              return attempt_failed(CANCELLED, why, 0)
+            }
+            if unprocessed and not got_headers {
+              return attempt_failed(UNAVAILABLE, why, 1)
+            }
+            if id == 0 {
+              return attempt_failed(UNAVAILABLE, why, 2)
+            }
+            return attempt_failed(UNAVAILABLE, why, 0)
+          }
+          _ -> {}
+        }
+      }
+    }
+    if ended {
+      if c.client.dial.proto_kind == CONNECT {
+        return connect_answer(headers, trailers, buf, codec, max_in)
+      }
+      return web_answer(headers, buf, codec, max_in)
+    }
+  }
+}
+
+// The headers of an answer as metadata, without Connect's `trailer-`
+// ones; and those, as trailers.
+private fn connect_metadata(fields: List[String], prefixed: Bool) -> Metadata {
+  var out: List[String] = []
+  let all = metadata_from(fields).pairs
+  var i = 0
+  while i + 1 < all.len() {
+    let n = all[i]
+    if n.starts_with("trailer-") == prefixed {
+      out.push(if prefixed { n.slice(8, n.len()) } else { n })
+      out.push(all[i + 1])
+    }
+    i += 2
+  }
+  Metadata(out)
+}
+
+// A Connect unary answer: the message, or the JSON error and its status.
+private fn connect_answer(headers: List[String], trailers: List[String], buf: Bytes, codec: Codec, max_in: Int) -> Attempt {
+  let status = field(headers, ":status").to_int() ?? 0
+  var more = headers
+  for x in trailers {
+    more.push(x)
+  }
+  let head = connect_metadata(headers, false)
+  let tail = connect_metadata(more, true)
+  var body = buf
+  let encoding = field(headers, "content-encoding")
+  if encoding == "gzip" {
+    body = match gzip.decompress(buf) {
+      ok(b) -> b
+      err(e) -> return attempt_failed(INTERNAL, "an answer gzip can't read: {e.message}", 0)
+    }
+  } else if encoding != "" and encoding != "identity" {
+    return attempt_failed(INTERNAL, "an answer compressed with {encoding}, which isn't supported (gzip is)", 0)
+  }
+  let ct = media_type(field(headers, "content-type"))
+  if status != 200 {
+    var a = attempt_failed(connect_http_code(status), "the server answered HTTP {status}", 0)
+    if ct == "application/json" {
+      match body.to_string() {
+        some(text) -> {
+          match protobuf.parse_json(text) {
+            ok(doc) -> {
+              match read_connect_error(doc, doc.root(), connect_http_code(status)) {
+                some(ce) -> {
+                  a = attempt_failed(ce.code, ce.text, 0)
+                  a.details = ce.details
+                }
+                none -> {}
+              }
+            }
+            err(_) -> {}
+          }
+        }
+        none -> {}
+      }
+    }
+    a.reply = Reply(h2.empty(), head, tail)
+    return a
+  }
+  let ct_code = content_type_code(CONNECT, field(headers, "content-type"), codec.json, false)
+  if ct_code != OK {
+    return attempt_failed(ct_code, "the server answered with content-type `{field(headers, "content-type")}`, not application/{codec.name()}", 0)
+  }
+  if max_in >= 0 and body.len() > max_in {
+    return attempt_failed(RESOURCE_EXHAUSTED, "an answer of {body.len()} bytes, over the {max_in} this client accepts", 0)
+  }
+  match codec.back(codec.output, body) {
+    ok(m) -> Attempt(Reply(m, head, tail), OK, "", "", 0)
+    err(e) -> attempt_failed(INTERNAL, "the answer can't be read: {e.message}", 0)
+  }
+}
+
+// A gRPC-Web unary answer: one message and the trailers, in the body (or
+// a status alone, in the headers).
+private fn web_answer(headers: List[String], buf: Bytes, codec: Codec, max_in: Int) -> Attempt {
+  let status = field(headers, ":status").to_int() ?? 0
+  if status != 200 {
+    return attempt_failed(http_code(status), "the server answered HTTP {status}, not gRPC-Web", 0)
+  }
+  let ct_code = content_type_code(GRPC_WEB, field(headers, "content-type"), codec.json, false)
+  if ct_code != OK {
+    return attempt_failed(ct_code, "the server answered with content-type `{field(headers, "content-type")}`, not application/grpc-web+{codec.name()}", 0)
+  }
+  // The status in the headers counts only without a body.
+  if field(headers, "grpc-status") != "" and buf.len() == 0 {
+    return unary_status_codec([], headers, h2.empty(), max_in, codec, GRPC_WEB)
+  }
+  let parts = split(buf, 0, max_in, 129)
+  if parts.broken {
+    return attempt_failed(INTERNAL, "a message with a broken flag", 0)
+  }
+  if parts.too_big >= 0 {
+    return attempt_failed(RESOURCE_EXHAUSTED, "a message of {parts.too_big} bytes, over the {max_in} this client accepts", 0)
+  }
+  var messages = h2.empty()
+  var count = 0
+  var trailers: List[String] = []
+  var got_trailers = false
+  for i in 0..parts.messages.len() {
+    if parts.flags[i] & 128 != 0 {
+      let block = match unpack(parts.messages[i], parts.flags[i] & 1 == 1, field(headers, "grpc-encoding")) {
+        ok(b) -> b
+        err(e) -> return attempt_failed(code_of(e), e.message, 0)
+      }
+      trailers = read_trailer_block(block)
+      got_trailers = true
+    } else {
+      messages = framed(parts.messages[i], parts.flags[i] & 1 == 1)
+      count += 1
+    }
+  }
+  if not got_trailers or parts.next != buf.len() {
+    return attempt_failed(INTERNAL, "the server ended the call without its trailers", 0)
+  }
+  if count > 1 {
+    return attempt_failed(UNIMPLEMENTED, "a unary call needs exactly one message back, and got {count}", 0)
+  }
+  unary_status_codec(headers, trailers, messages, max_in, codec, GRPC_WEB)
+}
+
+// unary_status, then the codec: the answer in the binary format.
+private fn unary_status_codec(headers: List[String], trailers: List[String], buf: Bytes, max_in: Int, codec: Codec, kind: Int) -> Attempt {
+  var a = unary_status_with(headers, trailers, buf, max_in, kind)
+  if a.code != OK {
+    return a
+  }
+  match codec.back(codec.output, a.reply.message) {
+    ok(m) -> a.reply.message = m
+    err(e) -> return attempt_failed(INTERNAL, "the answer can't be read: {e.message}", 0)
+  }
+  a
+}
+
 // Sends the request on a stream being opened, and reads the answer.
-private fn finish_unary(c: Call, notes: Channel[h2.Note], body: Bytes, deadline: Int) -> Attempt {
+private fn finish_unary(c: Call, notes: Channel[h2.Note], deadline: Int) -> Attempt {
   let max_in = c.client.dial.max_in
   var id = 0
   var inbox: Channel[h2.Event]? = none
@@ -1275,7 +2308,6 @@ private fn finish_unary(c: Call, notes: Channel[h2.Note], body: Bytes, deadline:
           Opened(sid, mgr) -> {
             id = sid
             inbox = mgr
-            mgr.send(h2.Send(sid, body, true))
           }
           Headers(fields, end) -> {
             if not got_headers {
@@ -1286,13 +2318,15 @@ private fn finish_unary(c: Call, notes: Channel[h2.Note], body: Bytes, deadline:
                 cancel_stream(inbox, id)
                 return attempt_failed(http_code(status), "the server answered HTTP {status}, not gRPC", 0)
               }
-              if not field(fields, "content-type").starts_with("application/grpc") {
+              let ct_code = content_type_code(GRPC, field(fields, "content-type"), c.client.dial.json_on, false)
+              if ct_code != OK {
                 cancel_stream(inbox, id)
-                return attempt_failed(INTERNAL, "the server answered with content-type `{field(fields, "content-type")}`, not gRPC's", 0)
+                return attempt_failed(ct_code, "the server answered with content-type `{field(fields, "content-type")}`, not gRPC's", 0)
               }
               if end {
-                // Trailers-only: a status and no message.
-                return unary_status(c, headers, fields, buf, max_in)
+                // Trailers-only: a status and no message; its metadata
+                // is the trailers.
+                return unary_status(c, [], fields, buf, max_in)
               }
             } else {
               return unary_status(c, headers, fields, buf, max_in)
@@ -1322,6 +2356,10 @@ private fn finish_unary(c: Call, notes: Channel[h2.Note], body: Bytes, deadline:
             return attempt_failed(INTERNAL, "the server ended the call with HTTP/2 error {code}", 0)
           }
           Gone(why, unprocessed) -> {
+            if why == CALL_CANCELLED {
+              cancel_stream(inbox, id)
+              return attempt_failed(CANCELLED, why, 0)
+            }
             if why == CLIENT_CLOSED {
               return attempt_failed(CANCELLED, why, 0)
             }
@@ -1353,6 +2391,10 @@ private fn cancel_stream(inbox: Channel[h2.Event]?, id: Int) {
 // The end of a unary call: its status from the trailers, then its one
 // message.
 private fn unary_status(c: Call, headers: List[String], trailers: List[String], buf: Bytes, max_in: Int) -> Attempt {
+  unary_status_with(headers, trailers, buf, max_in, c.client.dial.proto_kind)
+}
+
+private fn unary_status_with(headers: List[String], trailers: List[String], buf: Bytes, max_in: Int, _kind: Int) -> Attempt {
   let status_text = field(trailers, "grpc-status")
   if status_text == "" {
     return attempt_failed(INTERNAL, "the server ended the call without a grpc-status", 0)
@@ -1365,7 +2407,7 @@ private fn unary_status(c: Call, headers: List[String], trailers: List[String], 
     return a
   }
 
-  let parts = split(buf, 0, max_in)
+  let parts = split(buf, 0, max_in, 1)
   if parts.broken {
     return attempt_failed(INTERNAL, "a message with a broken compression flag", 0)
   }
@@ -1373,11 +2415,11 @@ private fn unary_status(c: Call, headers: List[String], trailers: List[String], 
     return attempt_failed(RESOURCE_EXHAUSTED, "a message of {parts.too_big} bytes, over the {max_in} this client accepts", 0)
   }
   if parts.messages.len() != 1 or parts.next != buf.len() {
-    return attempt_failed(INTERNAL, "a unary call needs exactly one message back, and got {parts.messages.len()}", 0)
+    return attempt_failed(UNIMPLEMENTED, "a unary call needs exactly one message back, and got {parts.messages.len()}", 0)
   }
   match unpack(parts.messages[0], parts.compressed[0], field(headers, "grpc-encoding")) {
     ok(m) -> Attempt(Reply(m, metadata_from(headers), metadata_from(trailers)), OK, "", "", 0)
-    err(e) -> attempt_failed(code_of(e), e.message, 0)
+    err(e) -> attempt_failed(INTERNAL, e.message, 0)
   }
 }
 
@@ -1445,9 +2487,9 @@ type Stream {
   notes: Channel[h2.Note]
   sends: Channel[Outcome]
   reads: Channel[Outcome]
-
+  codec: Codec
   fn send(self, message: Bytes) -> ! {
-    let o = ask(self.notes, self.sends, SEND, message)
+    let o = ask(self.notes, self.sends, SEND, self.codec.out(self.codec.input, message)?)
     if not o.ok {
       failure(o.code, o.text, o.details)?
     }
@@ -1468,7 +2510,16 @@ type Stream {
     if not o.ok {
       failure(o.code, o.text, o.details)?
     }
-    o.message
+    match o.message {
+      some(m) -> {
+        let back = self.codec.back(self.codec.output, m) catch e {
+          self.cancel()
+          return Failed("the answer can't be read: {e.message}", error_fields(INTERNAL, ""))
+        }
+        return back
+      }
+      none -> none
+    }
   }
 
   // The server's headers (waits for them).
@@ -1493,6 +2544,10 @@ private fn open_stream(c: Call, method: String) -> Stream! {
   }
   check_method(method)?
   let d = c.client.dial
+  let codec = match codec_for(d.json_on, d.types, method) {
+    some(x) -> x
+    none -> return Invalid("JSON needs {method}'s types: the registry doesn't have it")
+  }
   let started = time.now_ms()
   let deadline = if c.deadline_ms > 0 { started + c.deadline_ms } else { 0 }
   var pause = 100
@@ -1506,11 +2561,16 @@ private fn open_stream(c: Call, method: String) -> Stream! {
       }
     }
     let notes: Channel[h2.Note] = channel()
+    watch_cancel(c.stopper, notes)
     let sends: Channel[Outcome] = channel()
     let reads: Channel[Outcome] = channel()
-    c.client.keeper.send(h2.Open(request_fields(c, method, left), false, notes))
+    c.client.keeper.send(h2.Open(request_fields(c, method, left, true, false), false, notes))
     let e = Engine(
       server: false,
+      protocol: d.proto_kind,
+      gzip_min: d.gzip_min,
+      json: codec.json,
+      single: one_answer(d, method),
       notes: notes,
       sends: sends,
       reads: reads,
@@ -1523,7 +2583,7 @@ private fn open_stream(c: Call, method: String) -> Stream! {
     spawn run_engine(e)
     let o = sends.receive() ?? outcome_failed(UNAVAILABLE, "the connection ended", "")
     if o.ok {
-      return Stream(notes, sends, reads)
+      return Stream(notes: notes, sends: sends, reads: reads, codec: codec)
     }
     if o.code == UNAVAILABLE and o.details == "retry" and c.ready_wait {
       let wait = if deadline > 0 and deadline - time.now_ms() < pause { deadline - time.now_ms() } else { pause }
@@ -1558,6 +2618,18 @@ type Engine {
   max_in: Int
   max_out: Int
   gzip_out: Bool
+  // GRPC, GRPC_WEB or CONNECT; a server's answer content type.
+  protocol: Int = 0
+  content_type: String = "application/grpc"
+  // Smaller messages go uncompressed.
+  gzip_min: Int = 0
+  // Messages are JSON (a client checks the answer's content type).
+  json: Bool = false
+  // A client-streaming method: exactly one answer (counted in `answers`).
+  single: Bool = false
+  answers: Int = 0
+  // A server sent a message (gRPC-Web ends with trailers then).
+  sent_any: Bool = false
   encoding_in: String = ""
   // What arrived and isn't a whole message yet, and the whole messages
   // not read yet.
@@ -1637,11 +2709,16 @@ type Engine {
         self.sends.send(Outcome())
       }
       Gone(why, _) -> {
-        if not self.opened {
-          // Never started: the caller may try again.
-          self.sends.send(outcome_failed(UNAVAILABLE, why, "retry"))
+        let cancelled = why == CALL_CANCELLED
+        if cancelled and self.opened {
+          self.cancel_with(CANCELLED, why)
+          return
         }
-        self.end_with(UNAVAILABLE, why, "")
+        if not self.opened {
+          // Never started: cancelled, or the caller may try again.
+          self.sends.send(if cancelled { outcome_failed(CANCELLED, why, "") } else { outcome_failed(UNAVAILABLE, why, "retry") })
+        }
+        self.end_with(if cancelled { CANCELLED } else { UNAVAILABLE }, why, "")
       }
       Written -> {
         if self.sending {
@@ -1674,19 +2751,42 @@ type Engine {
     if not self.got_headers {
       self.got_headers = true
       self.their_headers = fields
-      self.encoding_in = field(fields, "grpc-encoding")
+      self.encoding_in = field(fields, if self.protocol == CONNECT { "connect-content-encoding" } else { "grpc-encoding" })
       let status = field(fields, ":status").to_int() ?? 0
+      let ct = media_type(field(fields, "content-type"))
+      if self.protocol == CONNECT {
+        if status != 200 {
+          self.cancel_with(connect_http_code(status), "the server answered HTTP {status}")
+          return
+        }
+        let ct_code = content_type_code(CONNECT, field(fields, "content-type"), self.json, true)
+        if ct_code != OK {
+          self.cancel_with(ct_code, "the server answered with content-type `{ct}`, not Connect's")
+          return
+        }
+        if end {
+          self.end_with(INTERNAL, "the server ended the stream without its end message", "")
+        }
+        return
+      }
       if status != 200 {
         self.cancel_with(http_code(status), "the server answered HTTP {status}, not gRPC")
         return
       }
-      if not field(fields, "content-type").starts_with("application/grpc") {
-        self.cancel_with(INTERNAL, "the server answered with content-type `{field(fields, "content-type")}`, not gRPC's")
+      let ct_code = content_type_code(self.protocol, ct, self.json, true)
+      if ct_code != OK {
+        self.cancel_with(ct_code, "the server answered with content-type `{field(fields, "content-type")}`, not {if self.protocol == GRPC_WEB { "gRPC-Web's" } else { "gRPC's" }}")
         return
       }
       if not end {
         return
       }
+    } else if self.protocol == CONNECT {
+      // HTTP trailers on a Connect stream: its end message said it all.
+      if not self.done {
+        self.end_with(INTERNAL, "the server ended the stream without its end message", "")
+      }
+      return
     }
     // The trailers, with the status.
     self.their_trailers = fields
@@ -1710,7 +2810,7 @@ type Engine {
     }
     self.buf = self.buf + bytes
     self.owed += bytes.len()
-    let parts = split(self.buf, 0, self.max_in)
+    let parts = split(self.buf, 0, self.max_in, self.allowed_flags())
     if parts.broken {
       self.cancel_with(INTERNAL, "a message with a broken compression flag")
       return
@@ -1720,12 +2820,35 @@ type Engine {
       return
     }
     for i in 0..parts.messages.len() {
-      match unpack(parts.messages[i], parts.compressed[i], self.encoding_in) {
-        ok(m) -> self.queue.push(m)
+      let flag = parts.flags[i]
+      let m = match unpack(parts.messages[i], parts.compressed[i], self.encoding_in) {
+        ok(x) -> x
         err(e) -> {
-          self.cancel_with(code_of(e), e.message)
+          // A server's compression the client doesn't know is the
+          // server's fault.
+          self.cancel_with(if self.server { code_of(e) } else { INTERNAL }, e.message)
           return
         }
+      }
+      // A small compressed message can grow past the limit.
+      if self.max_in >= 0 and m.len() > self.max_in and flag & 130 == 0 {
+        self.cancel_with(RESOURCE_EXHAUSTED, "a message of {m.len()} bytes, over the {self.max_in} accepted")
+        return
+      }
+      if self.server or flag & 130 == 0 {
+        if not self.done {
+          self.answers += 1
+          if self.single and self.answers > 1 {
+            self.queue = []
+            self.cancel_with(UNIMPLEMENTED, "a client-streaming call needs exactly one answer, and got more")
+            return
+          }
+          self.queue.push(m)
+        }
+      } else if flag & 128 != 0 {
+        self.web_trailers(m)
+      } else {
+        self.connect_end(m)
       }
     }
     if parts.next > 0 {
@@ -1737,9 +2860,64 @@ type Engine {
         if self.buf.len() > 0 {
           self.cancel_with(INTERNAL, "the client's last message was cut off")
         }
+      } else if self.protocol == GRPC_WEB and field(self.their_headers, "grpc-status") != "" and self.buf.len() == 0 {
+        // gRPC-Web's trailers-only answer: the status in the headers.
+        self.web_trailers(trailer_block(self.their_headers))
       } else {
         self.end_with(INTERNAL, "the server ended the call without a status", "")
       }
+    }
+  }
+
+  // The flag bits the other side may send.
+  fn allowed_flags(self) -> Int {
+    if self.server or self.protocol == GRPC { 1 } else if self.protocol == GRPC_WEB { 129 } else { 3 }
+  }
+
+  // gRPC-Web's trailers, in the body: the call's status.
+  var fn web_trailers(self, block: Bytes) {
+    let fields = read_trailer_block(block)
+    self.their_trailers = fields
+    let status_text = field(fields, "grpc-status")
+    if status_text == "" {
+      self.end_with(INTERNAL, "the server ended the call without a grpc-status", "")
+      return
+    }
+    self.end_with(status_text.to_int() ?? UNKNOWN, percent_decode(field(fields, "grpc-message")), field(fields, "grpc-status-details-bin"))
+  }
+
+  // Connect's end of stream: `{"error": {...}, "metadata": {...}}`.
+  var fn connect_end(self, block: Bytes) {
+    let doc = match protobuf.parse_json(block.to_string() ?? "") {
+      ok(d) -> d
+      err(_) -> {
+        self.end_with(INTERNAL, "the server's end of stream isn't JSON", "")
+        return
+      }
+    }
+    let root = doc.root()
+    if doc.node(root).kind != protobuf.J_OBJECT {
+      self.end_with(INTERNAL, "the server's end of stream isn't a JSON object", "")
+      return
+    }
+    match doc.get(root, "metadata") {
+      some(m) -> self.their_trailers = metadata_from_json(doc, m)
+      none -> {}
+    }
+    match doc.get(root, "error") {
+      some(e) -> {
+        match read_connect_error(doc, e, UNKNOWN) {
+          some(ce) -> self.end_with(ce.code, ce.text, ce.details)
+          none -> {
+            if doc.node(e).kind == protobuf.J_NULL {
+              self.end_with(OK, "", "")
+            } else {
+              self.end_with(UNKNOWN, "the server's end of stream has a broken error", "")
+            }
+          }
+        }
+      }
+      none -> self.end_with(OK, "", "")
     }
   }
 
@@ -1804,8 +2982,10 @@ type Engine {
     }
     if self.server {
       self.send_headers()
+      self.sent_any = true
     }
-    let body = if self.gzip_out { framed(gzip.compress(message), true) } else { framed(message, false) }
+    let zip = self.gzip_out and message.len() >= self.gzip_min
+    let body = if zip { framed(gzip.compress(message), true) } else { framed(message, false) }
     self.sending = true
     self.to_manager(h2.Send(self.id, body, false))
   }
@@ -1816,9 +2996,13 @@ type Engine {
       return
     }
     self.headers_sent = true
-    var f = [":status", "200", "content-type", "application/grpc"]
+    var f = [":status", "200", "content-type", self.content_type]
     if self.gzip_out {
-      f.push("grpc-encoding")
+      f.push(if self.protocol == CONNECT { "connect-content-encoding" } else { "grpc-encoding" })
+      f.push("gzip")
+    }
+    if self.protocol != GRPC {
+      f.push(if self.protocol == CONNECT { "connect-accept-encoding" } else { "grpc-accept-encoding" })
       f.push("gzip")
     }
     for x in self.out_headers {
@@ -1834,12 +3018,29 @@ type Engine {
   */
   var fn finish(self, code: Int, text: String, details: String) {
     self.finished = true
+    if self.protocol == CONNECT {
+      self.send_headers()
+      self.to_manager(h2.Send(self.id, envelope(2, end_json(code, text, details, self.out_trailers).to_bytes()), true))
+      return
+    }
+    // Headers set by the handler go in their own block, as grpc-go does:
+    // clients read them as headers, not trailers.
+    if self.protocol == GRPC_WEB and (self.headers_sent or self.sent_any or self.out_headers.len() > 0) {
+      self.send_headers()
+      var t = status_fields(code, text, details)
+      for x in self.out_trailers {
+        t.push(x)
+      }
+      self.to_manager(h2.Send(self.id, envelope(128, trailer_block(t)), true))
+      return
+    }
+    if self.out_headers.len() > 0 {
+      self.send_headers()
+    }
+    // Nothing sent yet, and no headers set: "trailers-only".
     var f: List[String] = []
     if not self.headers_sent {
-      f = [":status", "200", "content-type", "application/grpc"]
-      for x in self.out_headers {
-        f.push(x)
-      }
+      f = [":status", "200", "content-type", self.content_type]
     }
     for x in status_fields(code, text, details) {
       f.push(x)
@@ -1878,6 +3079,10 @@ type Engine {
       self.code = DEADLINE_EXCEEDED
       self.text = "the deadline of {self.limit_ms} ms passed"
       self.details = ""
+    } else if not self.server and self.single and code == OK and self.answers == 0 {
+      self.code = UNIMPLEMENTED
+      self.text = "a client-streaming call needs exactly one answer, and got none"
+      self.details = ""
     } else {
       self.code = code
       self.text = text
@@ -1915,7 +3120,10 @@ type Engine {
     }
 
     if self.want == RECEIVE {
-      if self.queue_at < self.queue.len() {
+      // A client-streaming call's one answer counts once the call ended
+      // well: a missing status or a second answer fails it.
+      let ready = not self.single or self.done and self.code == OK
+      if self.queue_at < self.queue.len() and ready {
         let m = self.queue[self.queue_at]
         self.queue_at += 1
         if self.queue_at >= self.queue.len() {
@@ -1955,6 +3163,18 @@ type Engine {
   }
 }
 
+// Connect's end of stream: the error (none when OK) and the trailers.
+private fn end_json(code: Int, text: String, details: String, trailers: List[String]) -> String {
+  var parts: List[String] = []
+  if code != OK {
+    parts.push("\"error\":" + connect_error_json(code, text, details))
+  }
+  if trailers.len() > 0 {
+    parts.push("\"metadata\":" + metadata_json(trailers))
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
 // The status in trailers: grpc-status, and grpc-message and its details
 // when there are some.
 private fn status_fields(code: Int, text: String, details: String) -> List[String] {
@@ -1964,8 +3184,9 @@ private fn status_fields(code: Int, text: String, details: String) -> List[Strin
     f.push(percent_encode(text))
   }
   if details != "" {
+    // Unpadded, as gRPC's spec asks of servers (clients read both).
     f.push("grpc-status-details-bin")
-    f.push(details)
+    f.push(details.replace("=", ""))
   }
   f
 }
@@ -2002,6 +3223,81 @@ type Server {
   descriptors: List[Bytes] = []
   unary_wrap: List[fn(Context, Bytes, fn(Context, Bytes) -> Answer!) -> Answer!] = []
   stream_wrap: List[fn(ServerStream, fn(ServerStream) -> !) -> !] = []
+  // The .proto files' types, for JSON; the protocols served besides gRPC.
+  types: protobuf.Registry? = none
+  connect_on: Bool = true
+  web_on: Bool = true
+  h1_on: Bool = true
+  connect_header: Bool = false
+  gzip_min: Int = 0
+  // HTTP/1.1 connections: idle time, the time and size of a request head.
+  h1_idle: Int = 120000
+  h1_head_ms: Int = 30000
+  h1_head_limit: Int = 65536
+
+  /*
+    The .proto files' types (protobuf.registry of the generated modules'
+    file_descriptor()): clients may then send JSON (Connect's
+    application/json, gRPC's +json), and Connect's GET is refused for
+    methods that have side effects.
+  */
+  fn registry(self, r: protobuf.Registry) -> Server {
+    var s = self
+    s.types = r
+    s
+  }
+
+  // Only gRPC and gRPC-Web: Connect's requests get 415.
+  fn without_connect(self) -> Server {
+    var s = self
+    s.connect_on = false
+    s
+  }
+
+  fn without_grpc_web(self) -> Server {
+    var s = self
+    s.web_on = false
+    s
+  }
+
+  // Only HTTP/2 on the port (gRPC alone needs nothing else).
+  fn without_http1(self) -> Server {
+    var s = self
+    s.h1_on = false
+    s
+  }
+
+  // Connect requests must say `Connect-Protocol-Version: 1` (GET:
+  // `connect=v1`), as connect-go's WithRequireConnectProtocolHeader.
+  fn require_connect_header(self) -> Server {
+    var s = self
+    s.connect_header = true
+    s
+  }
+
+  // With compress(): smaller answers go uncompressed.
+  fn compress_min(self, bytes: Int) -> Server {
+    var s = self
+    s.gzip_min = bytes
+    s
+  }
+
+  // HTTP/1.1: how long a kept-alive connection waits for its next request
+  // (2 minutes without it).
+  fn http1_idle(self, ms: Int) -> Server {
+    var s = self
+    s.h1_idle = ms
+    s
+  }
+
+  // HTTP/1.1: how long a request's head may take (30 s), and how big it
+  // may be (64 KB).
+  fn http1_head_limits(self, ms: Int, bytes: Int) -> Server {
+    var s = self
+    s.h1_head_ms = ms
+    s.h1_head_limit = bytes
+    s
+  }
 
   /*
     Runs `f` around every unary call: it gets the call's Context and
@@ -2154,7 +3450,7 @@ type Server {
 
   // Starts serving with TLS (`cert` and `key` are PEM files).
   fn start_tls(self, port: Int, cert: String, key: String) -> Running! {
-    let l = tls.listen_using(port, cert, key, self.client_ca_file, ["h2"])?
+    let l = tls.listen_using(port, cert, key, self.client_ca_file, if self.h1_on { ["h2", "http/1.1"] } else { ["h2"] })?
     start_on(self, Listen(secure: l), port)
   }
 
@@ -2198,6 +3494,11 @@ type Context {
   peer: String = ""
   // Set by interceptors, for the handler.
   values: Map[String, String] = {}
+  // The protocol (GRPC, GRPC_WEB or CONNECT), the HTTP method, and a
+  // Connect GET's query (name, value pairs).
+  protocol: Int = 0
+  http_method: String = "POST"
+  query: List[String] = []
   // A unary call's answer headers and trailers, set with set_header and
   // set_trailer while the handler runs.
   extra: Channel[List[String]]? = none
@@ -2263,17 +3564,48 @@ type ServerStream {
   sends: Channel[Outcome]
   reads: Channel[Outcome]
   context: Context
+  codec: Codec
+  // A server-streaming method (the registry says so): exactly one
+  // request, checked when it is read.
+  single: Bool
 
   fn receive(self) -> Bytes?! {
     let o = ask(self.notes, self.reads, RECEIVE, h2.empty())
     if not o.ok {
       failure(o.code, o.text, o.details)?
     }
-    o.message
+    if self.single {
+      let none_left = match o.message {
+        some(_) -> {
+          let next = ask(self.notes, self.reads, RECEIVE, h2.empty())
+          match next.message {
+            some(_) -> false
+            none -> next.ok
+          }
+        }
+        none -> false
+      }
+      if not none_left {
+        let text = match o.message {
+          some(_) -> "a server-streaming call takes exactly one request, and got more"
+          none -> "a server-streaming call takes exactly one request, and got none"
+        }
+        failure(UNIMPLEMENTED, text, "")?
+      }
+    }
+    match o.message {
+      some(m) -> {
+        let back = self.codec.back(self.codec.input, m) catch e {
+          return Invalid("the request can't be read: {e.message}")
+        }
+        return back
+      }
+      none -> none
+    }
   }
 
   fn send(self, message: Bytes) -> ! {
-    let o = ask(self.notes, self.sends, SEND, message)
+    let o = ask(self.notes, self.sends, SEND, self.codec.out(self.codec.output, message)?)
     if not o.ok {
       failure(o.code, o.text, o.details)?
     }
@@ -2466,22 +3798,19 @@ private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Chan
             } else {
               gen += 1
               let arrivals: Channel[h2.Arrival] = channel()
-              let options = h2.Options(
-                server: true,
-                max_streams: s.streams_limit,
-                ping_every_ms: s.ping_every,
-                ping_timeout_ms: s.ping_limit,
-                max_idle_ms: s.idle_limit,
-                max_age_ms: s.age_limit,
-                grace_ms: s.grace,
-                report: inbox,
-                generation: gen,
-              )
-              conns[gen] = h2.start(link, options, arrivals)
+              let conn: Channel[h2.Event] = channel()
+              conns[gen] = conn
+              spawn serve_conn(s, link, conn, inbox, gen, arrivals)
               spawn dispatch(s, arrivals)
             }
           }
-          Ended(g) -> conns.remove(g)
+          // A closed HTTP/2 connection waits to be forgotten (for the
+          // calls a client pool may still send it): nothing more comes.
+          Ended(g) -> {
+            let gone: Channel[h2.Event] = conns[g] ?? channel()
+            gone.send(h2.Forgotten)
+            conns.remove(g)
+          }
           Shut(now) -> {
             if not stopping {
               stopping = true
@@ -2514,6 +3843,94 @@ private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Chan
   done.close()
 }
 
+/*
+  One connection: HTTP/2 or HTTP/1.1, by what TLS agreed (ALPN), or by
+  its first bytes (HTTP/2 starts with "PRI * HTTP/2.0").
+*/
+private fn serve_conn(s: Server, link: h2.Link, conn: Channel[h2.Event], report: Channel[h2.Event], gen: Int, arrivals: Channel[h2.Arrival]) {
+  var options = h2.Options(
+    server: true,
+    max_streams: s.streams_limit,
+    ping_every_ms: s.ping_every,
+    ping_timeout_ms: s.ping_limit,
+    max_idle_ms: s.idle_limit,
+    max_age_ms: s.age_limit,
+    grace_ms: s.grace,
+    report: report,
+    generation: gen,
+  )
+  if s.h1_on {
+    sniff(s, link, conn, options, arrivals)
+  } else {
+    h2.run(link, conn, options, arrivals)
+  }
+  // The connection is over: its dispatcher ends too.
+  arrivals.close()
+}
+
+// HTTP/2 or HTTP/1.1, by the first bytes (TLS too: ALPN is read lazily).
+private fn sniff(s: Server, link: h2.Link, conn: Channel[h2.Event], o2: h2.Options, arrivals: Channel[h2.Arrival]) {
+  let report = o2.report ?? conn
+  let gen = o2.generation
+  let secure = match link.secure {
+    some(_) -> true
+    none -> false
+  }
+
+  // Until two bytes came, or the first isn't the preface's `P`.
+  var first = h2.empty()
+  let deadline = time.now_ms() + s.h1_idle
+  while first.len() < 2 and (first.len() == 0 or first.byte(0) == 80) {
+    // A server stopping meanwhile ends it.
+    match conn.receive_within(0).value() {
+      some(_) -> {
+        link.close()
+        report.send(h2.Ended(gen))
+        return
+      }
+      none -> {}
+    }
+    let left = deadline - time.now_ms()
+    var lost = left <= 0
+    if not lost {
+      match link.read_within(if left < 100 { left } else { 100 }) {
+        ok(got) -> {
+          match got {
+            some(b) -> first = first + b
+            none -> lost = true
+          }
+        }
+        err(_) -> {}
+      }
+    }
+    if lost {
+      link.close()
+      report.send(h2.Ended(gen))
+      return
+    }
+  }
+  if first.len() >= 2 and first.slice(0, 2) == "PR".to_bytes() {
+    var options = o2
+    options.first = first
+    h2.run(link, conn, options, arrivals)
+  } else {
+    serve_h1(s, link, first, conn, o2, secure, arrivals)
+  }
+}
+
+private fn serve_h1(s: Server, link: h2.Link, first: Bytes, conn: Channel[h2.Event], o2: h2.Options, secure: Bool, arrivals: Channel[h2.Arrival]) {
+  let o = h1.Options(
+    idle_ms: s.h1_idle,
+    head_ms: s.h1_head_ms,
+    head_limit: s.h1_head_limit,
+    report: o2.report,
+    generation: o2.generation,
+    scheme: if secure { "https" } else { "http" },
+    peer: link.peer(),
+  )
+  h1.serve(link, first, conn, o, arrivals)
+}
+
 private fn accept_loop(l: Listen, inbox: Channel[h2.Event]) {
   while true {
     match l.accept() {
@@ -2533,37 +3950,176 @@ private fn dispatch(s: Server, arrivals: Channel[h2.Arrival]) {
 
 // ---------------------------------------------------------------- one call
 
+// How one call travels: its protocol, codec and compression.
+type Wire {
+  protocol: Int = 0
+  // A Connect stream (application/connect+...), and a Connect GET.
+  streaming: Bool = false
+  get: Bool = false
+  codec: Codec = Codec()
+  // The answer's content type.
+  content_type: String = "application/grpc"
+  // The request's compression, and whether the answer is gzipped.
+  encoding: String = ""
+  gzip_out: Bool = false
+  gzip_min: Int
+}
+
 private fn answer(s: Server, a: h2.Arrival) {
   let f = a.fields
   let me = process.current()
   // Stopped if the client cancels.
   a.inbox.send(h2.Owner(a.stream, me))
 
-  if field(f, ":method") != "POST" {
-    a.inbox.send(h2.Head(a.stream, [":status", "405", "allow", "POST"], true))
-    return
+  let verb = field(f, ":method")
+  let full = field(f, ":path")
+  var path = full
+  var query = ""
+  match full.find("?") {
+    some(i) -> {
+      path = full.slice(0, i)
+      query = full.slice(i + 1, full.len())
+    }
+    none -> {}
   }
-  if not field(f, "content-type").starts_with("application/grpc") {
-    a.inbox.send(h2.Head(a.stream, [":status", "415", "accept", "application/grpc"], true))
+  let ct = media_type(field(f, "content-type"))
+  if ct.ends_with("json") and not charset_ok(field(f, "content-type")) {
+    unsupported(s, a)
     return
   }
 
-  let path = field(f, ":path")
-  var ms = 0
-  let timeout = field(f, "grpc-timeout")
-  if timeout != "" {
-    ms = timeout_ms(timeout)
-    if ms < 0 {
-      send_status(a, INTERNAL, "a grpc-timeout that isn't one: `{timeout}`", "")
+  // Which protocol, and which codec.
+  var w = Wire(gzip_min: s.gzip_min)
+  var json = false
+  if verb == "GET" and s.connect_on and query != "" {
+    w.protocol = CONNECT
+    w.get = true
+  } else if verb != "POST" {
+    a.inbox.send(h2.Head(a.stream, [":status", "405", "allow", if s.connect_on { "GET, POST" } else { "POST" }], true))
+    return
+  } else if ct.starts_with("application/grpc-web") and s.web_on {
+    w.protocol = GRPC_WEB
+    let sub = ct.slice(20, ct.len())
+    if sub != "" and sub != "+proto" and sub != "+json" {
+      unsupported(s, a)
+      return
+    }
+    json = sub == "+json"
+    w.content_type = "application/grpc-web+" + if json { "json" } else { "proto" }
+  } else if ct.starts_with("application/grpc") and not ct.starts_with("application/grpc-web") {
+    let sub = ct.slice(16, ct.len())
+    if sub != "" and sub != "+proto" and sub != "+json" {
+      unsupported(s, a)
+      return
+    }
+    json = sub == "+json"
+    w.content_type = if json { "application/grpc+json" } else { "application/grpc" }
+  } else if (ct == "application/connect+proto" or ct == "application/connect+json") and s.connect_on {
+    w.protocol = CONNECT
+    w.streaming = true
+    json = ct == "application/connect+json"
+    w.content_type = ct
+  } else if (ct == "application/proto" or ct == "application/json") and s.connect_on {
+    w.protocol = CONNECT
+    json = ct == "application/json"
+    w.content_type = ct
+  } else {
+    unsupported(s, a)
+    return
+  }
+
+  // A Connect GET: everything is in the query.
+  let q = query_pairs(query)
+  var get_message = h2.empty()
+  if w.get {
+    let enc = field(q, "encoding")
+    if enc != "proto" and enc != "json" {
+      unsupported(s, a)
+      return
+    }
+    json = enc == "json"
+    w.content_type = "application/" + enc
+    let version = field(q, "connect")
+    if version != "" and version != "v1" or version == "" and s.connect_header {
+      send_error(a, w, INVALID_ARGUMENT, "connect=v1 is needed, not `{version}`", "", [], [])
+      return
+    }
+    let text = field(q, "message")
+    if field(q, "base64") == "1" {
+      get_message = match unbase64(text.replace("-", "+").replace("_", "/")) {
+        some(b) -> b
+        none -> {
+          send_error(a, w, INVALID_ARGUMENT, "the message isn't base64", "", [], [])
+          return
+        }
+      }
+    } else {
+      get_message = text.to_bytes()
+    }
+  } else if w.protocol == CONNECT {
+    let version = field(f, "connect-protocol-version")
+    if version != "" and version != "1" or version == "" and s.connect_header {
+      send_error(a, w, INVALID_ARGUMENT, "Connect-Protocol-Version 1 is needed, not `{version}`", "", [], [])
       return
     }
   }
-  let encoding = field(f, "grpc-encoding")
-  if encoding != "" and encoding != "identity" and encoding != "gzip" {
-    send_status(a, UNIMPLEMENTED, "messages compressed with {encoding} aren't supported (gzip is)", "")
+
+  w.codec = match codec_for(json, s.types, path) {
+    some(c) -> c
+    none -> {
+      unsupported(s, a)
+      return
+    }
+  }
+
+  // The deadline.
+  var ms = 0
+  if w.protocol == CONNECT {
+    let t = field(f, "connect-timeout-ms")
+    if has_field(f, "connect-timeout-ms") {
+      ms = if t == "" or t.len() > 10 or t.starts_with("+") or t.starts_with("-") { -1 } else { t.to_int() ?? -1 }
+      if ms < 0 {
+        send_error(a, w, INVALID_ARGUMENT, "a Connect-Timeout-Ms that isn't one: `{t}`", "", [], [])
+        return
+      }
+      if ms == 0 {
+        send_error(a, w, DEADLINE_EXCEEDED, "the deadline of 0 ms passed", "", [], [])
+        return
+      }
+    }
+  } else {
+    let timeout = field(f, "grpc-timeout")
+    if timeout != "" {
+      ms = timeout_ms(timeout)
+      if ms < 0 {
+        send_error(a, w, INTERNAL, "a grpc-timeout that isn't one: `{timeout}`", "", [], [])
+        return
+      }
+    }
+  }
+
+  // Compression, both ways.
+  var accepted = ""
+  if w.protocol == CONNECT and w.get {
+    w.encoding = field(q, "compression")
+    accepted = field(f, "accept-encoding")
+  } else if w.protocol == CONNECT and not w.streaming {
+    w.encoding = field(f, "content-encoding")
+    accepted = field(f, "accept-encoding")
+  } else if w.protocol == CONNECT {
+    w.encoding = field(f, "connect-content-encoding")
+    accepted = field(f, "connect-accept-encoding")
+  } else {
+    w.encoding = field(f, "grpc-encoding")
+    accepted = field(f, "grpc-accept-encoding")
+  }
+  if w.encoding != "" and w.encoding != "identity" and w.encoding != "gzip" {
+    send_error(a, w, UNIMPLEMENTED, "messages compressed with {w.encoding} aren't supported (gzip is)", "", [], [])
     return
   }
-  let gzip_out = s.gzip_on and field(f, "grpc-accept-encoding").contains("gzip")
+  let mirror = w.protocol != GRPC and w.encoding == "gzip"
+  w.gzip_out = (s.gzip_on or mirror) and accepted.contains("gzip")
+
   let started = time.now_ms()
   let ctx = Context(
     method: path,
@@ -2571,22 +4127,41 @@ private fn answer(s: Server, a: h2.Arrival) {
     deadline: if ms > 0 { started + ms } else { 0 },
     authority: field(f, ":authority"),
     peer: a.peer,
+    protocol: w.protocol,
+    http_method: verb,
+    query: q,
   )
 
   let handler = match s.routes[path] {
     some(h) -> h
     none -> {
-      send_status(a, UNIMPLEMENTED, unknown_method(s, path), "")
+      if w.protocol == CONNECT {
+        a.inbox.send(h2.Head(a.stream, [":status", "404", "content-type", "text/plain"], true))
+      } else {
+        send_error(a, w, UNIMPLEMENTED, unknown_method(s, path), "", [], [])
+      }
       return
     }
   }
 
   match handler {
     Unary(run) -> {
-      spawn guard(me, ms, a, false)
-      answer_unary(s, a, ctx, encoding, gzip_out, run)
+      if w.streaming {
+        unsupported(s, a)
+        return
+      }
+      if w.get and not get_allowed(s, path) {
+        a.inbox.send(h2.Head(a.stream, [":status", "405", "allow", "POST"], true))
+        return
+      }
+      spawn guard(me, ms, a, false, w)
+      answer_unary(s, a, ctx, w, run, get_message)
     }
     Streaming(run) -> {
+      if w.protocol == CONNECT and not w.streaming {
+        unsupported(s, a)
+        return
+      }
       let sends: Channel[Outcome] = channel()
       let reads: Channel[Outcome] = channel()
       let e = Engine(
@@ -2599,13 +4174,16 @@ private fn answer(s: Server, a: h2.Arrival) {
         opened: true,
         max_in: s.max_in,
         max_out: s.max_out,
-        gzip_out: gzip_out,
-        encoding_in: encoding,
+        gzip_out: w.gzip_out,
+        gzip_min: w.gzip_min,
+        protocol: w.protocol,
+        content_type: w.content_type,
+        encoding_in: w.encoding,
         recv_end: a.end,
       )
       spawn run_engine(e)
-      spawn guard(me, ms, a, true)
-      let stream = ServerStream(a.notes, sends, reads, ctx)
+      spawn guard(me, ms, a, true, w)
+      let stream = ServerStream(notes: a.notes, sends: sends, reads: reads, context: ctx, codec: w.codec, single: single_request(s, path))
       match server_stream_chain(s.stream_wrap, 0, stream, run) {
         ok -> a.notes.send(h2.User(FINISH, "0\n\n".to_bytes()))
         err(x) -> {
@@ -2615,6 +4193,89 @@ private fn answer(s: Server, a: h2.Arrival) {
         }
       }
     }
+  }
+}
+
+// A content type the server doesn't speak: 415, with the ones it does.
+private fn unsupported(s: Server, a: h2.Arrival) {
+  var types = ["application/grpc", "application/grpc+proto"]
+  if s.web_on {
+    types.push("application/grpc-web")
+    types.push("application/grpc-web+proto")
+  }
+  if s.connect_on {
+    types.push("application/proto")
+    types.push("application/connect+proto")
+  }
+  if has_registry(s.types) {
+    types.push("application/grpc+json")
+    if s.web_on {
+      types.push("application/grpc-web+json")
+    }
+    if s.connect_on {
+      types.push("application/json")
+      types.push("application/connect+json")
+    }
+  }
+  a.inbox.send(h2.Head(a.stream, [":status", "415", "accept", "application/grpc", "accept-post", types.join(", ")], true))
+}
+
+// A server-streaming method, by the registry.
+private fn single_request(s: Server, path: String) -> Bool {
+  match s.types {
+    some(r) -> {
+      match r.method(path) {
+        some(m) -> m.server_streaming and not m.client_streaming
+        none -> false
+      }
+    }
+    none -> false
+  }
+}
+
+// Does a content type's parameters allow it? Only a utf-8 charset is.
+private fn charset_ok(content_type: String) -> Bool {
+  let parts = content_type.split(";")
+  for i in 1..parts.len() {
+    let p = parts[i].trim()
+    match p.find("=") {
+      some(at) -> {
+        if p.slice(0, at).trim().lower() == "charset" {
+          let v = p.slice(at + 1, p.len()).trim().replace("\"", "").lower()
+          if v != "utf-8" and v != "utf8" {
+            return false
+          }
+        }
+      }
+      none -> {}
+    }
+  }
+  true
+}
+
+// Is a header there at all, even empty?
+private fn has_field(fields: List[String], name: String) -> Bool {
+  var i = 0
+  while i + 1 < fields.len() {
+    if fields[i] == name {
+      return true
+    }
+    i += 2
+  }
+  false
+}
+
+// Connect's GET is for methods without side effects; a server without a
+// registry can't tell, and allows it.
+private fn get_allowed(s: Server, path: String) -> Bool {
+  match s.types {
+    some(r) -> {
+      match r.method(path) {
+        some(m) -> m.idempotency == protobuf.NO_SIDE_EFFECTS
+        none -> true
+      }
+    }
+    none -> true
   }
 }
 
@@ -2633,10 +4294,10 @@ private fn unknown_method(s: Server, path: String) -> String {
   "unknown service {service}"
 }
 
-private fn answer_unary(s: Server, a: h2.Arrival, ctx: Context, encoding: String, gzip_out: Bool, run: fn(Context, Bytes) -> Answer!) {
+private fn answer_unary(s: Server, a: h2.Arrival, ctx: Context, w: Wire, run: fn(Context, Bytes) -> Answer!, get_message: Bytes) {
   // The request, whole.
-  var buf = h2.empty()
-  var ended = a.end
+  var buf = get_message
+  var ended = a.end or w.get
   while not ended {
     /*
       A reset or a lost connection stops this process (it's the stream's
@@ -2648,7 +4309,7 @@ private fn answer_unary(s: Server, a: h2.Arrival, ctx: Context, encoding: String
         buf = buf + bytes
         a.inbox.send(h2.Took(a.stream, bytes.len()))
         if s.max_in >= 0 and buf.len() > s.max_in + 5 {
-          send_status(a, RESOURCE_EXHAUSTED, "a request over the {s.max_in} bytes this server accepts", "")
+          send_error(a, w, RESOURCE_EXHAUSTED, "a request over the {s.max_in} bytes this server accepts", "", [], [])
           return
         }
         ended = end
@@ -2658,23 +4319,52 @@ private fn answer_unary(s: Server, a: h2.Arrival, ctx: Context, encoding: String
     }
   }
 
-  let parts = split(buf, 0, s.max_in)
-  if parts.broken {
-    send_status(a, INTERNAL, "a message with a broken compression flag", "")
-    return
+  var raw = h2.empty()
+  if w.protocol == CONNECT {
+    raw = buf
+    if w.encoding == "gzip" {
+      raw = match gzip.decompress(buf) {
+        ok(b) -> b
+        err(e) -> {
+          send_error(a, w, INVALID_ARGUMENT, "a request gzip can't read: {e.message}", "", [], [])
+          return
+        }
+      }
+    }
+    if s.max_in >= 0 and raw.len() > s.max_in {
+      send_error(a, w, RESOURCE_EXHAUSTED, "a request of {raw.len()} bytes, over the {s.max_in} this server accepts", "", [], [])
+      return
+    }
+  } else {
+    let parts = split(buf, 0, s.max_in, 1)
+    if parts.broken {
+      send_error(a, w, INTERNAL, "a message with a broken compression flag", "", [], [])
+      return
+    }
+    if parts.too_big >= 0 {
+      send_error(a, w, RESOURCE_EXHAUSTED, "a request of {parts.too_big} bytes, over the {s.max_in} this server accepts", "", [], [])
+      return
+    }
+    if parts.messages.len() != 1 or parts.next != buf.len() {
+      send_error(a, w, UNIMPLEMENTED, "a unary call takes exactly one message, and got {parts.messages.len()}", "", [], [])
+      return
+    }
+    raw = match unpack(parts.messages[0], parts.compressed[0], w.encoding) {
+      ok(m) -> m
+      err(e) -> {
+        send_error(a, w, code_of(e), e.message, "", [], [])
+        return
+      }
+    }
+    if s.max_in >= 0 and raw.len() > s.max_in {
+      send_error(a, w, RESOURCE_EXHAUSTED, "a request of {raw.len()} bytes, over the {s.max_in} this server accepts", "", [], [])
+      return
+    }
   }
-  if parts.too_big >= 0 {
-    send_status(a, RESOURCE_EXHAUSTED, "a request of {parts.too_big} bytes, over the {s.max_in} this server accepts", "")
-    return
-  }
-  if parts.messages.len() != 1 or parts.next != buf.len() {
-    send_status(a, INTERNAL, "a unary call takes exactly one message, and got {parts.messages.len()}", "")
-    return
-  }
-  let request = match unpack(parts.messages[0], parts.compressed[0], encoding) {
+  let request = match w.codec.back(w.codec.input, raw) {
     ok(m) -> m
     err(e) -> {
-      send_status(a, code_of(e), e.message, "")
+      send_error(a, w, INVALID_ARGUMENT, "the request can't be read: {e.message}", "", [], [])
       return
     }
   }
@@ -2702,47 +4392,74 @@ private fn answer_unary(s: Server, a: h2.Arrival, ctx: Context, encoding: String
   }
   match result {
     ok(answer) -> {
-      if s.max_out >= 0 and answer.message.len() > s.max_out {
-        send_status(a, RESOURCE_EXHAUSTED, "an answer of {answer.message.len()} bytes, over the {s.max_out} this server sends", "")
+      var own = answer.headers.pairs
+      for x in more_head {
+        own.push(x)
+      }
+      more_head = own
+      var tail = answer.trailers.pairs
+      for x in more_tail {
+        tail.push(x)
+      }
+      let message = match w.codec.out(w.codec.output, answer.message) {
+        ok(m) -> m
+        err(e) -> {
+          send_error(a, w, INTERNAL, "the answer can't be written: {e.message}", "", more_head, tail)
+          return
+        }
+      }
+      if s.max_out >= 0 and message.len() > s.max_out {
+        send_error(a, w, RESOURCE_EXHAUSTED, "an answer of {message.len()} bytes, over the {s.max_out} this server sends", "", more_head, tail)
         return
       }
-      var head = [":status", "200", "content-type", "application/grpc"]
-      if gzip_out {
-        head.push("grpc-encoding")
+      let zip = w.gzip_out and message.len() >= w.gzip_min
+      let packed = if zip { gzip.compress(message) } else { message }
+      var head = [":status", "200", "content-type", w.content_type]
+      if zip {
+        head.push(if w.protocol == CONNECT { "content-encoding" } else { "grpc-encoding" })
         head.push("gzip")
       }
-      for x in answer.headers.pairs {
-        head.push(x)
+      if w.protocol == CONNECT {
+        head.push("accept-encoding")
+        head.push("gzip")
+      } else if w.protocol == GRPC_WEB {
+        head.push("grpc-accept-encoding")
+        head.push("gzip")
       }
       for x in more_head {
         head.push(x)
       }
-      var tail = ["grpc-status", "0"]
-      for x in answer.trailers.pairs {
-        tail.push(x)
+      if w.protocol == CONNECT {
+        for x in prefixed_trailers(tail) {
+          head.push(x)
+        }
+        a.inbox.send(h2.Reply(a.stream, head, packed, []))
+        return
       }
-      for x in more_tail {
-        tail.push(x)
+      var status = ["grpc-status", "0"]
+      for x in tail {
+        status.push(x)
       }
-      let body = if gzip_out { framed(gzip.compress(answer.message), true) } else { framed(answer.message, false) }
-      a.inbox.send(h2.Reply(a.stream, head, body, tail))
+      if w.protocol == GRPC_WEB {
+        a.inbox.send(h2.Reply(a.stream, head, framed(packed, zip) + envelope(128, trailer_block(status)), []))
+        return
+      }
+      a.inbox.send(h2.Reply(a.stream, head, framed(packed, zip), status))
     }
-    err(e) -> {
-      // A failure answers with its status only ("trailers-only"): what
-      // the handler set goes with it.
-      var f = [":status", "200", "content-type", "application/grpc"]
-      for x in more_head {
-        f.push(x)
-      }
-      for x in status_fields(code_of(e), e.message, e.fields["grpc-status-details-bin"] ?? "") {
-        f.push(x)
-      }
-      for x in more_tail {
-        f.push(x)
-      }
-      a.inbox.send(h2.Head(a.stream, f, true))
-    }
+    err(e) -> send_error(a, w, code_of(e), e.message, e.fields["grpc-status-details-bin"] ?? "", more_head, more_tail)
   }
+}
+
+// Trailers as Connect sends them on a unary answer: `trailer-` headers.
+private fn prefixed_trailers(pairs: List[String]) -> List[String] {
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < pairs.len() {
+    out.push("trailer-" + pairs[i])
+    out.push(pairs[i + 1])
+    i += 2
+  }
+  out
 }
 
 private fn server_unary_chain(
@@ -2776,10 +4493,49 @@ private fn server_stream_chain(
   })
 }
 
-// A call's end with only a status ("trailers-only").
-private fn send_status(a: h2.Arrival, code: Int, text: String, details: String) {
-  var f = [":status", "200", "content-type", "application/grpc"]
+/*
+  A call's end with an error, as its protocol says: gRPC and gRPC-Web, a
+  status alone in the headers ("trailers-only"); a Connect unary call,
+  JSON with an HTTP status; a Connect stream, its end message.
+*/
+private fn send_error(a: h2.Arrival, w: Wire, code: Int, text: String, details: String, head: List[String], tail: List[String]) {
+  if w.protocol == CONNECT and not w.streaming {
+    var f = [":status", "{http_status(code)}", "content-type", "application/json"]
+    for x in head {
+      f.push(x)
+    }
+    for x in prefixed_trailers(tail) {
+      f.push(x)
+    }
+    a.inbox.send(h2.Reply(a.stream, f, connect_error_json(code, text, details).to_bytes(), []))
+    return
+  }
+  var f = [":status", "200", "content-type", w.content_type]
+  for x in head {
+    f.push(x)
+  }
+  if w.protocol == CONNECT {
+    a.inbox.send(h2.Reply(a.stream, f, envelope(2, end_json(code, text, details, tail).to_bytes()), []))
+    return
+  }
+  // Headers the handler set stay headers: the status follows them.
+  if head.len() > 0 {
+    var t = status_fields(code, text, details)
+    for x in tail {
+      t.push(x)
+    }
+    if w.protocol == GRPC_WEB {
+      a.inbox.send(h2.Reply(a.stream, f, envelope(128, trailer_block(t)), []))
+    } else {
+      a.inbox.send(h2.Head(a.stream, f, false))
+      a.inbox.send(h2.Head(a.stream, t, true))
+    }
+    return
+  }
   for x in status_fields(code, text, details) {
+    f.push(x)
+  }
+  for x in tail {
     f.push(x)
   }
   a.inbox.send(h2.Head(a.stream, f, true))
@@ -2790,27 +4546,27 @@ private fn send_status(a: h2.Arrival, code: Int, text: String, details: String) 
   (DEADLINE_EXCEEDED), and answers INTERNAL if it crashed. A call that
   ended on its own answered already, and the guard says nothing.
 */
-private fn guard(p: Process, ms: Int, a: h2.Arrival, streaming: Bool) {
+private fn guard(p: Process, ms: Int, a: h2.Arrival, streaming: Bool, w: Wire) {
   let end = if ms > 0 { p.wait_within(ms) } else { p.wait() }
   match end {
     none -> {
       p.stop_with("the client's deadline passed")
-      guard_status(a, streaming, DEADLINE_EXCEEDED, "the deadline of {ms} ms passed")
+      guard_status(a, streaming, w, DEADLINE_EXCEEDED, "the deadline of {ms} ms passed")
     }
     some(x) -> {
       match x {
-        Crashed(_) -> guard_status(a, streaming, INTERNAL, "the server's handler crashed")
+        Crashed(_) -> guard_status(a, streaming, w, INTERNAL, "the server's handler crashed")
         _ -> {}
       }
     }
   }
 }
 
-private fn guard_status(a: h2.Arrival, streaming: Bool, code: Int, text: String) {
+private fn guard_status(a: h2.Arrival, streaming: Bool, w: Wire, code: Int, text: String) {
   if streaming {
     a.notes.send(h2.User(FINISH, "{code}\n{text}\n".to_bytes()))
   } else {
-    send_status(a, code, text, "")
+    send_error(a, w, code, text, "", [], [])
   }
 }
 

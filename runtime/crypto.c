@@ -77,7 +77,42 @@ void *bx_crypto_ed25519_sign(const BxStr *seed, const BxStr *msg) {
     return bx_str_from((const char *)signature, 64);
 }
 
+// Whether 32 bytes write a point the one way RFC 8032 (5.1.3) allows: its
+// number below 2^255 - 19, and no sign for the two points that have none
+// (y = 1 and y = -1). Monocypher lets the others through.
+static int ed25519_point_canonical(const uint8_t p[32]) {
+    int middle_ff = 1, middle_0 = 1;
+    for (int i = 1; i < 31; i++) {
+        middle_ff &= p[i] == 0xff;
+        middle_0 &= p[i] == 0;
+    }
+    int top = p[31] & 0x7f, sign = p[31] >> 7;
+    if (middle_ff && top == 0x7f && p[0] >= 0xed) return 0;
+    if (sign && middle_0 && top == 0 && p[0] == 1) return 0;
+    if (sign && middle_ff && top == 0x7f && p[0] == 0xec) return 0;
+    return 1;
+}
+
+// The points of order 1, 2, 4 and 8, without their sign: for such a key,
+// one signature can hold for many messages.
+static int ed25519_small_order(const uint8_t p[32]) {
+    static const uint8_t points[5][32] = {
+        {0},
+        {1},
+        {0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98, 0xf0,
+         0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x05},
+        {0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f,
+         0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a},
+        {0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}};
+    for (int i = 0; i < 5; i++)
+        if (memcmp(p, points[i], 31) == 0 && (p[31] & 0x7f) == points[i][31]) return 1;
+    return 0;
+}
+
 int64_t bx_crypto_ed25519_verify(const BxStr *public_key, const BxStr *msg, const BxStr *signature) {
+    const uint8_t *key = (const uint8_t *)public_key->data, *r = (const uint8_t *)signature->data;
+    if (!ed25519_point_canonical(key) || !ed25519_point_canonical(r) || ed25519_small_order(key)) return 0;
     return crypto_ed25519_check((const uint8_t *)signature->data, (const uint8_t *)public_key->data,
                                 (const uint8_t *)msg->data, (size_t)msg->len) == 0;
 }

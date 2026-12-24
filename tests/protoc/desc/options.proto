@@ -1,0 +1,144 @@
+// Every place an option can be, standard ones and custom ones, and every
+// kind of value: what file_descriptor() must keep as protoc does.
+syntax = "proto3";
+package options.v1;
+import "google/protobuf/any.proto";
+import "google/protobuf/descriptor.proto";
+
+option java_package = "ca.montreal.shop";
+option (team) = "Plateau";
+option go_package = "example.com/shop;shop";
+option java_multiple_files = true;
+option optimize_for = CODE_SIZE;
+
+enum Kind {
+  option allow_alias = true;
+  option (audited) = true;
+  KIND_A = 0 [deprecated = true, (label) = "a"];
+  KIND_B = 1 [(rank) = -3];
+  KIND_C = 1;
+}
+
+message Policy {
+  Kind kind = 1;
+  bool safe = 2;
+  uint32 max = 3;
+  repeated int32 list = 4;
+  Policy inner = 5;
+  map<string, int32> stock = 6;
+  double ratio = 7;
+  bytes raw = 8;
+  sint32 low = 9;
+  fixed32 tag = 10;
+  float small = 11;
+  oneof choice {
+    string text = 12;
+    int64 number = 13;
+  }
+  uint64 big = 14;
+  fixed64 id = 15;
+  sfixed32 east = 16;
+  sfixed64 west = 17;
+  sint64 deep = 18;
+  repeated string names = 19;
+  google.protobuf.Any extra = 20;
+  repeated Kind kinds = 21;
+  map<int32, Policy> by_id = 22;
+  map<string, Kind> kind_of = 23;
+  map<string, bytes> raw_of = 24;
+  map<string, bool> on = 25;
+}
+
+extend google.protobuf.FileOptions {
+  string team = 50000;
+}
+extend google.protobuf.EnumOptions {
+  bool audited = 50001;
+}
+extend google.protobuf.EnumValueOptions {
+  string label = 50002;
+  sint32 rank = 50001;
+}
+extend google.protobuf.FieldOptions {
+  Policy field = 50001;
+  repeated string tags = 50003;
+  Kind sort = 50004;
+  repeated int32 numbers = 50005;
+}
+extend google.protobuf.MessageOptions {
+  Policy event = 50001;
+}
+extend google.protobuf.OneofOptions {
+  bool shown = 50001;
+}
+extend google.protobuf.ServiceOptions {
+  Policy service = 50001;
+}
+extend google.protobuf.MethodOptions {
+  Policy method = 50001;
+}
+
+message Order {
+  option (event) = {
+    kind: KIND_B safe: true, max: 3; list: [1, 2] list: 0x10
+    inner < max: 9 inner { safe /* here */: true } >
+  };
+  option deprecated = true;
+  string city = 1 [
+    (field).max = 4, deprecated = true, (options.v1.field).kind = KIND_B,
+    (tags) = "one", (tags) = "two", (numbers) = 1, (numbers) = 2,
+    (sort) = KIND_B, json_name = "town"
+  ];
+  repeated int64 cents = 2 [
+    packed = false, (.options.v1.field).inner.max = 4,
+    (field).inner.safe = false, jstype = JS_NUMBER
+  ];
+  map<string, int32> stock = 3 [(field).safe = true];
+  oneof pay {
+    option (shown) = true;
+    string card = 4 [(field) = {}];
+  }
+  message Own {
+    extend google.protobuf.FieldOptions {
+      int32 near = 50010;
+    }
+    string a = 1 [(near) = 5];
+    string b = 2 [(Own.near) = 6];
+  }
+  enum State {
+    option deprecated = false;
+    STATE_NONE = 0;
+  }
+}
+
+message Values {
+  option (event) = {
+    kind: KIND_A, safe: false, max: 0, ratio: -1.5e3, raw: "\001x" "y", low: -2
+    tag: 7 small: 2 text: 'z' big: 18446744073709551615 id: 0x1F east: -1
+    west: -2 deep: -3 names: ["a", "b"] names: "c" kinds: [KIND_B, 0]
+    stock { key: "k" value: 2 } stock: { key: "a" }
+    by_id: { key: 3 value { max: 1 } } by_id: {}
+    kind_of { key: "b" value: KIND_B } kind_of {} raw_of {} on {}
+    extra { [type.googleapis.com/options.v1.Policy] { max: 5 } }
+    list: []
+  };
+  double d = 1 [(field) = { ratio: inf }];
+  double e = 2 [(field) = { ratio: -inf, small: nan }];
+  double f = 3 [(field).ratio = 4];
+}
+
+service Orders {
+  option (service).safe = true;
+  option deprecated = true;
+  rpc Get(Order) returns (Order) {
+    option (method).safe = true;
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option deprecated = true;
+    option (method).max = 0x10;
+  }
+  rpc Put(Order) returns (Order) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc Watch(Order) returns (stream Order) {}
+  rpc Plain(Order) returns (Order);
+}

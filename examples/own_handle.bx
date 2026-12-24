@@ -1,0 +1,46 @@
+// A process that asks for its own handle with process.current(), started
+// with a plain `spawn`: the handle is freed with the process. It once stayed
+// for ever, 640 bytes for every process that did it (tests/leaks.rs).
+
+import process
+
+// Tells who asked how to reach it, then waits to be stopped.
+fn waiter(ready: Channel[Process]) {
+  let me = process.current()
+  ready.send(me)
+  me.wait()
+}
+
+// Asks for its handle, and ends.
+fn quick(done: Channel[Int], n: Int) {
+  let first = process.current()
+  let second = process.current()
+  match first.wait_within(0) {
+    some(_) -> done.send(0)
+    none -> {
+      match second.wait_within(0) {
+        some(_) -> done.send(0)
+        none -> done.send(n)
+      }
+    }
+  }
+}
+
+fn main() {
+  let done: Channel[Int] = channel()
+  var sum = 0
+  for n in 0..1000 {
+    spawn quick(done, n)
+  }
+  for _ in 0..1000 {
+    sum += done.receive() ?? 0
+  }
+  print("1000 processes asked: {sum}")
+
+  let ready: Channel[Process] = channel()
+  spawn waiter(ready)
+  let p = ready.receive() ?? panic("nobody answered")
+  p.stop()
+  p.wait()
+  print("stopped through its own handle: {process.ended(p)}")
+}

@@ -13,7 +13,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+mod options;
+use options::{Opt, Options, Part, Text, Value};
 
 // ---------------------------------------------------------------- the model
 
@@ -43,6 +46,7 @@ pub struct File {
     /// proto2 extensions (`extend Money { ... }`): only in the descriptor,
     /// the generated code keeps their fields as unknown fields.
     pub extensions: Vec<Extension>,
+    pub options: Options,
 }
 
 #[derive(Debug, Clone)]
@@ -66,9 +70,12 @@ pub struct Message {
     /// Where it's declared: nested types are listed in this order.
     pub line: usize,
     /// `extensions` and `reserved` ranges, end excluded, and reserved names.
-    pub extension_ranges: Vec<(i64, i64)>,
+    pub extension_ranges: Vec<(i64, i64, Options)>,
     pub reserved_ranges: Vec<(i64, i64)>,
     pub reserved_names: Vec<String>,
+    pub options: Options,
+    /// Each `oneof`'s options, as in `oneofs`.
+    pub oneof_options: Vec<Options>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +165,7 @@ pub struct Field {
     /// A proto2 group: its message is written between start and end markers.
     pub group: bool,
     pub line: usize,
+    pub options: Options,
 }
 
 #[derive(Debug, Clone)]
@@ -174,12 +182,16 @@ pub struct Enum {
     /// proto3 enums are open: a number the file doesn't list is kept.
     /// proto2 enums are closed: one is treated as an unknown field.
     pub closed: bool,
+    pub options: Options,
+    /// Each value's options, as in `values`.
+    pub value_options: Vec<Options>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Service {
     pub name: String,
     pub methods: Vec<Method>,
+    pub options: Options,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +203,7 @@ pub struct Method {
     pub client_streams: bool,
     /// `returns (stream B)`: the server sends many.
     pub server_streams: bool,
+    pub options: Options,
 }
 
 // ---------------------------------------------------------------- reading text
@@ -409,6 +422,9 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// Number ranges, names, and options: `100 to 199, "old" [...]`.
+type Ranges = (Vec<(i64, i64)>, Vec<String>, Options);
+
 struct Parser<'a> {
     lex: Lexer<'a>,
     tok: Tok,
@@ -416,6 +432,8 @@ struct Parser<'a> {
     col: usize,
     syntax: Syntax,
     package: String,
+    /// How deep in an option's nested messages.
+    depth: usize,
     messages: Vec<Message>,
     enums: Vec<Enum>,
     extensions: Vec<Extension>,
@@ -437,6 +455,7 @@ pub fn parse(name: &str, text: &str) -> Result<File, String> {
         col,
         syntax: Syntax::Proto2,
         package: String::new(),
+        depth: 0,
         messages: Vec::new(),
         enums: Vec::new(),
         extensions: Vec::new(),
@@ -571,6 +590,7 @@ impl<'a> Parser<'a> {
         let mut public_imports = Vec::new();
         let mut weak_imports = Vec::new();
         let mut services = Vec::new();
+        let mut options = Options::default();
         let mut saw_syntax = false;
         if self.is_word("syntax") || self.is_word("edition") {
             if self.is_word("edition") {
@@ -625,7 +645,7 @@ impl<'a> Parser<'a> {
                     self.package = self.full_ident()?;
                     self.end_statement()?;
                 }
-                "option" => self.option_statement()?,
+                "option" => options.written.push(self.option_statement()?),
                 "message" => {
                     let scope = self.package.clone();
                     self.message(&scope)?;
@@ -654,68 +674,83 @@ impl<'a> Parser<'a> {
             enums: std::mem::take(&mut self.enums),
             services,
             extensions: std::mem::take(&mut self.extensions),
+            options,
         })
     }
 
-    /// `option name = value;`: read and set aside (none of them change the
-    /// wire format at this level).
-    fn option_statement(&mut self) -> Result<(), String> {
-        self.option_name()?;
+    /// `option name = value;`, after its first word.
+    fn option_statement(&mut self) -> Result<Opt, String> {
+        let o = self.option()?;
+        self.end_statement()?;
+        Ok(o)
+    }
+
+    /// `name = value`.
+    fn option(&mut self) -> Result<Opt, String> {
+        let (line, col) = (self.line, self.col);
+        let path = self.option_name()?;
         self.expect_sym('=')?;
-        self.constant()?;
-        self.end_statement()
+        Ok(Opt {
+            path,
+            value: self.constant()?,
+            line,
+            col,
+        })
+    }
+
+    /// `[name = value, name = value]`, if it's there.
+    fn bracket_options(&mut self) -> Result<Options, String> {
+        let mut out = Options::default();
+        if !self.eat_sym('[')? {
+            return Ok(out);
+        }
+        loop {
+            out.written.push(self.option()?);
+            if self.eat_sym(']')? {
+                return Ok(out);
+            }
+            self.expect_sym(',')?;
+        }
     }
 
     /// `java_package`, `(my.ext).field`.
-    fn option_name(&mut self) -> Result<String, String> {
-        let mut s = String::new();
+    fn option_name(&mut self) -> Result<Vec<Part>, String> {
+        let mut path = Vec::new();
         loop {
             if self.eat_sym('(')? {
-                s.push('(');
-                s.push_str(&self.full_ident()?);
+                path.push(Part {
+                    name: self.full_ident()?,
+                    extension: true,
+                });
                 self.expect_sym(')')?;
-                s.push(')');
             } else {
-                s.push_str(&self.ident()?);
+                path.push(Part {
+                    name: self.ident()?,
+                    extension: false,
+                });
             }
             if !self.eat_sym('.')? {
-                break;
+                return Ok(path);
             }
-            s.push('.');
         }
-        Ok(s)
     }
 
     /// An option's value: a word, a number, a string, or a message in
-    /// braces (text format), which is skipped whole. Returned as text.
-    fn constant(&mut self) -> Result<String, String> {
-        if self.is_sym('{') {
-            let mut depth = 0;
-            loop {
-                match self.advance()? {
-                    Tok::Sym('{') => depth += 1,
-                    Tok::Sym('}') => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Ok(String::new());
-                        }
-                    }
-                    Tok::End => return Err(self.error("an option's `{` never ends")),
-                    _ => {}
-                }
-            }
+    /// braces (protobuf's text format).
+    fn constant(&mut self) -> Result<Value, String> {
+        if self.eat_sym('{')? {
+            return Ok(Value::Message(self.text_message('}')?));
         }
         let neg = self.eat_sym('-')?;
-        let sign = if neg {
-            "-"
-        } else {
+        if !neg {
             self.eat_sym('+')?;
-            ""
-        };
-        let v = match self.advance()? {
-            Tok::Ident(s) => s,
-            Tok::Int(s) | Tok::Float(s) => s,
-            Tok::Str(s) => return Ok(String::from_utf8_lossy(&s).into_owned()),
+        }
+        let sign = if neg { "-" } else { "" };
+        Ok(match self.advance()? {
+            Tok::Ident(w) => Value::Word(format!("{sign}{w}")),
+            Tok::Int(n) => Value::Int(format!("{sign}{n}")),
+            Tok::Float(n) => Value::Float(format!("{sign}{n}")),
+            Tok::Str(b) => Value::Str(b),
             other => {
                 return Err(self.error(format!(
                     "expected a value, found {}",
@@ -725,47 +760,103 @@ impl<'a> Parser<'a> {
                     }
                 )))
             }
-        };
-        Ok(format!("{sign}{v}"))
+        })
+    }
+
+    /// The fields of a message in text format, up to `close`:
+    /// `max: 3, tags: ["a", "b"] inner { safe: true }`.
+    fn text_message(&mut self, close: char) -> Result<Vec<Text>, String> {
+        let mut out = Vec::new();
+        self.depth += 1;
+        if self.depth > 100 {
+            return Err(self.error("messages more than 100 deep in an option"));
+        }
+        while !self.eat_sym(close)? {
+            // `[my.ext]` is an extension, `[type.googleapis.com/a.B]` a
+            // google.protobuf.Any holding an a.B.
+            let name = if self.eat_sym('[')? {
+                let mut name = self.full_ident()?;
+                while self.eat_sym('/')? {
+                    name = format!("{name}/{}", self.full_ident()?);
+                }
+                self.expect_sym(']')?;
+                Part {
+                    name,
+                    extension: true,
+                }
+            } else {
+                Part {
+                    name: self.ident()?,
+                    extension: false,
+                }
+            };
+            let colon = self.eat_sym(':')?;
+            let value = if self.eat_sym('[')? {
+                let mut list = Vec::new();
+                while !self.eat_sym(']')? {
+                    if !list.is_empty() {
+                        self.expect_sym(',')?;
+                    }
+                    list.push(self.text_value()?);
+                }
+                Value::List(list)
+            } else if colon || self.is_sym('{') || self.is_sym('<') {
+                self.text_value()?
+            } else {
+                return Err(self.error(format!("expected `:`, found {}", self.describe())));
+            };
+            out.push(Text { name, value });
+            if !self.eat_sym(',')? {
+                self.eat_sym(';')?;
+            }
+        }
+        self.depth -= 1;
+        Ok(out)
+    }
+
+    fn text_value(&mut self) -> Result<Value, String> {
+        if self.eat_sym('<')? {
+            return Ok(Value::Message(self.text_message('>')?));
+        }
+        self.constant()
     }
 
     /// `[packed = true, default = 3, json_name = "x"]`, after a field.
+    /// `default` and `json_name` are the field's own, not options.
     fn field_options(&mut self, f: &mut Field) -> Result<(), String> {
-        if !self.eat_sym('[')? {
-            return Ok(());
-        }
-        loop {
-            let (line, col) = (self.line, self.col);
-            let name = self.option_name()?;
-            self.expect_sym('=')?;
-            let raw = match &self.tok {
-                Tok::Str(b) => Some(b.clone()),
-                _ => None,
+        for o in self.bracket_options()?.written {
+            let (line, col) = (o.line, o.col);
+            let name = match &o.path[..] {
+                [p] if !p.extension => p.name.as_str(),
+                _ => "",
             };
-            let value = self.constant()?;
-            match name.as_str() {
+            match name {
+                "default" => {
+                    if self.syntax == Syntax::Proto3 {
+                        return Err(format!("{line}:{col}: proto3 has no `default` values (every field's default is 0, \"\" or false)"));
+                    }
+                    f.default = Some(o.value.text());
+                    if let Value::Str(b) = o.value {
+                        f.default_raw = Some(b);
+                    }
+                    continue;
+                }
+                "json_name" => {
+                    f.json_name = Some(o.value.text());
+                    continue;
+                }
                 "packed" => {
-                    f.packed = Some(match value.as_str() {
+                    f.packed = Some(match o.value.text().as_str() {
                         "true" => true,
                         "false" => false,
                         _ => return Err(format!("{line}:{col}: `packed` is true or false")),
                     })
                 }
-                "default" => {
-                    if self.syntax == Syntax::Proto3 {
-                        return Err(format!("{line}:{col}: proto3 has no `default` values (every field's default is 0, \"\" or false)"));
-                    }
-                    f.default = Some(value);
-                    f.default_raw = raw;
-                }
-                "json_name" => f.json_name = Some(value),
                 _ => {}
             }
-            if self.eat_sym(']')? {
-                return Ok(());
-            }
-            self.expect_sym(',')?;
+            f.options.written.push(o);
         }
+        Ok(())
     }
 
     fn message(&mut self, scope: &str) -> Result<(), String> {
@@ -782,6 +873,8 @@ impl<'a> Parser<'a> {
             extension_ranges: Vec::new(),
             reserved_ranges: Vec::new(),
             reserved_names: Vec::new(),
+            options: Options::default(),
+            oneof_options: Vec::new(),
         });
         self.expect_sym('{')?;
         self.message_body(at, &full, None)?;
@@ -817,11 +910,16 @@ impl<'a> Parser<'a> {
                 }
                 "option" => {
                     self.advance()?;
-                    self.option_statement()?;
+                    let o = self.option_statement()?;
+                    let m = &mut self.messages[at];
+                    match oneof {
+                        Some(i) => m.oneof_options[i].written.push(o),
+                        None => m.options.written.push(o),
+                    }
                 }
                 "reserved" if oneof.is_none() => {
                     self.advance()?;
-                    let (ranges, names) = self.ranges(536870911)?;
+                    let (ranges, names, _) = self.ranges(536870911)?;
                     for (a, b) in ranges {
                         self.messages[at].reserved_ranges.push((a, b + 1));
                     }
@@ -829,9 +927,10 @@ impl<'a> Parser<'a> {
                 }
                 "extensions" if oneof.is_none() => {
                     self.advance()?;
-                    let (ranges, _) = self.ranges(536870911)?;
+                    let (ranges, _, options) = self.ranges(536870911)?;
                     for (a, b) in ranges {
-                        self.messages[at].extension_ranges.push((a, b + 1));
+                        let r = (a, b + 1, options.clone());
+                        self.messages[at].extension_ranges.push(r);
                     }
                 }
                 "extend" if oneof.is_none() => {
@@ -843,6 +942,7 @@ impl<'a> Parser<'a> {
                     let name = self.ident()?;
                     let index = self.messages[at].oneofs.len();
                     self.messages[at].oneofs.push(name);
+                    self.messages[at].oneof_options.push(Options::default());
                     self.expect_sym('{')?;
                     self.message_body(at, full, Some(index))?;
                 }
@@ -859,9 +959,9 @@ impl<'a> Parser<'a> {
     }
 
     /// `2, 15, 9 to 11, 100 to max` or `"foo", "bar"`, up to the `;`
-    /// (options in brackets after them are read and set aside): the
-    /// ranges, both ends included, and the names.
-    fn ranges(&mut self, max: i64) -> Result<(Vec<(i64, i64)>, Vec<String>), String> {
+    /// (maybe with options in brackets before it): the ranges, both ends
+    /// included, the names, and the options.
+    fn ranges(&mut self, max: i64) -> Result<Ranges, String> {
         let mut ranges = Vec::new();
         let mut names = Vec::new();
         loop {
@@ -888,23 +988,9 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        if self.is_sym('[') {
-            self.skip_statement()?;
-            return Ok((ranges, names));
-        }
+        let options = self.bracket_options()?;
         self.end_statement()?;
-        Ok((ranges, names))
-    }
-
-    fn skip_statement(&mut self) -> Result<(), String> {
-        while !self.is_sym(';') {
-            if self.tok == Tok::End {
-                return Err(self.error("expected `;`"));
-            }
-            self.advance()?;
-        }
-        self.advance()?;
-        Ok(())
+        Ok((ranges, names, options))
     }
 
     fn label(&mut self, oneof: Option<usize>) -> Result<Label, String> {
@@ -973,6 +1059,7 @@ impl<'a> Parser<'a> {
             json_name: None,
             group: false,
             line,
+            options: Options::default(),
         };
         self.field_options(&mut f)?;
         if f.packed.is_some() && label != Label::Repeated {
@@ -1020,6 +1107,7 @@ impl<'a> Parser<'a> {
             json_name: None,
             group: true,
             line,
+            options: Options::default(),
         };
         self.field_options(&mut f)?;
         self.messages[at].fields.push(f);
@@ -1034,6 +1122,8 @@ impl<'a> Parser<'a> {
             extension_ranges: Vec::new(),
             reserved_ranges: Vec::new(),
             reserved_names: Vec::new(),
+            options: Options::default(),
+            oneof_options: Vec::new(),
         });
         self.expect_sym('{')?;
         self.message_body(gat, &gfull, None)
@@ -1076,6 +1166,7 @@ impl<'a> Parser<'a> {
             json_name: None,
             group: false,
             line,
+            options: Options::default(),
         };
         self.field_options(&mut f)?;
         self.end_statement()?;
@@ -1091,6 +1182,8 @@ impl<'a> Parser<'a> {
         let mut reserved_ranges = Vec::new();
         let mut reserved_names = Vec::new();
         let mut alias = false;
+        let mut options = Options::default();
+        let mut value_options = Vec::new();
         loop {
             if self.eat_sym('}')? {
                 break;
@@ -1101,18 +1194,16 @@ impl<'a> Parser<'a> {
             let (vline, vcol) = (self.line, self.col);
             if self.is_word("option") {
                 self.advance()?;
-                let opt = self.option_name()?;
-                self.expect_sym('=')?;
-                let v = self.constant()?;
-                if opt == "allow_alias" && v == "true" {
+                let o = self.option_statement()?;
+                if o.path[0].name == "allow_alias" && o.value.text() == "true" {
                     alias = true;
                 }
-                self.end_statement()?;
+                options.written.push(o);
                 continue;
             }
             if self.is_word("reserved") {
                 self.advance()?;
-                let (ranges, names) = self.ranges(2147483647)?;
+                let (ranges, names, _) = self.ranges(2147483647)?;
                 reserved_ranges.extend(ranges);
                 reserved_names.extend(names);
                 continue;
@@ -1126,17 +1217,7 @@ impl<'a> Parser<'a> {
             if n < i32::MIN as i64 || n > i32::MAX as i64 {
                 return Err(format!("{vline}:{vcol}: enum values are 32-bit numbers"));
             }
-            if self.eat_sym('[')? {
-                loop {
-                    self.option_name()?;
-                    self.expect_sym('=')?;
-                    self.constant()?;
-                    if self.eat_sym(']')? {
-                        break;
-                    }
-                    self.expect_sym(',')?;
-                }
-            }
+            let opts = self.bracket_options()?;
             self.end_statement()?;
             if values.iter().any(|(v, _)| *v == vname) {
                 return Err(format!(
@@ -1151,6 +1232,7 @@ impl<'a> Parser<'a> {
                 }
             }
             values.push((vname, n));
+            value_options.push(opts);
         }
         if values.is_empty() {
             return Err(format!("{line}:1: enum {full} has no values"));
@@ -1168,6 +1250,8 @@ impl<'a> Parser<'a> {
             reserved_ranges,
             reserved_names,
             closed: self.syntax == Syntax::Proto2,
+            options,
+            value_options,
         });
         Ok(())
     }
@@ -1176,6 +1260,7 @@ impl<'a> Parser<'a> {
         let name = self.ident()?;
         self.expect_sym('{')?;
         let mut methods = Vec::new();
+        let mut service_options = Options::default();
         loop {
             if self.eat_sym('}')? {
                 break;
@@ -1185,7 +1270,7 @@ impl<'a> Parser<'a> {
             }
             if self.is_word("option") {
                 self.advance()?;
-                self.option_statement()?;
+                service_options.written.push(self.option_statement()?);
                 continue;
             }
             let (line, col) = (self.line, self.col);
@@ -1205,7 +1290,10 @@ impl<'a> Parser<'a> {
             let server_streams = self.stream_word()?;
             let output = self.full_ident()?;
             self.expect_sym(')')?;
+            let mut options = Options::default();
             if self.eat_sym('{')? {
+                // Braces alone are options too, empty ones, as for protoc.
+                options.braces = true;
                 loop {
                     if self.eat_sym('}')? {
                         break;
@@ -1216,7 +1304,7 @@ impl<'a> Parser<'a> {
                     if self.ident()? != "option" {
                         return Err(self.error("only options go in a method's braces"));
                     }
-                    self.option_statement()?;
+                    options.written.push(self.option_statement()?);
                 }
             } else {
                 self.end_statement()?;
@@ -1227,9 +1315,14 @@ impl<'a> Parser<'a> {
                 output,
                 client_streams,
                 server_streams,
+                options,
             });
         }
-        Ok(Service { name, methods })
+        Ok(Service {
+            name,
+            methods,
+            options: service_options,
+        })
     }
 
     /// `stream` before a method's message type, if it's there.
@@ -1261,6 +1354,8 @@ impl<'a> Parser<'a> {
             extension_ranges: Vec::new(),
             reserved_ranges: Vec::new(),
             reserved_names: Vec::new(),
+            options: Options::default(),
+            oneof_options: Vec::new(),
         });
         self.message_body(at, &holder, None)?;
         if self.messages.len() != at + 1 {
@@ -1313,12 +1408,15 @@ fn check_number(n: i64) -> Result<(), String> {
 /// resolved: the files asked for first, then their imports.
 pub struct Set {
     pub files: Vec<File>,
+    /// The module each file's code goes in, by the file's name.
+    pub modules: HashMap<String, String>,
 }
 
 /// Reads `paths` and everything they import, looking for imports in
 /// `include` folders (`-I`), then among the files protobuf itself ships
-/// (google/protobuf/*.proto).
-pub fn load(paths: &[PathBuf], include: &[PathBuf]) -> Result<Set, String> {
+/// (google/protobuf/*.proto). `full_names`: every module is named after its
+/// file's whole path.
+pub fn load(paths: &[PathBuf], include: &[PathBuf], full_names: bool) -> Result<Set, String> {
     let mut files: Vec<File> = Vec::new();
     let mut by_name: HashMap<String, usize> = HashMap::new();
     let mut todo: Vec<(String, Option<PathBuf>)> = Vec::new();
@@ -1358,7 +1456,9 @@ pub fn load(paths: &[PathBuf], include: &[PathBuf]) -> Result<Set, String> {
         files.push(f);
     }
     resolve(&mut files)?;
-    Ok(Set { files })
+    options::encode(&mut files)?;
+    let modules = modules(&files, full_names)?;
+    Ok(Set { files, modules })
 }
 
 fn find_import(name: &str, include: &[PathBuf]) -> Result<String, String> {
@@ -1393,6 +1493,14 @@ pub const WELL_KNOWN: &[(&str, &str)] = &[
         include_str!("protoc/any.proto"),
     ),
     (
+        "google/protobuf/api.proto",
+        include_str!("protoc/api.proto"),
+    ),
+    (
+        "google/protobuf/descriptor.proto",
+        include_str!("protoc/descriptor.proto"),
+    ),
+    (
         "google/protobuf/duration.proto",
         include_str!("protoc/duration.proto"),
     ),
@@ -1405,12 +1513,20 @@ pub const WELL_KNOWN: &[(&str, &str)] = &[
         include_str!("protoc/field_mask.proto"),
     ),
     (
+        "google/protobuf/source_context.proto",
+        include_str!("protoc/source_context.proto"),
+    ),
+    (
         "google/protobuf/struct.proto",
         include_str!("protoc/struct.proto"),
     ),
     (
         "google/protobuf/timestamp.proto",
         include_str!("protoc/timestamp.proto"),
+    ),
+    (
+        "google/protobuf/type.proto",
+        include_str!("protoc/type.proto"),
     ),
     (
         "google/protobuf/wrappers.proto",
@@ -1650,13 +1766,52 @@ fn snake(s: &str) -> String {
     out
 }
 
-/// The module a file's code goes in: `shop/order.proto` -> `order_pb`.
-pub fn module_name(proto_name: &str) -> String {
-    let stem = Path::new(proto_name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut m: String = stem
+/// The module each file's code goes in: `shop/order.proto` -> `order_pb`.
+/// Files with the same name in different folders get as many of their
+/// folders as it takes to tell them apart: `billing/v1/events.proto` and
+/// `shop/v1/events.proto` -> `billing_v1_events_pb` and `shop_v1_events_pb`.
+fn modules(files: &[File], full_names: bool) -> Result<HashMap<String, String>, String> {
+    let parts: Vec<Vec<&str>> = files
+        .iter()
+        .map(|f| {
+            let name = f.name.strip_suffix(".proto").unwrap_or(&f.name);
+            name.split('/')
+                .filter(|p| !matches!(*p, "" | "." | ".."))
+                .collect()
+        })
+        .collect();
+    let named = |i: usize, n: usize| module_name(&parts[i][parts[i].len().saturating_sub(n)..]);
+    let longest = parts.iter().map(Vec::len).max().unwrap_or(0);
+
+    let mut out = HashMap::new();
+    let mut taken: HashMap<String, &str> = HashMap::new();
+    for (i, f) in files.iter().enumerate() {
+        let same: Vec<usize> = (0..files.len())
+            .filter(|&j| named(j, 1) == named(i, 1))
+            .collect();
+        let depth = (1..longest)
+            .find(|&n| {
+                let names: std::collections::HashSet<String> =
+                    same.iter().map(|&j| named(j, n)).collect();
+                names.len() == same.len()
+            })
+            .unwrap_or(longest);
+        let module = named(i, if full_names { longest } else { depth });
+        if let Some(other) = taken.insert(module.clone(), &f.name) {
+            return Err(format!(
+                "{} and {other} would both be written to {module}.bx: rename one of them",
+                f.name
+            ));
+        }
+        out.insert(f.name.clone(), module);
+    }
+    Ok(out)
+}
+
+/// `["shop", "order"]` -> `shop_order_pb`.
+fn module_name(parts: &[&str]) -> String {
+    let mut m: String = parts
+        .join("_")
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {
@@ -1697,7 +1852,7 @@ impl<'a> Gen<'a> {
         if file.name == self.file.name {
             local
         } else {
-            let m = module_name(&file.name);
+            let m = self.set.modules[&file.name].clone();
             self.uses.insert(m.clone());
             format!("{m}.{local}")
         }
@@ -2318,11 +2473,13 @@ impl Gen<'_> {
                         }
                         _ => {
                             // Enums: their numbers, packed.
-                            self.line(2, "var numbers: List[Int] = []");
+                            // The field's number keeps the names of a
+                            // message's several enum lists apart.
+                            self.line(2, &format!("var numbers{n}: List[Int] = []"));
                             self.line(2, &format!("for x in {me} {{"));
-                            self.line(3, "numbers.push(x.number())");
+                            self.line(3, &format!("numbers{n}.push(x.number())"));
                             self.line(2, "}");
-                            self.line(2, &format!("w.packed_int({n}, numbers)"));
+                            self.line(2, &format!("w.packed_int({n}, numbers{n})"));
                         }
                     }
                 } else {
@@ -2526,6 +2683,7 @@ pub fn run(args: &[String]) {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut include: Vec<PathBuf> = Vec::new();
     let mut out: Option<PathBuf> = None;
+    let mut full_names = false;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -2544,9 +2702,12 @@ pub fn run(args: &[String]) {
         } else if a == "-o" || a == "--out" {
             out = Some(value(i));
             i += 2;
+        } else if a == "--full-names" {
+            full_names = true;
+            i += 1;
         } else if a.starts_with('-') {
             crate::fail(format!(
-                "`binx protoc` takes .proto files, `-I folder` (where imports are found) and `-o folder` (where the code goes), not `{a}`"
+                "`binx protoc` takes .proto files, `-I folder` (where imports are found), `-o folder` (where the code goes) and `--full-names` (modules named after the whole path), not `{a}`"
             ));
         } else {
             files.push(PathBuf::from(a));
@@ -2560,20 +2721,13 @@ pub fn run(args: &[String]) {
     if include.is_empty() {
         include.push(PathBuf::from("."));
     }
-    let set = load(&files, &include).unwrap_or_else(|e| crate::fail(e));
+    let set = load(&files, &include, full_names).unwrap_or_else(|e| crate::fail(e));
     let out = out.unwrap_or_else(|| PathBuf::from("."));
     if let Err(e) = fs::create_dir_all(&out) {
         crate::fail(format!("cannot create {}: {e}", out.display()));
     }
-    let mut written: HashMap<String, String> = HashMap::new();
     for f in &set.files {
-        let module = module_name(&f.name);
-        if let Some(other) = written.insert(module.clone(), f.name.clone()) {
-            crate::fail(format!(
-                "{} and {other} would both be written to {module}.bx: rename one of them",
-                f.name
-            ));
-        }
+        let module = &set.modules[&f.name];
         let code = generate(&set, f).unwrap_or_else(|e| crate::fail(e));
         let code = crate::fmt::format(&code).unwrap_or(code);
         let path = out.join(format!("{module}.bx"));
@@ -2644,9 +2798,8 @@ fn binx_bytes(b: &[u8]) -> String {
 /*
   The file's google.protobuf.FileDescriptorProto, as protoc writes it for
   `--descriptor_set_out`: what gRPC reflection serves, so grpcurl and
-  Postman can describe and call a server's methods. Options other than
-  `packed` and `map_entry` are left out, as are proto2 extensions (BinX
-  keeps their fields as unknown fields).
+  Postman can describe and call a server's methods. Options, custom ones
+  included, are in it as protoc writes them.
 */
 pub fn descriptor(file: &File) -> Vec<u8> {
     let mut out = Vec::new();
@@ -2677,6 +2830,7 @@ pub fn descriptor(file: &File) -> Vec<u8> {
     for x in file.extensions.iter().filter(|x| x.scope == file.package) {
         pb_msg(&mut out, 7, &extension_descriptor(file, x));
     }
+    pb_options(&mut out, 8, &file.options);
     for i in &file.public_imports {
         pb_int(&mut out, 10, *i as i64);
     }
@@ -2782,6 +2936,7 @@ fn message_descriptor(file: &File, m: &Message) -> Vec<u8> {
                     json_name: None,
                     group: false,
                     line: f.line,
+                    options: Options::default(),
                 };
                 pb_msg(&mut entry, 2, &field_descriptor(file, m, &kf, None, None));
             }
@@ -2799,18 +2954,23 @@ fn message_descriptor(file: &File, m: &Message) -> Vec<u8> {
             pb_msg(&mut out, 4, &enum_descriptor(e));
         }
     }
-    for &(a, b) in &m.extension_ranges {
+    for (a, b, options) in &m.extension_ranges {
         let mut r = Vec::new();
-        pb_int(&mut r, 1, a);
-        pb_int(&mut r, 2, b);
+        pb_int(&mut r, 1, *a);
+        pb_int(&mut r, 2, *b);
+        pb_options(&mut r, 3, options);
         pb_msg(&mut out, 5, &r);
     }
     for x in file.extensions.iter().filter(|x| x.scope == m.full) {
         pb_msg(&mut out, 6, &extension_descriptor(file, x));
     }
-    for o in m.oneofs.iter().chain(synthetic.iter()) {
+    pb_options(&mut out, 7, &m.options);
+    for (i, o) in m.oneofs.iter().chain(synthetic.iter()).enumerate() {
         let mut od = Vec::new();
         pb_str(&mut od, 1, o);
+        if let Some(options) = m.oneof_options.get(i) {
+            pb_options(&mut od, 2, options);
+        }
         pb_msg(&mut out, 8, &od);
     }
     for &(a, b) in &m.reserved_ranges {
@@ -2880,10 +3040,7 @@ fn field_descriptor(
     if let Some(d) = default_text(file, f) {
         pb_str(&mut out, 7, &d);
     }
-    if let Some(p) = f.packed {
-        // FieldOptions.packed
-        pb_msg(&mut out, 8, &[2 << 3, p as u8]);
-    }
+    pb_options(&mut out, 8, &f.options);
     if let Some(i) = f.oneof.or(own_oneof) {
         pb_int(&mut out, 9, i as i64);
     }
@@ -2963,6 +3120,8 @@ fn extension_descriptor(file: &File, x: &Extension) -> Vec<u8> {
         extension_ranges: Vec::new(),
         reserved_ranges: Vec::new(),
         reserved_names: Vec::new(),
+        options: Options::default(),
+        oneof_options: Vec::new(),
     };
     field_descriptor(file, &holder, &x.field, Some(&x.extendee), None)
 }
@@ -2970,12 +3129,14 @@ fn extension_descriptor(file: &File, x: &Extension) -> Vec<u8> {
 fn enum_descriptor(e: &Enum) -> Vec<u8> {
     let mut out = Vec::new();
     pb_str(&mut out, 1, &e.name);
-    for (name, number) in &e.values {
+    for ((name, number), options) in e.values.iter().zip(&e.value_options) {
         let mut v = Vec::new();
         pb_str(&mut v, 1, name);
         pb_int(&mut v, 2, *number);
+        pb_options(&mut v, 3, options);
         pb_msg(&mut out, 2, &v);
     }
+    pb_options(&mut out, 3, &e.options);
     for &(a, b) in &e.reserved_ranges {
         let mut r = Vec::new();
         pb_int(&mut r, 1, a);
@@ -2997,6 +3158,7 @@ fn service_descriptor(file: &File, s: &Service) -> Vec<u8> {
         pb_str(&mut md, 1, &m.name);
         pb_str(&mut md, 2, &format!(".{}", m.input));
         pb_str(&mut md, 3, &format!(".{}", m.output));
+        pb_options(&mut md, 4, &m.options);
         if m.client_streams {
             pb_int(&mut md, 5, 1);
         }
@@ -3005,7 +3167,15 @@ fn service_descriptor(file: &File, s: &Service) -> Vec<u8> {
         }
         pb_msg(&mut out, 2, &md);
     }
+    pb_options(&mut out, 3, &s.options);
     out
+}
+
+/// An element's options, when it has any.
+fn pb_options(out: &mut Vec<u8>, number: u32, options: &Options) {
+    if options.braces || !options.written.is_empty() {
+        pb_msg(out, number, &options.bytes);
+    }
 }
 
 fn pb_varint(out: &mut Vec<u8>, v: u64) {

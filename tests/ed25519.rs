@@ -259,3 +259,51 @@ fn wrong_inputs() {
     assert!(!o.status.success());
     assert!(text(&o).contains("crypto.ed25519_public_key: an Ed25519 seed is 32 bytes, got 5"));
 }
+
+/// Points written in a way RFC 8032 (5.1.3) forbids, and keys of small
+/// order: refused, as Wycheproof's cases 151 to 159 want or allow.
+#[test]
+fn odd_points_are_refused() {
+    let dir = temp("points");
+    let o = run(
+        &dir,
+        r#"
+fn holds(key: String, signature: String) -> Bool {
+  crypto.ed25519_verify(hex(key), "123400".to_bytes(), hex(signature))
+}
+
+fn main() {
+  let key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+  let s = "c803ee1f2342aa96ff698a393d1ab5e66f3eda101d6d120b394c3fd32c117d0a"
+  let ff = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  let zero = "000000000000000000000000000000000000000000000000000000000000"
+
+  // R is y = 1 with a sign, y = -1 with a sign, and y = 2^255 - 18.
+  print(holds(key, "01{zero}80{s}"))
+  print(holds(key, "ec{ff}ff{s}"))
+  print(holds(key, "ee{ff}7f{s}"))
+
+  // Keys for which one signature holds for every message: R = B * 0, s = 0.
+  let nothing = "01{zero}00{zero}0000"
+  for weak in ["01{zero}00", "ec{ff}7f", "00{zero}00", "00{zero}80",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"] {
+    var any = false
+    for i in 0..64 {
+      any = any or crypto.ed25519_verify(hex(weak), "order {i}".to_bytes(), hex(nothing))
+    }
+    print(any)
+  }
+
+  // An ordinary key goes on working.
+  let seed = crypto.random_bytes(32)
+  let msg = "order 42".to_bytes()
+  print(crypto.ed25519_verify(crypto.ed25519_public_key(seed), msg, crypto.ed25519_sign(seed, msg)))
+}
+"#,
+    );
+    assert_eq!(text(&o), format!("{}true\n", "false\n".repeat(11)));
+    let _ = fs::remove_dir_all(&dir);
+}

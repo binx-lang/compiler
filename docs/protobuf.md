@@ -73,10 +73,11 @@ binx protoc file.proto [more.proto ...] [-I folder] [-o folder]
 | `file.proto` | The files to write code for. Every file they import gets its code too. |
 | `-I folder` (or `--include folder`, `-Ifolder`) | Where imports are found, as with protoc; give it as many times as needed. Without it, imports are found from the current folder. A file's name is its path from the folder it's in (`-I proto proto/shop/order.proto` is `shop/order.proto`), which is how other files import it. |
 | `-o folder` (or `--out folder`) | Where the code goes; the current folder without it. |
+| `--full-names` | Every module is named after its file's whole path: `shop/v1/order.proto` writes `shop_v1_order_pb.bx`. |
 
-Each `.proto` file becomes one module, named after the file with `_pb` added: `order.proto` writes `order_pb.bx`, used as `import order_pb`. Two files with the same name in different folders would write the same module, so binx stops and says so.
+Each `.proto` file becomes one module, named after the file with `_pb` added: `order.proto` writes `order_pb.bx`, used as `import order_pb`. Files with the same name in different folders get as many of their folders as it takes to tell them apart: `shop/v1/events.proto` and `billing/v1/events.proto` write `shop_v1_events_pb.bx` and `billing_v1_events_pb.bx`. This looks at the files of one run, imports included, so give all your files in one command; with `--full-names`, a module's name depends on nothing but its own path.
 
-Google's well-known types (`google/protobuf/timestamp.proto`, `duration.proto`, `any.proto`, `empty.proto`, `field_mask.proto`, `struct.proto`, `wrappers.proto`) are built into binx: import them as usual, and their code is written next to yours (`timestamp_pb.bx`).
+Google's well-known types (`google/protobuf/timestamp.proto`, `duration.proto`, `any.proto`, `empty.proto`, `field_mask.proto`, `struct.proto`, `wrappers.proto`, `descriptor.proto`, `type.proto`, `api.proto`, `source_context.proto`) are built into binx: import them as usual, and their code is written next to yours (`timestamp_pb.bx`).
 
 The code is written already formatted. Don't change it by hand: change the `.proto` file and run `binx protoc` again (a `binx task` is a good place for the command).
 
@@ -245,6 +246,29 @@ A failure a handler returns reaches the client as a gRPC status: `NotFound` is `
 **Names the generated code uses.** A method can't be named so that it becomes `with_timeout`, `with_metadata`, `with_call` or `call`, two methods can't become the same `snake_case` name, and the types a service adds (`OrdersClient`, `OrdersServer`, `Orders...Stream`) can't clash with a message's name: binx stops and names both.
 
 **Descriptors.** Every generated module has `file_descriptor() -> Bytes`: the file's `FileDescriptorProto`, the same bytes Google's protoc writes (binx's tests compare them byte for byte). Give them to the server's `reflection([...])` and tools like grpcurl and Postman list your services and call them without the `.proto` file.
+
+**Options.** The descriptor keeps every option, `deprecated` and `idempotency_level` as well as your own (`extend google.protobuf.MethodOptions { Policy policy = 50001; }`), so a program can read what its `.proto` files say about a method, a message or a field. `google/protobuf/descriptor.proto` gives the types to read it with, in `descriptor_pb.bx`; custom options are in `unknown_fields`, under their number:
+
+```binx
+import descriptor_pb
+import protobuf
+import shop_pb
+
+fn main() -> ! {
+  let file = descriptor_pb.decode_file_descriptor_proto(shop_pb.file_descriptor())
+  for m in file.service[0].method {
+    let options = m.options ?? descriptor_pb.MethodOptions()
+    for f in protobuf.fields(options.unknown_fields) {
+      if f.number == 50001 {
+        let policy = shop_pb.decode_policy(f.bytes())
+        print("{m.name ?? ""}: admin only: {policy.admin_only}")
+      }
+    }
+  }
+}
+```
+
+An option that no imported file declares is an error, as with protoc.
 
 ## What isn't supported yet
 

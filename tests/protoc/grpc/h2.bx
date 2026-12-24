@@ -81,6 +81,9 @@ let CONNECTION_WINDOW = 16777216
 */
 let LINGER_MS = 1000
 
+// Frames are written to the socket together, up to about this many bytes.
+let WRITE_TOGETHER = 16384
+
 // One frame: its type, flags, stream, and payload.
 type Frame {
   kind: Int
@@ -179,6 +182,9 @@ enum Event {
   // Opened(stream), or Gone if the connection can't take it.
   Open(fields: List[String], end: Bool, notes: Channel[Note])
 
+  // Open, with the whole body: a unary call, in one message.
+  Ask(fields: List[String], body: Bytes, notes: Channel[Note])
+
   // Data on a stream; `end` closes this side after it. `Written` comes
   // on the stream's channel once it's all on the wire.
   Send(stream: Int, data: Bytes, end: Bool)
@@ -215,6 +221,10 @@ enum Event {
   // Sent by a manager to Options.report: the connection with this
   // generation takes no more streams (it closed, or is closing).
   Ended(generation: Int)
+
+  // Sent by an HTTP/1.1 client connection to its pool: its call ended,
+  // and it can take the next one.
+  Idle(generation: Int)
 }
 
 // What a stream's owner hears, on its own channel.
@@ -265,8 +275,8 @@ type Arrival {
   client's preface. A frame longer than this side allows ends the
   connection (FRAME_SIZE_ERROR), as the protocol says.
 */
-private fn read_frames(link: Link, inbox: Channel[Event], expect_preface: Bool) {
-  var buf = empty()
+private fn read_frames(link: Link, inbox: Channel[Event], expect_preface: Bool, first: Bytes) {
+  var buf = first
   var preface = expect_preface
 
   while true {
@@ -357,6 +367,9 @@ type Options {
   // number it's told by.
   report: Channel[Event]? = none
   generation: Int = 0
+  // What a server already read from the connection to tell HTTP/2 from
+  // HTTP/1.1: the start of the preface.
+  first: Bytes = "".to_bytes()
 }
 
 // ---------------------------------------------------------------- one stream
@@ -383,12 +396,10 @@ type Stream {
   got_end: Bool
   // The process answering it, stopped if the stream is cancelled.
   owner: Process?
-  // Its HEADERS were written: from then, the other side may have started it.
-  on_wire: Bool
 }
 
 private fn new_stream(notes: Channel[Note], window: Int) -> Stream {
-  Stream(notes, window, STREAM_WINDOW, 0, empty(), false, false, [], false, false, false, false, none, false)
+  Stream(notes, window, STREAM_WINDOW, 0, empty(), false, false, [], false, false, false, false, none)
 }
 
 // ---------------------------------------------------------------- the manager
@@ -413,6 +424,7 @@ type Manager {
   // Opens waiting for the peer's limit on streams.
   queued_fields: List[List[String]]
   queued_end: List[Bool]
+  queued_body: List[Bytes?]
   queued_notes: List[Channel[Note]]
   // A header block in pieces (HEADERS then CONTINUATION).
   block_stream: Int
@@ -431,6 +443,10 @@ type Manager {
   peer_closing: Bool
   peer_last: Int
   closed: Bool
+  // Frames not written to the socket yet, and the streams opened by them:
+  // the other side can't have started those.
+  out: Bytes
+  opened: List[Int]
   // Timers.
   last_heard: Int
   ping_sent: Int
@@ -439,15 +455,31 @@ type Manager {
 
   // ------------------------------------------------ writing
 
-  /*
-    Writes to the socket; a failed write loses the connection (`closed`).
-    Once closed, the link refuses every write, and losing it again does
-    nothing.
-  */
+  // Frames wait in `out` while more is already in the inbox, so calls that
+  // run together share one write to the socket (`push`, in `run`).
   var fn write(self, data: Bytes) {
+    self.out = self.out + data
+    if self.out.len() >= WRITE_TOGETHER {
+      self.push()
+    }
+  }
+
+  /*
+    Writes what waits to the socket; a failed write loses the connection
+    (`closed`). Once closed, the link refuses every write, and losing it
+    again does nothing.
+  */
+  var fn push(self) {
+    if self.out.len() == 0 {
+      return
+    }
+    let data = self.out
+    self.out = empty()
     if not self.link.write(data) {
       self.lose("the connection closed")
+      return
     }
+    self.opened = []
   }
 
   // A header block, split into CONTINUATION frames when it's bigger than
@@ -481,7 +513,8 @@ type Manager {
   // Ends the whole connection with GOAWAY and this error code.
   var fn fail(self, code: Int, why: String) {
     let payload = be32(self.last_peer_stream) + be32(code) + why.to_bytes()
-    self.link.write(frame_bytes(GOAWAY, 0, 0, payload))
+    self.link.write(self.out + frame_bytes(GOAWAY, 0, 0, payload))
+    self.out = empty()
     self.lose("HTTP/2 error: {why}")
   }
 
@@ -508,10 +541,11 @@ type Manager {
     if not self.closed {
       self.closed = true
       self.say_ended()
+      let unwritten = self.opened
       for id in self.streams.keys() {
         match self.streams[id] {
           some(st) -> {
-            st.notes.send(Gone(why, not st.on_wire))
+            st.notes.send(Gone(why, has(unwritten, id)))
             match st.owner {
               some(p) -> p.stop()
               none -> {}
@@ -526,6 +560,7 @@ type Manager {
       self.streams = {}
       self.queued_fields = []
       self.queued_end = []
+      self.queued_body = []
       self.queued_notes = []
       match self.arrivals {
         some(a) -> a.close()
@@ -628,7 +663,8 @@ type Manager {
     if self.options.server { id % 2 == 0 } else { id % 2 == 1 }
   }
 
-  var fn open(self, fields: List[String], end: Bool, notes: Channel[Note]) {
+  // `body`: the whole request, sent at once after the headers.
+  var fn open(self, fields: List[String], end: Bool, body: Bytes?, notes: Channel[Note]) {
     if self.closing or self.peer_closing or self.closed {
       notes.send(Gone("the connection is closing: open a new one", true))
       return
@@ -637,6 +673,7 @@ type Manager {
       // The peer's limit: the call waits for a stream to end.
       self.queued_fields.push(fields)
       self.queued_end.push(end)
+      self.queued_body.push(body)
       self.queued_notes.push(notes)
       return
     }
@@ -657,9 +694,17 @@ type Manager {
     self.send_headers(id, fields, end)
     // Writing them may lose the connection, which tells the stream so.
     if not self.closed {
-      st.on_wire = true
-      self.streams[id] = st
+      self.opened.push(id)
       notes.send(Opened(id, self.inbox))
+      match body {
+        some(b) -> {
+          st.pending = b
+          st.end_after = true
+          self.streams[id] = st
+          self.flush(id, st)
+        }
+        none -> {}
+      }
     }
   }
 
@@ -667,19 +712,23 @@ type Manager {
     while self.queued_notes.len() > 0 and (self.peer.max_streams < 0 or self.own_streams() < self.peer.max_streams) {
       let fields = self.queued_fields[0]
       let end = self.queued_end[0]
+      let body = self.queued_body[0]
       let notes = self.queued_notes[0]
       var f: List[List[String]] = []
       var e: List[Bool] = []
+      var b: List[Bytes?] = []
       var n: List[Channel[Note]] = []
       for i in 1..self.queued_notes.len() {
         f.push(self.queued_fields[i])
         e.push(self.queued_end[i])
+        b.push(self.queued_body[i])
         n.push(self.queued_notes[i])
       }
       self.queued_fields = f
       self.queued_end = e
+      self.queued_body = b
       self.queued_notes = n
-      self.open(fields, end, notes)
+      self.open(fields, end, body, notes)
     }
   }
 
@@ -698,7 +747,8 @@ type Manager {
           self.lose(why)
         }
       }
-      Open(fields, end, notes) -> self.open(fields, end, notes)
+      Open(fields, end, notes) -> self.open(fields, end, none, notes)
+      Ask(fields, body, notes) -> self.open(fields, false, body, notes)
       Send(id, data, end) -> {
         match self.streams[id] {
           some(s) -> {
@@ -767,9 +817,14 @@ type Manager {
             self.send_headers(id, head, false)
             var st = s
             st.pending = st.pending + data
-            st.trailers = tail
-            st.trailers_end = true
-            st.has_trailers = true
+            // No trailers (Connect, gRPC-Web): the data ends the stream.
+            if tail.len() > 0 {
+              st.trailers = tail
+              st.trailers_end = true
+              st.has_trailers = true
+            } else {
+              st.end_after = true
+            }
             self.streams[id] = st
             self.flush(id, st)
           }
@@ -777,6 +832,7 @@ type Manager {
         }
       }
       Ended(_) -> {}
+      Idle(_) -> {}
       Accepted(_) -> {}
       Forgotten -> self.forgotten = true
       Shut(now) -> {
@@ -1258,6 +1314,8 @@ type Manager {
     if self.closing or self.peer_closing {
       if self.streams.len() == 0 and self.queued_notes.len() == 0 {
         if self.peer_closing or not self.sent_goaway or now >= self.closing_since + LINGER_MS {
+          // The last answers may still wait to be written.
+          self.push()
           self.lose("closed")
         }
         return
@@ -1281,7 +1339,9 @@ fn start(link: Link, options: Options, arrivals: Channel[Arrival]?) -> Channel[E
   inbox
 }
 
-private fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Channel[Arrival]?) {
+// `start`, in this process, with an inbox made earlier: a server that
+// had to read the first bytes to know it's HTTP/2.
+fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Channel[Arrival]?) {
   let now = time.now_ms()
   var m = Manager(
     link: link,
@@ -1296,6 +1356,7 @@ private fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Ch
     last_peer_stream: 0,
     queued_fields: [],
     queued_end: [],
+    queued_body: [],
     queued_notes: [],
     block_stream: 0,
     block: empty(),
@@ -1308,6 +1369,8 @@ private fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Ch
     peer_closing: false,
     peer_last: MAX_WINDOW,
     closed: false,
+    out: empty(),
+    opened: [],
     last_heard: now,
     ping_sent: 0,
     started: now,
@@ -1315,7 +1378,7 @@ private fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Ch
   )
 
   // The reader, linked: if either ends badly, so does the other.
-  let reader = spawn read_frames(link, inbox, options.server)
+  let reader = spawn read_frames(link, inbox, options.server, options.first)
   process.link(reader)
 
   // This side's settings, and the connection's window opened to 16 MB.
@@ -1329,6 +1392,19 @@ private fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Ch
   m.write(hello)
 
   while not m.closed {
+    // What's already there first; then the frames it made are written, and
+    // the manager waits.
+    match inbox.receive_within(0).value() {
+      some(e) -> {
+        m.handle(e)
+        m.timers()
+        continue
+      }
+      none -> m.push()
+    }
+    if m.closed {
+      break
+    }
     let wait = m.next_timer()
     let got = if wait < 0 { inbox.receive() } else { inbox.receive_within(wait).value() }
     match got {
@@ -1360,11 +1436,36 @@ private fn until_forgotten(inbox: Channel[Event], options: Options) {
   }
   for e in inbox {
     match e {
-      Open(_, _, notes) -> notes.send(Gone("the connection closed", true))
       Forgotten -> return
-      _ -> {}
+      _ -> refuse(e, "the connection closed")
     }
   }
+}
+
+// Whom to answer when `e` is a new call.
+fn caller(e: Event) -> Channel[Note]? {
+  match e {
+    Open(_, _, notes) -> notes
+    Ask(_, _, notes) -> notes
+    _ -> none
+  }
+}
+
+// A new call that never reached the server may go elsewhere.
+fn refuse(e: Event, why: String) {
+  match caller(e) {
+    some(notes) -> notes.send(Gone(why, true))
+    none -> {}
+  }
+}
+
+private fn has(ids: List[Int], id: Int) -> Bool {
+  for x in ids {
+    if x == id {
+      return true
+    }
+  }
+  false
 }
 
 private fn smaller(a: Int, b: Int) -> Int {

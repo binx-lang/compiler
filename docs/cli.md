@@ -695,8 +695,9 @@ binx protoc proto/shop/order.proto -I proto -o src
 | `file.proto` | The files to write code for; the files they import get theirs too |
 | `-I folder`, `--include folder` | Where imports are found (more than one is fine); the current folder without it |
 | `-o folder`, `--out folder` | Where the code goes; the current folder without it |
+| `--full-names` | Modules named after the file's whole path: `shop/v1/order.proto` writes `shop_v1_order_pb.bx` |
 
-Each file becomes a module named after it with `_pb`: `order.proto` writes `order_pb.bx`. A mistake in a `.proto` file stops with the file, line, column and what's wrong. Everything else, what each part of a `.proto` file becomes, and what isn't supported yet: [Protocol Buffers](protobuf.md).
+Each file becomes a module named after it with `_pb`: `order.proto` writes `order_pb.bx`. Files with the same name in different folders get their folders' names too. A mistake in a `.proto` file stops with the file, line, column and what's wrong. Everything else, what each part of a `.proto` file becomes, and what isn't supported yet: [Protocol Buffers](protobuf.md).
 
 ## `binx mcp` and `binx skills`
 

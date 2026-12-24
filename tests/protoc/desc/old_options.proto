@@ -1,0 +1,36 @@
+// Options as proto2 files have them: groups, extensions inside a value, and
+// options on a range of extension numbers.
+syntax = "proto2";
+import "google/protobuf/descriptor.proto";
+
+message Rule {
+  optional int32 max = 1;
+  optional group Limit = 2 {
+    optional int32 low = 1;
+  }
+  repeated int32 list = 3 [packed = true];
+  repeated int32 loose = 4;
+  optional bool on = 5;
+  extensions 100 to 199 [(range) = "kept"];
+}
+
+extend Rule {
+  optional string more = 100;
+}
+extend google.protobuf.ExtensionRangeOptions {
+  optional string range = 50001;
+}
+extend google.protobuf.ServiceOptions {
+  optional Rule rule = 50001;
+}
+
+service Top {
+  option (rule) = {
+    on: false max: 0 Limit { low: 3 } list: [1, 2] loose: [1, 2]
+    [more]: "Laval"
+  };
+}
+service Other {
+  option (rule).limit.low = 4;
+  option (rule).(more) = "Laval";
+}

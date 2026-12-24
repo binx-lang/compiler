@@ -14,4 +14,7 @@ done
 protoc -I desc --descriptor_set_out=desc/edge.desc desc/edge.proto
 protoc -I desc --descriptor_set_out=desc/dep.desc desc/edge/dep.proto
 protoc -I desc --descriptor_set_out=desc/three.desc desc/three.proto
+for f in options old_options; do
+  protoc -I desc --descriptor_set_out=desc/$f.desc desc/$f.proto
+done
 echo "protoc $(protoc --version): wrote $(ls *.bin *.desc desc/*.desc | tr '\n' ' ')"

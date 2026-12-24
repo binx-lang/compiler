@@ -47,8 +47,15 @@ fn next_request(s: &mut TcpStream) -> Option<String> {
 /// A server that gives each connection to `talk`, and the requests it saw:
 /// `talk` adds them.
 fn serve(talk: fn(TcpStream, &Mutex<Vec<String>>)) -> (u16, Arc<Mutex<Vec<String>>>) {
-    let port = free_port();
-    let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    // Another test can take a free port first: then the next one.
+    let (port, l) = (0..20)
+        .find_map(|_| {
+            let port = free_port();
+            TcpListener::bind(("127.0.0.1", port))
+                .ok()
+                .map(|l| (port, l))
+        })
+        .expect("a free port");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     thread::spawn(move || {
