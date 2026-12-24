@@ -23,6 +23,7 @@ extern fn bx_fs_exists(path: String) -> Bool
 extern fn bx_fs_is_dir(path: String) -> Bool
 extern fn bx_fs_size(path: String) -> Int
 extern fn bx_fs_remove(path: String) -> Bool
+extern fn bx_fs_rename(from: String, to: String) -> Bool
 extern fn bx_fs_remove_all(path: String) -> Bool
 extern fn bx_fs_make_dir(path: String) -> Bool
 extern fn bx_fs_list(path: String) -> List[String]?
@@ -192,6 +193,15 @@ fn size(path: String) -> Int! {
     return error(bx_os_take_error())
   }
   n
+}
+
+// Gives a file or a folder another name, on the same disk. A file already
+// there is replaced, in one step: write to a name of your own first, then
+// rename, and nobody ever reads half a file.
+fn rename(from: String, to: String) -> ! {
+  if not bx_fs_rename(from, to) {
+    return error(bx_os_take_error())
+  }
 }
 
 // Removes a file, or an empty folder.

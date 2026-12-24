@@ -137,6 +137,7 @@ fn main() {
 | `fs.size(path) -> Int!` | The size in bytes |
 | `fs.list(path) -> List[String]!` | The names in a folder, sorted |
 | `fs.make_dir(path) -> !` | Creates a folder and any missing folders above it |
+| `fs.rename(from, to) -> !` | Gives a file or folder another name, on the same disk. A file already at `to` is replaced in one step: write to another name, then rename, and nobody reads half a file |
 | `fs.remove(path) -> !` | Removes a file or an empty folder |
 | `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched. `/`, `.` and `..` are refused. |
 

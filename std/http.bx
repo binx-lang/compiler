@@ -29,6 +29,7 @@
 import base64
 import crypto
 import env
+import fs
 import gzip
 import json
 import net
@@ -41,6 +42,7 @@ extern fn bx_http_head_end(data: String) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
 extern fn bx_http_bytes(data: String, from: Int, to: Int) -> String
 extern fn bx_http_raw(data: Bytes) -> String
+extern fn bx_list_join(parts: List[Bytes], between: Bytes) -> Bytes
 extern fn bx_http_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
@@ -1038,6 +1040,37 @@ private fn stream_head(res: Response, chunked: Bool, keep_alive: Bool) -> String
   traceparent, tracestate, baggage) goes with every request.
 */
 
+// Where the body of a successful answer goes: into the Response, a file
+// (`sink`), or a function, piece by piece (`each_part`).
+enum Target {
+  Memory
+  Sink(path: String)
+  Parts(give: fn(Bytes) -> !)
+
+  // Whether the body stays in memory, in the Response.
+  fn keeps(self) -> Bool {
+    match self {
+      Memory -> true
+      _ -> false
+    }
+  }
+
+  // A fake answer (`http.fake`), its body sent where a real one's goes.
+  fn deliver(self, r: Response) -> Response! {
+    if not r.successful() {
+      return r
+    }
+    match self {
+      Memory -> return r
+      Sink(path) -> fs.write_bytes(path, r.body.to_bytes())?
+      Parts(give) -> give(r.body.to_bytes())?
+    }
+    var empty = r
+    empty.body = ""
+    empty
+  }
+}
+
 // The settings of a request not sent yet. Change them with the functions
 // below; each returns a new Pending, so one can be a starting point for
 // many (`let api = http.request().base_url(...).with_token(...)`).
@@ -1052,7 +1085,8 @@ type Pending {
   retries: Int
   retry_ms: Int
   redirects: Int
-  max_bytes: Int
+  max_bytes: Int?
+  target: Target
   security: tls.Client
 
   // Prepended to every URL that doesn't start with http:// or https://.
@@ -1162,12 +1196,43 @@ type Pending {
     q
   }
 
-  // Fails (Invalid) when an answer's body is larger than `bytes` (64 MB by
-  // default), as sent or once unpacked: a server can't make the program run
-  // out of memory. It stops there, without unpacking the rest.
+  // Fails (Invalid) when an answer's body is larger than `bytes`, as sent or
+  // once unpacked: a server can't make the program run out of memory. It
+  // stops there, without unpacking the rest. 64 MB by default, and no limit
+  // with `sink` and `each_part`, which don't keep it in memory.
   fn max_size(self, bytes: Int) -> Pending {
     var q = self
     q.max_bytes = bytes
+    q
+  }
+
+  /*
+    Writes the body of a successful answer (2xx) to the file `path`, as it
+    comes: a download of any size takes little memory. `path` has it only
+    once it's complete; until then it's in a file beside it, whose name ends
+    in .part, removed when the download fails. The Response's body is empty.
+
+    Any other answer is as usual, its text in `body`, and writes nothing.
+    `timeout` is then how long the server may stay silent, not how long the
+    whole download may take. Nothing is unpacked: the file holds what the
+    server sent.
+  */
+  fn sink(self, path: String) -> Pending {
+    var q = self
+    q.target = Sink(path)
+    q
+  }
+
+  /*
+    Calls `give` with each piece of a successful answer's body, in order, as
+    it comes (as `sink`, for something else than a file). When `give` fails,
+    the request stops and fails with that. `retry` doesn't try again once
+    the pieces have begun: they'd come twice. A failure in the middle has
+    e.fields["partial"] = "yes".
+  */
+  fn each_part(self, give: fn(Bytes) -> !) -> Pending {
+    var q = self
+    q.target = Parts(give)
     q
   }
 
@@ -1228,7 +1293,7 @@ type Pending {
       let r: Response! = self.follow(method.upper(), full)
       let again = match r {
         ok(res) -> res.code == 429 or res.code >= 500
-        err(e) -> unavailable(e)
+        err(e) -> unavailable(e) and not e.fields.has("partial")
       }
       if not again or tries >= self.retries {
         return r
@@ -1283,7 +1348,7 @@ type Pending {
     var out = with_trace(headers)
     let span = out["traceparent"] ?? ""
     match faked(method, url, out, body)? {
-      some(r) -> return r
+      some(r) -> return self.target.deliver(r)
       none -> {}
     }
     let u = parse_url(url)?
@@ -1350,7 +1415,7 @@ type Pending {
       return Unavailable("the proxy {via.host}:{via.port} closed the connection")
     }
     let link = Link(tcp, none, key, 0)
-    let answer = link.read_answer("CONNECT", deadline, 64 * 1024) catch e {
+    let answer = link.read_answer("CONNECT", deadline, 64 * 1024, Memory, 0) catch e {
       tcp.close()
       return Unavailable("the proxy {via.host}:{via.port} didn't answer: {e.message}")
     }
@@ -1390,12 +1455,12 @@ type Pending {
   }
 
   private fn on_link(self, l: Link, method: String, u: Url, headers: Map[String, String], body: Bytes, deadline: Int) -> Tried {
-    let request = request_bytes(method, u, headers, body, l.key.ends_with("|proxy"), self.body_type)
+    let request = request_bytes(method, u, headers, body, l.key.ends_with("|proxy"), self.body_type, self.target.keeps())
     if not l.link_write(request) {
       l.link_close()
       return Stale
     }
-    match l.read_answer(method, deadline, self.max_bytes) {
+    match l.read_answer(method, deadline, self.max_bytes, self.target, self.timeout_ms) {
       ok(a) -> {
         if a.reusable {
           l.keep()
@@ -1451,7 +1516,8 @@ fn request() -> Pending {
     retries: 0,
     retry_ms: 0,
     redirects: 5,
-    max_bytes: 64 * 1024 * 1024,
+    max_bytes: none,
+    target: Memory,
     security: tls.client(),
   )
 }
@@ -1524,6 +1590,14 @@ fn without_redirecting() -> Pending {
 
 fn max_redirects(n: Int) -> Pending {
   request().max_redirects(n)
+}
+
+fn sink(path: String) -> Pending {
+  request().sink(path)
+}
+
+fn each_part(give: fn(Bytes) -> !) -> Pending {
+  request().each_part(give)
 }
 
 fn max_size(bytes: Int) -> Pending {
@@ -2012,7 +2086,7 @@ type Link {
     idle.send(kept)
   }
 
-  fn read_answer(self, method: String, deadline: Int, max: Int) -> Answer! {
+  fn read_answer(self, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer! {
     var data = "".to_bytes()
     var split = -1
     // The head (skipping 100 Continue and other 1xx answers).
@@ -2053,60 +2127,45 @@ type Link {
     if code == 0 {
       return Invalid("the server's answer isn't HTTP")
     }
-    var rest = data.slice(split + 4, data.len())
+    let rest = data.slice(split + 4, data.len())
     let keep_alive = not (bx_http_header(head, "connection") ?? "").lower().contains("close") and head.starts_with("HTTP/1.1")
-    var body = "".to_bytes()
-    var reusable = keep_alive
-    let encoding = (bx_http_header(head, "transfer-encoding") ?? "").lower()
-    if method == "HEAD" or code == 204 or code == 304 or method == "CONNECT" and code == 200 {
-      body = "".to_bytes()
-    } else if encoding.contains("chunked") {
-      let got = self.chunked(rest, deadline, max)?
-      body = got
-    } else {
-      let length = bx_http_header(head, "content-length") ?? ""
-      match length.to_int() {
-        some(size) -> {
-          if size < 0 {
-            return Invalid("the answer's length is a negative number: {size}")
-          }
-          if size > max {
-            return Invalid("the answer is {size} bytes, more than the {max} allowed (max_size)")
-          }
-          while rest.len() < size {
-            match self.more(deadline)? {
-              some(b) -> rest = rest + b
-              none -> return Unavailable("the server closed the connection in the middle of its answer")
-            }
-          }
-          body = rest.slice(0, size)
+    if method == "HEAD" or method == "CONNECT" and code == 200 {
+      return Answer(code, head, "".to_bytes(), keep_alive)
+    }
+
+    // Only a successful answer goes elsewhere than in memory: an error's
+    // text is for the program.
+    let to = if code >= 200 and code < 300 { target } else { Memory }
+    let max = limit ?? if to.keeps() { 64 * 1024 * 1024 } else { 0x7fff_ffff_ffff_ffff }
+    let job = Reading(to, deadline, if to.keeps() { 0 } else { quiet_ms }, max, none)
+    let got = match to {
+      Memory -> self.body(head, code, rest, job)?
+      Parts(_) -> self.body(head, code, rest, job) catch e {
+        var part = e
+        part.fields["partial"] = "yes"
+        return part
+      }
+      Sink(path) -> {
+        let beside = "{path}.{time.now().ns}.part"
+        let file = fs.create(beside)?
+        var writing = job
+        writing.file = file
+        let whole = self.body(head, code, rest, writing) catch e {
+          file.close() catch _ {}
+          fs.remove(beside) catch _ {}
+          return e
         }
-        none -> {
-          if length != "" {
-            return Invalid("the answer's length isn't a number: {length}")
-          }
-          // No length: the body ends when the server closes.
-          reusable = false
-          while true {
-            if rest.len() > max {
-              return Invalid("the answer is more than the {max} bytes allowed (max_size)")
-            }
-            match self.more(deadline)? {
-              some(b) -> rest = rest + b
-              none -> {
-                // Broken off is not the end: `rest` is only a part of it.
-                if bx_io_broken() {
-                  return Unavailable("the connection to the server broke in the middle of its answer")
-                }
-                break
-              }
-            }
-          }
-          body = rest
+        file.close()?
+        fs.rename(beside, path) catch e {
+          fs.remove(beside) catch _ {}
+          return e
         }
+        whole
       }
     }
-    if (bx_http_header(head, "content-encoding") ?? "").lower() == "gzip" and body.len() > 0 {
+
+    var body = got.body
+    if to.keeps() and (bx_http_header(head, "content-encoding") ?? "").lower() == "gzip" and body.len() > 0 {
       body = gzip.decompress_up_to(body, if max < 0 { 0 } else { max }) catch e {
         if e.fields.has("too_large") {
           return Invalid("the answer unpacks to more than the {max} bytes allowed (max_size)")
@@ -2114,7 +2173,70 @@ type Link {
         return Invalid("the answer says gzip, but isn't: {e.message}")
       }
     }
-    Answer(code, head, body, reusable)
+    Answer(code, head, body, keep_alive and got.reusable)
+  }
+
+  // The body: by chunks, by its length, or until the server closes.
+  private fn body(self, head: String, code: Int, start: Bytes, job: Reading) -> Got! {
+    if code == 204 or code == 304 {
+      return Got("".to_bytes(), true)
+    }
+    if (bx_http_header(head, "transfer-encoding") ?? "").lower().contains("chunked") {
+      return self.chunked(start, job)
+    }
+    let length = bx_http_header(head, "content-length") ?? ""
+    let size = match length.to_int() {
+      some(n) -> n
+      none -> {
+        if length != "" {
+          return Invalid("the answer's length isn't a number: {length}")
+        }
+        -1
+      }
+    }
+    if length != "" {
+      if size < 0 {
+        return Invalid("the answer's length is a negative number: {size}")
+      }
+      if size > job.max {
+        return Invalid("the answer is {size} bytes, more than the {job.max} allowed (max_size)")
+      }
+    }
+
+    var parts: List[Bytes] = []
+    var count = 0
+    var next = start
+    while true {
+      // Bytes past the length aren't this answer's.
+      let piece = if length != "" and next.len() > size - count { next.slice(0, size - count) } else { next }
+      let extra = piece.len() < next.len()
+      count += piece.len()
+      if count > job.max {
+        return Invalid("the answer is more than the {job.max} bytes allowed (max_size)")
+      }
+      if job.to.keeps() {
+        parts.push(piece)
+      } else {
+        job.hand(piece)?
+      }
+      if length != "" and count == size {
+        return Got(bx_list_join(parts, "".to_bytes()), not extra)
+      }
+      match self.more_of(job)? {
+        some(b) -> next = b
+        none -> {
+          if length != "" {
+            return Unavailable("the server closed the connection in the middle of its answer")
+          }
+          // Broken off is not the end: this is only a part of it.
+          if bx_io_broken() {
+            return Unavailable("the connection to the server broke in the middle of its answer")
+          }
+          return Got(bx_list_join(parts, "".to_bytes()), false)
+        }
+      }
+    }
+    error("unreachable")
   }
 
   // The next bytes, none when the server closed; a failure past `deadline`.
@@ -2128,58 +2250,131 @@ type Link {
     }
   }
 
-  // A chunked body: size in hex, CRLF, data, CRLF... until a 0 size.
-  fn chunked(self, start: Bytes, deadline: Int, max: Int) -> Bytes! {
+  // The next bytes of a body. One that goes elsewhere may take any time, as
+  // long as the server isn't silent for `quiet_ms`.
+  private fn more_of(self, job: Reading) -> Bytes?! {
+    self.more(if job.quiet_ms > 0 { time.now_ms() + job.quiet_ms } else { job.deadline })
+  }
+
+  // The same, when the answer can't be over.
+  private fn must_have(self, job: Reading) -> Bytes! {
+    match self.more_of(job)? {
+      some(b) -> b
+      none -> Unavailable("the server closed the connection in the middle of its answer")
+    }
+  }
+
+  // A chunked body: size in hex, CRLF, data, CRLF... until a 0 size. `at` is
+  // how much of `buf` was read.
+  private fn chunked(self, start: Bytes, job: Reading) -> Got! {
     var buf = start
-    var body = "".to_bytes()
-    let crlf = "\r\n".to_bytes()
+    var at = 0
+    var parts: List[Bytes] = []
+    var count = 0
     while true {
-      var line_end = buf.find(crlf) ?? -1
-      while line_end < 0 {
-        if buf.len() > 64 * 1024 {
+      var end = line_end(buf, at)
+      while end < 0 {
+        if buf.len() - at > 64 * 1024 {
           return Invalid("a chunk's size line is larger than 64 KB")
         }
-        match self.more(deadline)? {
-          some(b) -> buf = buf + b
-          none -> return Unavailable("the server closed the connection in the middle of its answer")
-        }
-        line_end = buf.find(crlf) ?? -1
+        buf = buf.slice(at, buf.len()) + self.must_have(job)?
+        at = 0
+        end = line_end(buf, at)
       }
-      let line = buf.slice(0, line_end).to_string() ?? ""
+      let line = buf.slice(at, end).to_string() ?? ""
       let size_text = line.slice(0, line.find(";") ?? line.len()).trim()
       let size = hex_value(size_text)
       if size < 0 {
         return Invalid("a chunk's size isn't hexadecimal: {size_text}")
       }
-      buf = buf.slice(line_end + 2, buf.len())
+      at = end + 2
       if size == 0 {
         // Trailer lines, if any, then an empty line: read up to its end, so
         // nothing of this answer is left for the next one on the connection.
+        buf = buf.slice(at, buf.len())
         while not trailers_done(buf) {
           if buf.len() > 64 * 1024 {
             return Invalid("the answer's trailer is larger than 64 KB")
           }
-          match self.more(deadline)? {
-            some(b) -> buf = buf + b
-            none -> return Unavailable("the server closed the connection in the middle of its answer")
-          }
+          buf = buf + self.must_have(job)?
         }
-        return body
+        return Got(bx_list_join(parts, "".to_bytes()), true)
       }
-      if body.len() + size > max {
-        return Invalid("the answer is more than the {max} bytes allowed (max_size)")
+      if size > job.max - count {
+        return Invalid("the answer is more than the {job.max} bytes allowed (max_size)")
       }
-      while buf.len() < size + 2 {
-        match self.more(deadline)? {
-          some(b) -> buf = buf + b
-          none -> return Unavailable("the server closed the connection in the middle of its answer")
+
+      // The chunk's data, as it comes, then its CRLF.
+      count += size
+      var left = size
+      while left > 0 {
+        if at == buf.len() {
+          buf = self.must_have(job)?
+          at = 0
         }
+        let n = if buf.len() - at < left { buf.len() - at } else { left }
+        let piece = buf.slice(at, at + n)
+        if job.to.keeps() {
+          parts.push(piece)
+        } else {
+          job.hand(piece)?
+        }
+        at += n
+        left -= n
       }
-      body = body + buf.slice(0, size)
-      buf = buf.slice(size + 2, buf.len())
+      while buf.len() - at < 2 {
+        buf = buf.slice(at, buf.len()) + self.must_have(job)?
+        at = 0
+      }
+      if buf.byte(at) != 13 or buf.byte(at + 1) != 10 {
+        return Invalid("a chunk of the answer is longer than it says")
+      }
+      at += 2
     }
-    body
+    error("unreachable")
   }
+}
+
+// How an answer's body is read: where it goes, until when (all of it by
+// `deadline`, or each piece within `quiet_ms`), and its limit.
+type Reading {
+  to: Target
+  deadline: Int
+  quiet_ms: Int
+  max: Int
+  file: fs.File?
+
+  fn hand(self, piece: Bytes) -> ! {
+    if piece.len() == 0 {
+      return
+    }
+    match self.file {
+      some(f) -> f.write_block(piece)?
+      none -> match self.to {
+        Parts(give) -> give(piece)?
+        _ -> {}
+      }
+    }
+  }
+}
+
+// A body that was read, empty when it went elsewhere, and whether the
+// connection can carry another request.
+type Got {
+  body: Bytes
+  reusable: Bool
+}
+
+// Where the CRLF that ends the line at `from` is; -1 when it isn't there yet.
+private fn line_end(buf: Bytes, from: Int) -> Int {
+  var i = from
+  while i + 1 < buf.len() {
+    if buf.byte(i) == 13 and buf.byte(i + 1) == 10 {
+      return i
+    }
+    i += 1
+  }
+  -1
 }
 
 // Whether a request can be sent again without being asked: the method does
@@ -2228,7 +2423,7 @@ enum Tried {
   Stale
 }
 
-fn request_bytes(method: String, u: Url, headers: Map[String, String], body: Bytes, via_proxy: Bool, body_type: String) -> Bytes {
+fn request_bytes(method: String, u: Url, headers: Map[String, String], body: Bytes, via_proxy: Bool, body_type: String, unpack: Bool) -> Bytes {
   let default = if u.https { 443 } else { 80 }
   let host = if u.host.contains(":") { "[{u.host}]" } else { u.host }
   let port = if u.port == default { "" } else { ":{u.port}" }
@@ -2249,7 +2444,7 @@ fn request_bytes(method: String, u: Url, headers: Map[String, String], body: Byt
     head = head + "User-Agent: binx/{os.binx_version()}\r\n"
   }
   if not has_encoding {
-    head = head + "Accept-Encoding: gzip\r\n"
+    head = head + "Accept-Encoding: {unpack ? "gzip" : "identity"}\r\n"
   }
   if body_type != "" and not has_type {
     head = head + "Content-Type: {clean(body_type)}\r\n"
