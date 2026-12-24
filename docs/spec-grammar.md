@@ -279,7 +279,7 @@ fn main() {
 
 ### 4.2 Keywords
 
-These words are always keywords and can never be identifiers:
+These words are keywords:
 
 | | | | | |
 |---|---|---|---|---|
@@ -288,6 +288,40 @@ These words are always keywords and can never be identifiers:
 | `import` | `in` | `let` | `match` | `none` |
 | `not` | `or` | `return` | `spawn` | `true` |
 | `type` | `var` | `while` | | |
+
+A keyword can't name a variable, a parameter, a function, a type, a constant
+or an enum case. Every keyword but `true`, `false` and `none` can name a
+**field or a method**, where nothing else could be meant:
+
+- right after a `.` it's lexed as an identifier: `event.type`, `m.match(s)`;
+- before `:` where a field is declared, in a `type` or in an enum case:
+  `type: String`;
+- before `(` where a method is declared: `fn match(self)`;
+- before `:` as a named argument: `Event(type: "left")`.
+
+```binx
+type Event {
+  type: String
+
+  fn match(self, other: String) -> Bool {
+    self.type == other
+  }
+}
+
+fn main() {
+  let e = Event(type: "left")
+  print("{e.type} {e.match("left")}")
+}
+// prints:
+// left true
+```
+
+```binx-error
+// error: expected a name for the variable, found `type`
+fn main() {
+  let type = 1
+}
+```
 
 **Refused words.** `null` and `nil` are lexer errors ("BinX has no `null`"),
 wherever they appear outside strings and comments.

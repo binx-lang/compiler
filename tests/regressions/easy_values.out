@@ -1,0 +1,10 @@
+200 [] 0 -
+200 [saved] 0 -
+200 [saved] 1 -
+200 [saved] 1 all
+arrived 8 f true
+{"type":"left","in":3,"fn":"f"}
+late 9 g
+square 4
+dot
+8

@@ -198,6 +198,18 @@ impl Parser {
         }
     }
 
+    /// The name of a field or a method being declared: a keyword is fine
+    /// when `next` follows it (`type: String`, `fn match(self)`), as it's
+    /// only ever used after a dot or as a label.
+    fn member(&mut self, next: Tok, ctx: &str) -> R<(String, Span)> {
+        if let Some(word) = self.peek().as_name() {
+            if self.peek_at(1) == &next {
+                return Ok((word.to_string(), self.advance().span));
+            }
+        }
+        self.ident(ctx)
+    }
+
     /// After `import`: `stats`, `math as m` or `stats.{average, median}`.
     fn import(&mut self) -> R<Import> {
         let (module, span) = self.ident("of the module to import")?;
@@ -1038,8 +1050,10 @@ impl Parser {
                 return Err(Diag::new("`#[Sensitive]` goes on a field or a type, not a method", self.span())
                     .help("put it on the line above the field to hide: `#[Sensitive]` then `password: String`"));
             }
-            let (fname, fspan) =
-                self.ident("for the field, or `fn` for a method (or `}` to finish the type)")?;
+            let (fname, fspan) = self.member(
+                Tok::Colon,
+                "for the field, or `fn` for a method (or `}` to finish the type)",
+            )?;
             self.type_colon("field", &fname)?;
             let ty = self.type_expr()?;
             // `= value`: the field's default (src/defaults.rs).
@@ -1131,7 +1145,8 @@ impl Parser {
     fn starts_method(&self) -> bool {
         let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
         match self.peek() {
-            Tok::Fn | Tok::At => true,
+            Tok::At => true,
+            Tok::Fn => !matches!(next, Some(Tok::Colon)), // a field named `fn`
             Tok::Var => matches!(next, Some(Tok::Fn)),
             Tok::Ident(w) => w == "private" && matches!(next, Some(Tok::Fn | Tok::Var)),
             _ => false,
@@ -1157,7 +1172,7 @@ impl Parser {
                 .help("a method is written `fn name(self) {`, `private fn name(self) {` or `var fn name(self) {`"));
         }
         self.expect(Tok::Fn, "")?;
-        let (mname, name_span) = self.ident("for the method")?;
+        let (mname, name_span) = self.member(Tok::LParen, "for the method")?;
         self.expect(Tok::LParen, "after the method name")?;
         // `self` first: the value the method is called on.
         let self_span = self.span();
@@ -1319,7 +1334,7 @@ impl Parser {
             let mut fields = Vec::new();
             if self.eat(&Tok::LParen) {
                 while !self.at(&Tok::RParen) {
-                    let (fname, fspan) = self.ident("for the case's field")?;
+                    let (fname, fspan) = self.member(Tok::Colon, "for the case's field")?;
                     self.expect(
                         Tok::Colon,
                         "after the field name (fields need a type, like `Circle(radius: Float)`)",
@@ -2131,6 +2146,11 @@ impl Parser {
                     let s = self.advance().span;
                     self.advance();
                     Some((n, s))
+                }
+                (t, Tok::Colon) if t.as_name().is_some() => {
+                    let s = self.advance().span;
+                    self.advance();
+                    t.as_name().map(|n| (n.to_string(), s))
                 }
                 _ => None,
             };

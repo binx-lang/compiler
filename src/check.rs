@@ -5358,7 +5358,7 @@ impl Checker {
                 span,
             )
             .help(format!(
-                "give every field a value: {name}({}); fields with a default can be left out when the others are named",
+                "give every field a value: {name}({}); fields with a default can be left out: the last ones, or any when the others are named",
                 list.iter()
                     .map(|n| format!("{n}: ..."))
                     .collect::<Vec<_>>()

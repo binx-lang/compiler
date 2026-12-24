@@ -1,0 +1,66 @@
+/*
+  Default values left out in order, and keywords as the names of fields and
+  methods.
+*/
+
+import json
+
+type Reply {
+  status: Int
+  body: String = ""
+  headers: Map[String, String] = {}
+  else: String? = none
+}
+
+// `type` and `in` are in most JSON.
+type Event {
+  type: String
+  in: Int = 5
+  fn: String = "f"
+
+  fn match(self, other: String) -> Bool {
+    self.type == other
+  }
+
+  var fn return(self) {
+    self.in += 1
+  }
+}
+
+enum Shape {
+  Square(for: Int)
+  Dot
+
+  fn type(self) -> String {
+    match self {
+      Square(side) -> "square {side}"
+      Dot -> "dot"
+    }
+  }
+}
+
+fn show(r: Reply) {
+  print("{r.status} [{r.body}] {r.headers.len()} {r.else ?? "-"}")
+}
+
+fn main() {
+  show(Reply(200))
+  show(Reply(200, "saved"))
+  show(Reply(200, "saved", {"a": "b"}))
+  show(Reply(200, "saved", {"a": "b"}, "all"))
+  var e = Event("arrived")
+  e.in = 7
+  e.return()
+  print("{e.type} {e.in} {e.fn} {e.match("arrived")}")
+  print(json.encode(Event(type: "left", in: 3)))
+  let read: Event? = json.decode("\{\"type\":\"late\",\"in\":9,\"fn\":\"g\"\}")
+  match read {
+    some(r) -> print("{r.type} {r.in} {r.fn}")
+    none -> print("not read")
+  }
+  print(Square(for: 4).type())
+  print(Dot.type())
+  // A keyword after a dot doesn't carry on to the next line.
+  let last = e.in
+  print("{last}")
+}

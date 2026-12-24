@@ -29,27 +29,28 @@ const INDENT: &str = "  ";
 /// Formats BinX source. Code that doesn't parse is refused (with the
 /// parser's error), so formatting never rearranges a half-written program.
 pub fn format(src: &str) -> Result<String, Diag> {
-    let toks = lex(src, 0)?;
+    let toks = lex_names(src)?;
     // Syntax only: the standard library's `extern fn` is allowed too.
     let parse = |toks: &[Token]| crate::parser::parse(toks.to_vec(), 0, "", true).map(|(m, _)| m);
     let low = parse(&toks)?.low_braces;
     // A `{` or `else` on a line of its own moves up to the line before:
     // `if x > 3 {` and `} else {`, the one BinX style.
     let joined = join_braces(src, &toks, &low);
-    let (joined, joined_toks) = match lex(&joined, 0) {
+    let (joined, joined_toks) = match lex_names(&joined) {
         Ok(t) if parse(&t).is_ok() => (joined, t),
         _ => (src.to_string(), toks.clone()),
     };
     // A type's fields and an enum's cases go one per line, without commas.
     let spread = spread_types(&joined, &joined_toks);
-    let (from, from_toks) = match lex(&spread, 0) {
+    let (from, from_toks) = match lex_names(&spread) {
         Ok(t) if parse(&t).is_ok() => (spread.as_str(), t),
         _ => (joined.as_str(), joined_toks),
     };
     let (_, from_comments) = lex_with_comments(from)?;
     let out = format_tokens(from, &from_toks, &from_comments)?;
     // The safety net: same tokens, in the same order, and the same comments.
-    let (again, out_comments) = lex_with_comments(&out).map_err(|_| internal())?;
+    let again = lex_names(&out).map_err(|_| internal())?;
+    let (_, out_comments) = lex_with_comments(&out).map_err(|_| internal())?;
     let (_, src_comments) = lex_with_comments(src)?;
     // A block's `{` that a comment keeps on its own line.
     let out_low = parse(&again).map_err(|_| internal())?.low_braces;
@@ -59,6 +60,27 @@ pub fn format(src: &str) -> Result<String, Diag> {
         return Err(internal());
     }
     Ok(out)
+}
+
+/// The tokens, with each keyword that names a field, a method or a label
+/// (`type: String`, `fn match(self)`) as the name it is, so it's spaced and
+/// laid out like one.
+fn lex_names(src: &str) -> Result<Vec<Token>, Diag> {
+    let mut toks = lex(src, 0)?;
+    for k in 0..toks.len().saturating_sub(1) {
+        let Some(word) = toks[k].tok.as_name() else {
+            continue;
+        };
+        let names = match (k.checked_sub(1).map(|p| &toks[p].tok), &toks[k + 1].tok) {
+            (Some(Tok::Fn), Tok::LParen) => true,
+            (Some(Tok::LParen | Tok::Comma | Tok::LBrace | Tok::Newline), Tok::Colon) => true,
+            _ => false,
+        };
+        if names {
+            toks[k].tok = Tok::Ident(word.to_string());
+        }
+    }
+    Ok(toks)
 }
 
 /// Each comment's text, without the spaces that end its lines (the

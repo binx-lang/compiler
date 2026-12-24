@@ -353,7 +353,8 @@ print(a.name)
 ```
 
 - **Fields go one per line**, as above. Commas between them work too, for a short type on one line: `type Point { x: Float, y: Float }`. `binx fmt` puts them back one per line.
-- Give every field a value, either all named (in any order) or all positional. Fields with a default (below) can be left out when the others are named.
+- Give every field a value, either all named (in any order) or all positional. Fields with a default (below) can be left out: the last ones, or any of them when the others are named.
+- A field or a method can have any word as its name, even one of the language's own: `type: String` for JSON's `"type"`, then `event.type` and `Event(type: "left")`. (Variables, parameters and functions can't: `let type = 1` is an error.)
 - Read fields with `.`. Change them with `.` on a `var`: `user.age += 1`.
 - A type can't contain itself directly (it could never be created), but `next: Node?` and `children: List[Node]` are fine.
 - As many fields as you need.
@@ -361,7 +362,7 @@ print(a.name)
 
 ### Default values
 
-A field can have a default, written after its type. A value built **by name** can then leave that field out:
+A field can have a default, written after its type. A value can then leave that field out:
 
 ```
 let FREE_SHIPPING = 0
@@ -376,10 +377,11 @@ type Order {
 
 let a = Order(cents: 1200)                 // city "Montreal", shipping 0, no lines, no note
 let b = Order(cents: 500, city: "Laval")   // a default is replaced by giving the field
-let c = Order("Quebec", 900, 0, [], none)  // in order: every field, as always
+let c = Order("Quebec", 900)               // in order: the last ones left out
 ```
 
-- **Only by name.** Built in order, every field is still given, so adding a field with a default never shifts values into the wrong field.
+- **By name, any of them; in order, the last ones.** `Order("Quebec", 900)` leaves out `shipping`, `lines` and `note`. To leave out `city` and give `cents`, name them.
+- **A type can grow without breaking anyone.** A new field **at the end, with a default,** changes nothing for the code that already builds the type. In the middle, it would move the values of code that builds it in order.
 - **A field without a default must be given.** `Order(city: "Laval")` stops with "`Order` needs a value for `cents`".
 - **A default is a fixed value**, the same every time: a literal, a constant, `none`, `[]`, `{}`, lists and maps of them, an enum case, a type built from them (`Line(sku: "none")`), arithmetic and text with `{CONSTANT}` in it, and methods on such values (`"".to_bytes()`). Never a call of your own function (`created: Time = time.now()` is an error): building a value runs no hidden code. For a value worked out each time, write a function that builds the type.
 - **Each value gets its own copy.** Two orders built with the default `lines` don't share a list: adding a line to one leaves the other alone.

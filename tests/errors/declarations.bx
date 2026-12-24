@@ -423,10 +423,11 @@ fn main() {
   print(Order(cents: 1200).city)
 }
 
-// case: `Order` has 2 field(s), but 1 value(s) were given
+// case: `Order` has 3 field(s), but 1 value(s) were given
 type Order {
   city: String
   cents: Int = 0
+  note: String
 }
 
 fn main() {

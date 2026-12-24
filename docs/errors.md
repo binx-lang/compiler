@@ -1267,12 +1267,13 @@ error: `Order` needs a value for `city`
   = help: add `city: ...`, or give it a default in the type: `city: Type = value`
 ```
 
-### `Order` has 2 field(s), but 1 value(s) were given
+### `Order` has 3 field(s), but 1 value(s) were given
 
 ```binx
 type Order {
   city: String
   cents: Int = 0
+  note: String
 }
 
 fn main() {
@@ -1281,12 +1282,12 @@ fn main() {
 ```
 
 ```text
-error: `Order` has 2 field(s), but 1 value(s) were given
- --> app.bx:7:9
+error: `Order` has 3 field(s), but 1 value(s) were given
+ --> app.bx:8:9
   |
-7 |   print(Order("Laval").city)
+8 |   print(Order("Laval").city)
   |         ^^^^^^^^^^^^^^
-  = help: give every field a value: Order(city: ..., cents: ...); fields with a default can be left out when the others are named
+  = help: give every field a value: Order(city: ..., cents: ..., note: ...); fields with a default can be left out: the last ones, or any when the others are named
 ```
 
 ### a field's default must be a fixed value, and `city` isn't
@@ -2854,7 +2855,7 @@ error: `User` has 2 field(s), but 1 value(s) were given
   |
 7 |   let u = User("Ana")
   |           ^^^^^^^^^^^
-  = help: give every field a value: User(name: ..., age: ...); fields with a default can be left out when the others are named
+  = help: give every field a value: User(name: ..., age: ...); fields with a default can be left out: the last ones, or any when the others are named
 ```
 
 ### `User` has no field `email`
