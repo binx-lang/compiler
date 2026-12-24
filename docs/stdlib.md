@@ -474,7 +474,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.hmac_sha512(key, msg) -> Bytes` | HMAC-SHA-512: 64 bytes. |
 | `crypto.ed25519_public_key(seed) -> Bytes` | The 32-byte public key of a 32-byte secret seed (make a seed with `crypto.random_bytes(32)`). Another length panics. |
 | `crypto.ed25519_sign(seed, msg) -> Bytes` | The 64-byte Ed25519 signature (RFC 8032) of `msg`. The same seed and message always give the same signature. |
-| `crypto.ed25519_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a key or signature of the wrong length: they usually come from outside. |
+| `crypto.ed25519_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a key or signature of the wrong length: they usually come from outside. Also `false` for a key or signature written in a way RFC 8032 forbids, and for the few weak keys (points of small order) for which one signature holds for many messages. |
 | `crypto.hmac_sha256(key, msg) -> Bytes` | HMAC-SHA-256: 32 bytes only someone with the key can make (webhook signatures, tokens). |
 | `crypto.hmac_md5(key, msg) -> Bytes` | HMAC-MD5, 16 bytes: only for old protocols that ask for it (SMTP's CRAM-MD5 login). Use `hmac_sha256` for anything new. |
 | `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
