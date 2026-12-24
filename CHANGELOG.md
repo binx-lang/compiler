@@ -11,6 +11,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`binx fmt` keeps calculations in parentheses tidy:** `- discount` at the start of a line keeps its space, like `+ shipping`, and what's inside nested brackets is indented under its own line.
 - **Fixed: the interpreter and the playground could give a wrong result** when `continue` or `break` left the value of `total += ...` in a loop inside a larger calculation.
 - **A `var fn` changes its value in place**, instead of copying its lists and maps on every call: 80,000 calls that each push one number took 0.9 seconds, and take less than 1 ms. The same goes for `xs = add(xs, n)`. A copy made before still keeps what it had, and the interpreter and the playground gain as much.
+- **Fixed: the HTTP client's `timeout` didn't cover sending the request** ([docs](docs/http-client.md)): a server that stopped reading a big upload held the program for as long as it liked. With a limit of one second, the test took 20; it now takes one.
+- **`conn.write_bytes_within(data, ms)`** on plain and TLS connections ([docs](docs/stdlib.md)): a write that gives up in time.
+- **`fs.read_raw(path)` and `fs.open_raw(path)`** ([docs](docs/stdlib.md)) read a gzip file as it is, still packed, to copy it, hash it or send it.
+- **Fixed: some powers of two were printed with one digit too many**: 2^-24 is `5.960464477539063e-8`, and was printed as `5.9604644775390625e-8`. Both read back as the same number.
 - **New RSA keys, and P-521** ([docs](docs/stdlib.md#signatures-with-p-384-ecdsa-jwts-es384-and-web-certificates)): `crypto.rsa_generate(bits)`, `crypto.rsa_public_pem`, and `crypto.p521_*`, the same functions as P-256's and P-384's (JWT's ES512).
 - **Downloads of any size** ([docs](docs/http-client.md#large-downloads)): `http.sink(path)` writes an answer to a file as it comes, and `http.each_part(give)` hands it to your function piece by piece. Big answers kept in memory are also read much faster: the time grew with the square of the size.
 - **`fs.rename(from, to)`** ([docs](docs/stdlib.md)) gives a file another name in one step, replacing the one that was there.

@@ -1456,7 +1456,11 @@ type Pending {
 
   private fn on_link(self, l: Link, method: String, u: Url, headers: Map[String, String], body: Bytes, deadline: Int) -> Tried {
     let request = request_bytes(method, u, headers, body, l.key.ends_with("|proxy"), self.body_type, self.target.keeps())
-    if not l.link_write(request) {
+    let sent = l.link_write(request, deadline - time.now_ms()) catch _ {
+      l.link_close()
+      return Done(Unavailable("no complete answer in time (timeout)"))
+    }
+    if not sent {
       l.link_close()
       return Stale
     }
@@ -2036,11 +2040,12 @@ type Link {
   key: String
   idle_since: Int
 
-  fn link_write(self, data: Bytes) -> Bool {
+  // Sends all of `data`; a failure when the server didn't take it in `ms`.
+  fn link_write(self, data: Bytes, ms: Int) -> Bool! {
     match self.secure {
-      some(c) -> c.write_bytes(data)
+      some(c) -> c.write_bytes_within(data, ms)
       none -> match self.plain {
-        some(c) -> c.write_bytes(data)
+        some(c) -> c.write_bytes_within(data, ms)
         none -> false
       }
     }

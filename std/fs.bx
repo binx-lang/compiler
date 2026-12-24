@@ -33,6 +33,7 @@ extern fn bx_fs_read_chunk(fd: Int, max: Int) -> String?
 extern fn bx_fs_write_to(fd: Int, data: String) -> Bool
 extern fn bx_fs_close(fd: Int) -> Bool
 extern fn bx_fs_read_bytes_all(path: String) -> Bytes?
+extern fn bx_fs_read_raw(path: String) -> Bytes?
 extern fn bx_fs_read_bytes(fd: Int, max: Int) -> Bytes?
 extern fn bx_fs_seek(fd: Int, pos: Int) -> Bool
 extern fn bx_fs_write_bytes(path: String, data: Bytes) -> Bool
@@ -136,6 +137,15 @@ fn read(path: String) -> String! {
 // isn't text, like images or mainframe records.
 fn read_bytes(path: String) -> Bytes! {
   match bx_fs_read_bytes_all(path) {
+    some(data) -> data
+    none -> error(bx_os_take_error())
+  }
+}
+
+// `read_bytes`, but a gzip file comes as it is on the disk, still packed: to
+// copy it, hash it or send it.
+fn read_raw(path: String) -> Bytes! {
+  match bx_fs_read_raw(path) {
     some(data) -> data
     none -> error(bx_os_take_error())
   }
@@ -246,6 +256,12 @@ fn opened(path: String, mode: Int) -> File! {
 // (`.gz`, including bgzip) is decompressed as it is read.
 fn open(path: String) -> File! {
   opened(path, 0)
+}
+
+// `open`, but a gzip file is read as it is on the disk, still packed: to
+// copy it, hash it or send it.
+fn open_raw(path: String) -> File! {
+  opened(path, 3)
 }
 
 // Creates a file to write, or empties an existing one.

@@ -119,7 +119,7 @@ Failures without an answer are `Unavailable` (can't connect, the time ran out, t
 | `accept(type)`, `accept_json()` | The `Accept` header |
 | `with_query({"q": "Trois-Rivières"})` | Adds to the URL's query, encoded for you |
 | `with_body(text, type)`, `with_bytes(bytes, type)`, `with_json(value)`, `with_form(map)` | The body, for `send` |
-| `timeout(ms)` | The whole request, answer included, must finish in this time. Default 30 seconds |
+| `timeout(ms)` | The whole request, sending it and its answer included, must finish in this time. Default 30 seconds |
 | `connect_timeout(ms)` | Connecting (and the TLS handshake) must finish in this time. Default 10 seconds |
 | `retry(times, wait_ms)` | Tries again, `times` more times, waiting between tries, when the server is unreachable or answers 429 or 5xx. For any method: use it with a `POST` only when doing it twice is safe ([below](#connections-are-kept-and-reused)) |
 | `without_redirecting()`, `max_redirects(n)` | Redirects are followed, up to 5 by default |

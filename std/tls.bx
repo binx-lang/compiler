@@ -196,6 +196,29 @@ type Conn {
     true
   }
 
+  // `write_bytes`, but in at most `ms` milliseconds: Unavailable when the
+  // other side didn't take all of `data` in time. Part of it may have been
+  // sent, so close the connection then. false if the connection is broken.
+  fn write_bytes_within(self, data: Bytes, ms: Int) -> Bool! {
+    bx_io_limit(ms)
+    var done = 0
+    while done < data.len() {
+      done = bx_ssl_write_bytes(self.session, data, done)
+      if done < 0 {
+        bx_io_unlimit()
+        return false
+      }
+      if bx_io_wait_needed() {
+        bx_park()
+        if bx_io_timed_out() {
+          return Unavailable("the data wasn't taken within {ms} ms")
+        }
+      }
+    }
+    bx_io_unlimit()
+    true
+  }
+
   // This process keeps the connection from now on. A connection belongs to
   // the process that read or wrote it last, and closes when that one
   // crashes or is stopped: a pool keeps each connection that comes back,

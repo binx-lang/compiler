@@ -841,13 +841,14 @@ static int write_all(int fd, const char *p, size_t n) {
 }
 
 // Opens `path`: mode 0 to read, 1 to create (or empty) and write, 2 to
-// append. The file's number, or -1.
+// append, 3 to read a gzip file as it is, still packed. The file's number, or -1.
 int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     clear_err();
     char p[1024];
-    const char *what = mode == 0 ? "open" : "create";
+    int reading = mode == 0 || mode == 3;
+    const char *what = reading ? "open" : "create";
     if (!cpath(path, p, sizeof p, what)) return -1;
-    int flags = mode == 0 ? O_RDONLY : mode == 1 ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY | O_CREAT | O_APPEND;
+    int flags = reading ? O_RDONLY : mode == 1 ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY | O_CREAT | O_APPEND;
     int fd = open(p, flags | O_CLOEXEC, 0644);
     if (fd < 0) {
         set_errno(what, p, errno);
@@ -867,7 +868,7 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     File *f = calloc(1, sizeof(File));
     if (!f) bx_fatal("out of memory");
     f->fd = fd;
-    f->writing = mode != 0;
+    f->writing = !reading;
     f->cap = 1 << 16;
     f->buf = malloc(f->cap);
     if (!f->buf) bx_fatal("out of memory");
@@ -883,7 +884,7 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
             file_free(f);
             return -1;
         }
-        if (n >= 2 && f->buf[0] == 0x1f && f->buf[1] == 0x8b) {
+        if (mode == 0 && n >= 2 && f->buf[0] == 0x1f && f->buf[1] == 0x8b) {
             pthread_once(&crc_once, crc_init);
             f->gz = calloc(1, sizeof(Gz));
             if (!f->gz) bx_fatal("out of memory");
@@ -1032,9 +1033,9 @@ int64_t bx_fs_close(int64_t h) {
     return ok;
 }
 
-// The whole file (decompressed if it is gzip). NULL on an error.
-BxStr *bx_fs_read(const BxStr *path) {
-    int64_t fd = bx_fd_take(bx_fs_open(path, 0));
+// The whole file. NULL on an error.
+static BxStr *read_whole(const BxStr *path, int64_t mode) {
+    int64_t fd = bx_fd_take(bx_fs_open(path, mode));
     if (fd < 0) return NULL;
     File *f = files[fd];
     int r;
@@ -1045,6 +1046,10 @@ BxStr *bx_fs_read(const BxStr *path) {
     file_free(f);
     return s;
 }
+
+// Decompressed if it is gzip; and as it is on the disk.
+BxStr *bx_fs_read(const BxStr *path) { return read_whole(path, 0); }
+BxStr *bx_fs_read_raw(const BxStr *path) { return read_whole(path, 3); }
 
 // fs.write_bytes(path, b) and file.write_bytes(b): Bytes are Strings inside.
 int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append);
