@@ -6,6 +6,12 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A calculation ends at the end of its line; over several lines it goes in parentheses** ([how](docs/language.md#long-calculations)). `let t = price` with `- discount` on the next line used to lose the discount without a word: now it's an error, and so is any line whose result goes nowhere, like `price * 2` or `price == 5`. When a line ends with the sign, `binx check --fix` writes the parentheses.
+- **Inside a calculation, you only calculate** ([the rules](docs/language.md#a-calculation-only-calculates)), as in Go and Swift: changing a variable, `break`, `continue` and `return` are for a line of their own, or an `if`, `match` or `catch` that is the whole value. `let v = match p { ... none -> continue }` works as before.
+- **`binx fmt` keeps calculations in parentheses tidy:** `- discount` at the start of a line keeps its space, like `+ shipping`, and what's inside nested brackets is indented under its own line.
+- **Fixed: the interpreter and the playground could give a wrong result** when `continue` or `break` left the value of `total += ...` in a loop inside a larger calculation.
+- **`binx build` says when clang is missing on Linux**, once: the program works, but number-heavy code runs slower ([why](docs/faq.md#does-binx-use-llvm-do-i-need-to-install-it)).
+- **Loops deep inside one another build about 4 times faster**: 300 levels took 2.1 seconds, and take 0.6. Programs run as fast as before, and the loops still let other processes run.
 - **Fixed: a long chain of small functions, each calling the next, took minutes to build**: each was compiled with the code of all the others in it. 1,000 of them now build in under 2 seconds, and programs without such chains compile to the same code as before.
 - **Security: `binx update` accepted a changed download cache, and hid a tag that had moved.** It wrote the changed files' checksum into a new `binx.lock`, and said "everything is up to date" when a version's tag pointed to other files. Both now stop it, with what to do; a branch that moved on is listed with its old and new commits.
 - **A package can be named by a commit's first digits** (`github.com/acme/money@9ab99ad4`), as the docs said; it always failed. A damaged `binx.lock` is an error with a way out, not a crash.

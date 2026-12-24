@@ -70,6 +70,15 @@ A BinX process starts with a 256-byte stack and grows only if it needs to, so a 
 
 Speed and simplicity of deployment: a BinX program is one small executable with no runtime to install. Number-heavy functions also go through LLVM, the optimizer behind Clang and Rust.
 
+### Does BinX use LLVM? Do I need to install it?
+
+Yes, for code that calculates a lot, and only while building: a finished program doesn't need it. BinX uses the clang already on your computer instead of bringing its own copy of LLVM, which keeps its download several times smaller.
+
+- **On a Mac** there's nothing to do: clang comes with the Xcode Command Line Tools.
+- **On Linux**, install clang 15 or newer: `sudo apt install clang`. Without it everything still works, compiled by BinX's own back end, but number-heavy code runs slower: two loop-heavy programs took 1.3 and 1.6 times as long. `binx build` says so, once.
+
+`binx report` shows which one BinX found. If your clang has a version in its name, tell BinX: `export BINX_CLANG=clang-16`.
+
 ### Does a BinX program need anything installed where it runs?
 
 No. `binx build` makes one file with everything in it. On Linux the C library is built in too, so it runs on any Linux, even an empty `scratch` container. `--system-libc` makes a smaller file that uses the system's C library and gets its security updates, but then needs a Linux that has it (not Alpine). On macOS every program uses the system's `libSystem`, which every Mac has. The system and processor must match the server's; `binx build --target linux-x86_64` (or `linux-arm64`) builds for a Linux server from a Mac. See [Deploying](deploying.md), which also explains the errors you can see when a program won't start.

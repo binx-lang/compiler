@@ -431,6 +431,42 @@ impl Tok {
         )
     }
 
+    /// The operators of calculations and conditions: one at the end of a line
+    /// needs parentheses around the calculation (`Token::split`).
+    fn calculates(&self) -> bool {
+        self.continues_line() && (matches!(self, Tok::Not | Tok::Tilde) || self.joins_values())
+    }
+
+    /// Operators written between two values.
+    pub fn joins_values(&self) -> bool {
+        use Tok::*;
+        matches!(
+            self,
+            Plus | Minus
+                | PlusWrap
+                | MinusWrap
+                | StarWrap
+                | Star
+                | Slash
+                | Percent
+                | EqEq
+                | NotEq
+                | Lt
+                | Le
+                | Gt
+                | Ge
+                | And
+                | Or
+                | Amp
+                | Pipe
+                | Caret
+                | Shl
+                | Shr
+                | Coalesce
+                | Elvis
+        )
+    }
+
     pub fn describe(&self) -> String {
         use Tok::*;
         match self {
@@ -531,6 +567,9 @@ pub enum IPart {
 pub struct Token {
     pub tok: Tok,
     pub span: Span,
+    /// An operator of a calculation with a line break after it, outside `( )`
+    /// and `[ ]`: the parser says where the parentheses go.
+    pub split: bool,
 }
 
 /// Lexes a whole file whose spans start at `base` in the source map.
@@ -629,6 +668,7 @@ fn lex_range(
                 out.push(Token {
                     tok: Tok::Attr(name),
                     span: Span::new(i, j + 1),
+                    split: false,
                 });
                 i = j + 1;
                 continue;
@@ -659,14 +699,18 @@ fn lex_range(
                 // does (as in Go): `x = 1 /* ... */ y = 2` on two lines is two
                 // statements.
                 if src[start..i].contains('\n') && !matches!(open.last(), Some(b'(' | b'[')) {
-                    let skip = match out.last() {
+                    let skip = match out.last_mut() {
                         None => true,
-                        Some(t) => t.tok == Tok::Newline || t.tok.continues_line(),
+                        Some(t) => {
+                            t.split |= t.tok.calculates();
+                            t.tok == Tok::Newline || t.tok.continues_line()
+                        }
                     };
                     if !skip {
                         out.push(Token {
                             tok: Tok::Newline,
                             span: Span::new(start, start + 1),
+                            split: false,
                         });
                     }
                 }
@@ -676,14 +720,18 @@ fn lex_range(
                 if matches!(open.last(), Some(b'(' | b'[')) {
                     continue;
                 }
-                let skip = match out.last() {
+                let skip = match out.last_mut() {
                     None => true,
-                    Some(t) => t.tok == Tok::Newline || t.tok.continues_line(),
+                    Some(t) => {
+                        t.split |= t.tok.calculates();
+                        t.tok == Tok::Newline || t.tok.continues_line()
+                    }
                 };
                 if !skip {
                     out.push(Token {
                         tok: Tok::Newline,
                         span: Span::new(start, start + 1),
+                        split: false,
                     });
                 }
             }
@@ -740,6 +788,7 @@ fn lex_range(
                 out.push(Token {
                     tok: Tok::Int(v),
                     span: Span::new(start, i),
+                    split: false,
                 });
             }
             b'0'..=b'9' => {
@@ -799,6 +848,7 @@ fn lex_range(
                     out.push(Token {
                         tok: Tok::Float(v.to_bits()),
                         span: Span::new(start, i),
+                        split: false,
                     });
                     continue;
                 }
@@ -808,12 +858,14 @@ fn lex_range(
                     out.push(Token {
                         tok: Tok::BigInt,
                         span: Span::new(start, i),
+                        split: false,
                     });
                     continue;
                 }
                 out.push(Token {
                     tok: Tok::Int(v),
                     span: Span::new(start, i),
+                    split: false,
                 });
             }
             b'"' if i + 2 < n && b[i + 1] == b'"' && b[i + 2] == b'"' => {
@@ -822,6 +874,7 @@ fn lex_range(
                 out.push(Token {
                     tok,
                     span: Span::new(start, end),
+                    split: false,
                 });
                 i = end;
             }
@@ -832,6 +885,7 @@ fn lex_range(
                 out.push(Token {
                     tok: string_tok(parts, bytes),
                     span: Span::new(start, i),
+                    split: false,
                 });
             }
             b'\'' => {
@@ -863,6 +917,7 @@ fn lex_range(
                 out.push(Token {
                     tok: Tok::Str(lit),
                     span: Span::new(start, i),
+                    split: false,
                 });
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
@@ -903,6 +958,7 @@ fn lex_range(
                 out.push(Token {
                     tok,
                     span: Span::new(start, i),
+                    split: false,
                 });
             }
             _ => {
@@ -1026,6 +1082,7 @@ fn lex_range(
                 out.push(Token {
                     tok,
                     span: Span::new(i, i + len),
+                    split: false,
                 });
                 i += len;
             }
@@ -1044,11 +1101,13 @@ fn lex_range(
         out.push(Token {
             tok: Tok::Newline,
             span: Span::new(n, n),
+            split: false,
         });
     }
     out.push(Token {
         tok: Tok::Eof,
         span: Span::new(n, n),
+        split: false,
     });
     Ok(out)
 }

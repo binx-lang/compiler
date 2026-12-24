@@ -7,7 +7,7 @@ use crate::ast::Program;
 use crate::check::{self, Checked, Unused};
 use crate::diag::{Diag, SourceMap};
 use crate::stdlib::STD;
-use crate::{edition, failures, lexer, parser};
+use crate::{calc, edition, failures, lexer, parser};
 
 pub struct Loaded {
     pub sm: SourceMap,
@@ -49,6 +49,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];
     let mut next_id = 0;
+    let mut split = Vec::new();
     while let Some((module, shown, text, is_std)) = queue.pop() {
         let base = sm.add(shown, text.clone());
         let toks = match lexer::lex(&text, base) {
@@ -74,6 +75,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
             Err(d) => return Err((sm, d)),
         };
         next_id = n;
+        split.extend(calc::split(&m, &module));
         let mut imports = Vec::new();
         let mut spans = Vec::new();
         let mut globals: HashMap<String, String> = HashMap::new();
@@ -148,6 +150,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         return Err((sm, d));
     }
     // As in the compiler: `catch` and failures passed up by themselves.
+    if let Err(d) = calc::check(&prog, &checked) {
+        return Err((sm, d));
+    }
     let failure_report = failures::analyze(&prog, &checked, &sm);
     // Closures become functions; failures are rewritten too.
     let closures = crate::closures::lower(&mut prog, &checked, &mut next_id);
@@ -176,6 +181,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     }
     let mut unused: Vec<Unused> = std::mem::take(&mut checked.unused)
         .into_iter()
+        .chain(split)
         .filter(|u| !STD.iter().any(|(n, _)| *n == u.module))
         .collect();
     unused.sort_by_key(|u| u.diag.span.start);

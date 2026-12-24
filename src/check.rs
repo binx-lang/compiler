@@ -761,6 +761,9 @@ pub fn is_time_struct(name: &str) -> bool {
 pub struct Checked {
     /// `x.m(...)` calls of `var fn`s, to become `x = x.m(...)`.
     pub var_calls: Vec<usize>,
+    /// Lines that calculate something nobody uses: errors in the code as
+    /// written (calc.rs), not in what a later pass made of it.
+    pub nowhere: Vec<Diag>,
     /// Uses of constants, to become calls of their hidden functions.
     pub const_uses: Vec<usize>,
     /// Expressions that pass their failure up by themselves, and `catch`
@@ -1374,6 +1377,8 @@ pub enum Fix {
     /// Rename the variable (its value has a call that must still run, or
     /// could stop the program).
     Rename { span: Span, to: String },
+    /// Write the parentheses of a calculation over several lines (calc.rs).
+    Wrap(SplitCalc),
     /// Needs a person to decide.
     Manual,
 }
@@ -1480,6 +1485,8 @@ struct Checker {
     stmt_expr: Option<usize>,
     /// `x.m(...)` calls of `var fn`s: lowered to `x = x.m(...)`.
     var_calls: Vec<usize>,
+    /// Lines that calculate something nobody uses.
+    nowhere: Vec<Diag>,
     /// Uses of constants (`MAX`, `http.MAX`): lowered to calls of their
     /// hidden functions (consts.rs).
     const_uses: Vec<usize>,
@@ -1564,6 +1571,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         method_owner: None,
         stmt_expr: None,
         var_calls: Vec::new(),
+        nowhere: Vec::new(),
         const_uses: Vec::new(),
         consts: prog
             .consts
@@ -1992,6 +2000,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
         var_calls: std::mem::take(&mut c.var_calls),
+        nowhere: std::mem::take(&mut c.nowhere),
         const_uses: std::mem::take(&mut c.const_uses),
         auto_try: std::mem::take(&mut c.auto_try),
         drop_tails: std::mem::take(&mut c.drop_tails),
@@ -3347,9 +3356,72 @@ impl Checker {
                     )
                     .help("to fail here, return it: `return error(\"...\")`"));
                 }
+                if !need_value {
+                    self.goes_nowhere(e);
+                }
                 Ok(t)
             }
         }
+    }
+
+    /// A value calculated on a line of its own and used by nothing: a
+    /// mistake, as in Go. A call is allowed: it may be there for what it does.
+    fn goes_nowhere(&mut self, e: &Expr) {
+        // `find(id) ?? panic("...")` stops the program or goes on.
+        let acts = |x: &Expr| matches!(self.types[x.id], Type::Never | Type::Unit);
+        let help = match &e.kind {
+            ExprKind::Coalesce(_, b) | ExprKind::Elvis(_, b) if acts(b) => return,
+            ExprKind::Unary(UnOp::Neg, _) => {
+                "to go on with the calculation of the line above, put the whole calculation in parentheses: `let total = (`, one value per line, then `)`"
+            }
+            ExprKind::Binary(BinOp::Eq, ..) => {
+                "`==` compares: to change the variable, write a single `=`"
+            }
+            ExprKind::Int(v) if *v < 0 => {
+                "to go on with the calculation of the line above, put the whole calculation in parentheses: `let total = (`, one value per line, then `)`"
+            }
+            // `none -> false`, where there's nothing to do.
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None => {
+                "use the value, or remove the line; where there is nothing to do, like in a `match` case, write `{}`"
+            }
+            ExprKind::Float(_)
+            | ExprKind::BigInt
+            | ExprKind::Decimal(_)
+            | ExprKind::Interp(_)
+            | ExprKind::Var(_)
+            | ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::Coalesce(..)
+            | ExprKind::Elvis(..)
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::List(_)
+            | ExprKind::Map(_) => {
+                "keep it in a variable (`let total = ...`), use it (`print(...)`, `return ...`), or remove the line"
+            }
+            _ => return,
+        };
+        // The last line of a function that says it returns nothing.
+        let ty = &self.types[e.id];
+        let help = if self.fn_tails.contains(&e.id)
+            && self.ret == Type::Unit
+            && self.fn_name != "main"
+            && !matches!(ty, Type::Unit | Type::Never)
+            && !help.starts_with('t')
+        {
+            format!(
+                "if it is what `{}` returns, say so in its first line: `{} -> {} {{`; if not, remove the line",
+                self.fn_name,
+                self.fn_head,
+                self.tn(ty)
+            )
+        } else {
+            help.to_string()
+        };
+        // Kept for the end: another error may say it better (an `if` without
+        // its `else`, whose value was meant to be the function's result).
+        self.nowhere
+            .push(Diag::new("the result of this line goes nowhere", e.span).help(help));
     }
 
     /// A `T!` result used as a statement: its error would be lost.

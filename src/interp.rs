@@ -293,6 +293,8 @@ struct FnCode {
 struct Loop {
     breaks: Vec<usize>,
     continues: Vec<usize>,
+    /// `Comp::held` where the loop is.
+    held: usize,
 }
 
 struct Comp<'a> {
@@ -304,6 +306,10 @@ struct Comp<'a> {
     scopes: Vec<HashMap<String, u32>>,
     nlocals: u32,
     loops: Vec<Loop>,
+    /// Values on the stack that a value being computed waits with: `break`
+    /// and `continue` in `total += match p { ... }` drop them. (Leaving a
+    /// larger calculation is an error: calc.rs.)
+    held: usize,
     /// In a `-> !` function: the `ok` case for finishing without a result.
     unit_ok: Option<usize>,
     /// `@unchecked(overflow)`: Int `+ - *` wrap around, as compiled code
@@ -377,6 +383,13 @@ impl<'a> Comp<'a> {
         self.scopes.pop();
     }
 
+    /// Before leaving the loop's body from inside a value.
+    fn drop_held(&mut self) {
+        for _ in self.loops.last().unwrap().held..self.held {
+            self.emit(Op::Pop);
+        }
+    }
+
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Let { name, value, .. } => {
@@ -392,7 +405,11 @@ impl<'a> Comp<'a> {
                     self.emit(Op::Store(root));
                 } else {
                     let steps = self.place_steps(&p);
+                    let indexes = p.steps.iter().filter(|s| matches!(s, Step::Index { .. }));
+                    let n = indexes.count();
+                    self.held += n;
                     self.expr(value);
+                    self.held -= n;
                     self.emit(Op::StorePath(root, steps));
                 }
             }
@@ -403,6 +420,7 @@ impl<'a> Comp<'a> {
                 self.loops.push(Loop {
                     breaks: vec![],
                     continues: vec![],
+                    held: self.held,
                 });
                 self.block(body);
                 self.emit(Op::Pop);
@@ -442,6 +460,7 @@ impl<'a> Comp<'a> {
                 self.loops.push(Loop {
                     breaks: vec![],
                     continues: vec![],
+                    held: self.held,
                 });
                 self.block(body);
                 self.emit(Op::Pop);
@@ -507,6 +526,7 @@ impl<'a> Comp<'a> {
                 self.loops.push(Loop {
                     breaks: vec![],
                     continues: vec![],
+                    held: self.held,
                 });
                 self.block(body);
                 self.emit(Op::Pop);
@@ -524,10 +544,12 @@ impl<'a> Comp<'a> {
                 }
             }
             StmtKind::Break => {
+                self.drop_held();
                 let j = self.emit(Op::Jmp(0));
                 self.loops.last_mut().unwrap().breaks.push(j);
             }
             StmtKind::Continue => {
+                self.drop_held();
                 let j = self.emit(Op::Jmp(0));
                 self.loops.last_mut().unwrap().continues.push(j);
             }
@@ -727,7 +749,9 @@ impl<'a> Comp<'a> {
                         self.patch(j);
                     }
                     _ => {
+                        self.held += 1;
                         self.expr(r);
+                        self.held -= 1;
                         let int = self.chk.types[l.id] == Type::Int;
                         let op = match op {
                             BinOp::Add if self.wrap && int => BinOp::WrapAdd,
@@ -1169,6 +1193,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             scopes: vec![HashMap::new()],
             nlocals: 0,
             loops: Vec::new(),
+            held: 0,
             unit_ok: chk.unit_ok_of(&f.ret),
             wrap: f.unchecked("overflow"),
         };

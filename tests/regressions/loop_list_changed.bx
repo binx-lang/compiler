@@ -1,15 +1,15 @@
 // A loop goes over the list as it was when the loop began, wherever in its
-// body the list changes. (LLVM's loop saw a change inside `1 + (if ...)`.)
+// body the list changes. (LLVM's loop once missed a change inside a value.)
 fn item() -> Int {
   var xs = [1, 2, 3]
   var t = 0
   for v in xs {
-    let y = 1 + (if v == 1 {
+    let y = if v == 1 {
       xs[2] = 100
-      1
+      2
     } else {
-      0
-    })
+      1
+    }
     t += v * y
   }
   t
@@ -19,12 +19,12 @@ fn pushed() -> Int {
   var xs = [1, 2, 3]
   var t = 0
   for v in xs {
-    t += v + (if v < 3 {
+    t += if v < 3 {
       xs.push(50)
-      0
+      v
     } else {
-      1
-    })
+      v + 1
+    }
   }
   t * 1000 + xs.len()
 }
@@ -46,12 +46,13 @@ fn in_an_index() -> Int {
   var ys = [0, 0, 0]
   var t = 0
   for v in xs {
-    ys[if v == 1 {
+    let at = if v == 1 {
       xs[1] = 70
       0
     } else {
       1
-    }] = v
+    }
+    ys[at] = v
     t += v
   }
   t * 1000 + ys[1]

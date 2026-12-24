@@ -150,6 +150,105 @@ fn fmt_command() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// `--fix` puts a calculation over several lines in parentheses, whatever is
+/// in it, and the program does what it did.
+#[test]
+fn check_fix_writes_parentheses() {
+    let d = temp("fix-split");
+    let before = r#"fn find(id: Int) -> Int? {
+  id > 1 ? id : none
+}
+
+fn main() {
+  let price = 100
+  let tax = 5
+  let total = price * 2 +
+    tax - // the discount
+    30
+  let same = (price + 1) *
+    (tax +
+      1)
+  if total > 0 and
+    not
+      (same < 0) or
+    tax == 0 {
+    print("{total} {same}")
+  }
+  var n = find(1) ??
+    find(2) ??
+    0
+  n += if tax > 1 and
+    tax < 9 {
+    let part = 10 -
+      1
+    part
+  } else {
+    0
+  }
+  let f = fn(x: Int) => x +
+    1
+  while n +
+    1 < 20 {
+    n = f(n) +
+      -1 -
+      -2
+  }
+  print(n)
+}
+"#;
+    let after = r#"fn find(id: Int) -> Int? {
+  id > 1 ? id : none
+}
+
+fn main() {
+  let price = 100
+  let tax = 5
+  let total = (
+    price * 2
+    + tax // the discount
+    - 30
+  )
+  let same = (
+    (price + 1)
+    * (tax +
+      1)
+  )
+  if (
+    total > 0
+    and not
+    (same < 0)
+    or tax == 0
+  ) {
+    print("{total} {same}")
+  }
+"#;
+    fs::write(d.join("app.bx"), before).unwrap();
+    // `binx fmt` takes it as it is; a tidy file stays tidy.
+    let o = binx(&d, &["fmt", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = binx(&d, &["check", "app.bx"]);
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("calculations without parentheses: run `binx check --fix app.bx`"),
+        "{}",
+        err(&o)
+    );
+    let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let new = fs::read_to_string(d.join("app.bx")).unwrap();
+    assert!(new.starts_with(after), "{new}");
+    let o = binx(&d, &["fmt", "--check", "app.bx"]);
+    assert!(o.status.success(), "{new}\n{}", err(&o));
+    let o = binx(&d, &["run", "app.bx"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "175 606\n19\n",
+        "{new}\n{}",
+        err(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn check_fix_outcomes() {
     let d = temp("fix");
@@ -157,7 +256,7 @@ fn check_fix_outcomes() {
     fs::write(d.join("clean.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
     let o = binx(&d, &["check", "--fix", "clean.bx"]);
     assert!(
-        o.status.success() && err(&o).contains("nothing unused"),
+        o.status.success() && err(&o).contains("nothing to fix"),
         "{}",
         err(&o)
     );
@@ -338,7 +437,7 @@ fn check_fix_without_main() {
     // Neither the wrapper nor the tests' `main` was written.
     assert!(!d.join("__binx_check__.bx").exists());
     let o = binx(&d, &["check", "--fix", "orders.bx"]);
-    assert!(err(&o).contains("nothing unused"), "{}", err(&o));
+    assert!(err(&o).contains("nothing to fix"), "{}", err(&o));
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -534,6 +633,53 @@ fn test_no_compare() {
         1,
         "--no-compare only makes sense with",
     );
+}
+
+/// On a Linux without clang 15 or newer, `binx build` works and says, once,
+/// what installing it would give.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_missing_clang_is_said_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp("noclang");
+    fs::write(d.join("app.bx"), "fn main() {\n  print(\"hi\")\n}\n").unwrap();
+    let cases = [
+        ("exit 127", Some("there is no clang")),
+        (
+            "echo 'Debian clang version 14.0.6'",
+            Some("older than version 15"),
+        ),
+        ("echo 'clang version 19.1.0'", None),
+    ];
+    for (k, (script, says)) in cases.iter().enumerate() {
+        // A `clang` of ours, found before the system's.
+        let bin = d.join(format!("bin{k}"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("clang"), format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(bin.join("clang"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let build = || {
+            let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+                .args(["build", "app.bx", "-o", "app"])
+                .current_dir(&d)
+                .env("PATH", &path)
+                .env("BINX_HOME", d.join(format!("home{k}")))
+                .env_remove("BINX_CLANG")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", err(&o));
+            let run = Command::new(d.join("app")).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "hi\n");
+            err(&o)
+        };
+        let first = build();
+        match says {
+            Some(s) => assert!(first.contains(s) && first.contains("BINX_CLANG"), "{first}"),
+            None => assert!(!first.contains("clang"), "{first}"),
+        }
+        let second = build();
+        assert!(!second.contains("clang"), "said twice: {second}");
+    }
 }
 
 /// On Linux a build is one self-contained file by default (no C library

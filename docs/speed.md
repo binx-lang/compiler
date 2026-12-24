@@ -82,6 +82,10 @@ Functions are named as in the summary (`fib`, `[runtime] alloc`); pprof shows no
 
 How it works: 1000 times per second of CPU the program is paused for an instant, and binx notes which function it was in and which functions called it (every BinX function keeps a *frame pointer*, a link to its caller, so this is quick). Allocations are sampled every 64 KB. On Linux a timer signal does the pausing; on macOS, whose timer signals are too coarse, a thread of its own does, as macOS's own profilers do. Afterwards the addresses become names using the program's symbol table. Profiling costs a few percent of speed; the program's results are the same.
 
+## On Linux, install clang
+
+BinX compiles number-heavy code with clang (version 15 or newer). Every Mac with the developer tools has one; on Linux, `sudo apt install clang`. Without it the program works the same but those parts run slower. [More about it](faq.md#does-binx-use-llvm-do-i-need-to-install-it).
+
 ## Speed settings
 
 When the profile shows the time goes into arithmetic or list indexing in a hot loop, the checks BinX does there (overflow, index bounds) may be what's left to remove. Turn them off **only where it matters**, and measure: `binx bench` and `binx bench --unchecked` side by side show what you'd gain.

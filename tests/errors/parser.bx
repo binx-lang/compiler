@@ -293,3 +293,30 @@ fn main() {
   let f = fn(x: Int) x * 2
   print(f(1))
 }
+
+// case: a line can't start with `+` here
+fn main() {
+  let price = 100
+  let shipping = 20
+  let total = price
+    + shipping
+  print(total)
+}
+
+// case: a line can't start with `and` here
+fn main() {
+  let paid = true
+  let sent = false
+  let done = paid
+    and sent
+  print(done)
+}
+
+// case: this calculation goes on to the next line without parentheses
+fn main() {
+  let price = 100
+  let shipping = 20
+  let total = price +
+    shipping
+  print(total)
+}

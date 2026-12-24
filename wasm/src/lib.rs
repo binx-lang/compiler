@@ -11,6 +11,8 @@
 
 #[path = "../../src/ast.rs"]
 mod ast;
+#[path = "../../src/calc.rs"]
+mod calc;
 #[path = "../../src/check.rs"]
 mod check;
 #[path = "../../src/closures.rs"]
@@ -135,6 +137,14 @@ fn utf16(src: &str, byte: usize) -> usize {
 
 /// One diagnostic as JSON. Positions outside the user's file (in the
 /// standard library) are shown at the start of it.
+/// Unused code is shown greyed; a calculation without its parentheses isn't.
+fn kind(u: &check::Unused) -> &'static str {
+    match u.fix {
+        check::Fix::Wrap(_) => "error",
+        _ => "unused",
+    }
+}
+
 fn diag_json(sm: &SourceMap, src: &str, d: &Diag, kind: &str) -> String {
     let in_root = sm
         .files
@@ -165,7 +175,7 @@ fn load(src: &str) -> Result<frontend::Loaded, String> {
             let ds: Vec<String> = l
                 .unused
                 .iter()
-                .map(|u| diag_json(&l.sm, src, &u.diag, "unused"))
+                .map(|u| diag_json(&l.sm, src, &u.diag, kind(u)))
                 .collect();
             Err(format!("[{}]", ds.join(",")))
         }
@@ -187,7 +197,7 @@ pub unsafe extern "C" fn binx_check(p: *const u8, n: usize) -> *const u8 {
             let ds: Vec<String> = l
                 .unused
                 .iter()
-                .map(|u| diag_json(&l.sm, &src, &u.diag, "unused"))
+                .map(|u| diag_json(&l.sm, &src, &u.diag, kind(u)))
                 .collect();
             GOOD.with(|g| *g.borrow_mut() = Some((l, src.clone())));
             format!("[{}]", ds.join(","))

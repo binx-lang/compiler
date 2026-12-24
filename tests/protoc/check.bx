@@ -25,9 +25,9 @@ fn shop_order() -> shop_pb.Order {
     city: "Montréal",
     status: shop_pb.OrderStatusPaid,
     lines: [
-    shop_pb.OrderLine(sku: "maple-syrup", qty: 2, price: common_pb.Money(cents: 1299, currency: cad)),
-    shop_pb.OrderLine(sku: "poutine", qty: 1),
-  ],
+      shop_pb.OrderLine(sku: "maple-syrup", qty: 2, price: common_pb.Money(cents: 1299, currency: cad)),
+      shop_pb.OrderLine(sku: "poutine", qty: 1),
+    ],
     stock: {"maple-syrup": 40},
     by_id: {7: shop_pb.OrderLine(sku: "bagel", qty: 12)},
     tip: 0,

@@ -1,6 +1,7 @@
-// `continue`, `break` and `return` in the middle of an expression drop what
-// the expression had already computed: once it stayed on the stack, which
-// leaked, and could release a Float as if it were a String.
+// `continue`, `break` and `return` where a value is expected drop what was
+// already computed: once it stayed on the stack, which leaked, and could
+// release a Float as if it were a String. Inside a larger calculation they
+// are an error; what's left is `total += match ...` and `f()?`.
 fn text(i: Int) -> String {
   "a string made for number {i}"
 }
@@ -16,11 +17,11 @@ fn mixed(rate: Float) -> Float! {
   var total = 1.0
   for i in 0..20 {
     if i % 2 == 0 {
-      total += rate * (if i < 6 {
+      total += if i < 6 {
         continue
       } else {
-        2.0
-      })
+        rate * 2.0
+      }
     }
     let label = text(i) + "{may(i)}"
     total += label.len().to_float()
@@ -31,10 +32,11 @@ fn mixed(rate: Float) -> Float! {
 fn doubled(items: List[String]) -> List[String] {
   var out: List[String] = []
   for s in items {
-    out.push("item " + s + ": " + (match s.to_int() {
+    let shown = match s.to_int() {
       some(v) -> "{v * 2}"
       none -> { continue }
-    }))
+    }
+    out.push("item " + s + ": " + shown)
   }
   out
 }
@@ -44,28 +46,29 @@ fn until(items: List[String]) -> String {
   var i = 0
   while i < items.len() {
     for j in 0..3 {
-      seen += text(i) + (if j == 1 {
+      seen += if j == 1 {
         break
       } else {
-        ";"
-      })
+        text(i) + ";"
+      }
     }
-    seen += items[i] + (if items[i] == "stop" {
+    seen += if items[i] == "stop" {
       break
     } else {
-      ","
-    })
+      items[i] + ","
+    }
     i += 1
   }
   seen
 }
 
 fn early(i: Int) -> Int {
-  let s = text(i) + (if i % 2 == 0 {
+  var s = text(i)
+  s += if i % 2 == 0 {
     return i
   } else {
     "b"
-  })
+  }
   s.len()
 }
 
@@ -85,11 +88,11 @@ fn main() {
   // Many times: what stayed on the stack once overflowed it.
   var total = 0.0
   for i in 0..3000000 {
-    total += 1.5 * (if i % 3 != 0 {
+    total += if i % 3 != 0 {
       continue
     } else {
-      2.0
-    })
+      3.0
+    }
   }
   print(total)
 }

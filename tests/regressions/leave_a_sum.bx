@@ -1,0 +1,26 @@
+// `continue` and `break` in the value of `total += ...`, in a loop that is
+// itself inside a calculation: the interpreter left `total` on its stack, and
+// the calculation around it then used that.
+fn main() {
+  let first = 95
+  let a = first + (if first > 0 {
+    var part = 0
+    var parts = [0, 0]
+    for i in 0..5 {
+      part += if i % 2 == 0 {
+        i
+      } else {
+        continue
+      }
+      parts[i % 2] += if i < 4 {
+        10
+      } else {
+        break
+      }
+    }
+    part + parts[0]
+  } else {
+    0
+  })
+  print(a)
+}

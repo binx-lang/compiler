@@ -1,0 +1,101 @@
+// What a long calculation, and one with an `if` or `match` in it, may be.
+fn price(code: String) -> Int? {
+  let base = match code {
+    "a" -> 100
+    "b" -> 200
+    _ -> return none
+  }
+  base
+}
+
+fn twice(x: Int, f: fn(Int) -> Int) -> Int {
+  f(x / 2) + f(x)
+}
+
+fn main() {
+  let price_a = price("a") ?? 0
+  let shipping = 20
+  let discount = 30
+  let tax = 5
+
+  // Over several lines: in parentheses, the signs at either end, or mixed.
+  let first = (
+    price_a
+    + shipping
+    - discount
+    + tax
+  )
+  let last = (
+    price_a +
+    shipping -
+    discount +
+    tax
+  )
+  let mixed = (
+    price_a +
+    shipping
+    - discount
+    * (
+      1
+      + 1
+    )
+    + tax
+  )
+  print("{first} {last} {mixed}")
+  if (
+    first > 50
+    and last > 50
+    or not (
+      mixed > 0
+    )
+  ) {
+    print("all above 50")
+  }
+
+  // A calculation may have variables and loops of its own.
+  let sum = first + (if tax > 0 {
+    var part = 0
+    for i in 0..10 {
+      if i == 5 {
+        break
+      }
+      part += if i % 2 == 0 {
+        i
+      } else {
+        continue
+      }
+    }
+    part
+  } else {
+    0
+  })
+  print(sum)
+
+  // A closure in it too: its `return` is its own.
+  let half = 1 + twice(20, fn(x: Int) -> Int {
+    var y = x
+    if y > 15 {
+      return 0
+    }
+    y /= 2
+    y
+  })
+  print(half)
+
+  // The whole value of a line may change variables and leave.
+  var seen = 0
+  var total = 0
+  for code in ["a", "x", "b"] {
+    total += match price(code) {
+      some(p) -> {
+        seen += 1
+        p
+      }
+      none -> continue
+    }
+  }
+  print("{seen} {total}")
+
+  // The last lines of a function are its result, whatever they are.
+  print(price("x") ?? -1)
+}

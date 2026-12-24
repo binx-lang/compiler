@@ -1,4 +1,4 @@
-// test-panic: division by zero (at loop_regs.bx:112)
+// test-panic: division by zero (at loop_regs.bx:113)
 // Loops keep list lengths and items in registers, variables give their
 // registers back when their block ends, and divisors known to be >= 1 skip
 // the zero check. Each case here must still behave exactly like plain code.
@@ -39,7 +39,8 @@ fn pushes_hidden(n: Int) -> Int {
   var xs: List[Int] = [0]
   var acc = 0
   for i in 0..n {
-    acc = acc + xs[0] + if i % 2 == 0 {
+    acc += xs[0]
+    acc += if i % 2 == 0 {
       xs.push(i)
       xs.len()
     } else {

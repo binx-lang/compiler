@@ -258,15 +258,17 @@ fn main() {
 }
 
 #[test]
-fn a_line_ending_in_a_wrapping_operator_goes_on() {
+fn wrapping_operators_over_several_lines() {
     prints(
         "cont",
         r#"@unchecked(overflow)
 fn total(a: Int, b: Int, c: Int) -> Int {
-  a +%
+  (
+    a +%
     b *%
-    c -%
-    1
+    c
+    -% 1
+  )
 }
 
 fn main() {

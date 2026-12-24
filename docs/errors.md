@@ -4266,6 +4266,127 @@ error: the value of `n` must be Int, but this is Float
   = help: `x.to_int() ?? 0` (it drops the decimals), or declare it as Float
 ```
 
+### this changes `stock` in the middle of a calculation
+
+```binx
+fn main() {
+  var stock = 10
+  let total = stock + (if stock > 5 {
+    stock = 3
+    stock
+  } else {
+    0
+  })
+  print(total)
+}
+```
+
+```text
+error: this changes `stock` in the middle of a calculation
+ --> app.bx:4:5
+  |
+4 |     stock = 3
+  |     ^^^^^^^^^
+  = help: a calculation reads its values from left to right, so its result would depend on where `stock` is: change it on a line before, or store this value first: `let value = if ...`, then use `value`
+```
+
+### this changes `cities` in the middle of a calculation
+
+```binx
+fn main() {
+  var cities = ["Montreal"]
+  let n = cities.len() + (if cities.len() == 1 {
+    cities.push("Laval")
+    1
+  } else {
+    0
+  })
+  print(n)
+}
+```
+
+```text
+error: this changes `cities` in the middle of a calculation
+ --> app.bx:4:5
+  |
+4 |     cities.push("Laval")
+  |     ^^^^^^^^^^^^^^^^^^^^
+  = help: a calculation reads its values from left to right, so its result would depend on where `cities` is: change it on a line before, or store this value first: `let value = if ...`, then use `value`
+```
+
+### this changes `total` in the middle of a calculation
+
+```binx
+fn main() {
+  var total = 1
+  total += if total > 0 {
+    total = 100
+    1
+  } else {
+    0
+  }
+  print(total)
+}
+```
+
+```text
+error: this changes `total` in the middle of a calculation
+ --> app.bx:4:5
+  |
+4 |     total = 100
+  |     ^^^^^^^^^^^
+  = help: a calculation reads its values from left to right, so its result would depend on where `total` is: change it on a line before, or store this value first: `let value = if ...`, then use `value`
+```
+
+### `continue` in the middle of a calculation
+
+```binx
+fn main() {
+  for i in 0..4 {
+    let total = 100 + (if i == 2 {
+      continue
+    } else {
+      i
+    })
+    print(total)
+  }
+}
+```
+
+```text
+error: `continue` in the middle of a calculation
+ --> app.bx:4:7
+  |
+4 |       continue
+  |       ^^^^^^^^
+  = help: the calculation would be left half done: store this value first, `let value = match ... { ... -> continue }`, then calculate with `value`
+```
+
+### `return` in the middle of a calculation
+
+```binx
+fn show(a: Int, b: Int) {
+  print("{a} {b}")
+}
+
+fn main() {
+  let n: Int? = none
+  show(1, match n {
+    some(v) -> v
+    none -> return
+  })
+}
+```
+
+```text
+error: `return` in the middle of a calculation
+ --> app.bx:9:13
+  |
+9 |     none -> return
+  |             ^^^^^^
+  = help: the calculation would be left half done: store this value first, `let value = match ... { ... -> return }`, then calculate with `value`
+```
+
 ## files
 
 ### `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
@@ -6948,6 +7069,71 @@ error: expected the closure's body, found `x`
   = help: after the parameters comes `=> value`, like `fn(x: Int) => x * 2`, or a block: `fn(x: Int) -> Int { ... }`
 ```
 
+### a line can't start with `+` here
+
+```binx
+fn main() {
+  let price = 100
+  let shipping = 20
+  let total = price
+    + shipping
+  print(total)
+}
+```
+
+```text
+error: a line can't start with `+` here
+ --> app.bx:5:5
+  |
+5 |     + shipping
+  |     ^
+  = help: a calculation ends at the end of its line; to write it over several lines, put it in parentheses: `(` before its first value and `)` after its last
+```
+
+### a line can't start with `and` here
+
+```binx
+fn main() {
+  let paid = true
+  let sent = false
+  let done = paid
+    and sent
+  print(done)
+}
+```
+
+```text
+error: a line can't start with `and` here
+ --> app.bx:5:5
+  |
+5 |     and sent
+  |     ^^^
+  = help: a calculation ends at the end of its line; to write it over several lines, put it in parentheses: `(` before its first value and `)` after its last
+```
+
+### this calculation goes on to the next line without parentheses
+
+```binx
+fn main() {
+  let price = 100
+  let shipping = 20
+  let total = price +
+    shipping
+  print(total)
+}
+```
+
+```text
+error: this calculation goes on to the next line without parentheses
+ --> app.bx:4:21
+  |
+4 |   let total = price +
+  |                     ^
+  = help: a calculation ends at the end of its line; to write it over several lines, put it in parentheses: `(` before its first value and `)` after its last (`binx check --fix` can do this)
+
+1 calculation without parentheses: run `binx check --fix app.bx` to see the fix and apply it
+```
+
 ## results
 
 ### `?` passes the error on to the caller, but `main` doesn't return a result
@@ -8804,6 +8990,107 @@ error: `channel_named` is a built-in function and cannot be redefined
 1 | fn channel_named(name: String) -> Int {
   |    ^^^^^^^^^^^^^
   = help: pick another name, like `my_channel_named`
+```
+
+### the result of this line goes nowhere
+
+```binx
+fn main() {
+  let price = 100
+  let discount = 30
+  let total = price
+    - discount
+  print(total)
+}
+```
+
+```text
+error: the result of this line goes nowhere
+ --> app.bx:5:5
+  |
+5 |     - discount
+  |     ^^^^^^^^^^
+  = help: to go on with the calculation of the line above, put the whole calculation in parentheses: `let total = (`, one value per line, then `)`
+```
+
+### the result of this line goes nowhere
+
+```binx
+fn main() {
+  var price = 100
+  price == 5
+  print(price)
+}
+```
+
+```text
+error: the result of this line goes nowhere
+ --> app.bx:3:3
+  |
+3 |   price == 5
+  |   ^^^^^^^^^^
+  = help: `==` compares: to change the variable, write a single `=`
+```
+
+### the result of this line goes nowhere
+
+```binx
+fn main() {
+  var price = 100
+  price * 2
+  print(price)
+}
+```
+
+```text
+error: the result of this line goes nowhere
+ --> app.bx:3:3
+  |
+3 |   price * 2
+  |   ^^^^^^^^^
+  = help: keep it in a variable (`let total = ...`), use it (`print(...)`, `return ...`), or remove the line
+```
+
+### the result of this line goes nowhere
+
+```binx
+fn total(price: Int, shipping: Int) {
+  price + shipping
+}
+
+fn main() {
+  total(100, 20)
+}
+```
+
+```text
+error: the result of this line goes nowhere
+ --> app.bx:2:3
+  |
+2 |   price + shipping
+  |   ^^^^^^^^^^^^^^^^
+  = help: if it is what `total` returns, say so in its first line: `fn total(price: Int, shipping: Int) -> Int {`; if not, remove the line
+```
+
+### the result of this line goes nowhere
+
+```binx
+fn main() {
+  let city: String? = none
+  match city {
+    some(name) -> print(name)
+    none -> false
+  }
+}
+```
+
+```text
+error: the result of this line goes nowhere
+ --> app.bx:5:13
+  |
+5 |     none -> false
+  |             ^^^^^
+  = help: use the value, or remove the line; where there is nothing to do, like in a `match` case, write `{}`
 ```
 
 ## tags

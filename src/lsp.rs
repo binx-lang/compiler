@@ -245,7 +245,8 @@ impl Server {
         match result {
             Ok(Ok(l)) => {
                 for u in &l.unused {
-                    add(&l.sm, &u.diag, 1);
+                    let split = matches!(u.fix, crate::check::Fix::Wrap(_));
+                    add(&l.sm, &u.diag, if split { 0 } else { 1 });
                 }
                 for d in ide::zone_warnings(&view(&l)) {
                     add(&l.sm, &d, 2);

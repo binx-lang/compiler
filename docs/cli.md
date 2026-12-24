@@ -497,7 +497,7 @@ Since v1.2:
 
 The same information shows when you hover a function in your editor: "Can fail with `NotFound` (line 17), `Invalid` (from `load`, line 4)."
 
-### `--fix`: remove unused and unreachable code automatically
+### `--fix`: remove unused code and write missing parentheses automatically
 
 ```sh
 binx check --fix app.bx         # show what would change, then ask
@@ -533,7 +533,18 @@ What it does with each kind of unused code:
 | A variable whose value calls a function, like `let r = double(4)` | It's renamed `_r`, so the call still runs. Removing it could skip something the function does. |
 | A variable that calls a function and is also reassigned | Left for you to decide. The error explains this. |
 
-Removing one variable can leave another unused (`b` was the only reader of `a` above), so `--fix` repeats until nothing more changes, and it fixes imported modules of your own too. When there's nothing to fix it says `nothing unused`. Without a terminal to ask in, it applies nothing unless `--yes` is given.
+It also puts parentheses around a [calculation over several lines](language.md#long-calculations) when a line ends with its sign:
+
+```
+-   let total = price +
+-     shipping
++   let total = (
++     price
++     + shipping
++   )
+```
+
+Removing one variable can leave another unused (`b` was the only reader of `a` above), so `--fix` repeats until nothing more changes, and it fixes imported modules of your own too. When there's nothing to fix it says `nothing to fix`. Without a terminal to ask in, it applies nothing unless `--yes` is given.
 
 ## `binx upgrade`
 
@@ -801,7 +812,7 @@ binx fmt --check src          # change nothing: show the diff, exit 1 if any fil
 
 What it changes:
 
-- **Indentation:** 2 spaces per open `{` (blocks, and Maps written over several lines). A closing `}`, and `} else {`, line up with the line that opened the block.
+- **Indentation:** 2 spaces per open `{` (blocks, and Maps written over several lines). A closing `}`, and `} else {`, line up with the line that opened the block. The lines inside a `(` or `[` go one level deeper than the line that opened it, and its closing bracket lines up with that line.
 - **Braces:** a block's `{` goes at the end of the line that opens it, and `else` right after the `}`. A `{` or `else` on a line of its own is moved up. A block on one line gets spaces inside its braces (`if ok { 1 } else { 2 }`); a Map doesn't (`{"a": 1}`). Continuation lines of a long statement get one extra level.
 - **Spacing:** one space around operators (`a + b`, `x -> y`) and after commas and colons (`f(a, b)`, `name: String`). No space inside brackets, before the `(` of a call, around `.` and `..` (`0..10`), after a unary minus (`-x`), or before `?`, `++` and `--`.
 - **Lines:** at most one blank line in a row, none at the start or end of the file, no trailing spaces, and one newline at the end.

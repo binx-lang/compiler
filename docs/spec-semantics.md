@@ -992,6 +992,17 @@ In your own modules (not the standard library or packages) these are **errors** 
 
 `dd(...)` does not count as never finishing.
 
+In every module, a statement that only calculates is an error: `the result of this line goes nowhere`. It is one whose expression is a literal, a name, a unary or binary operator, a field, an index, a list or a map, `??` or `?:` (unless its right side gives no value, like `panic(...)`), and that isn't the result of its block. Calls are allowed, with their value unused.
+
+```binx-error
+// error: the result of this line goes nowhere
+fn main() {
+  var price = 100
+  price == 5
+  print(price)
+}
+```
+
 ```binx-error
 // error: `x` is declared but never used
 fn main() {
@@ -1096,6 +1107,45 @@ fn main() {
 ## 4. Evaluation
 
 ### 4.1 Order of evaluation
+
+**What a calculation may contain.** An expression is *part of a calculation* when it is an operand of a unary or binary operator, an argument (of a call, a method, a record or an enum case), a method's receiver, a field's or index's base, an index, an item, key or value of a literal, or a `{...}` of a string. In the blocks of an `if`, `match` or `catch` that is part of a calculation, these are errors, unless they concern only that block:
+
+- assigning a variable declared outside the block, or an item or field of it, or calling its `push` or a `var fn` on it: ``this changes `stock` in the middle of a calculation``;
+- a `break` or `continue` of a loop outside the block, or a `return`: `` `continue` in the middle of a calculation``.
+
+The whole value of a `let`, an assignment, a `return`, a statement or a block's result is not part of a calculation, nor are a condition, a `match`'s value, a `for`'s range or list, and both sides of `??` and `?:` when the `??` or `?:` is itself whole. In `place += value`, `value` may leave, and may change any variable but the one at the root of `place`. A closure's body starts afresh. `e?` and automatic propagation (4.10) are allowed anywhere: the values already computed are released.
+
+```binx-error
+// error: this changes `stock` in the middle of a calculation
+fn main() {
+  var stock = 10
+  let n = stock + (if stock > 5 {
+    stock = 3
+    stock
+  } else {
+    0
+  })
+  print(n)
+}
+```
+
+```binx
+fn main() {
+  var total = 0
+  for text in ["1", "x", "3"] {
+    total += match text.to_int() {
+      some(n) -> n
+      none -> continue
+    }
+  }
+  print(total)
+}
+
+// prints:
+// 4
+```
+
+**Order.**
 
 Evaluation is strict and sequential within a process.
 
