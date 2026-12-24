@@ -30,6 +30,7 @@ mod interp_http;
 mod jsonv;
 mod kits;
 mod lexer;
+mod lists;
 mod llvm;
 mod lsp;
 mod mcp;
@@ -108,6 +109,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("float.c", include_str!("../runtime/float.c")),
     ("decimal.c", include_str!("../runtime/decimal.c")),
     ("map.c", include_str!("../runtime/map.c")),
+    ("list.c", include_str!("../runtime/list.c")),
     ("fs.c", include_str!("../runtime/fs.c")),
     ("deflate.c", include_str!("../runtime/deflate.c")),
     ("dns.c", include_str!("../runtime/dns.c")),
@@ -1323,7 +1325,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // `match` and `?`, then checked again, keeping the first warnings.
     // Closures become functions and structs (closures.rs).
     let closures = closures::lower(&mut prog, &checked, &mut next_id);
-    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures {
+    // List tools and `==` that need code for each type (lists.rs).
+    let lists = lists::lower(&mut prog, &checked, &mut next_id);
+    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
             Ok(c) => c,

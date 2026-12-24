@@ -171,7 +171,11 @@ impl<'a> Walk<'a> {
             StmtKind::Expr(e) => {
                 // `xs.push(1)` and a `var fn` change what they're called on.
                 if let ExprKind::Method { recv, .. } = &e.kind {
-                    let pushes = matches!(self.checked.callees[e.id], Some(Callee::Push));
+                    let pushes = match self.checked.callees[e.id] {
+                        Some(Callee::Push | Callee::ListSortWith) => true,
+                        Some(Callee::ListTool(i)) => crate::check::LIST_TOOLS[i].edits,
+                        _ => false,
+                    };
                     if pushes || self.checked.var_calls.contains(&e.id) {
                         if let Some(p) = as_place(recv) {
                             self.changes(p.root, s.span)?;

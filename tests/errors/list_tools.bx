@@ -1,0 +1,125 @@
+// case: `sort` doesn't know the order of Truck values
+type Truck {
+  stops: Int
+}
+
+fn main() {
+  var xs = [Truck(1)]
+  xs.sort()
+}
+
+// case: cannot modify `xs`: it was declared with `let`
+fn main() {
+  let xs = [2, 1]
+  xs.sort()
+}
+
+// case: cannot modify `xs`: it was declared with `let`
+fn main() {
+  let xs = [2, 1]
+  xs.sort_by(fn(x: Int) -> Int { 0 - x })
+}
+
+// case: `reverse` needs a list stored in a `var`
+fn main() {
+  [1, 2].reverse()
+}
+
+// case: a closure can't change `xs`
+fn main() {
+  var xs = [2, 1]
+  let f = fn() { xs.sort() }
+  f()
+}
+
+// case: `sort_by` takes 1 function
+fn main() {
+  var xs = [2, 1]
+  xs.sort_by()
+}
+
+// case: `sort_by` can't use this: it is fn(Int) -> Bool
+fn main() {
+  var xs = [2, 1]
+  xs.sort_by(fn(x: Int) -> Bool { x > 1 })
+}
+
+// case: `sort_with` can't use this: it is Int
+fn main() {
+  var xs = [2, 1]
+  xs.sort_with(3)
+}
+
+// case: `insert` takes 2 argument(s), but 1 were given
+fn main() {
+  var xs = [2, 1]
+  xs.insert(1)
+}
+
+// case: the item must be Int, but this is String
+fn main() {
+  let xs = [2, 1]
+  print(xs.contains("a"))
+}
+
+// case: the position must be Int, but this is String
+fn main() {
+  let xs = [2, 1]
+  print(xs.slice("a", 1).len())
+}
+
+// case: `pop` gives none for an empty list
+fn main() {
+  var xs: List[Int?] = [1, none]
+  print(xs.pop() ?? 0)
+}
+
+// case: `find` can't compare fn(Int) -> Int values
+fn double(n: Int) -> Int {
+  n * 2
+}
+
+fn main() {
+  let fs = [double]
+  print(fs.find(double) ?? 0)
+}
+
+// case: `==` cannot be used with Job and Job
+type Job {
+  steps: List[fn(Int) -> Int]
+}
+
+fn main() {
+  let j = Job([])
+  print(j == j)
+}
+
+// case: `==` cannot be used with Channel[Int] and Channel[Int]
+fn main() {
+  let c: Channel[Int] = channel(1)
+  print(c == c)
+}
+
+// case: `==` cannot be used with Node and Node
+type Node {
+  next: List[Node]
+  wake: Channel[Int]
+}
+
+fn same(a: Node, b: Node) -> Bool {
+  a == b
+}
+
+fn main() {}
+
+// case: `xs.contains(2)` gives Bool, and nothing uses it
+fn main() {
+  let xs = [2, 1]
+  xs.contains(2)
+}
+
+// case: List[Int] has no method `map`
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(1))
+}

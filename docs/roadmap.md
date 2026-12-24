@@ -52,8 +52,8 @@ In order:
 82. ~~**An HTTP client**~~ ✅ [`http.request()`](http-client.md): chained settings like Laravel's, time limits, retries, redirects, [downloads to a file](http-client.md#large-downloads), kept connections, `http.pool`, mutual TLS, proxies, trace headers and `http.fake`. Next: HTTP/2, and cookies kept between requests.
 83. **Live updates** (✅ Server-Sent Events, item 36) and **`select`** (item 38).
 84. **Cryptography** (item 44): ✅ ECDSA P-256, ✅ RSA signatures, ✅ AES-GCM, ✅ Argon2id passwords (new hashes are Argon2id; PHP's Argon2id and bcrypt hashes are checked), then certificates, HKDF and ECDH, for app-store receipts and web push.
-85. **The rest**: sorting with a comparison, random numbers, regular expressions (item 35), constants at the top level, and files built into the program.
-86. **List methods**: today a List has `len`, `push` and `join`. Add `contains`, `find`, `slice`, `pop`, `insert`, `remove`, `reverse`, `sort`, `first`, `last` and `is_empty`, the ones people reach for from PHP, JavaScript and Python.
+85. **The rest**: ✅ sorting with a comparison, random numbers, regular expressions (item 35), constants at the top level, and files built into the program.
+86. ✅ **[List tools](language.md#the-list-tools)**: `contains`, `find`, `slice`, `pop`, `insert`, `remove_at`, `truncate`, `reverse`, `sort`, `sort_by`, `sort_with`, `first` and `last`. Also ✅ text compared with `<`, and `==` for types, enums, lists and Maps.
 87. **Reading from the keyboard**: `io.read_line()` and friends, for command-line programs that ask questions (PHP's `fgets(STDIN)`, Python's `input()`).
 
 **Next: tools from other languages** (decided 2026-12-17, to build right after closures):

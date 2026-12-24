@@ -31,11 +31,11 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 2. **`http.serve` takes a handler that can't fail** (`fn(http.Request) -> http.Response`). Write the fallible part as `fn show(req: http.Request) -> http.Response!` and call it as `http.answer(show(req))`: a `NotFound` becomes a 404, `Invalid` a 400, and so on (see "A web server" below).
 3. **A program starts at `fn main()`, and nothing is shown unless you `print` it.** A function's result that isn't used is silently dropped.
 4. **No `$`, no `;`, no `null`, no exceptions, no classes.** `let` can't change, `var` can; optionals are `T?` read with `??` or `match`; failures are `T!` values.
-5. **Built-in methods are few: these are all of them.** Don't reach for others (no `map`, `filter`, `sort` or `contains` on lists: write the loop). Standard modules: `references/stdlib.md`.
+5. **Built-in methods are few: these are all of them.** Don't reach for others (no `map` or `filter` on lists: write the loop). Standard modules: `references/stdlib.md`.
 
    | Type | All of its methods |
    |---|---|
-   | `List[T]` | `len`, `push`, `join` |
+   | `List[T]` | `len`, `push`, `join`, `contains`, `find` (gives `Int?`), `first`, `last` (give `T?`), `slice(a, b)`; changing a `var`: `sort`, `sort_by(fn(x: T) -> Int { ... })`, `sort_with(fn(a: T, b: T) -> Bool { ... })`, `reverse`, `pop` (gives `T?`), `insert(i, v)`, `remove_at(i)`, `truncate(n)` |
    | `Map[K, V]` | `len`, `has`, `remove`, `keys`, `values`; `m[k]` gives `V?` |
    | `String` | `len` (bytes), `byte`, `contains`, `starts_with`, `ends_with`, `find` (gives `Int?`), `replace`, `slice`, `split`, `trim`, `upper`, `lower`, `to_int`, `to_float`, `to_decimal` (each gives `T?`), `to_bytes` |
    | `Int` | `to_float`, `to_decimal` |

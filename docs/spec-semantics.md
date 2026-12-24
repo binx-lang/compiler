@@ -286,17 +286,17 @@ fn main() {
 | `Float` | IEEE 754 binary64 | yes | yes | yes | no | yes |
 | `Decimal` | exact decimals, at most 38 digits | yes | yes | yes | no | yes |
 | `Bool` | `true`, `false` | yes | no | yes | no | yes |
-| `String` | immutable valid UTF-8 text | yes | no | yes | yes | yes |
-| `Bytes` | immutable byte sequences | yes | no | no | no | no |
-| `List[T]` | ordered sequences | no | no | no | no | if `T` is |
-| `Map[K, V]` | insertion-ordered maps | no | no | no | no | if `V` is |
+| `String` | immutable valid UTF-8 text | yes | yes | yes | yes | yes |
+| `Bytes` | immutable byte sequences | yes | yes | no | no | no |
+| `List[T]` | ordered sequences | if `T` is | no | no | no | if `T` is |
+| `Map[K, V]` | insertion-ordered maps | if `V` is | no | no | no | if `V` is |
 | `T?` | a `T`, or `none` | no | no | no | no | if `T` is |
 | `T!`, `!` | a `T` (nothing for `!`), or an `Error` | no | no | no | no | no |
 | `Channel[T]` | a shared channel | no | no | no | no | no |
 | `Process` | a shared process handle | no | no | no | no | no |
 | `fn(A, B) -> R` | functions and closures | no | no | no | no | no |
-| record `type` | records with named fields | no | no | no | no | if every field is |
-| `enum` | one of several cases | no | no | no | no | no |
+| record `type` | records with named fields | if every field is | no | no | no | if every field is |
+| `enum` | one of several cases | if every field is | no | no | no | no |
 | `Error`, `Failure` | built-in record and enum (2.11) | no | no | no | no | no |
 | `Json` | only as a parameter type (2.13) | | | | | |
 
@@ -531,7 +531,7 @@ A `String` is an immutable sequence of bytes that is always valid UTF-8. Every o
 - `s.slice(a, b)` is bytes `a` up to (not including) `b`. It panics with `string slice out of range` when not `0 <= a <= b <= len()`, and with `string slice would cut a character in half` when `a` or `b` is not at a character boundary. These checks are never turned off.
 - `s.find(t)` gives `Int?`, a byte position.
 - Strings cannot be indexed with `[]`.
-- `==` and `!=` compare bytes. `<`, `>`, `<=`, `>=` are not defined on strings.
+- `==` and `!=` compare bytes. `<`, `>`, `<=`, `>=` compare byte by byte, as unsigned numbers; a string that begins another comes before it.
 - `+` joins two strings. A string never joins with a non-string: `"total: " + 5` is an error; use interpolation.
 - `"...{e}..."` (interpolation) puts the text of `e` into the string. `e` must be `Int`, `Float`, `Decimal`, `Bool` or `String`. Numbers are written as `print` writes them. Other types are an error (`cannot put List[Int] into a string`).
 - `lower()` and `upper()` change ASCII letters only.
@@ -573,7 +573,11 @@ A list is an ordered sequence of values of one type `T`. Indexes start at 0.
 - `xs.len()`, `xs.push(x)` (appends; needs a `var`, 3.3), `xs.join(sep)` (only for `List[String]`), and `List.filled(n, v)` (a new list of `n` copies of `v`; panics if `n < 0`).
 - `xs[i] = v` and compound assignments on items need the list's root variable to be a `var`.
 - `[]` alone has no item type: it needs a type from context (`var xs: List[Int] = []`).
-- Lists have no `==`.
+- `xs == ys` is true if they have the same length and `xs[i] == ys[i]` for every `i`. It needs a `T` that can be compared (4.4), or an optional of one.
+- **Reading**: `contains(v)` gives `Bool`, `find(v)` the first index of an item equal to `v` (`Int?`); both need a `T` that can be compared. `first()` and `last()` give `T?`, `none` for an empty list. `slice(a, b)` gives a new list of the items `a .. b-1`; it panics unless `0 <= a <= b <= len()`.
+- **Changing** (each needs a `var`, 3.3): `pop()` removes the last item and gives it (`T?`); `insert(i, v)` panics unless `0 <= i <= len()`; `remove_at(i)` removes and gives an item, and panics unless `0 <= i < len()`; `truncate(n)` keeps the first `n` items and panics if `n < 0`; `reverse()`.
+- `first`, `last` and `pop` are errors when `T` is an optional.
+- **Sorting** is stable. `sort()` orders `Int`, `Float`, `Decimal`, `String` and `Bytes`, smallest first; for `Float`, `-0.0` comes before `0.0` and every `NaN` last. `sort_by(key)` takes a function from `T` to one of those types and orders by what it gives (`-0.0` and `0.0` are then equal). `sort_with(before)` takes a `fn(T, T) -> Bool` that says if its first argument goes before its second. How many times these functions are called, and on which items, is not defined. If `before` contradicts itself, the result is the same items in an undefined order.
 
 ```binx
 fn main() {
@@ -618,7 +622,7 @@ A map associates keys with values.
 - Keys are hashed with a seed chosen at random when the program starts. The seed never affects the iteration order or any other observable result, only speed.
 - A `for` loop cannot iterate over a map directly; iterate `m.keys()` or `m.values()`.
 - `m["a"]["b"] = 1` is an error: `m["a"]` is an optional. Read the inner map, change it, store it back.
-- `{}` alone needs a type from context. Maps have no `==`.
+- `{}` alone needs a type from context. Two maps are equal if they have the same keys, each with an equal value; the order of the keys doesn't count.
 
 ```binx
 fn main() {
@@ -910,7 +914,7 @@ fn main() {
 }
 ```
 
-Enums have no `==` and cannot be interpolated or encoded to JSON; use `match`.
+Two values of an enum are equal if they are the same case with equal fields. Enums cannot be interpolated or encoded to JSON; use `match`.
 
 **`Json`.** `Json` may only be the type of a function parameter. Such a parameter accepts any value of an encodable type (`Int`, `Float`, `Decimal`, `Bool`, `String`, lists, maps and optionals of those, and records made only of those); the caller converts the argument to JSON text, and inside the function the parameter is a `String`. `json.decode(text)` reads the type expected where its value goes, which must be an optional (`let u: User? = json.decode(text)`); it gives `none` for text that does not fit.
 
@@ -1251,7 +1255,11 @@ As defined in 2.3 to 2.5. Summary of run-time failures:
 
 ### 4.4 Comparisons
 
-`==` on `Int`, `Bool` compares values; on `String` and `Bytes`, the bytes; on `Float`, IEEE equality; on `Decimal`, numeric value. `<`, `<=`, `>`, `>=` compare numbers of one type. There is no ordering of strings and no comparison of structured values.
+`==` on `Int`, `Bool` compares values; on `String` and `Bytes`, the bytes; on `Float`, IEEE equality; on `Decimal`, numeric value. `<`, `<=`, `>`, `>=` compare two numbers of one type, two `String`s or two `Bytes` (byte by byte, 2.6).
+
+Structured values of one type are compared part by part: records field by field, enums by case and then its fields, lists by length and items, maps by keys and values. Inside them, two optionals are equal if both are `none`, or both hold equal values. As parts are compared with `==`, a value holding a `NaN` is not equal to itself. The order in which parts are compared is not defined, and can't be observed: comparing never panics.
+
+`==` is a compile error for an optional itself (`x == none`; use `match` or `??`), a result, a function, a channel, a process, `Received[T]`, and any type with one of these last five inside.
 
 ### 4.5 Control flow
 

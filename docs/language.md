@@ -440,7 +440,82 @@ for i in 0..xs.len() {
 
 - `xs[i]` outside `0 .. xs.len() - 1` stops the program with `list index out of bounds`. That doesn't apply under `--unchecked`; see [security](security.md).
 - An empty list needs its type from somewhere: `var xs: List[Int] = []`.
-- `==` doesn't compare lists yet.
+- `==` compares two lists item by item: `[1, 2] == [1, 2]` is `true`.
+
+### The list tools
+
+Everything a List can do, besides `len`, `push` and `join`:
+
+| Tool | What it does |
+|---|---|
+| `xs.contains(v)` | Is `v` in the list? |
+| `xs.find(v)` | Where `v` is first (`Int?`): `none` if it isn't there |
+| `xs.first()`, `xs.last()` | The first or the last item (`T?`): `none` if the list is empty |
+| `xs.slice(a, b)` | A new list with the items from `a` up to, but not including, `b` |
+| `xs.sort()` | Sorts numbers and text, smallest first |
+| `xs.sort_by(key)` | Sorts anything by a number or a text that `key` gives for each item |
+| `xs.sort_with(before)` | Sorts by your own rule: does the first item go before the second? |
+| `xs.reverse()` | The same items, back to front |
+| `xs.pop()` | Takes the last item out and gives it (`T?`): `none` if the list is empty |
+| `xs.insert(i, v)` | Puts `v` at position `i`, and moves the rest along; `i` can be `xs.len()` |
+| `xs.remove_at(i)` | Takes the item at `i` out and gives it |
+| `xs.truncate(n)` | Keeps the first `n` items; a shorter list stays as it is |
+
+`sort` to `truncate` change the list itself, so it must be in a `var`. Copies made before keep what they had, as always. (In PHP: `in_array`, `array_search`, `array_slice`, `sort`, `usort`, `array_reverse`, `array_pop`, `array_splice`.)
+
+```binx
+fn main() {
+  var cities = ["Montreal", "Laval", "Quebec"]
+  cities.sort()
+  print(cities.join(", "))                  // Laval, Montreal, Quebec
+  print(cities.contains("Laval"))           // true
+  print(cities.find("Quebec") ?? -1)        // 2
+
+  cities.insert(0, "Gatineau")
+  print(cities.pop() ?? "nobody")           // Quebec
+  print(cities.remove_at(1))                // Laval
+  print(cities.join(", "))                  // Gatineau, Montreal
+  print(cities.slice(0, 1).join(", "))      // Gatineau
+  print(cities.first() ?? "empty")          // Gatineau
+}
+```
+
+A position that isn't in the list stops the program for `slice`, `insert` and `remove_at`, as `xs[i]` does.
+
+**Sorting your own types.** Say what to sort by, or which of two goes first:
+
+```binx
+type Truck {
+  name: String
+  stops: Int
+}
+
+fn main() {
+  var trucks = [Truck("Luc", 3), Truck("Ana", 7), Truck("Bob", 3)]
+
+  trucks.sort_by(fn(t: Truck) -> Int { t.stops })
+  print(trucks[0].name)                     // Luc
+
+  // The most stops first; with as many stops, by name.
+  trucks.sort_with(fn(a: Truck, b: Truck) -> Bool {
+    if a.stops != b.stops {
+      return a.stops > b.stops
+    }
+    a.name < b.name
+  })
+  for t in trucks {
+    print("{t.name} {t.stops}")             // Ana 7, Bob 3, Luc 3
+  }
+}
+```
+
+- Every sort is **stable**: equal items keep the order they had.
+- Text is sorted byte by byte: capitals before small letters, and `é` after `z`. To mix capitals and small letters, sort by `t.name.lower()`.
+- A `Float` that is `NaN` goes last.
+- `key` and `before` can be called any number of times, in any order: they should only look at the items. When both sides of `before` read the same thing (`a.stops > b.stops`), BinX works it out once per item and sorts by that, so `sort_with` is then as fast as `sort_by`.
+- `pop`, `first` and `last` don't exist for a list of optionals (`List[Int?]`), where `none` could be an item: use `len()` and `xs[i]`.
+
+**How fast?** On an Apple M1, sorting a million numbers takes 6.6 ms, against 13.4 ms for the faster of Rust's two sorts; a million texts take 24 to 27 ms, against 178 to 213 for Rust's `sort`. Up to about a hundred numbers, Rust's sort is still a little faster (0.5 µs against 0.4 for 100).
 
 **A list of many copies of one value**, made in one step:
 
@@ -699,7 +774,7 @@ for i in 0..dna.len() {
 }
 ```
 
-Strings compare with `==` and `!=`. `<`, `>` and the other ordering comparisons work only on numbers.
+Strings compare with `==`, `!=`, `<`, `<=`, `>` and `>=`, byte by byte: `"Laval" < "Montreal"` is `true`. Capitals come before small letters, and accented letters after `z`: to ignore capitals, compare `a.lower() < b.lower()`. `Bytes` compare the same way.
 
 ## Bytes
 
@@ -1127,7 +1202,7 @@ From lowest to highest precedence:
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |
-| `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: `Int`, `Float`, `Decimal`, `Bool`, `String`; ordering: the three number types |
+| `==` `!=` `<` `<=` `>` `>=` | Comparison (can't be chained: write `a < b and b < c`) | `==`/`!=`: everything but functions, channels, processes and [optionals](#comparing-with-); ordering: the three number types, `String` and `Bytes` |
 | `\|` | Bitwise or | `Int` |
 | `^` | Bitwise exclusive or | `Int` |
 | `&` | Bitwise and | `Int` |
@@ -1140,6 +1215,35 @@ From lowest to highest precedence:
 | `spawn f(x)` | Runs the call in a new process; as a value it gives the `Process` | a call to one of your functions |
 
 Both sides of an operator have the same type: `Int` with `Int`, `Float` with `Float`, `Decimal` with `Decimal`.
+
+### Comparing with `==`
+
+Two values are equal when everything in them is: types field by field, enums by case and fields, lists item by item, Maps by keys and values (in any order).
+
+```binx
+type Point {
+  x: Int
+  y: Int
+}
+
+enum Status {
+  Waiting
+  Moving(city: String)
+}
+
+fn main() {
+  print(Point(1, 2) == Point(1, 2))         // true
+  let now: Status = Moving("Laval")
+  print(now == Waiting)                     // false
+  print(now != Moving("Quebec"))            // true
+  print([1, 2] == [2, 1])                   // false
+  print({"a": 1, "b": 2} == {"b": 2, "a": 1})     // true
+}
+```
+
+- An optional isn't compared by itself: `x == none` is an error, and `match` or `??` says what happens without a value. Inside a type or a list, two `none`s are equal.
+- A type that holds a function, a channel or a process has no `==`: compare the fields you need.
+- A `NaN` in a field makes a value different from itself, as `NaN == NaN` is `false`.
 
 **Bit operators** work on the 64 bits of an `Int` (two's complement, as in C, Rust and Go), and bind as in Rust: `a & mask == 0` compares `a & mask` with 0. `&&` and `||` aren't BinX: the compiler says to write `and` and `or`, and `&` on two `Bool`s points there too.
 

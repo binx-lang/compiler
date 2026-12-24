@@ -258,6 +258,11 @@ pub enum Callee {
     BytesFromList,
     /// `xs.join(sep)` on a `List[String]`.
     ListJoin,
+    /// Index into `LIST_TOOLS`: `xs.sort()`, `xs.pop()`...
+    ListTool(usize),
+    /// `xs.sort_with(before)`: sorted by a function written in BinX
+    /// (`lists::lower`).
+    ListSortWith,
     /// `error(message)` or a failure kind like `NotFound(message)`: the
     /// `err` case of a result, holding an `Error`. `kind` is the struct of
     /// the `Failure` case; `fields` says a second argument gives the
@@ -307,6 +312,111 @@ impl BT {
             BT::Bytes => Type::Bytes,
             BT::OptStr => Type::Opt(Box::new(Type::Str)),
         }
+    }
+}
+
+/// What a list tool takes, item types aside.
+#[derive(Clone, Copy, PartialEq)]
+pub enum LP {
+    Int,
+    Item,
+    /// One key for each item (`$sort_by`).
+    Keys,
+}
+
+/// What it gives.
+#[derive(Clone, Copy, PartialEq)]
+pub enum LR {
+    Unit,
+    Bool,
+    OptInt,
+    Item,
+    OptItem,
+    List,
+}
+
+/// The last argument of its C function, known when compiling.
+#[derive(Clone, Copy, PartialEq)]
+pub enum LX {
+    Nothing,
+    /// What an item is stored as (`list_kind`).
+    Kind,
+    /// Whether an optional item is a box.
+    Box,
+    /// How items compare.
+    ByItem,
+    /// How keys compare.
+    ByKey,
+}
+
+/// A method of `List` in the runtime (runtime/list.c).
+pub struct ListTool {
+    pub name: &'static str,
+    pub sym: &'static str,
+    /// It changes the list, which must be in a `var`.
+    pub edits: bool,
+    pub params: &'static [LP],
+    pub ret: LR,
+    pub extra: LX,
+    pub example: &'static str,
+}
+
+const fn list_tool(
+    (name, sym): (&'static str, &'static str),
+    edits: bool,
+    params: &'static [LP],
+    ret: LR,
+    extra: LX,
+    example: &'static str,
+) -> ListTool {
+    ListTool {
+        name,
+        sym,
+        edits,
+        params,
+        ret,
+        extra,
+        example,
+    }
+}
+
+pub const LIST_TOOLS: &[ListTool] = &[
+    list_tool(("contains", "_bx_list_contains"), false, &[LP::Item], LR::Bool, LX::ByItem, "if cities.contains(\"Laval\") {"),
+    list_tool(("find", "_bx_list_find"), false, &[LP::Item], LR::OptInt, LX::ByItem, "let at = cities.find(\"Laval\") ?? -1"),
+    list_tool(("first", "_bx_list_first"), false, &[], LR::OptItem, LX::Box, "let next = queue.first() ?? \"nobody\""),
+    list_tool(("last", "_bx_list_last"), false, &[], LR::OptItem, LX::Box, "let newest = orders.last()"),
+    list_tool(("slice", "_bx_list_slice"), false, &[LP::Int, LP::Int], LR::List, LX::Kind, "let page = orders.slice(0, 20)"),
+    list_tool(("sort", "_bx_list_sort"), true, &[], LR::Unit, LX::ByItem, "cities.sort()"),
+    list_tool(("$sort_by", "_bx_list_sort_by"), true, &[LP::Keys], LR::Unit, LX::ByKey, ""),
+    list_tool(("reverse", "_bx_list_reverse"), true, &[], LR::Unit, LX::Nothing, "cities.reverse()"),
+    list_tool(("pop", "_bx_list_pop"), true, &[], LR::OptItem, LX::Box, "let last = stack.pop()"),
+    list_tool(("insert", "_bx_list_insert"), true, &[LP::Int, LP::Item], LR::Unit, LX::Kind, "queue.insert(0, \"Ana\")"),
+    list_tool(("remove_at", "_bx_list_remove_at"), true, &[LP::Int], LR::Item, LX::Nothing, "let gone = queue.remove_at(0)"),
+    list_tool(("truncate", "_bx_list_truncate"), true, &[LP::Int], LR::Unit, LX::Nothing, "top.truncate(10)"),
+];
+
+/// How values of `t` compare in runtime/list.c (its BY_...), if they have an
+/// order: numbers by size, text and Bytes byte by byte.
+pub fn order_of(t: &Type) -> Option<i64> {
+    match t {
+        Type::Int => Some(0),
+        Type::Float => Some(1),
+        Type::Str | Type::Bytes => Some(2),
+        Type::Decimal => Some(3),
+        _ => None,
+    }
+}
+
+/// The last argument of a tool's C function, for a list of `item`.
+/// `list_kind`: how its items are stored.
+pub fn list_extra(tool: &ListTool, item: &Type, key: Option<&Type>, kind: i64) -> Option<i64> {
+    match tool.extra {
+        LX::Nothing => None,
+        LX::Kind => Some(kind),
+        LX::Box => Some(needs_box(item) as i64),
+        // (A Bool is looked for as a number.)
+        LX::ByItem => Some(order_of(item).unwrap_or(0)),
+        LX::ByKey => Some(key.and_then(order_of).unwrap_or(0)),
     }
 }
 
@@ -770,6 +880,9 @@ pub struct Checked {
     /// expressions (whether what they handle is `!`): `lower_failures`
     /// rewrites both, and the program is checked again.
     pub auto_try: Vec<usize>,
+    /// `==` and `!=` between two values of a type, an enum, a list or a Map
+    /// (their type): `lists::lower` writes the function that compares them.
+    pub deep_eqs: HashMap<usize, Type>,
     /// Calls ending a `-> !` function whose value is dropped: a `return`
     /// goes after each (see `lower_failures`).
     pub drop_tails: Vec<usize>,
@@ -1421,6 +1534,7 @@ struct Checker {
     allow_result: bool,
     /// Expressions that pass their failure up by themselves (`auto ?`).
     auto_try: Vec<usize>,
+    deep_eqs: HashMap<usize, Type>,
     /// The last line of a `-> !` function when it's a call with a value:
     /// the value is dropped (lowering adds a `return` after it).
     drop_tails: Vec<usize>,
@@ -1536,6 +1650,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         failure_eid: 0,
         allow_result: false,
         auto_try: Vec::new(),
+        deep_eqs: HashMap::new(),
         drop_tails: Vec::new(),
         reserved_calls: Vec::new(),
         fn_tails: HashSet::new(),
@@ -2009,6 +2124,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         nowhere: std::mem::take(&mut c.nowhere),
         const_uses: std::mem::take(&mut c.const_uses),
         auto_try: std::mem::take(&mut c.auto_try),
+        deep_eqs: std::mem::take(&mut c.deep_eqs),
         drop_tails: std::mem::take(&mut c.drop_tails),
         reserved_calls: std::mem::take(&mut c.reserved_calls),
         catches: std::mem::take(&mut c.catches),
@@ -3447,6 +3563,7 @@ impl Checker {
         let fine = match &self.callees[e.id] {
             // Removing, or waiting for a message, is something done.
             Some(Callee::MapRemove | Callee::ChanRecv) => true,
+            Some(Callee::ListTool(i)) => LIST_TOOLS[*i].edits,
             Some(Callee::Func { sym, .. }) => self.ignorable.contains(sym),
             _ => false,
         };
@@ -4163,18 +4280,30 @@ impl Checker {
                         Type::Int
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        if !both(Type::Int) && !both(Type::Float) && !both(Type::Decimal) {
-                            return Err(bad.help("ordering comparisons work on two numbers of the same type"));
+                        if ![Type::Int, Type::Float, Type::Decimal, Type::Str, Type::Bytes].into_iter().any(&both) {
+                            return Err(bad.help("ordering comparisons work on two numbers of the same type, two Strings or two Bytes"));
                         }
                         Type::Bool
                     }
                     BinOp::Eq | BinOp::Ne => {
-                        let ok = [Type::Int, Type::Float, Type::Decimal, Type::Bool, Type::Str, Type::Bytes].into_iter().any(|t| both(t));
-                        if !ok {
-                            return Err(if lt == rt && matches!(lt, Type::Enum(_)) {
-                                bad.help("to check which case a value is, use `match`, like `match shape { Circle(_) -> ...  _ -> ... }`")
-                            } else if lt == rt || (matches!(lt, Type::Opt(_)) && matches!(rt, Type::Opt(_))) {
-                                bad.help("only Int, Float, Decimal, Bool and String values can be compared with `==` for now; use `match` for optionals")
+                        let ok = [Type::Int, Type::Float, Type::Decimal, Type::Bool, Type::Str, Type::Bytes].into_iter().any(&both);
+                        // Types, enums, lists and Maps: field by field, item
+                        // by item (`lists::lower` writes the function).
+                        let deep = lt == rt && matches!(lt, Type::Struct(_) | Type::Enum(_) | Type::List(_) | Type::Map(..));
+                        if deep {
+                            if let Some(inside) = self.no_equality(&lt, &mut HashSet::new()) {
+                                let what = self.tn(&inside);
+                                return Err(bad.help(if inside == lt {
+                                    format!("values of type {what} can't be compared: use `match`")
+                                } else {
+                                    format!("{} holds a value of type {what}, which can't be compared: compare the fields you need", self.tn(&lt))
+                                }));
+                            }
+                            self.deep_eqs.insert(e.id, lt.clone());
+                        }
+                        if !ok && !deep {
+                            return Err(if lt == rt || (matches!(lt, Type::Opt(_)) && matches!(rt, Type::Opt(_))) {
+                                bad.help("an optional isn't compared with `==`: use `match`, or give it a default first (`(a ?? 0) == (b ?? 0)`)")
                             } else {
                                 bad.help("only values of the same type can be compared; `\"1\" == 1` is always an error in BinX")
                             });
@@ -4382,6 +4511,10 @@ impl Checker {
                     self.coerce(&args[0].value, &Type::Str, "the message")?;
                     self.coerce(&args[1].value, &Type::Int, "the exit code")?;
                     return Ok(Type::Unit);
+                }
+                if crate::lists::is_hidden(name) {
+                    // Written by `lists::lower` only.
+                    return self.call_key(e, name, name, *name_span, None, args);
                 }
                 if name == "$reraise" {
                     // Written by `lower_failures` only: an `Error` given
@@ -4718,6 +4851,17 @@ impl Checker {
                         self.callees[e.id] = Some(Callee::Push);
                         Type::Unit
                     }
+                    ("sort_by" | "sort_with", Type::List(item)) => {
+                        let item = (**item).clone();
+                        self.edited_list(recv, name)?;
+                        self.list_order(e, name, &item, args)?
+                    }
+                    (_, Type::List(item))
+                        if LIST_TOOLS.iter().any(|t| t.name == name) =>
+                    {
+                        let item = (**item).clone();
+                        self.list_tool(e, recv, name, &item, args)?
+                    }
                     ("send" | "receive" | "receive_within" | "close", Type::Chan(item)) => {
                         no_named(args)?;
                         let item = (**item).clone();
@@ -4856,8 +5000,12 @@ impl Checker {
                                         .join(", ")
                                 ),
                                 Type::List(_) => {
-                                    "List methods: len, push, and join (for a List of String)"
-                                        .to_string()
+                                    let tools: Vec<&str> = LIST_TOOLS
+                                        .iter()
+                                        .map(|t| t.name)
+                                        .filter(|n| !n.starts_with('$'))
+                                        .collect();
+                                    format!("List methods: len, push, {}, sort_by, sort_with, and join (for a List of String)", tools.join(", "))
                                 }
                                 Type::Map(..) => {
                                     "Map methods: len, has, remove, keys, values".to_string()
@@ -5403,6 +5551,172 @@ impl Checker {
             Some((eid, _)) => Type::Enum(eid),
             None => Type::Struct(sid),
         })
+    }
+
+    /// The first type inside `t` that has no `==`: a function, a channel, a
+    /// process, a result.
+    fn no_equality(&self, t: &Type, seen: &mut HashSet<Type>) -> Option<Type> {
+        match t {
+            Type::Int
+            | Type::Float
+            | Type::Decimal
+            | Type::Bool
+            | Type::Str
+            | Type::Bytes
+            | Type::Never => None,
+            Type::Opt(x) | Type::List(x) => self.no_equality(x, seen),
+            Type::Map(_, v) => self.no_equality(v, seen),
+            Type::Enum(_) if self.is_received(t) || self.result_of(t).is_some() => Some(t.clone()),
+            Type::Struct(_) | Type::Enum(_) => {
+                if !seen.insert(t.clone()) {
+                    return None;
+                }
+                let sids = match t {
+                    Type::Struct(sid) => vec![*sid],
+                    Type::Enum(eid) => self.enums[*eid].cases.clone(),
+                    _ => unreachable!(),
+                };
+                sids.iter()
+                    .flat_map(|s| self.structs[*s].fields.iter())
+                    .find_map(|(_, ft)| self.no_equality(ft, seen))
+            }
+            _ => Some(t.clone()),
+        }
+    }
+
+    /// A list that a method changes is in a `var` of this function.
+    fn edited_list(&mut self, recv: &Expr, name: &str) -> R<()> {
+        let Some(place) = as_place(recv) else {
+            return Err(Diag::new(
+                format!("`{name}` needs a list stored in a `var`"),
+                recv.span,
+            )
+            .help(format!(
+                "store the list in a variable first: `var xs = make()`, then `xs.{name}(...)`"
+            )));
+        };
+        if self.captured(place.root) {
+            return Err(self.captured_change(place.root, place.root_span));
+        }
+        match self.lookup(place.root) {
+            Some(l) if l.mutable => Ok(()),
+            _ => Err(Diag::new(
+                format!("cannot modify `{}`: it was declared with `let`", place.root),
+                place.root_span,
+            )
+            .help(format!(
+                "`{name}` changes the list itself: declare it with `var {} = ...`",
+                place.root
+            ))),
+        }
+    }
+
+    /// `xs.sort()`, `xs.contains(v)`...: a method of `LIST_TOOLS`.
+    fn list_tool(
+        &mut self,
+        e: &Expr,
+        recv: &Expr,
+        name: &str,
+        item: &Type,
+        args: &[Arg],
+    ) -> R<Type> {
+        no_named(args)?;
+        let idx = LIST_TOOLS.iter().position(|t| t.name == name).expect("a tool");
+        let tool = &LIST_TOOLS[idx];
+        if tool.edits {
+            self.edited_list(recv, name)?;
+        }
+        if args.len() != tool.params.len() {
+            return Err(Diag::new(
+                format!(
+                    "`{name}` takes {} argument(s), but {} were given",
+                    tool.params.len(),
+                    args.len()
+                ),
+                e.span,
+            )
+            .help(format!("e.g. `{}`", tool.example)));
+        }
+        if name == "sort" && order_of(item).is_none() {
+            return Err(Diag::new(
+                format!("`sort` doesn't know the order of {} values", self.tn(item)),
+                e.span,
+            )
+            .help("say what to sort by: `trucks.sort_by(fn(t: Truck) -> String { t.name })`, or which of two goes first: `trucks.sort_with(fn(a: Truck, b: Truck) -> Bool { a.stops < b.stops })`"));
+        }
+        if matches!(name, "contains" | "find") {
+            if let Some(inside) = self.no_equality(item, &mut HashSet::new()) {
+                return Err(Diag::new(
+                    format!("`{name}` can't compare {} values", self.tn(item)),
+                    e.span,
+                )
+                .help(format!(
+                    "a value of type {} has no `==`: write the loop, and compare the fields you need",
+                    self.tn(&inside)
+                )));
+            }
+        }
+        if tool.ret == LR::OptItem && matches!(item, Type::Opt(_)) {
+            return Err(Diag::new(
+                format!("`{name}` gives none for an empty list, and these items can be none themselves"),
+                e.span,
+            )
+            .help("check `len()`, then read the item by its position: `xs[xs.len() - 1]`"));
+        }
+        for (a, p) in args.iter().zip(tool.params) {
+            match p {
+                LP::Int => self.coerce(&a.value, &Type::Int, "the position")?,
+                LP::Item => self.coerce(&a.value, item, "the item")?,
+                // Written by `lists::lower`: a list of keys.
+                LP::Keys => {
+                    self.expr(&a.value, true)?;
+                }
+            }
+        }
+        self.callees[e.id] = Some(Callee::ListTool(idx));
+        Ok(match tool.ret {
+            LR::Unit => Type::Unit,
+            LR::Bool => Type::Bool,
+            LR::OptInt => Type::Opt(Box::new(Type::Int)),
+            LR::Item => item.clone(),
+            LR::OptItem => Type::Opt(Box::new(item.clone())),
+            LR::List => Type::List(Box::new(item.clone())),
+        })
+    }
+
+    /// `xs.sort_by(key)` and `xs.sort_with(before)`.
+    fn list_order(&mut self, e: &Expr, name: &str, item: &Type, args: &[Arg]) -> R<Type> {
+        no_named(args)?;
+        let by_key = name == "sort_by";
+        let what = self.tn(item);
+        let help = if by_key {
+            format!("give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: {what}) -> String {{ ... }})`")
+        } else {
+            format!("give a function that says if its first item goes before its second: `xs.sort_with(fn(a: {what}, b: {what}) -> Bool {{ ... }})`")
+        };
+        if args.len() != 1 {
+            return Err(Diag::new(format!("`{name}` takes 1 function"), e.span).help(help));
+        }
+        let t = self.expr(&args[0].value, true)?;
+        let fits = match &t {
+            Type::Func(ps, r) if by_key => ps[..] == [item.clone()] && order_of(r).is_some(),
+            Type::Func(ps, r) => ps[..] == [item.clone(), item.clone()] && **r == Type::Bool,
+            _ => false,
+        };
+        if !fits {
+            return Err(Diag::new(
+                format!("`{name}` can't use this: it is {}", self.tn(&t)),
+                args[0].value.span,
+            )
+            .help(help));
+        }
+        self.callees[e.id] = Some(if by_key {
+            let i = LIST_TOOLS.iter().position(|t| t.name == "$sort_by");
+            Callee::ListTool(i.expect("a tool"))
+        } else {
+            Callee::ListSortWith
+        });
+        Ok(Type::Unit)
     }
 
     /// `List.filled(count, value)`: `count` copies of `value`, made in one

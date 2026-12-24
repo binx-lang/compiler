@@ -76,7 +76,9 @@ pub fn find(
     let mut out = Outlines::default();
     for f in &prog.funcs {
         let sym = symbol(&f.module, &f.name, f.is_extern);
-        if f.is_extern || compute.contains(&sym) {
+        // (A hidden function's loops all have the place of the line that
+        // needed it, and loops are told apart by their place.)
+        if f.is_extern || compute.contains(&sym) || crate::lists::is_hidden(&f.name) {
             continue;
         }
         let mut n = 0;
