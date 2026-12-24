@@ -127,11 +127,9 @@ let tax = total * 15 / 100 /* or inside a line */
 - `binx fmt` keeps every comment, and the lines inside a `/* */` exactly as written.
 - The comments right above a function or a type are its documentation: an editor shows them when you hover its name, whichever kind they are. A common style is `/* */` for a long explanation (a file's header, a note with an example in it) and `#` for a short note; the [postgres package](https://github.com/binx-packages/postgres/blob/main/postgres.bx) is written that way.
 
-Each statement sits on its own line, and no semicolons are needed. A long expression can continue on the next line when the line ends with an operator (like `+`, `+%`, `and`, `??` or `=`) or a comma, or when it's inside `(...)` or `[...]`. A line that **starts** with `.` continues the one before, so a chain of calls can put one call per line, as in Laravel. A line that ends with `.`, `->` or `:` doesn't continue: the [grammar](spec-grammar.md#31-when-the-lexer-emits-nl) lists every case.
+Each statement sits on its own line, and no semicolons are needed. A line that ends with a comma or `=` goes on to the next one, and so does everything inside `(...)` or `[...]`. A line that **starts** with `.` continues the one before, so a chain of calls can put one call per line, as in Laravel. The [grammar](spec-grammar.md#31-when-the-lexer-emits-nl) lists every case.
 
 ```
-let total = 1_000_000 * 3 +
-            500
 let users = [
   User("Ana", 31),
   User("Rui", 17),
@@ -140,6 +138,57 @@ let reminder = queue.job("remind", "{cart.id}")
   .delay(3_600_000)        // comments and blank lines can go between
   .tries(5)
 ```
+
+### Long calculations
+
+**A calculation ends at the end of its line. To write it over several lines, put it in parentheses:**
+
+```
+let total = (
+  price
+  + shipping
+  - discount
+  + tax
+)
+
+if (
+  user.active
+  and user.paid
+) {
+  ship(order)
+}
+```
+
+The sign can be at the start of each line or at the end: until the `)`, a new line means nothing. Without the parentheses, BinX stops and tells you, because the line after could be code of its own:
+
+```
+let total = price
+  - discount        // error: the result of this line goes nowhere
+```
+
+In many languages that second line is calculated and thrown away, and the customer never gets the discount. When a line ends with the sign (`price +`), what you mean is clear, and `binx check --fix` writes the parentheses for you.
+
+### A calculation only calculates
+
+Three rules keep a calculation easy to read:
+
+- **Its result goes somewhere.** `price * 2` or `price == 5` alone on a line is an error (did you mean `price = 5`?). A call can stand alone: `save(order)` may be there for what it does.
+- **It doesn't change variables.** `stock + (if sold { stock = 3 ... })` would depend on which side is read first.
+- **It isn't left halfway.** No `break`, `continue` or `return` in the middle of one.
+
+An `if`, `match` or `catch` that is the **whole** value may do all of that, so the way out is one line more:
+
+```
+for code in codes {
+  let price = match find(code) {
+    some(p) -> p
+    none -> continue
+  }
+  total += price * 2
+}
+```
+
+`total += match ... { none -> continue }` works too, and `f()?` can be anywhere: passing a failure up is what it's for. A block inside a calculation can have variables and loops of its own.
 
 Blocks are written in curly braces, as in PHP, C, Rust and Go: `fn main() {` ... `}`. The `{` goes at the end of the line that opens the block, and `else` goes right after the `}`: `} else {`. A `{` or `else` on a line of its own still compiles, and `binx fmt` moves it up, so all BinX code looks the same. Parentheses around a condition are optional: `if x > 3 {` and `if (x > 3) {` are the same. Indentation is only for readers; the convention is two spaces, and `binx fmt` applies it.
 

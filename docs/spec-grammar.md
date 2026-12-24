@@ -145,7 +145,16 @@ At each LF, the lexer emits one `NL` token **unless** one of these holds:
    | Logic | `and` `or` `not` |
    | Assignment | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` |
    | Bits | `&` `\|` `^` `~` `<<` `>>` |
-   | Others | `,` `(` `[` `??` `?:` `..` and the short-`if` `?` (section 4.6) |
+   | Defaults | `??` `?:` |
+   | Others | `,` `(` `[` `..` and the short-`if` `?` (section 4.6) |
+
+   After a token of the groups Arithmetic, Comparison, Logic, Bits or
+   Defaults, the line break is remembered: the expression it is in must be
+   inside `( )` or `[ ]`, or it is an error,
+   ``this calculation goes on to the next line without parentheses``
+   (`binx check --fix` writes them; `binx fmt` accepts the file). This rule
+   is about the innermost bracket: a block's `{` inside parentheses starts
+   afresh.
 
    These tokens are **not** continuation tokens, so a line that ends with one
    of them still ends there: `.` `->` `=>` `:` `!` `@` `++`
@@ -188,8 +197,10 @@ on its own line: `print(x)}` is fine.
 
 ```binx
 fn main() {
-  let total = 1_000 +
+  let total = (
+    1_000 +
     500
+  )
   let sum = (1
     + 2)
   let cities = [
@@ -206,10 +217,19 @@ because the previous line did not end with a continuation token (only `?`,
 `:` and `.` at the start of a line continue it; see 3.2):
 
 ```binx-error
-// error: expected an expression, found `+`
+// error: a line can't start with `+` here
 fn main() {
   let total = 1
     + 2
+  print(total)
+}
+```
+
+```binx-error
+// error: this calculation goes on to the next line without parentheses
+fn main() {
+  let total = 1 +
+    2
   print(total)
 }
 ```
@@ -1903,17 +1923,32 @@ A line break ends a statement unless the line ends with a continuation token
 or is inside `( )` or `[ ]` (section 3). A line starting with an operator
 does not continue the previous line; it is parsed as a new statement. A
 line starting with `-` or a value is therefore a new expression statement,
-not a continuation:
+not a continuation, and an error unless it is the block's result (its value
+goes nowhere):
+
+```binx-error
+// error: the result of this line goes nowhere
+fn main() {
+  let a = 3
+  let b = a
+    - 1
+  print(b)
+}
+```
+
+In parentheses both lines are one expression:
 
 ```binx
 fn main() {
-  let a = 1
-  a
-  -1
-  print(a)
+  let a = 3
+  let b = (
+    a
+    - 1
+  )
+  print(b)
 }
 // prints:
-// 1
+// 2
 ```
 
 Only `?`, `:` and `.` at the start of a line join it to the previous one.
