@@ -635,6 +635,53 @@ fn test_no_compare() {
     );
 }
 
+/// On a Linux without clang 15 or newer, `binx build` works and says, once,
+/// what installing it would give.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_missing_clang_is_said_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp("noclang");
+    fs::write(d.join("app.bx"), "fn main() {\n  print(\"hi\")\n}\n").unwrap();
+    let cases = [
+        ("exit 127", Some("there is no clang")),
+        (
+            "echo 'Debian clang version 14.0.6'",
+            Some("older than version 15"),
+        ),
+        ("echo 'clang version 19.1.0'", None),
+    ];
+    for (k, (script, says)) in cases.iter().enumerate() {
+        // A `clang` of ours, found before the system's.
+        let bin = d.join(format!("bin{k}"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("clang"), format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(bin.join("clang"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let build = || {
+            let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+                .args(["build", "app.bx", "-o", "app"])
+                .current_dir(&d)
+                .env("PATH", &path)
+                .env("BINX_HOME", d.join(format!("home{k}")))
+                .env_remove("BINX_CLANG")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", err(&o));
+            let run = Command::new(d.join("app")).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "hi\n");
+            err(&o)
+        };
+        let first = build();
+        match says {
+            Some(s) => assert!(first.contains(s) && first.contains("BINX_CLANG"), "{first}"),
+            None => assert!(!first.contains("clang"), "{first}"),
+        }
+        let second = build();
+        assert!(!second.contains("clang"), "said twice: {second}");
+    }
+}
+
 /// On Linux a build is one self-contained file by default (no C library
 /// needed where it runs); `--system-libc` uses the system's.
 #[cfg(target_os = "linux")]

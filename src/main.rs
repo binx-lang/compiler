@@ -1814,6 +1814,32 @@ pub fn cc() -> String {
         .unwrap_or_else(|| "cc".to_string())
 }
 
+/// On a Linux without clang 15 or newer, `binx build` still works, but
+/// number-heavy code runs slower: said once per computer (a file in BinX's
+/// folder remembers it), and never again once it's known.
+fn clang_note() {
+    if !target::linux() || env::var("BINX_LLVM").is_ok_and(|v| v == "0") || ir_compiler().is_some()
+    {
+        return;
+    }
+    let told = pkg::home().join("clang-note");
+    if told.exists() {
+        return;
+    }
+    let found = Command::new("clang").arg("--version").output();
+    let why = if found.is_ok_and(|o| o.status.success()) {
+        "the clang on this computer is older than version 15"
+    } else {
+        "there is no clang on this computer"
+    };
+    eprintln!(
+        "note: {why}, so number-heavy code runs slower than it could (the program works the same)"
+    );
+    eprintln!("  = help: install clang 15 or newer (`sudo apt install clang`), or point BINX_CLANG at one, like `export BINX_CLANG=clang-16`, then build again. BinX says this only once");
+    let _ = fs::create_dir_all(pkg::home());
+    let _ = fs::write(told, "`binx build` said that clang is missing.\n");
+}
+
 fn ir_compiler() -> Option<PathBuf> {
     static IR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     IR.get_or_init(|| {
@@ -2733,6 +2759,7 @@ fn work() {
                 kits::active();
             }
             let prog = compile(&file, opts);
+            clang_note();
             if opts.system_libc && !target::linux() {
                 eprintln!("note: --system-libc changes only Linux builds: on macOS every program uses the system's C library (libSystem), which every Mac has");
             }
