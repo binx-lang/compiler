@@ -114,8 +114,9 @@ type Command {
   /*
     Runs it to the end, and gives what it wrote and how it ended. Any exit
     code is an Output (see `successful` and `check`); it fails only when the
-    program can't start (NotFound, Forbidden, Unavailable), or runs past its
-    time limit (Unavailable, and it is stopped).
+    program can't start (NotFound, Forbidden, Unavailable, or Invalid for a
+    zero byte in an argument), or runs past its time limit (Unavailable, and
+    it is stopped).
   */
   fn run(self) -> Output! {
     let r = self.start()?
@@ -128,6 +129,7 @@ type Command {
     if self.program == "" {
       return Invalid("command: no program to run")
     }
+    self.no_zero_bytes()?
     if self.folder != "" and not fs.is_dir(self.folder) {
       return NotFound("command: there is no folder \"{self.folder}\" to run {self.program} in", {"folder": self.folder})
     }
@@ -151,6 +153,32 @@ type Command {
       spawn feed(started[0], self.stdin)
     }
     r
+  }
+
+  // The system ends every one of these texts at a zero byte: the program
+  // would get another argument than the one given. Refused, without showing
+  // the value (it may be a secret).
+  private fn no_zero_bytes(self) -> ! {
+    var at = ""
+    if self.program.contains("\0") {
+      at = "the program's name"
+    }
+    for i in 0..self.arguments.len() {
+      if at == "" and self.arguments[i].contains("\0") {
+        at = "argument {i + 1}"
+      }
+    }
+    for v in self.vars {
+      if at == "" and v.contains("\0") {
+        at = "a variable given with env"
+      }
+    }
+    if at == "" and self.folder.contains("\0") {
+      at = "the folder"
+    }
+    if at != "" {
+      return Invalid("command: {at} has a zero byte, which no program can be given")
+    }
   }
 }
 

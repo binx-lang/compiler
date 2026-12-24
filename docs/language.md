@@ -505,7 +505,7 @@ let qst = (subtotal * 0.09975).round(2)        // 5.96
 print("total: {subtotal + gst + qst}")         // total: 68.65
 ```
 
-**Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, and `[9.99, 100]` as a `List[Decimal]`. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
+**Literals.** A number written where a `Decimal` is expected becomes a `Decimal`, read exactly from what you typed. That covers a typed `let`, an argument, `price * 1.05`, `[9.99, 100]` as a `List[Decimal]`, the result of a function or a closure (`-> Decimal`, `-> Decimal!`, `-> Decimal?`), and the branches of an `if`, `match` or `catch` used there. `let x = 19.99` on its own is a `Float`. Whole numbers bigger than an `Int` are fine as Decimals (`let debt: Decimal = 31_000_000_000_000_000_000`).
 
 **Precision.** A Decimal has at most 38 digits in total, and at most 38 after the point.
 
@@ -1357,7 +1357,7 @@ fn main() {
 ```
 
 - `spawn f(args)` starts `f` as a new lightweight process and continues at once. Only your own functions can be spawned.
-- Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
+- Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash or go over a memory limit. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
 - The arguments are copied into the new process, so processes never share data.
 - `ch.send(x)` doesn't wait on a plain `channel()`, which has no fixed capacity. A channel with a size, `channel(1000)`, makes a sender wait while it's full (see [channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)).
 - `ch.receive()` waits for a message and gives `T?`, which is `none` once the channel is closed and empty. `ch.receive_within(ms)` waits at most `ms` milliseconds and answers `Message(x)`, `TimedOut` or `Closed`; `.value()` on that gives a `T?` (see [time limits](concurrency.md#time-limits-dont-wait-forever)).
@@ -1487,6 +1487,7 @@ dd at app.bx:5
 ```
 
 - Your own types show their field names; lists, maps and optionals show their contents (`none` when empty); strings are quoted, so spaces and special characters are visible. A value that fits in 80 columns stays on one line; a longer one gets one line per field or item.
+- Values can hold others without end (a `next: Node?` in each `Node`), so `dump` shows 100 inside one another, then `...` for what the last one holds: `next: Node { ... }`. The environment variable `BINX_DUMP_DEPTH`, 1 to 1000, changes that.
 - Channels and functions show only what they are (`<channel>`, `<function>`).
 - The output goes to standard error, so it doesn't mix with what your program prints for its users. A dump is written all at once, so dumps from different processes never interleave.
 - `dd` isn't treated as the end of the function, so you can put one in the middle of working code without the "unreachable code" error for the lines below it.

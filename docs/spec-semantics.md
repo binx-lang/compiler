@@ -309,6 +309,8 @@ There are no user-defined generic types or functions. The generic forms are exac
 3. An integer literal is accepted where a `Float` is expected, if its magnitude is at most 2^53 (so the conversion is exact). This covers a typed `let`, an argument, the other operand of an arithmetic or comparison operator whose one operand is a `Float`, and an item of a list or map literal whose other items are `Float`.
 4. A number literal (integer or decimal, of any size up to 38 digits) is accepted where a `Decimal` is expected, in the same positions, and is read exactly from its digits.
 
+Rules 3 and 4 cover every place that has a type, a function's or a closure's result included. An optional or a result of the type counts (`Float?`, `Decimal!`), and so do the values that an `if`, a `match` or a `catch` gives there: in a function returning `Decimal!`, `if member { 0.10 } else { 0 }` gives two Decimals.
+
 Only literals convert. A variable always needs an explicit conversion method:
 
 ```binx-error
@@ -730,7 +732,33 @@ In a function whose return type is not a result (including `fn main()`), an unha
 
 A `-> !` function may end with any call or method call whose value is discarded; its failure still passes up.
 
-**A spawned function's failure.** When a process runs a function that returns a result (`spawn f(x)` with `f` returning `T!`), the result is discarded when the process ends, success or failure, and the process counts as `Finished`. (This is the reference implementation's behaviour; the documentation does not state it.)
+**A spawned function's failure.** When a process runs a function that returns a result (`spawn f(x)` with `f` returning `T!`), a success is discarded and the process ends as `Finished`. A failure has nobody left to handle it, so the process crashes with `a failure nothing handled: ` and the failure's message (5.1, 5.4).
+
+```binx
+import process
+
+fn save(id: Int) -> Int! {
+  if id < 0 {
+    return Invalid("bad id")
+  }
+  id
+}
+
+fn main() {
+  let good = spawn save(1)
+  let bad = spawn save(-1)
+  for p in [good, bad] {
+    match p.wait() {
+      Finished -> print("finished")
+      Crashed(why) -> print("crashed: {why}")
+      Stopped(why) -> print("stopped: {why}")
+    }
+  }
+}
+// prints:
+// finished
+// crashed: a failure nothing handled: bad id
+```
 
 ```binx
 fn find(id: Int) -> String! {
@@ -868,7 +896,7 @@ fn main() {
 
 ### 2.13 Records (`type`), enums and `Json`
 
-**Records.** `type Name { field: Type ... }` declares a record with named fields (at most 64). A value is made with all fields given, either all positionally, in declaration order (`City("Laval", 438366)`), or all by name in any order (`City(people: 438366, name: "Laval")`). Mixing is an error. `r.field` reads a field. `r.field = v` and compound assignments need the root variable to be a `var`. A record type must not contain itself through non-optional record fields (`type `Node` contains itself, so it could never be created`); `next: Node?` and `children: List[Node]` are allowed.
+**Records.** `type Name { field: Type ... }` declares a record with named fields, any number of them. A value is made with all fields given, either all positionally, in declaration order (`City("Laval", 438366)`), or all by name in any order (`City(people: 438366, name: "Laval")`). Mixing is an error. `r.field` reads a field. `r.field = v` and compound assignments need the root variable to be a `var`. A record type must not contain itself through non-optional record fields (`type `Node` contains itself, so it could never be created`); `next: Node?` and `children: List[Node]` are allowed.
 
 **Enums.** `enum Name { Case ... Case(field: Type, ...) }` declares a type whose values are one of its cases. A case with fields is made like a record (`Card("4242", 1250)`, or with names). A case without fields is written as a bare name (`Cash`, or `module.Cash`). Case names share the module's namespace with types and functions. An enum may refer to itself in a case's fields, as long as at least one of its cases can be made without a value of the enum (directly or through records): otherwise no value could ever be created, and it is an error (`` every case of `Chain` needs a `Chain` value, so none could ever be created``).
 
@@ -1348,7 +1376,7 @@ Rules:
 
 - **No optional messages.** The item type must not be an optional (`a Channel can't carry optional values`): `none` from `receive` means closed. An optional inside a message, as a field, is allowed.
 - **`Received[T]`** is a built-in enum with the cases `Message(value: T)`, `TimedOut` and `Closed`. Only `receive_within` makes its values. Its case names aren't reserved: a pattern names a case of the type being matched.
-- **Send on an unsized channel never waits.** On `channel(n)`, a sender waits while `n` messages are waiting; waiting senders resume in the order they began to wait.
+- **Send on an unsized channel never waits.** On `channel(n)`, a sender waits while `n` messages are waiting. Waiting senders are woken in the order they began to wait, one for each message taken. A process that hasn't waited may take the room before the woken one runs: that one then waits again, in the place it had, ahead of those that began to wait after it.
 - **Send on a closed channel panics** (`send on a closed channel`), including a sender that was waiting for room when the channel was closed.
 - **Messages are copied.** The receiver gets its own copy. Channels and `Process` handles inside a message are shared.
 - **Order.** Messages are received in the order they were added to the channel. Messages sent by one process to one channel are therefore received in the order that process sent them. The relative order of messages sent concurrently by different processes is unspecified. Each message is received by exactly one receiver. When several processes wait to receive on one channel, which one gets the next message is unspecified (the reference runtime serves them in the order they began to wait).
@@ -1474,7 +1502,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 | `p.stop()`, `p.stop_with(reason)` | asks `p` to stop; `wait` then gives `Stopped(reason)` (`asked to stop` by default). Stopping an ended process does nothing |
 | `process.current()` | the calling process |
 | `process.link(p)` | links the caller and `p`: if either crashes or is stopped, the other is stopped with `a linked process crashed: ...`; a normal finish stops nobody |
-| `process.supervise(children)` | restarts crashed children with their original arguments; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
+| `process.supervise(children)` | restarts children that crashed or were stopped by a memory limit (5.7), with their original arguments; a child stopped on purpose (`stop`, a link) isn't restarted; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
 | `process.register(p, name)`, `named(name)`, `unregister(name)` | process names, removed when the process ends |
 | `process.set_priority(level)` | `High`, `Normal` (default) or `Low` for the calling process |
 | `process.limit_memory(size)`, `share_memory(size)` | memory limits (5.7) |
@@ -1563,7 +1591,7 @@ Priorities are not real-time guarantees: the operating system schedules the runt
 
 ### 5.7 Memory limits
 
-`process.limit_memory(size)` sets a limit on the memory the calling process holds, and on processes it starts afterwards. `process.share_memory(size)` puts the caller and the processes it starts afterwards in a group with a shared limit. `binx.json`'s `"processes": {"memory": ...}` sets them for every process but `main`. A process over its own limit is stopped (as by `stop`) at its next preemption point, with the reason `it used more than <size>, its memory limit`. When a group is over its limit, the process of the group holding the most memory is stopped. If the process is `main`, the program ends with exit status 101. The exact amount by which a process may go over its limit before it is stopped is implementation-defined. What counts is the values a process holds; a message counts for the process that holds it.
+`process.limit_memory(size)` sets a limit on the memory the calling process holds, and on processes it starts afterwards. `process.share_memory(size)` puts the caller and the processes it starts afterwards in a group with a shared limit. `binx.json`'s `"processes": {"memory": ...}` sets them for every process but `main`. A process over its own limit is stopped (as by `stop`) at its next preemption point, with the reason `it used more than <size>, its memory limit`; `wait` gives `Stopped(reason)`, and `process.supervise` restarts it. When a group is over its limit, the process of the group holding the most memory is stopped, and restarted by `process.supervise` in the same way. If the process is `main`, the program ends with exit status 101. The exact amount by which a process may go over its limit before it is stopped is implementation-defined. What counts is the values a process holds; a message counts for the process that holds it.
 
 ### 5.8 No sharing
 
@@ -1589,7 +1617,7 @@ fn main() {
 
 - **Reference counting.** Every heap value counts its users and is freed the moment the count reaches zero: when the last variable holding it goes out of scope, is overwritten, or the last value containing it is freed. There is no garbage collector and no pause. Freeing a value frees what it contains, so dropping a large value costs time proportional to its size, at that point in the code.
 - **Copy-on-write.** Assigning or passing a value shares its memory. Changing a value whose memory is shared (count above one) first copies the outer level (a list's items, a record's fields, a map's entries are then shared one level down). Changing an unshared value happens in place. Observable behaviour is that of 2.2: copies are independent.
-- **No cycles.** A cycle needs two values that refer to each other. A value can only contain copies of other values, never a reference to a changeable value; a closure copies what it captures and cannot refer to itself; a record cannot contain itself except through `T?` or `List[T]`, which hold copies. Channels and processes are shared, but a channel's messages are copies and a process handle holds the process's arguments as copies, so no chain of references returns to its start. Therefore reference counting frees every value.
+- **No cycles.** A cycle needs two values that refer to each other. A value can only contain copies of other values, never a reference to a changeable value; a closure copies what it captures and cannot refer to itself; a record cannot contain itself except through `T?` or `List[T]`, which hold copies. Values alone therefore never form a cycle, and reference counting frees every one of them. Channels and process handles are shared, and can: a channel's message, or the arguments a process handle keeps, may hold the same channel, directly or through others. When the last reference to such a channel from outside messages and handles goes, the implementation frees every channel and handle that is referred to only from messages and arguments of others in the same group, with the messages in them. This can't be observed, except that the memory is free: nothing could have received those messages.
 - **Per process.** Each value belongs to one process. Its count is changed by one thread at a time and needs no atomic instructions. Channels and process handles are the only objects shared between processes, and they are synchronized.
 - **When a process ends** (normally, by a panic or by being stopped), everything it holds is released: values, stack, sockets, TLS state, unread messages it had received, timers. Files it was the last to use are flushed and closed.
 - **No manual memory management.** There is no pointer, no address-of, no `free`. Use after free and double free cannot happen in programs that keep their checks (that is, outside `@unchecked(bounds)` and the other unchecked modes, where an out-of-range index is undefined behaviour).

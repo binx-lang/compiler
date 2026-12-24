@@ -1,0 +1,16 @@
+http://example.com#top: example.com 80 /
+https://example.com:8443#top/of?page: example.com 8443 /
+http://example.com?a=1#top: example.com 80 /?a=1
+http://example.com/list?a=1#top: example.com 80 /list?a=1
+no host in http://#top
+http://shop.ca/list?page=1 + ?page=2 = http://shop.ca/list?page=2
+http://shop.ca/a/list#top + ?page=2 = http://shop.ca/a/list?page=2
+http://shop.ca + ?page=2 = http://shop.ca/?page=2
+http://shop.ca?page=1 + ?page=2 = http://shop.ca/?page=2
+http://shop.ca/list?page=1#top + #end = http://shop.ca/list?page=1
+http://shop.ca/list?page=1 +  = http://shop.ca/list?page=1
+http://shop.ca/a/list?next=/b/c + other#top = http://shop.ca/a/other#top
+http://shop.ca/a/list + /b = http://shop.ca/b
+http://shop.ca
+http://shop.ca/list?page=2
+http://shop.ca/list?a=1&page=2

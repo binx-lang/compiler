@@ -73,6 +73,18 @@ if (checked.diagnostics.length > 0) {
   console.error("check:", JSON.stringify(checked.diagnostics));
   process.exit(1);
 }
+// Code nested without end is an error, not a crash of the page.
+const deep = [
+  `fn main() {\n  print(${"(".repeat(5000)}1${")".repeat(5000)})\n}\n`,
+  `fn main() {\n  print(1${" + 1".repeat(5000)})\n}\n`,
+];
+for (const code of deep) {
+  const [first] = call(w.binx_check, code).diagnostics;
+  if (!/more than \d+ (levels|steps)/.test(first?.message)) {
+    console.error("nested code:", JSON.stringify(first));
+    process.exit(1);
+  }
+}
 const done = call(w.binx_complete, src, src.indexOf("o.add(250)") + 2);
 const labels = done.items.map((i) => i.label);
 if (!labels.includes("total") || !labels.includes("add") || !labels.includes("lines")) {

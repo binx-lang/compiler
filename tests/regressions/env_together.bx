@@ -1,0 +1,66 @@
+// native
+// Reading an environment variable while another process sets it gives one
+// value or the other, never a mix of the two; so does starting a program,
+// which copies them all.
+
+import command
+import env
+
+fn repeated(letter: String, n: Int) -> String {
+  var s = ""
+  for _ in 0..n {
+    s += letter
+  }
+  s
+}
+
+// Sets it to a's, then b's, and new variables, which moves the whole list.
+fn setter(id: Int, turns: Int, done: Channel[Int]) -> ! {
+  let a = repeated("a", 2000)
+  let b = repeated("b", 2000)
+  for i in 0..turns {
+    env.set("TOGETHER", a)
+    env.set("TOGETHER", b)
+    env.set("TOGETHER_{id}_{i % 500}", "x")
+  }
+  done.send(0)
+}
+
+fn reader(turns: Int, a: String, b: String, done: Channel[Int]) {
+  var wrong = 0
+  for _ in 0..turns {
+    let v = env.get("TOGETHER") ?? ""
+    if v != a and v != b {
+      wrong += 1
+    }
+  }
+  done.send(wrong)
+}
+
+fn starter(a: String, b: String, done: Channel[Int]) -> ! {
+  var wrong = 0
+  for _ in 0..20 {
+    let v = command.new("sh").args(["-c", "echo $TOGETHER"]).run().output().trim()
+    if v != a and v != b {
+      wrong += 1
+    }
+  }
+  done.send(wrong)
+}
+
+fn main() -> ! {
+  let a = repeated("a", 2000)
+  let b = repeated("b", 2000)
+  env.set("TOGETHER", a)
+  let done: Channel[Int] = channel()
+  for id in 0..2 {
+    spawn setter(id, 20_000, done)
+    spawn reader(20_000, a, b, done)
+  }
+  spawn starter(a, b, done)
+  var wrong = 0
+  for _ in 0..5 {
+    wrong += done.receive() ?? 0
+  }
+  print("{wrong} mixed values")
+}

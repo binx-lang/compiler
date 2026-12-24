@@ -487,3 +487,70 @@ fn a_typed_client_calls_a_typed_server() {
         assert_eq!(text, want, "BINX_LLVM={llvm}");
     }
 }
+
+/// A message or an enum named like a type or a word of BinX gets a `_`: the
+/// file used to be written with a `type Int` that doesn't compile.
+#[test]
+fn names_that_binx_uses_get_an_underscore() {
+    let names = [
+        "Int", "Float", "Decimal", "Bool", "String", "Bytes", "List", "Map", "Channel", "Received",
+        "Json", "Error", "Process", "match",
+    ];
+    let mut common = String::from("syntax = \"proto3\";\npackage common;\n");
+    let mut main = String::from(
+        "syntax = \"proto3\";\npackage shop;\nimport \"common.proto\";\nenum List { LIST_NONE = 0; LIST_LONG = 1; }\nmessage Order { common.Int count = 1; common.Error error = 2; List list = 3; Bytes raw = 4;\n  message Bytes { oneof data { int32 size = 1; common.match other = 2; } } }\n",
+    );
+    for n in names {
+        common +=
+            &format!("message {n} {{ int32 id = 1; {n} next = 2; repeated {n} more = 3; }}\n");
+    }
+    main += "message Error { string text = 1; }\n";
+    let (ok, said, d) = protoc(&[("shop.proto", &main), ("common.proto", &common)]);
+    assert!(ok, "{said}");
+    let out = d.join("out");
+    packages_into(&out);
+    fs::write(
+        out.join("app.bx"),
+        "import common_pb
+import shop_pb
+
+fn main() -> ! {
+  let order = shop_pb.Order(
+    count: some_int(4),
+    error: common_pb.Error_(id: 5),
+    list: shop_pb.ListLong,
+    raw: shop_pb.OrderBytes(data: shop_pb.OrderBytesDataOther(common_pb.match_(id: 6)))
+  )
+  let back = shop_pb.decode_order(order.encode())
+  let count = back.count ?? common_pb.Int_()
+  let next = count.next ?? common_pb.Int_()
+  let error = back.error ?? common_pb.Error_()
+  print(\"{count.id} {next.id} {error.id} {back.list.number()}\")
+  print(shop_pb.Error_(text: \"no\").encode().hex())
+}
+
+fn some_int(n: Int) -> common_pb.Int_ {
+  common_pb.Int_(id: n, next: common_pb.Int_(id: n * 10))
+}
+",
+    )
+    .unwrap();
+    let r = binx()
+        .args(["run", "app.bx"])
+        .current_dir(&out)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&r.stdout),
+        "4 40 5 1\n0a026e6f\n",
+        "{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    // `Int` and `Int_` would both be `Int_`.
+    let clash = "syntax = \"proto3\";\nmessage Int {}\nmessage Int_ {}\n";
+    let (ok, said, _) = protoc(&[("x.proto", clash)]);
+    assert!(
+        !ok && said.contains("would both be called `Int_` in BinX"),
+        "{said}"
+    );
+}

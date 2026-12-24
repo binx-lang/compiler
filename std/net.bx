@@ -175,7 +175,9 @@ type Conn {
   // This process keeps the connection from now on. A connection belongs to
   // the process that read or wrote it last, and closes when that one
   // crashes or is stopped: a pool keeps each connection that comes back,
-  // so stopping whoever used it doesn't close it. false if it's closed.
+  // so stopping whoever used it doesn't close it. (One nobody has read or
+  // written yet belongs to the process that got it last, with `spawn` or
+  // from a channel.) false if it's closed.
   fn keep(self) -> Bool {
     bx_net_keep(self.fd)
   }

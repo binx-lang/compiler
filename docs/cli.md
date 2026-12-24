@@ -435,6 +435,8 @@ error: `total` is declared but never used
   = help: remove it, or name it `_total` to keep it on purpose (`binx check --fix` can do this)
 ```
 
+`binx check --fix` shows its changes, then makes them. It removes a variable only when working out its value can't do anything: call a function, or stop the program (`10 / n` does when `n` is 0). Those it renames to `_total`, so the line still runs, and what it can't decide it leaves to you.
+
 A variable counts as used when its value is read. Assigning to it (`total = 5`) doesn't count. Starting a name with `_` marks a value you ignore on purpose.
 
 Code that can never run is refused the same way, as in Java, Zig and Swift: lines after a `return`, `break`, `continue` or `panic`, or after an `if`/`else` or `match` that returns in every branch. Such code is usually a mistake, like a line meant to run before the `return`:
@@ -550,7 +552,7 @@ error: `where` is a reserved word in edition 2027
   |    ^^^^^
   = help: edition 2027 keeps `where` for a feature to come (conditions on shared behavior, as in Rust and Swift); rename it, for example to `where_` (`binx upgrade --fix` renames it everywhere)
 ...
-and 1 call from other files to what's renamed (like `helper.where(...)`), renamed with it
+and 1 call to what's renamed (like `helper.where(...)` or `query.where(...)`), renamed with it
 
 Run `binx upgrade --fix` to see these changes as a diff and apply them.
 ```
@@ -564,7 +566,7 @@ binx upgrade --fix         # show the changes as a diff, then ask
 binx upgrade --fix --yes   # apply without asking (scripts, CI)
 ```
 
-`--fix` makes every change the report lists, everywhere it's needed (a renamed function is renamed where other files call it, and inside strings' `{...}`). Before showing you anything, it checks that every program of the project (each file with a `fn main()`) still compiles under the new rules. It then shows the changes as a diff, like `binx check --fix`, and writes them only if you answer `y`:
+`--fix` makes every change the report lists, everywhere it's needed (a renamed function is renamed where other files call it, a renamed method wherever it's called on a value of its type, and both inside strings' `{...}`). Before showing you anything, it checks that everything in the project that compiled still does under the new rules: each program (a file with a `fn main()`), library and test. It then shows the changes as a diff, like `binx check --fix`, and writes them only if you answer `y`:
 
 ```
 --- main.bx

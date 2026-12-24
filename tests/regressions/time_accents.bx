@@ -1,0 +1,25 @@
+// Letters with accents in a time's layout, and in text that isn't a time,
+// stopped the program: "string slice would cut a character in half".
+import time
+
+fn show(text: String, layout: String) {
+  match time.parse_format(text, layout) {
+    ok(t) -> print(t.iso())
+    err(e) -> print("error: {e.message}")
+  }
+}
+
+fn main() {
+  let t = time.date_time(2026, 12, 17, 9, 5, 0)
+  print(t.format("D/MM/YYYY à HH[h]mm"))
+  print(t.format("ééé D MMMM 東京 [août] é"))
+
+  show("17/12/2026 à 09h05", "DD/MM/YYYY à HH[h]mm")
+  show("9:30 pm", "h:mm a")
+  show("1:30 xé", "h:mm A")
+  show("1:30 é", "h:mm A")
+  show("1:30 a", "h:mm A")
+  show("17 décembre 2026", "D MMMM YYYY")
+  show("17 à", "DD é")
+  show("é", "YYYY")
+}

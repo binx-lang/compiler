@@ -1,0 +1,62 @@
+// native
+// A child stopped by a memory limit, its own or its group's, is started
+// again by its supervisor; it used to be taken for one stopped on purpose,
+// and `supervise` answered Finished. One stopped on purpose stays stopped.
+
+import process
+
+// Leaks past a limit the first two times it runs, then works.
+fn leaky(name: String, tries: Channel[Int], shared: Bool) {
+  if shared {
+    process.share_memory("4 MB")
+  } else {
+    process.limit_memory("4 MB")
+  }
+  let n = tries.receive() ?? 0
+  tries.send(n + 1)
+  var xs: List[Int] = []
+  while n < 2 {
+    xs.push(n)
+  }
+  print("{name} works on try {n + 1}")
+}
+
+fn always_leaky() {
+  process.limit_memory("1 MB")
+  var xs: List[Int] = []
+  while true {
+    xs.push(1)
+  }
+}
+
+fn stops_itself(runs: Channel[Int]) {
+  runs.send(1)
+  process.current().stop_with("enough")
+}
+
+fn show(name: String, e: process.Exit) {
+  match e {
+    Finished -> print("{name}: finished")
+    Crashed(m) -> print("{name}: {m}")
+    Stopped(r) -> print("{name} stopped: {r}")
+  }
+}
+
+fn main() {
+  for shared in [false, true] {
+    let tries: Channel[Int] = channel()
+    tries.send(0)
+    show("supervisor", process.supervise([spawn leaky("the {shared ? "group" : "process"}", tries, shared)]))
+  }
+
+  show("supervisor", process.supervise_with([spawn always_leaky()], 2, 60))
+
+  let runs: Channel[Int] = channel()
+  show("supervisor", process.supervise([spawn stops_itself(runs)]))
+  runs.close()
+  var n = 0
+  for r in runs {
+    n += r
+  }
+  print("stopped on purpose, it ran {n} time")
+}

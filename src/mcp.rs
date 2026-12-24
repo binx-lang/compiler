@@ -689,11 +689,8 @@ impl Scratch {
         Scratch { dir: None, n: 0 }
     }
     fn dir(&mut self) -> &Path {
-        self.dir.get_or_insert_with(|| {
-            let d = std::env::temp_dir().join(format!("binx-mcp-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&d);
-            d
-        })
+        self.dir
+            .get_or_insert_with(|| crate::private_dir("mcp").unwrap_or_else(|e| crate::fail(e)))
     }
     fn next(&mut self) -> u64 {
         self.n += 1;

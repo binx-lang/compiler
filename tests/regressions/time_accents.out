@@ -1,0 +1,10 @@
+17/12/2026 à 09h05
+ééé 17 December 東京 août é
+2026-12-17T09:05:00Z
+1970-01-01T21:30:00Z
+error: "1:30 xé" doesn't match the layout "h:mm A"
+error: "1:30 é" doesn't match the layout "h:mm A"
+error: "1:30 a" doesn't match the layout "h:mm A"
+error: "17 décembre 2026" doesn't match the layout "D MMMM YYYY"
+error: "17 à" doesn't match the layout "DD é"
+error: "é" doesn't match the layout "YYYY"

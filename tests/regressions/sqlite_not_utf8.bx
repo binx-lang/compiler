@@ -1,0 +1,18 @@
+// native
+// A TEXT that isn't UTF-8, written by another program, was read as "",
+// with no bytes either.
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let sql = "select cast(x'4d6f6e7472e9616c' as text) as latin, 'Montréal' as utf8, cast(x'' as text) as empty"
+  let row = db.one(sql, [])
+  for name in row.columns_of() {
+    let bytes = (row.bytes(name) ?? "none".to_bytes()).hex()
+    match row.value(name) {
+      Text(s) -> print("{name}: text [{s}], bytes {bytes}")
+      Blob(_) -> print("{name}: not text, bytes {bytes}")
+      _ -> print("{name}: ?")
+    }
+  }
+}

@@ -1,0 +1,8 @@
+a channel in its own message: freed
+three channels in a ring: freed
+in a map, in an enum: freed
+through a Process: freed
+let go by two processes at once: freed
+read, and sent back: freed
+still there: 1999000
+loops of many messages: freed

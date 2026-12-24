@@ -208,6 +208,7 @@ For a compiled program, where it runs:
 | `BINX_SANDBOX_CHECK=1` | A built program tries what its sandbox should stop (the network, files outside its folders, starting a process), says what happened to each, and exits without running `main` ([details](sandbox.md#proving-it-holds-binx_sandbox_check)) |
 | `BINX_SYSTEM_MALLOC=1` | Use the system's `malloc` (slower; for memory tools like `leaks`) |
 | `BINX_PROFILE=path` | Sample where the program spends its time and memory, written to `path` at exit (what `binx profile` sets; use `binx profile` rather than this) |
+| `BINX_DUMP_DEPTH=N` | How many values inside one another `dump` and `dd` show before `...` (1 to 1000; default 100) ([details](language.md#debugging-with-dump-and-dd)) |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Which certificate authorities HTTPS trusts, instead of the system's ([TLS](stdlib.md)) |
 | `TZ=America/Montreal` | The zone `time.zone("Local")` gives (default: the computer's, from `/etc/localtime`) |
 | `ZONEINFO=path` | A folder of time zone files, looked in first (for a container without `/usr/share/zoneinfo`) |

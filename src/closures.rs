@@ -117,6 +117,34 @@ fn rewritten(t: &Type, chk: &Checked, span: Span) -> TypeExpr {
     }
 }
 
+/// `body`, able to declare again the `names` that the compiler declares just
+/// before it (what a closure copied, the error of a `catch Kind(e)`). Its own
+/// variables hide those, as in any inner block: it goes in a block of its
+/// own then, `match true { _ -> { body } }`.
+pub fn hiding(
+    body: Block,
+    names: &[&str],
+    span: Span,
+    fresh: &mut impl FnMut(ExprKind) -> Expr,
+) -> Block {
+    let hides = body
+        .iter()
+        .any(|s| matches!(&s.kind, StmtKind::Let { name, .. } if names.contains(&name.as_str())));
+    if !hides {
+        return body;
+    }
+    let scrut = Box::new(fresh(ExprKind::Bool(true)));
+    let arms = vec![Arm {
+        pat: Pattern::Wildcard,
+        pat_span: span,
+        body,
+    }];
+    vec![Stmt {
+        kind: StmtKind::Expr(fresh(ExprKind::Match { scrut, arms })),
+        span,
+    }]
+}
+
 /// The function a closure becomes, the struct of what it copies (if it
 /// copies anything), and the expression that now stands for the closure.
 fn build(
@@ -211,7 +239,21 @@ fn build(
         let fty = Type::Func(info.params.clone(), Box::new(info.ret.clone()));
         ExprKind::AsFunc(Box::new(ctor), known(&fty))
     };
-    fbody.extend(body);
+    // `db.run("commit")`, last in an `-> !` closure: its value is dropped.
+    // Said here, where it's still the body's last line (as
+    // `check::lower_failures` does for functions).
+    let mut body = body;
+    let last = body.last().map(|s| (&s.kind, s.span));
+    if let Some((StmtKind::Expr(e), span)) = last {
+        if chk.drop_tails.contains(&e.id) {
+            body.push(Stmt {
+                kind: StmtKind::Return(None),
+                span,
+            });
+        }
+    }
+    let copied: Vec<&str> = info.captures.iter().map(|(v, _)| v.as_str()).collect();
+    fbody.extend(hiding(body, &copied, span, &mut fresh));
     let func = Func {
         module: info.module.clone(),
         is_extern: false,

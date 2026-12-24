@@ -47,8 +47,8 @@
 int bx_sim_on(void);
 uint64_t bx_sim_rand(void);
 int64_t bx_sim_ms(void);
-void bx_sim_park(BxProc **slot, int64_t fd, int64_t dir);
-int bx_sim_unpark(BxProc **slot);
+void bx_sim_park(int64_t fd, int64_t dir);
+void bx_sim_unpark(BxProc *p);
 void bx_sim_yield(void);
 int32_t bx_sim_node_current(void);
 void bx_sim_node_set(int32_t node);
@@ -72,9 +72,18 @@ enum { FREE, LISTENER, CONN, CLOSED };
 // A segment held by a partition: it arrives when the link heals.
 #define HELD INT64_MAX
 
+// The processes waiting on a socket in one direction, in the order they
+// began: several may (acceptors on one listener, readers of one connection).
+typedef struct {
+    BxProc **procs;
+    int n, cap;
+} Waiters;
+
 typedef struct {
     int kind;
     int64_t port;
+    // Which process it closes with, as a real socket's (FdSlot.owner).
+    uint64_t owner;
     // The node this end belongs to, and the node of the other end.
     int32_t node, from;
     // A connect waiting for a partition to heal: the node and port it goes
@@ -98,7 +107,7 @@ typedef struct {
     int late_write; // wrote once after the other end closed (lost)
     // Processes waiting: [0] to accept or read, [1] for a connect to go
     // through. (Writes never wait: the network takes everything written.)
-    BxProc *waiter[2];
+    Waiters waiters[2];
 } SimSock;
 
 static SimSock *socks;
@@ -184,8 +193,32 @@ static int64_t new_sock(int kind) {
     memset(s, 0, sizeof *s);
     s->kind = kind;
     s->peer = -1;
+    s->owner = bx_proc_now_serial() | OWNER_UNUSED;
     s->node = s->from = bx_sim_node_current();
     return SIM_FD_BASE + nsocks++;
+}
+
+// The running process waits on socket `fd` (it parks next).
+static void wait_on(int64_t fd, int dir) {
+    bx_sim_park(fd, dir); // first: a process asked to stop ends here
+    Waiters *w = &sock(fd)->waiters[dir];
+    if (w->n == w->cap) {
+        w->cap = w->cap ? w->cap * 2 : 1;
+        w->procs = realloc(w->procs, sizeof *w->procs * (size_t)w->cap);
+        if (!w->procs) bx_fatal("out of memory");
+    }
+    w->procs[w->n++] = bx_current();
+}
+
+// Something happened on socket `s`: wakes every process waiting in `dir`, as
+// a real socket does. Each tries again, and those that find nothing wait
+// again. How many woke.
+static int wake(SimSock *s, int dir) {
+    Waiters w = s->waiters[dir];
+    s->waiters[dir] = (Waiters){0};
+    for (int i = 0; i < w.n; i++) bx_sim_unpark(w.procs[i]);
+    free(w.procs);
+    return w.n;
 }
 
 // ------------------------------------------------------------ nodes
@@ -259,17 +292,18 @@ int64_t bx_simnet_accept(int64_t fd) {
     if (l->kind != LISTENER || l->stopped) return -1;
     if (l->head < l->npend) {
         int64_t c = l->pending[l->head++];
+        sock(c)->owner = bx_proc_now_serial() | OWNER_UNUSED;
         bx_sim_yield();
         return c;
     }
-    bx_sim_park(&l->waiter[0], fd, 0);
+    wait_on(fd, 0);
     return -2;
 }
 
 void bx_simnet_stop(int64_t fd) {
     if (!is_sim(fd) || sock(fd)->kind != LISTENER) return;
     sock(fd)->stopped = 1;
-    bx_sim_unpark(&sock(fd)->waiter[0]);
+    wake(sock(fd), 0);
 }
 
 int64_t bx_simnet_stopped(int64_t fd) { return is_sim(fd) && sock(fd)->kind == LISTENER && sock(fd)->stopped; }
@@ -308,6 +342,7 @@ static int link_up(int64_t c, int32_t node, const BxStr *host, int64_t port) {
     SimSock *l = sock(lfd); // after new_sock, which may move the table
     sock(c)->peer = s;
     sock(s)->peer = c;
+    sock(s)->owner = 0; // nobody's until it's accepted
     sock(c)->port = sock(s)->port = port;
     sock(s)->node = node;
     sock(s)->from = sock(c)->node;
@@ -318,7 +353,7 @@ static int link_up(int64_t c, int32_t node, const BxStr *host, int64_t port) {
         if (!l->pending) bx_fatal("out of memory");
     }
     l->pending[l->npend++] = s;
-    bx_sim_unpark(&l->waiter[0]);
+    wake(l, 0);
     return 1;
 }
 
@@ -400,7 +435,7 @@ int64_t bx_simnet_connected(int64_t fd, const BxStr *host, int64_t port) {
         s->kind = FREE;
         return -1;
     }
-    bx_sim_park(&s->waiter[1], fd, 1);
+    wait_on(fd, 1);
     return -2;
 }
 
@@ -419,7 +454,7 @@ static void break_conn(int64_t fd) {
     SimSock *s = sock(fd);
     s->broken = 1;
     free_segs(s);
-    bx_sim_unpark(&s->waiter[0]);
+    wake(s, 0);
 }
 
 // Up to `max` bytes into `buf`: how many; 0 at the end of the stream; -1
@@ -429,12 +464,13 @@ int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max) {
     link_heals();
     if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
     SimSock *s = sock(fd);
+    s->owner = bx_proc_now_serial();
     if (s->broken) return -1;
     int64_t now = bx_sim_ms(), avail = 0;
     for (Seg *g = s->in; g && g->at <= now; g = g->next) avail += g->len - g->off;
     if (avail == 0) {
         if (!s->in && s->peer_closed) return 0;
-        bx_sim_park(&s->waiter[0], fd, 0);
+        wait_on(fd, 0);
         return -2;
     }
     int64_t want = avail < max ? avail : max;
@@ -481,6 +517,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     link_heals();
     if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
     SimSock *s = sock(fd);
+    s->owner = bx_proc_now_serial();
     if (s->broken || s->connecting) return -1;
     if (s->peer < 0) {
         // As in TCP, the first write after the other end closed may still
@@ -539,7 +576,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     if (p->in_tail) p->in_tail->next = g;
     else p->in = g;
     p->in_tail = g;
-    if (!held && at <= now) bx_sim_unpark(&p->waiter[0]);
+    if (!held && at <= now) wake(p, 0);
     bx_sim_yield();
     return len;
 }
@@ -561,7 +598,7 @@ static void tell_closed(int64_t fd) {
     } else {
         p->peer_closed = 1;
         p->peer = -1;
-        bx_sim_unpark(&p->waiter[0]);
+        wake(p, 0);
     }
 }
 
@@ -578,7 +615,7 @@ static void close_sock(int64_t fd) {
         free(s->pending);
         s->pending = NULL;
         s->stopped = 1;
-        bx_sim_unpark(&s->waiter[0]);
+        wake(s, 0);
         s->kind = CLOSED;
         return;
     }
@@ -586,8 +623,21 @@ static void close_sock(int64_t fd) {
     tell_closed(fd);
     s = sock(fd);
     free_segs(s);
-    bx_sim_unpark(&s->waiter[1]);
+    // Closed by one process while others wait on it: they find it closed.
+    wake(s, 0);
+    wake(s, 1);
     s->kind = FREE;
+}
+
+// Where the owner of socket `fd` is written, or NULL once it's closed.
+uint64_t *bx_simnet_owner(int64_t fd) {
+    return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == LISTENER) ? &sock(fd)->owner : NULL;
+}
+
+// Process `p` crashed or was stopped: its sockets close, as real ones do.
+void bx_simnet_crashed(uint64_t p) {
+    for (int64_t i = 0; i < nsocks; i++)
+        if ((socks[i].owner & ~OWNER_UNUSED) == p) close_sock(SIM_FD_BASE + i);
 }
 
 // ------------------------------------------------------------ cuts that heal
@@ -599,7 +649,7 @@ static int release(int64_t fd) {
     SimSock *s = sock(fd);
     if (s->kind != CONN) return 0;
     int woke = 0;
-    if (s->connecting && !cut(s->node, s->to) && !cut(s->to, s->node)) woke += bx_sim_unpark(&s->waiter[1]);
+    if (s->connecting && !cut(s->node, s->to) && !cut(s->to, s->node)) woke += wake(s, 1);
     if (s->connecting || cut(s->from, s->node)) return woke;
     int any = 0;
     int64_t now = bx_sim_ms();
@@ -620,7 +670,7 @@ static int release(int64_t fd) {
         free_segs(s);
         any = 1;
     }
-    if (any) woke += bx_sim_unpark(&s->waiter[0]);
+    if (any) woke += wake(s, 0);
     return woke;
 }
 
@@ -668,7 +718,7 @@ static void node_crash(int64_t id, int64_t restart_in) {
             s = sock(fd);
             s->peer = -1;
             break_conn(fd);
-            bx_sim_unpark(&s->waiter[1]);
+            wake(s, 1);
         }
     }
     bx_sim_node_stop((int32_t)id);
@@ -801,8 +851,8 @@ int64_t bx_simnet_next(void) {
     int64_t next = INT64_MAX;
     for (int64_t i = 0; i < nsocks; i++) {
         SimSock *s = &socks[i];
-        if (s->kind == CONN && s->waiter[0] && s->in && s->in->at < next) next = s->in->at;
-        if (s->kind == CONN && s->waiter[1] && s->connecting && s->give_up_at < next) next = s->give_up_at;
+        if (s->kind == CONN && s->waiters[0].n && s->in && s->in->at < next) next = s->in->at;
+        if (s->kind == CONN && s->waiters[1].n && s->connecting && s->give_up_at < next) next = s->give_up_at;
     }
     for (int64_t i = 0; i < ncuts; i++)
         if (cuts[i].until < next) next = cuts[i].until;
@@ -821,10 +871,10 @@ int bx_simnet_fire(int64_t upto) {
         }
     for (int64_t i = 0; i < nsocks; i++) {
         SimSock *s = &socks[i];
-        if (s->kind == CONN && s->waiter[0] && s->in && s->in->at <= upto) woke += bx_sim_unpark(&s->waiter[0]);
+        if (s->kind == CONN && s->waiters[0].n && s->in && s->in->at <= upto) woke += wake(s, 0);
         s = &socks[i];
-        if (s->kind == CONN && s->waiter[1] && s->connecting && s->give_up_at <= upto)
-            woke += bx_sim_unpark(&s->waiter[1]);
+        if (s->kind == CONN && s->waiters[1].n && s->connecting && s->give_up_at <= upto)
+            woke += wake(s, 1);
     }
     return woke;
 }
@@ -833,8 +883,12 @@ int bx_simnet_fire(int64_t upto) {
 // was still waiting there (now taken out), 0 if the network is waking it.
 int bx_simnet_take(int64_t fd, int64_t dir, BxProc *p) {
     if (!is_sim(fd) || dir < 0 || dir > 1) return 0;
-    BxProc **slot = &sock(fd)->waiter[dir];
-    if (*slot != p) return 0;
-    *slot = NULL;
-    return 1;
+    Waiters *w = &sock(fd)->waiters[dir];
+    for (int i = 0; i < w->n; i++) {
+        if (w->procs[i] != p) continue;
+        w->n--;
+        memmove(&w->procs[i], &w->procs[i + 1], sizeof *w->procs * (size_t)(w->n - i));
+        return 1;
+    }
+    return 0;
 }

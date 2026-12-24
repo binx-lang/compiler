@@ -1,0 +1,15 @@
+sqlite: the statement took longer than 50 ms, and was stopped, timeout=yes
+2
+insert 3
+create index 0
+begin 0
+update 2
+the same number 2
+update nothing 0
+commit 0
+run 0
+run 2
+run 0
+sqlite: no such table: nowhere [1]
+2
+prepared 1 0 1

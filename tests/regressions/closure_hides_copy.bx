@@ -1,0 +1,90 @@
+/*
+  closure_hides_copy.bx: a closure that uses a variable from outside, then
+  declares one with the same name.
+
+  It was refused: "`rate` is already declared in this block". The new one
+  hides the copy from its line on, as in any inner block.
+*/
+
+fn save(n: Int) -> Int! {
+  if n > 5 {
+    return Invalid("too many")
+  }
+  n
+}
+
+fn list(rate: Int, names: List[String]) -> fn(Int) -> String! {
+  fn(n) {
+    let k = save(n)
+    let names = names.join("+")
+    let rate = "{rate * k}%"
+    if n == 3 {
+      return NotFound("three")
+    }
+    "{names} {rate}"
+  }
+}
+
+fn again(n: Int) -> Int! {
+  save(n) catch Invalid(e) {
+    let e = e.message.len()
+    e * 100
+  }
+}
+
+fn main() {
+  let rate = 2
+  let f = fn(x: Int) {
+    let a = rate + x
+    let rate = 100
+    a + rate
+  }
+  print(f(1), f(2), rate)
+  // The value from outside, in its own replacement; changed after that.
+  let g = fn(x: Int) {
+    var rate = rate * x
+    rate += 1
+    rate
+  }
+  print(g(10), g(20))
+  // Text, a list and failures; and a closure inside that copies the new one.
+  let h = list(7, ["Laval", "Montreal"])
+  for n in 1..7 {
+    print(h(n) catch e {
+      e.message
+    })
+  }
+  let city = "Quebec"
+  let outer = fn(n: Int) {
+    let first = city
+    let city = "{city} {n}"
+    let inner = fn(m: Int) {
+      let was = city
+      let city = "{city}/{m}"
+      "{was}, {city}"
+    }
+    "{first}, {inner(n + 1)}"
+  }
+  print(outer(1))
+  // One that gives nothing.
+  let show = fn(s: String) {
+    print("{s} {city}")
+    let city = s
+    print(city)
+  }
+  show("Sherbrooke")
+  // An `-> !` one whose last call gives a value that is dropped.
+  let done = fn(n: Int) -> ! {
+    print(rate)
+    let rate = n + rate
+    save(rate)
+  }
+  done(1) catch e {
+    print("not expected: {e.message}")
+  }
+  done(9) catch e {
+    print(e.message)
+  }
+  // The same for the error of a `catch Invalid(e)`.
+  print(again(2) ?? 0, again(8) ?? 0)
+}

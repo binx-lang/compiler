@@ -211,6 +211,97 @@ fn small_helper(f: &Func, chk: &Checked) -> bool {
     n <= 24 && !recursive
 }
 
+/// The attributes of a small helper, until `inline_small` decides.
+const SMALL: usize = 9;
+
+/// Small helpers are inlined where they're called (`#1`), but not without
+/// end: one that calls one that calls one... would hold the code of all of
+/// them, and so would each of the others. (A chain of 1,000 took over a
+/// minute to build.) A helper that would bring in more than 8 levels, or more
+/// than 5,000 lines of LLVM code, is left to LLVM's own judgement (`#0`).
+fn inline_small(funcs: &str) -> String {
+    const LEVELS: usize = 8;
+    const LINES: usize = 5_000;
+    struct F<'a> {
+        lines: usize,
+        calls: Vec<&'a str>,
+        small: bool,
+    }
+    let mark = format!(" #{SMALL} {{");
+    let mut all: HashMap<&str, F> = HashMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for l in funcs.lines() {
+        let called = || {
+            let at = l.find('@')? + 1;
+            Some(&l[at..at + l[at..].find('(')?])
+        };
+        if l.starts_with("define ") {
+            let Some(name) = called() else { continue };
+            let small = l.ends_with(&mark);
+            all.insert(
+                name,
+                F {
+                    lines: 0,
+                    calls: Vec::new(),
+                    small,
+                },
+            );
+            order.push(name);
+        } else if let Some(f) = order.last().and_then(|n| all.get_mut(n)) {
+            f.lines += 1;
+            if l.contains("call ") {
+                f.calls.extend(called());
+            }
+        }
+    }
+    // What calling each one brings in: levels and lines, (0, 0) when it isn't
+    // inlined. Those a function calls come first; a stack of our own, since a
+    // chain can be long.
+    let mut brings: HashMap<&str, (usize, usize)> = HashMap::new();
+    for start in &order {
+        let mut todo = vec![(*start, false)];
+        while let Some((name, ready)) = todo.pop() {
+            if !ready {
+                if brings.contains_key(name) {
+                    continue;
+                }
+                // Until it's known, for helpers that call each other.
+                brings.insert(name, (0, 0));
+                todo.push((name, true));
+                todo.extend(
+                    all[name]
+                        .calls
+                        .iter()
+                        .filter(|c| all.get(**c).is_some_and(|f| f.small))
+                        .map(|c| (*c, false)),
+                );
+                continue;
+            }
+            let f = &all[name];
+            let (mut levels, mut lines) = (0, f.lines);
+            for c in &f.calls {
+                let (l, n) = brings.get(c).copied().unwrap_or((0, 0));
+                levels = levels.max(l);
+                lines += n;
+            }
+            if f.small && levels < LEVELS && lines <= LINES {
+                brings.insert(name, (levels + 1, lines));
+            }
+        }
+    }
+    let mut out = String::with_capacity(funcs.len());
+    let mut at = order.iter();
+    for l in funcs.split_inclusive('\n') {
+        if l.starts_with("define ") && l.contains('@') {
+            let inlined = at.next().is_some_and(|n| brings[n].0 > 0);
+            out.push_str(&l.replace(&mark, if inlined { " #1 {" } else { " #0 {" }));
+        } else {
+            out.push_str(l);
+        }
+    }
+    out
+}
+
 fn func_sym(f: &Func) -> String {
     symbol(&f.module, &f.name, f.is_extern)
 }
@@ -2514,7 +2605,7 @@ pub fn generate(
          declare double @log2(double) nounwind\n\
          declare double @pow(double, double) nounwind\n\n",
     );
-    out.push_str(&funcs);
+    out.push_str(&inline_small(&funcs));
     // On ARM x27/x28 reserved (see the top of this file); frame records kept, so
     // a panic can walk back into the process's stack. TBAA: a list's
     // header (length, capacity, items pointer) never aliases its items, so
@@ -2941,8 +3032,10 @@ impl Fg<'_> {
             2
         } else if f.attr("cold").is_some() {
             3
-        } else if f.attr("inline").is_some() || small_helper(f, self.chk) {
+        } else if f.attr("inline").is_some() {
             1
+        } else if small_helper(f, self.chk) {
+            SMALL
         } else {
             0
         };

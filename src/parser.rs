@@ -31,7 +31,33 @@ pub struct Parser {
     /// statement takes only those it added (from its mark on): a statement
     /// nested in its value, like a `match` arm, leaves the outer ones alone.
     hoisted: Vec<Stmt>,
+    /// See `Module::low_braces`.
+    low_braces: Vec<usize>,
+    /// How many blocks, parentheses and brackets are open.
+    nested: usize,
+    /// How many expressions and statements are being parsed, one inside
+    /// another.
+    depth: usize,
+    /// For each expression, by id from `first_id`: how many are inside one
+    /// another in it.
+    depths: Vec<u32>,
+    first_id: usize,
+    /// Where the code first went past `MAX_NESTED` or `MAX_CHAIN`.
+    too_deep: Option<Diag>,
 }
+
+/// The compiler's work follows the code's nesting, on a stack that has an
+/// end: main.rs gives it one large enough for these. The browser's (wasm/)
+/// is much smaller.
+const IN_BROWSER: bool = cfg!(target_arch = "wasm32");
+
+/// How many blocks, parentheses and brackets can be inside one another.
+const MAX_NESTED: usize = if IN_BROWSER { 50 } else { 1000 };
+
+/// How many steps a chain can have (`a + b + c`, `else if`, `??`), counting
+/// what each step has inside: programs write these, a table as an `else if`
+/// for each row.
+const MAX_CHAIN: usize = if IN_BROWSER { 200 } else { 20_000 };
 
 /// Parses one file of `module`. Expression ids start at `first_id`; returns
 /// the module and the next free id.
@@ -52,9 +78,18 @@ pub fn parse(
         in_arm: false,
         spans: Vec::new(),
         hoisted: Vec::new(),
+        low_braces: Vec::new(),
+        nested: 0,
+        depth: 0,
+        depths: Vec::new(),
+        first_id,
+        too_deep: None,
     };
-    let m = p.module()?;
-    Ok((m, p.next_id))
+    let m = p.module();
+    match p.too_deep {
+        Some(d) => Err(d),
+        None => Ok((m?, p.next_id)),
+    }
 }
 
 type R<T> = Result<T, Diag>;
@@ -353,7 +388,124 @@ impl Parser {
         let id = self.next_id;
         self.next_id += 1;
         self.spans.push(span);
+        let depth = 1 + self.depth_inside(&kind);
+        if depth as usize > MAX_CHAIN {
+            // Nothing walks a value this deep, not even to free it.
+            std::mem::forget(kind);
+            self.stop(too_long(self.prev_span()));
+            self.depths.push(1);
+            return Expr {
+                id,
+                kind: ExprKind::None,
+                span,
+            };
+        }
+        self.depths.push(depth);
         Expr { id, kind, span }
+    }
+
+    /// The deepest of the expressions right inside a new one.
+    fn depth_inside(&self, kind: &ExprKind) -> u32 {
+        let d = |e: &Expr| self.depths[e.id - self.first_id];
+        let args = |args: &[Arg]| args.iter().map(|a| d(&a.value)).max().unwrap_or(0);
+        match kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::BigInt
+            | ExprKind::Decimal(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::None
+            | ExprKind::Var(_)
+            | ExprKind::CodeAddr(_) => 0,
+            ExprKind::Map(entries) => {
+                let both = entries.iter().map(|(k, v)| d(k).max(d(v)));
+                both.max().unwrap_or(0)
+            }
+            ExprKind::Interp(parts) => {
+                let values = parts.iter().map(|p| match p {
+                    InterpPart::Lit(_) => 0,
+                    InterpPart::Expr(e) => d(e),
+                });
+                values.max().unwrap_or(0)
+            }
+            ExprKind::List(items) => items.iter().map(d).max().unwrap_or(0),
+            ExprKind::Unary(_, e)
+            | ExprKind::Try(e)
+            | ExprKind::Spawn(e)
+            | ExprKind::AsFunc(e, _)
+            | ExprKind::Field { base: e, .. } => d(e),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::Coalesce(a, b)
+            | ExprKind::Elvis(a, b)
+            | ExprKind::Index { base: a, index: b } => d(a).max(d(b)),
+            ExprKind::Call { args: a, .. } => args(a),
+            ExprKind::Method { recv, args: a, .. } => d(recv).max(args(a)),
+            ExprKind::If { cond, then, els } => d(cond)
+                .max(self.depth_of_block(then))
+                .max(els.as_ref().map_or(0, |b| self.depth_of_block(b))),
+            ExprKind::Match { scrut, arms } => {
+                let arms = arms.iter().map(|a| self.depth_of_block(&a.body));
+                d(scrut).max(arms.max().unwrap_or(0))
+            }
+            ExprKind::Catch { value, body, .. } => d(value).max(self.depth_of_block(body)),
+            ExprKind::Closure { body, .. } => self.depth_of_block(body),
+        }
+    }
+
+    fn depth_of_block(&self, b: &Block) -> u32 {
+        let d = |e: &Expr| self.depths[e.id - self.first_id];
+        let stmts = b.iter().map(|s| match &s.kind {
+            StmtKind::Let { value: e, .. }
+            | StmtKind::Spawn(e)
+            | StmtKind::Return(Some(e))
+            | StmtKind::Expr(e) => d(e),
+            StmtKind::Assign { target, value } => d(target).max(d(value)),
+            StmtKind::While { cond, body } => 1 + d(cond).max(self.depth_of_block(body)),
+            StmtKind::For { iter, body, .. } => {
+                let iter = match iter {
+                    ForIter::List(e) => d(e),
+                    ForIter::Range(a, b) => d(a).max(d(b)),
+                };
+                1 + iter.max(self.depth_of_block(body))
+            }
+            StmtKind::Break | StmtKind::Continue | StmtKind::Return(None) => 0,
+        });
+        stmts.max().unwrap_or(0)
+    }
+
+    /// Keeps why the code can't be parsed (`parse` gives it), and skips the
+    /// rest of the file.
+    fn stop(&mut self, why: Diag) -> Diag {
+        self.pos = self.toks.len() - 1;
+        self.too_deep.get_or_insert(why).clone()
+    }
+
+    /// Runs `f`, which parses something inside what is being parsed.
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth >= MAX_CHAIN {
+            return Err(self.stop(too_long(self.prev_span())));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
+    /// Runs `f`, which parses what is inside a block, parentheses or brackets.
+    fn inside<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.nested >= MAX_NESTED {
+            let d = Diag::new(
+                format!("the code is nested more than {MAX_NESTED} levels deep here"),
+                self.prev_span(),
+            )
+            .help("each block, `(`, `[` and `{` inside another is a level: move the inner part to a function, or store it in a variable first");
+            return Err(self.stop(d));
+        }
+        self.nested += 1;
+        let r = f(self);
+        self.nested -= 1;
+        r
     }
 
     /// After a statement: a newline, or a following `}` / EOF (or `,` after
@@ -537,6 +689,8 @@ impl Parser {
         }
         if self.at(&Tok::Newline) && self.peek_past_newlines() == &Tok::LBrace {
             self.skip_newlines();
+            let start = self.span().start;
+            self.low_braces.push(start);
         }
         if self.at(&Tok::LBrace) {
             return Ok(self.advance().span);
@@ -618,7 +772,7 @@ impl Parser {
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let saved = (self.no_map, self.in_arm);
         (self.no_map, self.in_arm) = (false, false);
-        let r = f(self);
+        let r = self.inside(f);
         (self.no_map, self.in_arm) = saved;
         r
     }
@@ -740,11 +894,16 @@ impl Parser {
             funcs,
             consts,
             twins: std::mem::take(&mut self.twins),
+            low_braces: std::mem::take(&mut self.low_braces),
             spans: std::mem::take(&mut self.spans),
         })
     }
 
     fn type_expr(&mut self) -> R<TypeExpr> {
+        self.inside(Self::type_inside)
+    }
+
+    fn type_inside(&mut self) -> R<TypeExpr> {
         if self.at(&Tok::Bang) {
             // `-> !`: returns nothing, but can fail.
             let span = self.advance().span;
@@ -1305,6 +1464,10 @@ impl Parser {
 
     /// Statements up to (not including) the `}` that closes the block.
     fn block(&mut self) -> R<Block> {
+        self.inside(Self::block_inside)
+    }
+
+    fn block_inside(&mut self) -> R<Block> {
         let mut stmts = Vec::new();
         loop {
             self.skip_newlines();
@@ -1397,6 +1560,10 @@ impl Parser {
     }
 
     fn stmt(&mut self) -> R<Stmt> {
+        self.deeper(Self::stmt_inside)
+    }
+
+    fn stmt_inside(&mut self) -> R<Stmt> {
         let start = self.span();
         let kind = match self.peek().clone() {
             Tok::Let | Tok::Var => {
@@ -1546,6 +1713,10 @@ impl Parser {
     }
 
     pub fn expr(&mut self) -> R<Expr> {
+        self.deeper(Self::expr_inside)
+    }
+
+    fn expr_inside(&mut self) -> R<Expr> {
         let cond = self.catch_expr()?;
         if !self.at(&Tok::Ternary) {
             return Ok(cond);
@@ -1625,7 +1796,7 @@ impl Parser {
                 self.braced_block("the `catch`")?
             }
             _ => {
-                let fallback = self.catch_expr()?;
+                let fallback = self.deeper(Self::catch_expr)?;
                 let span = fallback.span;
                 vec![Stmt {
                     kind: StmtKind::Expr(fallback),
@@ -1648,12 +1819,12 @@ impl Parser {
     fn coalesce_expr(&mut self) -> R<Expr> {
         let lhs = self.or_expr()?;
         if self.eat(&Tok::Coalesce) {
-            let rhs = self.coalesce_expr()?; // right-associative: a ?? b ?? c
+            let rhs = self.deeper(Self::coalesce_expr)?; // right-associative: a ?? b ?? c
             let span = lhs.span.to(rhs.span);
             return Ok(self.node(ExprKind::Coalesce(Box::new(lhs), Box::new(rhs)), span));
         }
         if self.eat(&Tok::Elvis) {
-            let rhs = self.coalesce_expr()?; // right-associative, like `??`
+            let rhs = self.deeper(Self::coalesce_expr)?; // right-associative, like `??`
             let span = lhs.span.to(rhs.span);
             return Ok(self.node(ExprKind::Elvis(Box::new(lhs), Box::new(rhs)), span));
         }
@@ -1689,7 +1860,7 @@ impl Parser {
     fn not_expr(&mut self) -> R<Expr> {
         if self.at(&Tok::Not) {
             let start = self.advance().span;
-            let inner = self.not_expr()?;
+            let inner = self.inside(Self::not_expr)?;
             let span = start.to(inner.span);
             return Ok(self.node(ExprKind::Unary(UnOp::Not, Box::new(inner)), span));
         }
@@ -1808,7 +1979,7 @@ impl Parser {
         }
         if self.at(&Tok::Tilde) {
             let start = self.advance().span;
-            let inner = self.unary_expr()?;
+            let inner = self.inside(Self::unary_expr)?;
             let span = start.to(inner.span);
             return Ok(self.node(ExprKind::Unary(UnOp::BitNot, Box::new(inner)), span));
         }
@@ -1838,7 +2009,7 @@ impl Parser {
                     ));
                 }
             }
-            let inner = self.unary_expr()?;
+            let inner = self.inside(Self::unary_expr)?;
             let span = start.to(inner.span);
             return Ok(self.node(ExprKind::Unary(UnOp::Neg, Box::new(inner)), span));
         }
@@ -1955,7 +2126,7 @@ impl Parser {
         let t = self.advance();
         let kind = match t.tok {
             Tok::Spawn => {
-                let call = self.unary_expr()?;
+                let call = self.inside(Self::unary_expr)?;
                 if !matches!(call.kind, ExprKind::Call { .. } | ExprKind::Method { .. }) {
                     return Err(Diag::new("`spawn` needs a function call", call.span)
                         .help("e.g. `let worker = spawn work(jobs)`"));
@@ -1985,8 +2156,19 @@ impl Parser {
                                 in_arm: false,
                                 spans: Vec::new(),
                                 hoisted: Vec::new(),
+                                low_braces: Vec::new(),
+                                nested: self.nested,
+                                depth: self.depth,
+                                depths: std::mem::take(&mut self.depths),
+                                first_id: self.first_id,
+                                too_deep: None,
                             };
-                            let e = sub.expr().map_err(|mut d| {
+                            let e = sub.expr();
+                            self.depths = std::mem::take(&mut sub.depths);
+                            if let Some(d) = sub.too_deep.take() {
+                                self.stop(d);
+                            }
+                            let e = e.map_err(|mut d| {
                                 d.msg = d.msg.replace("found end of file", "found `}`");
                                 d
                             })?;
@@ -2133,7 +2315,7 @@ impl Parser {
             if self.at(&Tok::Newline) {
                 self.skip_newlines();
             }
-            let e = self.expr()?;
+            let e = self.inside(Self::expr)?;
             if matches!(
                 self.peek(),
                 Tok::Assign | Tok::PlusAssign | Tok::MinusAssign
@@ -2176,7 +2358,7 @@ impl Parser {
         let els = if self.eat(&Tok::Else) {
             if self.at(&Tok::If) {
                 let if_span = self.advance().span;
-                let nested = self.if_rest(if_span)?;
+                let nested = self.deeper(move |p| p.if_rest(if_span))?;
                 let span = nested.span;
                 Some(vec![Stmt {
                     kind: StmtKind::Expr(nested),
@@ -2224,6 +2406,10 @@ impl Parser {
 
     /// The arms of a `match`, through its closing `}`.
     fn arms(&mut self) -> R<Vec<Arm>> {
+        self.inside(Self::arms_inside)
+    }
+
+    fn arms_inside(&mut self) -> R<Vec<Arm>> {
         let mut arms = Vec::new();
         loop {
             self.skip_newlines();
@@ -2314,6 +2500,14 @@ impl Parser {
             }
         })
     }
+}
+
+fn too_long(at: Span) -> Diag {
+    Diag::new(
+        format!("a chain of more than {MAX_CHAIN} steps ends here"),
+        at,
+    )
+    .help("each step of `a + b + c`, `a ?? b ?? c` or `else if` is inside the one before it: store a part in a variable first, or use a list, a Map or a `match`")
 }
 
 /// An "unexpected end of file" inside a block becomes an error at the `{`

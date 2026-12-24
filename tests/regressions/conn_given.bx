@@ -1,0 +1,77 @@
+// native
+// A process that crashes before its first read or write closes the
+// connection it was given, by `spawn` or through a channel. The connection
+// used to stay open for ever, since it still counted as the acceptor's.
+// One the giver still uses stays the giver's.
+
+import net
+import process
+import time
+
+type Visit {
+  name: String
+  conns: List[net.Conn]
+}
+
+fn crash(_c: net.Conn) {
+  panic("before the first read")
+}
+
+fn crash_visit(_v: Visit) {
+  panic("before the first read")
+}
+
+fn pass_on(c: net.Conn) {
+  spawn crash(c)
+}
+
+fn worker(inbox: Channel[net.Conn], how: String) {
+  if how == "for" {
+    for _ in inbox {
+      panic("before the first read")
+    }
+  }
+  let _ = if how == "receive" { inbox.receive() } else { inbox.receive_within(5000).value() }
+  panic("before the first read")
+}
+
+// What a client sees when the server treats its connection as `how` says.
+fn visit(l: net.Listener, port: Int, how: String) -> ! {
+  let client = net.connect("127.0.0.1", port)
+  let c = l.accept() ?? panic("no accept")
+  match how {
+    "spawn" -> { spawn crash(c) }
+    "inside a value" -> { spawn crash_visit(Visit("Montreal", [c])) }
+    "passed on" -> { spawn pass_on(c) }
+    _ -> {
+      let inbox: Channel[net.Conn] = channel()
+      spawn worker(inbox, how)
+      inbox.send(c)
+    }
+  }
+  match client.read_bytes_within(5000) {
+    ok(_) -> print("{how}: closed")
+    err(e) -> print("{how}: {e.message}")
+  }
+  client.close()
+  c.close()
+}
+
+fn main() -> ! {
+  let port = 28461
+  let l = net.listen(port) ?? panic("port taken")
+  for how in ["spawn", "inside a value", "passed on", "receive", "receive_within", "for"] {
+    visit(l, port, how)
+  }
+
+  // The giver has used it: it's the giver's, whoever else has a copy.
+  let client = net.connect("127.0.0.1", port)
+  let c = l.accept() ?? panic("no accept")
+  client.write("hello")
+  let _ = c.read()
+  let p = spawn crash(c)
+  p.wait()
+  time.sleep(20)
+  c.write("still here")
+  print(client.read() ?? "closed")
+}

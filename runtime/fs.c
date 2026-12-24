@@ -602,8 +602,10 @@ static ssize_t gz_read(Gz *z, unsigned char *dst, size_t cap) {
 // ---------------------------------------------------------------- gzip in memory
 
 // gzip.decompress: every member of `data`, into one buffer. NULL (with the
-// reason as the process's error) if it is not gzip or is damaged.
-BxStr *bx_gzip_decompress(const BxStr *data) {
+// reason as the process's error) if it is not gzip, is damaged, or unpacks
+// to more than `max` bytes (0 or more): it stops there, so a small bomb
+// can't fill the memory.
+BxStr *bx_gzip_decompress(const BxStr *data, int64_t max) {
     clear_err();
     pthread_once(&crc_once, crc_init);
     Gz *z = calloc(1, sizeof(Gz));
@@ -616,12 +618,21 @@ BxStr *bx_gzip_decompress(const BxStr *data) {
         set_err_text("it is not gzip data", 19);
         return NULL;
     }
-    size_t cap = (size_t)data->len * 4 + 64, len = 0;
+    // Room for one byte past the limit, which tells that there is more.
+    size_t most = max < INT64_MAX - 65536 ? (size_t)max + 1 : (size_t)INT64_MAX;
+    size_t cap = (size_t)data->len * 4 + 65536, len = 0;
+    if (cap > most) cap = most;
     unsigned char *out = malloc(cap);
     if (!out) bx_fatal("out of memory");
     for (;;) {
-        if (cap - len < 65536) {
-            cap *= 2;
+        if (len > (size_t)max) {
+            set_err_text("it unpacks to more than the limit", 33);
+            free(out);
+            free(z);
+            return NULL;
+        }
+        if (cap - len < 65536 && cap < most) {
+            cap = cap < most / 2 ? cap * 2 : most;
             out = realloc(out, cap);
             if (!out) bx_fatal("out of memory");
         }
@@ -1716,16 +1727,28 @@ void *bx_fs_list(const BxStr *path) {
 
 // ---------------------------------------------------------------- env, os
 
+bx_lock_t bx_env_lock = BX_LOCK_INIT;
+
+char *bx_env_copy(const char *name) {
+    bx_lock(&bx_env_lock);
+    const char *v = getenv(name);
+    char *copy = v ? strdup(v) : NULL;
+    bx_unlock(&bx_env_lock);
+    if (v && !copy) bx_fatal("out of memory");
+    return copy;
+}
+
 BxStr *bx_env_get(const BxStr *name) {
     char n[256];
     if (name->len == 0 || (size_t)name->len >= sizeof n || memchr(name->data, 0, (size_t)name->len)) return NULL;
     memcpy(n, name->data, (size_t)name->len);
     n[name->len] = 0;
+    bx_lock(&bx_env_lock);
     const char *v = getenv(n);
-    return v ? bx_str_from(v, (int64_t)strlen(v)) : NULL;
+    BxStr *value = v ? bx_str_from(v, (int64_t)strlen(v)) : NULL;
+    bx_unlock(&bx_env_lock);
+    return value;
 }
-
-static pthread_mutex_t env_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Sets a variable; `replace` 0 keeps a value that is already set.
 int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
@@ -1746,9 +1769,9 @@ int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
     if (!v) bx_fatal("out of memory");
     memcpy(v, value->data, (size_t)value->len);
     v[value->len] = 0;
-    pthread_mutex_lock(&env_lock);
+    bx_lock(&bx_env_lock);
     int r = setenv(n, v, (int)replace);
-    pthread_mutex_unlock(&env_lock);
+    bx_unlock(&bx_env_lock);
     free(v);
     return r == 0;
 }

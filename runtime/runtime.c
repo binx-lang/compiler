@@ -320,11 +320,6 @@ void *bx_realloc(void *p, size_t size) {
 
 // ---------------------------------------------------------------- refcounts
 
-typedef struct {
-    BxHdr h;
-    _Atomic int64_t refs; // channels: shared count (see sched.c)
-} BxShared;
-
 void *bx_retain(void *o) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
@@ -357,7 +352,8 @@ void bx_release(void *o) {
     if (h->rc > 0) {
         if (--h->rc == 0) bx_drop_all(h);
     } else if (h->rc == RC_SHARED) {
-        if (atomic_fetch_sub(&((BxShared *)h)->refs, 1) == 1) bx_drop_all(h);
+        if (((BxShared *)h)->loops ? bx_loop_let_go(h) : atomic_fetch_sub(&((BxShared *)h)->refs, 1) == 1)
+            bx_drop_all(h);
     }
 }
 
@@ -367,7 +363,9 @@ void bx_release_in(void *o, int depth, BxHdr **later) {
     if (!h || ((uintptr_t)o & 1)) return;
     if (h->rc > 0) {
         if (--h->rc) return;
-    } else if (h->rc != RC_SHARED || atomic_fetch_sub(&((BxShared *)h)->refs, 1) != 1) {
+    } else if (h->rc != RC_SHARED) {
+        return;
+    } else if (((BxShared *)h)->loops ? !bx_loop_let_go(h) : atomic_fetch_sub(&((BxShared *)h)->refs, 1) != 1) {
         return;
     }
     if (__builtin_expect(depth < NEST, 1)) {
@@ -382,6 +380,8 @@ void bx_release_in(void *o, int depth, BxHdr **later) {
 struct BxLater {
     void ***at;
     int64_t n, cap;
+    int inside;    // the copy goes into a message (BxShared)
+    int64_t links; // then: how many channels with `loops` it holds
 };
 
 static void *copy_value(void *o, int depth, struct BxLater *later);
@@ -402,21 +402,41 @@ void bx_copy_in(void **at, int depth, struct BxLater *later) {
 
 // A copy of `o` sharing nothing with it, for another process (spawn, send).
 // Literals are immutable and channels are shared on purpose: both are reused.
+static void *copy_all(void *o, struct BxLater *later) {
+    void *c = copy_value(o, 0, later);
+    while (__builtin_expect(later->n > 0, 0)) {
+        void **at = later->at[--later->n];
+        *at = copy_value(*at, 0, later);
+    }
+    free(later->at);
+    return c;
+}
+
 void *bx_deep_copy(void *o) {
     struct BxLater later = {0};
-    void *c = copy_value(o, 0, &later);
-    while (__builtin_expect(later.n > 0, 0)) {
-        void **at = later.at[--later.n];
-        *at = copy_value(*at, 0, &later);
-    }
-    free(later.at);
+    return copy_all(o, &later);
+}
+
+// The same, for a copy a channel or a Process handle will hold: the channels
+// in it that could be part of a loop are counted, and know they're inside.
+void *bx_deep_copy_inside(void *o, int64_t *links) {
+    struct BxLater later = {.inside = 1};
+    void *c = copy_all(o, &later);
+    *links = later.links;
     return c;
 }
 
 static void *copy_value(void *o, int depth, struct BxLater *later) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
-    if (h->rc < 0) return bx_retain(o);
+    if (h->rc < 0) {
+        if (h->rc == RC_SHARED && later->inside && ((BxShared *)h)->loops) {
+            later->links++;
+            atomic_fetch_add(&((BxShared *)h)->refs, 1 + BX_INSIDE);
+            return o;
+        }
+        return bx_retain(o);
+    }
     switch (h->desc->kind) {
     case K_STR: {
         BxStr *s = o;
@@ -863,6 +883,17 @@ void *bx_str_to_int(const BxStr *s) {
 // bx_io_wait_needed(); the std library then parks and retries. The thread
 // meanwhile runs other processes.
 
+// A new TCP socket. Programs started later (`command`) don't get it: on Linux
+// it's made that way, with no call more; on macOS, command.c starts them with
+// nothing but their three standard files.
+static int tcp_socket(int family) {
+#if defined(__linux__)
+    return socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
+    return socket(family, SOCK_STREAM, 0);
+#endif
+}
+
 static void set_nonblocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
 
 // The simulated network of seeded runs (simnet.c): its sockets have
@@ -899,7 +930,7 @@ static int port_used_elsewhere(int64_t port) {
     struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port), .sin6_addr = in6addr_loopback};
     for (int i = 0; i < 3; i++) { // every IPv4 address, 127.0.0.1, ::1
         v4.sin_addr.s_addr = htonl(i == 0 ? INADDR_ANY : INADDR_LOOPBACK);
-        int fd = socket(i < 2 ? AF_INET : AF_INET6, SOCK_STREAM, 0), on = 1;
+        int fd = tcp_socket(i < 2 ? AF_INET : AF_INET6), on = 1;
         if (fd < 0) continue;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
         int bad = i < 2 ? bind(fd, (struct sockaddr *)&v4, sizeof v4) : bind(fd, (struct sockaddr *)&v6, sizeof v6);
@@ -918,7 +949,7 @@ static int64_t raw_listen(int64_t port) {
 #ifdef __APPLE__
     if (port != 0 && port_used_elsewhere(port)) return PORT_IN_USE;
 #endif
-    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    int fd = tcp_socket(AF_INET6);
     if (fd < 0) return listen_failed(errno);
     int on = 1, off = 0;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
@@ -990,15 +1021,22 @@ int64_t bx_net_accept(int64_t h) {
     return c >= 0 ? bx_fd_handle(c) : c;
 }
 
+// What a read gives when it has nothing, and why (bx_io_broken).
+static void *read_nothing(int broken) {
+    bx_current()->io_broken = (uint8_t)broken;
+    return NULL;
+}
+
 void *bx_net_read(int64_t h, int64_t max) {
     int64_t fd = bx_fd_of(h);
-    if (fd < 0) return NULL;
+    if (fd < 0) return read_nothing(1);
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
     if (bx_simnet_is(fd)) {
         int64_t n = bx_simnet_recv(fd, read_buf, max);
-        return n > 0 ? bx_str_from(read_buf, n) : NULL;
+        return n > 0 ? bx_str_from(read_buf, n) : read_nothing(n < 0);
     }
+    int broken = 0;
     for (;;) {
         if (bx_fd_late(fd)) return NULL; // http.serve's time limits
         if (bx_fd_before_read(fd)) break; // known empty: wait for data
@@ -1009,12 +1047,13 @@ void *bx_net_read(int64_t h, int64_t max) {
             return bx_str_from(read_buf, n); // exactly the bytes received
         }
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && errno == EAGAIN && !bx_fd_wait(fd, 0)) continue;
+        broken = n < 0 && errno != EAGAIN;
+        if (n < 0 && !broken && !bx_fd_wait(fd, 0)) continue;
         break;
     }
     // Waiting, but closed meanwhile by another process: see bx_fd_kick.
     if (bx_io_waiting() && bx_fd_of(h) < 0) bx_fd_kick(fd);
-    return NULL;
+    return read_nothing(broken);
 }
 
 // The same, for net's read_bytes and write_bytes: binary data (Bytes and
@@ -1146,7 +1185,7 @@ static Pending *pending_take(int64_t fd) {
 // A socket for one address, its connect started. -1 (errno set) if it
 // failed at once.
 static int start_connect(struct sockaddr_storage *addr, socklen_t len) {
-    int fd = socket(addr->ss_family, SOCK_STREAM, 0);
+    int fd = tcp_socket(addr->ss_family);
     if (fd < 0) return -1;
     set_nonblocking(fd);
     int on = 1;
@@ -1219,7 +1258,11 @@ static int next_address(int64_t fd, int *e) {
         }
         // The new socket takes the old one's number: BinX code holds it.
         bx_fd_forget(fd);
+#if defined(__linux__)
+        dup3(other, (int)fd, O_CLOEXEC); // dup2's copy would reach started programs
+#else
         dup2(other, (int)fd);
+#endif
         close(other);
         bx_fd_register(fd);
         if (p->next < p->n) {
@@ -1240,7 +1283,6 @@ static int next_address(int64_t fd, int *e) {
 // -1 if connecting failed (the socket is then closed).
 static int64_t raw_connected(int64_t fd, const BxStr *host, int64_t port) {
     if (bx_simnet_is(fd)) return bx_simnet_connected(fd, host, port); // at once, unless a cut link holds it
-    bx_fd_own(fd);
     int e = 0;
     socklen_t len = sizeof e;
     if (getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &e, &len) < 0) e = errno;

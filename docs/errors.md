@@ -7943,7 +7943,7 @@ error: `n` is assigned but its value is never used
   |
 6 |   var n = one()
   |       ^
-  = help: its value calls a function, so this needs your decision: remove it, or rename it `_n` everywhere to keep it on purpose
+  = help: its value calls a function or could stop the program, so this needs your decision: remove it, or rename it `_n` everywhere to keep it on purpose
 
 1 piece of unused or unreachable code to fix by hand
 ```

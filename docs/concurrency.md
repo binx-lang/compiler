@@ -132,7 +132,7 @@ for order in jobs {
 }
 ```
 
-- A sender waits only while the channel is full, and goes on as soon as a reader takes a message. It's woken in the order it began to wait.
+- A sender waits only while the channel is full, and goes on as soon as a reader takes a message. Waiting senders are woken in the order they began to wait, and one that finds its room already taken by another process keeps its place in the line.
 - Closing the channel wakes waiting senders: their `send` fails, as any send on a closed channel does. A waiting sender can be stopped (`p.stop()`) like any waiting process.
 - A channel that's full while nobody will ever read it is a [deadlock](#deadlock-detection), reported as such.
 - `channel(0)` or a negative size stops the program: `a channel's size must be at least 1`.
@@ -163,7 +163,7 @@ process stopped: it used more than 256 MB, its memory limit
 ```
 
 - The size has its unit: `"64 MB"`, `"512 KB"`, `"2 GB"`, `"100 B"`, in any case, with or without a space; `"64M"` works too (as PHP writes it). Anything else stops the program with a message saying what to write.
-- A process over its limit stops as [`stop`](#stopping-a-process) stops it, at its next function call or loop turn, with the reason `it used more than 256 MB, its memory limit`. `wait()` gives `Stopped(reason)`, and a supervisor restarts it like any stopped child. When `main` goes over its limit, the program ends with exit code 101.
+- A process over its limit stops as [`stop`](#stopping-a-process) stops it, at its next function call or loop turn, with the reason `it used more than 256 MB, its memory limit`. `wait()` gives `Stopped(reason)`. Going over a limit is a fault, not a decision, so [a supervisor restarts it](#supervisors-restart-what-crashes), like a child that crashed. When `main` goes over its limit, the program ends with exit code 101.
 - The limit is inherited: processes started after `limit_memory` get the same one. A process can call `limit_memory` itself for a different size (a report worker that needs `"2 GB"`).
 - There's no limit unless you set one: any default would be wrong for some program.
 - **For the whole project**, set it once in `binx.json`, with no code:
@@ -270,7 +270,7 @@ The runtime cleans up after it, so nothing leaks, whether the process crashed or
 | Files | what it wrote is flushed to disk, then the file is closed |
 | Its timers (`time.sleep`) | dropped |
 
-A file or a connection counts as the process's if that process was the last to use it. To take back a connection another process used, as a pool does, call [`conn.keep()`](stdlib.md#net-tcp). When the whole program ends, however it ends, files still open are flushed too, so a forgotten `close` never loses data. Each row has a test that crashes or stops a process holding it and checks the memory and the data afterwards.
+A file or a connection counts as the process's if that process was the last to use it. A new connection that nobody has read or written yet counts as the process's it was given to, with `spawn handle(conn)` or through a channel, so a handler that crashes before its first read doesn't leave its client waiting. To take back a connection another process used, as a pool does, call [`conn.keep()`](stdlib.md#net-tcp). When the whole program ends, however it ends, files still open are flushed too, so a forgotten `close` never loses data. Each row has a test that crashes or stops a process holding it and checks the memory and the data afterwards.
 
 In a web server, one request that triggers a bug produces one dropped connection, and every other connection keeps going.
 
@@ -339,11 +339,11 @@ fn main() {
 }
 ```
 
-- When a child crashes, it's started again: the same function, with the arguments it was first given (a `Process` keeps its own copy of them; `p.restart()` does this by hand).
-- `supervise` returns `Finished` once every child has finished normally.
+- When a child crashes, or is stopped by a [memory limit](#memory-limits-a-runaway-process-is-stopped) (its own or its group's), it's started again: the same function, with the arguments it was first given (a `Process` keeps its own copy of them; `p.restart()` does this by hand).
+- `supervise` returns `Finished` once no child is left to run: each has finished normally or was stopped on purpose.
 - **It gives up when restarting doesn't help:** after 5 restarts within 10 seconds it stops restarting and returns `Crashed`, with the last crash. Something is wrong that a restart won't fix (the database is gone, the config is broken), and looping forever would hide it. `process.supervise_with(children, max_restarts, seconds)` sets your own limit.
 - **When it gives up, it stops the other children too**, with the reason `its supervisor gave up`, so nothing is left running half-alone.
-- A child stopped on purpose (`stop`) isn't restarted: that was a decision, not a crash.
+- A child stopped on purpose (`stop`, or a [link](#links-processes-that-live-and-die-together)) isn't restarted: that was a decision, not a fault. If it goes over its memory limit after it was asked to stop, it stays stopped.
 - **Trees:** run a supervisor in a process of its own, and `panic` when it gives up, to have a supervisor above restart the whole group.
 
 ## Priorities: urgent work first

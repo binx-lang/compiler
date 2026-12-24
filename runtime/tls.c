@@ -329,10 +329,12 @@ static Config *client_config(const char *ca_file) {
     } else {
         // SSL_CERT_FILE / SSL_CERT_DIR first, as OpenSSL and Go read them.
         int loaded = 0;
-        const char *f = getenv("SSL_CERT_FILE");
+        char *f = bx_env_copy("SSL_CERT_FILE");
         if (f && *f && mbedtls_x509_crt_parse_file(&c->cert, f) >= 0) loaded = 1;
-        const char *d = getenv("SSL_CERT_DIR");
+        char *d = bx_env_copy("SSL_CERT_DIR");
         if (!loaded && d && *d && mbedtls_x509_crt_parse_path(&c->cert, d) >= 0 && c->cert.version) loaded = 1;
+        free(f);
+        free(d);
 #ifdef __APPLE__
         if (!loaded && keychain_roots(&c->cert) > 0) loaded = 1;
 #endif
@@ -669,7 +671,10 @@ static _Thread_local unsigned char read_buf[65536];
 // or when the caller must park and retry (bx_io_wait_needed() tells which).
 void *bx_ssl_read(int64_t sess, int64_t max) {
     Session *s = session_use(sess);
-    if (!s) return NULL; // closed
+    if (!s) {
+        bx_current()->io_broken = 1;
+        return NULL; // closed
+    }
     bx_fd_own(s->fd);
     if (s->early) {
         // What bx_tls_gone read (one record, at most 16 KB; every caller
@@ -691,7 +696,11 @@ void *bx_ssl_read(int64_t sess, int64_t max) {
         }
         // TLS 1.3 messages that carry no data (session tickets): read on.
         if (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
-        break; // closed, failed, or WANT_READ/WRITE (wait registered)
+        // Ended, failed, or WANT_READ/WRITE (wait registered). Only the
+        // other side's goodbye is a proper end: anyone on the way can close
+        // the connection under it, to cut what it carries.
+        bx_current()->io_broken = n != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY; // 0: closed without it
+        break;
     }
     session_done(s);
     return out;
@@ -747,7 +756,10 @@ int64_t bx_tls_gone(int64_t h) {
     int64_t gone = 0;
     if (!s->early) {
         mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_now, NULL);
-        int n = mbedtls_ssl_read(&s->ssl, read_buf, sizeof read_buf);
+        int n;
+        do { // a server's session tickets carry no data: look past them
+            n = mbedtls_ssl_read(&s->ssl, read_buf, sizeof read_buf);
+        } while (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
         mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
         if (n > 0) {
             s->early = malloc((size_t)n);
@@ -852,7 +864,22 @@ static void close_owned(uint64_t p) {
     for (int64_t k = 0; k < n; k++) bx_ssl_close(hs[k]);
     free(hs);
 }
-static void cleanup_on(void) { bx_tls_cleanup = close_owned; }
+
+// The socket handle of a session, or -1 when it's closed (sched.c's
+// conns_given).
+extern int64_t (*bx_tls_socket)(int64_t session);
+static int64_t session_socket(int64_t sess) {
+    Session *s = session_use(sess);
+    if (!s) return -1;
+    int64_t sock = s->sock;
+    session_done(s);
+    return sock;
+}
+
+static void cleanup_on(void) {
+    bx_tls_cleanup = close_owned;
+    bx_tls_socket = session_socket;
+}
 
 // The same, for tls's read_bytes and write_bytes (binary data).
 void *bx_ssl_read_bytes(int64_t session, int64_t max) { return bx_ssl_read(session, max); }

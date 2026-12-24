@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::check::{builtin_table, is_ref, needs_box, symbol, Callee, Checked, Type};
+use crate::check::{builtin_table, conn_bit, is_ref, needs_box, symbol, Callee, Checked, Type};
 use crate::diag::SourceMap;
 
 #[derive(Clone, Copy)]
@@ -143,6 +143,8 @@ pub fn generate(
         frames: String::new(),
         frame_data: String::new(),
         nframes: 0,
+        // The object's header is 16 bytes, each field 8.
+        big_types: chk.structs.iter().any(|s| 16 + 8 * s.fields.len() > 4095),
     };
 
     let mut text = String::new();
@@ -197,6 +199,7 @@ pub fn generate(
                 words[k / 64] |= 1u64 << (k % 64);
             }
         }
+        words[0] |= conn_bit(&st.name);
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         let _ = writeln!(
             data,
@@ -427,6 +430,65 @@ struct Gen<'a> {
     /// Functions used as values: each gets an immortal object holding its
     /// address (label `Lfnobj{i}`), the same shape as a closure.
     fn_objs: Vec<String>,
+    /// A type of the program has fields too far for one instruction
+    /// (`far_offsets`).
+    big_types: bool,
+}
+
+/// An instruction holds an offset of up to 4095 (`add`, `sub`, bytes) or
+/// 32760 (`ldr`, `str`). A field or a variable further away than that is
+/// reached in two steps. x86-64 needs none of this: its offsets are 32 bits.
+fn far_offsets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    for line in text.lines() {
+        if far_offset(line, &mut out).is_none() {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Writes `line` in two steps, if it needs them.
+fn far_offset(line: &str, out: &mut String) -> Option<()> {
+    let number = |s: &str| s.strip_prefix('#')?.parse::<usize>().ok();
+    let (op, rest) = line.trim_start().split_once(' ')?;
+    if op == "add" || op == "sub" {
+        let (to, rest) = rest.split_once(", ")?;
+        let (from, by) = rest.split_once(", ")?;
+        let by = number(by).filter(|n| *n > 4095)?;
+        assert!(by < 1 << 24, "an offset of {by} bytes");
+        let _ = writeln!(out, "    {op} {to}, {from}, #{}, lsl #12", by >> 12);
+        if by & 4095 != 0 {
+            let _ = writeln!(out, "    {op} {to}, {to}, #{}", by & 4095);
+        }
+        return Some(());
+    }
+    let limit = match op {
+        "ldr" | "str" => 32760,
+        "ldrb" | "strb" => 4095,
+        _ => return None,
+    };
+    let (reg, at) = rest.split_once(", [")?;
+    let (base, off) = at.strip_suffix(']')?.split_once(", ")?;
+    let off = number(off).filter(|n| *n > limit)?;
+    assert!(off < 1 << 24, "an offset of {off} bytes");
+    // A register being loaded can hold the address first; x16 is free
+    // otherwise (as in `slot_op`).
+    let by_way = if op == "ldr" && reg.starts_with('x') {
+        reg
+    } else if reg == "x16" {
+        "x17"
+    } else {
+        "x16"
+    };
+    let _ = writeln!(
+        out,
+        "    add {by_way}, {base}, #{}, lsl #12\n    {op} {reg}, [{by_way}, #{}]",
+        off >> 12,
+        off & 4095
+    );
+    Some(())
 }
 
 /// Calls C function `sym` on the worker's stack (x27 keeps the process sp;
@@ -480,6 +542,12 @@ impl<'a> Gen<'a> {
         self.emit("str x1, [x0, #16]");
     }
 
+    /// How the runtime hands over a message (bx_chan_recv): bit 0, in a box;
+    /// bit 1, it may hold a connection, the receiver's from now on.
+    fn recv_how(&self, item: &Type, boxed: bool) -> u8 {
+        boxed as u8 | (self.chk.holds_conn(item) as u8) << 1
+    }
+
     /// `ch.receive_within(ms)`: x0 is the answer (`answer`, a `Received[T]`
     /// type), or with None the message as an optional, for `.value()`.
     fn recv_within(&mut self, ch: &Expr, ms: &Expr, answer: Option<&Type>) {
@@ -499,7 +567,7 @@ impl<'a> Gen<'a> {
         self.load_slot(limit);
         self.emit("mov x2, x0");
         self.emit("ldr x0, [sp]");
-        self.emit(format!("mov x1, #{}", boxed as u8));
+        self.emit(format!("mov x1, #{}", self.recv_how(item, boxed)));
         self.call("bx_chan_recv_within");
         self.emit("cmp x0, #1");
         self.emit(format!("b.ne {got}"));
@@ -1726,9 +1794,18 @@ impl<'a> Gen<'a> {
                     break;
                 }
             }
-            for l in &exits {
-                body = body.replace(&format!("    b {l}\n"), &epi);
+            // The end of a long `else if` chain has a label for each `if`.
+            let exits: HashSet<&str> = exits.iter().map(String::as_str).collect();
+            let mut with_exits = String::with_capacity(body.len() + 4 * epi.len());
+            for line in body.split_inclusive('\n') {
+                let to = line.strip_prefix("    b ").map(str::trim_end);
+                if to.is_some_and(|l| exits.contains(l)) {
+                    with_exits.push_str(&epi);
+                } else {
+                    with_exits.push_str(line);
+                }
             }
+            body = with_exits;
         }
         out.push_str(&body);
         let _ = writeln!(out, "{}:", self.ret_label);
@@ -1842,6 +1919,9 @@ impl<'a> Gen<'a> {
             escape(crate::records::shown_name(&f.name))
         );
         self.nframes += 1;
+        if (need > 4095 || self.big_types) && !crate::target::x86_64() {
+            out = far_offsets(&out);
+        }
         self.long_branches(out)
     }
 
@@ -2280,7 +2360,7 @@ impl<'a> Gen<'a> {
                 let x = self.declare_at(key, var, item_ref);
                 self.place(&top);
                 self.load_slot(ch);
-                self.emit("mov x1, #0");
+                self.emit(format!("mov x1, #{}", self.recv_how(item, false)));
                 self.call("bx_chan_recv");
                 let got = self.label("got");
                 self.emit("cmp x0, #1");
@@ -3555,7 +3635,7 @@ impl<'a> Gen<'a> {
                     let got = self.label("got");
                     self.place(&top);
                     self.emit("ldr x0, [sp]");
-                    self.emit(format!("mov x1, #{}", boxed as u8));
+                    self.emit(format!("mov x1, #{}", self.recv_how(item, boxed)));
                     self.call("bx_chan_recv");
                     self.emit("cmp x0, #1");
                     self.emit(format!("b.ne {got}"));
@@ -3614,7 +3694,7 @@ impl<'a> Gen<'a> {
                 Callee::Print
                 | Callee::Dump { .. }
                 | Callee::Panic
-                | Callee::ChanNew
+                | Callee::ChanNew(_)
                 | Callee::ChanNamed(_)
                 | Callee::ListFilled
                 | Callee::StrFromBytes
@@ -3958,10 +4038,16 @@ impl<'a> Gen<'a> {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.call_fn(&sym, ext, &all, &[]);
             }
-            Callee::ChanNew if args.is_empty() => self.call("bx_chan_new"),
-            Callee::ChanNew => {
-                self.expr(&args[0].value, true);
-                self.call("bx_chan_new_max");
+            Callee::ChanNew(item) => {
+                if args.is_empty() {
+                    self.call("bx_chan_new");
+                } else {
+                    self.expr(&args[0].value, true);
+                    self.call("bx_chan_new_max");
+                }
+                if self.chk.channel_loops(&item) {
+                    self.call("bx_chan_loops");
+                }
             }
             Callee::ChanNamed(item) => {
                 let refs = is_ref(&item) as i64;
@@ -4090,6 +4176,10 @@ impl<'a> Gen<'a> {
             self.push_owned(o);
             if self.val_ref(a) {
                 mask |= 1 << i;
+            }
+            // It may hold a connection, the new process's from now on.
+            if self.chk.holds_conn(self.ty(a)) {
+                mask |= 1 << (8 + i);
             }
         }
         // 2: a result, whose failure crashes the process if nothing handled

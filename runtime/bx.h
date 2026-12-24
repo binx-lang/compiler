@@ -147,6 +147,11 @@ typedef struct {
                       // 64 per word, written right after (src/codegen.rs)
 } BxDesc;
 
+// In the refmask of the two types that are a connection, whose first field is
+// its handle: net.Conn and tls.Conn (conn_bit, src/check.rs).
+#define CONN_NET ((uint64_t)1 << 63)
+#define CONN_TLS ((uint64_t)1 << 62)
+
 // Is field `i` of a struct with descriptor `d` a reference?
 static inline int bx_field_ref(const BxDesc *d, int64_t i) {
     return i < 64 ? (int)(d->refmask >> i & 1) : (int)(d->more[(i - 64) >> 6] >> ((i - 64) & 63) & 1);
@@ -156,6 +161,22 @@ typedef struct {
     int64_t rc;
     const BxDesc *desc;
 } BxHdr;
+
+// How channels and Process handles start (BxChan in sched.c).
+//
+// Values can't point back at one another, but a channel can hold a message
+// that holds the same channel: a loop, which counting alone never frees. So
+// a channel whose type allows it (`loops`, known when it's made) also counts
+// how many of its references are inside messages: the upper half of `refs`.
+// When the last one outside goes, bx_loop_let_go (sched.c) looks for a loop.
+// Every other channel only pays for reading `loops`.
+typedef struct {
+    BxHdr h;
+    _Atomic int64_t refs; // all of them, + BX_INSIDE for each one in a message
+    int64_t loops;        // never changes
+} BxShared;
+#define BX_INSIDE ((int64_t)1 << 32)
+int bx_loop_let_go(void *o);
 
 typedef struct {
     BxHdr h;
@@ -212,6 +233,7 @@ void *bx_dec_copy(const void *d);
 int bx_dec_fmt(char *out, const void *d);         // needs 48 bytes
 void *bx_dec_parse(const char *p, int64_t n);    // NULL if it doesn't fit
 void *bx_deep_copy(void *o);
+void *bx_deep_copy_inside(void *o, int64_t *links);
 void bx_chan_free(void *o, int depth, BxHdr **later);
 // Freeing and copying what a value holds (runtime.c, NEST).
 void bx_drop_all(void *o);
@@ -238,7 +260,14 @@ void bx_fd_more(int64_t fd);
 int64_t bx_io_waiting(void);
 int64_t bx_fd_before_read(int64_t fd);
 int bx_fd_late(int64_t fd);
+// The environment (fs.c): held while reading or changing it, since setting a
+// variable moves or overwrites what getenv and environ point to.
+extern bx_lock_t bx_env_lock;
+char *bx_env_copy(const char *name); // its value (the caller frees it), or NULL
 void bx_fd_own(int64_t fd);
+// Set in the owner of a new connection until a process reads or writes it.
+#define OWNER_UNUSED ((uint64_t)1 << 63)
+uint64_t bx_proc_now_serial(void);
 void bx_fd_after_read(int64_t fd, int64_t drained);
 int bx_fmt_int(char out[24], int64_t v); // decimal digits, returns the length
 int64_t bx_list_push(BxList *l, void *item, int64_t refs);
@@ -265,7 +294,12 @@ typedef struct BxProc {
     uint64_t fp, lr, sp; // @0 @8 @16  saved when it is switched out
     _Atomic int state;
     uint8_t is_main;
-    uint8_t ret_ref; // the function's result is a reference to release on exit
+    // The function's result, on exit: 0, nothing to do; 1, a reference to
+    // release; 2, one that may be a failure (then the process crashed).
+    uint8_t ret_ref : 7;
+    // Why its last read from a connection gave nothing: 1 when the
+    // connection broke, 0 when the other side ended it (bx_io_broken).
+    uint8_t io_broken : 1;
     uint8_t io_wait; // the last runtime call asked this process to wait
     uint8_t chan_wait; // it's in a channel's waiters (bx_chan_recv): parks as ST_CHAN_WAIT
     char *stack_lo, *stack_hi;
@@ -291,7 +325,8 @@ typedef struct BxProc {
     // It's in a channel's list of senders waiting for room (in_swait) or of
     // receivers waiting for a message (in_rwait). Taking itself out of the
     // list scans it, so it's done only then: with a million processes
-    // waiting on one channel, scanning on every wait was quadratic.
+    // waiting on one channel, scanning on every wait was quadratic. in_swait
+    // is SWAIT_WOKEN once it was woken to send, until it has sent.
     uint8_t in_swait, in_rwait;
     // Unique for the program's life. What a process owns (a socket, a file)
     // records this, never the process's address: a finished process's memory
@@ -300,7 +335,10 @@ typedef struct BxProc {
     // Seeded runs with simulated nodes (simnet.c, the sim module): the node
     // it runs on. 0 is the test itself; a new process runs on its spawner's.
     int32_t node;
+    uint32_t swait_no; // its place among a channel's waiting senders: the lowest goes first
 } BxProc;
+// Every process has one: 8 bytes more made starting processes 10% slower.
+_Static_assert(sizeof(BxProc) <= 136, "a process's record grew: is there room in a flag or a gap?");
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.
 enum { PRIO_NORMAL = 0, PRIO_HIGH = 1, PRIO_LOW = 2 };

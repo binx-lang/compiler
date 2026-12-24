@@ -1,0 +1,10 @@
+// native
+// A count of iterations past 2^32 wrapped around: 4294967297 was 1, a key
+// as weak as no key stretching at all.
+import crypto
+
+fn main() {
+  let salt = "Laval-salt".to_bytes()
+  print(crypto.pbkdf2_sha256("pw".to_bytes(), salt, 2, 16).hex())
+  print(crypto.pbkdf2_sha256("pw".to_bytes(), salt, 4_294_967_297, 16).hex())
+}

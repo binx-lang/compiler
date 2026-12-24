@@ -111,13 +111,17 @@ pub enum Tok {
     StarWrap,
 }
 
+/// How many strings may be inside one another, `"{f("{g("...")}")}"`.
+const MAX_INSIDE: usize = 100;
+
 /// After the `{` of an interpolation at `k`: the position after its
-/// matching `}`, skipping strings inside it. None if the line ends first.
-fn skip_code(b: &[u8], mut k: usize, n: usize) -> Option<usize> {
+/// matching `}`, skipping strings inside it. None if the line ends first,
+/// or if they are inside one another too many times (`inside`, how many now).
+fn skip_code(b: &[u8], mut k: usize, n: usize, inside: &mut usize) -> Option<usize> {
     let mut depth = 1;
     while k < n && b[k] != b'\n' {
         match b[k] {
-            b'"' => k = skip_str(b, k, n)?,
+            b'"' => k = skip_str(b, k, n, inside)?,
             b'\'' => {
                 // A literal string: only \' and \\ escapes.
                 k += 1;
@@ -197,7 +201,18 @@ fn string_body(
                 // Find the matching `}` on this line (strings inside it may
                 // hold their own `{...}`: `"{ages["Ana"]}"`).
                 let open = i;
-                let Some(close) = skip_code(b, i + 1, n).filter(|&c| c <= end) else {
+                let mut inside = 0;
+                let close = skip_code(b, i + 1, n, &mut inside).filter(|&c| c <= end);
+                if inside > MAX_INSIDE {
+                    return Err(Diag::new(
+                        format!("strings are inside one another more than {MAX_INSIDE} times here"),
+                        Span::new(open, open + 1),
+                    )
+                    .help(
+                        "store the inner text in a variable first, then use its name: `\"{name}\"`",
+                    ));
+                }
+                let Some(close) = close else {
                     return Err(Diag::new(
                         "`{` in a string is never closed",
                         Span::new(open, open + 1),
@@ -347,13 +362,20 @@ fn multiline(src: &str, b: &[u8], start: usize, n: usize) -> Result<(Tok, usize)
 }
 
 /// At the `"` of a string at `k`: the position after its closing `"`.
-fn skip_str(b: &[u8], mut k: usize, n: usize) -> Option<usize> {
+fn skip_str(b: &[u8], mut k: usize, n: usize, inside: &mut usize) -> Option<usize> {
     k += 1;
     while k < n && b[k] != b'\n' {
         match b[k] {
             b'\\' => k += 2,
             b'"' => return Some(k + 1),
-            b'{' => k = skip_code(b, k + 1, n)?,
+            b'{' => {
+                *inside += 1;
+                if *inside > MAX_INSIDE {
+                    return None;
+                }
+                k = skip_code(b, k + 1, n, inside)?;
+                *inside -= 1;
+            }
             _ => k += 1,
         }
     }

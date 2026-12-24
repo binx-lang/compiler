@@ -1,0 +1,39 @@
+// native
+// The HTTP client's max_size was checked after unpacking a gzipped answer:
+// a small one could take gigabytes first. gzip.decompress_up_to stops at
+// its limit.
+import gzip
+import os
+
+fn show(what: String, r: Bytes!) {
+  match r {
+    ok(b) -> print("{what}: {b.len()} bytes")
+    err(e) -> print("{what}: {e.message}, too large: {e.fields["too_large"] ?? "no"}")
+  }
+}
+
+fn main() {
+  let small = gzip.compress("Montréal".to_bytes())
+  show("fits", gzip.decompress_up_to(small, 100))
+  show("fits exactly", gzip.decompress_up_to(small, 9))
+  show("one too many", gzip.decompress_up_to(small, 8))
+  show("nothing allowed", gzip.decompress_up_to(small, 0))
+  show("empty", gzip.decompress_up_to(gzip.compress("".to_bytes()), 0))
+  show("no limit", gzip.decompress_up_to(small, 9_223_372_036_854_775_807))
+  show("not gzip", gzip.decompress_up_to("plain".to_bytes(), 100))
+
+  // 200 MB of zeros in 200 KB: none of it is unpacked past the limit.
+  var one = ("\0").to_bytes()
+  for _ in 0..20 {
+    one = one + one
+  }
+  let member = gzip.compress(one)
+  var bomb = member
+  for _ in 1..200 {
+    bomb = bomb + member
+  }
+  let before = os.usage().resident
+  show("bomb", gzip.decompress_up_to(bomb, 1_000_000))
+  print("memory grew by more than 50 MB: {os.usage().resident - before > 50_000_000}")
+  show("the first MB is one member", gzip.decompress_up_to(member, 1_048_576))
+}

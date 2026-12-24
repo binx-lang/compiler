@@ -373,6 +373,7 @@ The server answers bad input itself, before your handler runs:
 | Two answers to where the body ends: different `Content-Length`s, one together with `Transfer-Encoding`, an encoding other than `chunked` | `400 Bad Request`, then closes |
 | Request head larger than 64 KB | `431 Request Header Fields Too Large`, then closes |
 | Body larger than 16 MB | `413 Content Too Large`, then closes |
+| A client that asks before sending its body (`Expect: 100-continue`, as curl does with a big one) | `100 Continue`, then the body is read; one larger than 16 MB gets its `413` without being sent |
 
 If your handler crashes (a panic), only that connection's process stops. Its memory and socket are released, and every other connection keeps being served.
 
@@ -476,7 +477,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.ed25519_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a key or signature of the wrong length: they usually come from outside. |
 | `crypto.hmac_sha256(key, msg) -> Bytes` | HMAC-SHA-256: 32 bytes only someone with the key can make (webhook signatures, tokens). |
 | `crypto.hmac_md5(key, msg) -> Bytes` | HMAC-MD5, 16 bytes: only for old protocols that ask for it (SMTP's CRAM-MD5 login). Use `hmac_sha256` for anything new. |
-| `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. |
+| `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
 | `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
 | `crypto.aes256_gcm_seal(key, nonce, plain, aad) -> Bytes` | `plain` encrypted with AES-256-GCM, followed by its 16-byte tag. `key` is 32 bytes, `nonce` 12 (never reuse a nonce with the same key: make each with `crypto.random_bytes(12)`). `aad` is extra data that isn't encrypted but must match when opening (an id, a version; `"".to_bytes()` for none). Another key or nonce length panics. |
@@ -488,7 +489,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.rsa_verify(public_key, data, signature) -> Bool` | Whether `signature` is `rsa_sign`'s signature of `data` by the key matching `public_key` (PEM). `false` for a wrong key, data or signature, or a key that isn't RSA. |
 | `crypto.rsa_public_key(private_key) -> Bytes!` | The public half of an RSA private key, as DER SubjectPublicKeyInfo: what a DKIM DNS record holds (`p=` in base64). |
 | `crypto.hmac_sha1(key, msg) -> Bytes` | HMAC-SHA-1, 20 bytes: for protocols that ask for it, such as TOTP codes (RFC 6238, the six digits of authenticator apps) and older webhook signatures. SHA-1's weakness doesn't break HMAC, but use `hmac_sha256` for anything new. |
-| `crypto.pbkdf2_sha512(password, salt, iterations, len) -> Bytes` | `pbkdf2_sha256` with HMAC-SHA-512, for protocols and password stores that ask for it (SCRAM-SHA-512). For storing passwords use 210,000 iterations or more, or better, `password_hash`. `iterations` below 1 or `len` outside 1 to 1024 panics. |
+| `crypto.pbkdf2_sha512(password, salt, iterations, len) -> Bytes` | `pbkdf2_sha256` with HMAC-SHA-512, for protocols and password stores that ask for it (SCRAM-SHA-512). For storing passwords use 210,000 iterations or more, or better, `password_hash`. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
 
 ### Passwords: Argon2id
 
@@ -620,6 +621,7 @@ let back = gzip.decompress(small)?          // the same bytes again
 | `gzip.compress(data) -> Bytes` | The data compressed at the default level, 6 (zlib's and gzip's default, with the same results in size) |
 | `gzip.compress_level(data, level) -> Bytes` | At a level from 0 (stored as it is, fastest) to 9 (smallest, slowest); outside 0 to 9, the nearest |
 | `gzip.decompress(data) -> Bytes!` | The original data, every member of it if there are several. Fails with `Invalid` if it isn't gzip, is cut short, or its checksum doesn't match. |
+| `gzip.decompress_up_to(data, max) -> Bytes!` | The same, for data from someone else: 1 MB of gzip can hold 1 GB. It stops at `max` bytes and fails with `Invalid` and `e.fields["too_large"]`, so the rest never takes memory. The [HTTP client](http-client.md) uses it for gzipped answers |
 
 The same data always gives the same bytes (the header holds no time or file name), so compressed files can be compared and cached. Files ending in `.gz` don't need this module: `fs.read` and `fs.open` decompress them as they read. It is all in BinX's runtime: nothing to install.
 
@@ -762,13 +764,13 @@ fn main() {
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary protocols (database drivers, file formats): any byte values. |
 | `conn.read_bytes_within(ms: Int) -> Bytes?!` | As `read_bytes`, but waits at most `ms` milliseconds. It tells the three outcomes apart: the data, `none` when the other side closed the connection, or an `Unavailable` failure when nothing arrived in time (the connection stays open: read again, or close it). Database drivers use it for their time limits. |
 | `conn.read_bytes_up_to(max: Int) -> Bytes?` | As `read_bytes`, but never more than `max` bytes: for a server that must stop at an exact point, like where TLS starts after a plain request (MySQL's SSLRequest, SMTP's STARTTLS), then hands the connection to `tls.wrap`. Stops the program if `max` is under 1. |
-| `conn.keep() -> Bool` | This process keeps the connection from now on. A connection belongs to the process that read or wrote it last, and closes when that one crashes or is stopped; a pool that lends connections calls `keep` on each one that comes back, so stopping whoever used it doesn't close it. `false` if it's closed already: don't lend it again. The same on a `tls` connection |
+| `conn.keep() -> Bool` | This process keeps the connection from now on. A connection belongs to the process that read or wrote it last (before that, to the one that got it last, with `spawn` or from a channel), and closes when that one crashes or is stopped; a pool that lends connections calls `keep` on each one that comes back, so stopping whoever used it doesn't close it. `false` if it's closed already: don't lend it again. The same on a `tls` connection |
 | `conn.close()` | Closes the connection |
 | `listener.close_listener()` | Stops listening |
 
 Every operation that can fail returns an optional, a result or a `Bool`, so a failure can't go unnoticed. Calls that would block park only the calling process; its thread meanwhile runs other processes.
 
-Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, as Go does, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). On macOS it uses the system's.
+Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, as Go does, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). An answer too long for one packet (a name with dozens of addresses) is asked for again over TCP. On macOS it uses the system's.
 
 ## `os`: the running program
 
@@ -859,6 +861,8 @@ sent.check()?              // Failed unless it exited with 0
 
 **No shell, ever.** Each argument reaches the program exactly as it is: a user's text can't turn into another command, because `;`, `|`, `&&`, `$(...)` and `*` are only characters. To run a shell line on purpose, name the shell: `command.new("sh").args(["-c", line])`.
 
+The program gets its three standard files and nothing else that's open here: no listening port, no connection, no file.
+
 | On the command | Does |
 |---|---|
 | `command.new(program)` | The program, looked up in PATH unless it has a `/` |
@@ -871,7 +875,7 @@ sent.check()?              // Failed unless it exited with 0
 | `.run() -> Output!` | Runs it to the end |
 | `.start() -> Running!` | Starts it, and gives it back while it runs |
 
-**Any exit code is an `Output`**, not a failure (as in Laravel): many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now), or runs past its time limit.
+**Any exit code is an `Output`**, not a failure (as in Laravel): many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now, `Invalid` when its name, an argument, a variable or its folder has a zero byte, where the system would cut it short), or runs past its time limit.
 
 | `Output` | |
 |---|---|
@@ -928,14 +932,14 @@ match worker.wait() {
 | `process.register(p: Process, name: String) -> Bool` | Gives the process a name to be found by. `false` if another running process has it. The name goes when the process ends. |
 | `process.named(name: String) -> Process?` | The running process registered as `name`. |
 | `process.unregister(name: String)` | Takes the name away (the process keeps running). |
-| `process.limit_memory(size: String)` | The running process may hold at most `size`: `"64 MB"`, `"512 KB"`, `"2 GB"` (B, KB, MB, GB, any case; `"64M"` works too). Going over stops it, as `stop` does, with the reason `it used more than 64 MB, its memory limit`; the rest of the program keeps running. Processes it starts afterwards get the same limit. See [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped). |
+| `process.limit_memory(size: String)` | The running process may hold at most `size`: `"64 MB"`, `"512 KB"`, `"2 GB"` (B, KB, MB, GB, any case; `"64M"` works too). Going over stops it, as `stop` does, with the reason `it used more than 64 MB, its memory limit`; the rest of the program keeps running, and a supervisor restarts it. Processes it starts afterwards get the same limit. See [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped). |
 | `process.share_memory(size: String)` | The running process and the ones it starts from now on may hold at most `size` together. When the group goes over, the one holding the most is stopped (usually the one that leaks), with the reason `its group went over 2 GB, the memory limit its processes share, and it held the most (1.4 GB)`. Works with `limit_memory`: each can have its own limit too. |
 | `process.memory() -> Int` | Bytes of memory the running process holds now. |
 | `process.set_priority(level)` | How urgent the running process is: `process.High`, `process.Normal` (every process starts there) or `process.Low`. High runs before the others; Low runs when nothing else waits, and after every 8 normal turns. See [priorities](concurrency.md#priorities-urgent-work-first). |
 | `process.priority() -> process.Priority` | The running process's priority. |
 | `process.current() -> Process` | The running process itself, to hand to others so they can watch or stop it. |
 | `process.link(p: Process)` | Links the current process and `p`: if either crashes or is stopped, the other is stopped too. |
-| `process.supervise(children: List[Process]) -> Exit` | Restarts any child that crashes. `Finished` once all have finished normally (or were stopped); `Crashed` if they crash more than 5 times within 10 seconds, after stopping the others. |
+| `process.supervise(children: List[Process]) -> Exit` | Restarts any child that crashes or is stopped by a memory limit. `Finished` once all have finished normally (or were stopped on purpose, which isn't undone); `Crashed` if that takes more than 5 restarts within 10 seconds, after stopping the others. |
 | `process.supervise_with(children, max_restarts: Int, seconds: Int) -> Exit` | The same, with your own limit. |
 
 `enum Exit { Finished, Crashed(message: String), Stopped(reason: String) }`. More in the [concurrency guide](concurrency.md#supervisors-restart-what-crashes).
@@ -1076,10 +1080,12 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 | `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database Go, PHP and Linux use): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Capitals don't matter (`"america/sao_paulo"` works, as in PHP), and `zone_name()` gives the official spelling, `America/Sao_Paulo`, on every system. Editors complete the names inside the quotes and warn about one your computer doesn't have. Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
 | `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset |
 | `time.now_in(z)`, `time.today_in(z)` | Now, or midnight today, in a zone |
-| `time.date_in(z, y, m, d)`, `time.date_time_in(z, y, m, d, h, min, s)` | A local date and time in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)` |
+| `time.date_in(z, y, m, d)`, `time.date_time_in(z, y, m, d, h, min, s)` | The first moment of a day, or a local date and time, in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)` |
 | `t.zone_name()`, `t.zone_abbr()`, `t.is_dst()` | `"America/Montreal"`, `"EST"` or `"EDT"`, and whether daylight saving time is in effect |
 
 Around a daylight saving change, a local time that doesn't exist (2:30 on the night clocks jump to 3:00) or that happens twice (1:30 on the night they go back) is resolved exactly as Go does. `t.add_days(1)` keeps the time of day across the change (that day lasts 23 or 25 hours), while `t.add(time.hours(24))` adds exactly 24 hours.
+
+**The edges of a day or an hour are real moments, and `t` is always between them.** `start_of_day()` is the first moment of the day: 1:00 on a day whose midnight the clocks skipped (São Paulo, 4 November 2018), and the first of two midnights when they went back over it (Havana). `start_of_hour()`, `end_of_hour()` and `truncate` with less than a day stay in the hour `t` is in: in Montreal on 1 November 2026, the second 1:45 (`-05:00`) starts its hour at the second 1:00.
 
 The files come from the operating system: they're on macOS and almost every Linux server (the `tzdata` package). A minimal container (`FROM scratch`, distroless) may not have them: copy `/usr/share/zoneinfo` into it, or point `ZONEINFO` to a folder with them. The playground has no zone files, so only `"UTC"` works there.
 
@@ -1158,7 +1164,7 @@ What to take from it:
 | A minimal container (`FROM scratch`, distroless) | None until you copy them in: `COPY --from=debian:bookworm /usr/share/zoneinfo /usr/share/zoneinfo`, or put them anywhere and set `ZONEINFO=/that/folder` |
 | The playground | Only `"UTC"`: `time.zone` with another name fails with `NotFound` |
 
-`time.zone("Local")` is the computer's own zone: the `TZ` environment variable when it's set (`TZ=America/Montreal ./app`), otherwise `/etc/localtime`. On a server, prefer a named zone: a server's own zone is usually UTC and can change when it's moved.
+`time.zone("Local")` is the computer's own zone: the `TZ` environment variable when it's set (`TZ=America/Montreal ./app`), otherwise `/etc/localtime` (with `TZ=Local` too). On a server, prefer a named zone: a server's own zone is usually UTC and can change when it's moved.
 
 **When something fails**
 
@@ -1178,7 +1184,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` (`time.date_in` for a zone) |
 | `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over, as in Go: month 13 is January of the next year, day 0 the last day of the month before |
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
-| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
+| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`, `1850-01-01T00:00:00-05:17:32`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
 | `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970. Outside the range above: `Invalid` |
 
 **Reading a Time**
@@ -1191,7 +1197,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `t.year_day()` | 1 for January 1st, up to 366 |
 | `t.month_name()`, `t.weekday_name()` | `"December"`, `"Thursday"` |
 | `t.unix()`, `t.unix_ms()` | Seconds or milliseconds since 1970 |
-| `t.iso()` | `2026-12-17T14:30:05Z` in UTC, `2026-12-17T09:30:05-05:00` elsewhere, with a fraction only when there is one: the text JSON writes |
+| `t.iso()` | `2026-12-17T14:30:05Z` in UTC, `2026-12-17T09:30:05-05:00` elsewhere, with a fraction only when there is one: the text JSON writes. Before 1900, zones had offsets with seconds, and those are written too (`1850-01-01T00:00:00-05:17:32`), so the text always reads back as the same moment |
 | `t.format(layout)` | See the tokens below |
 | `t.before(u)`, `t.after(u)`, `t.same(u)` | Comparisons (`t.ns < u.ns` works too) |
 
@@ -1203,7 +1209,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `t.add_seconds(n)`, `add_minutes`, `add_hours` | Plus `n` of them, exactly (negative goes back) |
 | `t.add_days(n)` | `n` calendar days later, at the same time of day (in a zone, across a daylight saving change too) |
 | `t.add_months(n)`, `t.add_years(n)`, `t.add_date(years, months, days)` | Calendar arithmetic. A day past the month's end carries over, as in Go and PHP: January 31 plus a month is March 3 (March 2 in a leap year) |
-| `t.start_of_day()`, `t.start_of_month()` | Midnight of that day, or of the 1st, where `t` is seen from |
+| `t.start_of_day()`, `t.start_of_month()` | The first moment of that day, or of the month, where `t` is seen from: midnight, unless the clocks skipped it |
 | `t.truncate(d)` | Rounded down to a multiple of `d`: `t.truncate(time.minutes(15))` |
 
 **Laravel-style helpers**, like Carbon's (every one gives what Carbon 3 gives for the same dates; the tests check it). They work where `t` is seen from: for a Time in Montreal's zone, `is_today()` means today in Montreal.
