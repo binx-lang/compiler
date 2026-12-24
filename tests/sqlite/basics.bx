@@ -29,7 +29,7 @@ fn main() -> ! {
   let id2 = db.insert_with(
     "insert into orders (city, cents, rate, paid, photo, total, at) values (?, ?, ?, ?, ?, ?, ?)",
     [sqlite.text("Québec"), sqlite.integer(800), sqlite.real(0.5), sqlite.integer(0),
-    sqlite.blob("jpeg".to_bytes()), sqlite.null_value(), sqlite.text("2026-12-21")],
+      sqlite.blob("jpeg".to_bytes()), sqlite.null_value(), sqlite.text("2026-12-21")],
   )
   print("inserted {id2}")
 

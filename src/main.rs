@@ -9,6 +9,7 @@
 mod ast;
 mod audit;
 mod bench;
+mod calc;
 mod check;
 mod closures;
 mod codegen;
@@ -993,8 +994,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     }
 }
 
-/// Prints the unused-code errors and exits: as in Go, a program with unused
-/// variables or imports doesn't compile.
+/// Prints the errors `binx check --fix` knows about and exits: unused code (as
+/// in Go, a program with unused variables or imports doesn't compile) and
+/// calculations over several lines without parentheses.
 fn report_unused(l: &Loaded, path: &Path) -> ! {
     let color = std::io::stderr().is_terminal();
     for u in &l.unused {
@@ -1002,16 +1004,26 @@ fn report_unused(l: &Loaded, path: &Path) -> ! {
     }
     let n = l.unused.len();
     let s = if n == 1 { "" } else { "s" };
+    let splits = l
+        .unused
+        .iter()
+        .filter(|u| matches!(u.fix, check::Fix::Wrap(_)))
+        .count();
+    let what = match splits {
+        0 => format!("{n} piece{s} of unused or unreachable code"),
+        k if k == n => format!("{n} calculation{s} without parentheses"),
+        _ => format!("{n} errors"),
+    };
     if l.unused
         .iter()
         .any(|u| !matches!(u.fix, check::Fix::Manual))
     {
         eprintln!(
-            "\n{n} piece{s} of unused or unreachable code: run `binx check --fix {}` to see the fix and apply it",
+            "\n{what}: run `binx check --fix {}` to see the fix and apply it",
             path.display()
         );
     } else {
-        eprintln!("\n{n} piece{s} of unused or unreachable code to fix by hand");
+        eprintln!("\n{what} to fix by hand");
     }
     exit(1);
 }
@@ -1072,6 +1084,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         None::<usize>,
     )];
     let mut next_id = 0;
+    let mut split = Vec::new();
     // What your code and each package reach outside the program, from
     // their imports (src/permissions.rs).
     let mut uses: Vec<permissions::Use> = Vec::new();
@@ -1102,6 +1115,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             Err(d) => return Err(LoadError::Diag(sm, d)),
         };
         next_id = n;
+        split.extend(calc::split(&module, &name));
         sm.add_spans(&module.spans);
         // A package's `@unchecked` applies only if binx.json allows it: a
         // dependency can't quietly turn off your program's checks.
@@ -1297,6 +1311,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     }
     // Read before the rewrite below, which hides `catch` and failures
     // passed up by themselves in `match` and `?`.
+    if let Err(d) = calc::check(&prog, &checked) {
+        return Err(LoadError::Diag(sm, d));
+    }
     let failure_report = failures::analyze(&prog, &checked, &sm);
     // `catch`, and failures passed up by themselves: rewritten into
     // `match` and `?`, then checked again, keeping the first warnings.
@@ -1330,6 +1347,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     }
     let mut unused: Vec<check::Unused> = std::mem::take(&mut checked.unused)
         .into_iter()
+        .chain(split)
         .filter(|u| !STD.iter().any(|(n, _)| *n == u.module) && !pkg_modules.contains(&u.module))
         .collect();
     unused.sort_by_key(|u| u.diag.span.start);
@@ -1464,6 +1482,7 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
                 let (a, b) = local(*span);
                 Some(vec![(a, b, to.clone())])
             }
+            check::Fix::Wrap(c) => Some(wrap_edits(text, f.base, c)),
             check::Fix::Manual => None,
         };
         if let Some(e) = edits {
@@ -1471,6 +1490,41 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
         }
     }
     out
+}
+
+/// Parentheses around a calculation written over several lines, each on a line
+/// of its own, and the operators at the start of their lines:
+///
+/// ```text
+/// let t = price +        let t = (
+///   shipping               price
+///                          + shipping
+///                        )
+/// ```
+fn wrap_edits(text: &str, base: usize, c: &ast::SplitCalc) -> Vec<(usize, usize, String)> {
+    let (a, b) = (c.whole.start - base, c.whole.end - base);
+    let line = text[..a].rfind('\n').map_or(0, |p| p + 1);
+    let indent: String = text[line..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let mut edits = vec![
+        (a, a, format!("(\n{indent}  ")),
+        (b, b, format!("\n{indent})")),
+    ];
+    for (op, next) in &c.ops {
+        let (from, to, next) = (op.start - base, op.end - base, next - base);
+        // `not` and signs belong to the value after them, not between two.
+        let before = text[..from].trim_end().len();
+        let between = !matches!(&text[from..to], "not" | "~")
+            && !text[a..before].is_empty()
+            && !text[a..before].ends_with(['(', '[', '{', ',', '=', '+', '-', '*', '/']);
+        if between {
+            edits.push((before, to, String::new()));
+            edits.push((next, next, format!("{} ", &text[from..to])));
+        }
+    }
+    edits
 }
 
 /// The whole lines a statement occupies, if nothing else shares them (a
@@ -1511,7 +1565,8 @@ fn apply_edits(text: &str, mut edits: Vec<(usize, usize, String)>) -> String {
     s
 }
 
-/// `binx check --fix`: removes unused code, showing the change first.
+/// `binx check --fix`: removes unused code and writes the parentheses long
+/// calculations need, showing the change first.
 fn check_fix(path: &Path, yes: bool) {
     // As `binx check` does: a module without `main` is checked through a
     // wrapper that imports it, a test file with the `main` that runs its
@@ -1539,7 +1594,15 @@ fn check_fix(path: &Path, yes: bool) {
         for (file, e) in edits {
             let text = read_source(&file, &edited)
                 .unwrap_or_else(|err| fail(format!("cannot read {}: {err}", file.display())));
-            edited.insert(file, apply_edits(&text, e));
+            let new = apply_edits(&text, e);
+            // A tidy file stays tidy.
+            let tidy = fmt::format(&text).is_ok_and(|f| f == text);
+            let new = if tidy {
+                fmt::format(&new).unwrap_or(new)
+            } else {
+                new
+            };
+            edited.insert(file, new);
         }
     }
     let color = std::io::stdout().is_terminal();
@@ -1566,7 +1629,7 @@ fn check_fix(path: &Path, yes: bool) {
     }
     if changed.is_empty() {
         if left.unused.is_empty() {
-            eprintln!("ok: {}: nothing unused", path.display());
+            eprintln!("ok: {}: nothing to fix", path.display());
             return;
         }
         eprintln!("these can't be fixed automatically:");

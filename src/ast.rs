@@ -73,6 +73,18 @@ pub struct Module {
     /// Where each `{` is that opens a block from a line of its own (`binx fmt`
     /// moves it up; a Map that starts a line stays there).
     pub low_braces: Vec<usize>,
+    /// Calculations over several lines without parentheses.
+    pub split_calcs: Vec<SplitCalc>,
+}
+
+/// A calculation that goes on after a line ending in an operator, without
+/// parentheses around it: an error `binx check --fix` can correct.
+#[derive(Clone)]
+pub struct SplitCalc {
+    /// The whole calculation, from its first character to its last.
+    pub whole: Span,
+    /// Each operator at the end of a line, and where its next value starts.
+    pub ops: Vec<(Span, usize)>,
 }
 
 /// `let NAME = value` outside functions: a value fixed when the program

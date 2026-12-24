@@ -11,6 +11,8 @@
 
 #[path = "../../src/ast.rs"]
 mod ast;
+#[path = "../../src/calc.rs"]
+mod calc;
 #[path = "../../src/check.rs"]
 mod check;
 #[path = "../../src/closures.rs"]

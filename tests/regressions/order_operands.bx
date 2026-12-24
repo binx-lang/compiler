@@ -1,29 +1,16 @@
-// Spec 4.1: operands and arguments are evaluated left to right.
+// Spec 4.1: operands and arguments are evaluated left to right. A calculation
+// can't change a variable, so what it calls says when it was called.
+fn say(n: Int) -> Int {
+  print("{n}")
+  n
+}
+
 fn two(a: Int, b: Int) -> String {
   "{a} {b}"
 }
 
 fn main() {
-  var x = 1
-  let s = x + (if x > 0 {
-    x = 10
-    5
-  } else {
-    0
-  })
-  print("sum {s}")
-  var y = 1
-  print(two(y, if y > 0 {
-    y = 7
-    2
-  } else {
-    0
-  }))
-  var z = 1
-  print(z < (if z > 0 {
-    z = 100
-    50
-  } else {
-    0
-  }))
+  print("sum {say(1) + say(2) * say(3)}")
+  print(two(say(4), say(5)))
+  print(say(6) < say(7))
 }

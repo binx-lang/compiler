@@ -347,3 +347,35 @@ fn channel_named(name: String) -> Int {
 fn main() {
   print(channel_named("x"))
 }
+
+// case: the result of this line goes nowhere
+fn main() {
+  let price = 100
+  let discount = 30
+  let total = price
+    - discount
+  print(total)
+}
+
+// case: the result of this line goes nowhere
+fn main() {
+  var price = 100
+  price == 5
+  print(price)
+}
+
+// case: the result of this line goes nowhere
+fn main() {
+  var price = 100
+  price * 2
+  print(price)
+}
+
+// case: the result of this line goes nowhere
+fn total(price: Int, shipping: Int) {
+  price + shipping
+}
+
+fn main() {
+  total(100, 20)
+}

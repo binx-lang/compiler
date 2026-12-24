@@ -922,3 +922,64 @@ fn main() {
   let n: Int = x
   print(n)
 }
+
+// case: this changes `stock` in the middle of a calculation
+fn main() {
+  var stock = 10
+  let total = stock + (if stock > 5 {
+    stock = 3
+    stock
+  } else {
+    0
+  })
+  print(total)
+}
+
+// case: this changes `cities` in the middle of a calculation
+fn main() {
+  var cities = ["Montreal"]
+  let n = cities.len() + (if cities.len() == 1 {
+    cities.push("Laval")
+    1
+  } else {
+    0
+  })
+  print(n)
+}
+
+// case: this changes `total` in the middle of a calculation
+fn main() {
+  var total = 1
+  total += if total > 0 {
+    total = 100
+    1
+  } else {
+    0
+  }
+  print(total)
+}
+
+// case: `continue` in the middle of a calculation
+fn main() {
+  for i in 0..4 {
+    let total = 100 + (if i == 2 {
+      continue
+    } else {
+      i
+    })
+    print(total)
+  }
+}
+
+// case: `return` in the middle of a calculation
+fn show(a: Int, b: Int) {
+  print("{a} {b}")
+}
+
+fn main() {
+  let n: Int? = none
+  show(1, match n {
+    some(v) -> v
+    none -> return
+  })
+}

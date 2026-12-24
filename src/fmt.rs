@@ -3,8 +3,9 @@
 //! It works on tokens, line by line, so it keeps your line breaks, comments
 //! and (single) blank lines, and only normalizes:
 //! - indentation: 2 spaces per open `{` (blocks, and Maps written over
-//!   several lines), a closing `}` lined up with the line that opened it, and
-//!   continuation lines of a long statement one level deeper;
+//!   several lines), and per `(` or `[` left open at the end of a line; a
+//!   closing bracket lined up with the line that opened it, and continuation
+//!   lines of a long statement one level deeper;
 //! - spacing: one space around operators and after commas and colons; none
 //!   inside brackets, before `(` of a call, around `.` and `..`, after a
 //!   unary `-`, or before `?`, `++` and `--`;
@@ -259,8 +260,52 @@ fn line_of(starts: &[usize], off: usize) -> usize {
     starts.partition_point(|&s| s <= off) - 1
 }
 
+/// A bracket that is open: where the lines inside it go, and the one that
+/// starts with its closing bracket.
+struct Open {
+    brace: bool,
+    inside: i32,
+    close: i32,
+    /// The line it's on.
+    line: usize,
+}
+
+/// The level of a statement here: inside the innermost open `{`.
+fn block_level(open: &[Open]) -> i32 {
+    open.iter().rev().find(|o| o.brace).map_or(0, |o| o.inside)
+}
+
+/// Follows the brackets of a line, which is at `level`.
+fn track(open: &mut Vec<Open>, t: &Tok, level: i32, line: usize) {
+    let brace = match t {
+        Tok::LBrace => true,
+        Tok::LParen | Tok::LBracket => false,
+        Tok::RParen | Tok::RBracket | Tok::RBrace => {
+            open.pop();
+            return;
+        }
+        _ => return,
+    };
+    // A block belongs to its statement, wherever in it the `{` is. Inside
+    // parentheses opened on a line above, it belongs to its own line.
+    let own_line = !brace
+        || open
+            .iter()
+            .rev()
+            .take_while(|o| !o.brace)
+            .any(|o| o.line < line);
+    let close = if own_line { level } else { block_level(open) };
+    open.push(Open {
+        brace,
+        inside: close + 1,
+        close,
+        line,
+    });
+}
+
 fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String, Diag> {
     let ternary = ternary_colons(toks);
+    let minuses = leading_minuses(toks);
     let starts = line_starts(src);
     let nlines = starts.len();
     // Code tokens per line, and whether each line starts a new statement.
@@ -302,7 +347,7 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
 
     let mut out: Vec<String> = Vec::new();
     // Brackets open at the start of the current line, innermost last.
-    let mut open: Vec<&Tok> = Vec::new();
+    let mut open: Vec<Open> = Vec::new();
     let mut stmt_level: i32 = 0;
     let mut prev_comma = false;
     let mut pending_blank = false;
@@ -315,20 +360,14 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
         let end = starts.get(last[i] + 1).map_or(src.len(), |e| e - 1);
         let text = &src[start..end];
         let code_end = toks.last().map_or(start, |t| t.span.end);
-        // One level per open `{`: blocks, and Maps written over several lines.
-        let depth = open.iter().filter(|t| ***t == Tok::LBrace).count() as i32;
+        // Where a statement goes: blocks, and Maps written over several lines.
+        let depth = block_level(&open);
 
         // A line inside a `/* */` that began on an earlier line: kept as
         // written (only its brackets are counted).
         if comments.iter().any(|c| c.start < start && c.end > start) {
             for t in toks.iter() {
-                match &t.tok {
-                    Tok::LParen | Tok::LBracket | Tok::LBrace => open.push(&t.tok),
-                    Tok::RParen | Tok::RBracket | Tok::RBrace => {
-                        open.pop();
-                    }
-                    _ => {}
-                }
+                track(&mut open, &t.tok, depth, i);
             }
             flush_blank(&mut out, &mut pending_blank);
             out.push(text.trim_end().to_string());
@@ -360,7 +399,7 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
                     let next = (i + 1..nlines).find(|&j| !lines[j].is_empty() && !covered[j]);
                     let level = match next {
                         Some(j) if !new_stmt[j] && lines[j][0].tok == Tok::Dot => stmt_level + 1,
-                        _ => depth,
+                        _ => open.last().map_or(0, |o| o.inside),
                     };
                     flush_blank(&mut out, &mut pending_blank);
                     out.push(format!("{}{c}", indent(level)));
@@ -370,18 +409,19 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
         }
 
         let first = &toks[0].tok;
-        let in_parens = matches!(open.last(), Some(Tok::LParen | Tok::LBracket));
+        let in_parens = open.last().filter(|o| !o.brace);
         let this_indent = if *first == Tok::RBrace {
             // `}` and `} else {` line up with the line that opened the block.
-            stmt_level = depth - 1;
-            depth - 1
-        } else if in_parens {
+            stmt_level = open.last().map_or(0, |o| o.close);
+            stmt_level
+        } else if let Some(o) = in_parens {
             // Inside `( )` or `[ ]` over several lines: one level deeper than
-            // the statement, and the closing bracket back at its level.
+            // the line that opened it, and the closing bracket back at its
+            // level.
             if matches!(first, Tok::RParen | Tok::RBracket) {
-                stmt_level
+                o.close
             } else {
-                stmt_level + 1
+                o.inside
             }
         } else if new_stmt[i] || prev_comma {
             // A new statement, or the next entry of a Map.
@@ -393,16 +433,10 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
         };
 
         for t in toks.iter() {
-            match &t.tok {
-                Tok::LParen | Tok::LBracket | Tok::LBrace => open.push(&t.tok),
-                Tok::RParen | Tok::RBracket | Tok::RBrace => {
-                    open.pop();
-                }
-                _ => {}
-            }
+            track(&mut open, &t.tok, this_indent, i);
         }
         prev_comma = matches!(toks.last().map(|t| &t.tok), Some(Tok::Comma))
-            && matches!(open.last(), Some(Tok::LBrace));
+            && open.last().is_some_and(|o| o.brace);
 
         let mut line = indent(this_indent.max(0));
         if inline {
@@ -411,7 +445,7 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
             out.push(line);
             continue;
         }
-        line.push_str(&join(src, toks, &ternary));
+        line.push_str(&join(src, toks, &ternary, &minuses));
         if let Some((pos, c)) = comment {
             // Keep the author's gap before a trailing comment (comments are
             // often lined up in a column), but at least one space.
@@ -469,6 +503,15 @@ fn opens_block(prev: Option<&Tok>) -> bool {
     }
 }
 
+/// Every `-` between two values, by where it starts: one that starts a line
+/// inside parentheses is spaced like the `+` of the next line, not like a sign.
+fn leading_minuses(toks: &[Token]) -> HashSet<usize> {
+    toks.windows(2)
+        .filter(|w| w[1].tok == Tok::Minus && ends_value(&w[0].tok))
+        .map(|w| w[1].span.start)
+        .collect()
+}
+
 /// The tokens of one line, spaced the standard way. A block written on one
 /// line gets spaces inside its braces (`if ok { "yes" } else { "no" }`); a
 /// Map doesn't (`{"a": 1}`).
@@ -502,7 +545,7 @@ fn ternary_colons(toks: &[Token]) -> HashSet<usize> {
     found
 }
 
-fn join(src: &str, toks: &[&Token], ternary: &HashSet<usize>) -> String {
+fn join(src: &str, toks: &[&Token], ternary: &HashSet<usize>, minuses: &HashSet<usize>) -> String {
     let mut s = String::new();
     // For each `{` open on this line: does it open a block?
     let mut braces: Vec<bool> = Vec::new();
@@ -517,7 +560,9 @@ fn join(src: &str, toks: &[&Token], ternary: &HashSet<usize>) -> String {
                 _ => false,
             };
             let short_if = t.tok == Tok::Colon && ternary.contains(&t.span.start);
-            if block_edge || short_if || space_between(before, prev, &t.tok) {
+            // `- discount` on a line of its own, in a calculation in parentheses.
+            let minus = k == 1 && minuses.contains(&toks[0].span.start);
+            if block_edge || short_if || minus || space_between(before, prev, &t.tok) {
                 s.push(' ');
             }
         }
@@ -599,6 +644,19 @@ mod tests {
             f("fn main() {\nlet j = queue.job(\"a\", \"\")\n.delay(5)\n    .tries(3)\nprint(j.kind)\n}\n"),
             "fn main() {\n  let j = queue.job(\"a\", \"\")\n    .delay(5)\n    .tries(3)\n  print(j.kind)\n}\n"
         );
+    }
+
+    #[test]
+    fn calculations_in_parentheses() {
+        // Signs at the start of a line, and parentheses in parentheses.
+        let done = "fn main() {\n  let t = (\n    price\n    + shipping\n    - discount\n    - (\n      tax\n      - credit\n    )\n    + (if vip {\n      -1\n    } else {\n      f(-2, -tax)\n    })\n  )\n  if (\n    a > -1\n    and (\n      b\n      or c\n    )\n  ) {\n    print(t)\n  }\n  let xs = [\n    -1,\n    // the second\n    -tax,\n    f(\n      a\n      - b,\n      fn(x: Int) -> Int {\n        x\n      },\n    ),\n  ]\n  f(g(\n    1,\n  ))\n}\n";
+        assert_eq!(f(done), done);
+        let flat: String = done
+            .lines()
+            .map(|l| l.trim_start().to_string() + "\n")
+            .collect();
+        assert_eq!(f(&flat), done);
+        assert_eq!(f(&flat.replace("- ", "-")), done);
     }
 
     #[test]

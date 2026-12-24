@@ -157,7 +157,7 @@ fn check_fix_outcomes() {
     fs::write(d.join("clean.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
     let o = binx(&d, &["check", "--fix", "clean.bx"]);
     assert!(
-        o.status.success() && err(&o).contains("nothing unused"),
+        o.status.success() && err(&o).contains("nothing to fix"),
         "{}",
         err(&o)
     );
@@ -338,7 +338,7 @@ fn check_fix_without_main() {
     // Neither the wrapper nor the tests' `main` was written.
     assert!(!d.join("__binx_check__.bx").exists());
     let o = binx(&d, &["check", "--fix", "orders.bx"]);
-    assert!(err(&o).contains("nothing unused"), "{}", err(&o));
+    assert!(err(&o).contains("nothing to fix"), "{}", err(&o));
     let _ = fs::remove_dir_all(&d);
 }
 

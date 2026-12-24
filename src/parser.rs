@@ -33,6 +33,11 @@ pub struct Parser {
     hoisted: Vec<Stmt>,
     /// See `Module::low_braces`.
     low_braces: Vec<usize>,
+    /// See `Module::split_calcs`.
+    split_calcs: Vec<SplitCalc>,
+    /// Operators at the end of a line whose calculation is still being
+    /// parsed.
+    split_ops: Vec<(Span, usize)>,
     /// How many blocks, parentheses and brackets are open.
     nested: usize,
     /// How many expressions and statements are being parsed, one inside
@@ -79,6 +84,8 @@ pub fn parse(
         spans: Vec::new(),
         hoisted: Vec::new(),
         low_braces: Vec::new(),
+        split_calcs: Vec::new(),
+        split_ops: Vec::new(),
         nested: 0,
         depth: 0,
         depths: Vec::new(),
@@ -93,6 +100,9 @@ pub fn parse(
 }
 
 type R<T> = Result<T, Diag>;
+
+/// How to write a long calculation.
+pub const ON_SEVERAL_LINES: &str = "a calculation ends at the end of its line; to write it over several lines, put it in parentheses: `(` before its first value and `)` after its last";
 
 impl Parser {
     fn peek(&self) -> &Tok {
@@ -115,6 +125,10 @@ impl Parser {
         let t = self.toks[self.pos].clone();
         if self.pos < self.toks.len() - 1 {
             self.pos += 1;
+        }
+        if t.split {
+            let next = self.span().start;
+            self.split_ops.push((t.span, next));
         }
         t
     }
@@ -895,6 +909,7 @@ impl Parser {
             consts,
             twins: std::mem::take(&mut self.twins),
             low_braces: std::mem::take(&mut self.low_braces),
+            split_calcs: std::mem::take(&mut self.split_calcs),
             spans: std::mem::take(&mut self.spans),
         })
     }
@@ -1713,7 +1728,14 @@ impl Parser {
     }
 
     pub fn expr(&mut self) -> R<Expr> {
-        self.deeper(Self::expr_inside)
+        let (start, mark) = (self.span(), self.split_ops.len());
+        let e = self.deeper(Self::expr_inside)?;
+        if self.split_ops.len() > mark {
+            let whole = start.to(self.prev_span());
+            let ops = self.split_ops.drain(mark..).collect();
+            self.split_calcs.push(SplitCalc { whole, ops });
+        }
+        Ok(e)
     }
 
     fn expr_inside(&mut self) -> R<Expr> {
@@ -2157,6 +2179,8 @@ impl Parser {
                                 spans: Vec::new(),
                                 hoisted: Vec::new(),
                                 low_braces: Vec::new(),
+                                split_calcs: Vec::new(),
+                                split_ops: Vec::new(),
                                 nested: self.nested,
                                 depth: self.depth,
                                 depths: std::mem::take(&mut self.depths),
@@ -2179,7 +2203,10 @@ impl Parser {
                                         sub.peek().describe()
                                     ),
                                     sub.span(),
-                                ).help("put one value inside `{...}` in a string, like \"{a + b}\""));
+                                )
+                                .help(
+                                    "put one value inside `{...}` in a string, like \"{a + b}\"",
+                                ));
                             }
                             self.next_id = sub.next_id;
                             self.twins.append(&mut sub.twins);
@@ -2264,11 +2291,20 @@ impl Parser {
             Tok::Match => return self.match_rest(t.span),
             Tok::Fn => return self.closure(t.span),
             other => {
+                // `+ shipping` on a line of its own.
+                let before = self.pos.checked_sub(2).map(|k| &self.toks[k].tok);
+                if other.joins_values() && before == Some(&Tok::Newline) {
+                    return Err(Diag::new(
+                        format!("a line can't start with {} here", other.describe()),
+                        t.span,
+                    )
+                    .help(ON_SEVERAL_LINES));
+                }
                 return Err(Diag::new(
                     format!("expected an expression, found {}", other.describe()),
                     t.span,
                 )
-                .help("a value goes here: a number, a string, a variable, a call, or an expression in parentheses"))
+                .help("a value goes here: a number, a string, a variable, a call, or an expression in parentheses"));
             }
         };
         Ok(self.node(kind, t.span))

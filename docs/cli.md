@@ -533,7 +533,7 @@ What it does with each kind of unused code:
 | A variable whose value calls a function, like `let r = double(4)` | It's renamed `_r`, so the call still runs. Removing it could skip something the function does. |
 | A variable that calls a function and is also reassigned | Left for you to decide. The error explains this. |
 
-Removing one variable can leave another unused (`b` was the only reader of `a` above), so `--fix` repeats until nothing more changes, and it fixes imported modules of your own too. When there's nothing to fix it says `nothing unused`. Without a terminal to ask in, it applies nothing unless `--yes` is given.
+Removing one variable can leave another unused (`b` was the only reader of `a` above), so `--fix` repeats until nothing more changes, and it fixes imported modules of your own too. When there's nothing to fix it says `nothing to fix`. Without a terminal to ask in, it applies nothing unless `--yes` is given.
 
 ## `binx upgrade`
 
