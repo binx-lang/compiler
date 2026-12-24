@@ -90,3 +90,10 @@
  * the other curves to mbedTLS's own code. */
 #define MBEDTLS_ECDSA_SIGN_ALT
 #define MBEDTLS_ECDSA_VERIFY_ALT
+
+/* On ARM, SHA-256 and SHA-512 with the processor's own instructions, when it
+ * has them (asked once, as the program runs). */
+#if defined(__aarch64__)
+#define MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT
+#define MBEDTLS_SHA512_USE_A64_CRYPTO_IF_PRESENT
+#endif
