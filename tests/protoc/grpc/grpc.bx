@@ -2551,6 +2551,7 @@ private fn open_stream(c: Call, method: String) -> Stream! {
   let started = time.now_ms()
   let deadline = if c.deadline_ms > 0 { started + c.deadline_ms } else { 0 }
   var pause = 100
+  var tries = 1
 
   while true {
     var left = 0
@@ -2585,7 +2586,13 @@ private fn open_stream(c: Call, method: String) -> Stream! {
     if o.ok {
       return Stream(notes: notes, sends: sends, reads: reads, codec: codec)
     }
-    if o.code == UNAVAILABLE and o.details == "retry" and c.ready_wait {
+    // It never left, as its connection was ending: again, at once, on
+    // another one (gRPC's transparent retry).
+    if o.details == "unsent" and tries < 3 {
+      tries += 1
+      continue
+    }
+    if o.code == UNAVAILABLE and o.details != "" and c.ready_wait {
       let wait = if deadline > 0 and deadline - time.now_ms() < pause { deadline - time.now_ms() } else { pause }
       if wait > 0 {
         time.sleep(wait)
@@ -2708,7 +2715,7 @@ type Engine {
         self.opened = true
         self.sends.send(Outcome())
       }
-      Gone(why, _) -> {
+      Gone(why, unprocessed) -> {
         let cancelled = why == CALL_CANCELLED
         if cancelled and self.opened {
           self.cancel_with(CANCELLED, why)
@@ -2716,7 +2723,7 @@ type Engine {
         }
         if not self.opened {
           // Never started: cancelled, or the caller may try again.
-          self.sends.send(if cancelled { outcome_failed(CANCELLED, why, "") } else { outcome_failed(UNAVAILABLE, why, "retry") })
+          self.sends.send(if cancelled { outcome_failed(CANCELLED, why, "") } else { outcome_failed(UNAVAILABLE, why, if unprocessed { "unsent" } else { "retry" }) })
         }
         self.end_with(if cancelled { CANCELLED } else { UNAVAILABLE }, why, "")
       }
