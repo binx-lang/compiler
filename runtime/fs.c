@@ -688,6 +688,7 @@ typedef struct {
     Gz *gz;
     unsigned char *buf;
     size_t pos, len, cap;
+    size_t written; // so far, when `write_to` last emptied `buf`
     int eof;
     // The last block `read_block` returned, kept (one reference) so the
     // next call can refill it in place when the program has let go of it:
@@ -981,9 +982,18 @@ static int flush(File *f) {
     return 0;
 }
 
+// A file that gets a lot is written in bigger pieces: each costs the system
+// about the same, whatever its size.
+enum { BIG_WRITE = 1 << 18 };
+
 static int64_t write_to(File *f, const BxStr *data) {
     if (f->len + (size_t)data->len > f->cap) {
+        f->written += f->len + (size_t)data->len;
         if (flush(f) < 0) return 0;
+        if (f->cap < BIG_WRITE && f->written >= BIG_WRITE) {
+            unsigned char *b = realloc(f->buf, BIG_WRITE);
+            if (b) f->buf = b, f->cap = BIG_WRITE; // else on with the small one
+        }
         if ((size_t)data->len >= f->cap) {
             if (write_all(f->fd, data->data, (size_t)data->len) < 0) {
                 set_errno("write to", f->path, errno);

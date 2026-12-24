@@ -3772,6 +3772,11 @@ impl Checker {
 
     fn expr(&mut self, e: &Expr, need_value: bool) -> R<Type> {
         let allow = std::mem::take(&mut self.allow_result);
+        // `let r: Int! = if a { f() } else { g() }`: what is kept is the value
+        // of a branch, so its failure stays in `r` too.
+        if allow {
+            branch_tails(e, &mut self.fn_tails);
+        }
         let num = match &e.kind {
             // These read `num_want` themselves, for the values inside them.
             ExprKind::If { .. }
@@ -5665,18 +5670,23 @@ fn no_named(args: &[Arg]) -> R<()> {
 pub fn tails(b: &Block, out: &mut HashSet<usize>) {
     if let Some(StmtKind::Expr(e)) = b.last().map(|s| &s.kind) {
         out.insert(e.id);
-        match &e.kind {
-            // Without an `else`, an `if` gives no value: a failure in it
-            // isn't returned, so it must pass up like on any other line.
-            ExprKind::If { then, els, .. } => {
-                if let Some(els) = els {
-                    tails(then, out);
-                    tails(els, out);
-                }
+        branch_tails(e, out);
+    }
+}
+
+/// The expressions that give the value of `e`, when it's an `if` or a `match`.
+fn branch_tails(e: &Expr, out: &mut HashSet<usize>) {
+    match &e.kind {
+        // Without an `else`, an `if` gives no value: a failure in it
+        // isn't returned, so it must pass up like on any other line.
+        ExprKind::If { then, els, .. } => {
+            if let Some(els) = els {
+                tails(then, out);
+                tails(els, out);
             }
-            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| tails(&a.body, out)),
-            _ => {}
         }
+        ExprKind::Match { arms, .. } => arms.iter().for_each(|a| tails(&a.body, out)),
+        _ => {}
     }
 }
 
