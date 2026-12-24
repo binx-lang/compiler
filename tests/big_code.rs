@@ -400,3 +400,80 @@ fn a_long_chain_of_small_functions() {
     assert!(count(" #0 {") >= 1000 / 9, "{}", count(" #0 {"));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Loops inside one another: each outer one used to be two loops for LLVM (a
+/// loop of chunks around the loop itself), and 300 levels took over 2 s.
+#[test]
+fn deeply_nested_loops() {
+    let d = temp("loops");
+    let n = 100;
+    let mut s = String::from("fn main() {\n  var s = 0\n");
+    for i in 0..n {
+        let _ = writeln!(s, "for i{i} in 0..{} {{", if i % 40 == 0 { 2 } else { 1 });
+    }
+    // `continue` in an outer loop still goes through its check.
+    s.push_str("s += 1\n");
+    for i in (0..n).rev() {
+        let _ = writeln!(s, "if i{i} == 5 {{\ncontinue\n}}\n}}");
+    }
+    s.push_str("  print(s)\n}\n");
+    runs(&d, "loops", &s, "8\n");
+
+    let o = binx(&d, "1", &["build", "app.bx", "-o", "app", "--emit-asm"]);
+    assert!(o.status.success());
+    let ir = fs::read_to_string(d.join("app.ll")).unwrap();
+    // Only the innermost loops run in chunks (and have copies).
+    let chunked = ir.lines().filter(|l| l.starts_with("fouter")).count();
+    assert!((1..=20).contains(&chunked), "{chunked} loops in chunks");
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The outer loops of a deep nest let other processes run: here every loop
+/// inside is too short to check by itself, and the nest would take hours.
+#[test]
+fn deep_loops_share_the_processor() {
+    let d = temp("fair");
+    let src = "import time
+
+fn busy() {
+  var s = 0
+  for a in 0..1000000000 {
+    for b in 0..60 {
+      for c in 0..60 {
+        for d in 0..60 {
+          s += (a ^ b) + (c & d)
+        }
+      }
+    }
+  }
+  print(s)
+}
+
+fn main() {
+  spawn busy()
+  for i in 0..5 {
+    time.sleep(1)
+  }
+  print(\"others ran\")
+}
+";
+    fs::write(d.join("app.bx"), src).unwrap();
+    let o = binx(&d, "1", &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let start = std::time::Instant::now();
+    let mut p = Command::new(d.join("app"))
+        .env("BINX_WORKERS", "1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while p.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() > 60 {
+            let _ = p.kill();
+            panic!("the loops never let the other process run");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = p.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "others ran\n");
+    let _ = fs::remove_dir_all(&d);
+}
