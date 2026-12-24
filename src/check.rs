@@ -3380,14 +3380,14 @@ impl Checker {
             ExprKind::Int(v) if *v < 0 => {
                 "to go on with the calculation of the line above, put the whole calculation in parentheses: `let total = (`, one value per line, then `)`"
             }
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
+            // `none -> false`, where there's nothing to do.
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::None => {
+                "use the value, or remove the line; where there is nothing to do, like in a `match` case, write `{}`"
+            }
+            ExprKind::Float(_)
             | ExprKind::BigInt
             | ExprKind::Decimal(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
             | ExprKind::Interp(_)
-            | ExprKind::None
             | ExprKind::Var(_)
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)

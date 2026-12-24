@@ -66,7 +66,7 @@ fn echo_server(l: tls.Listener) {
 fn echo(c: tls.Conn) {
   match c.read() {
     some(d) -> c.write("echo: " + d)
-    none -> false
+    none -> {}
   }
   c.close()
 }

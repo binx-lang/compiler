@@ -379,3 +379,12 @@ fn total(price: Int, shipping: Int) {
 fn main() {
   total(100, 20)
 }
+
+// case: the result of this line goes nowhere
+fn main() {
+  let city: String? = none
+  match city {
+    some(name) -> print(name)
+    none -> false
+  }
+}

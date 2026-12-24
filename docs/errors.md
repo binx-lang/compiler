@@ -9072,6 +9072,27 @@ error: the result of this line goes nowhere
   = help: if it is what `total` returns, say so in its first line: `fn total(price: Int, shipping: Int) -> Int {`; if not, remove the line
 ```
 
+### the result of this line goes nowhere
+
+```binx
+fn main() {
+  let city: String? = none
+  match city {
+    some(name) -> print(name)
+    none -> false
+  }
+}
+```
+
+```text
+error: the result of this line goes nowhere
+ --> app.bx:5:13
+  |
+5 |     none -> false
+  |             ^^^^^
+  = help: use the value, or remove the line; where there is nothing to do, like in a `match` case, write `{}`
+```
+
 ## tags
 
 ### a tag needs at least one name in parentheses
