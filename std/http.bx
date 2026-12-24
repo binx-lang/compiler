@@ -898,16 +898,19 @@ type Stream {
   }
 
   // Sends one Server-Sent Event.
+  @ignorable
   fn send(self, e: Event) -> Bool {
     self.write(e.encode())
   }
 
   // Sends an event with only data: what the browser's `onmessage` gets.
+  @ignorable
   fn data(self, text: String) -> Bool {
     self.send(Event(data: text))
   }
 
   // Sends a named event: the browser's addEventListener(name, ...) gets it.
+  @ignorable
   fn event(self, name: String, text: String) -> Bool {
     self.send(Event(data: text, name: name))
   }
@@ -917,6 +920,7 @@ type Stream {
     seconds, it keeps proxies from closing a quiet connection, and finds
     out sooner that a client has gone.
   */
+  @ignorable
   fn comment(self, text: String) -> Bool {
     self.write(": {one_line(text)}\n\n")
   }

@@ -949,7 +949,7 @@ These need nothing:
 
 - **A call that can fail** (`T!`): it's there for what it does (`db.run("commit")`), and its failure still passes up or is handled.
 - **`map.remove(key)`** and **`channel.receive()`**: removing and waiting are the point.
-- **Functions marked `@ignorable`**, such as a connection's `write`, whose answer only says whether the other side is still there, and `p.wait()`. Put the mark on your own functions when the answer is a detail:
+- **Functions marked `@ignorable`**, such as writing to a connection (`c.write`, and an event stream's `s.data`), whose answer only says whether the other side is still there, and `p.wait()`. Put the mark on your own functions when the answer is a detail:
 
 ```
 @ignorable

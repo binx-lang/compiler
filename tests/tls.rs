@@ -223,10 +223,10 @@ fn main() {
   let d = "FIXTURES"
   let ca = "{d}/ca.pem"
   let ports = [PORTS]
-  start(ports[0], "{d}/server.pem", "{d}/server.key")
-  start(ports[1], "{d}/server-rsa.pem", "{d}/server-rsa.key")
-  start(ports[2], "{d}/other-name.pem", "{d}/server.key")
-  start(ports[3], "{d}/expired.pem", "{d}/server.key")
+  let _ = start(ports[0], "{d}/server.pem", "{d}/server.key")
+  let _ = start(ports[1], "{d}/server-rsa.pem", "{d}/server-rsa.key")
+  let _ = start(ports[2], "{d}/other-name.pem", "{d}/server.key")
+  let _ = start(ports[3], "{d}/expired.pem", "{d}/server.key")
 
   print("ecdsa: " + ask("localhost", ports[0], ca, "hello"))
   print("rsa: " + ask("localhost", ports[1], ca, "bonjour"))
@@ -248,11 +248,11 @@ fn main() {
   print("upgrade missing: " + upgrade_error(ports[0], "FIXTURES/missing.pem"))
 
   # Servers that can't start, and why.
-  start(ports[4], "{d}/missing.pem", "{d}/server.key")
-  start(ports[4], "{d}/server.pem", "{d}/missing.key")
-  start(ports[4], "{d}/server.pem", "{d}/server-rsa.key")
-  start(ports[4], "{d}/server.key", "{d}/server.key")
-  start(ports[0], "{d}/server.pem", "{d}/server.key")
+  let _ = start(ports[4], "{d}/missing.pem", "{d}/server.key")
+  let _ = start(ports[4], "{d}/server.pem", "{d}/missing.key")
+  let _ = start(ports[4], "{d}/server.pem", "{d}/server-rsa.key")
+  let _ = start(ports[4], "{d}/server.key", "{d}/server.key")
+  let _ = start(ports[0], "{d}/server.pem", "{d}/server.key")
 
   # A megabyte each way.
   match tls.listen(ports[5], "{d}/server.pem", "{d}/server.key") {
