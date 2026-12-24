@@ -624,6 +624,7 @@ fn the_same_as_proven_arithmetic_and_as_mbedtls() {
         .arg("-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"")
         .args(["../tests/p256/compare.c", "p256/ecdsa_any.c"])
         .arg("p256/p256_ecdsa.c")
+        .arg("sha2/sha256_x86.c")
         .args(library)
         .arg("-o")
         .arg(dir.join("compare"))

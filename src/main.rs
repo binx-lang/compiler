@@ -71,8 +71,9 @@ use std::process::{exit, Command, Stdio};
 use std::{env, fs};
 
 /// The runtime, built into the compiler and linked into every program.
-/// TLS: mbedTLS, Monocypher and P-256 (runtime/mbedtls, runtime/monocypher
-/// and runtime/p256, listed by build.rs) and BinX's glue, compiled the first time a program uses TLS (see `tls_objects`).
+/// TLS: mbedTLS, Monocypher, P-256 and SHA-256 for Intel (runtime/mbedtls,
+/// runtime/monocypher, runtime/p256 and runtime/sha2, listed by build.rs) and
+/// BinX's glue, compiled the first time a program uses TLS (see `tls_objects`).
 const MBEDTLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mbedtls_files.rs"));
 const TLS_GLUE: &[(&str, &str)] = &[
     ("tls.c", include_str!("../runtime/tls.c")),

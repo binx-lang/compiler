@@ -19,6 +19,9 @@ extern fn bx_crypto_sha512(data: Bytes) -> Bytes
 extern fn bx_crypto_aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
 extern fn bx_crypto_aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
 extern fn bx_crypto_sha384(data: Bytes) -> Bytes
+extern fn bx_crypto_hash_new(bits: Int) -> Bytes
+extern fn bx_crypto_hash_add(bits: Int, state: Bytes, data: Bytes) -> Bytes?
+extern fn bx_crypto_hash_end(bits: Int, state: Bytes) -> Bytes?
 extern fn bx_crypto_hmac_sha384(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_hmac_sha512(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_public_key(seed: Bytes) -> Bytes
@@ -87,6 +90,34 @@ private fn bits_of(hash: Hash) -> Int {
     Sha384 -> 384
     Sha512 -> 512
   }
+}
+
+/*
+  A hash fed piece by piece, for a file too big to hold in memory:
+
+    var h = crypto.hasher(crypto.Sha256)
+    h.add(part)              // as often as needed
+    print(h.done().hex())    // the hash of everything added so far
+*/
+type Hasher {
+  hash: Hash
+  state: Bytes
+
+  var fn add(self, data: Bytes) {
+    self.state = bx_crypto_hash_add(bits_of(self.hash), self.state, data) ?? not_ours()
+  }
+
+  fn done(self) -> Bytes {
+    bx_crypto_hash_end(bits_of(self.hash), self.state) ?? not_ours()
+  }
+}
+
+fn hasher(hash: Hash) -> Hasher {
+  Hasher(hash, bx_crypto_hash_new(bits_of(hash)))
+}
+
+private fn not_ours() -> Bytes {
+  panic("a crypto.Hasher is made with crypto.hasher(...)")
 }
 
 // The SHA-512 hash of `data`: 64 bytes.
