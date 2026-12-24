@@ -1177,6 +1177,8 @@ pub struct Program {
 
 /// Compiles a checked program. `None` if it has no `fn main()`.
 pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Option<Program> {
+    let mut prog = prog.clone();
+    crate::consts::inline(&mut prog, chk);
     let mut syms = HashMap::new();
     for (i, f) in prog.funcs.iter().enumerate() {
         syms.insert(check::symbol(&f.module, &f.name, f.is_extern), i as u32);

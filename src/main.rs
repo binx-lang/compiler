@@ -885,6 +885,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         hosts,
         ..
     } = l;
+    consts::inline(&mut prog, &checked);
     // Coverage counts every statement of your code, called or not.
     if !opts.coverage {
         reachable_only(&mut prog, &checked);

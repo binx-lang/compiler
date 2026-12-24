@@ -1,0 +1,49 @@
+// Simple constants are put where they're used; an optional one, the
+// smallest Int and a shift past 63 bits stay as they were.
+
+let N = 24 * 60 * 60
+
+let NEG = -7
+
+let BIG = 9_223_372_036_854_775_807
+
+let LEAST = -9_223_372_036_854_775_807 - 1
+
+let ZERO = 0
+
+let WIDE = 64
+
+let MAYBE: Int? = 5
+
+let PRICE: Decimal = 4.10
+
+let RATIO = -2.5
+
+let CITY = "Montréal"
+
+let ON = true
+
+let HELLO = "Hi {CITY}"
+
+fn pick(n: Int) -> Int {
+  while ON {
+    if n > N {
+      return n % NEG
+    }
+    return n / NEG
+  }
+  0
+}
+
+fn main() {
+  print("{N} {NEG} {BIG} {LEAST} {MAYBE ?? 0} {PRICE + PRICE} {RATIO * 2.0} {CITY.len()} {HELLO}")
+  print("{pick(100_000)} {pick(50)} {1 << (WIDE - 1)} {NEG & 255} {-NEG} {LEAST + 1}")
+  let xs = [1, 2, 3]
+  print(xs[ZERO])
+  let c = CITY
+  print(c + CITY)
+  if xs.len() == ZERO {
+    print(1 << WIDE)
+    print(N / ZERO)
+  }
+}

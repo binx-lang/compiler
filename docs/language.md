@@ -261,7 +261,7 @@ fn main() {
 - **The value must be known when the program compiles:** numbers, text, `true`/`false`, lists and maps of them, other constants, and arithmetic on all of these. Calling a function (`time.now()`, `fs.read(...)`) is an error: a value that comes from running the program belongs in a function.
 - **No `var` outside functions.** BinX runs many processes at once, and one value they all change would be a data race. For a value that changes, give it one owner: a process, or `process.put` for values that follow the work (see [concurrency.md](concurrency.md)).
 - **A constant's name can't be reused** for a variable, parameter or loop variable in the same file: `MAX` always means the constant. The compiler says so if you try.
-- **Constants cost nothing:** the compiler writes the value in each place that uses it.
+- **Constants cost nothing:** the compiler writes a number, a text or `true`/`false` in each place that uses it. A list or a map is made anew each time it's used: inside a loop, keep it in a `let` before the loop.
 - By convention, constants are written in capitals: `MAX_LINES`, `DEFAULT_CITY`.
 
 ## Functions
