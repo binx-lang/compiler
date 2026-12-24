@@ -477,6 +477,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.sha512(data) -> Bytes` | The SHA-512 hash: 64 bytes. |
 | `crypto.hmac_sha512(key, msg) -> Bytes` | HMAC-SHA-512: 64 bytes. |
 | `crypto.sha384(data) -> Bytes` | The SHA-384 hash: 48 bytes. |
+| `crypto.hasher(hash) -> crypto.Hasher` | A hash fed piece by piece, for a file too big for memory: `var h = crypto.hasher(crypto.Sha256)` (or `crypto.Sha384`, `crypto.Sha512`), `h.add(part)` as often as needed, and `h.done()` gives the hash of everything added so far. |
 | `crypto.hmac_sha384(key, msg) -> Bytes` | HMAC-SHA-384: 48 bytes (JWT's HS384). |
 | `crypto.ed25519_public_key(seed) -> Bytes` | The 32-byte public key of a 32-byte secret seed (make a seed with `crypto.random_bytes(32)`). Another length panics. |
 | `crypto.ed25519_sign(seed, msg) -> Bytes` | The 64-byte Ed25519 signature (RFC 8032) of `msg`. The same seed and message always give the same signature. |

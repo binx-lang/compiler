@@ -52,6 +52,54 @@ void *bx_crypto_sha384(const BxStr *data) {
     return bx_str_from((const char *)out, 48);
 }
 
+// crypto.Hasher: a hash fed piece by piece. Its state is mbedTLS's context,
+// plain memory without pointers, kept as Bytes and so copied like any value.
+// A state of another length wasn't made here: NULL.
+void *bx_crypto_hash_new(int64_t bits) {
+    if (bits == 256) {
+        mbedtls_sha256_context c;
+        mbedtls_sha256_init(&c);
+        mbedtls_sha256_starts(&c, 0);
+        return bx_str_from((const char *)&c, sizeof c);
+    }
+    mbedtls_sha512_context c;
+    mbedtls_sha512_init(&c);
+    mbedtls_sha512_starts(&c, bits == 384);
+    return bx_str_from((const char *)&c, sizeof c);
+}
+
+void *bx_crypto_hash_add(int64_t bits, const BxStr *state, const BxStr *data) {
+    const unsigned char *in = (const unsigned char *)data->data;
+    if (bits == 256) {
+        mbedtls_sha256_context c;
+        if (state->len != sizeof c) return NULL;
+        memcpy(&c, state->data, sizeof c);
+        mbedtls_sha256_update(&c, in, (size_t)data->len);
+        return bx_str_from((const char *)&c, sizeof c);
+    }
+    mbedtls_sha512_context c;
+    if (state->len != sizeof c) return NULL;
+    memcpy(&c, state->data, sizeof c);
+    mbedtls_sha512_update(&c, in, (size_t)data->len);
+    return bx_str_from((const char *)&c, sizeof c);
+}
+
+void *bx_crypto_hash_end(int64_t bits, const BxStr *state) {
+    unsigned char out[64];
+    if (bits == 256) {
+        mbedtls_sha256_context c;
+        if (state->len != sizeof c) return NULL;
+        memcpy(&c, state->data, sizeof c);
+        mbedtls_sha256_finish(&c, out);
+    } else {
+        mbedtls_sha512_context c;
+        if (state->len != sizeof c) return NULL;
+        memcpy(&c, state->data, sizeof c);
+        mbedtls_sha512_finish(&c, out);
+    }
+    return bx_str_from((const char *)out, bits / 8);
+}
+
 void *bx_crypto_hmac_sha384(const BxStr *key, const BxStr *msg) {
     unsigned char out[48];
     mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA384), (const unsigned char *)key->data,
