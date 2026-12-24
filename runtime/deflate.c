@@ -217,6 +217,7 @@ typedef struct {
     uint8_t lit_cost[256], len_cost[29], dist_cost[30];
     unsigned shift; // 32 - the bits of a hash
     int most; // earlier places tried at most, going by the block before
+    int dull; // the block before didn't get smaller at all
     // Where each hash of 4 bytes (and of 3) was last seen, and for each
     // position in the window the one before it with the same hash. The low
     // 32 bits of the positions: only differences are used.
@@ -354,7 +355,8 @@ static void write_block(Deflate *z, size_t end, int last) {
     uint64_t stored = (uint64_t)(raw / 65535 + 1) * 40 + (uint64_t)raw * 8;
 
     uint16_t lc[288] = {0}, dc[30] = {0}, cc[19] = {0};
-    if (stored <= dyn && stored <= fixed) {
+    z->dull = stored <= dyn && stored <= fixed;
+    if (z->dull) {
         put_stored(o, z->src + z->start, raw, last);
     } else if (fixed <= dyn) {
         out_grow(o, fixed / 8 + 1);
@@ -537,14 +539,19 @@ static inline int better(uint32_t l2, uint32_t d2, uint32_t len, uint32_t dist, 
 static void chains(Deflate *z, const Effort *e) {
     const unsigned char *src = z->src;
     size_t pos = 0, n = z->n;
+    uint32_t misses = 0;
     while (n - pos >= 4) {
         int chain = e->chain < z->most ? e->chain : z->most;
         uint32_t dist = 0, len = longest(z, pos, 2, chain, e->nice, &dist);
         if (!len || !worth(z, pos, len, dist)) {
-            add_sym(z, src[pos], pos + 1);
-            pos++;
+            // After a block that didn't get smaller (zipped data, a JPEG),
+            // look at fewer places, as level 1 does.
+            uint32_t step = z->dull ? 1 + (misses++ >> 5) : 1;
+            if (step > 16) step = 16;
+            for (uint32_t i = 0; i < step && pos < n; i++, pos++) add_sym(z, src[pos], pos + 1);
             continue;
         }
+        misses = 0;
         size_t in = pos + 1; // the next position to go into the tables
         while (len < e->lazy && n - in >= 4) {
             uint32_t d2 = 0, l2 = longest(z, in, len - 1, e->chain >> 1, e->nice, &d2);
@@ -602,6 +609,7 @@ unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t 
         // Farther than the window from every position (see `longest`).
         for (int i = 0; i < 1 << bits; i++) z->head[i] = z->head3[i] = 0x80000000u;
         z->most = INT32_MAX;
+        z->dull = 0;
         first_costs(z);
         if (level == 1) fast(z);
         else chains(z, &EFFORT[level]);
