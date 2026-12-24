@@ -1,0 +1,56 @@
+// A case's value that the arm doesn't use isn't taken out; one used in any
+// way is: read, called, changed, inside a text, a loop, an inner match or a
+// closure.
+enum Found {
+  Pair(first: String, second: List[Int])
+  Job(work: fn(Int) -> Int)
+  Nothing
+}
+
+fn show(f: Found) {
+  match f {
+    Pair(first, second) -> {
+      let deep = match f {
+        Pair(_first, inner) -> inner.len()
+        _ -> 0
+      }
+      for n in 0..1 {
+        print("{n} {first} {deep}")
+      }
+      let count = fn(k: Int) => k + second.len()
+      print(count(1))
+    }
+    Job(work) -> print(work(20))
+    Nothing -> print("nothing")
+  }
+}
+
+fn kind(f: Found) -> String {
+  match f {
+    Pair(first, _second) -> first
+    Job(_work) -> "job"
+    Nothing -> "nothing"
+  }
+}
+
+fn main() {
+  let all = [Pair("Laval", [1, 2, 3]), Job(fn(n: Int) => n * 2), Nothing]
+  for f in all {
+    show(f)
+    print(kind(f))
+  }
+  let name: String? = "Montréal"
+  match name {
+    some(_n) -> print("has a name")
+    none -> print("none")
+  }
+  match name {
+    some(n) -> {
+      while n.len() > 3 {
+        print(n)
+        break
+      }
+    }
+    none -> {}
+  }
+}

@@ -886,9 +886,10 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         hosts,
         ..
     } = l;
-    consts::inline(&mut prog, &checked);
-    // Coverage counts every statement of your code, called or not.
+    // Coverage counts every statement of your code, called or not, and a
+    // constant as run when something asks for it.
     if !opts.coverage {
+        consts::inline(&mut prog, &checked);
         reachable_only(&mut prog, &checked);
     }
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
