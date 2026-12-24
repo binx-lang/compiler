@@ -495,6 +495,8 @@ if not crypto.equal(signature, claimed) {
 | `crypto.rsa_pss_sign(private_key, data, hash) -> Bytes!` | The RSA signature with the newer padding, RSASSA-PSS (JWT's PS256, PS384 and PS512, TLS 1.3). Its random salt is as long as the hash, so each call gives different bytes. |
 | `crypto.rsa_pss_verify(public_key, data, signature, hash) -> Bool` | Whether `signature` is one `rsa_pss_sign` could have made: a salt of another length is refused, as JWT asks. |
 | `crypto.rsa_public_key(private_key) -> Bytes!` | The public half of an RSA private key, as DER SubjectPublicKeyInfo: what a DKIM DNS record holds (`p=` in base64). |
+| `crypto.rsa_public_pem(private_key) -> String!` | The same as PEM: what `rsa_verify`, `rsa_encrypt` and other programs read. |
+| `crypto.rsa_generate(bits) -> String` | A new RSA private key (PEM, PKCS#8, not encrypted) of 2048 to 8192 bits, a multiple of 8 (another size panics). It takes about 0.1 s for 2048 bits and 0.5 s for 4096: make a key once and store it. Where you can choose, a P-256 or Ed25519 key is as strong and much quicker. |
 | `crypto.hmac_sha1(key, msg) -> Bytes` | HMAC-SHA-1, 20 bytes: for protocols that ask for it, such as TOTP codes (RFC 6238, the six digits of authenticator apps) and older webhook signatures. SHA-1's weakness doesn't break HMAC, but use `hmac_sha256` for anything new. |
 | `crypto.pbkdf2_sha512(password, salt, iterations, len) -> Bytes` | `pbkdf2_sha256` with HMAC-SHA-512, for protocols and password stores that ask for it (SCRAM-SHA-512). For storing passwords use 210,000 iterations or more, or better, `password_hash`. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
 
@@ -588,9 +590,11 @@ fn main() -> ! {
 
 The functions are P-256's, with `p384` in the name: `crypto.p384_generate()`, `crypto.p384_public_key(private_key)`, `crypto.p384_sign(private_key, data)`, `crypto.p384_sign_der(private_key, data)`, `crypto.p384_verify(public_key, data, signature)`, `crypto.p384_verify_der(public_key, data, signature)`, `crypto.p384_point(public_key)`, `crypto.p384_from_point(point)`, `crypto.p384_to_jwk(key)` and `crypto.p384_from_jwk(jwk)`. Only the sizes differ: a signature is 96 bytes, and a point 97 (49 compressed).
 
-Some certificates pair a curve with another hash. For those, `crypto.p256_verify_der_with(public_key, data, signature, hash)` and `crypto.p384_verify_der_with(...)` take `crypto.Sha256`, `crypto.Sha384` or `crypto.Sha512`.
+**P-521** is the largest of the family, with SHA-512 (JWT's ES512). It has the same functions again: `crypto.p521_generate()`, `crypto.p521_public_key(private_key)`, `crypto.p521_sign(private_key, data)` (132 bytes), `crypto.p521_sign_der(private_key, data)`, `crypto.p521_verify(public_key, data, signature)`, `crypto.p521_verify_der(public_key, data, signature)`, `crypto.p521_point(public_key)`, `crypto.p521_from_point(point)`, `crypto.p521_to_jwk(key)` and `crypto.p521_from_jwk(jwk)`. Use it when someone else's system asks for it.
 
-These and the RSA functions are checked against 3,487 of Project Wycheproof's vectors, RFC 6979's signatures, and OpenSSL both ways (`tests/signatures.rs`).
+Some certificates pair a curve with another hash. For those, `crypto.p256_verify_der_with(public_key, data, signature, hash)`, `crypto.p384_verify_der_with(...)` and `crypto.p521_verify_der_with(public_key, data, signature, hash)` take `crypto.Sha256`, `crypto.Sha384` or `crypto.Sha512`.
+
+These and the RSA functions are checked against 4,347 of Project Wycheproof's vectors, RFC 6979's signatures, and OpenSSL both ways (`tests/signatures.rs`).
 
 ### Encrypting
 

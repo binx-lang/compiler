@@ -128,6 +128,8 @@ fn main() -> ! {
       "der256" -> crypto.p256_verify_der_with(key, msg, sig, hash)
       "der384" -> crypto.p384_verify_der_with(key, msg, sig, hash)
       "raw384" -> crypto.p384_verify(key, msg, sig)
+      "der521" -> crypto.p521_verify_der_with(key, msg, sig, hash)
+      "raw521" -> crypto.p521_verify(key, msg, sig)
       "pkcs1" -> crypto.rsa_verify_with(key, msg, sig, hash)
       "pss" -> crypto.rsa_pss_verify(key, msg, sig, hash)
       "hmac" -> crypto.equal(crypto.hmac_sha384(bytes_of(f[4]), msg), sig)
@@ -146,7 +148,7 @@ fn main() -> ! {
             format!("{} {} {} {}", f[0], f[1], f[2], f[3] == "valid")
         })
         .collect();
-    assert_eq!(want.len(), 3487);
+    assert_eq!(want.len(), 4347);
     let got: Vec<&str> = out.lines().collect();
     assert_eq!(got, want);
     let _ = fs::remove_dir_all(&dir);
@@ -413,6 +415,228 @@ false false
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// P-521, whose numbers take 66 bytes: RFC 6979 A.2.7's key and signatures,
+/// keys through every form, OpenSSL both ways, and wrong keys.
+#[test]
+fn p521_in_every_form() {
+    let dir = temp("p521");
+    fs::write(dir.join("data"), "Montreal, 42 orders").unwrap();
+    let theirs = openssl_here();
+    if theirs {
+        let curve = "ec_paramgen_curve:P-521";
+        openssl(
+            &[
+                "genpkey",
+                "-algorithm",
+                "EC",
+                "-pkeyopt",
+                curve,
+                "-out",
+                "theirs.pem",
+            ],
+            &dir,
+        );
+        openssl(
+            &[
+                "pkey",
+                "-in",
+                "theirs.pem",
+                "-pubout",
+                "-out",
+                "theirs_public.pem",
+            ],
+            &dir,
+        );
+        openssl(
+            &[
+                "dgst",
+                "-sha512",
+                "-sign",
+                "theirs.pem",
+                "-out",
+                "theirs.sig",
+                "data",
+            ],
+            &dir,
+        );
+    }
+    let out = run(
+        &dir,
+        r#"fn why(result: String!) -> String {
+  result catch e {
+    e.message
+  }
+}
+
+fn failed(result: Bytes!) -> String {
+  let sig = result catch e {
+    return e.message
+  }
+  "{sig.len()} bytes"
+}
+
+fn main() -> ! {
+  let d = base64.url_encode(hex("@D"))
+  let x = base64.url_encode(hex("@X"))
+  let y = base64.url_encode(hex("@Y"))
+  let known = crypto.p521_from_jwk("\{\"kty\":\"EC\",\"crv\":\"P-521\",\"x\":\"{x}\",\"y\":\"{y}\",\"d\":\"{d}\"\}")
+  print(crypto.p521_sign(known, "sample".to_bytes()).hex())
+  print(crypto.p521_sign(known, "test".to_bytes()).hex())
+
+  let data = fs.read_bytes("data")
+  let key = crypto.p521_generate()
+  let shared = crypto.p521_public_key(key)
+  let point = crypto.p521_point(shared)
+  let odd = point.byte(132) % 2
+  let short = (Bytes.from_list([2 + odd]) ?? "".to_bytes()) + point.slice(1, 67)
+  print("{point.len()} {crypto.p521_from_point(point) == shared} {crypto.p521_from_point(short) == shared}")
+  print("{crypto.p521_from_jwk(crypto.p521_to_jwk(key)) == key} {crypto.p521_from_jwk(crypto.p521_to_jwk(shared)) == shared}")
+  let sig = crypto.p521_sign(key, data)
+  let der = crypto.p521_sign_der(key, data)
+  print("{sig.len()} {crypto.p521_verify(shared, data, sig)} {crypto.p521_verify_der(shared, data, der)}")
+  print("{crypto.p521_verify(shared, data, der)} {crypto.p521_verify_der(shared, data, sig)} {crypto.p521_verify(shared, "x".to_bytes(), sig)}")
+  fs.write("ours.pem", key)
+  fs.write("ours_public.pem", shared)
+  fs.write_bytes("ours.sig", der)
+
+  let other = crypto.p384_generate()
+  print(why(crypto.p521_public_key(other)))
+  print(failed(crypto.p521_sign(other, data)))
+  print(failed(crypto.p521_sign_der("garbage", data)))
+  print(failed(crypto.p521_point(crypto.p384_public_key(other))))
+  print(why(crypto.p521_from_point(data)))
+  print(why(crypto.p521_from_jwk("\{\"kty\":\"EC\",\"crv\":\"P-521\",\"x\":\"AAAA\",\"y\":\"AAAA\"\}")))
+  if fs.exists("theirs.pem") {
+    let public_key = fs.read("theirs_public.pem")
+    assert(crypto.p521_verify_der(public_key, data, fs.read_bytes("theirs.sig")), "OpenSSL's signature")
+    assert(crypto.p521_public_key(fs.read("theirs.pem")) == public_key, "OpenSSL's key")
+  }
+}
+"#
+        .replace("@D", D521)
+        .replace("@X", X521)
+        .replace("@Y", Y521)
+        .as_str(),
+    );
+    assert_eq!(
+        out,
+        format!(
+            "{SAMPLE521}\n{TEST521}
+133 true true
+true true
+132 true true
+false false false
+crypto.p521_public_key: not a P-521 private key in PEM (an unencrypted PKCS#8 or SEC1 one)
+crypto.p521_sign: not a P-521 private key in PEM (an unencrypted PKCS#8 or SEC1 one)
+crypto.p521_sign_der: not a P-521 private key in PEM (an unencrypted PKCS#8 or SEC1 one)
+crypto.p521_point: not a P-521 public key in PEM
+crypto.p521_from_point: not a point on P-521 (19 bytes)
+crypto.p521_from_jwk: \"x\" and \"y\" must be 66 bytes each, in base64url
+"
+        )
+    );
+    if theirs {
+        openssl(&["pkey", "-in", "ours.pem", "-check", "-noout"], &dir);
+        openssl(
+            &[
+                "dgst",
+                "-sha512",
+                "-verify",
+                "ours_public.pem",
+                "-signature",
+                "ours.sig",
+                "data",
+            ],
+            &dir,
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// RFC 6979, A.2.7: the key, and its signatures with SHA-512.
+const D521: &str = "00fad06daa62ba3b25d2fb40133da757205de67f5bb0018fee8c86e1b68c7e75caa896eb32f1f47c70855836a6d16fcc1466f6d8fbec67db89ec0c08b0e996b83538";
+const X521: &str = "01894550d0785932e00eaa23b694f213f8c3121f86dc97a04e5a7167db4e5bcd371123d46e45db6b5d5370a7f20fb633155d38ffa16d2bd761dcac474b9a2f5023a4";
+const Y521: &str = "00493101c962cd4d2fddf782285e64584139c2f91b47f87ff82354d6630f746a28a0db25741b5b34a828008b22acc23f924faafbd4d33f81ea66956dfeaa2bfdfcf5";
+const SAMPLE521: &str = "00c328fafcbd79dd77850370c46325d987cb525569fb63c5d3bc53950e6d4c5f174e25a1ee9017b5d450606add152b534931d7d4e8455cc91f9b15bf05ec36e377fa00617cce7cf5064806c467f678d3b4080d6f1cc50af26ca209417308281b68af282623eaa63e5b5c0723d8b8c37ff0777b1a20f8ccb1dccc43997f1ee0e44da4a67a";
+const TEST521: &str = "013e99020abf5cee7525d16b69b229652ab6bdf2affcaef38773b4b7d08725f10cdb93482fdcc54edcee91eca4166b2a7c6265ef0ce2bd7051b7cef945babd47ee6d01fbd0013c674aa79cb39849527916ce301c66ea7ce8b80682786ad60f98f7e78a19ca69eff5c57400e3b3a0ad66ce0978214d13baf4e9ac60752f7b155e2de4dce3";
+
+/// New RSA keys: of the size asked for, different each time, right for
+/// OpenSSL, and their public half read by both.
+#[test]
+fn new_rsa_keys() {
+    let dir = temp("rsa-keys");
+    let out = run(
+        &dir,
+        r#"fn main() -> ! {
+  let data = "Laval, 7 orders".to_bytes()
+  fs.write_bytes("data", data)
+  for bits in [2048, 2056, 3072] {
+    let key = crypto.rsa_generate(bits)
+    let shared = crypto.rsa_public_pem(key)
+    let sig = crypto.rsa_sign(key, data)
+    print("{bits} {sig.len() * 8} {crypto.rsa_verify(shared, data, sig)} {crypto.rsa_encrypt(shared, data).len() * 8}")
+    fs.write("key{bits}.pem", key)
+    fs.write("public{bits}.pem", shared)
+    fs.write_bytes("sig{bits}", sig)
+  }
+  print("{crypto.rsa_generate(2048) == crypto.rsa_generate(2048)}")
+  crypto.rsa_public_pem("garbage") catch e {
+    print(e.message)
+    return
+  }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "2048 2048 true 2048
+2056 2056 true 2056
+3072 3072 true 3072
+false
+crypto.rsa_public_pem: not an RSA private key in PEM
+"
+    );
+    if openssl_here() {
+        for bits in ["2048", "2056", "3072"] {
+            let (key, public) = (format!("key{bits}.pem"), format!("public{bits}.pem"));
+            let sig = format!("sig{bits}");
+            openssl(&["pkey", "-in", &key, "-check", "-noout"], &dir);
+            openssl(
+                &[
+                    "dgst",
+                    "-sha256",
+                    "-verify",
+                    &public,
+                    "-signature",
+                    &sig,
+                    "data",
+                ],
+                &dir,
+            );
+            let text = openssl(&["pkey", "-in", &key, "-noout", "-text"], &dir);
+            let text = String::from_utf8_lossy(&text).into_owned();
+            assert!(text.contains(&format!("({bits} bit")), "{text}");
+            assert!(text.contains("65537"), "{text}");
+        }
+    }
+
+    // Sizes that are too small, too large, or odd.
+    for bits in ["1024", "8200", "2050", "0", "-2048"] {
+        let main =
+            format!("import crypto\n\nfn main() {{\n  print(crypto.rsa_generate({bits}))\n}}\n");
+        fs::write(dir.join("bad.bx"), main).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", "bad.bx"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(!o.status.success());
+        let want = format!("an RSA key has 2048 to 8192 bits, a multiple of 8, got {bits}");
+        assert!(text(&o).contains(&want), "{}", text(&o));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Each function is in the standard library's docs.
 #[test]
 fn the_docs_describe_it() {
@@ -422,7 +646,11 @@ fn the_docs_describe_it() {
     let mut seen = 0;
     for line in library.lines().filter(|l| l.starts_with("fn ")) {
         let name = line[3..].split('(').next().unwrap();
-        if ["sha384", "p384_", "rsa_"].iter().any(|n| name.contains(n)) || name.ends_with("_with") {
+        if ["sha384", "p384_", "p521_", "rsa_"]
+            .iter()
+            .any(|n| name.contains(n))
+            || name.ends_with("_with")
+        {
             assert!(
                 docs.contains(&format!("crypto.{name}(")),
                 "docs/stdlib.md doesn't mention crypto.{name}"
@@ -430,5 +658,5 @@ fn the_docs_describe_it() {
             seen += 1;
         }
     }
-    assert!(seen > 18, "{seen}");
+    assert!(seen > 30, "{seen}");
 }
