@@ -11,7 +11,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`binx fmt` keeps calculations in parentheses tidy:** `- discount` at the start of a line keeps its space, like `+ shipping`, and what's inside nested brackets is indented under its own line.
 - **Fixed: the interpreter and the playground could give a wrong result** when `continue` or `break` left the value of `total += ...` in a loop inside a larger calculation.
 - **A `var fn` changes its value in place**, instead of copying its lists and maps on every call: 80,000 calls that each push one number took 0.9 seconds, and take less than 1 ms. The same goes for `xs = add(xs, n)`. A copy made before still keeps what it had, and the interpreter and the playground gain as much.
-- **SHA-256, SHA-384 and SHA-512 use the processor's own instructions** ([crypto](docs/stdlib.md#crypto)): on an Apple M1, SHA-256 goes from 329 to 2,130 MB/s and SHA-512 from 318 to 1,412. On Intel and AMD, SHA-256 does too.
+- **SHA-256, SHA-384 and SHA-512 use the processor's own instructions** ([crypto](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes)): on an Apple M1, SHA-256 goes from 329 to 2,130 MB/s and SHA-512 from 318 to 1,412. On Intel and AMD, SHA-256 does too.
 - **`crypto.hasher(hash)`** hashes piece by piece, for files too big for memory.
 - **Fixed: the HTTP client's `timeout` didn't cover sending the request** ([docs](docs/http-client.md)): a server that stopped reading a big upload held the program for as long as it liked. With a limit of one second, the test took 20; it now takes one.
 - **`conn.write_bytes_within(data, ms)`** on plain and TLS connections ([docs](docs/stdlib.md)): a write that gives up in time.
