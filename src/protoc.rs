@@ -2317,12 +2317,13 @@ impl Gen<'_> {
                             self.line(2, &format!("w.{}({n}, {me})", packed_method(*s)));
                         }
                         _ => {
-                            // Enums: their numbers, packed.
-                            self.line(2, "var numbers: List[Int] = []");
+                            // Enums: their numbers, packed. The field's number keeps the
+                            // names of a message's several enum lists apart.
+                            self.line(2, &format!("var numbers{n}: List[Int] = []"));
                             self.line(2, &format!("for x in {me} {{"));
-                            self.line(3, "numbers.push(x.number())");
+                            self.line(3, &format!("numbers{n}.push(x.number())"));
                             self.line(2, "}");
-                            self.line(2, &format!("w.packed_int({n}, numbers)"));
+                            self.line(2, &format!("w.packed_int({n}, numbers{n})"));
                         }
                     }
                 } else {

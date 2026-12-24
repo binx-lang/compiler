@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Inside a calculation, you only calculate** ([the rules](docs/language.md#a-calculation-only-calculates)), as in Go and Swift: changing a variable, `break`, `continue` and `return` are for a line of their own, or an `if`, `match` or `catch` that is the whole value. `let v = match p { ... none -> continue }` works as before.
 - **`binx fmt` keeps calculations in parentheses tidy:** `- discount` at the start of a line keeps its space, like `+ shipping`, and what's inside nested brackets is indented under its own line.
 - **Fixed: the interpreter and the playground could give a wrong result** when `continue` or `break` left the value of `total += ...` in a loop inside a larger calculation.
+- **Fixed in `binx protoc`: a message with several lists of enums didn't compile** (`numbers` was declared twice).
 - **`binx build` says when clang is missing on Linux**, once: the program works, but number-heavy code runs slower ([why](docs/faq.md#does-binx-use-llvm-do-i-need-to-install-it)).
 - **Loops deep inside one another build about 4 times faster**: 300 levels took 2.1 seconds, and take 0.6. Programs run as fast as before, and the loops still let other processes run.
 - **Fixed: a long chain of small functions, each calling the next, took minutes to build**: each was compiled with the code of all the others in it. 1,000 of them now build in under 2 seconds, and programs without such chains compile to the same code as before.

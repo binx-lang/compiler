@@ -554,3 +554,50 @@ fn some_int(n: Int) -> common_pb.Int_ {
         "{said}"
     );
 }
+
+/// Runs `app.bx`, whose text is `app`, next to the code `protoc` wrote in `d`.
+fn run_app(d: &Path, app: &str) -> String {
+    let out = d.join("out");
+    packages_into(&out);
+    fs::write(out.join("app.bx"), app).unwrap();
+    let r = binx()
+        .args(["run", "app.bx"])
+        .current_dir(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    String::from_utf8_lossy(&r.stdout).into_owned()
+}
+
+#[test]
+fn a_message_can_have_several_lists_of_enums() {
+    // Each was written through a `var numbers`: a second one didn't compile.
+    let (ok, said, d) = protoc(&[(
+        "box.proto",
+        "syntax = \"proto3\";
+enum Color { COLOR_NONE = 0; COLOR_RED = 1; }
+enum Size { SIZE_NONE = 0; SIZE_BIG = 300; }
+message Box { repeated Color colors = 1; repeated Size sizes = 2; repeated Color more = 3; repeated Size one_by_one = 4 [packed = false]; }
+",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        "import box_pb
+
+fn main() -> ! {
+  let b = box_pb.Box(
+    colors: [box_pb.ColorRed, box_pb.ColorNone],
+    sizes: [box_pb.SizeBig],
+    more: [box_pb.ColorRed],
+    one_by_one: [box_pb.SizeBig, box_pb.SizeNone]
+  )
+  let back = box_pb.decode_box(b.encode())
+  print(\"{b.encode().hex()} {back.colors.len()} {back.sizes[0].number()} {back.more.len()} {back.one_by_one.len()}\")
+}
+",
+    );
+    // protoc --encode=Box writes the same bytes.
+    assert_eq!(said, "0a0201001202ac021a010120ac022000 2 300 1 2\n");
+    let _ = fs::remove_dir_all(d);
+}
