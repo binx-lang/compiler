@@ -909,6 +909,22 @@ match find(23) {
 
 **Cost.** A result is one small value on the heap, like an enum. `?` is a single comparison on success, and on failure it returns the same error object, without copying it. Every result type shares the same `err` case, which is what makes that possible.
 
+### Keep a failure to clean up first
+
+Give the variable the result's type, and the failure stays in it instead of passing up. That holds for the branches of an `if` or a `match` too:
+
+```
+fn save_report(path: String, big: Bool) -> ! {
+  let done: ! = if big { write_in_parts(path) } else { write_at_once(path) }
+  done catch e {
+    fs.remove(path) catch _ {}     // half a file helps nobody
+    return e
+  }
+}
+```
+
+Without the type (`let n = if big { count(a) } else { count(b) }`), a failure passes up from that line, and `n` is the plain value.
+
 ### Kinds of failure: `NotFound`, `Invalid`, ...
 
 `error("...")` says *that* something failed. A **failure kind** also says *what kind* of failure it is, so the code above can react to it, and a web server can answer with the right status by itself:

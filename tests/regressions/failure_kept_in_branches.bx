@@ -1,0 +1,68 @@
+// `let r: Int! = if ... { f() } else { g() }` keeps a failure in `r`, as
+// `let r: Int! = f()` does. (It once passed it up instead, without a word,
+// so what came after, like removing half a file, never ran.)
+
+fn may(n: Int) -> Int! {
+  if n > 1 {
+    return Invalid("no {n}")
+  }
+  n
+}
+
+fn shown(r: Int!) -> String {
+  match r {
+    ok(v) -> "kept {v}"
+    err(e) -> "kept {e.message}"
+  }
+}
+
+fn direct(n: Int) -> String! {
+  let r: Int! = may(n)
+  shown(r)
+}
+
+fn branch(n: Int) -> String! {
+  let r: Int! = if n > 5 { may(n) } else { may(n + 1) }
+  shown(r)
+}
+
+fn chosen(n: Int) -> String! {
+  let r: Int! = match n {
+    7 -> may(7)
+    8 -> 80
+    _ -> if n == 9 { may(9) } else { Failed("odd {n}") }
+  }
+  shown(r)
+}
+
+fn argument(n: Int) -> String! {
+  shown(if n > 5 { may(n) } else { may(0) })
+}
+
+// The value alone: a failure still passes up by itself, from a branch too.
+fn passed(n: Int) -> String! {
+  let v = if n > 5 { may(n) } else { may(0) }
+  "value {v}"
+}
+
+// And so does one on a line of its own before the branch's value.
+fn inside(n: Int) -> String! {
+  let r: Int! = if n > 5 {
+    may(n)
+    may(0)
+  } else {
+    may(1)
+  }
+  shown(r)
+}
+
+fn main() {
+  for n in [0, 1, 7, 8, 9] {
+    print("{n}: {direct(n) catch e { "up {e.message}" }}")
+    print("   {branch(n) catch e { "up {e.message}" }}")
+    print("   {chosen(n) catch e { "up {e.message}" }}")
+    print("   {argument(n) catch e { "up {e.message}" }}")
+    print("   {passed(n) catch e { "up {e.message}" }}")
+    print("   {inside(n) catch e { "up {e.message}" }}")
+  }
+}

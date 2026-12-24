@@ -314,6 +314,8 @@ fn main() -> ! {                                  // a failure not handled here 
 }
 ```
 
+To clean up before a failure goes on, keep it in a variable with the result's type: `let done: ! = write(path)`, then `done catch e { fs.remove(path) catch _ {}  return e }`. An `if` or a `match` on the right keeps it too.
+
 ## Closures
 
 ```binx

@@ -1,3 +1,4 @@
+// native
 // A file that gets a lot is written in bigger pieces: whatever the size of
 // each write, nothing is lost, doubled or out of order.
 import crypto
