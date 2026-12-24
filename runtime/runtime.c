@@ -346,15 +346,23 @@ void bx_drop_all(void *o) {
     }
 }
 
+// The last reference, or a shared value's: kept out of bx_release, which
+// then needs no stack frame to lower a count.
+__attribute__((noinline)) static void release_last(BxHdr *h) {
+    if (h->rc == RC_SHARED) {
+        if (((BxShared *)h)->loops ? !bx_loop_let_go(h) : atomic_fetch_sub(&((BxShared *)h)->refs, 1) != 1) return;
+    } else {
+        h->rc = 0;
+    }
+    bx_drop_all(h);
+}
+
 void bx_release(void *o) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return; // none, or an inline Decimal
-    if (h->rc > 0) {
-        if (--h->rc == 0) bx_drop_all(h);
-    } else if (h->rc == RC_SHARED) {
-        if (((BxShared *)h)->loops ? bx_loop_let_go(h) : atomic_fetch_sub(&((BxShared *)h)->refs, 1) == 1)
-            bx_drop_all(h);
-    }
+    int64_t rc = h->rc;
+    if (__builtin_expect(rc > 1, 1)) h->rc = rc - 1;
+    else if (rc == 1 || rc == RC_SHARED) release_last(h);
 }
 
 // bx_release, for what a value being freed `depth` deep holds.

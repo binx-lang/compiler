@@ -4309,7 +4309,7 @@ impl<'a> Gen<'a> {
                 Pattern::Some(name) => {
                     self.load_slot(h);
                     self.emit(format!("cbz x0, {next}"));
-                    if name != "_" {
+                    if names_used(&arm.body).contains(name) {
                         let Type::Opt(inner) = st else { unreachable!() };
                         if needs_box(inner) {
                             self.emit("ldr x0, [x0, #16]");
@@ -4354,8 +4354,9 @@ impl<'a> Gen<'a> {
                     self.emit("cmp x1, x2");
                     self.emit(format!("b.ne {next}"));
                     let fields = self.chk.structs[sid].fields.clone();
+                    let used = names_used(&arm.body);
                     for (i, (b, (_, ft))) in binds.iter().zip(&fields).enumerate() {
-                        if b == "_" {
+                        if !used.contains(b) {
                             continue;
                         }
                         self.load_slot(h);
@@ -5107,7 +5108,9 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&
             f(k);
             f(v);
         }),
-        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => f(x),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => {
+            f(x)
+        }
         ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
             f(l);
             f(r);
@@ -5133,7 +5136,19 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&
             f(scrut);
             arms.iter().for_each(|a| g(&a.body));
         }
-        _ => {}
+        // Named one by one, so a new kind can't be forgotten here.
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::BigInt
+        | ExprKind::Decimal(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::None
+        | ExprKind::Var(_)
+        | ExprKind::CodeAddr(_) => {}
+        ExprKind::Catch { .. } | ExprKind::Closure { .. } => {
+            unreachable!("rewritten once checked (check.rs, closures.rs)")
+        }
     }
 }
 
@@ -5313,6 +5328,22 @@ fn collect_products(e: &Expr, out: &std::cell::RefCell<Vec<(Leaf, Leaf)>>) {
 
 /// Calls `f` on each top-level expression of the block's statements
 /// (`f` is expected to recurse itself), including those of nested blocks.
+/// The names a match arm's body reads, calls or changes: a case's value it
+/// never names isn't taken out.
+fn names_used(b: &Block) -> HashSet<String> {
+    fn expr(e: &Expr, names: &std::cell::RefCell<HashSet<String>>) {
+        if let ExprKind::Var(n) | ExprKind::Call { name: n, .. } = &e.kind {
+            names.borrow_mut().insert(n.clone());
+        }
+        each_child(e, &mut |x| expr(x, names), &mut |b| {
+            for_each_expr(b, &mut |x| expr(x, names))
+        });
+    }
+    let names = Default::default();
+    for_each_expr(b, &mut |e| expr(e, &names));
+    names.into_inner()
+}
+
 pub(crate) fn for_each_expr(b: &Block, f: &mut dyn FnMut(&Expr)) {
     for s in b {
         match &s.kind {

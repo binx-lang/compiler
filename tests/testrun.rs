@@ -270,3 +270,26 @@ fn the_end_of_a_var_fn_is_not_your_code() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A constant counts as run when a test's code asks for it, though a
+/// finished program has its value in place (consts.rs).
+#[test]
+fn coverage_of_constants() {
+    let dir = std::env::temp_dir().join(format!("binx-const-coverage-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("limits.bx"),
+        "let USED = 3\n\nlet NOT_USED = 4\n\nfn over(n: Int) -> Bool {\n  n > USED\n}\n\nfn far_over(n: Int) -> Bool {\n  n > NOT_USED\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("limits_test.bx"),
+        "import limits\n\nfn test_over() {\n  assert(limits.over(4))\n}\n",
+    )
+    .unwrap();
+    let o = binx(&dir, &["test", "--coverage"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("not run: 3, 10"), "{t}");
+    let _ = fs::remove_dir_all(&dir);
+}

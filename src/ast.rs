@@ -11,6 +11,7 @@ use crate::diag::Span;
 
 /// A whole program: every module's types and functions together.
 /// The root file is module `""`; `import net` adds module `"net"`.
+#[derive(Clone)]
 pub struct Program {
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
@@ -100,6 +101,7 @@ pub struct ConstDecl {
     pub value: Expr,
 }
 
+#[derive(Clone)]
 pub struct TypeDecl {
     pub module: String,
     pub name: String,
@@ -112,12 +114,14 @@ pub struct TypeDecl {
 }
 
 /// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.
+#[derive(Clone)]
 pub struct CaseDecl {
     pub name: String,
     pub span: Span,
     pub fields: Vec<FieldDecl>,
 }
 
+#[derive(Clone)]
 pub struct FieldDecl {
     pub name: String,
     pub span: Span,

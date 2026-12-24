@@ -9,8 +9,10 @@
 //! How it works: each constant becomes a hidden function `NAME$let()` that
 //! returns its value (`$` can't appear in a BinX name, so it never clashes),
 //! and the checker turns each use of `NAME` (or `module.NAME`) into a call
-//! of it, after checking the name isn't a local variable. Those functions
-//! are marked `@inline`, so a constant costs what its value costs.
+//! of it, after checking the name isn't a local variable. Once everything is
+//! checked, `inline` puts a number, a text or true/false in place of the
+//! call, so a constant costs what its value costs; lists, maps and the rest
+//! stay calls.
 //!
 //! The rules that keep one name with one meaning:
 //! - a constant's name can't also be a function or type of its module, or
@@ -22,6 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
+use crate::check::{symbol, Callee, Checked, Type};
 use crate::diag::{Diag, Span};
 
 /// The hidden function holding constant `name`.
@@ -32,6 +35,90 @@ pub fn hidden(name: &str) -> String {
 /// Is `name` (a function's name) a constant's hidden function?
 pub fn is_hidden(name: &str) -> bool {
     name.ends_with("$let")
+}
+
+/// Puts simple constants' values where they're used (see the top of this
+/// file). For the program as it's compiled only, after every check: errors
+/// and editors still see the constant's name.
+pub fn inline(prog: &mut Program, chk: &Checked) {
+    let bodies: HashMap<String, &Expr> = prog
+        .funcs
+        .iter()
+        .filter(|f| is_hidden(&f.name))
+        .filter_map(|f| match f.body.last().map(|s| &s.kind) {
+            Some(StmtKind::Expr(e)) => Some((symbol(&f.module, &f.name, false), e)),
+            _ => None,
+        })
+        .collect();
+    let values: HashMap<String, (ExprKind, Type)> = bodies
+        .iter()
+        .filter_map(|(sym, e)| {
+            Some((
+                sym.clone(),
+                (value(e, &bodies, chk)?, chk.types[e.id].clone()),
+            ))
+        })
+        .collect();
+    let called = |e: &Expr| match chk.callees.get(e.id) {
+        Some(Some(Callee::Func { sym, .. })) => values.get(sym),
+        _ => None,
+    };
+    // Shifting by a number written outside 0 to 63 doesn't compile, and the
+    // back ends count on it: such a constant stays a call, whose value is
+    // checked as the program runs.
+    let mut keep = HashSet::new();
+    each_expr_mut(prog, &mut |e| {
+        if let ExprKind::Binary(BinOp::Shl | BinOp::Shr, _, by) = &e.kind {
+            if matches!(called(by), Some((ExprKind::Int(k), _)) if !(0..=63).contains(k)) {
+                keep.insert(by.id);
+            }
+        }
+        // (`let LIMIT: Int? = 5` holds an optional, not a number.)
+        if let Some((v, _)) = called(e).filter(|(_, ty)| *ty == chk.types[e.id]) {
+            if !keep.contains(&e.id) {
+                e.kind = v.clone();
+            }
+        }
+    });
+}
+
+/// A constant's value as a literal, if it's simple: numbers, text without
+/// parts, true/false, and Int arithmetic that can't fail.
+fn value(e: &Expr, bodies: &HashMap<String, &Expr>, chk: &Checked) -> Option<ExprKind> {
+    let int = |e: &Expr| match value(e, bodies, chk) {
+        Some(ExprKind::Int(v)) => Some(v),
+        _ => None,
+    };
+    let v = match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Decimal(_) => e.kind.clone(),
+        ExprKind::Unary(UnOp::Neg, x) => match value(x, bodies, chk)? {
+            ExprKind::Int(v) => ExprKind::Int(v.checked_neg()?),
+            ExprKind::Float(bits) => ExprKind::Float((-f64::from_bits(bits)).to_bits()),
+            _ => return None,
+        },
+        ExprKind::Binary(op, l, r) => {
+            let (l, r) = (int(l)?, int(r)?);
+            ExprKind::Int(match op {
+                BinOp::Add => l.checked_add(r)?,
+                BinOp::Sub => l.checked_sub(r)?,
+                BinOp::Mul => l.checked_mul(r)?,
+                BinOp::Div => l.checked_div(r)?,
+                BinOp::Rem => l.checked_rem(r)?,
+                _ => return None,
+            })
+        }
+        ExprKind::Call { .. } | ExprKind::Method { .. } => match chk.callees.get(e.id) {
+            Some(Some(Callee::Func { sym, .. })) => value(bodies.get(sym)?, bodies, chk)?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    // The smallest Int has no positive twin, which the back ends look at.
+    (!matches!(v, ExprKind::Int(i64::MIN))).then_some(v)
 }
 
 /// Checks the program's constants and adds their hidden functions.
