@@ -919,6 +919,11 @@ struct mbedtls_ssl_handshake_params {
     size_t xxdh_psa_peerkey_len;
 #endif /* MBEDTLS_KEY_EXCHANGE_SOME_XXDH_PSA_ANY_ENABLED */
 
+    /* BinX: X25519MLKEM768 (runtime/tls_hybrid.c). */
+    unsigned char *bx_kem_key;          /* our private key, or a client's public one */
+    unsigned char bx_kem_secret[32];
+    unsigned char bx_hrr_group;         /* a HelloRetryRequest chose the group */
+
 #if defined(MBEDTLS_KEY_EXCHANGE_ECJPAKE_ENABLED)
 #if defined(MBEDTLS_USE_PSA_CRYPTO)
     psa_pake_operation_t psa_pake_ctx;        /*!< EC J-PAKE key exchange */
@@ -2519,9 +2524,17 @@ static inline int mbedtls_ssl_tls12_named_group_is_ecdhe(uint16_t named_group)
            named_group == MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1;
 }
 
+/* BinX: X25519MLKEM768 (runtime/tls_hybrid.c). */
+int bx_hybrid_write(mbedtls_ssl_context *ssl, unsigned char *buf,
+                    unsigned char *end, size_t *out_len);
+int bx_hybrid_read(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len);
+int bx_hybrid_secret(mbedtls_ssl_context *ssl, unsigned char **secret, size_t *len);
+void bx_hybrid_free(mbedtls_ssl_handshake_params *handshake);
+
 static inline int mbedtls_ssl_tls13_named_group_is_ecdhe(uint16_t named_group)
 {
     return named_group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519    ||
+           named_group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768 ||
            named_group == MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1 ||
            named_group == MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1 ||
            named_group == MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1 ||
@@ -2554,6 +2567,9 @@ static inline int mbedtls_ssl_named_group_is_offered(
 
 static inline int mbedtls_ssl_named_group_is_supported(uint16_t named_group)
 {
+    if (named_group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768) { /* BinX */
+        return 1;
+    }
 #if defined(PSA_WANT_ALG_ECDH)
     if (mbedtls_ssl_tls13_named_group_is_ecdhe(named_group)) {
         if (mbedtls_ssl_get_ecp_group_id_from_tls_id(named_group) !=

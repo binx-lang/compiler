@@ -1,5 +1,5 @@
-//! The key exchanges an HTTPS client offers: X25519, P-256 and P-384, in this
-//! order. P-521 is in the library for `crypto.p521_*`, and is too slow to
+//! The key exchanges an HTTPS client offers: X25519MLKEM768 (tests/quantum.rs),
+//! X25519, P-256 and P-384, in this order. P-521 is in the library for `crypto.p521_*`, and is too slow to
 //! offer: it would help someone overload a server.
 
 use std::io::Read;
@@ -30,7 +30,7 @@ fn groups(hello: &[u8]) -> Vec<usize> {
 }
 
 #[test]
-fn https_offers_three_curves() {
+fn https_offers_four_key_exchanges() {
     let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = l.local_addr().unwrap().port();
     let dir = std::env::temp_dir().join(format!("binx-groups-{}", std::process::id()));
@@ -53,7 +53,7 @@ fn https_offers_three_curves() {
     s.read_exact(&mut rest).unwrap();
     drop(s);
     let hello = [&head[..], &rest].concat();
-    assert_eq!(groups(&hello), [0x1d, 0x17, 0x18]);
+    assert_eq!(groups(&hello), [0x11ec, 0x1d, 0x17, 0x18]);
     assert!(c.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);
 }

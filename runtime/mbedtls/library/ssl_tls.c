@@ -5047,6 +5047,7 @@ void mbedtls_ssl_handshake_free(mbedtls_ssl_context *ssl)
     if (handshake->xxdh_psa_privkey_is_external == 0) {
         psa_destroy_key(handshake->xxdh_psa_privkey);
     }
+    bx_hybrid_free(handshake); /* BinX */
 #endif /* MBEDTLS_KEY_EXCHANGE_SOME_XXDH_PSA_ANY_ENABLED */
 
 #if defined(MBEDTLS_SSL_PROTO_TLS1_3)
@@ -6388,7 +6389,8 @@ int mbedtls_ssl_check_curve_tls_id(const mbedtls_ssl_context *ssl, uint16_t tls_
 {
     const uint16_t *group_list = mbedtls_ssl_get_groups(ssl);
 
-    if (group_list == NULL) {
+    if (group_list == NULL ||
+        tls_id == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768) { /* BinX: never in TLS 1.2 */
         return -1;
     }
 
@@ -6470,6 +6472,9 @@ int mbedtls_ssl_get_psa_curve_info_from_tls_id(uint16_t tls_id,
                                                psa_key_type_t *type,
                                                size_t *bits)
 {
+    if (tls_id == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768) { /* BinX: its curve half */
+        tls_id = MBEDTLS_SSL_IANA_TLS_GROUP_X25519;
+    }
     for (int i = 0; tls_id_match_table[i].tls_id != 0; i++) {
         if (tls_id_match_table[i].tls_id == tls_id) {
             if (type != NULL) {

@@ -38,6 +38,7 @@ extern fn bx_ssl_client_cert(config: Int, cert: String, key: String) -> Int
 extern fn bx_ssl_server_clients(config: Int, ca_file: String) -> Int
 extern fn bx_ssl_set_alpn(config: Int, list: String) -> Int
 extern fn bx_ssl_alpn(session: Int) -> String
+extern fn bx_ssl_key_exchange(session: Int) -> String
 extern fn bx_ssl_peer_subject(session: Int) -> String
 extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
 extern fn bx_ssl_handshake(session: Int) -> Int
@@ -101,6 +102,16 @@ type Conn {
   // The protocol ALPN agreed on ("h2", "http/1.1"...), or "" if none was.
   fn alpn(self) -> String {
     bx_ssl_alpn(self.session)
+  }
+
+  /*
+    How the two sides agreed on the connection's keys: "X25519MLKEM768",
+    which holds against quantum computers too, "X25519", "P-256" or "P-384".
+    "" before the handshake. On a server, ask after the first read or write
+    (the handshake happens then).
+  */
+  fn key_exchange(self) -> String {
+    bx_ssl_key_exchange(self.session)
   }
 
   // Reads what the other side has sent (decrypted), up to 64 KB. none when it

@@ -1599,6 +1599,14 @@ static int ssl_tls13_key_schedule_stage_handshake(mbedtls_ssl_context *ssl)
             }
 
             handshake->xxdh_psa_privkey = MBEDTLS_SVC_KEY_ID_INIT;
+
+            ssl->bx_group = handshake->offered_group_id; /* BinX */
+            if (handshake->offered_group_id == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768) {
+                ret = bx_hybrid_secret(ssl, &shared_secret, &shared_secret_len);
+                if (ret != 0) {
+                    goto cleanup;
+                }
+            }
 #endif /* PSA_WANT_ALG_ECDH || PSA_WANT_ALG_FFDH */
         } else {
             MBEDTLS_SSL_DEBUG_MSG(1, ("Group not supported."));

@@ -1591,6 +1591,10 @@ int mbedtls_ssl_tls13_generate_and_write_xxdh_key_exchange(
     psa_algorithm_t alg = PSA_ALG_NONE;
     size_t buf_size = (size_t) (end - buf);
 
+    if (named_group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768) { /* BinX */
+        return bx_hybrid_write(ssl, buf, end, out_len);
+    }
+
     MBEDTLS_SSL_DEBUG_MSG(1, ("Perform PSA-based ECDH/FFDH computation."));
 
     /* Convert EC's TLS ID to PSA key type. */

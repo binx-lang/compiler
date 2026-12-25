@@ -1858,6 +1858,8 @@ static int ssl_parse_server_ecdh_params(mbedtls_ssl_context *ssl,
         return ret;
     }
 
+    ssl->bx_group = mbedtls_ssl_get_tls_id_from_ecp_group_id( /* BinX */
+        ssl->handshake->ecdh_ctx.grp_id);
     if (ssl_check_server_ecdh_params(ssl) != 0) {
         MBEDTLS_SSL_DEBUG_MSG(1,
                               ("bad server key exchange message (ECDHE curve)"));

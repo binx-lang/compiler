@@ -27,6 +27,12 @@ extern fn bx_crypto_hmac_sha512(key: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_public_key(seed: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
 extern fn bx_crypto_ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+extern fn bx_crypto_mlkem_key(level: Int, seed: Bytes, whole: Bool) -> Bytes
+extern fn bx_crypto_mlkem_encapsulate(level: Int, public_key: Bytes, random: Bytes) -> Bytes?
+extern fn bx_crypto_mlkem_decapsulate(level: Int, key: Bytes, ciphertext: Bytes) -> Bytes?
+extern fn bx_crypto_mldsa_key(level: Int, seed: Bytes, whole: Bool) -> Bytes
+extern fn bx_crypto_mldsa_sign(level: Int, key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes?
+extern fn bx_crypto_mldsa_verify(level: Int, key: Bytes, msg: Bytes, context: Bytes, sig: Bytes) -> Bool
 extern fn bx_crypto_rsa_encrypt(pem: String, data: Bytes) -> Bytes?
 extern fn bx_crypto_rsa_sign(pem: String, data: Bytes, bits: Int, pss: Bool) -> Bytes?
 extern fn bx_crypto_rsa_verify(pem: String, data: Bytes, sig: Bytes, bits: Int, pss: Bool) -> Bool
@@ -205,6 +211,276 @@ fn ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool {
 private fn check_seed(name: String, seed: Bytes) {
   if seed.len() != 32 {
     panic("crypto.{name}: an Ed25519 seed is 32 bytes, got {seed.len()}")
+  }
+}
+
+// ================================================================ ML-KEM
+
+/*
+  ML-KEM (FIPS 203): two computers agree on a secret, and somebody who records
+  it today can't work it out later, even with a quantum computer. HTTPS already
+  does this by itself (`tls`): these are for a protocol of your own.
+
+  The receiver makes a key, and gives out the public part. The sender gets a new
+  32-byte secret and a ciphertext to send. A seed is 64 bytes: keep it secret,
+  make one with `crypto.random_bytes(64)`.
+
+    let seed = crypto.random_bytes(64)
+    let public_key = crypto.mlkem768_public_key(seed)
+
+    let sent = crypto.mlkem768_encapsulate(public_key)            // the sender
+    let secret = crypto.mlkem768_decapsulate(seed, sent.ciphertext)  // the receiver
+    // sent.secret and secret are the same 32 bytes: a key for aes256_gcm_seal
+
+  The mathematics is young. Use it with an exchange that has been attacked for
+  decades (X25519, as TLS does), hashing both secrets together, so that both have
+  to break. ML-KEM-768 is the usual choice; ML-KEM-1024 is the stronger one.
+*/
+
+// What mlkem768_encapsulate gives: keep `secret`, send `ciphertext`.
+type Encapsulated {
+  secret: Bytes
+  ciphertext: Bytes
+}
+
+// The public key (1184 bytes) of the secret `seed` (64 bytes).
+fn mlkem768_public_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-KEM seed", seed, 64)?
+  bx_crypto_mlkem_key(768, seed, false)
+}
+
+// The whole private key (2400 bytes) of `seed`, for a program that opens many
+// secrets with the same key: mlkem768_decapsulate takes it instead of the seed,
+// and skips computing it each time.
+fn mlkem768_private_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-KEM seed", seed, 64)?
+  bx_crypto_mlkem_key(768, seed, true)
+}
+
+// A new 32-byte secret, and the ciphertext (1088 bytes) that gives it to the
+// owner of `public_key`. An error when those bytes aren't an ML-KEM-768 key.
+fn mlkem768_encapsulate(public_key: Bytes) -> Encapsulated! {
+  encapsulate(768, 1184, public_key)
+}
+
+// The secret inside `ciphertext`, with the seed or the whole private key. A
+// ciphertext somebody changed gives a different secret, not an error (that's how
+// ML-KEM is defined): what you decrypt with it is what fails. An error for a
+// wrong length, or a private key that isn't one.
+fn mlkem768_decapsulate(key: Bytes, ciphertext: Bytes) -> Bytes! {
+  decapsulate(768, 2400, 1088, key, ciphertext)
+}
+
+// The public key (1568 bytes) of the secret `seed` (64 bytes).
+fn mlkem1024_public_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-KEM seed", seed, 64)?
+  bx_crypto_mlkem_key(1024, seed, false)
+}
+
+// The whole private key (3168 bytes) of `seed`, for a program that opens many
+// secrets with the same key: mlkem1024_decapsulate takes it instead of the seed,
+// and skips computing it each time.
+fn mlkem1024_private_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-KEM seed", seed, 64)?
+  bx_crypto_mlkem_key(1024, seed, true)
+}
+
+// A new 32-byte secret, and the ciphertext (1568 bytes) that gives it to the
+// owner of `public_key`. An error when those bytes aren't an ML-KEM-1024 key.
+fn mlkem1024_encapsulate(public_key: Bytes) -> Encapsulated! {
+  encapsulate(1024, 1568, public_key)
+}
+
+// The secret inside `ciphertext`, with the seed or the whole private key. A
+// ciphertext somebody changed gives a different secret, not an error (that's how
+// ML-KEM is defined): what you decrypt with it is what fails. An error for a
+// wrong length, or a private key that isn't one.
+fn mlkem1024_decapsulate(key: Bytes, ciphertext: Bytes) -> Bytes! {
+  decapsulate(1024, 3168, 1568, key, ciphertext)
+}
+
+private fn encapsulate(level: Int, size: Int, public_key: Bytes) -> Encapsulated! {
+  if public_key.len() != size {
+    return Invalid("an ML-KEM-{level} public key is {size} bytes, got {public_key.len()}")
+  }
+  match bx_crypto_mlkem_encapsulate(level, public_key, random_bytes(32)) {
+    some(both) -> Encapsulated(both.slice(0, 32), both.slice(32, both.len()))
+    none -> Invalid("these bytes aren't an ML-KEM-{level} public key")
+  }
+}
+
+private fn decapsulate(level: Int, whole: Int, size: Int, key: Bytes, ciphertext: Bytes) -> Bytes! {
+  if key.len() != 64 and key.len() != whole {
+    return Invalid("an ML-KEM-{level} private key is its 64-byte seed or all its {whole} bytes, got {key.len()}")
+  }
+  if ciphertext.len() != size {
+    return Invalid("an ML-KEM-{level} ciphertext is {size} bytes, got {ciphertext.len()}")
+  }
+  match bx_crypto_mlkem_decapsulate(level, key, ciphertext) {
+    some(secret) -> secret
+    none -> Invalid("these bytes aren't an ML-KEM-{level} private key")
+  }
+}
+
+private fn check_bytes(what: String, b: Bytes, size: Int) -> ! {
+  if b.len() != size {
+    return Invalid("{what} is {size} bytes, got {b.len()}")
+  }
+}
+
+// ================================================================ ML-DSA
+
+/*
+  ML-DSA (FIPS 204): signatures a quantum computer can't forge. Used like
+  Ed25519, with bigger keys and signatures. A seed is 32 bytes: keep it secret,
+  make one with `crypto.random_bytes(32)`.
+
+    let seed = crypto.random_bytes(32)
+    let public_key = crypto.mldsa65_public_key(seed)
+    let signature = crypto.mldsa65_sign(seed, "order 42".to_bytes())
+    crypto.mldsa65_verify(public_key, "order 42".to_bytes(), signature)  // true
+
+  For something that must hold for many years, sign with Ed25519 too and ask for
+  both. ML-DSA-65 is the usual choice; 44 is smaller, 87 is stronger.
+*/
+
+// The public key (1312 bytes) of the secret `seed` (32 bytes).
+fn mldsa44_public_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-DSA seed", seed, 32)?
+  bx_crypto_mldsa_key(44, seed, false)
+}
+
+// The whole private key (2560 bytes) of `seed`, for a program that signs a lot
+// with the same key: mldsa44_sign takes it instead of the seed, and skips
+// computing it each time.
+fn mldsa44_private_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-DSA seed", seed, 32)?
+  bx_crypto_mldsa_key(44, seed, true)
+}
+
+// The signature (2420 bytes) of `msg`, with the seed or the whole private key.
+// Every call gives a different one: some of it is random, which protects the key
+// on hardware someone is measuring. An error for a private key that isn't one.
+fn mldsa44_sign(key: Bytes, msg: Bytes) -> Bytes! {
+  mldsa_sign(44, 2560, key, msg, "".to_bytes(), random_bytes(32))
+}
+
+// mldsa44_sign for one purpose: a signature made with the context "invoice"
+// doesn't pass as one for "refund" (at most 255 bytes). `random` is 32 random
+// bytes; 32 zeros give the same signature every time.
+fn mldsa44_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes! {
+  mldsa_sign(44, 2560, key, msg, context, random)
+}
+
+// Whether `signature` is `msg` signed by the owner of `public_key`. False, never
+// a panic, for a key or a signature of the wrong length.
+fn mldsa44_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool {
+  mldsa44_verify_with(public_key, msg, signature, "".to_bytes())
+}
+
+// mldsa44_verify for a signature made with a context.
+fn mldsa44_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool {
+  if public_key.len() != 1312 or signature.len() != 2420 or context.len() > 255 {
+    return false
+  }
+  bx_crypto_mldsa_verify(44, public_key, msg, context, signature)
+}
+
+// The public key (1952 bytes) of the secret `seed` (32 bytes).
+fn mldsa65_public_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-DSA seed", seed, 32)?
+  bx_crypto_mldsa_key(65, seed, false)
+}
+
+// The whole private key (4032 bytes) of `seed`, for a program that signs a lot
+// with the same key: mldsa65_sign takes it instead of the seed, and skips
+// computing it each time.
+fn mldsa65_private_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-DSA seed", seed, 32)?
+  bx_crypto_mldsa_key(65, seed, true)
+}
+
+// The signature (3309 bytes) of `msg`, with the seed or the whole private key.
+// Every call gives a different one: some of it is random, which protects the key
+// on hardware someone is measuring. An error for a private key that isn't one.
+fn mldsa65_sign(key: Bytes, msg: Bytes) -> Bytes! {
+  mldsa_sign(65, 4032, key, msg, "".to_bytes(), random_bytes(32))
+}
+
+// mldsa65_sign for one purpose: a signature made with the context "invoice"
+// doesn't pass as one for "refund" (at most 255 bytes). `random` is 32 random
+// bytes; 32 zeros give the same signature every time.
+fn mldsa65_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes! {
+  mldsa_sign(65, 4032, key, msg, context, random)
+}
+
+// Whether `signature` is `msg` signed by the owner of `public_key`. False, never
+// a panic, for a key or a signature of the wrong length.
+fn mldsa65_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool {
+  mldsa65_verify_with(public_key, msg, signature, "".to_bytes())
+}
+
+// mldsa65_verify for a signature made with a context.
+fn mldsa65_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool {
+  if public_key.len() != 1952 or signature.len() != 3309 or context.len() > 255 {
+    return false
+  }
+  bx_crypto_mldsa_verify(65, public_key, msg, context, signature)
+}
+
+// The public key (2592 bytes) of the secret `seed` (32 bytes).
+fn mldsa87_public_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-DSA seed", seed, 32)?
+  bx_crypto_mldsa_key(87, seed, false)
+}
+
+// The whole private key (4896 bytes) of `seed`, for a program that signs a lot
+// with the same key: mldsa87_sign takes it instead of the seed, and skips
+// computing it each time.
+fn mldsa87_private_key(seed: Bytes) -> Bytes! {
+  check_bytes("an ML-DSA seed", seed, 32)?
+  bx_crypto_mldsa_key(87, seed, true)
+}
+
+// The signature (4627 bytes) of `msg`, with the seed or the whole private key.
+// Every call gives a different one: some of it is random, which protects the key
+// on hardware someone is measuring. An error for a private key that isn't one.
+fn mldsa87_sign(key: Bytes, msg: Bytes) -> Bytes! {
+  mldsa_sign(87, 4896, key, msg, "".to_bytes(), random_bytes(32))
+}
+
+// mldsa87_sign for one purpose: a signature made with the context "invoice"
+// doesn't pass as one for "refund" (at most 255 bytes). `random` is 32 random
+// bytes; 32 zeros give the same signature every time.
+fn mldsa87_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes! {
+  mldsa_sign(87, 4896, key, msg, context, random)
+}
+
+// Whether `signature` is `msg` signed by the owner of `public_key`. False, never
+// a panic, for a key or a signature of the wrong length.
+fn mldsa87_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool {
+  mldsa87_verify_with(public_key, msg, signature, "".to_bytes())
+}
+
+// mldsa87_verify for a signature made with a context.
+fn mldsa87_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool {
+  if public_key.len() != 2592 or signature.len() != 4627 or context.len() > 255 {
+    return false
+  }
+  bx_crypto_mldsa_verify(87, public_key, msg, context, signature)
+}
+
+private fn mldsa_sign(level: Int, whole: Int, key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes! {
+  if key.len() != 32 and key.len() != whole {
+    return Invalid("an ML-DSA-{level} private key is its 32-byte seed or all its {whole} bytes, got {key.len()}")
+  }
+  if context.len() > 255 {
+    return Invalid("an ML-DSA context is at most 255 bytes, got {context.len()}")
+  }
+  check_bytes("the random part of an ML-DSA signature", random, 32)?
+  match bx_crypto_mldsa_sign(level, key, msg, context, random) {
+    some(signature) -> signature
+    none -> Invalid("these bytes aren't an ML-DSA-{level} private key")
   }
 }
 

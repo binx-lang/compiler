@@ -329,6 +329,18 @@ static int ssl_tls13_write_key_share_ext(mbedtls_ssl_context *ssl,
         MBEDTLS_PUT_UINT16_BE(group_id, group, 0);
         /* Write key_exchange_length */
         MBEDTLS_PUT_UINT16_BE(key_exchange_len, group, 2);
+
+        /* BinX: X25519 alone too, with the same key, for servers without
+         * X25519MLKEM768: they answer at once instead of asking again. */
+        if (group_id == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768 &&
+            !ssl->handshake->bx_hrr_group &&
+            mbedtls_ssl_named_group_is_offered(ssl, MBEDTLS_SSL_IANA_TLS_GROUP_X25519)) {
+            MBEDTLS_SSL_CHK_BUF_PTR(p, end, 4 + 32);
+            MBEDTLS_PUT_UINT16_BE(MBEDTLS_SSL_IANA_TLS_GROUP_X25519, p, 0);
+            MBEDTLS_PUT_UINT16_BE(32, p, 2);
+            memcpy(p + 4, p - 32, 32);
+            p += 4 + 32;
+        }
     } else
 #endif /* PSA_WANT_ALG_ECDH || PSA_WANT_ALG_FFDH */
     if (0 /* other KEMs? */) {
@@ -436,7 +448,9 @@ static int ssl_tls13_parse_hrr_key_share_ext(mbedtls_ssl_context *ssl,
      * ClientHello then the client MUST abort the handshake with
      * an "illegal_parameter" alert.
      */
-    if (found == 0 || selected_group == ssl->handshake->offered_group_id) {
+    if (found == 0 || selected_group == ssl->handshake->offered_group_id ||
+        (selected_group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519 && /* BinX: sent too */
+         ssl->handshake->offered_group_id == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768)) {
         MBEDTLS_SSL_DEBUG_MSG(1, ("Invalid key share in HRR"));
         MBEDTLS_SSL_PEND_FATAL_ALERT(
             MBEDTLS_SSL_ALERT_MSG_ILLEGAL_PARAMETER,
@@ -444,6 +458,7 @@ static int ssl_tls13_parse_hrr_key_share_ext(mbedtls_ssl_context *ssl,
         return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
     }
 
+    ssl->handshake->bx_hrr_group = 1; /* BinX */
     /* Remember server's preference for next ClientHello */
     ssl->handshake->offered_group_id = selected_group;
 
@@ -487,6 +502,13 @@ static int ssl_tls13_parse_key_share_ext(mbedtls_ssl_context *ssl,
 
     /* Check that the chosen group matches the one we offered. */
     offered_group = ssl->handshake->offered_group_id;
+    if (offered_group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768 && /* BinX: we sent both */
+        group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519 &&
+        !ssl->handshake->bx_hrr_group &&
+        mbedtls_ssl_named_group_is_offered(ssl, group)) {
+        offered_group = group;
+        ssl->handshake->offered_group_id = group;
+    }
     if (offered_group != group) {
         MBEDTLS_SSL_DEBUG_MSG(
             1, ("Invalid server key share, our group %u, their group %u",
@@ -501,7 +523,9 @@ static int ssl_tls13_parse_key_share_ext(mbedtls_ssl_context *ssl,
         mbedtls_ssl_tls13_named_group_is_ffdh(group)) {
         MBEDTLS_SSL_DEBUG_MSG(2,
                               ("DHE group name: %s", mbedtls_ssl_named_group_to_str(group)));
-        ret = mbedtls_ssl_tls13_read_public_xxdhe_share(ssl, p, end - p);
+        ret = group == MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768 ? /* BinX */
+              bx_hybrid_read(ssl, p, end - p) :
+              mbedtls_ssl_tls13_read_public_xxdhe_share(ssl, p, end - p);
         if (ret != 0) {
             return ret;
         }
