@@ -741,7 +741,7 @@ ML-KEM is young. Use it together with an exchange that has been attacked for dec
 | `crypto.mlkem768_decapsulate(key, ciphertext) -> Bytes!` | The secret in `ciphertext`; `key` is the seed or the whole private key. A ciphertext somebody changed gives *another secret*, not an error (that's how ML-KEM is defined): what you decrypt with it fails. `Invalid` for a wrong length, or bytes that aren't a private key. |
 | `crypto.mlkem768_private_key(seed) -> Bytes!` | The whole private key (2,400 bytes), for a program that opens many secrets with one key: `decapsulate` then skips computing it each time. |
 
-`crypto.mlkem1024_public_key`, `crypto.mlkem1024_encapsulate`, `crypto.mlkem1024_decapsulate` and `crypto.mlkem1024_private_key` are the same with the stronger ML-KEM-1024 (public key and ciphertext 1,568 bytes, private key 3,168).
+`crypto.mlkem1024_public_key(seed)`, `crypto.mlkem1024_encapsulate(public_key)`, `crypto.mlkem1024_decapsulate(key, ciphertext)` and `crypto.mlkem1024_private_key(seed)` are the same with the stronger ML-KEM-1024 (public key and ciphertext 1,568 bytes, private key 3,168).
 
 **Signing: ML-DSA** (FIPS 204), used like Ed25519:
 
@@ -768,7 +768,7 @@ For something that must hold for many years, sign with Ed25519 too, and ask for 
 | `crypto.mldsa65_verify_with(public_key, msg, signature, context) -> Bool` | Checks a signature made with a context. |
 | `crypto.mldsa65_private_key(seed) -> Bytes!` | The whole private key (4,032 bytes), for a program that signs a lot: `sign` then skips computing it each time. |
 
-The same functions with `mldsa44` (smaller: a public key of 1,312 bytes, a signature of 2,420, a private key of 2,560) and `mldsa87` (stronger: 2,592, 4,627 and 4,896): `crypto.mldsa44_public_key`, `crypto.mldsa44_sign`, `crypto.mldsa44_verify`, `crypto.mldsa44_sign_with`, `crypto.mldsa44_verify_with`, `crypto.mldsa44_private_key`, `crypto.mldsa87_public_key`, `crypto.mldsa87_sign`, `crypto.mldsa87_verify`, `crypto.mldsa87_sign_with`, `crypto.mldsa87_verify_with` and `crypto.mldsa87_private_key`.
+The same functions with `mldsa44` (smaller: a public key of 1,312 bytes, a signature of 2,420, a private key of 2,560) and `mldsa87` (stronger: 2,592, 4,627 and 4,896): `crypto.mldsa44_public_key(seed)`, `crypto.mldsa44_sign(key, msg)`, `crypto.mldsa44_verify(public_key, msg, signature)`, `crypto.mldsa44_sign_with(key, msg, context, random)`, `crypto.mldsa44_verify_with(public_key, msg, signature, context)`, `crypto.mldsa44_private_key(seed)`, `crypto.mldsa87_public_key(seed)`, `crypto.mldsa87_sign(key, msg)`, `crypto.mldsa87_verify(public_key, msg, signature)`, `crypto.mldsa87_sign_with(key, msg, context, random)`, `crypto.mldsa87_verify_with(public_key, msg, signature, context)` and `crypto.mldsa87_private_key(seed)`.
 
 **What needs no change:** SHA-256, HMAC, AES-256 and Argon2id. Quantum computers barely weaken those.
 
