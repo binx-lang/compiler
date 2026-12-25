@@ -1,0 +1,372 @@
+What the examples in docs/*.md use without showing it: a `price`, a `User`,
+an `api`. tests/docs_examples.rs adds what an example lacks, by name, and
+compiles it.
+
+A section starts with `=== ` and the names it's for; `http-client.md:order`
+is for that page only. What an earlier example on the same page declares
+comes first.
+
+=== User
+type User {
+  name: String
+  age: Int = 31
+  email: String? = none
+}
+=== concurrency.md:Email
+type Email {
+  to: String
+  text: String
+}
+=== http-client.md:Order
+type Order {
+  city: String
+  lines: Int
+}
+=== Line
+type Line {
+  item: String
+  cents: Int
+}
+=== MAX_LINES
+let MAX_LINES = 100
+=== language.md:Cart
+type Cart {
+  seats: Int = 2
+  customer_id: Int
+  total: Int
+}
+=== Receipt
+type Receipt {
+  id: Int
+}
+=== Page
+type Page {
+  body: String
+}
+=== Flight
+type Flight {
+  seats_left: Int
+  price: Int
+  from: String = "YUL"
+  to: String = "GRU"
+}
+=== City
+type City {
+  name: String
+  people: Int
+}
+=== concurrency.md:Order Order
+type Order {
+  id: Int
+}
+=== http-client.md:api
+let api = http.base_url("https://api.example.com")
+=== token
+let token = "a-token"
+=== signed
+let signed = true
+=== url
+let url = "https://api.example.com"
+=== db
+let db = sqlite.open("shop.db")?
+=== email
+let email = "ana@example.com"
+=== prices
+let prices: Channel[Int] = channel()
+=== language.md:prices
+let prices = [525, 725]
+=== quotes
+let quotes: Channel[String] = channel()
+=== city
+let city = "Montreal"
+=== price
+let price = 525
+=== n
+let n = 3
+=== score
+let score = 90
+=== name
+let name = "Ana"
+=== age
+let age = 31
+=== total
+var total = 0
+=== codes
+let codes = ["latte"]
+=== users
+let users: List[User] = []
+=== from-php.md:ana
+let ana = User("Ana", 31, none)
+=== r g
+let r = 7
+=== g
+let g = 7
+=== value
+let value = 511
+=== city_name
+fn city_name(id: String) -> String {
+  id
+}
+=== language.md:db_lookup
+fn db_lookup(id: Int) -> User? {
+  none
+}
+=== write
+fn write(u: User) -> ! {
+  print(u.name)
+}
+=== discount
+let discount = 10
+=== quantity
+let quantity = 3
+=== shipping
+let shipping = 990
+=== tax
+let tax = 75
+=== dlat
+let dlat = 0.5
+=== find
+fn find(code: String) -> Int? {
+  none
+}
+=== Customer
+type Customer {
+  id: Int
+}
+=== find_customer
+fn find_customer(id: Int) -> Customer! {
+  Customer(id)
+}
+=== save_receipt
+fn save_receipt(r: Receipt) -> Receipt! {
+  r
+}
+=== language.md:find_order stdlib.md:find_order
+fn find_order(id: Int) -> Order! {
+  NotFound("order {id} not found")
+}
+=== redirect
+fn redirect(to: String) -> Page {
+  Page(to)
+}
+=== render
+fn render(o: Order) -> Page {
+  Page("{o.id}")
+}
+=== fetch_rates
+fn fetch_rates() -> Int! {
+  1
+}
+=== cached_rates
+let cached_rates = 1
+=== order
+let order = Order(7)
+=== orders
+let orders = [Order(7)]
+=== save
+fn save(o: Order) -> ! {
+  print(o.id)
+}
+=== flights
+let flights: List[Flight] = []
+=== i
+var i = 0
+=== ch
+let ch: Channel[Int] = channel()
+=== import_file
+fn import_file(f: String) {
+  print(f)
+}
+=== import_orders
+fn import_orders(f: String) {
+  print(f)
+}
+=== file
+let file = "orders.csv"
+=== importer
+fn importer(jobs: Channel[Order]) {
+  jobs.close()
+}
+=== config
+let config = "app.toml"
+=== load_config
+fn load_config() -> String {
+  "app.toml"
+}
+=== language.md:load_config
+fn load_config(path: String) -> String! {
+  path
+}
+=== serve
+fn serve(config: String) {
+  print(config)
+}
+=== mailer
+fn mailer(config: String) {
+  print(config)
+}
+=== message
+let message = "To: ana@example.com"
+=== payment
+let payment = City("Laval", 3)
+=== page
+let page = "<h1>Bonjour</h1>"
+=== report_sql
+let report_sql = "select 1"
+=== show
+fn show(rows: List[sqlite.Row]) {
+  print(rows.len())
+}
+=== req
+let req = http.Request("GET", "/", "", "HTTP/1.1", "", "")
+=== count
+var count = 0
+=== route
+fn route(req: http.Request) -> http.Response {
+  http.text(req.path)
+}
+=== secret
+let secret = "a-secret".to_bytes()
+=== body
+let body = "text"
+=== claimed
+let claimed = "text".to_bytes()
+=== send_email
+fn send_email(e: Email) {
+  print(e.to)
+}
+=== send_receipt
+fn send_receipt(o: Order) {
+  print(o.id)
+}
+=== serve_bank
+fn serve_bank(port: Int) {
+  print(port)
+}
+=== serve_api
+fn serve_api(port: Int, bank: String) {
+  print(bank)
+}
+=== pay
+fn pay(host: String, port: Int, order: String) {
+  print(order)
+}
+=== charges
+fn charges(bank: sim.Node) -> Int {
+  1
+}
+=== started
+let started = time.now()
+=== stop_the_line
+fn stop_the_line(alarm: String) {
+  print(alarm)
+}
+=== tags
+let tags = [""]
+=== nickname
+let nickname = ""
+=== username
+let username = ""
+=== form_city
+let form_city: String? = none
+=== text
+let text = "Montreal"
+=== finish_current_job
+fn finish_current_job() {
+  print("done")
+}
+=== worker
+fn worker() {
+  print("work")
+}
+=== write_in_parts
+fn write_in_parts(path: String) -> ! {
+  print(path)
+}
+=== write_at_once
+fn write_at_once(path: String) -> ! {
+  print(path)
+}
+=== getting-started.md:u
+let u = User("Ana", 31, none)
+=== dna
+let dna = "GATTACA"
+=== find_user
+fn find_user(id: Int) -> User {
+  User("Ana", id)
+}
+=== reserve release
+fn reserve(seats: Int) {
+  print(seats)
+}
+
+fn release(seats: Int) {
+  print(seats)
+}
+=== charge
+fn charge(cart: Cart) -> Int! {
+  cart.total
+}
+=== confirm
+fn confirm(seats: Int, paid: Int) -> Receipt {
+  Receipt(seats + paid)
+}
+=== cents
+var cents = 0
+=== http-client.md:order
+let order = Paid("order-7")
+=== Paid
+type Paid {
+  id: String
+}
+=== language.md:b
+let b = 7
+=== concurrency.md:importer
+fn importer(config: String) {
+  print(config)
+}
+=== read_orders
+fn read_orders(jobs: Channel[Order]) {
+  jobs.close()
+}
+=== sqlite.md:save
+fn save(db: sqlite.Conn, o: Order) {
+  print(o.id)
+}
+=== language.md:User
+type User {
+  name: String
+  age: Int = 31
+  email: String? = none
+}
+=== user
+let user = Account(true, true, 31)
+=== Account
+type Account {
+  active: Bool
+  paid: Bool
+  age: Int
+}
+=== load_order
+fn load_order(id: Int) -> Order? {
+  none
+}
+=== id
+let id = 7
+=== language.md:Order
+type Order {
+  id: Int
+  city: String = "Montreal"
+}
+=== stdlib.md:send_receipt
+fn send_receipt(to: String) {
+  print(to)
+}
+=== ship
+fn ship(o: Order) {
+  print(o.id)
+}
+=== language.md:save
+fn save(o: Order) -> ! {
+  print(o.id)
+}

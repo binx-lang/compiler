@@ -1568,7 +1568,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 | `process.link(p)` | links the caller and `p`: if either crashes or is stopped, the other is stopped with `a linked process crashed: ...`; a normal finish stops nobody |
 | `process.supervise(children)` | restarts children that crashed or were stopped by a memory limit (5.7), with their original arguments; a child stopped on purpose (`stop`, a link) isn't restarted; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
 | `process.register(p, name)`, `named(name)`, `unregister(name)` | process names, removed when the process ends |
-| `process.set_priority(level)` | `High`, `Normal` (default) or `Low` for the calling process |
+| `level.set_priority()` | `High`, `Normal` (default) or `Low` for the calling process |
 | `process.limit_memory(size)`, `share_memory(size)` | memory limits (5.7) |
 
 **When a stop takes effect.** A process asked to stop:

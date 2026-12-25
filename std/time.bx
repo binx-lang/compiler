@@ -8,7 +8,7 @@
 //   print(here.format("D MMMM YYYY [at] HH:mm z")) # 17 December 2026 at 09:30 EST
 //   let due = here.add_days(30)                 # 30 calendar days, same time of day
 //   let t = time.parse("2026-12-17T09:30:00-05:00")?
-//   if time.since(started).in_seconds() > 5 { ... }
+//   if started.since().in_seconds() > 5 { ... }
 //   time.sleep(100)                             # this process waits 100 ms
 //
 // A Time is a moment plus where it's seen from: UTC (the default), a fixed
@@ -38,17 +38,17 @@ type Time {
   offset: Int
   zone: Zone?
 
-  // How long ago `t` was (negative if it's in the future).
+  // How long ago this was (negative if it's in the future).
   fn since(self) -> Duration {
     Duration(bx_time_wall_ns() - self.ns)
   }
 
-  // How long until `t` (negative if it's in the past).
+  // How long until this (negative if it's in the past).
   fn until(self) -> Duration {
     Duration(self.ns - bx_time_wall_ns())
   }
 
-  // How long from `a` to `b`: positive when `b` is later.
+  // How long from this to `b`: positive when `b` is later.
   fn between(self, b: Time) -> Duration {
     Duration(b.ns - self.ns)
   }
@@ -687,18 +687,18 @@ type Zone {
   // For moments after the last change: the zone's yearly rule.
   rule: Rule?
 
-  // This moment, seen from a zone: `time.now_in(montreal)`.
+  // This moment, seen from a zone: `montreal.now_in()`.
   fn now_in(self) -> Time {
     now().in_zone(self)
   }
 
-  // The first moment of a day in a zone: `time.date_in(montreal, 2026, 12, 17)`.
+  // The first moment of a day in a zone: `montreal.date_in(2026, 12, 17)`.
   // Midnight, or 1:00 when the clocks go forward over it.
   fn date_in(self, year: Int, month: Int, day: Int) -> Time {
     when_clocks_read(civil_ns(year, month, day, 0, 0, 0), Time(0, 0, self))[0]
   }
 
-  // A local date and time in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)`.
+  // A local date and time in a zone: `montreal.date_time_in(2026, 12, 17, 9, 30, 0)`.
   fn date_time_in(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time {
     from_local(civil_ns(year, month, day, hour, minute, second), Time(0, 0, self))
   }
@@ -1823,7 +1823,7 @@ enum Weekday {
   }
 }
 
-// Midnight UTC today, tomorrow and yesterday (`time.today_in(montreal)` for a zone).
+// Midnight UTC today, tomorrow and yesterday (`montreal.today_in()` for a zone).
 fn today() -> Time {
   now().start_of_day()
 }

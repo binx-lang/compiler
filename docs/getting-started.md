@@ -92,7 +92,7 @@ fn main() {
 }
 ```
 
-One limit shows up here: a string inside `{...}` isn't allowed (`{u.email ?? "no email"}` won't compile). Put the value in a variable first:
+Anything can go inside `{...}`, even another string: `{u.email ?? "no email"}`. When it gets long, give the value a name first:
 
 ```
     let email = u.email ?? "no email"

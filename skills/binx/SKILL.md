@@ -418,7 +418,7 @@ Methods and constants, the rules the compiler enforces:
 
 ## Processes and channels
 
-`spawn f(args)` starts a lightweight process (a few hundred bytes; a million is normal). Arguments are copied: processes share nothing and talk through channels. A crash stops only its own process. A process that must answer in time calls `process.set_priority(process.High)` first (keep it short: it runs before everything else); background work can use `process.Low`.
+`spawn f(args)` starts a lightweight process (a few hundred bytes; a million is normal). Arguments are copied: processes share nothing and talk through channels. A crash stops only its own process. A process that must answer in time calls `process.High.set_priority()` first (keep it short: it runs before everything else); background work can use `process.Low`.
 
 ```binx
 import process

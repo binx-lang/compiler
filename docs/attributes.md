@@ -278,7 +278,7 @@ import postgres
 #[Tag(sql, payments, title: "Refund an order", description: "Runs in the refund job; must stay safe to run twice")]
 fn refund(db: postgres.Conn, id: Int) -> ! {
   #[Tag(sql)]
-  db.exec("update orders set state = 'refunded' where id = $1", [id])?
+  db.exec("update orders set state = 'refunded' where id = $1", ["{id}"])?
 }
 
 fn report(db: postgres.Conn) -> ! {
@@ -313,7 +313,7 @@ Tagged sql: 3 places
       Refund an order
       Runs in the refund job; must stay safe to run twice
       also tagged payments
-  billing.bx:6  db.exec("update orders set state = 'refunded' where id = $1", [id])?   (in refund)
+  billing.bx:6  db.exec("update orders set state = 'refunded' where id = $1", ["{id}"])?   (in refund)
   billing.bx:11  let rows = db.query("select city, count(*) from orders group by city", [])?   (in report)
       Orders by city
       also tagged reports

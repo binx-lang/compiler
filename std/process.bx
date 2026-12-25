@@ -294,7 +294,7 @@ enum Priority {
   afterwards begin Normal, as in Erlang: urgency is chosen per process.
 
     fn watchdog(alarms: Channel[String]) {
-      process.set_priority(High)
+      process.High.set_priority()
       for alarm in alarms {
         stop_the_line(alarm)
       }

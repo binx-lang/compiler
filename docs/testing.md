@@ -144,6 +144,22 @@ A seed is a number that decides every choice the scheduler makes: which waiting 
 Here's a classic one. A counter lives in one process; clients read it, then write it back plus one:
 
 ```binx
+// new is -1 to read, or the value to write.
+type Ask {
+  new: Int
+  reply: Channel[Int]
+}
+
+fn counter(inbox: Channel[Ask]) {
+  var n = 0
+  for ask in inbox {
+    if ask.new >= 0 {
+      n = ask.new
+    }
+    ask.reply.send(n)
+  }
+}
+
 fn client(inbox: Channel[Ask], done: Channel[Int]) {
   let reply: Channel[Int] = channel()
   inbox.send(Ask(-1, reply))            // read the value
@@ -153,18 +169,24 @@ fn client(inbox: Channel[Ask], done: Channel[Int]) {
 }
 
 fn test_two_clients_count_two() {
-  // ... starts the counter and two clients, then:
+  let inbox: Channel[Ask] = channel()
+  let done: Channel[Int] = channel()
+  spawn counter(inbox)
+  spawn client(inbox, done)
+  spawn client(inbox, done)
+  let a = done.receive() ?? 0
+  let b = done.receive() ?? 0
   assert_eq(if a > b { a } else { b }, 2)
 }
 ```
 
-Two clients can both read 0 and both write 1. A plain `binx test` usually passes, and fails only now and then. With seeds:
+Two clients can both read 0 and both write 1. A plain `binx test` passes on some runs and fails on others, and tells you nothing you can repeat. With seeds:
 
 ```
 $ binx test --seeds 200
 counter_test.bx
   ✗ two clients count two
-      panic: assert_eq failed: got 1, expected 2 (at counter_test.bx:35)
+      panic: assert_eq failed: got 1, expected 2 (at counter_test.bx:33)
       failed with --seed 3: replay it exactly with `binx test --seed 3`
 ```
 

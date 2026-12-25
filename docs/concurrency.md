@@ -126,9 +126,9 @@ On `channel()`, a writer faster than its reader makes messages pile up, and with
 
 ```
 let jobs: Channel[Order] = channel(1000)   // at most 1000 waiting
-spawn importer(jobs)                        // reads a file of millions of orders, sends each one
+spawn read_orders(jobs)                     // reads a file of millions of orders, sends each one
 for order in jobs {
-  save(order)                               // slower than reading: the importer waits for room
+  save(order)                               // slower than reading: read_orders waits for room
 }
 ```
 
@@ -153,8 +153,9 @@ A bug like a loop that never ends while adding to a list would take all of the s
 import process
 
 fn main() {
+  let config = load_config()
   process.limit_memory("256 MB")       // this process, and every one it starts from now on
-  process.supervise([spawn mailer(config), spawn importer(config)])
+  let _ = process.supervise([spawn mailer(config), spawn importer(config)])
 }
 ```
 
@@ -287,7 +288,8 @@ fn main() {
   let worker = spawn import_orders("orders.csv")
   match worker.wait() {
     Finished -> print("imported")
-    Crashed(message) -> print("the import stopped: {message}")
+    Crashed(message) -> print("the import crashed: {message}")
+    Stopped(reason) -> print("the import was stopped: {reason}")
   }
 }
 ```
@@ -335,6 +337,7 @@ fn main() {
   match result {
     Finished -> print("all done")
     Crashed(message) -> panic(message)
+    Stopped(reason) -> print("stopped: {reason}")
   }
 }
 ```
@@ -354,7 +357,7 @@ Every process starts at `Normal`. One that must answer in time, such as an alarm
 import process
 
 fn watchdog(alarms: Channel[String]) {
-  process.set_priority(process.High)
+  process.High.set_priority()
   for alarm in alarms {
     stop_the_line(alarm)
   }

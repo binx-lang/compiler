@@ -1074,7 +1074,7 @@ fn find_order(id: Int) -> Order! {
   if id <= 0 {
     return Invalid("check the order", {"id": "must be positive"})
   }
-  match db_lookup(id) {
+  match load_order(id) {
     some(o) -> o
     none -> NotFound("order {id} not found")
   }
@@ -1702,7 +1702,7 @@ fn main() {
   let user = find_user(23)
   let cities = ["Montreal", "Quebec City"]
   dump(user, cities)
-  dd(user.address, cities.len())
+  dd(user.email, cities.len())
 }
 ```
 

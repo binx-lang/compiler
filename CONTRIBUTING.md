@@ -48,6 +48,7 @@ GitHub runs the whole suite and the coverage check on macOS and Linux for every 
 BinX [promises](docs/stability.md) that code that compiles keeps compiling. So:
 
 - **Adding is always fine:** a function, a type, a setting, a field at the end of a type with a default.
+- **The examples in `docs/` compile.** `cargo test --test docs_examples` checks each one. When an example uses a name it doesn't show (a `price`, a `User`), add it to `tests/docs/context.txt`.
 - **In the standard library, nothing public goes away or changes its types.** `tests/std_api.txt` lists it all, and `cargo test --test std_api` fails if a line disappears. After adding something, write the list again with `BINX_UPDATE_DOCS=1 cargo test --release --test std_api`.
 - **A new compile error for code that compiled is a breaking change too**, even when that code was probably wrong: it waits for an edition.
 - **A breaking change enters only a new edition, and only with its automatic fix** in `binx upgrade --fix` (`src/edition.rs`, `src/upgrade.rs`), and a test in `tests/editions.rs` with the old program, the rewritten one, and the same output from both. If it can't be fixed automatically, it doesn't enter.

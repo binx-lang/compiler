@@ -1166,6 +1166,7 @@ let worker = spawn import_orders(file)      // `spawn` used as a value: a Proces
 match worker.wait() {
   Finished -> print("done")
   Crashed(message) -> print("it crashed: {message}")
+  Stopped(reason) -> print("it was stopped: {reason}")
 }
 ```
 
@@ -1183,7 +1184,7 @@ match worker.wait() {
 | `process.limit_memory(size: String)` | The running process may hold at most `size`: `"64 MB"`, `"512 KB"`, `"2 GB"` (B, KB, MB, GB, any case; `"64M"` works too). Going over stops it, as `stop` does, with the reason `it used more than 64 MB, its memory limit`; the rest of the program keeps running, and a supervisor restarts it. Processes it starts afterwards get the same limit. See [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped). |
 | `process.share_memory(size: String)` | The running process and the ones it starts from now on may hold at most `size` together. When the group goes over, the one holding the most is stopped (usually the one that leaks), with the reason `its group went over 2 GB, the memory limit its processes share, and it held the most (1.4 GB)`. Works with `limit_memory`: each can have its own limit too. |
 | `process.memory() -> Int` | Bytes of memory the running process holds now. |
-| `process.set_priority(level)` | How urgent the running process is: `process.High`, `process.Normal` (every process starts there) or `process.Low`. High runs before the others; Low runs when nothing else waits, and after every 8 normal turns. See [priorities](concurrency.md#priorities-urgent-work-first). |
+| `process.High.set_priority()` | How urgent the running process is: `process.High`, `process.Normal` (every process starts there) or `process.Low`. High runs before the others; Low runs when nothing else waits, and after every 8 normal turns. See [priorities](concurrency.md#priorities-urgent-work-first). |
 | `process.priority() -> process.Priority` | The running process's priority. |
 | `process.current() -> Process` | The running process itself, to hand to others so they can watch or stop it. |
 | `process.link(p: Process)` | Links the current process and `p`: if either crashes or is stopped, the other is stopped too. |
@@ -1199,7 +1200,7 @@ A process can hold a few named values (a request id, a trace, the user it works 
 ```
 fn handle(req: http.Request) -> http.Response {
   process.put("request_id", req.header("x-request-id") ?? "none")
-  spawn send_receipt(order)       // send_receipt, and what it starts, see the same id
+  spawn send_receipt(req.body)    // send_receipt, and what it starts, see the same id
   ...
 }
 
@@ -1335,7 +1336,7 @@ let here = now.in_zone(montreal)                  // the same moment, seen from 
 print(here.format("D MMMM YYYY [at] HH:mm z"))    // 17 December 2026 at 09:30 EST
 let due = here.add_days(30)                       // 30 calendar days, same time of day
 let flight = time.parse("2026-12-17T09:30:00-05:00")?
-if time.since(started).in_seconds() > 5 { print("slow") }
+if started.since().in_seconds() > 5 { print("slow") }
 ```
 
 A `time.Time` is a moment (the field `t.ns`: nanoseconds since 1970 UTC, from 1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z, as in Go) plus where it's seen from:
@@ -1351,8 +1352,8 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 |---|---|
 | `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database Go, PHP and Linux use): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Capitals don't matter (`"america/sao_paulo"` works, as in PHP), and `zone_name()` gives the official spelling, `America/Sao_Paulo`, on every system. Editors complete the names inside the quotes and warn about one your computer doesn't have. Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
 | `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset |
-| `time.now_in(z)`, `time.today_in(z)` | Now, or midnight today, in a zone |
-| `time.date_in(z, y, m, d)`, `time.date_time_in(z, y, m, d, h, min, s)` | The first moment of a day, or a local date and time, in a zone: `time.date_time_in(montreal, 2026, 12, 17, 9, 30, 0)` |
+| `z.now_in()`, `z.today_in()` | Now, or midnight today, in a zone |
+| `z.date_in(y, m, d)`, `z.date_time_in(y, m, d, h, min, s)` | The first moment of a day, or a local date and time, in a zone: `montreal.date_time_in(2026, 12, 17, 9, 30, 0)` |
 | `t.zone_name()`, `t.zone_abbr()`, `t.is_dst()` | `"America/Montreal"`, `"EST"` or `"EDT"`, and whether daylight saving time is in effect |
 
 Around a daylight saving change, a local time that doesn't exist (2:30 on the night clocks jump to 3:00) or that happens twice (1:30 on the night they go back) is resolved exactly as Go does. `t.add_days(1)` keeps the time of day across the change (that day lasts 23 or 25 hours), while `t.add(time.hours(24))` adds exactly 24 hours.
@@ -1415,7 +1416,7 @@ weekday in Montreal: Thursday, is_weekend: false
 What to take from it:
 
 1. **Load a zone once and keep it.** `time.zone(...)` reads a file; pass the `Zone` around (or keep it in a struct) instead of loading it again for every date.
-2. **A `Time` is one moment.** `f.departs.add_minutes(590)` is the same instant wherever it's seen from; `.in_zone(sao_paulo)` only changes how it reads (09:55 in São Paulo is 12:55 UTC). Comparisons (`before`, `same`) and `time.between` use the moment, so a Montreal time and a São Paulo time compare correctly.
+2. **A `Time` is one moment.** `f.departs.add_minutes(590)` is the same instant wherever it's seen from; `.in_zone(sao_paulo)` only changes how it reads (09:55 in São Paulo is 12:55 UTC). Comparisons (`before`, `same`) and `between` use the moment, so a Montreal time and a São Paulo time compare correctly.
 3. **Calendar days and hours aren't the same thing.** On the night the clocks go back, `add_days(1)` keeps the time of day (12:00 to 12:00, 25 hours later), and `add(time.hours(24))` adds exactly 24 hours (11:00). Use `add_days`, `add_months` and the `next_*` helpers for calendar steps, and `add`/`add_hours` for durations.
 4. **The abbreviation is the zone's own.** `z` shows what the zone files call it: `EST`/`EDT` for Montreal, `-03` for São Paulo (Brazil has no official abbreviation, so the database writes the offset). Use `Z` (`-03:00`) when you want a number every time.
 5. **Text keeps its offset.** `time.parse("...-05:00")` gives a Time at -05:00 (as Go does); JSON writes it back with that offset. Call `.utc()` or `.in_zone(z)` to see it from somewhere else.
@@ -1453,7 +1454,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | Function | Gives |
 |---|---|
 | `time.now() -> Time` | The computer's clock |
-| `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` (`time.date_in` for a zone) |
+| `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` (`z.date_in(y, m, d)` for a zone) |
 | `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over, as in Go: month 13 is January of the next year, day 0 the last day of the month before |
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
 | `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`, `1850-01-01T00:00:00-05:17:32`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
@@ -1488,7 +1489,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 
 | Kind | Functions and methods |
 |---|---|
-| Shortcuts | `time.today()`, `time.tomorrow()`, `time.yesterday()`: midnight UTC; `time.today_in(z)` for a zone |
+| Shortcuts | `time.today()`, `time.tomorrow()`, `time.yesterday()`: midnight UTC; `z.today_in()` for a zone |
 | Questions | `t.is_today()`, `is_tomorrow()`, `is_yesterday()`, `is_past()`, `is_future()`, `is_weekend()`, `is_weekday()`, `is_same_day(u)`, `is_same_month(u)`, `is_same_year(u)`, `is_between(a, b)` (both included), `in_leap_year()` |
 | Edges | `t.start_of_hour()`, `end_of_hour()`, `end_of_day()`, `start_of_week()` (Monday), `end_of_week()` (Sunday), `end_of_month()`, `start_of_year()`, `end_of_year()`; an end is the last nanosecond (23:59:59.999999999) |
 | Moving | `t.add_weeks(n)`, `t.add_weekdays(n)` (Monday to Friday only), `next_day()`, `previous_day()`, `next_week()`, `previous_week()`, `next_month()`, `previous_month()`, `next_year()`, `previous_year()` |
@@ -1504,8 +1505,8 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | Function or method | Gives |
 |---|---|
 | `time.nanoseconds(n)`, `microseconds`, `milliseconds`, `seconds`, `minutes`, `hours`, `days` | A Duration (`time.days(1)` is exactly 24 hours; `t.add_days(1)` is a calendar day) |
-| `time.since(t)`, `time.until(t)` | From `t` to now, from now to `t` |
-| `time.between(a, b)` | From `a` to `b`: positive when `b` is later |
+| `t.since()`, `t.until()` | From `t` to now, from now to `t` |
+| `a.between(b)` | From `a` to `b`: positive when `b` is later |
 | `d.in_ms()`, `in_seconds()`, `in_minutes()`, `in_hours()`, `in_days()` | Whole units, toward zero |
 | `d.exact_seconds()` | A Float with the fraction: `1.5` |
 | `d.plus(e)`, `d.times(n)` | Sums and multiples |
