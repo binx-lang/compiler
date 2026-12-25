@@ -453,6 +453,18 @@ ws.close()
 
 **What it takes care of:** pings and pongs, the closing handshake, messages that come in pieces, and checking that text is valid UTF-8. A connection that goes quiet gets a ping, so a phone that lost its network is noticed. BinX passes all 517 cases of [Autobahn](https://github.com/crossbario/autobahn-testsuite), the test suite other implementations use, as a server and as a client; it declines the ones that ask for a smaller compression window, as the standard allows.
 
+**Speed.** Messages of 32 bytes echoed per second on an Apple M1, the client on the same computer (the best of three runs; no compression):
+
+| Connections | BinX | Go (gorilla) | Rust (tungstenite) | Rust (fastwebsockets) |
+|---|---|---|---|---|
+| 1 | 44,900 | 38,900 | 36,600 | 35,200 |
+| 64 | 136,100 | 112,700 | 115,500 | 128,500 |
+| 1,000 | 125,200 | 107,000 | 104,300 | 120,000 |
+| 64, with messages of 4 KB | 125,900 | 84,500 | 110,600 | 115,800 |
+| 64, sending 16 messages before reading | 358,100 | 340,100 | 371,800 | 385,900 |
+
+Almost all of that time is the system's own network calls.
+
 **Other sites' pages are refused.** A browser sends your visitor's cookies with a WebSocket, whichever site the page is from, so any page could speak in their name. BinX answers 403 unless the page is yours or listed in `origins`.
 
 **When the server stops**, it doesn't wait for open WebSockets, which could last for days: they're cut, and a page should connect again.
@@ -771,6 +783,18 @@ For something that must hold for many years, sign with Ed25519 too, and ask for 
 The same functions with `mldsa44` (smaller: a public key of 1,312 bytes, a signature of 2,420, a private key of 2,560) and `mldsa87` (stronger: 2,592, 4,627 and 4,896): `crypto.mldsa44_public_key(seed)`, `crypto.mldsa44_sign(key, msg)`, `crypto.mldsa44_verify(public_key, msg, signature)`, `crypto.mldsa44_sign_with(key, msg, context, random)`, `crypto.mldsa44_verify_with(public_key, msg, signature, context)`, `crypto.mldsa44_private_key(seed)`, `crypto.mldsa87_public_key(seed)`, `crypto.mldsa87_sign(key, msg)`, `crypto.mldsa87_verify(public_key, msg, signature)`, `crypto.mldsa87_sign_with(key, msg, context, random)`, `crypto.mldsa87_verify_with(public_key, msg, signature, context)` and `crypto.mldsa87_private_key(seed)`.
 
 **What needs no change:** SHA-256, HMAC, AES-256 and Argon2id. Quantum computers barely weaken those.
+
+**Speed.** One core of an Apple M1, in microseconds:
+
+| | BinX | Rust (aws-lc-rs) | Go 1.25 | OpenSSL 4.1 |
+|---|---|---|---|---|
+| ML-KEM-768: a public key from its seed | 7.8 | 10.4 | 31.6 | 35 |
+| ML-KEM-768: encapsulate | 7.6 | 11.3 | 36.9 | 24 |
+| ML-KEM-768: decapsulate, with the whole private key | 10.2 | 10.9 | 49.4 | 37 |
+| ML-DSA-65: sign, with the whole private key | 72 | 79 | | 520 |
+| ML-DSA-65: verify | 25 | 30 | | 100 |
+
+A new HTTPS connection with X25519MLKEM768 takes about 0.1 ms more than with X25519, both sides together.
 
 The code is [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), proven free of memory errors, and checked here against 2,203 of Project Wycheproof's vectors, OpenSSL and Go (`tests/quantum.rs`).
 
