@@ -453,17 +453,20 @@ ws.close()
 
 **What it takes care of:** pings and pongs, the closing handshake, messages that come in pieces, and checking that text is valid UTF-8. A connection that goes quiet gets a ping, so a phone that lost its network is noticed. BinX passes all 517 cases of [Autobahn](https://github.com/crossbario/autobahn-testsuite), the test suite other implementations use, as a server and as a client; it declines the ones that ask for a smaller compression window, as the standard allows.
 
-**Speed.** Messages of 32 bytes echoed per second on an Apple M1, the client on the same computer (the best of three runs; no compression):
+**Speed.** Messages of 32 bytes echoed per second on an Apple M1, the client on the same computer, without TLS:
 
 | Connections | BinX | Go (gorilla) | Rust (tungstenite) | Rust (fastwebsockets) |
 |---|---|---|---|---|
-| 1 | 44,900 | 38,900 | 36,600 | 35,200 |
-| 64 | 136,100 | 112,700 | 115,500 | 128,500 |
-| 1,000 | 125,200 | 107,000 | 104,300 | 120,000 |
-| 64, with messages of 4 KB | 125,900 | 84,500 | 110,600 | 115,800 |
-| 64, sending 16 messages before reading | 358,100 | 340,100 | 371,800 | 385,900 |
+| 1 | 36,400 | 38,200 | 33,700 | 35,200 |
+| 4 | 107,000 | 70,200 | 76,200 | 79,300 |
+| 64 | 135,800 | 112,100 | 117,600 | 133,800 |
+| 1,000 | 127,300 | 105,500 | 105,500 | 122,300 |
+| 64, with messages of 4 KB | 125,900 | 84,500 | 112,500 | 119,600 |
+| 64, sending 16 messages before reading | 1,898,000 | 336,700 | 366,300 | 375,900 |
 
-Almost all of that time is the system's own network calls.
+(The first two rows are the middle of 12 runs taken in turns; the others the best of three.)
+
+**Why the last row is so different.** Nearly all of this work is the system's own network calls. When several messages arrive at once, BinX keeps their answers for a moment and sends them in one call. An answer never waits for something slow: it leaves as soon as the messages that arrived are used up, or when the program waits, crashes or has computed for about 10 ms. With `together: false`, each leaves by itself.
 
 **Other sites' pages are refused.** A browser sends your visitor's cookies with a WebSocket, whichever site the page is from, so any page could speak in their name. BinX answers 403 unless the page is yours or listed in `origins`.
 
@@ -479,6 +482,7 @@ Almost all of that time is the system's own network calls.
 | `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. `0`: never |
 | `write_within` | 10,000 ms | How long the other side may take to accept a message. In a room, make it short: one slow visitor holds up the others that long |
 | `compress` | `false` | Packs messages of 32 bytes and more, when the other side can too: less traffic, more work |
+| `together` | `true` | The answers to messages that arrived at once leave in one network call (see above). With TLS, each always leaves by itself |
 | `protocols` | `[]` | The protocols spoken on top, best first: `["graphql-transport-ws"]` |
 | `origins` | `[]` | Server: the other sites whose pages may connect, like `"https://app.example.com"`; `"*"` is any |
 
