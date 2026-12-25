@@ -176,6 +176,7 @@ fn fs.exists(path: String) -> Bool
 fn fs.is_dir(path: String) -> Bool
 fn fs.size(path: String) -> Int!
 fn fs.rename(from: String, to: String) -> !
+fn fs.temp_dir() -> String!
 fn fs.remove(path: String) -> !
 fn fs.remove_all(path: String) -> !
 fn fs.make_dir(path: String) -> !

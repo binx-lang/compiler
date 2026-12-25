@@ -1355,7 +1355,8 @@ int64_t bx_fs_rename(const BxStr *from, const BxStr *to) {
 
 // Removes `p` and, if it is a folder, everything in it. Symbolic links are
 // removed, never followed, so nothing outside the folder is touched.
-static int remove_tree(char *p, size_t len, size_t cap) {
+int bx_remove_tree(char *p, size_t len, size_t cap); // temp.c too
+int bx_remove_tree(char *p, size_t len, size_t cap) {
     struct stat st;
     if (lstat(p, &st) < 0) return errno == ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return unlink(p) < 0 && errno != ENOENT ? -1 : 0;
@@ -1373,7 +1374,7 @@ static int remove_tree(char *p, size_t len, size_t cap) {
         }
         p[len] = '/';
         memcpy(p + len + 1, e->d_name, n + 1);
-        r = remove_tree(p, len + 1 + n, cap);
+        r = bx_remove_tree(p, len + 1 + n, cap);
         p[len] = 0;
     }
     int saved = errno;
@@ -1397,7 +1398,7 @@ int64_t bx_fs_remove_all(const BxStr *path) {
         set_err("remove", p, "refusing to remove this path");
         return 0;
     }
-    if (remove_tree(p, n, sizeof p) < 0) {
+    if (bx_remove_tree(p, n, sizeof p) < 0) {
         int e = errno;
         set_errno("remove", p, e);
         return 0;

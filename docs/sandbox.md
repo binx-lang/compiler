@@ -29,6 +29,7 @@ For a project you already have, `binx check --permissions` lists what your code 
 | `"network"` | Connecting and listening on the network | `false` |
 | `"read"` | Reading files in these folders (or these files) | none |
 | `"write"` | Reading **and** writing in these folders | none |
+| `"temp"` | [A folder of its own for temporary files](#a-folder-for-temporary-files) | `false` |
 | `"unsupported"` | What happens on a system that can't enforce the sandbox: `"refuse"` doesn't run the program, `"warn"` runs it unprotected with a warning | `"refuse"` |
 
 - **Permissions, owners and dates of files** can't be changed, not even in the `"write"` folders: Linux has no way to allow it only there.
@@ -37,6 +38,25 @@ For a project you already have, `binx check --permissions` lists what your code 
 - **Relative folders** are taken from where the program runs (its working directory), so `"data"` is `./data`. A folder that doesn't exist yet can't be allowed: create it before the program starts.
 - **Up to 48 folders.** For more, list their parent folder instead.
 - **Never allowed:** starting other programs or a copy of this one (`fork`, `exec`), and attaching to other processes (`ptrace`). It also can't signal other programs, read their memory, or connect to their local (Unix) sockets, such as Docker's, which would let it start anything. A program started from a sandboxed one wouldn't be sandboxed, so the build refuses [`import command`](stdlib.md#command-run-other-programs) in a sandboxed program, and anything else that tried would be an exploited bug.
+
+## A folder for temporary files
+
+`/tmp` holds the files of every program on the machine, so opening it would open those too. With `"temp": true`, the program gets a folder of its own instead:
+
+```json
+"sandbox": {"network": true, "temp": true}
+```
+
+```
+let dir = fs.temp_dir()
+fs.write("{dir}/upload.csv", req.body)
+```
+
+- **Private:** only this program can write there, and other users can't open it. The rest of `/tmp` stays closed.
+- **Empty at the start, gone at the end,** with everything in it, even if the program crashes or is killed. A small helper process (about 1.5 MB) waits for that; `ps` shows it as `binx: removes a program's temporary folder when it ends`.
+- **It's made in `TMPDIR`,** or `/tmp`. For files too large for the system's `/tmp`, point `TMPDIR` at another disk.
+
+`fs.temp_dir()` works without a sandbox too, and is handy in tests.
 
 ## What the program can still reach
 

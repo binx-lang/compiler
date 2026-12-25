@@ -40,6 +40,7 @@ extern fn bx_fs_write_bytes(path: String, data: Bytes) -> Bool
 extern fn bx_fs_write_bytes_to(fd: Int, data: Bytes) -> Bool
 extern fn bx_os_failed() -> Bool
 extern fn bx_os_take_error() -> String
+extern fn bx_fs_temp_dir() -> String?
 
 // An open file: from `open` (to read), `create` or `open_append` (to write).
 // Close it when you're done; a file being written is only complete then.
@@ -211,6 +212,23 @@ fn size(path: String) -> Int! {
 fn rename(from: String, to: String) -> ! {
   if not bx_fs_rename(from, to) {
     return error(bx_os_take_error())
+  }
+}
+
+/*
+  A folder for this program's temporary files: private to it, empty at the
+  start, and removed with everything in it when the program ends, even if
+  it crashes or is killed. The same folder every time it's asked for.
+
+    let dir = fs.temp_dir()
+    fs.write("{dir}/upload.csv", text)
+
+  In a sandbox it needs "temp": true in binx.json.
+*/
+fn temp_dir() -> String! {
+  match bx_fs_temp_dir() {
+    some(dir) -> dir
+    none -> error(bx_os_take_error())
   }
 }
 

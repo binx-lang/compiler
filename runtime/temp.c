@@ -1,0 +1,142 @@
+// fs.temp_dir: one folder for this program's temporary files, which only
+// its user can open, and which goes away with the program.
+//
+// "Goes away" also when the program crashes or is killed: a helper (this
+// same executable, started again) waits on a pipe that only the program
+// holds. The system closes it when the program ends, however it ends, and
+// the helper then removes the folder. It's started again rather than
+// forked, so it doesn't keep a copy of the program's memory.
+//
+// With a sandbox ("temp": true) the folder is made before the system's
+// rules start, and it's the only place added to them: the rest of /tmp
+// stays closed. Without one, it's made the first time it's asked for.
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+
+#include "bx.h"
+
+int bx_remove_tree(char *p, size_t len, size_t cap); // fs.c
+int bx_sandbox_on(void);                             // sandbox.c
+
+// The helper's name: what `ps` shows, and how it knows what it is.
+static char HELPER[] = "binx: removes a program's temporary folder when it ends";
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static char dir[PATH_MAX]; // "" until there is one
+static size_t dir_len;
+
+// First thing in main: when this is the helper, it never returns.
+void bx_temp_helper(int argc, char **argv);
+void bx_temp_helper(int argc, char **argv) {
+    if (argc != 2 || strcmp(argv[0], HELPER) != 0) return;
+    // Ctrl+C, a closed terminal or `kill` aimed at the whole group is for
+    // the program; this one still has to clean up after it.
+    setsid();
+    signal(SIGINT, SIG_IGN);
+    signal(SIGTERM, SIG_IGN);
+    signal(SIGHUP, SIG_IGN);
+    if (chdir("/") != 0) _exit(1);
+    for (int fd = 3; fd < 256; fd++) close(fd);
+    char c;
+    ssize_t n;
+    do n = read(0, &c, 1);
+    while (n > 0 || (n < 0 && errno == EINTR));
+    char p[PATH_MAX];
+    size_t len = strlen(argv[1]);
+    if (len >= sizeof p) _exit(1);
+    memcpy(p, argv[1], len + 1);
+    _exit(bx_remove_tree(p, len, sizeof p) < 0);
+}
+
+static int start_helper(char *path) {
+    char self[PATH_MAX];
+#if defined(__APPLE__)
+    uint32_t size = sizeof self;
+    if (_NSGetExecutablePath(self, &size) != 0) return ENAMETOOLONG;
+#else
+    snprintf(self, sizeof self, "/proc/self/exe");
+#endif
+    int ends[2];
+    if (pipe(ends) != 0) return errno;
+    // The end that's held isn't passed on to anyone: neither to the helper
+    // nor to a program started with `command`.
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_adddup2(&files, ends[0], 0);
+    posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    char *args[] = {HELPER, path, NULL}, *none[] = {NULL};
+    pid_t pid;
+    int e = posix_spawn(&pid, self, &files, NULL, args, none);
+    posix_spawn_file_actions_destroy(&files);
+    close(ends[0]);
+    if (e) close(ends[1]);
+    return e;
+}
+
+// Makes the folder. 0, or the system's reason.
+static int make(void) {
+    const char *base = getenv("TMPDIR");
+    if (!base || base[0] != '/') base = "/tmp";
+    char real[PATH_MAX], p[PATH_MAX];
+    if (!realpath(base, real)) return errno;
+    int n = snprintf(p, sizeof p, "%s/binx-XXXXXX", strcmp(real, "/") ? real : "");
+    if (n < 0 || (size_t)n >= sizeof p) return ENAMETOOLONG;
+    if (!mkdtemp(p)) return errno; // for its owner only (0700)
+    int e = start_helper(p);
+    if (e) {
+        rmdir(p);
+        return e;
+    }
+    memcpy(dir, p, (size_t)n + 1);
+    __atomic_store_n(&dir_len, (size_t)n, __ATOMIC_RELEASE);
+    return 0;
+}
+
+// sandbox.c, before the rules start ("temp": true). The folder.
+const char *bx_temp_start(void);
+const char *bx_temp_start(void) {
+    int e = make();
+    if (e) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "can't make the program's temporary folder (binx.json's \"sandbox\": \"temp\"): %s", strerror(e));
+        bx_fatal(msg);
+    }
+    return dir;
+}
+
+// Is `p` (a whole path) this folder, or in it?
+int bx_temp_has(const char *p);
+int bx_temp_has(const char *p) {
+    size_t n = __atomic_load_n(&dir_len, __ATOMIC_ACQUIRE);
+    return n && strncmp(p, dir, n) == 0 && (p[n] == '/' || !p[n]);
+}
+
+// fs.temp_dir: NULL with the reason as the process's error.
+BxStr *bx_fs_temp_dir(void);
+BxStr *bx_fs_temp_dir(void) {
+    char msg[200];
+    pthread_mutex_lock(&lock);
+    int e = 0, closed = !dir_len && bx_sandbox_on();
+    if (!dir_len && !closed) e = make();
+    pthread_mutex_unlock(&lock);
+    if (!e && !closed) return bx_str_from(dir, (int64_t)dir_len);
+    int n = closed ? snprintf(msg, sizeof msg, "no temporary folder: binx.json's \"sandbox\" doesn't allow one (add \"temp\": true)")
+                   : snprintf(msg, sizeof msg, "can't make a temporary folder: %s", strerror(e));
+    bx_err_put(bx_tls_worker->current, bx_str_from(msg, n));
+    return NULL;
+}

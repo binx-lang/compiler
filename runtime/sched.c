@@ -4437,7 +4437,10 @@ static void start_thread(pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
     exit(101);
 }
 
+void bx_temp_helper(int argc, char **argv); // temp.c
+
 int main(int argc, char **argv) {
+    bx_temp_helper(argc, argv);
     bx_os_set_args(argc, argv);
     // Line-buffered: each printed line appears at once, even in a log file
     // of a long-running server.

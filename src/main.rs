@@ -122,6 +122,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("hosts.c", include_str!("../runtime/hosts.c")),
     ("traps.c", include_str!("../runtime/traps.c")),
     ("acts.c", include_str!("../runtime/acts.c")),
+    ("temp.c", include_str!("../runtime/temp.c")),
     ("websocket.c", include_str!("../runtime/websocket.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
@@ -559,7 +560,7 @@ fn enforce_rules(l: &Loaded) {
         for u in &l.uses {
             let denied = match u.kind {
                 "network" => !sb.network,
-                "files" => sb.read.is_empty() && sb.write.is_empty(),
+                "files" => sb.read.is_empty() && sb.write.is_empty() && !sb.temp,
                 "programs" => true,
                 _ => false,
             };
@@ -581,7 +582,7 @@ fn enforce_rules(l: &Loaded) {
                     "other programs",
                     "a sandboxed program never starts another (that one wouldn't be sandboxed): run it outside, or take \"sandbox\" out of binx.json",
                 ),
-                _ => ("files", "list the folders it may use in binx.json: \"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}"),
+                _ => ("files", "list the folders it may use in binx.json: \"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}, or \"temp\": true for a temporary folder of its own"),
             };
             let d = diag::Diag::new(
                 format!(
@@ -767,7 +768,10 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         if !sb.write.is_empty() {
             can.push(format!("writing {}", sb.write.join(", ")));
         }
-        if sb.read.is_empty() && sb.write.is_empty() {
+        if sb.temp {
+            can.push("a temporary folder of its own".to_string());
+        }
+        if sb.read.is_empty() && sb.write.is_empty() && !sb.temp {
             can.push("no files".to_string());
         }
         lines.push(format!(

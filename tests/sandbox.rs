@@ -342,7 +342,7 @@ fn a_wrong_sandbox_setting_says_how_to_write_it() {
         ("{\"read\": \"data\"}", "\"sandbox\": \"read\" lists folders, like [\"data\", \"/var/log/app\"]"),
         ("{\"write\": [\"\"]}", "\"sandbox\": \"write\" lists folders, like [\"data\", \"/var/log/app\"]"),
         ("{\"unsupported\": \"ignore\"}", "\"sandbox\": \"unsupported\" is \"refuse\" (the default: a system that can't enforce the sandbox doesn't run the program) or \"warn\""),
-        ("{\"files\": true}", "\"sandbox\" doesn't know \"files\" (it has \"network\", \"read\", \"write\" and \"unsupported\")"),
+        ("{\"files\": true}", "\"sandbox\" doesn't know \"files\" (it has \"network\", \"read\", \"write\", \"temp\" and \"unsupported\")"),
     ] {
         project(&d, sb, "fn main() {\n  print(1)\n}\n");
         let o = binx(&d, &["build", "main.bx", "-o", "app"]);
