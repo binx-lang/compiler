@@ -1011,6 +1011,7 @@ type websocket.Options
   websocket.Options.ping_every: Int = 30_000
   websocket.Options.write_within: Int = 10_000
   websocket.Options.compress: Bool = false
+  websocket.Options.together: Bool = true
   websocket.Options.protocols: List[String] = []
   websocket.Options.origins: List[String] = []
 enum websocket.Message
