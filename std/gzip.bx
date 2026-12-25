@@ -14,6 +14,7 @@ extern fn bx_gzip_decompress(data: Bytes, max: Int) -> Bytes?
 extern fn bx_gzip_deflate(data: Bytes, level: Int) -> Bytes
 extern fn bx_gzip_inflate(data: Bytes, max: Int) -> Bytes?
 extern fn bx_gzip_crc32(data: Bytes, before: Int) -> Int
+extern fn bx_gzip_crc32c(data: Bytes, before: Int) -> Int
 extern fn bx_os_take_error() -> String
 
 // The data compressed at the default level (6, as gzip's and zlib's). The
@@ -92,4 +93,13 @@ fn inflate(data: Bytes, max: Int) -> Bytes! {
 */
 fn crc32(data: Bytes, before: Int) -> Int {
   bx_gzip_crc32(data, before)
+}
+
+/*
+  The CRC-32C checksum (Castagnoli's), used the same way: Kafka, Amazon
+  S3, Snappy's files, iSCSI and ext4 have this one. Processors have an
+  instruction for it, so it's the faster of the two on Intel and AMD.
+*/
+fn crc32c(data: Bytes, before: Int) -> Int {
+  bx_gzip_crc32c(data, before)
 }

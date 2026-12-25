@@ -396,8 +396,9 @@ fn main() -> ! {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// gzip.deflate, gzip.inflate and gzip.crc32: values other programs give
-/// (zlib's packed "Hello", the check value every CRC-32 is tested with),
+/// gzip.deflate, gzip.inflate, gzip.crc32 and gzip.crc32c: values other
+/// programs give (zlib's packed "Hello", the check values every CRC-32 and
+/// CRC-32C is tested with, RFC 3720's 32 zeros),
 /// round trips, damaged data and the limit.
 #[test]
 fn the_pieces_by_themselves() {
@@ -422,6 +423,11 @@ fn main() -> ! {
 
   print(gzip.crc32("123456789".to_bytes(), 0))
   print(gzip.crc32("56789".to_bytes(), gzip.crc32("1234".to_bytes(), 0)))
+  print(gzip.crc32c("123456789".to_bytes(), 0))
+  print(gzip.crc32c("56789".to_bytes(), gzip.crc32c("1234".to_bytes(), 0)))
+  print(gzip.crc32c("".to_bytes(), 7))
+  let zeros: List[Byte] = List.filled(32, 0)
+  print(gzip.crc32c(zeros.to_bytes(), 0))
 
   let noise = crypto.random_bytes(300_000)
   for data in ["".to_bytes(), "a".to_bytes(), noise + noise] {
@@ -450,7 +456,7 @@ fn main() -> ! {
              could not decompress: the file ends too early (it is truncated) no\n\
              could not decompress: a block has an invalid type no\n\
              could not decompress: the file ends too early (it is truncated) no\n\
-             3421780262\n3421780262\nround trips: ok\n",
+             3421780262\n3421780262\n3808858755\n3808858755\n7\n2324772522\nround trips: ok\n",
             "{}",
             text(&o)
         );

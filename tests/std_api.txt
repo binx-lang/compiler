@@ -222,6 +222,7 @@ fn gzip.decompress_up_to(data: Bytes, max: Int) -> Bytes!
 fn gzip.deflate(data: Bytes, level: Int) -> Bytes
 fn gzip.inflate(data: Bytes, max: Int) -> Bytes!
 fn gzip.crc32(data: Bytes, before: Int) -> Int
+fn gzip.crc32c(data: Bytes, before: Int) -> Int
 enum http.Shutdown
   http.Shutdown.Graceful(seconds: Int)
   http.Shutdown.Immediate

@@ -120,46 +120,76 @@ static int cpath(const BxStr *s, char *out, size_t cap, const char *what) {
 
 // ---------------------------------------------------------------- gzip
 
-// CRC-32 (the gzip checksum): the processor's own instruction when there
-// is one (64-bit ARM), else a table, 8 bytes at a time.
+// CRC-32 (the gzip checksum) and CRC-32C (Kafka's, S3's, iSCSI's): the
+// processor's own instructions where it has them (64-bit ARM; Intel and AMD
+// for CRC-32C), else tables, 8 bytes at a time.
 #if defined(__ARM_FEATURE_CRC32)
 #include <arm_acle.h>
-static uint32_t crc32_update(uint32_t c, const unsigned char *p, size_t n) {
-    while (n >= 8) {
-        uint64_t v;
-        memcpy(&v, p, 8);
-        c = __crc32d(c, v);
-        p += 8;
-        n -= 8;
+#define CRC_BY(name, word, byte)                                            \
+    static uint32_t name(uint32_t c, const unsigned char *p, size_t n) {    \
+        for (; n >= 8; p += 8, n -= 8) {                                    \
+            uint64_t v;                                                     \
+            memcpy(&v, p, 8);                                               \
+            c = word(c, v);                                                 \
+        }                                                                   \
+        while (n--) c = byte(c, *p++);                                      \
+        return c;                                                           \
     }
-    while (n--) c = __crc32b(c, *p++);
-    return c;
-}
+CRC_BY(crc32_update, __crc32d, __crc32b)
+CRC_BY(crc32c_update, __crc32cd, __crc32cb)
 static void crc_init(void) {}
 #else
-static uint32_t crc_table[8][256];
+typedef uint32_t CrcTable[8][256];
+static CrcTable crc_table, crc32c_table;
 
-static void crc_init(void) {
+static void crc_fill(CrcTable t, uint32_t poly) {
     for (uint32_t i = 0; i < 256; i++) {
         uint32_t c = i;
-        for (int k = 0; k < 8; k++) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
-        crc_table[0][i] = c;
+        for (int k = 0; k < 8; k++) c = c & 1 ? poly ^ (c >> 1) : c >> 1;
+        t[0][i] = c;
     }
-    for (int t = 1; t < 8; t++)
-        for (int i = 0; i < 256; i++) crc_table[t][i] = (crc_table[t - 1][i] >> 8) ^ crc_table[0][crc_table[t - 1][i] & 0xff];
+    for (int k = 1; k < 8; k++)
+        for (int i = 0; i < 256; i++) t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 0xff];
 }
 
-static uint32_t crc32_update(uint32_t c, const unsigned char *p, size_t n) {
+static void crc_init(void) {
+    crc_fill(crc_table, 0xedb88320u);
+    crc_fill(crc32c_table, 0x82f63b78u);
+}
+
+static uint32_t crc_by_table(CrcTable t, uint32_t c, const unsigned char *p, size_t n) {
     while (n >= 8) {
         uint32_t a = c ^ (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
-        c = crc_table[7][a & 0xff] ^ crc_table[6][a >> 8 & 0xff] ^ crc_table[5][a >> 16 & 0xff] ^ crc_table[4][a >> 24] ^
-            crc_table[3][p[4]] ^ crc_table[2][p[5]] ^ crc_table[1][p[6]] ^ crc_table[0][p[7]];
+        c = t[7][a & 0xff] ^ t[6][a >> 8 & 0xff] ^ t[5][a >> 16 & 0xff] ^ t[4][a >> 24] ^ t[3][p[4]] ^ t[2][p[5]] ^ t[1][p[6]] ^
+            t[0][p[7]];
         p += 8;
         n -= 8;
     }
-    while (n--) c = crc_table[0][(c ^ *p++) & 0xff] ^ (c >> 8);
+    while (n--) c = t[0][(c ^ *p++) & 0xff] ^ (c >> 8);
     return c;
 }
+
+static uint32_t crc32_update(uint32_t c, const unsigned char *p, size_t n) { return crc_by_table(crc_table, c, p, n); }
+
+#if defined(__x86_64__)
+#include <nmmintrin.h>
+__attribute__((target("sse4.2"))) static uint32_t crc32c_sse(uint32_t c, const unsigned char *p, size_t n) {
+    uint64_t c8 = c;
+    for (; n >= 8; p += 8, n -= 8) {
+        uint64_t v;
+        memcpy(&v, p, 8);
+        c8 = _mm_crc32_u64(c8, v);
+    }
+    c = (uint32_t)c8;
+    while (n--) c = _mm_crc32_u8(c, *p++);
+    return c;
+}
+static uint32_t crc32c_update(uint32_t c, const unsigned char *p, size_t n) {
+    return __builtin_cpu_supports("sse4.2") ? crc32c_sse(c, p, n) : crc_by_table(crc32c_table, c, p, n);
+}
+#else
+static uint32_t crc32c_update(uint32_t c, const unsigned char *p, size_t n) { return crc_by_table(crc32c_table, c, p, n); }
+#endif
 #endif
 static pthread_once_t crc_once = PTHREAD_ONCE_INIT;
 
@@ -785,6 +815,12 @@ BxStr *bx_gzip_deflate(const BxStr *data, int64_t level) {
 int64_t bx_gzip_crc32(const BxStr *data, int64_t before) {
     pthread_once(&crc_once, crc_init);
     return (int64_t)(uint32_t)~crc32_update(~(uint32_t)before, (const unsigned char *)data->data, (size_t)data->len);
+}
+
+// gzip.crc32c, the same way.
+int64_t bx_gzip_crc32c(const BxStr *data, int64_t before) {
+    pthread_once(&crc_once, crc_init);
+    return (int64_t)(uint32_t)~crc32c_update(~(uint32_t)before, (const unsigned char *)data->data, (size_t)data->len);
 }
 
 // ---------------------------------------------------------------- files
