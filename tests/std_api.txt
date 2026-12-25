@@ -70,6 +70,35 @@ fn crypto.aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -
 fn crypto.ed25519_public_key(seed: Bytes) -> Bytes
 fn crypto.ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
 fn crypto.ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+type crypto.Encapsulated
+  crypto.Encapsulated.secret: Bytes
+  crypto.Encapsulated.ciphertext: Bytes
+fn crypto.mlkem768_public_key(seed: Bytes) -> Bytes!
+fn crypto.mlkem768_private_key(seed: Bytes) -> Bytes!
+fn crypto.mlkem768_encapsulate(public_key: Bytes) -> Encapsulated!
+fn crypto.mlkem768_decapsulate(key: Bytes, ciphertext: Bytes) -> Bytes!
+fn crypto.mlkem1024_public_key(seed: Bytes) -> Bytes!
+fn crypto.mlkem1024_private_key(seed: Bytes) -> Bytes!
+fn crypto.mlkem1024_encapsulate(public_key: Bytes) -> Encapsulated!
+fn crypto.mlkem1024_decapsulate(key: Bytes, ciphertext: Bytes) -> Bytes!
+fn crypto.mldsa44_public_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa44_private_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa44_sign(key: Bytes, msg: Bytes) -> Bytes!
+fn crypto.mldsa44_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes!
+fn crypto.mldsa44_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+fn crypto.mldsa44_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool
+fn crypto.mldsa65_public_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa65_private_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa65_sign(key: Bytes, msg: Bytes) -> Bytes!
+fn crypto.mldsa65_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes!
+fn crypto.mldsa65_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+fn crypto.mldsa65_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool
+fn crypto.mldsa87_public_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa87_private_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa87_sign(key: Bytes, msg: Bytes) -> Bytes!
+fn crypto.mldsa87_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes!
+fn crypto.mldsa87_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+fn crypto.mldsa87_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool
 fn crypto.pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
 fn crypto.md5(data: Bytes) -> Bytes
 fn crypto.sha1(data: Bytes) -> Bytes
@@ -933,6 +962,7 @@ type tls.Conn
   tls.Conn.config: Int
 fn tls.Conn.peer_subject(self) -> String
 fn tls.Conn.alpn(self) -> String
+fn tls.Conn.key_exchange(self) -> String
 fn tls.Conn.read(self) -> String?
 fn tls.Conn.read_within(self, ms: Int) -> String?
 @ignorable fn tls.Conn.write(self, data: String) -> Bool

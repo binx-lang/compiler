@@ -690,3 +690,65 @@ fn binx_sign_explains_its_mistakes() {
         text(&o)
     );
 }
+
+/// Keys of the kind ssh-mldsa44-ed25519 (Ed25519 and ML-DSA together, both
+/// needed) sign packages like any other SSH key, where OpenSSH has them.
+#[test]
+fn keys_that_hold_against_quantum_computers() {
+    let kinds = Command::new("ssh").args(["-Q", "key-sig"]).output();
+    if !kinds.is_ok_and(|o| text(&o).contains("ssh-mldsa44-ed25519\n")) {
+        eprintln!("this computer's OpenSSH doesn't have ssh-mldsa44-ed25519 keys: skipped");
+        return;
+    }
+    let lab = Lab::new("quantum");
+    let key = lab.dir.join("author").display().to_string();
+    let make = ["-q", "-t", "mldsa44-ed25519", "-N", "", "-f", &key];
+    lab.ok("ssh-keygen", &lab.dir, &make);
+    let shown = lab.ok("ssh-keygen", &lab.dir, &["-lf", &format!("{key}.pub")]);
+    let fp = shown.split_whitespace().nth(1).unwrap();
+
+    let (url, src) = lab.package();
+    lab.release(&src, "1.0.0", 2, Some(&key));
+    let app = lab.app(&url, "v1.0.0", "");
+    let o = lab.binx(&app, &["run", "main.bx"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("42"), "{}", text(&o));
+    let lock = fs::read_to_string(app.join("binx.lock")).unwrap();
+    assert!(lock.contains(fp), "{lock}");
+}
+
+/// An older OpenSSH can't check such a signature. That is refused, and said
+/// as it is: nobody changed the tag.
+#[test]
+fn a_key_openssh_does_not_know_is_said_as_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Lab::new("older-ssh");
+    let (author, _) = lab.key("author");
+    let (url, src) = lab.package();
+    lab.release(&src, "1.0.0", 2, Some(&author));
+    let app = lab.app(&url, "v1.0.0", "");
+
+    // What OpenSSH 9.2 answers for an ssh-mldsa44-ed25519 signature.
+    let bin = lab.dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("ssh-keygen");
+    fs::write(
+        &fake,
+        "#!/bin/sh\ncat >/dev/null\necho 'sshsig_wrap_verify: parse signature object: unknown or unsupported key type' >&2\necho 'Could not verify signature.'\nexit 255\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "main.bx"])
+        .current_dir(&app)
+        .env("BINX_HOME", lab.dir.join("home"))
+        .env("HOME", &lab.dir)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let said = text(&o);
+    assert!(said.contains("'s tag v1.0.0 can't be checked here: it is signed with a kind of key this computer's OpenSSH doesn't know"), "{said}");
+    assert!(!said.contains("was changed"), "{said}");
+}

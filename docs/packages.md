@@ -230,6 +230,8 @@ signed v1.2.0 with the key SHA256:JX8TULpFWEOVSO2U30lDEws1ij3C657BaI/Ia3kg2NI
 
 It makes the tag `v1.2.0` and signs it with your SSH key: `--key file`, else git's `user.signingkey`, else `~/.ssh/id_ed25519.pub`. These are git's own SSH signatures, the ones GitHub marks "Verified", so `git tag -s v1.2.0` (with `gpg.format=ssh`) works too. `binx sign` refuses to sign over uncommitted changes, never reuses an existing tag, and checks the signature it just made. If anything goes wrong, it deletes the tag again.
 
+**A key that holds against quantum computers:** `ssh-keygen -t mldsa44-ed25519` makes an SSH key that is Ed25519 and ML-DSA together, and a signature needs both. `binx sign --key ~/.ssh/id_mldsa44_ed25519.pub` signs with it. It needs OpenSSH 10.6 or newer (October 2026), on your computer **and on your users'**: an older one can't check it, and `binx` then refuses the version and says why. Until most people have it, sign with Ed25519. When you change keys, publish the new fingerprint first, so your users can add it to `"signers"`.
+
 **For a package's user**, nothing to do. When BinX downloads a version, it checks its tag's signature with the system's `ssh-keygen` (OpenSSH 8.1 or newer, on every Mac and Linux). The first time, it records the signer in `binx.lock` and says so, the way SSH remembers a server's key:
 
 ```

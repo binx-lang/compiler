@@ -180,9 +180,15 @@ pub fn signer(repo: &Path, commit: &str, version: &str, what: &str) -> Result<Si
         ));
     }
     check(payload, sig, "git").map(Signer::Signed).map_err(|why| {
+        if why == NEWER_KEY {
+            return format!("{what}'s tag {tag} can't be checked here: {why}");
+        }
         format!("the signature on {what}'s tag {tag} doesn't check out ({why}): the tag was changed after it was signed, so these may not be its author's files. Don't use this version")
     })
 }
+
+/// Why `check` can't say anything about a signature: it isn't a bad one.
+const NEWER_KEY: &str = "it is signed with a kind of key this computer's OpenSSH doesn't know. Keys that hold against quantum computers (ssh-mldsa44-ed25519) need OpenSSH 10.6 or newer";
 
 /// Checks an SSH signature (`ssh-keygen -Y`) of `payload` in namespace
 /// `ns`: the signing key's fingerprint, or why not.
@@ -220,6 +226,9 @@ pub fn check(payload: &[u8], sig: &[u8], ns: &str) -> Result<String, String> {
         String::from_utf8_lossy(&out.stderr)
     );
     if !out.status.success() {
+        if text.contains("unknown or unsupported key type") {
+            return Err(NEWER_KEY.to_string());
+        }
         return Err(text
             .trim()
             .lines()

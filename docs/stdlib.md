@@ -500,6 +500,7 @@ fn main() {
 | `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. Go calls this `NextProtos`. |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
 | `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins, as in Go). A client offering only others is refused; one offering none gets in. |
+| `c.key_exchange() -> String` | How the connection's keys were agreed on: `"X25519MLKEM768"` (which [holds against quantum computers](#quantum-computers) too), `"X25519"`, `"P-256"` or `"P-384"`. `""` before the handshake: on a server, ask after the first read or write. |
 | `c.alpn() -> String` | The protocol ALPN agreed on (`"h2"`, `"http/1.1"`...), or `""` if none was (the other side doesn't do ALPN). |
 | `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
 | `tls.upgrade(tcp, host) -> tls.Conn!`, `tls.upgrade_with(tcp, host, ca_file)` | TLS on a connection opened with `net.connect`, for protocols that start in plain text and then switch (PostgreSQL, SMTP's STARTTLS). On an error, `tcp` is closed. |
@@ -550,7 +551,7 @@ the certificate of "localhost" was refused: it isn't signed by a trusted certifi
 
 The trusted authorities are the system's: `/etc/ssl/cert.pem` on macOS and Alpine, `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu, `/etc/pki/tls/certs/ca-bundle.crt` on Fedora and RHEL. Set `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` to use others, as OpenSSL and Go programs do. A `scratch` container has none: copy a CA bundle in and point `SSL_CERT_FILE` at it.
 
-What's on: ECDHE key exchange only (X25519, P-256, P-384), so past traffic stays secret even if a key leaks later; AES-GCM and ChaCha20-Poly1305; RSA and ECDSA certificates. What's off: TLS 1.0 and 1.1, renegotiation, static RSA key exchange, and old ciphers.
+What's on: ECDHE key exchange only (X25519MLKEM768, X25519, P-256, P-384), so past traffic stays secret even if a key leaks later; AES-GCM and ChaCha20-Poly1305; RSA and ECDSA certificates. What's off: TLS 1.0 and 1.1, renegotiation, static RSA key exchange, and old ciphers.
 
 ## `crypto`: hashing, MACs and secure random bytes
 
@@ -694,6 +695,85 @@ Some certificates pair a curve with another hash. For those, `crypto.p256_verify
 
 These and the RSA functions are checked against 4,347 of Project Wycheproof's vectors, RFC 6979's signatures, and OpenSSL both ways (`tests/signatures.rs`).
 
+### Quantum computers
+
+A large enough quantum computer would break RSA and the curves (X25519, P-256, Ed25519). Nobody has one today, but two things can't wait for it: traffic recorded today can be read the day it exists, and a signature that must hold for 20 years has to survive it.
+
+**HTTPS is ready, and there's nothing to do.** `http`, `tls` and every package on them (databases, mail, gRPC...) offer the key exchange **X25519MLKEM768**, the one Chrome, Firefox, Go and Cloudflare use, first. The keys come from both X25519 and ML-KEM together: somebody has to break both. When the other side doesn't have it, the connection uses X25519 as before, without an extra round trip. `c.key_exchange()` says which one a connection used:
+
+```binx
+import tls
+
+fn main() -> ! {
+  let c = tls.connect("cloudflare.com", 443)
+  print(c.key_exchange())     // X25519MLKEM768
+  c.close()
+}
+```
+
+To choose the key exchanges a program offers and accepts, in your order, run it with `BINX_TLS_GROUPS=X25519MLKEM768,X25519` (the names are `X25519MLKEM768`, `X25519`, `P-256` and `P-384`). `BINX_TLS_GROUPS=X25519MLKEM768` alone refuses everything a quantum computer could read, and every site that doesn't have it yet.
+
+**Agreeing on a secret: ML-KEM** (FIPS 203), for a protocol of your own. The receiver gives out a public key; the sender gets a new secret, and a ciphertext that gives it to the receiver:
+
+```binx
+import crypto
+
+fn main() -> ! {
+  // The receiver: a seed to keep secret, a public key to give out.
+  let seed = crypto.random_bytes(64)
+  let public_key = crypto.mlkem768_public_key(seed)
+
+  // The sender: a new secret, and what to send.
+  let sent = crypto.mlkem768_encapsulate(public_key)
+
+  // The receiver has the same 32 bytes now: a key for aes256_gcm_seal.
+  let secret = crypto.mlkem768_decapsulate(seed, sent.ciphertext)
+  print(secret == sent.secret)     // true
+}
+```
+
+ML-KEM is young. Use it together with an exchange that has been attacked for decades, as TLS does, and hash both secrets into one key.
+
+| Function | Gives |
+|---|---|
+| `crypto.mlkem768_public_key(seed) -> Bytes!` | The public key (1,184 bytes) of a 64-byte secret seed (`crypto.random_bytes(64)`). |
+| `crypto.mlkem768_encapsulate(public_key) -> crypto.Encapsulated!` | `secret`, 32 new random bytes to keep, and `ciphertext` (1,088 bytes) to send. `Invalid` when those bytes aren't an ML-KEM-768 public key. |
+| `crypto.mlkem768_decapsulate(key, ciphertext) -> Bytes!` | The secret in `ciphertext`; `key` is the seed or the whole private key. A ciphertext somebody changed gives *another secret*, not an error (that's how ML-KEM is defined): what you decrypt with it fails. `Invalid` for a wrong length, or bytes that aren't a private key. |
+| `crypto.mlkem768_private_key(seed) -> Bytes!` | The whole private key (2,400 bytes), for a program that opens many secrets with one key: `decapsulate` then skips computing it each time. |
+
+`crypto.mlkem1024_public_key`, `crypto.mlkem1024_encapsulate`, `crypto.mlkem1024_decapsulate` and `crypto.mlkem1024_private_key` are the same with the stronger ML-KEM-1024 (public key and ciphertext 1,568 bytes, private key 3,168).
+
+**Signing: ML-DSA** (FIPS 204), used like Ed25519:
+
+```binx
+import crypto
+
+fn main() -> ! {
+  let seed = crypto.random_bytes(32)                   // keep it secret
+  let public_key = crypto.mldsa65_public_key(seed)     // share this one
+  let contract = "Montreal, 2026 to 2046".to_bytes()
+  let signature = crypto.mldsa65_sign(seed, contract)
+  print(crypto.mldsa65_verify(public_key, contract, signature))     // true
+}
+```
+
+For something that must hold for many years, sign with Ed25519 too, and ask for both signatures.
+
+| Function | Gives |
+|---|---|
+| `crypto.mldsa65_public_key(seed) -> Bytes!` | The public key (1,952 bytes) of a 32-byte secret seed. |
+| `crypto.mldsa65_sign(key, msg) -> Bytes!` | The signature (3,309 bytes) of `msg`; `key` is the seed or the whole private key. Part of it is random, so each call gives another one. `Invalid` when the key isn't one. |
+| `crypto.mldsa65_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a wrong length. |
+| `crypto.mldsa65_sign_with(key, msg, context, random) -> Bytes!` | For one purpose only: a signature made with the context `"invoice"` doesn't pass as one for `"refund"` (at most 255 bytes). `random` is 32 random bytes; 32 zeros give the same signature every time. |
+| `crypto.mldsa65_verify_with(public_key, msg, signature, context) -> Bool` | Checks a signature made with a context. |
+| `crypto.mldsa65_private_key(seed) -> Bytes!` | The whole private key (4,032 bytes), for a program that signs a lot: `sign` then skips computing it each time. |
+
+The same functions with `mldsa44` (smaller: a public key of 1,312 bytes, a signature of 2,420, a private key of 2,560) and `mldsa87` (stronger: 2,592, 4,627 and 4,896): `crypto.mldsa44_public_key`, `crypto.mldsa44_sign`, `crypto.mldsa44_verify`, `crypto.mldsa44_sign_with`, `crypto.mldsa44_verify_with`, `crypto.mldsa44_private_key`, `crypto.mldsa87_public_key`, `crypto.mldsa87_sign`, `crypto.mldsa87_verify`, `crypto.mldsa87_sign_with`, `crypto.mldsa87_verify_with` and `crypto.mldsa87_private_key`.
+
+**What needs no change:** SHA-256, HMAC, AES-256 and Argon2id. Quantum computers barely weaken those.
+
+The code is [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), proven free of memory errors, and checked here against 2,203 of Project Wycheproof's vectors, OpenSSL and Go (`tests/quantum.rs`).
+
 ### Encrypting
 
 Encrypting data to keep, and reading it back:
@@ -713,7 +793,7 @@ fn main() {
 }
 ```
 
-All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
+All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
 
 ```binx
 import crypto

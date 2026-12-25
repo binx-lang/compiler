@@ -423,6 +423,33 @@ fn proxy(from: u16, to: u16, hello: Change, answer: Change) {
     });
 }
 
+/// runtime/mbedtls/binx.patch is what BinX adds to Mbed TLS, to put back
+/// after an update: every line it adds is in the files.
+#[test]
+fn the_patch_is_what_was_changed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let patch = fs::read_to_string(root.join("runtime/mbedtls/binx.patch")).unwrap();
+    let mut file = String::new();
+    let mut lines = 0;
+    for l in patch.lines() {
+        if let Some(name) = l.strip_prefix("+++ b/") {
+            file = fs::read_to_string(root.join(name)).unwrap();
+        } else if let Some(added) = l.strip_prefix('+') {
+            assert!(file.lines().any(|x| x == added), "{added}");
+            lines += 1;
+        }
+    }
+    let marked = Command::new("grep")
+        .args(["-rlE", "BinX|bx_", "runtime/mbedtls/library"])
+        .args(["runtime/mbedtls/include"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let files = patch.lines().filter(|l| l.starts_with("+++ ")).count();
+    assert_eq!(text(&marked).lines().count(), files);
+    assert!(lines > 50, "{lines}");
+}
+
 /// Key shares changed on their way: the connection fails, on both sides,
 /// and the server goes on with the next one.
 #[test]
