@@ -1,0 +1,49 @@
+// test-panic: assert_eq failed: got [Line { item: "latte", cents: 525 }], expected [Line { item: "latte", cents: 550 }] (at asserts_whole.bx:48)
+// assert_eq on whole values: lists, Maps, enums and types, shown as dump
+// shows them when they differ. `[]` and `{}` take the other side's type.
+
+enum Payment {
+  Cash
+  Card(last4: String)
+}
+
+type Line {
+  item: String
+  cents: Int
+}
+
+type Order {
+  id: Int
+  paid: Payment = Cash
+  lines: List[Line] = []
+}
+
+fn cities() -> List[String] {
+  ["Montreal", "Laval"]
+}
+
+fn no_bytes() -> List[Byte] {
+  []
+}
+
+fn main() {
+  assert_eq(cities(), ["Montreal", "Laval"])
+  assert_eq({"Laval": 1}, {"Laval": 1})
+  assert_eq(Order(1), Order(1, Cash, []))
+  assert_eq(Order(1).paid, Cash)
+  assert_eq("é".to_bytes(), "é".to_bytes())
+  assert_eq([19.99], [19.990])
+
+  // The empty side has the other's type, on either side.
+  var names = cities()
+  print("{names == []} {[] == names} {{} == {"a": 1}} {names != []}")
+  names.truncate(0)
+  assert_eq(names, [])
+  assert_eq([], names)
+  assert_eq(no_bytes(), [])
+  assert_eq(Order(1).lines, [])
+  print("all checks passed")
+
+  let order = Order(id: 2, paid: Card("4242"), lines: [Line("latte", 525)])
+  assert_eq(order.lines, [Line("latte", 550)])
+}

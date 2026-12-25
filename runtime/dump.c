@@ -258,6 +258,17 @@ void bx_dump_value(int64_t v, const int64_t *d, const BxStr *text) {
     dput(&out, "\n", 1);
 }
 
+// One value (borrowed) as text of its own: in the message of an `assert_eq`
+// that compares lists, Maps, types or enums.
+BxStr *bx_dump_text(int64_t v, const int64_t *d) {
+    DBuf b = {0};
+    depth = depth_wanted();
+    fmt(&b, v, d, 0, 0);
+    BxStr *s = bx_str_from(b.p, (int64_t)b.len);
+    free(b.p);
+    return s;
+}
+
 // Writes the dump. `stop` (dd): then ends the program with exit status 1.
 void bx_dump_end(int64_t stop) {
     fflush(stdout); // what the program printed before comes first

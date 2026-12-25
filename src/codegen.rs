@@ -3236,6 +3236,20 @@ impl<'a> Gen<'a> {
                             let l = self.string_label(s);
                             self.load_addr("x0", &l);
                         }
+                        // Only in `assert_eq`'s message: as `dump` writes it.
+                        InterpPart::Expr(x) if self.ty(x).shown_whole() => {
+                            self.expr(x, true);
+                            self.push_owned(true);
+                            let desc = self.dump_desc(&self.ty(x).clone());
+                            self.emit("ldr x0, [sp]");
+                            self.load_addr("x1", &desc);
+                            self.call("bx_dump_text");
+                            self.emit("ldr x1, [sp]");
+                            self.emit("str x0, [sp]");
+                            self.emit("mov x0, x1");
+                            self.release_x0();
+                            continue;
+                        }
                         InterpPart::Expr(x) => {
                             self.expr(x, true);
                             match self.ty(x) {

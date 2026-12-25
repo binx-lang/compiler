@@ -5992,6 +5992,23 @@ error: List[Byte] cannot be converted to JSON
   = help: JSON works with Int, Bool, String, lists, optionals and your own types made of those
 ```
 
+### `==` cannot be used with List[unknown] and List[unknown]
+
+```binx
+fn main() {
+  print([] == [])
+}
+```
+
+```text
+error: `==` cannot be used with List[unknown] and List[unknown]
+ --> app.bx:2:9
+  |
+2 |   print([] == [])
+  |         ^^^^^^^^
+  = help: both sides are empty, and nothing says what they would hold: compare with a list or a Map that has a type
+```
+
 ## methods
 
 ### `P` has a field named `timeout` already

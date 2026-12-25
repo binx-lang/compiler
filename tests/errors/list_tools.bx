@@ -170,3 +170,8 @@ fn main() {
   let xs: List[Byte] = [72, 105]
   print(json.encode(xs))
 }
+
+// case: `==` cannot be used with List[unknown] and List[unknown]
+fn main() {
+  print([] == [])
+}

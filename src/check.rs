@@ -57,6 +57,17 @@ pub enum Type {
     Json,
 }
 
+impl Type {
+    /// More than a number, a Bool or a text: a string can't hold it with
+    /// `{...}`, and `assert_eq`'s message shows it as `dump` does.
+    pub fn shown_whole(&self) -> bool {
+        !matches!(
+            self,
+            Type::Int | Type::Float | Type::Decimal | Type::Bool | Type::Str | Type::Never
+        )
+    }
+}
+
 /// What reading an item of a list gives: the item, or for a Byte an Int.
 pub fn read_as(item: &Type) -> Type {
     match item {
@@ -4245,7 +4256,8 @@ impl Checker {
                         let mut t = self.expr(x, true)?;
                         // A copied literal reads as its original did:
                         // `assert_eq(price, 100.00)` says "expected 100.00".
-                        if let Some(&orig) = self.twins.get(&x.id) {
+                        let twin = self.twins.get(&x.id).copied();
+                        if let Some(orig) = twin {
                             match self.types[orig] {
                                 Type::Decimal => {
                                     self.lit_as_decimal(x);
@@ -4257,15 +4269,8 @@ impl Checker {
                             }
                             t = self.types[x.id].clone();
                         }
-                        if !matches!(
-                            t,
-                            Type::Int
-                                | Type::Float
-                                | Type::Decimal
-                                | Type::Bool
-                                | Type::Str
-                                | Type::Never
-                        ) {
+                        // `assert_eq` shows a list or a type as `dump` does.
+                        if twin.is_none() && t.shown_whole() {
                             let help = if t == Type::Bytes {
                                 "Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? \"?\"}`"
                             } else {
@@ -4405,6 +4410,13 @@ impl Checker {
                     rt = Type::Float;
                 } else if rt == Type::Float && lt == Type::Int && self.lit_as_float(l) {
                     lt = Type::Float;
+                } else if matches!(op, BinOp::Eq | BinOp::Ne) && lt != rt {
+                    // `words == []`: an empty list or Map is of the other's type.
+                    if contains_never(&rt) && compat(&rt, &lt) == Some(false) {
+                        rt = lt.clone();
+                    } else if contains_never(&lt) && compat(&lt, &rt) == Some(false) {
+                        lt = rt.clone();
+                    }
                 }
                 let num = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Decimal);
                 let both =
@@ -4499,6 +4511,9 @@ impl Checker {
                         // by item (`lists::lower` writes the function).
                         let deep = lt == rt && matches!(lt, Type::Struct(_) | Type::Enum(_) | Type::List(_) | Type::Map(..));
                         if deep {
+                            if contains_never(&lt) {
+                                return Err(bad.help("both sides are empty, and nothing says what they would hold: compare with a list or a Map that has a type"));
+                            }
                             if let Some(inside) = self.no_equality(&lt, &mut HashSet::new()) {
                                 let what = self.tn(&inside);
                                 return Err(bad.help(if inside == lt {
