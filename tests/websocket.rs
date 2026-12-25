@@ -1,0 +1,777 @@
+//! WebSockets (std/websocket.bx, runtime/websocket.c): BinX's client against
+//! its own server, raw frames as no good client would send them, servers
+//! that answer wrongly, TLS, a proxy, and connections that go quiet.
+//!
+//! The Autobahn suite, every other implementation's test, is run by hand:
+//! ci/autobahn.sh.
+
+mod ports;
+use ports::free_port;
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("binx-ws-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Runs `binx test` on this program's tests; they must all pass.
+fn check(name: &str, src: &str) {
+    let dir = temp(name);
+    fs::write(dir.join("ws_test.bx"), src).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["test", "ws_test.bx"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// What every program here starts with: an echo server.
+const START: &str = r#"import http
+import net
+import time
+import websocket
+
+fn echo(ws: websocket.Socket) -> ! {
+  while true {
+    match ws.receive()? {
+      some(m) -> ws.send_message(m)
+      none -> return
+    }
+  }
+}
+
+fn listen(port: Int, route: fn(http.Request) -> http.Response) -> ! {
+  match net.listen(port) {
+    some(l) -> {
+      spawn http.serve_on(l, 0, route, http.Immediate, http.start_plain)
+    }
+    none -> return Unavailable("port {port} is taken")
+  }
+}
+
+fn long(n: Int) -> String {
+  var parts: List[String] = []
+  for i in 0..n {
+    parts.push("Montreal {i} ")
+  }
+  parts.join("")
+}
+
+fn round(ws: websocket.Socket, text: String) -> ! {
+  ws.send(text)
+  let back = ws.receive_text()
+  assert_eq(back ?? "closed", text)
+}
+"#;
+
+fn program(tests: &str) -> String {
+    let mut src = format!("{START}\n{tests}");
+    // Only what the program uses may be imported.
+    for m in ["time"] {
+        if !src.contains(&format!("{m}.")) {
+            src = src.replace(&format!("import {m}\n"), "");
+        }
+    }
+    src
+}
+
+#[test]
+fn messages_of_every_size() {
+    let port = free_port();
+    check(
+        "sizes",
+        &program(
+            &r#"
+fn route(req: http.Request) -> http.Response {
+  websocket.accept_with(req, websocket.Options(compress: true, protocols: ["b", "a"]), echo)
+}
+
+fn test_sizes_and_kinds() -> ! {
+  listen(PORT, route)
+  for zip in [false, true] {
+    let o = websocket.Options(compress: zip, protocols: ["a", "b"])
+    let ws = websocket.connect_with("ws://localhost:PORT/", o, http.request())
+    assert_eq(ws.zips, zip)
+    assert_eq(ws.protocol, "b")
+    for t in ["", "é", long(9), long(10), long(300), long(6000)] {
+      round(ws, t)
+    }
+    ws.send_bytes("abc".to_bytes())
+    match ws.receive()? {
+      some(m) -> match m {
+        Binary(b) -> assert_eq(b.hex(), "616263")
+        Text(_) -> assert(false)
+      }
+      none -> assert(false)
+    }
+    ws.send_json({"city": "Laval"})
+    let sent = ws.receive_text()
+    assert_eq(sent ?? "", "\{\"city\":\"Laval\"\}")
+    assert(ws.is_open())
+    ws.close()
+    assert(not ws.is_open())
+    assert(not ws.send("late")?)
+    let after = ws.receive_text()
+    assert_eq(after ?? "gone", "gone")
+  }
+}
+"#
+            .replace("PORT", &port.to_string()),
+        ),
+    );
+}
+
+#[test]
+fn many_processes_and_connections() {
+    let port = free_port();
+    check(
+        "many",
+        &program(
+            &r#"
+fn route(req: http.Request) -> http.Response {
+  websocket.accept(req, echo)
+}
+
+fn say(ws: websocket.Socket, text: String, done: Channel[Bool]) -> ! {
+  for _i in 0..50 {
+    ws.send(text)
+  }
+  done.send(true)
+}
+
+// Ten processes send on one connection: every message arrives whole.
+fn test_many_senders() -> ! {
+  listen(PORT, route)
+  let ws = websocket.connect("ws://localhost:PORT/")
+  let done: Channel[Bool] = channel()
+  var texts: List[String] = []
+  for i in 0..10 {
+    texts.push("{i}:" + long(i * 200))
+  }
+  for t in texts {
+    spawn say(ws, t, done)
+  }
+  for _i in 0..500 {
+    let got = ws.receive_text()
+    assert(texts.contains(got ?? "closed"))
+  }
+  ws.close()
+}
+
+fn test_one_text_to_everybody() -> ! {
+  listen(NEXT, fn(req) => websocket.accept_with(req, websocket.Options(compress: true), fn(ws) => room(ws)))
+  let a = websocket.connect("ws://localhost:NEXT/")
+  let b = websocket.connect_with("ws://localhost:NEXT/", websocket.Options(compress: true), http.request())
+  let c = websocket.connect("ws://localhost:NEXT/")
+  // A client may do it as well.
+  c.close()
+  assert_eq(websocket.send_to_all([a, b, c], "bonjour à tous, de Montréal à Québec").len(), 2)
+  for ws in [a, b] {
+    let got = ws.receive_text()
+    assert_eq(got ?? "closed", "bonjour à tous, de Montréal à Québec")
+  }
+}
+
+// The server's side of it: the text goes back through send_to_all.
+fn room(ws: websocket.Socket) -> ! {
+  let first = ws.receive_text()
+  let open = websocket.send_to_all([ws, ws], first ?? "")
+  assert_eq(open.len(), 2)
+}
+"#
+            .replace("PORT", &port.to_string())
+            .replace("NEXT", &(port + 1).to_string()),
+        ),
+    );
+}
+
+#[test]
+fn requests_that_are_refused() {
+    let port = free_port();
+    check(
+        "refused",
+        &program(
+            &r#"
+fn failing(ws: websocket.Socket) -> ! {
+  let _ = ws.receive()
+  return Invalid("a private reason")
+}
+
+fn route(req: http.Request) -> http.Response {
+  match req.path {
+    "/echo" -> websocket.accept_with(req, websocket.Options(max_message: 1000, origins: ["https://ok.example"]), echo)
+    "/any" -> websocket.accept_with(req, websocket.Options(origins: ["*"]), echo)
+    "/fail" -> websocket.accept(req, failing)
+    "/page" -> http.text("a page")
+    "/private" -> http.text("no").status(401)
+    _ -> http.text("no").status(404)
+  }
+}
+
+fn kind(path: String, headers: Map[String, String]) -> String {
+  let ws = websocket.connect_with("ws://localhost:PORT" + path, websocket.Options(), http.request().with_headers(headers)) catch e {
+    return e.message
+  }
+  round(ws, "ok") catch e {
+    return e.message
+  }
+  ws.close()
+  "connected"
+}
+
+fn test_answers() -> ! {
+  listen(PORT, route)
+  assert_eq(kind("/echo", {"Origin": "https://ok.example"}), "connected")
+  assert_eq(kind("/echo", {"Origin": "http://localhost:PORT"}), "connected")
+  assert_eq(kind("/any", {"Origin": "https://bad.example"}), "connected")
+  assert(kind("/echo", {"Origin": "https://bad.example"}) != "connected")
+  assert(kind("/page", {"X": "1"}).contains("answered 200, not 101"))
+  let _ = websocket.connect("ws://localhost:PORT/private") catch Unauthorized {
+    let _ = websocket.connect("http://localhost:PORT/echo") catch Invalid {
+      return
+    }
+    panic("http:// was taken")
+  }
+  panic("a 401 connected")
+}
+
+fn test_requests_that_are_not_for_it() -> ! {
+  listen(NEXT, route)
+  let up = {"Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "AAAAAAAAAAAAAAAAAAAAAA=="}
+  assert_eq(http.request().get("http://localhost:NEXT/echo").code, 400)
+  assert_eq(http.request().with_headers(up).get("http://localhost:NEXT/echo").code, 400)
+}
+
+fn test_too_big() -> ! {
+  listen(THIRD, route)
+  let ws = websocket.connect("ws://localhost:THIRD/echo")
+  ws.send(long(200))
+  let got = ws.receive_text()
+  assert_eq(got ?? "closed", "closed")
+}
+
+// 200 KB of the same letter are a few hundred bytes packed: the limit is
+// on what they unpack to.
+fn test_a_bomb() -> ! {
+  listen(SIXTH, fn(req) => websocket.accept_with(req, websocket.Options(max_message: 100_000, compress: true), echo))
+  let ws = websocket.connect_with("ws://localhost:SIXTH/", websocket.Options(compress: true), http.request())
+  var same = "a"
+  while same.len() < 200_000 {
+    same = same + same
+  }
+  round(ws, same.slice(0, 100_000))
+  ws.send(same)
+  let got = ws.receive_text()
+  assert_eq(got ?? "closed", "closed")
+}
+
+fn test_a_failure_stays_private() -> ! {
+  listen(FOURTH, route)
+  let ws = websocket.connect("ws://localhost:FOURTH/fail")
+  ws.send("go")
+  let got = ws.receive_text()
+  assert_eq(got ?? "closed", "closed")
+}
+
+fn test_text_only() -> ! {
+  listen(FIFTH, fn(req) => websocket.accept(req, fn(ws) => words(ws)))
+  let ws = websocket.connect("ws://localhost:FIFTH/")
+  ws.send_bytes("abc".to_bytes())
+  let got = ws.receive_text()
+  assert_eq(got ?? "closed", "closed")
+}
+
+fn words(ws: websocket.Socket) -> ! {
+  let _ = ws.receive_text()
+}
+"#
+            .replace("PORT", &port.to_string())
+            .replace("NEXT", &(port + 1).to_string())
+            .replace("THIRD", &free_port().to_string())
+            .replace("FOURTH", &free_port().to_string())
+            .replace("FIFTH", &free_port().to_string())
+            .replace("SIXTH", &free_port().to_string()),
+        ),
+    );
+}
+
+#[test]
+fn a_quiet_side_is_noticed() {
+    let port = free_port();
+    check(
+        "quiet",
+        &program(
+            &r#"
+// Says nothing, but reads: pings are answered.
+fn quiet(ws: websocket.Socket) -> ! {
+  let _ = ws.receive()
+}
+
+// Doesn't even read.
+fn asleep(_ws: websocket.Socket) -> ! {
+  time.sleep(1_500)
+}
+
+fn route(req: http.Request) -> http.Response {
+  if req.path == "/asleep" {
+    return websocket.accept(req, asleep)
+  }
+  websocket.accept(req, quiet)
+}
+
+fn wait(path: String, result: Channel[String]) {
+  let ws = websocket.connect_with("ws://localhost:PORT" + path, websocket.Options(ping_every: 100, write_within: 200), http.request()) catch e {
+    result.send(e.message)
+    return
+  }
+  let got = ws.receive_text() catch e {
+    result.send(e.message)
+    return
+  }
+  result.send(got ?? "closed")
+}
+
+fn test_pings() -> ! {
+  listen(PORT, route)
+  let kept: Channel[String] = channel()
+  let lost: Channel[String] = channel()
+  spawn wait("/quiet", kept)
+  spawn wait("/asleep", lost)
+  assert_eq(lost.receive_within(1_200).value() ?? "nothing", "the other side stopped answering")
+  // Many pings later, the one that answers them is still connected.
+  assert_eq(kept.receive_within(500).value() ?? "nothing", "nothing")
+}
+"#
+            .replace("PORT", &port.to_string()),
+        ),
+    );
+}
+
+/// Servers that answer wrongly, written on the bare network.
+#[test]
+fn a_client_checks_the_server() {
+    let port = free_port();
+    check(
+        "wrong",
+        &program(
+            &r#"
+import base64
+import crypto
+
+fn answer(c: net.Conn, extra: String, right: Bool, frame: List[Int]) {
+  let asked = c.read() ?? ""
+  let at = asked.find("Sec-WebSocket-Key: ") ?? 0
+  let key = asked.slice(at + 19, at + 43)
+  let proof = base64.encode(crypto.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes()))
+  c.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n{extra}Sec-WebSocket-Accept: {right ? proof : "no"}\r\n\r\n")
+  c.write_bytes(Bytes.from_list(frame) ?? "".to_bytes())
+  let _ = c.read()
+  c.close()
+}
+
+fn serve(l: net.Listener) {
+  for i in 0..6 {
+    match l.accept() {
+      some(c) -> match i {
+        0 -> answer(c, "", false, [])
+        1 -> answer(c, "Sec-WebSocket-Protocol: other\r\n", true, [])
+        2 -> answer(c, "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover\r\n", true, [])
+        3 -> answer(c, "", true, [129, 128, 0, 0, 0, 0])
+        4 -> answer(c, "", true, [129, 2, 104, 105])
+        _ -> c.close()
+      }
+      none -> return
+    }
+  }
+}
+
+fn outcome() -> String {
+  let ws = websocket.connect("ws://localhost:PORT/") catch e {
+    return e.message
+  }
+  let got = ws.receive_text() catch e {
+    return e.message
+  }
+  ws.close()
+  got ?? "closed"
+}
+
+fn test_wrong_answers() -> ! {
+  match net.listen(PORT) {
+    some(l) -> {
+      spawn serve(l)
+    }
+    none -> panic("taken")
+  }
+  assert_eq(outcome(), "the server doesn't speak WebSocket at this address")
+  assert_eq(outcome(), "the server chose a protocol or an extension that wasn't offered")
+  assert_eq(outcome(), "the server chose a protocol or an extension that wasn't offered")
+  assert_eq(outcome(), "the other side doesn't follow the WebSocket protocol")
+  // Sent along with the answer: nothing is lost.
+  assert_eq(outcome(), "hi")
+  assert(outcome().contains("closed the connection without answering"))
+}
+"#
+            .replace("PORT", &port.to_string()),
+        )
+        .replace("\nimport base64\nimport crypto\n", "")
+        .replacen("import http\n", "import base64\nimport crypto\nimport http\n", 1)
+
+    );
+}
+
+#[test]
+fn encrypted_and_through_a_proxy() {
+    let certs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tls");
+    let (web, proxy) = (free_port(), free_port());
+    let dir = temp("tls");
+    let src = program(
+        &r#"
+fn route(req: http.Request) -> http.Response {
+  websocket.accept(req, echo)
+}
+
+fn pipe(from: net.Conn, to: net.Conn) {
+  while true {
+    match from.read_bytes() {
+      some(b) -> to.write_bytes(b)
+      none -> {
+        to.close()
+        return
+      }
+    }
+  }
+}
+
+// A CONNECT proxy, which counts what goes through it.
+fn proxy(l: net.Listener, seen: Channel[String]) {
+  while true {
+    match l.accept() {
+      some(c) -> {
+        let asked = c.read() ?? ""
+        seen.send(asked.split(" ").first() ?? "")
+        let s = net.connect("localhost", asked.contains(":WEB ") ? WEB : PLAIN) catch _e {
+          return
+        }
+        c.write("HTTP/1.1 200 OK\r\n\r\n")
+        spawn pipe(c, s)
+        spawn pipe(s, c)
+      }
+      none -> return
+    }
+  }
+}
+
+fn main() -> ! {
+  spawn http.serve_tls(WEB, "CERTS/server.pem", "CERTS/server.key", route)
+  listen(PLAIN, route)
+  let seen: Channel[String] = channel()
+  match net.listen(PROXY) {
+    some(l) -> {
+      spawn proxy(l, seen)
+    }
+    none -> panic("taken")
+  }
+  time.sleep(200)
+  let ask = http.with_ca("CERTS/ca.pem")
+  for url in ["wss://localhost:WEB/", "ws://localhost:PLAIN/"] {
+    let ws = websocket.connect_with(url, websocket.Options(), ask)
+    round(ws, "bonjour")
+    round(ws, long(9000))
+    ws.close()
+    print("{url.slice(0, 3)} {seen.receive_within(0).value() ?? "directly"}")
+  }
+}
+"#
+        .replace("WEB", &web.to_string())
+        .replace("PLAIN", &(web + 1).to_string())
+        .replace("PROXY", &proxy.to_string())
+        .replace("CERTS", certs.to_str().unwrap()),
+    );
+    fs::write(dir.join("main.bx"), src).unwrap();
+    let run = |through: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_binx"));
+        c.args(["run", "main.bx"]).current_dir(&dir);
+        for n in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+        ] {
+            c.env_remove(n);
+        }
+        if through {
+            c.env("HTTPS_PROXY", format!("http://localhost:{proxy}"));
+            c.env("HTTP_PROXY", format!("http://localhost:{proxy}"));
+        }
+        let o = c.output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    };
+    assert_eq!(run(false), "wss directly\nws: directly\n");
+    assert_eq!(run(true), "wss CONNECT\nws: CONNECT\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- raw frames
+
+struct Server(Child, u16, PathBuf);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = fs::remove_dir_all(&self.2);
+    }
+}
+
+fn server(name: &str) -> Server {
+    let dir = temp(name);
+    let port = free_port();
+    fs::write(
+        dir.join("main.bx"),
+        r#"import http
+import websocket
+
+fn echo(ws: websocket.Socket) -> ! {
+  while true {
+    match ws.receive()? {
+      some(m) -> ws.send_message(m)
+      none -> return
+    }
+  }
+}
+
+fn main() -> ! {
+  let o = websocket.Options(max_message: 100_000, compress: true)
+  http.serve(PORT, fn(req) => websocket.accept_with(req, o, echo))
+}
+"#
+        .replace("PORT", &port.to_string()),
+    )
+    .unwrap();
+    // Not `binx run`: killing that would leave the program running.
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "main.bx", "-o", "server"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let c = Command::new(dir.join("server"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..600 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Server(c, port, dir);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the server didn't start");
+}
+
+fn ask(port: u16, change: (&str, &str)) -> (TcpStream, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    // The key and its answer of RFC 6455, 1.3.
+    let head = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n\
+                Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+                Sec-WebSocket-Extensions: x-other, permessage-deflate; client_max_window_bits\r\n\r\n"
+        .replace(change.0, change.1);
+    s.write_all(head.as_bytes()).unwrap();
+    let mut got = Vec::new();
+    let mut b = [0u8; 1];
+    while !got.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap() == 1 {
+        got.push(b[0]);
+    }
+    (s, String::from_utf8(got).unwrap())
+}
+
+/// A client's frame: `first` is its first byte, masked with 1 2 3 4.
+fn frame(first: u8, data: &[u8]) -> Vec<u8> {
+    let mut f = vec![first];
+    if data.len() < 126 {
+        f.push(0x80 | data.len() as u8);
+    } else {
+        f.push(0x80 | 126);
+        f.extend((data.len() as u16).to_be_bytes());
+    }
+    f.extend([1, 2, 3, 4]);
+    f.extend(data.iter().enumerate().map(|(i, b)| b ^ (i as u8 % 4 + 1)));
+    f
+}
+
+/// What the server sends back until it closes.
+fn reply(port: u16, pieces: &[Vec<u8>]) -> Vec<u8> {
+    let (mut s, head) = ask(port, ("", ""));
+    assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+    s.set_nodelay(true).unwrap();
+    for p in pieces {
+        s.write_all(p).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut got = Vec::new();
+    let _ = s.read_to_end(&mut got);
+    got
+}
+
+fn closed(code: u16) -> Vec<u8> {
+    let mut f = vec![0x88, 2];
+    f.extend(code.to_be_bytes());
+    f
+}
+
+#[test]
+fn the_handshake() {
+    let s = server("handshake");
+    let (_c, head) = ask(s.1, ("", ""));
+    assert!(
+        head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Sec-WebSocket-Extensions: permessage-deflate; server_no"),
+        "{head}"
+    );
+    for (change, code) in [
+        (("Version: 13", "Version: 8"), "426"),
+        (("dGhlIHNhbXBsZSBub25jZQ==", "c2hvcnQ="), "400"),
+        (("dGhlIHNhbXBsZSBub25jZQ==", "not base64!"), "400"),
+        (("Upgrade: websocket", "Upgrade: h2c"), "400"),
+        (("GET", "POST"), "400"),
+    ] {
+        let (_c, head) = ask(s.1, change);
+        assert!(
+            head.starts_with(&format!("HTTP/1.1 {code} ")),
+            "{change:?}: {head}"
+        );
+    }
+    // Compression it can't keep to is left out, not refused.
+    for offer in [
+        "permessage-deflate; server_max_window_bits=9",
+        "permessage-deflate; new_thing",
+    ] {
+        let (_c, head) = ask(s.1, ("permessage-deflate; client_max_window_bits", offer));
+        assert!(
+            head.starts_with("HTTP/1.1 101 ") && !head.contains("Extensions"),
+            "{head}"
+        );
+    }
+}
+
+#[test]
+fn frames_that_break_the_rules() {
+    let s = server("raw");
+    let long = vec![b'a'; 200];
+    let mut huge = vec![0x82, 0x80 | 127, 0x80];
+    huge.extend([0; 11]);
+    let mut big = vec![0x82, 0x80 | 127];
+    big.extend(200_000u64.to_be_bytes());
+    big.extend([1, 2, 3, 4]);
+    for (what, sent, code) in [
+        ("not masked", vec![vec![0x81, 1, b'a']], 1002),
+        ("a reserved bit", vec![frame(0xa1, b"a")], 1002),
+        ("an unknown kind", vec![frame(0x83, b"a")], 1002),
+        ("an unknown control", vec![frame(0x8b, b"a")], 1002),
+        ("a ping in pieces", vec![frame(0x09, b"a")], 1002),
+        ("a long ping", vec![frame(0x89, &long)], 1002),
+        ("a packed ping", vec![frame(0xc9, b"a")], 1002),
+        ("a piece of nothing", vec![frame(0x80, b"a")], 1002),
+        (
+            "one inside another",
+            vec![frame(0x01, b"a"), frame(0x81, b"b")],
+            1002,
+        ),
+        ("an impossible size", vec![huge], 1002),
+        ("too big", vec![big], 1009),
+        ("text that isn't", vec![frame(0x81, b"\xff\xfe")], 1007),
+        ("damaged packing", vec![frame(0xc1, b"\xff\xff\xff")], 1007),
+        ("half a code", vec![frame(0x88, b"\x03")], 1002),
+        (
+            "a code nobody may send",
+            vec![frame(0x88, &1005u16.to_be_bytes())],
+            1002,
+        ),
+        (
+            "a reason that isn't text",
+            vec![frame(0x88, b"\x03\xe8\xff")],
+            1007,
+        ),
+        ("a goodbye", vec![frame(0x88, b"\x03\xe9bye")], 1001),
+        ("a goodbye without a code", vec![frame(0x88, b"")], 1000),
+    ] {
+        assert_eq!(reply(s.1, &sent), closed(code), "{what}");
+    }
+}
+
+#[test]
+fn pieces_pings_and_single_bytes() {
+    let s = server("pieces");
+    let bye = frame(0x88, b"\x03\xe8");
+    let with_bye = |mut f: Vec<u8>| {
+        f.extend(closed(1000));
+        f
+    };
+
+    // A message in three pieces, one empty, with a ping between them.
+    let sent = [
+        frame(0x01, "Montr".as_bytes()),
+        frame(0x89, b"ok"),
+        frame(0x00, b""),
+        frame(0x80, "éal".as_bytes()),
+        bye.clone(),
+    ];
+    let mut want = vec![0x8a, 2, b'o', b'k', 0x81, 9];
+    want.extend("Montréal".as_bytes());
+    assert_eq!(reply(s.1, &sent), with_bye(want.clone()));
+
+    // The same, byte by byte.
+    let bytes: Vec<Vec<u8>> = sent.concat().chunks(1).map(|b| b.to_vec()).collect();
+    assert_eq!(reply(s.1, &bytes), with_bye(want));
+
+    // Packed by another program (RFC 7692, 7.2.3.1), whole and in two pieces.
+    let hello = [0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00];
+    let want = with_bye(b"\x81\x05Hello".to_vec());
+    assert_eq!(reply(s.1, &[frame(0xc1, &hello), bye.clone()]), want);
+    assert_eq!(
+        reply(
+            s.1,
+            &[frame(0x41, &hello[..3]), frame(0x80, &hello[3..]), bye]
+        ),
+        want
+    );
+}
+
+/// A connection that ends in the middle of a frame, or without a goodbye,
+/// leaves the server working.
+#[test]
+fn a_connection_that_just_goes() {
+    let s = server("goes");
+    for _ in 0..50 {
+        let (mut c, _) = ask(s.1, ("", ""));
+        c.write_all(&frame(0x81, b"abc")[..5]).unwrap();
+    }
+    let got = reply(s.1, &[frame(0x81, b"still here"), frame(0x88, b"")]);
+    assert_eq!(&got[..12], b"\x81\x0astill here");
+}

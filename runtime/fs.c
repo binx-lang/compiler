@@ -194,6 +194,7 @@ typedef struct {
     uint64_t total; // bytes produced in this member (matches can't reach before it)
     int state, last;
     int raw; // deflate alone, without gzip's header and checksum (bx_inflate_raw); 2: may end without a last block
+    int tailed; // raw 2: the four bytes the sender leaves out were added
     uint32_t stored_left;
     int copy_len, copy_dist;
     Huff lit, dist;
@@ -211,6 +212,12 @@ static int gz_byte(Gz *z) {
             if (n > (ssize_t)sizeof z->in) n = (ssize_t)sizeof z->in;
             memcpy(z->in, z->mem + z->mem_pos, (size_t)n);
             z->mem_pos += (size_t)n;
+            if (n == 0 && z->raw == 2 && !z->tailed) {
+                // What the sender leaves out of every message (RFC 7692, 7.2.2).
+                memcpy(z->in, "\x00\x00\xff\xff", 4);
+                z->tailed = 1;
+                n = 4;
+            }
         } else {
             do n = read(z->fd, z->in, sizeof z->in);
             while (n < 0 && errno == EINTR);
@@ -527,7 +534,7 @@ static int gz_more(Gz *z) {
             break;
         }
         case GZ_BLOCK: {
-            if (z->last || (z->raw == 2 && z->mem_pos == z->mem_len && z->ipos == z->ilen && z->nbits <= z->padded)) {
+            if (z->last || (z->tailed && z->ipos == z->ilen && z->nbits <= z->padded)) {
                 if (z->raw) {
                     z->state = GZ_END;
                     return z->opos > start;
@@ -699,7 +706,7 @@ BxStr *bx_gzip_compress(const BxStr *data, int64_t level) {
 
 /*
   Unpacks `n` bytes of raw deflate, up to `max` bytes. `whole` 0: it may end
-  without a last block, as WebSocket messages do (websocket.c). NULL when
+  without a last block and its last four bytes, as WebSocket messages do (websocket.c). NULL when
   it's damaged (z->bad in *why) or too big (*too_big).
 */
 static BxStr *inflate_raw(const unsigned char *src, size_t n, int64_t max, int whole, int *too_big, const char **why) {
@@ -718,6 +725,7 @@ static BxStr *inflate_raw(const unsigned char *src, size_t n, int64_t max, int w
     z->stored_left = z->crc = z->size = 0;
     z->state = GZ_BLOCK;
     z->raw = whole ? 1 : 2;
+    z->tailed = 0;
     z->bad = NULL;
     *too_big = 0;
     size_t cap = n * 4 + 256, len = 0;

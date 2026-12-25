@@ -33,7 +33,6 @@
 import base64
 import crypto
 import http
-import json
 import time
 
 extern fn bx_ws_open(id: Int, server: Bool, zips: Bool, max: Int) -> Bool
@@ -226,7 +225,8 @@ type Socket {
   // Sends a value as JSON, in a text message.
   @ignorable
   fn send_json(self, value: Json) -> Bool! {
-    self.send(json.encode(value))
+    // A Json value is already the JSON text.
+    self.send(value)
   }
 
   // Whether messages can still be sent, as far as this side has heard.
