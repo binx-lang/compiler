@@ -451,7 +451,7 @@ ws.close()
 
 **Many people in one room.** A process holds the list of connections, and the visitors' processes send it what happens: [`examples/servers/chat.bx`](../examples/servers/chat.bx) is a whole chat room, page included. Any process may send on a connection, and messages never mix; only one may receive.
 
-**What it takes care of:** pings and pongs, the closing handshake, messages that come in pieces, and checking that text is valid UTF-8. A connection that goes quiet gets a ping, so a phone that lost its network is noticed. BinX passes all 517 cases of [Autobahn](https://github.com/crossbario/autobahn-testsuite), the test suite other implementations use, as a server and as a client; it declines the ones that ask for a smaller compression window, as the standard allows.
+**What it takes care of:** pings and pongs, the closing handshake, messages that come in pieces, and checking that text is valid UTF-8. A connection that goes quiet gets a ping, so a phone that lost its network is noticed. BinX fails none of the 517 cases of [Autobahn](https://github.com/crossbario/autobahn-testsuite), the test suite other implementations use, as a server and as a client; it declines the ones that ask for a smaller compression window, as the standard allows.
 
 **Speed.** Messages of 32 bytes echoed per second on an Apple M1, the client on the same computer, without TLS:
 
