@@ -69,7 +69,7 @@ In order:
 96. ✅ **Building for another system** (`GOOS=linux go build`, Zig): `binx build --target linux-x86_64` on a Mac gives the server's program directly. Done with downloaded kits (LLVM's linker and musl, built from source by `kits/build.sh`, asked for once). Next, after the launch: BinX's own linker in the compiler, and a Linux runtime that calls the kernel directly as Go does, so building for Linux needs no download at all.
 97. ✅ **`binx outdated`** (done, see [Packages](packages.md#whats-in-my-project-and-whats-new)): the packages with newer versions, same major and newer major, and branches with new commits.
 98. ✅ **`binx deps` and `binx why <package>`** (done, see [Packages](packages.md#whats-in-my-project-and-whats-new)): the project's packages as a tree, and every chain of packages that brings one in.
-99. ✅ **`binx audit`** (`npm audit`, `cargo audit`, `govulncheck`): warns about packages with known security problems, from a public list of advisories. Bad packages are also stopped earlier: ✅ names that look like a known package's, ✅ new versions that wait a week, ✅ what an update changed ([Bad packages](packages.md#bad-packages-what-stops-them)), and ✅ `"replace"` for your own copy of a package.
+99. ✅ **`binx audit`** (`npm audit`, `cargo audit`, `govulncheck`): warns about packages with known security problems, from a public list of advisories. Bad packages are also stopped earlier: ✅ names that look like a known package's, ✅ new versions that wait a week, ✅ what an update changed ([Bad packages](packages.md#bad-packages-what-stops-them)), and ✅ `"replace"` for your own copy of a package. In your own code, ✅ [SQL and HTML take only text the program wrote](attributes.md#text-that-is-code).
 100. ✅ **Project scripts** (Composer and npm `scripts`, `deno task`): `"tasks": {"deploy": "..."}` in `binx.json`, run with `binx task deploy`.
 101. **Docs: sections and better search**: the docs split into sections with subpages, and a search that finds words inside pages (typos and partial words included), running in the browser with no search server.
 
@@ -231,6 +231,7 @@ The path to running systems at Erlang's scale (as at WhatsApp or Discord).
      - **C's layout and calls**: `@repr(c)` types laid out exactly as C lays them out, calls to C functions and inline functions, and BinX declarations generated from the kernel's C headers (as Rust's bindgen does).
      - **First milestone**: an out-of-tree Linux kernel module written in BinX that loads, works and unloads cleanly, built for ARM64 and x86-64. Getting into the kernel itself is the kernel maintainers' decision, after years of such modules working.
 127. ✅ **Stuck work says so**: `process.landmark("import orders", 60_000)` warns when a piece of work stops moving, or tells your own function; `binx guard ./app` watches a whole program from outside, tells someone when it freezes or crashes, and can start it again; and BinX's own commands say what they wait for ([When work gets stuck](stuck-work.md)).
+128. ✅ **Traps**: `"traps"` in `binx.json` names fake keys and fake files that no honest code touches; touching one warns, on the standard error output and through `binx guard --tell`, or stops the program. `traps.caught(text)` knows a fake key when somebody outside tries it ([how](security-guide.md#8-set-traps))
 
 ## Science and data work
 

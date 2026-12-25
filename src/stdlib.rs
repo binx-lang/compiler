@@ -18,4 +18,5 @@ pub const STD: &[(&str, &str)] = &[
     ("sqlite", include_str!("../std/sqlite.bx")),
     ("command", include_str!("../std/command.bx")),
     ("sim", include_str!("../std/sim.bx")),
+    ("traps", include_str!("../std/traps.bx")),
 ];

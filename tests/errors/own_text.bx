@@ -1,0 +1,115 @@
+// case: this has text that the program didn't write, and `Conn.query` reads it as SQL
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let city = env.get("CITY") ?? "Laval"
+  print(db.query("select * from orders where city = '{city}'", []).len())
+}
+
+// case: `req` can be anybody's text, and `html` reads it as HTML
+import http
+
+fn page(req: http.Request) -> http.Response {
+  http.html("<h1>You asked for " + req.path + "</h1>")
+}
+
+fn main() -> ! {
+  http.serve(8080, page)
+}
+
+// case: `table` can be anybody's text, and `Conn.one` reads it as SQL
+import sqlite
+
+fn count(db: sqlite.Conn, table: String) -> Int! {
+  db.one("select count(*) as n from {table}", []).int("n") ?? 0
+}
+
+fn main() -> ! {
+  print(count(sqlite.open(":memory:"), "orders"))
+}
+
+// case: this has text that the program didn't write, and `find` reads it as code
+// (Through a loop, a list, a function that passes it on, and a `var fn`.)
+import env
+
+type Query {
+  parts: List[String] = []
+
+  var fn add(self, part: String) {
+    self.parts.push(part)
+  }
+
+  fn text(self) -> String {
+    self.parts.join(" ")
+  }
+}
+
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn same(text: String) -> String {
+  text
+}
+
+fn main() {
+  var q = Query()
+  for word in (env.get("WORDS") ?? "").split(" ") {
+    q.add(same(word))
+  }
+  find(q.text())
+}
+
+// case: `find` reads its text as code, so it can't be used as a value
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn main() {
+  let f = find
+  f("all")
+}
+
+// case: `find` has no parameter `txt`
+@code(txt)
+fn find(query: String) {
+  print(query)
+}
+
+fn main() {
+  find("all")
+}
+
+// case: `n` isn't a String
+@sql(n)
+fn find(n: Int) {
+  print(n)
+}
+
+fn main() {
+  find(1)
+}
+
+// case: `@sql` needs the name of the parameter it's about
+@sql
+fn find(query: String) {
+  print(query)
+}
+
+fn main() {
+  find("all")
+}
+
+// case: `@trusted` doesn't know `css`
+@trusted(css)
+fn clean(text: String) -> String {
+  text
+}
+
+fn main() {
+  print(clean("a"))
+}

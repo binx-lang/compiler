@@ -320,13 +320,15 @@ fn checksum(data: Bytes) -> Int {
 | `@inline` | Asks to copy the function into every place that calls it (no call cost; checks often fold away there) | none lost |
 | `@noinline` | Asks never to do that (keeps a rarely used function out of a hot loop) | none lost |
 | `@ignorable` | A call may leave its answer unused (see [below](#an-answer-nobody-uses)) | none lost |
+| `@sql(name)`, `@html(name)`, `@code(name)` | That parameter takes only text the program wrote itself, never a visitor's (see [Text that is code](attributes.md#text-that-is-code)) | none lost |
+| `@trusted` | The function's answer counts as such text | that check, for its answer |
 | `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none lost |
 | `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked in this function: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. As in Rust's release builds and C | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked in this function. As in C | a bad index reads or writes outside the list |
 | `@unchecked` | Both | both |
 | `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere (for code handling money or outside input) | none lost: it adds safety |
 
-- **Every setting but `@ignorable` is printed** by `binx build`, `run`, `test` and `check`, with where it's written, and that can't be turned off:
+- **Every setting that changes how code is built is printed** by `binx build`, `run`, `test` and `check`, with where it's written, and that can't be turned off:
   ```
   settings:
     @unchecked(overflow) on `checksum` (src/hash.bx:12)

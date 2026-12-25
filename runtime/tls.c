@@ -13,6 +13,8 @@
 
 #include "bx.h"
 
+void bx_trap_file(const char *path); // runtime/traps.c
+
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -208,6 +210,7 @@ static int own_pair(Config *c, mbedtls_x509_crt *crt, const BxStr *cert_path, co
     char cp[1024], kp[1024], e[200];
     cstr(cert_path, cp, sizeof cp);
     cstr(key_path, kp, sizeof kp);
+    bx_trap_file(cp);
     int r = mbedtls_x509_crt_parse_file(crt, cp);
     if (r != 0) {
         struct stat st;
@@ -217,6 +220,7 @@ static int own_pair(Config *c, mbedtls_x509_crt *crt, const BxStr *cert_path, co
             set_err("the certificate \"%s\" is not a valid PEM certificate (%s)", cp, why(r, e, sizeof e));
         return -1;
     }
+    bx_trap_file(kp);
     r = mbedtls_pk_parse_keyfile(&c->key, kp, NULL, mbedtls_ctr_drbg_random, &drbg);
     if (r != 0) {
         struct stat st;
@@ -260,6 +264,7 @@ int64_t bx_ssl_server_clients(int64_t cfg, const BxStr *ca_file) {
     }
     char p[1024], e[200];
     cstr(ca_file, p, sizeof p);
+    bx_trap_file(p);
     int r = mbedtls_x509_crt_parse_file(&c->other, p);
     if (r < 0) {
         struct stat st;
@@ -321,6 +326,7 @@ static Config *client_config(const char *ca_file) {
     mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     char e[200];
     if (ca_file) {
+        bx_trap_file(ca_file);
         int r = mbedtls_x509_crt_parse_file(&c->cert, ca_file);
         if (r < 0) {
             struct stat st;

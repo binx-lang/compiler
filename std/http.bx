@@ -264,9 +264,23 @@ fn text(body: String) -> Response {
   Response(200, "text/plain; charset=utf-8", body, [], NotStreamed)
 }
 
-// 200 with HTML.
+// 200 with HTML the program wrote. A value from outside goes through
+// `escape` first: http.html("<h1>{http.escape(name)}</h1>").
+@html(body)
 fn html(body: String) -> Response {
   Response(200, "text/html; charset=utf-8", body, [], NotStreamed)
+}
+
+// Text that is safe inside HTML, between tags or inside a quoted attribute:
+// `<`, `>`, `&` and both quotes become `&lt;` and so on.
+@trusted(html)
+fn escape(text: String) -> String {
+  text
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+    .replace("'", "&#39;")
 }
 
 fn reason(code: Int) -> String {

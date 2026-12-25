@@ -36,6 +36,7 @@ mod lsp;
 mod mcp;
 mod new;
 mod outline;
+mod owntext;
 mod parser;
 mod peephole;
 mod permissions;
@@ -118,6 +119,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("simnet.c", include_str!("../runtime/simnet.c")),
     ("sandbox.c", include_str!("../runtime/sandbox.c")),
     ("hosts.c", include_str!("../runtime/hosts.c")),
+    ("traps.c", include_str!("../runtime/traps.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
 ];
@@ -467,6 +469,8 @@ struct Loaded {
     sandbox: Option<pkg::Sandbox>,
     /// binx.json's `"strict_network"`: the only servers it may connect to.
     hosts: Option<Vec<pkg::Host>>,
+    /// binx.json's `"traps"`: variables and files nobody should touch.
+    traps: Option<pkg::Traps>,
 }
 
 /// binx.json's rules about what the program may do: packages reaching
@@ -657,6 +661,12 @@ fn permissions_report(l: &Loaded) {
 /// `test` and `check` print them: always, so nothing changes how a program
 /// is compiled without it showing. `strict`: `--strict` turned every
 /// `@unchecked` back on.
+/// A setting that changes what's accepted, not what the program does.
+fn for_the_check(a: &ast::Attr) -> bool {
+    let code = owntext::KINDS.iter().any(|(k, _)| *k == a.name);
+    code || matches!(a.name.as_str(), "ignorable" | "trusted")
+}
+
 fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
     let mut lines = Vec::new();
     if !sanitize().is_empty() {
@@ -691,8 +701,9 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         } else {
             format!("{}.{}", f.module.replace('$', "."), f.shown())
         };
-        // (`@ignorable` changes what's accepted, not what the program does.)
-        for a in f.attrs.iter().filter(|a| a.name != "ignorable") {
+        // (`@ignorable` and `@sql` change what's accepted, not what the
+        // program does.)
+        for a in f.attrs.iter().filter(|a| !for_the_check(a)) {
             let args = if a.args.is_empty() {
                 String::new()
             } else {
@@ -762,6 +773,18 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             } else {
                 list.join(", ")
             }
+        ));
+    }
+    if let Some(t) = &l.traps {
+        lines.push(format!(
+            "  traps: {}; touching one {} (binx.json \"traps\")",
+            t.env
+                .iter()
+                .chain(&t.files)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+            if t.stop { "stops the program" } else { "warns" }
         ));
     }
     for (span, pkg) in &l.ignored {
@@ -888,6 +911,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_together,
         sandbox,
         hosts,
+        traps,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not, and a
@@ -934,6 +958,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         &hosts
             .as_ref()
             .map_or(String::new(), |h| pkg::encode_hosts(h)),
+        &traps.as_ref().map_or(String::new(), |t| t.encode()),
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -1321,6 +1346,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     if let Err(d) = calc::check(&prog, &checked) {
         return Err(LoadError::Diag(sm, d));
     }
+    if let Err(d) = owntext::check(&prog, &checked) {
+        return Err(LoadError::Diag(sm, d));
+    }
     let failure_report = failures::analyze(&prog, &checked, &sm);
     // `catch`, and failures passed up by themselves: rewritten into
     // `match` and `?`, then checked again, keeping the first warnings.
@@ -1383,6 +1411,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
         sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
         hosts: project.as_ref().and_then(|p| p.hosts.clone()),
+        traps: project.as_ref().and_then(|p| p.traps.clone()),
     })
 }
 

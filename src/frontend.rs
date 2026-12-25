@@ -153,6 +153,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     if let Err(d) = calc::check(&prog, &checked) {
         return Err((sm, d));
     }
+    if let Err(d) = crate::owntext::check(&prog, &checked) {
+        return Err((sm, d));
+    }
     let failure_report = failures::analyze(&prog, &checked, &sm);
     // Closures become functions; failures are rewritten too.
     let closures = crate::closures::lower(&mut prog, &checked, &mut next_id);

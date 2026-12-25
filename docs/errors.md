@@ -803,7 +803,7 @@ error: there is no setting `@fast`
   |
 1 | @fast
   |  ^^^^
-  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)
+  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), and `@trusted` (its answer counts as such text)
 ```
 
 ### `@unchecked` doesn't know `speed`
@@ -6437,6 +6437,232 @@ error: `B` isn't a constant
 1 | let A = B
   |         ^
   = help: a constant can use other constants (`let B = A * 2`), not variables or functions
+```
+
+## own_text
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let city = env.get("CITY") ?? "Laval"
+  print(db.query("select * from orders where city = '{city}'", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+ --> app.bx:7:55
+  |
+7 |   print(db.query("select * from orders where city = '{city}'", []).len())
+  |                                                       ^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### `req` can be anybody's text, and `html` reads it as HTML
+
+```binx
+import http
+
+fn page(req: http.Request) -> http.Response {
+  http.html("<h1>You asked for " + req.path + "</h1>")
+}
+
+fn main() -> ! {
+  http.serve(8080, page)
+}
+```
+
+```text
+error: `req` can be anybody's text, and `html` reads it as HTML
+ --> app.bx:4:36
+  |
+4 |   http.html("<h1>You asked for " + req.path + "</h1>")
+  |                                    ^^^^^^^^
+  = help: escape it: `http.escape(text)` turns `<` into `&lt;`, or use the `template` package, which escapes by itself
+```
+
+### `table` can be anybody's text, and `Conn.one` reads it as SQL
+
+```binx
+import sqlite
+
+fn count(db: sqlite.Conn, table: String) -> Int! {
+  db.one("select count(*) as n from {table}", []).int("n") ?? 0
+}
+
+fn main() -> ! {
+  print(count(sqlite.open(":memory:"), "orders"))
+}
+```
+
+```text
+error: `table` can be anybody's text, and `Conn.one` reads it as SQL
+ --> app.bx:4:38
+  |
+4 |   db.one("select count(*) as n from {table}", []).int("n") ?? 0
+  |                                      ^^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If `table` is SQL written by the program, say so above this function, and each call is checked: `@sql(table)`
+```
+
+### this has text that the program didn't write, and `find` reads it as code
+
+```binx
+// (Through a loop, a list, a function that passes it on, and a `var fn`.)
+import env
+
+type Query {
+  parts: List[String] = []
+
+  var fn add(self, part: String) {
+    self.parts.push(part)
+  }
+
+  fn text(self) -> String {
+    self.parts.join(" ")
+  }
+}
+
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn same(text: String) -> String {
+  text
+}
+
+fn main() {
+  var q = Query()
+  for word in (env.get("WORDS") ?? "").split(" ") {
+    q.add(same(word))
+  }
+  find(q.text())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `find` reads it as code
+  --> app.bx:30:8
+   |
+30 |   find(q.text())
+   |        ^^^^^^^^
+   = help: give it apart from the code, as a value. If you know this text is safe (a file you wrote), a function marked `@trusted(code)` says so
+```
+
+### `find` reads its text as code, so it can't be used as a value
+
+```binx
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn main() {
+  let f = find
+  f("all")
+}
+```
+
+```text
+error: `find` reads its text as code, so it can't be used as a value
+ --> app.bx:7:11
+  |
+7 |   let f = find
+  |           ^^^^
+  = help: what it's given couldn't be checked: write a function that calls it, and use that one
+```
+
+### `find` has no parameter `txt`
+
+```binx
+@code(txt)
+fn find(query: String) {
+  print(query)
+}
+
+fn main() {
+  find("all")
+}
+```
+
+```text
+error: `find` has no parameter `txt`
+ --> app.bx:1:2
+  |
+1 | @code(txt)
+  |  ^^^^
+  = help: `@code(...)` names the parameters that are code, each a String
+```
+
+### `n` isn't a String
+
+```binx
+@sql(n)
+fn find(n: Int) {
+  print(n)
+}
+
+fn main() {
+  find(1)
+}
+```
+
+```text
+error: `n` isn't a String
+ --> app.bx:1:2
+  |
+1 | @sql(n)
+  |  ^^^
+  = help: `@sql(...)` names the parameters that are code, each a String
+```
+
+### `@sql` needs the name of the parameter it's about
+
+```binx
+@sql
+fn find(query: String) {
+  print(query)
+}
+
+fn main() {
+  find("all")
+}
+```
+
+```text
+error: `@sql` needs the name of the parameter it's about
+ --> app.bx:1:2
+  |
+1 | @sql
+  |  ^^^
+  = help: write it in parentheses: `@sql(text)`
+```
+
+### `@trusted` doesn't know `css`
+
+```binx
+@trusted(css)
+fn clean(text: String) -> String {
+  text
+}
+
+fn main() {
+  print(clean("a"))
+}
+```
+
+```text
+error: `@trusted` doesn't know `css`
+ --> app.bx:1:10
+  |
+1 | @trusted(css)
+  |          ^^^
+  = help: `@trusted` alone is for any text; `@trusted(sql)`, `@trusted(html)` or `@trusted(code)` for one kind
 ```
 
 ## Code structure

@@ -236,6 +236,7 @@ fn http.json(value: Json) -> Response
 fn http.bytes(data: Bytes, content_type: String) -> Response
 fn http.text(body: String) -> Response
 fn http.html(body: String) -> Response
+fn http.escape(text: String) -> String
 fn http.reason(code: Int) -> String
 fn http.status_of(kind: Failure) -> Int
 fn http.failure(e: Error) -> Response
@@ -950,3 +951,6 @@ fn tls.upgrade(tcp: net.Conn, host: String) -> Conn!
 fn tls.upgrade_with(tcp: net.Conn, host: String, ca_file: String) -> Conn!
 fn tls.start(host: String, port: Int, config: Int, own: Int) -> Conn!
 fn tls.handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn!
+fn traps.caught(text: String) -> Bool
+fn traps.sprung(what: String)
+fn traps.count() -> Int

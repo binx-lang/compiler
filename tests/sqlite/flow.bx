@@ -13,6 +13,7 @@ fn add(db: sqlite.Conn, name: String) -> ! {
   db.exec("insert into stock (name) values (?)", [name])?
 }
 
+@sql(sql)
 fn run_slow(db: sqlite.Conn, sql: String, done: Channel[String]) {
   match db.one(sql, []) {
     ok -> done.send("finished")

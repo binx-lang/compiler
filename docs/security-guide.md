@@ -52,7 +52,8 @@ You didn't turn anything on. That's how BinX works by default.
 | A connection to a fake server | Certificates are always checked, with no way to turn that off | Nothing |
 | A package that reaches for more than you allowed | The build stops | Say yes or no once |
 | A package changed after you reviewed it | The build stops | Commit `binx.lock` |
-| SQL injection | Values travel apart from the SQL | Use `?` or `$1` |
+| SQL injection | A visitor's text inside SQL stops the build | Use `?` or `$1` |
+| A visitor's text read as HTML (XSS) | The same, in `http.html` | Use `http.escape` |
 | Shell injection | There is no shell | Use `command` |
 | Secrets in logs | Written as `[hidden]` | Mark the field |
 | Stolen data sent somewhere | The connection is refused | List your servers |
@@ -125,7 +126,7 @@ Injection happens when somebody's text is read as an instruction. The cure is to
 db.query("select * from orders where city = ?", [city])
 ```
 
-SQLite and MySQL use `?`; PostgreSQL uses `$1`, `$2`. The database receives the values apart from the SQL, so no text can change what the query does. **Never build SQL with `"...{city}..."`.** The compiler doesn't stop you from doing that today, so look for it in code reviews.
+SQLite and MySQL use `?`; PostgreSQL uses `$1`, `$2`. The database receives the values apart from the SQL, so no text can change what the query does. Writing `"...{city}..."` instead is refused when you build: SQL takes only text your program wrote itself. [Text that is code](attributes.md#text-that-is-code) shows how to build a query from pieces, and how to protect your own functions.
 
 **Other programs.** `command` never goes through a shell. Each argument arrives exactly as it is:
 
@@ -144,7 +145,13 @@ The `;` is just a character.
 
 **HTTP headers.** A line break in a header's value becomes a space, so a visitor's text can't add a header of its own.
 
-**HTML.** The standard library doesn't build pages, and doesn't escape HTML for you. Prefer answering with JSON. If you write HTML by hand, replace `&`, `<`, `>`, `"` and `'` in every value that comes from outside.
+**HTML.** `http.html` refuses a visitor's text, like SQL does. Put it through `http.escape` first:
+
+```binx
+http.html("<h1>Hello {http.escape(name)}</h1>")
+```
+
+It's Laravel's `e()`. For whole pages, the [`template`](https://github.com/binx-packages/template) package escapes by itself, as Blade's `{{ }}` does. Inside a tag, always put quotes around the value: `<a title="{http.escape(name)}">`. Never put a visitor's text inside `<script>` or a link's address: escaping doesn't help there.
 
 ## 3. Keep secrets out of logs
 
@@ -263,10 +270,77 @@ A deploy task that checks first:
 }
 ```
 
+## 8. Set traps
+
+A shop leaves a marked banknote in the till: nobody uses it, so if it turns up somewhere, there was a thief. A trap is the same for your program: a fake key or a fake file that no honest code touches. The first time it's touched, you know somebody is looking where they shouldn't.
+
+Put a fake key in `.env`, next to the real ones, and a fake file where a thief would look:
+
+```
+OLD_ADMIN_KEY=adm_7f3k9q2x8w1z
+```
+
+Then say in `binx.json` that they're traps:
+
+```json
+"traps": {
+  "env": ["OLD_ADMIN_KEY"],
+  "files": ["config/passwords.txt"]
+}
+```
+
+That's all. When your code, or a package, reads one, the program says so on the standard error output:
+
+```
+security: the trap "OLD_ADMIN_KEY" was touched: the program read this variable
+security: the trap "config/passwords.txt" was touched: the program used this file
+```
+
+To get it on your phone, start the program with [`binx guard --tell`](stuck-work.md#binx-guard-the-watcher-outside): the program you give it receives the message.
+
+**A fake key somebody tries on you.** If `.env` leaks, the thief will try its keys. `traps.caught` knows the fake ones:
+
+```binx
+import http
+import traps
+
+fn admin(req: http.Request) -> http.Response {
+  let key = req.header("Authorization") ?? ""
+  if traps.caught(key) {
+    // Somebody has a copy of your .env: change the real keys today.
+    return http.text("wrong key").status(401)
+  }
+  http.text("...the usual check...")
+}
+
+fn main() -> ! {
+  http.serve(8080, admin)
+}
+```
+
+```
+security: the trap "OLD_ADMIN_KEY" was touched: someone outside used its value
+```
+
+**A trap of your own**, such as a customer who doesn't exist: `traps.sprung("the fake customer 999 was opened")`. And `traps.count()` says how many times a trap was touched, for a dashboard.
+
+| Setting | What it does | Default |
+|---|---|---|
+| `"env"` | Fake environment variables. Loading `.env` doesn't count; reading the variable does | none |
+| `"files"` | Fake files. Reading, writing, removing, renaming, or only asking whether it exists counts, also through a link | none |
+| `"then"` | `"warn"`, or `"stop"`: the program ends before the value is handed over | `"warn"` |
+| `"every"` | Seconds between two warnings about the same trap, so a loop can't fill your log. `0`: every time | `60` |
+
+- **Give the fake key a value that looks real, of 8 characters or more**: `traps.caught` ignores shorter ones, which could be in an honest text by chance.
+- **Never use a real key as a trap**, and never one that works anywhere.
+- **What a trap doesn't see:** another program reading the file, a program started with `command` reading the variable, or C code that was taken over. For those, there's the [sandbox](sandbox.md).
+- **Listing a folder doesn't count**, only touching the file does. A backup that copies the whole folder touches it: leave the trap out of the backup.
+
 ## Before you go live
 
 - [ ] `"sandbox"` is on, with only the folders the program needs.
 - [ ] `"strict_network"` lists the servers it calls.
+- [ ] There's a [trap](#8-set-traps) or two, and somebody hears about it.
 - [ ] Every password, key and token field has `#[Sensitive]`.
 - [ ] Passwords go through `crypto.password_hash`.
 - [ ] No SQL is built with `{...}` around somebody's text.
