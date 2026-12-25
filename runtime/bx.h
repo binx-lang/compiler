@@ -255,6 +255,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where);
 void bx_crash_own(void *a, void *b);
 BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1
 BxStr *bx_str_from(const char *p, int64_t n);
+int bx_date_iso(char *out, int64_t ns, int64_t off); // at most 40 characters: how many
 void *bx_list_new(int64_t refs, int64_t n);
 int64_t bx_fd_register(int64_t fd);
 int64_t bx_fd_wait(int64_t fd, int64_t dir);

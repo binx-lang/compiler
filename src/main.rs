@@ -111,6 +111,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("runtime.c", include_str!("../runtime/runtime.c")),
     ("sched.c", include_str!("../runtime/sched.c")),
     ("json.c", include_str!("../runtime/json.c")),
+    ("date.c", include_str!("../runtime/date.c")),
     ("dump.c", include_str!("../runtime/dump.c")),
     ("http.c", include_str!("../runtime/http.c")),
     ("float.c", include_str!("../runtime/float.c")),

@@ -25,6 +25,8 @@ extern fn bx_time_sleep_register(ms: Int)
 extern fn bx_time_sleep_done()
 extern fn bx_park()
 extern fn bx_time_zone_files() -> Bool
+extern fn bx_time_iso(ns: Int, offset: Int) -> String
+extern fn bx_time_format(layout: String, ns: Int, offset: Int, abbr: String) -> String
 
 // A moment in time. `ns` is nanoseconds since 1970-01-01 00:00:00 UTC
 // (the years 1678 to 2261), `offset` the seconds east of UTC it is seen
@@ -54,6 +56,16 @@ type Time {
   // The local date and time of `t`, in ns since 1970 as if in UTC.
   fn local_ns(self) -> Int {
     self.ns + self.offset * 1000000000
+  }
+
+  // The same in whole seconds, which fits at the very ends of what a Time
+  // can hold too.
+  private fn local_secs(self) -> Int {
+    floor_div(self.ns, 1000000000) + self.offset
+  }
+
+  private fn local_day(self) -> Int {
+    floor_div(self.local_secs(), 86400)
   }
 
   // The same moment, seen from a zone.
@@ -168,7 +180,7 @@ type Time {
 
   // The first moment of the day `n` days after `t`'s.
   private fn start_of_day_after(self, n: Int) -> Time {
-    let day = floor_div(self.local_ns(), 86400000000000)
+    let day = self.local_day()
     when_clocks_read((day + n) * 86400000000000, self)[0]
   }
 
@@ -187,7 +199,7 @@ type Time {
 
   // The first moment of the month.
   fn start_of_month(self) -> Time {
-    let d = floor_div(self.local_ns(), 86400000000000)
+    let d = self.local_day()
     when_clocks_read(civil_ns(year_of_days(d), month_of_days(d), 1, 0, 0, 0), self)[0]
   }
 
@@ -221,29 +233,29 @@ type Time {
   }
 
   fn year(self) -> Int {
-    year_of_days(floor_div(self.local_ns(), 86400000000000))
+    year_of_days(self.local_day())
   }
 
   // 1 to 12.
   fn month(self) -> Int {
-    month_of_days(floor_div(self.local_ns(), 86400000000000))
+    month_of_days(self.local_day())
   }
 
   // Day of the month, 1 to 31.
   fn day(self) -> Int {
-    day_of_days(floor_div(self.local_ns(), 86400000000000))
+    day_of_days(self.local_day())
   }
 
   fn hour(self) -> Int {
-    floor_mod(self.local_ns(), 86400000000000) / 3600000000000
+    floor_mod(self.local_secs(), 86400) / 3600
   }
 
   fn minute(self) -> Int {
-    floor_mod(self.local_ns(), 3600000000000) / 60000000000
+    floor_mod(self.local_secs(), 3600) / 60
   }
 
   fn second(self) -> Int {
-    floor_mod(self.local_ns(), 60000000000) / 1000000000
+    floor_mod(self.local_secs(), 60)
   }
 
   // Nanoseconds within the second, 0 to 999999999.
@@ -254,12 +266,12 @@ type Time {
   // 1 is Monday, 7 is Sunday (ISO 8601, PHP's "N").
   fn weekday(self) -> Int {
     // 1970-01-01 was a Thursday.
-    floor_mod(floor_div(self.local_ns(), 86400000000000) + 3, 7) + 1
+    floor_mod(self.local_day() + 3, 7) + 1
   }
 
   // 1 for January 1st, up to 366.
   fn year_day(self) -> Int {
-    let d = floor_div(self.local_ns(), 86400000000000)
+    let d = self.local_day()
     d - days_from_civil(year_of_days(d), 1, 1) + 1
   }
 
@@ -277,12 +289,7 @@ type Time {
   // as zones had before 1900, keeps its seconds (-05:17:32), as in Python,
   // Java and PHP.
   fn iso(self) -> String {
-    let frac = self.nanosecond()
-    var s = self.format("YYYY-MM-DD[T]HH:mm:ss")
-    if frac != 0 {
-      s = s + "." + fraction_text(frac)
-    }
-    if self.offset == 0 { s + "Z" } else { s + offset_text(self.offset, true) }
+    bx_time_iso(self.ns, self.offset)
   }
 
   // Writes `t` with a layout. Tokens:
@@ -294,82 +301,11 @@ type Time {
   // Anything else is copied; put words in brackets so their letters aren't read
   // as tokens: "D MMMM [at] HH:mm" gives "17 December at 14:30".
   fn format(self, layout: String) -> String {
-    var out = ""
-    var i = 0
-    let n = layout.len()
-    while i < n {
-      let c = layout.byte(i)
-      if c == 91 {
-        // [literal]
-        let rest = layout.slice(i + 1, n)
-        match rest.find("]") {
-          some(j) -> {
-            out = out + rest.slice(0, j)
-            i = i + j + 2
-          }
-          none -> {
-            out = out + rest
-            i = n
-          }
-        }
-        continue
-      }
-      let run = run_length(layout, i)
-      let tok = layout.slice(i, i + run)
-      if tok == "YYYY" {
-        out = out + pad(self.year(), 4)
-      } else if tok == "YY" {
-        out = out + pad(floor_mod(self.year(), 100), 2)
-      } else if tok == "MMMM" {
-        out = out + self.month_name()
-      } else if tok == "MMM" {
-        out = out + self.month_name().slice(0, 3)
-      } else if tok == "MM" {
-        out = out + pad(self.month(), 2)
-      } else if tok == "M" {
-        out = out + "{self.month()}"
-      } else if tok == "DD" {
-        out = out + pad(self.day(), 2)
-      } else if tok == "D" {
-        out = out + "{self.day()}"
-      } else if tok == "dddd" {
-        out = out + self.weekday_name()
-      } else if tok == "ddd" {
-        out = out + self.weekday_name().slice(0, 3)
-      } else if tok == "HH" {
-        out = out + pad(self.hour(), 2)
-      } else if tok == "H" {
-        out = out + "{self.hour()}"
-      } else if tok == "hh" {
-        out = out + pad(self.hour12(), 2)
-      } else if tok == "h" {
-        out = out + "{self.hour12()}"
-      } else if tok == "A" {
-        out = out + if self.hour() < 12 { "AM" } else { "PM" }
-      } else if tok == "a" {
-        out = out + if self.hour() < 12 { "am" } else { "pm" }
-      } else if tok == "mm" {
-        out = out + pad(self.minute(), 2)
-      } else if tok == "ss" {
-        out = out + pad(self.second(), 2)
-      } else if tok == "SSS" {
-        out = out + pad(self.nanosecond() / 1000000, 3)
-      } else if tok == "SSSSSS" {
-        out = out + pad(self.nanosecond() / 1000, 6)
-      } else if tok == "SSSSSSSSS" {
-        out = out + pad(self.nanosecond(), 9)
-      } else if tok == "Z" {
-        out = out + offset_text(self.offset, true)
-      } else if tok == "ZZ" {
-        out = out + offset_text(self.offset, false)
-      } else if tok == "z" {
-        out = out + self.zone_abbr()
-      } else {
-        out = out + tok
-      }
-      i = i + run
+    let abbr = match self.zone {
+      some(z) -> layout.contains("z") ? z.abbr_at(floor_div(self.ns, 1000000000)) : ""
+      none -> ""
     }
-    out
+    bx_time_format(layout, self.ns, self.offset, abbr)
   }
 
   fn hour12(self) -> Int {
@@ -415,7 +351,7 @@ type Time {
 
   // How many calendar days `t`'s day is after `other`'s, both seen from `t`'s zone.
   private fn days_from(self, other: Time) -> Int {
-    floor_div(self.local_ns(), 86400000000000) - floor_div(moment(other.ns, self).local_ns(), 86400000000000)
+    self.local_day() - moment(other.ns, self).local_day()
   }
 
   fn is_same_month(self, other: Time) -> Bool {
@@ -441,7 +377,7 @@ type Time {
 
   // The last nanosecond of the day: 23:59:59.999999999.
   fn end_of_day(self) -> Time {
-    let day = floor_div(self.local_ns(), 86400000000000)
+    let day = self.local_day()
     self.last_before((day + 1) * 86400000000000)
   }
 
@@ -471,7 +407,7 @@ type Time {
 
   // Sunday at 23:59:59.999999999.
   fn end_of_week(self) -> Time {
-    let day = floor_div(self.local_ns(), 86400000000000)
+    let day = self.local_day()
     self.last_before((day + 8 - self.weekday()) * 86400000000000)
   }
 
@@ -1554,9 +1490,9 @@ fn parse(text: String) -> Time! {
   if n < 10 or s.byte(4) != 45 or s.byte(7) != 45 {
     return Invalid("not a date: \"{text}\" (expected YYYY-MM-DD)")
   }
-  let y = digits(s, 0, 4) ?? -1
-  let mo = digits(s, 5, 2) ?? -1
-  let d = digits(s, 8, 2) ?? -1
+  let y = number_at(s, 0, 4)
+  let mo = number_at(s, 5, 2)
+  let d = number_at(s, 8, 2)
   if y < 0 or mo < 1 or mo > 12 or d < 1 or d > days_in_month(y, mo) {
     return Invalid("not a date: \"{text}\"")
   }
@@ -1570,12 +1506,12 @@ fn parse(text: String) -> Time! {
   if (sep != 84 and sep != 116 and sep != 32) or n < 16 or s.byte(13) != 58 {
     return Invalid("not a date and time: \"{text}\" (expected YYYY-MM-DDTHH:MM:SS)")
   }
-  let h = digits(s, 11, 2) ?? -1
-  let mi = digits(s, 14, 2) ?? -1
+  let h = number_at(s, 11, 2)
+  let mi = number_at(s, 14, 2)
   var sec = 0
   var i = 16
   if i < n and s.byte(i) == 58 {
-    sec = digits(s, 17, 2) ?? -1
+    sec = number_at(s, 17, 2)
     i = 19
   }
   if h < 0 or h > 23 or mi < 0 or mi > 59 or sec < 0 or sec > 60 {
@@ -1606,9 +1542,9 @@ fn parse(text: String) -> Time! {
     if (z == 90 or z == 122) and i + 1 == n {
       i = n
     } else if (z == 43 or z == 45) and (i + 6 == n or i + 9 == n and s.byte(i + 6) == 58) and s.byte(i + 3) == 58 {
-      let oh = digits(s, i + 1, 2) ?? -1
-      let om = digits(s, i + 4, 2) ?? -1
-      let os = if i + 9 == n { digits(s, i + 7, 2) ?? -1 } else { 0 }
+      let oh = number_at(s, i + 1, 2)
+      let om = number_at(s, i + 4, 2)
+      let os = if i + 9 == n { number_at(s, i + 7, 2) } else { 0 }
       if oh < 0 or oh > 23 or om < 0 or om > 59 or os < 0 or os > 59 {
         return Invalid("not a time zone offset: \"{text}\"")
       }
@@ -1718,7 +1654,7 @@ fn parse_format(text: String, layout: String) -> Time! {
         len = len + 1
       }
     }
-    let v = digits(text, p, len) ?? -1
+    let v = number_at(text, p, len)
     if v < 0 or len == 0 {
       return mismatch(text, layout)
     }
@@ -1769,14 +1705,23 @@ fn mismatch(text: String, layout: String) -> Time! {
 
 // The number made of `len` digits of `s` from `at`; none if any isn't a digit.
 fn digits(s: String, at: Int, len: Int) -> Int? {
-  if at + len > s.len() {
+  let n = number_at(s, at, len)
+  if n < 0 {
     return none
+  }
+  n
+}
+
+// The number made of `len` digits of `s` from `at`; -1 if any isn't a digit.
+private fn number_at(s: String, at: Int, len: Int) -> Int {
+  if at + len > s.len() {
+    return -1
   }
   var v = 0
   for k in at..at + len {
     let c = s.byte(k)
     if c < 48 or c > 57 {
-      return none
+      return -1
     }
     v = v * 10 + c - 48
   }
@@ -1819,8 +1764,14 @@ fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
   era * 146097 + doe - 719468
 }
 
-// The date of a day number: year, month and day are each worked out alone.
+// The date of a day number: [year, month, day].
 fn civil(days: Int) -> List[Int] {
+  [year_of_days(days), month_of_days(days), day_of_days(days)]
+}
+
+// The date of a day number, as one number: 20261225. (A Time is always
+// between the years 1677 and 2262.)
+private fn date_number(days: Int) -> Int {
   let z = days + 719468
   let era = floor_div(z, 146097)
   let doe = z - era * 146097
@@ -1830,19 +1781,19 @@ fn civil(days: Int) -> List[Int] {
   let d = doy - (153 * mp + 2) / 5 + 1
   let m = if mp < 10 { mp + 3 } else { mp - 9 }
   let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
-  [y, m, d]
+  (y * 100 + m) * 100 + d
 }
 
 fn year_of_days(days: Int) -> Int {
-  civil(days)[0]
+  date_number(days) / 10000
 }
 
 fn month_of_days(days: Int) -> Int {
-  civil(days)[1]
+  date_number(days) / 100 % 100
 }
 
 fn day_of_days(days: Int) -> Int {
-  civil(days)[2]
+  date_number(days) % 100
 }
 
 // ---------------------------------------------------------------- Laravel-style helpers

@@ -131,6 +131,11 @@ fn calendar_matches_go() {
 }
 
 #[test]
+fn edges_match_go() {
+    check("edges");
+}
+
+#[test]
 fn json_writes_and_reads_iso_text() {
     check("json");
 }

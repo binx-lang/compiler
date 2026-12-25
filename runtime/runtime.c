@@ -850,6 +850,7 @@ BxStr *bx_str_trim(const BxStr *s) {
     int64_t a = 0, b = s->len;
     while (a < b && isspace((unsigned char)s->data[a])) a++;
     while (b > a && isspace((unsigned char)s->data[b - 1])) b--;
+    if (b - a == s->len) return bx_retain((void *)s); // nothing to take off
     return bx_str_from(s->data + a, b - a);
 }
 
