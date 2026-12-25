@@ -523,7 +523,7 @@ impl Free {
             return;
         }
         let me = std::cell::RefCell::new(self);
-        crate::codegen::each_child(e, &mut |x| me.borrow_mut().expr(x, chk), &mut |b| {
+        crate::ast::each_child(e, &mut |x| me.borrow_mut().expr(x, chk), &mut |b| {
             me.borrow_mut().block(b, chk)
         });
     }

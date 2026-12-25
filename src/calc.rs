@@ -210,7 +210,7 @@ impl<'a> Walk<'a> {
             _ => {}
         }
         let mut out = Ok(());
-        crate::codegen::each_child(
+        crate::ast::each_child(
             e,
             &mut |x| {
                 if out.is_ok() {

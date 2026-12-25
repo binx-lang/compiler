@@ -200,7 +200,7 @@ fn small_helper(f: &Func, chk: &Checked) -> bool {
             }
         }
         let cell = std::cell::RefCell::new((n, recursive));
-        crate::codegen::each_child(
+        crate::ast::each_child(
             e,
             &mut |x| {
                 let mut c = cell.borrow_mut();
@@ -235,7 +235,7 @@ fn calls_any(e: &Expr, chk: &Checked) -> bool {
         return true;
     }
     let found = std::cell::Cell::new(false);
-    crate::codegen::each_child(
+    crate::ast::each_child(
         e,
         &mut |x| found.set(found.get() || calls_any(x, chk)),
         &mut |b| {
@@ -838,7 +838,7 @@ fn record_loop(chk: &Checked, cond: &Expr, body: &Block) -> Option<Record> {
     type Visit<'v> = std::cell::RefCell<&'v mut dyn FnMut(&Expr)>;
     fn walk(e: &Expr, f: &Visit) {
         (f.borrow_mut())(e);
-        crate::codegen::each_child(e, &mut |x| walk(x, f), &mut |b| walk_block(b, f));
+        crate::ast::each_child(e, &mut |x| walk(x, f), &mut |b| walk_block(b, f));
     }
     fn walk_block(b: &[Stmt], f: &Visit) {
         for s in b {
@@ -903,7 +903,7 @@ fn mutates(body: &Block, name: &str) -> bool {
             }
         }
         let found = std::cell::Cell::new(false);
-        crate::codegen::each_child(
+        crate::ast::each_child(
             e,
             &mut |x| found.set(found.get() || in_expr(x, name)),
             &mut |b| found.set(found.get() || mutates(b, name)),
@@ -1210,7 +1210,7 @@ fn tally_ids(f: &Func, chk: &Checked) -> Vec<usize> {
             _ => {}
         }
         let cell = std::cell::RefCell::new(st);
-        crate::codegen::each_child(e, &mut |x| expr(&mut cell.borrow_mut(), chk, x), &mut |b| {
+        crate::ast::each_child(e, &mut |x| expr(&mut cell.borrow_mut(), chk, x), &mut |b| {
             block(&mut cell.borrow_mut(), chk, b)
         });
     }
@@ -1405,7 +1405,7 @@ fn constant_params(prog: &Program, chk: &Checked, lists: bool) -> HashMap<(Strin
                 _ => {}
             }
         }
-        crate::codegen::each_child(e, &mut |x| walk(x, chk, lets, st), &mut |b| {
+        crate::ast::each_child(e, &mut |x| walk(x, chk, lets, st), &mut |b| {
             crate::codegen::for_each_expr(b, &mut |x| walk(x, chk, lets, st))
         });
     }
@@ -1470,7 +1470,7 @@ fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
             std::cell::RefCell::new(Vec::new()),
             std::cell::RefCell::new(HashSet::new()),
         );
-        crate::codegen::each_child(
+        crate::ast::each_child(
             e,
             &mut |x| calls(x, chk, &mut o.borrow_mut(), &mut op.borrow_mut()),
             &mut |b| {
@@ -1663,7 +1663,7 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
             }
             _ => {}
         }
-        crate::codegen::each_child(e, &mut |x| expr(x, chk, st), &mut |b| {
+        crate::ast::each_child(e, &mut |x| expr(x, chk, st), &mut |b| {
             st.borrow_mut().depth += 1;
             block(b, chk, st);
             st.borrow_mut().depth -= 1;
@@ -1969,7 +1969,7 @@ fn loop_facts(chk: &Checked, var: &str, body: &Block) -> (Vec<BoundedIndex>, Vec
             }
             _ => {}
         }
-        crate::codegen::each_child(e, &mut |x| expr(x, chk, st), &mut |b| block(b, chk, st));
+        crate::ast::each_child(e, &mut |x| expr(x, chk, st), &mut |b| block(b, chk, st));
     }
     let st: St = Default::default();
     block(body, chk, &st);
@@ -2111,7 +2111,7 @@ fn scalar_multiplies(chk: &Checked, body: &Block) -> bool {
                 found.set((true, found.get().1));
             }
         }
-        crate::codegen::each_child(e, &mut |x| expr(chk, x, found), &mut |b| {
+        crate::ast::each_child(e, &mut |x| expr(chk, x, found), &mut |b| {
             block(chk, b, found)
         });
     }
@@ -2148,7 +2148,7 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
                 }
             }
         }
-        crate::codegen::each_child(e, &mut |x| expr(x, st), &mut |b| block(b, st));
+        crate::ast::each_child(e, &mut |x| expr(x, st), &mut |b| block(b, st));
     }
     fn block(b: &Block, st: &St) {
         for s in b {
@@ -2248,7 +2248,7 @@ fn value_bits(
                 }
             }
         }
-        crate::codegen::each_child(e, &mut |x| walk_e(x, out), &mut |b| collect(b, out, &[]));
+        crate::ast::each_child(e, &mut |x| walk_e(x, out), &mut |b| collect(b, out, &[]));
     }
     /// `bounds`: the variables the enclosing `while`'s condition bounds, if
     /// `b` is its body.
@@ -2430,7 +2430,7 @@ fn loop_step(
 /// Whether an expression reads the variable `v` anywhere inside it.
 fn uses(e: &Expr, v: &str) -> bool {
     let found = std::cell::Cell::new(matches!(&e.kind, ExprKind::Var(n) if n == v));
-    crate::codegen::each_child(e, &mut |x| found.set(found.get() | uses(x, v)), &mut |b| {
+    crate::ast::each_child(e, &mut |x| found.set(found.get() | uses(x, v)), &mut |b| {
         crate::codegen::for_each_expr(b, &mut |x| found.set(found.get() | uses(x, v)))
     });
     found.get()
@@ -2459,7 +2459,7 @@ pub(crate) fn changes(b: &Block, v: &str) -> usize {
                 }
             }
         }
-        crate::codegen::each_child(e, &mut |x| in_expr(x, v, n), &mut |b| {
+        crate::ast::each_child(e, &mut |x| in_expr(x, v, n), &mut |b| {
             n.set(n.get() + changes(b, v))
         });
     }
