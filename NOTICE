@@ -15,6 +15,12 @@ It includes mlkem-native 2.1.0 (runtime/mlkem) and mldsa-native 2.1.0
 (runtime/mldsa), Copyright The mlkem-native and mldsa-native project authors,
 used under the Apache License, Version 2.0 (see the LICENSE file in each).
 
+Its P-256 signatures (runtime/p256) include arithmetic from fiat-crypto,
+Copyright the fiat-crypto authors, and follow code of BoringSSL, Copyright
+The BoringSSL Authors, both used under the Apache License, Version 2.0; and
+include the modular inversion of libsecp256k1, Copyright Pieter Wuille and
+Peter Dettman, used under the MIT licence (see the LICENSE files there).
+
 It includes SQLite 3.55.0 (runtime/sqlite), whose authors have dedicated it
 to the public domain (see runtime/sqlite/README.md).
 

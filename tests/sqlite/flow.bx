@@ -159,6 +159,11 @@ fn main() -> ! {
   for i in 0..20 {
     spawn insert_one(pool, i, results)
   }
+  // The time limit of a copy holds on a pool too, and only for that copy.
+  match pool.with_timeout(50).one(slow, []) {
+    ok -> print("the pool never stopped")
+    err(e) -> print("the pool stopped: {e.fields["timeout"] ?? "no"}")
+  }
   var made = 0
   for _ in 0..20 {
     match results.receive() ?? panic("closed") {

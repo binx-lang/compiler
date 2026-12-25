@@ -769,6 +769,24 @@ fn main() {
     let c = after(&mut lsp, "if self.is_full", "self");
     assert!(c.contains("private fn Order.is_full(self) -> Bool"), "{c}");
 
+    // A dot after a list: every method lists have, but not those of a
+    // `List[Byte]` only.
+    let c = after(&mut lsp, "self.lines.push", "self.lines");
+    for want in [
+        "len() -> Int",
+        "contains(Int) -> Bool",
+        "find(Int) -> Int?",
+        "slice(Int, Int) -> List[Int]",
+        "pop() -> Int?",
+        "remove_at(Int) -> Int",
+        "\"sort()\"",
+        "sort_by(key: fn(Int) -> key)",
+        "sort_with(before: fn(Int, Int) -> Bool)",
+    ] {
+        assert!(c.contains(want), "{want} in {c}");
+    }
+    assert!(!c.contains("to_bytes") && !c.contains('$'), "{c}");
+
     // A plain name: constants under their names, methods not at all.
     let c = lsp.request("textDocument/completion", &at("print(o.total", "print"));
     for want in [

@@ -2,14 +2,14 @@
 
 Some things about a function or a type can't be said in its code: "build this function without overflow checks", "never show this field in a log". BinX writes them on the line above, in one of two forms, and the rule of thumb is simple:
 
-> **`@` changes how the compiler builds the code** (speed hints, which checks the processor runs). **`#[...]` changes what the code does** (how a value behaves, wherever it goes).
+> **`@` tells the compiler about a function** (speed hints, which checks run, which text it accepts). **`#[...]` describes something in your code** (a secret field, a label to find it by).
 
 Every new setting or attribute follows this rule, so the sign alone tells you which kind you're reading.
 
 | | `@setting` | `#[Attribute]` |
 |---|---|---|
-| Goes above | a function or a method | a type or one of its fields |
-| What it changes | **how the function is built**: speed hints, which checks run | **what BinX does with the value**: hide it from logs and dumps |
+| Goes above | a function or a method | a type or one of its fields (`#[Tag]`: almost anything) |
+| What it changes | **how the function is built and checked** | **what BinX does with the value**: hide it from logs and dumps (`#[Tag]` changes nothing: it's for finding code) |
 | Changes what the program computes? | No (except `@unchecked`, which can turn a stop into a wrong number) | No |
 | Written like | `@inline`, `@unchecked(overflow)` | `#[Sensitive]` |
 | Like in other languages | Rust's `#[inline]`, Zig's `@setRuntimeSafety`, C's `__attribute__((cold))` | PHP's `#[SensitiveParameter]`, Java's annotations, C#'s attributes |
@@ -91,7 +91,7 @@ private fn mix(h: Int, b: Int) -> Int {
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked. As in C | a bad index reads or writes outside the list |
 | `@sql(name)`, `@html(name)`, `@code(name)` | The parameter `name` is SQL, HTML or other code: it takes only text the program wrote itself ([Text that is code](#text-that-is-code)) | none: it adds safety |
 | `@trusted`, `@trusted(sql)`... | The function's answer counts as text the program wrote, whatever it's made of ([when to use it](#trusted-when-you-know-better)) | that check, for this answer |
-| `@unchecked` | Both of the above (also written `@unchecked(overflow, bounds)`) | both |
+| `@unchecked` | Both `@unchecked(overflow)` and `@unchecked(bounds)` (also written `@unchecked(overflow, bounds)`) | both |
 | `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere: for code that handles money or input from outside | none: it adds safety |
 
 When to use which, measured on BinX's own benchmarks: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binxs-equivalents). In short: none of them until a measurement (`binx bench`, `binx profile`) points at one function, and then only on that function.
@@ -263,7 +263,7 @@ The full story: [Hiding secrets](language.md#hiding-secrets-sensitive).
 
 ### Rules for attributes
 
-- On its own line, above a `type` or a field. On a function, a method or an `enum` it's an error that says where it goes.
+- `#[Sensitive]` goes on its own line, above a `type` or a field; on a function, a method or an `enum` it's an error that says where it goes. `#[Tag(...)]` goes above almost anything ([its rules](#rules-for-tags)).
 - `#[Sensitive]` and `#[Tag(...)]` are the attributes today. Any other name is an error (`#[SensitiveParameter]` and `#[sensitive]` get "write it `#[Sensitive]`", `#[tag]` gets "write it `#[Tag(...)]`"), so code written today can't mean something else when more arrive.
 - Each attribute once per field or type.
 - `binx fmt` keeps them as written. `#[` can never start a comment, so it was reserved for attributes from the start.

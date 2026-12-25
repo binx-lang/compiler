@@ -4269,7 +4269,7 @@ impl Checker {
                             Some("a missing value is `none`, and only optional types (like `String?`) can hold it")
                         }
                         "_" => Some("`_` throws a value away, so it can't be read: give it a name, like `let result = ...`"),
-                        "this" | "self" => Some("BinX has no `this`: a function gets the value as its first parameter, like `fn describe(c: City) -> String`, called as `city.describe()`"),
+                        "this" | "self" => Some("only a method has `self` (and there's no `this`): write `fn describe(self) -> String { ... }` inside `type City { ... }`, and call it as `city.describe()`"),
                         _ => None,
                     };
                     if let Some(help) = known {
@@ -5974,7 +5974,11 @@ impl Checker {
                 )
                 .help(help));
             }
-            self.closure_takes = Some(takes);
+            if by_key {
+                self.closure_takes = Some(takes);
+            } else {
+                self.closure_want = Some(Type::Func(takes, Box::new(Type::Bool)));
+            }
         }
         let t = self.expr(&args[0].value, true)?;
         let fits = match &t {

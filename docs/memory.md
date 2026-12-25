@@ -20,6 +20,8 @@ Every value counts how many places use it (**reference counting**), and is freed
 
 ## Channels that hold each other
 
+In short: a loop of channels is freed too, and most programs never pay for the search.
+
 A channel can be sent through a channel: a request carries the channel its answer goes to. So a channel can end up in one of its own messages, or two channels in each other's:
 
 ```binx
@@ -58,7 +60,7 @@ Reference counting moves the cost of freeing to a predictable place instead of r
 
 | | Frees memory by | Pauses | Cycles | Data races |
 |---|---|---|---|---|
-| **BinX** | reference counting, values only | none | can't form | can't happen |
+| **BinX** | reference counting, values only | none | can't form between values; [loops of channels](#channels-that-hold-each-other) are found and freed | can't happen |
 | Rust | ownership, checked by the compiler | none | possible with `Rc` (leak) | prevented by the compiler |
 | Swift | reference counting of objects | none | leak unless marked `weak` | possible |
 | Go, Java, C# | a tracing garbage collector | short, at the collector's moment | collected | possible |

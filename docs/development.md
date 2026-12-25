@@ -13,13 +13,13 @@ app.bx ──► lexer ──► parser ──► type checker ─┬─► code
                                                    compute-only functions
 ```
 
-The compiler is written in Rust and has no dependencies beyond the standard library. It produces AArch64 assembly for macOS (Mach-O). Functions that only compute also go out as LLVM IR. The system `cc` (Apple clang) optimizes the IR, assembles everything and links it with the runtime, which is embedded in the `binx` binary and written to a temporary folder at link time. Linking uses `-dead_strip`, so anything nothing calls is left out of the executable.
+The compiler is written in Rust and has no dependencies beyond the standard library. It produces ARM64 assembly for macOS and Linux, translated to x86-64 for Linux on Intel and AMD. Functions that only compute also go out as LLVM IR. The system's C compiler (clang) optimizes the IR, assembles everything and links it with the runtime, which is embedded in the `binx` binary, compiled once and kept in `~/.binx/cache`. The linker removes what's unused, so anything nothing calls is left out of the executable.
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `src/main.rs` | Command line, module loading (`import`), linking. `STD` lists the standard modules and `RUNTIME` the runtime files. |
+| `src/main.rs` | Command line, module loading (`import`), linking. `RUNTIME` lists the runtime files. |
 | `src/lexer.rs` | Text to tokens. Handles newlines-as-statement-ends, string interpolation and single-quoted strings. Keywords are in `lex_range`. |
 | `src/parser.rs` | Recursive-descent parser producing the AST. Precedence runs from `expr` (`??`) down through `or`, `and`, `not`, comparison, `\|`, `^`, `&`, `<< >>`, `+ -`, `* / %` and unary to postfix. |
 | `src/ast.rs` | The syntax tree. Every expression has an `id` that indexes the checker's tables. |
@@ -33,7 +33,9 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `src/peephole.rs` | Small rewrites of the machine code clang produces from that IR, for what LLVM can't be told: comparisons are written in the order Apple's CPUs run fastest. Each rewrite only happens when it provably can't change what the program does; its tests cover both cases. |
 | `src/frontend.rs` | Loads a single-file program from memory (no file system), for the playground and `binx interp`. |
 | `src/interp.rs` | The interpreter the playground runs programs with: the checked AST compiled to a stack bytecode, run by a VM with explicit frames, so processes can stop at any instruction. Same results as native code; `binx interp file.bx` runs a program with it. |
-| `src/stdlib.rs` | The standard library's source, built into the compiler. |
+| `src/stdlib.rs` | The standard library's source, built into the compiler: `STD` lists its modules. |
+| `src/pkg.rs`, `src/trust.rs`, `src/signing.rs` | Packages: `binx.json`, `binx.lock` and downloads; lookalike names, waiting versions and what an update changed; signed releases. |
+| `src/permissions.rs`, `src/behaviour.rs`, `src/owntext.rs` | Safety: what each package may use; what the program was seen to do (`binx.behaviour`); SQL and HTML made only from text the program wrote. |
 | `wasm/` | The playground's WebAssembly module: the files above compiled for `wasm32-unknown-unknown` through `#[path]` modules. `wasm/build.sh` builds it and copies it to `site/public/playground/binx.wasm`. |
 | `src/diag.rs` | Error messages with source snippets (`Diag`, `SourceMap`). |
 | `src/fmt.rs` | `binx fmt`: a token-based formatter (indentation and spacing rules are listed at its top). It re-lexes its output and refuses to change anything if the tokens differ. Unit tests at the bottom. |
@@ -42,6 +44,9 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `runtime/bx.h` | Shared runtime definitions: heap layouts, `BxWorker`, `BxProc`. |
 | `runtime/runtime.c` | Reference counting, copy-on-write, strings, lists, printing, networking primitives and panics. |
 | `runtime/sched.c` | The process scheduler, channels, stack growth, kqueue/epoll I/O, timers, preemption, deadlock detection and crash isolation. Also `main()`. |
+| `runtime/sandbox.c`, `runtime/hosts.c` | The sandbox (Seatbelt on macOS, Landlock and seccomp on Linux), and strict network mode. |
+| `runtime/acts.c`, `runtime/traps.c` | Who does what while the program runs (permissions, `binx.behaviour`), and traps. |
+| `runtime/simnet.c` | The simulated network of `binx test --seeds`. |
 | `runtime/switch.s` | Assembly for switching between processes. |
 | `runtime/deflate.c` | The compressor behind `gzip.compress` (the comment at its top says how it works). Decompressing is in `runtime/fs.c`. |
 | `runtime/http.c`, `runtime/json.c` | Fast C helpers for the `http` and `json` modules. |
@@ -145,7 +150,7 @@ The checker and code generator handle calls through `STR_METHODS` generically.
 
 1. Write `std/<name>.bx`. Use `extern fn` for anything that needs C, and wrap it in safe BinX functions: return optionals for anything that can fail. `extern fn`s are private to the module automatically.
 2. Implement the C side in the runtime (a new `runtime/<name>.c` must also be added to `RUNTIME` in `src/main.rs`).
-3. Add `("<name>", include_str!("../std/<name>.bx"))` to `STD` in `src/main.rs`.
+3. Add `("<name>", include_str!("../std/<name>.bx"))` to `STD` in `src/stdlib.rs`.
 4. Add an example and document it in `docs/stdlib.md`.
 
 Functions that can block must park the calling process (see `std/net.bx`, `std/time.bx` and `bx_park`), never block the worker thread.

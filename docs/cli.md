@@ -28,7 +28,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `-o <path>` | Where to write the executable, creating its folder if needed. The default is the source file's name without `.bx`, in the current folder. |
 | `--emit-asm` | Also writes the generated ARM64 assembly next to the output, as `<output>.s`, and the LLVM IR of compute functions as `<output>.ll`. Useful for seeing what the compiler produces, and for compiler work. |
 | `--profile <name>` | Turns off the checks another language's usual fast build skips, in your code: `safe`, `go`, `rust` or `c`. Also `--profile=rust`, or `"build": {"profile": "rust"}` in `binx.json` (the flag wins). See [Profiles](#profiles-another-languages-trade-offs). |
-| `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
+| `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code and the packages you use (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
 | `--like-c` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
 | `--offline` | Never reaches the network: packages come from `vendor/` or the shared store, versions from `binx.lock`, and anything missing is an error naming it, instead of a download. Works with every command (`build`, `run`, `test`, `check`, `toolchain`...); after `binx run`'s program file, `--offline` is the program's own argument. Same as `BINX_OFFLINE=1`, or `"offline": true` in `binx.json`. See [Building offline](packages.md#building-offline---offline). |
 | `--sanitize <list>` | Builds the C runtime with the C compiler's sanitizers, for testing: `address` (memory errors), `thread` (data races) and `undefined` (undefined behavior), as `--sanitize address,undefined`. Works with `run`, `test` and `build`, for this computer only (not with `--target`). `address` and `thread` can't be combined. See [Sanitizers](testing.md#sanitizers-checking-the-c-runtime). |
@@ -37,7 +37,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--with-top` | Lets [`binx top`](#binx-top) watch the program while it runs. Off by default for `binx build`, because keeping the list of live processes makes starting and ending one slightly slower (measured: 2.4% on the million-process benchmark). Also `"build": {"top": true}` in `binx.json`; `--no-top` turns it off again. `binx run` includes it unless you add `--no-top`. |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes, as with Rust's tokio. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
 
-The two flags combine:
+`--unchecked` and `--no-preempt` combine:
 
 | Build | Safety checks | Time slicing | Best for |
 |---|---|---|---|
@@ -83,7 +83,7 @@ or, for the whole project, in `binx.json`:
   ```
 - **`--profile` wins over `binx.json`**: `binx build --profile safe` builds a fully checked version of a project whose `binx.json` says `rust`. `--strict` turns every check on, whatever the profile.
 - **`binx test` runs each test twice**, with every check on and with the profile, and fails a test whose result differs, as it does for `@unchecked`.
-- **A profile copies how the code is built, not a speed.** See [what a profile promises](#what-a-profile-promises) below. `c` builds exactly what `--unchecked --no-preempt` builds (fib, matmul and sieve measured the same), and `go` and `rust` gain what `@unchecked(overflow)` gains. On today's compiler that is often nothing: on matmul 600×600 all four profiles take 0.60 s, because the compiler already proves most checks unnecessary and leaves them out. Measure your own program.
+- **A profile copies how the code is built, not a speed.** See [what a profile promises](#what-a-profile-promises) below. `c` builds your own code as `--unchecked --no-preempt` does (packages keep every check), and `go` and `rust` gain what `@unchecked(overflow)` gains. On most code that's nothing, because the compiler already proves most checks unnecessary and leaves them out: [the table below](#which-mode-to-use) shows where it isn't. Measure your own program.
 
 #### What a profile promises
 
@@ -166,7 +166,7 @@ Every language that compiles to machine code lets you trade something for speed.
 
 Before shipping a setting that turns off a check: run `binx test` (it runs your tests with and without it and compares), and keep the setting on the one function that needs it.
 
-When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` or `--like-c` never goes unnoticed.
+When a flag weakens safety, the compiler prints it with the build, so a production build made with `--unchecked` or `--like-c` never goes unnoticed. (`binx run` doesn't repeat a flag you just typed.)
 
 A build refuses any leftover `dd` or `dump` call (they're for debugging with `binx run` and `binx test`; see [language.md](language.md#debugging-with-dump-and-dd)).
 
@@ -180,7 +180,7 @@ Flags can come in any order around the file name.
 |---|---|---|
 | **Linux** (default) | Nothing: the C library is built in, so it runs on any Linux, including Alpine and empty `scratch` containers | about 820 KB |
 | **Linux** with `--system-libc` | The system's C library (`libc`), which standard Linux systems (Ubuntu, Debian, Fedora, Amazon Linux) have, but Alpine and `scratch` don't | about 170 KB |
-| **macOS** | `libSystem`, which every Mac has (Apple requires every program to use it) | about 110 KB |
+| **macOS** | `libSystem`, which every Mac has (Apple requires every program to use it) | about 240 KB |
 
 This is what Go does by default. C and Rust need the system's C library unless you ask for a static build (`-static` in C, the musl target in Rust).
 
@@ -229,7 +229,7 @@ money 1.1.0 (github.com/acme/money): BINX-2027-0001
 
 ## `binx sbom`
 
-The software bill of materials: everything that ends up inside a program built from the project, in the [CycloneDX](https://cyclonedx.org) 1.5 format that supply-chain tools read (Dependency-Track, Grype, GitHub's dependency graph).
+The software bill of materials: everything that can end up inside a program built from the project, in the [CycloneDX](https://cyclonedx.org) 1.5 format that supply-chain tools read (Dependency-Track, Grype, GitHub's dependency graph).
 
 ```sh
 binx sbom                 # prints it
@@ -240,7 +240,7 @@ It lists:
 
 - **every package**, including the ones packages use: its version, the git commit, the SHA-256 of its files (the same one [`binx.lock`](packages.md#binxlock) checks on every build), its license and where it comes from;
 - **BinX's standard library and runtime**, at the compiler's version;
-- **Mbed TLS**, the C library for TLS and cryptography that BinX builds in.
+- **the C code of others that BinX can build in**, each with its version and license: Mbed TLS, Monocypher, mlkem-native, mldsa-native, the parts of fiat-crypto, secp256k1 and BoringSSL behind P-256 signatures, and SQLite. They're listed even when your program doesn't use them: only what it uses is built in.
 
 It has no date and no random serial number, so the same project gives exactly the same file: an auditor can compare two of them, or keep one with each release. It reads only `binx.lock`, so it needs no network. A package's license comes from its binx.json's `"license"` (`"MIT"`), or else from its LICENSE file.
 
@@ -332,7 +332,7 @@ Type a number or a name; Enter picks `none`. `binx new` alone asks for the name 
 | `cli` | A command-line tool: `greet.bx` (its work), `main.bx` (reads the arguments) and `greet_test.bx` |
 | `lib` | A package for other projects to `binx add`: `shop.bx` (named after the package, as packages need) and `shop_test.bx` |
 
-Every project also gets a `binx.json` (the same one `binx init` writes), a `README.md` with the commands, and for programs a `.gitignore` for the built executable. The tests pass and the code is formatted from the start, so `binx test` and `binx fmt --check` are green before you change anything.
+Every project also gets a `binx.json` (what `binx init` writes, plus tasks and, for programs, the [sandbox](sandbox.md)), a `README.md` with the commands, and for programs a `.gitignore` for the built executable. The tests pass and the code is formatted from the start, so `binx test` and `binx fmt --check` are green before you change anything.
 
 - **The name** becomes the folder and the package: lowercase letters, digits, `_` or `-`, starting with a letter. In code, `-` becomes `_` (`tax-report` is `import tax_report`).
 - **An existing folder** is never touched: `binx new` stops. To add BinX to a folder you have, use `binx init` inside it.
@@ -903,7 +903,7 @@ These work on the `binx.json` and `binx.lock` of the project you're in (the near
 | Command | What it does |
 |---|---|
 | `binx init [name]` | Creates `binx.json` in the current folder. The name defaults to the folder's. |
-| `binx add github.com/acme/money` | Adds the newest version of a package and writes it into `binx.json` and `binx.lock`. If it (or a package it needs) uses the network, files, environment variables or other programs, it says so and asks first; without a terminal, it writes the permissions and prints them. |
+| `binx add github.com/acme/money` | Adds the newest version of a package (one that's [out for a week](packages.md#new-versions-wait), if the index knows it) and writes it into `binx.json` and `binx.lock`. If it (or a package it needs) uses the network, files, environment variables or other programs, it says so and asks first; without a terminal, it writes the permissions and prints them. |
 | `binx add github.com/acme/money@1.2.0` | Adds version 1.2.0 or a newer 1.x. `@main` or `@<commit>` pins exactly. |
 | `binx add ../money` | Adds a package from a folder on your computer. |
 | `binx add ... --as cash` | Imports it as `cash` instead of its own name. |
@@ -934,7 +934,9 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | Status | Meaning |
 |---|---|
 | 0 | `main` returned normally |
+| 1, 65, 66, 69, 75, 77 | A failure that reached `fn main() -> !`: [one code for each kind](language.md#fn-main----let-the-program-fail-cleanly) |
 | 101 | A panic in `main`, or a deadlock |
+| any other | What `os.exit(n)` was given, or 128 plus the number of the signal that stopped it |
 
 ## Environment variables for the compiler
 

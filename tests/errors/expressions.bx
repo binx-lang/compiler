@@ -794,7 +794,7 @@ fn main() {
   print(done)
 }
 
-// case: BinX has no `this`
+// case: only a method has `self`
 type City {
   name: String
 }

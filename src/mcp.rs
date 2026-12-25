@@ -118,6 +118,31 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         "How memory works without a garbage collector: reference counting, copy-on-write, costs, comparison with other languages",
         include_str!("../docs/memory.md"),
     ),
+    (
+        "http-client",
+        "Calling other servers: settings, retries, redirects, downloads, and faking answers in tests",
+        include_str!("../docs/http-client.md"),
+    ),
+    (
+        "sqlite",
+        "The built-in database: queries, transactions, prepared statements, backups, time limits and pools",
+        include_str!("../docs/sqlite.md"),
+    ),
+    (
+        "protobuf",
+        "Protocol Buffers: what binx protoc makes from .proto files, and how to use it",
+        include_str!("../docs/protobuf.md"),
+    ),
+    (
+        "attributes",
+        "Settings on functions (@inline, @unchecked, @sql, @html, @trusted, @ignorable) and attributes (#[Sensitive], #[Tag])",
+        include_str!("../docs/attributes.md"),
+    ),
+    (
+        "security-guide",
+        "Making a program safe, step by step: sandbox, servers it may call, secrets, traps, recorded behaviour",
+        include_str!("../docs/security-guide.md"),
+    ),
 ];
 
 /// Longest tool output sent back, so a program printing in a loop can't
@@ -196,7 +221,7 @@ const TOOLS: &str = r#"[
     "inputSchema": {
       "type": "object",
       "properties": {
-        "topic": {"type": "string", "description": "language, stdlib, concurrency, errors, cli, testing, packages, settings, from-php or security"},
+        "topic": {"type": "string", "description": "language, stdlib, concurrency, errors, cli, testing, packages, settings, sqlite, http-client, from-php or security"},
         "search": {"type": "string", "description": "Words to look for"}
       }
     }

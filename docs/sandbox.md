@@ -18,7 +18,7 @@ The sandbox limits the damage. With `"sandbox"` in `binx.json`, the program asks
 
 This program may use the network, read two folders, and read and write two others. It can't read anything else (not `~/.ssh`, not `/etc/passwd`), can't write anywhere else, and can never start another program or touch one that's running.
 
-**New projects have it from the start.** [`binx new`](cli.md#binx-new) writes a `"sandbox"` that allows only what the template needs: the network for `web`, nothing for `none` and `cli`. Add to it as the program grows; the build tells you when something is missing, and what to write. New projects say `"unsupported": "warn"`, so a first program also runs on a system that can't enforce the sandbox: in production, change it to `"refuse"`.
+**New projects have it from the start.** [`binx new`](cli.md#binx-new) writes a `"sandbox"` that allows only what the template needs: the network for `web`, nothing for `none` and `cli`. Add to it as the program grows; the build tells you when something is missing, and what to write. New projects say `"unsupported": "warn"`, so a first program also runs on a system that can't enforce the sandbox: in production, change it to `"refuse"`. (`binx init` adds no sandbox.)
 
 For a project you already have, `binx check --permissions` lists what your code and each package use: write that down as the sandbox.
 
@@ -32,7 +32,7 @@ For a project you already have, `binx check --permissions` lists what your code 
 | `"temp"` | [A folder of its own for temporary files](#a-folder-for-temporary-files) | `false` |
 | `"unsupported"` | What happens on a system that can't enforce the sandbox: `"refuse"` doesn't run the program, `"warn"` runs it unprotected with a warning | `"refuse"` |
 
-- **Permissions, owners and dates of files** can't be changed, not even in the `"write"` folders: Linux has no way to allow it only there.
+- **Permissions, owners and dates of files** can't be changed: on Linux anywhere, not even in the `"write"` folders (it has no way to allow it only there), on macOS anywhere outside them.
 - **`"sandbox": true`** is the strictest: no network, no files.
 - **`"sandbox": false`**, or leaving it out, means no sandbox.
 - **Relative folders** are taken from where the program runs (its working directory), so `"data"` is `./data`. A folder that doesn't exist yet can't be allowed: create it before the program starts.
@@ -52,7 +52,7 @@ let dir = fs.temp_dir()
 fs.write("{dir}/upload.csv", req.body)
 ```
 
-- **Private:** only this program can write there, and other users can't open it. The rest of `/tmp` stays closed.
+- **Private:** other users of the computer can't open it. Your own other programs could, unless they're sandboxed too. The rest of `/tmp` stays closed.
 - **Empty at the start, gone at the end,** with everything in it, even if the program crashes or is killed. A small helper process (about 1.5 MB) waits for that; `ps` shows it as `binx: removes a program's temporary folder when it ends`.
 - **It's made in `TMPDIR`,** or `/tmp`. For files too large for the system's `/tmp`, point `TMPDIR` at another disk.
 
@@ -66,14 +66,17 @@ The runtime needs a few system files to do its job, and these stay readable:
 - **Time zones:** `/usr/share/zoneinfo`, `/etc/localtime`.
 - **Names on the network:** `/etc/hosts`, `/etc/resolv.conf`.
 - **The system's libraries** (`/usr/lib`), and random numbers (`/dev/urandom`).
+- **On a Mac,** also `/System`, `/usr/share` and `/Library/Preferences` (the settings all users share).
 
 They're only readable, never writable.
+
+The sandbox protects what's *in* a file. A program can still find out whether another file exists, and its size.
 
 It also reaches, when they apply:
 
 - **A `.env` file** in the folder where the program runs, for [`env`](stdlib.md#env-environment-variables-and-env-files).
 - **`binx top`'s socket**, in `/tmp/binx-<user>`, when the program was built with it ([`binx top`](cli.md#binx-top)).
-- **The coverage and profile files** of `binx test --coverage` and `binx profile`.
+- **The coverage and profile files** of `binx test --coverage` and `binx profile`: the folder named in `BINX_COVERAGE` or `BINX_PROFILE` when the program starts, whole.
 
 ## Strict network mode
 

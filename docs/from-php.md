@@ -23,7 +23,7 @@ If you write PHP, you already know most of BinX. This page shows the PHP you'd w
 | `$visits = 0;` then `$visits = 5;` | `var visits = 0` then `visits = 5` |
 | `$visits++;` | `visits++` |
 | `$visits += 10;` | `visits += 10` |
-| `const MAX = 10;` | `let max = 10` |
+| `const MAX = 10;` | `let MAX = 10` at the top of the file |
 
 ## Strings
 
@@ -132,7 +132,7 @@ print(ana.is_adult())       // true
 
 - **`type` is the class.** Its fields come first, then its methods, written with `self` (PHP's `$this`) and called as `ana.is_adult()`. `private fn` is a private method; `var fn` is a method that changes the value it's called on. There's no inheritance and no `static` variables, and constants are written `let MAX = 50` at the top of the file.
 - **`.` instead of `->`,** and no `new`.
-- **Create it with named fields** (`User(name: "Ana", ...)`) or in order (`User("Ana", 31, none)`). Every field needs a value.
+- **Create it with named fields** (`User(name: "Ana", ...)`) or in order (`User("Ana", 31, none)`). Every field needs a value, unless the type gives it a default: `email: String? = none`.
 - **Values are copies, not references.** Passing `ana` to a function gives it its own copy, so a function can never change your `ana` behind your back. To change one, return the new version:
 
 ```
@@ -183,8 +183,9 @@ In PHP, almost anything can be `null`, and you find out at runtime. In BinX only
 |---|---|
 | `?User` | `User?` |
 | `return null;` | `none` (or `return none`) |
-| `$user?->email ?? "no email"` | `user.email ?? "no email"` |
-| `if ($user === null) { ... } else { ... }` | `match user { some(u) -> ...  none -> ... }` |
+| `$user->email ?? "no email"` | `user.email ?? "no email"` |
+| `$user?->email ?? "no email"` | `match user { some(u) -> u.email ?? "no email", none -> "no email" }` |
+| `if ($user === null) { ... } else { ... }` | `match user { some(u) -> ..., none -> ... }` |
 
 ```
 fn find_user(users: List[User], name: String) -> User? {
@@ -266,7 +267,7 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `use function App\Helpers\money_format;` | `import helpers.{money_format}`, then `money_format(...)` |
 | `json_encode($user)` | `json.encode(user)` (after `import json`) |
 | `json_decode($text)` | `let a: Address? = json.decode(text)`: gives `none` if the text doesn't match the type |
-| `composer require vendor/package` | `binx add package`, which also asks before a package may use the network, files... (see [packages](packages.md#permissions-what-a-package-can-reach)) |
+| `composer require vendor/package` | `binx add github.com/vendor/package`, which also asks before a package may use the network, files... (see [packages](packages.md#permissions-what-a-package-can-reach)) |
 | `composer outdated` / `composer why vendor/package` / `composer show --tree` | `binx outdated` / `binx why package` / `binx deps` |
 | `composer audit` | `binx audit` (see [`binx audit`](cli.md#binx-audit)) |
 | `composer run deploy` (`"scripts"` in `composer.json`) | `binx task deploy` (`"tasks"` in `binx.json`, see [`binx task`](cli.md#binx-task)) |
@@ -309,18 +310,54 @@ fn main() -> ! {
 
 `binx build app.bx` gives one small executable (no PHP-FPM, no web server in front) that answers well over 100,000 requests a second in a few megabytes of memory.
 
+## Everyday functions
+
+| PHP | BinX |
+|---|---|
+| `fn ($x) => $x * 2` | `fn(x: Int) => x * 2`; it copies the variables it uses |
+| `sort($cities)`, `usort(...)` | `cities.sort()`, `orders.sort_by(fn(o) => o.total)`, on a `var` |
+| `in_array("Laval", $cities)` | `cities.contains("Laval")` |
+| `array_slice($xs, 0, 3)`, `array_pop($xs)` | `xs.slice(0, 3)`, `xs.pop()` |
+| `array_map`, `array_filter`, `$c->map(...)` | A `for` loop that pushes to a new list: lists have no `map` or `filter` yet |
+| `foreach ($xs as $i => $x)` | `for i in 0..xs.len() { let x = xs[i] ... }` |
+| `foreach ($ages as $name => $age)` | `for name in ages.keys() { let age = ages[name] ?? 0 ... }` |
+| `str_repeat("-", 20)`, `str_pad($n, 6, "0", STR_PAD_LEFT)` | `"-".repeat(20)`, `n.pad_left(6, "0")` |
+| `number_format($x, 2)` | `x.fixed(2)` for a `Float`, `price.round(2)` for a `Decimal` (no thousands separator) |
+| `abs($n)`, `min($a, $b)` on whole numbers | `n < 0 ? -n : n`, `a < b ? a : b` |
+| `date("Y-m-d")` | `time.now().format("YYYY-MM-DD")` |
+| `password_hash`, `password_verify` | `crypto.password_hash(pw)?`, `crypto.password_verify(pw, stored, crypto.Argon2())` |
+| `htmlspecialchars($name)`, `e($name)` | `http.escape(name)` |
+| PHPUnit, Pest | `fn test_total() { assert_eq(total(2), 1050) }` in `shop_test.bx`, and `binx test` ([Testing](testing.md)) |
+
+**SQL and HTML take only text your program wrote.** Building a query from a visitor's text, SQL injection's way in, doesn't compile: `db.query("... where city = '{city}'", [])` is an error, and `db.query("... where city = ?", [city])` is right. In HTML, `http.escape(name)` makes a visitor's text safe ([more](attributes.md#text-that-is-code)).
+
+`match` in BinX takes one value per arm: PHP's `1, 2 => ...` is two arms, and a range is an `if`.
+
+## From Laravel
+
+| Laravel | BinX |
+|---|---|
+| Queues, Horizon | [`queue`](https://github.com/binx-packages/queue), over Redis, PostgreSQL, MySQL, SQS and others |
+| Mail | [`mail`](https://github.com/binx-packages/mail) |
+| Migrations | [`migrate`](https://github.com/binx-packages/migrate) |
+| `DB::`, PDO | SQLite is built in ([`sqlite`](sqlite.md)); [`postgres`](https://github.com/binx-packages/postgres) and [`mysql`](https://github.com/binx-packages/mysql) are packages |
+| `Redis::` | [`redis`](https://github.com/binx-packages/redis) |
+| Blade | [`template`](https://github.com/binx-packages/template) |
+| `Http::` | [`http`](http-client.md), built in, with nearly the same words |
+| Reverb, broadcasting | [`websocket`](stdlib.md#websocket-two-way-connections), built in |
+| `Route::get('/orders/{id}')` | A `match` on `req.path`, and `req.path.replace("/orders/", "").to_int()` for the id |
+
 ## What PHP has that BinX doesn't yet
 
-These are planned (see the [roadmap](roadmap.md)); until then, here's what to use instead:
+Until these arrive (see the [roadmap](roadmap.md)), here's what to use instead:
 
 | PHP | For now in BinX |
 |---|---|
-| Closures, `fn ($x) => $x * 2` | A named function, passed by name: `twice(inc, 5)` |
-| Classes, interfaces, inheritance | `type` plus functions called as methods |
-| `try`/`catch` with exception types | `T!` results carry a message (`e.message`); custom error types with more fields are planned |
-| `&&`, `\|\|`, `!` | `and`, `or`, `not` |
-| `preg_match` | String methods (`contains`, `find`, `split`); regex is planned |
-| A database driver (PDO) | PostgreSQL: the [`postgres` package](https://github.com/binx-packages/postgres), with parameters; MySQL and SQLite are planned |
+| Interfaces, inheritance | A `type` with its own methods; put one type inside another, or use an enum for "one of several kinds" |
+| Your own exception classes | The built-in kinds (`NotFound`, `Invalid`, `Conflict`...), each with a message and a Map of fields |
+| `$_GET`, `$_POST`, `$_COOKIE`, sessions, uploaded forms | `req.query` and `req.body` are the raw text: take them apart with `split`, or send JSON and read it with `json.decode` |
+| Routes with parameters | See the table above |
+| `preg_match` | String methods (`contains`, `find`, `split`), or the [`regex`](https://github.com/binx-packages/regex) package |
 | Laravel itself | A Laravel-like framework is planned |
 
 When you write something BinX doesn't have, the compiler usually recognises the PHP habit and explains the BinX way: `$x = 1;`, `null`, `&&` and `elseif` all get a message pointing to the replacement.

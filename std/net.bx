@@ -16,6 +16,7 @@
 // its thread runs other processes. Spawn one process per connection.
 
 extern fn bx_net_listen(port: Int) -> Int
+extern fn bx_net_port(fd: Int) -> Int
 extern fn bx_net_accept(fd: Int) -> Int
 extern fn bx_net_read(fd: Int, max: Int) -> String?
 extern fn bx_net_write(fd: Int, data: String, from: Int) -> Int
@@ -35,6 +36,7 @@ extern fn bx_io_unlimit()
 // A socket waiting for connections.
 type Listener {
   fd: Int
+  // The port it listens on; when 0 was asked for, the free one it got.
   port: Int
 
   // Waits for the next client. none if accepting failed.
@@ -212,14 +214,19 @@ type Conn {
   }
 }
 
-// Starts listening for TCP connections on `port` (all interfaces).
+private fn listener(fd: Int, port: Int) -> Listener {
+  Listener(fd: fd, port: port == 0 ? bx_net_port(fd) : port)
+}
+
+// Starts listening for TCP connections on `port` (all interfaces); on port 0,
+// on any free one, which the listener's `port` then says.
 // none if the port is taken or not allowed (`listen_at` says which).
 fn listen(port: Int) -> Listener? {
   let fd = bx_net_listen(port)
   if fd < 0 {
     none
   } else {
-    Listener(fd: fd, port: port)
+    listener(fd, port)
   }
 }
 
@@ -229,7 +236,7 @@ fn listen(port: Int) -> Listener? {
 fn listen_at(port: Int) -> Listener! {
   let fd = bx_net_listen(port)
   if fd >= 0 {
-    return Listener(fd: fd, port: port)
+    return listener(fd, port)
   }
   let which = {"port": "{port}"}
   match fd {

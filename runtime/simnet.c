@@ -277,12 +277,21 @@ static int64_t link_heals(void); // below: the cuts whose time is over end now
 int64_t bx_simnet_listen(int64_t port) {
     bx_sim_check_stop();
     int32_t me = bx_sim_node_current();
+    // Port 0 asks for a free one: the first above 49151.
+    int any = port == 0;
+    if (any) port = 49152;
     for (int64_t i = 0; i < nsocks; i++)
-        if (socks[i].kind == LISTENER && socks[i].port == port && socks[i].node == me) return -1;
+        if (socks[i].kind == LISTENER && socks[i].port == port && socks[i].node == me) {
+            if (!any) return -1;
+            port++;
+            i = -1; // look again from the start
+        }
     int64_t fd = new_sock(LISTENER);
     sock(fd)->port = port;
     return fd;
 }
+
+int64_t bx_simnet_port(int64_t fd) { return is_sim(fd) ? sock(fd)->port : 0; }
 
 // The next connection, -1 if the listener was stopped or closed, -2 to park.
 int64_t bx_simnet_accept(int64_t fd) {

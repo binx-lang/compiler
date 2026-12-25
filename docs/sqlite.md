@@ -119,8 +119,8 @@ Every failure comes back as its [kind](language.md#kinds-of-failure-notfound-inv
 |---|---|
 | `Conflict` | A UNIQUE, PRIMARY KEY or FOREIGN KEY constraint; the database is locked by another connection (after `busy_timeout`). |
 | `Invalid` | A NOT NULL or CHECK constraint, a value of the wrong type for the column, SQL that's wrong (`near "selct": syntax error`), a table that doesn't exist, the wrong number of values. |
-| `NotFound` | The file or its folder doesn't exist (with `mode=rw` or `ro`); `one` found no row. |
-| `Forbidden` | Writing to a read-only database; no permission to open the file. |
+| `NotFound` | The file doesn't exist (with `mode=rw` or `ro`), its folder doesn't, or the program has no permission to open it; `one` found no row. |
+| `Forbidden` | Writing to a read-only database. |
 | `Unavailable` | The disk is full, the connection was closed, or a statement passed its time limit (`e.fields["timeout"]` is `"yes"`). |
 | `Failed` | Anything else, like a file that isn't a database. |
 
@@ -180,7 +180,7 @@ A statement has `fetch` (rows) and `apply` (rows changed), each with a version t
 
 ## Time limits and cancelling
 
-`db.with_timeout(ms)` gives a copy of the connection whose statements stop after `ms` milliseconds, failing with `Unavailable` and `e.fields["timeout"] == "yes"`. The `timeout` setting does the same for every statement. With `run`, the limit is for all its statements together.
+`db.with_timeout(ms)` gives a copy of the connection whose statements stop after `ms` milliseconds, failing with `Unavailable` and `e.fields["timeout"] == "yes"`. The `timeout` setting does the same for every statement. With `run`, the limit is for all its statements together. On a pool it works the same: the copy's statements have the limit, whichever connection runs them.
 
 ```binx
 match db.with_timeout(2_000).query(report_sql, []) {
@@ -191,13 +191,14 @@ match db.with_timeout(2_000).query(report_sql, []) {
 
 `db.cancel()`, called from another process, stops the statement the connection is running now: it fails with `Failed` (`interrupted`).
 
+On a pool, `cancel()` does nothing, `in_transaction()` is always `false` and `begin()` fails with `Invalid`: use `transaction`, or take one connection with `acquire()`.
 
 ## Backups
 
 `db.backup_to(path)` copies the whole database into another file, consistently, while other connections keep reading and writing. The file at `path` is replaced. It waits for a lock on that file as long as the connection waits for its own (`busy_timeout`).
 
 ```binx
-db.backup_to("/backups/shop-{time.now().format("2006-01-02")}.db")?
+db.backup_to("/backups/shop-{time.now().format("YYYY-MM-DD")}.db")?
 ```
 
 

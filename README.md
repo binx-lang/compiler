@@ -22,10 +22,10 @@ fn main() -> ! {
 }
 ```
 
-`binx build server.bx` turns that into a single native program of a few hundred KB. It serves about 140,000 JSON requests per second on a laptop, using 3 to 5 MB of memory.
+`binx build server.bx` turns that into a single native program of a few hundred KB. It serves about 140,000 JSON requests per second on a laptop, using 2 to 7 MB of memory.
 
 - **Simple**: reads almost like English. Blocks use curly braces as in PHP, C, Rust and Go, types are inferred, and there's no `$` and no semicolons.
-- **Safe**: no null (only `T?` can be `none`, and the compiler makes you handle it), no implicit conversions, values that never change behind your back, and overflow, division by zero and bad indexes caught. Your code can't touch raw memory.
+- **Safe**: no null (only `T?` can be `none`, and the compiler makes you handle it), no SQL built from a visitor's text, no implicit conversions, values that never change behind your back, and overflow, division by zero and bad indexes caught. Your code can't touch raw memory, unless you turn the index checks off yourself.
 - **Fast and lean**: native machine code, with no garbage collector and no virtual machine. Code that only computes goes through LLVM, the optimizer behind C's clang and Rust.
 - **Massively concurrent**: millions of lightweight processes, as in Erlang and Go. A crash stops only its own process, so one bad request can't take a server down.
 
@@ -43,7 +43,7 @@ Measured natively on one M1 Mac, with the same programs in every language. Best 
 | Matrix multiply 600×600, `--unchecked` | 0.73 s | 0.70 s | 0.72 s | | | |
 | Planet simulation (Float) | **0.64 s** | 0.96 s | 0.75 s | 0.97 s | | |
 
-Hand-written C (one event loop per core, no safety checks) serves more requests than BinX: 177k against 142k with 100 connections, and 147k against 128k with 2,000. Between runs on the same machine these numbers move by about 10%; BinX's server code itself didn't change between the last two runs. On floating-point code BinX now leads too, by unrolling short loops the way Rust does for fixed-size arrays. The [roadmap](docs/roadmap.md) tracks what's left.
+Hand-written C (one event loop per core, no safety checks) serves more requests than BinX: 194k against 151k with 100 connections, and 160k against 149k with 2,000. Between runs on the same machine these numbers move by about 10%. On floating-point code BinX now leads too, by unrolling short loops the way Rust does for fixed-size arrays. The [roadmap](docs/roadmap.md) tracks what's left.
 
 ## Getting started
 
@@ -67,7 +67,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 | [Getting started](docs/getting-started.md) | Install, first program, first web server |
 | [BinX for PHP developers](docs/from-php.md) | PHP and BinX side by side |
 | [The language](docs/language.md) | Every feature, with examples |
-| [Standard library](docs/stdlib.md) | `http`, `json`, `net`, `time`, `math` |
+| [Standard library](docs/stdlib.md) | `http`, `json`, `fs`, `sqlite`, `crypto`, `websocket` and more |
 | [Concurrency](docs/concurrency.md) | Processes, channels, crash isolation |
 | [When work gets stuck](docs/stuck-work.md) | Landmarks and `binx guard`: be told when work stops moving |
 | [Safety and security](docs/security.md) | What BinX guarantees, and what `--unchecked` gives up |
@@ -89,7 +89,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 
 ## Status
 
-BinX is young: version **0.1.0-dev**. It runs on Apple Silicon Macs and on Linux (64-bit ARM, and Intel and AMD x86-64). Files, HTTPS and an editor language server are in; database drivers and a package registry are next on the [roadmap](docs/roadmap.md).
+BinX is young: version **0.1.0-dev**. It runs on Apple Silicon Macs and on Linux (64-bit ARM, and Intel and AMD x86-64). Files, HTTPS, SQLite and an editor language server are built in, and PostgreSQL, MySQL and Redis are [packages](docs/packages.md). What comes next is on the [roadmap](docs/roadmap.md).
 
 ## Contributing
 

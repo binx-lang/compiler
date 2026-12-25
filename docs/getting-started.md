@@ -57,10 +57,10 @@ Run it:
 ```sh
 binx run hello.bx              # compile and run in one step
 binx build hello.bx -o hello   # or make a native executable...
-./hello                        # ...and run that (about 35 KB, starts instantly)
+./hello                        # ...and run that (about 130 KB, starts instantly)
 ```
 
-Every program starts at `fn main()`. Code only runs inside functions: the top level of a file holds only `fn`, `type` and `import`.
+Every program starts at `fn main()`. Code only runs inside functions: the top level of a file holds only `import`, `type`, `enum`, `fn` and constants (`let MAX = 50`).
 
 ## A slightly bigger example
 
@@ -112,7 +112,7 @@ binx test
 
 See [`binx new`](cli.md#binx-new) for what each template contains.
 
-A new program starts in a [sandbox](sandbox.md): the operating system lets it do only what its `binx.json` lists. The web server may use the network; reading a file means adding its folder to `"read"`, and the build tells you so.
+A program made with `binx new` starts in a [sandbox](sandbox.md): the operating system lets it do only what its `binx.json` lists. The web server may use the network; reading a file means adding its folder to `"read"`, and the build tells you so.
 
 ## Coming from PHP
 
@@ -131,7 +131,7 @@ For the full side-by-side guide, see [BinX for PHP developers](from-php.md). The
 | `for ($i = 0; $i < 10; $i++)` | `for i in 0..10` |
 | `switch` / `match` | `match` (the compiler checks that every case is handled) |
 | `class User { public string $name; }` | `type User { name: String }` |
-| `$a->method()` | `a.method()`: any function whose first parameter is the value's type |
+| `$a->method()` | `a.method()`: a method, written inside `type A { ... }`. A plain function is called `describe(a)` |
 | `"1" == 1` is `true` | a compile error: BinX never converts types silently |
 | `json_encode($user)` | `json.encode(user)`: the encoder is generated at compile time |
 | One process per request (PHP-FPM) | One lightweight process per connection, inside one small binary |

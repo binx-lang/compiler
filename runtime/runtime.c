@@ -994,6 +994,7 @@ static void set_nonblocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_
 int bx_simnet_active(void);
 int bx_simnet_is(int64_t fd);
 int64_t bx_simnet_listen(int64_t port);
+int64_t bx_simnet_port(int64_t fd);
 int64_t bx_simnet_accept(int64_t fd);
 int64_t bx_simnet_connect(const BxStr *host, int64_t port);
 int64_t bx_simnet_connected(int64_t fd, const BxStr *host, int64_t port);
@@ -1070,6 +1071,16 @@ int64_t bx_net_listen(int64_t port) {
         return PORT_REFUSED;
     }
     return bx_fd_handle(raw_listen(port));
+}
+
+// The port a listener has: the one it asked for, or got when it asked for 0.
+int64_t bx_net_port(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd >= 0 && bx_simnet_is(fd)) return bx_simnet_port(fd);
+    struct sockaddr_in6 addr;
+    socklen_t n = sizeof addr;
+    if (fd < 0 || getsockname((int)fd, (struct sockaddr *)&addr, &n) < 0) return 0;
+    return ntohs(addr.sin6_port);
 }
 
 // A connected socket, -1 on error, or -2 if the caller must park and retry.

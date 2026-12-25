@@ -5,7 +5,7 @@
 //! It lists everything that ends up inside a program built from the
 //! project: its packages (version, commit, the SHA-256 of their files from
 //! binx.lock, license, where they come from), BinX's standard library and
-//! runtime, and the C libraries BinX builds in (mbedTLS, Monocypher, SQLite). It has no date or
+//! runtime, and the C libraries BinX builds in (mbedTLS, Monocypher, SQLite and the ones below). It has no date or
 //! random serial number, so the same project gives the same file, which is
 //! what an auditor compares.
 
@@ -22,6 +22,11 @@ const MONOCYPHER: &str = "4.0.3";
 /// README.md.
 const MLKEM_NATIVE: &str = "2.1.0";
 const MLDSA_NATIVE: &str = "2.1.0";
+/// What runtime/p256 (P-256 signatures) takes from other projects, by commit:
+/// see its README.md.
+const FIAT_CRYPTO: &str = "88d4884b1206953d47654a6d91b0fab7849a4866";
+const SECP256K1: &str = "813a75ea98aa5fde3956951114bdab0000e7d66d";
+const BORINGSSL: &str = "9ad24e37bd811266de61a78e96e79b115c74ce1a";
 /// SQLite in runtime/sqlite (the `sqlite` module): see its README.md.
 const SQLITE: &str = "3.55.0";
 
@@ -103,16 +108,41 @@ pub fn build(root: &Path) -> Result<String, String> {
     let tls_ref = format!("mbedtls@{MBEDTLS}");
     let mono_ref = format!("monocypher@{MONOCYPHER}");
     let sqlite_ref = format!("sqlite@{SQLITE}");
-    let quantum = [
+    let others = [
         (
             "mlkem-native",
             MLKEM_NATIVE,
+            "Apache-2.0 OR ISC OR MIT",
+            format!("pkg:github/pq-code-package/mlkem-native@v{MLKEM_NATIVE}"),
             "ML-KEM, built into BinX programs that use std/tls or std/crypto",
         ),
         (
             "mldsa-native",
             MLDSA_NATIVE,
+            "Apache-2.0 OR ISC OR MIT",
+            format!("pkg:github/pq-code-package/mldsa-native@v{MLDSA_NATIVE}"),
             "ML-DSA, built into BinX programs that use std/crypto",
+        ),
+        (
+            "fiat-crypto",
+            FIAT_CRYPTO,
+            "Apache-2.0",
+            format!("pkg:github/mit-plv/fiat-crypto@{FIAT_CRYPTO}"),
+            "Arithmetic of P-256 signatures, built into BinX programs that use std/tls or std/crypto",
+        ),
+        (
+            "secp256k1",
+            SECP256K1,
+            "MIT",
+            format!("pkg:github/bitcoin-core/secp256k1@{SECP256K1}"),
+            "Modular inversion for P-256 signatures, built into BinX programs that use std/tls or std/crypto",
+        ),
+        (
+            "BoringSSL",
+            BORINGSSL,
+            "Apache-2.0",
+            format!("pkg:github/google/boringssl@{BORINGSSL}"),
+            "The method BinX's P-256 signatures follow (runtime/p256/p256.c), in BinX programs that use std/tls or std/crypto",
         ),
     ];
 
@@ -184,7 +214,7 @@ pub fn build(root: &Path) -> Result<String, String> {
         ]),
     ];
     let mut inside = vec![s(&tls_ref), s(&mono_ref), s(&sqlite_ref)];
-    for (name, version, what) in quantum {
+    for (name, version, terms, purl, what) in others {
         let r = format!("{name}@{version}");
         inside.push(s(&r));
         components.push(J::Obj(vec![
@@ -195,15 +225,9 @@ pub fn build(root: &Path) -> Result<String, String> {
             ("description".into(), s(what)),
             (
                 "licenses".into(),
-                J::Arr(vec![J::Obj(vec![(
-                    "expression".into(),
-                    s("Apache-2.0 OR ISC OR MIT"),
-                )])]),
+                J::Arr(vec![J::Obj(vec![("expression".into(), s(terms))])]),
             ),
-            (
-                "purl".into(),
-                s(&format!("pkg:github/pq-code-package/{name}@v{version}")),
-            ),
+            ("purl".into(), s(&purl)),
         ]));
     }
     let mut deps = vec![

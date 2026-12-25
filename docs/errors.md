@@ -3898,7 +3898,7 @@ error: `this` is not a BinX name
   |
 6 |   this.name
   |   ^^^^
-  = help: BinX has no `this`: a function gets the value as its first parameter, like `fn describe(c: City) -> String`, called as `city.describe()`
+  = help: only a method has `self` (and there's no `this`): write `fn describe(self) -> String { ... }` inside `type City { ... }`, and call it as `city.describe()`
 ```
 
 ### function `explode` is not defined

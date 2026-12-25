@@ -1,0 +1,15 @@
+// Every status a server sends has its name: 429 used to say "Unknown".
+
+import http
+
+fn main() {
+  var unnamed = 0
+  for code in 100..600 {
+    if http.reason(code) != "Unknown" {
+      print("{code} {http.reason(code)}")
+    } else {
+      unnamed += 1
+    }
+  }
+  print("without a name: {unnamed}")
+}

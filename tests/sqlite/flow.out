@@ -22,6 +22,7 @@ backup refused: 5
 stopped: yes
 still works 8
 cancelled: sqlite: interrupted [9]
+the pool stopped: yes
 pool made 20, total 28
 pool rolled back: 2067
 pool run 29

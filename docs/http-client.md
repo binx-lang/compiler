@@ -104,7 +104,7 @@ When any error status should be a failure, add `.or_fail()`. The status becomes 
 let order = api.get("/orders/7")?.or_fail()?     // a 404 here fails with NotFound
 ```
 
-Failures without an answer are `Unavailable` (can't connect, the time ran out, the server closed the connection mid-answer) or `Invalid` (the answer was malformed, or larger than allowed).
+Failures without an answer are `Unavailable` (can't connect, the time ran out, the server closed the connection mid-answer) or `Invalid` (the answer was malformed, or larger than allowed). Three other cases: `Forbidden` when [`strict_network`](settings.md) doesn't allow the address, `NotFound` when `http.fake` has no answer for it, and with `sink`, the file's own failure.
 
 **You never get a part of an answer as if it were all of it.** A body shorter than its announced length is a failure, and so is a connection that breaks before the end. When an answer has no length, the end of the connection ends it: then a reset is a failure too, and over HTTPS, so is a connection that closes without TLS's goodbye, which only the server can send.
 
@@ -113,13 +113,13 @@ Failures without an answer are `Unavailable` (can't connect, the time ran out, t
 | Setting | What it does |
 |---|---|
 | `base_url(url)` | Paths like `"/orders"` go after it. Full URLs in a verb ignore it |
-| `with_headers({"X-Name": "value"})` | Adds headers. Line breaks in values are removed, so a value can never add a header of its own |
+| `with_headers({"X-Name": "value"})` | Adds headers. Line breaks in values are removed, so a value can never add a header of its own. BinX writes `Host`, `Content-Length`, `Connection` and `Transfer-Encoding` itself: yours are ignored |
 | `with_token(token)` | `Authorization: Bearer token` |
 | `with_basic_auth(user, password)` | `Authorization: Basic ...` |
 | `accept(type)`, `accept_json()` | The `Accept` header |
 | `with_query({"q": "Trois-Rivières"})` | Adds to the URL's query, encoded for you |
 | `with_body(text, type)`, `with_bytes(bytes, type)`, `with_json(value)`, `with_form(map)` | The body, for `send` |
-| `timeout(ms)` | The whole request, sending it and its answer included, must finish in this time. Default 30 seconds |
+| `timeout(ms)` | The whole request, sending it and its answer included, must finish in this time. Each retry and each redirect gets it again. Default 30 seconds |
 | `connect_timeout(ms)` | Connecting (and the TLS handshake) must finish in this time. Default 10 seconds |
 | `retry(times, wait_ms)` | Tries again, `times` more times, waiting between tries, when the server is unreachable or answers 429 or 5xx. For any method: use it with a `POST` only when doing it twice is safe ([below](#connections-are-kept-and-reused)) |
 | `without_redirecting()`, `max_redirects(n)` | Redirects are followed, up to 5 by default |
@@ -163,7 +163,7 @@ When your function fails, the download stops and fails with that. If the connect
 
 ## Redirects
 
-301, 302, 303, 307 and 308 are followed. A 303, or a 301 or 302 after a `POST`, continues as a `GET` without the body, as browsers do. A redirect to **another host** drops the `Authorization` and `Cookie` headers, so a token for your API never reaches a site it redirects to. After `max_redirects`, the last redirect comes back as the answer.
+301, 302, 303, 307 and 308 are followed. A 303, or a 301 or 302 after anything but a `GET` or `HEAD`, continues as a `GET` without the body. A redirect to **another host, port or scheme** drops the `Authorization` and `Cookie` headers, so a token for your API never reaches a site it redirects to. After `max_redirects`, the last redirect comes back as the answer.
 
 ## Connections are kept and reused
 
@@ -244,6 +244,7 @@ fn test_shows_the_city() {
 ```
 
 - A request matching no pattern **fails** ("http.fake has no response for ..."), so a test never calls a real server by accident.
+- Write patterns without `https://`. The part after `?` counts too: end the pattern with `*` to accept any. The first pattern that matches answers.
 - Fakes cover the process that called `http.fake` and every process it starts.
 - `http.sent()` lists every faked request (`method`, `url`, `headers`, `body`), oldest first.
 

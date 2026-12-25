@@ -67,7 +67,7 @@ mod waiting;
 mod watch;
 mod x86;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -460,6 +460,10 @@ struct Loaded {
     /// `@unchecked` settings in packages binx.json doesn't allow, ignored:
     /// (where it's written, the package).
     ignored: Vec<(diag::Span, String)>,
+    /// `@trusted` functions in packages: (where it's written, the package).
+    vouched: Vec<(diag::Span, String)>,
+    /// The packages each package uses, directly or not.
+    pkgs_used: BTreeMap<String, BTreeSet<String>>,
     /// What each function can fail with (`binx check --failures`), and the
     /// modules that are the program's own code (not std, not packages).
     failures: Vec<failures::FnReport>,
@@ -606,6 +610,26 @@ fn enforce_rules(l: &Loaded) {
     }
 }
 
+/// The packages each package of a project uses, directly or through others.
+fn pkgs_used(p: &pkg::Project) -> BTreeMap<String, BTreeSet<String>> {
+    let mut all = BTreeMap::new();
+    for (i, pkg) in p.pkgs.iter().enumerate() {
+        let mut seen = BTreeSet::from([i]);
+        let mut queue = vec![i];
+        while let Some(at) = queue.pop() {
+            for &j in p.pkgs[at].deps.values() {
+                if seen.insert(j) {
+                    queue.push(j);
+                }
+            }
+        }
+        seen.remove(&i);
+        let names = seen.iter().map(|&j| p.pkgs[j].name.clone()).collect();
+        all.insert(pkg.name.clone(), names);
+    }
+    all
+}
+
 /// `binx check --permissions`: what your code and each package reach.
 fn permissions_report(l: &Loaded) {
     let mut owners: Vec<Option<String>> = Vec::new();
@@ -653,6 +677,35 @@ fn permissions_report(l: &Loaded) {
                 }
             }
         }
+    }
+    // A package can also ask another one: what it reaches that way.
+    for (pkg, used) in &l.pkgs_used {
+        for other in used {
+            let mut kinds: Vec<&str> = Vec::new();
+            for (k, _) in permissions::KINDS {
+                let reaches = |who: &str| {
+                    l.uses
+                        .iter()
+                        .any(|u| u.owner.as_deref() == Some(who) && u.kind == *k)
+                };
+                if reaches(other) && !reaches(pkg) {
+                    kinds.push(k);
+                }
+            }
+            if !kinds.is_empty() {
+                println!(
+                    "package {pkg}, through package {other}: {}",
+                    kinds.join(", ")
+                );
+            }
+        }
+    }
+    // A package's word that a text is safe to run as SQL or show as HTML.
+    let mut vouched: Vec<&(diag::Span, String)> = l.vouched.iter().collect();
+    vouched.sort_by_key(|(s, p)| (p, s.start));
+    for (span, pkg) in vouched {
+        let (file, line) = l.sm.file_line(span.start);
+        println!("package {pkg} vouches for its own SQL, HTML or code: @trusted at {file}:{line}");
     }
     if let Some(allowed) = &l.allowed {
         let mut names: Vec<&String> = allowed.keys().collect();
@@ -1163,6 +1216,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // Modules of packages: their unused code isn't your build's problem.
     let mut pkg_modules: HashSet<String> = HashSet::new();
     let mut ignored: Vec<(diag::Span, String)> = Vec::new();
+    let mut vouched: Vec<(diag::Span, String)> = Vec::new();
     // (module name, path to show, source, is standard library, package or
     // None for your own code)
     let mut queue = vec![(
@@ -1210,6 +1264,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         // dependency can't quietly turn off your program's checks.
         if let (Some(i), Some(p)) = (ctx, &project) {
             let pkg = &p.pkgs[i].name;
+            for a in module.funcs.iter().filter_map(|f| f.attr("trusted")) {
+                vouched.push((a.span, pkg.clone()));
+            }
             if !p.allow_unchecked.contains(pkg) {
                 for f in &mut module.funcs {
                     if let Some(a) = f.attr("unchecked") {
@@ -1457,6 +1514,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         checked,
         unused,
         ignored,
+        vouched,
+        pkgs_used: project.as_ref().map(pkgs_used).unwrap_or_default(),
         failures: failure_report,
         own_modules,
         proc_memory: project.as_ref().and_then(|p| p.proc_memory.clone()),
