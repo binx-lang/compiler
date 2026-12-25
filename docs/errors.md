@@ -5538,7 +5538,7 @@ error: `sort` doesn't know the order of Truck values
   |
 7 |   xs.sort()
   |   ^^^^^^^^^
-  = help: say what to sort by: `trucks.sort_by(fn(t: Truck) -> String { t.name })`, or which of two goes first: `trucks.sort_with(fn(a: Truck, b: Truck) -> Bool { a.stops < b.stops })`
+  = help: say what to sort by: `trucks.sort_by(fn(t) => t.name)`, or which of two goes first: `trucks.sort_with(fn(a, b) => a.stops < b.stops)`
 ```
 
 ### cannot modify `xs`: it was declared with `let`
@@ -5628,7 +5628,7 @@ error: `sort_by` takes 1 function
   |
 3 |   xs.sort_by()
   |   ^^^^^^^^^^^^
-  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: Int) -> String { ... })`
+  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x) => ...)`, where `x` is of type Int
 ```
 
 ### `sort_by` can't use this: it is fn(Int) -> Bool
@@ -5646,7 +5646,25 @@ error: `sort_by` can't use this: it is fn(Int) -> Bool
   |
 3 |   xs.sort_by(fn(x: Int) -> Bool { x > 1 })
   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: Int) -> String { ... })`
+  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x) => ...)`, where `x` is of type Int
+```
+
+### `sort_by` gives its function 1 item(s) at a time, but this one takes 2
+
+```binx
+fn main() {
+  var xs = [3, 1, 2]
+  xs.sort_by(fn(a, b) => a < b)
+}
+```
+
+```text
+error: `sort_by` gives its function 1 item(s) at a time, but this one takes 2
+ --> app.bx:3:14
+  |
+3 |   xs.sort_by(fn(a, b) => a < b)
+  |              ^^^^^^^^^^^^^^^^^
+  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x) => ...)`, where `x` is of type Int
 ```
 
 ### `sort_with` can't use this: it is Int
@@ -5664,7 +5682,7 @@ error: `sort_with` can't use this: it is Int
   |
 3 |   xs.sort_with(3)
   |                ^
-  = help: give a function that says if its first item goes before its second: `xs.sort_with(fn(a: Int, b: Int) -> Bool { ... })`
+  = help: give a function that says if its first item goes before its second: `xs.sort_with(fn(a, b) => ...)`, where `a` and `b` are of type Int
 ```
 
 ### `insert` takes 2 argument(s), but 1 were given

@@ -44,6 +44,12 @@ fn main() {
   xs.sort_by(fn(x: Int) -> Bool { x > 1 })
 }
 
+// case: `sort_by` gives its function 1 item(s) at a time, but this one takes 2
+fn main() {
+  var xs = [3, 1, 2]
+  xs.sort_by(fn(a, b) => a < b)
+}
+
 // case: `sort_with` can't use this: it is Int
 fn main() {
   var xs = [2, 1]

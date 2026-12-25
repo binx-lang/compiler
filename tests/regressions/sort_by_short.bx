@@ -1,0 +1,35 @@
+// The list says what the function of `sort_by` and `sort_with` takes.
+type Truck {
+  name: String
+  stops: Int
+}
+
+fn main() {
+  var ns = [3, 1, 2]
+  ns.sort_by(fn(x) => 0 - x)
+  print("{ns[0]} {ns[1]} {ns[2]}")
+  ns.sort_with(fn(a, b) => a < b)
+  print("{ns[0]} {ns[1]} {ns[2]}")
+
+  var trucks = [Truck("Laval", 3), Truck("Gatineau", 9), Truck("Alma", 5)]
+  trucks.sort_by(fn(t) => t.name)
+  print(trucks[0].name)
+
+  // One written out, one not; a variable from around; several lines.
+  let from = 6
+  trucks.sort_with(fn(a: Truck, b) => far(a.stops, from) < far(b.stops, from))
+  print(trucks[0].name)
+  trucks.sort_by(fn(t) {
+    let away = far(t.stops, from)
+    0 - away
+  })
+  print(trucks[0].name)
+
+  var bytes: List[Byte] = [7, 200, 9]
+  bytes.sort_by(fn(b) => 255 - b)
+  print(bytes[0])
+}
+
+fn far(a: Int, b: Int) -> Int {
+  if a > b { a - b } else { b - a }
+}

@@ -1747,6 +1747,9 @@ struct Checker {
     /// The function type a closure is given to (from `coerce`), which gives
     /// the types of parameters written without one.
     closure_want: Option<Type>,
+    /// The parameters' types when only they are known: `sort_by`'s function
+    /// gives what it likes.
+    closure_takes: Option<Vec<Type>>,
     /// In a closure whose result type is worked out from its body.
     closure_infer: bool,
     /// The function type of a list literal's items, for closures in it.
@@ -1836,6 +1839,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         closures: HashMap::new(),
         frames: std::cell::RefCell::new(Vec::new()),
         closure_want: None,
+        closure_takes: None,
         closure_infer: false,
         item_want: None,
         num_want: None,
@@ -3090,9 +3094,10 @@ impl Checker {
         body: &Block,
     ) -> R<Type> {
         let want = self.closure_want.take();
+        let takes = self.closure_takes.take();
         let (wp, wr) = match &want {
             Some(Type::Func(p, r)) => (Some(p.clone()), Some((**r).clone())),
-            _ => (None, None),
+            _ => (takes, None),
         };
         if let (Some(wp), Some(w)) = (&wp, &want) {
             if wp.len() != params.len() {
@@ -5893,7 +5898,7 @@ impl Checker {
                 format!("`sort` doesn't know the order of {} values", self.tn(item)),
                 e.span,
             )
-            .help("say what to sort by: `trucks.sort_by(fn(t: Truck) -> String { t.name })`, or which of two goes first: `trucks.sort_with(fn(a: Truck, b: Truck) -> Bool { a.stops < b.stops })`"));
+            .help("say what to sort by: `trucks.sort_by(fn(t) => t.name)`, or which of two goes first: `trucks.sort_with(fn(a, b) => a.stops < b.stops)`"));
         }
         if matches!(name, "contains" | "find") {
             if let Some(inside) = self.no_equality(item, &mut HashSet::new()) {
@@ -5948,12 +5953,28 @@ impl Checker {
         let item = &read_as(item);
         let what = self.tn(item);
         let help = if by_key {
-            format!("give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: {what}) -> String {{ ... }})`")
+            format!("give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x) => ...)`, where `x` is of type {what}")
         } else {
-            format!("give a function that says if its first item goes before its second: `xs.sort_with(fn(a: {what}, b: {what}) -> Bool {{ ... }})`")
+            format!("give a function that says if its first item goes before its second: `xs.sort_with(fn(a, b) => ...)`, where `a` and `b` are of type {what}")
         };
         if args.len() != 1 {
             return Err(Diag::new(format!("`{name}` takes 1 function"), e.span).help(help));
+        }
+        // The items say what a function written here takes.
+        let takes = vec![item.clone(); if by_key { 1 } else { 2 }];
+        if let ExprKind::Closure { params, .. } = &args[0].value.kind {
+            if params.len() != takes.len() {
+                return Err(Diag::new(
+                    format!(
+                        "`{name}` gives its function {} item(s) at a time, but this one takes {}",
+                        takes.len(),
+                        params.len()
+                    ),
+                    args[0].value.span,
+                )
+                .help(help));
+            }
+            self.closure_takes = Some(takes);
         }
         let t = self.expr(&args[0].value, true)?;
         let fits = match &t {

@@ -496,11 +496,11 @@ type Truck {
 fn main() {
   var trucks = [Truck("Luc", 3), Truck("Ana", 7), Truck("Bob", 3)]
 
-  trucks.sort_by(fn(t: Truck) -> Int { t.stops })
+  trucks.sort_by(fn(t) => t.stops)
   print(trucks[0].name)                     // Luc
 
   // The most stops first; with as many stops, by name.
-  trucks.sort_with(fn(a: Truck, b: Truck) -> Bool {
+  trucks.sort_with(fn(a, b) -> Bool {
     if a.stops != b.stops {
       return a.stops > b.stops
     }
@@ -518,7 +518,7 @@ fn main() {
 - `key` and `before` can be called any number of times, in any order: they should only look at the items. When both sides of `before` read the same thing (`a.stops > b.stops`), BinX works it out once per item and sorts by that, so `sort_with` is then as fast as `sort_by`.
 - `pop`, `first` and `last` don't exist for a list of optionals (`List[Int?]`), where `none` could be an item: use `len()` and `xs[i]`.
 
-**How fast?** On an Apple M1, sorting a million numbers takes 6.6 ms, against 13.4 ms for the faster of Rust's two sorts; a million texts take 24 to 27 ms, against 178 to 213 for Rust's `sort`. Up to about a hundred numbers, Rust's sort is still a little faster (0.5 µs against 0.4 for 100).
+**How fast?** On an Apple M1, sorting a million numbers takes 6.6 ms, against 13.4 ms for the faster of Rust's two sorts; a million texts take 24 to 27 ms, against 178 to 213 for Rust's `sort`. Short lists are ahead too, from 2 numbers up: 16 numbers take 36 ns against 130, and 100 take 0.5 µs against 0.57.
 
 **A list of many copies of one value**, made in one step:
 
