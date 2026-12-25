@@ -149,6 +149,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Every example in the docs is compiled by the tests**, and every library function they name must exist. That found and fixed outdated ones: `t.since()`, `montreal.now_in()` and `process.High.set_priority()` (still written `time.since(t)`...), a `match` on how a process ended without its `Stopped` case, and methods in the PHP guide.
 - **`trucks.sort_by(fn(t) => t.stops)`**: the functions of `sort_by` and `sort_with` no longer need their types written, since the list says them.
 - **Blocks of 257 to 1,024 bytes come from BinX's own pools**, not the system's `malloc`: making and freeing a list of 100 numbers takes 41 ns instead of 72 on an Apple M1.
+- **A server for this computer only** ([docs](docs/stdlib.md#http-an-http11-server)): `http.serve_at("127.0.0.1", 8080, route, http.Graceful(30))` answers nginx on the same computer and nobody else. Also `net.listen_on` and `tls.listen_on`; on the simulated network, other nodes are refused.
+- **Fixed: `err(NotFound) -> ...` in a `match` took every error** ([docs](docs/language.md#match)), because `NotFound` there is a new variable's name. It's an error now, and so is an arm that never runs: the same case twice, or anything after `_`.
 - **Reading dates is three times as fast:** `time.parse("2026-12-25T08:30:15Z")` takes 36 ns, instead of 109.
 - **`"\é"` is an error, not a crash of the compiler,** and the help for an unknown method no longer lists hidden names (`city$default`).
 - **`with_timeout` works on a SQLite pool.** It was ignored: only a single connection stopped a slow statement.

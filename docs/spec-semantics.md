@@ -1047,7 +1047,7 @@ fn main() {
 
 A case pattern with names must name every field, in order (`_` skips one), or none. There are no patterns for `Float`, `Decimal`, records or lists, and no nested patterns.
 
-**Exhaustiveness.** A `match` must handle every possible value: an optional needs `some(...)` and `none`; a `Bool` needs `true` and `false`; an enum needs every case; any other type needs `_`. A `_` arm makes any match exhaustive. Otherwise the error is `this `match` does not handle every possible value`, listing missing enum cases. An arm whose pattern repeats an earlier one is allowed and is never reached, because arms are tried in order (4.5). A `match` on `none` itself is an error (`this value is always none`).
+**Exhaustiveness.** A `match` must handle every possible value: an optional needs `some(...)` and `none`; a `Bool` needs `true` and `false`; an enum needs every case; any other type needs `_`. A `_` arm makes any match exhaustive. Otherwise the error is `this `match` does not handle every possible value`, listing missing enum cases. Arms are tried in order (4.5), so an arm after `_`, or one that repeats an earlier arm's pattern, is an error (`this arm never runs`). A name inside a pattern is a new variable: naming it after a failure kind (`err(NotFound)`) or after a case of the enum it would hold is an error too, because it would take every value. A `match` on `none` itself is an error (`this value is always none`).
 
 ```binx-error
 // error: this `match` does not handle every possible value

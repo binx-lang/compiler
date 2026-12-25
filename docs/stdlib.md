@@ -181,6 +181,7 @@ fn main() -> ! {
 | `http.serve(port: Int, handler: fn(http.Request) -> http.Response) -> !` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). It fails when it can't listen: `Unavailable` when another program already uses the port ("port 8080 is already in use"), `Forbidden` when this one may not use it. With `?`, the program says so and stops; with `catch e`, it can try another port. |
 | `http.serve_on(listener, 0, handler, shutdown, http.start_plain)` | Serves on a listener you opened yourself (`net.listen`), without TLS: `spawn` it in a test, and stop it with the process. |
 | `http.serve_with(port, handler, shutdown) -> !` | The same, choosing what a stop request does: `http.Graceful(seconds)` or `http.Immediate`. |
+| `http.serve_at(address, port, handler, shutdown) -> !` | `serve_with`, on one of this computer's addresses only: `http.serve_at("127.0.0.1", 8080, route, http.Graceful(30))` answers programs on this computer, such as nginx in front of it, and nobody else. |
 | `http.serve_tls(port, cert, key, handler) -> !` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used, it fails and says why (`the private key "key.pem" doesn't belong to the certificate "cert.pem"`). |
 | `http.serve_tls_with(port, cert, key, handler, shutdown) -> !` | `serve_tls`, choosing what a stop request does. |
 
@@ -518,6 +519,7 @@ fn main() {
 | `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
 | `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. Go calls this `NextProtos`. |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
+| `tls.listen_on(address, port, cert, key) -> tls.Listener!` | `listen`, on one of this computer's addresses only, like [`net.listen_on`](#net-tcp). |
 | `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins, as in Go). A client offering only others is refused; one offering none gets in. |
 | `c.key_exchange() -> String` | How the connection's keys were agreed on: `"X25519MLKEM768"` (which [holds against quantum computers](#quantum-computers) too), `"X25519"`, `"P-256"` or `"P-384"`. `""` before the handshake: on a server, ask after the first read or write. |
 | `c.alpn() -> String` | The protocol ALPN agreed on (`"h2"`, `"http/1.1"`...), or `""` if none was (the other side doesn't do ALPN). |
@@ -1011,6 +1013,7 @@ fn main() {
 |---|---|
 | `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. Port 0 takes any free one, and the listener's `port` says which: handy in tests. |
 | `net.listen_at(port) -> net.Listener!` | `listen`, saying why when it can't: `Unavailable` when another program uses the port, `Forbidden` when this one may not, `Invalid` when it isn't a port. |
+| `net.listen_on(address, port) -> net.Listener!` | `listen_at`, on one of this computer's addresses only: `"127.0.0.1"`, `"::1"` or `"localhost"` is for programs on this computer, `""` is every address. `Invalid` when it isn't an IP address, `Unavailable` when it isn't this computer's. |
 | `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. A name with several addresses (`localhost` is often `::1`, then `127.0.0.1`) has each tried in turn until one answers, as in Go and Rust. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). In [strict network mode](sandbox.md#strict-network-mode), a server that isn't listed is `Forbidden`. |
 | `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `listener.accept() -> net.Conn?` | Waits for the next client |

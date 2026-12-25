@@ -280,6 +280,7 @@ enum http.Body
   http.Body.TooBig
 fn http.serve(port: Int, handler: fn(Request) -> Response) -> !
 fn http.serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
+fn http.serve_at(address: String, port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Response) -> !
 fn http.serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response))
@@ -519,6 +520,7 @@ fn net.Conn.keep(self) -> Bool
 fn net.Conn.close(self)
 fn net.listen(port: Int) -> Listener?
 fn net.listen_at(port: Int) -> Listener!
+fn net.listen_on(address: String, port: Int) -> Listener!
 fn net.connect(host: String, port: Int) -> Conn!
 fn net.connect_within(host: String, port: Int, ms: Int) -> Conn!
 fn os.args() -> List[String]
@@ -903,6 +905,7 @@ fn tls.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
 fn tls.Conn.keep(self) -> Bool
 fn tls.Conn.close(self)
 fn tls.listen(port: Int, cert: String, key: String) -> Listener!
+fn tls.listen_on(address: String, port: Int, cert: String, key: String) -> Listener!
 fn tls.listen_clients(port: Int, cert: String, key: String, client_ca: String) -> Listener!
 fn tls.wrap(c: net.Conn, config: Int) -> Conn?
 fn tls.connect(host: String, port: Int) -> Conn!

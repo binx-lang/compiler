@@ -409,6 +409,7 @@ It takes the same way as a [trap](#8-set-traps): the standard error output, and 
 - [ ] `binx.lock` is in git, and `.env` isn't.
 - [ ] `binx audit` runs in CI.
 - [ ] Visitors reach it over HTTPS ([`http.serve_tls`](stdlib.md#tls-encrypted-connections), or a proxy in front).
+- [ ] Behind a proxy on the same computer, it listens on `127.0.0.1` only ([`http.serve_at`](stdlib.md#http-an-http11-server)), so nobody goes around the proxy.
 - [ ] It isn't built with `--unchecked`.
 
 ## What BinX can't do for you

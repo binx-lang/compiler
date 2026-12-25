@@ -558,6 +558,15 @@ fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -
   serve_on(server, 0, handler, shutdown, start_plain)
 }
 
+// `serve_with`, on one of this computer's addresses only. Behind nginx or
+// another proxy on the same computer, nobody can go around it:
+//
+//   http.serve_at("127.0.0.1", 8080, route, http.Graceful(30))
+fn serve_at(address: String, port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
+  let server = net.listen_on(address, port)?
+  serve_on(server, 0, handler, shutdown, start_plain)
+}
+
 // HTTPS: `serve`, encrypted with TLS, with a certificate and its private
 // key (PEM files, from Let's Encrypt for example):
 //

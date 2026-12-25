@@ -1664,6 +1664,125 @@ error: every case of `Route` needs a `Route` value, so none could ever be create
   = help: give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list
 ```
 
+### `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+
+```binx
+fn find(id: Int) -> String! {
+  if id != 1 {
+    return NotFound("order {id} not found")
+  }
+  "Laval"
+}
+
+fn main() {
+  match find(2) {
+    ok(city) -> print(city)
+    err(NotFound) -> print("no such order")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+  --> app.bx:11:5
+   |
+11 |     err(NotFound) -> print("no such order")
+   |     ^^^^^^^^^^^^^
+   = help: to handle one kind of failure, write `err(e) -> match e.kind { NotFound -> ...  _ -> ... }`, or `catch NotFound { ... }` after the call
+```
+
+### `Waiting` here would be a new variable that takes every value, not the case `Waiting`
+
+```binx
+enum Status {
+  Waiting
+  Sent
+}
+
+fn main() {
+  let s: Status? = Sent
+  match s {
+    some(Waiting) -> print("soon")
+    some(_) -> print("on its way")
+    none -> print("no order")
+  }
+}
+```
+
+```text
+error: `Waiting` here would be a new variable that takes every value, not the case `Waiting`
+ --> app.bx:9:5
+  |
+9 |     some(Waiting) -> print("soon")
+  |     ^^^^^^^^^^^^^
+  = help: give the value a name and look at it inside: `x -> match x { Waiting -> ...  _ -> ... }`
+```
+
+### this arm never runs
+
+```binx
+fn main() {
+  let city: String? = "Laval"
+  match city {
+    some(c) -> print(c)
+    none -> print("no city")
+    some(c) -> print("to {c}")
+  }
+}
+```
+
+```text
+error: this arm never runs
+ --> app.bx:6:5
+  |
+6 |     some(c) -> print("to {c}")
+  |     ^^^^^^^
+  = help: another `some(...)` is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`
+```
+
+### this arm never runs
+
+```binx
+fn main() {
+  match 3 {
+    1 -> print("one")
+    _ -> print("many")
+    2 -> print("two")
+  }
+}
+```
+
+```text
+error: this arm never runs
+ --> app.bx:5:5
+  |
+5 |     2 -> print("two")
+  |     ^
+  = help: `_`, which takes every value, is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`
+```
+
+### this arm never runs
+
+```binx
+fn main() {
+  match "Laval" {
+    "Laval" -> print("north")
+    "Laval" -> print("again")
+    _ -> print("elsewhere")
+  }
+}
+```
+
+```text
+error: this arm never runs
+ --> app.bx:4:5
+  |
+4 |     "Laval" -> print("again")
+  |     ^^^^^^^
+  = help: the same value is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`
+```
+
 ## Values, operators and calls
 
 ### `json.decode` takes one argument: the JSON text

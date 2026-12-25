@@ -1222,6 +1222,8 @@ match user {
 
 A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an enum, every case. For an Int or String, finish with `_`. Like `if`, `match` can produce a value. Its arms go between braces, one per line: `pattern -> statement`, or `pattern -> { ... }` for several lines. Short arms may also share a line, separated by commas: `match n { 0 -> "none", 1 -> "one", _ -> "many" }`.
 
+**The first arm that fits is the one that runs**, so an arm after `_`, or the same case twice, is an error. And a name inside a pattern is a new variable: `err(e)` calls the error `e`. `err(NotFound)` would take every error and call it `NotFound`, so that's refused too: look at the kind with `match e.kind { NotFound -> ... }`, or use [`catch NotFound`](#errors-t-catch-and-failure-kinds).
+
 ## Operators
 
 From lowest to highest precedence:

@@ -993,7 +993,7 @@ static void set_nonblocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_
 // numbers no real one has, so each function below checks first.
 int bx_simnet_active(void);
 int bx_simnet_is(int64_t fd);
-int64_t bx_simnet_listen(int64_t port);
+int64_t bx_simnet_listen(int64_t port, int local);
 int64_t bx_simnet_port(int64_t fd);
 int64_t bx_simnet_accept(int64_t fd);
 int64_t bx_simnet_connect(const BxStr *host, int64_t port);
@@ -1003,7 +1003,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
 void bx_simnet_close(int64_t fd);
 
 // Why a port can't be listened on, for net.listen_at.
-enum { PORT_IN_USE = -1, PORT_NOT_ALLOWED = -2, PORT_INVALID = -3, PORT_FAILED = -4, PORT_REFUSED = -5 };
+enum { PORT_IN_USE = -1, PORT_NOT_ALLOWED = -2, PORT_INVALID = -3, PORT_FAILED = -4, PORT_REFUSED = -5, NOT_AN_ADDRESS = -6 };
 
 static int64_t listen_failed(int e) {
     if (e == EADDRINUSE) return PORT_IN_USE;
@@ -1016,18 +1016,29 @@ static int64_t listen_failed(int e) {
 
 #ifdef __APPLE__
 // macOS lets a socket listen on every address of a port that another program
-// already uses on one of them (127.0.0.1, or IPv4 only): both would "work",
-// and clients would reach either one. Taking those addresses first, for a
-// moment, finds that out; Linux refuses by itself.
-static int port_used_elsewhere(int64_t port) {
+// already uses on one of them (127.0.0.1, or IPv4 only), or the other way
+// round: both would "work", and clients would reach either one. Taking the
+// addresses that overlap with `a` first, for a moment, finds that out; Linux
+// refuses by itself.
+static int port_used_elsewhere(const struct sockaddr_storage *a, int64_t port) {
+    int is4 = a->ss_family == AF_INET, every;
+    if (is4) every = ((const struct sockaddr_in *)a)->sin_addr.s_addr == htonl(INADDR_ANY);
+    else every = IN6_IS_ADDR_UNSPECIFIED(&((const struct sockaddr_in6 *)a)->sin6_addr);
     struct sockaddr_in v4 = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
-    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port), .sin6_addr = in6addr_loopback};
-    for (int i = 0; i < 3; i++) { // every IPv4 address, 127.0.0.1, ::1
-        v4.sin_addr.s_addr = htonl(i == 0 ? INADDR_ANY : INADDR_LOOPBACK);
-        int fd = tcp_socket(i < 2 ? AF_INET : AF_INET6), on = 1;
+    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port)};
+    for (int i = 0; i < 4; i++) { // every IPv4 address, 127.0.0.1, every IPv6 address, ::1
+        int four = i < 2, loopback = i % 2;
+        // An IPv6 "every address" is every IPv4 one too.
+        if (four != is4 && !(four && every)) continue;
+        // One address overlaps with "every address", not with 127.0.0.1.
+        if (loopback && !every) continue;
+        v4.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
+        v6.sin6_addr = loopback ? in6addr_loopback : in6addr_any;
+        int fd = tcp_socket(four ? AF_INET : AF_INET6), on = 1;
         if (fd < 0) continue;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-        int bad = i < 2 ? bind(fd, (struct sockaddr *)&v4, sizeof v4) : bind(fd, (struct sockaddr *)&v6, sizeof v6);
+        if (!four) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+        int bad = four ? bind(fd, (struct sockaddr *)&v4, sizeof v4) : bind(fd, (struct sockaddr *)&v6, sizeof v6);
         int used = bad < 0 && errno == EADDRINUSE;
         close(fd);
         if (used) return 1;
@@ -1036,24 +1047,51 @@ static int port_used_elsewhere(int64_t port) {
 }
 #endif
 
-static int64_t raw_listen(int64_t port) {
+// `address` as a socket address: "" is every one of the computer's (IPv4 and
+// IPv6), "localhost" 127.0.0.1. Its length, or 0 when it isn't one.
+static socklen_t listen_address(const BxStr *address, int64_t port, struct sockaddr_storage *out) {
+    struct sockaddr_in *v4 = (struct sockaddr_in *)out;
+    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)out;
+    memset(out, 0, sizeof *out);
+    char text[INET6_ADDRSTRLEN];
+    if (address->len >= (int64_t)sizeof text || memchr(address->data, 0, (size_t)address->len)) return 0;
+    memcpy(text, address->data, (size_t)address->len);
+    text[address->len] = 0;
+    if (!strcmp(text, "localhost")) strcpy(text, "127.0.0.1");
+    if (inet_pton(AF_INET, text, &v4->sin_addr) == 1) {
+        v4->sin_family = AF_INET;
+        v4->sin_port = htons((uint16_t)port);
+        return sizeof *v4;
+    }
+    v6->sin6_addr = in6addr_any;
+    if (*text && inet_pton(AF_INET6, text, &v6->sin6_addr) != 1) return 0;
+    v6->sin6_family = AF_INET6;
+    v6->sin6_port = htons((uint16_t)port);
+    return sizeof *v6;
+}
+
+// Only this computer can reach it: 127.x.x.x, ::1.
+static int is_loopback(const struct sockaddr_storage *a) {
+    if (a->ss_family == AF_INET) return ntohl(((const struct sockaddr_in *)a)->sin_addr.s_addr) >> 24 == 127;
+    return IN6_IS_ADDR_LOOPBACK(&((const struct sockaddr_in6 *)a)->sin6_addr);
+}
+
+static int64_t raw_listen(const BxStr *address, int64_t port) {
     if (port < 0 || port > 65535) return PORT_INVALID;
-    if (bx_simnet_active()) return bx_simnet_listen(port);
+    struct sockaddr_storage addr;
+    socklen_t len = listen_address(address, port, &addr);
+    if (!len) return NOT_AN_ADDRESS;
+    if (bx_simnet_active()) return bx_simnet_listen(port, is_loopback(&addr));
     signal(SIGPIPE, SIG_IGN); // a client hanging up must not kill the server
 #ifdef __APPLE__
-    if (port != 0 && port_used_elsewhere(port)) return PORT_IN_USE;
+    if (port != 0 && port_used_elsewhere(&addr, port)) return PORT_IN_USE;
 #endif
-    int fd = tcp_socket(AF_INET6);
+    int fd = tcp_socket(addr.ss_family);
     if (fd < 0) return listen_failed(errno);
     int on = 1, off = 0;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
-    struct sockaddr_in6 addr;
-    memset(&addr, 0, sizeof addr);
-    addr.sin6_family = AF_INET6;
-    addr.sin6_addr = in6addr_any;
-    addr.sin6_port = htons((uint16_t)port);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(fd, 4096) < 0) {
+    if (addr.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
+    if (bind(fd, (struct sockaddr *)&addr, len) < 0 || listen(fd, 4096) < 0) {
         int64_t why = listen_failed(errno);
         close(fd);
         return why;
@@ -1064,23 +1102,24 @@ static int64_t raw_listen(int64_t port) {
 }
 
 // A listening socket's handle, or why there is none (PORT_IN_USE...).
-int64_t bx_net_listen(int64_t port) {
+int64_t bx_net_listen(const BxStr *address, int64_t port) {
     if (!bx_act_listen(port)) { // acts.c
         BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
         if (p) bx_err_put(p, bx_str_from(bx_act_why(), (int64_t)strlen(bx_act_why())));
         return PORT_REFUSED;
     }
-    return bx_fd_handle(raw_listen(port));
+    return bx_fd_handle(raw_listen(address, port));
 }
 
 // The port a listener has: the one it asked for, or got when it asked for 0.
 int64_t bx_net_port(int64_t h) {
     int64_t fd = bx_fd_of(h);
     if (fd >= 0 && bx_simnet_is(fd)) return bx_simnet_port(fd);
-    struct sockaddr_in6 addr;
+    struct sockaddr_storage addr;
     socklen_t n = sizeof addr;
     if (fd < 0 || getsockname((int)fd, (struct sockaddr *)&addr, &n) < 0) return 0;
-    return ntohs(addr.sin6_port);
+    if (addr.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&addr)->sin_port);
+    return ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
 }
 
 // A connected socket, -1 on error, or -2 if the caller must park and retry.

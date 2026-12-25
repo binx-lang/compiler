@@ -98,6 +98,7 @@ typedef struct {
     int64_t *pending;
     int64_t npend, cap, head;
     int stopped;
+    int local; // listens on 127.0.0.1 or ::1: other nodes are refused
     // A connection: what has arrived for this end, the other end.
     int64_t peer; // -1 once the other end closed
     Seg *in, *in_tail;
@@ -274,7 +275,7 @@ static int64_t link_heals(void); // below: the cuts whose time is over end now
 // ------------------------------------------------------------ listening
 
 // A simulated listener on `port`, or -1 if the program already listens there.
-int64_t bx_simnet_listen(int64_t port) {
+int64_t bx_simnet_listen(int64_t port, int local) {
     bx_sim_check_stop();
     int32_t me = bx_sim_node_current();
     // Port 0 asks for a free one: the first above 49151.
@@ -288,6 +289,7 @@ int64_t bx_simnet_listen(int64_t port) {
         }
     int64_t fd = new_sock(LISTENER);
     sock(fd)->port = port;
+    sock(fd)->local = local;
     return fd;
 }
 
@@ -345,6 +347,10 @@ static int link_up(int64_t c, int32_t node, const BxStr *host, int64_t port) {
     if (lfd < 0 || sock(lfd)->stopped) {
         conn_err(host, port, node && !nodes[node].alive ? "connection refused (the node is down)"
                                                         : "connection refused (nothing is listening on that port)");
+        return 0;
+    }
+    if (sock(lfd)->local && sock(c)->node != node) {
+        conn_err(host, port, "connection refused (the server listens only for its own computer, on 127.0.0.1 or ::1)");
         return 0;
     }
     int64_t s = new_sock(CONN);

@@ -6160,6 +6160,24 @@ impl Checker {
         Ok(Type::Enum(eid))
     }
 
+    /// `err(NotFound)` and `some(Waiting)` read as "when it's this one", but a
+    /// name inside a pattern is a new variable: it would take every value.
+    fn not_a_case(&self, name: &str, t: &Type, span: Span) -> R<()> {
+        let error = matches!(t, Type::Struct(sid) if self.structs[*sid].name == "Error");
+        let help = if error && FAILURE_KINDS.contains(&name) {
+            format!("to handle one kind of failure, write `err(e) -> match e.kind {{ {name} -> ...  _ -> ... }}`, or `catch {name} {{ ... }}` after the call")
+        } else if matches!(t, Type::Enum(eid) if self.case_of(*eid, name, span).is_ok()) {
+            format!("give the value a name and look at it inside: `x -> match x {{ {name} -> ...  _ -> ... }}`")
+        } else {
+            return Ok(());
+        };
+        Err(Diag::new(
+            format!("`{name}` here would be a new variable that takes every value, not the case `{name}`"),
+            span,
+        )
+        .help(help))
+    }
+
     fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm], need_value: bool) -> R<Type> {
         let num = self.num_want.take();
         let st = self.expr_result(scrut, true)?;
@@ -6169,7 +6187,7 @@ impl Checker {
             ));
         }
         let mut branches = Vec::new();
-        for arm in arms {
+        for (i, arm) in arms.iter().enumerate() {
             let ok = match (&arm.pat, &st) {
                 (Pattern::Wildcard, _) => true,
                 (Pattern::None | Pattern::Some(_), Type::Opt(_)) => true,
@@ -6199,9 +6217,13 @@ impl Checker {
                     d
                 });
             }
+            if let Some(d) = never_runs(&arms[..i], arm) {
+                return Err(d);
+            }
             self.scopes.push(HashMap::new());
             if let (Pattern::Some(name), Type::Opt(inner)) = (&arm.pat, &st) {
                 if name != "_" {
+                    self.not_a_case(name, inner, arm.pat_span)?;
                     self.declare(name, arm.pat_span, (**inner).clone(), false)?;
                 }
             }
@@ -6222,6 +6244,7 @@ impl Checker {
                 }
                 for (b, (_, ft)) in binds.iter().zip(&fields) {
                     if b != "_" {
+                        self.not_a_case(b, ft, arm.pat_span)?;
                         self.declare(b, arm.pat_span, ft.clone(), false)?;
                     }
                 }
@@ -6273,6 +6296,24 @@ impl Checker {
         }
         self.join(&branches, e.span, "the arms of this `match`")
     }
+}
+
+/// An arm of a `match` that an arm above it leaves nothing to: the same case
+/// again, or anything after `_`.
+fn never_runs(above: &[Arm], arm: &Arm) -> Option<Diag> {
+    let what = above.iter().find_map(|a| match (&a.pat, &arm.pat) {
+        (Pattern::Wildcard, _) => Some("`_`, which takes every value,".to_string()),
+        (Pattern::Some(_), Pattern::Some(_)) => Some("another `some(...)`".into()),
+        (Pattern::Case(x, _), Pattern::Case(y, _)) if x == y => Some(format!("another `{x}`")),
+        (Pattern::Case(..), _) => None,
+        (x, y) if x == y => Some("the same value".into()),
+        _ => None,
+    })?;
+    Some(
+        Diag::new("this arm never runs", arm.pat_span).help(format!(
+            "{what} is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`"
+        )),
+    )
 }
 
 /// The built-in failure kinds, in the order of the `Failure` enum. Web

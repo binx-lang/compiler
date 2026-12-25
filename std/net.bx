@@ -15,7 +15,7 @@
 // Operations look blocking, but only the calling process waits: while it does,
 // its thread runs other processes. Spawn one process per connection.
 
-extern fn bx_net_listen(port: Int) -> Int
+extern fn bx_net_listen(address: String, port: Int) -> Int
 extern fn bx_net_port(fd: Int) -> Int
 extern fn bx_net_accept(fd: Int) -> Int
 extern fn bx_net_read(fd: Int, max: Int) -> String?
@@ -222,7 +222,7 @@ private fn listener(fd: Int, port: Int) -> Listener {
 // on any free one, which the listener's `port` then says.
 // none if the port is taken or not allowed (`listen_at` says which).
 fn listen(port: Int) -> Listener? {
-  let fd = bx_net_listen(port)
+  let fd = bx_net_listen("", port)
   if fd < 0 {
     none
   } else {
@@ -234,7 +234,15 @@ fn listen(port: Int) -> Listener? {
 // the port, Forbidden when this one may not, Invalid when it isn't a port.
 // The failure's `fields["port"]` is the port.
 fn listen_at(port: Int) -> Listener! {
-  let fd = bx_net_listen(port)
+  listen_on("", port)
+}
+
+// `listen_at`, on one of this computer's addresses only. "127.0.0.1" (or
+// "::1", or "localhost") is for programs on this computer, such as nginx in
+// front of a server: nobody else can connect. "" is every address. Invalid
+// when it isn't an IP address, Unavailable when it isn't this computer's.
+fn listen_on(address: String, port: Int) -> Listener! {
+  let fd = bx_net_listen(address, port)
   if fd >= 0 {
     return listener(fd, port)
   }
@@ -244,7 +252,11 @@ fn listen_at(port: Int) -> Listener! {
     -2 -> Forbidden("this program may not listen on port {port} (ports below 1024 can need an administrator)", which)
     -3 -> Invalid("{port} isn't a port: ports go from 0 to 65535", which)
     -5 -> Forbidden("can't listen on port {port}: {bx_os_take_error()}", which)
-    _ -> Unavailable("can't listen on port {port}: {bx_os_take_error()}", which)
+    -6 -> Invalid("\"{address}\" isn't an address to listen on: give an IP address of this computer (\"127.0.0.1\"), or \"\" for every one", {"address": address})
+    _ -> {
+      let place = address == "" ? "port {port}" : "{address}, port {port}"
+      Unavailable("can't listen on {place}: {bx_os_take_error()}", which)
+    }
   }
 }
 
