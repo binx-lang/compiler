@@ -1,0 +1,15 @@
+// `import json.{encode}` and a variable called `json`: `encode(...)` was
+// looked up on the variable ("String has no method `encode`").
+import json.{encode}
+
+type Stop {
+  city: String
+}
+
+fn main() {
+  let json = "a text"
+  let one = fn(city: String) => encode(Stop(city))
+  print(encode(Stop("Montreal")))
+  print(one("Laval"))
+  print("{json}, {json.len()}")
+}

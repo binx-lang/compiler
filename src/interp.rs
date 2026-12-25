@@ -217,6 +217,8 @@ enum Op {
     Print(u32),
     /// `dump`/`dd`: index into `Program::dumps`; its values are on the stack.
     Dump(u32),
+    /// The value on the stack as `dump` writes it (`assert_eq`'s message).
+    DumpText(u32),
     /// `panic(message)`: the message is on the stack; the operand is where.
     Panic(u32),
     /// `fn main() -> !` failed: `error: message` and exit with the code.
@@ -741,7 +743,18 @@ impl<'a> Comp<'a> {
                         InterpPart::Lit(s) => {
                             self.emit(Op::Push(V::Str(s.as_str().into())));
                         }
-                        InterpPart::Expr(x) => self.expr(x),
+                        InterpPart::Expr(x) => {
+                            self.expr(x);
+                            let t = self.chk.types[x.id].clone();
+                            if t.shown_whole() {
+                                self.dumps.push(DumpSite {
+                                    head: String::new(),
+                                    items: vec![(String::new(), t)],
+                                    stop: false,
+                                });
+                                self.emit(Op::DumpText(self.dumps.len() as u32 - 1));
+                            }
+                        }
                     }
                 }
                 self.emit(Op::Interp(parts.len() as u32));
@@ -2263,6 +2276,24 @@ impl Vm {
                     return Ok(Stop::Halt(1));
                 }
                 st.push(V::Unit);
+            }
+            Op::DumpText(i) => {
+                let v = st.pop().unwrap();
+                let mut text = String::new();
+                dump_fmt(
+                    &v,
+                    &self.p.dumps[i as usize].items[0].1,
+                    &Tables {
+                        structs: &self.p.structs,
+                        hidden: &self.p.hidden,
+                        enums: &self.p.enums,
+                        depth: dump_depth(),
+                    },
+                    0,
+                    false,
+                    &mut text,
+                );
+                st.push(V::Str(text.into()));
             }
             Op::Interp(k) => {
                 let vals = st.split_off(st.len() - k as usize);

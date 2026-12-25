@@ -1355,7 +1355,7 @@ fn main() {
 ### 4.11 `assert` and `assert_eq`
 
 - `assert(c)` panics with `assertion failed` when `c` is `false`. `assert(c, message)` panics with `message`.
-- `assert_eq(actual, expected)` evaluates each argument once, compares them with `==` (so they must be of a type `==` accepts), and panics with `assert_eq failed: got A, expected E` when they differ.
+- `assert_eq(actual, expected)` evaluates each argument once, compares them with `==` (so they must be of a type `==` accepts), and panics with `assert_eq failed: got A, expected E` when they differ. A number, a `Bool` or a `String` is written as inside a string; anything else as `dump` writes it.
 - A user function named `assert` or `assert_eq` is accepted but never called: these names always mean the built-ins.
 
 ```binx

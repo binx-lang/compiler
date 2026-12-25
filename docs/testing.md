@@ -77,7 +77,31 @@ fn test_an_order_is_saved() -> ! {
 
 The message is the failure's own, without a source line: the failure was made where it happened, not in the test. Rust tests do the same with `-> Result`.
 
-`assert_eq` compares with `==`, so it works with `Int`, `Float`, `Decimal`, `Bool` and `String` values, and it evaluates each side once. Write the value you got first and the value you expected second, so the message reads the right way round.
+`assert_eq` compares with `==`, so it works with numbers, text, lists, Maps, enums and your own types, and it evaluates each side once. Write the value you got first and the value you expected second, so the message reads the right way round.
+
+**Compare whole values.** One `assert_eq` on a list or a type checks every item and every field, and its message shows both sides whole:
+
+```
+import order.{Line, parse}
+
+fn test_the_lines_of_an_order() {
+  let order = parse("latte 5.25, croissant 7.25")
+  assert_eq(order.lines, [Line("latte", 5.25), Line("croissant", 7.50)])
+}
+```
+
+```
+  ✗ the lines of an order
+      panic: assert_eq failed: got [
+        order.Line { item: "latte", price: 5.25 },
+        order.Line { item: "croissant", price: 7.25 },
+      ], expected [
+        order.Line { item: "latte", price: 5.25 },
+        order.Line { item: "croissant", price: 7.50 },
+      ] (at order_test.bx:5)
+```
+
+A value longer than 80 columns gets one line per item, and a [`#[Sensitive]`](attributes.md) field shows as `[hidden]`. `assert_eq(names, [])` checks for an empty list. An optional needs a default first: `assert_eq(names.first() ?? "", "Ana")`.
 
 `assert`, `assert_eq` and `panic` aren't only for tests. They work in any BinX program, and a failure stops only the process it happens in, like any other panic. An `assert` with a plain message inside a fast number-crunching function costs one comparison: the function keeps its full speed.
 

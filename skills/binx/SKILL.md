@@ -18,7 +18,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 **Write code that breathes.** GitHub shows `.bx` files without colors, so layout carries the reading:
 
 - a blank line between blocks (setup, a loop, the result), and between functions;
-- in a long file, a section heading (`# ======== the pool`) and a table of contents at the top;
+- in a long file, a section heading (`// ======== the pool`) and a table of contents at the top;
 - a comment above each function that isn't obvious from its name, saying what it gives and when it fails;
 - **`//` for comments, never `#`**: `#` is kept for attributes (`#[...]`), and a comment shouldn't look like one;
 - **`/* */` for a long explanation** (a file's header, a note of several paragraphs, an example inside a comment), **`//` for a short note** (a line or a few, above a function or inside code). Editor hovers show both.
@@ -29,7 +29,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 
 1. **Type fields go one per line:** write `type User {`, then `id: Int` and `name: String` each on its own line, then `}`. Commas work too (`type User { id: Int, name: String }`), but one per line is the BinX style, and `binx fmt` writes it that way.
 2. **`http.serve` takes a handler that can't fail** (`fn(http.Request) -> http.Response`). Write the fallible part as `fn show(req: http.Request) -> http.Response!` and call it as `http.answer(show(req))`: a `NotFound` becomes a 404, `Invalid` a 400, and so on (see "A web server" below).
-3. **A program starts at `fn main()`, and nothing is shown unless you `print` it.** A function's result that isn't used is silently dropped.
+3. **A program starts at `fn main()`, and nothing is shown unless you `print` it.** An answer nobody uses is an error: use it, or write `let _ = f()`.
 4. **No `$`, no `;`, no `null`, no exceptions, no classes.** `let` can't change, `var` can; optionals are `T?` read with `??` or `match`; failures are `T!` values.
 5. **Built-in methods are few: these are all of them.** Don't reach for others (no `map` or `filter` on lists: write the loop). Standard modules: `references/stdlib.md`.
 
@@ -49,7 +49,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 - **Keywords** (never names): and, break, continue, else, enum, extern, false, fn, for, if, import, in, let, match, none, not, or, return, spawn, true, type, var, while.
 - **Words with a meaning in context:** self, private, some, ok, err, catch. **Built-in functions:** print, channel, assert, assert_eq, panic, error.
 - **Refused:** null and nil (BinX has no null). **Reserved for later** (can't be names): as, const, defer, impl, interface, is, macro, pub, select, trait, unsafe, where, yield. **Not in BinX, on purpose:** class, try, throw, async, await, goto, `;`, `$`, `===`.
-- **Operators:** `+ - * / %` (integers divide whole), `== != < > <= >=` (numbers; strings only with `==` and `!=`), `and or not`, `+= -= *= /= %=`, `++` and `--` as statements (`n++`), `??` (default for a missing value), `cond ? a : b` (spaces around `?`), `0..n` (n left out), `"{expr}"` inside strings.
+- **Operators:** `+ - * / %` (integers divide whole), `== != < > <= >=` (numbers and text; text goes byte by byte, capitals first; `==` also compares lists, Maps, types and enums, but not a `T?`), `and or not`, `+= -= *= /= %=`, `++` and `--` as statements (`n++`), `??` (default for a missing value), `cond ? a : b` (spaces around `?`), `0..n` (n left out), `"{expr}"` inside strings.
 - **Comments:** `//` and `/* */`. `#` starts an attribute like `#[Sensitive]`; `@inline` above a function is a compiler setting.
 - **Tests:** in a file named `*_test.bx`, functions named `test_...`, with `assert_eq(a, b)` and `assert(cond)`; one that calls failing functions is `fn test_x() -> ! { ... }`. Run them with `binx test`.
 
@@ -130,7 +130,7 @@ fn receipt(id: Int) -> Receipt! {
   Receipt(id: o.id, total: o.total())
 }
 
-// A private helper: lists have only len, push and join, so loops do the rest.
+// A private helper, to show a loop: `xs.contains(x)` does the same.
 private fn has(xs: List[String], x: String) -> Bool {
   for v in xs {
     if v == x {
@@ -236,17 +236,17 @@ These are the mistakes code written from habit (PHP, JavaScript, Go, Rust, Pytho
 | `null`, `nil`, `None` | an optional type `T?`, and `none`; handle it with `??` or `match` |
 | `x != none` | `x ?? default`, or `match x { some(v) -> ...  none -> ... }` |
 | `"total: " + n` | `"total: {n}"`: types never convert by themselves |
-| `class User { ... }` | `type User { name: String }` plus functions; `u.f()` calls `f(u)` |
 | `throw` / `try` / `catch (Exception $e)` | a result type `T!`: `return NotFound("...")`, and `catch` where you handle it |
 | `let j = i++` | `i++` only as a statement on its own line |
 | "gives String, and nothing uses it" | a call's answer was dropped: use it (`x = f(x)`, as values are copied), or `let _ = f()`; mark your own function `@ignorable` if its answer is a detail |
 | "text that the program didn't write" | SQL or HTML built from a visitor's text: give SQL values apart (`where city = ?` and `[city]`), escape for HTML (`http.escape(name)`); a parameter that is SQL is marked `@sql(name)` above its function; `@trusted` only for text you checked |
 | an unused variable or import | remove it (it's an error, as in Go), or name it `_x` / `let _ = f()` |
 | `if count { ... }` (truthy) | `if count > 0 { ... }`: conditions must be `Bool` |
-| `xs == ys` on lists, printing a list or an enum | compare or print item by item; `match` on enums |
+| `print(list)`, `"{list}"` | `dump(list)` while you look for a mistake, or `{names.join(", ")}` for text (`==` does compare lists, Maps, types and enums) |
+| `x.first() == 1`, comparing a `T?` | `(x.first() ?? 0) == 1`, or a `match`: `==` needs a value on both sides |
 | `elseif` | `else if` |
 | `(x) => x * 2`, `lambda x:` | `fn(x: Int) => x * 2`. It copies the variables it uses, so it can't change them: return the new value instead |
-| comments: anything | write `//` (and `/* */` for long ones); `#` works too, but BinX's own code keeps `#` for attributes (`#[` is reserved) |
+| `# a comment` | `// a comment`, or `/* */` for a long one; `#` is accepted, but is kept for attributes (`#[Sensitive]`) |
 
 More:
 

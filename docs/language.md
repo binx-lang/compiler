@@ -1269,6 +1269,7 @@ fn main() {
 }
 ```
 
+- `[]` and `{}` take their type from the other side: `names == []`, `counts == {}`.
 - An optional isn't compared by itself: `x == none` is an error, and `match` or `??` says what happens without a value. Inside a type or a list, two `none`s are equal.
 - A type that holds a function, a channel or a process has no `==`: compare the fields you need.
 - A `NaN` in a field makes a value different from itself, as `NaN == NaN` is `false`.
@@ -1684,7 +1685,7 @@ All settings and attributes on one page: [Settings and attributes](attributes.md
 | `error("message")` | The error of a result: `return error("user {id} not found")` in a function returning `User!` or `!`. See [Errors](#errors-t-catch-and-failure-kinds). |
 | `panic("message")` | Stops the process with the message and the line it was called on: `panic: user 23 not found (at app.bx:12)`. It has no value, so it fits anywhere one is expected: `let user = find(23) ?? panic("user 23 not found")`. |
 | `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |
-| `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with the types `==` compares (`Int`, `Float`, `Decimal`, `Bool`, `String`). |
+| `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with everything [`==` compares](#comparing-with-): lists, Maps, types and enums are shown whole, as `dump` shows them. |
 | `dump(a, b, ...)` | Debugging: prints any values readably, then the program goes on. See below. |
 | `dd(a, b, ...)` | Debugging: prints like `dump`, then stops the whole program ("dump and die", from Laravel). |
 
