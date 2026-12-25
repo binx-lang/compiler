@@ -31,10 +31,11 @@ static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_RE
 
 // ---------------------------------------------------------------- memory
 //
-// Small blocks (up to 256 bytes: strings, decimals, structs, boxes, list
-// headers, short item buffers, new process stacks) come from 64 KB spans
-// carved out of one reserved address range. Each span holds blocks of one
-// size class (16, 32, ... 256 bytes), and each worker thread keeps a free
+// Small blocks (up to 1,024 bytes: strings, decimals, structs, boxes, list
+// headers, item buffers, new process stacks) come from 64 KB spans carved
+// out of one reserved address range. Each span holds blocks of one size
+// class (16, 32, ... 256 bytes, then 320, 384, 448, 512, 640, 768, 896 and
+// 1,024: at most a fifth is wasted), and each worker thread keeps a free
 // list per class, so allocating and freeing are a few instructions with no
 // lock. A block freed on another thread joins that thread's list. Bigger
 // blocks use malloc. Freed small blocks are reused, not given back to the
@@ -43,8 +44,9 @@ static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_RE
 // BINX_SYSTEM_MALLOC=1 sends every block to malloc, for tools that watch
 // malloc (macOS's `leaks`).
 
-#define SMALL_MAX 256
-#define NCLASS (SMALL_MAX / 16)
+#define SMALL_MAX 1024
+#define STEPS_MAX 256 // up to here, a class every 16 bytes
+#define NCLASS (STEPS_MAX / 16 + 8)
 #define SPAN_SHIFT 16
 #define SPAN ((size_t)1 << SPAN_SHIFT)
 #define ARENA_SIZE ((size_t)64 << 30) // address space only: pages are used as touched
@@ -68,11 +70,28 @@ typedef struct {
 
 // Blocks freed by one thread but allocated by another would pile up in the
 // freeing thread's lists forever (one process starts many, others finish
-// them: the starter keeps carving new memory). So a list longer than
-// 2 * BATCH hands BATCH blocks to a shared pool, where any thread that
-// runs out takes them back. A batch is a free list whose first block keeps
+// them: the starter keeps carving new memory). So a list that reaches two
+// batches hands one to a shared pool, where any thread that runs out takes
+// it back. A batch is a free list whose first block keeps
 // the next batch in its second word.
-#define BATCH 256
+//
+// A batch is 256 blocks, or 64 KB of them when they're bigger than 256 bytes.
+#define EACH_CLASS(X)                                                                              \
+    X(16) X(32) X(48) X(64) X(80) X(96) X(112) X(128) X(144) X(160) X(176) X(192) X(208) X(224)    \
+    X(240) X(256) X(320) X(384) X(448) X(512) X(640) X(768) X(896) X(1024)
+#define BATCH_OF(size) ((size) <= STEPS_MAX ? 256 : (int)(SPAN / (size)))
+#define X(size) {size, 2 * BATCH_OF(size)},
+static const struct {
+    uint32_t size, full; // of the free list: hand over a batch
+} classes[NCLASS] = {EACH_CLASS(X)};
+#undef X
+
+// The class of a block of 257 to 1,024 bytes, by steps of 64.
+static const uint8_t mid_class[] = {16, 17, 18, 19, 20, 20, 21, 21, 22, 22, 23, 23};
+static inline unsigned class_of(size_t size) {
+    return size <= STEPS_MAX ? (unsigned)((size - 1) >> 4) : mid_class[(size - STEPS_MAX - 1) >> 6];
+}
+
 static struct {
     bx_lock_t lock; // all zero bits: unlocked
     _Atomic(void *) batches;
@@ -80,9 +99,10 @@ static struct {
 
 static __attribute__((noinline)) void give_batch(SmallCache *k, unsigned c) {
     void *head = k->free[c], *last = head;
-    for (int i = 1; i < BATCH; i++) last = *(void **)last;
+    int batch = (int)classes[c].full / 2;
+    for (int i = 1; i < batch; i++) last = *(void **)last;
     k->free[c] = *(void **)last;
-    k->nfree[c] -= BATCH;
+    k->nfree[c] -= (uint32_t)batch;
     *(void **)last = NULL;
     bx_lock(&shared_free[c].lock);
     ((void **)head)[1] = atomic_load_explicit(&shared_free[c].batches, memory_order_relaxed);
@@ -98,7 +118,7 @@ static int take_batch(SmallCache *k, unsigned c) {
     bx_unlock(&shared_free[c].lock);
     if (!b) return 0;
     k->free[c] = b;
-    k->nfree[c] = BATCH;
+    k->nfree[c] = classes[c].full / 2;
     return 1;
 }
 
@@ -226,8 +246,8 @@ void bx_turn_move(int64_t n) {
 static __attribute__((noinline)) void *small_refill(size_t size) {
     if (atomic_load_explicit(&arena_state, memory_order_acquire) == 0) pthread_once(&arena_once, arena_init);
     if (atomic_load_explicit(&arena_state, memory_order_acquire) != 1) return big_alloc(size);
-    unsigned c = (unsigned)((size - 1) >> 4);
-    size_t sz = ((size_t)c + 1) * 16;
+    unsigned c = class_of(size);
+    size_t sz = classes[c].size;
     SmallCache *k = cache_get();
     if (!k) k = cache_new();
     grew(k, (int64_t)sz);
@@ -265,7 +285,7 @@ void *bx_alloc(size_t size) {
         bx_profile_alloc(bytes);
     }
 #endif
-    if (__builtin_expect(size - 1 < SMALL_MAX, 1)) {
+    if (__builtin_expect(size - 1 < STEPS_MAX, 1)) {
         unsigned c = (unsigned)((size - 1) >> 4);
         SmallCache *k = arena_lo ? cache_get() : NULL;
         void *p;
@@ -273,6 +293,18 @@ void *bx_alloc(size_t size) {
             k->free[c] = *(void **)p;
             k->nfree[c]--;
             k->bytes += (int64_t)(c + 1) << 4;
+            return p;
+        }
+        return small_refill(size);
+    }
+    if (size - 1 < SMALL_MAX) {
+        unsigned c = class_of(size);
+        SmallCache *k = arena_lo ? cache_get() : NULL;
+        void *p;
+        if (__builtin_expect(k && (p = k->free[c]) != NULL && k->budget == INT64_MAX, 1)) {
+            k->free[c] = *(void **)p;
+            k->nfree[c]--;
+            k->bytes += classes[c].size;
             return p;
         }
         return small_refill(size);
@@ -289,8 +321,8 @@ void bx_free(void *p) {
         if (__builtin_expect(!k, 0)) k = cache_new();
         *(void **)p = k->free[c];
         k->free[c] = p;
-        k->bytes -= (int64_t)(c + 1) << 4;
-        if (__builtin_expect(++k->nfree[c] >= 2 * BATCH, 0)) give_batch(k, c);
+        k->bytes -= classes[c].size;
+        if (__builtin_expect(++k->nfree[c] >= classes[c].full, 0)) give_batch(k, c);
         return;
     }
     if (p) {
@@ -303,7 +335,7 @@ void bx_free(void *p) {
 void *bx_realloc(void *p, size_t size) {
     if (!p) return bx_alloc(size);
     if (is_small(p)) {
-        size_t have = (size_t)span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] * 16;
+        size_t have = classes[span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] - 1].size;
         if (size <= have) return p;
         void *n = bx_alloc(size);
         memcpy(n, p, have);
