@@ -1482,9 +1482,13 @@ BxStr *bx_list_join(const BxList *xs, const BxStr *sep) {
 
 /* Whether p[0..n) is valid UTF-8: no overlong forms, no surrogates
  * (U+D800..U+DFFF), nothing above U+10FFFF. */
-static int bx_utf8_valid(const unsigned char *p, int64_t n) {
+int bx_utf8_valid(const unsigned char *p, int64_t n);
+int bx_utf8_valid(const unsigned char *p, int64_t n) {
     int64_t i = 0;
     while (i < n) {
+        uint64_t w; // plain letters, eight at a time
+        while (i + 8 <= n && (memcpy(&w, p + i, 8), (w & 0x8080808080808080ULL) == 0)) i += 8;
+        if (i >= n) break;
         unsigned c = p[i];
         if (c < 0x80) {
             i++;

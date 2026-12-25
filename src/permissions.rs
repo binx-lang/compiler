@@ -26,7 +26,7 @@ pub const KINDS: &[(&str, &str)] = &[
 /// The permission an import of a standard module needs, if any.
 pub fn of_import(module: &str) -> Option<&'static str> {
     match module {
-        "net" | "tls" | "http" => Some("network"),
+        "net" | "tls" | "http" | "websocket" => Some("network"),
         // A SQLite database is a file.
         "fs" | "sqlite" => Some("files"),
         "env" => Some("environment"),

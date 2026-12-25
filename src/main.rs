@@ -122,6 +122,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("hosts.c", include_str!("../runtime/hosts.c")),
     ("traps.c", include_str!("../runtime/traps.c")),
     ("acts.c", include_str!("../runtime/acts.c")),
+    ("websocket.c", include_str!("../runtime/websocket.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
 ];

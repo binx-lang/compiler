@@ -193,6 +193,7 @@ typedef struct {
     size_t ocons; // the first byte not yet handed out
     uint64_t total; // bytes produced in this member (matches can't reach before it)
     int state, last;
+    int raw; // deflate alone, without gzip's header and checksum (bx_inflate_raw); 2: may end without a last block
     uint32_t stored_left;
     int copy_len, copy_dist;
     Huff lit, dist;
@@ -526,7 +527,11 @@ static int gz_more(Gz *z) {
             break;
         }
         case GZ_BLOCK: {
-            if (z->last) {
+            if (z->last || (z->raw == 2 && z->mem_pos == z->mem_len && z->ipos == z->ilen && z->nbits <= z->padded)) {
+                if (z->raw) {
+                    z->state = GZ_END;
+                    return z->opos > start;
+                }
                 z->state = GZ_TRAILER;
                 break;
             }
@@ -582,7 +587,7 @@ static int gz_more(Gz *z) {
         }
         // The checksum covers everything produced, before a trailer is
         // checked (a member's output always ends before its trailer).
-        if (z->opos > start) {
+        if (z->opos > start && !z->raw) {
             z->crc = ~crc32_update(~z->crc, z->out + start, z->opos - start);
             z->size += (uint32_t)(z->opos - start);
         }
@@ -688,6 +693,90 @@ BxStr *bx_gzip_compress(const BxStr *data, int64_t level) {
     BxStr *s = bx_str_from((const char *)out, (int64_t)len + 8);
     free(out);
     return s;
+}
+
+// ---------------------------------------------------------------- deflate alone
+
+/*
+  Unpacks `n` bytes of raw deflate, up to `max` bytes. `whole` 0: it may end
+  without a last block, as WebSocket messages do (websocket.c). NULL when
+  it's damaged (z->bad in *why) or too big (*too_big).
+*/
+static BxStr *inflate_raw(const unsigned char *src, size_t n, int64_t max, int whole, int *too_big, const char **why) {
+    // 350 KB to unpack one small message would be most of the work: each
+    // thread keeps the one it used.
+    static _Thread_local Gz *kept;
+    if (!kept) kept = malloc(sizeof *kept);
+    Gz *z = kept;
+    if (!z) bx_fatal("out of memory");
+    z->fd = -1;
+    z->mem = src;
+    z->mem_len = n;
+    z->mem_pos = z->ipos = z->ilen = z->opos = z->ocons = 0;
+    z->in_eof = z->nbits = z->padded = z->last = z->copy_len = z->copy_dist = z->io_errno = 0;
+    z->bits = z->total = 0;
+    z->stored_left = z->crc = z->size = 0;
+    z->state = GZ_BLOCK;
+    z->raw = whole ? 1 : 2;
+    z->bad = NULL;
+    *too_big = 0;
+    size_t cap = n * 4 + 256, len = 0;
+    unsigned char *out = malloc(cap);
+    if (!out) bx_fatal("out of memory");
+    for (;;) {
+        if (cap == len) {
+            cap *= 2;
+            out = realloc(out, cap);
+            if (!out) bx_fatal("out of memory");
+        }
+        ssize_t got = gz_read(z, out + len, cap - len);
+        if (got == 0) break;
+        if (got > 0) len += (size_t)got;
+        *too_big = got > 0 && len > (size_t)max;
+        if (got < 0 || *too_big) {
+            *why = z->bad ? z->bad : "it is damaged";
+            free(out);
+            return NULL;
+        }
+    }
+    BxStr *s = bx_str_from((const char *)out, (int64_t)len);
+    free(out);
+    return s;
+}
+
+BxStr *bx_inflate_raw(const unsigned char *src, size_t n, int64_t max, int *too_big) {
+    const char *why;
+    return inflate_raw(src, n, max, 0, too_big, &why);
+}
+
+// gzip.inflate.
+BxStr *bx_gzip_inflate(const BxStr *data, int64_t max) {
+    clear_err();
+    int too_big;
+    const char *why = "";
+    BxStr *s = inflate_raw((const unsigned char *)data->data, (size_t)data->len, max, 1, &too_big, &why);
+    if (s) return s;
+    char buf[200];
+    int m = too_big ? snprintf(buf, sizeof buf, "it unpacks to more than the limit") : snprintf(buf, sizeof buf, "could not decompress: %s", why);
+    set_err_text(buf, m);
+    return NULL;
+}
+
+// gzip.deflate.
+BxStr *bx_gzip_deflate(const BxStr *data, int64_t level) {
+    if (level < 0) level = 0;
+    if (level > 9) level = 9;
+    size_t len;
+    unsigned char *out = bx_deflate((const unsigned char *)data->data, (size_t)data->len, (int)level, 0, 0, &len);
+    BxStr *s = bx_str_from((const char *)out, (int64_t)len);
+    free(out);
+    return s;
+}
+
+// gzip.crc32, going on from `before` (0 at the start).
+int64_t bx_gzip_crc32(const BxStr *data, int64_t before) {
+    pthread_once(&crc_once, crc_init);
+    return (int64_t)(uint32_t)~crc32_update(~(uint32_t)before, (const unsigned char *)data->data, (size_t)data->len);
 }
 
 // ---------------------------------------------------------------- files

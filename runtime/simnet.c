@@ -583,8 +583,11 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
 
 static void close_sock(int64_t fd);
 
+void bx_ws_forget(int64_t fd); // websocket.c
+
 void bx_simnet_close(int64_t fd) {
     if (!is_sim(fd)) return;
+    bx_ws_forget(fd);
     close_sock(fd);
 }
 

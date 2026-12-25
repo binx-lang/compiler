@@ -1007,8 +1007,12 @@ void bx_http_enforce(void) {
 // handle is already closed, so it retries, finds that, and gives up: a
 // process waiting in accept() on a listener another closed gets none),
 // and nothing later by mistake.
+extern _Atomic int bx_ws_any; // websocket.c
+void bx_ws_forget(int64_t fd);
+
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
+    if (atomic_load_explicit(&bx_ws_any, memory_order_relaxed)) bx_ws_forget(fd);
     limit_end(&fds[fd]);
     for (int d = 0; d < 2; d++) {
         BxProc *q = atomic_exchange(&fds[fd].waiter[d], NULL);
