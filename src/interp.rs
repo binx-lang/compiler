@@ -175,6 +175,8 @@ enum PStep {
 enum Op {
     /// `List.filled(count, value)`: pops the value, then the count.
     Filled,
+    /// The Int on top goes into a List[Byte]: it must be 0 to 255.
+    IsByte(u32),
     /// `String.from_bytes(list)`.
     FromBytes,
     BytesFromList,
@@ -658,6 +660,9 @@ impl<'a> Comp<'a> {
 
     fn expr(&mut self, e: &Expr) {
         self.expr_inner(e);
+        if self.chk.to_byte[e.id] {
+            self.emit(Op::IsByte(e.span.start as u32));
+        }
         if let Some(sid) = self.chk.okwrap[e.id] {
             self.wrap_in(sid);
         }
@@ -2317,6 +2322,14 @@ impl Vm {
                     None => V::None,
                 });
             }
+            Op::IsByte(pos) => {
+                if let Some(V::Int(n)) = st.last() {
+                    if !(0..=255).contains(n) {
+                        let m = format!("{n} doesn't fit in a byte (0 to 255)");
+                        return Err(format!("{m}{}", self.at(pos, &m)));
+                    }
+                }
+            }
             Op::Filled => {
                 let v = st.pop().unwrap();
                 let V::Int(n) = st.pop().unwrap() else {
@@ -3061,6 +3074,7 @@ fn list_read(name: &str, l: &[V], a: &[V]) -> Result<V, String> {
         "find" => at(&a[0]).map_or(V::None, |i| V::Int(i as i64)),
         "first" => l.first().cloned().unwrap_or(V::None),
         "last" => l.last().cloned().unwrap_or(V::None),
+        "to_bytes" => V::Bytes(as_bytes(l).into()),
         _ => {
             let (V::Int(from), V::Int(to)) = (&a[0], &a[1]) else {
                 unreachable!("checked: Ints")
@@ -3071,6 +3085,15 @@ fn list_read(name: &str, l: &[V], a: &[V]) -> Result<V, String> {
             V::List(shared(l[*from as usize..*to as usize].to_vec()))
         }
     })
+}
+
+/// The items of a List[Byte].
+fn as_bytes(l: &[V]) -> Vec<u8> {
+    let byte = |x: &V| match x {
+        V::Int(n) => *n as u8,
+        _ => unreachable!("checked: bytes"),
+    };
+    l.iter().map(byte).collect()
 }
 
 /// The ones that change the list.
@@ -3095,6 +3118,12 @@ fn list_edit(name: &str, l: &mut Vec<V>, mut a: Vec<V>) -> Result<V, String> {
             *l = at.into_iter().map(|i| l[i].clone()).collect();
         }
         "reverse" => l.reverse(),
+        "append" => {
+            let Some(V::Bytes(b)) = a.pop() else {
+                unreachable!("checked: Bytes")
+            };
+            l.extend(b.iter().map(|x| V::Int(*x as i64)));
+        }
         "pop" => return Ok(l.pop().unwrap_or(V::None)),
         "insert" => {
             if n < 0 || n > l.len() as i64 {
@@ -3301,6 +3330,7 @@ fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mu
         (Type::Decimal, V::Dec(d)) => out.push_str(&d.to_string()),
         (Type::Str, V::Str(s)) => dump_quote(s, out),
         (Type::Bytes, V::Bytes(b)) => dump_bytes(b, out),
+        (Type::List(item), V::List(l)) if **item == Type::Byte => dump_bytes(&as_bytes(l), out),
         (Type::Enum(eid), V::Struct(vals)) => {
             // A case value holds its position in the enum first.
             let V::Int(tag) = vals[0] else { unreachable!() };
@@ -3464,6 +3494,7 @@ fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
             Ok(t) => V::Str(t.into()),
             Err(_) => V::None,
         },
+        "to_list" => V::List(shared(b.iter().map(|x| V::Int(*x as i64)).collect())),
         "hex" => {
             use std::fmt::Write;
             let mut t = String::with_capacity(b.len() * 2);

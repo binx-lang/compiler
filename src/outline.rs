@@ -256,13 +256,16 @@ fn try_loop(
                 (CapKind::Scalar, TypeExpr::Named(t.into(), s.span))
             }
             Type::Decimal => (CapKind::Dec, TypeExpr::Named("Decimal".into(), s.span)),
-            Type::List(item) if matches!(**item, Type::Int | Type::Float | Type::Bool) => {
+            Type::List(item)
+                if matches!(**item, Type::Int | Type::Float | Type::Bool | Type::Byte) =>
+            {
                 if assigned {
                     return None;
                 }
                 let t = match **item {
                     Type::Int => "Int",
                     Type::Float => "Float",
+                    Type::Byte => "Byte",
                     _ => "Bool",
                 };
                 let kind = if fv.items_written.contains(name) {

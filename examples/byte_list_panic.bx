@@ -1,0 +1,10 @@
+// test-panic: 256 doesn't fit in a byte (0 to 255)
+
+// Filled in a loop: the 257th number is too big for a byte.
+fn main() {
+  var xs: List[Byte] = List.filled(300, 0)
+  for i in 0..300 {
+    xs[i] = i
+  }
+  print("{xs.len()}")
+}

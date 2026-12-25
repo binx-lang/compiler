@@ -95,6 +95,8 @@ enum K {
 enum Item {
     Int,
     Bool,
+    /// An Int kept as one byte.
+    Byte,
     Float,
 }
 
@@ -107,6 +109,7 @@ impl K {
             Type::Decimal => Some(K::Dec),
             Type::List(i) if **i == Type::Int => Some(K::List(Item::Int)),
             Type::List(i) if **i == Type::Bool => Some(K::List(Item::Bool)),
+            Type::List(i) if **i == Type::Byte => Some(K::List(Item::Byte)),
             Type::List(i) if **i == Type::Float => Some(K::List(Item::Float)),
             Type::Str | Type::Bytes => Some(K::Str),
             _ => None,
@@ -120,6 +123,9 @@ impl K {
             TypeExpr::Named(n, _) if n == "Float" => Some(K::Float),
             TypeExpr::Named(n, _) if n == "Decimal" => Some(K::Dec),
             TypeExpr::Named(n, _) if n == "String" || n == "Bytes" => Some(K::Str),
+            TypeExpr::List(i, _) if matches!(&**i, TypeExpr::Named(n, _) if n == "Byte") => {
+                Some(K::List(Item::Byte))
+            }
             TypeExpr::List(i, _) => match K::of_te(i)? {
                 K::Int => Some(K::List(Item::Int)),
                 K::Bool => Some(K::List(Item::Bool)),
@@ -2607,6 +2613,7 @@ pub fn generate(
          declare i64 @llvm.smin.i64(i64, i64)\n\
          declare void @bx_compute_panic(ptr, ptr) noreturn cold nounwind\n\
          declare void @bx_compute_panic_bounds(ptr, i64, i64) noreturn cold nounwind\n\
+         declare void @bx_compute_panic_not_a_byte(ptr, i64) noreturn cold nounwind\n\
          declare void @bx_compute_panic_byte_bounds(ptr, i64, i64) noreturn cold nounwind\n\
          declare void @llvm.assume(i1)\n\
          declare void @bx_compute_panic_read_bounds(ptr, i64, i64, i64) noreturn cold nounwind\n\
@@ -3325,6 +3332,11 @@ impl Fg<'_> {
         l.1 == Some(K::List(Item::Bool))
     }
 
+    /// Bools and Bytes: one byte per item.
+    fn byte_sized(k: Option<K>) -> bool {
+        matches!(k, Some(K::List(Item::Bool | Item::Byte)))
+    }
+
     fn is_float_list(l: &V) -> bool {
         l.1 == Some(K::List(Item::Float))
     }
@@ -3390,7 +3402,7 @@ impl Fg<'_> {
         }
         let items = self.header(l, 32, "ptr");
         let p = self.tmp();
-        let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+        let ty = if Self::byte_sized(l.1) { "i8" } else { "i64" };
         self.ins(format!(
             "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"
         ));
@@ -3450,6 +3462,11 @@ impl Fg<'_> {
             self.ins(format!("{t} = load i8, ptr {p}, !tbaa !7{md}"));
             self.ins(format!("{b} = icmp ne i8 {t}, 0"));
             V(b, Some(K::Bool))
+        } else if Self::byte_sized(l.1) {
+            let b = self.tmp();
+            self.ins(format!("{t} = load i8, ptr {p}, !tbaa !7{md}"));
+            self.ins(format!("{b} = zext i8 {t} to i64"));
+            V(b, Some(K::Int))
         } else {
             self.ins(format!("{t} = load i64, ptr {p}, !tbaa !5{md}"));
             V(t, Some(K::Int))
@@ -3470,6 +3487,10 @@ impl Fg<'_> {
         if Self::is_bool_list(l) {
             let b = self.tmp();
             self.ins(format!("{b} = zext i1 {} to i8", v.0));
+            self.ins(format!("store i8 {b}, ptr {p}, !tbaa !7{md}"));
+        } else if Self::byte_sized(l.1) {
+            let b = self.tmp();
+            self.ins(format!("{b} = trunc i64 {} to i8", v.0));
             self.ins(format!("store i8 {b}, ptr {p}, !tbaa !7{md}"));
         } else {
             self.ins(format!("store i64 {}, ptr {p}, !tbaa !5{md}", v.0));
@@ -3495,6 +3516,7 @@ impl Fg<'_> {
                 self.ins(format!("{t} = bitcast double {} to i64", v.0));
                 (t, 0)
             }
+            K::List(Item::Byte) => (v.0, 2),
             _ => (v.0, 0),
         };
         let l = self.tmp();
@@ -3511,7 +3533,7 @@ impl Fg<'_> {
         if self.terminated {
             return V("null".into(), Some(k));
         }
-        let kind = if k == K::List(Item::Bool) { 2 } else { 0 };
+        let kind = if Self::byte_sized(Some(k)) { 2 } else { 0 };
         let l = self.tmp();
         self.ins(format!(
             "{l} = call ptr @bx_cref_list(i64 {kind}, i64 {})",
@@ -3522,7 +3544,7 @@ impl Fg<'_> {
             let items_p = self.header(&lv, 32, "ptr");
             for (i, v) in vals.iter().enumerate() {
                 let p = self.tmp();
-                let ty = if k == K::List(Item::Bool) {
+                let ty = if Self::byte_sized(Some(k)) {
                     "i8"
                 } else {
                     "i64"
@@ -3552,7 +3574,7 @@ impl Fg<'_> {
         self.start(&fast);
         let items = self.header(l, 32, "ptr");
         let p = self.tmp();
-        let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+        let ty = if Self::byte_sized(l.1) { "i8" } else { "i64" };
         self.ins(format!(
             "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {len}"
         ));
@@ -3575,7 +3597,7 @@ impl Fg<'_> {
             Some(k @ (K::Bool | K::Float)) => self.to_abi(v, k),
             _ => v.0.clone(),
         };
-        let kind = if Self::is_bool_list(l) { 2 } else { 0 };
+        let kind = if Self::byte_sized(l.1) { 2 } else { 0 };
         let r = self.tmp();
         self.ins(format!(
             "{r} = call i64 @bx_list_push(ptr {}, i64 {x}, i64 {kind})",
@@ -3713,7 +3735,7 @@ impl Fg<'_> {
         if self.is_safe(&index.id) {
             let items = self.header(l, 32, "ptr");
             let p = self.tmp();
-            let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+            let ty = if Self::byte_sized(l.1) { "i8" } else { "i64" };
             self.ins(format!(
                 "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"
             ));
@@ -4061,7 +4083,7 @@ impl Fg<'_> {
                 // bounds check needed, i < its length.
                 let items = self.header(l, 32, "ptr");
                 let p = self.tmp();
-                let ty = if *k == K::Bool { "i8" } else { "i64" };
+                let ty = if Self::byte_sized(l.1) { "i8" } else { "i64" };
                 self.ins(format!(
                     "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {iv}"
                 ));
@@ -4148,6 +4170,28 @@ impl Fg<'_> {
     // ------------------------------------------------------------ expressions
 
     fn expr(&mut self, e: &Expr) -> V {
+        let v = self.expr_inner(e);
+        if self.chk.to_byte[e.id] && !self.terminated {
+            // Stored in a List[Byte].
+            let bad = self.tmp();
+            self.ins(format!("{bad} = icmp ugt i64 {}, 255", v.0));
+            let t = self.label("notbyte");
+            let loc = self
+                .globals
+                .cstr(&self.sm.runtime_loc(e.span.start, "doesn't fit in a byte"));
+            let _ = writeln!(
+                self.traps,
+                "{t}:\n  call void @bx_compute_panic_not_a_byte(ptr {loc}, i64 {})\n  unreachable",
+                v.0
+            );
+            let ok = self.label("ok");
+            self.term(format!("br i1 {bad}, label %{t}, label %{ok}, !prof !0"));
+            self.start(&ok);
+        }
+        v
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> V {
         if self.terminated {
             // Unreachable code still has to produce well-formed IR.
             let l = self.label("dead");

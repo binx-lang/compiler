@@ -145,7 +145,7 @@ If you use PHPStan or Psalm, this is their `literal-string`, built into the lang
 **What the program wrote itself:**
 
 - texts in quotes, and constants;
-- numbers, dates as numbers, `true` and `false`, wherever they come from: `"limit {req_limit}"` is fine when `req_limit` is an `Int`;
+- numbers, dates as numbers, `true` and `false`, wherever they come from: `"limit {req_limit}"` is fine when `req_limit` is an `Int` (but text put together from the numbers of its bytes, with `Bytes.from_list` or a `List[Byte]`, isn't, unless they're written there);
 - anything made only of those: joined texts, lists, Maps, a type's fields, `upper()`, `replace(...)`, `join(...)`;
 - the answer of a function, when everything that goes into it is.
 

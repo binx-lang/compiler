@@ -529,6 +529,30 @@ var grid = List.filled(9, ".")               // [".", ".", ".", ...]
 
 `List.filled(count, value)` allocates the whole list at once and fills it, like Rust's `vec![value; count]`, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/compute/sieve_tuned.bx`). A count below 0 stops the program with an error.
 
+### Many bytes: `List[Byte]`
+
+An `Int` takes 8 bytes. For pixels, sound, or data to send, `List[Byte]` keeps each item in one byte, and unlike [`Bytes`](#bytes) you can change it:
+
+```binx
+fn main() {
+  var row: List[Byte] = List.filled(6, 0)      // 6 bytes, all 0
+  row[0] = 255
+  row[1] += 40
+  row.push(7)
+  row.append("Hi".to_bytes())                  // many at once
+  print(row.len(), " ", row[1])                // 9 40
+  print(row.to_bytes().hex())                  // ff2800000000074869
+}
+```
+
+- **What you read is an `Int`**, 0 to 255: `row[0] + row[1]` is 295. There's no `Byte` outside a list.
+- **What you store must fit in a byte.** `row[0] = 300` doesn't compile, and a number only known while the program runs stops it: `300 doesn't fit in a byte (0 to 255)`. To keep the lowest 8 bits of any number, write `n & 255`, which needs no check.
+- It has every [list tool](#the-list-tools), and three more: `xs.append(bytes)` adds `Bytes` at the end, `xs.to_bytes()` gives `Bytes`, to write to a file or send, and `b.to_list()` makes a `List[Byte]` from `Bytes`.
+- Literals and `List.filled` make one where a `List[Byte]` is expected; without that, `[1, 2]` is a `List[Int]`.
+- JSON has no bytes: `base64.encode(xs.to_bytes())` makes text of them.
+
+**How fast?** On an Apple M1, building 48 million bytes with `push` takes 19 ms, and 20 for Rust's `Vec<u8>`; the same bytes in a `List[Int]` take 8 times the memory.
+
 **Joining strings.** `xs.join(sep)` puts the strings of a `List[String]` together, with `sep` between them:
 
 ```
@@ -803,6 +827,7 @@ print(raw.to_string() ?? "not text")                           // not text
 | `b.find(x)` | `Int?`: where the Bytes `x` first appear, or `none` | |
 | `b.to_string()` | `String?`: the bytes as text, or `none` if they aren't valid UTF-8 | |
 | `b.hex()` | `String`: two hex digits per byte, for logs and debugging | `"4869"` |
+| `b.to_list()` | `List[Byte]`: a copy you can change ([docs](#many-bytes-listbyte)) | |
 | `Bytes.from_list(list)` | `Bytes?` from a `List[Int]`; `none` if an item isn't 0 to 255 | |
 
 `+` joins two Bytes, `==` and `!=` compare them, and `?:` gives a default for empty Bytes. Bytes can't be put into a string with `{...}` (they may not be text): use `{b.hex()}`, or `{b.to_string() ?? "?"}`. `dump(b)` shows them as `<4 bytes: c3 e4 01 2c>`.

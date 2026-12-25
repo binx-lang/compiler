@@ -119,7 +119,8 @@ impl Own<'_> {
             all.iter().any(|(_, t)| self.text_in(t, seen))
         };
         match t {
-            Type::Str | Type::Bytes | Type::Json | Type::Func(..) => true,
+            // (A Byte is only ever a list's item: `to_bytes` makes text of it.)
+            Type::Str | Type::Bytes | Type::Byte | Type::Json | Type::Func(..) => true,
             Type::Struct(sid) => fields(*sid),
             Type::Enum(eid) => {
                 let cases = self.checked.enums[*eid].cases.clone();
@@ -275,8 +276,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.declare(name, *name_span, from);
             }
             StmtKind::Assign { target, value } => {
-                let from = self.expr(value);
+                let mut from = self.expr(value);
                 self.expr(target);
+                if let ExprKind::Index { base, .. } = &target.kind {
+                    from |= self.stored(base, value);
+                }
                 self.put_place(target, from);
             }
             StmtKind::While { cond, body } => {
@@ -316,6 +320,15 @@ impl<'a, 'b> Body<'a, 'b> {
         0
     }
 
+    /// The Int `x` stored in `list`: in a List[Byte], it's a piece of text.
+    fn stored(&self, list: &Expr, x: &Expr) -> From {
+        let types = &self.own.checked.types;
+        match &types[list.id] {
+            Type::List(item) if **item == Type::Byte && types[x.id] == Type::Int => numbers(x),
+            _ => 0,
+        }
+    }
+
     /// `order.lines[2].name = text` puts it in `order`.
     fn put_place(&mut self, target: &Expr, from: From) {
         if let Some(p) = as_place(target) {
@@ -351,7 +364,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 InterpPart::Expr(x) => all | self.expr(x),
                 InterpPart::Lit(_) => all,
             }),
-            ExprKind::List(items) => items.iter().fold(0, |all, x| all | self.expr(x)),
+            ExprKind::List(items) => items
+                .iter()
+                .fold(0, |all, x| all | self.expr(x) | self.stored(e, x)),
             ExprKind::Map(items) => items
                 .iter()
                 .fold(0, |all, (k, v)| all | self.expr(k) | self.expr(v)),
@@ -442,7 +457,18 @@ impl<'a, 'b> Body<'a, 'b> {
             (_, Some(r)) => Some((r, self.expr(r))),
         };
         let froms: Vec<From> = args.iter().map(|a| self.expr(&a.value)).collect();
-        let all = froms.iter().fold(on.map_or(0, |(_, f)| f), |a, f| a | f);
+        let mut all = froms.iter().fold(on.map_or(0, |(_, f)| f), |a, f| a | f);
+        // Text made of numbers: `Bytes.from_list(codes)`, `out.push(b.byte(i))`.
+        match (&callee, on) {
+            (Some(Callee::BytesFromList | Callee::StrFromBytes), _) => {
+                all |= numbers(&args[0].value);
+            }
+            (Some(Callee::ListFilled), _) => all |= self.stored(e, &args[1].value),
+            (Some(Callee::Push | Callee::ListTool(_)), Some((r, _))) => {
+                all |= args.iter().fold(0, |a, x| a | self.stored(r, &x.value));
+            }
+            _ => {}
+        }
         let edits = match &callee {
             Some(Callee::Func { sym, .. }) => {
                 return self.function(e, &sym.clone(), on, args, &froms)
@@ -595,5 +621,15 @@ impl<'a, 'b> Body<'a, 'b> {
                 .help("what it's given couldn't be checked: write a function that calls it, and use that one"),
             );
         }
+    }
+}
+
+/// Text made of these numbers is the program's own only if they're written
+/// there: `[72, 105]`. Others can be a visitor's text, read byte by byte.
+fn numbers(e: &Expr) -> From {
+    match &e.kind {
+        ExprKind::Int(_) => 0,
+        ExprKind::List(items) => items.iter().fold(0, |all, x| all | numbers(x)),
+        _ => OUTSIDE,
     }
 }

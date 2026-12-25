@@ -3602,7 +3602,7 @@ error: Bytes has no method `upper`
   |
 3 |   print(b.upper())
   |           ^^^^^
-  = help: Bytes methods: len, byte, slice, records, find, to_string, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
+  = help: Bytes methods: len, byte, slice, records, find, to_string, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
 ```
 
 ### the value of `s` must be String, but this is Bytes
@@ -5813,6 +5813,137 @@ error: List[Int] has no method `map`
   = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, sort_by, sort_with, and join (for a List of String)
 ```
 
+### 300 doesn't fit in a byte
+
+```binx
+fn main() {
+  let xs: List[Byte] = [72, 300]
+  print(xs.len())
+}
+```
+
+```text
+error: 300 doesn't fit in a byte
+ --> app.bx:2:29
+  |
+2 |   let xs: List[Byte] = [72, 300]
+  |                             ^^^
+  = help: a byte is 0 to 255; `n & 255` keeps the lowest 8 bits of any number
+```
+
+### -1 doesn't fit in a byte
+
+```binx
+fn main() {
+  var xs: List[Byte] = []
+  xs.push(-1)
+  print(xs.len())
+}
+```
+
+```text
+error: -1 doesn't fit in a byte
+ --> app.bx:3:11
+  |
+3 |   xs.push(-1)
+  |           ^^
+  = help: a byte is 0 to 255; `n & 255` keeps the lowest 8 bits of any number
+```
+
+### only a list has bytes for items
+
+```binx
+fn main() {
+  let first: Byte = 72
+  print(first)
+}
+```
+
+```text
+error: only a list has bytes for items
+ --> app.bx:2:14
+  |
+2 |   let first: Byte = 72
+  |              ^^^^
+  = help: one byte by itself is an `Int`, 0 to 255; `List[Byte]` keeps many of them, one byte each
+```
+
+### List[Int] has no method `to_bytes`
+
+```binx
+fn main() {
+  let xs = [72, 105]
+  print(xs.to_bytes().len())
+}
+```
+
+```text
+error: List[Int] has no method `to_bytes`
+ --> app.bx:3:12
+  |
+3 |   print(xs.to_bytes().len())
+  |            ^^^^^^^^
+  = help: a `List[Byte]` has it; `Bytes.from_list(xs)` makes Bytes of a List[Int]
+```
+
+### what to add must be Bytes, but this is String
+
+```binx
+fn main() {
+  var xs: List[Byte] = []
+  xs.append("Laval")
+  print(xs.len())
+}
+```
+
+```text
+error: what to add must be Bytes, but this is String
+ --> app.bx:3:13
+  |
+3 |   xs.append("Laval")
+  |             ^^^^^^^
+  = help: BinX never converts types on its own: convert the value, or change the declared type to String
+```
+
+### the value of `ys` must be List[Byte], but this is List[Int]
+
+```binx
+fn main() {
+  let xs = [72, 105]
+  let ys: List[Byte] = xs
+  print(ys.len())
+}
+```
+
+```text
+error: the value of `ys` must be List[Byte], but this is List[Int]
+ --> app.bx:3:24
+  |
+3 |   let ys: List[Byte] = xs
+  |                        ^^
+  = help: BinX never converts types on its own: convert the value, or change the declared type to List[Int]
+```
+
+### List[Byte] cannot be converted to JSON
+
+```binx
+import json
+
+fn main() {
+  let xs: List[Byte] = [72, 105]
+  print(json.encode(xs))
+}
+```
+
+```text
+error: List[Byte] cannot be converted to JSON
+ --> app.bx:5:21
+  |
+5 |   print(json.encode(xs))
+  |                     ^^
+  = help: JSON works with Int, Bool, String, lists, optionals and your own types made of those
+```
+
 ## methods
 
 ### `P` has a field named `timeout` already
@@ -6663,6 +6794,57 @@ error: `@trusted` doesn't know `css`
 1 | @trusted(css)
   |          ^^^
   = help: `@trusted` alone is for any text; `@trusted(sql)`, `@trusted(html)` or `@trusted(code)` for one kind
+```
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import os
+import sqlite
+
+// Through a List[Byte].
+fn main() -> ! {
+  var sql: List[Byte] = [115]
+  sql.append(os.args().join(" ").to_bytes())
+  let db = sqlite.open(":memory:")
+  print(db.query(sql.to_bytes().to_string() ?? "", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+ --> app.bx:9:18
+  |
+9 |   print(db.query(sql.to_bytes().to_string() ?? "", []).len())
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import os
+import sqlite
+
+// Byte by byte.
+fn main() -> ! {
+  let given = os.args().join(" ")
+  var sql: List[Int] = []
+  for i in 0..given.len() {
+    sql.push(given.byte(i))
+  }
+  let db = sqlite.open(":memory:")
+  print(db.query(String.from_bytes(sql) ?? "", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+  --> app.bx:12:18
+   |
+12 |   print(db.query(String.from_bytes(sql) ?? "", []).len())
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
 ```
 
 ## Code structure

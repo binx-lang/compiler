@@ -30,7 +30,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::check::{builtin_table, conn_bit, is_ref, needs_box, symbol, Callee, Checked, Type};
+use crate::check::{
+    builtin_table, byte_sized, conn_bit, is_ref, needs_box, symbol, Callee, Checked, Type,
+};
 use crate::diag::SourceMap;
 
 #[derive(Clone, Copy)]
@@ -62,6 +64,8 @@ enum Trap {
     RecordSize(String),
     /// A Decimal result needs more than 38 digits.
     DecOverflow,
+    /// x0, stored in a List[Byte], isn't 0 to 255.
+    Byte,
 }
 
 /// `unchecked`: user code (not the standard library) is compiled without
@@ -536,9 +540,15 @@ impl<'a> Gen<'a> {
     /// that loads a variable or constant as it is may be taken.
     fn converted(&self, e: &Expr) -> bool {
         self.chk.wrap[e.id]
+            || self.chk.to_byte[e.id]
             || self.chk.okwrap[e.id].is_some()
             || self.chk.json[e.id].is_some()
             || self.chk.fnrefs[e.id].is_some()
+    }
+
+    /// Does the list `id` keep its items as single bytes?
+    fn byte_items(&self, id: usize) -> bool {
+        matches!(&self.chk.types[id], Type::List(t) if byte_sized(t))
     }
 
     /// Does the value of `e` (after any optional-wrap) need reference counting?
@@ -1096,6 +1106,7 @@ impl<'a> Gen<'a> {
             Trap::ReadBounds(..) => "byte index out of bounds: reading",
             Trap::RecordSize(..) => "record size must be at least 1",
             Trap::DecOverflow => "Decimal overflow",
+            Trap::Byte => "doesn't fit in a byte",
         };
         let loc = self.sm.runtime_loc(span_start, msg);
         let loc_label = self.string_label(&loc);
@@ -1862,6 +1873,7 @@ impl<'a> Gen<'a> {
                 | Trap::ReadBounds(..)
                 | Trap::RecordSize(..) => "Lmsg_bounds",
                 Trap::DecOverflow => "Lmsg_decoverflow",
+                Trap::Byte => "Lmsg_bounds",
             };
             let _ = writeln!(out, "{label}:");
             if let Trap::ReadBounds(at, len, w) = kind {
@@ -1869,6 +1881,9 @@ impl<'a> Gen<'a> {
                     out,
                     "    mov x16, {at}\n    mov x17, {len}\n    mov x2, x16\n    mov x3, x17\n    mov x4, #{w}"
                 );
+            }
+            if let Trap::Byte = kind {
+                out.push_str("    mov x2, x0\n");
             }
             if let Trap::RecordSize(r) = kind {
                 let _ = writeln!(out, "    mov x16, {r}\n    mov x2, x16");
@@ -1900,6 +1915,8 @@ impl<'a> Gen<'a> {
                 "_bx_panic_read_bounds"
             } else if matches!(kind, Trap::RecordSize(..)) {
                 "_bx_panic_record_size"
+            } else if matches!(kind, Trap::Byte) {
+                "_bx_panic_not_a_byte"
             } else {
                 "_bx_panic"
             };
@@ -2441,7 +2458,7 @@ impl<'a> Gen<'a> {
                     Some((n, d)) => {
                         self.emit(format!("cmp {ir}, x{n}"));
                         self.emit(format!("b.ge {done}"));
-                        self.emit(load_item("x0", &format!("x{d}"), &ir, **item == Type::Bool));
+                        self.emit(load_item("x0", &format!("x{d}"), &ir, byte_sized(item)));
                     }
                     None => {
                         self.slot_op("ldr", "x1", l);
@@ -2449,7 +2466,7 @@ impl<'a> Gen<'a> {
                         self.emit(format!("cmp {ir}, x2"));
                         self.emit(format!("b.ge {done}"));
                         self.emit("ldr x1, [x1, #32]");
-                        self.emit(load_item("x0", "x1", &ir, **item == Type::Bool));
+                        self.emit(load_item("x0", "x1", &ir, byte_sized(item)));
                     }
                 }
                 if item_ref {
@@ -2532,9 +2549,9 @@ impl<'a> Gen<'a> {
         let mut byte = false;
         let mut first = 0;
         match (&place.steps.first(), cached) {
-            (Some(Step::Index { id, index, .. }), Some((l, d))) if pre_unique => {
+            (Some(Step::Index { base_id, index, .. }), Some((l, d))) if pre_unique => {
                 // The loop keeps this (unshared) list's length and items in registers.
-                byte = self.chk.types[*id] == Type::Bool;
+                byte = self.byte_items(*base_id);
                 let idx = match self.simple(index) {
                     Some(si) => self.simple_reg(si, "x0"),
                     None => {
@@ -2591,8 +2608,8 @@ impl<'a> Gen<'a> {
                     }
                     byte = false;
                 }
-                Step::Index { id, index, .. } => {
-                    byte = self.chk.types[*id] == Type::Bool;
+                Step::Index { base_id, index, .. } => {
+                    byte = self.byte_items(*base_id);
                     let idx = if let Some(si) = self.simple(index) {
                         self.emit("mov x3, x0");
                         self.simple_reg(si, "x0")
@@ -2948,6 +2965,12 @@ impl<'a> Gen<'a> {
             return;
         }
         self.expr_inner(e, want);
+        if self.chk.to_byte[e.id] {
+            // Stored in a List[Byte].
+            let t = self.trap(Trap::Byte, e.span.start);
+            self.emit("cmp x0, #255");
+            self.emit(format!("b.hi {t}"));
+        }
         if self.chk.wrap[e.id] {
             self.call("bx_box");
         }
@@ -3055,6 +3078,7 @@ impl<'a> Gen<'a> {
             Type::Float => ".quad 8".to_string(),
             Type::Decimal => ".quad 9".to_string(),
             Type::Never => ".quad 7".to_string(),
+            Type::List(x) if **x == Type::Byte => ".quad 14".to_string(),
             Type::List(x) => format!(".quad 4, {}", self.dump_desc(x)),
             Type::Map(k, v) => format!(".quad 10, {}, {}", self.dump_desc(k), self.dump_desc(v)),
             Type::Opt(x) => {
@@ -3766,7 +3790,7 @@ impl<'a> Gen<'a> {
                     "x0",
                     &format!("x{d}"),
                     &idx,
-                    *self.ty(e) == Type::Bool,
+                    self.byte_items(base.id),
                 ));
                 if is_ref(self.ty(e)) {
                     self.retain_x0();
@@ -3826,7 +3850,7 @@ impl<'a> Gen<'a> {
                     self.emit(format!("b.hs {t}"));
                 }
                 self.emit(format!("ldr x2, [{obj}, #32]"));
-                self.emit(load_item("x0", "x2", &idx, *self.ty(e) == Type::Bool));
+                self.emit(load_item("x0", "x2", &idx, self.byte_items(base.id)));
                 if item_ref {
                     self.retain_x0();
                 }
@@ -3844,7 +3868,7 @@ impl<'a> Gen<'a> {
                     self.emit(format!("b.hs {t}"));
                 }
                 self.emit("ldr x1, [x1, #32]");
-                self.emit(load_item("x0", "x1", "x0", *self.ty(e) == Type::Bool));
+                self.emit(load_item("x0", "x1", "x0", self.byte_items(base.id)));
                 if item_ref {
                     self.retain_x0();
                 }
@@ -4767,7 +4791,7 @@ impl<'a> Gen<'a> {
 }
 
 /// How a list stores items of type `t` (runtime/bx.h): 0 values, 1
-/// references, 2 Bools as single bytes.
+/// references, 2 Bools and Bytes as single bytes.
 /// A Map's kind for the runtime: bit 0 keys are Strings, bit 1 values are references.
 fn map_kind(t: &Type) -> u8 {
     match t {
@@ -4778,7 +4802,7 @@ fn map_kind(t: &Type) -> u8 {
 
 fn list_kind(t: &Type) -> u8 {
     match t {
-        Type::Bool => 2,
+        _ if byte_sized(t) => 2,
         _ if is_ref(t) => 1,
         _ => 0,
     }

@@ -606,7 +606,7 @@ void *bx_list_new(int64_t kind, int64_t n) {
 }
 
 // `List.filled(n, v)`: `n` copies of `v` in one allocation, filled in one
-// go (memset for Bools). Takes the caller's reference to `v`; a list of
+// go (memset for Bools and Bytes). Takes the caller's reference to `v`; a list of
 // references holds one per item.
 void *bx_list_filled(int64_t n, int64_t v, int64_t kind) {
     if (n < 0) {
@@ -623,7 +623,7 @@ void *bx_list_filled(int64_t n, int64_t v, int64_t kind) {
     }
     BxList *l = bx_list_new(kind, n);
     if (kind == LIST_BYTES) {
-        memset(l->items, (int)(v & 1), (size_t)n);
+        memset(l->items, (int)(v & 255), (size_t)n);
     } else if (kind == LIST_REFS) {
         BxHdr *h = (BxHdr *)v;
         if (n == 0) bx_release((void *)v);
@@ -671,6 +671,24 @@ int64_t bx_list_push(BxList *l, void *item, int64_t kind) {
     if (kind == LIST_BYTES) ((uint8_t *)l->items)[l->len++] = (uint8_t)(int64_t)item;
     else l->items[l->len++] = item;
     return l->len;
+}
+
+// xs.append(b), of a List[Byte] (unique): the bytes at the end, in one copy.
+// Takes the caller's reference to `b`.
+void bx_list_append(BxList *l, BxStr *b) {
+    if (b->len) {
+        if (l->len == 0) l->h.desc = &LIST_DESCS[LIST_BYTES]; // as bx_list_push
+        int64_t need = l->len + b->len;
+        if (need > l->cap) {
+            int64_t cap = l->cap ? l->cap : 16;
+            while (cap < need) cap *= 2;
+            l->items = bx_realloc(l->items, (size_t)cap);
+            l->cap = cap;
+        }
+        memcpy((uint8_t *)l->items + l->len, b->data, (size_t)b->len);
+        l->len = need;
+    }
+    bx_release(b);
 }
 
 // ---------------------------------------------------------------- strings
@@ -1460,6 +1478,18 @@ void bx_panic_byte_bounds(const BxStr *msg, const BxStr *where, int64_t idx, int
     bx_crash(buf, (size_t)n, where);
 }
 
+static int not_a_byte_message(char *buf, size_t cap, int64_t v) {
+    return snprintf(buf, cap, "%lld doesn't fit in a byte (0 to 255)", (long long)v);
+}
+
+// A number stored in a List[Byte] that isn't one.
+void bx_panic_not_a_byte(const BxStr *msg, const BxStr *where, int64_t v) {
+    (void)msg;
+    char buf[96];
+    int n = not_a_byte_message(buf, sizeof buf, v);
+    bx_crash(buf, (size_t)n, where);
+}
+
 /* `xs.join(sep)`: the strings of `xs` with `sep` between them. Both are
  * borrowed; one allocation for the result. */
 BxStr *bx_list_join(const BxList *xs, const BxStr *sep) {
@@ -1555,6 +1585,13 @@ BxStr *bx_bytes_from_list(const BxList *xs) {
         s->data[i] = (char)v[i];
     }
     return s;
+}
+
+// b.to_list(): the bytes as a List[Byte].
+void *bx_bytes_to_list(const BxStr *s) {
+    BxList *l = bx_list_new(LIST_BYTES, s->len);
+    if (s->len) memcpy(l->items, s->data, (size_t)s->len);
+    return l;
 }
 
 // b.slice(start, end): bytes [start, end), any position.
@@ -1685,6 +1722,14 @@ void bx_compute_panic_byte_bounds(const char *where, int64_t idx, int64_t len) {
 void bx_compute_panic_bounds(const char *where, int64_t idx, int64_t len) {
     char buf[160];
     int n = bounds_message(buf, sizeof buf, idx, len);
+    BxStr *w = bx_str_from(where, (int64_t)strlen(where));
+    bx_crash_own(w, NULL);
+    bx_crash(buf, (size_t)n, w);
+}
+
+void bx_compute_panic_not_a_byte(const char *where, int64_t v) {
+    char buf[96];
+    int n = not_a_byte_message(buf, sizeof buf, v);
     BxStr *w = bx_str_from(where, (int64_t)strlen(where));
     bx_crash_own(w, NULL);
     bx_crash(buf, (size_t)n, w);

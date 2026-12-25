@@ -21,6 +21,10 @@ pub enum Type {
     /// An exact base-10 number (runtime/decimal.c): a heap value, like a String.
     Decimal,
     Bool,
+    /// Only as the item type of a list: `List[Byte]` keeps one byte per
+    /// item, as a List[Bool] does. Read, an item is an Int; stored, an Int
+    /// is checked to be 0 to 255 (`Checked::to_byte`). No value has this type.
+    Byte,
     Str,
     /// Raw bytes (0 to 255 each), not necessarily text. At run time the
     /// same object as a String (runtime/bx.h BxStr), so `byte(i)`, `+` and
@@ -51,6 +55,19 @@ pub enum Type {
     /// Only as a parameter type: accepts any value, which the caller converts
     /// to JSON text. Inside the function the parameter is a String.
     Json,
+}
+
+/// What reading an item of a list gives: the item, or for a Byte an Int.
+pub fn read_as(item: &Type) -> Type {
+    match item {
+        Type::Byte => Type::Int,
+        t => t.clone(),
+    }
+}
+
+/// Whether a list keeps its items as single bytes: Bools and Bytes.
+pub fn byte_sized(item: &Type) -> bool {
+    matches!(item, Type::Bool | Type::Byte)
 }
 
 /// Values of these types live on the heap and are reference counted.
@@ -292,6 +309,8 @@ pub enum BT {
     OptDec,
     ListStr,
     ListBytes,
+    /// List[Byte].
+    ByteList,
     Bytes,
     OptStr,
 }
@@ -309,6 +328,7 @@ impl BT {
             BT::OptDec => Type::Opt(Box::new(Type::Decimal)),
             BT::ListStr => Type::List(Box::new(Type::Str)),
             BT::ListBytes => Type::List(Box::new(Type::Bytes)),
+            BT::ByteList => Type::List(Box::new(Type::Byte)),
             BT::Bytes => Type::Bytes,
             BT::OptStr => Type::Opt(Box::new(Type::Str)),
         }
@@ -322,6 +342,7 @@ pub enum LP {
     Item,
     /// One key for each item (`$sort_by`).
     Keys,
+    Bytes,
 }
 
 /// What it gives.
@@ -333,6 +354,7 @@ pub enum LR {
     Item,
     OptItem,
     List,
+    Bytes,
 }
 
 /// The last argument of its C function, known when compiling.
@@ -477,13 +499,32 @@ pub const LIST_TOOLS: &[ListTool] = &[
         LX::Nothing,
         "top.truncate(10)",
     ),
+    list_tool(
+        ("append", "_bx_list_append"),
+        true,
+        &[LP::Bytes],
+        LR::Unit,
+        LX::Nothing,
+        "out.append(\"Laval\".to_bytes())",
+    ),
+    list_tool(
+        ("to_bytes", "_bx_list_to_bytes"),
+        false,
+        &[],
+        LR::Bytes,
+        LX::Nothing,
+        "let done = out.to_bytes()",
+    ),
 ];
+
+/// The tools that only a `List[Byte]` has.
+pub const BYTE_TOOLS: &[&str] = &["append", "to_bytes"];
 
 /// How values of `t` compare in runtime/list.c (its BY_...), if they have an
 /// order: numbers by size, text and Bytes byte by byte.
 pub fn order_of(t: &Type) -> Option<i64> {
     match t {
-        Type::Int => Some(0),
+        Type::Int | Type::Byte => Some(0),
         Type::Float => Some(1),
         Type::Str | Type::Bytes => Some(2),
         Type::Decimal => Some(3),
@@ -497,7 +538,7 @@ pub fn list_extra(tool: &ListTool, item: &Type, key: Option<&Type>, kind: i64) -
     match tool.extra {
         LX::Nothing => None,
         LX::Kind => Some(kind),
-        LX::Box => Some(needs_box(item) as i64),
+        LX::Box => Some(needs_box(&read_as(item)) as i64),
         // (A Bool is looked for as a number.)
         LX::ByItem => Some(order_of(item).unwrap_or(0)),
         LX::ByKey => Some(key.and_then(order_of).unwrap_or(0)),
@@ -654,6 +695,12 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
         sym: "bx_bytes_to_string",
         params: &[],
         ret: BT::OptStr,
+    },
+    BuiltinMethod {
+        name: "to_list",
+        sym: "bx_bytes_to_list",
+        params: &[],
+        ret: BT::ByteList,
     },
     BuiltinMethod {
         name: "hex",
@@ -978,6 +1025,9 @@ pub struct Checked {
     pub types: Vec<Type>,
     /// Expressions whose Int/Bool value must be boxed into an optional.
     pub wrap: Vec<bool>,
+    /// Expressions stored in a `List[Byte]` that could be outside 0 to 255:
+    /// checked when the program runs.
+    pub to_byte: Vec<bool>,
     /// Expressions whose value becomes the `ok` case of a `T!` result: the
     /// case's struct (applied after `wrap`).
     pub okwrap: Vec<Option<usize>>,
@@ -1605,6 +1655,7 @@ struct Checker {
     case_values: Vec<usize>,
     types: Vec<Type>,
     wrap: Vec<bool>,
+    to_byte: Vec<bool>,
     okwrap: Vec<Option<usize>>,
     pub error_sid: usize,
     err_sid: usize,
@@ -1728,6 +1779,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         case_values: Vec::new(),
         types: vec![Type::Unit; nexprs],
         wrap: vec![false; nexprs],
+        to_byte: vec![false; nexprs],
         okwrap: vec![None; nexprs],
         error_sid: 0,
         err_sid: 0,
@@ -2214,6 +2266,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         catches: std::mem::take(&mut c.catches),
         types: c.types,
         wrap: c.wrap,
+        to_byte: c.to_byte,
         okwrap: c.okwrap,
         error_sid: c.error_sid,
         result_inner: c.result_inner,
@@ -2248,6 +2301,7 @@ impl Checker {
             Type::Bool => "Bool".into(),
             Type::Str => "String".into(),
             Type::Bytes => "Bytes".into(),
+            Type::Byte => "Byte".into(),
             Type::Unit => "no value".into(),
             Type::Never => "unknown".into(),
             Type::Struct(i) => self.structs[*i].name.clone(),
@@ -2404,6 +2458,7 @@ impl Checker {
             Type::Int | Type::Float | Type::Decimal | Type::Bool | Type::Str | Type::Never => {
                 Ok(())
             }
+            Type::List(x) if **x == Type::Byte => Err(self.tn(t)),
             Type::List(x) | Type::Opt(x) => self.encodable(x, seen),
             // A JSON object; Int keys are written as strings ("1").
             Type::Map(_, v) => self.encodable(v, seen),
@@ -2617,9 +2672,22 @@ impl Checker {
         yes
     }
 
+    /// Does the current module declare a type `name` of its own?
+    fn own_type(&self, name: &str) -> bool {
+        let key = qualify(&self.module, name);
+        self.struct_ids.contains_key(&key) || self.enum_ids.contains_key(&key)
+    }
+
     fn resolve(&mut self, t: &TypeExpr) -> R<Type> {
         match t {
-            TypeExpr::List(inner, _) => Ok(Type::List(Box::new(self.resolve(inner)?))),
+            TypeExpr::List(inner, _) => {
+                if matches!(&**inner, TypeExpr::Named(n, _) if n == "Byte")
+                    && !self.own_type("Byte")
+                {
+                    return Ok(Type::List(Box::new(Type::Byte)));
+                }
+                Ok(Type::List(Box::new(self.resolve(inner)?)))
+            }
             TypeExpr::Map(k, v, _) => {
                 let kt = self.resolve(k)?;
                 if !matches!(kt, Type::Int | Type::Str) {
@@ -2716,6 +2784,11 @@ impl Checker {
                     }
                     if let Some(&id) = self.enum_ids.get(&key) {
                         return Ok(Type::Enum(id));
+                    }
+                    if other == "Byte" {
+                        return Err(Diag::new("only a list has bytes for items", *span).help(
+                            "one byte by itself is an `Int`, 0 to 255; `List[Byte]` keeps many of them, one byte each",
+                        ));
                     }
                     if other == "Error" {
                         return Ok(Type::Struct(self.error_sid));
@@ -3417,6 +3490,8 @@ impl Checker {
                         // `m[k] = v` stores a value; reading `m[k]` gives an optional.
                         tt = (**v).clone();
                         self.types[*id] = tt.clone();
+                    } else if self.types[*base_id] == Type::List(Box::new(Type::Byte)) {
+                        tt = Type::Byte; // read, it's an Int
                     }
                 }
                 if place.steps.is_empty() {
@@ -3461,7 +3536,7 @@ impl Checker {
                         Type::Int
                     }
                     ForIter::List(e) => match self.expr(e, true)? {
-                        Type::List(t) | Type::Chan(t) => *t,
+                        Type::List(t) | Type::Chan(t) => read_as(&t),
                         Type::Map(..) => {
                             return Err(Diag::new("cannot loop over a Map directly", e.span)
                                 .help("loop over its keys or values: `for key in m.keys()`, `for value in m.values()`"))
@@ -3768,6 +3843,9 @@ impl Checker {
         if self.fit_result(&t, want, Some(e.id)) {
             return Ok(());
         }
+        if *want == Type::Byte && t == Type::Int {
+            return self.fits_byte(e);
+        }
         match compat(&t, want) {
             Some(w) => {
                 if w {
@@ -3951,11 +4029,43 @@ impl Checker {
     /// whole type for a List or Map of them, `None` for any other type.
     fn number_in(&self, want: &Type) -> Option<Type> {
         match want {
-            Type::Float | Type::Decimal => Some(want.clone()),
+            Type::Float | Type::Decimal | Type::Byte => Some(want.clone()),
             Type::Opt(x) => self.number_in(x),
             Type::List(x) | Type::Map(_, x) => self.number_in(x).map(|_| want.clone()),
             Type::Enum(_) => self.result_of(want).and_then(|x| self.number_in(x)),
             _ => None,
+        }
+    }
+
+    /// An Int stored as an item of a `List[Byte]`: 0 to 255, seen here or
+    /// checked when the program runs.
+    fn fits_byte(&mut self, e: &Expr) -> R<()> {
+        match &e.kind {
+            ExprKind::Int(v) if !(0..=255).contains(v) => {
+                return Err(Diag::new(format!("{v} doesn't fit in a byte"), e.span)
+                    .help("a byte is 0 to 255; `n & 255` keeps the lowest 8 bits of any number"));
+            }
+            _ if self.always_byte(e) => {}
+            _ => self.to_byte[e.id] = true,
+        }
+        Ok(())
+    }
+
+    /// Whether the Int `e` can only be 0 to 255: `n & 255`, `b.byte(i)`, an
+    /// item of a `List[Byte]`.
+    fn always_byte(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(v) => (0..=255).contains(v),
+            ExprKind::Binary(BinOp::BitAnd, a, b) => [a, b]
+                .iter()
+                .any(|x| matches!(x.kind, ExprKind::Int(v) if (0..=255).contains(&v))),
+            ExprKind::Index { base, .. } => {
+                matches!(&self.types[base.id], Type::List(t) if **t == Type::Byte)
+            }
+            ExprKind::Method { recv, name, .. } => {
+                name == "byte" && matches!(self.types[recv.id], Type::Bytes | Type::Str)
+            }
+            _ => false,
         }
     }
 
@@ -4026,6 +4136,12 @@ impl Checker {
             | ExprKind::Catch { .. }
             | ExprKind::List(_)
             | ExprKind::Map(_) => None,
+            ExprKind::Method { recv, name, .. }
+                if name == "filled"
+                    && matches!(&recv.kind, ExprKind::Var(m) if m == "List" && self.lookup(m).is_none()) =>
+            {
+                None
+            }
             _ => self.num_want.take(),
         };
         let mut t = self.expr_inner(e, need_value)?;
@@ -4236,6 +4352,13 @@ impl Checker {
                             b.0 = Type::Float;
                         }
                     }
+                }
+                // Where a List[Byte] goes: `[72, 105]`.
+                if num == Some(Type::Byte) && branches.iter().all(|(t, _)| *t == Type::Int) {
+                    for it in items {
+                        self.fits_byte(it)?;
+                    }
+                    return Ok(Type::List(Box::new(Type::Byte)));
                 }
                 let elem = self.join(&branches, e.span, "the items of this list")?;
                 Type::List(Box::new(elem))
@@ -4940,7 +5063,10 @@ impl Checker {
                         self.edited_list(recv, name)?;
                         self.list_order(e, name, &item, args)?
                     }
-                    (_, Type::List(item)) if LIST_TOOLS.iter().any(|t| t.name == name) => {
+                    (_, Type::List(item))
+                        if LIST_TOOLS.iter().any(|t| t.name == name)
+                            && (**item == Type::Byte || !BYTE_TOOLS.contains(&name.as_str())) =>
+                    {
                         let item = (**item).clone();
                         self.list_tool(e, recv, name, &item, args)?
                     }
@@ -5081,11 +5207,15 @@ impl Checker {
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 ),
-                                Type::List(_) => {
+                                Type::List(_) if name == "to_bytes" => {
+                                    "a `List[Byte]` has it; `Bytes.from_list(xs)` makes Bytes of a List[Int]".to_string()
+                                }
+                                Type::List(ref item) => {
                                     let tools: Vec<&str> = LIST_TOOLS
                                         .iter()
                                         .map(|t| t.name)
                                         .filter(|n| !n.starts_with('$'))
+                                        .filter(|n| **item == Type::Byte || !BYTE_TOOLS.contains(n))
                                         .collect();
                                     format!("List methods: len, push, {}, sort_by, sort_with, and join (for a List of String)", tools.join(", "))
                                 }
@@ -5269,7 +5399,7 @@ impl Checker {
                     )
                     .help(help));
                 };
-                let item = (**item).clone();
+                let item = read_as(item);
                 self.coerce(index, &Type::Int, "a list index")?;
                 item
             }
@@ -5643,6 +5773,7 @@ impl Checker {
             | Type::Float
             | Type::Decimal
             | Type::Bool
+            | Type::Byte
             | Type::Str
             | Type::Bytes
             | Type::Never => None,
@@ -5753,7 +5884,10 @@ impl Checker {
         for (a, p) in args.iter().zip(tool.params) {
             match p {
                 LP::Int => self.coerce(&a.value, &Type::Int, "the position")?,
+                // Looking for 300 among bytes finds nothing; it's no error.
+                LP::Item if !tool.edits => self.coerce(&a.value, &read_as(item), "the item")?,
                 LP::Item => self.coerce(&a.value, item, "the item")?,
+                LP::Bytes => self.coerce(&a.value, &Type::Bytes, "what to add")?,
                 // Written by `lists::lower`: a list of keys.
                 LP::Keys => {
                     self.expr(&a.value, true)?;
@@ -5765,9 +5899,10 @@ impl Checker {
             LR::Unit => Type::Unit,
             LR::Bool => Type::Bool,
             LR::OptInt => Type::Opt(Box::new(Type::Int)),
-            LR::Item => item.clone(),
-            LR::OptItem => Type::Opt(Box::new(item.clone())),
+            LR::Item => read_as(item),
+            LR::OptItem => Type::Opt(Box::new(read_as(item))),
             LR::List => Type::List(Box::new(item.clone())),
+            LR::Bytes => Type::Bytes,
         })
     }
 
@@ -5775,6 +5910,7 @@ impl Checker {
     fn list_order(&mut self, e: &Expr, name: &str, item: &Type, args: &[Arg]) -> R<Type> {
         no_named(args)?;
         let by_key = name == "sort_by";
+        let item = &read_as(item);
         let what = self.tn(item);
         let help = if by_key {
             format!("give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: {what}) -> String {{ ... }})`")
@@ -5824,8 +5960,15 @@ impl Checker {
             )
             .help("give the number of items and the value of each: `List.filled(10, 0)`"));
         }
+        let num = self.item_number();
         self.coerce(&args[0].value, &Type::Int, "the number of items")?;
+        self.num_want = num.clone();
         let t = self.expr(&args[1].value, true)?;
+        if num == Some(Type::Byte) && t == Type::Int {
+            self.fits_byte(&args[1].value)?;
+            self.callees[e.id] = Some(Callee::ListFilled);
+            return Ok(Type::List(Box::new(Type::Byte)));
+        }
         if t == Type::Unit {
             return Err(Diag::new(
                 "this produces no value to fill the list with",

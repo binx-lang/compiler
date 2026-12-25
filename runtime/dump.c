@@ -102,12 +102,12 @@ static void ddec(DBuf *b, int64_t v) {
 }
 
 // Bytes: <3 bytes: 48 69 21>, the first 32 (as src/interp.rs).
-static void dbytes(DBuf *b, const BxStr *s) {
+static void dbytes(DBuf *b, const uint8_t *s, int64_t len) {
     char buf[64];
-    dput(b, buf, (size_t)snprintf(buf, sizeof buf, "<%lld byte%s", (long long)s->len, s->len == 1 ? "" : "s"));
-    for (int64_t i = 0; i < s->len && i < 32; i++)
-        dput(b, buf, (size_t)snprintf(buf, sizeof buf, "%s%02x", i ? " " : ": ", (unsigned char)s->data[i]));
-    if (s->len > 32) dput(b, buf, (size_t)snprintf(buf, sizeof buf, " \u2026 %lld more", (long long)(s->len - 32)));
+    dput(b, buf, (size_t)snprintf(buf, sizeof buf, "<%lld byte%s", (long long)len, len == 1 ? "" : "s"));
+    for (int64_t i = 0; i < len && i < 32; i++)
+        dput(b, buf, (size_t)snprintf(buf, sizeof buf, "%s%02x", i ? " " : ": ", s[i]));
+    if (len > 32) dput(b, buf, (size_t)snprintf(buf, sizeof buf, " \u2026 %lld more", (long long)(len - 32)));
     dputs(b, ">");
 }
 
@@ -210,7 +210,8 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
         return;
     case 11: dstr(b, (const BxStr *)d[1]); return;
     case 15: dputs(b, "[hidden]"); return; // a `#[Sensitive]` field
-    case 13: dbytes(b, (const BxStr *)v); return;
+    case 13: dbytes(b, (const uint8_t *)((const BxStr *)v)->data, ((const BxStr *)v)->len); return;
+    case 14: dbytes(b, (const uint8_t *)((const BxList *)v)->items, ((const BxList *)v)->len); return;
     case 12: // an enum: find the case by the value's own descriptor
         // (it is always one of the enum's cases: the checker sees to that)
         for (int64_t i = 0;; i++) {
