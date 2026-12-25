@@ -632,6 +632,24 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
         ret: BT::Str,
     },
     BuiltinMethod {
+        name: "repeat",
+        sym: "bx_str_repeat",
+        params: &[BT::Int],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
+        name: "pad_left",
+        sym: "bx_str_pad_left",
+        params: &[BT::Int, BT::Str],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
+        name: "pad_right",
+        sym: "bx_str_pad_right",
+        params: &[BT::Int, BT::Str],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
         name: "to_int",
         sym: "bx_str_to_int",
         params: &[],
@@ -6324,6 +6342,9 @@ fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
             &["lower"]
         }
         "strip" | "trimmed" | "Trim" => &["trim"],
+        "str_repeat" | "times" | "Repeat" => &["repeat"],
+        "padLeft" | "padStart" | "str_pad" | "PadLeft" | "rjust" | "zfill" => &["pad_left"],
+        "padRight" | "padEnd" | "PadRight" | "ljust" => &["pad_right"],
         "substr" | "substring" | "Substring" => &["slice"],
         "includes" | "Contains" | "str_contains" => &["contains"],
         "indexOf" | "index" | "strpos" | "IndexOf" => &["find"],

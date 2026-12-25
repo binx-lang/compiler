@@ -3246,6 +3246,29 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
                 V::Str(s.replace(&*from, &st(1)).into())
             }
         }
+        "repeat" => {
+            let n = int(0).max(0);
+            if (s.len() as i64).checked_mul(n).is_none() {
+                return Err("this text would be too long".into());
+            }
+            V::Str(s.repeat(n as usize).into())
+        }
+        "pad_left" | "pad_right" => {
+            let missing = int(0).saturating_sub(s.chars().count() as i64).max(0);
+            let fill = st(1);
+            if missing > isize::MAX as i64 / fill.len().max(1) as i64 {
+                return Err("this text would be too long".into());
+            }
+            let fill: String = fill.chars().cycle().take(missing as usize).collect();
+            V::Str(
+                if name == "pad_left" {
+                    fill + s
+                } else {
+                    s.to_string() + &fill
+                }
+                .into(),
+            )
+        }
         "to_decimal" => Dec::parse(s.trim_matches(|c: char| c.is_ascii() && is_space(c as u8)))
             .map_or(V::None, V::Dec),
         "to_float" => {

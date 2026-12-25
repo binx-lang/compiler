@@ -765,6 +765,8 @@ A string must start and end on the same line.
 | `s.trim()` | `String` without surrounding whitespace | |
 | `s.lower()` / `s.upper()` | `String` (ASCII letters) | |
 | `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
+| `s.repeat(n)` | `String`: the text `n` times, empty for 0 or less | `"-".repeat(3)` is `"---"` |
+| `s.pad_left(n, fill)` / `s.pad_right(n, fill)` | `String` made `n` characters long with `fill`, put before or after; already that long, it stays as it is. Counts characters, not bytes, so `"Québec"` is 6 | `"7".pad_left(2, "0")` is `"07"` |
 | `s.to_bytes()` | `Bytes`: the same bytes, as [Bytes](#bytes) (no copy) | `"Hi".to_bytes().hex()` is `"4869"` |
 | `s.to_int()` | `Int?`: `none` if it isn't a whole number that fits | `"42".to_int() ?? 0` |
 

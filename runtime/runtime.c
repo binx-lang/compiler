@@ -883,6 +883,40 @@ BxStr *bx_str_replace(const BxStr *s, const BxStr *from, const BxStr *to) {
     return r;
 }
 
+// The text `n` times; empty for 0 or less.
+BxStr *bx_str_repeat(const BxStr *s, int64_t n) {
+    int64_t total = 0;
+    if (n > 0 && s->len && __builtin_mul_overflow(s->len, n, &total)) bx_panic_msg("this text would be too long");
+    BxStr *r = bx_str_alloc(total);
+    if (s->len == 1) memset(r->data, s->data[0], (size_t)total);
+    else for (int64_t at = 0; at < total; at += s->len) memcpy(r->data + at, s->data, (size_t)s->len);
+    return r;
+}
+
+// `s` made `width` characters long with `fill`, before it (`left`) or
+// after. A `fill` of several characters is repeated, and cut between two.
+static BxStr *pad(const BxStr *s, int64_t width, const BxStr *fill, int left) {
+    int64_t has = 0, fills = 0;
+    for (int64_t i = 0; i < s->len; i++) has += (s->data[i] & 0xC0) != 0x80;
+    for (int64_t i = 0; i < fill->len; i++) fills += (fill->data[i] & 0xC0) != 0x80;
+    if (width <= has || fills == 0) return bx_str_from(s->data, s->len);
+    int64_t missing = width - has, whole = missing / fills, part = 0, bytes, total;
+    for (int64_t k = missing % fills; part < fill->len; part++) {
+        if ((fill->data[part] & 0xC0) != 0x80 && k-- == 0) break;
+    }
+    if (__builtin_mul_overflow(whole, fill->len, &bytes) || __builtin_add_overflow(bytes, part + s->len, &total))
+        bx_panic_msg("this text would be too long");
+    BxStr *r = bx_str_alloc(total);
+    char *p = r->data + (left ? 0 : s->len);
+    memcpy(left ? r->data + total - s->len : r->data, s->data, (size_t)s->len);
+    for (int64_t i = 0; i < whole; i++, p += fill->len) memcpy(p, fill->data, (size_t)fill->len);
+    memcpy(p, fill->data, (size_t)part);
+    return r;
+}
+
+BxStr *bx_str_pad_left(const BxStr *s, int64_t width, const BxStr *fill) { return pad(s, width, fill, 1); }
+BxStr *bx_str_pad_right(const BxStr *s, int64_t width, const BxStr *fill) { return pad(s, width, fill, 0); }
+
 // Parses an optional sign and digits (surrounding spaces allowed). none if
 // it is not a whole number or does not fit in an Int.
 void *bx_str_to_int(const BxStr *s) {

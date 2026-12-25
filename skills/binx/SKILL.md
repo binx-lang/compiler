@@ -38,7 +38,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
    | `List[T]` | `len`, `push`, `join`, `contains`, `find` (gives `Int?`), `first`, `last` (give `T?`), `slice(a, b)`; changing a `var`: `sort`, `sort_by(fn(x: T) -> Int { ... })`, `sort_with(fn(a: T, b: T) -> Bool { ... })`, `reverse`, `pop` (gives `T?`), `insert(i, v)`, `remove_at(i)`, `truncate(n)` |
    | `List[Byte]` | one byte per item (pixels, data to send): items read as `Int`, storing one outside 0 to 255 stops the program (`n & 255` keeps the lowest 8 bits). All of `List`'s, and `append(bytes)`, `to_bytes()`; `b.to_list()` makes one from `Bytes` |
    | `Map[K, V]` | `len`, `has`, `remove`, `keys`, `values`; `m[k]` gives `V?` |
-   | `String` | `len` (bytes), `byte`, `contains`, `starts_with`, `ends_with`, `find` (gives `Int?`), `replace`, `slice`, `split`, `trim`, `upper`, `lower`, `to_int`, `to_float`, `to_decimal` (each gives `T?`), `to_bytes` |
+   | `String` | `len` (bytes), `byte`, `contains`, `starts_with`, `ends_with`, `find` (gives `Int?`), `replace`, `repeat(n)`, `pad_left(n, "0")`, `pad_right(n, " ")` (to `n` characters), `slice`, `split`, `trim`, `upper`, `lower`, `to_int`, `to_float`, `to_decimal` (each gives `T?`), `to_bytes` |
    | `Int` | `to_float`, `to_decimal` |
    | `Float` | `abs`, `ceil`, `floor`, `round`, `trunc`, `sqrt`, `min`, `max`, `fixed`, `is_nan`, `to_int`, `to_decimal` |
 6. **Strings interpolate with `"{expr}"`;** `"a" + 5` and `5.to_string()` are errors: write `"{n}"`.

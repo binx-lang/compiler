@@ -1536,14 +1536,7 @@ fn run_length(s: String, i: Int) -> Int {
 
 // `n` with zeros in front up to `width` digits.
 fn pad(n: Int, width: Int) -> String {
-  var s = "{n}"
-  if n < 0 {
-    return s
-  }
-  while s.len() < width {
-    s = "0" + s
-  }
-  s
+  n < 0 ? "{n}" : "{n}".pad_left(width, "0")
 }
 
 // ---------------------------------------------------------------- reading text

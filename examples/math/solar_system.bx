@@ -78,14 +78,6 @@ fn orbit(index: Int, distance: Int, out: Channel[Orbit]) {
   }
 }
 
-fn pad(text: String, width: Int) -> String {
-  var out = text
-  while out.len() < width {
-    out = " " + out
-  }
-  out
-}
-
 fn days(tenths: Int) -> String {
   "{tenths / 10}.{tenths % 10}"
 }
@@ -120,7 +112,8 @@ fn main() {
   print("planet      simulated year    real year   (days)")
   for i in 0..planets.len() {
     let p = planets[i]
-    print(pad(p.name, 7) + pad(days(years[i].year), 17) + pad(days(p.real_year), 13))
+    let found = days(years[i].year).pad_left(17, " ")
+    print("{p.name.pad_left(7, " ")}{found}{days(p.real_year).pad_left(13, " ")}")
   }
   print("{steps} hours of orbits simulated")
 }
