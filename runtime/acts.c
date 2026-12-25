@@ -35,6 +35,7 @@ extern const char bx_opt_acts[];
 void bx_proc_mark_say(const BxStr *text);
 int bx_host_matches(const char *p, const char *pe, const char *h, const char *he); // hosts.c
 int bx_full_path(const char *p, char *out, size_t cap); // traps.c
+int bx_temp_has(const char *p);                         // temp.c
 
 // The owner of `env`'s functions (src/behaviour.rs, owner).
 #define THROUGH_ENV (-4)
@@ -221,6 +222,8 @@ int bx_act(int kind, const char *value) {
     // file, the HTTP_PROXY that http looks at.
     int own = through == -1 || (kind == ACT_ENV && through != THROUGH_ENV);
     if (!refused && own) return 1;
+    // Its own temporary folder is as much inside the program as its memory.
+    if (!refused && (kind == ACT_READ || kind == ACT_WRITE) && bx_temp_has(value)) return 1;
     char what[PATH_MAX * 2 + 8], line[1400];
     if (kind == ACT_READ || kind == ACT_WRITE) short_path(value, what, sizeof what);
     else snprintf(what, sizeof what, "%s", value);

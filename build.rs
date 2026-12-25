@@ -1,6 +1,6 @@
 // Lists the vendored mbedTLS and Monocypher files (runtime/mbedtls,
 // runtime/monocypher), P-256 (runtime/p256) and SHA-256 for Intel
-// (runtime/sha2) for the compiler to embed: main.rs includes the
+// (runtime/sha2) ML-KEM and ML-DSA (runtime/mlkem, runtime/mldsa) for the compiler to embed: main.rs includes the
 // generated list, and writes the files out to compile them the first time a
 // program uses TLS. SQLite (runtime/sqlite) is embedded by main.rs itself.
 
@@ -16,7 +16,10 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
     for p in entries {
         if p.is_dir() {
             walk(&p, base, out);
-        } else if matches!(p.extension().and_then(|e| e.to_str()), Some("c" | "h")) {
+        } else if matches!(
+            p.extension().and_then(|e| e.to_str()),
+            Some("c" | "h" | "S" | "inc")
+        ) {
             out.push(
                 p.strip_prefix(base)
                     .unwrap()
@@ -34,6 +37,8 @@ fn main() {
     walk(&root.join("monocypher"), &root, &mut files);
     walk(&root.join("p256"), &root, &mut files);
     walk(&root.join("sha2"), &root, &mut files);
+    walk(&root.join("mlkem"), &root, &mut files);
+    walk(&root.join("mldsa"), &root, &mut files);
     let mut code = String::from("&[\n");
     for f in &files {
         code.push_str(&format!(
@@ -73,5 +78,7 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=runtime/mbedtls");
+    println!("cargo:rerun-if-changed=runtime/mlkem");
+    println!("cargo:rerun-if-changed=runtime/mldsa");
     println!("cargo:rerun-if-changed=runtime/sqlite");
 }

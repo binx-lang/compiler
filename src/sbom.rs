@@ -18,6 +18,10 @@ use std::path::Path;
 const MBEDTLS: &str = "3.6.8";
 /// Monocypher in runtime/monocypher (Ed25519): see its README.md.
 const MONOCYPHER: &str = "4.0.3";
+/// mlkem-native in runtime/mlkem and mldsa-native in runtime/mldsa: see their
+/// README.md.
+const MLKEM_NATIVE: &str = "2.1.0";
+const MLDSA_NATIVE: &str = "2.1.0";
 /// SQLite in runtime/sqlite (the `sqlite` module): see its README.md.
 const SQLITE: &str = "3.55.0";
 
@@ -99,6 +103,18 @@ pub fn build(root: &Path) -> Result<String, String> {
     let tls_ref = format!("mbedtls@{MBEDTLS}");
     let mono_ref = format!("monocypher@{MONOCYPHER}");
     let sqlite_ref = format!("sqlite@{SQLITE}");
+    let quantum = [
+        (
+            "mlkem-native",
+            MLKEM_NATIVE,
+            "ML-KEM, built into BinX programs that use std/tls or std/crypto",
+        ),
+        (
+            "mldsa-native",
+            MLDSA_NATIVE,
+            "ML-DSA, built into BinX programs that use std/crypto",
+        ),
+    ];
 
     let mut components = vec![
         J::Obj(vec![
@@ -167,6 +183,29 @@ pub fn build(root: &Path) -> Result<String, String> {
             ("purl".into(), s(&format!("pkg:generic/sqlite@{SQLITE}"))),
         ]),
     ];
+    let mut inside = vec![s(&tls_ref), s(&mono_ref), s(&sqlite_ref)];
+    for (name, version, what) in quantum {
+        let r = format!("{name}@{version}");
+        inside.push(s(&r));
+        components.push(J::Obj(vec![
+            ("bom-ref".into(), s(&r)),
+            ("type".into(), s("library")),
+            ("name".into(), s(name)),
+            ("version".into(), s(version)),
+            ("description".into(), s(what)),
+            (
+                "licenses".into(),
+                J::Arr(vec![J::Obj(vec![(
+                    "expression".into(),
+                    s("Apache-2.0 OR ISC OR MIT"),
+                )])]),
+            ),
+            (
+                "purl".into(),
+                s(&format!("pkg:github/pq-code-package/{name}@v{version}")),
+            ),
+        ]));
+    }
     let mut deps = vec![
         J::Obj(vec![
             ("ref".into(), s(&app_ref)),
@@ -181,10 +220,7 @@ pub fn build(root: &Path) -> Result<String, String> {
         ]),
         J::Obj(vec![
             ("ref".into(), s(&std_ref)),
-            (
-                "dependsOn".into(),
-                J::Arr(vec![s(&tls_ref), s(&mono_ref), s(&sqlite_ref)]),
-            ),
+            ("dependsOn".into(), J::Arr(inside)),
         ]),
     ];
     for p in &pkgs {
@@ -318,5 +354,22 @@ mod tests {
             )),
             "update MBEDTLS in src/sbom.rs"
         );
+    }
+
+    /// The same for ML-KEM and ML-DSA: the version their README.md says.
+    #[test]
+    fn quantum_versions_match_their_readmes() {
+        for (readme, version) in [
+            (
+                include_str!("../runtime/mlkem/README.md"),
+                super::MLKEM_NATIVE,
+            ),
+            (
+                include_str!("../runtime/mldsa/README.md"),
+                super::MLDSA_NATIVE,
+            ),
+        ] {
+            assert!(readme.contains(&format!(" **{version}** ")), "{version}");
+        }
     }
 }

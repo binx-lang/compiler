@@ -395,3 +395,66 @@ fn main() -> ! {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// gzip.deflate, gzip.inflate and gzip.crc32: values other programs give
+/// (zlib's packed "Hello", the check value every CRC-32 is tested with),
+/// round trips, damaged data and the limit.
+#[test]
+fn the_pieces_by_themselves() {
+    let dir = temp("pieces");
+    let src = r#"import crypto
+import gzip
+
+fn try_it(data: List[Int], max: Int) -> String {
+  let out = gzip.inflate(Bytes.from_list(data) ?? "".to_bytes(), max) catch e {
+    return "{e.message} {e.fields["too_large"] ?? "no"}"
+  }
+  out.to_string() ?? "?"
+}
+
+fn main() -> ! {
+  let hello = [0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]
+  print(try_it(hello, 5))
+  print(try_it(hello, 4))
+  print(try_it(hello.slice(0, 4), 100))
+  print(try_it([0xff, 0xff], 100))
+  print(try_it([], 100))
+
+  print(gzip.crc32("123456789".to_bytes(), 0))
+  print(gzip.crc32("56789".to_bytes(), gzip.crc32("1234".to_bytes(), 0)))
+
+  let noise = crypto.random_bytes(300_000)
+  for data in ["".to_bytes(), "a".to_bytes(), noise + noise] {
+    for level in [-1, 0, 1, 6, 9, 10] {
+      if gzip.inflate(gzip.deflate(data, level), data.len())? != data {
+        panic("{data.len()} bytes, level {level}: different after a round trip")
+      }
+    }
+  }
+  print("round trips: ok")
+  let _ = gzip.inflate(noise, -1)?
+}
+"#;
+    for llvm in [true, false] {
+        fs::write(dir.join("main.bx"), src).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_binx"));
+        c.args(["run", "main.bx"]).current_dir(&dir);
+        if !llvm {
+            c.env("BINX_LLVM", "0");
+        }
+        let o = c.output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "Hello\n\
+             it unpacks to more than 4 bytes yes\n\
+             could not decompress: the file ends too early (it is truncated) no\n\
+             could not decompress: a block has an invalid type no\n\
+             could not decompress: the file ends too early (it is truncated) no\n\
+             3421780262\n3421780262\nround trips: ok\n",
+            "{}",
+            text(&o)
+        );
+        assert!(text(&o).contains("the limit can't be negative, got -1"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

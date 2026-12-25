@@ -245,6 +245,7 @@
 #define MBEDTLS_SSL_IANA_TLS_GROUP_BP384R1       0x001B
 #define MBEDTLS_SSL_IANA_TLS_GROUP_BP512R1       0x001C
 #define MBEDTLS_SSL_IANA_TLS_GROUP_X25519        0x001D
+#define MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768 0x11EC /* BinX */
 #define MBEDTLS_SSL_IANA_TLS_GROUP_X448          0x001E
 /* Finite Field Groups (DHE) */
 #define MBEDTLS_SSL_IANA_TLS_GROUP_FFDHE2048     0x0100
@@ -1754,6 +1755,7 @@ struct mbedtls_ssl_config {
  * - Must not contain nested struct/union/enum definitions.
  */
 struct mbedtls_ssl_context {
+    uint16_t bx_group; /* BinX: the key exchange used (its TLS number) */
     const mbedtls_ssl_config *MBEDTLS_PRIVATE(conf); /*!< configuration information          */
 
     /*

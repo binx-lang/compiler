@@ -142,6 +142,7 @@ fn main() {
 | `fs.rename(from, to) -> !` | Gives a file or folder another name, on the same disk. A file already at `to` is replaced in one step: write to another name, then rename, and nobody reads half a file |
 | `fs.remove(path) -> !` | Removes a file or an empty folder |
 | `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched. `/`, `.` and `..` are refused. |
+| `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for. It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
 
 **Errors say what happened**, in the error's `message`: `could not open "data.csv": no such file or folder`, `could not remove "out": the folder is not empty`, `could not create "/etc/app.log": permission denied`. Each is a result (`T!`), so the compiler won't let you ignore one.
 
@@ -381,6 +382,114 @@ The server answers bad input itself, before your handler runs:
 
 If your handler crashes (a panic), only that connection's process stops. Its memory and socket are released, and every other connection keeps being served.
 
+## `websocket`: two-way connections
+
+A WebSocket stays open, and both sides write whenever they want: chat, live maps, games, shared documents. It starts as an HTTP request, so it lives on the same port and in the same handler as your pages. When only the server has news, [Server-Sent Events](#streamed-answers-and-server-sent-events) are simpler.
+
+```binx
+import http
+import websocket
+
+// One visitor. Each connection has a process of its own, so this is plain
+// top-to-bottom code.
+fn talk(ws: websocket.Socket) -> ! {
+  ws.send("Bonjour!")
+  while true {
+    match ws.receive_text()? {
+      some(text) -> ws.send("You said: {text}")
+      none -> return                          // they left
+    }
+  }
+}
+
+fn route(req: http.Request) -> http.Response {
+  match req.path {
+    "/live" -> websocket.accept(req, talk)
+    _ -> http.text("not found").status(404)
+  }
+}
+
+fn main() -> ! {
+  http.serve(8080, route)
+}
+```
+
+In the browser:
+
+```js
+const ws = new WebSocket("ws://localhost:8080/live");   // wss:// with serve_tls
+ws.onmessage = (e) => console.log(e.data);
+ws.onopen = () => ws.send("salut");
+```
+
+And from another BinX program:
+
+```
+let ws = websocket.connect("wss://live.example.com/trucks")
+ws.send("follow 42")
+let first = ws.receive_text()                 // String?: none when it closed
+ws.close()
+```
+
+| Function | What it does |
+|---|---|
+| `websocket.accept(req, run) -> Response` | Return it from the handler: `run` gets the connection as a `websocket.Socket`, and the connection closes when `run` returns. If `run` fails, the message goes to the log, and the visitor only hears code 1011 |
+| `websocket.accept_with(req, options, run)` | The same, with [settings](#websocket-settings) |
+| `websocket.connect(url) -> Socket!` | Connects to a server, in 10 seconds at most. What it answers instead of a WebSocket becomes the failure: `Unauthorized` for a 401, `NotFound` for a 404 |
+| `websocket.connect_with(url, options, request)` | With settings, and an [HTTP request](http-client.md#settings) carrying what the server asks for: `http.request().with_token(token).timeout(5_000)`. Certificates and proxies work as in any request |
+| `websocket.send_to_all(sockets, text) -> List[Socket]` | Sends one text to many connections, and gives those still open. The message is prepared once for everyone |
+
+| On a `Socket` | What it does |
+|---|---|
+| `receive() -> Message?!` | Waits for the next message, `Text(text)` or `Binary(data)`; `none` when the other side closed. Fails with `Unavailable` when the connection was lost, `Invalid` when the other side broke the protocol |
+| `receive_text() -> String?!` | The same, for text only: a binary message ends the connection |
+| `send(text) -> Bool!`, `send_bytes(data)`, `send_message(m)` | Sends a message; `false` when the connection has closed. Fails with `Unavailable`, and closes, when the other side doesn't take it in time |
+| `send_json(value)` | Sends any value as JSON |
+| `is_open() -> Bool` | Whether it can still send, as far as this side has heard |
+| `close()`, `close_with(code, why)` | Says goodbye, waits for the other side's, and closes. Codes: 1000 normal, 1001 going away, 1008 not allowed, 3000 to 4999 your own |
+| `ws.protocol` | The protocol agreed on, `""` for none |
+
+**Many people in one room.** A process holds the list of connections, and the visitors' processes send it what happens: [`examples/servers/chat.bx`](../examples/servers/chat.bx) is a whole chat room, page included. Any process may send on a connection, and messages never mix; only one may receive.
+
+**What it takes care of:** pings and pongs, the closing handshake, messages that come in pieces, and checking that text is valid UTF-8. A connection that goes quiet gets a ping, so a phone that lost its network is noticed. BinX fails none of the 517 cases of [Autobahn](https://github.com/crossbario/autobahn-testsuite), the test suite other implementations use, as a server and as a client; it declines the ones that ask for a smaller compression window, as the standard allows.
+
+**Speed.** Messages of 32 bytes echoed per second on an Apple M1, the client on the same computer, without TLS:
+
+| Connections | BinX | Go (gorilla) | Rust (tungstenite) | Rust (fastwebsockets) |
+|---|---|---|---|---|
+| 1 | 36,400 | 38,200 | 33,700 | 35,200 |
+| 4 | 107,000 | 70,200 | 76,200 | 79,300 |
+| 64 | 135,800 | 112,100 | 117,600 | 133,800 |
+| 1,000 | 127,300 | 105,500 | 105,500 | 122,300 |
+| 64, with messages of 4 KB | 125,900 | 84,500 | 112,500 | 119,600 |
+| 64, sending 16 messages before reading | 1,898,000 | 336,700 | 366,300 | 375,900 |
+
+(The first two rows are the middle of 12 runs taken in turns; the others the best of three.)
+
+**Why the last row is so different.** Nearly all of this work is the system's own network calls. When several messages arrive at once, BinX keeps their answers for a moment and sends them in one call. An answer never waits for something slow: it leaves as soon as the messages that arrived are used up, or when the program waits, crashes or has computed for about 10 ms. With `together: false`, each leaves by itself.
+
+**Other sites' pages are refused.** A browser sends your visitor's cookies with a WebSocket, whichever site the page is from, so any page could speak in their name. BinX answers 403 unless the page is yours or listed in `origins`.
+
+**When the server stops**, it doesn't wait for open WebSockets, which could last for days: they're cut, and a page should connect again.
+
+### WebSocket settings
+
+`websocket.Options(max_message: 65_536, compress: true)`; each has a default:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `max_message` | 1 MB | The largest message taken, in bytes, also once unpacked: a longer one ends the connection |
+| `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. `0`: never |
+| `write_within` | 10,000 ms | How long the other side may take to accept a message. In a room, make it short: one slow visitor holds up the others that long |
+| `compress` | `false` | Packs messages of 32 bytes and more, when the other side can too: less traffic, more work |
+| `together` | `true` | The answers to messages that arrived at once leave in one network call (see above). With TLS, each always leaves by itself |
+| `protocols` | `[]` | The protocols spoken on top, best first: `["graphql-transport-ws"]` |
+| `origins` | `[]` | Server: the other sites whose pages may connect, like `"https://app.example.com"`; `"*"` is any |
+
+### Another protocol: `http.upgrade`
+
+`http.upgrade("name", run)` answers `101 Switching Protocols` and gives `run` the bare connection, for a protocol of your own that starts as an HTTP request; `http.request().upgrade(url, "name")` asks a server for one. Both give an `http.Upgraded`: `read(ms) -> Bytes?!`, `write(data, ms) -> Bool!`, `close()`, and `rest`, what had already arrived.
+
 ## `tls`: encrypted connections
 
 TLS 1.2 and 1.3, for HTTPS and anything else that runs over TLS (databases, mail, your own protocols). It's [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited TLS library, built into BinX: programs stay single files that need no OpenSSL where they run, and programs that don't use TLS don't include it.
@@ -407,6 +516,7 @@ fn main() {
 | `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. Go calls this `NextProtos`. |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
 | `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins, as in Go). A client offering only others is refused; one offering none gets in. |
+| `c.key_exchange() -> String` | How the connection's keys were agreed on: `"X25519MLKEM768"` (which [holds against quantum computers](#quantum-computers) too), `"X25519"`, `"P-256"` or `"P-384"`. `""` before the handshake: on a server, ask after the first read or write. |
 | `c.alpn() -> String` | The protocol ALPN agreed on (`"h2"`, `"http/1.1"`...), or `""` if none was (the other side doesn't do ALPN). |
 | `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
 | `tls.upgrade(tcp, host) -> tls.Conn!`, `tls.upgrade_with(tcp, host, ca_file)` | TLS on a connection opened with `net.connect`, for protocols that start in plain text and then switch (PostgreSQL, SMTP's STARTTLS). On an error, `tcp` is closed. |
@@ -457,7 +567,7 @@ the certificate of "localhost" was refused: it isn't signed by a trusted certifi
 
 The trusted authorities are the system's: `/etc/ssl/cert.pem` on macOS and Alpine, `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu, `/etc/pki/tls/certs/ca-bundle.crt` on Fedora and RHEL. Set `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` to use others, as OpenSSL and Go programs do. A `scratch` container has none: copy a CA bundle in and point `SSL_CERT_FILE` at it.
 
-What's on: ECDHE key exchange only (X25519, P-256, P-384), so past traffic stays secret even if a key leaks later; AES-GCM and ChaCha20-Poly1305; RSA and ECDSA certificates. What's off: TLS 1.0 and 1.1, renegotiation, static RSA key exchange, and old ciphers.
+What's on: ECDHE key exchange only (X25519MLKEM768, X25519, P-256, P-384), so past traffic stays secret even if a key leaks later; AES-GCM and ChaCha20-Poly1305; RSA and ECDSA certificates. What's off: TLS 1.0 and 1.1, renegotiation, static RSA key exchange, and old ciphers.
 
 ## `crypto`: hashing, MACs and secure random bytes
 
@@ -601,6 +711,97 @@ Some certificates pair a curve with another hash. For those, `crypto.p256_verify
 
 These and the RSA functions are checked against 4,347 of Project Wycheproof's vectors, RFC 6979's signatures, and OpenSSL both ways (`tests/signatures.rs`).
 
+### Quantum computers
+
+A large enough quantum computer would break RSA and the curves (X25519, P-256, Ed25519). Nobody has one today, but two things can't wait for it: traffic recorded today can be read the day it exists, and a signature that must hold for 20 years has to survive it.
+
+**HTTPS is ready, and there's nothing to do.** `http`, `tls` and every package on them (databases, mail, gRPC...) offer the key exchange **X25519MLKEM768**, the one Chrome, Firefox, Go and Cloudflare use, first. The keys come from both X25519 and ML-KEM together: somebody has to break both. When the other side doesn't have it, the connection uses X25519 as before, without an extra round trip. `c.key_exchange()` says which one a connection used:
+
+```binx
+import tls
+
+fn main() -> ! {
+  let c = tls.connect("cloudflare.com", 443)
+  print(c.key_exchange())     // X25519MLKEM768
+  c.close()
+}
+```
+
+To choose the key exchanges a program offers and accepts, in your order, run it with `BINX_TLS_GROUPS=X25519MLKEM768,X25519` (the names are `X25519MLKEM768`, `X25519`, `P-256` and `P-384`). `BINX_TLS_GROUPS=X25519MLKEM768` alone refuses everything a quantum computer could read, and every site that doesn't have it yet.
+
+**Agreeing on a secret: ML-KEM** (FIPS 203), for a protocol of your own. The receiver gives out a public key; the sender gets a new secret, and a ciphertext that gives it to the receiver:
+
+```binx
+import crypto
+
+fn main() -> ! {
+  // The receiver: a seed to keep secret, a public key to give out.
+  let seed = crypto.random_bytes(64)
+  let public_key = crypto.mlkem768_public_key(seed)
+
+  // The sender: a new secret, and what to send.
+  let sent = crypto.mlkem768_encapsulate(public_key)
+
+  // The receiver has the same 32 bytes now: a key for aes256_gcm_seal.
+  let secret = crypto.mlkem768_decapsulate(seed, sent.ciphertext)
+  print(secret == sent.secret)     // true
+}
+```
+
+ML-KEM is young. Use it together with an exchange that has been attacked for decades, as TLS does, and hash both secrets into one key.
+
+| Function | Gives |
+|---|---|
+| `crypto.mlkem768_public_key(seed) -> Bytes!` | The public key (1,184 bytes) of a 64-byte secret seed (`crypto.random_bytes(64)`). |
+| `crypto.mlkem768_encapsulate(public_key) -> crypto.Encapsulated!` | `secret`, 32 new random bytes to keep, and `ciphertext` (1,088 bytes) to send. `Invalid` when those bytes aren't an ML-KEM-768 public key. |
+| `crypto.mlkem768_decapsulate(key, ciphertext) -> Bytes!` | The secret in `ciphertext`; `key` is the seed or the whole private key. A ciphertext somebody changed gives *another secret*, not an error (that's how ML-KEM is defined): what you decrypt with it fails. `Invalid` for a wrong length, or bytes that aren't a private key. |
+| `crypto.mlkem768_private_key(seed) -> Bytes!` | The whole private key (2,400 bytes), for a program that opens many secrets with one key: `decapsulate` then skips computing it each time. |
+
+`crypto.mlkem1024_public_key(seed)`, `crypto.mlkem1024_encapsulate(public_key)`, `crypto.mlkem1024_decapsulate(key, ciphertext)` and `crypto.mlkem1024_private_key(seed)` are the same with the stronger ML-KEM-1024 (public key and ciphertext 1,568 bytes, private key 3,168).
+
+**Signing: ML-DSA** (FIPS 204), used like Ed25519:
+
+```binx
+import crypto
+
+fn main() -> ! {
+  let seed = crypto.random_bytes(32)                   // keep it secret
+  let public_key = crypto.mldsa65_public_key(seed)     // share this one
+  let contract = "Montreal, 2026 to 2046".to_bytes()
+  let signature = crypto.mldsa65_sign(seed, contract)
+  print(crypto.mldsa65_verify(public_key, contract, signature))     // true
+}
+```
+
+For something that must hold for many years, sign with Ed25519 too, and ask for both signatures.
+
+| Function | Gives |
+|---|---|
+| `crypto.mldsa65_public_key(seed) -> Bytes!` | The public key (1,952 bytes) of a 32-byte secret seed. |
+| `crypto.mldsa65_sign(key, msg) -> Bytes!` | The signature (3,309 bytes) of `msg`; `key` is the seed or the whole private key. Part of it is random, so each call gives another one. `Invalid` when the key isn't one. |
+| `crypto.mldsa65_verify(public_key, msg, signature) -> Bool` | Whether `signature` is `msg` signed by the owner of `public_key`. `false`, never a panic, for a wrong length. |
+| `crypto.mldsa65_sign_with(key, msg, context, random) -> Bytes!` | For one purpose only: a signature made with the context `"invoice"` doesn't pass as one for `"refund"` (at most 255 bytes). `random` is 32 random bytes; 32 zeros give the same signature every time. |
+| `crypto.mldsa65_verify_with(public_key, msg, signature, context) -> Bool` | Checks a signature made with a context. |
+| `crypto.mldsa65_private_key(seed) -> Bytes!` | The whole private key (4,032 bytes), for a program that signs a lot: `sign` then skips computing it each time. |
+
+The same functions with `mldsa44` (smaller: a public key of 1,312 bytes, a signature of 2,420, a private key of 2,560) and `mldsa87` (stronger: 2,592, 4,627 and 4,896): `crypto.mldsa44_public_key(seed)`, `crypto.mldsa44_sign(key, msg)`, `crypto.mldsa44_verify(public_key, msg, signature)`, `crypto.mldsa44_sign_with(key, msg, context, random)`, `crypto.mldsa44_verify_with(public_key, msg, signature, context)`, `crypto.mldsa44_private_key(seed)`, `crypto.mldsa87_public_key(seed)`, `crypto.mldsa87_sign(key, msg)`, `crypto.mldsa87_verify(public_key, msg, signature)`, `crypto.mldsa87_sign_with(key, msg, context, random)`, `crypto.mldsa87_verify_with(public_key, msg, signature, context)` and `crypto.mldsa87_private_key(seed)`.
+
+**What needs no change:** SHA-256, HMAC, AES-256 and Argon2id. Quantum computers barely weaken those.
+
+**Speed.** One core of an Apple M1, in microseconds:
+
+| | BinX | Rust (aws-lc-rs) | Go 1.25 | OpenSSL 4.1 |
+|---|---|---|---|---|
+| ML-KEM-768: a public key from its seed | 7.8 | 10.4 | 31.6 | 35 |
+| ML-KEM-768: encapsulate | 7.6 | 11.3 | 36.9 | 24 |
+| ML-KEM-768: decapsulate, with the whole private key | 10.2 | 10.9 | 49.4 | 37 |
+| ML-DSA-65: sign, with the whole private key | 72 | 79 | | 520 |
+| ML-DSA-65: verify | 25 | 30 | | 100 |
+
+A new HTTPS connection with X25519MLKEM768 takes about 0.1 ms more than with X25519, both sides together.
+
+The code is [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), proven free of memory errors, and checked here against 2,203 of Project Wycheproof's vectors, OpenSSL and Go (`tests/quantum.rs`).
+
 ### Encrypting
 
 Encrypting data to keep, and reading it back:
@@ -620,7 +821,7 @@ fn main() {
 }
 ```
 
-All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
+All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
 
 ```binx
 import crypto
@@ -662,6 +863,9 @@ let back = gzip.decompress(small)?          // the same bytes again
 | `gzip.compress_level(data, level) -> Bytes` | At a level from 0 (stored as it is, fastest) to 9 (smallest, slowest); outside 0 to 9, the nearest |
 | `gzip.decompress(data) -> Bytes!` | The original data, every member of it if there are several. Fails with `Invalid` if it isn't gzip, is cut short, or its checksum doesn't match. |
 | `gzip.decompress_up_to(data, max) -> Bytes!` | The same, for data from someone else: 1 MB of gzip can hold 1 GB. It stops at `max` bytes and fails with `Invalid` and `e.fields["too_large"]`, so the rest never takes memory. The [HTTP client](http-client.md) uses it for gzipped answers |
+| `gzip.deflate(data, level) -> Bytes` | Raw deflate, without gzip's header and checksum: what's inside ZIP files, PDFs and many protocols |
+| `gzip.inflate(data, max) -> Bytes!` | The original data from raw deflate, up to `max` bytes; fails like `decompress_up_to` |
+| `gzip.crc32(data, before) -> Int` | The checksum of gzip, ZIP and PNG. `before` is 0, or the result so far for data in pieces: `gzip.crc32(second, gzip.crc32(first, 0))`. It finds accidents, not attacks: for those, `crypto.sha256` |
 
 The same data always gives the same bytes (the header holds no time or file name), so compressed files can be compared and cached. Files ending in `.gz` don't need this module: `fs.read` and `fs.open` decompress them as they read. It is all in BinX's runtime: nothing to install.
 

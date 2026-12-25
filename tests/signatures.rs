@@ -646,7 +646,7 @@ fn the_docs_describe_it() {
     let mut seen = 0;
     for line in library.lines().filter(|l| l.starts_with("fn ")) {
         let name = line[3..].split('(').next().unwrap();
-        if ["sha384", "p384_", "p521_", "rsa_"]
+        if ["sha384", "p384_", "p521_", "rsa_", "mlkem", "mldsa"]
             .iter()
             .any(|n| name.contains(n))
             || name.ends_with("_with")

@@ -30,6 +30,7 @@ static int may_read(const char *path) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -178,6 +179,55 @@ static void *handle_get(int64_t h, int take) {
     return p;
 }
 
+/*
+  The key exchanges browsers and servers use, the best first: X25519MLKEM768
+  holds against quantum computers too (tls_hybrid.c). Without P-521, which is
+  slow enough to help someone overload a server.
+*/
+static const struct {
+    const char *name;
+    uint16_t id;
+} EXCHANGES[] = {
+    {"X25519MLKEM768", MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768},
+    {"X25519", MBEDTLS_SSL_IANA_TLS_GROUP_X25519},
+    {"P-256", MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1},
+    {"P-384", MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1},
+};
+enum { N_EXCHANGES = sizeof EXCHANGES / sizeof EXCHANGES[0] };
+
+static uint16_t exchanges[N_EXCHANGES + 1]; // ends with a 0
+static pthread_once_t exchanges_once = PTHREAD_ONCE_INIT;
+
+// Those of BINX_TLS_GROUPS ("X25519,P-256"), in its order, or all of them.
+static void read_exchanges(void) {
+    const char *p = getenv("BINX_TLS_GROUPS");
+    int n = 0;
+    while (p && *p) {
+        size_t len = strcspn(p, ",");
+        int k = 0;
+        while (k < N_EXCHANGES && (strlen(EXCHANGES[k].name) != len || strncasecmp(EXCHANGES[k].name, p, len) != 0)) k++;
+        if (k == N_EXCHANGES) {
+            char text[300];
+            snprintf(text, sizeof text,
+                     "BINX_TLS_GROUPS has \"%.*s\": the key exchanges are X25519MLKEM768, X25519, P-256 and P-384, with commas between them",
+                     (int)(len < 60 ? len : 60), p);
+            bx_fatal(text);
+        }
+        int twice = 0;
+        for (int i = 0; i < n; i++) twice |= exchanges[i] == EXCHANGES[k].id;
+        if (!twice) exchanges[n++] = EXCHANGES[k].id;
+        p += len;
+        if (*p == ',') p++;
+    }
+    if (n == 0)
+        for (; n < N_EXCHANGES; n++) exchanges[n] = EXCHANGES[n].id;
+}
+
+static const uint16_t *key_exchanges(void) {
+    pthread_once(&exchanges_once, read_exchanges);
+    return exchanges;
+}
+
 static Config *config_new(int endpoint) {
     Config *c = calloc(1, sizeof *c);
     if (!c) bx_fatal("out of memory");
@@ -188,11 +238,7 @@ static Config *config_new(int endpoint) {
     mbedtls_x509_crt_init(&c->other);
     mbedtls_ssl_config_defaults(&c->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &drbg);
-    // The key exchanges browsers and servers use, quickest first: without
-    // P-521, which is slow enough to help someone overload a server.
-    static const uint16_t groups[] = {MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
-                                      MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_NONE};
-    mbedtls_ssl_conf_groups(&c->conf, groups);
+    mbedtls_ssl_conf_groups(&c->conf, key_exchanges());
     // TLS 1.2 at least: 1.0 and 1.1 are broken and switched off everywhere.
     mbedtls_ssl_conf_min_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
     c->refs = 1;
@@ -839,6 +885,18 @@ BxStr *bx_ssl_alpn(int64_t sess) {
     if (!s) return bx_str_from("", 0);
     const char *p = mbedtls_ssl_get_alpn_protocol(&s->ssl);
     BxStr *out = bx_str_from(p ? p : "", p ? (int64_t)strlen(p) : 0);
+    session_done(s);
+    return out;
+}
+
+// The key exchange a session used, by its name ("" before the handshake).
+BxStr *bx_ssl_key_exchange(int64_t sess) {
+    Session *s = session_use(sess);
+    if (!s) return bx_str_from("", 0);
+    const char *name = "";
+    for (int i = 0; i < N_EXCHANGES; i++)
+        if (EXCHANGES[i].id == s->ssl.bx_group) name = EXCHANGES[i].name;
+    BxStr *out = bx_str_from(name, (int64_t)strlen(name));
     session_done(s);
     return out;
 }

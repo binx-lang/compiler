@@ -949,11 +949,17 @@ fn signals_and_graceful_shutdown() {
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     signal(&srv, "TERM");
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "a new connection was accepted while shutting down"
-    );
+    // It stops accepting at once (a busy machine takes a little longer), and
+    // before the request in progress has its answer.
+    c.set_nonblocking(true).unwrap();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(
+            c.peek(&mut [0]).is_err(),
+            "a new connection was accepted while shutting down"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    c.set_nonblocking(false).unwrap();
     let mut answer = String::new();
     c.read_to_string(&mut answer).unwrap();
     assert!(answer.ends_with("done /montreal"), "{answer}");
@@ -990,20 +996,27 @@ fn signals_and_graceful_shutdown() {
     assert!(!answer.contains("done"), "{answer}");
 
     // os.signals(), then a second Ctrl+C during a slow cleanup.
-    let p = start(
+    let mut p = start(
         &d,
         "listen",
         "import os\nimport time\n\nfn main() {\n  let stop = os.signals()\n  print(\"ready\")\n  match stop.receive() {\n    some(sig) -> print(\"got {sig}\")\n    none -> {}\n  }\n  match stop.receive() {\n    some(sig) -> print(\"got {sig}, cleaning up\")\n    none -> {}\n  }\n  time.sleep(10000)\n  print(\"not reached\")\n}\n",
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    signal(&p, "HUP");
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    signal(&p, "INT");
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    signal(&p, "INT");
-    let (code, out, errs) = finish(p);
-    assert_eq!(code, Some(130), "{out}{errs}");
-    assert_eq!(out, "ready\ngot HUP\ngot INT, cleaning up\n");
+    let mut out = std::io::BufReader::new(p.stdout.take().unwrap());
+    for (line, next) in [
+        ("ready\n", "HUP"),
+        ("got HUP\n", "INT"),
+        ("got INT, cleaning up\n", "INT"),
+    ] {
+        let mut got = String::new();
+        std::io::BufRead::read_line(&mut out, &mut got).unwrap();
+        assert_eq!(got, line);
+        signal(&p, next);
+    }
+    let (code, _, errs) = finish(p);
+    assert_eq!(code, Some(130), "{errs}");
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "");
     assert!(errs.contains("second stop signal: stopping now"), "{errs}");
 }
 

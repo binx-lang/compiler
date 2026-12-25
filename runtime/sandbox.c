@@ -19,6 +19,7 @@
 //   miss refuse|warn
 //   r <folder>        may read it
 //   w <folder>        may read and write it
+//   temp              has a folder for temporary files (temp.c)
 // Relative folders are taken from the working directory at start.
 
 #include "bx.h"
@@ -34,6 +35,8 @@
 
 extern const char bx_opt_sandbox[];
 extern const int64_t bx_opt_top;
+
+const char *bx_temp_start(void); // temp.c
 
 static int on, allow_net, warn_only;
 
@@ -588,6 +591,7 @@ void bx_sandbox_apply(void) {
         line[n] = 0;
         if (!strcmp(line, "net 1")) allow_net = 1;
         else if (!strcmp(line, "miss warn")) warn_only = 1;
+        else if (!strcmp(line, "temp")) add_path(bx_temp_start(), 1);
         else if (!strncmp(line, "r ", 2)) add_path(line + 2, 0);
         else if (!strncmp(line, "w ", 2)) add_path(line + 2, 1);
         s = e ? e + 1 : s + n;

@@ -1,0 +1,105 @@
+// Reads quantum_wycheproof.txt (as vectors.txt) and checks each line: tests/quantum.rs.
+import crypto
+import fs
+
+fn hex(text: String) -> Bytes {
+  let digits = "0123456789abcdef"
+  if text == "-" {
+    return "".to_bytes()
+  }
+  let raw = text.to_bytes()
+  var out: List[Int] = []
+  var i = 0
+  while i < raw.len() {
+    out.push(value(raw.byte(i)) * 16 + value(raw.byte(i + 1)))
+    i += 2
+  }
+  Bytes.from_list(out) ?? digits.to_bytes()
+}
+
+fn value(b: Int) -> Int {
+  b < 58 ? b - 48 : b - 87
+}
+
+fn hash(b: Bytes) -> String {
+  crypto.sha256(b).hex()
+}
+
+// One test: "" when it gives what it should.
+fn check(p: List[String], long: Map[String, Bytes]) -> String! {
+  let level = p[1].to_int() ?? 0
+  match p[0] {
+    "kemkey" -> {
+      let seed = hex(p[2])
+      let public_key = level == 768 ? crypto.mlkem768_public_key(seed)? : crypto.mlkem1024_public_key(seed)?
+      let whole = level == 768 ? crypto.mlkem768_private_key(seed)? : crypto.mlkem1024_private_key(seed)?
+      return "{hash(public_key)} {hash(whole)}" == "{p[3]} {p[4]}" ? "" : "another key"
+    }
+    "kemenc" -> {
+      let key = read(p[3], long)
+      let sent = level == 768 ? crypto.mlkem768_encapsulate(key)? : crypto.mlkem1024_encapsulate(key)?
+      return sent.secret.len() == 32 ? "" : "a wrong secret"
+    }
+    "kemdec" -> {
+      let key = read(p[3], long)
+      let c = read(p[4], long)
+      let secret = level == 768 ? crypto.mlkem768_decapsulate(key, c)? : crypto.mlkem1024_decapsulate(key, c)?
+      return secret == hex(p[5]) ? "" : "another secret"
+    }
+    "dsasign" -> {
+      let key = read(p[3], long)
+      let msg = hex(p[4])
+      let context = hex(p[5])
+      let random = hex(p[6])
+      let sig = match level {
+        44 -> crypto.mldsa44_sign_with(key, msg, context, random)?
+        65 -> crypto.mldsa65_sign_with(key, msg, context, random)?
+        _ -> crypto.mldsa87_sign_with(key, msg, context, random)?
+      }
+      return hash(sig) == p[7] ? "" : "another signature"
+    }
+    _ -> {
+      let key = read(p[3], long)
+      let msg = hex(p[4])
+      let context = hex(p[5])
+      let sig = read(p[6], long)
+      let good = match level {
+        44 -> crypto.mldsa44_verify_with(key, msg, sig, context)
+        65 -> crypto.mldsa65_verify_with(key, msg, sig, context)
+        _ -> crypto.mldsa87_verify_with(key, msg, sig, context)
+      }
+      return good ? "" : "refused"
+    }
+  }
+}
+
+fn read(name: String, long: Map[String, Bytes]) -> Bytes {
+  long[name] ?? hex(name)
+}
+
+fn main() -> ! {
+  var long: Map[String, Bytes] = {}
+  var right = 0
+  var wrong = 0
+  for line in fs.read("vectors.txt").trim().split("\n") {
+    let p = line.split(" ")
+    if p[0] == "#" {
+      continue
+    }
+    if p[0] == "let" {
+      long[p[1]] = hex(p[2])
+      continue
+    }
+    let said = check(p, long) catch e {
+      e.message
+    }
+    let should = p[0] == "kemkey" or p[2] == "yes"
+    if (said == "") == should {
+      right += 1
+    } else {
+      wrong += 1
+      print("{line.slice(0, 60)}: {said}")
+    }
+  }
+  print("{right} right, {wrong} wrong")
+}

@@ -64,6 +64,7 @@ extern fn bx_http_log_err(line: String)
 extern fn bx_net_gone(h: Int) -> Bool
 extern fn bx_tls_gone(h: Int) -> Bool
 extern fn bx_io_broken() -> Bool
+extern fn bx_ws_socket(session: Int) -> Int
 
 // What `serve_with` does on SIGTERM or Ctrl+C.
 enum Shutdown {
@@ -584,7 +585,7 @@ fn start_tls(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
 
 fn serve_tls_conn(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
   match tls.wrap(conn, config) {
-    some(c) -> serve_stream(c.session, conn.fd, tls_read, tls_write, tls_close, tls_gone, handler)
+    some(c) -> serve_stream(c.session, conn.fd, tls_read, tls_write, tls_close, tls_gone, handler, true)
     none -> {}
   }
 }
@@ -646,7 +647,7 @@ fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
 // reading any answer) get their answers in one write; whatever is waiting
 // is always sent before the server stops to read more.
 fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
-  serve_stream(conn.fd, conn.fd, plain_read, plain_write, plain_close, plain_gone, handler)
+  serve_stream(conn.fd, conn.fd, plain_read, plain_write, plain_close, plain_gone, handler, false)
 }
 
 // Whether the client waits to hear that its body is wanted (RFC 9110,
@@ -676,7 +677,7 @@ private fn hear_out(sock: Int) {
 
 // One connection, plain or TLS: `read`, `write` and `close` act on `conn`,
 // and `sock` is the socket under it.
-fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response) {
+private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response, secure: Bool) {
   var buf = ""
   var out = ""
   // The last answer was a refusal: see hear_out.
@@ -826,6 +827,17 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
             }
             continue
           }
+          HandedOver(run) -> {
+            if not write(conn, out + upgrade_head(res)) {
+              break
+            }
+            // Not a request any more: a shutdown doesn't wait for it.
+            busy = false
+            bx_http_busy(-1)
+            let link = if secure { Link(none, tls.Conn(conn, 0), "", 0) } else { Link(net.Conn(conn), none, "", 0) }
+            run(Upgraded(link, sock, buf.to_bytes(), res))
+            break
+          }
           NotStreamed -> {}
         }
         out = out + res.encode_for(req.method, keep_alive)
@@ -882,6 +894,55 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
 enum Streaming {
   NotStreamed
   Streamed(run: fn(Stream))
+  HandedOver(run: fn(Upgraded))
+}
+
+/*
+  A connection that left HTTP for another protocol: a server's, from
+  http.upgrade, or a client's, from http.request().upgrade(url, protocol).
+  The websocket module is built on it.
+*/
+type Upgraded {
+  link: Link
+  // The socket under it, also with TLS.
+  sock: Int
+  // What came after the head and is already the new protocol's.
+  rest: Bytes
+  // The other side's answer (a client's).
+  answer: Response
+
+  // What arrives, waiting at most `ms`: none when the connection closed, a
+  // failure when nothing came in time.
+  fn read(self, ms: Int) -> Bytes?! {
+    self.link.link_read(ms)
+  }
+
+  // Sends all of `data` in at most `ms`; false when the connection closed.
+  fn write(self, data: Bytes, ms: Int) -> Bool! {
+    self.link.link_write(data, ms)
+  }
+
+  fn close(self) {
+    self.link.link_close()
+  }
+}
+
+/*
+  Answers 101 Switching Protocols and hands the connection to `run`, for a
+  protocol that starts as an HTTP request. Check the request first, and add
+  the headers the protocol asks for with `.with_header`. The connection
+  closes when `run` returns. A server that stops doesn't wait for it.
+*/
+fn upgrade(protocol: String, run: fn(Upgraded)) -> Response {
+  Response(code: 101, content_type: "", body: "", headers: [Header("Upgrade", protocol)], stream: HandedOver(run))
+}
+
+private fn upgrade_head(res: Response) -> String {
+  var out = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+  for h in res.headers {
+    out = out + "{one_line(h.name)}: {one_line(h.value)}\r\n"
+  }
+  out + "\r\n"
 }
 
 // The answer's writer, given to the function of http.stream and http.events.
@@ -1401,8 +1462,61 @@ type Pending {
     full
   }
 
+  /*
+    Asks a server to go on in another protocol on this connection (HTTP's
+    Upgrade), with this request's headers, time limits, certificates and
+    proxy. Fails when it answers anything but 101: Unauthorized for a 401,
+    and so on, as or_fail does.
+  */
+  fn upgrade(self, url: String, protocol: String) -> Upgraded! {
+    let u = parse_url(self.full_url(url)?)?
+    if not bx_http_url_allowed(u.https, u.host, u.port, u.target) {
+      return Forbidden("{origin_of(url)} isn't allowed: binx.json's \"strict_network\" doesn't list it")
+    }
+    let deadline = time.now_ms() + self.timeout_ms
+    let link = self.dial(u, "", true)?
+    let head = request_bytes("GET", u, set_header(with_trace(self.headers), "Upgrade", protocol), "".to_bytes(), false, "", false).to_string() ?? ""
+    let asked = head.slice(0, head.len() - 2) + "Connection: Upgrade\r\n\r\n"
+    let sent = link.link_write(asked.to_bytes(), deadline - time.now_ms()) catch _e {
+      false
+    }
+    var buf = "".to_bytes()
+    var end = -1
+    while sent and end < 0 and buf.len() <= 65536 {
+      let more = link.link_read(deadline - time.now_ms()) catch _e {
+        link.link_close()
+        return Unavailable("{u.host}:{u.port} didn't answer in time")
+      }
+      match more {
+        some(piece) -> buf = buf + piece
+        none -> break
+      }
+      end = bx_http_head_end(bx_http_raw(buf))
+    }
+    if end < 0 {
+      link.link_close()
+      return Unavailable("{u.host}:{u.port} closed the connection without answering")
+    }
+    let text = bx_http_bytes(bx_http_raw(buf), 0, end)
+    let answer = Answer(status_of_head(text), text, "".to_bytes(), false).response()
+    if answer.code != 101 {
+      link.link_close()
+      let _ = answer.or_fail()?
+      return Invalid("{u.host}:{u.port} answered {answer.code}, not 101 Switching Protocols")
+    }
+    let sock = match link.secure {
+      some(c) -> bx_ws_socket(c.session)
+      none -> match link.plain {
+        some(c) -> c.fd
+        none -> -1
+      }
+    }
+    Upgraded(link, sock, buf.slice(end, buf.len()), answer)
+  }
+
   // A new connection, through the proxy when one is set for this host.
-  private fn dial(self, u: Url, key: String) -> Link! {
+  // `tunnel`: not for HTTP requests, so a proxy only passes the bytes on.
+  private fn dial(self, u: Url, key: String, tunnel: Bool) -> Link! {
     let proxy = u.proxy_for()
     let ms = if self.connect_ms < self.timeout_ms { self.connect_ms } else { self.timeout_ms }
     let deadline = time.now_ms() + ms
@@ -1424,7 +1538,7 @@ type Pending {
     let tcp = net.connect_within(via.host, via.port, ms) catch e {
       return Unavailable("can't connect to the proxy {via.host}:{via.port}: {e.message}")
     }
-    if not u.https {
+    if not u.https and not tunnel {
       // Plain HTTP goes to the proxy, which forwards it (see `target_for`).
       return Link(tcp, none, key + "|proxy", 0)
     }
@@ -1442,6 +1556,9 @@ type Pending {
     if answer.code != 200 {
       tcp.close()
       return Unavailable("the proxy {via.host}:{via.port} refused the tunnel: HTTP {answer.code}")
+    }
+    if not u.https {
+      return Link(tcp, none, key, 0)
     }
     let c = tls.upgrade_using(tcp, u.host, self.security, deadline) catch e {
       return Unavailable("can't connect to {u.host}:{u.port} through the proxy: {e.message}")
@@ -1467,7 +1584,7 @@ type Pending {
       }
       none -> {}
     }
-    let l = self.dial(u, key)?
+    let l = self.dial(u, key, false)?
     match self.on_link(l, method, u, headers, body, deadline) {
       Done(r) -> r
       Stale -> Unavailable("{u.host}:{u.port} closed the connection without answering")

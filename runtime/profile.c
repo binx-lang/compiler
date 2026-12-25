@@ -79,20 +79,17 @@ static void thread_bounds(void) {
 // takes about 1 KB on macOS and up to several on Linux, so a signal taken
 // on it would overwrite the memory below it.
 //
-// Each stays for the thread's life, which is the program's. They're listed
-// here so they stay reachable: leak checkers (macOS's `leaks`, run with
-// BINX_SYSTEM_MALLOC=1 by tests/leaks.rs) then report nothing.
-static void *alt_stacks[1024];
-static _Atomic int n_alt_stacks;
-
+// Each stays for the thread's life, which is the program's. Straight from
+// the system, not malloc: only the kernel remembers the address, so a leak
+// checker (macOS's `leaks`, tests/leaks.rs) would report it.
 void bx_alt_stack(void) {
     stack_t now;
     if (sigaltstack(NULL, &now) == 0 && !(now.ss_flags & SS_DISABLE)) return; // one is set
-    stack_t ss = {.ss_sp = malloc(64 << 10), .ss_size = 64 << 10, .ss_flags = 0};
-    if (!ss.ss_sp) return;
+    size_t size = 64 << 10;
+    void *at = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (at == MAP_FAILED) return;
+    stack_t ss = {.ss_sp = at, .ss_size = size, .ss_flags = 0};
     sigaltstack(&ss, NULL);
-    int i = atomic_fetch_add(&n_alt_stacks, 1);
-    if (i < 1024) alt_stacks[i] = ss.ss_sp;
 }
 
 #if defined(__APPLE__)

@@ -1007,8 +1007,12 @@ void bx_http_enforce(void) {
 // handle is already closed, so it retries, finds that, and gives up: a
 // process waiting in accept() on a listener another closed gets none),
 // and nothing later by mistake.
+extern _Atomic int bx_ws_any; // websocket.c
+void bx_ws_forget(int64_t fd);
+
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
+    if (atomic_load_explicit(&bx_ws_any, memory_order_relaxed)) bx_ws_forget(fd);
     limit_end(&fds[fd]);
     for (int d = 0; d < 2; d++) {
         BxProc *q = atomic_exchange(&fds[fd].waiter[d], NULL);
@@ -1296,7 +1300,18 @@ static BxProc *found(BxProc *p) {
 
 // Searching for work: one pass over the queues and this worker's events,
 // then sleep. Spinning longer only burned CPU that busy threads needed.
-static const int spin_rounds = 0, max_spinners = -1;
+//
+// Except when every other worker sleeps: then no one needs it, and what
+// comes next is often the answer to what was just sent, a few microseconds
+// away: sooner than a thread falls asleep and wakes.
+static const int spin_rounds = 10;
+static const int max_spinners = -1;
+
+static int all_others_sleep(const BxWorker *w) {
+    for (int i = 0; i < nworkers; i++)
+        if (&workers[i] != w && atomic_load_explicit(&workers[i].sleeping, memory_order_relaxed) == AWAKE) return 0;
+    return 1;
+}
 
 // Seeded runs, every process waiting: returns 1 if some woke. With a
 // process waiting on a real socket, real time passes (the virtual clock
@@ -1345,7 +1360,7 @@ static BxProc *find_work(BxWorker *w) {
         if (!p) p = dequeue(w);
         for (int i = 1; i < nworkers && !p; i++) p = steal(w, &workers[(w->id + i) % nworkers]);
         if (p) return found(p);
-        if (spins < spin_rounds) {
+        if (spins < spin_rounds && !sim_on && all_others_sleep(w)) {
             for (int k = 0; k < 64; k++) bx_cpu_relax();
             continue;
         }
@@ -2351,6 +2366,7 @@ static void *worker_loop(void *arg) {
         p->waiting_on = 0;
         bx_turn_begin(run_budget(p));
         bx_run_proc(w, p);
+        bx_ws_let_go(w); // WebSocket answers it kept
         int64_t delta = bx_turn_end();
         p->mem += delta;
         if (delta) {
@@ -3050,8 +3066,15 @@ static void dremove(int64_t i) {
 }
 
 // With dlock held: set the OS timer to the earliest deadline.
+//
+// Setting it is a system call, and on a quiet server each message's time
+// limit is the earliest. So a timer already set for earlier stays: it goes
+// off once with nobody's time run out, and is set again then.
+static int64_t armed_at = INT64_MAX; // under dlock; INT64_MAX: not set
 static void deadline_arm(int64_t now) {
-    if (dlen) q_deadline(gkq, dheap[0].at - now);
+    if (!dlen || armed_at <= dheap[0].at) return;
+    armed_at = dheap[0].at;
+    q_deadline(gkq, armed_at - now);
 }
 
 // The time `ms` from now. Beyond what an Int holds it's the last one there is:
@@ -3136,6 +3159,7 @@ static int deadlines_fire(void) {
             woke++;
         }
     }
+    armed_at = INT64_MAX; // it went off
     deadline_arm(now);
     bx_unlock(&dlock);
     return woke;
@@ -4032,6 +4056,7 @@ static void bx_crash_release_owned(void) {
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
+    if (w) bx_ws_let_go(w); // before what it owned closes
     // From here (C, on the worker's stack) to the process's newest frame:
     // `pc` is where the code of the frame at `f` was when the panic began.
     uint64_t *f = __builtin_frame_address(0);
@@ -4150,6 +4175,9 @@ static void *monitor(void *arg) {
             if (atomic_load_explicit(&w->sleeping, memory_order_relaxed)) continue;
             busy = 1;
             uint64_t t = atomic_load_explicit(&w->turns, memory_order_relaxed);
+            // A long turn (it computes, or C code works for it): what it kept
+            // to send doesn't wait for its end.
+            if (t == seen[i]) bx_ws_let_go(w);
             if (t == seen[i] && !bx_opt_no_preempt && !sim_on) { // seeded runs count their slices
                 // The same process ran for the whole slice.
                 atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
@@ -4433,7 +4461,10 @@ static void start_thread(pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
     exit(101);
 }
 
+void bx_temp_helper(int argc, char **argv); // temp.c
+
 int main(int argc, char **argv) {
+    bx_temp_helper(argc, argv);
     bx_os_set_args(argc, argv);
     // Line-buffered: each printed line appears at once, even in a log file
     // of a long-running server.

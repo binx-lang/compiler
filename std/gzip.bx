@@ -11,6 +11,9 @@
 
 extern fn bx_gzip_compress(data: Bytes, level: Int) -> Bytes
 extern fn bx_gzip_decompress(data: Bytes, max: Int) -> Bytes?
+extern fn bx_gzip_deflate(data: Bytes, level: Int) -> Bytes
+extern fn bx_gzip_inflate(data: Bytes, max: Int) -> Bytes?
+extern fn bx_gzip_crc32(data: Bytes, before: Int) -> Int
 extern fn bx_os_take_error() -> String
 
 // The data compressed at the default level (6, as gzip's and zlib's). The
@@ -51,4 +54,42 @@ fn decompress_up_to(data: Bytes, max: Int) -> Bytes! {
       Invalid(why)
     }
   }
+}
+
+// ---------------------------------------------------------------- the pieces
+
+/*
+  Raw deflate (RFC 1951), without gzip's header and checksum: what's inside
+  ZIP files, PNG images, PDFs and many protocols. `level` as for
+  compress_level.
+*/
+fn deflate(data: Bytes, level: Int) -> Bytes {
+  bx_gzip_deflate(data, level)
+}
+
+// The original data, from raw deflate, but never more than `max` bytes.
+// Fails like decompress_up_to.
+fn inflate(data: Bytes, max: Int) -> Bytes! {
+  if max < 0 {
+    panic("gzip.inflate: the limit can't be negative, got {max}")
+  }
+  match bx_gzip_inflate(data, max) {
+    some(out) -> out
+    none -> {
+      let why = bx_os_take_error()
+      if why == "it unpacks to more than the limit" {
+        return Invalid("it unpacks to more than {max} bytes", {"too_large": "yes"})
+      }
+      Invalid(why)
+    }
+  }
+}
+
+/*
+  The CRC-32 checksum of gzip, ZIP, PNG and Ethernet. For data in pieces,
+  give the result so far: `gzip.crc32(second, gzip.crc32(first, 0))`. It
+  finds accidents, not attacks: for those, crypto.sha256.
+*/
+fn crc32(data: Bytes, before: Int) -> Int {
+  bx_gzip_crc32(data, before)
 }

@@ -582,16 +582,18 @@ static void chains(Deflate *z, const Effort *e) {
 }
 
 // `src` as deflate at `level` (0 to 9), after `before` bytes left free for
-// a header and with room for `after` more. The caller frees it.
-unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t before, size_t after, size_t *len) {
+// a header and with room for `after` more. `whole` 0: no last block, but an
+// empty stored one without its four bytes, so that more could follow (the
+// form of WebSocket messages). The caller frees it.
+static unsigned char *pack(const unsigned char *src, size_t n, int level, size_t before, size_t after, int whole, size_t *len) {
     pthread_once(&syms_once, syms_init);
     BitOut o = {0};
     o.len = before;
     out_grow(&o, after + (level == 0 ? n : n / 4) + 64);
     if (level == 0 || n == 0) {
         if (n) {
-            put_stored(&o, src, n, 1);
-        } else {
+            put_stored(&o, src, n, whole);
+        } else if (whole) {
             put_bits(&o, 1 | 1 << 1, 10); // an empty block, with the fixed codes
         }
     } else {
@@ -613,13 +615,23 @@ unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t 
         first_costs(z);
         if (level == 1) fast(z);
         else chains(z, &EFFORT[level]);
-        write_block(z, n, 1);
+        write_block(z, n, whole);
         o = z->o;
         free(z);
     }
-    out_grow(&o, after + 1);
+    out_grow(&o, after + 10);
+    if (!whole) put_bits(&o, 0, 3);
     o.nbits = (o.nbits + 7) & ~7u;
     flush_bits(&o);
     *len = o.len;
     return o.p;
+}
+
+unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t before, size_t after, size_t *len) {
+    return pack(src, n, level, before, after, 1, len);
+}
+
+// A WebSocket message (RFC 7692, 7.2.1).
+unsigned char *bx_deflate_message(const unsigned char *src, size_t n, int level, size_t *len) {
+    return pack(src, n, level, 0, 0, 0, len);
 }

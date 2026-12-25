@@ -1,0 +1,563 @@
+/*
+  websocket: two-way connections with browsers and other programs (RFC
+  6455), on the HTTP server and client.
+
+    import http
+    import websocket
+
+    fn echo(ws: websocket.Socket) -> ! {
+      while true {
+        match ws.receive()? {
+          some(m) -> ws.send_message(m)
+          none -> return
+        }
+      }
+    }
+
+    fn route(req: http.Request) -> http.Response {
+      match req.path {
+        "/live" -> websocket.accept(req, echo)
+        _ -> http.text("not found").status(404)
+      }
+    }
+
+    fn main() -> ! {
+      http.serve(8080, route)
+    }
+
+  Each connection has a process of its own. One process reads it; any may
+  send. Pings, pongs, the closing handshake and pieces of messages are
+  taken care of.
+*/
+
+import base64
+import crypto
+import http
+import time
+
+extern fn bx_ws_open(id: Int, server: Bool, zips: Bool, max: Int, together: Bool, ms: Int) -> Bool
+extern fn bx_ws_keep(id: Int, frame: Bytes) -> Int
+extern fn bx_ws_kept(id: Int) -> Bytes
+extern fn bx_ws_feed(id: Int, data: Bytes)
+extern fn bx_ws_next(id: Int) -> Int
+extern fn bx_ws_take(id: Int) -> Bytes
+extern fn bx_ws_code(id: Int) -> Int
+extern fn bx_ws_mark(id: Int, which: Int, on: Int) -> Int
+extern fn bx_ws_is_open(id: Int) -> Bool
+extern fn bx_ws_frame(op: Int, data: Bytes, server: Bool, zips: Bool) -> Bytes
+extern fn bx_ws_closing(code: Int, why: String) -> Bytes
+extern fn bx_http_raw(data: Bytes) -> String
+extern fn bx_http_log_err(line: String)
+
+// The marks of bx_ws_mark.
+let WRITING = 0
+let READING = 1
+let SAID_CLOSE = 2
+
+// How a message travels: its opcode.
+let TEXT = 1
+let BINARY = 2
+let CLOSE = 8
+let PING = 9
+let PONG = 10
+
+// ================================================================ settings
+
+/*
+  How a connection behaves, for accept_with and connect_with. Every field
+  has a default:
+
+    websocket.Options(max_message: 65_536, compress: true)
+*/
+type Options {
+  // The largest message taken, in bytes: a longer one ends the connection.
+  max_message: Int = 1_048_576
+  // A ping goes out after this many milliseconds without hearing anything;
+  // as long again without an answer, and the connection counts as lost.
+  // It also keeps proxies from closing a quiet connection. 0: never.
+  ping_every: Int = 30_000
+  // How long the other side may take to accept a message, and to answer
+  // when the connection closes.
+  write_within: Int = 10_000
+  // Packs messages of 32 bytes and more (permessage-deflate), when the
+  // other side can too: less traffic, more work.
+  compress: Bool = false
+  // When several messages arrive at once, their answers leave together, in
+  // one write: much faster. None waits for anything slow (see the docs).
+  // false: each leaves by itself. With TLS they always do.
+  together: Bool = true
+  // The protocols spoken on top, best first ("graphql-transport-ws").
+  protocols: List[String] = []
+  // Server: the other sites whose pages may connect, like
+  // "https://app.example.com"; "*" is any. Your own always may.
+  origins: List[String] = []
+}
+
+// ================================================================ messages
+
+enum Message {
+  Text(text: String)
+  Binary(data: Bytes)
+}
+
+/*
+  One connection. It can be given to other processes, which may send on it;
+  only one may receive.
+*/
+type Socket {
+  up: http.Upgraded
+  server: Bool
+  zips: Bool
+  // The protocol agreed on, "" for none.
+  protocol: String
+  settings: Options
+
+  // Waits for the next message: none when the other side closed the
+  // connection, a failure when it was lost (Unavailable) or broke the
+  // protocol (Invalid).
+  fn receive(self) -> Message?! {
+    let id = self.up.sock
+    var asked = false
+    while true {
+      let kind = bx_ws_next(id)
+      if kind == TEXT {
+        return Text(bx_http_raw(bx_ws_take(id)))
+      }
+      if kind == BINARY {
+        return Binary(bx_ws_take(id))
+      }
+      if kind == PING {
+        let _ = self.put(PONG, bx_ws_take(id), false) catch _e {
+          false
+        }
+        continue
+      }
+      if kind == PONG {
+        asked = false
+        continue
+      }
+      if kind == CLOSE {
+        // Answered with its own code; then the connection has no more use.
+        let _ = bx_ws_take(id)
+        let code = bx_ws_code(id)
+        self.say_close(if code == 1005 { 1000 } else { code }, "")
+        self.up.close()
+        return none
+      }
+      if kind == -1 {
+        return none
+      }
+      if kind < 0 {
+        self.say_close(-kind, "")
+        self.up.close()
+        return Invalid(broken(-kind, self.settings.max_message), {"code": "{-kind}"})
+      }
+
+      // Nothing whole has arrived yet.
+      let ms = if self.settings.ping_every > 0 { self.settings.ping_every } else { 86_400_000 }
+      let _ = bx_ws_mark(id, READING, 1)
+      let got = self.up.read(ms) catch _e {
+        let _ = bx_ws_mark(id, READING, 0)
+        if self.settings.ping_every <= 0 {
+          continue
+        }
+        if asked or not self.is_open() {
+          self.up.close()
+          return Unavailable("the other side stopped answering")
+        }
+        asked = true
+        let _ = self.put(PING, "".to_bytes(), false) catch _e {
+          false
+        }
+        continue
+      }
+      let _ = bx_ws_mark(id, READING, 0)
+      match got {
+        some(data) -> {
+          asked = false
+          bx_ws_feed(id, data)
+        }
+        none -> {
+          let closing = not self.is_open()
+          self.up.close()
+          if closing {
+            return none
+          }
+          return Unavailable("the connection was lost")
+        }
+      }
+    }
+    none
+  }
+
+  // `receive`, for text: the next text message. A binary one ends the
+  // connection with Invalid (code 1003, "can't take this kind").
+  fn receive_text(self) -> String?! {
+    match self.receive()? {
+      some(m) -> match m {
+        Text(t) -> t
+        Binary(_) -> {
+          self.close_with(1003, "text only")
+          return Invalid("a binary message came, where only text is taken", {"code": "1003"})
+        }
+      }
+      none -> none
+    }
+  }
+
+  // Sends a text message. false when the connection has closed. Fails with
+  // Unavailable when the other side doesn't take it in time (write_within):
+  // the connection is closed then.
+  @ignorable
+  fn send(self, text: String) -> Bool! {
+    self.put(TEXT, text.to_bytes(), self.zips)
+  }
+
+  // Sends a binary message.
+  @ignorable
+  fn send_bytes(self, data: Bytes) -> Bool! {
+    self.put(BINARY, data, self.zips)
+  }
+
+  // Sends a message as it was received.
+  @ignorable
+  fn send_message(self, m: Message) -> Bool! {
+    match m {
+      Text(t) -> self.send(t)
+      Binary(b) -> self.send_bytes(b)
+    }
+  }
+
+  // Sends a value as JSON, in a text message.
+  @ignorable
+  fn send_json(self, value: Json) -> Bool! {
+    // A Json value is already the JSON text.
+    self.send(value)
+  }
+
+  // Whether messages can still be sent, as far as this side has heard.
+  fn is_open(self) -> Bool {
+    bx_ws_is_open(self.up.sock)
+  }
+
+  // Ends the connection as it should: says so, and waits for the other
+  // side's goodbye (write_within at most).
+  fn close(self) {
+    self.close_with(1000, "")
+  }
+
+  // `close`, saying why: a code (1000 normal, 1001 going away, 1008 not
+  // allowed, 1011 a problem here, 3000 to 4999 your own) and up to 123
+  // bytes of text.
+  fn close_with(self, code: Int, why: String) {
+    if code < 1000 or code > 4999 or code == 1005 or code == 1006 or code == 1015 {
+      panic("websocket: {code} isn't a code a program may close with (1000 to 4999, but not 1005, 1006 or 1015)")
+    }
+    let id = self.up.sock
+    self.say_close(code, why)
+    // Another process is reading: it hears the goodbye, and closes.
+    if bx_ws_mark(id, READING, 1) != 0 {
+      return
+    }
+    let until = time.now_ms() + self.settings.write_within
+    while true {
+      let kind = bx_ws_next(id)
+      if kind == CLOSE or kind < 0 {
+        break
+      }
+      if kind > 0 {
+        let _ = bx_ws_take(id)
+        continue
+      }
+      let left = until - time.now_ms()
+      if left <= 0 {
+        break
+      }
+      let got = self.up.read(left) catch _e {
+        break
+      }
+      match got {
+        some(data) -> bx_ws_feed(id, data)
+        none -> break
+      }
+    }
+    self.up.close()
+  }
+
+  private fn say_close(self, code: Int, why: String) {
+    if bx_ws_mark(self.up.sock, SAID_CLOSE, 1) == 0 {
+      let _ = write_whole(self, bx_ws_frame(CLOSE, bx_ws_closing(code, why), self.server, false)) catch _e {
+        false
+      }
+    }
+  }
+
+  private fn put(self, op: Int, data: Bytes, zips: Bool) -> Bool! {
+    if not self.is_open() {
+      return false
+    }
+    write_whole(self, bx_ws_frame(op, data, self.server, zips))
+  }
+}
+
+// A frame goes out whole: two processes never mix theirs.
+private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
+  let id = s.up.sock
+  let ms = s.settings.write_within
+  let kept = bx_ws_keep(id, frame)
+  if kept == 1 {
+    return true
+  }
+  var out = frame
+  if kept == 2 {
+    out = bx_ws_kept(id) + frame
+  }
+  var waited = 0
+  while kept == 0 {
+    let was = bx_ws_mark(id, WRITING, 1)
+    if was < 0 {
+      return false
+    }
+    if was == 0 {
+      break
+    }
+    if waited >= ms {
+      return Unavailable("the message wasn't taken within {ms} ms")
+    }
+    time.sleep(1)
+    waited += 1
+  }
+  let sent = s.up.write(out, ms) catch _e {
+    s.up.close()
+    return Unavailable("the message wasn't taken within {ms} ms")
+  }
+  let _ = bx_ws_mark(id, WRITING, 0)
+  sent
+}
+
+/*
+  Sends one text to many connections: a chat room, a live score. It's
+  prepared once, so a thousand listeners cost little more than their
+  writes. Gives the connections that are still open.
+*/
+fn send_to_all(sockets: List[Socket], text: String) -> List[Socket] {
+  let data = text.to_bytes()
+  var plain: Bytes? = none
+  var packed: Bytes? = none
+  var open: List[Socket] = []
+  for s in sockets {
+    if not s.is_open() {
+      continue
+    }
+    var frame = "".to_bytes()
+    if not s.server {
+      // A client masks each message differently.
+      frame = bx_ws_frame(TEXT, data, false, s.zips)
+    } else if s.zips {
+      frame = packed ?? bx_ws_frame(TEXT, data, true, true)
+      packed = frame
+    } else {
+      frame = plain ?? bx_ws_frame(TEXT, data, true, false)
+      plain = frame
+    }
+    let sent = write_whole(s, frame) catch _e {
+      false
+    }
+    if sent {
+      open.push(s)
+    }
+  }
+  open
+}
+
+private fn broken(code: Int, max: Int) -> String {
+  match code {
+    1007 -> "a text message wasn't valid UTF-8, or a packed one was damaged"
+    1009 -> "a message was larger than {max} bytes (max_message)"
+    _ -> "the other side doesn't follow the WebSocket protocol"
+  }
+}
+
+// ================================================================ server
+
+/*
+  The answer to a request that wants a WebSocket: `run` gets the
+  connection, in its own process, and the connection closes when it
+  returns. A request that isn't for a WebSocket gets a 400, or a 426 for a
+  version other than 13, and a page of another site a 403: a browser sends
+  your visitor's cookies with it, so any page could speak in their name.
+*/
+fn accept(req: http.Request, run: fn(Socket) -> !) -> http.Response {
+  accept_with(req, Options(), run)
+}
+
+// `accept`, with settings.
+fn accept_with(req: http.Request, options: Options, run: fn(Socket) -> !) -> http.Response {
+  let key = req.header("Sec-WebSocket-Key") ?? ""
+  let secret = base64.decode(key) ?? "".to_bytes()
+  if req.method != "GET" or not names(req.header("Connection") ?? "", "upgrade") or not names(req.header("Upgrade") ?? "", "websocket") {
+    return http.text("this address is for WebSockets").status(400)
+  }
+  if (req.header("Sec-WebSocket-Version") ?? "").trim() != "13" {
+    return http.text("only version 13 of WebSocket is spoken here").status(426).with_header("Sec-WebSocket-Version", "13")
+  }
+  if secret.len() != 16 {
+    return http.text("Sec-WebSocket-Key isn't 16 bytes in base64").status(400)
+  }
+  if not may_come(req, options.origins) {
+    return http.text("pages of this site may not connect here").status(403)
+  }
+
+  let protocol = choose(options.protocols, req.header("Sec-WebSocket-Protocol") ?? "")
+  let zips = options.compress and offers_deflate(req.header("Sec-WebSocket-Extensions") ?? "")
+  var res = http.upgrade("websocket", fn(up: http.Upgraded) { serve(up, options, zips, protocol, run) }).with_header("Sec-WebSocket-Accept", proof(key.trim()))
+  if protocol != "" {
+    res = res.with_header("Sec-WebSocket-Protocol", protocol)
+  }
+  if zips {
+    res = res.with_header("Sec-WebSocket-Extensions", "permessage-deflate; server_no_context_takeover; client_no_context_takeover")
+  }
+  res
+}
+
+private fn open(up: http.Upgraded, server: Bool, zips: Bool, o: Options) -> Bool {
+  let plain = match up.link.plain {
+    some(_) -> true
+    none -> false
+  }
+  bx_ws_open(up.sock, server, zips, o.max_message, o.together and plain, o.write_within)
+}
+
+private fn serve(up: http.Upgraded, options: Options, zips: Bool, protocol: String, run: fn(Socket) -> !) {
+  if not open(up, true, zips, options) {
+    return
+  }
+  let ws = Socket(up, true, zips, protocol, options)
+  bx_ws_feed(up.sock, up.rest)
+  match run(ws) {
+    ok -> ws.close()
+    err(e) -> {
+      // The visitor hears that it failed, never why: that's for the log.
+      if ws.is_open() {
+        bx_http_log_err("websocket: {e.message}")
+      }
+      ws.close_with(1011, "")
+    }
+  }
+}
+
+// Whether the comma-separated `list` names `word` (in lowercase).
+private fn names(list: String, word: String) -> Bool {
+  for part in list.split(",") {
+    if part.trim().lower() == word {
+      return true
+    }
+  }
+  false
+}
+
+// The first of `ours` that the client offers too.
+private fn choose(ours: List[String], theirs: String) -> String {
+  for p in ours {
+    for t in theirs.split(",") {
+      if t.trim() == p {
+        return p
+      }
+    }
+  }
+  ""
+}
+
+// A browser says which site its page is from. Other programs say nothing,
+// and may come.
+private fn may_come(req: http.Request, origins: List[String]) -> Bool {
+  let origin = (req.header("Origin") ?? "").lower()
+  if origin == "" {
+    return true
+  }
+  let host = (req.header("Host") ?? "").lower()
+  if origin == "http://{host}" or origin == "https://{host}" {
+    return true
+  }
+  for o in origins {
+    if o == "*" or o.lower() == origin {
+      return true
+    }
+  }
+  false
+}
+
+// An offer of permessage-deflate that this side can keep: a smaller window
+// than 32 KB isn't.
+private fn offers_deflate(extensions: String) -> Bool {
+  for offer in extensions.split(",") {
+    let parts = offer.split(";")
+    if parts[0].trim().lower() != "permessage-deflate" {
+      continue
+    }
+    var fits = true
+    for p in parts.slice(1, parts.len()) {
+      let name = (p.split("=").first() ?? "").trim().lower()
+      let value = (p.split("=").last() ?? "").trim().replace("\"", "")
+      if name == "server_max_window_bits" {
+        fits = fits and value == "15"
+      } else if name != "client_max_window_bits" and name != "server_no_context_takeover" and name != "client_no_context_takeover" {
+        fits = false
+      }
+    }
+    if fits {
+      return true
+    }
+  }
+  false
+}
+
+// The server shows it understood the key (RFC 6455, 4.2.2).
+private fn proof(key: String) -> String {
+  base64.encode(crypto.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes()))
+}
+
+// ================================================================ client
+
+// Connects to a server: "ws://localhost:8080/live", or "wss://" encrypted.
+fn connect(url: String) -> Socket! {
+  connect_with(url, Options(), http.request().timeout(10_000))
+}
+
+/*
+  `connect`, with settings, and an HTTP request with what the server asks
+  for: a token, headers, a certificate, a time limit.
+
+    let ask = http.request().with_token(token).timeout(5_000)
+    let ws = websocket.connect_with(url, websocket.Options(compress: true), ask)
+*/
+fn connect_with(url: String, options: Options, request: http.Pending) -> Socket! {
+  let address = if url.starts_with("ws://") or url.starts_with("wss://") {
+    "http" + url.slice(2, url.len())
+  } else {
+    return Invalid("{url} isn't a WebSocket address: it starts with ws:// or wss://")
+  }
+  let key = base64.encode(crypto.random_bytes(16))
+  var headers = {"Sec-WebSocket-Key": key, "Sec-WebSocket-Version": "13"}
+  if options.protocols.len() > 0 {
+    headers["Sec-WebSocket-Protocol"] = options.protocols.join(", ")
+  }
+  if options.compress {
+    headers["Sec-WebSocket-Extensions"] = "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
+  }
+  let up = request.with_headers(headers).upgrade(address, "websocket")?
+  let answer = up.answer
+  let protocol = (answer.header_of("Sec-WebSocket-Protocol") ?? "").trim()
+  let extensions = answer.header_of("Sec-WebSocket-Extensions") ?? ""
+  let zips = extensions != ""
+  let good = names(answer.header_of("Upgrade") ?? "", "websocket") and (answer.header_of("Sec-WebSocket-Accept") ?? "").trim() == proof(key)
+  // It may only choose from what was offered; and one that kept its
+  // dictionary from message to message couldn't be read.
+  let agreed = (protocol == "" or options.protocols.contains(protocol)) and (not zips or (options.compress and offers_deflate(extensions) and extensions.contains("server_no_context_takeover")))
+  if not good or not agreed or not open(up, false, zips, options) {
+    up.close()
+    return Invalid(if good { "the server chose a protocol or an extension that wasn't offered" } else { "the server doesn't speak WebSocket at this address" })
+  }
+  bx_ws_feed(up.sock, up.rest)
+  Socket(up, false, zips, protocol, options)
+}

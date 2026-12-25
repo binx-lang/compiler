@@ -70,6 +70,35 @@ fn crypto.aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -
 fn crypto.ed25519_public_key(seed: Bytes) -> Bytes
 fn crypto.ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
 fn crypto.ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+type crypto.Encapsulated
+  crypto.Encapsulated.secret: Bytes
+  crypto.Encapsulated.ciphertext: Bytes
+fn crypto.mlkem768_public_key(seed: Bytes) -> Bytes!
+fn crypto.mlkem768_private_key(seed: Bytes) -> Bytes!
+fn crypto.mlkem768_encapsulate(public_key: Bytes) -> Encapsulated!
+fn crypto.mlkem768_decapsulate(key: Bytes, ciphertext: Bytes) -> Bytes!
+fn crypto.mlkem1024_public_key(seed: Bytes) -> Bytes!
+fn crypto.mlkem1024_private_key(seed: Bytes) -> Bytes!
+fn crypto.mlkem1024_encapsulate(public_key: Bytes) -> Encapsulated!
+fn crypto.mlkem1024_decapsulate(key: Bytes, ciphertext: Bytes) -> Bytes!
+fn crypto.mldsa44_public_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa44_private_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa44_sign(key: Bytes, msg: Bytes) -> Bytes!
+fn crypto.mldsa44_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes!
+fn crypto.mldsa44_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+fn crypto.mldsa44_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool
+fn crypto.mldsa65_public_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa65_private_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa65_sign(key: Bytes, msg: Bytes) -> Bytes!
+fn crypto.mldsa65_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes!
+fn crypto.mldsa65_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+fn crypto.mldsa65_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool
+fn crypto.mldsa87_public_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa87_private_key(seed: Bytes) -> Bytes!
+fn crypto.mldsa87_sign(key: Bytes, msg: Bytes) -> Bytes!
+fn crypto.mldsa87_sign_with(key: Bytes, msg: Bytes, context: Bytes, random: Bytes) -> Bytes!
+fn crypto.mldsa87_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+fn crypto.mldsa87_verify_with(public_key: Bytes, msg: Bytes, signature: Bytes, context: Bytes) -> Bool
 fn crypto.pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
 fn crypto.md5(data: Bytes) -> Bytes
 fn crypto.sha1(data: Bytes) -> Bytes
@@ -176,6 +205,7 @@ fn fs.exists(path: String) -> Bool
 fn fs.is_dir(path: String) -> Bool
 fn fs.size(path: String) -> Int!
 fn fs.rename(from: String, to: String) -> !
+fn fs.temp_dir() -> String!
 fn fs.remove(path: String) -> !
 fn fs.remove_all(path: String) -> !
 fn fs.make_dir(path: String) -> !
@@ -189,6 +219,9 @@ fn gzip.compress(data: Bytes) -> Bytes
 fn gzip.compress_level(data: Bytes, level: Int) -> Bytes
 fn gzip.decompress(data: Bytes) -> Bytes!
 fn gzip.decompress_up_to(data: Bytes, max: Int) -> Bytes!
+fn gzip.deflate(data: Bytes, level: Int) -> Bytes
+fn gzip.inflate(data: Bytes, max: Int) -> Bytes!
+fn gzip.crc32(data: Bytes, before: Int) -> Int
 enum http.Shutdown
   http.Shutdown.Graceful(seconds: Int)
   http.Shutdown.Immediate
@@ -268,10 +301,19 @@ fn http.plain_close(fd: Int)
 fn http.plain_gone(fd: Int) -> Bool
 fn http.watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown)
 fn http.serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
-fn http.serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response)
 enum http.Streaming
   http.Streaming.NotStreamed
   http.Streaming.Streamed(run: fn(Stream))
+  http.Streaming.HandedOver(run: fn(Upgraded))
+type http.Upgraded
+  http.Upgraded.link: Link
+  http.Upgraded.sock: Int
+  http.Upgraded.rest: Bytes
+  http.Upgraded.answer: Response
+fn http.Upgraded.read(self, ms: Int) -> Bytes?!
+fn http.Upgraded.write(self, data: Bytes, ms: Int) -> Bool!
+fn http.Upgraded.close(self)
+fn http.upgrade(protocol: String, run: fn(Upgraded)) -> Response
 type http.Stream
   http.Stream.conn: Int
   http.Stream.put: fn(Int, String) -> Bool
@@ -341,6 +383,7 @@ fn http.Pending.put(self, url: String, data: Json) -> Response!
 fn http.Pending.patch(self, url: String, data: Json) -> Response!
 fn http.Pending.send(self, method: String, url: String) -> Response!
 fn http.Pending.call(self, method: String, url: String) -> Call
+fn http.Pending.upgrade(self, url: String, protocol: String) -> Upgraded!
 type http.Call
   http.Call.pending: Pending
   http.Call.method: String
@@ -919,6 +962,7 @@ type tls.Conn
   tls.Conn.config: Int
 fn tls.Conn.peer_subject(self) -> String
 fn tls.Conn.alpn(self) -> String
+fn tls.Conn.key_exchange(self) -> String
 fn tls.Conn.read(self) -> String?
 fn tls.Conn.read_within(self, ms: Int) -> String?
 @ignorable fn tls.Conn.write(self, data: String) -> Bool
@@ -954,3 +998,42 @@ fn tls.handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn!
 fn traps.caught(text: String) -> Bool
 fn traps.sprung(what: String)
 fn traps.count() -> Int
+let websocket.WRITING
+let websocket.READING
+let websocket.SAID_CLOSE
+let websocket.TEXT
+let websocket.BINARY
+let websocket.CLOSE
+let websocket.PING
+let websocket.PONG
+type websocket.Options
+  websocket.Options.max_message: Int = 1_048_576
+  websocket.Options.ping_every: Int = 30_000
+  websocket.Options.write_within: Int = 10_000
+  websocket.Options.compress: Bool = false
+  websocket.Options.together: Bool = true
+  websocket.Options.protocols: List[String] = []
+  websocket.Options.origins: List[String] = []
+enum websocket.Message
+  websocket.Message.Text(text: String)
+  websocket.Message.Binary(data: Bytes)
+type websocket.Socket
+  websocket.Socket.up: http.Upgraded
+  websocket.Socket.server: Bool
+  websocket.Socket.zips: Bool
+  websocket.Socket.protocol: String
+  websocket.Socket.settings: Options
+fn websocket.Socket.receive(self) -> Message?!
+fn websocket.Socket.receive_text(self) -> String?!
+@ignorable fn websocket.Socket.send(self, text: String) -> Bool!
+@ignorable fn websocket.Socket.send_bytes(self, data: Bytes) -> Bool!
+@ignorable fn websocket.Socket.send_message(self, m: Message) -> Bool!
+@ignorable fn websocket.Socket.send_json(self, value: Json) -> Bool!
+fn websocket.Socket.is_open(self) -> Bool
+fn websocket.Socket.close(self)
+fn websocket.Socket.close_with(self, code: Int, why: String)
+fn websocket.send_to_all(sockets: List[Socket], text: String) -> List[Socket]
+fn websocket.accept(req: http.Request, run: fn(Socket) -> !) -> http.Response
+fn websocket.accept_with(req: http.Request, options: Options, run: fn(Socket) -> !) -> http.Response
+fn websocket.connect(url: String) -> Socket!
+fn websocket.connect_with(url: String, options: Options, request: http.Pending) -> Socket!

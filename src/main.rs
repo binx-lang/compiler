@@ -84,6 +84,10 @@ const TLS_GLUE: &[(&str, &str)] = &[
     ("crypto.c", include_str!("../runtime/crypto.c")),
     ("blowfish_pi.h", include_str!("../runtime/blowfish_pi.h")),
     ("tls_config.h", include_str!("../runtime/tls_config.h")),
+    ("tls_hybrid.c", include_str!("../runtime/tls_hybrid.c")),
+    ("quantum.c", include_str!("../runtime/quantum.c")),
+    ("mldsa_config.h", include_str!("../runtime/mldsa_config.h")),
+    ("mlkem_config.h", include_str!("../runtime/mlkem_config.h")),
     ("bx.h", include_str!("../runtime/bx.h")),
 ];
 
@@ -122,6 +126,8 @@ const RUNTIME: &[(&str, &str)] = &[
     ("hosts.c", include_str!("../runtime/hosts.c")),
     ("traps.c", include_str!("../runtime/traps.c")),
     ("acts.c", include_str!("../runtime/acts.c")),
+    ("temp.c", include_str!("../runtime/temp.c")),
+    ("websocket.c", include_str!("../runtime/websocket.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
 ];
@@ -558,7 +564,7 @@ fn enforce_rules(l: &Loaded) {
         for u in &l.uses {
             let denied = match u.kind {
                 "network" => !sb.network,
-                "files" => sb.read.is_empty() && sb.write.is_empty(),
+                "files" => sb.read.is_empty() && sb.write.is_empty() && !sb.temp,
                 "programs" => true,
                 _ => false,
             };
@@ -580,7 +586,7 @@ fn enforce_rules(l: &Loaded) {
                     "other programs",
                     "a sandboxed program never starts another (that one wouldn't be sandboxed): run it outside, or take \"sandbox\" out of binx.json",
                 ),
-                _ => ("files", "list the folders it may use in binx.json: \"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}"),
+                _ => ("files", "list the folders it may use in binx.json: \"sandbox\": {\"read\": [\"config\"], \"write\": [\"data\"]}, or \"temp\": true for a temporary folder of its own"),
             };
             let d = diag::Diag::new(
                 format!(
@@ -766,7 +772,10 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         if !sb.write.is_empty() {
             can.push(format!("writing {}", sb.write.join(", ")));
         }
-        if sb.read.is_empty() && sb.write.is_empty() {
+        if sb.temp {
+            can.push("a temporary folder of its own".to_string());
+        }
+        if sb.read.is_empty() && sb.write.is_empty() && !sb.temp {
             can.push("no files".to_string());
         }
         lines.push(format!(
@@ -2235,8 +2244,15 @@ fn tls_objects(scratch: &Path) -> Vec<PathBuf> {
         "-Imonocypher",
         "-I.",
         "-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"",
+        "-DMLK_CONFIG_FILE=\"mlkem_config.h\"",
+        "-DMLD_CONFIG_FILE=\"mldsa_config.h\"",
         "-w", // mbedTLS's code, not ours: its warnings aren't ours to fix
     ]);
+    if target::x86_64() {
+        // Its AVX2 code goes in, and is used where the processor has it (see
+        // mlkem_config.h). It is assembly: the C around it stays plain.
+        flags.extend(["-DMLK_SYS_X86_64_AVX2", "-DMLD_SYS_X86_64_AVX2"]);
+    }
     cached_objects("tls", &files, &flags, scratch)
 }
 
@@ -2267,6 +2283,20 @@ fn sqlite_objects(scratch: &Path) -> Vec<PathBuf> {
     cached_objects("sqlite", SQLITE, &flags, scratch)
 }
 
+/// Whether a file of `cached_objects` is compiled by itself. The files of
+/// mlkem-native and mldsa-native aren't: runtime/mlkem/mlkem.c and
+/// mlkem_asm.S include them (and the same for mldsa).
+fn compiled_alone(name: &str) -> bool {
+    let whole = [
+        "mlkem/mlkem.c",
+        "mlkem/mlkem_asm.S",
+        "mldsa/mldsa.c",
+        "mldsa/mldsa_asm.S",
+    ];
+    let part = name.starts_with("mlkem/") || name.starts_with("mldsa/");
+    whole.contains(&name) || (!part && name.ends_with(".c"))
+}
+
 /// Compiles the `.c` files of `files` (written out with their folders,
 /// headers included) with `flags`, in that folder, and keeps the objects in
 /// ~/.binx/cache/<label>-<hash of everything>, made once.
@@ -2288,7 +2318,7 @@ fn cached_objects(
     let objects = |dir: &Path| -> Vec<PathBuf> {
         files
             .iter()
-            .filter(|(n, _)| n.ends_with(".c"))
+            .filter(|(n, _)| compiled_alone(n))
             .map(|(n, _)| dir.join(n).with_extension("o"))
             .collect()
     };
@@ -2320,7 +2350,7 @@ fn cached_objects(
     let sources: Vec<&str> = files
         .iter()
         .map(|(n, _)| *n)
-        .filter(|n| n.ends_with(".c"))
+        .filter(|n| compiled_alone(n))
         .collect();
     for batch in sources.chunks(width) {
         let jobs: Vec<_> = batch

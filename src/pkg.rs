@@ -2992,6 +2992,8 @@ pub struct Sandbox {
     pub read: Vec<String>,
     /// Folders (or files) it may read and write.
     pub write: Vec<String>,
+    /// It has a folder of its own for temporary files (fs.temp_dir).
+    pub temp: bool,
     /// Where the system can't enforce it: start anyway, with a warning
     /// (`"unsupported": "warn"`), instead of refusing (the default).
     pub warn: bool,
@@ -3005,6 +3007,9 @@ impl Sandbox {
             self.network as u8,
             if self.warn { "warn" } else { "refuse" }
         );
+        if self.temp {
+            s += "temp\n";
+        }
         for p in &self.read {
             s += &format!("r {p}\n");
         }
@@ -3026,6 +3031,7 @@ pub fn sandbox(v: &J, file: &Path) -> Result<Option<Sandbox>, String> {
         network: false,
         read: Vec::new(),
         write: Vec::new(),
+        temp: false,
         warn: false,
     };
     let kv = match v {
@@ -3039,6 +3045,10 @@ pub fn sandbox(v: &J, file: &Path) -> Result<Option<Sandbox>, String> {
             ("network", J::Bool(b)) => sb.network = *b,
             ("network", _) => {
                 return Err(format!("{}: \"sandbox\": \"network\" is true or false", file.display()))
+            }
+            ("temp", J::Bool(b)) => sb.temp = *b,
+            ("temp", _) => {
+                return Err(format!("{}: \"sandbox\": \"temp\" is true or false", file.display()))
             }
             ("read" | "write", J::Arr(items)) => {
                 for item in items {
@@ -3069,7 +3079,7 @@ pub fn sandbox(v: &J, file: &Path) -> Result<Option<Sandbox>, String> {
             }
             _ => {
                 return Err(format!(
-                    "{}: \"sandbox\" doesn't know \"{k}\" (it has \"network\", \"read\", \"write\" and \"unsupported\")",
+                    "{}: \"sandbox\" doesn't know \"{k}\" (it has \"network\", \"read\", \"write\", \"temp\" and \"unsupported\")",
                     file.display()
                 ))
             }

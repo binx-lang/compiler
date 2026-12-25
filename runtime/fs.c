@@ -193,6 +193,8 @@ typedef struct {
     size_t ocons; // the first byte not yet handed out
     uint64_t total; // bytes produced in this member (matches can't reach before it)
     int state, last;
+    int raw; // deflate alone, without gzip's header and checksum (bx_inflate_raw); 2: may end without a last block
+    int tailed; // raw 2: the four bytes the sender leaves out were added
     uint32_t stored_left;
     int copy_len, copy_dist;
     Huff lit, dist;
@@ -210,6 +212,12 @@ static int gz_byte(Gz *z) {
             if (n > (ssize_t)sizeof z->in) n = (ssize_t)sizeof z->in;
             memcpy(z->in, z->mem + z->mem_pos, (size_t)n);
             z->mem_pos += (size_t)n;
+            if (n == 0 && z->raw == 2 && !z->tailed) {
+                // What the sender leaves out of every message (RFC 7692, 7.2.2).
+                memcpy(z->in, "\x00\x00\xff\xff", 4);
+                z->tailed = 1;
+                n = 4;
+            }
         } else {
             do n = read(z->fd, z->in, sizeof z->in);
             while (n < 0 && errno == EINTR);
@@ -457,7 +465,7 @@ static void gz_huff(Gz *z, size_t limit) {
         int sym = huff_decode(z, &z->lit);
         if (sym < 256) {
             if (sym < 0) {
-                z->bad = "a compressed block is corrupt";
+                if (!z->bad) z->bad = "a compressed block is corrupt";
                 break;
             }
             *o++ = (unsigned char)sym;
@@ -470,13 +478,13 @@ static void gz_huff(Gz *z, size_t limit) {
         }
         sym -= 257;
         if (sym >= 29) {
-            z->bad = "a compressed block is corrupt";
+            if (!z->bad) z->bad = "a compressed block is corrupt";
             break;
         }
         int len = LEN_BASE[sym] + (int)gz_bits(z, LEN_EXTRA[sym]);
         int d = huff_decode(z, &z->dist);
         if (d < 0 || d >= 30) {
-            z->bad = "a compressed block is corrupt";
+            if (!z->bad) z->bad = "a compressed block is corrupt";
             break;
         }
         int dist = DIST_BASE[d] + (int)gz_bits(z, DIST_EXTRA[d]);
@@ -526,7 +534,11 @@ static int gz_more(Gz *z) {
             break;
         }
         case GZ_BLOCK: {
-            if (z->last) {
+            if (z->last || (z->tailed && z->ipos == z->ilen && z->nbits <= z->padded)) {
+                if (z->raw) {
+                    z->state = GZ_END;
+                    return z->opos > start;
+                }
                 z->state = GZ_TRAILER;
                 break;
             }
@@ -536,20 +548,20 @@ static int gz_more(Gz *z) {
                 gz_align(z);
                 uint32_t len = gz_bits(z, 16), nlen = gz_bits(z, 16);
                 if ((len ^ 0xffff) != nlen) {
-                    z->bad = "a stored block is corrupt";
+                    if (!z->bad) z->bad = "a stored block is corrupt";
                     break;
                 }
                 z->stored_left = len;
                 z->state = GZ_STORED;
             } else if (type == 1 || type == 2) {
                 if (gz_tables(z, type == 2)) {
-                    z->bad = "a compressed block is corrupt";
+                    if (!z->bad) z->bad = "a compressed block is corrupt";
                     break;
                 }
                 z->copy_len = 0;
                 z->state = GZ_HUFF;
             } else {
-                z->bad = "a block has an invalid type";
+                if (!z->bad) z->bad = "a block has an invalid type";
             }
             break;
         }
@@ -582,7 +594,7 @@ static int gz_more(Gz *z) {
         }
         // The checksum covers everything produced, before a trailer is
         // checked (a member's output always ends before its trailer).
-        if (z->opos > start) {
+        if (z->opos > start && !z->raw) {
             z->crc = ~crc32_update(~z->crc, z->out + start, z->opos - start);
             z->size += (uint32_t)(z->opos - start);
         }
@@ -688,6 +700,91 @@ BxStr *bx_gzip_compress(const BxStr *data, int64_t level) {
     BxStr *s = bx_str_from((const char *)out, (int64_t)len + 8);
     free(out);
     return s;
+}
+
+// ---------------------------------------------------------------- deflate alone
+
+/*
+  Unpacks `n` bytes of raw deflate, up to `max` bytes. `whole` 0: it may end
+  without a last block and its last four bytes, as WebSocket messages do (websocket.c). NULL when
+  it's damaged (z->bad in *why) or too big (*too_big).
+*/
+static BxStr *inflate_raw(const unsigned char *src, size_t n, int64_t max, int whole, int *too_big, const char **why) {
+    // 350 KB to unpack one small message would be most of the work: each
+    // thread keeps the one it used.
+    static _Thread_local Gz *kept;
+    if (!kept) kept = malloc(sizeof *kept);
+    Gz *z = kept;
+    if (!z) bx_fatal("out of memory");
+    z->fd = -1;
+    z->mem = src;
+    z->mem_len = n;
+    z->mem_pos = z->ipos = z->ilen = z->opos = z->ocons = 0;
+    z->in_eof = z->nbits = z->padded = z->last = z->copy_len = z->copy_dist = z->io_errno = 0;
+    z->bits = z->total = 0;
+    z->stored_left = z->crc = z->size = 0;
+    z->state = GZ_BLOCK;
+    z->raw = whole ? 1 : 2;
+    z->tailed = 0;
+    z->bad = NULL;
+    *too_big = 0;
+    size_t cap = n * 4 + 256, len = 0;
+    unsigned char *out = malloc(cap);
+    if (!out) bx_fatal("out of memory");
+    for (;;) {
+        if (cap == len) {
+            cap *= 2;
+            out = realloc(out, cap);
+            if (!out) bx_fatal("out of memory");
+        }
+        ssize_t got = gz_read(z, out + len, cap - len);
+        if (got == 0) break;
+        if (got > 0) len += (size_t)got;
+        *too_big = got > 0 && len > (size_t)max;
+        if (got < 0 || *too_big) {
+            *why = z->bad ? z->bad : "it is damaged";
+            free(out);
+            return NULL;
+        }
+    }
+    BxStr *s = bx_str_from((const char *)out, (int64_t)len);
+    free(out);
+    return s;
+}
+
+BxStr *bx_inflate_raw(const unsigned char *src, size_t n, int64_t max, int *too_big) {
+    const char *why;
+    return inflate_raw(src, n, max, 0, too_big, &why);
+}
+
+// gzip.inflate.
+BxStr *bx_gzip_inflate(const BxStr *data, int64_t max) {
+    clear_err();
+    int too_big;
+    const char *why = "";
+    BxStr *s = inflate_raw((const unsigned char *)data->data, (size_t)data->len, max, 1, &too_big, &why);
+    if (s) return s;
+    char buf[200];
+    int m = too_big ? snprintf(buf, sizeof buf, "it unpacks to more than the limit") : snprintf(buf, sizeof buf, "could not decompress: %s", why);
+    set_err_text(buf, m);
+    return NULL;
+}
+
+// gzip.deflate.
+BxStr *bx_gzip_deflate(const BxStr *data, int64_t level) {
+    if (level < 0) level = 0;
+    if (level > 9) level = 9;
+    size_t len;
+    unsigned char *out = bx_deflate((const unsigned char *)data->data, (size_t)data->len, (int)level, 0, 0, &len);
+    BxStr *s = bx_str_from((const char *)out, (int64_t)len);
+    free(out);
+    return s;
+}
+
+// gzip.crc32, going on from `before` (0 at the start).
+int64_t bx_gzip_crc32(const BxStr *data, int64_t before) {
+    pthread_once(&crc_once, crc_init);
+    return (int64_t)(uint32_t)~crc32_update(~(uint32_t)before, (const unsigned char *)data->data, (size_t)data->len);
 }
 
 // ---------------------------------------------------------------- files
@@ -1258,7 +1355,8 @@ int64_t bx_fs_rename(const BxStr *from, const BxStr *to) {
 
 // Removes `p` and, if it is a folder, everything in it. Symbolic links are
 // removed, never followed, so nothing outside the folder is touched.
-static int remove_tree(char *p, size_t len, size_t cap) {
+int bx_remove_tree(char *p, size_t len, size_t cap); // temp.c too
+int bx_remove_tree(char *p, size_t len, size_t cap) {
     struct stat st;
     if (lstat(p, &st) < 0) return errno == ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return unlink(p) < 0 && errno != ENOENT ? -1 : 0;
@@ -1276,7 +1374,7 @@ static int remove_tree(char *p, size_t len, size_t cap) {
         }
         p[len] = '/';
         memcpy(p + len + 1, e->d_name, n + 1);
-        r = remove_tree(p, len + 1 + n, cap);
+        r = bx_remove_tree(p, len + 1 + n, cap);
         p[len] = 0;
     }
     int saved = errno;
@@ -1300,7 +1398,7 @@ int64_t bx_fs_remove_all(const BxStr *path) {
         set_err("remove", p, "refusing to remove this path");
         return 0;
     }
-    if (remove_tree(p, n, sizeof p) < 0) {
+    if (bx_remove_tree(p, n, sizeof p) < 0) {
         int e = errno;
         set_errno("remove", p, e);
         return 0;

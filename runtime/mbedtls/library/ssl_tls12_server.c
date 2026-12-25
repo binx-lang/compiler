@@ -3021,6 +3021,7 @@ curve_matching_done:
             MBEDTLS_SSL_DEBUG_RET(1, "mbedtls_ecp_group_load", ret);
             return ret;
         }
+        ssl->bx_group = *curr_tls_id; /* BinX */
 
         if ((ret = mbedtls_ecdh_make_params(
                  &ssl->handshake->ecdh_ctx, &len,

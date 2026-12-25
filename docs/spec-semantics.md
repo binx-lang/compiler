@@ -228,7 +228,7 @@ Differences between your own modules and package modules:
 
 - Unused variables, unused imports and unreachable code are errors only in your own modules.
 - An `@unchecked` setting in a package is ignored (and the build says so) unless the project's `binx.json` lists that package in `"build": {"allow_unchecked": [...]}`.
-- A package may import the standard modules that reach outside the program (`net`, `tls`, `http`, `fs`, `sqlite`, `env`, `command`) only if the project's `"permissions"` allows it; a forbidden import is a build error.
+- A package may import the standard modules that reach outside the program (`net`, `tls`, `http`, `websocket`, `fs`, `sqlite`, `env`, `command`) only if the project's `"permissions"` allows it; a forbidden import is a build error.
 
 The package format, resolution and signing are specified in the packages part.
 

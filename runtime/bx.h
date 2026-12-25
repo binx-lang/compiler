@@ -423,6 +423,7 @@ typedef struct BxWorker {
     // to interrupt it (a process of another worker may end and be freed at
     // any moment, so they never read it through `current`).
     int64_t current_prio;
+    _Atomic(void *) kept; // the WebSocket whose answers this turn keeps (websocket.c)
 } __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing
 
 _Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");
@@ -440,6 +441,10 @@ _Static_assert(offsetof(BxWorker, xregs) == 312, "switch_x86_64.s offsets");
 #define CSTACK_MARGIN ((size_t)64 << 10) // below the limit: guard page + room for a panic
 
 extern _Thread_local BxWorker *bx_tls_worker;
+void bx_ws_send_kept(BxWorker *w); // websocket.c
+static inline void bx_ws_let_go(BxWorker *w) {
+    if (atomic_load_explicit(&w->kept, memory_order_relaxed)) bx_ws_send_kept(w);
+}
 BxProc *bx_current(void);
 // What a crashed or stopped process held, released by the module that made
 // it: set by fs.c and tls.c when first used, so programs that never use
