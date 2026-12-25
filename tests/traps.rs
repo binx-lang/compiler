@@ -225,13 +225,10 @@ fn main() {
     );
 }
 
-#[test]
-fn the_guard_passes_it_on() {
-    let d = project(
-        "guard",
-        r#""traps": {"env": ["OLD_ADMIN_KEY"]}"#,
-        "import env\n\nfn main() {\n  let _ = env.get(\"OLD_ADMIN_KEY\")\n}\n",
-    );
+/// Runs a program under `binx guard`: what `--tell` was told, and what the
+/// guard printed.
+fn guarded(name: &str, setting: &str, main: &str) -> (String, String) {
+    let d = project(name, setting, main);
     fs::write(d.join("tell.sh"), "#!/bin/sh\necho \"$1\" >> told.txt\n").unwrap();
     let ok = Command::new("chmod")
         .args(["+x", "tell.sh"])
@@ -240,11 +237,52 @@ fn the_guard_passes_it_on() {
         .unwrap();
     assert!(ok.success());
     assert!(run(&d, &["build", "main.bx", "-o", "app"]).status.success());
-    run(&d, &["guard", "--tell", "./tell.sh", "./app"]);
-    let told = fs::read_to_string(d.join("told.txt")).unwrap();
+    let o = run(&d, &["guard", "--tell", "./tell.sh", "./app"]);
+    (
+        fs::read_to_string(d.join("told.txt")).unwrap_or_default(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+/// Everything a program says is passed on, even right before its end.
+#[test]
+fn the_guard_passes_it_on() {
+    let (told, said) = guarded(
+        "guard",
+        r#""traps": {"env": ["OLD_ADMIN_KEY"]}"#,
+        r#"import env
+import traps
+
+fn main() {
+  for i in 0..80 {
+    traps.sprung("customer {i} was opened")
+  }
+  let _ = env.get("OLD_ADMIN_KEY")
+}
+"#,
+    );
+    for i in 0..20 {
+        assert!(
+            told.contains(&format!("customer {i} was opened")),
+            "{i} is missing from:\n{told}\nthe guard said:\n{said}"
+        );
+    }
     assert!(
         told.contains("the trap \"OLD_ADMIN_KEY\" was touched"),
-        "{told}"
+        "{told}\nthe guard said:\n{said}"
+    );
+}
+
+#[test]
+fn the_guard_passes_on_the_trap_that_stops_the_program() {
+    let (told, said) = guarded(
+        "guard-stop",
+        r#""traps": {"env": ["OLD_ADMIN_KEY"], "then": "stop"}"#,
+        "import env\n\nfn main() {\n  let _ = env.get(\"OLD_ADMIN_KEY\")\n}\n",
+    );
+    assert!(
+        told.contains("the trap \"OLD_ADMIN_KEY\" was touched"),
+        "{told}\nthe guard said:\n{said}"
     );
 }
 
