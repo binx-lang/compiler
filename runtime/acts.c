@@ -81,7 +81,9 @@ void bx_acts_init(void) {
     if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
     const char *t = getenv("TMPDIR");
     if (!bx_full_path(t && *t ? t : "/tmp", tmp, sizeof tmp)) tmp[0] = 0;
-    char *text = strdup(bx_opt_acts); // stays: names and patterns point into it
+    // Stays: names and patterns point into it. (`kept`, for the leak checker.)
+    static char *volatile kept;
+    char *text = kept = strdup(bx_opt_acts);
     if (!text) bx_fatal("out of memory");
     for (char *l = text, *end; *l; l = end + 1) {
         end = strchr(l, '\n');
