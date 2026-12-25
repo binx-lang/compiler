@@ -217,7 +217,12 @@ impl Made<'_> {
                 for sid in &cases {
                     let case = &self.chk.structs[*sid];
                     let fields = case.fields.clone();
-                    let bare = case.name.rsplit('.').next().unwrap_or(&case.name).to_string();
+                    let bare = case
+                        .name
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(&case.name)
+                        .to_string();
                     let names = |v: char| -> String {
                         let list: Vec<String> =
                             (0..fields.len()).map(|i| format!("{v}{i}")).collect();
@@ -332,7 +337,9 @@ impl Made<'_> {
         let (named, copies) = match &before.kind {
             ExprKind::Var(n) => (Some(n), None),
             ExprKind::AsFunc(made, _) => match &made.kind {
-                ExprKind::Call { name, .. } => (name.strip_suffix("$env").map(|_| name), Some(made)),
+                ExprKind::Call { name, .. } => {
+                    (name.strip_suffix("$env").map(|_| name), Some(made))
+                }
                 _ => (None, None),
             },
             _ => (None, None),
@@ -789,9 +796,23 @@ fn same_code(l: &Expr, r: &Expr, other: &dyn Fn(&str) -> Option<String>) -> bool
         (Unary(p, x), Unary(q, y)) => p == q && same(x, y),
         (Binary(p, a, b), Binary(q, c, d)) => p == q && same(a, c) && same(b, d),
         (Coalesce(a, b), Coalesce(c, d)) => same(a, c) && same(b, d),
-        (Field { base: x, name: n, .. }, Field { base: y, name: m, .. }) => n == m && same(x, y),
+        (
+            Field {
+                base: x, name: n, ..
+            },
+            Field {
+                base: y, name: m, ..
+            },
+        ) => n == m && same(x, y),
         (Index { base: x, index: i }, Index { base: y, index: j }) => same(x, y) && same(i, j),
-        (Call { name: n, args: x, .. }, Call { name: m, args: y, .. }) => n == m && all(x, y),
+        (
+            Call {
+                name: n, args: x, ..
+            },
+            Call {
+                name: m, args: y, ..
+            },
+        ) => n == m && all(x, y),
         (
             Method {
                 recv: x,

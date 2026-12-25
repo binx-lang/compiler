@@ -74,6 +74,8 @@ fn every_setting_and_key_is_on_the_settings_page() {
         "`name`",
         "`edition`",
         "`dependencies`",
+        "`replace`",
+        "`packages.wait_days`",
         "`build.profile`",
         "`build.allow_unchecked`",
         "`processes.memory`",

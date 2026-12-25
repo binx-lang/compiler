@@ -7,7 +7,7 @@ binx check [--fix [--yes]] <file.bx>
 binx fmt [--check] <files or folders...>
 binx new [none|web|cli|lib] <name>
 binx init [name]
-binx add <repository or folder>[@version] [--as name]
+binx add [--exact] <repository or folder>[@version] [--as name]
 binx remove <name>
 binx update [name]
 binx allow [name]

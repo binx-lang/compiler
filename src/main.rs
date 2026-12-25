@@ -58,6 +58,7 @@ mod task;
 mod testrun;
 mod textdiff;
 mod top;
+mod trust;
 mod update;
 mod upgrade;
 mod waiting;
@@ -199,7 +200,7 @@ usage:
 
 packages (binx.json and binx.lock, in your project's folder):
   binx init [name]                                            start a project: create binx.json
-  binx add <repository>[@version] [--as name]                 add a package, e.g.
+  binx add [--exact] <repository>[@version] [--as name]       add a package, e.g.
                                                               binx add github.com/acme/money
   binx allow [name...]                                        let packages use what they need (the
                                                               network, files...), in binx.json

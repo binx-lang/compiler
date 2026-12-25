@@ -58,6 +58,8 @@ Three rules hold for all of them:
 | `binx` | The oldest binx the project builds with: an older one stops with "this needs binx 0.2 or newer" before anything else | `">= 0.2"`, `">= 0.2.1"` | none (`binx init` writes the version it is) | [Packages](packages.md#binxjson) |
 | `offline` | `true`: every command builds from what's here (`vendor/`, the shared store, `binx.lock`) and never reaches the network | `true`, `false` | `false` | [Building offline](packages.md#building-offline---offline) |
 | `dependencies` | Packages: the name you `import` → where it comes from | `"github.com/acme/money@1.2.0"`, a URL, a branch, `"../folder"` | none | [Packages](packages.md#binxjson) |
+| `replace` | Takes a package from somewhere else, for your project and every package that asks for it. A package's own `replace` is ignored | `{"github.com/acme/money": "../money"}`, or a repository with its version | none | [Your own copy of a package](packages.md#your-own-copy-of-a-package-replace) |
+| `packages.wait_days` | How many days a new version waits before `binx add` and `binx update` take it. One you ask for by number, or that fixes a known security problem, doesn't wait | a whole number from `0` (no wait) to `365` | `7` | [New versions wait](packages.md#new-versions-wait) |
 | `build.profile` | Which checks to turn off in your code, as another language's fast build does | `"safe"`, `"go"`, `"rust"`, `"c"` | `"safe"` | [Profiles](cli.md#profiles-another-languages-trade-offs) |
 | `build.top` | Whether [`binx top`](cli.md#binx-top) can watch the built program | `true`, `false` | `false` for `binx build`, `true` for `binx run` | [`binx top`](cli.md#binx-top) |
 | `build.allow_unchecked` | Packages whose own `@unchecked` settings apply (others' are ignored) | package names | none | [Safety](packages.md#safety) |
@@ -151,7 +153,7 @@ Other commands:
 | `binx tags [<name>...] [--json] [--all] [--in <folder>]` | List the code marked `#[Tag(...)]`: every tag, or each place with all the names given; `--json` for tools, `--all` also reads downloaded packages, `--in` another folder ([`binx tags`](cli.md#binx-tags)) |
 | `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |
-| `binx add <repo>[@version] [--as <name>]` | Add a package, under another name with `--as` |
+| `binx add [--exact] <repo>[@version] [--as <name>]` | Add a package, under another name with `--as`; `--exact` adds one whose name [looks like a known package's](packages.md#names-that-look-alike) |
 
 ## Settings on a function: one function
 
@@ -228,6 +230,7 @@ For the compiler:
 | `BINX_KITS_URL=url-or-folder` | Where kits are downloaded from: a mirror, or a folder of kit files (offline computers) |
 | `BINX_KITS_SUMS=path` | A `SHA256SUMS` file to check kits against instead of the checksums inside BinX, for kits you build yourself with `kits/build.sh` |
 | `BINX_ADVISORIES_URL=url-or-file` | Where `binx audit` reads the advisories list: a mirror's address, or a file. Default: `advisories.json` in binx-packages/packages |
+| `BINX_SEEN_URL=url-or-file` | Where `binx add`, `binx update` and `binx outdated` read when each package version was first seen (see [New versions wait](packages.md#new-versions-wait)): a mirror's address, or a file. Default: `seen.json` in binx-packages/packages |
 | `PATH` | `binx task` runs commands with binx's own folder first on it, so `binx` in a task is the binx running it. Tasks also get `BINX_TASK`, the running task's name |
 | `BINX_LLD=path` | A linker of your own (`ld.lld`) for `--target`, instead of the kit's |
 | `BINX_LLVM=0` | Compile everything with BinX's own back end, without LLVM |

@@ -82,7 +82,12 @@ fn public(module: &str, src: &str) -> Vec<String> {
             }
         } else if let Some((_, false)) = &inside {
             // A field, or an enum's case.
-            let what = text.split("//").next().unwrap().trim().trim_end_matches(',');
+            let what = text
+                .split("//")
+                .next()
+                .unwrap()
+                .trim()
+                .trim_end_matches(',');
             out.push(format!("  {}", full(what)));
         }
     }
@@ -102,14 +107,21 @@ fn nothing_public_disappears() {
         let module = f.file_stem().unwrap().to_string_lossy().into_owned();
         now.extend(public(&module, &fs::read_to_string(f).unwrap()));
     }
-    assert!(now.len() > 300, "only {} found: is the reader wrong?", now.len());
+    assert!(
+        now.len() > 300,
+        "only {} found: is the reader wrong?",
+        now.len()
+    );
     let path = "tests/std_api.txt";
     if std::env::var("BINX_UPDATE_DOCS").is_ok() {
         fs::write(path, now.join("\n") + "\n").unwrap();
     }
     let known = fs::read_to_string(path).unwrap_or_default();
     let known: Vec<&str> = known.lines().collect();
-    let gone: Vec<&&str> = known.iter().filter(|l| !now.iter().any(|n| n == **l)).collect();
+    let gone: Vec<&&str> = known
+        .iter()
+        .filter(|l| !now.iter().any(|n| n == **l))
+        .collect();
     assert!(
         gone.is_empty(),
         "these changed or are gone from the standard library, which breaks the code that uses them (docs/stability.md):\n{gone:#?}\nif that's meant, run `BINX_UPDATE_DOCS=1 cargo test --release --test std_api` and say it in CHANGELOG.md"
