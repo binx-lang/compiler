@@ -213,6 +213,27 @@ enum End {
     Asked,
 }
 
+/// How long the guard reads on after the program's end, if something the
+/// program started keeps the pipe open.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
+/// A warning the program sent (it has printed it itself).
+fn pass_on(o: &Options, name: &str, text: &str) {
+    let text = text.strip_prefix("warning: ").unwrap_or(text);
+    cry(o, &format!("{name}: {text}"));
+}
+
+/// The program has ended: what it said just before is still in the pipe, and
+/// matters most (a trap that stops the program says so, then stops it).
+fn last_words(o: &Options, name: &str, news: &Receiver<News>) {
+    let end = Instant::now() + LAST_WORDS;
+    while let Ok(n) = news.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        if let News::Late(text) = n {
+            pass_on(o, name, &text);
+        }
+    }
+}
+
 /// Follows one run until it ends.
 fn follow(o: &Options, name: &str, child: &mut Child, news: &Receiver<News>) -> End {
     let mut last = Instant::now();
@@ -229,20 +250,18 @@ fn follow(o: &Options, name: &str, child: &mut Child, news: &Receiver<News>) -> 
                 }
                 (last, heard, told) = (Instant::now(), true, false);
             }
-            // The program has printed the warning itself.
-            Ok(News::Late(text)) => {
-                let text = text.strip_prefix("warning: ").unwrap_or(&text);
-                cry(o, &format!("{name}: {text}"));
-            }
+            Ok(News::Late(text)) => pass_on(o, name, &text),
             Err(RecvTimeoutError::Timeout) => {}
             // The pipe closed: it has ended, or is about to.
             Err(RecvTimeoutError::Disconnected) => thread::sleep(LOOK),
         }
         if let Ok(Some(status)) = child.try_wait() {
+            last_words(o, name, news);
             return End::Exited(status);
         }
         if watch::asked_to_stop() {
             watch::stop(child);
+            last_words(o, name, news);
             return End::Asked;
         }
         if told || last.elapsed() < o.within {
@@ -265,6 +284,7 @@ fn follow(o: &Options, name: &str, child: &mut Child, news: &Receiver<News>) -> 
         );
         if o.restart {
             watch::stop(child);
+            last_words(o, name, news);
             return End::Frozen;
         }
     }
