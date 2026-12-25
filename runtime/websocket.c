@@ -5,10 +5,15 @@
 // Each open connection has a Ws, found by its socket. It's freed when the
 // socket closes, whoever closes it (bx_fd_forget: also when the process
 // that had it crashed), so nothing has to remember to do it.
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "bx.h"
 
@@ -17,6 +22,8 @@ unsigned char *bx_deflate_message(const unsigned char *src, size_t n, int level,
 BxStr *bx_inflate_raw(const unsigned char *src, size_t n, int64_t max, int *too_big);                // fs.c
 void *bx_crypto_random(int64_t n);                                                                   // crypto.c
 extern int64_t (*bx_tls_socket)(int64_t session);                                                   // tls.c
+int64_t bx_fd_of(int64_t h);                                                                        // sched.c
+int bx_simnet_is(int64_t fd);                                                                       // simnet.c
 
 enum { TEXT = 1, BINARY = 2, CLOSE = 8, PING = 9, PONG = 10 };
 // What bx_ws_next gives when it can't go on: the close code to send, below 0.
@@ -43,6 +50,14 @@ typedef struct Ws {
     // What bx_ws_take hands over.
     BxStr *ready;
     int64_t code; // of the close frame
+    // Answers that leave together: see bx_ws_keep.
+    int together;
+    int ms;                   // how long the other side may take
+    _Atomic(void *) receiver; // the process that receives
+    bx_lock_t kept_lock;      // `kept`
+    unsigned char *kept;
+    size_t klen, kcap;
+    BxStr *going; // what was kept, for its sender to write
 } Ws;
 
 enum { BUCKETS = 4096 };
@@ -57,7 +72,9 @@ static unsigned bucket(int64_t id) { return (unsigned)id % BUCKETS; } // its low
 static void destroy(Ws *w) {
     free(w->in);
     free(w->msg);
+    free(w->kept);
     if (w->ready) bx_release(w->ready);
+    if (w->going) bx_release(w->going);
     free(w);
 }
 
@@ -104,8 +121,13 @@ void bx_ws_forget(int64_t fd) {
     }
 }
 
-// `id`: the socket's handle, also under TLS.
-int64_t bx_ws_open(int64_t id, int64_t server, int64_t zips, int64_t max) {
+static void let_go_at_exit(void) {
+    if (bx_tls_worker) bx_ws_let_go(bx_tls_worker);
+}
+
+// `id`: the socket's handle, also under TLS. `together`: answers may leave
+// together (never with TLS), and the other side has `ms` to take them.
+int64_t bx_ws_open(int64_t id, int64_t server, int64_t zips, int64_t max, int64_t together, int64_t ms) {
     if (id < 0) return 0;
     bx_ws_forget(id & 0xffffffff);
     Ws *w = calloc(1, sizeof *w);
@@ -115,12 +137,14 @@ int64_t bx_ws_open(int64_t id, int64_t server, int64_t zips, int64_t max) {
     w->server = (int)server;
     w->zips = (int)zips;
     w->max = max;
+    w->together = together && !bx_simnet_is(bx_fd_of(id));
+    w->ms = ms > INT32_MAX ? INT32_MAX : (int)ms;
     unsigned b = bucket(id);
     bx_lock(&table[b].lock);
     w->next = table[b].first;
     table[b].first = w;
     bx_unlock(&table[b].lock);
-    atomic_store(&bx_ws_any, 1);
+    if (!atomic_exchange(&bx_ws_any, 1)) atexit(let_go_at_exit); // os.exit() inside a turn
     return 1;
 }
 
@@ -295,7 +319,9 @@ static int64_t step(Ws *w) {
 int64_t bx_ws_next(int64_t id) {
     Ws *w = get(id);
     if (!w) return GONE;
+    atomic_store_explicit(&w->receiver, bx_tls_worker->current, memory_order_relaxed);
     int64_t r = step(w);
+    if (r == 0) bx_ws_let_go(bx_tls_worker); // it will wait for more
     if (r == 0 && w->at == w->len && w->cap) { // quiet connections hold no buffer
         free(w->in);
         w->in = NULL;
@@ -335,6 +361,153 @@ int64_t bx_ws_mark(int64_t id, int64_t which, int64_t on) {
     int64_t was = atomic_exchange(m, (int)on);
     put(w);
     return was;
+}
+
+/*
+  Answers that leave together.
+
+  A program that sends many messages without waiting for the answers (a game,
+  a feed of prices) has several of them arrive in one read. Answering each
+  with a write of its own is nearly all the work there is: a write costs a
+  few microseconds, and everything else a fraction of one. So while more
+  messages have already arrived, the receiver's answers are kept, and leave
+  with the last one, in one write.
+
+  A kept answer never waits for something slow. It belongs to the worker's
+  turn (BxWorker.kept) and leaves when the receiver has used up what
+  arrived, or when its turn ends, for whatever reason: it waits, crashes,
+  ends, or has run for a time slice (sched.c, worker_loop and monitor). The
+  monitor is another thread, so whoever takes BxWorker.kept out writes it.
+
+  While answers are kept the connection is marked as being written, so
+  another process's message can't pass them.
+*/
+enum { KEEP_AT_MOST = 1 << 16 };
+
+// The rest of a write that the network didn't take at once, on a thread of
+// its own: there's no process to wait.
+typedef struct {
+    Ws *w;
+    int fd; // its own copy, so the number can't become another socket's
+    size_t at;
+} Late;
+
+static void *finish_late(void *arg) {
+    Late *l = arg;
+    Ws *w = l->w;
+    int ok = 1;
+    while (ok && l->at < w->klen) {
+        struct pollfd p = {.fd = l->fd, .events = POLLOUT};
+        int r = poll(&p, 1, w->ms);
+        if (r < 0 && errno == EINTR) continue;
+        ssize_t n = r > 0 ? send(l->fd, w->kept + l->at, w->klen - l->at, 0) : -1;
+        if (n > 0) l->at += (size_t)n;
+        else if (r <= 0 || (errno != EINTR && errno != EAGAIN)) ok = 0;
+    }
+    // Not taken in time: the receiver finds the connection lost.
+    if (!ok) shutdown(l->fd, SHUT_RDWR);
+    close(l->fd);
+    bx_lock(&w->kept_lock);
+    w->klen = 0;
+    bx_unlock(&w->kept_lock);
+    atomic_store(&w->writing, 0);
+    put(w);
+    free(l);
+    return NULL;
+}
+
+// Writes what `k`'s turn kept, if it did. From that worker, or the monitor.
+void bx_ws_send_kept(BxWorker *k) {
+    Ws *w = atomic_exchange(&k->kept, NULL);
+    if (!w) return; // the other of the two did
+    bx_lock(&w->kept_lock);
+    int64_t fd = bx_fd_of(w->id);
+    size_t at = 0;
+    while (fd >= 0 && at < w->klen) {
+        ssize_t n = send((int)fd, w->kept + at, w->klen - at, 0);
+        if (n > 0) {
+            at += (size_t)n;
+        } else if (n < 0 && errno == EAGAIN) {
+            Late *l = malloc(sizeof *l);
+            if (!l) bx_fatal("out of memory");
+            *l = (Late){w, dup((int)fd), at};
+            pthread_t t;
+            if (l->fd >= 0 && pthread_create(&t, NULL, finish_late, l) == 0) {
+                pthread_detach(t);
+                bx_unlock(&w->kept_lock);
+                return; // still marked as being written
+            }
+            if (l->fd >= 0) close(l->fd);
+            free(l);
+            shutdown((int)fd, SHUT_RDWR); // half a message can't be taken back
+            break;
+        } else if (!(n < 0 && errno == EINTR)) {
+            break; // broken: the receiver finds out
+        }
+    }
+    w->klen = 0;
+    if (w->kcap > 4096) { // quiet connections hold no buffer
+        free(w->kept);
+        w->kept = NULL;
+        w->kcap = 0;
+    }
+    bx_unlock(&w->kept_lock);
+    atomic_store(&w->writing, 0);
+    put(w);
+}
+
+/*
+  A frame about to be written. 1: it's kept, and will leave with the next
+  ones. 2: earlier ones were kept and it's time: write bx_ws_kept() and then
+  this one; the connection is already marked as being written. 0: write it.
+*/
+int64_t bx_ws_keep(int64_t id, const BxStr *frame) {
+    Ws *w = get(id);
+    if (!w) return 0;
+    BxWorker *k = bx_tls_worker;
+    int64_t r = 0;
+    size_t n = (size_t)frame->len;
+    if (w->together && atomic_load_explicit(&w->receiver, memory_order_relaxed) == (void *)k->current) {
+        // Only the receiver may look. A goodbye doesn't wait: the connection
+        // closes after it, whatever else arrived.
+        int more = w->len > w->at && (frame->data[0] & 15) != CLOSE;
+        bx_lock(&w->kept_lock);
+        void *now = atomic_load(&k->kept);
+        int fits = w->klen + n <= KEEP_AT_MOST;
+        if (now == w && more && fits) {
+            room(&w->kept, &w->kcap, w->klen + n);
+            memcpy(w->kept + w->klen, frame->data, n);
+            w->klen += n;
+            r = 1;
+        } else if (now == w) {
+            if (atomic_exchange(&k->kept, NULL)) { // else the monitor is about to write it
+                w->going = bx_str_from((const char *)w->kept, (int64_t)w->klen);
+                w->klen = 0;
+                r = 2;
+            }
+        } else if (!now && more && n <= KEEP_AT_MOST && !atomic_exchange(&w->writing, 1)) {
+            room(&w->kept, &w->kcap, n);
+            memcpy(w->kept, frame->data, n);
+            w->klen = n;
+            atomic_store(&k->kept, w);
+            r = 1;
+        }
+        bx_unlock(&w->kept_lock);
+        if (r == 1 && !now) return r; // k->kept holds this reference
+    }
+    put(w);
+    if (r == 2) put(w); // the reference k->kept held
+    return r;
+}
+
+BxStr *bx_ws_kept(int64_t id) {
+    Ws *w = get(id);
+    BxStr *s = w ? w->going : NULL;
+    if (w) {
+        w->going = NULL;
+        put(w);
+    }
+    return s ? s : bx_str_from("", 0);
 }
 
 int64_t bx_ws_is_open(int64_t id) {

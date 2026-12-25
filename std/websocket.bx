@@ -35,7 +35,9 @@ import crypto
 import http
 import time
 
-extern fn bx_ws_open(id: Int, server: Bool, zips: Bool, max: Int) -> Bool
+extern fn bx_ws_open(id: Int, server: Bool, zips: Bool, max: Int, together: Bool, ms: Int) -> Bool
+extern fn bx_ws_keep(id: Int, frame: Bytes) -> Int
+extern fn bx_ws_kept(id: Int) -> Bytes
 extern fn bx_ws_feed(id: Int, data: Bytes)
 extern fn bx_ws_next(id: Int) -> Int
 extern fn bx_ws_take(id: Int) -> Bytes
@@ -80,6 +82,10 @@ type Options {
   // Packs messages of 32 bytes and more (permessage-deflate), when the
   // other side can too: less traffic, more work.
   compress: Bool = false
+  // When several messages arrive at once, their answers leave together, in
+  // one write: much faster. None waits for anything slow (see the docs).
+  // false: each leaves by itself. With TLS they always do.
+  together: Bool = true
   // The protocols spoken on top, best first ("graphql-transport-ws").
   protocols: List[String] = []
   // Server: the other sites whose pages may connect, like
@@ -298,8 +304,16 @@ type Socket {
 private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
   let id = s.up.sock
   let ms = s.settings.write_within
+  let kept = bx_ws_keep(id, frame)
+  if kept == 1 {
+    return true
+  }
+  var out = frame
+  if kept == 2 {
+    out = bx_ws_kept(id) + frame
+  }
   var waited = 0
-  while true {
+  while kept == 0 {
     let was = bx_ws_mark(id, WRITING, 1)
     if was < 0 {
       return false
@@ -313,7 +327,7 @@ private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
     time.sleep(1)
     waited += 1
   }
-  let sent = s.up.write(frame, ms) catch _e {
+  let sent = s.up.write(out, ms) catch _e {
     s.up.close()
     return Unavailable("the message wasn't taken within {ms} ms")
   }
@@ -406,8 +420,16 @@ fn accept_with(req: http.Request, options: Options, run: fn(Socket) -> !) -> htt
   res
 }
 
+private fn open(up: http.Upgraded, server: Bool, zips: Bool, o: Options) -> Bool {
+  let plain = match up.link.plain {
+    some(_) -> true
+    none -> false
+  }
+  bx_ws_open(up.sock, server, zips, o.max_message, o.together and plain, o.write_within)
+}
+
 private fn serve(up: http.Upgraded, options: Options, zips: Bool, protocol: String, run: fn(Socket) -> !) {
-  if not bx_ws_open(up.sock, true, zips, options.max_message) {
+  if not open(up, true, zips, options) {
     return
   }
   let ws = Socket(up, true, zips, protocol, options)
@@ -532,7 +554,7 @@ fn connect_with(url: String, options: Options, request: http.Pending) -> Socket!
   // It may only choose from what was offered; and one that kept its
   // dictionary from message to message couldn't be read.
   let agreed = (protocol == "" or options.protocols.contains(protocol)) and (not zips or (options.compress and offers_deflate(extensions) and extensions.contains("server_no_context_takeover")))
-  if not good or not agreed or not bx_ws_open(up.sock, false, zips, options.max_message) {
+  if not good or not agreed or not open(up, false, zips, options) {
     up.close()
     return Invalid(if good { "the server chose a protocol or an extension that wasn't offered" } else { "the server doesn't speak WebSocket at this address" })
   }

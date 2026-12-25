@@ -41,8 +41,10 @@ fn check(name: &str, src: &str) {
 }
 
 /// What every program here starts with: an echo server.
-const START: &str = r#"import http
+const START: &str = r#"import crypto
+import http
 import net
+import process
 import time
 import websocket
 
@@ -82,7 +84,7 @@ fn round(ws: websocket.Socket, text: String) -> ! {
 fn program(tests: &str) -> String {
     let mut src = format!("{START}\n{tests}");
     // Only what the program uses may be imported.
-    for m in ["time"] {
+    for m in ["crypto", "process", "time"] {
         if !src.contains(&format!("{m}.")) {
             src = src.replace(&format!("import {m}\n"), "");
         }
@@ -430,7 +432,7 @@ fn test_wrong_answers() -> ! {
             .replace("PORT", &port.to_string()),
         )
         .replace("\nimport base64\nimport crypto\n", "")
-        .replacen("import http\n", "import base64\nimport crypto\nimport http\n", 1)
+        .replacen("import http\n", "import base64\nimport http\n", 1)
 
     );
 }
@@ -816,4 +818,178 @@ fn a_connection_that_just_goes() {
     }
     let got = reply(s.1, &[frame(0x81, b"still here"), frame(0x88, b"")]);
     assert_eq!(&got[..12], b"\x81\x0astill here");
+}
+
+/// Answers to messages that arrived together leave together, in order; and
+/// none of them waits for anything slow the program does next.
+#[test]
+fn answers_that_leave_together() {
+    let port = free_port();
+    check(
+        "together",
+        &program(
+            &r#"
+// Everything the client sent has arrived before the first receive.
+fn work(ws: websocket.Socket) -> ! {
+  time.sleep(300)
+  while true {
+    let m = ws.receive_text()? ?? ""
+    if m == "" {
+      return
+    }
+    ws.send("got {m}")
+    if m == "sleep" {
+      time.sleep(3_000)
+    }
+    if m == "hash" {
+      // One long call into C: no turn ends while it runs.
+      let costs = crypto.Argon2(memory_kib: 65_536, passes: 60)
+      let _ = crypto.argon2id("a long word".to_bytes(), "salt of 16 bytes".to_bytes(), costs)
+    }
+    if m == "compute" {
+      var n = 0
+      let end = time.now_ms() + 3_000
+      while time.now_ms() < end {
+        n += 1
+      }
+      assert(n > 0)
+    }
+    if m == "crash" {
+      panic("on purpose")
+    }
+  }
+}
+
+fn route(req: http.Request) -> http.Response {
+  if req.path == "/echo" {
+    return websocket.accept(req, slow_echo)
+  }
+  if req.path == "/short" {
+    return websocket.accept_with(req, websocket.Options(write_within: 400), slow_echo)
+  }
+  if req.path == "/apart" {
+    return websocket.accept_with(req, websocket.Options(together: false), slow_echo)
+  }
+  if req.path == "/two" {
+    return websocket.accept(req, two)
+  }
+  websocket.accept(req, work)
+}
+
+fn slow_echo(ws: websocket.Socket) -> ! {
+  time.sleep(300)
+  echo(ws)
+}
+
+fn also(ws: websocket.Socket, done: Channel[Bool]) -> ! {
+  for i in 0..200 {
+    ws.send("also {i}")
+  }
+  done.send(true)
+}
+
+// Another process sends while answers are being kept.
+fn two(ws: websocket.Socket) -> ! {
+  time.sleep(300)
+  let done: Channel[Bool] = channel()
+  spawn also(ws, done)
+  echo(ws)
+  let _ = done.receive()
+}
+
+fn test_nothing_waits_for_something_slow() -> ! {
+  listen(PORT, route)
+  for slow in ["sleep", "hash", "compute", "crash"] {
+    let ws = websocket.connect("ws://localhost:PORT/")
+    ws.send("one")
+    ws.send(slow)
+    ws.send("three")
+    let first = ws.receive_text()
+    assert_eq(first ?? "", "got one")
+    let start = time.now_ms()
+    let second = ws.receive_text()
+    assert_eq(second ?? "", "got {slow}")
+    let took = time.now_ms() - start
+    assert(took < 1_000, "{slow}: {took} ms")
+    if slow != "crash" {
+      let third = ws.receive_text()
+      assert_eq(third ?? "", "got three")
+      let whole = time.now_ms() - start
+      assert(whole > 300, "{slow} should take a while, not {whole} ms")
+    }
+    ws.close()
+  }
+}
+
+fn test_many_in_order() -> ! {
+  for path in ["echo", "apart"] {
+    let ws = websocket.connect("ws://localhost:PORT/{path}")
+    let big = long(3_000)
+    for i in 0..1_000 {
+      ws.send(if i % 100 == 7 { "{i} {big}" } else { "{i}" })
+    }
+    for i in 0..1_000 {
+      let got = ws.receive_text()? ?? ""
+      assert_eq(got, if i % 100 == 7 { "{i} {big}" } else { "{i}" })
+    }
+    ws.close()
+  }
+}
+
+fn send_all(ws: websocket.Socket, text: String, n: Int) -> ! {
+  for _i in 0..n {
+    ws.send(text)
+  }
+}
+
+// More answers than the network takes at once: they come whole, in order,
+// once the client reads.
+fn test_a_client_that_reads_late() -> ! {
+  let ws = websocket.connect("ws://localhost:PORT/echo")
+  let text = long(400)
+  spawn send_all(ws, text, 4_000)
+  time.sleep(1_500)
+  for _i in 0..4_000 {
+    let got = ws.receive_text()
+    assert_eq(got ?? "", text)
+  }
+  ws.close()
+}
+
+// One that never reads is given up after write_within.
+fn test_a_client_that_never_reads() -> ! {
+  let ws = websocket.connect("ws://localhost:PORT/short")
+  let text = long(400)
+  let sender = spawn send_all(ws, text, 100_000)
+  let end = process.wait_within(sender, 20_000)
+  match end {
+    some(_) -> {}
+    none -> assert(false, "still sending")
+  }
+}
+
+fn test_two_senders() -> ! {
+  let ws = websocket.connect("ws://localhost:PORT/two")
+  for i in 0..300 {
+    ws.send("{i}")
+  }
+  var mine = 0
+  var others = 0
+  for _i in 0..500 {
+    let got = ws.receive_text()? ?? ""
+    if got == "also {others}" {
+      others += 1
+    } else {
+      assert_eq(got, "{mine}")
+      mine += 1
+    }
+  }
+  assert_eq(mine, 300)
+  assert_eq(others, 200)
+  ws.close()
+}
+"#
+            .replace("PORT", &port.to_string()),
+        ),
+    );
 }
