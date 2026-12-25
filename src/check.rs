@@ -381,18 +381,102 @@ const fn list_tool(
 }
 
 pub const LIST_TOOLS: &[ListTool] = &[
-    list_tool(("contains", "_bx_list_contains"), false, &[LP::Item], LR::Bool, LX::ByItem, "if cities.contains(\"Laval\") {"),
-    list_tool(("find", "_bx_list_find"), false, &[LP::Item], LR::OptInt, LX::ByItem, "let at = cities.find(\"Laval\") ?? -1"),
-    list_tool(("first", "_bx_list_first"), false, &[], LR::OptItem, LX::Box, "let next = queue.first() ?? \"nobody\""),
-    list_tool(("last", "_bx_list_last"), false, &[], LR::OptItem, LX::Box, "let newest = orders.last()"),
-    list_tool(("slice", "_bx_list_slice"), false, &[LP::Int, LP::Int], LR::List, LX::Kind, "let page = orders.slice(0, 20)"),
-    list_tool(("sort", "_bx_list_sort"), true, &[], LR::Unit, LX::ByItem, "cities.sort()"),
-    list_tool(("$sort_by", "_bx_list_sort_by"), true, &[LP::Keys], LR::Unit, LX::ByKey, ""),
-    list_tool(("reverse", "_bx_list_reverse"), true, &[], LR::Unit, LX::Nothing, "cities.reverse()"),
-    list_tool(("pop", "_bx_list_pop"), true, &[], LR::OptItem, LX::Box, "let last = stack.pop()"),
-    list_tool(("insert", "_bx_list_insert"), true, &[LP::Int, LP::Item], LR::Unit, LX::Kind, "queue.insert(0, \"Ana\")"),
-    list_tool(("remove_at", "_bx_list_remove_at"), true, &[LP::Int], LR::Item, LX::Nothing, "let gone = queue.remove_at(0)"),
-    list_tool(("truncate", "_bx_list_truncate"), true, &[LP::Int], LR::Unit, LX::Nothing, "top.truncate(10)"),
+    list_tool(
+        ("contains", "_bx_list_contains"),
+        false,
+        &[LP::Item],
+        LR::Bool,
+        LX::ByItem,
+        "if cities.contains(\"Laval\") {",
+    ),
+    list_tool(
+        ("find", "_bx_list_find"),
+        false,
+        &[LP::Item],
+        LR::OptInt,
+        LX::ByItem,
+        "let at = cities.find(\"Laval\") ?? -1",
+    ),
+    list_tool(
+        ("first", "_bx_list_first"),
+        false,
+        &[],
+        LR::OptItem,
+        LX::Box,
+        "let next = queue.first() ?? \"nobody\"",
+    ),
+    list_tool(
+        ("last", "_bx_list_last"),
+        false,
+        &[],
+        LR::OptItem,
+        LX::Box,
+        "let newest = orders.last()",
+    ),
+    list_tool(
+        ("slice", "_bx_list_slice"),
+        false,
+        &[LP::Int, LP::Int],
+        LR::List,
+        LX::Kind,
+        "let page = orders.slice(0, 20)",
+    ),
+    list_tool(
+        ("sort", "_bx_list_sort"),
+        true,
+        &[],
+        LR::Unit,
+        LX::ByItem,
+        "cities.sort()",
+    ),
+    list_tool(
+        ("$sort_by", "_bx_list_sort_by"),
+        true,
+        &[LP::Keys],
+        LR::Unit,
+        LX::ByKey,
+        "",
+    ),
+    list_tool(
+        ("reverse", "_bx_list_reverse"),
+        true,
+        &[],
+        LR::Unit,
+        LX::Nothing,
+        "cities.reverse()",
+    ),
+    list_tool(
+        ("pop", "_bx_list_pop"),
+        true,
+        &[],
+        LR::OptItem,
+        LX::Box,
+        "let last = stack.pop()",
+    ),
+    list_tool(
+        ("insert", "_bx_list_insert"),
+        true,
+        &[LP::Int, LP::Item],
+        LR::Unit,
+        LX::Kind,
+        "queue.insert(0, \"Ana\")",
+    ),
+    list_tool(
+        ("remove_at", "_bx_list_remove_at"),
+        true,
+        &[LP::Int],
+        LR::Item,
+        LX::Nothing,
+        "let gone = queue.remove_at(0)",
+    ),
+    list_tool(
+        ("truncate", "_bx_list_truncate"),
+        true,
+        &[LP::Int],
+        LR::Unit,
+        LX::Nothing,
+        "top.truncate(10)",
+    ),
 ];
 
 /// How values of `t` compare in runtime/list.c (its BY_...), if they have an
@@ -4856,9 +4940,7 @@ impl Checker {
                         self.edited_list(recv, name)?;
                         self.list_order(e, name, &item, args)?
                     }
-                    (_, Type::List(item))
-                        if LIST_TOOLS.iter().any(|t| t.name == name) =>
-                    {
+                    (_, Type::List(item)) if LIST_TOOLS.iter().any(|t| t.name == name) => {
                         let item = (**item).clone();
                         self.list_tool(e, recv, name, &item, args)?
                     }
@@ -5621,7 +5703,10 @@ impl Checker {
         args: &[Arg],
     ) -> R<Type> {
         no_named(args)?;
-        let idx = LIST_TOOLS.iter().position(|t| t.name == name).expect("a tool");
+        let idx = LIST_TOOLS
+            .iter()
+            .position(|t| t.name == name)
+            .expect("a tool");
         let tool = &LIST_TOOLS[idx];
         if tool.edits {
             self.edited_list(recv, name)?;
@@ -5658,7 +5743,9 @@ impl Checker {
         }
         if tool.ret == LR::OptItem && matches!(item, Type::Opt(_)) {
             return Err(Diag::new(
-                format!("`{name}` gives none for an empty list, and these items can be none themselves"),
+                format!(
+                    "`{name}` gives none for an empty list, and these items can be none themselves"
+                ),
                 e.span,
             )
             .help("check `len()`, then read the item by its position: `xs[xs.len() - 1]`"));
