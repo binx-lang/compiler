@@ -381,6 +381,98 @@ The server answers bad input itself, before your handler runs:
 
 If your handler crashes (a panic), only that connection's process stops. Its memory and socket are released, and every other connection keeps being served.
 
+## `websocket`: two-way connections
+
+A WebSocket stays open, and both sides write whenever they want: chat, live maps, games, shared documents. It starts as an HTTP request, so it lives on the same port and in the same handler as your pages. When only the server has news, [Server-Sent Events](#streamed-answers-and-server-sent-events) are simpler.
+
+```binx
+import http
+import websocket
+
+// One visitor. Each connection has a process of its own, so this is plain
+// top-to-bottom code.
+fn talk(ws: websocket.Socket) -> ! {
+  ws.send("Bonjour!")
+  while true {
+    match ws.receive_text()? {
+      some(text) -> ws.send("You said: {text}")
+      none -> return                          // they left
+    }
+  }
+}
+
+fn route(req: http.Request) -> http.Response {
+  match req.path {
+    "/live" -> websocket.accept(req, talk)
+    _ -> http.text("not found").status(404)
+  }
+}
+
+fn main() -> ! {
+  http.serve(8080, route)
+}
+```
+
+In the browser:
+
+```js
+const ws = new WebSocket("ws://localhost:8080/live");   // wss:// with serve_tls
+ws.onmessage = (e) => console.log(e.data);
+ws.onopen = () => ws.send("salut");
+```
+
+And from another BinX program:
+
+```
+let ws = websocket.connect("wss://live.example.com/trucks")
+ws.send("follow 42")
+let first = ws.receive_text()                 // String?: none when it closed
+ws.close()
+```
+
+| Function | What it does |
+|---|---|
+| `websocket.accept(req, run) -> Response` | Return it from the handler: `run` gets the connection as a `websocket.Socket`, and the connection closes when `run` returns. If `run` fails, the message goes to the log, and the visitor only hears code 1011 |
+| `websocket.accept_with(req, options, run)` | The same, with [settings](#websocket-settings) |
+| `websocket.connect(url) -> Socket!` | Connects to a server, in 10 seconds at most. What it answers instead of a WebSocket becomes the failure: `Unauthorized` for a 401, `NotFound` for a 404 |
+| `websocket.connect_with(url, options, request)` | With settings, and an [HTTP request](http-client.md#settings) carrying what the server asks for: `http.request().with_token(token).timeout(5_000)`. Certificates and proxies work as in any request |
+| `websocket.send_to_all(sockets, text) -> List[Socket]` | Sends one text to many connections, and gives those still open. The message is prepared once for everyone |
+
+| On a `Socket` | What it does |
+|---|---|
+| `receive() -> Message?!` | Waits for the next message, `Text(text)` or `Binary(data)`; `none` when the other side closed. Fails with `Unavailable` when the connection was lost, `Invalid` when the other side broke the protocol |
+| `receive_text() -> String?!` | The same, for text only: a binary message ends the connection |
+| `send(text) -> Bool!`, `send_bytes(data)`, `send_message(m)` | Sends a message; `false` when the connection has closed. Fails with `Unavailable`, and closes, when the other side doesn't take it in time |
+| `send_json(value)` | Sends any value as JSON |
+| `is_open() -> Bool` | Whether it can still send, as far as this side has heard |
+| `close()`, `close_with(code, why)` | Says goodbye, waits for the other side's, and closes. Codes: 1000 normal, 1001 going away, 1008 not allowed, 3000 to 4999 your own |
+| `ws.protocol` | The protocol agreed on, `""` for none |
+
+**Many people in one room.** A process holds the list of connections, and the visitors' processes send it what happens: [`examples/servers/chat.bx`](../examples/servers/chat.bx) is a whole chat room, page included. Any process may send on a connection, and messages never mix; only one may receive.
+
+**What it takes care of:** pings and pongs, the closing handshake, messages that come in pieces, and checking that text is valid UTF-8. A connection that goes quiet gets a ping, so a phone that lost its network is noticed. BinX passes all 517 cases of [Autobahn](https://github.com/crossbario/autobahn-testsuite), the test suite other implementations use, as a server and as a client; it declines the ones that ask for a smaller compression window, as the standard allows.
+
+**Other sites' pages are refused.** A browser sends your visitor's cookies with a WebSocket, whichever site the page is from, so any page could speak in their name. BinX answers 403 unless the page is yours or listed in `origins`.
+
+**When the server stops**, it doesn't wait for open WebSockets, which could last for days: they're cut, and a page should connect again.
+
+### WebSocket settings
+
+`websocket.Options(max_message: 65_536, compress: true)`; each has a default:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `max_message` | 1 MB | The largest message taken, in bytes, also once unpacked: a longer one ends the connection |
+| `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. `0`: never |
+| `write_within` | 10,000 ms | How long the other side may take to accept a message. In a room, make it short: one slow visitor holds up the others that long |
+| `compress` | `false` | Packs messages of 32 bytes and more, when the other side can too: less traffic, more work |
+| `protocols` | `[]` | The protocols spoken on top, best first: `["graphql-transport-ws"]` |
+| `origins` | `[]` | Server: the other sites whose pages may connect, like `"https://app.example.com"`; `"*"` is any |
+
+### Another protocol: `http.upgrade`
+
+`http.upgrade("name", run)` answers `101 Switching Protocols` and gives `run` the bare connection, for a protocol of your own that starts as an HTTP request; `http.request().upgrade(url, "name")` asks a server for one. Both give an `http.Upgraded`: `read(ms) -> Bytes?!`, `write(data, ms) -> Bool!`, `close()`, and `rest`, what had already arrived.
+
 ## `tls`: encrypted connections
 
 TLS 1.2 and 1.3, for HTTPS and anything else that runs over TLS (databases, mail, your own protocols). It's [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited TLS library, built into BinX: programs stay single files that need no OpenSSL where they run, and programs that don't use TLS don't include it.
@@ -662,6 +754,9 @@ let back = gzip.decompress(small)?          // the same bytes again
 | `gzip.compress_level(data, level) -> Bytes` | At a level from 0 (stored as it is, fastest) to 9 (smallest, slowest); outside 0 to 9, the nearest |
 | `gzip.decompress(data) -> Bytes!` | The original data, every member of it if there are several. Fails with `Invalid` if it isn't gzip, is cut short, or its checksum doesn't match. |
 | `gzip.decompress_up_to(data, max) -> Bytes!` | The same, for data from someone else: 1 MB of gzip can hold 1 GB. It stops at `max` bytes and fails with `Invalid` and `e.fields["too_large"]`, so the rest never takes memory. The [HTTP client](http-client.md) uses it for gzipped answers |
+| `gzip.deflate(data, level) -> Bytes` | Raw deflate, without gzip's header and checksum: what's inside ZIP files, PDFs and many protocols |
+| `gzip.inflate(data, max) -> Bytes!` | The original data from raw deflate, up to `max` bytes; fails like `decompress_up_to` |
+| `gzip.crc32(data, before) -> Int` | The checksum of gzip, ZIP and PNG. `before` is 0, or the result so far for data in pieces: `gzip.crc32(second, gzip.crc32(first, 0))`. It finds accidents, not attacks: for those, `crypto.sha256` |
 
 The same data always gives the same bytes (the header holds no time or file name), so compressed files can be compared and cached. Files ending in `.gz` don't need this module: `fs.read` and `fs.open` decompress them as they read. It is all in BinX's runtime: nothing to install.
 

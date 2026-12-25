@@ -533,6 +533,28 @@ fn main() -> ! {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// examples/servers/chat.bx, with two visitors.
+#[test]
+fn the_chat_room() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = fs::read_to_string(root.join("examples/servers/chat.bx")).unwrap();
+    let s = serve("chat", &src.replace("8080", "PORT"));
+    let mut both = Vec::new();
+    for _ in 0..2 {
+        let (mut c, head) = ask(s.1, ("GET / ", "GET /chat "));
+        assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+        let mut b = [0u8; 12];
+        c.read_exact(&mut b).unwrap();
+        both.push((c, b));
+    }
+    assert_eq!(&both[0].1, b"\x81\x0a1 here now");
+    assert_eq!(&both[1].1, b"\x81\x0a2 here now");
+    both[1].0.write_all(&frame(0x81, b"Bonjour!")).unwrap();
+    let mut b = [0u8; 22];
+    both[0].0.read_exact(&mut b).unwrap();
+    assert_eq!(&b, b"\x81\x0a2 here now\x81\x08Bonjour!");
+}
+
 // ---------------------------------------------------------------- raw frames
 
 struct Server(Child, u16, PathBuf);
@@ -546,10 +568,8 @@ impl Drop for Server {
 }
 
 fn server(name: &str) -> Server {
-    let dir = temp(name);
-    let port = free_port();
-    fs::write(
-        dir.join("main.bx"),
+    serve(
+        name,
         r#"import http
 import websocket
 
@@ -566,10 +586,15 @@ fn main() -> ! {
   let o = websocket.Options(max_message: 100_000, compress: true)
   http.serve(PORT, fn(req) => websocket.accept_with(req, o, echo))
 }
-"#
-        .replace("PORT", &port.to_string()),
+"#,
     )
-    .unwrap();
+}
+
+/// Builds and starts this program, with a free port for PORT.
+fn serve(name: &str, src: &str) -> Server {
+    let dir = temp(name);
+    let port = free_port();
+    fs::write(dir.join("main.bx"), src.replace("PORT", &port.to_string())).unwrap();
     // Not `binx run`: killing that would leave the program running.
     let o = Command::new(env!("CARGO_BIN_EXE_binx"))
         .args(["build", "main.bx", "-o", "server"])
@@ -761,6 +786,23 @@ fn pieces_pings_and_single_bytes() {
         ),
         want
     );
+}
+
+/// Many programs unpack a whole connection with one unpacker, which stops at
+/// a block marked as the last: no message may have one.
+#[test]
+fn packed_messages_never_end_the_stream() {
+    let s = server("stream");
+    let text = b"Montreal, Laval, Montreal, Laval, Montreal, Laval";
+    let sent = [frame(0x81, text), frame(0x81, text), frame(0x88, b"")];
+    let got = reply(s.1, &sent);
+    let size = got[1] as usize;
+    assert!(size < text.len(), "{got:?}");
+    assert_eq!(got[0], 0xc1);
+    // The first bit says "last". The end is an empty stored block, cut short.
+    assert_eq!((got[2] & 1, got[1 + size]), (0, 0), "{got:?}");
+    // Each stands by itself: the same text gives the same bytes.
+    assert_eq!(got[..2 + size], got[2 + size..2 * (2 + size)]);
 }
 
 /// A connection that ends in the middle of a frame, or without a goodbye,

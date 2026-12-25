@@ -465,7 +465,7 @@ static void gz_huff(Gz *z, size_t limit) {
         int sym = huff_decode(z, &z->lit);
         if (sym < 256) {
             if (sym < 0) {
-                z->bad = "a compressed block is corrupt";
+                if (!z->bad) z->bad = "a compressed block is corrupt";
                 break;
             }
             *o++ = (unsigned char)sym;
@@ -478,13 +478,13 @@ static void gz_huff(Gz *z, size_t limit) {
         }
         sym -= 257;
         if (sym >= 29) {
-            z->bad = "a compressed block is corrupt";
+            if (!z->bad) z->bad = "a compressed block is corrupt";
             break;
         }
         int len = LEN_BASE[sym] + (int)gz_bits(z, LEN_EXTRA[sym]);
         int d = huff_decode(z, &z->dist);
         if (d < 0 || d >= 30) {
-            z->bad = "a compressed block is corrupt";
+            if (!z->bad) z->bad = "a compressed block is corrupt";
             break;
         }
         int dist = DIST_BASE[d] + (int)gz_bits(z, DIST_EXTRA[d]);
@@ -548,20 +548,20 @@ static int gz_more(Gz *z) {
                 gz_align(z);
                 uint32_t len = gz_bits(z, 16), nlen = gz_bits(z, 16);
                 if ((len ^ 0xffff) != nlen) {
-                    z->bad = "a stored block is corrupt";
+                    if (!z->bad) z->bad = "a stored block is corrupt";
                     break;
                 }
                 z->stored_left = len;
                 z->state = GZ_STORED;
             } else if (type == 1 || type == 2) {
                 if (gz_tables(z, type == 2)) {
-                    z->bad = "a compressed block is corrupt";
+                    if (!z->bad) z->bad = "a compressed block is corrupt";
                     break;
                 }
                 z->copy_len = 0;
                 z->state = GZ_HUFF;
             } else {
-                z->bad = "a block has an invalid type";
+                if (!z->bad) z->bad = "a block has an invalid type";
             }
             break;
         }

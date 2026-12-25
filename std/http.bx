@@ -677,7 +677,7 @@ private fn hear_out(sock: Int) {
 
 // One connection, plain or TLS: `read`, `write` and `close` act on `conn`,
 // and `sock` is the socket under it.
-fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response, secure: Bool) {
+private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response, secure: Bool) {
   var buf = ""
   var out = ""
   // The last answer was a refusal: see hear_out.

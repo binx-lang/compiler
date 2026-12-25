@@ -189,6 +189,9 @@ fn gzip.compress(data: Bytes) -> Bytes
 fn gzip.compress_level(data: Bytes, level: Int) -> Bytes
 fn gzip.decompress(data: Bytes) -> Bytes!
 fn gzip.decompress_up_to(data: Bytes, max: Int) -> Bytes!
+fn gzip.deflate(data: Bytes, level: Int) -> Bytes
+fn gzip.inflate(data: Bytes, max: Int) -> Bytes!
+fn gzip.crc32(data: Bytes, before: Int) -> Int
 enum http.Shutdown
   http.Shutdown.Graceful(seconds: Int)
   http.Shutdown.Immediate
@@ -268,10 +271,19 @@ fn http.plain_close(fd: Int)
 fn http.plain_gone(fd: Int) -> Bool
 fn http.watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown)
 fn http.serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
-fn http.serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response)
 enum http.Streaming
   http.Streaming.NotStreamed
   http.Streaming.Streamed(run: fn(Stream))
+  http.Streaming.HandedOver(run: fn(Upgraded))
+type http.Upgraded
+  http.Upgraded.link: Link
+  http.Upgraded.sock: Int
+  http.Upgraded.rest: Bytes
+  http.Upgraded.answer: Response
+fn http.Upgraded.read(self, ms: Int) -> Bytes?!
+fn http.Upgraded.write(self, data: Bytes, ms: Int) -> Bool!
+fn http.Upgraded.close(self)
+fn http.upgrade(protocol: String, run: fn(Upgraded)) -> Response
 type http.Stream
   http.Stream.conn: Int
   http.Stream.put: fn(Int, String) -> Bool
@@ -341,6 +353,7 @@ fn http.Pending.put(self, url: String, data: Json) -> Response!
 fn http.Pending.patch(self, url: String, data: Json) -> Response!
 fn http.Pending.send(self, method: String, url: String) -> Response!
 fn http.Pending.call(self, method: String, url: String) -> Call
+fn http.Pending.upgrade(self, url: String, protocol: String) -> Upgraded!
 type http.Call
   http.Call.pending: Pending
   http.Call.method: String
@@ -954,3 +967,41 @@ fn tls.handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn!
 fn traps.caught(text: String) -> Bool
 fn traps.sprung(what: String)
 fn traps.count() -> Int
+let websocket.WRITING
+let websocket.READING
+let websocket.SAID_CLOSE
+let websocket.TEXT
+let websocket.BINARY
+let websocket.CLOSE
+let websocket.PING
+let websocket.PONG
+type websocket.Options
+  websocket.Options.max_message: Int = 1_048_576
+  websocket.Options.ping_every: Int = 30_000
+  websocket.Options.write_within: Int = 10_000
+  websocket.Options.compress: Bool = false
+  websocket.Options.protocols: List[String] = []
+  websocket.Options.origins: List[String] = []
+enum websocket.Message
+  websocket.Message.Text(text: String)
+  websocket.Message.Binary(data: Bytes)
+type websocket.Socket
+  websocket.Socket.up: http.Upgraded
+  websocket.Socket.server: Bool
+  websocket.Socket.zips: Bool
+  websocket.Socket.protocol: String
+  websocket.Socket.settings: Options
+fn websocket.Socket.receive(self) -> Message?!
+fn websocket.Socket.receive_text(self) -> String?!
+@ignorable fn websocket.Socket.send(self, text: String) -> Bool!
+@ignorable fn websocket.Socket.send_bytes(self, data: Bytes) -> Bool!
+@ignorable fn websocket.Socket.send_message(self, m: Message) -> Bool!
+@ignorable fn websocket.Socket.send_json(self, value: Json) -> Bool!
+fn websocket.Socket.is_open(self) -> Bool
+fn websocket.Socket.close(self)
+fn websocket.Socket.close_with(self, code: Int, why: String)
+fn websocket.send_to_all(sockets: List[Socket], text: String) -> List[Socket]
+fn websocket.accept(req: http.Request, run: fn(Socket) -> !) -> http.Response
+fn websocket.accept_with(req: http.Request, options: Options, run: fn(Socket) -> !) -> http.Response
+fn websocket.connect(url: String) -> Socket!
+fn websocket.connect_with(url: String, options: Options, request: http.Pending) -> Socket!

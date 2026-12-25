@@ -13,7 +13,7 @@
 #include "bx.h"
 
 int bx_utf8_valid(const unsigned char *p, int64_t n);                                               // runtime.c
-unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t before, size_t after, size_t *len);
+unsigned char *bx_deflate_message(const unsigned char *src, size_t n, int level, size_t *len);        // deflate.c
 BxStr *bx_inflate_raw(const unsigned char *src, size_t n, int64_t max, int *too_big);                // fs.c
 void *bx_crypto_random(int64_t n);                                                                   // crypto.c
 extern int64_t (*bx_tls_socket)(int64_t session);                                                   // tls.c
@@ -367,9 +367,7 @@ BxStr *bx_ws_frame(int64_t op, const BxStr *data, int64_t server, int64_t zips) 
     unsigned char *packed = NULL;
     if (zips && n >= 32) {
         size_t len;
-        packed = bx_deflate(from, n, 1, 0, 1, &len);
-        // A last block, then an empty byte: RFC 7692, 7.2.3.4.
-        packed[len++] = 0;
+        packed = bx_deflate_message(from, n, 1, &len);
         if (len < n) {
             from = packed;
             n = len;
