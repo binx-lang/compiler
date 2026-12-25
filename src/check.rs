@@ -4056,9 +4056,10 @@ impl Checker {
     fn always_byte(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Int(v) => (0..=255).contains(v),
-            ExprKind::Binary(BinOp::BitAnd, a, b) => [a, b]
-                .iter()
-                .any(|x| matches!(x.kind, ExprKind::Int(v) if (0..=255).contains(&v))),
+            ExprKind::Binary(BinOp::BitAnd, a, b) => self.always_byte(a) || self.always_byte(b),
+            ExprKind::Binary(BinOp::BitOr | BinOp::BitXor, a, b) => {
+                self.always_byte(a) && self.always_byte(b)
+            }
             ExprKind::Index { base, .. } => {
                 matches!(&self.types[base.id], Type::List(t) if **t == Type::Byte)
             }

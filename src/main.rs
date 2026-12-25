@@ -3139,3 +3139,23 @@ fn interp_cmd(args: &[String]) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file git doesn't have (`.gitignore` hid the assembly once: on a
+    /// Mac, `*.s` is `*.S` too) shows here, not in a link that fails.
+    #[test]
+    fn every_part_of_the_tls_code_is_there() {
+        let here: Vec<&str> = MBEDTLS.iter().map(|(n, _)| *n).collect();
+        for part in [
+            "mlkem/mlkem.c",
+            "mlkem/mlkem_asm.S",
+            "mldsa/mldsa.c",
+            "mldsa/mldsa_asm.S",
+        ] {
+            assert!(here.contains(&part) && compiled_alone(part), "{part}");
+        }
+    }
+}

@@ -131,6 +131,7 @@ pub fn generate(
         loops: Vec::new(),
         restless: HashSet::new(),
         giving: None,
+        ends: HashSet::new(),
         settled: Vec::new(),
         unique: Vec::new(),
         len_regs: Vec::new(),
@@ -392,6 +393,9 @@ struct Gen<'a> {
     restless: HashSet<String>,
     /// `x = f(x, ...)`: the place and the argument to hand over (see `give`).
     giving: Option<(Expr, *const Expr)>,
+    /// What this function gives back when it ends here: a variable among
+    /// these is moved out, not copied, as nothing reads it afterwards.
+    ends: HashSet<usize>,
     /// Index expressions of a place already evaluated, into a slot
     /// (see `settle_indexes`): (expression id, slot, is a reference).
     settled: Vec<(usize, usize, bool)>,
@@ -1651,6 +1655,11 @@ impl<'a> Gen<'a> {
             self.slot_op("str", &format!("x{i}"), slot);
         }
         let want = f.ret.is_some();
+        self.ends.clear();
+        if want {
+            crate::check::tails(&f.body, &mut self.ends);
+            returned(&f.body, &mut self.ends);
+        }
         let sym = symbol(&f.module, &f.name, false);
         self.cur_sym = sym.clone();
         if self.compute.contains(&sym) {
@@ -1785,10 +1794,23 @@ impl<'a> Gen<'a> {
             .collect();
         let mut epi = String::new();
         if !refs.is_empty() {
+            // Often nothing is left in them (moved out, or never set), or
+            // others keep the value too: then the runtime isn't needed.
             epi.push_str("    str x0, [sp, #-16]!\n");
             for &k in &refs {
-                let _ = writeln!(epi, "    ldr x0, [x29, #{}]", 16 + 8 * k);
+                let _ = writeln!(
+                    epi,
+                    "    ldr x0, [x29, #{}]\n    cbz x0, Lkept{k}_@",
+                    16 + 8 * k
+                );
+                if refs.len() <= 4 {
+                    let _ = writeln!(
+                        epi,
+                        "    tbnz x0, #0, Lkept{k}_@\n    ldr x16, [x0]\n    subs x16, x16, #1\n    b.le Llast{k}_@\n    str x16, [x0]\n    b Lkept{k}_@\nLlast{k}_@:"
+                    );
+                }
                 epi.push_str(&ccall_text("_bx_release"));
+                let _ = writeln!(epi, "Lkept{k}_@:");
             }
             epi.push_str("    ldr x0, [sp], #16\n");
         }
@@ -1818,6 +1840,8 @@ impl<'a> Gen<'a> {
         // `if` branch in tail position) becomes a copy of the short exit code:
         // a taken branch costs more than a few extra instructions.
         let mut body = std::mem::take(&mut self.body);
+        // (Each copy has labels of its own.)
+        let copy = |g: &mut Self| epi.replace('@', g.label("e").trim_start_matches('L'));
         if refs.len() <= 2 {
             let mut exits = vec![self.ret_label.clone()];
             for line in body.lines().rev() {
@@ -1833,7 +1857,7 @@ impl<'a> Gen<'a> {
             for line in body.split_inclusive('\n') {
                 let to = line.strip_prefix("    b ").map(str::trim_end);
                 if to.is_some_and(|l| exits.contains(l)) {
-                    with_exits.push_str(&epi);
+                    with_exits.push_str(&copy(self));
                 } else {
                     with_exits.push_str(line);
                 }
@@ -1842,7 +1866,7 @@ impl<'a> Gen<'a> {
         }
         out.push_str(&body);
         let _ = writeln!(out, "{}:", self.ret_label);
-        out.push_str(&epi);
+        out.push_str(&copy(self));
         if check {
             let _ = writeln!(out, "{more}:");
             let _ = writeln!(
@@ -3173,7 +3197,9 @@ impl<'a> Gen<'a> {
             ExprKind::Var(name) => {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
-                if is_ref(self.ty(e)) {
+                if self.slots[slot] && self.ends.contains(&e.id) {
+                    self.slot_op("str", "xzr", slot);
+                } else if is_ref(self.ty(e)) {
                     self.retain_x0();
                 }
             }
@@ -5577,6 +5603,38 @@ fn declares(b: &Block, name: &str) -> bool {
         StmtKind::While { body, .. } | StmtKind::For { body, .. } => declares(body, name),
         _ => false,
     })
+}
+
+/// The expressions of every `return` in the block.
+fn returned(b: &Block, out: &mut HashSet<usize>) {
+    fn expr(e: &Expr, out: &mut HashSet<usize>) {
+        let out = std::cell::RefCell::new(out);
+        each_child(e, &mut |x| expr(x, &mut out.borrow_mut()), &mut |b| {
+            returned(b, &mut out.borrow_mut())
+        });
+    }
+    for s in b {
+        match &s.kind {
+            StmtKind::Return(Some(e)) => {
+                out.insert(e.id);
+                expr(e, out);
+            }
+            StmtKind::Let { value, .. } => expr(value, out),
+            StmtKind::Assign { value, .. } => expr(value, out),
+            StmtKind::Expr(e) | StmtKind::Spawn(e) => expr(e, out),
+            StmtKind::While { cond, body } => {
+                expr(cond, out);
+                returned(body, out);
+            }
+            StmtKind::For { iter, body, .. } => {
+                if let ForIter::List(l) = iter {
+                    expr(l, out);
+                }
+                returned(body, out);
+            }
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
 }
 
 /// Does the block push onto variable `name` anywhere?
