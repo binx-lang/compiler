@@ -56,7 +56,11 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
 
 pub fn render(d: &Diag, path: &str, src: &str, color: bool) -> String {
     let start = d.span.start.min(src.len());
-    let line_start = src[..start].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let before = &src.as_bytes()[..start];
+    let line_start = before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |p| p + 1);
     let line = src[..line_start].matches('\n').count() + 1;
     render_at(d, path, src, line, line_start, color)
 }
@@ -76,8 +80,15 @@ fn render_at(
         ("", "", "", "")
     };
 
-    let start = d.span.start.min(src.len());
-    let end = d.span.end.min(src.len()).max(start);
+    // Never inside a letter such as `é`, wherever a mistake was seen.
+    let mut start = d.span.start.min(src.len());
+    while !src.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = d.span.end.min(src.len()).max(start);
+    while !src.is_char_boundary(end) {
+        end += 1;
+    }
     let col = src[line_start..start].chars().count() + 1;
     let line_text = src[line_start..].lines().next().unwrap_or("");
     let width = src[start..end]
@@ -335,6 +346,19 @@ mod tests {
                     f.render(&d, "p.bx", false),
                     render(&d, "p.bx", &f.text, false)
                 );
+            }
+        }
+    }
+
+    /// A mistake seen in the middle of a letter: shown at the letter, never
+    /// a crash (`"\\é"` was one).
+    #[test]
+    fn spans_inside_a_letter() {
+        let text = "let s = \"\\é 🙂\"\nlet t = 1\n";
+        for start in 0..text.len() + 2 {
+            for end in start..text.len() + 2 {
+                let d = Diag::new("m", Span::new(start, end));
+                assert!(render(&d, "p.bx", text, false).contains("error: m"));
             }
         }
     }

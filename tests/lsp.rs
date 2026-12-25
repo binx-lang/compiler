@@ -463,6 +463,16 @@ fn files_that_dont_compile_yet() {
         &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":1,"character":5}}}}"#),
     );
     assert!(h.contains("\"result\": null"), "{h}");
+    // A mistake that ends in the middle of a letter.
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+            json("fn main() {\n  print(\"\\été\")\n}\n")
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(m.contains("unknown escape sequence"), "{m}");
     // A reserved word (the newest edition, outside a project).
     lsp.notify(
         "textDocument/didChange",

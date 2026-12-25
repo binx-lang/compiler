@@ -998,3 +998,14 @@ fn main() {
     none -> return
   })
 }
+
+// case: Truck has no method `drive`
+type Truck {
+  city: String = "Laval"
+  stops: Int
+}
+
+fn main() {
+  let t = Truck(stops: 3)
+  t.drive()
+}

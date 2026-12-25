@@ -2629,7 +2629,9 @@ impl Checker {
             .sigs
             .iter()
             .filter(|(k, s)| {
-                k.starts_with(&prefix) && !s.method.as_ref().is_some_and(|m| m.private)
+                // `city$default` is a field's default, not a method.
+                k.strip_prefix(&prefix).is_some_and(|n| !n.contains('$'))
+                    && !s.method.as_ref().is_some_and(|m| m.private)
             })
             .collect();
         found.sort_by_key(|(_, s)| s.order);

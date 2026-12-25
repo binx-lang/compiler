@@ -81,9 +81,13 @@ fn offset_of(text: &str, line: usize, ch: usize) -> usize {
     end
 }
 
-/// A byte offset in `text` → an LSP position.
+/// A byte offset in `text` → an LSP position. One in the middle of a letter
+/// is where the letter starts.
 fn position(text: &str, offset: usize) -> J {
-    let offset = offset.min(text.len());
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
     let before = &text[..offset];
     let line = before.matches('\n').count();
     let start = before.rfind('\n').map_or(0, |p| p + 1);
@@ -628,6 +632,8 @@ mod tests {
             obj(vec![("line", n(1)), ("character", n(11))]).pretty()
         );
         assert_eq!(offset_of(t, 9, 0), t.len());
+        // In the middle of a letter: where it starts.
+        assert_eq!(position(t, x - 2).pretty(), position(t, x - 4).pretty());
     }
 
     #[test]

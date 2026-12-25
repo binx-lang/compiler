@@ -4393,6 +4393,29 @@ error: `return` in the middle of a calculation
   = help: the calculation would be left half done: store this value first, `let value = match ... { ... -> return }`, then calculate with `value`
 ```
 
+### Truck has no method `drive`
+
+```binx
+type Truck {
+  city: String = "Laval"
+  stops: Int
+}
+
+fn main() {
+  let t = Truck(stops: 3)
+  t.drive()
+}
+```
+
+```text
+error: Truck has no method `drive`
+ --> app.bx:8:5
+  |
+8 |   t.drive()
+  |     ^^^^^
+  = help: write it inside `type Truck`: `fn drive(self) {`
+```
+
 ## files
 
 ### `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
@@ -5515,6 +5538,23 @@ error: `{` in a string is never closed
 3 |     a {x
   |       ^
   = help: close it with `}`, or write `\{` for a literal brace
+```
+
+### unknown escape sequence
+
+```binx
+fn main() {
+  print("Bonjour \été")
+}
+```
+
+```text
+error: unknown escape sequence
+ --> app.bx:2:18
+  |
+2 |   print("Bonjour \été")
+  |                  ^^
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
 ```
 
 ## list_tools
