@@ -10,8 +10,8 @@
 //! variables are declared later while it's still in scope: that many
 //! registers are left for them.
 
+use crate::ast::each_child;
 use crate::ast::*;
-use crate::codegen::each_child;
 use std::collections::HashMap;
 
 /// A declaration: its key (where its name starts), its name, and its score.
