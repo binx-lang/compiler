@@ -27,6 +27,8 @@ extern fn bx_park()
 extern fn bx_time_zone_files() -> Bool
 extern fn bx_time_iso(ns: Int, offset: Int) -> String
 extern fn bx_time_format(layout: String, ns: Int, offset: Int, abbr: String) -> String
+extern fn bx_time_read(text: String) -> Int
+extern fn bx_time_read_offset(text: String) -> Int
 
 // A moment in time. `ns` is nanoseconds since 1970-01-01 00:00:00 UTC
 // (the years 1678 to 2261), `offset` the seconds east of UTC it is seen
@@ -1485,6 +1487,18 @@ private fn pad(n: Int, width: Int) -> String {
 //   1850-01-01T00:00:00-05:17:32  (an offset with seconds, as zones had before 1900)
 // Text without an offset is read as UTC. Fails with Invalid otherwise.
 fn parse(text: String) -> Time! {
+  // The usual form, in one pass (runtime/date.c), which gives this number
+  // for a text it leaves to the careful way.
+  let not_read = -9_223_372_036_854_775_807
+  let quick = bx_time_read(text)
+  if quick != not_read {
+    return Time(quick, bx_time_read_offset(text), none)
+  }
+  parse_slowly(text)
+}
+
+// Every other form, and what's wrong with a text that isn't a time.
+private fn parse_slowly(text: String) -> Time! {
   let s = text.trim()
   let n = s.len()
   if n < 10 or s.byte(4) != 45 or s.byte(7) != 45 {
