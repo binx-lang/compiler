@@ -22,7 +22,12 @@ use crate::lexer::{lex, Tok};
 
 /// Is `name` one of these hidden functions?
 pub fn is_hidden(name: &str) -> bool {
-    name.contains("$list")
+    // `$list3`, or `shop.$list3`: `Order$list$default` is the default of a
+    // field somebody called `list`.
+    name.match_indices("$list").any(|(i, w)| {
+        (i == 0 || name.as_bytes()[i - 1] == b'.')
+            && name[i + w.len()..].starts_with(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// Rewrites the program; true if anything changed.

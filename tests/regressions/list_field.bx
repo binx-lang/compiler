@@ -1,0 +1,25 @@
+/*
+  A field named `list` with a default, next to the hidden functions that
+  sort and compare lists: "Order$list$default" was taken for one of those.
+*/
+
+type Order {
+  id: Int = 1
+  list: List[Int] = [3, 1]
+  list2: String = "Laval"
+
+  fn list3(self) -> Int {
+    self.id * 3
+  }
+}
+
+fn main() {
+  var a = Order()
+  let b = Order(id: 2)
+  print("{a.list.len()} {a.list2} {b.list3()} {a == b}")
+  a.list.sort()
+  print("{a.list[0]} {a == Order()}")
+  var all = [b, a]
+  all.sort_by(fn(o: Order) => o.id)
+  print(all[0].id)
+}
