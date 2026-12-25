@@ -82,6 +82,8 @@ pub fn generate(
     sandbox: &str,
     hosts: &str,
     traps: &str,
+    acts: &str,
+    owners: &HashMap<String, i64>,
     coverage: Option<&mut Vec<usize>>,
 ) -> String {
     let want_cov = coverage.is_some();
@@ -143,6 +145,7 @@ pub fn generate(
         json_data: String::new(),
         fn_objs: Vec::new(),
         frames: String::new(),
+        owners,
         frame_data: String::new(),
         nframes: 0,
         // The object's header is 16 bytes, each field 8.
@@ -289,6 +292,13 @@ pub fn generate(
         ".globl _bx_opt_traps\n_bx_opt_traps:\n    .asciz \"{}\"\n.p2align 3",
         escape(traps)
     );
+    // Who may do what outside the program, for runtime/acts.c (empty: no
+    // limits).
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_acts\n_bx_opt_acts:\n    .asciz \"{}\"\n.p2align 3",
+        escape(acts)
+    );
     // `binx test --coverage`: one byte per counted statement, written out by
     // the runtime at exit (runtime/runtime.c, bx_cov_init).
     let cov = g.cov.take().unwrap_or_default();
@@ -430,6 +440,8 @@ struct Gen<'a> {
     max_depth: usize,
     /// The frame table (see `func`): one entry per function.
     frames: String,
+    /// Whose each module's functions are (src/behaviour.rs, owner).
+    owners: &'a HashMap<String, i64>,
     frame_data: String,
     nframes: usize,
     /// JSON shape descriptor label of each encoded type (see runtime/json.c).
@@ -1900,7 +1912,8 @@ impl<'a> Gen<'a> {
         let fn_calls = self.label("fcalls");
         let _ = writeln!(
             self.frames,
-            "    .quad {sym}, {fn_end}, {fn_refs}, {fn_name}, {fn_calls}"
+            "    .quad {sym}, {fn_end}, {fn_refs}, {fn_name}, {fn_calls}, {}",
+            self.owners.get(&f.module).copied().unwrap_or(0)
         );
         let sites = std::mem::take(&mut self.call_sites);
         let mut lists = String::new();
@@ -4316,6 +4329,15 @@ impl<'a> Gen<'a> {
             if self.chk.holds_conn(self.ty(a)) {
                 mask |= 1 << (8 + i);
             }
+        }
+        // A function of the standard library acts for whoever starts it
+        // (runtime/acts.c); any other has an owner of its own.
+        if self
+            .std_modules
+            .iter()
+            .any(|m| sym.starts_with(&format!("_bx_{m}__")))
+        {
+            mask |= 1 << 16;
         }
         // 2: a result, whose failure crashes the process if nothing handled
         // it (bx_proc_returned, runtime/sched.c).

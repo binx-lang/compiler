@@ -145,9 +145,13 @@ int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     char *p = c_string(path);
     bx_trap_file(p);
     sqlite3 *db = NULL;
-    sqlite3_open_v2(p, &db, (int)flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE, NULL);
+    // flags 1 only reads; a database in memory touches no file.
+    int memory = !*p || strcmp(p, ":memory:") == 0;
+    int ok = memory || bx_act(flags & 1 ? ACT_READ : ACT_WRITE, p);
+    sqlite3_open_v2(ok ? p : ":memory:", &db, (int)flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE, NULL);
     free(p);
     if (!db) bx_fatal("sqlite: out of memory");
+    if (!ok) sqlite3_set_errmsg(db, SQLITE_PERM, bx_act_why());
     Obj *o = calloc(1, sizeof *o);
     if (!o) bx_fatal("out of memory");
     o->kind = 1;

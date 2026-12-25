@@ -79,7 +79,7 @@ Attacks through packages work because installed code can do anything the program
 | **[Strict network mode](sandbox.md#strict-network-mode)**, if you turn it on | The program connects only to the servers you list, so stolen data has nowhere to go |
 | **[The sandbox](sandbox.md)**, if you turn it on | The operating system itself refuses other files, the network and other programs, even to exploited code |
 
-Permissions are checked when the program is built, by package. Strict network mode is checked when it runs, for the whole program. The two work well together: a package allowed to use the network still reaches only the listed servers.
+Permissions are checked by package, when the program is built and again [when it runs](packages.md#they-hold-while-the-program-runs-too). Strict network mode is checked when it runs, for the whole program. The two work well together: a package allowed to use the network still reaches only the listed servers.
 
 They limit what bad code can do; they don't recognize it. A package you allow to use files and the network can still misuse the files and servers you gave it.
 

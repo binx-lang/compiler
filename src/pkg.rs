@@ -67,6 +67,8 @@ pub struct Project {
     pub hosts: Option<Vec<Host>>,
     /// `"traps"`: variables and files nobody should touch (runtime/traps.c).
     pub traps: Option<Traps>,
+    /// binx.behaviour, and binx.json's `"behaviour"` (src/behaviour.rs).
+    pub behaviour: Option<(crate::behaviour::Behaviour, crate::behaviour::Mode)>,
     /// `"processes": {"channels": "sized"}`: every channel needs a size.
     pub sized_channels: bool,
 }
@@ -1416,6 +1418,8 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         None | Some(J::Bool(false)) => None,
         Some(v) => Some(strict_network(v, &root.join(MANIFEST))?),
     };
+    let mode = crate::behaviour::mode(&manifest.json, &root.join(MANIFEST))?;
+    let behaviour = crate::behaviour::read(root)?.map(|b| (b, mode));
     let traps = match manifest.json.get("traps") {
         None => None,
         Some(v) => Some(traps(v, &root.join(MANIFEST))?),
@@ -1424,6 +1428,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         sandbox,
         hosts,
         traps,
+        behaviour,
         edition: manifest.edition,
         deps,
         pkgs,

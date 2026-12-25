@@ -1545,7 +1545,7 @@ int32_t bx_sim_node_current(void) {
 }
 
 void bx_sim_node_set(int32_t node) {
-    bx_current()->node = node;
+    bx_current()->node = (int16_t)node;
 }
 
 // The function the running process started in (sim's node_main, kept to
@@ -2245,7 +2245,7 @@ void *bx_proc_returned(void *r) {
 // `spawn f(args)`. `stack` points at the arguments pushed by compiled code
 // (16 bytes apart, last one at the lowest address); `refmask` says which are
 // references (bits 0 to 7), and which of those may hold a connection (bits 8
-// to 15). They are deep-copied for the new process, then released.
+// to 15); bit 16: a function of the standard library. They are deep-copied for the new process, then released.
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
 
 void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
@@ -2288,14 +2288,21 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
             args[i] = v;
         }
     }
-    if (__builtin_expect(refmask >> 8 != 0, 0))
+    if (__builtin_expect((refmask >> 8 & 0xff) != 0, 0))
         for (int64_t i = 0; i < n; i++)
             if (refmask >> (8 + i) & 1) conns_given((void *)args[i], p->serial, 0);
     // A new process has the memory limit the one that started it set with
     // process.limit_memory. Without one, binx.json's applies (mem_limit_of).
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
     if (spawn_node >= 0) parent = NULL;
-    p->node = spawn_node >= 0 ? spawn_node : parent ? parent->node : 0;
+    p->node = (int16_t)(spawn_node >= 0 ? spawn_node : parent ? parent->node : 0);
+    // A process that starts in the standard library (`spawn http.get(url)`)
+    // acts for whoever started it (acts.c).
+    if (__builtin_expect(refmask >> 16 & bx_acts_on, 0)) {
+        int64_t owner, through;
+        bx_acting(&owner, &through);
+        p->owner = (uint16_t)owner;
+    }
     if (parent && parent->crefs && parent->crefs->mem_limit) crefs_of(p)->mem_limit = parent->crefs->mem_limit;
     // And its shared limit (process.share_memory), else binx.json's.
     if (parent && parent->crefs && parent->crefs->group) {
@@ -3931,6 +3938,7 @@ typedef struct {
     // Calls made while owned temporaries were pushed: count, then pairs of
     // (return address, list: count, then offsets from the frame pointer).
     const int64_t *calls;
+    int64_t owner; // whose function it is (acts.c)
 } FrameInfo;
 
 static void release_at(uint64_t *f, int64_t off) {
@@ -3951,6 +3959,54 @@ static const FrameInfo *frame_info(uintptr_t pc) {
 static int on_stack(BxProc *p, uint64_t *f) {
     return (char *)f >= p->stack_lo && (char *)f < p->stack_hi;
 }
+
+// The same as frame_info, for what happens often: the functions are in the
+// order of their code, so it can halve its way there.
+static int frames_sorted; // bx_frames_check: a linker could have moved some
+
+void bx_frames_check(void) {
+    frames_sorted = 1;
+    for (int64_t i = 1; i < bx_frame_count; i++)
+        if (bx_frame_table[i].start < bx_frame_table[i - 1].end) frames_sorted = 0;
+}
+
+static const FrameInfo *frame_find(uintptr_t pc) {
+    if (!frames_sorted) return frame_info(pc);
+    int64_t lo = 0, hi = bx_frame_count;
+    while (lo < hi) {
+        int64_t mid = (lo + hi) / 2;
+        if (pc > bx_frame_table[mid].end) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < bx_frame_count && pc > bx_frame_table[lo].start && pc <= bx_frame_table[lo].end) return &bx_frame_table[lo];
+    return NULL;
+}
+
+// Who is acting (acts.c): the nearest function that isn't the standard
+// library's, and the standard module it went through (its owner: below 0;
+// 0 when none).
+void bx_acting(int64_t *owner, int64_t *through) {
+    BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
+    *owner = p ? p->owner : 0;
+    *through = 0;
+    if (!p) return;
+    uint64_t *f = __builtin_frame_address(0);
+    uintptr_t pc = 0;
+    while (f && !on_stack(p, f)) {
+        pc = (uintptr_t)f[1];
+        f = (uint64_t *)f[0];
+    }
+    for (; f && on_stack(p, f); pc = (uintptr_t)f[1], f = (uint64_t *)f[0]) {
+        const FrameInfo *fi = frame_find(pc);
+        if (!fi) continue;
+        if (fi->owner >= 0) {
+            *owner = fi->owner;
+            return;
+        }
+        *through = fi->owner;
+    }
+}
+
 
 // A panic (overflow, bad index, ...): as in Erlang, it stops only the
 // process it happened in. Its frames' references are released and the
@@ -4426,6 +4482,7 @@ int main(int argc, char **argv) {
     // binx.json's "sandbox", before any other thread starts, so the
     // system's rules cover them all (runtime/sandbox.c).
     bx_traps_init();
+    bx_acts_init();
     bx_sandbox_apply();
     if (nworkers < 1) nworkers = 1;
     if (nworkers > 256) nworkers = 256;

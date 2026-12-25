@@ -207,6 +207,10 @@ Coverage
 - **`--min 80`** fails the run (exit status 1) when the total is below 80%, even if every test passed. Put it in CI to keep coverage from slipping. It turns `--coverage` on by itself.
 - **Speed:** a coverage build marks each statement as it runs and takes every function through BinX's own back end, so tests run a little slower than usual. Normal builds don't change at all.
 
+## Recording what the program does: `--record`
+
+`binx test --record` writes down which servers your tests connect to, which files they read and write, which variables they ask for and which programs they start, for your code and for each package, in `binx.behaviour`. A program you build then tells you when it does anything else: [how, step by step](security-guide.md#9-hold-it-to-what-it-does).
+
 ## Benchmarks: `binx bench`
 
 A benchmark answers "how fast is this?". Write a function named `bench_...` next to your tests (in a `*_test.bx` file), or in its own `*_bench.bx` file, and run `binx bench`. It's BinX's `go test -bench` or `cargo bench`.

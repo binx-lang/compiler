@@ -338,11 +338,25 @@ typedef struct BxProc {
     uint64_t serial;
     // Seeded runs with simulated nodes (simnet.c, the sim module): the node
     // it runs on. 0 is the test itself; a new process runs on its spawner's.
-    int32_t node;
+    int16_t node;
+    // Whose it is, if it starts in the standard library (acts.c).
+    uint16_t owner;
     uint32_t swait_no; // its place among a channel's waiting senders: the lowest goes first
 } BxProc;
 // Every process has one: 8 bytes more made starting processes 10% slower.
 _Static_assert(sizeof(BxProc) <= 136, "a process's record grew: is there room in a flag or a gap?");
+
+// What a program does outside itself (acts.c), in the order of KINDS in
+// src/behaviour.rs.
+enum { ACT_CONNECT, ACT_LISTEN, ACT_READ, ACT_WRITE, ACT_ENV, ACT_RUN };
+extern int bx_acts_on;
+void bx_acts_init(void);
+int bx_act(int kind, const char *value); // 0: refused, and bx_act_why says why
+int bx_act_connect(const char *host, int64_t port);
+int bx_act_listen(int64_t port);
+const char *bx_act_why(void);
+void bx_acting(int64_t *owner, int64_t *through); // sched.c
+void bx_frames_check(void);
 
 // Priorities (process.set_priority). Normal is 0, what a new process has.
 enum { PRIO_NORMAL = 0, PRIO_HIGH = 1, PRIO_LOW = 2 };

@@ -917,7 +917,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
 void bx_simnet_close(int64_t fd);
 
 // Why a port can't be listened on, for net.listen_at.
-enum { PORT_IN_USE = -1, PORT_NOT_ALLOWED = -2, PORT_INVALID = -3, PORT_FAILED = -4 };
+enum { PORT_IN_USE = -1, PORT_NOT_ALLOWED = -2, PORT_INVALID = -3, PORT_FAILED = -4, PORT_REFUSED = -5 };
 
 static int64_t listen_failed(int e) {
     if (e == EADDRINUSE) return PORT_IN_USE;
@@ -978,7 +978,14 @@ static int64_t raw_listen(int64_t port) {
 }
 
 // A listening socket's handle, or why there is none (PORT_IN_USE...).
-int64_t bx_net_listen(int64_t port) { return bx_fd_handle(raw_listen(port)); }
+int64_t bx_net_listen(int64_t port) {
+    if (!bx_act_listen(port)) { // acts.c
+        BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
+        if (p) bx_err_put(p, bx_str_from(bx_act_why(), (int64_t)strlen(bx_act_why())));
+        return PORT_REFUSED;
+    }
+    return bx_fd_handle(raw_listen(port));
+}
 
 // A connected socket, -1 on error, or -2 if the caller must park and retry.
 int64_t bx_fd_stopped(int64_t fd);
@@ -1221,6 +1228,10 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
     }
     if (!bx_host_allowed(h, port)) {
         net_err(h, port, "binx.json's \"strict_network\" doesn't list it");
+        return -5;
+    }
+    if (!bx_act_connect(h, port)) {
+        net_err(h, port, bx_act_why());
         return -5;
     }
     int64_t sim = bx_simnet_connect(host, port);

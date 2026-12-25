@@ -51,6 +51,9 @@ You didn't turn anything on. That's how BinX works by default.
 | Broken or oversized requests, request smuggling | Refused before your code sees them | Nothing |
 | A connection to a fake server | Certificates are always checked, with no way to turn that off | Nothing |
 | A package that reaches for more than you allowed | The build stops | Say yes or no once |
+| A package using a function it was handed to go around that | The call is refused when it runs | Nothing |
+| The program starts doing something it never did | It tells you, or refuses | `binx test --record` once |
+| Somebody looking where nobody should | It tells you | [Set a trap](#8-set-traps) |
 | A package changed after you reviewed it | The build stops | Commit `binx.lock` |
 | SQL injection | A visitor's text inside SQL stops the build | Use `?` or `$1` |
 | A visitor's text read as HTML (XSS) | The same, in `http.html` | Use `http.escape` |
@@ -336,10 +339,68 @@ security: the trap "OLD_ADMIN_KEY" was touched: someone outside used its value
 - **What a trap doesn't see:** another program reading the file, a program started with `command` reading the variable, or C code that was taken over. For those, there's the [sandbox](sandbox.md).
 - **Listing a folder doesn't count**, only touching the file does. A backup that copies the whole folder touches it: leave the trap out of the backup.
 
+## 9. Hold it to what it does
+
+You know what your program does all day: it talks to one database, reads a menu, writes invoices. If one day it reads `/etc/passwd`, something is wrong, whoever did it. BinX can write down what's normal, and tell you about the rest.
+
+**1. Record it from your tests:**
+
+```
+$ binx test --record
+12 passed (840 ms)
+
+new in what the program does:
+  your code reads menu.txt
+  your code writes out/today.txt
+  the package postgres connects to localhost:*
+binx.behaviour is up to date: read it, and add what only happens in production (your real servers)
+```
+
+**2. Read `binx.behaviour`, and add what your tests can't know**, such as the real database's address. Commit it, next to `binx.lock`:
+
+```json
+{
+  "app": {
+    "read": ["menu.txt"],
+    "write": ["out/*"]
+  },
+  "packages": {
+    "postgres": {
+      "connect": ["localhost:*", "db.example.com:5432"]
+    }
+  }
+}
+```
+
+**3. That's all.** From now on, a program you build says when it does something else, once for each thing, and goes on:
+
+```
+security: the package postgres connects to files.example.net:443, which binx.behaviour doesn't list ("connect")
+```
+
+It takes the same way as a [trap](#8-set-traps): the standard error output, and `binx guard --tell`. `binx test` tells you too when your tests do something new: if it's right, `binx test --record` adds it.
+
+| Kind | What it lists | Example |
+|---|---|---|
+| `"connect"` | Servers, with their port. `*.` is any subdomain, `:*` any port | `"*.example.com:443"` |
+| `"listen"` | Ports | `"8080"` |
+| `"read"` | Files, from the program's folder. `*` is any name in a folder, `**` anything below it | `"config/*"` |
+| `"write"` | Files it writes, removes or renames (and may read) | `"/var/log/shop/**"` |
+| `"env"` | Environment variables your code asks for | `"DATABASE_URL"` |
+| `"run"` | Programs it starts | `"git"` |
+
+- **`$TMP`** is the folder for temporary files. Recording writes `$TMP/**`, since names there change every time, and `folder/*` for a folder with more than 8 files.
+- **This computer** is always `localhost`, also when the code says `127.0.0.1`.
+- **What the library does for itself isn't listed**, such as the time zone file that `time.zone` reads.
+- **Start with warnings.** A rare thing your tests never do, like the report of December 31, is normal and not on the list. Run with warnings for a few weeks, add what's right, and only then, if you want it stricter, make `binx.json` say `"behaviour": "refuse"`: anything else then fails. `"off"` turns it off.
+- **No file, no list:** without `binx.behaviour`, nothing changes.
+- **It sees BinX code.** C code that was taken over doesn't go through it: that's what the [sandbox](#4-lock-the-program-down) is for.
+
 ## Before you go live
 
 - [ ] `"sandbox"` is on, with only the folders the program needs.
 - [ ] `"strict_network"` lists the servers it calls.
+- [ ] [`binx.behaviour`](#9-hold-it-to-what-it-does) lists what the program does, and somebody hears about the rest.
 - [ ] There's a [trap](#8-set-traps) or two, and somebody hears about it.
 - [ ] Every password, key and token field has `#[Sensitive]`.
 - [ ] Passwords go through `crypto.password_hash`.
@@ -356,7 +417,7 @@ No language makes a program impossible to hack, and one that says so shouldn't b
 
 - **It doesn't know your rules.** If your code shows Ana's order to Marc, every check in this page passes.
 - **It limits bad packages; it doesn't recognize them.** A package you allow to use files and the network can misuse the files and servers you gave it.
-- **Permissions are per package when building. The sandbox and strict network mode are for the whole program when it runs.** They don't tell one package from another.
+- **The sandbox and strict network mode are for the whole program.** They don't tell one package from another; [permissions](packages.md#they-hold-while-the-program-runs-too) and [the behaviour list](#9-hold-it-to-what-it-does) do.
 - **Strict network mode is checked by BinX's library.** C code that was taken over could go around it. The sandbox stops it from reaching files and programs, but for the network, it's all or nothing: add a firewall too.
 - **It doesn't stop floods.** Put a proxy or a service made for it in front of a public site.
 - **It can't protect a stolen password** or a laptop left open.

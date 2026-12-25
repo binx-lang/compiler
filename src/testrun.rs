@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use super::{compile_with, diag, fail, lexer, link, parser, report, temp_dir, Opts};
+use super::{behaviour, compile_with, diag, fail, lexer, link, parser, report, temp_dir, Opts};
 
 /// One test: which file, which function and where it was compiled to.
 struct Case {
@@ -85,6 +85,8 @@ pub fn test_cmd(args: &[String]) {
     let mut seeds: Option<(u64, u64)> = None;
     let mut faults: Option<String> = None;
     let mut net: Option<String> = None;
+    let mut record = false;
+    opts.testing = true;
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -107,6 +109,7 @@ pub fn test_cmd(args: &[String]) {
             }
             "--coverage" => opts.coverage = true,
             "--no-compare" => no_compare = true,
+            "--record" => record = true,
             "--seed" | "--seeds" => {
                 let many = a == "--seeds";
                 let s = it.next().unwrap_or_else(|| {
@@ -231,6 +234,22 @@ pub fn test_cmd(args: &[String]) {
     }
     let started = Instant::now();
     let dir = temp_dir();
+    // What the tests do outside the program, against binx.behaviour.
+    let root = crate::pkg::project_root();
+    if let (true, Err(e)) = (record, &root) {
+        fail(format!(
+            "--record writes {}, next to binx.json: {e}",
+            behaviour::FILE
+        ));
+    }
+    let known = root
+        .as_ref()
+        .ok()
+        .and_then(|r| behaviour::read(r).unwrap_or_else(|e| fail(e)));
+    let acts = dir.join("acts");
+    if record || known.is_some() {
+        let _ = RECORD.set(acts.clone());
+    }
     let mut cases = Vec::new();
     let mut exes = Vec::new();
     let mut fast_exes = Vec::new();
@@ -365,6 +384,9 @@ pub fn test_cmd(args: &[String]) {
         }
         lines
     });
+    let acts = behaviour::recorded(&String::from_utf8_lossy(
+        &fs::read(&acts).unwrap_or_default(),
+    ));
     let _ = fs::remove_dir_all(&dir);
 
     // Report, file by file, in order.
@@ -511,6 +533,14 @@ pub fn test_cmd(args: &[String]) {
         println!("no tests matched");
     } else if failed == 0 {
         println!("{green}{passed} passed{reset} {dim}({total:.0} ms){reset}");
+        if record || known.is_some() {
+            say_new(
+                &acts,
+                known.unwrap_or_default(),
+                record,
+                root.as_ref().expect("checked"),
+            );
+        }
         if below_min {
             std::process::exit(1);
         }
@@ -794,6 +824,37 @@ fn run_seeded(
     kept.expect("at least one seed")
 }
 
+/// Where the tests write what they do (BINX_RECORD), when it's asked for.
+static RECORD: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// What the tests did that binx.behaviour doesn't list: said, and with
+/// `--record` added to it.
+fn say_new(acts: &[behaviour::Act], mut known: behaviour::Behaviour, record: bool, root: &Path) {
+    let new = known.new_in(acts);
+    if new.is_empty() && !record {
+        return;
+    }
+    if !new.is_empty() {
+        println!("\nnew in what the program does:");
+        for a in &new {
+            println!("  {}", behaviour::say(a));
+        }
+    }
+    if record {
+        known.acts.extend(new);
+        known.write(root).unwrap_or_else(|e| fail(e));
+        println!(
+            "{} is up to date: read it, and add what only happens in production (your real servers)",
+            behaviour::FILE
+        );
+    } else {
+        println!(
+            "if that's right, add it to {} with `binx test --record`",
+            behaviour::FILE
+        );
+    }
+}
+
 /// Runs test `index` of a compiled test file, with a time limit.
 fn run_one(
     exe: &Path,
@@ -807,6 +868,10 @@ fn run_one(
     if let Some(f) = cov_file {
         cmd.env("BINX_COVERAGE", f);
     }
+    match RECORD.get() {
+        Some(f) => cmd.env("BINX_RECORD", f),
+        None => cmd.env_remove("BINX_RECORD"),
+    };
     match seed {
         Some(s) => cmd.env("BINX_SEED", s.to_string()),
         None => cmd.env_remove("BINX_SEED"),
