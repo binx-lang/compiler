@@ -1059,6 +1059,18 @@ fn main() {
 }
 ```
 
+```binx-error
+// error: this arm never runs
+fn main() {
+  let n = 3
+  match n {
+    1 -> print("one")
+    1 -> print("one again")
+    _ -> print("many")
+  }
+}
+```
+
 ### 3.7 Operators: operand types
 
 | Operators | Operands | Result |
@@ -1290,8 +1302,7 @@ fn main() {
   print(xs.len(), " ", count, " ", n)
   match 1 {
     1 -> print("first arm")
-    1 -> print("second arm")
-    _ -> print("other")
+    _ -> print("any other")
   }
 }
 
