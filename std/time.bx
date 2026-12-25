@@ -54,7 +54,7 @@ type Time {
   }
 
   // The local date and time of `t`, in ns since 1970 as if in UTC.
-  fn local_ns(self) -> Int {
+  private fn local_ns(self) -> Int {
     self.ns + self.offset * 1000000000
   }
 
@@ -308,7 +308,7 @@ type Time {
     bx_time_format(layout, self.ns, self.offset, abbr)
   }
 
-  fn hour12(self) -> Int {
+  private fn hour12(self) -> Int {
     let h = self.hour() % 12
     if h == 0 { 12 } else { h }
   }
@@ -555,7 +555,7 @@ type Time {
   }
 
   // How far into its month `t` is, in ns.
-  fn in_month_ns(self) -> Int {
+  private fn in_month_ns(self) -> Int {
     let local = self.local_ns()
     local - civil_ns(self.year(), self.month(), 1, 0, 0, 0)
   }
@@ -575,7 +575,7 @@ type Time {
   }
 
   // From `a` to a later `b`, in the largest unit that counts at least one.
-  fn largest_unit(self, b: Time) -> String {
+  private fn largest_unit(self, b: Time) -> String {
     let months = self.diff_in_months(b)
     if months >= 12 {
       return plural(months / 12, "year")
@@ -739,7 +739,7 @@ type Zone {
 
   // Which kind applies at `secs`, or -1 when the yearly rule decides (after the
   // last change, when there is a rule).
-  fn kind_at(self, secs: Int) -> Int {
+  private fn kind_at(self, secs: Int) -> Int {
     let n = self.changes.len()
     if n == 0 {
       return if self.has_rule() { -1 } else { 0 }
@@ -770,7 +770,7 @@ type Zone {
     self.kind_of[lo]
   }
 
-  fn has_rule(self) -> Bool {
+  private fn has_rule(self) -> Bool {
     match self.rule {
       some(_) -> true
       none -> false
@@ -894,7 +894,7 @@ fn moment(ns: Int, like: Time) -> Time {
 // the gap: 2:30 becomes 1:30 in Montreal and 3:30 in Paris; one that happens
 // twice is the first in Montreal and the second in Paris. For the edges of
 // days and hours, see when_clocks_read.
-fn from_local(local: Int, like: Time) -> Time {
+private fn from_local(local: Int, like: Time) -> Time {
   match like.zone {
     some(z) -> {
       let secs = floor_div(local, 1000000000)
@@ -979,7 +979,7 @@ fn date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: In
 }
 
 // A date and time as ns since 1970, as if in UTC (values carry over).
-fn civil_ns(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int {
+private fn civil_ns(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int {
   let secs = civil_secs(year, month, day, hour, minute, second)
   match ns_within(secs, 0) {
     some(ns) -> ns
@@ -998,7 +998,7 @@ fn civil_secs(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: I
 // Seconds and nanoseconds since 1970 as one Int of nanoseconds, or none
 // outside what an Int holds: 1677-09-21T00:12:43.145224192Z to
 // 2262-04-11T23:47:16.854775807Z.
-fn ns_within(secs: Int, frac: Int) -> Int? {
+private fn ns_within(secs: Int, frac: Int) -> Int? {
   if secs < -9223372037 or secs > 9223372036 {
     return none
   }
@@ -1018,7 +1018,7 @@ fn ns_within(secs: Int, frac: Int) -> Int? {
 }
 
 // The failure for a time BinX can't hold.
-fn out_of_range(text: String) -> Time! {
+private fn out_of_range(text: String) -> Time! {
   Invalid("\"{text}\" is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
 }
 
@@ -1065,7 +1065,7 @@ fn zone(name: String) -> Zone! {
 // capitals ("america/sao_paulo" is "America/Sao_Paulo"), so a name works,
 // and comes back the same, on every system: macOS ignores capitals in file
 // names, Linux doesn't. An exact match wins when two differ only in capitals.
-fn official_name(dir: String, name: String) -> String? {
+private fn official_name(dir: String, name: String) -> String? {
   var path = dir
   var real = ""
   let parts = name.split("/")
@@ -1100,7 +1100,7 @@ fn utc_zone() -> Zone {
   Zone("UTC", [], [], [0], [false], ["UTC"], none)
 }
 
-fn valid_zone_name(name: String) -> Bool {
+private fn valid_zone_name(name: String) -> Bool {
   if name == "" or name.starts_with("/") or name.contains("..") {
     return false
   }
@@ -1114,7 +1114,7 @@ fn valid_zone_name(name: String) -> Bool {
   true
 }
 
-fn zone_from_file(name: String, path: String) -> Zone! {
+private fn zone_from_file(name: String, path: String) -> Zone! {
   let data = fs.read_bytes(path)
   match read_tzif(name, data) {
     some(z) -> z
@@ -1124,7 +1124,7 @@ fn zone_from_file(name: String, path: String) -> Zone! {
 
 // Reads a TZif file (RFC 8536), version 2 or later: 64-bit change times, and
 // the POSIX rule at the end for the years after the last change.
-fn read_tzif(name: String, b: Bytes) -> Zone? {
+private fn read_tzif(name: String, b: Bytes) -> Zone? {
   if b.len() < 44 or b.slice(0, 4) != "TZif".to_bytes() {
     return none
   }
@@ -1193,7 +1193,7 @@ fn read_tzif(name: String, b: Bytes) -> Zone? {
 }
 
 // Reads a POSIX TZ rule: "EST5EDT,M3.2.0,M11.1.0", "<-03>3", "CET-1CEST,M3.5.0,M10.5.0/3".
-fn parse_rule(s: String) -> Rule? {
+private fn parse_rule(s: String) -> Rule? {
   if s == "" {
     return none
   }
@@ -1250,7 +1250,7 @@ fn parse_rule(s: String) -> Rule? {
 }
 
 // Where an abbreviation starting at `p` ends: letters, or <...> with signs and digits.
-fn abbr_end(s: String, p: Int) -> Int? {
+private fn abbr_end(s: String, p: Int) -> Int? {
   if p >= s.len() {
     return none
   }
@@ -1271,12 +1271,12 @@ fn abbr_end(s: String, p: Int) -> Int? {
   e
 }
 
-fn abbr_text(s: String, from: Int, to: Int) -> String {
+private fn abbr_text(s: String, from: Int, to: Int) -> String {
   if s.byte(from) == 60 { s.slice(from + 1, to - 1) } else { s.slice(from, to) }
 }
 
 // [+-]hh[:mm[:ss]] at `p`, in seconds: [where it ends, seconds], or none.
-fn posix_offset(s: String, p: Int) -> List[Int]? {
+private fn posix_offset(s: String, p: Int) -> List[Int]? {
   var i = p
   var sign = 1
   if i < s.len() and (s.byte(i) == 43 or s.byte(i) == 45) {
@@ -1293,7 +1293,7 @@ fn posix_offset(s: String, p: Int) -> List[Int]? {
 }
 
 // hh[:mm[:ss]] at `p`: [where it ends, seconds], or none.
-fn posix_time(s: String, p: Int) -> List[Int]? {
+private fn posix_time(s: String, p: Int) -> List[Int]? {
   var i = p
   var parts: List[Int] = []
   var cur = -1
@@ -1324,7 +1324,7 @@ fn posix_time(s: String, p: Int) -> List[Int]? {
 }
 
 // "M3.2.0", "M10.5.0/3", "J60", "59/-1": a RuleDay, or none.
-fn parse_rule_day(s: String) -> RuleDay? {
+private fn parse_rule_day(s: String) -> RuleDay? {
   var day = s
   var at = 7200
   match s.find("/") {
@@ -1397,7 +1397,7 @@ fn days(n: Int) -> Duration {
 }
 
 // `n / unit` with its fraction, trailing zeros removed: 2500, 1000 -> "2.5".
-fn decimal_text(n: Int, unit: Int) -> String {
+private fn decimal_text(n: Int, unit: Int) -> String {
   let whole = n / unit
   var frac = n % unit
   if frac == 0 {
@@ -1421,11 +1421,11 @@ fn decimal_text(n: Int, unit: Int) -> String {
 
 // ---------------------------------------------------------------- reading a Time
 
-fn MONTHS() -> List[String] {
+private fn MONTHS() -> List[String] {
   ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 }
 
-fn WEEKDAYS() -> List[String] {
+private fn WEEKDAYS() -> List[String] {
   ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 }
 
@@ -1433,7 +1433,7 @@ fn WEEKDAYS() -> List[String] {
 
 // "+05:30" or "-0500" (without the colon). Before zones had whole minutes,
 // with the seconds too: "-05:17:32" in Montreal in 1850.
-fn offset_text(seconds: Int, colon: Bool) -> String {
+private fn offset_text(seconds: Int, colon: Bool) -> String {
   let sign = if seconds < 0 { "-" } else { "+" }
   let a = if seconds < 0 { 0 - seconds } else { seconds }
   let sep = if colon { ":" } else { "" }
@@ -1442,7 +1442,7 @@ fn offset_text(seconds: Int, colon: Bool) -> String {
 }
 
 // Nanoseconds as a fraction without trailing zeros: 250000000 -> "25".
-fn fraction_text(ns: Int) -> String {
+private fn fraction_text(ns: Int) -> String {
   var f = ns
   var width = 9
   while f % 10 == 0 {
@@ -1455,7 +1455,7 @@ fn fraction_text(ns: Int) -> String {
 // How many times the byte at `i` repeats from there. Letters with accents
 // and other characters of several bytes are never tokens: all the ones in a
 // row are one run, so none is cut in half.
-fn run_length(s: String, i: Int) -> Int {
+private fn run_length(s: String, i: Int) -> Int {
   let c = s.byte(i)
   var j = i + 1
   if c >= 128 {
@@ -1471,7 +1471,7 @@ fn run_length(s: String, i: Int) -> Int {
 }
 
 // `n` with zeros in front up to `width` digits.
-fn pad(n: Int, width: Int) -> String {
+private fn pad(n: Int, width: Int) -> String {
   n < 0 ? "{n}" : "{n}".pad_left(width, "0")
 }
 
@@ -1699,12 +1699,12 @@ fn parse_format(text: String, layout: String) -> Time! {
   }
 }
 
-fn mismatch(text: String, layout: String) -> Time! {
+private fn mismatch(text: String, layout: String) -> Time! {
   return Invalid("\"{text}\" doesn't match the layout \"{layout}\"")
 }
 
 // The number made of `len` digits of `s` from `at`; none if any isn't a digit.
-fn digits(s: String, at: Int, len: Int) -> Int? {
+private fn digits(s: String, at: Int, len: Int) -> Int? {
   let n = number_at(s, at, len)
   if n < 0 {
     return none
@@ -1748,13 +1748,13 @@ fn floor_div(a: Int, b: Int) -> Int {
 
 // From the remainder, so the earliest time (the smallest Int) doesn't
 // overflow on the way, as `a - floor_div(a, b) * b` would.
-fn floor_mod(a: Int, b: Int) -> Int {
+private fn floor_mod(a: Int, b: Int) -> Int {
   let r = a % b
   if r != 0 and ((r < 0) != (b < 0)) { r + b } else { r }
 }
 
 // Days since 1970-01-01 of a date (Howard Hinnant's algorithm).
-fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
+private fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
   let y = if month <= 2 { year - 1 } else { year }
   let era = floor_div(y, 400)
   let yoe = y - era * 400
@@ -1765,7 +1765,7 @@ fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
 }
 
 // The date of a day number: [year, month, day].
-fn civil(days: Int) -> List[Int] {
+private fn civil(days: Int) -> List[Int] {
   [year_of_days(days), month_of_days(days), day_of_days(days)]
 }
 
@@ -1784,15 +1784,15 @@ private fn date_number(days: Int) -> Int {
   (y * 100 + m) * 100 + d
 }
 
-fn year_of_days(days: Int) -> Int {
+private fn year_of_days(days: Int) -> Int {
   date_number(days) / 10000
 }
 
-fn month_of_days(days: Int) -> Int {
+private fn month_of_days(days: Int) -> Int {
   date_number(days) / 100 % 100
 }
 
-fn day_of_days(days: Int) -> Int {
+private fn day_of_days(days: Int) -> Int {
   date_number(days) % 100
 }
 
@@ -1847,6 +1847,6 @@ fn yesterday() -> Time {
 
 // ---- for people
 
-fn plural(n: Int, unit: String) -> String {
+private fn plural(n: Int, unit: String) -> String {
   if n == 1 { "1 {unit}" } else { "{n} {unit}s" }
 }

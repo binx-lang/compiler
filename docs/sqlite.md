@@ -175,7 +175,7 @@ for name in ["Laval", "Lévis", "Gatineau"] {
 add.release()
 ```
 
-A statement has `fetch` (rows) and `apply` (rows changed), each with a `_with` version taking `sqlite.Value`s. `release()` frees it; using it afterwards fails with `Unavailable`. A statement belongs to one connection: on a pool, take one with `acquire()` first.
+A statement has `fetch` (rows) and `apply` (rows changed), each with a version taking `sqlite.Value`s: `fetch_with` and `apply_with`. `release()` frees it; using it afterwards fails with `Unavailable`. A statement belongs to one connection: on a pool, take one with `acquire()` first.
 
 
 ## Time limits and cancelling

@@ -374,7 +374,7 @@ fn listen_using(port: Int, cert: String, key: String, client_ca: String, protoco
 
 // ALPN's protocol names as the runtime takes them: 1 to 8, none empty,
 // none with a comma, each at most 255 bytes.
-fn alpn_list(protocols: List[String]) -> String! {
+private fn alpn_list(protocols: List[String]) -> String! {
   if protocols.len() == 0 or protocols.len() > 8 {
     return error("give between 1 and 8 ALPN protocols")
   }
@@ -474,7 +474,7 @@ fn upgrade_using(tcp: net.Conn, host: String, c: Client, deadline: Int) -> Conn!
 
 // `handshake`, given up at `deadline` (time.now_ms()). The configuration
 // goes with the connection (the shared system one is never freed).
-fn handshake_until(tcp: net.Conn, host: String, config: Int, deadline: Int) -> Conn! {
+private fn handshake_until(tcp: net.Conn, host: String, config: Int, deadline: Int) -> Conn! {
   let own = config
   let s = bx_ssl_session(config, tcp.fd, host)
   if s == 0 {

@@ -21,9 +21,4 @@ fn main() {
   print(t.format("[Le] D MMMM [à] HH[h]mm, é YYY mmm dd SS [open"))
   print("[{t.format("")}] [{t.format("[]")}] {t.format("🙂🙂 zz ZZZ AA")}")
   print(t.format("dddd MMMM ".repeat(40)).len())
-
-  // The helpers by themselves.
-  print("{time.civil(20_812).len()} {time.civil(20_812)[0]} {time.civil(20_812)[1]} {time.civil(20_812)[2]}")
-  print("{time.digits("2026-12", 5, 2) ?? -1} {time.digits("2026-1x", 5, 2) ?? -1} {time.digits("2026", 3, 2) ?? -1}")
-  print("{time.fraction_text(250_000_000)} {time.fraction_text(1)}")
 }

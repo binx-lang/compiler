@@ -179,6 +179,7 @@ fn main() -> ! {
 | Function | Meaning |
 |---|---|
 | `http.serve(port: Int, handler: fn(http.Request) -> http.Response) -> !` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). If the port can't be opened, it prints `http: cannot listen on port N` and returns. It fails when it can't listen: `Unavailable` when another program already uses the port ("port 8080 is already in use"), `Forbidden` when this one may not use it. With `?`, the program says so and stops; with `catch e`, it can try another port. |
+| `http.serve_on(listener, 0, handler, shutdown, http.start_plain)` | Serves on a listener you opened yourself (`net.listen`), without TLS. In a test, listen on port 0 and ask the listener which port it got. |
 | `http.serve_with(port, handler, shutdown) -> !` | The same, choosing what a stop request does: `http.Graceful(seconds)` or `http.Immediate`. |
 | `http.serve_tls(port, cert, key, handler) -> !` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used it prints why (`https: the private key "key.pem" doesn't belong to the certificate "cert.pem"`) and returns. |
 | `http.serve_tls_with(port, cert, key, handler, shutdown) -> !` | `serve_tls`, choosing what a stop request does. |
@@ -1039,6 +1040,7 @@ fn main() {
 | `os.args() -> List[String]` | The arguments the program was started with, without its own name |
 | `os.cores() -> Int` | How many processes can run at the same time: one per CPU core, or the `BINX_WORKERS` environment variable. Split a big job into this many parts. |
 | `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
+| `os.listen_signals(which) -> Channel[String]` | The same for some of them, added together: 1 for `HUP`, 2 for `INT`, 4 for `TERM`. `os.listen_signals(6)` leaves `SIGHUP` alone. |
 | `os.signals() -> Channel[String]` | From now on, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGHUP` no longer stop the program: each arrives as a message, `"TERM"`, `"INT"` or `"HUP"`. |
 | `os.hostname() -> String` | The machine's name (`"db-montreal-2"`; in a container, the container's) |
 | `os.pid() -> Int` | The operating system's number for this program |
