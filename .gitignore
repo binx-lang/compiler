@@ -3,6 +3,7 @@
 # compiler output (runtime/*.s is source)
 *.s
 !runtime/*.s
+!runtime/**/*.S
 /wasm/target
 
 # Hand-written assembly benchmarks (the rest of *.s is generated)
