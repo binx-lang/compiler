@@ -93,7 +93,7 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
 /// change when closures become functions and structs, so those types are
 /// written out again. The program's own types keep their numbers (the
 /// structs added here go last).
-fn rewritten(t: &Type, chk: &Checked, span: Span) -> TypeExpr {
+pub(crate) fn rewritten(t: &Type, chk: &Checked, span: Span) -> TypeExpr {
     let again = |t: &Type| Box::new(rewritten(t, chk, span));
     match t {
         Type::List(x) => TypeExpr::List(again(x), span),

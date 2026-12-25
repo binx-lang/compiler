@@ -7,7 +7,7 @@ binx check [--fix [--yes]] <file.bx>
 binx fmt [--check] <files or folders...>
 binx new [none|web|cli|lib] <name>
 binx init [name]
-binx add <repository or folder>[@version] [--as name]
+binx add [--exact] <repository or folder>[@version] [--as name]
 binx remove <name>
 binx update [name]
 binx allow [name]
@@ -336,6 +336,7 @@ Every project also gets a `binx.json` (the same one `binx init` writes), a `READ
 
 - **The name** becomes the folder and the package: lowercase letters, digits, `_` or `-`, starting with a letter. In code, `-` becomes `_` (`tax-report` is `import tax_report`).
 - **An existing folder** is never touched: `binx new` stops. To add BinX to a folder you have, use `binx init` inside it.
+- **Safe from the start:** a new program runs in the [sandbox](sandbox.md), allowed only what its template needs: `web` may use the network, `none` and `cli` nothing. The day it reads a file, the build says what to add to `binx.json`: `"sandbox": {"read": ["config"]}`. A `lib` has none: the project that uses it decides.
 - `binx new --list` shows the templates.
 
 ## `binx run`

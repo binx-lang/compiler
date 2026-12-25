@@ -1267,12 +1267,13 @@ error: `Order` needs a value for `city`
   = help: add `city: ...`, or give it a default in the type: `city: Type = value`
 ```
 
-### `Order` has 2 field(s), but 1 value(s) were given
+### `Order` has 3 field(s), but 1 value(s) were given
 
 ```binx
 type Order {
   city: String
   cents: Int = 0
+  note: String
 }
 
 fn main() {
@@ -1281,12 +1282,12 @@ fn main() {
 ```
 
 ```text
-error: `Order` has 2 field(s), but 1 value(s) were given
- --> app.bx:7:9
+error: `Order` has 3 field(s), but 1 value(s) were given
+ --> app.bx:8:9
   |
-7 |   print(Order("Laval").city)
+8 |   print(Order("Laval").city)
   |         ^^^^^^^^^^^^^^
-  = help: give every field a value: Order(city: ..., cents: ...); fields with a default can be left out when the others are named
+  = help: give every field a value: Order(city: ..., cents: ..., note: ...); fields with a default can be left out: the last ones, or any when the others are named
 ```
 
 ### a field's default must be a fixed value, and `city` isn't
@@ -1616,28 +1617,6 @@ error: `Circle` is already the name of a type or a case
 2 |   Circle(radius: Float)
   |   ^^^^^^
   = help: cases share one set of names with types in a file: rename this case
-```
-
-### `==` cannot be used with Light and Light
-
-```binx
-enum Light {
-  Red
-  Green
-}
-
-fn main() {
-  print(Red == Green)
-}
-```
-
-```text
-error: `==` cannot be used with Light and Light
- --> app.bx:7:9
-  |
-7 |   print(Red == Green)
-  |         ^^^^^^^^^^^^
-  = help: to check which case a value is, use `match`, like `match shape { Circle(_) -> ...  _ -> ... }`
 ```
 
 ### every case of `Chain` needs a `Chain` value, so none could ever be created
@@ -2045,28 +2024,7 @@ error: `<` cannot be used with String and Int
   |
 2 |   print("a" < 1)
   |         ^^^^^^^
-  = help: ordering comparisons work on two numbers of the same type
-```
-
-### `==` cannot be used with User and User
-
-```binx
-type User {
-  name: String
-}
-
-fn main() {
-  print(User("a") == User("b"))
-}
-```
-
-```text
-error: `==` cannot be used with User and User
- --> app.bx:6:9
-  |
-6 |   print(User("a") == User("b"))
-  |         ^^^^^^^^^^^^^^^^^^^^^^
-  = help: only Int, Float, Decimal, Bool and String values can be compared with `==` for now; use `match` for optionals
+  = help: ordering comparisons work on two numbers of the same type, two Strings or two Bytes
 ```
 
 ### `==` cannot be used with String and Int
@@ -2479,7 +2437,7 @@ error: List[Int] has no method `shout`
   |
 2 |   print([1].shout())
   |             ^^^^^
-  = help: List methods: len, push, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, sort_by, sort_with, and join (for a List of String)
 ```
 
 ### Map[String, Int] has no method `shout`
@@ -2854,7 +2812,7 @@ error: `User` has 2 field(s), but 1 value(s) were given
   |
 7 |   let u = User("Ana")
   |           ^^^^^^^^^^^
-  = help: give every field a value: User(name: ..., age: ...); fields with a default can be left out when the others are named
+  = help: give every field a value: User(name: ..., age: ...); fields with a default can be left out: the last ones, or any when the others are named
 ```
 
 ### `User` has no field `email`
@@ -5509,6 +5467,350 @@ error: `{` in a string is never closed
 3 |     a {x
   |       ^
   = help: close it with `}`, or write `\{` for a literal brace
+```
+
+## list_tools
+
+### `sort` doesn't know the order of Truck values
+
+```binx
+type Truck {
+  stops: Int
+}
+
+fn main() {
+  var xs = [Truck(1)]
+  xs.sort()
+}
+```
+
+```text
+error: `sort` doesn't know the order of Truck values
+ --> app.bx:7:3
+  |
+7 |   xs.sort()
+  |   ^^^^^^^^^
+  = help: say what to sort by: `trucks.sort_by(fn(t: Truck) -> String { t.name })`, or which of two goes first: `trucks.sort_with(fn(a: Truck, b: Truck) -> Bool { a.stops < b.stops })`
+```
+
+### cannot modify `xs`: it was declared with `let`
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  xs.sort()
+}
+```
+
+```text
+error: cannot modify `xs`: it was declared with `let`
+ --> app.bx:3:3
+  |
+3 |   xs.sort()
+  |   ^^
+  = help: `sort` changes the list itself: declare it with `var xs = ...`
+```
+
+### cannot modify `xs`: it was declared with `let`
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  xs.sort_by(fn(x: Int) -> Int { 0 - x })
+}
+```
+
+```text
+error: cannot modify `xs`: it was declared with `let`
+ --> app.bx:3:3
+  |
+3 |   xs.sort_by(fn(x: Int) -> Int { 0 - x })
+  |   ^^
+  = help: `sort_by` changes the list itself: declare it with `var xs = ...`
+```
+
+### `reverse` needs a list stored in a `var`
+
+```binx
+fn main() {
+  [1, 2].reverse()
+}
+```
+
+```text
+error: `reverse` needs a list stored in a `var`
+ --> app.bx:2:3
+  |
+2 |   [1, 2].reverse()
+  |   ^^^^^^
+  = help: store the list in a variable first: `var xs = make()`, then `xs.reverse(...)`
+```
+
+### a closure can't change `xs`: it works on its own copy, made when the closure was created
+
+```binx
+fn main() {
+  var xs = [2, 1]
+  let f = fn() { xs.sort() }
+  f()
+}
+```
+
+```text
+error: a closure can't change `xs`: it works on its own copy, made when the closure was created
+ --> app.bx:3:18
+  |
+3 |   let f = fn() { xs.sort() }
+  |                  ^^
+  = help: have the closure return the new value, and store it outside: `xs = update(xs)`
+```
+
+### `sort_by` takes 1 function
+
+```binx
+fn main() {
+  var xs = [2, 1]
+  xs.sort_by()
+}
+```
+
+```text
+error: `sort_by` takes 1 function
+ --> app.bx:3:3
+  |
+3 |   xs.sort_by()
+  |   ^^^^^^^^^^^^
+  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: Int) -> String { ... })`
+```
+
+### `sort_by` can't use this: it is fn(Int) -> Bool
+
+```binx
+fn main() {
+  var xs = [2, 1]
+  xs.sort_by(fn(x: Int) -> Bool { x > 1 })
+}
+```
+
+```text
+error: `sort_by` can't use this: it is fn(Int) -> Bool
+ --> app.bx:3:14
+  |
+3 |   xs.sort_by(fn(x: Int) -> Bool { x > 1 })
+  |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: Int) -> String { ... })`
+```
+
+### `sort_with` can't use this: it is Int
+
+```binx
+fn main() {
+  var xs = [2, 1]
+  xs.sort_with(3)
+}
+```
+
+```text
+error: `sort_with` can't use this: it is Int
+ --> app.bx:3:16
+  |
+3 |   xs.sort_with(3)
+  |                ^
+  = help: give a function that says if its first item goes before its second: `xs.sort_with(fn(a: Int, b: Int) -> Bool { ... })`
+```
+
+### `insert` takes 2 argument(s), but 1 were given
+
+```binx
+fn main() {
+  var xs = [2, 1]
+  xs.insert(1)
+}
+```
+
+```text
+error: `insert` takes 2 argument(s), but 1 were given
+ --> app.bx:3:3
+  |
+3 |   xs.insert(1)
+  |   ^^^^^^^^^^^^
+  = help: e.g. `queue.insert(0, "Ana")`
+```
+
+### the item must be Int, but this is String
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.contains("a"))
+}
+```
+
+```text
+error: the item must be Int, but this is String
+ --> app.bx:3:21
+  |
+3 |   print(xs.contains("a"))
+  |                     ^^^
+  = help: remove the quotes to write a number: `5`, not `"5"`
+```
+
+### the position must be Int, but this is String
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.slice("a", 1).len())
+}
+```
+
+```text
+error: the position must be Int, but this is String
+ --> app.bx:3:18
+  |
+3 |   print(xs.slice("a", 1).len())
+  |                  ^^^
+  = help: remove the quotes to write a number: `5`, not `"5"`
+```
+
+### `pop` gives none for an empty list, and these items can be none themselves
+
+```binx
+fn main() {
+  var xs: List[Int?] = [1, none]
+  print(xs.pop() ?? 0)
+}
+```
+
+```text
+error: `pop` gives none for an empty list, and these items can be none themselves
+ --> app.bx:3:9
+  |
+3 |   print(xs.pop() ?? 0)
+  |         ^^^^^^^^
+  = help: check `len()`, then read the item by its position: `xs[xs.len() - 1]`
+```
+
+### `find` can't compare fn(Int) -> Int values
+
+```binx
+fn double(n: Int) -> Int {
+  n * 2
+}
+
+fn main() {
+  let fs = [double]
+  print(fs.find(double) ?? 0)
+}
+```
+
+```text
+error: `find` can't compare fn(Int) -> Int values
+ --> app.bx:7:9
+  |
+7 |   print(fs.find(double) ?? 0)
+  |         ^^^^^^^^^^^^^^^
+  = help: a value of type fn(Int) -> Int has no `==`: write the loop, and compare the fields you need
+```
+
+### `==` cannot be used with Job and Job
+
+```binx
+type Job {
+  steps: List[fn(Int) -> Int]
+}
+
+fn main() {
+  let j = Job([])
+  print(j == j)
+}
+```
+
+```text
+error: `==` cannot be used with Job and Job
+ --> app.bx:7:9
+  |
+7 |   print(j == j)
+  |         ^^^^^^
+  = help: Job holds a value of type fn(Int) -> Int, which can't be compared: compare the fields you need
+```
+
+### `==` cannot be used with Channel[Int] and Channel[Int]
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  print(c == c)
+}
+```
+
+```text
+error: `==` cannot be used with Channel[Int] and Channel[Int]
+ --> app.bx:3:9
+  |
+3 |   print(c == c)
+  |         ^^^^^^
+  = help: an optional isn't compared with `==`: use `match`, or give it a default first (`(a ?? 0) == (b ?? 0)`)
+```
+
+### `==` cannot be used with Node and Node
+
+```binx
+type Node {
+  next: List[Node]
+  wake: Channel[Int]
+}
+
+fn same(a: Node, b: Node) -> Bool {
+  a == b
+}
+
+fn main() {}
+```
+
+```text
+error: `==` cannot be used with Node and Node
+ --> app.bx:7:3
+  |
+7 |   a == b
+  |   ^^^^^^
+  = help: Node holds a value of type Channel[Int], which can't be compared: compare the fields you need
+```
+
+### `xs.contains(2)` gives Bool, and nothing uses it
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  xs.contains(2)
+}
+```
+
+```text
+error: `xs.contains(2)` gives Bool, and nothing uses it
+ --> app.bx:3:3
+  |
+3 |   xs.contains(2)
+  |   ^^^^^^^^^^^^^^
+  = help: keep it (`let answer = xs.contains(2)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = xs.contains(2)`
+```
+
+### List[Int] has no method `map`
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(1))
+}
+```
+
+```text
+error: List[Int] has no method `map`
+ --> app.bx:3:12
+  |
+3 |   print(xs.map(1))
+  |            ^^^
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, sort_by, sort_with, and join (for a List of String)
 ```
 
 ## methods

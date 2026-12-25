@@ -96,6 +96,8 @@ The same goes for **several programs at once**. The `sim` module starts nodes in
 
 ## The compatibility promise
 
+In full, with what it doesn't cover: [The promise: your code keeps working](stability.md).
+
 - **Code that compiles today keeps compiling.** A program written for edition 2027 compiles, unchanged, with every future BinX. A change that would break code goes into a new edition, which a project opts into; `binx upgrade` moves code to it and fixes what it can. [Editions](language.md#editions)
 - **Editions mix.** One program can use packages written in different editions.
 - **Behaviour doesn't change silently.** A check, a failure kind or a library function keeps its meaning within an edition.

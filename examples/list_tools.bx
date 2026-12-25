@@ -1,0 +1,330 @@
+/*
+  The list tools, the order of texts, and `==` on types, enums, lists and
+  Maps: the same on every back end.
+*/
+
+type Truck {
+  name: String
+  stops: Int
+  load: Float = 0.0
+}
+
+enum Status {
+  Waiting
+  Moving(city: String, km: Int)
+  Done
+}
+
+type Trip {
+  truck: Truck
+  status: Status
+  notes: List[String] = []
+  toll: Decimal? = none
+  tags: Map[String, Int] = {}
+}
+
+type Tree {
+  value: Int
+  children: List[Tree] = []
+}
+
+type Depot {
+  trucks: List[Truck]
+}
+
+fn names(ts: List[Truck]) -> String {
+  var out: List[String] = []
+  for t in ts {
+    out.push(t.name)
+  }
+  out.join(" ")
+}
+
+fn show(xs: List[Int]) -> String {
+  var out: List[String] = []
+  for x in xs {
+    out.push("{x}")
+  }
+  "[{out.join(", ")}]"
+}
+
+fn texts() {
+  print("text: {"Laval" < "Montreal"} {"Laval" > "Laval"} {"Laval" <= "Laval"} {"" < "a"} {"a" >= "ab"} {"é" > "z"}")
+  let a = "ab".to_bytes()
+  let b = "b".to_bytes()
+  print("bytes: {a < b} {a >= b}")
+}
+
+fn sorting() {
+  var ns = [5, -3, 9, 0, 5, -100, 7]
+  let before = ns
+  ns.sort()
+  print("{show(ns)} from {show(before)}")
+
+  ns.reverse()
+  print(show(ns))
+
+  var cities = ["Montreal", "Laval", "Quebec", "Gatineau", "Sherbrooke", "Laval"]
+  cities.sort()
+  print(cities.join(", "))
+
+  var prices: List[Decimal] = [19.99, 5, -1.5, 5.00]
+  prices.sort()
+  print("{prices[0]} {prices[1]} {prices[2]} {prices[3]}")
+
+  var fs = [2.5, -1.0, 100.0, 0.25]
+  fs.sort()
+  print("{fs[0]} {fs[1]} {fs[2]} {fs[3]}")
+
+  var none_yet: List[Int] = []
+  none_yet.sort()
+  none_yet.reverse()
+  print(show(none_yet))
+
+  // Long enough for every way of sorting.
+  for n in [17, 100, 700, 5000] {
+    var many: List[Int] = []
+    var words: List[String] = []
+    var x = 12345
+    for _i in 0..n {
+      x = (x * 1103515245 + 12345) % 2147483648
+      many.push(x % 1000 - 500)
+      words.push("order-{x % 1000}")
+    }
+    many.sort()
+    words.sort()
+    var good = true
+    for i in 1..n {
+      if many[i - 1] > many[i] or words[i - 1] > words[i] {
+        good = false
+      }
+    }
+    print("{n} in order: {good}")
+  }
+}
+
+fn sorting_by() {
+  var trucks = [Truck("Ana", 7, 2.5), Truck("Luc", 3, 9.5), Truck("Zoé", 7, 1.0), Truck("Bob", 1, 4.0)]
+
+  trucks.sort_by(fn(t: Truck) -> Int { t.stops })
+  print("by stops: {names(trucks)}")
+
+  trucks.sort_by(fn(t: Truck) -> String { t.name })
+  print("by name: {names(trucks)}")
+
+  trucks.sort_by(fn(t: Truck) -> Float { 0.0 - t.load })
+  print("heaviest first: {names(trucks)}")
+
+  // Most stops first, then by name.
+  trucks.sort_with(fn(a: Truck, b: Truck) -> Bool {
+    if a.stops == b.stops { a.name < b.name } else { a.stops > b.stops }
+  })
+  print("stops, then name: {names(trucks)}")
+
+  // A long one, where equal items keep their order.
+  var many: List[Truck] = []
+  for i in 0..1000 {
+    many.push(Truck("{i}", (i * 7919) % 10))
+  }
+  many.sort_with(fn(a: Truck, b: Truck) -> Bool { a.stops < b.stops })
+  var good = true
+  for i in 1..1000 {
+    let p = many[i - 1]
+    let q = many[i]
+    let kept = p.stops < q.stops or (p.stops == q.stops and (p.name.to_int() ?? 0) < (q.name.to_int() ?? 0))
+    if not kept {
+      good = false
+    }
+  }
+  print("1000 trucks, equal ones in place: {good}")
+
+  // In a field of a type.
+  var depot = Depot(trucks)
+  depot.trucks.sort_by(fn(t: Truck) -> Int { t.stops })
+  print("{names(depot.trucks)} / {names(trucks)}")
+}
+
+type City {
+  name: String
+  people: Int
+}
+
+type Stop {
+  city: City
+  at: Float
+  cost: Decimal
+  urgent: Bool = false
+}
+
+fn stops() -> List[Stop] {
+  let laval = City("Laval", 438)
+  let montreal = City("Montreal", 1763)
+  let hull = City("Hull", 70)
+  [
+    Stop(laval, 2.5, 10),
+    Stop(montreal, 0.0, 7.5),
+    Stop(hull, -0.0, 7.50, true),
+    Stop(montreal, 2.5, 3),
+    Stop(laval, 1.0, 10.0),
+    Stop(hull, 2.5, 3, true),
+  ]
+}
+
+fn line(ss: List[Stop]) -> String {
+  var out: List[String] = []
+  for s in ss {
+    out.push("{s.city.name}/{s.at}/{s.cost}")
+  }
+  out.join(" ")
+}
+
+fn dearest_first(a: Stop, b: Stop) -> Bool {
+  b.cost < a.cost
+}
+
+// Every way of writing a function for `sort_with`: the ones that only
+// compare fields, and the ones that must be called.
+fn sorting_with() {
+  var ss = stops()
+  ss.sort_with(fn(a: Stop, b: Stop) -> Bool { a.at < b.at })
+  print("by time: {line(ss)}")
+
+  ss = stops()
+  ss.sort_with(fn(a: Stop, b: Stop) -> Bool { a.at > b.at })
+  print("latest first: {line(ss)}")
+
+  ss = stops()
+  ss.sort_with(dearest_first)
+  print("dearest first: {line(ss)}")
+
+  ss = stops()
+  ss.sort_with(fn(a: Stop, b: Stop) -> Bool {
+    if a.city.name != b.city.name {
+      return a.city.name < b.city.name
+    }
+    if a.cost != b.cost {
+      return a.cost > b.cost
+    }
+    a.at < b.at
+  })
+  print("city, cost, time: {line(ss)}")
+
+  ss = stops()
+  ss.sort_with(fn(a: Stop, b: Stop) -> Bool {
+    if a.city.name.len() == b.city.name.len() { a.at < b.at } else { b.city.name.len() < a.city.name.len() }
+  })
+  print("longest name: {line(ss)}")
+
+  ss = stops()
+  ss.sort_with(fn(a: Stop, b: Stop) -> Bool { a.urgent and not b.urgent })
+  print("urgent first: {line(ss)}")
+
+  let from = 1.5
+  ss = stops()
+  ss.sort_with(fn(a: Stop, b: Stop) -> Bool { (a.at - from).abs() < (b.at - from).abs() })
+  print("nearest: {line(ss)}")
+
+  // Not the same field on both sides: called, as written.
+  var pairs = [City("b", 2), City("a", 1), City("c", 3)]
+  pairs.sort_with(fn(a: City, b: City) -> Bool {
+    if a.name != b.name {
+      return a.people > b.people
+    }
+    false
+  })
+  print("{pairs[0].name}{pairs[1].name}{pairs[2].name}")
+
+  var ns = [3, 1, 2]
+  ns.sort_with(fn(a: Int, b: Int) -> Bool { a > b })
+  print(show(ns))
+}
+
+fn price(d: Decimal) -> Decimal {
+  d
+}
+
+fn looking() {
+  let ns = [4, 8, 15, 16]
+  print("{ns.contains(15)} {ns.contains(3)} {ns.find(16) ?? -1} {ns.find(5) ?? -1}")
+
+  let cities = ["Laval", "Montreal"]
+  print("{cities.contains("Mont" + "real")} {cities.find("Quebec") ?? -1}")
+  print("{[true, true].contains(false)} {[1.5, 2.5].find(2.5) ?? -1} {[price(1.50)].contains(1.5)}")
+
+  let trucks = [Truck("Ana", 7), Truck("Luc", 3)]
+  print("{trucks.contains(Truck("Luc", 3))} {trucks.contains(Truck("Luc", 4))} {trucks.find(Truck("Luc", 3)) ?? -1}")
+
+  print("{ns.first() ?? 0} {ns.last() ?? 0} {cities.last() ?? "?"} {show(ns.slice(1, 3))} {show(ns.slice(4, 4))}")
+  match trucks.first() {
+    some(t) -> print("first: {t.name}")
+    none -> print("nobody")
+  }
+}
+
+fn changing() {
+  var ns = [1, 2, 3]
+  let kept = ns
+  ns.insert(0, 10)
+  ns.insert(4, 40)
+  print("{show(ns)} removed {ns.remove_at(1)}, last {ns.pop() ?? 0}")
+  print("{show(ns)} {show(kept)}")
+  ns.truncate(1)
+  ns.truncate(9)
+  print(show(ns))
+
+  var names = ["Ana", "Luc"]
+  names.insert(1, "Zo" + "é")
+  let gone = names.remove_at(0)
+  print("{gone} {names.join(" ")}")
+  while names.len() > 0 {
+    print(names.pop() ?? "")
+  }
+  print("{names.pop() ?? "empty"} {names.first() ?? "empty"}")
+
+  // The loop has its own list.
+  var xs = [1, 2, 3]
+  for x in xs {
+    let last = xs.pop() ?? 0
+    print("{x} {last}")
+  }
+
+  var grid = [[3, 1], [2]]
+  grid[0].sort()
+  grid[1].insert(1, 9)
+  print("{show(grid[0])} {show(grid[1])}")
+}
+
+fn equal() {
+  let a = Trip(Truck("Ana", 7), Moving("Laval", 12), ["fragile"], 4.50, {"a": 1, "b": 2})
+  var b = Trip(Truck("Ana", 7), Moving("Laval", 12), ["fragile"], 4.5, {"b": 2, "a": 1})
+  print("same trip: {a == b} {a != b}")
+  b.tags["b"] = 3
+  print("other tag: {a == b}")
+  b = a
+  b.toll = none
+  print("no toll: {a == b}")
+
+  let w: Status = Waiting
+  let d: Status = Done
+  print("{w == Waiting} {w == d} {w != d} {a.status == Moving("Laval", 13)}")
+
+  print("{[1, 2] == [1, 2]} {[1, 2] == [2, 1]} {[[1], [2]] == [[1], [2]]} {["a"] != ["a", "b"]}")
+
+  let t = Tree(1, [Tree(2), Tree(3, [Tree(4)])])
+  print("{t == Tree(1, [Tree(2), Tree(3, [Tree(4)])])} {t == Tree(1, [Tree(2), Tree(3, [Tree(5)])])}")
+
+  let some_missing: List[Int?] = [1, none]
+  let same: List[Int?] = [1, none]
+  let other: List[Int?] = [none, 1]
+  print("{some_missing == same} {some_missing == other}")
+}
+
+fn main() {
+  texts()
+  sorting()
+  sorting_by()
+  sorting_with()
+  looking()
+  changing()
+  equal()
+}

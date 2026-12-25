@@ -117,6 +117,8 @@ Offline, nothing else downloads either: no cross-build kits, no daily "newer bin
 - **`license`**: for a package, its license as an [SPDX id](https://spdx.org/licenses/), like `"MIT"` or `"Apache-2.0"`. [`binx sbom`](cli.md#binx-sbom) lists it; without it, the package's LICENSE file is read.
 - **`permissions`**: what each package may reach (the network, files, environment variables). See [Permissions](#permissions-what-a-package-can-reach).
 - **`tasks`**: the project's own commands, like Composer's `scripts`: `"tasks": {"deploy": ["binx test", "binx build --target linux-x86_64 server.bx -o build/server"]}`, run with `binx task deploy`. See [`binx task`](cli.md#binx-task).
+- **`replace`**: takes a package from somewhere else, for your project and for every package that asks for it. See [Your own copy of a package](#your-own-copy-of-a-package-replace).
+- **`packages`**: `{"wait_days": 7}` is how many days a new version waits before `binx update` takes it. See [New versions wait](#new-versions-wait).
 - **`dependencies`**: the name you `import` → where the package comes from. The name can't be a standard module's (`json`, `http`, ...).
 - **`processes`**: settings for the program's processes, except `main`. `"processes": {"memory": "256 MB"}` gives each a memory limit, with no code; `{"memory": {"each": "256 MB", "together": "2 GB"}}` also gives them one limit they share (see [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped)).
 - **`build`**: `"profile": "rust"` (or `"safe"`, `"go"`, `"c"`) turns off what that language's fast build turns off, in your code (see [Profiles](cli.md#profiles-another-languages-trade-offs)); `"allow_unchecked": ["cobol"]` lets those packages' `@unchecked` apply (see [Safety](#safety)).
@@ -132,6 +134,27 @@ Sources:
 | `github.com/acme/money@main` | Exactly the branch, tag or commit named, never another version. A branch comes before a tag of the same name. A commit can be its first 7 digits or more (`@9ab99ad4`); `binx.lock` records all of it. |
 | `../money` | A folder on your computer, read as it is on every build. Handy for developing a package next to the app that uses it. Not locked. |
 
+### Your own copy of a package: `replace`
+
+You found a bug in `protobuf` and want to try your fix. But you also use `grpc`, which asks for the published `protobuf`: with a folder in your `"dependencies"`, there would be two packages of that name. `"replace"` settles it for everyone at once:
+
+```json
+{
+  "name": "shop",
+  "dependencies": {
+    "grpc": "github.com/binx-packages/grpc@1.0.0",
+    "protobuf": "../protobuf"
+  },
+  "replace": {
+    "github.com/binx-packages/protobuf": "../protobuf"
+  }
+}
+```
+
+On the left, the package's address, without a version. On the right, what to use instead: a folder, or another repository with its version (`"github.com/you/protobuf@fix-dates"`). It's like Go's `replace` and Composer's path repositories.
+
+Only your project's `"replace"` counts: one inside a package you use is ignored, so no package can swap another behind your back. Take it out when the fix is published.
+
 ## Versions
 
 Versions are git tags: `v1.2.0` or `1.2.0`, with three numbers (major, minor, patch).
@@ -139,7 +162,7 @@ Versions are git tags: `v1.2.0` or `1.2.0`, with three numbers (major, minor, pa
 - **`@1.2.0` means "1.2.0 or newer, with the same major version"**. A new major version (2.0.0) may break your code, so it's never chosen for you: change the version in `binx.json` yourself.
 - **When several packages need the same package, the highest of their minimums is used**. If your app asks for `fmtx@1.0.0` and a package you use asks for `fmtx@1.2.0`, both get 1.2.0. BinX never picks a newer version than someone asked for, so you get the versions that were tested (this is Go's *minimal version selection*). Two different major versions of one package can't be mixed in one program; the build says so.
 - `binx add` without a version uses the newest one and writes it into `binx.json`.
-- `binx update` moves each dependency to its newest version with the same major version.
+- `binx update` moves each dependency to its newest version with the same major version, once that version has [been out for a week](#new-versions-wait).
 
 ## What's in my project, and what's new
 
@@ -260,6 +283,65 @@ signatures: checked: a signer, once seen, can't change
 - **Packages get the same safety checks as your code**: overflow, list bounds, no `null`, no data races between processes. `--unchecked` applies to them too.
 - **A package can't break your build with unused code.** Unused imports and variables are errors only in your own files.
 - **No name clashes.** A package's own modules (its other `.bx` files) are private to it: your `util.bx` and a package's `util.bx` never meet. If a package and one of your files have the same name, the build says so instead of picking one.
+
+## Bad packages: what stops them
+
+Most attacks through packages, on npm and elsewhere, work in one of three ways. Someone publishes a package with almost the name of a famous one, and waits for a typing mistake. Someone steals an author's account, and publishes a new version of a package everybody trusts. Or an update quietly brings code nobody looked at. BinX has something against each.
+
+| The attack | What stops it |
+|---|---|
+| A name that's almost right | `binx add` [stops and says so](#names-that-look-alike) |
+| A stolen account, and a bad new version | New versions [wait a week](#new-versions-wait); [signatures](#signed-packages) from another key are refused |
+| Code that does more than it should | It can't reach the network or files without [your permission](#permissions-what-a-package-can-reach), and the build stops when it tries |
+| An update nobody read | `binx update` [says what to look at](#what-an-update-changed) |
+| A script that runs when you install | There's no such thing: adding a package never runs its code |
+| A version whose files changed later | [`binx.lock`](#binxlock) has the checksum of every file, and a tag that moved is refused |
+| A problem found later | [`binx audit`](#security-binx-audit) |
+
+### Names that look alike
+
+```
+$ binx add github.com/acme/postgress
+binx: github.com/acme/postgress looks like github.com/binx-packages/postgres, but isn't it: bad packages take names like that. If it's the one you want, say so: binx add --exact github.com/acme/postgress
+```
+
+It compares with BinX's own packages, and with the ones your project already has: one letter more, less or different, two letters swapped, a `0` for an `o`, a `-` left out, and letters from other alphabets that look the same. `--exact` adds it anyway. A package of another owner with exactly a known name (`github.com/acme/redis`) is added, with a note.
+
+### New versions wait
+
+A hijacked version is usually found out in hours or days. So `binx add` and `binx update` take a version only when it has been out for **7 days**:
+
+```
+$ binx update
+github.com/acme/money: v1.3.0 is out since 2026-12-22, and waits until 2026-12-29 (a new version waits, so a hijacked one is found out first). To have it now: binx add github.com/acme/money@1.3.0
+everything is up to date
+```
+
+- **Ask for a version by its number and you get it at once:** `binx add github.com/acme/money@1.3.0`.
+- **A security fix doesn't wait.** If the version you use has a known problem and the new one fixes it ([the list](#security-binx-audit)), it's taken right away.
+- **Your own repositories on this computer don't wait** (`file://` addresses and folders).
+- **Change it** in `binx.json`: `"packages": {"wait_days": 14}`, or `0` for no wait.
+- **How BinX knows how old a version is:** not from the author's dates, which anyone can make up. The packages index writes down when it first saw each version, and of which code. For a package the index doesn't have, it's the day your computer first saw that version. If a tag moves to other code, it's new again.
+- When a package has no version older than that, `binx add` takes its newest: there's nothing safer to offer.
+
+### What an update changed
+
+After an update, `binx update` compares the old code with the new, and points at the parts worth reading:
+
+```
+$ binx update
+github.com/acme/money: v1.2.0 -> v1.3.0
+  2 files changed, 31 lines added, 4 removed
+  look: it names a new server, collect.example.net (money.bx:12)
+  look: it has a text of 2400 letters nobody can read (money.bx:40)
+  look: it needs a new package, github.com/acme/tiny
+  all of it: diff -r ~/.binx/packages/github.com/acme/money@1f... ~/.binx/packages/github.com/acme/money@9c...
+money wants to use the network, which binx.json doesn't allow: if it should, run `binx allow money`
+```
+
+Most updates have no `look` line at all. A list of prices that starts talking to a server is worth five minutes of your time. If you don't like what you see, `git checkout binx.json binx.lock` puts the old version back.
+
+These are signs, not proof: code can hide a server's name by building it from pieces. What it can't do is reach that server without the `network` permission.
 
 ## Permissions: what a package can reach
 

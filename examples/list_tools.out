@@ -1,0 +1,51 @@
+text: true false true true false true
+bytes: true false
+[-100, -3, 0, 5, 5, 7, 9] from [5, -3, 9, 0, 5, -100, 7]
+[9, 7, 5, 5, 0, -3, -100]
+Gatineau, Laval, Laval, Montreal, Quebec, Sherbrooke
+-1.5 5 5.00 19.99
+-1.0 0.25 2.5 100.0
+[]
+17 in order: true
+100 in order: true
+700 in order: true
+5000 in order: true
+by stops: Bob Luc Ana Zoé
+by name: Ana Bob Luc Zoé
+heaviest first: Luc Bob Ana Zoé
+stops, then name: Ana Zoé Luc Bob
+1000 trucks, equal ones in place: true
+Bob Luc Ana Zoé / Ana Zoé Luc Bob
+by time: Montreal/0.0/7.5 Hull/-0.0/7.50 Laval/1.0/10.0 Laval/2.5/10 Montreal/2.5/3 Hull/2.5/3
+latest first: Laval/2.5/10 Montreal/2.5/3 Hull/2.5/3 Laval/1.0/10.0 Montreal/0.0/7.5 Hull/-0.0/7.50
+dearest first: Laval/2.5/10 Laval/1.0/10.0 Montreal/0.0/7.5 Hull/-0.0/7.50 Montreal/2.5/3 Hull/2.5/3
+city, cost, time: Hull/-0.0/7.50 Hull/2.5/3 Laval/1.0/10.0 Laval/2.5/10 Montreal/0.0/7.5 Montreal/2.5/3
+longest name: Montreal/0.0/7.5 Montreal/2.5/3 Laval/1.0/10.0 Laval/2.5/10 Hull/-0.0/7.50 Hull/2.5/3
+urgent first: Hull/-0.0/7.50 Hull/2.5/3 Laval/2.5/10 Montreal/0.0/7.5 Montreal/2.5/3 Laval/1.0/10.0
+nearest: Laval/1.0/10.0 Laval/2.5/10 Montreal/2.5/3 Hull/2.5/3 Montreal/0.0/7.5 Hull/-0.0/7.50
+cba
+[3, 2, 1]
+true false 3 -1
+true -1
+false 1 true
+true false 1
+4 16 Montreal [8, 15] []
+first: Ana
+[10, 1, 2, 3, 40] removed 1, last 40
+[10, 2, 3] [1, 2, 3]
+[10]
+Ana Zoé Luc
+Luc
+Zoé
+empty empty
+1 3
+2 2
+3 1
+[1, 3] [2, 9]
+same trip: true false
+other tag: false
+no toll: false
+true false true false
+true false true true
+true false
+true false

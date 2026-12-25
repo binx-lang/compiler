@@ -133,15 +133,6 @@ fn main() {
   print("a" < 1)
 }
 
-// case: use `match` for
-type User {
-  name: String
-}
-
-fn main() {
-  print(User("a") == User("b"))
-}
-
 // case: `"1" == 1` is always an error in BinX
 fn main() {
   print("1" == 1)

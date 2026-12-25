@@ -18,6 +18,10 @@ The sandbox limits the damage. With `"sandbox"` in `binx.json`, the program asks
 
 This program may use the network, read two folders, and read and write two others. It can't read anything else (not `~/.ssh`, not `/etc/passwd`), can't write anywhere else, and can never start another program or touch one that's running.
 
+**New projects have it from the start.** [`binx new`](cli.md#binx-new) writes a `"sandbox"` that allows only what the template needs: the network for `web`, nothing for `none` and `cli`. Add to it as the program grows; the build tells you when something is missing, and what to write. New projects say `"unsupported": "warn"`, so a first program also runs on a system that can't enforce the sandbox: in production, change it to `"refuse"`.
+
+For a project you already have, `binx check --permissions` lists what your code and each package use: write that down as the sandbox.
+
 ## The settings
 
 | Key | What it allows | Default |

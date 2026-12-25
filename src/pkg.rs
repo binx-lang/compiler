@@ -24,6 +24,7 @@ use crate::jsonv::{self, J};
 use crate::sha256::Sha256;
 use crate::signing::Signer;
 use crate::stdlib::STD;
+use crate::trust;
 use crate::waiting;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -312,7 +313,24 @@ struct Manifest {
     deps: Vec<(String, String)>,
     /// The rules its code is written in (src/edition.rs).
     edition: &'static str,
+    /// `"replace"`: package address -> where to take it from instead. Only
+    /// the project's own counts, not its packages'.
+    replace: HashMap<String, String>,
     json: J,
+}
+
+impl Manifest {
+    /// Where dependency `text`, written in the binx.json of `base`, comes
+    /// from, in the project at `root` (whose manifest this is).
+    fn source(&self, text: &str, base: &Path, root: &Path) -> Result<Spec, String> {
+        // (Looked up first: what it replaces may not even be reachable.)
+        if !self.replace.is_empty() && !text.trim().starts_with(['.', '/', '~']) {
+            if let Some(to) = self.replace.get(&parse_spec(text, base)?.src.key()) {
+                return parse_spec(to, root);
+            }
+        }
+        parse_spec(text, base)
+    }
 }
 
 /// binx.json's `"edition"`: none means the first edition, which every
@@ -483,10 +501,36 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     }
     let edition = edition_of(&json, &path)?;
     offline_setting(&json, &path)?;
+    let mut replace = HashMap::new();
+    let wrong = || {
+        format!(
+            "{}: \"replace\" says where to take a package from instead, like {{\"github.com/acme/money\": \"../money\"}}",
+            path.display()
+        )
+    };
+    match json.get("replace") {
+        None => {}
+        Some(J::Obj(kv)) => {
+            for (from, to) in kv {
+                let to = to.str().ok_or_else(wrong)?;
+                let spec = parse_spec(from, dir)?;
+                if let Some(req) = &spec.req {
+                    return Err(format!(
+                        "{}: \"replace\" takes a package's address without a version: write \"{}\", not \"{from}\" ({req:?})",
+                        path.display(),
+                        spec.src.key()
+                    ));
+                }
+                replace.insert(spec.src.key(), to.to_string());
+            }
+        }
+        Some(_) => return Err(wrong()),
+    }
     Ok(Manifest {
         name,
         deps,
         edition,
+        replace,
         json,
     })
 }
@@ -1012,12 +1056,12 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
             Ok(())
         };
         for (_, s) in &manifest.deps {
-            add(parse_spec(s, root)?, MANIFEST)?;
+            add(manifest.source(s, root, root)?, MANIFEST)?;
         }
         for c in chosen.values() {
             for (_, s) in &c.manifest.deps {
                 add(
-                    parse_spec(s, &c.dir)?,
+                    manifest.source(s, &c.dir, root)?,
                     &format!("package {}", c.manifest.name),
                 )?;
             }
@@ -1119,8 +1163,22 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     ));
                 }
                 if let Some(other) = names.insert(n, k) {
+                    // Often one's own copy of a package that another
+                    // package asks for by its address.
+                    let (mine, theirs) = if k.starts_with("path:") {
+                        (k.as_str(), other)
+                    } else {
+                        (other, k.as_str())
+                    };
+                    let help = match mine.strip_prefix("path:") {
+                        Some(p) if !theirs.starts_with("path:") => format!(
+                            ". If the first is your copy of the second, say so in {MANIFEST}: \"replace\": {{\"{theirs}\": \"{}\"}}",
+                            relative(Path::new(p), root)
+                        ),
+                        _ => String::new(),
+                    };
                     return Err(format!(
-                        "two packages are both named `{n}`: {other} and {k}"
+                        "two packages are both named `{n}`: {mine} and {theirs}{help}"
                     ));
                 }
                 // Its code is in <name>.bx: checked here, so `binx add`
@@ -1188,7 +1246,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
     let (manifest, chosen) = resolve(root, Mode::Locked)?;
     let keys: Vec<&String> = chosen.keys().collect();
     let index = |dir: &Path, spec: &str| -> Result<usize, String> {
-        let k = parse_spec(spec, dir)?.src.key();
+        let k = manifest.source(spec, dir, root)?.src.key();
         Ok(keys.iter().position(|x| **x == k).expect("resolved"))
     };
     let mut pkgs = Vec::new();
@@ -1470,9 +1528,11 @@ pub fn add(args: &[String]) -> Result<(), String> {
     let root = project_root()?;
     let mut alias = None;
     let mut spec_text_in = None;
+    let mut exact = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--exact" => exact = true,
             "--as" => alias = Some(it.next().ok_or("--as needs a name")?.clone()),
             _ if spec_text_in.is_none() => spec_text_in = Some(a.clone()),
             _ => return Err(format!("unexpected `{a}`")),
@@ -1482,12 +1542,47 @@ pub fn add(args: &[String]) -> Result<(), String> {
         "usage: binx add <repository>[@version] [--as name]   e.g. binx add github.com/acme/money",
     )?;
     let spec = parse_spec(&text, &std::env::current_dir().map_err(|e| e.to_string())?)?;
-    // Without a version: the newest one.
+    if let Source::Git { key, .. } = &spec.src {
+        let project = read_manifest(&root)?;
+        let mine: Vec<String> = project
+            .deps
+            .iter()
+            .filter_map(|(_, s)| Some(parse_spec(s, &root).ok()?.src.key().to_lowercase()))
+            .collect();
+        match trust::lookalike(key, &mine) {
+            trust::Name::Lookalike(known) if !exact => {
+                return Err(format!(
+                    "{key} looks like {known}, but isn't it: bad packages take names like that. If it's the one you want, say so: binx add --exact {text}"
+                ))
+            }
+            trust::Name::Other(known) => {
+                println!("note: this isn't BinX's own package, {known}")
+            }
+            _ => {}
+        }
+    }
+    // Without a version: the newest one that has been out for some days.
     let req = match (&spec.src, spec.req) {
         (Source::Git { key, url }, None) => {
             let all = tags(url)?;
-            match all.last() {
-                Some((v, _, _)) => Some(Req::Min(v.clone())),
+            let mut ages = trust::Ages::load(&read_manifest(&root)?.json)?;
+            let young = |(_, t, c): &&(Ver, String, String)| ages.waits_by_index(key, t, c);
+            let pick = all.iter().rev().find(|v| young(v).is_none());
+            if let (Some(newest), Some(p)) = (all.last(), pick) {
+                if let Some(day) = young(&newest) {
+                    println!(
+                        "{key} {} is out since {day}, and a new version waits some days, so a hijacked one is found out first: using {}. To have it now: binx add {text}@{}",
+                        newest.1,
+                        p.1,
+                        newest.0.show()
+                    );
+                }
+            }
+            let pick = pick.or(all.last()).cloned();
+            ages.saw(key, all.iter().map(|(_, t, c)| (t.as_str(), c.as_str())));
+            ages.save();
+            match pick {
+                Some((v, _, _)) => Some(Req::Min(v)),
                 None => {
                     let branch = default_branch(url).unwrap_or_else(|| "main".into());
                     return Err(format!(
@@ -1588,6 +1683,7 @@ pub fn update(args: &[String]) -> Result<(), String> {
     let only = args.first();
     let mut m = read_manifest(&root)?;
     let old_lock = read_lock(&root)?;
+    let mut ages = trust::Ages::load(&m.json)?;
     if let Some(o) = only {
         if !m.deps.iter().any(|(a, _)| a == o) {
             return Err(format!("`{o}` isn't a dependency in {MANIFEST}"));
@@ -1598,18 +1694,27 @@ pub fn update(args: &[String]) -> Result<(), String> {
             continue;
         }
         let spec = parse_spec(&text, &root)?;
-        if let (Source::Git { url, .. }, Some(Req::Min(min))) = (&spec.src, &spec.req) {
-            if let Some((v, _, _)) = tags(url)?
-                .into_iter()
-                .filter(|(v, _, _)| v.0 == min.0)
-                .last()
-            {
-                if v > *min {
-                    set_dep(&mut m, &alias, &spec_text(&spec.src, &Req::Min(v), &root));
-                }
+        if let (Source::Git { key, url }, Some(Req::Min(min))) = (&spec.src, &spec.req) {
+            if m.replace.contains_key(key) {
+                continue; // taken from somewhere else
+            }
+            let all = tags(url)?;
+            let (pick, waiting) = newest(&mut ages, key, url, min, &all);
+            if let Some(w) = waiting {
+                println!(
+                    "{key}: {} is out since {}, and waits until {} (a new version waits, so a hijacked one is found out first). To have it now: binx add {}",
+                    w.tag,
+                    w.first,
+                    w.until,
+                    spec_text(&spec.src, &Req::Min(w.version), &root)
+                );
+            }
+            if let Some(v) = pick {
+                set_dep(&mut m, &alias, &spec_text(&spec.src, &Req::Min(v), &root));
             }
         }
     }
+    ages.save();
     // If the new versions can't be used (a signer changed, a package
     // can't be downloaded), binx.json goes back as it was.
     let before = fs::read(root.join(MANIFEST)).ok();
@@ -1626,6 +1731,22 @@ pub fn update(args: &[String]) -> Result<(), String> {
         return Err(e);
     }
     let new_lock = read_lock(&root)?;
+    let g = graph(&root)?;
+    // What changed in its code, from the copies in the store.
+    let show = |k: &String, o: &Locked| {
+        let (Some(c), Some(Source::Git { url, .. })) = (g.chosen.get(k), g.sources.get(k)) else {
+            return;
+        };
+        match fetch(&root, Some(o), k, url, &o.version, &o.commit) {
+            Ok((old, _)) => {
+                for line in trust::changes(&old, &c.dir) {
+                    println!("  {line}");
+                }
+                println!("  all of it: diff -r {} {}", old.display(), c.dir.display());
+            }
+            Err(e) => println!("  what changed can't be shown: {e}"),
+        }
+    };
     let mut changed = 0;
     for (k, l) in &new_lock {
         match old_lock.get(k) {
@@ -1638,10 +1759,12 @@ pub fn update(args: &[String]) -> Result<(), String> {
                     short(&o.commit),
                     short(&l.commit)
                 );
+                show(k, o);
                 changed += 1;
             }
             Some(o) => {
                 println!("{k}: {} -> {}", o.version, l.version);
+                show(k, o);
                 changed += 1;
             }
             None => {
@@ -1663,6 +1786,47 @@ pub fn update(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// A version that waits before `binx update` takes it.
+struct Waiting {
+    version: Ver,
+    tag: String,
+    first: String,
+    until: String,
+}
+
+/// The newest version of a package that an update may take, if it's newer
+/// than `using`, and the newest that has to wait. One that fixes a known
+/// security problem of the version in use doesn't wait.
+fn newest(
+    ages: &mut trust::Ages,
+    key: &str,
+    url: &str,
+    using: &Ver,
+    all: &[(Ver, String, String)],
+) -> (Option<Ver>, Option<Waiting>) {
+    ages.saw(key, all.iter().map(|(_, t, c)| (t.as_str(), c.as_str())));
+    let mut waiting = None;
+    for (v, tag, commit) in all.iter().rev() {
+        if v.0 != using.0 || v <= using {
+            continue;
+        }
+        let Some((first, until)) = ages.waits(url, key, tag, commit) else {
+            return (Some(v.clone()), waiting);
+        };
+        if crate::audit::fixes(key, &using.show(), &v.show()) {
+            println!("{key}: {tag} fixes a known security problem, so it doesn't wait");
+            return (Some(v.clone()), None);
+        }
+        waiting.get_or_insert(Waiting {
+            version: v.clone(),
+            tag: tag.clone(),
+            first,
+            until,
+        });
+    }
+    (None, waiting)
 }
 
 /// A package's name, and the permissions it needs.
@@ -2187,7 +2351,7 @@ fn graph(root: &Path) -> Result<Graph, String> {
     let mut add = |from: String, m: &Manifest, base: &Path| -> Result<(), String> {
         let mut out = Vec::new();
         for (alias, text) in &m.deps {
-            let spec = parse_spec(text, base)?;
+            let spec = manifest.source(text, base, root)?;
             let key = spec.src.key();
             let req = match &spec.req {
                 Some(Req::Min(v)) => format!("{} or newer", v.show()),
@@ -2495,6 +2659,7 @@ pub fn outdated(args: &[String]) -> Result<(), String> {
     }
     let root = project_root()?;
     let g = graph(&root)?;
+    let mut ages = trust::Ages::load(&read_manifest(&root)?.json)?;
     let direct: HashMap<&String, &String> = g
         .edges
         .get("")
@@ -2516,6 +2681,7 @@ pub fn outdated(args: &[String]) -> Result<(), String> {
         match Ver::parse(&lock.version) {
             Some(using) => {
                 let all = tags(url)?;
+                let (_, waiting) = newest(&mut ages, key, url, &using, &all);
                 let fits = all.iter().rfind(|(v, _, _)| v.0 == using.0);
                 let newest = all.last();
                 let fits_newer = fits.filter(|(v, _, _)| *v > using);
@@ -2526,7 +2692,10 @@ pub fn outdated(args: &[String]) -> Result<(), String> {
                 rows.push([
                     name,
                     lock.version.clone(),
-                    fits_newer.map_or("-".into(), |(_, t, _)| t.clone()),
+                    match &waiting {
+                        Some(w) => format!("{} (waits until {})", w.tag, w.until),
+                        None => fits_newer.map_or("-".into(), |(_, t, _)| t.clone()),
+                    },
                     newest_newer.map_or("-".into(), |(_, t, _)| t.clone()),
                 ]);
                 if let (Some((v, _, _)), Some(alias)) = (newest_newer, direct.get(key)) {
@@ -2555,6 +2724,7 @@ pub fn outdated(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    ages.save();
     if rows.is_empty() {
         println!("everything is up to date");
         return Ok(());

@@ -43,6 +43,15 @@ GitHub runs the whole suite and the coverage check on macOS and Linux for every 
 - One pull request per change: two features are two pull requests.
 - The pull request form has the checklist below. CODEOWNERS asks the maintainer to review every pull request.
 
+## Changes that would break someone's code
+
+BinX [promises](docs/stability.md) that code that compiles keeps compiling. So:
+
+- **Adding is always fine:** a function, a type, a setting, a field at the end of a type with a default.
+- **In the standard library, nothing public goes away or changes its types.** `tests/std_api.txt` lists it all, and `cargo test --test std_api` fails if a line disappears. After adding something, write the list again with `BINX_UPDATE_DOCS=1 cargo test --release --test std_api`.
+- **A new compile error for code that compiled is a breaking change too**, even when that code was probably wrong: it waits for an edition.
+- **A breaking change enters only a new edition, and only with its automatic fix** in `binx upgrade --fix` (`src/edition.rs`, `src/upgrade.rs`), and a test in `tests/editions.rs` with the old program, the rewritten one, and the same output from both. If it can't be fixed automatically, it doesn't enter.
+
 ## Where tests go
 
 | What you changed | Add a test as |

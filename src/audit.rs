@@ -188,6 +188,30 @@ fn load() -> (String, String) {
     }
 }
 
+/// Does version `new` fix a known problem that `using` has? False when the
+/// list can't be read.
+pub fn fixes(key: &str, using: &str, new: &str) -> bool {
+    let from = env::var("BINX_ADVISORIES_URL").unwrap_or_else(|_| LIST.to_string());
+    let text = if from.contains("://") {
+        update::fetch(&from, None, 10).map(|b| String::from_utf8_lossy(&b).into_owned())
+    } else {
+        fs::read_to_string(&from).map_err(|e| e.to_string())
+    };
+    let Some((all, _)) = text.ok().and_then(|t| parse(&t).ok()) else {
+        return false;
+    };
+    let hit = |a: &Advisory, v: &str| {
+        version(v).is_some_and(|v| a.affected.iter().any(|conds| holds(v, conds)))
+    };
+    let mut mine = all.iter().filter(|a| same_package(&a.package, key));
+    let mut fixed = false;
+    let clean = mine.all(|a| {
+        fixed |= hit(a, using) && !hit(a, new);
+        !hit(a, new)
+    });
+    fixed && clean
+}
+
 fn rank(severity: &str) -> u8 {
     match severity {
         "critical" => 0,

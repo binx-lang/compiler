@@ -2,8 +2,9 @@
 //!
 //! A type built by name can leave out the fields that have a default:
 //! `Order(total: 1200)` gives `city` its default. Built in order (without
-//! names), every field is still given, so a value can't end up in the
-//! wrong field.
+//! names), the fields at the end can be left out when all of them have a
+//! default: `Response(200, "saved")`. So a type can get a new field, with a
+//! default and at the end, without breaking the code that builds it.
 //!
 //! A default is a fixed value, the same every time: literals, constants,
 //! `none`, lists and maps of them, enum cases and types built from them,
@@ -14,7 +15,8 @@
 //! module, `Order$city$default()`, checked there like any function (so
 //! its names mean what they mean next to the type, and its type must be
 //! the field's). Then every construction by name that leaves a defaulted
-//! field out gets `city: Order$city$default()` added, written the way the
+//! field out gets `city: Order$city$default()` added (without the name when
+//! it's in order), written the way the
 //! construction names the type: `shop.Order(...)` calls
 //! `shop.Order$city$default()`. `$` can't appear in a BinX name, so the
 //! function never clashes with one. It is `@inline`: a default costs what
@@ -174,8 +176,9 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     Ok(())
 }
 
-/// Adds `field: <default>` for each defaulted field `args` leaves out, if
-/// the construction is by name (or has no values at all).
+/// Adds the default of each defaulted field `args` leaves out: any of them
+/// when the construction is by name (or has no values at all), those at the
+/// end when it's in order.
 fn fill(
     args: &mut Vec<Arg>,
     fields: &[(String, bool)],
@@ -184,7 +187,24 @@ fn fill(
     next_id: &mut usize,
     make: impl Fn(usize, String) -> Expr,
 ) {
-    if args.iter().any(|a| a.name.is_none()) || !fields.iter().any(|(_, d)| *d) {
+    if !fields.iter().any(|(_, d)| *d) {
+        return;
+    }
+    if args.iter().any(|a| a.name.is_none()) {
+        // In order: only if every field left out has a default. (Names and
+        // no names mixed, or too many values: the checker says so.)
+        let given = args.len();
+        if args.iter().any(|a| a.name.is_some())
+            || given >= fields.len()
+            || !fields[given..].iter().all(|(_, d)| *d)
+        {
+            return;
+        }
+        for (field, _) in &fields[given..] {
+            let value = make(*next_id, hidden(ty, field));
+            *next_id += 2;
+            args.push(Arg { name: None, value });
+        }
         return;
     }
     for (field, has_default) in fields {

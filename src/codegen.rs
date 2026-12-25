@@ -3435,6 +3435,7 @@ impl<'a> Gen<'a> {
                     let _ = writeln!(p, "    b {done}");
                     self.slow_paths.push(p);
                 }
+                Callee::ListTool(i) => self.list_tool(&crate::check::LIST_TOOLS[i], recv, args),
                 Callee::MapHas => self.call_fn("_bx_map_has", true, &[recv, &args[0].value], &[]),
                 Callee::MapKeys | Callee::MapValues => {
                     let Type::Map(kt, vt) = self.ty(recv).clone() else {
@@ -3704,6 +3705,7 @@ impl<'a> Gen<'a> {
                 | Callee::ChanNew(_)
                 | Callee::ChanNamed(_)
                 | Callee::ListFilled
+                | Callee::ListSortWith
                 | Callee::StrFromBytes
                 | Callee::BytesFromList
                 | Callee::MakeError { .. }
@@ -4081,6 +4083,66 @@ impl<'a> Gen<'a> {
 
     /// Calls a function. BinX functions take ownership of their arguments;
     /// C functions (`ext`) only borrow them, so the caller releases afterwards.
+    /// `xs.sort()`, `xs.contains(v)`...: a function of runtime/list.c. One
+    /// that changes the list gets it unshared, as `push` does.
+    fn list_tool(&mut self, tool: &crate::check::ListTool, recv: &Expr, args: &[Arg]) {
+        use crate::check::LP;
+        let Type::List(item) = self.ty(recv).clone() else {
+            unreachable!("checked: a list")
+        };
+        let key = match args.first().map(|a| self.ty(&a.value)) {
+            Some(Type::List(k)) if tool.params == [LP::Keys] => Some((**k).clone()),
+            _ => None,
+        };
+        let extra: Vec<i64> =
+            crate::check::list_extra(tool, &item, key.as_ref(), list_kind(&item) as i64)
+                .into_iter()
+                .collect();
+        if !tool.edits {
+            let mut all = vec![recv];
+            all.extend(args.iter().map(|a| &a.value));
+            return self.call_fn(tool.sym, true, &all, &extra);
+        }
+        // The arguments first, then the list made unshared. An item goes
+        // into the list; keys are only looked at.
+        let mut keys = None;
+        for (a, p) in args.iter().zip(tool.params) {
+            if *p == LP::Keys {
+                let o = self.base(&a.value) && self.val_ref(&a.value);
+                self.push_owned(o);
+                keys = Some(o);
+            } else {
+                self.expr(&a.value, true);
+                let o = self.val_ref(&a.value);
+                self.push_owned(o);
+            }
+        }
+        match &recv.kind {
+            ExprKind::Var(n) if self.unique.contains(&self.lookup(n)) => {
+                let slot = self.lookup(n);
+                self.load_slot(slot);
+            }
+            _ => {
+                let _ = self.place_addr(recv);
+                self.make_unique_at();
+            }
+        }
+        if keys.is_some() {
+            self.emit("ldr x1, [sp]");
+        } else {
+            for i in (0..args.len()).rev() {
+                self.pop(&format!("x{}", i + 1));
+            }
+        }
+        for v in &extra {
+            self.load_imm(&format!("x{}", args.len() + 1), *v);
+        }
+        self.call(tool.sym.trim_start_matches('_'));
+        if let Some(o) = keys {
+            self.drop_base(o);
+        }
+    }
+
     fn call_fn(&mut self, sym: &str, ext: bool, args: &[&Expr], extra: &[i64]) {
         let n = args.len();
         // Taken before the arguments, whose own calls must not see it.
@@ -4403,13 +4465,23 @@ impl<'a> Gen<'a> {
             self.push_owned(ro);
             self.emit("ldr x0, [sp, #16]");
             self.emit("ldr x1, [sp]");
-            self.call(if op == BinOp::Add {
-                "bx_str_concat"
-            } else {
-                "bx_str_eq"
+            self.call(match op {
+                BinOp::Add => "bx_str_concat",
+                BinOp::Eq | BinOp::Ne => "bx_str_eq",
+                _ => "bx_str_cmp",
             });
+            let order = match op {
+                BinOp::Lt => "lt",
+                BinOp::Le => "le",
+                BinOp::Gt => "gt",
+                BinOp::Ge => "ge",
+                _ => "",
+            };
             if op == BinOp::Ne {
                 self.emit("eor x0, x0, #1");
+            } else if !order.is_empty() {
+                self.emit("cmp x0, #0");
+                self.emit(format!("cset x0, {order}"));
             }
             self.push();
             if ro {
@@ -5181,7 +5253,12 @@ fn restless_names(chk: &Checked, b: &Block) -> HashSet<String> {
     type Out = std::cell::RefCell<HashSet<String>>;
     /// `waiting`: an operand of an outer expression can be waiting.
     fn expr(chk: &Checked, e: &Expr, waiting: bool, out: &Out) {
-        if waiting && matches!(chk.callees[e.id], Some(Callee::Push | Callee::MapRemove)) {
+        if waiting
+            && matches!(
+                chk.callees[e.id],
+                Some(Callee::Push | Callee::MapRemove | Callee::ListTool(_))
+            )
+        {
             if let ExprKind::Method { recv, .. } = &e.kind {
                 if let Some(p) = as_place(recv) {
                     out.borrow_mut().insert(p.root.to_string());

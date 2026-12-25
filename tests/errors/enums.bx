@@ -118,16 +118,6 @@ type Circle {
 fn main() {
 }
 
-// case: to check which case a value is, use `match`
-enum Light {
-  Red
-  Green
-}
-
-fn main() {
-  print(Red == Green)
-}
-
 // case: every case of `Chain` needs a `Chain` value, so none could ever be created
 enum Chain {
   Link(next: Chain)

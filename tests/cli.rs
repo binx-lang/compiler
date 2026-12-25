@@ -1709,6 +1709,24 @@ fn new_projects() {
         manifest.contains("\"build\": \"binx build main.bx -o build/my_web\""),
         "{manifest}"
     );
+    // Programs start in the sandbox, with only what the template needs; a
+    // package leaves it to the projects that use it.
+    let sandbox = |t: &str| {
+        let m = fs::read_to_string(dir.join(format!("my-{t}/binx.json"))).unwrap();
+        let network = |on: bool| m.contains(&format!("\"network\": {on}"));
+        (m.contains("\"sandbox\""), network(true), network(false))
+    };
+    assert_eq!(sandbox("web"), (true, true, false));
+    assert_eq!(sandbox("cli"), (true, false, true));
+    assert_eq!(sandbox("none"), (true, false, true));
+    assert_eq!(sandbox("lib"), (false, false, false));
+    let reads = "import fs\n\nfn main() -> ! {\n  print(fs.read(\"/etc/passwd\").len())\n}\n";
+    fs::write(dir.join("my-web/reads.bx"), reads).unwrap();
+    fails_with(
+        &binx(&dir.join("my-web"), &["build", "reads.bx"]),
+        1,
+        "which binx.json's sandbox doesn't allow",
+    );
     let o = binx(&dir.join("my-lib"), &["task", "test"]);
     assert!(
         o.status.success() && out(&o).contains("passed"),

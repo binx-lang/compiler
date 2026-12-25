@@ -79,6 +79,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/security.md"),
     ),
     (
+        "stability",
+        "The promise: code that compiles keeps compiling, what may change and when, editions, and what isn't covered",
+        include_str!("../docs/stability.md"),
+    ),
+    (
         "critical-systems",
         "For systems that can't fail: memory, real-time, priorities, the boundary with C, package permissions, SBOM, reproducible builds, compatibility, and the gaps",
         include_str!("../docs/critical-systems.md"),

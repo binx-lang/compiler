@@ -41,6 +41,8 @@ mod interp;
 mod interp_http;
 #[path = "../../src/lexer.rs"]
 mod lexer;
+#[path = "../../src/lists.rs"]
+mod lists;
 #[path = "../../src/parser.rs"]
 mod parser;
 #[path = "../../src/records.rs"]

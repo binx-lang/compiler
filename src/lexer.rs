@@ -431,6 +431,36 @@ impl Tok {
         )
     }
 
+    /// The word of a keyword that can also name a field, a method or a label
+    /// (`type: String`, `event.type`): there it can't be read as anything
+    /// else. Not `true`, `false` and `none`, which are values.
+    pub fn as_name(&self) -> Option<&'static str> {
+        use Tok::*;
+        Some(match self {
+            Fn => "fn",
+            Extern => "extern",
+            Import => "import",
+            Let => "let",
+            Var => "var",
+            If => "if",
+            Else => "else",
+            While => "while",
+            Return => "return",
+            And => "and",
+            Or => "or",
+            Not => "not",
+            Type => "type",
+            Enum => "enum",
+            For => "for",
+            In => "in",
+            Match => "match",
+            Break => "break",
+            Continue => "continue",
+            Spawn => "spawn",
+            _ => return Option::None,
+        })
+    }
+
     /// The operators of calculations and conditions: one at the end of a line
     /// needs parentheses around the calculation (`Token::split`).
     fn calculates(&self) -> bool {
@@ -954,6 +984,13 @@ fn lex_range(
                     "continue" => Tok::Continue,
                     "spawn" => Tok::Spawn,
                     _ => Tok::Ident(word.to_string()),
+                };
+                // After a dot only a name can come: `event.type`, `m.match(s)`.
+                let after_dot = matches!(out.last(), Some(t) if t.tok == Tok::Dot);
+                let tok = if after_dot && tok.as_name().is_some() {
+                    Tok::Ident(word.to_string())
+                } else {
+                    tok
                 };
                 out.push(Token {
                     tok,

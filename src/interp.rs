@@ -236,6 +236,10 @@ enum Op {
     MapKeys,
     MapValues,
     RemovePath(u32, Rc<[PStep]>),
+    /// A list tool that reads, and one that changes the list at a place
+    /// (`check::LIST_TOOLS`).
+    ListRead(u8),
+    ListEdit(u8, u32, Rc<[PStep]>),
     MkStruct(Rc<[u32]>),
     Field(u32),
     Index(u32),
@@ -923,6 +927,22 @@ impl<'a> Comp<'a> {
                         let steps = self.place_steps(&p);
                         self.expr(&args[0].value);
                         self.emit(Op::RemovePath(root, steps));
+                    }
+                    Callee::ListTool(i) => {
+                        let place = crate::check::LIST_TOOLS[i].edits.then(|| {
+                            let p = as_place(recv).expect("checked: a place");
+                            (self.slot(p.root), self.place_steps(&p))
+                        });
+                        if place.is_none() {
+                            self.expr(recv);
+                        }
+                        for a in args {
+                            self.expr(&a.value);
+                        }
+                        self.emit(match place {
+                            Some((root, steps)) => Op::ListEdit(i as u8, root, steps),
+                            None => Op::ListRead(i as u8),
+                        });
                     }
                     Callee::MapHas => {
                         self.expr(recv);
@@ -2468,6 +2488,34 @@ impl Vm {
                     .stack
                     .push(V::Bool(removed));
             }
+            Op::ListRead(i) => {
+                let tool = &crate::check::LIST_TOOLS[i as usize];
+                let args = st.split_off(st.len() - tool.params.len());
+                let V::List(l) = st.pop().unwrap() else {
+                    unreachable!()
+                };
+                st.push(list_read(tool.name, &l, &args)?);
+            }
+            Op::ListEdit(i, slot, steps) => {
+                let tool = &crate::check::LIST_TOOLS[i as usize];
+                let args = st.split_off(st.len() - tool.params.len());
+                let nidx = steps
+                    .iter()
+                    .filter(|s| matches!(s, PStep::Index(_)))
+                    .count();
+                let idx = st.split_off(st.len() - nidx);
+                let root = &mut st[base + slot as usize];
+                let mut gives = Ok(V::Unit);
+                let r = write_path(root, &steps, &idx, |t| {
+                    if let V::List(l) = t {
+                        gives = list_edit(tool.name, &mut Rc::make_mut(l).0, args);
+                    }
+                });
+                if let Err((pos, i, n)) = r {
+                    return Err(self.out_of_bounds(pos, i, n));
+                }
+                self.procs[pid].as_mut().unwrap().stack.push(gives?);
+            }
             Op::Index(pos) => {
                 let V::Int(i) = st.pop().unwrap() else {
                     unreachable!()
@@ -2843,6 +2891,10 @@ fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
             }
             Eq => V::Bool(a == b),
             Ne => V::Bool(a != b),
+            Lt => V::Bool(a < b),
+            Le => V::Bool(a <= b),
+            Gt => V::Bool(a > b),
+            Ge => V::Bool(a >= b),
             _ => unreachable!(),
         },
         (V::Bool(a), V::Bool(b)) => match op {
@@ -2977,6 +3029,93 @@ fn byte_message(i: i64, len: usize) -> String {
             n - 1
         ),
     }
+}
+
+/// The order of two numbers, texts or Bytes, as runtime/list.c has it: every
+/// NaN after the other Floats.
+fn order(a: &V, b: &V) -> std::cmp::Ordering {
+    match (a, b) {
+        (V::Int(x), V::Int(y)) => x.cmp(y),
+        (V::Float(x), V::Float(y)) => match (x.is_nan(), y.is_nan()) {
+            (false, false) => x.total_cmp(y),
+            (p, q) => p.cmp(&q),
+        },
+        (V::Dec(x), V::Dec(y)) => x.cmp(*y),
+        (V::Str(x), V::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
+        (V::Bytes(x), V::Bytes(y)) => x.cmp(y),
+        _ => unreachable!("checked: these have an order"),
+    }
+}
+
+/// The list tools that only read (runtime/list.c).
+fn list_read(name: &str, l: &[V], a: &[V]) -> Result<V, String> {
+    let at = |v: &V| {
+        l.iter().position(|x| match (x, v) {
+            (V::Bool(p), V::Bool(q)) => p == q,
+            (V::Float(p), V::Float(q)) => p == q,
+            _ => order(x, v).is_eq(),
+        })
+    };
+    Ok(match name {
+        "contains" => V::Bool(at(&a[0]).is_some()),
+        "find" => at(&a[0]).map_or(V::None, |i| V::Int(i as i64)),
+        "first" => l.first().cloned().unwrap_or(V::None),
+        "last" => l.last().cloned().unwrap_or(V::None),
+        _ => {
+            let (V::Int(from), V::Int(to)) = (&a[0], &a[1]) else {
+                unreachable!("checked: Ints")
+            };
+            if *from < 0 || to < from || *to > l.len() as i64 {
+                return Err("list slice out of range".into());
+            }
+            V::List(shared(l[*from as usize..*to as usize].to_vec()))
+        }
+    })
+}
+
+/// The ones that change the list.
+fn list_edit(name: &str, l: &mut Vec<V>, mut a: Vec<V>) -> Result<V, String> {
+    let n = match a.first() {
+        Some(V::Int(n)) => *n,
+        _ => 0,
+    };
+    match name {
+        "sort" => l.sort_by(order),
+        "$sort_by" => {
+            let Some(V::List(keys)) = a.pop() else {
+                unreachable!("written by lists.rs")
+            };
+            let mut at: Vec<usize> = (0..l.len()).collect();
+            // (-0.0 and 0.0 are the same key.)
+            let key = |i: usize| match &keys[i] {
+                V::Float(f) => V::Float(f + 0.0),
+                k => k.clone(),
+            };
+            at.sort_by(|&x, &y| order(&key(x), &key(y)));
+            *l = at.into_iter().map(|i| l[i].clone()).collect();
+        }
+        "reverse" => l.reverse(),
+        "pop" => return Ok(l.pop().unwrap_or(V::None)),
+        "insert" => {
+            if n < 0 || n > l.len() as i64 {
+                return Err("no such position to insert at".into());
+            }
+            l.insert(n as usize, a.pop().expect("an item"));
+        }
+        "remove_at" => {
+            if n < 0 || n >= l.len() as i64 {
+                return Err("no item at that position to remove".into());
+            }
+            return Ok(l.remove(n as usize));
+        }
+        _ => {
+            if n < 0 {
+                return Err("a list can't keep a negative number of items".into());
+            }
+            l.truncate(n as usize);
+        }
+    }
+    Ok(V::Unit)
 }
 
 fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {

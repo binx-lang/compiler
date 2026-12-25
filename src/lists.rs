@@ -1,0 +1,853 @@
+//! List tools and `==` that need code of their own for each type:
+//!
+//!   xs.sort_by(key)       the runtime sorts, by a list of keys made here
+//!   xs.sort_with(before)  a merge sort that calls `before`
+//!   xs.contains(v), xs.find(v), a == b
+//!                         for types, enums, lists and Maps: compared field
+//!                         by field, item by item
+//!
+//! How it works: after the first check, which knows the types, each such
+//! expression becomes a call of a hidden function, `$list3(a, b)`, written
+//! here in BinX for the types it needs and shared by every use of them. The
+//! program is then checked again, so the interpreter and both code
+//! generators see nothing new. (Numbers and text go straight to
+//! runtime/list.c: see `check::LIST_TOOLS`.)
+
+use std::collections::HashMap;
+
+use crate::ast::*;
+use crate::check::{order_of, Callee, Checked, Type, LIST_TOOLS};
+use crate::diag::Span;
+use crate::lexer::{lex, Tok};
+
+/// Is `name` one of these hidden functions?
+pub fn is_hidden(name: &str) -> bool {
+    // `$list3`, or `shop.$list3`: `Order$list$default` is the default of a
+    // field somebody called `list`.
+    name.match_indices("$list").any(|(i, w)| {
+        (i == 0 || name.as_bytes()[i - 1] == b'.')
+            && name[i + w.len()..].starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// Rewrites the program; true if anything changed.
+pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
+    let mut made = Made {
+        chk,
+        names: HashMap::new(),
+        funcs: Vec::new(),
+        next_id: *next_id,
+    };
+    let mut changed = false;
+    // What the functions given to `sort_with` do.
+    let uses = |c: &Option<Callee>| matches!(c, Some(Callee::ListSortWith));
+    let bodies: Bodies = if chk.callees.iter().any(uses) {
+        let of = |f: &Func| {
+            let what = (f.module.clone(), f.params.clone(), f.body.clone());
+            (f.name.clone(), what)
+        };
+        prog.funcs.iter().map(of).collect()
+    } else {
+        HashMap::new()
+    };
+    for f in &mut prog.funcs {
+        // `xs.sort_with(before)` is a line of its own (it gives nothing):
+        // `xs = $list1(xs, before)`.
+        each_block_mut(&mut f.body, true, &mut |b| {
+            for s in b.iter_mut() {
+                let StmtKind::Expr(e) = &mut s.kind else {
+                    continue;
+                };
+                if !matches!(chk.callees.get(e.id), Some(Some(Callee::ListSortWith))) {
+                    continue;
+                }
+                let ExprKind::Method { recv, args, .. } = &mut e.kind else {
+                    continue;
+                };
+                let target = (**recv).clone();
+                let before = args.remove(0).value;
+                let value = made.sort_with(target.clone(), before, &bodies, e.span);
+                s.kind = StmtKind::Assign { target, value };
+                changed = true;
+            }
+        });
+        each_expr_in_mut(&mut f.body, &mut |e| {
+            changed |= made.rewrite(e);
+        });
+    }
+    *next_id = made.next_id;
+    prog.funcs.append(&mut made.funcs);
+    changed
+}
+
+struct Made<'a> {
+    chk: &'a Checked,
+    /// What each hidden function does, and its name.
+    names: HashMap<(String, Vec<Type>), String>,
+    funcs: Vec<Func>,
+    next_id: usize,
+}
+
+impl Made<'_> {
+    fn rewrite(&mut self, e: &mut Expr) -> bool {
+        let span = e.span;
+        if let Some(t) = self.chk.deep_eqs.get(&e.id) {
+            let ExprKind::Binary(op, l, r) = std::mem::replace(&mut e.kind, ExprKind::None) else {
+                unreachable!("a comparison")
+            };
+            let name = self.equal(t, span);
+            let call = self.call(name, vec![*l, *r], span);
+            e.kind = if op == BinOp::Ne {
+                ExprKind::Unary(UnOp::Not, Box::new(call))
+            } else {
+                call.kind
+            };
+            e.id = self.id();
+            return true;
+        }
+        let Some(Some(Callee::ListTool(i))) = self.chk.callees.get(e.id) else {
+            return false;
+        };
+        let ExprKind::Method {
+            recv, name, args, ..
+        } = &mut e.kind
+        else {
+            return false;
+        };
+        let list = self.chk.types[recv.id].clone();
+        let Type::List(item) = &list else {
+            return false;
+        };
+        let tool = LIST_TOOLS[*i].name;
+        if name == "sort_by" {
+            let key = self.chk.types[args[0].value.id].clone();
+            let keys = self.keys(&list, &key, span);
+            let given = vec![(**recv).clone(), args.remove(0).value];
+            let value = self.call(keys, given, span);
+            args.push(Arg { name: None, value });
+            *name = tool.to_string();
+            return true;
+        }
+        let simple = order_of(item).is_some() || **item == Type::Bool;
+        if simple || !matches!(tool, "contains" | "find") {
+            return false;
+        }
+        let name = self.search(tool, &list, item, span);
+        let given = vec![(**recv).clone(), args.remove(0).value];
+        e.kind = self.call(name, given, span).kind;
+        e.id = self.id();
+        true
+    }
+
+    fn id(&mut self) -> usize {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    fn call(&mut self, name: String, args: Vec<Expr>, span: Span) -> Expr {
+        Expr {
+            id: self.id(),
+            kind: ExprKind::Call {
+                name,
+                name_span: span,
+                args: args
+                    .into_iter()
+                    .map(|value| Arg { name: None, value })
+                    .collect(),
+            },
+            span,
+        }
+    }
+
+    /// The name of the function that does `what` for `types`, and whether
+    /// it's new (its code must be added).
+    fn name(&mut self, what: &'static str, types: &[Type]) -> (String, bool) {
+        let n = self.names.len();
+        let key = (what.to_string(), types.to_vec());
+        if let Some(known) = self.names.get(&key) {
+            return (known.clone(), false);
+        }
+        let name = format!("$list{n}");
+        self.names.insert(key, name.clone());
+        (name, true)
+    }
+
+    // ------------------------------------------------------------ equality
+
+    /// The function that says if two values of `t` are equal.
+    fn equal(&mut self, t: &Type, span: Span) -> String {
+        let (name, new) = self.name("equal", std::slice::from_ref(t));
+        if !new {
+            return name;
+        }
+        let body = match t {
+            Type::Opt(x) => {
+                let same = self.same(x, "x", "y", span);
+                format!(
+                    "match a {{
+                       some(x) -> match b {{ some(y) -> {same}\n none -> false }}
+                       none -> match b {{ some(_) -> false\n none -> true }}
+                     }}"
+                )
+            }
+            Type::List(x) => {
+                let same = self.same(x, "a[i]", "b[i]", span);
+                format!(
+                    "let n = a.len()
+                     if n != b.len() {{ return false }}
+                     for i in 0..n {{ if not ({same}) {{ return false }} }}
+                     true"
+                )
+            }
+            Type::Map(_, v) => {
+                // `m[k]` is an optional, as the value may be missing.
+                let read = match &**v {
+                    Type::Opt(_) => (**v).clone(),
+                    _ => Type::Opt(v.clone()),
+                };
+                let same = self.same(&read, "a[k]", "b[k]", span);
+                format!(
+                    "if a.len() != b.len() {{ return false }}
+                     for k in a.keys() {{ if not b.has(k) or not ({same}) {{ return false }} }}
+                     true"
+                )
+            }
+            Type::Struct(sid) => {
+                let sid = *sid;
+                self.same_fields(sid, "a", "b", span)
+            }
+            Type::Enum(eid) => {
+                let cases = self.chk.enums[*eid].cases.clone();
+                let mut code = "match a {\n".to_string();
+                for sid in &cases {
+                    let case = &self.chk.structs[*sid];
+                    let fields = case.fields.clone();
+                    let bare = case
+                        .name
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(&case.name)
+                        .to_string();
+                    let names = |v: char| -> String {
+                        let list: Vec<String> =
+                            (0..fields.len()).map(|i| format!("{v}{i}")).collect();
+                        if list.is_empty() {
+                            String::new()
+                        } else {
+                            format!("({})", list.join(", "))
+                        }
+                    };
+                    let mut same = Vec::new();
+                    for (i, (_, ft)) in fields.iter().enumerate() {
+                        same.push(self.same(ft, &format!("x{i}"), &format!("y{i}"), span));
+                    }
+                    let same = if same.is_empty() {
+                        "true".to_string()
+                    } else {
+                        same.join(" and ")
+                    };
+                    let other = if cases.len() > 1 { "\n _ -> false" } else { "" };
+                    code.push_str(&format!(
+                        "{bare}{} -> match b {{ {bare}{} -> {same}{other} }}\n",
+                        names('x'),
+                        names('y')
+                    ));
+                }
+                code + "}"
+            }
+            _ => unreachable!("checked: these can be compared"),
+        };
+        self.add(&name, "a: TY0, b: TY0", "Bool", &body, &[t.clone()], span);
+        name
+    }
+
+    /// The code that says if `a` and `b`, two values of `t`, are equal.
+    fn same(&mut self, t: &Type, a: &str, b: &str, span: Span) -> String {
+        if order_of(t).is_some() || *t == Type::Bool {
+            return format!("{a} == {b}");
+        }
+        let f = self.equal(t, span);
+        format!("{}({a}, {b})", written(&f))
+    }
+
+    /// The same for two values of a type, all of its fields: numbers first,
+    /// then texts, then what needs a call of its own, as most values that
+    /// differ do so in a number.
+    fn same_fields(&mut self, sid: usize, a: &str, b: &str, span: Span) -> String {
+        let mut fields = self.chk.structs[sid].fields.clone();
+        fields.sort_by_key(|(_, t)| match t {
+            Type::Int | Type::Bool | Type::Float => 0,
+            _ if order_of(t).is_some() => 1,
+            _ => 2,
+        });
+        let all: Vec<String> = fields
+            .iter()
+            .map(|(f, t)| self.same(t, &format!("{a}.{f}"), &format!("{b}.{f}"), span))
+            .collect();
+        if all.is_empty() {
+            return "true".into();
+        }
+        all.join(" and ")
+    }
+
+    /// `contains` and `find` for items without an order.
+    fn search(&mut self, what: &'static str, list: &Type, item: &Type, span: Span) -> String {
+        let (name, new) = self.name(what, std::slice::from_ref(list));
+        if new {
+            let same = match item {
+                Type::Struct(sid) => self.same_fields(*sid, "xs[i]", "v", span),
+                _ => self.same(item, "xs[i]", "v", span),
+            };
+            let (ret, yes, no) = match what {
+                "contains" => ("Bool", "true", "false"),
+                _ => ("Int?", "i", "none"),
+            };
+            let body = format!("for i in 0..xs.len() {{ if {same} {{ return {yes} }} }}\n{no}");
+            let types = [list.clone(), item.clone()];
+            self.add(&name, "xs: TY0, v: TY1", ret, &body, &types, span);
+        }
+        name
+    }
+
+    // ------------------------------------------------------------ sorting
+
+    /// The keys of a list, for `sort_by`: `key` is called once per item.
+    fn keys(&mut self, list: &Type, key: &Type, span: Span) -> String {
+        let types = [list.clone(), key.clone()];
+        let (name, new) = self.name("keys", &types);
+        if new {
+            let Type::Func(_, k) = key else {
+                unreachable!("checked: a function")
+            };
+            let types = [list.clone(), key.clone(), (**k).clone()];
+            let body = "var keys: List[TY2] = []
+                        for x in xs { keys.push(call(x)) }
+                        keys";
+            self.add(&name, "xs: TY0, call: TY1", "List[TY2]", body, &types, span);
+        }
+        name
+    }
+
+    /// `xs.sort_with(before)`, as a call. A function that compares the same
+    /// thing of its two items (`a.stops < b.stops`; if equal, the names)
+    /// becomes sorts by that: worked out once per item, and sorted by the
+    /// runtime, much faster than any number of calls. Any other one is
+    /// called by a merge sort written here.
+    fn sort_with(&mut self, xs: Expr, before: Expr, bodies: &Bodies, span: Span) -> Expr {
+        let types = [
+            self.chk.types[xs.id].clone(),
+            self.chk.types[before.id].clone(),
+        ];
+        // A closure that copied something: the struct with the copies.
+        let (named, copies) = match &before.kind {
+            ExprKind::Var(n) => (Some(n), None),
+            ExprKind::AsFunc(made, _) => match &made.kind {
+                ExprKind::Call { name, .. } => {
+                    (name.strip_suffix("$env").map(|_| name), Some(made))
+                }
+                _ => (None, None),
+            },
+            _ => (None, None),
+        };
+        let body = named
+            .map(|n| n.strip_suffix("$env").unwrap_or(n))
+            .and_then(|n| bodies.get(n));
+        if let Some((module, params, body)) = body {
+            // Its first lines read the copies back.
+            let n = if copies.is_some() {
+                body.iter().take_while(|s| reads_copy(s)).count()
+            } else {
+                0
+            };
+            let (reads, rest) = body.split_at(n);
+            let names: Vec<String> = params.iter().take(2).map(|p| p.name.clone()).collect();
+            if let Some(keys) = order_keys(self.chk, &names, rest) {
+                let env = copies.and(params.get(2)).cloned();
+                let mut name = self.sort_by_keys(&types[0], &keys, reads, env, span);
+                // It lives in the closure's module, whose names it uses.
+                if !module.is_empty() {
+                    let f = self.funcs.last_mut().expect("just added");
+                    f.module = module.clone();
+                    name = format!("{module}.{name}");
+                }
+                let mut args = vec![xs];
+                args.extend(copies.map(|c| (**c).clone()));
+                return self.call(name, args, span);
+            }
+        }
+        let name = self.merge_sort(&types, span);
+        self.call(name, vec![xs, before], span)
+    }
+
+    /// Sorted by the last key first: a sort keeps the order of equal items,
+    /// so the first key, sorted last, decides. `reads`: the lines that read
+    /// what a closure copied, from its parameter `env`.
+    fn sort_by_keys(
+        &mut self,
+        list: &Type,
+        keys: &[Key],
+        reads: &[Stmt],
+        env: Option<Param>,
+        span: Span,
+    ) -> String {
+        let name = format!("$list{}", self.names.len());
+        self.names.insert((name.clone(), Vec::new()), name.clone());
+        let mut types = vec![list.clone()];
+        let mut code = String::new();
+        for (i, k) in keys.iter().enumerate().rev() {
+            types.push(if k.flag { Type::Int } else { k.ty.clone() });
+            let ty = types.len() - 1;
+            // From the largest: sorted back to front, so equal ones stay put.
+            let turn = if k.down {
+                format!("{OUT}.reverse()\n")
+            } else {
+                String::new()
+            };
+            let key = if k.flag {
+                format!("if {KEY}{i} {{ 1 }} else {{ 0 }}")
+            } else {
+                format!("{KEY}{i}")
+            };
+            code.push_str(&format!(
+                "{turn}var {KEYS}{i}: List[TY{ty}] = []
+                 for {ITEM}{i} in {OUT} {{ {KEYS}{i}.push({key}) }}
+                 {OUT}.{SORT_BY}({KEYS}{i})
+                 {turn}"
+            ));
+        }
+        // (With fewer than two items, nothing is compared.)
+        let code = format!("if {XS}.len() < 2 {{ return {XS} }}\nvar {OUT} = {XS}\n{code}{OUT}");
+        self.add(&name, &format!("{XS}: TY0"), "TY0", &code, &types, span);
+        let f = self.funcs.last_mut().expect("just added");
+        f.params.extend(env);
+        f.body.splice(0..0, reads.iter().cloned());
+        each_block_mut(&mut f.body, true, &mut |b| {
+            for s in b.iter_mut() {
+                if let StmtKind::For { var, .. } = &mut s.kind {
+                    if let Some(k) = var.strip_prefix(ITEM).and_then(|i| i.parse::<usize>().ok()) {
+                        *var = keys[k].item.clone();
+                    }
+                }
+            }
+        });
+        each_expr_in_mut(&mut f.body, &mut |e| {
+            let ExprKind::Var(n) = &e.kind else { return };
+            if let Some(k) = n.strip_prefix(KEY).and_then(|i| i.parse::<usize>().ok()) {
+                *e = keys[k].value.clone();
+            }
+        });
+        name
+    }
+
+    /// A stable merge sort of the items' positions: runs of 8 by insertion,
+    /// then merged from one list into another and back.
+    fn merge_sort(&mut self, types: &[Type; 2], span: Span) -> String {
+        let (name, new) = self.name("sort_with", types);
+        if !new {
+            return name;
+        }
+        let (merge, _) = self.name("merge", types);
+        let body = "let n = from.len()
+             var out = into
+             var start = 0
+             while start < n {
+               let mid = if start + width < n { start + width } else { n }
+               let end = if mid + width < n { mid + width } else { n }
+               var i = start
+               var j = mid
+               var at = start
+               if mid < end and call(xs[from[mid]], xs[from[mid - 1]]) {
+                 while i < mid and j < end {
+                   if call(xs[from[j]], xs[from[i]]) { out[at] = from[j]
+                     j += 1 } else { out[at] = from[i]
+                     i += 1 }
+                   at += 1
+                 }
+               }
+               while i < mid { out[at] = from[i]
+                 i += 1
+                 at += 1 }
+               while j < end { out[at] = from[j]
+                 j += 1
+                 at += 1 }
+               start = end
+             }
+             out";
+        let params = "xs: TY0, from: List[Int], into: List[Int], width: Int, call: TY1";
+        self.add(&merge, params, "List[Int]", body, types, span);
+        let m = written(&merge);
+        let body = format!(
+            "let n = xs.len()
+             var a: List[Int] = []
+             for i in 0..n {{ a.push(i) }}
+             var start = 0
+             while start < n {{
+               let end = if start + 8 < n {{ start + 8 }} else {{ n }}
+               for i in (start + 1)..end {{
+                 var j = i
+                 while j > start and call(xs[i], xs[a[j - 1]]) {{
+                   a[j] = a[j - 1]
+                   j -= 1
+                 }}
+                 a[j] = i
+               }}
+               start = end
+             }}
+             if n > 8 {{
+               var b = a
+               var width = 8
+               while width < n {{
+                 b = {m}(xs, a, b, width, call)
+                 width *= 2
+                 a = {m}(xs, b, a, width, call)
+                 width *= 2
+               }}
+             }}
+             var out: TY0 = []
+             for p in a {{ out.push(xs[p]) }}
+             out"
+        );
+        self.add(&name, "xs: TY0, call: TY1", "TY0", &body, types, span);
+        name
+    }
+
+    // ------------------------------------------------------------ writing it
+
+    /// Adds a function: `TY0`, `TY1`... stand for `types`, and `call(...)`
+    /// calls the function value in the parameter `call`.
+    fn add(&mut self, name: &str, params: &str, ret: &str, body: &str, types: &[Type], span: Span) {
+        let code = format!("fn {}({params}) -> {ret} {{\n{body}\n}}\n", written(name));
+        // Zero-width: written by the compiler, so no line of yours for
+        // coverage, and a failure inside points at the call.
+        let here = Span::new(span.start, span.start);
+        let mut toks = lex(&code, 0).expect("the compiler's own code");
+        for t in &mut toks {
+            t.span = here;
+            if let Tok::Ident(n) = &mut t.tok {
+                if let Some(rest) = n.strip_prefix(WRITTEN) {
+                    *n = format!("$list{rest}");
+                } else if n == SORT_BY {
+                    *n = "$sort_by".into();
+                }
+            }
+        }
+        let (module, next) =
+            crate::parser::parse(toks, self.next_id, "", true).expect("the compiler's own code");
+        self.next_id = next;
+        let chk = self.chk;
+        for mut f in module.funcs {
+            let known = |t: &mut TypeExpr| place_types(t, types, chk, here);
+            f.params.iter_mut().for_each(|p| known(&mut p.ty));
+            f.ret.iter_mut().for_each(known);
+            each_block_mut(&mut f.body, true, &mut |b| {
+                for s in b.iter_mut() {
+                    if let StmtKind::Let { ty: Some(t), .. } = &mut s.kind {
+                        known(t);
+                    }
+                }
+            });
+            let mut next = self.next_id;
+            each_expr_in_mut(&mut f.body, &mut |e| {
+                if let ExprKind::Call { name, args, .. } = &mut e.kind {
+                    if name == "call" {
+                        // As closures.rs does for calls through a value.
+                        args.push(Arg {
+                            name: Some(("$env".into(), here)),
+                            value: Expr {
+                                id: next,
+                                kind: ExprKind::Var("call".into()),
+                                span: here,
+                            },
+                        });
+                        next += 1;
+                    }
+                }
+            });
+            self.next_id = next;
+            self.funcs.push(f);
+        }
+    }
+}
+
+/// `$` can't be written in BinX: a hidden name as the code above writes it.
+const WRITTEN: &str = "hidden_list_";
+
+/// `xs.$sort_by(keys)`, the same way.
+const SORT_BY: &str = "hidden_sort_by";
+
+/// Names in the function that sorts by keys, which holds pieces of yours.
+const XS: &str = "hidden_xs";
+const OUT: &str = "hidden_out";
+const ITEM: &str = "hidden_item";
+const KEY: &str = "hidden_key";
+const KEYS: &str = "hidden_all";
+
+/// Each function's module, parameters and body, by name.
+type Bodies = HashMap<String, (String, Vec<Param>, Block)>;
+
+/// What a list is sorted by, worked out from one item.
+struct Key {
+    value: Expr,
+    /// The item's name in it.
+    item: String,
+    ty: Type,
+    /// From the largest.
+    down: bool,
+    /// A Bool: false before true.
+    flag: bool,
+}
+
+/// `let rate = $env.rate`, written by closures.rs.
+fn reads_copy(s: &Stmt) -> bool {
+    let StmtKind::Let { value, .. } = &s.kind else {
+        return false;
+    };
+    matches!(&value.kind, ExprKind::Field { base, .. }
+        if matches!(&base.kind, ExprKind::Var(n) if n == "$env"))
+}
+
+/// The keys that a function given to `sort_with` compares, if that's all it
+/// does: `a.stops < b.stops`, or with more keys for equal items, either way
+/// it's usually written:
+///
+///   if a.stops == b.stops { a.name < b.name } else { a.stops < b.stops }
+///
+///   if a.stops != b.stops { return a.stops < b.stops }
+///   a.name < b.name
+fn order_keys(chk: &Checked, params: &[String], body: &[Stmt]) -> Option<Vec<Key>> {
+    match body {
+        [s] => match &s.kind {
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => value_keys(chk, params, e),
+            _ => None,
+        },
+        [s, rest @ ..] => {
+            let StmtKind::Expr(e) = &s.kind else {
+                return None;
+            };
+            let ExprKind::If {
+                cond,
+                then,
+                els: None,
+            } = &e.kind
+            else {
+                return None;
+            };
+            let [Stmt {
+                kind: StmtKind::Return(Some(v)),
+                ..
+            }] = &then[..]
+            else {
+                return None;
+            };
+            let (op, key) = compared(chk, params, cond)?;
+            (op == BinOp::Ne).then_some(())?;
+            first_key(
+                key,
+                value_keys(chk, params, v)?,
+                order_keys(chk, params, rest)?,
+            )
+        }
+        [] => None,
+    }
+}
+
+fn value_keys(chk: &Checked, params: &[String], e: &Expr) -> Option<Vec<Key>> {
+    if let ExprKind::If {
+        cond,
+        then,
+        els: Some(els),
+    } = &e.kind
+    {
+        let (op, key) = compared(chk, params, cond)?;
+        let then = order_keys(chk, params, then)?;
+        let els = order_keys(chk, params, els)?;
+        return match op {
+            BinOp::Eq => first_key(key, els, then),
+            BinOp::Ne => first_key(key, then, els),
+            _ => None,
+        };
+    }
+    let (op, key) = compared(chk, params, e)?;
+    matches!(op, BinOp::Lt | BinOp::Gt).then(|| vec![key])
+}
+
+/// Items differing in `key` are ordered by `by`, which must be that same
+/// key; equal ones by `rest`. Those keys are now worked out for every item,
+/// where the function did it only for equal ones: they must be unable to
+/// stop the program.
+fn first_key(key: Key, mut by: Vec<Key>, rest: Vec<Key>) -> Option<Vec<Key>> {
+    let none = |_: &str| None;
+    let same = by.len() == 1 && same_code(&key.value, &by[0].value, &none);
+    if !same || !rest.iter().all(|k| can_not_stop(&k.value)) {
+        return None;
+    }
+    by.extend(rest);
+    Some(by)
+}
+
+/// `a.stops < b.stops`: the comparison, and what both sides say of their
+/// item. (`a.urgent and not b.urgent`: the ones with `true` first.)
+fn compared(chk: &Checked, params: &[String], e: &Expr) -> Option<(BinOp, Key)> {
+    let [a, b] = params else { return None };
+    let ExprKind::Binary(op, l, r) = &e.kind else {
+        return None;
+    };
+    let not = |e: &Expr| match &e.kind {
+        ExprKind::Unary(UnOp::Not, x) => Some((**x).clone()),
+        _ => None,
+    };
+    let (op, l, r, flag) = match op {
+        BinOp::Lt | BinOp::Gt | BinOp::Eq | BinOp::Ne => (*op, (**l).clone(), (**r).clone(), false),
+        BinOp::And => match (not(l), not(r)) {
+            (None, Some(r)) => (BinOp::Gt, (**l).clone(), r, true),
+            (Some(l), None) => (BinOp::Lt, l, (**r).clone(), true),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let ty = chk.types[l.id].clone();
+    if !flag {
+        order_of(&ty)?;
+    }
+    if ty != chk.types[r.id] || !can_move(chk, &l) || !can_move(chk, &r) {
+        return None;
+    }
+    // One side says of `a` what the other says of `b`.
+    let swap = |n: &str| match n {
+        n if n == a => Some(b.clone()),
+        n if n == b => Some(a.clone()),
+        _ => None,
+    };
+    if !same_code(&l, &r, &swap) {
+        return None;
+    }
+    let (reads_a, reads_b) = (reads(&l, a), reads(&l, b));
+    if reads_a == reads_b {
+        return None;
+    }
+    Some((
+        op,
+        Key {
+            value: l,
+            item: if reads_a { a.clone() } else { b.clone() },
+            ty,
+            down: (op == BinOp::Gt) != reads_b,
+            flag,
+        },
+    ))
+}
+
+fn any(e: &Expr, f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    let mut found = false;
+    let line = Stmt {
+        kind: StmtKind::Expr(e.clone()),
+        span: e.span,
+    };
+    each_expr(&vec![line], &mut |x| found |= f(x));
+    found
+}
+
+fn reads(e: &Expr, name: &str) -> bool {
+    any(e, &mut |x| matches!(&x.kind, ExprKind::Var(n) if n == name))
+}
+
+/// Can `e` be used in another function as it is? Not what a pass still has
+/// to rewrite, or what this one does (`contains`, `==` on types).
+fn can_move(chk: &Checked, e: &Expr) -> bool {
+    !any(e, &mut |x| {
+        chk.deep_eqs.contains_key(&x.id)
+            || chk.auto_try.contains(&x.id)
+            || matches!(
+                chk.callees.get(x.id),
+                Some(Some(Callee::ListTool(_) | Callee::Indirect))
+            )
+    })
+}
+
+/// Reading `e` can't overflow, divide by zero or miss an index.
+fn can_not_stop(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Var(_) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_) => true,
+        ExprKind::Field { base, .. } => can_not_stop(base),
+        ExprKind::Unary(UnOp::Not, x) => can_not_stop(x),
+        ExprKind::Coalesce(a, b) => can_not_stop(a) && can_not_stop(b),
+        ExprKind::Method {
+            recv, name, args, ..
+        } => {
+            let known = ["len", "lower", "upper", "trim"].contains(&name.as_str());
+            known && args.is_empty() && can_not_stop(recv)
+        }
+        _ => false,
+    }
+}
+
+/// The same code, with the names in `l` changed by `other`.
+fn same_code(l: &Expr, r: &Expr, other: &dyn Fn(&str) -> Option<String>) -> bool {
+    let same = |l: &Expr, r: &Expr| same_code(l, r, other);
+    let all = |l: &[Arg], r: &[Arg]| {
+        l.len() == r.len()
+            && l.iter().zip(r).all(|(x, y)| {
+                x.name.as_ref().map(|n| &n.0) == y.name.as_ref().map(|n| &n.0)
+                    && same(&x.value, &y.value)
+            })
+    };
+    use ExprKind::*;
+    match (&l.kind, &r.kind) {
+        (Var(x), Var(y)) => other(x).as_ref().unwrap_or(x) == y,
+        (Int(x), Int(y)) => x == y,
+        (Float(x), Float(y)) => x == y,
+        (Bool(x), Bool(y)) => x == y,
+        (Str(x), Str(y)) => x == y,
+        (Unary(p, x), Unary(q, y)) => p == q && same(x, y),
+        (Binary(p, a, b), Binary(q, c, d)) => p == q && same(a, c) && same(b, d),
+        (Coalesce(a, b), Coalesce(c, d)) => same(a, c) && same(b, d),
+        (
+            Field {
+                base: x, name: n, ..
+            },
+            Field {
+                base: y, name: m, ..
+            },
+        ) => n == m && same(x, y),
+        (Index { base: x, index: i }, Index { base: y, index: j }) => same(x, y) && same(i, j),
+        (
+            Call {
+                name: n, args: x, ..
+            },
+            Call {
+                name: m, args: y, ..
+            },
+        ) => n == m && all(x, y),
+        (
+            Method {
+                recv: x,
+                name: n,
+                args: a,
+                ..
+            },
+            Method {
+                recv: y,
+                name: m,
+                args: b,
+                ..
+            },
+        ) => n == m && same(x, y) && all(a, b),
+        _ => false,
+    }
+}
+
+fn written(name: &str) -> String {
+    name.replacen("$list", WRITTEN, 1)
+}
+
+fn place_types(t: &mut TypeExpr, types: &[Type], chk: &Checked, span: Span) {
+    match t {
+        TypeExpr::Named(n, _) => {
+            if let Some(i) = n.strip_prefix("TY").and_then(|i| i.parse::<usize>().ok()) {
+                *t = crate::closures::rewritten(&types[i], chk, span);
+            }
+        }
+        TypeExpr::List(x, _) | TypeExpr::Opt(x, _) => place_types(x, types, chk, span),
+        _ => {}
+    }
+}
