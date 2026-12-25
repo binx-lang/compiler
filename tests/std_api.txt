@@ -236,6 +236,7 @@ fn http.json(value: Json) -> Response
 fn http.bytes(data: Bytes, content_type: String) -> Response
 fn http.text(body: String) -> Response
 fn http.html(body: String) -> Response
+fn http.escape(text: String) -> String
 fn http.reason(code: Int) -> String
 fn http.status_of(kind: Failure) -> Int
 fn http.failure(e: Error) -> Response

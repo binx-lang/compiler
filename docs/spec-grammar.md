@@ -882,6 +882,8 @@ followed by a line break, and the settings must be followed by `fn` (not
 | `@noinline` | none |
 | `@cold` | none |
 | `@ignorable` | none |
+| `@sql`, `@html`, `@code` | one or more of the function's parameters |
+| `@trusted` | none, or any of `sql`, `html`, `code` |
 | `@checked` | none |
 | `@unchecked` | `overflow`, `bounds` (zero, one or both) |
 

@@ -1,0 +1,11 @@
+select id, city from orders where city = $1 limit 5 1
+a 0
+order by id desc offset 5 0
+in ($1, $2, $3) x, x 1
+select count(*) from orders 0
+select count(*) from Laval 0
+WHERE TRUE AND ID = $1 AND CITY = $2 0
+Laval
+order by id 0
+order by city 0
+one+twonone 0

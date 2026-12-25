@@ -52,7 +52,8 @@ You didn't turn anything on. That's how BinX works by default.
 | A connection to a fake server | Certificates are always checked, with no way to turn that off | Nothing |
 | A package that reaches for more than you allowed | The build stops | Say yes or no once |
 | A package changed after you reviewed it | The build stops | Commit `binx.lock` |
-| SQL injection | Values travel apart from the SQL | Use `?` or `$1` |
+| SQL injection | A visitor's text inside SQL stops the build | Use `?` or `$1` |
+| A visitor's text read as HTML (XSS) | The same, in `http.html` | Use `http.escape` |
 | Shell injection | There is no shell | Use `command` |
 | Secrets in logs | Written as `[hidden]` | Mark the field |
 | Stolen data sent somewhere | The connection is refused | List your servers |
@@ -125,7 +126,7 @@ Injection happens when somebody's text is read as an instruction. The cure is to
 db.query("select * from orders where city = ?", [city])
 ```
 
-SQLite and MySQL use `?`; PostgreSQL uses `$1`, `$2`. The database receives the values apart from the SQL, so no text can change what the query does. **Never build SQL with `"...{city}..."`.** The compiler doesn't stop you from doing that today, so look for it in code reviews.
+SQLite and MySQL use `?`; PostgreSQL uses `$1`, `$2`. The database receives the values apart from the SQL, so no text can change what the query does. Writing `"...{city}..."` instead is refused when you build: SQL takes only text your program wrote itself. [Text that is code](attributes.md#text-that-is-code) shows how to build a query from pieces, and how to protect your own functions.
 
 **Other programs.** `command` never goes through a shell. Each argument arrives exactly as it is:
 
@@ -144,7 +145,13 @@ The `;` is just a character.
 
 **HTTP headers.** A line break in a header's value becomes a space, so a visitor's text can't add a header of its own.
 
-**HTML.** The standard library doesn't build pages, and doesn't escape HTML for you. Prefer answering with JSON. If you write HTML by hand, replace `&`, `<`, `>`, `"` and `'` in every value that comes from outside.
+**HTML.** `http.html` refuses a visitor's text, like SQL does. Put it through `http.escape` first:
+
+```binx
+http.html("<h1>Hello {http.escape(name)}</h1>")
+```
+
+It's Laravel's `e()`. For whole pages, the [`template`](https://github.com/binx-packages/template) package escapes by itself, as Blade's `{{ }}` does. Inside a tag, always put quotes around the value: `<a title="{http.escape(name)}">`. Never put a visitor's text inside `<script>` or a link's address: escaping doesn't help there.
 
 ## 3. Keep secrets out of logs
 

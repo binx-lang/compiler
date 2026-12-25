@@ -42,6 +42,7 @@ Why two forms: a setting talks to the **compiler** about one function, and some 
   - [Every setting](#every-setting)
   - [Rules](#rules-for-settings)
   - [Settings and safety](#settings-and-safety)
+  - [Text that is code](#text-that-is-code)
   - [The same in other languages](#the-same-in-other-languages)
 - [Attributes on types and fields: `#[...]`](#attributes-on-types-and-fields-)
   - [`#[Sensitive]`](#sensitive)
@@ -88,6 +89,8 @@ private fn mix(h: Int, b: Int) -> Int {
 | `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none |
 | `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. As in Rust's release builds and C | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked. As in C | a bad index reads or writes outside the list |
+| `@sql(name)`, `@html(name)`, `@code(name)` | The parameter `name` is SQL, HTML or other code: it takes only text the program wrote itself ([Text that is code](#text-that-is-code)) | none: it adds safety |
+| `@trusted`, `@trusted(sql)`... | The function's answer counts as text the program wrote, whatever it's made of ([when to use it](#trusted-when-you-know-better)) | that check, for this answer |
 | `@unchecked` | Both of the above (also written `@unchecked(overflow, bounds)`) | both |
 | `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere: for code that handles money or input from outside | none: it adds safety |
 
@@ -107,7 +110,7 @@ When to use which, measured on BinX's own benchmarks: [Fine-tuning](cli.md#fine-
 
 `@unchecked` is the only setting that can change what a program computes, so it can never hide:
 
-- **Every setting but `@ignorable` is printed** by `binx build`, `run`, `test` and `check`, with where it's written, and that can't be turned off:
+- **Every setting that changes how code is built is printed** by `binx build`, `run`, `test` and `check`, with where it's written, and that can't be turned off:
   ```
   settings:
     @unchecked(overflow) on `checksum` (src/hash.bx:12)
@@ -116,6 +119,101 @@ When to use which, measured on BinX's own benchmarks: [Fine-tuning](cli.md#fine-
 - **`binx test` runs code with `@unchecked` twice**, once with every check on, and fails a test whose result differs: a test that passes only because a check is off is caught. See [`binx test`](cli.md#binx-test).
 - **A package's `@unchecked` is ignored** unless your `binx.json` allows that package by name, so a dependency can't quietly turn off your program's checks: `"build": {"allow_unchecked": ["cobol"]}`.
 - For the whole program, a [profile](cli.md#profiles-another-languages-trade-offs) (`"build": {"profile": "rust"}`) turns off what another language's fast build turns off, and `@checked` keeps one function fully checked. [Every setting](settings.md) lists everything else you can change, function by function or for the whole program.
+
+### Text that is code
+
+SQL injection, and its cousin in HTML (XSS), are the same mistake: somebody's text gets read as code. A setting on the function that reads the code makes it impossible to write by accident:
+
+```
+@sql(sql)
+fn query(self, sql: String, values: List[String?]) -> List[Row]! {
+```
+
+Now `sql` takes only text **the program wrote itself**. Everything else is refused when you build:
+
+```
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+ --> orders.bx:8:49
+  |
+8 |   db.query("select * from orders where city = '{city}'", [])
+  |                                                 ^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. ...
+```
+
+If you use PHPStan or Psalm, this is their `literal-string`, built into the language.
+
+**What the program wrote itself:**
+
+- texts in quotes, and constants;
+- numbers, dates as numbers, `true` and `false`, wherever they come from: `"limit {req_limit}"` is fine when `req_limit` is an `Int`;
+- anything made only of those: joined texts, lists, Maps, a type's fields, `upper()`, `replace(...)`, `join(...)`;
+- the answer of a function, when everything that goes into it is.
+
+So a query can still be put together piece by piece:
+
+```binx
+import sqlite
+
+// The words come from this function, whatever the visitor asked for.
+fn order(by: String) -> String {
+  match by {
+    "price" -> "price"
+    "name" -> "name"
+    _ -> "id desc"
+  }
+}
+
+fn search(db: sqlite.Conn, city: String, by: String, limit: Int) -> Int! {
+  var sql = "select id from orders where city = ?"
+  sql = sql + " order by {order(by)} limit {limit}"
+  db.query(sql, [city]).len()
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table orders (id integer primary key, city text, name text, price int)")
+  db.exec("insert into orders (city, name, price) values (?, ?, ?)", ["Laval", "latte", "525"])
+  print(search(db, "Laval", "price; drop table orders", 10))
+}
+// prints: 1
+```
+
+**What isn't:** a request, a file, an environment variable, a database's answer, decoded JSON, a message from another process, and a parameter, since anybody can call the function. When a parameter *is* a piece of SQL, say so above your function too, and the check moves to its callers:
+
+```
+@sql(table)
+fn count(db: sqlite.Conn, table: String) -> Int! {
+  db.one("select count(*) as n from {table}", []).int("n") ?? 0
+}
+```
+
+`count(db, "orders")` is fine; `count(db, req.path)` is an error.
+
+**Where it is already:** the SQL of [`sqlite`](sqlite.md), and [`http.html`](stdlib.md#making-a-response). For HTML, `http.escape(text)` turns a visitor's text into text a page can hold: `http.html("<h1>{http.escape(name)}</h1>")`.
+
+Use `@code(name)` for any other language inside a text: a search engine's queries, a script for another program.
+
+#### `@trusted`: when you know better
+
+Some text comes from outside and is still fine: a migration file from your own repository, or a name you checked letter by letter. Put that in a function of its own, and mark it:
+
+```
+// Our own files, shipped with the program.
+@trusted(sql)
+fn migration(name: String) -> String! {
+  fs.read("migrations/{name}.sql")
+}
+```
+
+`@trusted(sql)` counts for SQL only, `@trusted(html)` for HTML only, and `@trusted` alone for every kind. BinX believes it without looking, so keep such functions few and short. `grep -rn "@trusted"` finds them all for a review.
+
+#### What it doesn't do
+
+- It follows text through your program, not through other systems: SQL that a stored procedure builds is out of its sight.
+- It says where text comes from, not whether the SQL is right.
+- A page sent with `http.bytes(..., "text/html")`, or a `Response` built by hand, isn't checked: use `http.html`.
+- File paths aren't covered. For those, the [sandbox](sandbox.md) limits which folders the program reaches.
+- It costs nothing when the program runs: it's all done while building.
 
 ### The same in other languages
 

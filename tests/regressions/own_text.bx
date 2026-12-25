@@ -1,0 +1,93 @@
+// native: reads an environment variable
+/*
+  Text that is code (@sql, @html, @code): everything a program may do to
+  write it itself, with no error. tests/errors/own_text.bx has the rest.
+*/
+import env
+
+let TABLE = "orders"
+let COLUMNS = ["id", "city"]
+
+enum Sort {
+  Newest
+  Cheapest
+}
+
+type Filter {
+  city: String
+  limit: Int = 10
+  sort: Sort = Newest
+}
+
+type Builder {
+  sql: String
+  values: Int = 0
+
+  var fn also(self, column: String) {
+    self.values = self.values + 1
+    self.sql = self.sql + " and {column} = ${self.values}"
+  }
+}
+
+@code(sql)
+fn run(sql: String, values: List[String]) {
+  print("{sql} {values.len()}")
+}
+
+// The parameter's calls are checked, so it can go on.
+@code(table)
+fn count(table: String) {
+  run("select count(*) from {table}", [])
+}
+
+// Not marked: what it gives is as good as what it's given.
+fn twice(text: String) -> String {
+  text + ", " + text
+}
+
+fn marks(n: Int) -> String {
+  var out: List[String] = []
+  for i in 0..n {
+    out.push("${i + 1}")
+  }
+  out.join(", ")
+}
+
+fn order(s: Sort) -> String {
+  match s {
+    Newest -> "id desc"
+    Cheapest -> "price"
+  }
+}
+
+// Read once, and only names get out.
+@trusted
+fn name(text: String) -> String {
+  if text.contains(" ") { "nothing" } else { text }
+}
+
+fn main() {
+  // From outside: it chooses, counts and is a value, but isn't written in.
+  let f = Filter(city: env.get("BINX_NO_CITY") ?? "Laval", limit: 5)
+  run("select {COLUMNS.join(", ")} from {TABLE} where city = $1 limit {f.limit}", [f.city])
+  run(if f.city == "Laval" { "a" } else { "b" }, [])
+  run("order by {order(f.sort)} offset {f.city.len()}", [])
+  run("in ({marks(3)}) {twice("x")}", [f.city])
+  count(TABLE)
+  count(name(f.city))
+  var b = Builder("where true")
+  for c in COLUMNS {
+    b.also(c)
+  }
+  run(b.sql.upper(), [])
+  // Two variables with one name are two variables.
+  for c in [f.city] {
+    print(c)
+  }
+  for c in COLUMNS {
+    run("order by {c}", [])
+  }
+  var parts = {"a": "one"}
+  parts["b"] = "two"
+  run(parts.values().join("+") + (parts["c"] ?? "none"), [])
+}

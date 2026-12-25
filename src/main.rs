@@ -36,6 +36,7 @@ mod lsp;
 mod mcp;
 mod new;
 mod outline;
+mod owntext;
 mod parser;
 mod peephole;
 mod permissions;
@@ -657,6 +658,12 @@ fn permissions_report(l: &Loaded) {
 /// `test` and `check` print them: always, so nothing changes how a program
 /// is compiled without it showing. `strict`: `--strict` turned every
 /// `@unchecked` back on.
+/// A setting that changes what's accepted, not what the program does.
+fn for_the_check(a: &ast::Attr) -> bool {
+    let code = owntext::KINDS.iter().any(|(k, _)| *k == a.name);
+    code || matches!(a.name.as_str(), "ignorable" | "trusted")
+}
+
 fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
     let mut lines = Vec::new();
     if !sanitize().is_empty() {
@@ -691,8 +698,9 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         } else {
             format!("{}.{}", f.module.replace('$', "."), f.shown())
         };
-        // (`@ignorable` changes what's accepted, not what the program does.)
-        for a in f.attrs.iter().filter(|a| a.name != "ignorable") {
+        // (`@ignorable` and `@sql` change what's accepted, not what the
+        // program does.)
+        for a in f.attrs.iter().filter(|a| !for_the_check(a)) {
             let args = if a.args.is_empty() {
                 String::new()
             } else {
@@ -1319,6 +1327,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // Read before the rewrite below, which hides `catch` and failures
     // passed up by themselves in `match` and `?`.
     if let Err(d) = calc::check(&prog, &checked) {
+        return Err(LoadError::Diag(sm, d));
+    }
+    if let Err(d) = owntext::check(&prog, &checked) {
         return Err(LoadError::Diag(sm, d));
     }
     let failure_report = failures::analyze(&prog, &checked, &sm);

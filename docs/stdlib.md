@@ -242,7 +242,8 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 |---|---|
 | `http.json(value)` | 200, `application/json`. `value` is any encodable value (see `json`). |
 | `http.text(body)` | 200, `text/plain; charset=utf-8` |
-| `http.html(body)` | 200, `text/html; charset=utf-8` |
+| `http.html(body)` | 200, `text/html; charset=utf-8`. Only HTML the program wrote: a visitor's text goes through `http.escape` first ([why](attributes.md#text-that-is-code)) |
+| `http.escape(text)` | The text made safe inside HTML: `<`, `>`, `&` and both quotes become `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&#39;` (PHP's `htmlspecialchars`, Laravel's `e()`) |
 | `http.bytes(data, content_type)` | 200 with binary data as the body (`Bytes`): an image, a download, gzipped or protobuf data. `http.bytes(gzip.compress(page.to_bytes()), "text/html").with_header("Content-Encoding", "gzip")` |
 | `res.status(code)` | The same response with another status code |
 | `res.with_header(name, value)` | The same response with an extra header |

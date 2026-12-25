@@ -181,6 +181,8 @@ fn checksum(data: Bytes) -> Int {
 | `@inline` | Copy the function into each place that calls it |
 | `@noinline` | Never do that |
 | `@ignorable` | A call may leave its answer unused |
+| `@sql(name)`, `@html(name)`, `@code(name)` | The parameter `name` takes only text the program wrote itself ([Text that is code](attributes.md#text-that-is-code)) |
+| `@trusted`, `@trusted(sql)`, `@trusted(html)`, `@trusted(code)` | The function's answer counts as such text |
 | `@cold` | The function rarely runs (an error path) |
 
 And one operation at a time: `a +% b`, `a -% b`, `a *% b` wrap around on purpose, for hashes and checksums.

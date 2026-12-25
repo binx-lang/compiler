@@ -182,6 +182,12 @@ private fn parse_path(path: String) -> Config! {
   cfg
 }
 
+// A word that `one_of` found in its list.
+@trusted(sql)
+private fn checked(value: String) -> String {
+  value
+}
+
 // SQLite reads a path, and SQL, up to its first zero byte: the rest would
 // be dropped without a word. (A value given for a `?` may have some.)
 private fn no_zero_byte(what: String, text: String) -> ! {
@@ -226,43 +232,52 @@ type Conn {
   home: Channel[Ask]?
 
   // Rows of the statements this connection ran: the same as `query` gives.
+  @sql(sql)
   fn query(self, sql: String, values: List[String?]) -> List[Row]! {
     self.execute(sql, values_of(values))?.rows
   }
 
+  @sql(sql)
   fn query_with(self, sql: String, values: List[Value]) -> List[Row]! {
     self.execute(sql, values)?.rows
   }
 
   // Its only row: NotFound when there's none, Conflict when there are more.
+  @sql(sql)
   fn one(self, sql: String, values: List[String?]) -> Row! {
     only(self.execute(sql, values_of(values))?.rows)
   }
 
+  @sql(sql)
   fn one_with(self, sql: String, values: List[Value]) -> Row! {
     only(self.execute(sql, values)?.rows)
   }
 
   // How many rows one statement inserted, updated or deleted.
+  @sql(sql)
   fn exec(self, sql: String, values: List[String?]) -> Int! {
     self.execute(sql, values_of(values))?.affected
   }
 
+  @sql(sql)
   fn exec_with(self, sql: String, values: List[Value]) -> Int! {
     self.execute(sql, values)?.affected
   }
 
   // Runs an INSERT, and gives the rowid it made.
+  @sql(sql)
   fn insert(self, sql: String, values: List[String?]) -> Int! {
     self.execute(sql, values_of(values))?.insert_id
   }
 
+  @sql(sql)
   fn insert_with(self, sql: String, values: List[Value]) -> Int! {
     self.execute(sql, values)?.insert_id
   }
 
   // SQL without values: one statement or several separated by `;`
   // (migrations). How many rows the last one changed.
+  @sql(sql)
   fn run(self, sql: String) -> Int! {
     match self.link {
       Pooled(box) -> {
@@ -290,6 +305,7 @@ type Conn {
 
   // One statement with its values: its rows, what it changed, the rowid
   // it inserted.
+  @sql(sql)
   fn execute(self, sql: String, values: List[Value]) -> Outcome! {
     match self.link {
       Pooled(box) -> {
@@ -400,7 +416,7 @@ type Conn {
         }
       }
       Direct(_) -> {
-        self.run("begin {mode}")?
+        self.run("begin {checked(mode)}")?
         match work(self) {
           ok -> match self.commit() {
             ok -> {}
@@ -448,6 +464,7 @@ type Conn {
 
   // A statement prepared once, to run many times. On a pool, take one
   // connection with `acquire` first: a statement belongs to one connection.
+  @sql(sql)
   fn prepare(self, sql: String) -> Statement! {
     match self.link {
       Direct(h) -> Statement(h, prepare_one(h, sql)?, sql, self.cfg.timeout)
@@ -506,6 +523,8 @@ private fn only(rows: List[Row]) -> Row! {
   rows[0]
 }
 
+// Only letters, digits and _: it can't bring other SQL in.
+@trusted(sql)
 private fn savepoint_name(name: String) -> String! {
   if name == "" {
     return Invalid("sqlite: a savepoint needs a name")
@@ -557,9 +576,9 @@ private fn connect(cfg: Config) -> Int! {
 
   var setup = ["pragma foreign_keys = {if cfg.foreign_keys { "on" } else { "off" }}"]
   if cfg.flags != 1 and not cfg.memory {
-    setup.push("pragma journal_mode = {cfg.journal_mode}")
+    setup.push("pragma journal_mode = {checked(cfg.journal_mode)}")
   }
-  setup.push("pragma synchronous = {cfg.synchronous}")
+  setup.push("pragma synchronous = {checked(cfg.synchronous)}")
   for sql in setup {
     let r = setting(h, sql, cfg.busy_timeout)
     if r != 0 {
@@ -578,6 +597,7 @@ private fn connect(cfg: Config) -> Int! {
   file to WAL needs it alone, and when several programs open it at the
   same moment, all but one hear "database is locked" at once.
 */
+@sql(sql)
 private fn setting(h: Int, sql: String, busy_timeout: Int) -> Int {
   let until = time.now_ms() + busy_timeout
   var r = bx_sqlite_exec(h, sql)
@@ -591,6 +611,7 @@ private fn setting(h: Int, sql: String, busy_timeout: Int) -> Int {
 // ================================================================ statements
 
 // Prepares the one statement in `sql`: Invalid when there is none, or more.
+@sql(sql)
 private fn prepare_one(h: Int, sql: String) -> Int! {
   no_zero_byte("the SQL", sql)?
   let st = bx_sqlite_prepare(h, sql)

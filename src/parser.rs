@@ -1393,6 +1393,7 @@ impl Parser {
             let mut arg_spans = Vec::new();
             if self.eat(&Tok::LParen) {
                 while !self.at(&Tok::RParen) {
+                    // `@sql(text)` names a parameter: any name goes.
                     let (a, sp) = self.ident("in the setting's parentheses")?;
                     args.push(a);
                     arg_spans.push(sp);
@@ -1402,19 +1403,33 @@ impl Parser {
                 }
                 self.expect(Tok::RParen, "to close the setting's parentheses")?;
             }
+            let code = crate::owntext::KINDS.iter().any(|(k, _)| *k == name);
             let allowed: &[&str] = match name.as_str() {
                 "unchecked" => &["overflow", "bounds"],
+                "trusted" => &["sql", "html", "code"],
+                _ if code => {
+                    if args.is_empty() {
+                        return Err(Diag::new(
+                            format!("`@{name}` needs the name of the parameter it's about"),
+                            span,
+                        )
+                        .help(format!("write it in parentheses: `@{name}(text)`")));
+                    }
+                    &[]
+                }
                 "inline" | "noinline" | "cold" | "checked" | "ignorable" => &[],
                 _ => {
                     return Err(Diag::new(format!("there is no setting `@{name}`"), span).help(
-                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)",
+                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), and `@trusted` (its answer counts as such text)",
                     ))
                 }
             };
-            for (a, sp) in args.iter().zip(&arg_spans) {
+            for (a, sp) in args.iter().zip(&arg_spans).filter(|_| !code) {
                 if !allowed.contains(&a.as_str()) {
                     let help = if allowed.is_empty() {
                         format!("`@{name}` takes nothing in parentheses: write just `@{name}`")
+                    } else if name == "trusted" {
+                        "`@trusted` alone is for any text; `@trusted(sql)`, `@trusted(html)` or `@trusted(code)` for one kind".to_string()
                     } else {
                         "`@unchecked` can turn off `overflow` (integer overflow checks) or `bounds` (index checks): `@unchecked(overflow)`".to_string()
                     };
