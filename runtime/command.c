@@ -266,6 +266,13 @@ void *bx_cmd_start(const BxStr *program, const BxList *args, const BxList *vars,
     signal(SIGPIPE, SIG_IGN);
 
     BxList *out = bx_list_new(0, 0);
+    char *asked = c_string(program);
+    int allowed = bx_act(ACT_RUN, asked);
+    free(asked);
+    if (!allowed) {
+        bx_list_push(out, (void *)(intptr_t)-EACCES, LIST_VALS);
+        return out;
+    }
     int in[2] = {-1, -1}, o[2] = {-1, -1}, e[2] = {-1, -1};
     if (new_pipe(in) < 0 || new_pipe(o) < 0 || new_pipe(e) < 0) {
         int err = errno;

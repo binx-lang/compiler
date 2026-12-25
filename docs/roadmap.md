@@ -232,6 +232,8 @@ The path to running systems at Erlang's scale (as at WhatsApp or Discord).
      - **First milestone**: an out-of-tree Linux kernel module written in BinX that loads, works and unloads cleanly, built for ARM64 and x86-64. Getting into the kernel itself is the kernel maintainers' decision, after years of such modules working.
 127. ✅ **Stuck work says so**: `process.landmark("import orders", 60_000)` warns when a piece of work stops moving, or tells your own function; `binx guard ./app` watches a whole program from outside, tells someone when it freezes or crashes, and can start it again; and BinX's own commands say what they wait for ([When work gets stuck](stuck-work.md)).
 128. ✅ **Traps**: `"traps"` in `binx.json` names fake keys and fake files that no honest code touches; touching one warns, on the standard error output and through `binx guard --tell`, or stops the program. `traps.caught(text)` knows a fake key when somebody outside tries it ([how](security-guide.md#8-set-traps))
+129. ✅ **The behaviour list**: `binx test --record` writes in `binx.behaviour` what your code and each package do outside the program; a built program warns about anything else, or refuses it ([how](security-guide.md#9-hold-it-to-what-it-does)). Later: the database tables each package touches
+130. ✅ **Permissions that hold while the program runs**: a package can't use what `binx.json` doesn't allow it, not even through a function it was handed ([how](packages.md#they-hold-while-the-program-runs-too))
 
 ## Science and data work
 

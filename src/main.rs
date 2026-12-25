@@ -8,6 +8,7 @@
 
 mod ast;
 mod audit;
+mod behaviour;
 mod bench;
 mod calc;
 mod check;
@@ -120,6 +121,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("sandbox.c", include_str!("../runtime/sandbox.c")),
     ("hosts.c", include_str!("../runtime/hosts.c")),
     ("traps.c", include_str!("../runtime/traps.c")),
+    ("acts.c", include_str!("../runtime/acts.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
 ];
@@ -196,6 +198,8 @@ usage:
                                                               this folder and below)
       --coverage / --min <percent>                            show which lines of your code the
                                                               tests ran / fail below a minimum
+      --record                                                write what the program does outside
+                                                              itself in binx.behaviour
   binx bench [files or folders...] [--filter text] [options] time every `fn bench_...()` in
                                                               *_test.bx and *_bench.bx files, and
                                                               compare with the last run
@@ -363,6 +367,8 @@ struct Opts {
     top_default: bool,
     /// `binx profile`: build for sampling.
     profiling: bool,
+    /// `binx test`: what the program does can be recorded (acts.c).
+    testing: bool,
 }
 
 impl Opts {
@@ -471,6 +477,10 @@ struct Loaded {
     hosts: Option<Vec<pkg::Host>>,
     /// binx.json's `"traps"`: variables and files nobody should touch.
     traps: Option<pkg::Traps>,
+    /// The packages, each with what binx.json allows it.
+    packages: Vec<(String, Vec<String>)>,
+    /// binx.behaviour, and what happens outside it.
+    behaviour: Option<(behaviour::Behaviour, behaviour::Mode)>,
 }
 
 /// binx.json's rules about what the program may do: packages reaching
@@ -775,6 +785,20 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             }
         ));
     }
+    if let Some((_, m)) = &l.behaviour {
+        lines.push(match m {
+            behaviour::Mode::Off => {
+                "  binx.behaviour isn't used (binx.json \"behaviour\": \"off\")".to_string()
+            }
+            behaviour::Mode::Warn => {
+                "  warns about anything binx.behaviour doesn't list".to_string()
+            }
+            behaviour::Mode::Refuse => {
+                "  does only what binx.behaviour lists (binx.json \"behaviour\": \"refuse\")"
+                    .to_string()
+            }
+        });
+    }
     if let Some(t) = &l.traps {
         lines.push(format!(
             "  traps: {}; touching one {} (binx.json \"traps\")",
@@ -912,6 +936,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         sandbox,
         hosts,
         traps,
+        packages,
+        behaviour,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not, and a
@@ -938,6 +964,17 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     } else {
         outline::Outlines::default()
     };
+    let owners: HashMap<String, i64> = prog
+        .funcs
+        .iter()
+        .map(|f| {
+            let std = std_names.contains(&f.module.as_str());
+            (
+                f.module.clone(),
+                behaviour::owner(&f.module, std, &packages),
+            )
+        })
+        .collect();
     let mut cov = Vec::new();
     // `--with-top`/`--no-top`, else binx.json, else on for `binx run` only.
     let top = opts.top.or(l.top).unwrap_or(opts.top_default);
@@ -959,6 +996,16 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             .as_ref()
             .map_or(String::new(), |h| pkg::encode_hosts(h)),
         &traps.as_ref().map_or(String::new(), |t| t.encode()),
+        &behaviour::encode(
+            &packages,
+            // The tests are where it's learned, not where it's enforced.
+            behaviour
+                .as_ref()
+                .filter(|_| !opts.testing)
+                .map(|(b, m)| (b, *m)),
+            opts.testing,
+        ),
+        &owners,
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -1412,6 +1459,16 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
         hosts: project.as_ref().and_then(|p| p.hosts.clone()),
         traps: project.as_ref().and_then(|p| p.traps.clone()),
+        packages: project.as_ref().map_or(Vec::new(), |p| {
+            p.pkgs
+                .iter()
+                .map(|k| {
+                    let may = p.permissions.as_ref().and_then(|all| all.get(&k.name));
+                    (k.name.clone(), may.cloned().unwrap_or_default())
+                })
+                .collect()
+        }),
+        behaviour: project.as_ref().and_then(|p| p.behaviour.clone()),
     })
 }
 

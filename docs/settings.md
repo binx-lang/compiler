@@ -72,6 +72,7 @@ Three rules hold for all of them:
 | `sandbox` | What the operating system lets the program do, from its first line: the network or not, which folders it reads and writes, never starting other programs. Code that needs more is a build error at its `import` | `true` (nothing), `{"network": true, "read": [...], "write": [...], "unsupported": "warn"}` | none | [The sandbox](sandbox.md) |
 | `strict_network` | Strict network mode: the only servers the program may connect to. Anything else fails with `Forbidden`, whichever package asks | a list like `["https://api.stripe.com", "*.example.com", "https://api.example.com/v1/*", "db.example.com:5432"]`; `[]` or `true`: none | off: any server | [Strict network mode](sandbox.md#strict-network-mode) |
 | `traps` | Fake variables and files that no honest code touches: one that is touched warns. `then`: `"warn"` or `"stop"` (the program); `every`: the seconds between two warnings about the same trap | `{"env": ["OLD_ADMIN_KEY"], "files": ["config/passwords.txt"], "then": "warn", "every": 60}`; up to 64 | none (`then`: `"warn"`, `every`: `60`) | [Traps](security-guide.md#8-set-traps) |
+| `behaviour` | What happens when the program does something `binx.behaviour` doesn't list (a file next to `binx.json`, written by `binx test --record`) | `"warn"`, `"refuse"` (it fails), `"off"` | `"warn"`; without the file, nothing | [The behaviour list](security-guide.md#9-hold-it-to-what-it-does) |
 | `permissions` | What each package may reach: the network, files, environment variables, other programs, C code. A package reaching more, or one the list doesn't name, is a build error at its `import` line | `{"postgres": ["network"], "money": []}`; kinds `"network"`, `"files"`, `"environment"`, `"programs"`, `"c"` | none: packages may reach nothing (`binx add` and `binx allow` write the list, `binx check --permissions` shows what each uses) | [Permissions](packages.md#permissions-what-a-package-can-reach) |
 
 Sizes are written as text: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
@@ -216,6 +217,7 @@ For a compiled program, where it runs:
 | `BINX_PROFILE=path` | Sample where the program spends its time and memory, written to `path` at exit (what `binx profile` sets; use `binx profile` rather than this) |
 | `BINX_DUMP_DEPTH=N` | How many values inside one another `dump` and `dd` show before `...` (1 to 1000; default 100) ([details](language.md#debugging-with-dump-and-dd)) |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Which certificate authorities HTTPS trusts, instead of the system's ([TLS](stdlib.md)) |
+| `TMPDIR` | The folder for temporary files, `$TMP` in [`binx.behaviour`](security-guide.md#9-hold-it-to-what-it-does) (default `/tmp`) |
 | `TZ=America/Montreal` | The zone `time.zone("Local")` gives (default: the computer's, from `/etc/localtime`) |
 | `ZONEINFO=path` | A folder of time zone files, looked in first (for a container without `/usr/share/zoneinfo`) |
 

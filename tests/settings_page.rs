@@ -99,6 +99,7 @@ fn every_environment_variable_is_on_the_settings_page() {
         "HOME",
         "BINX_TEST",
         "BINX_COVERAGE",
+        "BINX_RECORD",
         "BINX_SELF_UPDATE_ANY",
         "CI",
     ];

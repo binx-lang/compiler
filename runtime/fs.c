@@ -109,6 +109,12 @@ static int cpath(const BxStr *s, char *out, size_t cap, const char *what) {
     memcpy(out, s->data, (size_t)s->len);
     out[s->len] = 0;
     bx_trap_file(out);
+    // The words of the messages that only look.
+    int looks = !strcmp(what, "open") || !strncmp(what, "read", 4) || !strncmp(what, "list", 4);
+    if (!bx_act(looks ? ACT_READ : ACT_WRITE, out)) {
+        set_err(what, out, bx_act_why());
+        return 0;
+    }
     return 1;
 }
 
@@ -1191,7 +1197,7 @@ int64_t bx_fs_exists(const BxStr *path) {
     memcpy(p, path->data, (size_t)path->len);
     p[path->len] = 0;
     bx_trap_file(p);
-    return stat(p, &st) == 0;
+    return bx_act(ACT_READ, p) && stat(p, &st) == 0;
 }
 
 int64_t bx_fs_is_dir(const BxStr *path) {
@@ -1201,7 +1207,7 @@ int64_t bx_fs_is_dir(const BxStr *path) {
     memcpy(p, path->data, (size_t)path->len);
     p[path->len] = 0;
     bx_trap_file(p);
-    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+    return bx_act(ACT_READ, p) && stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 // The size in bytes, or -1.
@@ -1372,6 +1378,7 @@ BxStr *bx_env_get(const BxStr *name) {
     if (name->len == 0 || (size_t)name->len >= sizeof n || memchr(name->data, 0, (size_t)name->len)) return NULL;
     memcpy(n, name->data, (size_t)name->len);
     n[name->len] = 0;
+    if (!bx_act(ACT_ENV, n)) return NULL;
     bx_lock(&bx_env_lock);
     const char *v = getenv(n);
     BxStr *value = v ? bx_str_from(v, (int64_t)strlen(v)) : NULL;

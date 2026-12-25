@@ -834,6 +834,7 @@ binx test --unchecked          # also --no-preempt, --like-c: test that build to
 binx test --unchecked --no-compare   # only that build, skipping the default one
 binx test --coverage           # report which lines of your code ran, file by file
 binx test --min 80             # fail when coverage is below 80%
+binx test --record             # write what the program does outside itself in binx.behaviour
 binx test --seeds 1000         # run each test under seeds 1 to 1000, to find a race
 binx test --seed 42            # run under one seed: the same order every time
 binx test --seeds 1000 --faults all   # and on a simulated network that delays, splits and drops

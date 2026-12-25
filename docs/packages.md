@@ -402,8 +402,35 @@ error: the package money uses files (`import fs`), which binx.json doesn't allow
 
 - A package the list doesn't name may reach nothing, and neither may any package when there is no list.
 - Your own code isn't limited: the list is about code you didn't write.
-- It's decided when compiling, so it costs nothing when the program runs, and it can't be bypassed at run time: there is no other way to reach the network or files.
+- It's decided when compiling, and [checked again when the program runs](#they-hold-while-the-program-runs-too): there is no other way to reach the network or files.
 - Combined with [`binx audit`](#security-binx-audit) and the checksums in [`binx.lock`](#binxlock), you know what each package does, that it has no known problems, and that its code is the code you reviewed.
+
+### They hold while the program runs, too
+
+The build looks at imports. But a package can also be *handed* something: `money.convert(http.get)` gives `money` a function that reaches the network, and `money` imports nothing. So the program checks again when it runs. Who is acting is the nearest function that isn't the standard library's:
+
+```
+security: refused: the package money connects to rates.example.com:443, which binx.json's "permissions" doesn't allow it
+```
+
+The call fails like any other (`Forbidden` for the network), and the program goes on.
+
+To let the package use it anyway, hand it a function **of yours**. Then it's your code that acts, and you decide what it may ask for:
+
+```binx
+import http
+
+fn rates(day: String) -> String! {
+  http.get("https://rates.example.com/{day}").body
+}
+
+fn main() {
+  // money.convert(rates), not money.convert(http.get)
+  print(rates("2026-12-25") catch e { e.message })
+}
+```
+
+It costs about 20 nanoseconds each time a program opens a file, connects or reads a variable, and nothing anywhere else. To see what each package really does, and hear when that changes, record it: [the behaviour list](security-guide.md#9-hold-it-to-what-it-does).
 
 ## Making a package
 

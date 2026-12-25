@@ -24,7 +24,6 @@
 extern const char bx_opt_traps[];
 void bx_proc_mark_say(const BxStr *text);
 int64_t bx_time_now_ms(void);
-char *bx_sandbox_getcwd(char *buf, size_t size);
 
 // src/pkg.rs allows this many (MAX_TRAPS).
 #define MAX_TRAPS 64
@@ -86,10 +85,14 @@ static void tidy(char *p) {
     *out = 0;
 }
 
-static int full_path(const char *p, char *out, size_t cap) {
-    char cwd[PATH_MAX] = "";
-    if (p[0] != '/' && !getcwd(cwd, sizeof cwd) && !bx_sandbox_getcwd(cwd, sizeof cwd)) return 0;
-    int n = snprintf(out, cap, "%s/%s", cwd, p);
+int bx_full_path(const char *p, char *out, size_t cap); // acts.c too
+int bx_full_path(const char *p, char *out, size_t cap) {
+    // The program's folder never changes, and asking the system takes 13
+    // microseconds on macOS. The first call is at the start, before the
+    // sandbox and any other thread.
+    static char cwd[PATH_MAX];
+    if (p[0] != '/' && !cwd[0] && !getcwd(cwd, sizeof cwd)) return 0;
+    int n = snprintf(out, cap, "%s/%s", p[0] == '/' ? "" : cwd, p);
     if (n < 0 || (size_t)n >= cap) return 0;
     tidy(out);
     return 1;
@@ -98,6 +101,8 @@ static int full_path(const char *p, char *out, size_t cap) {
 // Before the sandbox and any other thread: from here on the list is only read.
 void bx_traps_init(void) {
     const char *l = bx_opt_traps;
+    char here[PATH_MAX * 2];
+    bx_full_path(".", here, sizeof here); // remembers the folder
     while (*l) {
         size_t n = strcspn(l, "\n");
         char *line = strndup(l, n);
@@ -116,7 +121,7 @@ void bx_traps_init(void) {
             t->name = v;
             if (strcmp(line, "file") == 0) {
                 char full[PATH_MAX * 2];
-                if (!full_path(v, full, sizeof full)) bx_fatal("a trap's path is too long");
+                if (!bx_full_path(v, full, sizeof full)) bx_fatal("a trap's path is too long");
                 t->file = 1;
                 t->full = strdup(full);
                 if (!t->full) bx_fatal("out of memory");
@@ -146,7 +151,7 @@ static int same(const struct stat *a, const struct stat *b) { return a->st_dev =
 void bx_trap_file(const char *p) {
     if (nfiles == 0) return;
     char full[PATH_MAX * 2];
-    int named = full_path(p, full, sizeof full);
+    int named = bx_full_path(p, full, sizeof full);
     struct stat a, b;
     int there = stat(p, &a) == 0;
     for (int i = 0; i < ntraps; i++) {

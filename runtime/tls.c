@@ -14,6 +14,15 @@
 #include "bx.h"
 
 void bx_trap_file(const char *path); // runtime/traps.c
+static void set_err(const char *fmt, ...);
+
+// A certificate or a key is a file like any other (acts.c, traps.c).
+static int may_read(const char *path) {
+    bx_trap_file(path);
+    if (bx_act(ACT_READ, path)) return 1;
+    set_err("could not read \"%s\": %s", path, bx_act_why());
+    return 0;
+}
 
 #include <errno.h>
 #include <pthread.h>
@@ -210,7 +219,7 @@ static int own_pair(Config *c, mbedtls_x509_crt *crt, const BxStr *cert_path, co
     char cp[1024], kp[1024], e[200];
     cstr(cert_path, cp, sizeof cp);
     cstr(key_path, kp, sizeof kp);
-    bx_trap_file(cp);
+    if (!may_read(cp) || !may_read(kp)) return -1;
     int r = mbedtls_x509_crt_parse_file(crt, cp);
     if (r != 0) {
         struct stat st;
@@ -220,7 +229,6 @@ static int own_pair(Config *c, mbedtls_x509_crt *crt, const BxStr *cert_path, co
             set_err("the certificate \"%s\" is not a valid PEM certificate (%s)", cp, why(r, e, sizeof e));
         return -1;
     }
-    bx_trap_file(kp);
     r = mbedtls_pk_parse_keyfile(&c->key, kp, NULL, mbedtls_ctr_drbg_random, &drbg);
     if (r != 0) {
         struct stat st;
@@ -264,7 +272,7 @@ int64_t bx_ssl_server_clients(int64_t cfg, const BxStr *ca_file) {
     }
     char p[1024], e[200];
     cstr(ca_file, p, sizeof p);
-    bx_trap_file(p);
+    if (!may_read(p)) return -1;
     int r = mbedtls_x509_crt_parse_file(&c->other, p);
     if (r < 0) {
         struct stat st;
@@ -326,7 +334,10 @@ static Config *client_config(const char *ca_file) {
     mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     char e[200];
     if (ca_file) {
-        bx_trap_file(ca_file);
+        if (!may_read(ca_file)) {
+            config_free(c);
+            return NULL;
+        }
         int r = mbedtls_x509_crt_parse_file(&c->cert, ca_file);
         if (r < 0) {
             struct stat st;

@@ -236,6 +236,7 @@ fn listen_at(port: Int) -> Listener! {
     -1 -> Unavailable("port {port} is already in use: stop the program that uses it, or choose another port", which)
     -2 -> Forbidden("this program may not listen on port {port} (ports below 1024 can need an administrator)", which)
     -3 -> Invalid("{port} isn't a port: ports go from 0 to 65535", which)
+    -5 -> Forbidden("can't listen on port {port}: {bx_os_take_error()}", which)
     _ -> Unavailable("can't listen on port {port}: {bx_os_take_error()}", which)
   }
 }

@@ -41,7 +41,8 @@ static int glob(const char *p, const char *pe, const char *s, const char *se, ch
 
 // `*` alone is every host, `*.` at the start any subdomain (a.b.example.com
 // too, but not example.com), and another `*` part of one name.
-static int host_matches(const char *p, const char *pe, const char *h, const char *he) {
+int bx_host_matches(const char *p, const char *pe, const char *h, const char *he);
+int bx_host_matches(const char *p, const char *pe, const char *h, const char *he) {
     if (pe - p == 1 && *p == '*') return 1;
     if (pe - p < 2 || p[0] != '*' || p[1] != '.') return glob(p, pe, h, he, '.');
     for (const char *d = h + 1; d < he; d++)
@@ -74,7 +75,7 @@ static int allowed(const char *scheme, const char *host, int64_t port, const cha
         int64_t want = strtoll(pt, NULL, 10);
         l = e + 1;
         if (want && want != port) continue;
-        if (!host_matches(h, he, low, low + n)) continue;
+        if (!bx_host_matches(h, he, low, low + n)) continue;
         if (!scheme) return 1;
         if (strncmp(sc, "any ", 4) != 0 && ((size_t)(h - 1 - sc) != strlen(scheme) || strncmp(sc, scheme, strlen(scheme)) != 0)) continue;
         if (*pa == '-') return 1;
