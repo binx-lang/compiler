@@ -165,6 +165,7 @@ static void io_limit_arm(BxProc *p, int64_t fd, int64_t dir);
 static int64_t sim_net_waits;
 void bx_simnet_init(int seeded);
 void bx_sandbox_apply(void);
+void bx_traps_init(void); // runtime/traps.c
 int64_t bx_simnet_next(void);
 int bx_simnet_fire(int64_t upto);
 int bx_simnet_take(int64_t fd, int64_t dir, BxProc *p);
@@ -4424,6 +4425,7 @@ int main(int argc, char **argv) {
     top_listen(argc > 0 ? argv[0] : "");
     // binx.json's "sandbox", before any other thread starts, so the
     // system's rules cover them all (runtime/sandbox.c).
+    bx_traps_init();
     bx_sandbox_apply();
     if (nworkers < 1) nworkers = 1;
     if (nworkers > 256) nworkers = 256;

@@ -1094,6 +1094,30 @@ fn main() -> ! {
 
 SQLite 3.55.0 is built into BinX (with JSON, full-text search FTS5, R-trees and math functions), so there's nothing to install. Values always go as `?`, never pasted into the SQL. Every failure comes back as its kind (`Conflict` for a duplicate, `Invalid` for a NOT NULL or CHECK, `NotFound` for a missing file...), with SQLite's code in `e.fields["code"]`. It has transactions, savepoints, prepared statements, backups, time limits, cancelling, and pools shared by many processes. Everything is in the [SQLite guide](sqlite.md).
 
+## `traps`: notice who shouldn't be there
+
+For the fake keys and files of `binx.json`'s `"traps"`. Reading one warns without any code: [how to set traps](security-guide.md#8-set-traps).
+
+```binx
+import traps
+
+fn main() {
+  if traps.caught("Bearer some-key") {
+    print("somebody has a copy of .env")
+  }
+  traps.sprung("the fake customer 999 was opened")
+  print(traps.count())
+}
+```
+
+| Function | What it does |
+|---|---|
+| `traps.caught(text) -> Bool` | Whether `text`, from outside, holds the value of a trap variable (8 characters or more). Warns when it does |
+| `traps.sprung(what)` | Warns about a trap of your own: `security: the fake customer 999 was opened` |
+| `traps.count() -> Int` | How many times a trap was touched since the program started |
+
+It works in built programs, `binx run` and `binx test`, not in the playground.
+
 ## `time`: dates, durations and waiting
 
 ```

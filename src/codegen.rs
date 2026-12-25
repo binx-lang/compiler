@@ -81,6 +81,7 @@ pub fn generate(
     proc_together: i64,
     sandbox: &str,
     hosts: &str,
+    traps: &str,
     coverage: Option<&mut Vec<usize>>,
 ) -> String {
     let want_cov = coverage.is_some();
@@ -281,6 +282,12 @@ pub fn generate(
         data,
         ".globl _bx_opt_hosts\n_bx_opt_hosts:\n    .asciz \"{}\"\n.p2align 3",
         escape(hosts)
+    );
+    // binx.json's `"traps"`, for runtime/traps.c (empty: none).
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_traps\n_bx_opt_traps:\n    .asciz \"{}\"\n.p2align 3",
+        escape(traps)
     );
     // `binx test --coverage`: one byte per counted statement, written out by
     // the runtime at exit (runtime/runtime.c, bx_cov_init).

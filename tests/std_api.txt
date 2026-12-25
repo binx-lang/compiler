@@ -951,3 +951,6 @@ fn tls.upgrade(tcp: net.Conn, host: String) -> Conn!
 fn tls.upgrade_with(tcp: net.Conn, host: String, ca_file: String) -> Conn!
 fn tls.start(host: String, port: Int, config: Int, own: Int) -> Conn!
 fn tls.handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn!
+fn traps.caught(text: String) -> Bool
+fn traps.sprung(what: String)
+fn traps.count() -> Int

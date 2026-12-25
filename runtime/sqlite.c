@@ -136,11 +136,14 @@ static void use_our_getcwd(void) {
     if (v) v->xSetSystemCall(v, "getcwd", (sqlite3_syscall_ptr)bx_sandbox_getcwd);
 }
 
+void bx_trap_file(const char *path); // runtime/traps.c
+
 // A handle even when opening failed: read its error, then close it.
 int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, use_our_getcwd);
     char *p = c_string(path);
+    bx_trap_file(p);
     sqlite3 *db = NULL;
     sqlite3_open_v2(p, &db, (int)flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE, NULL);
     free(p);

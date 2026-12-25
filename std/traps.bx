@@ -1,0 +1,31 @@
+// traps: notice someone who is where nobody should be.
+//
+//   import traps
+//
+//   if traps.caught(key) {                 # a fake key from binx.json's "traps"
+//     return Unauthorized("wrong key")
+//   }
+//   traps.sprung("the fake customer 999 was opened")
+//
+// The traps themselves are in binx.json: {"traps": {"env": ["OLD_ADMIN_KEY"],
+// "files": ["config/passwords.txt"]}}. Reading one warns without any code.
+
+extern fn bx_trap_caught(text: String) -> Bool
+extern fn bx_trap_sprung(what: String)
+extern fn bx_trap_count() -> Int
+
+// Whether `text`, which came from outside, holds the value of a trap
+// variable (of 8 characters or more). Warns when it does.
+fn caught(text: String) -> Bool {
+  bx_trap_caught(text)
+}
+
+// Warns about a trap of your own, such as a customer who doesn't exist.
+fn sprung(what: String) {
+  bx_trap_sprung(what)
+}
+
+// How many times a trap was touched since the program started, for a metric.
+fn count() -> Int {
+  bx_trap_count()
+}

@@ -65,6 +65,8 @@ pub struct Project {
     /// `"strict_network"`: the only servers the program may connect to
     /// (runtime/hosts.c). None: any.
     pub hosts: Option<Vec<Host>>,
+    /// `"traps"`: variables and files nobody should touch (runtime/traps.c).
+    pub traps: Option<Traps>,
     /// `"processes": {"channels": "sized"}`: every channel needs a size.
     pub sized_channels: bool,
 }
@@ -1414,9 +1416,14 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         None | Some(J::Bool(false)) => None,
         Some(v) => Some(strict_network(v, &root.join(MANIFEST))?),
     };
+    let traps = match manifest.json.get("traps") {
+        None => None,
+        Some(v) => Some(traps(v, &root.join(MANIFEST))?),
+    };
     Ok(Some(Project {
         sandbox,
         hosts,
+        traps,
         edition: manifest.edition,
         deps,
         pkgs,
@@ -2769,6 +2776,92 @@ pub fn outdated(args: &[String]) -> Result<(), String> {
         println!("{n}");
     }
     Ok(())
+}
+
+/// binx.json's `"traps"`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Traps {
+    pub env: Vec<String>,
+    pub files: Vec<String>,
+    /// Stop the program, instead of only warning.
+    pub stop: bool,
+    /// Seconds between two warnings about the same trap.
+    pub every: i64,
+}
+
+/// runtime/traps.c holds this many.
+const MAX_TRAPS: usize = 64;
+
+impl Traps {
+    /// What the runtime reads (runtime/traps.c, bx_opt_traps).
+    pub fn encode(&self) -> String {
+        let then = if self.stop { "stop" } else { "warn" };
+        let mut s = format!("then {then}\nevery {}\n", self.every);
+        for e in &self.env {
+            s.push_str(&format!("env {e}\n"));
+        }
+        for f in &self.files {
+            s.push_str(&format!("file {f}\n"));
+        }
+        s
+    }
+}
+
+/// `"traps": {"env": ["OLD_ADMIN_KEY"], "files": ["config/passwords.txt"],
+/// "then": "stop", "every": 60}`.
+pub fn traps(v: &J, file: &Path) -> Result<Traps, String> {
+    let bad = |why: String| format!("{}: \"traps\" {why}", file.display());
+    let J::Obj(fields) = v else {
+        return Err(bad("is an object, like {\"env\": [\"OLD_ADMIN_KEY\"], \"files\": [\"config/passwords.txt\"]}".into()));
+    };
+    let names = |k: &str, v: &J| -> Result<Vec<String>, String> {
+        let want = || bad(format!("needs a list of names in \"{k}\", each on one line and not empty"));
+        let J::Arr(xs) = v else { return Err(want()) };
+        xs.iter()
+            .map(|x| match x.str() {
+                Some(s) if !s.is_empty() && !s.contains(['\n', '\0']) => Ok(s.to_string()),
+                _ => Err(want()),
+            })
+            .collect()
+    };
+    let mut t = Traps {
+        env: Vec::new(),
+        files: Vec::new(),
+        stop: false,
+        every: 60,
+    };
+    for (k, v) in fields {
+        match k.as_str() {
+            "env" => t.env = names(k, v)?,
+            "files" => t.files = names(k, v)?,
+            "then" => {
+                t.stop = match v.str() {
+                    Some("warn") => false,
+                    Some("stop") => true,
+                    _ => return Err(bad("\"then\" is \"warn\" (the default) or \"stop\"".into())),
+                }
+            }
+            "every" => {
+                t.every = match v {
+                    J::Num(n) => n.to_string().parse::<i64>().ok(),
+                    _ => None,
+                }
+                .filter(|n| (0..=86_400).contains(n))
+                .ok_or_else(|| {
+                    bad("\"every\" is the seconds between two warnings about the same trap, from 0 to 86400".into())
+                })?
+            }
+            _ => {
+                return Err(bad(format!(
+                    "doesn't know \"{k}\" (it has \"env\", \"files\", \"then\" and \"every\")"
+                )))
+            }
+        }
+    }
+    if t.env.len() + t.files.len() > MAX_TRAPS {
+        return Err(bad(format!("can list up to {MAX_TRAPS}")));
+    }
+    Ok(t)
 }
 
 /// One entry of binx.json's `"strict_network"`: `api.stripe.com`,

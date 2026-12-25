@@ -89,6 +89,9 @@ static void clear_err(void) {
     if (bx_err_get(p)) bx_err_put(p, NULL);
 }
 
+void bx_trap_file(const char *path); // runtime/traps.c
+void bx_trap_env(const char *name);
+
 // A BinX string as a C path. 0 (with the error set) if it can't be one.
 static int cpath(const BxStr *s, char *out, size_t cap, const char *what) {
     if (s->len == 0) {
@@ -105,6 +108,7 @@ static int cpath(const BxStr *s, char *out, size_t cap, const char *what) {
     }
     memcpy(out, s->data, (size_t)s->len);
     out[s->len] = 0;
+    bx_trap_file(out);
     return 1;
 }
 
@@ -1186,6 +1190,7 @@ int64_t bx_fs_exists(const BxStr *path) {
     if (path->len == 0 || (size_t)path->len >= sizeof p || memchr(path->data, 0, (size_t)path->len)) return 0;
     memcpy(p, path->data, (size_t)path->len);
     p[path->len] = 0;
+    bx_trap_file(p);
     return stat(p, &st) == 0;
 }
 
@@ -1195,6 +1200,7 @@ int64_t bx_fs_is_dir(const BxStr *path) {
     if (path->len == 0 || (size_t)path->len >= sizeof p || memchr(path->data, 0, (size_t)path->len)) return 0;
     memcpy(p, path->data, (size_t)path->len);
     p[path->len] = 0;
+    bx_trap_file(p);
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
@@ -1370,6 +1376,7 @@ BxStr *bx_env_get(const BxStr *name) {
     const char *v = getenv(n);
     BxStr *value = v ? bx_str_from(v, (int64_t)strlen(v)) : NULL;
     bx_unlock(&bx_env_lock);
+    bx_trap_env(n);
     return value;
 }
 

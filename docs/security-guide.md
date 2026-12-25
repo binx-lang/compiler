@@ -270,10 +270,77 @@ A deploy task that checks first:
 }
 ```
 
+## 8. Set traps
+
+A shop leaves a marked banknote in the till: nobody uses it, so if it turns up somewhere, there was a thief. A trap is the same for your program: a fake key or a fake file that no honest code touches. The first time it's touched, you know somebody is looking where they shouldn't.
+
+Put a fake key in `.env`, next to the real ones, and a fake file where a thief would look:
+
+```
+OLD_ADMIN_KEY=adm_7f3k9q2x8w1z
+```
+
+Then say in `binx.json` that they're traps:
+
+```json
+"traps": {
+  "env": ["OLD_ADMIN_KEY"],
+  "files": ["config/passwords.txt"]
+}
+```
+
+That's all. When your code, or a package, reads one, the program says so on the standard error output:
+
+```
+security: the trap "OLD_ADMIN_KEY" was touched: the program read this variable
+security: the trap "config/passwords.txt" was touched: the program used this file
+```
+
+To get it on your phone, start the program with [`binx guard --tell`](stuck-work.md#binx-guard-the-watcher-outside): the program you give it receives the message.
+
+**A fake key somebody tries on you.** If `.env` leaks, the thief will try its keys. `traps.caught` knows the fake ones:
+
+```binx
+import http
+import traps
+
+fn admin(req: http.Request) -> http.Response {
+  let key = req.header("Authorization") ?? ""
+  if traps.caught(key) {
+    // Somebody has a copy of your .env: change the real keys today.
+    return http.text("wrong key").status(401)
+  }
+  http.text("...the usual check...")
+}
+
+fn main() -> ! {
+  http.serve(8080, admin)
+}
+```
+
+```
+security: the trap "OLD_ADMIN_KEY" was touched: someone outside used its value
+```
+
+**A trap of your own**, such as a customer who doesn't exist: `traps.sprung("the fake customer 999 was opened")`. And `traps.count()` says how many times a trap was touched, for a dashboard.
+
+| Setting | What it does | Default |
+|---|---|---|
+| `"env"` | Fake environment variables. Loading `.env` doesn't count; reading the variable does | none |
+| `"files"` | Fake files. Reading, writing, removing, renaming, or only asking whether it exists counts, also through a link | none |
+| `"then"` | `"warn"`, or `"stop"`: the program ends before the value is handed over | `"warn"` |
+| `"every"` | Seconds between two warnings about the same trap, so a loop can't fill your log. `0`: every time | `60` |
+
+- **Give the fake key a value that looks real, of 8 characters or more**: `traps.caught` ignores shorter ones, which could be in an honest text by chance.
+- **Never use a real key as a trap**, and never one that works anywhere.
+- **What a trap doesn't see:** another program reading the file, a program started with `command` reading the variable, or C code that was taken over. For those, there's the [sandbox](sandbox.md).
+- **Listing a folder doesn't count**, only touching the file does. A backup that copies the whole folder touches it: leave the trap out of the backup.
+
 ## Before you go live
 
 - [ ] `"sandbox"` is on, with only the folders the program needs.
 - [ ] `"strict_network"` lists the servers it calls.
+- [ ] There's a [trap](#8-set-traps) or two, and somebody hears about it.
 - [ ] Every password, key and token field has `#[Sensitive]`.
 - [ ] Passwords go through `crypto.password_hash`.
 - [ ] No SQL is built with `{...}` around somebody's text.

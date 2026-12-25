@@ -119,6 +119,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("simnet.c", include_str!("../runtime/simnet.c")),
     ("sandbox.c", include_str!("../runtime/sandbox.c")),
     ("hosts.c", include_str!("../runtime/hosts.c")),
+    ("traps.c", include_str!("../runtime/traps.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
 ];
@@ -468,6 +469,8 @@ struct Loaded {
     sandbox: Option<pkg::Sandbox>,
     /// binx.json's `"strict_network"`: the only servers it may connect to.
     hosts: Option<Vec<pkg::Host>>,
+    /// binx.json's `"traps"`: variables and files nobody should touch.
+    traps: Option<pkg::Traps>,
 }
 
 /// binx.json's rules about what the program may do: packages reaching
@@ -772,6 +775,13 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             }
         ));
     }
+    if let Some(t) = &l.traps {
+        lines.push(format!(
+            "  traps: {}; touching one {} (binx.json \"traps\")",
+            t.env.iter().chain(&t.files).cloned().collect::<Vec<_>>().join(", "),
+            if t.stop { "stops the program" } else { "warns" }
+        ));
+    }
     for (span, pkg) in &l.ignored {
         let (file, line) = l.sm.file_line(span.start);
         lines.push(format!(
@@ -896,6 +906,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_together,
         sandbox,
         hosts,
+        traps,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not, and a
@@ -942,6 +953,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         &hosts
             .as_ref()
             .map_or(String::new(), |h| pkg::encode_hosts(h)),
+        &traps.as_ref().map_or(String::new(), |t| t.encode()),
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
@@ -1394,6 +1406,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
         sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
         hosts: project.as_ref().and_then(|p| p.hosts.clone()),
+        traps: project.as_ref().and_then(|p| p.traps.clone()),
     })
 }
 
