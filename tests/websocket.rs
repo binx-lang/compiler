@@ -27,7 +27,9 @@ fn check(name: &str, src: &str) {
     let dir = temp(name);
     fs::write(dir.join("ws_test.bx"), src).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_binx"))
-        .args(["test", "ws_test.bx"])
+        // Longer than the usual 10 s: some of these do slow work on
+        // purpose, and an emulated processor makes it slower still.
+        .args(["test", "--timeout", "120", "ws_test.bx"])
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -824,7 +826,8 @@ fn a_connection_that_just_goes() {
 /// none of them waits for anything slow the program does next.
 #[test]
 fn answers_that_leave_together() {
-    let port = free_port();
+    // Each test is a program of its own, so each has its own server.
+    let ports: Vec<u16> = (0..5).map(|_| free_port()).collect();
     check(
         "together",
         &program(
@@ -898,9 +901,9 @@ fn two(ws: websocket.Socket) -> ! {
 }
 
 fn test_nothing_waits_for_something_slow() -> ! {
-  listen(PORT, route)
+  listen(PORT0, route)
   for slow in ["sleep", "hash", "compute", "crash"] {
-    let ws = websocket.connect("ws://localhost:PORT/")
+    let ws = websocket.connect("ws://localhost:PORT0/")
     ws.send("one")
     ws.send(slow)
     ws.send("three")
@@ -922,8 +925,9 @@ fn test_nothing_waits_for_something_slow() -> ! {
 }
 
 fn test_many_in_order() -> ! {
+  listen(PORT1, route)
   for path in ["echo", "apart"] {
-    let ws = websocket.connect("ws://localhost:PORT/{path}")
+    let ws = websocket.connect("ws://localhost:PORT1/{path}")
     let big = long(3_000)
     for i in 0..1_000 {
       ws.send(if i % 100 == 7 { "{i} {big}" } else { "{i}" })
@@ -945,7 +949,8 @@ fn send_all(ws: websocket.Socket, text: String, n: Int) -> ! {
 // More answers than the network takes at once: they come whole, in order,
 // once the client reads.
 fn test_a_client_that_reads_late() -> ! {
-  let ws = websocket.connect("ws://localhost:PORT/echo")
+  listen(PORT2, route)
+  let ws = websocket.connect("ws://localhost:PORT2/echo")
   let text = long(400)
   spawn send_all(ws, text, 4_000)
   time.sleep(1_500)
@@ -958,7 +963,8 @@ fn test_a_client_that_reads_late() -> ! {
 
 // One that never reads is given up after write_within.
 fn test_a_client_that_never_reads() -> ! {
-  let ws = websocket.connect("ws://localhost:PORT/short")
+  listen(PORT3, route)
+  let ws = websocket.connect("ws://localhost:PORT3/short")
   let text = long(400)
   let sender = spawn send_all(ws, text, 100_000)
   let end = process.wait_within(sender, 20_000)
@@ -969,7 +975,8 @@ fn test_a_client_that_never_reads() -> ! {
 }
 
 fn test_two_senders() -> ! {
-  let ws = websocket.connect("ws://localhost:PORT/two")
+  listen(PORT4, route)
+  let ws = websocket.connect("ws://localhost:PORT4/two")
   for i in 0..300 {
     ws.send("{i}")
   }
@@ -989,7 +996,11 @@ fn test_two_senders() -> ! {
   ws.close()
 }
 "#
-            .replace("PORT", &port.to_string()),
+            .replace("PORT0", &ports[0].to_string())
+            .replace("PORT1", &ports[1].to_string())
+            .replace("PORT2", &ports[2].to_string())
+            .replace("PORT3", &ports[3].to_string())
+            .replace("PORT4", &ports[4].to_string()),
         ),
     );
 }
