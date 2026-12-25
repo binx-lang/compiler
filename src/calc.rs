@@ -125,6 +125,19 @@ impl<'a> Walk<'a> {
 
     fn stmt(&mut self, s: &Stmt) -> R {
         match &s.kind {
+            StmtKind::Let { value: e, .. }
+            | StmtKind::Assign { value: e, .. }
+            | StmtKind::Return(Some(e))
+            | StmtKind::Expr(e)
+            | StmtKind::Spawn(e)
+            | StmtKind::While { cond: e, .. }
+            | StmtKind::For {
+                iter: ForIter::List(e),
+                ..
+            } => self.edits(e, s.span)?,
+            _ => {}
+        }
+        match &s.kind {
             StmtKind::Let { name, value, .. } => {
                 self.whole(value)?;
                 self.declare(name);
@@ -168,24 +181,45 @@ impl<'a> Walk<'a> {
                 }
                 self.leaves("return", false, s.span)
             }
-            StmtKind::Expr(e) => {
-                // `xs.push(1)` and a `var fn` change what they're called on.
-                if let ExprKind::Method { recv, .. } = &e.kind {
-                    let pushes = match self.checked.callees[e.id] {
-                        Some(Callee::Push | Callee::ListSortWith) => true,
-                        Some(Callee::ListTool(i)) => crate::check::LIST_TOOLS[i].edits,
-                        _ => false,
-                    };
-                    if pushes || self.checked.var_calls.contains(&e.id) {
-                        if let Some(p) = as_place(recv) {
-                            self.changes(p.root, s.span)?;
-                        }
-                    }
-                }
-                self.whole(e)
-            }
+            StmtKind::Expr(e) => self.whole(e),
             StmtKind::Spawn(e) => self.whole(e),
         }
+    }
+
+    /// `xs.push(1)`, `m.remove(k)`, `xs.pop()` and a `var fn` change what
+    /// they're called on, wherever they are in the statement. (Its blocks
+    /// have statements of their own.)
+    fn edits(&self, e: &Expr, span: Span) -> R {
+        if let ExprKind::Method { recv, .. } = &e.kind {
+            let changes = match self.checked.callees[e.id] {
+                Some(Callee::Push | Callee::MapRemove | Callee::ListSortWith) => true,
+                Some(Callee::ListTool(i)) => crate::check::LIST_TOOLS[i].edits,
+                _ => false,
+            };
+            if changes || self.checked.var_calls.contains(&e.id) {
+                if let Some(p) = as_place(recv) {
+                    self.changes(p.root, span)?;
+                }
+            }
+        }
+        // These two become other expressions once this pass is done. A
+        // closure's body can't change what's outside it.
+        match &e.kind {
+            ExprKind::Catch { value, .. } => return self.edits(value, span),
+            ExprKind::Closure { .. } => return Ok(()),
+            _ => {}
+        }
+        let mut out = Ok(());
+        crate::codegen::each_child(
+            e,
+            &mut |x| {
+                if out.is_ok() {
+                    out = self.edits(x, span);
+                }
+            },
+            &mut |_| {},
+        );
+        out
     }
 
     /// `name = ...`: refused when a calculation around it began before the

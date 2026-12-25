@@ -220,6 +220,33 @@ fn small_helper(f: &Func, chk: &Checked) -> bool {
     n <= 24 && !recursive
 }
 
+/// A small function without loops or calls: `fn low(n: Int) -> Int { n & 127 }`.
+/// Code LLVM compiles has it inlined. For the rest, BinX's own code for it
+/// takes less time than going to LLVM's, which runs on a stack of its own.
+pub fn leaf(f: &Func, chk: &Checked) -> bool {
+    let mut calls = false;
+    crate::codegen::for_each_expr(&f.body, &mut |e| calls |= calls_any(e, chk));
+    !calls && !has_loop(&f.body) && small_helper(f, chk)
+}
+
+/// Does `e` call a function of the program, or of the runtime?
+fn calls_any(e: &Expr, chk: &Checked) -> bool {
+    if matches!(chk.callees[e.id], Some(Callee::Func { .. })) {
+        return true;
+    }
+    let found = std::cell::Cell::new(false);
+    crate::codegen::each_child(
+        e,
+        &mut |x| found.set(found.get() || calls_any(x, chk)),
+        &mut |b| {
+            crate::codegen::for_each_expr(b, &mut |x| {
+                found.set(found.get() || calls_any(x, chk));
+            })
+        },
+    );
+    found.get()
+}
+
 /// The attributes of a small helper, until `inline_small` decides.
 const SMALL: usize = 9;
 

@@ -4272,6 +4272,54 @@ error: this changes `cities` in the middle of a calculation
   = help: a calculation reads its values from left to right, so its result would depend on where `cities` is: change it on a line before, or store this value first: `let value = if ...`, then use `value`
 ```
 
+### this changes `stock` in the middle of a calculation
+
+```binx
+fn main() {
+  var stock = {"latte": 3}
+  let n = stock.len() + (if stock.has("latte") {
+    stock.remove("latte")
+    1
+  } else {
+    0
+  })
+  print(n)
+}
+```
+
+```text
+error: this changes `stock` in the middle of a calculation
+ --> app.bx:4:5
+  |
+4 |     stock.remove("latte")
+  |     ^^^^^^^^^^^^^^^^^^^^^
+  = help: a calculation reads its values from left to right, so its result would depend on where `stock` is: change it on a line before, or store this value first: `let value = if ...`, then use `value`
+```
+
+### this changes `cities` in the middle of a calculation
+
+```binx
+fn main() {
+  var cities = ["Montreal", "Laval"]
+  let n = cities.len() + (if cities.len() == 2 {
+    let last = cities.pop() ?? ""
+    last.len()
+  } else {
+    0
+  })
+  print(n)
+}
+```
+
+```text
+error: this changes `cities` in the middle of a calculation
+ --> app.bx:4:5
+  |
+4 |     let last = cities.pop() ?? ""
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: a calculation reads its values from left to right, so its result would depend on where `cities` is: change it on a line before, or store this value first: `let value = if ...`, then use `value`
+```
+
 ### this changes `total` in the middle of a calculation
 
 ```binx

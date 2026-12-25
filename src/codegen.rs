@@ -1571,19 +1571,45 @@ impl<'a> Gen<'a> {
         ));
     }
 
-    /// Evaluates `e` for looking into it. Variables are borrowed (returns false);
-    /// anything else is computed as an owned value (returns true) and must be
-    /// released afterwards.
+    /// Evaluates `e` for looking into it. Variables, and fields inside them,
+    /// are borrowed (returns false); anything else is computed as an owned
+    /// value (returns true) and must be released afterwards.
     fn base(&mut self, e: &Expr) -> bool {
-        if let ExprKind::Var(name) = &e.kind {
-            if !self.converted(e) && !self.restless.contains(name) {
-                let slot = self.lookup(name);
-                self.load_slot(slot);
-                return false;
-            }
+        if self.can_borrow(e) {
+            self.borrow(e);
+            return false;
         }
         self.expr(e, true);
         true
+    }
+
+    /// Is `e` a variable, or a field inside one (`order.client.city`), that
+    /// nothing changes while it's looked at?
+    fn can_borrow(&self, e: &Expr) -> bool {
+        !self.converted(e)
+            && match &e.kind {
+                ExprKind::Var(name) => !self.restless.contains(name),
+                ExprKind::Field { base, .. } => {
+                    matches!(self.ty(base), Type::Struct(_)) && self.can_borrow(base)
+                }
+                _ => false,
+            }
+    }
+
+    /// What `can_borrow` says can be: x0, without a reference of its own.
+    fn borrow(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Var(name) => {
+                let slot = self.lookup(name);
+                self.load_slot(slot);
+            }
+            ExprKind::Field { base, name, .. } => {
+                self.borrow(base);
+                let (fi, _) = self.field_index(self.ty(base), name);
+                self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * fi));
+            }
+            _ => unreachable!("can_borrow said so"),
+        }
     }
 
     /// A Map key in x0, as `base()`: true if it is an owned String to release
@@ -1662,7 +1688,7 @@ impl<'a> Gen<'a> {
         }
         let sym = symbol(&f.module, &f.name, false);
         self.cur_sym = sym.clone();
-        if self.compute.contains(&sym) {
+        if self.compute.contains(&sym) && !crate::llvm::leaf(f, self.chk) {
             // Compiled by LLVM: this function only owns the arguments (so a
             // crash releases them as usual) and runs the LLVM code on a
             // compute stack, passing lists borrowed (runtime/switch.s).
@@ -3785,6 +3811,14 @@ impl<'a> Gen<'a> {
                     unreachable!()
                 }
             },
+            ExprKind::Field { base, name, .. } if self.can_borrow(base) => {
+                self.borrow(base);
+                let (fi, fref) = self.field_index(self.ty(base), name);
+                self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * fi));
+                if fref {
+                    self.retain_x0();
+                }
+            }
             ExprKind::Field { base, name, .. } => {
                 let (fi, fref) = self.field_index(self.ty(base), name);
                 let owned = self.base(base);
@@ -3847,11 +3881,9 @@ impl<'a> Gen<'a> {
                 self.pop("x0");
                 self.sp_add(32);
             }
-            ExprKind::Index { base, index }
-                if !self.chk.wrap[base.id]
-                    && matches!(&base.kind, ExprKind::Var(n) if !self.restless.contains(n)) =>
-            {
-                // A list variable: borrow it in a register, no stack traffic.
+            ExprKind::Index { base, index } if self.can_borrow(base) => {
+                // A list in a variable: borrow it in a register, no stack
+                // traffic.
                 let item_ref = is_ref(self.ty(e));
                 let owned = self.base(base);
                 debug_assert!(!owned);

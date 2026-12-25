@@ -938,6 +938,30 @@ fn main() {
   print(n)
 }
 
+// case: this changes `stock` in the middle of a calculation
+fn main() {
+  var stock = {"latte": 3}
+  let n = stock.len() + (if stock.has("latte") {
+    stock.remove("latte")
+    1
+  } else {
+    0
+  })
+  print(n)
+}
+
+// case: this changes `cities` in the middle of a calculation
+fn main() {
+  var cities = ["Montreal", "Laval"]
+  let n = cities.len() + (if cities.len() == 2 {
+    let last = cities.pop() ?? ""
+    last.len()
+  } else {
+    0
+  })
+  print(n)
+}
+
 // case: this changes `total` in the middle of a calculation
 fn main() {
   var total = 1
