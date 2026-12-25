@@ -58,10 +58,21 @@ fn main() -> ! {
 }
 BX
 
-"$binx" build "$dir/server.bx" -o "$dir/server"
-"$binx" build "$dir/client.bx" -o "$dir/client"
+"$binx" build "$dir/server.bx" -o "$dir/echo-server"
+"$binx" build "$dir/client.bx" -o "$dir/echo-client"
 
-"$dir/server" & server=$!
+# Waits until something listens on a port of this computer.
+listening() {
+  for _ in $(seq 60); do
+    if curl -s -o /dev/null -m 1 "http://127.0.0.1:$1/"; then return; fi
+    sleep 0.5
+  done
+  echo "nothing listens on port $1" >&2
+  exit 1
+}
+
+"$dir/echo-server" & server=$!
+listening 22520
 echo '{"outdir": "/auto/server", "servers": [{"agent": "binx", "url": "ws://host.docker.internal:22520"}], "cases": ["*"], "exclude-cases": [], "exclude-agent-cases": {}}' > "$dir/client.json"
 docker run --rm --name binx-autobahn --platform linux/amd64 --add-host host.docker.internal:host-gateway \
   -v "$dir:/auto" $image wstest -m fuzzingclient -s /auto/client.json > "$dir/log" 2>&1
@@ -69,8 +80,8 @@ docker run --rm --name binx-autobahn --platform linux/amd64 --add-host host.dock
 echo '{"url": "ws://0.0.0.0:22521", "outdir": "/auto/client", "cases": ["*"], "exclude-cases": [], "exclude-agent-cases": {}}' > "$dir/server.json"
 docker run -d --rm --name binx-autobahn --platform linux/amd64 -p 22521:22521 \
   -v "$dir:/auto" $image wstest -m fuzzingserver -s /auto/server.json > /dev/null
-sleep 15
-"$dir/client"
+listening 22521
+"$dir/echo-client"
 sleep 5
 
 python3 - "$dir/server/index.json" "$dir/client/index.json" <<'PY'
