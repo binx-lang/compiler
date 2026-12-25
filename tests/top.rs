@@ -174,6 +174,9 @@ fn a_plain_build_has_no_socket() {
     fs::write(d.join("app.bx"), PROGRAM).unwrap();
     let o = binx(&d, &["build", "app.bx", "-o", "app"]);
     assert!(o.status.success(), "{}", text(&o));
+    // Sockets of programs killed long ago go first: this one may get the
+    // process number of one of them.
+    let _ = binx(&d, &["top", "--once"]);
     let p = start(&d.join("app"));
     let pid = p.0.id();
     std::thread::sleep(Duration::from_millis(300));
