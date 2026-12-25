@@ -1,0 +1,952 @@
+fn base64.encode(data: Bytes) -> String
+fn base64.decode(text: String) -> Bytes?
+fn base64.url_encode(data: Bytes) -> String
+fn base64.url_decode(text: String) -> Bytes?
+type command.Command
+  command.Command.program: String
+  command.Command.arguments: List[String]
+  command.Command.stdin: Bytes
+  command.Command.limit: Int
+  command.Command.vars: List[String]
+  command.Command.inherit: Bool
+  command.Command.folder: String
+fn command.Command.args(self, more: List[String]) -> Command
+fn command.Command.arg(self, a: String) -> Command
+fn command.Command.input(self, text: String) -> Command
+fn command.Command.input_bytes(self, data: Bytes) -> Command
+fn command.Command.within(self, ms: Int) -> Command
+fn command.Command.env(self, name: String, value: String) -> Command
+fn command.Command.clean_env(self) -> Command
+fn command.Command.dir(self, path: String) -> Command
+fn command.Command.run(self) -> Output!
+fn command.Command.start(self) -> Running!
+fn command.new(program: String) -> Command
+type command.Running
+  command.Running.program: String
+  command.Running.cid: Int
+  command.Running.outs: Channel[Bytes]
+  command.Running.errs: Channel[Bytes]
+  command.Running.limit: Int
+  command.Running.started: Int
+  command.Running.fed: Bool
+fn command.Running.id(self) -> Int
+fn command.Running.write(self, text: String) -> !
+fn command.Running.write_bytes(self, data: Bytes) -> !
+fn command.Running.close_input(self)
+fn command.Running.running(self) -> Bool
+fn command.Running.wait(self) -> Output!
+fn command.Running.stop(self)
+fn command.feed(cid: Int, data: Bytes)
+fn command.collect(fd: Int, to: Channel[Bytes])
+type command.Output
+  command.Output.code: Int
+  command.Output.signal: Int
+  command.Output.stdout: Bytes
+  command.Output.stderr: Bytes
+fn command.Output.successful(self) -> Bool
+fn command.Output.failed(self) -> Bool
+fn command.Output.output(self) -> String
+fn command.Output.errors(self) -> String
+fn command.Output.check(self) -> Output!
+fn command.last_part(s: String, max: Int) -> String
+fn crypto.sha256(data: Bytes) -> Bytes
+fn crypto.hmac_sha256(key: Bytes, msg: Bytes) -> Bytes
+fn crypto.sha384(data: Bytes) -> Bytes
+fn crypto.hmac_sha384(key: Bytes, msg: Bytes) -> Bytes
+enum crypto.Hash
+  crypto.Hash.Sha256
+  crypto.Hash.Sha384
+  crypto.Hash.Sha512
+type crypto.Hasher
+  crypto.Hasher.hash: Hash
+  crypto.Hasher.state: Bytes
+var fn crypto.Hasher.add(self, data: Bytes)
+fn crypto.Hasher.done(self) -> Bytes
+fn crypto.hasher(hash: Hash) -> Hasher
+fn crypto.sha512(data: Bytes) -> Bytes
+fn crypto.hmac_sha512(key: Bytes, msg: Bytes) -> Bytes
+fn crypto.aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
+fn crypto.aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+fn crypto.ed25519_public_key(seed: Bytes) -> Bytes
+fn crypto.ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
+fn crypto.ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool
+fn crypto.pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
+fn crypto.md5(data: Bytes) -> Bytes
+fn crypto.sha1(data: Bytes) -> Bytes
+fn crypto.rsa_encrypt(public_key: String, data: Bytes) -> Bytes!
+fn crypto.rsa_sign(private_key: String, data: Bytes) -> Bytes!
+fn crypto.rsa_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool
+fn crypto.rsa_sign_with(private_key: String, data: Bytes, hash: Hash) -> Bytes!
+fn crypto.rsa_verify_with(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool
+fn crypto.rsa_pss_sign(private_key: String, data: Bytes, hash: Hash) -> Bytes!
+fn crypto.rsa_pss_verify(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool
+fn crypto.rsa_public_key(private_key: String) -> Bytes!
+fn crypto.rsa_public_pem(private_key: String) -> String!
+fn crypto.rsa_generate(bits: Int) -> String
+fn crypto.hmac_md5(key: Bytes, msg: Bytes) -> Bytes
+fn crypto.random_bytes(n: Int) -> Bytes
+fn crypto.equal(a: Bytes, b: Bytes) -> Bool
+fn crypto.hmac_sha1(key: Bytes, msg: Bytes) -> Bytes
+fn crypto.pbkdf2_sha512(password: Bytes, salt: Bytes, iterations: Int, len: Int) -> Bytes
+type crypto.Argon2
+  crypto.Argon2.memory_kib: Int = 19456
+  crypto.Argon2.passes: Int = 2
+  crypto.Argon2.lanes: Int = 1
+  crypto.Argon2.len: Int = 32
+  crypto.Argon2.secret: Bytes = "".to_bytes()
+  crypto.Argon2.data: Bytes = "".to_bytes()
+fn crypto.argon2id(password: Bytes, salt: Bytes, costs: Argon2) -> Bytes!
+fn crypto.password_hash(password: String) -> String!
+fn crypto.password_hash_with(password: String, costs: Argon2) -> String!
+fn crypto.password_verify(password: String, hash: String, costs: Argon2) -> Bool
+fn crypto.password_needs_rehash(hash: String, costs: Argon2) -> Bool
+type crypto.Phc
+  crypto.Phc.memory_kib: Int = 0
+  crypto.Phc.passes: Int = 0
+  crypto.Phc.lanes: Int = 0
+  crypto.Phc.salt: Bytes = "".to_bytes()
+  crypto.Phc.hash: Bytes = "".to_bytes()
+fn crypto.p256_generate() -> String
+fn crypto.p256_public_key(private_key: String) -> String!
+fn crypto.p256_sign(private_key: String, data: Bytes) -> Bytes!
+fn crypto.p256_sign_der(private_key: String, data: Bytes) -> Bytes!
+fn crypto.p256_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool
+fn crypto.p256_verify_der(public_key: String, data: Bytes, signature: Bytes) -> Bool
+fn crypto.p256_verify_der_with(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool
+fn crypto.p256_point(public_key: String) -> Bytes!
+fn crypto.p256_from_point(point: Bytes) -> String!
+fn crypto.p256_to_jwk(key: String) -> String!
+fn crypto.p256_from_jwk(jwk: String) -> String!
+fn crypto.p384_generate() -> String
+fn crypto.p384_public_key(private_key: String) -> String!
+fn crypto.p384_sign(private_key: String, data: Bytes) -> Bytes!
+fn crypto.p384_sign_der(private_key: String, data: Bytes) -> Bytes!
+fn crypto.p384_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool
+fn crypto.p384_verify_der(public_key: String, data: Bytes, signature: Bytes) -> Bool
+fn crypto.p384_verify_der_with(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool
+fn crypto.p384_point(public_key: String) -> Bytes!
+fn crypto.p384_from_point(point: Bytes) -> String!
+fn crypto.p384_to_jwk(key: String) -> String!
+fn crypto.p384_from_jwk(jwk: String) -> String!
+fn crypto.p521_generate() -> String
+fn crypto.p521_public_key(private_key: String) -> String!
+fn crypto.p521_sign(private_key: String, data: Bytes) -> Bytes!
+fn crypto.p521_sign_der(private_key: String, data: Bytes) -> Bytes!
+fn crypto.p521_verify(public_key: String, data: Bytes, signature: Bytes) -> Bool
+fn crypto.p521_verify_der(public_key: String, data: Bytes, signature: Bytes) -> Bool
+fn crypto.p521_verify_der_with(public_key: String, data: Bytes, signature: Bytes, hash: Hash) -> Bool
+fn crypto.p521_point(public_key: String) -> Bytes!
+fn crypto.p521_from_point(point: Bytes) -> String!
+fn crypto.p521_to_jwk(key: String) -> String!
+fn crypto.p521_from_jwk(jwk: String) -> String!
+type crypto.Jwk
+  crypto.Jwk.kty: String
+  crypto.Jwk.crv: String
+  crypto.Jwk.x: String
+  crypto.Jwk.y: String
+  crypto.Jwk.d: String?
+fn env.get(name: String) -> String?
+fn env.set(name: String, value: String) -> !
+fn env.load() -> !
+fn env.load_file(path: String) -> !
+fn env.unquote(v: String) -> String
+fn env.settings_json(prefix: String, fields: List[String]) -> String!
+fn env.settings_value(kind: String, raw: String) -> String?
+fn env.settings_want(kind: String) -> String
+fn env.settings_quote(s: String) -> String
+type fs.File
+  fs.File.fd: Int
+  fs.File.path: String
+fn fs.File.read_line(self) -> String?!
+fn fs.File.read_chunk(self, max: Int) -> String?!
+fn fs.File.read_block(self, count: Int) -> Bytes?!
+fn fs.File.write_block(self, data: Bytes) -> !
+fn fs.File.write_text(self, text: String) -> !
+fn fs.File.write_line(self, line: String) -> !
+fn fs.File.seek(self, pos: Int) -> !
+fn fs.File.close(self) -> !
+fn fs.read(path: String) -> String!
+fn fs.read_bytes(path: String) -> Bytes!
+fn fs.read_raw(path: String) -> Bytes!
+fn fs.write_bytes(path: String, data: Bytes) -> !
+fn fs.lines(path: String) -> List[String]!
+fn fs.write(path: String, text: String) -> !
+fn fs.append(path: String, text: String) -> !
+fn fs.exists(path: String) -> Bool
+fn fs.is_dir(path: String) -> Bool
+fn fs.size(path: String) -> Int!
+fn fs.rename(from: String, to: String) -> !
+fn fs.remove(path: String) -> !
+fn fs.remove_all(path: String) -> !
+fn fs.make_dir(path: String) -> !
+fn fs.list(path: String) -> List[String]!
+fn fs.opened(path: String, mode: Int) -> File!
+fn fs.open(path: String) -> File!
+fn fs.open_raw(path: String) -> File!
+fn fs.create(path: String) -> File!
+fn fs.open_append(path: String) -> File!
+fn gzip.compress(data: Bytes) -> Bytes
+fn gzip.compress_level(data: Bytes, level: Int) -> Bytes
+fn gzip.decompress(data: Bytes) -> Bytes!
+fn gzip.decompress_up_to(data: Bytes, max: Int) -> Bytes!
+enum http.Shutdown
+  http.Shutdown.Graceful(seconds: Int)
+  http.Shutdown.Immediate
+type http.Limits
+  http.Limits.head: Int = 60
+  http.Limits.body: Int = 60
+  http.Limits.idle: Int = 75
+  http.Limits.closing: Int = 2
+fn http.set_limits(l: Limits)
+let http.HEAD
+let http.BODY
+let http.IDLE
+let http.CLOSING
+type http.Header
+  http.Header.name: String
+  http.Header.value: String
+type http.Request
+  http.Request.method: String
+  http.Request.path: String
+  http.Request.query: String
+  http.Request.version: String
+  http.Request.head: String
+  http.Request.body: String
+fn http.Request.header(self, name: String) -> String?
+fn http.Request.body_bytes(self) -> Bytes
+fn http.Request.headers(self) -> List[Header]
+type http.Response
+  http.Response.code: Int
+  http.Response.content_type: String
+  http.Response.body: String
+  http.Response.headers: List[Header]
+  http.Response.stream: Streaming = NotStreamed
+fn http.Response.status(self, code: Int) -> Response
+fn http.Response.with_header(self, name: String, value: String) -> Response
+fn http.Response.encode_response(self, keep_alive: Bool) -> String
+fn http.Response.encode_for(self, method: String, keep_alive: Bool) -> String
+fn http.Response.successful(self) -> Bool
+fn http.Response.failed(self) -> Bool
+fn http.Response.client_error(self) -> Bool
+fn http.Response.server_error(self) -> Bool
+fn http.Response.redirect(self) -> Bool
+fn http.Response.header_of(self, name: String) -> String?
+fn http.Response.or_fail(self) -> Response!
+fn http.json(value: Json) -> Response
+fn http.bytes(data: Bytes, content_type: String) -> Response
+fn http.text(body: String) -> Response
+fn http.html(body: String) -> Response
+fn http.reason(code: Int) -> String
+fn http.status_of(kind: Failure) -> Int
+fn http.failure(e: Error) -> Response
+fn http.answer(result: Response!) -> Response
+fn http.error_response(code: Int) -> String
+fn http.respond_to(raw: String, handler: fn(Request) -> Response) -> String
+let http.MAX_BODY
+enum http.Body
+  http.Body.Whole(body: String, rest: String)
+  http.Body.Cut
+  http.Body.Late
+  http.Body.Malformed
+  http.Body.TooBig
+fn http.serve(port: Int, handler: fn(Request) -> Response) -> !
+fn http.serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
+fn http.serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Response) -> !
+fn http.serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
+fn http.serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response))
+fn http.start_plain(conn: net.Conn, _config: Int, handler: fn(Request) -> Response)
+fn http.start_tls(conn: net.Conn, config: Int, handler: fn(Request) -> Response)
+fn http.serve_tls_conn(conn: net.Conn, config: Int, handler: fn(Request) -> Response)
+fn http.tls_read(session: Int) -> String?
+fn http.tls_write(session: Int, data: String) -> Bool
+fn http.tls_close(session: Int)
+fn http.tls_gone(session: Int) -> Bool
+fn http.plain_read(fd: Int) -> String?
+fn http.plain_write(fd: Int, data: String) -> Bool
+fn http.plain_close(fd: Int)
+fn http.plain_gone(fd: Int) -> Bool
+fn http.watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown)
+fn http.serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
+fn http.serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response)
+enum http.Streaming
+  http.Streaming.NotStreamed
+  http.Streaming.Streamed(run: fn(Stream))
+type http.Stream
+  http.Stream.conn: Int
+  http.Stream.put: fn(Int, String) -> Bool
+  http.Stream.gone: fn(Int) -> Bool
+  http.Stream.chunked: Bool
+@ignorable fn http.Stream.write(self, text: String) -> Bool
+@ignorable fn http.Stream.write_bytes(self, data: Bytes) -> Bool
+@ignorable fn http.Stream.send(self, e: Event) -> Bool
+@ignorable fn http.Stream.data(self, text: String) -> Bool
+@ignorable fn http.Stream.event(self, name: String, text: String) -> Bool
+@ignorable fn http.Stream.comment(self, text: String) -> Bool
+fn http.Stream.alive(self) -> Bool
+type http.Event
+  http.Event.data: String
+  http.Event.name: String = ""
+  http.Event.id: String = ""
+  http.Event.retry: Int = 0
+fn http.Event.encode(self) -> String
+fn http.stream(content_type: String, run: fn(Stream)) -> Response
+fn http.events(run: fn(Stream)) -> Response
+enum http.Target
+  http.Target.Memory
+  http.Target.Sink(path: String)
+  http.Target.Parts(give: fn(Bytes) -> !)
+fn http.Target.keeps(self) -> Bool
+fn http.Target.deliver(self, r: Response) -> Response!
+type http.Pending
+  http.Pending.base: String
+  http.Pending.headers: Map[String, String]
+  http.Pending.query: Map[String, String]
+  http.Pending.body: Bytes
+  http.Pending.body_type: String
+  http.Pending.timeout_ms: Int
+  http.Pending.connect_ms: Int
+  http.Pending.retries: Int
+  http.Pending.retry_ms: Int
+  http.Pending.redirects: Int
+  http.Pending.max_bytes: Int?
+  http.Pending.target: Target
+  http.Pending.security: tls.Client
+fn http.Pending.base_url(self, url: String) -> Pending
+fn http.Pending.with_headers(self, headers: Map[String, String]) -> Pending
+fn http.Pending.with_token(self, token: String) -> Pending
+fn http.Pending.with_basic_auth(self, user: String, password: String) -> Pending
+fn http.Pending.accept(self, content_type: String) -> Pending
+fn http.Pending.accept_json(self) -> Pending
+fn http.Pending.with_query(self, values: Map[String, String]) -> Pending
+fn http.Pending.with_body(self, body: String, content_type: String) -> Pending
+fn http.Pending.with_bytes(self, body: Bytes, content_type: String) -> Pending
+fn http.Pending.with_json(self, data: Json) -> Pending
+fn http.Pending.with_form(self, fields: Map[String, String]) -> Pending
+fn http.Pending.timeout(self, ms: Int) -> Pending
+fn http.Pending.connect_timeout(self, ms: Int) -> Pending
+fn http.Pending.retry(self, times: Int, sleep_ms: Int) -> Pending
+fn http.Pending.without_redirecting(self) -> Pending
+fn http.Pending.max_redirects(self, n: Int) -> Pending
+fn http.Pending.max_size(self, bytes: Int) -> Pending
+fn http.Pending.sink(self, path: String) -> Pending
+fn http.Pending.each_part(self, give: fn(Bytes) -> !) -> Pending
+fn http.Pending.with_cert(self, cert: String, key: String) -> Pending
+fn http.Pending.with_ca(self, ca_file: String) -> Pending
+fn http.Pending.get(self, url: String) -> Response!
+fn http.Pending.head(self, url: String) -> Response!
+fn http.Pending.delete(self, url: String) -> Response!
+fn http.Pending.post(self, url: String, data: Json) -> Response!
+fn http.Pending.put(self, url: String, data: Json) -> Response!
+fn http.Pending.patch(self, url: String, data: Json) -> Response!
+fn http.Pending.send(self, method: String, url: String) -> Response!
+fn http.Pending.call(self, method: String, url: String) -> Call
+type http.Call
+  http.Call.pending: Pending
+  http.Call.method: String
+  http.Call.url: String
+fn http.Call.pool_one(self, index: Int, out: Channel[Numbered])
+type http.Sent
+  http.Sent.method: String
+  http.Sent.url: String
+  http.Sent.headers: Map[String, String]
+  http.Sent.body: String
+fn http.request() -> Pending
+fn http.base_url(url: String) -> Pending
+fn http.with_headers(headers: Map[String, String]) -> Pending
+fn http.with_token(token: String) -> Pending
+fn http.with_basic_auth(user: String, password: String) -> Pending
+fn http.accept(content_type: String) -> Pending
+fn http.accept_json() -> Pending
+fn http.with_query(values: Map[String, String]) -> Pending
+fn http.with_body(body: String, content_type: String) -> Pending
+fn http.with_bytes(body: Bytes, content_type: String) -> Pending
+fn http.with_json(data: Json) -> Pending
+fn http.with_form(fields: Map[String, String]) -> Pending
+fn http.timeout(ms: Int) -> Pending
+fn http.connect_timeout(ms: Int) -> Pending
+fn http.retry(times: Int, sleep_ms: Int) -> Pending
+fn http.without_redirecting() -> Pending
+fn http.max_redirects(n: Int) -> Pending
+fn http.sink(path: String) -> Pending
+fn http.each_part(give: fn(Bytes) -> !) -> Pending
+fn http.max_size(bytes: Int) -> Pending
+fn http.with_cert(cert: String, key: String) -> Pending
+fn http.with_ca(ca_file: String) -> Pending
+fn http.get(url: String) -> Response!
+fn http.head(url: String) -> Response!
+fn http.delete(url: String) -> Response!
+fn http.post(url: String, data: Json) -> Response!
+fn http.put(url: String, data: Json) -> Response!
+fn http.patch(url: String, data: Json) -> Response!
+fn http.send(method: String, url: String) -> Response!
+fn http.unavailable(e: Error) -> Bool
+fn http.pool(calls: List[Call]) -> List[Response!]
+type http.Numbered
+  http.Numbered.index: Int
+  http.Numbered.result: Response!
+fn http.fake(responses: Map[String, Response])
+fn http.stop_faking()
+fn http.sent() -> List[Sent]
+fn http.assert_sent(check: fn(Sent) -> Bool)
+fn http.assert_not_sent(check: fn(Sent) -> Bool)
+fn http.sent_list() -> String
+type http.FakeAsk
+  http.FakeAsk.request: Sent?
+  http.FakeAsk.list_to: Channel[List[Sent]]
+  http.FakeAsk.answer_to: Channel[FakeAnswer]?
+type http.FakeAnswer
+  http.FakeAnswer.response: Response?
+fn http.fake_book(responses: Map[String, Response], book: Channel[FakeAsk])
+fn http.fake_answer(responses: Map[String, Response], url: String) -> Response?
+fn http.without_scheme(url: String) -> String
+fn http.matches(pattern: String, text: String) -> Bool
+fn http.faked(method: String, url: String, headers: Map[String, String], body: Bytes) -> Response?!
+type http.Url
+  http.Url.https: Bool
+  http.Url.host: String
+  http.Url.port: Int
+  http.Url.target: String
+fn http.Url.pool_key(self, s: tls.Client) -> String
+fn http.Url.proxy_for(self) -> String
+fn http.Url.target_for(self, through_proxy: Bool) -> String
+fn http.parse_url(url: String) -> Url!
+fn http.resolve(from: String, location: String) -> String
+fn http.origin_of(url: String) -> String
+type http.Link
+  http.Link.plain: net.Conn?
+  http.Link.secure: tls.Conn?
+  http.Link.key: String
+  http.Link.idle_since: Int
+fn http.Link.link_write(self, data: Bytes, ms: Int) -> Bool!
+fn http.Link.link_read(self, ms: Int) -> Bytes?!
+fn http.Link.link_gone(self) -> Bool
+fn http.Link.link_close(self)
+fn http.Link.keep(self)
+fn http.Link.read_answer(self, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer!
+fn http.Link.more(self, deadline: Int) -> Bytes?!
+type http.Reading
+  http.Reading.to: Target
+  http.Reading.deadline: Int
+  http.Reading.quiet_ms: Int
+  http.Reading.max: Int
+  http.Reading.file: fs.File?
+fn http.Reading.hand(self, piece: Bytes) -> !
+type http.Got
+  http.Got.body: Bytes
+  http.Got.reusable: Bool
+fn http.take_idle(key: String) -> Link?
+enum http.Tried
+  http.Tried.Done(result: Response!)
+  http.Tried.Stale
+fn http.request_bytes(method: String, u: Url, headers: Map[String, String], body: Bytes, via_proxy: Bool, body_type: String, unpack: Bool) -> Bytes
+fn http.clean(value: String) -> String
+type http.Answer
+  http.Answer.code: Int
+  http.Answer.head: String
+  http.Answer.body: Bytes
+  http.Answer.reusable: Bool
+fn http.Answer.response(self) -> Response
+fn http.trailers_done(buf: Bytes) -> Bool
+fn http.hex_value(text: String) -> Int
+fn http.status_of_head(head: String) -> Int
+fn http.form_encode(fields: Map[String, String]) -> String
+fn http.url_encode(text: String) -> String
+fn http.without_header(headers: Map[String, String], name: String) -> Map[String, String]
+fn http.set_header(headers: Map[String, String], name: String, value: String) -> Map[String, String]
+fn http.with_trace(headers: Map[String, String]) -> Map[String, String]
+type http.ClientSpan
+  http.ClientSpan.traceparent: String
+  http.ClientSpan.parent: String
+  http.ClientSpan.method: String
+  http.ClientSpan.url: String
+  http.ClientSpan.start_ns: Int
+  http.ClientSpan.end_ns: Int
+  http.ClientSpan.code: Int
+  http.ClientSpan.failure: String
+fn http.report_span(traceparent: String, method: String, url: String, started: Int, result: Response!)
+fn json.encode(value: Json) -> String
+fn json.encode_with_secrets(value: Json) -> String
+fn math.pi() -> Float
+fn math.tau() -> Float
+fn math.e() -> Float
+fn math.sin(x: Float) -> Float
+fn math.cos(x: Float) -> Float
+fn math.tan(x: Float) -> Float
+fn math.asin(x: Float) -> Float
+fn math.acos(x: Float) -> Float
+fn math.atan(x: Float) -> Float
+fn math.atan2(y: Float, x: Float) -> Float
+fn math.exp(x: Float) -> Float
+fn math.ln(x: Float) -> Float
+fn math.log10(x: Float) -> Float
+fn math.log2(x: Float) -> Float
+fn math.pow(x: Float, y: Float) -> Float
+fn math.float_bits(x: Float) -> Int
+fn math.float_from_bits(bits: Int) -> Float
+fn math.float32_bits(x: Float) -> Int
+fn math.float32_from_bits(bits: Int) -> Float
+fn math.random() -> Float
+fn math.random_int(lo: Int, hi: Int) -> Int
+type net.Listener
+  net.Listener.fd: Int
+  net.Listener.port: Int
+fn net.Listener.accept(self) -> Conn?
+fn net.Listener.close_listener(self)
+type net.Conn
+  net.Conn.fd: Int
+fn net.Conn.read(self) -> String?
+fn net.Conn.read_within(self, ms: Int) -> String?
+@ignorable fn net.Conn.write(self, data: String) -> Bool
+fn net.Conn.read_bytes(self) -> Bytes?
+fn net.Conn.read_bytes_up_to(self, max: Int) -> Bytes?
+fn net.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
+@ignorable fn net.Conn.write_bytes(self, data: Bytes) -> Bool
+fn net.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
+fn net.Conn.keep(self) -> Bool
+fn net.Conn.close(self)
+fn net.listen(port: Int) -> Listener?
+fn net.listen_at(port: Int) -> Listener!
+fn net.connect(host: String, port: Int) -> Conn!
+fn net.connect_within(host: String, port: Int, ms: Int) -> Conn!
+fn os.args() -> List[String]
+fn os.cores() -> Int
+fn os.exit(code: Int)
+fn os.hostname() -> String
+fn os.pid() -> Int
+fn os.system() -> String
+fn os.arch() -> String
+fn os.executable() -> String
+fn os.binx_version() -> String
+type os.Usage
+  os.Usage.cpu_user_ns: Int
+  os.Usage.cpu_system_ns: Int
+  os.Usage.resident: Int
+  os.Usage.virtual: Int
+  os.Usage.open_files: Int
+  os.Usage.max_files: Int
+  os.Usage.started_ms: Int
+fn os.usage() -> Usage
+fn os.signals() -> Channel[String]
+fn os.listen_signals(mask: Int) -> Channel[String]
+fn os.forward_signals(fd: Int, ch: Channel[String])
+fn os.signal_name(n: Int) -> String
+enum process.Exit
+  process.Exit.Finished
+  process.Exit.Crashed(message: String)
+  process.Exit.Stopped(reason: String)
+@ignorable fn process.wait(p: Process) -> Exit
+@ignorable fn process.wait_within(p: Process, ms: Int) -> Exit?
+fn process.register(p: Process, name: String) -> Bool
+fn process.named(name: String) -> Process?
+fn process.unregister(name: String)
+fn process.ended(p: Process) -> Bool
+fn process.watch(p: Process, exits: Channel[Exit])
+fn process.report(p: Process, exits: Channel[Exit])
+fn process.stop(p: Process)
+fn process.stop_with(p: Process, reason: String)
+fn process.limit_memory(size: String)
+fn process.share_memory(size: String)
+fn process.memory() -> Int
+type process.Stats
+  process.Stats.processes: Int
+  process.Stats.started: Int
+  process.Stats.crashed: Int
+  process.Stats.stopped: Int
+  process.Stats.ready: Int
+  process.Stats.waiting: Int
+  process.Stats.workers: Int
+  process.Stats.memory: Int
+  process.Stats.uptime_ms: Int
+fn process.stats() -> Stats
+fn process.put(name: String, value: String)
+fn process.get(name: String) -> String?
+fn process.remove(name: String)
+type process.Value
+  process.Value.name: String
+  process.Value.value: String
+fn process.values() -> List[Value]
+enum process.Priority
+  process.Priority.Low
+  process.Priority.Normal
+  process.Priority.High
+fn process.Priority.set_priority(self)
+fn process.priority() -> Priority
+fn process.current() -> Process
+fn process.link(p: Process)
+fn process.follow(p: Process, other: Process)
+fn process.restart(p: Process) -> Process
+fn process.supervise(children: List[Process]) -> Exit
+fn process.supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> Exit
+type process.Ended
+  process.Ended.index: Int
+  process.Ended.fault: String?
+fn process.report_ended(p: Process, index: Int, out: Channel[Ended])
+fn process.since(times: List[Int], from: Int) -> List[Int]
+enum process.Alarm
+  process.Alarm.Stuck(name: String, ms: Int)
+  process.Alarm.Moving(name: String, ms: Int)
+fn process.Alarm.text(self) -> String
+type process.Landmark
+  process.Landmark.id: Int
+  process.Landmark.news: Channel[Bool]
+fn process.Landmark.reached(self)
+fn process.Landmark.done(self)
+fn process.landmark(name: String, ms: Int) -> Landmark
+fn process.landmark_with(name: String, ms: Int, tell: fn(Alarm)) -> Landmark
+type sim.Node
+  sim.Node.name: String
+  sim.Node.id: Int
+fn sim.Node.crash(self)
+fn sim.Node.restart(self)
+fn sim.Node.wait_for(self, port: Int)
+fn sim.Node.alive(self) -> Bool
+fn sim.Node.skew(self, ms: Int)
+fn sim.node(name: String, start: fn()) -> Node
+fn sim.named(name: String) -> Node?
+fn sim.test() -> Node
+fn sim.here() -> String
+fn sim.partition(a: Node, b: Node)
+fn sim.partition_one_way(from: Node, to: Node)
+fn sim.heal(a: Node, b: Node)
+fn sim.heal_all()
+let sqlite.ROW
+let sqlite.DONE
+enum sqlite.Value
+  sqlite.Value.Null
+  sqlite.Value.Integer(n: Int)
+  sqlite.Value.Real(x: Float)
+  sqlite.Value.Text(s: String)
+  sqlite.Value.Blob(b: Bytes)
+fn sqlite.null_value() -> Value
+fn sqlite.integer(n: Int) -> Value
+fn sqlite.real(x: Float) -> Value
+fn sqlite.text(s: String) -> Value
+fn sqlite.blob(b: Bytes) -> Value
+fn sqlite.version() -> String
+type sqlite.Config
+  sqlite.Config.path: String
+  sqlite.Config.flags: Int
+  sqlite.Config.memory: Bool
+  sqlite.Config.busy_timeout: Int
+  sqlite.Config.foreign_keys: Bool
+  sqlite.Config.journal_mode: String
+  sqlite.Config.synchronous: String
+  sqlite.Config.timeout: Int
+enum sqlite.Link
+  sqlite.Link.Direct(h: Int)
+  sqlite.Link.Pooled(box: Channel[Ask])
+type sqlite.Conn
+  sqlite.Conn.link: Link
+  sqlite.Conn.cfg: Config
+  sqlite.Conn.lent: Int
+  sqlite.Conn.home: Channel[Ask]?
+fn sqlite.Conn.query(self, sql: String, values: List[String?]) -> List[Row]!
+fn sqlite.Conn.query_with(self, sql: String, values: List[Value]) -> List[Row]!
+fn sqlite.Conn.one(self, sql: String, values: List[String?]) -> Row!
+fn sqlite.Conn.one_with(self, sql: String, values: List[Value]) -> Row!
+fn sqlite.Conn.exec(self, sql: String, values: List[String?]) -> Int!
+fn sqlite.Conn.exec_with(self, sql: String, values: List[Value]) -> Int!
+fn sqlite.Conn.insert(self, sql: String, values: List[String?]) -> Int!
+fn sqlite.Conn.insert_with(self, sql: String, values: List[Value]) -> Int!
+fn sqlite.Conn.run(self, sql: String) -> Int!
+fn sqlite.Conn.execute(self, sql: String, values: List[Value]) -> Outcome!
+fn sqlite.Conn.with_timeout(self, ms: Int) -> Conn
+fn sqlite.Conn.cancel(self)
+fn sqlite.Conn.in_transaction(self) -> Bool
+fn sqlite.Conn.backup_to(self, path: String) -> !
+fn sqlite.Conn.transaction(self, work: fn(Conn) -> !) -> !
+fn sqlite.Conn.transaction_with(self, mode: String, work: fn(Conn) -> !) -> !
+fn sqlite.Conn.begin(self) -> !
+fn sqlite.Conn.commit(self) -> !
+fn sqlite.Conn.rollback(self) -> !
+fn sqlite.Conn.savepoint(self, name: String) -> !
+fn sqlite.Conn.rollback_to(self, name: String) -> !
+fn sqlite.Conn.release_savepoint(self, name: String) -> !
+fn sqlite.Conn.prepare(self, sql: String) -> Statement!
+fn sqlite.Conn.acquire(self) -> Conn!
+fn sqlite.Conn.close(self)
+type sqlite.Outcome
+  sqlite.Outcome.rows: List[Row]
+  sqlite.Outcome.affected: Int
+  sqlite.Outcome.insert_id: Int
+fn sqlite.open(path: String) -> Conn!
+type sqlite.Statement
+  sqlite.Statement.conn: Int
+  sqlite.Statement.h: Int
+  sqlite.Statement.sql: String
+  sqlite.Statement.timeout: Int
+fn sqlite.Statement.fetch(self, values: List[String?]) -> List[Row]!
+fn sqlite.Statement.fetch_with(self, values: List[Value]) -> List[Row]!
+fn sqlite.Statement.apply(self, values: List[String?]) -> Int!
+fn sqlite.Statement.apply_with(self, values: List[Value]) -> Int!
+fn sqlite.Statement.release(self)
+type sqlite.Row
+  sqlite.Row.names: List[String]
+  sqlite.Row.index: Map[String, Int]
+  sqlite.Row.values: List[Value]
+fn sqlite.Row.value(self, name: String) -> Value
+fn sqlite.Row.string(self, name: String) -> String?
+fn sqlite.Row.int(self, name: String) -> Int?
+fn sqlite.Row.float(self, name: String) -> Float?
+fn sqlite.Row.decimal(self, name: String) -> Decimal?
+fn sqlite.Row.bool(self, name: String) -> Bool?
+fn sqlite.Row.bytes(self, name: String) -> Bytes?
+fn sqlite.Row.timestamp(self, name: String) -> time.Time?
+fn sqlite.Row.columns_of(self) -> List[String]
+fn sqlite.pool(path: String, size: Int) -> Conn!
+enum sqlite.Ask
+  sqlite.Ask.Take(reply: Channel[Conn!], who: Process)
+  sqlite.Ask.Give(id: Int, healthy: Bool)
+  sqlite.Ask.Lost(id: Int)
+  sqlite.Ask.Shut
+type sqlite.Waiter
+  sqlite.Waiter.reply: Channel[Conn!]
+  sqlite.Waiter.who: Process
+fn testing.selected() -> Int
+fn testing.no_test()
+fn testing.failed(e: Error)
+fn testing.bench(f: fn() -> Int)
+fn testing.batch(f: fn() -> Int, n: Int) -> Int
+type time.Time
+  time.Time.ns: Int
+  time.Time.offset: Int
+  time.Time.zone: Zone?
+fn time.Time.since(self) -> Duration
+fn time.Time.until(self) -> Duration
+fn time.Time.between(self, b: Time) -> Duration
+fn time.Time.local_ns(self) -> Int
+fn time.Time.in_zone(self, z: Zone) -> Time
+fn time.Time.utc(self) -> Time
+fn time.Time.with_offset(self, seconds: Int) -> Time
+fn time.Time.zone_name(self) -> String
+fn time.Time.zone_abbr(self) -> String
+fn time.Time.is_dst(self) -> Bool
+fn time.Time.add(self, d: Duration) -> Time
+fn time.Time.subtract(self, d: Duration) -> Time
+fn time.Time.add_seconds(self, n: Int) -> Time
+fn time.Time.add_minutes(self, n: Int) -> Time
+fn time.Time.add_hours(self, n: Int) -> Time
+fn time.Time.add_days(self, n: Int) -> Time
+fn time.Time.add_months(self, n: Int) -> Time
+fn time.Time.add_years(self, n: Int) -> Time
+fn time.Time.add_date(self, years: Int, months: Int, days: Int) -> Time
+fn time.Time.before(self, other: Time) -> Bool
+fn time.Time.after(self, other: Time) -> Bool
+fn time.Time.same(self, other: Time) -> Bool
+fn time.Time.start_of_day(self) -> Time
+fn time.Time.start_of_month(self) -> Time
+fn time.Time.truncate(self, d: Duration) -> Time
+fn time.Time.unix(self) -> Int
+fn time.Time.unix_ms(self) -> Int
+fn time.Time.year(self) -> Int
+fn time.Time.month(self) -> Int
+fn time.Time.day(self) -> Int
+fn time.Time.hour(self) -> Int
+fn time.Time.minute(self) -> Int
+fn time.Time.second(self) -> Int
+fn time.Time.nanosecond(self) -> Int
+fn time.Time.weekday(self) -> Int
+fn time.Time.year_day(self) -> Int
+fn time.Time.month_name(self) -> String
+fn time.Time.weekday_name(self) -> String
+fn time.Time.iso(self) -> String
+fn time.Time.format(self, layout: String) -> String
+fn time.Time.hour12(self) -> Int
+fn time.Time.is_today(self) -> Bool
+fn time.Time.is_tomorrow(self) -> Bool
+fn time.Time.is_yesterday(self) -> Bool
+fn time.Time.is_past(self) -> Bool
+fn time.Time.is_future(self) -> Bool
+fn time.Time.is_weekend(self) -> Bool
+fn time.Time.is_weekday(self) -> Bool
+fn time.Time.is_same_day(self, other: Time) -> Bool
+fn time.Time.is_same_month(self, other: Time) -> Bool
+fn time.Time.is_same_year(self, other: Time) -> Bool
+fn time.Time.is_between(self, a: Time, b: Time) -> Bool
+fn time.Time.in_leap_year(self) -> Bool
+fn time.Time.end_of_day(self) -> Time
+fn time.Time.start_of_hour(self) -> Time
+fn time.Time.end_of_hour(self) -> Time
+fn time.Time.start_of_week(self) -> Time
+fn time.Time.end_of_week(self) -> Time
+fn time.Time.end_of_month(self) -> Time
+fn time.Time.start_of_year(self) -> Time
+fn time.Time.end_of_year(self) -> Time
+fn time.Time.days_in_its_month(self) -> Int
+fn time.Time.add_weeks(self, n: Int) -> Time
+fn time.Time.add_weekdays(self, n: Int) -> Time
+fn time.Time.add_months_no_overflow(self, n: Int) -> Time
+fn time.Time.next_day(self) -> Time
+fn time.Time.previous_day(self) -> Time
+fn time.Time.next_week(self) -> Time
+fn time.Time.previous_week(self) -> Time
+fn time.Time.next_month(self) -> Time
+fn time.Time.previous_month(self) -> Time
+fn time.Time.next_year(self) -> Time
+fn time.Time.previous_year(self) -> Time
+fn time.Time.next(self, w: Weekday) -> Time
+fn time.Time.previous(self, w: Weekday) -> Time
+fn time.Time.diff_in_seconds(self, other: Time) -> Int
+fn time.Time.diff_in_minutes(self, other: Time) -> Int
+fn time.Time.diff_in_hours(self, other: Time) -> Int
+fn time.Time.diff_in_days(self, other: Time) -> Int
+fn time.Time.diff_in_weeks(self, other: Time) -> Int
+fn time.Time.diff_in_months(self, other_at: Time) -> Int
+fn time.Time.diff_in_years(self, other: Time) -> Int
+fn time.Time.in_month_ns(self) -> Int
+fn time.Time.ago(self) -> String
+fn time.Time.relative_to(self, other: Time) -> String
+fn time.Time.largest_unit(self, b: Time) -> String
+type time.Duration
+  time.Duration.ns: Int
+fn time.Duration.in_ms(self) -> Int
+fn time.Duration.in_seconds(self) -> Int
+fn time.Duration.in_minutes(self) -> Int
+fn time.Duration.in_hours(self) -> Int
+fn time.Duration.in_days(self) -> Int
+fn time.Duration.exact_seconds(self) -> Float
+fn time.Duration.plus(self, other: Duration) -> Duration
+fn time.Duration.times(self, n: Int) -> Duration
+fn time.Duration.text(self) -> String
+type time.Zone
+  time.Zone.name: String
+  time.Zone.changes: List[Int]
+  time.Zone.kind_of: List[Int]
+  time.Zone.offsets: List[Int]
+  time.Zone.dst: List[Bool]
+  time.Zone.abbrs: List[String]
+  time.Zone.rule: Rule?
+fn time.Zone.now_in(self) -> Time
+fn time.Zone.date_in(self, year: Int, month: Int, day: Int) -> Time
+fn time.Zone.date_time_in(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time
+fn time.Zone.offset_at(self, secs: Int) -> Int
+fn time.Zone.abbr_at(self, secs: Int) -> String
+fn time.Zone.dst_at(self, secs: Int) -> Bool
+fn time.Zone.kind_at(self, secs: Int) -> Int
+fn time.Zone.has_rule(self) -> Bool
+fn time.Zone.today_in(self) -> Time
+type time.Rule
+  time.Rule.std_abbr: String
+  time.Rule.std_offset: Int
+  time.Rule.dst_abbr: String
+  time.Rule.dst_offset: Int
+  time.Rule.has_dst: Bool
+  time.Rule.start: RuleDay
+  time.Rule.end: RuleDay
+fn time.Rule.rule_dst(self, secs: Int) -> Bool
+type time.RuleDay
+  time.RuleDay.kind: Int
+  time.RuleDay.a: Int
+  time.RuleDay.b: Int
+  time.RuleDay.c: Int
+  time.RuleDay.at: Int
+fn time.RuleDay.rule_local(self, year: Int) -> Int
+fn time.now() -> Time
+fn time.now_ms() -> Int
+fn time.sleep(ms: Int)
+fn time.moment(ns: Int, like: Time) -> Time
+fn time.from_local(local: Int, like: Time) -> Time
+fn time.utc_moment(ns: Int) -> Time
+fn time.from_unix(seconds: Int) -> Time
+fn time.from_unix_ms(ms: Int) -> Time
+fn time.date(year: Int, month: Int, day: Int) -> Time
+fn time.date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time
+fn time.civil_ns(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int
+fn time.civil_secs(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int
+fn time.ns_within(secs: Int, frac: Int) -> Int?
+fn time.out_of_range(text: String) -> Time!
+fn time.zone(name: String) -> Zone!
+fn time.official_name(dir: String, name: String) -> String?
+fn time.utc_zone() -> Zone
+fn time.valid_zone_name(name: String) -> Bool
+fn time.zone_from_file(name: String, path: String) -> Zone!
+fn time.read_tzif(name: String, b: Bytes) -> Zone?
+fn time.parse_rule(s: String) -> Rule?
+fn time.abbr_end(s: String, p: Int) -> Int?
+fn time.abbr_text(s: String, from: Int, to: Int) -> String
+fn time.posix_offset(s: String, p: Int) -> List[Int]?
+fn time.posix_time(s: String, p: Int) -> List[Int]?
+fn time.parse_rule_day(s: String) -> RuleDay?
+fn time.nanoseconds(n: Int) -> Duration
+fn time.microseconds(n: Int) -> Duration
+fn time.milliseconds(n: Int) -> Duration
+fn time.seconds(n: Int) -> Duration
+fn time.minutes(n: Int) -> Duration
+fn time.hours(n: Int) -> Duration
+fn time.days(n: Int) -> Duration
+fn time.decimal_text(n: Int, unit: Int) -> String
+fn time.MONTHS() -> List[String]
+fn time.WEEKDAYS() -> List[String]
+fn time.offset_text(seconds: Int, colon: Bool) -> String
+fn time.fraction_text(ns: Int) -> String
+fn time.run_length(s: String, i: Int) -> Int
+fn time.pad(n: Int, width: Int) -> String
+fn time.parse(text: String) -> Time!
+fn time.parse_format(text: String, layout: String) -> Time!
+fn time.mismatch(text: String, layout: String) -> Time!
+fn time.digits(s: String, at: Int, len: Int) -> Int?
+fn time.is_leap_year(year: Int) -> Bool
+fn time.days_in_month(year: Int, month: Int) -> Int
+fn time.floor_div(a: Int, b: Int) -> Int
+fn time.floor_mod(a: Int, b: Int) -> Int
+fn time.days_from_civil(year: Int, month: Int, day: Int) -> Int
+fn time.civil(days: Int) -> List[Int]
+fn time.year_of_days(days: Int) -> Int
+fn time.month_of_days(days: Int) -> Int
+fn time.day_of_days(days: Int) -> Int
+enum time.Weekday
+  time.Weekday.Monday
+  time.Weekday.Tuesday
+  time.Weekday.Wednesday
+  time.Weekday.Thursday
+  time.Weekday.Friday
+  time.Weekday.Saturday
+  time.Weekday.Sunday
+fn time.Weekday.number(self) -> Int
+fn time.today() -> Time
+fn time.tomorrow() -> Time
+fn time.yesterday() -> Time
+fn time.plural(n: Int, unit: String) -> String
+type tls.Listener
+  tls.Listener.tcp: net.Listener
+  tls.Listener.config: Int
+fn tls.Listener.accept(self) -> Conn?
+fn tls.Listener.close_listener(self)
+fn tls.Listener.free_config(self)
+type tls.Conn
+  tls.Conn.session: Int
+  tls.Conn.config: Int
+fn tls.Conn.peer_subject(self) -> String
+fn tls.Conn.alpn(self) -> String
+fn tls.Conn.read(self) -> String?
+fn tls.Conn.read_within(self, ms: Int) -> String?
+@ignorable fn tls.Conn.write(self, data: String) -> Bool
+fn tls.Conn.read_bytes(self) -> Bytes?
+fn tls.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
+@ignorable fn tls.Conn.write_bytes(self, data: Bytes) -> Bool
+fn tls.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
+fn tls.Conn.keep(self) -> Bool
+fn tls.Conn.close(self)
+fn tls.listen(port: Int, cert: String, key: String) -> Listener!
+fn tls.listen_clients(port: Int, cert: String, key: String, client_ca: String) -> Listener!
+fn tls.wrap(c: net.Conn, config: Int) -> Conn?
+fn tls.connect(host: String, port: Int) -> Conn!
+fn tls.connect_with(host: String, port: Int, ca_file: String) -> Conn!
+fn tls.connect_alpn(host: String, port: Int, protocols: List[String], ca_file: String) -> Conn!
+fn tls.listen_alpn(port: Int, cert: String, key: String, protocols: List[String]) -> Listener!
+fn tls.listen_using(port: Int, cert: String, key: String, client_ca: String, protocols: List[String]) -> Listener!
+fn tls.alpn_list(protocols: List[String]) -> String!
+type tls.Client
+  tls.Client.ca_file: String
+  tls.Client.cert: String
+  tls.Client.key: String
+  tls.Client.protocols: List[String]
+fn tls.Client.configure(self) -> Int!
+fn tls.client() -> Client
+fn tls.connect_using(host: String, port: Int, c: Client, ms: Int) -> Conn!
+fn tls.upgrade_using(tcp: net.Conn, host: String, c: Client, deadline: Int) -> Conn!
+fn tls.handshake_until(tcp: net.Conn, host: String, config: Int, deadline: Int) -> Conn!
+fn tls.upgrade(tcp: net.Conn, host: String) -> Conn!
+fn tls.upgrade_with(tcp: net.Conn, host: String, ca_file: String) -> Conn!
+fn tls.start(host: String, port: Int, config: Int, own: Int) -> Conn!
+fn tls.handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn!

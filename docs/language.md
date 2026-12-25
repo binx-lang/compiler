@@ -84,6 +84,7 @@ They stay allowed where they can't be mistaken for a keyword: as field names (`s
 An edition is the set of rules your code is written in. It's not the compiler's version:
 
 - **New compiler versions** (0.2, 0.3, later 1.1, 1.2) bring new functions, new syntax, better messages and faster code, and never break your code.
+- **[The promise](stability.md):** a change that would break code only enters an edition if `binx upgrade --fix` can make it for you.
 - **A new edition** comes only with a change that would break existing code, such as a word becoming a keyword or an operator changing what it does. Such changes are collected and released together, every few years, as Rust does (2015, 2018, 2021, 2024).
 
 BinX starts with one edition, **2027**, the year of its first release. One compiler will know every edition and read each module in its own, so a project on a future edition can use a package still on 2027, in one program, and 2027 code keeps compiling unchanged with every newer compiler. Where a rule differs between editions, code in the older edition is translated to the newest form as the compiler reads it, so everything after that knows only the newest language: older editions never slow down the compiler's work or your program, and each difference is tested in both editions.

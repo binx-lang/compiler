@@ -17,6 +17,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [When work gets stuck](stuck-work.md) | Landmarks and `binx guard`: be told when work stops moving or the program freezes |
 | [Security made easy](security-guide.md) | The practical guide: forms, SQL, secrets, packages, and locking a program down |
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |
+| [The promise: your code keeps working](stability.md) | What never breaks when you update BinX, how editions work, and what the promise doesn't cover |
 | [For systems that can't fail](critical-systems.md) | What BinX guarantees for payment, control, telecom or medical software: memory, real-time, the boundary with C, supply chain, compatibility, and the gaps |
 | [How memory works](memory.md) | No garbage collector: reference counting, copy-on-write, what it costs, and how it compares with Rust, Swift, Go and Erlang |
 | [Testing](testing.md) | `binx test`, `assert`, `assert_eq` and `panic` |
