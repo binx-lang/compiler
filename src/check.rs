@@ -2503,6 +2503,17 @@ impl Checker {
         )
     }
 
+    /// The module that `m` before a `.` means, unless a variable has that
+    /// name. A name taken with `import order.{Line}` was written as
+    /// `order.Line` by the compiler (imports.rs, over no text at all): it
+    /// means the module even beside a variable called `order`.
+    fn module_meant(&self, m: &str, span: Span) -> Option<String> {
+        if span.start != span.end && self.lookup(m).is_some() {
+            return None;
+        }
+        self.import_target(m)
+    }
+
     /// A local name can't be a constant's: one name, one meaning.
     fn not_a_constant(&self, name: &str, span: Span) -> R<()> {
         if self
@@ -4949,12 +4960,7 @@ impl Checker {
                 }
                 // `module.function(...)` / `module.Type(...)`
                 if let ExprKind::Var(m) = &recv.kind {
-                    if let Some(target) = self
-                        .lookup(m)
-                        .is_none()
-                        .then(|| self.import_target(m))
-                        .flatten()
-                    {
+                    if let Some(target) = self.module_meant(m, recv.span) {
                         let key = qualify(&target, name);
                         let shown = qualify(m, name);
                         return self.call_key(e, &key, &shown, *name_span, None, args);
@@ -5328,12 +5334,7 @@ impl Checker {
             } => {
                 // `module.function` used as a value.
                 if let ExprKind::Var(m) = &base.kind {
-                    if let Some(target) = self
-                        .lookup(m)
-                        .is_none()
-                        .then(|| self.import_target(m))
-                        .flatten()
-                    {
+                    if let Some(target) = self.module_meant(m, base.span) {
                         let key = qualify(&target, name);
                         // `http.MAX`: a constant of that module.
                         if self.consts.contains(&(target.clone(), name.clone())) {

@@ -82,6 +82,8 @@ The message is the failure's own, without a source line: the failure was made wh
 **Compare whole values.** One `assert_eq` on a list or a type checks every item and every field, and its message shows both sides whole:
 
 ```
+import order.{Line, parse}
+
 fn test_the_lines_of_an_order() {
   let order = parse("latte 5.25, croissant 7.25")
   assert_eq(order.lines, [Line("latte", 5.25), Line("croissant", 7.50)])
@@ -90,7 +92,13 @@ fn test_the_lines_of_an_order() {
 
 ```
   ✗ the lines of an order
-      panic: assert_eq failed: got [Line { item: "latte", price: 5.25 }, Line { item: "croissant", price: 7.25 }], expected [Line { item: "latte", price: 5.25 }, Line { item: "croissant", price: 7.5 }] (at order_test.bx:13)
+      panic: assert_eq failed: got [
+        order.Line { item: "latte", price: 5.25 },
+        order.Line { item: "croissant", price: 7.25 },
+      ], expected [
+        order.Line { item: "latte", price: 5.25 },
+        order.Line { item: "croissant", price: 7.50 },
+      ] (at order_test.bx:5)
 ```
 
 A value longer than 80 columns gets one line per item, and a [`#[Sensitive]`](attributes.md) field shows as `[hidden]`. `assert_eq(names, [])` checks for an empty list. An optional needs a default first: `assert_eq(names.first() ?? "", "Ana")`.
