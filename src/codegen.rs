@@ -30,7 +30,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::check::{builtin_table, conn_bit, is_ref, needs_box, symbol, Callee, Checked, Type};
+use crate::check::{
+    builtin_table, byte_sized, conn_bit, is_ref, needs_box, symbol, Callee, Checked, Type,
+};
 use crate::diag::SourceMap;
 
 #[derive(Clone, Copy)]
@@ -62,6 +64,8 @@ enum Trap {
     RecordSize(String),
     /// A Decimal result needs more than 38 digits.
     DecOverflow,
+    /// x0, stored in a List[Byte], isn't 0 to 255.
+    Byte,
 }
 
 /// `unchecked`: user code (not the standard library) is compiled without
@@ -127,6 +131,7 @@ pub fn generate(
         loops: Vec::new(),
         restless: HashSet::new(),
         giving: None,
+        ends: HashSet::new(),
         settled: Vec::new(),
         unique: Vec::new(),
         len_regs: Vec::new(),
@@ -388,6 +393,9 @@ struct Gen<'a> {
     restless: HashSet<String>,
     /// `x = f(x, ...)`: the place and the argument to hand over (see `give`).
     giving: Option<(Expr, *const Expr)>,
+    /// What this function gives back when it ends here: a variable among
+    /// these is moved out, not copied, as nothing reads it afterwards.
+    ends: HashSet<usize>,
     /// Index expressions of a place already evaluated, into a slot
     /// (see `settle_indexes`): (expression id, slot, is a reference).
     settled: Vec<(usize, usize, bool)>,
@@ -536,9 +544,15 @@ impl<'a> Gen<'a> {
     /// that loads a variable or constant as it is may be taken.
     fn converted(&self, e: &Expr) -> bool {
         self.chk.wrap[e.id]
+            || self.chk.to_byte[e.id]
             || self.chk.okwrap[e.id].is_some()
             || self.chk.json[e.id].is_some()
             || self.chk.fnrefs[e.id].is_some()
+    }
+
+    /// Does the list `id` keep its items as single bytes?
+    fn byte_items(&self, id: usize) -> bool {
+        matches!(&self.chk.types[id], Type::List(t) if byte_sized(t))
     }
 
     /// Does the value of `e` (after any optional-wrap) need reference counting?
@@ -1096,6 +1110,7 @@ impl<'a> Gen<'a> {
             Trap::ReadBounds(..) => "byte index out of bounds: reading",
             Trap::RecordSize(..) => "record size must be at least 1",
             Trap::DecOverflow => "Decimal overflow",
+            Trap::Byte => "doesn't fit in a byte",
         };
         let loc = self.sm.runtime_loc(span_start, msg);
         let loc_label = self.string_label(&loc);
@@ -1556,19 +1571,45 @@ impl<'a> Gen<'a> {
         ));
     }
 
-    /// Evaluates `e` for looking into it. Variables are borrowed (returns false);
-    /// anything else is computed as an owned value (returns true) and must be
-    /// released afterwards.
+    /// Evaluates `e` for looking into it. Variables, and fields inside them,
+    /// are borrowed (returns false); anything else is computed as an owned
+    /// value (returns true) and must be released afterwards.
     fn base(&mut self, e: &Expr) -> bool {
-        if let ExprKind::Var(name) = &e.kind {
-            if !self.converted(e) && !self.restless.contains(name) {
-                let slot = self.lookup(name);
-                self.load_slot(slot);
-                return false;
-            }
+        if self.can_borrow(e) {
+            self.borrow(e);
+            return false;
         }
         self.expr(e, true);
         true
+    }
+
+    /// Is `e` a variable, or a field inside one (`order.client.city`), that
+    /// nothing changes while it's looked at?
+    fn can_borrow(&self, e: &Expr) -> bool {
+        !self.converted(e)
+            && match &e.kind {
+                ExprKind::Var(name) => !self.restless.contains(name),
+                ExprKind::Field { base, .. } => {
+                    matches!(self.ty(base), Type::Struct(_)) && self.can_borrow(base)
+                }
+                _ => false,
+            }
+    }
+
+    /// What `can_borrow` says can be: x0, without a reference of its own.
+    fn borrow(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Var(name) => {
+                let slot = self.lookup(name);
+                self.load_slot(slot);
+            }
+            ExprKind::Field { base, name, .. } => {
+                self.borrow(base);
+                let (fi, _) = self.field_index(self.ty(base), name);
+                self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * fi));
+            }
+            _ => unreachable!("can_borrow said so"),
+        }
     }
 
     /// A Map key in x0, as `base()`: true if it is an owned String to release
@@ -1640,9 +1681,14 @@ impl<'a> Gen<'a> {
             self.slot_op("str", &format!("x{i}"), slot);
         }
         let want = f.ret.is_some();
+        self.ends.clear();
+        if want {
+            crate::check::tails(&f.body, &mut self.ends);
+            returned(&f.body, &mut self.ends);
+        }
         let sym = symbol(&f.module, &f.name, false);
         self.cur_sym = sym.clone();
-        if self.compute.contains(&sym) {
+        if self.compute.contains(&sym) && !crate::llvm::leaf(f, self.chk) {
             // Compiled by LLVM: this function only owns the arguments (so a
             // crash releases them as usual) and runs the LLVM code on a
             // compute stack, passing lists borrowed (runtime/switch.s).
@@ -1774,10 +1820,23 @@ impl<'a> Gen<'a> {
             .collect();
         let mut epi = String::new();
         if !refs.is_empty() {
+            // Often nothing is left in them (moved out, or never set), or
+            // others keep the value too: then the runtime isn't needed.
             epi.push_str("    str x0, [sp, #-16]!\n");
             for &k in &refs {
-                let _ = writeln!(epi, "    ldr x0, [x29, #{}]", 16 + 8 * k);
+                let _ = writeln!(
+                    epi,
+                    "    ldr x0, [x29, #{}]\n    cbz x0, Lkept{k}_@",
+                    16 + 8 * k
+                );
+                if refs.len() <= 4 {
+                    let _ = writeln!(
+                        epi,
+                        "    tbnz x0, #0, Lkept{k}_@\n    ldr x16, [x0]\n    subs x16, x16, #1\n    b.le Llast{k}_@\n    str x16, [x0]\n    b Lkept{k}_@\nLlast{k}_@:"
+                    );
+                }
                 epi.push_str(&ccall_text("_bx_release"));
+                let _ = writeln!(epi, "Lkept{k}_@:");
             }
             epi.push_str("    ldr x0, [sp], #16\n");
         }
@@ -1807,6 +1866,8 @@ impl<'a> Gen<'a> {
         // `if` branch in tail position) becomes a copy of the short exit code:
         // a taken branch costs more than a few extra instructions.
         let mut body = std::mem::take(&mut self.body);
+        // (Each copy has labels of its own.)
+        let copy = |g: &mut Self| epi.replace('@', g.label("e").trim_start_matches('L'));
         if refs.len() <= 2 {
             let mut exits = vec![self.ret_label.clone()];
             for line in body.lines().rev() {
@@ -1822,7 +1883,7 @@ impl<'a> Gen<'a> {
             for line in body.split_inclusive('\n') {
                 let to = line.strip_prefix("    b ").map(str::trim_end);
                 if to.is_some_and(|l| exits.contains(l)) {
-                    with_exits.push_str(&epi);
+                    with_exits.push_str(&copy(self));
                 } else {
                     with_exits.push_str(line);
                 }
@@ -1831,7 +1892,7 @@ impl<'a> Gen<'a> {
         }
         out.push_str(&body);
         let _ = writeln!(out, "{}:", self.ret_label);
-        out.push_str(&epi);
+        out.push_str(&copy(self));
         if check {
             let _ = writeln!(out, "{more}:");
             let _ = writeln!(
@@ -1862,6 +1923,7 @@ impl<'a> Gen<'a> {
                 | Trap::ReadBounds(..)
                 | Trap::RecordSize(..) => "Lmsg_bounds",
                 Trap::DecOverflow => "Lmsg_decoverflow",
+                Trap::Byte => "Lmsg_bounds",
             };
             let _ = writeln!(out, "{label}:");
             if let Trap::ReadBounds(at, len, w) = kind {
@@ -1869,6 +1931,9 @@ impl<'a> Gen<'a> {
                     out,
                     "    mov x16, {at}\n    mov x17, {len}\n    mov x2, x16\n    mov x3, x17\n    mov x4, #{w}"
                 );
+            }
+            if let Trap::Byte = kind {
+                out.push_str("    mov x2, x0\n");
             }
             if let Trap::RecordSize(r) = kind {
                 let _ = writeln!(out, "    mov x16, {r}\n    mov x2, x16");
@@ -1900,6 +1965,8 @@ impl<'a> Gen<'a> {
                 "_bx_panic_read_bounds"
             } else if matches!(kind, Trap::RecordSize(..)) {
                 "_bx_panic_record_size"
+            } else if matches!(kind, Trap::Byte) {
+                "_bx_panic_not_a_byte"
             } else {
                 "_bx_panic"
             };
@@ -2441,7 +2508,7 @@ impl<'a> Gen<'a> {
                     Some((n, d)) => {
                         self.emit(format!("cmp {ir}, x{n}"));
                         self.emit(format!("b.ge {done}"));
-                        self.emit(load_item("x0", &format!("x{d}"), &ir, **item == Type::Bool));
+                        self.emit(load_item("x0", &format!("x{d}"), &ir, byte_sized(item)));
                     }
                     None => {
                         self.slot_op("ldr", "x1", l);
@@ -2449,7 +2516,7 @@ impl<'a> Gen<'a> {
                         self.emit(format!("cmp {ir}, x2"));
                         self.emit(format!("b.ge {done}"));
                         self.emit("ldr x1, [x1, #32]");
-                        self.emit(load_item("x0", "x1", &ir, **item == Type::Bool));
+                        self.emit(load_item("x0", "x1", &ir, byte_sized(item)));
                     }
                 }
                 if item_ref {
@@ -2532,9 +2599,9 @@ impl<'a> Gen<'a> {
         let mut byte = false;
         let mut first = 0;
         match (&place.steps.first(), cached) {
-            (Some(Step::Index { id, index, .. }), Some((l, d))) if pre_unique => {
+            (Some(Step::Index { base_id, index, .. }), Some((l, d))) if pre_unique => {
                 // The loop keeps this (unshared) list's length and items in registers.
-                byte = self.chk.types[*id] == Type::Bool;
+                byte = self.byte_items(*base_id);
                 let idx = match self.simple(index) {
                     Some(si) => self.simple_reg(si, "x0"),
                     None => {
@@ -2591,8 +2658,8 @@ impl<'a> Gen<'a> {
                     }
                     byte = false;
                 }
-                Step::Index { id, index, .. } => {
-                    byte = self.chk.types[*id] == Type::Bool;
+                Step::Index { base_id, index, .. } => {
+                    byte = self.byte_items(*base_id);
                     let idx = if let Some(si) = self.simple(index) {
                         self.emit("mov x3, x0");
                         self.simple_reg(si, "x0")
@@ -2948,6 +3015,12 @@ impl<'a> Gen<'a> {
             return;
         }
         self.expr_inner(e, want);
+        if self.chk.to_byte[e.id] {
+            // Stored in a List[Byte].
+            let t = self.trap(Trap::Byte, e.span.start);
+            self.emit("cmp x0, #255");
+            self.emit(format!("b.hi {t}"));
+        }
         if self.chk.wrap[e.id] {
             self.call("bx_box");
         }
@@ -3055,6 +3128,7 @@ impl<'a> Gen<'a> {
             Type::Float => ".quad 8".to_string(),
             Type::Decimal => ".quad 9".to_string(),
             Type::Never => ".quad 7".to_string(),
+            Type::List(x) if **x == Type::Byte => ".quad 14".to_string(),
             Type::List(x) => format!(".quad 4, {}", self.dump_desc(x)),
             Type::Map(k, v) => format!(".quad 10, {}, {}", self.dump_desc(k), self.dump_desc(v)),
             Type::Opt(x) => {
@@ -3149,7 +3223,9 @@ impl<'a> Gen<'a> {
             ExprKind::Var(name) => {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
-                if is_ref(self.ty(e)) {
+                if self.slots[slot] && self.ends.contains(&e.id) {
+                    self.slot_op("str", "xzr", slot);
+                } else if is_ref(self.ty(e)) {
                     self.retain_x0();
                 }
             }
@@ -3159,6 +3235,20 @@ impl<'a> Gen<'a> {
                         InterpPart::Lit(s) => {
                             let l = self.string_label(s);
                             self.load_addr("x0", &l);
+                        }
+                        // Only in `assert_eq`'s message: as `dump` writes it.
+                        InterpPart::Expr(x) if self.ty(x).shown_whole() => {
+                            self.expr(x, true);
+                            self.push_owned(true);
+                            let desc = self.dump_desc(&self.ty(x).clone());
+                            self.emit("ldr x0, [sp]");
+                            self.load_addr("x1", &desc);
+                            self.call("bx_dump_text");
+                            self.emit("ldr x1, [sp]");
+                            self.emit("str x0, [sp]");
+                            self.emit("mov x0, x1");
+                            self.release_x0();
+                            continue;
                         }
                         InterpPart::Expr(x) => {
                             self.expr(x, true);
@@ -3735,6 +3825,14 @@ impl<'a> Gen<'a> {
                     unreachable!()
                 }
             },
+            ExprKind::Field { base, name, .. } if self.can_borrow(base) => {
+                self.borrow(base);
+                let (fi, fref) = self.field_index(self.ty(base), name);
+                self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * fi));
+                if fref {
+                    self.retain_x0();
+                }
+            }
             ExprKind::Field { base, name, .. } => {
                 let (fi, fref) = self.field_index(self.ty(base), name);
                 let owned = self.base(base);
@@ -3766,7 +3864,7 @@ impl<'a> Gen<'a> {
                     "x0",
                     &format!("x{d}"),
                     &idx,
-                    *self.ty(e) == Type::Bool,
+                    self.byte_items(base.id),
                 ));
                 if is_ref(self.ty(e)) {
                     self.retain_x0();
@@ -3797,11 +3895,9 @@ impl<'a> Gen<'a> {
                 self.pop("x0");
                 self.sp_add(32);
             }
-            ExprKind::Index { base, index }
-                if !self.chk.wrap[base.id]
-                    && matches!(&base.kind, ExprKind::Var(n) if !self.restless.contains(n)) =>
-            {
-                // A list variable: borrow it in a register, no stack traffic.
+            ExprKind::Index { base, index } if self.can_borrow(base) => {
+                // A list in a variable: borrow it in a register, no stack
+                // traffic.
                 let item_ref = is_ref(self.ty(e));
                 let owned = self.base(base);
                 debug_assert!(!owned);
@@ -3826,7 +3922,7 @@ impl<'a> Gen<'a> {
                     self.emit(format!("b.hs {t}"));
                 }
                 self.emit(format!("ldr x2, [{obj}, #32]"));
-                self.emit(load_item("x0", "x2", &idx, *self.ty(e) == Type::Bool));
+                self.emit(load_item("x0", "x2", &idx, self.byte_items(base.id)));
                 if item_ref {
                     self.retain_x0();
                 }
@@ -3844,7 +3940,7 @@ impl<'a> Gen<'a> {
                     self.emit(format!("b.hs {t}"));
                 }
                 self.emit("ldr x1, [x1, #32]");
-                self.emit(load_item("x0", "x1", "x0", *self.ty(e) == Type::Bool));
+                self.emit(load_item("x0", "x1", "x0", self.byte_items(base.id)));
                 if item_ref {
                     self.retain_x0();
                 }
@@ -4767,7 +4863,7 @@ impl<'a> Gen<'a> {
 }
 
 /// How a list stores items of type `t` (runtime/bx.h): 0 values, 1
-/// references, 2 Bools as single bytes.
+/// references, 2 Bools and Bytes as single bytes.
 /// A Map's kind for the runtime: bit 0 keys are Strings, bit 1 values are references.
 fn map_kind(t: &Type) -> u8 {
     match t {
@@ -4778,7 +4874,7 @@ fn map_kind(t: &Type) -> u8 {
 
 fn list_kind(t: &Type) -> u8 {
     match t {
-        Type::Bool => 2,
+        _ if byte_sized(t) => 2,
         _ if is_ref(t) => 1,
         _ => 0,
     }
@@ -5196,63 +5292,6 @@ fn positive_names(f: &Func) -> HashSet<String> {
         .collect()
 }
 
-/// Calls `f` on each direct sub-expression of `e` and `g` on each block it holds.
-pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Block)) {
-    match &e.kind {
-        ExprKind::Interp(parts) => parts.iter().for_each(|p| {
-            if let InterpPart::Expr(x) = p {
-                f(x);
-            }
-        }),
-        ExprKind::List(items) => items.iter().for_each(|x| f(x)),
-        ExprKind::Map(entries) => entries.iter().for_each(|(k, v)| {
-            f(k);
-            f(v);
-        }),
-        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => {
-            f(x)
-        }
-        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
-            f(l);
-            f(r);
-        }
-        ExprKind::Call { args, .. } => args.iter().for_each(|a| f(&a.value)),
-        ExprKind::Method { recv, args, .. } => {
-            f(recv);
-            args.iter().for_each(|a| f(&a.value));
-        }
-        ExprKind::Field { base, .. } => f(base),
-        ExprKind::Index { base, index } => {
-            f(base);
-            f(index);
-        }
-        ExprKind::If { cond, then, els } => {
-            f(cond);
-            g(then);
-            if let Some(b) = els {
-                g(b);
-            }
-        }
-        ExprKind::Match { scrut, arms } => {
-            f(scrut);
-            arms.iter().for_each(|a| g(&a.body));
-        }
-        // Named one by one, so a new kind can't be forgotten here.
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::BigInt
-        | ExprKind::Decimal(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::None
-        | ExprKind::Var(_)
-        | ExprKind::CodeAddr(_) => {}
-        ExprKind::Catch { .. } | ExprKind::Closure { .. } => {
-            unreachable!("rewritten once checked (check.rs, closures.rs)")
-        }
-    }
-}
-
 /// Can evaluating `e` change or share any variable? Not when it only reads:
 /// no call, no block.
 fn quiet(chk: &Checked, e: &Expr) -> bool {
@@ -5553,6 +5592,38 @@ fn declares(b: &Block, name: &str) -> bool {
         StmtKind::While { body, .. } | StmtKind::For { body, .. } => declares(body, name),
         _ => false,
     })
+}
+
+/// The expressions of every `return` in the block.
+fn returned(b: &Block, out: &mut HashSet<usize>) {
+    fn expr(e: &Expr, out: &mut HashSet<usize>) {
+        let out = std::cell::RefCell::new(out);
+        each_child(e, &mut |x| expr(x, &mut out.borrow_mut()), &mut |b| {
+            returned(b, &mut out.borrow_mut())
+        });
+    }
+    for s in b {
+        match &s.kind {
+            StmtKind::Return(Some(e)) => {
+                out.insert(e.id);
+                expr(e, out);
+            }
+            StmtKind::Let { value, .. } => expr(value, out),
+            StmtKind::Assign { value, .. } => expr(value, out),
+            StmtKind::Expr(e) | StmtKind::Spawn(e) => expr(e, out),
+            StmtKind::While { cond, body } => {
+                expr(cond, out);
+                returned(body, out);
+            }
+            StmtKind::For { iter, body, .. } => {
+                if let ForIter::List(l) = iter {
+                    expr(l, out);
+                }
+                returned(body, out);
+            }
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
 }
 
 /// Does the block push onto variable `name` anywhere?

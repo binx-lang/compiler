@@ -10,7 +10,7 @@ If you write PHP, you already know most of BinX. This page shows the PHP you'd w
 4. **Types never convert by themselves.** `"5" + 5` is an error, not `10` or `"55"`. Use `"total: {n}"` to put a number in a string.
 5. **No `null`.** A value that might be missing has a `?` in its type (`String?`), and BinX makes you handle the missing case. See [Optionals](#null--optionals).
 6. **Arrays are two things:** lists (`[1, 2, 3]`) and maps (`{"Ana": 31}`).
-7. **No classes.** A `type` holds data; functions do the work, and can be called like methods: `user.is_adult()`.
+7. **No classes.** A `type` holds data and the methods that work with it: `user.is_adult()`. There's no inheritance.
 8. **The last line of a function is its result.** `return` is only for leaving early.
 9. **`and`, `or`, `not`** instead of `&&`, `||`, `!`.
 10. **Unused variables and imports stop the build**, like in Go. `binx check --fix` removes them for you.
@@ -119,18 +119,18 @@ type User {
   name: String
   age: Int
   email: String?
-}
 
-fn is_adult(u: User) -> Bool {
-  u.age >= 18
+  fn is_adult(self) -> Bool {
+    self.age >= 18
+  }
 }
 
 let ana = User(name: "Ana", age: 31, email: none)
 print(ana.name)
-print(ana.is_adult())       // the same as is_adult(ana)
+print(ana.is_adult())       // true
 ```
 
-- **`type` is the class.** Its fields come first, then its methods, written with `self` (PHP's `$this`): `fn is_adult(self) -> Bool { self.age >= 18 }`, called as `ana.is_adult()`. `private fn` is a private method; `var fn` is a method that changes the value it's called on. There's no inheritance and no `static` variables, and constants are written `let MAX = 50` at the top of the file.
+- **`type` is the class.** Its fields come first, then its methods, written with `self` (PHP's `$this`) and called as `ana.is_adult()`. `private fn` is a private method; `var fn` is a method that changes the value it's called on. There's no inheritance and no `static` variables, and constants are written `let MAX = 50` at the top of the file.
 - **`.` instead of `->`,** and no `new`.
 - **Create it with named fields** (`User(name: "Ana", ...)`) or in order (`User("Ana", 31, none)`). Every field needs a value.
 - **Values are copies, not references.** Passing `ana` to a function gives it its own copy, so a function can never change your `ana` behind your back. To change one, return the new version:
@@ -142,7 +142,7 @@ fn birthday(u: User) -> User {
   older
 }
 
-let older = ana.birthday()   // ana.age is still 31; older.age is 32
+let older = birthday(ana)    // ana.age is still 31; older.age is 32
 ```
 
 ## Enums

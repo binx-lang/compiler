@@ -49,15 +49,6 @@ fn simulate(index: Int, c: City, days: Int, out: Channel[Outcome]) {
   out.send(Outcome(index, peak_day, peak / 1000, (total - s) / 1000, curve))
 }
 
-// Text padded with spaces to `width` characters, for table columns.
-fn pad(text: String, width: Int) -> String {
-  var out = text
-  while out.len() < width {
-    out += " "
-  }
-  out
-}
-
 fn main() {
   let cities = [
     City("Montreal", 1762000, 300, 100),
@@ -88,6 +79,8 @@ fn main() {
     let o = outcomes[n]
     let share = o.ever_infected * 100 / c.people
     let total = "{o.ever_infected} ({share}%)"
-    print(pad(c.name, 12) + pad("{o.peak_day}", 10) + pad("{o.peak_infected}", 11) + pad(total, 19) + "[{o.curve}]")
+    let day = "{o.peak_day}".pad_right(10, " ")
+    let infected = "{o.peak_infected}".pad_right(11, " ")
+    print("{c.name.pad_right(12, " ")}{day}{infected}{total.pad_right(19, " ")}[{o.curve}]")
   }
 }

@@ -30,6 +30,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/timerfd.h>
+#include <sys/syscall.h> // epoll_pwait2
 #include <sys/random.h> // getrandom (math.random's start)
 #endif
 #include <sys/resource.h>
@@ -76,6 +77,40 @@ static _Atomic int spinning; // workers actively looking for work
 // work stay on one worker: handing work over costs more than it saves
 // (the monitor still gets help for a queue that stays non-empty).
 static const int share_at = 8;
+
+// A shorter queue is worth it too once it has waited: the process that made
+// it wait computes on. A process that did so the last time gets help at
+// once (BxProc.runs_on); for the others, an idle worker looks every
+// WATCH_US whether something waits behind a long turn (watch).
+#define LONG_US 20
+#define WATCH_US 100
+#define WATCH_MAX_US 500
+#define WATCH_ON_US 5000
+static uint64_t long_ticks; // LONG_US in ticks()
+static _Atomic int watching; // a worker is looking
+static uint64_t *watch_seen; // each worker's turns at the last look (the watching worker's)
+static _Thread_local int roused; // this worker's last sleep ended because another one woke it
+
+// A clock that costs a few cycles to read.
+static inline uint64_t ticks(void) {
+#if defined(__aarch64__)
+    uint64_t t;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    return t;
+#else
+    return __builtin_ia32_rdtsc();
+#endif
+}
+
+static uint64_t ticks_of_us(uint64_t us) {
+#if defined(__aarch64__)
+    uint64_t hz;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    return us * hz / 1000000;
+#else
+    return us * 2500; // about: from 1.5 to 5 GHz it's 10 to 33 microseconds for 20
+#endif
+}
 
 // ---------------------------------------------------------------- seeded runs
 //
@@ -359,9 +394,24 @@ static int ms_of(const struct timespec *t) {
     return t ? (int)(t->tv_sec * 1000 + (t->tv_nsec + 999999) / 1000000) : -1;
 }
 
+// epoll_wait counts in milliseconds, epoll_pwait2 (Linux 5.11) in
+// nanoseconds: for a wait shorter than one, where the system has it.
+static int wait_ns(int q, struct epoll_event *evs, int cap, const struct timespec *t) {
+#ifdef SYS_epoll_pwait2
+    static _Atomic int missing;
+    if (t && t->tv_sec == 0 && t->tv_nsec % 1000000 && !atomic_load_explicit(&missing, memory_order_relaxed)) {
+        struct timespec own = *t;
+        int n = (int)syscall(SYS_epoll_pwait2, q, evs, cap, &own, NULL, 0);
+        if (n >= 0 || (errno != ENOSYS && errno != EPERM)) return n;
+        atomic_store_explicit(&missing, 1, memory_order_relaxed);
+    }
+#endif
+    return epoll_wait(q, evs, cap, ms_of(t));
+}
+
 static void q_sleep(int q, const struct timespec *t) {
     struct epoll_event ev;
-    epoll_wait(q, &ev, 1, ms_of(t));
+    wait_ns(q, &ev, 1, t);
 }
 
 // epoll keeps one registration per descriptor with both directions in it,
@@ -417,7 +467,7 @@ static void q_timer(int q, int64_t ms, BxProc *p) {
 typedef struct epoll_event QEvent;
 
 static int q_wait(int q, QEvent *evs, int cap, const struct timespec *timeout) {
-    return epoll_wait(q, evs, cap, ms_of(timeout));
+    return wait_ns(q, evs, cap, timeout);
 }
 
 static void socket_closed(int64_t fd);
@@ -579,7 +629,22 @@ static void push(BxWorker *w, BxProc *p) {
         }
     }
     if (w != bx_tls_worker) notify(w); // another worker's queue: make sure it runs
-    else if (n >= share_at && atomic_load(&spinning) == 0) wake_idle(); // a backlog here: get help
+    else {
+        int help = n >= share_at; // a backlog here
+        if (w->in_turn) {
+            uint64_t now = ticks();
+            if (!w->gave_at) w->gave_at = now;
+            // At most one wake-up every LONG_US: each costs a system call.
+            // Without a watching worker (the program was quiet), one is
+            // woken to be it.
+            if ((w->current->runs_on || now - w->gave_at > long_ticks || !atomic_load(&watching)) &&
+                now - w->helped_at > long_ticks) {
+                w->helped_at = now;
+                help = 1;
+            }
+        }
+        if (help && atomic_load(&spinning) == 0) wake_idle();
+    }
 }
 
 // Runnable again: stays on this worker (its cache, its sockets' kqueue).
@@ -1265,7 +1330,7 @@ static int poll_io(BxWorker *w, const struct timespec *timeout) {
     if (blocking) atomic_store(&w->sleeping, POLLING);
     QEvent evs[1024];
     int n = q_wait(gkq, evs, 1024, timeout);
-    if (blocking) atomic_store(&w->sleeping, AWAKE);
+    if (blocking) roused = atomic_exchange(&w->sleeping, AWAKE) == AWAKE;
     atomic_store(&poll_role, 0); // another worker can poll while these are handled
     return q_handle(gkq, evs, n);
 }
@@ -1311,6 +1376,48 @@ static int all_others_sleep(const BxWorker *w) {
     for (int i = 0; i < nworkers; i++)
         if (&workers[i] != w && atomic_load_explicit(&workers[i].sleeping, memory_order_relaxed) == AWAKE) return 0;
     return 1;
+}
+
+// While others work, one idle worker looks now and then for processes that
+// wait behind a long turn, and takes them. A queue that moves is left alone:
+// its worker keeps up, and taking from it would only move work around.
+// Returns a process to run, or NULL when there's nothing to watch (every
+// other worker has slept for WATCH_ON_US, or one watches already) or this
+// worker has something else to do (`roused`, or its own queue). It stays
+// that long after the others stop so that a server between two requests
+// keeps its watcher, instead of waking one for each.
+static BxProc *watch(BxWorker *w) {
+    roused = 0;
+    if (all_others_sleep(w)) return NULL;
+    int expect = 0;
+    if (!atomic_compare_exchange_strong(&watching, &expect, 1)) return NULL;
+    BxProc *p = NULL;
+    int64_t us = WATCH_US, quiet = 0;
+    do {
+        int waits = 0;
+        for (int i = 0; i < nworkers; i++) {
+            watch_seen[i] = atomic_load_explicit(&workers[i].turns, memory_order_relaxed);
+            waits |= has_queued(&workers[i]);
+        }
+        // Nothing waits anywhere: look less often.
+        us = waits ? WATCH_US : us * 2 < WATCH_MAX_US ? us * 2 : WATCH_MAX_US;
+        struct timespec nap = {0, us * 1000};
+        if (poll_io(w, &nap) < 0) {
+            atomic_store(&w->sleeping, SLEEPING);
+            if (!has_queued(w)) q_sleep(w->kq, &nap);
+            roused = atomic_exchange(&w->sleeping, AWAKE) == AWAKE;
+        }
+        if (roused || has_queued(w)) break;
+        for (int i = 0; i < nworkers && !p; i++) {
+            BxWorker *v = &workers[i];
+            if (v != w && has_queued(v) && atomic_load_explicit(&v->turns, memory_order_relaxed) == watch_seen[i])
+                p = steal(w, v);
+        }
+        quiet = all_others_sleep(w) ? quiet + us : 0;
+    } while (!p && quiet < WATCH_ON_US);
+    atomic_store(&watching, 0);
+    if (p && any_queued()) wake_idle(); // more waits: another one watches, or takes it
+    return p;
 }
 
 // Seeded runs, every process waiting: returns 1 if some woke. With a
@@ -1372,6 +1479,14 @@ static BxProc *find_work(BxWorker *w) {
         // kqueue, until an event, a wake-up from another worker, or the
         // idle timeout.
         int woke = 0;
+        if (!sim_on && nworkers > 1) {
+            p = watch(w);
+            if (p) return p;
+            if (roused || has_queued(w)) {
+                atomic_fetch_add(&spinning, 1);
+                continue;
+            }
+        }
         if (sim_on && !any_queued() && sim_idle(w)) {
             atomic_fetch_add(&spinning, 1);
             continue;
@@ -2365,7 +2480,22 @@ static void *worker_loop(void *arg) {
         SET(p->chan_wait, 0);
         p->waiting_on = 0;
         bx_turn_begin(run_budget(p));
+        // What waits already waits for this turn: as if it had just been
+        // given its work (see push).
+        if (PEEK(w->qlen)) {
+            w->gave_at = ticks();
+            if (p->runs_on && w->gave_at - w->helped_at > long_ticks && atomic_load(&spinning) == 0) {
+                w->helped_at = w->gave_at;
+                wake_idle();
+            }
+        }
+        w->in_turn = 1;
         bx_run_proc(w, p);
+        w->in_turn = 0;
+        if (w->gave_at) {
+            p->runs_on = ticks() - w->gave_at > long_ticks;
+            w->gave_at = 0;
+        }
         bx_ws_let_go(w); // WebSocket answers it kept
         int64_t delta = bx_turn_end();
         p->mem += delta;
@@ -4518,7 +4648,9 @@ int main(int argc, char **argv) {
     if (nworkers < 1) nworkers = 1;
     if (nworkers > 256) nworkers = 256;
     workers = aligned_alloc(_Alignof(BxWorker), sizeof(BxWorker) * (size_t)nworkers);
-    if (!workers) bx_fatal("out of memory");
+    watch_seen = calloc((size_t)nworkers, sizeof(uint64_t));
+    long_ticks = ticks_of_us(LONG_US);
+    if (!workers || !watch_seen) bx_fatal("out of memory");
     memset(workers, 0, sizeof(BxWorker) * (size_t)nworkers);
     // One slot per possible socket. Untouched pages cost no memory.
     struct rlimit rl;

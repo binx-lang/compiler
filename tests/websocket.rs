@@ -631,7 +631,8 @@ fn ask(port: u16, change: (&str, &str)) -> (TcpStream, String) {
     s.write_all(head.as_bytes()).unwrap();
     let mut got = Vec::new();
     let mut b = [0u8; 1];
-    while !got.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap() == 1 {
+    // `read_exact` tries again when a signal interrupts it.
+    while !got.ends_with(b"\r\n\r\n") && s.read_exact(&mut b).is_ok() {
         got.push(b[0]);
     }
     (s, String::from_utf8(got).unwrap())

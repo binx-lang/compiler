@@ -1,0 +1,87 @@
+/*
+  field_looks.bx: a field inside a variable is looked at in place, without
+  a copy. A value read before a change must still be the one from before.
+*/
+
+type Client {
+  name: String
+  cities: List[String] = []
+
+  var fn rename(self, name: String) {
+    self.name = name
+  }
+
+  var fn move_to(self, city: String) {
+    self.cities.push(city)
+  }
+}
+
+type Order {
+  client: Client
+  lines: Map[String, Int] = {}
+  total: Decimal = 0.00
+
+  fn label(self) -> String {
+    "{self.client.name}: {self.lines.len()} lines, {self.client.cities.len()} cities"
+  }
+
+  var fn rename(self, name: String) {
+    self.client.rename(name)
+  }
+}
+
+fn order(n: Int) -> Order {
+  Order(client: Client("client {n}", ["Montreal {n}"]), lines: {"colis {n}": n}, total: 10.50)
+}
+
+// Fields as arguments, joined, compared, and read through an index.
+fn looks(n: Int) {
+  let o = order(n)
+  print(both(o.client.name, o.client.cities[0]))
+  print(o.client.name + " / " + o.client.cities.join(", "))
+  print(o.client.name == "client 1", o.client.name < o.client.cities[0])
+  print(o.lines["colis {n}"] ?? -1, o.lines["none"] ?? -1)
+  print(o.total + o.total)
+}
+
+fn both(a: String, b: String) -> String {
+  "{a} from {b}"
+}
+
+// Looked at, changed, and looked at again: the name kept is the old one.
+fn changes(n: Int) {
+  var o = order(n)
+  let before = o.client.name
+  o.rename("method {n}")
+  let between = o.client.name
+  o.client.name = o.client.name + " Inc"
+  print("{before}, {between}, {o.client.name}")
+  o.client.cities = [o.client.name, o.client.cities[0]]
+  print(o.client.cities.join(", "))
+  for city in o.client.cities {
+    o.client.move_to(city.upper())
+  }
+  print(o.client.cities.join(", "))
+}
+
+// Copies stay apart: a look never lets a change reach the other one.
+fn copies(n: Int) {
+  let first = order(n)
+  var second = first
+  second.client.rename("copy {n}")
+  second.client.move_to("Gatineau {n}")
+  print(first.label())
+  print(second.label())
+  print(first.client == second.client)
+  let kept = second.client.name
+  second.client.name = "gone {n}"
+  print("{kept}, {second.client.name}")
+}
+
+fn main() {
+  for n in 1..3 {
+    looks(n)
+    changes(n)
+    copies(n)
+  }
+}

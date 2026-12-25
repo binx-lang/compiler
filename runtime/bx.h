@@ -255,6 +255,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where);
 void bx_crash_own(void *a, void *b);
 BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1
 BxStr *bx_str_from(const char *p, int64_t n);
+int bx_date_iso(char *out, int64_t ns, int64_t off); // at most 40 characters: how many
 void *bx_list_new(int64_t refs, int64_t n);
 int64_t bx_fd_register(int64_t fd);
 int64_t bx_fd_wait(int64_t fd, int64_t dir);
@@ -297,7 +298,11 @@ enum { ST_RUNNING = 0, ST_WAITING = 1, ST_NOTIFIED = 2, ST_CHAN_WAIT = 3 };
 typedef struct BxProc {
     uint64_t fp, lr, sp; // @0 @8 @16  saved when it is switched out
     _Atomic int state;
-    uint8_t is_main;
+    uint8_t is_main : 1;
+    // The last time it gave others something to do (a message, a new
+    // process), it ran on for a while: next time they get a worker at once
+    // (see push in sched.c).
+    uint8_t runs_on : 1;
     // The function's result, on exit: 0, nothing to do; 1, a reference to
     // release; 2, one that may be a failure (then the process crashed).
     uint8_t ret_ref : 7;
@@ -424,6 +429,10 @@ typedef struct BxWorker {
     // any moment, so they never read it through `current`).
     int64_t current_prio;
     _Atomic(void *) kept; // the WebSocket whose answers this turn keeps (websocket.c)
+    // When the running process first gave others something to do this turn
+    // (0: it hasn't), and when a worker was last woken for it.
+    uint64_t gave_at, helped_at;
+    int in_turn; // a process runs (not the scheduler itself)
 } __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing
 
 _Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");

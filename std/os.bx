@@ -129,7 +129,7 @@ fn listen_signals(mask: Int) -> Channel[String] {
   ch
 }
 
-fn forward_signals(fd: Int, ch: Channel[String]) {
+private fn forward_signals(fd: Int, ch: Channel[String]) {
   while true {
     let n = bx_os_sig_next(fd)
     if n < 0 {
@@ -141,7 +141,7 @@ fn forward_signals(fd: Int, ch: Channel[String]) {
 }
 
 // A signal's short name: "HUP", "INT", "TERM", or its number.
-fn signal_name(n: Int) -> String {
+private fn signal_name(n: Int) -> String {
   match n {
     1 -> "HUP"
     2 -> "INT"

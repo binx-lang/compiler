@@ -398,3 +398,83 @@ fn main() {
     assert_eq!(out.trim(), "20000 0");
     assert!(peak < 64 << 20, "peak memory {} MB", peak >> 20);
 }
+
+/// Work that waits behind a process that computes on gets a free core soon.
+/// It used to wait for the end of a time slice, or until an idle worker
+/// happened to look: 1.5 ms on average with 8 cores, up to 10.
+#[test]
+fn waiting_work_finds_a_free_core() {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if cores < 3 {
+        return; // no core is free: something else always runs
+    }
+    let exe = build(
+        "free_core",
+        r#"import time
+
+fn us() -> Int {
+  time.now().ns / 1000
+}
+
+fn started(at: Int, out: Channel[Int]) {
+  out.send(us() - at)
+}
+
+fn answer(ask: Channel[Int], out: Channel[Int]) {
+  for at in ask {
+    out.send(us() - at)
+  }
+}
+
+// Computes for 20 ms without handing anything over.
+fn busy() -> Int {
+  let end = us() + 20_000
+  var n = 0
+  while us() < end {
+    n += 1
+  }
+  n
+}
+
+// Nine in ten waited no longer than this.
+fn most(list: List[Int]) -> Int {
+  var l = list
+  l.sort()
+  l[l.len() * 9 / 10]
+}
+
+fn main() {
+  let out: Channel[Int] = channel(1)
+  let ask: Channel[Int] = channel(1)
+  spawn answer(ask, out)
+
+  // Other programs share this computer: the best of some tries counts.
+  // (Nine in ten waited 9 ms before, and wait 0.06 ms now.)
+  var best = 1_000_000
+  for _try in 0..4 {
+    var waits: List[Int] = []
+    for i in 0..60 {
+      if i % 2 == 0 {
+        spawn started(us(), out)
+      } else {
+        ask.send(us())
+      }
+      assert(busy() > 0)
+      waits.push(out.receive() ?? 0)
+      time.sleep(1)
+    }
+    if most(waits) < best {
+      best = most(waits)
+    }
+    if best < 3_000 {
+      print("soon")
+      return
+    }
+  }
+  print("after {best} us")
+}
+"#,
+    );
+    let (out, _) = run_measured(&exe);
+    assert_eq!(out.trim(), "soon");
+}

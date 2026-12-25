@@ -1,0 +1,24 @@
+// Moments at the edges, as Go gives them: before 1970, the first and last a
+// Time can hold, a leap day, offsets with seconds; and every token of a
+// layout, in words, in brackets, repeated.
+import time
+
+fn show(t: time.Time) {
+  print(t.iso())
+  print(t.format("YYYY YY MMMM MMM MM M DD D dddd ddd HH H hh h A a mm ss SSS SSSSSS SSSSSSSSS Z ZZ z"))
+  print("{t.year()} {t.month()} {t.day()} {t.weekday()} {t.hour()}:{t.minute()}:{t.second()} {t.nanosecond()}")
+}
+
+fn main() {
+  let first = 0 - 9_223_372_036_854_775_807
+  for ns in [0, -1, first, 9_223_372_036_854_775_807, 951_782_400_000_000_000, 1_709_164_800_120_000_000] {
+    for offset in [0, -18_000, 20_700, -19_052] {
+      show(time.Time(ns, offset, none))
+    }
+  }
+
+  let t = time.date_time(2026, 12, 25, 0, 5, 9)
+  print(t.format("[Le] D MMMM [à] HH[h]mm, é YYY mmm dd SS [open"))
+  print("[{t.format("")}] [{t.format("[]")}] {t.format("🙂🙂 zz ZZZ AA")}")
+  print(t.format("dddd MMMM ".repeat(40)).len())
+}

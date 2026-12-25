@@ -145,7 +145,7 @@ If you use PHPStan or Psalm, this is their `literal-string`, built into the lang
 **What the program wrote itself:**
 
 - texts in quotes, and constants;
-- numbers, dates as numbers, `true` and `false`, wherever they come from: `"limit {req_limit}"` is fine when `req_limit` is an `Int`;
+- numbers, dates as numbers, `true` and `false`, wherever they come from: `"limit {req_limit}"` is fine when `req_limit` is an `Int` (but text put together from the numbers of its bytes, with `Bytes.from_list` or a `List[Byte]`, isn't, unless they're written there);
 - anything made only of those: joined texts, lists, Maps, a type's fields, `upper()`, `replace(...)`, `join(...)`;
 - the answer of a function, when everything that goes into it is.
 
@@ -278,7 +278,7 @@ import postgres
 #[Tag(sql, payments, title: "Refund an order", description: "Runs in the refund job; must stay safe to run twice")]
 fn refund(db: postgres.Conn, id: Int) -> ! {
   #[Tag(sql)]
-  db.exec("update orders set state = 'refunded' where id = $1", [id])?
+  db.exec("update orders set state = 'refunded' where id = $1", ["{id}"])?
 }
 
 fn report(db: postgres.Conn) -> ! {
@@ -313,7 +313,7 @@ Tagged sql: 3 places
       Refund an order
       Runs in the refund job; must stay safe to run twice
       also tagged payments
-  billing.bx:6  db.exec("update orders set state = 'refunded' where id = $1", [id])?   (in refund)
+  billing.bx:6  db.exec("update orders set state = 'refunded' where id = $1", ["{id}"])?   (in refund)
   billing.bx:11  let rows = db.query("select city, count(*) from orders group by city", [])?   (in report)
       Orders by city
       also tagged reports

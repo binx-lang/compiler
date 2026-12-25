@@ -364,7 +364,7 @@ fn answer(result: Response!) -> Response {
   }
 }
 
-fn error_response(code: Int) -> String {
+private fn error_response(code: Int) -> String {
   text(reason(code)).status(code).encode_response(false)
 }
 
@@ -579,46 +579,46 @@ fn start_plain(conn: net.Conn, _config: Int, handler: fn(Request) -> Response) {
   spawn serve_conn(conn, handler)
 }
 
-fn start_tls(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
+private fn start_tls(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
   spawn serve_tls_conn(conn, config, handler)
 }
 
-fn serve_tls_conn(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
+private fn serve_tls_conn(conn: net.Conn, config: Int, handler: fn(Request) -> Response) {
   match tls.wrap(conn, config) {
     some(c) -> serve_stream(c.session, conn.fd, tls_read, tls_write, tls_close, tls_gone, handler, true)
     none -> {}
   }
 }
 
-fn tls_read(session: Int) -> String? {
+private fn tls_read(session: Int) -> String? {
   tls.Conn(session, 0).read()
 }
 
-fn tls_write(session: Int, data: String) -> Bool {
+private fn tls_write(session: Int, data: String) -> Bool {
   tls.Conn(session, 0).write(data)
 }
 
-fn tls_close(session: Int) {
+private fn tls_close(session: Int) {
   tls.Conn(session, 0).close()
 }
 
-fn tls_gone(session: Int) -> Bool {
+private fn tls_gone(session: Int) -> Bool {
   bx_tls_gone(session)
 }
 
-fn plain_read(fd: Int) -> String? {
+private fn plain_read(fd: Int) -> String? {
   net.Conn(fd).read()
 }
 
-fn plain_write(fd: Int, data: String) -> Bool {
+private fn plain_write(fd: Int, data: String) -> Bool {
   net.Conn(fd).write(data)
 }
 
-fn plain_close(fd: Int) {
+private fn plain_close(fd: Int) {
   net.Conn(fd).close()
 }
 
-fn plain_gone(fd: Int) -> Bool {
+private fn plain_gone(fd: Int) -> Bool {
   bx_net_gone(fd)
 }
 
@@ -630,7 +630,7 @@ private fn watch_limits(ms: Int) {
   }
 }
 
-fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
+private fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
   match stops.receive() {
     some(sig) -> {
       match shutdown {
@@ -646,7 +646,7 @@ fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
 // Requests that arrived together (pipelining: a client may send many before
 // reading any answer) get their answers in one write; whatever is waiting
 // is always sent before the server stops to read more.
-fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
+private fn serve_conn(conn: net.Conn, handler: fn(Request) -> Response) {
   serve_stream(conn.fd, conn.fd, plain_read, plain_write, plain_close, plain_gone, handler, false)
 }
 
@@ -1786,7 +1786,7 @@ fn send(method: String, url: String) -> Response! {
 // ---------------------------------------------------------------- verbs
 
 // No answer came (a retry may get one).
-fn unavailable(e: Error) -> Bool {
+private fn unavailable(e: Error) -> Bool {
   match e.kind {
     Unavailable -> true
     _ -> false
@@ -1906,7 +1906,7 @@ fn assert_not_sent(check: fn(Sent) -> Bool) {
   }
 }
 
-fn sent_list() -> String {
+private fn sent_list() -> String {
   var out = ""
   for s in sent() {
     out = out + if out == "" { "" } else { ", " } + "{s.method} {s.url}"
@@ -1926,7 +1926,7 @@ type FakeAnswer {
   response: Response?
 }
 
-fn fake_book(responses: Map[String, Response], book: Channel[FakeAsk]) {
+private fn fake_book(responses: Map[String, Response], book: Channel[FakeAsk]) {
   var seen: List[Sent] = []
   for ask in book {
     match ask.request {
@@ -1942,7 +1942,7 @@ fn fake_book(responses: Map[String, Response], book: Channel[FakeAsk]) {
   }
 }
 
-fn fake_answer(responses: Map[String, Response], url: String) -> Response? {
+private fn fake_answer(responses: Map[String, Response], url: String) -> Response? {
   let bare = without_scheme(url)
   for pattern in responses.keys() {
     if matches(pattern, bare) {
@@ -1952,7 +1952,7 @@ fn fake_answer(responses: Map[String, Response], url: String) -> Response? {
   none
 }
 
-fn without_scheme(url: String) -> String {
+private fn without_scheme(url: String) -> String {
   match url.find("://") {
     some(i) -> url.slice(i + 3, url.len())
     none -> url
@@ -2543,7 +2543,7 @@ private fn repeatable(method: String, headers: Map[String, String]) -> Bool {
 // A kept connection, unused for less than 50 s (servers close idle ones
 // after a minute or more; Go keeps them 90 s, nginx 75 s), and which the
 // server hasn't closed.
-fn take_idle(key: String) -> Link? {
+private fn take_idle(key: String) -> Link? {
   let idle: Channel[Link] = channel_named(key)
   while true {
     match idle.receive_within(0).value() {
@@ -2565,7 +2565,7 @@ enum Tried {
   Stale
 }
 
-fn request_bytes(method: String, u: Url, headers: Map[String, String], body: Bytes, via_proxy: Bool, body_type: String, unpack: Bool) -> Bytes {
+private fn request_bytes(method: String, u: Url, headers: Map[String, String], body: Bytes, via_proxy: Bool, body_type: String, unpack: Bool) -> Bytes {
   let default = if u.https { 443 } else { 80 }
   let host = if u.host.contains(":") { "[{u.host}]" } else { u.host }
   let port = if u.port == default { "" } else { ":{u.port}" }
@@ -2634,14 +2634,14 @@ type Answer {
 
 // The trailer section is complete: an empty line alone (no trailers), or
 // trailer lines ending with an empty line.
-fn trailers_done(buf: Bytes) -> Bool {
+private fn trailers_done(buf: Bytes) -> Bool {
   if buf.len() >= 2 and buf.byte(0) == 13 and buf.byte(1) == 10 {
     return true
   }
   (buf.find("\r\n\r\n".to_bytes()) ?? -1) >= 0
 }
 
-fn hex_value(text: String) -> Int {
+private fn hex_value(text: String) -> Int {
   if text == "" or text.len() > 15 {
     return -1
   }
@@ -2660,7 +2660,7 @@ fn hex_value(text: String) -> Int {
 }
 
 // "HTTP/1.1 200 OK" -> 200; 0 if it isn't an HTTP answer.
-fn status_of_head(head: String) -> Int {
+private fn status_of_head(head: String) -> Int {
   if not head.starts_with("HTTP/") {
     return 0
   }
@@ -2673,7 +2673,7 @@ fn status_of_head(head: String) -> Int {
 // ---------------------------------------------------------------- encoding
 
 // name=value&... with both percent-encoded (spaces as %20).
-fn form_encode(fields: Map[String, String]) -> String {
+private fn form_encode(fields: Map[String, String]) -> String {
   var out = ""
   for name in fields.keys() {
     if out != "" {
@@ -2703,7 +2703,7 @@ fn url_encode(text: String) -> String {
 }
 
 // The headers without `name` (in any case).
-fn without_header(headers: Map[String, String], name: String) -> Map[String, String] {
+private fn without_header(headers: Map[String, String], name: String) -> Map[String, String] {
   var out = headers
   let lower = name.lower()
   for k in headers.keys() {
@@ -2730,7 +2730,7 @@ fn set_header(headers: Map[String, String], name: String, value: String) -> Map[
   Each request gets a span of its own, a child of the process's span: its
   traceparent names it, so the server's span hangs under it.
 */
-fn with_trace(headers: Map[String, String]) -> Map[String, String] {
+private fn with_trace(headers: Map[String, String]) -> Map[String, String] {
   let id = process.get("trace.id") ?? ""
   if id.len() != 32 {
     return headers
@@ -2774,7 +2774,7 @@ type ClientSpan {
   failure: String
 }
 
-fn report_span(traceparent: String, method: String, url: String, started: Int, result: Response!) {
+private fn report_span(traceparent: String, method: String, url: String, started: Int, result: Response!) {
   if (process.get("trace.report") ?? "") != "1" {
     return
   }

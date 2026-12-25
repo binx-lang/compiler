@@ -1,0 +1,24 @@
+client 1 from Montreal 1
+client 1 / Montreal 1
+truefalse
+1-1
+21.00
+client 1, method 1, method 1 Inc
+method 1 Inc, Montreal 1
+method 1 Inc, Montreal 1, METHOD 1 INC, MONTREAL 1
+client 1: 1 lines, 1 cities
+copy 1: 1 lines, 2 cities
+false
+copy 1, gone 1
+client 2 from Montreal 2
+client 2 / Montreal 2
+falsefalse
+2-1
+21.00
+client 2, method 2, method 2 Inc
+method 2 Inc, Montreal 2
+method 2 Inc, Montreal 2, METHOD 2 INC, MONTREAL 2
+client 2: 1 lines, 1 cities
+copy 2: 1 lines, 2 cities
+false
+copy 2, gone 2

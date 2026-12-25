@@ -393,7 +393,7 @@ type Output {
 
 // The end of `s`, at most `max` bytes of it, never starting inside a letter
 // of several bytes (`é`).
-fn last_part(s: String, max: Int) -> String {
+private fn last_part(s: String, max: Int) -> String {
   let bytes = s.to_bytes()
   var at = s.len() - max
   while at < s.len() and bytes.byte(at) >= 128 and bytes.byte(at) < 192 {

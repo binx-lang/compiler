@@ -175,6 +175,8 @@ enum PStep {
 enum Op {
     /// `List.filled(count, value)`: pops the value, then the count.
     Filled,
+    /// The Int on top goes into a List[Byte]: it must be 0 to 255.
+    IsByte(u32),
     /// `String.from_bytes(list)`.
     FromBytes,
     BytesFromList,
@@ -215,6 +217,8 @@ enum Op {
     Print(u32),
     /// `dump`/`dd`: index into `Program::dumps`; its values are on the stack.
     Dump(u32),
+    /// The value on the stack as `dump` writes it (`assert_eq`'s message).
+    DumpText(u32),
     /// `panic(message)`: the message is on the stack; the operand is where.
     Panic(u32),
     /// `fn main() -> !` failed: `error: message` and exit with the code.
@@ -276,6 +280,9 @@ enum Native {
     WallNs,
     /// time.zone(): no time zone files here.
     NoZoneFiles,
+    /// A Time as text: `iso()`, `format(layout)`.
+    TimeIso,
+    TimeFormat,
     /// An `extern fn` of std/http.bx, done in Rust (src/interp_http.rs).
     Http(String),
     /// An `extern fn` of std/math.bx.
@@ -658,6 +665,9 @@ impl<'a> Comp<'a> {
 
     fn expr(&mut self, e: &Expr) {
         self.expr_inner(e);
+        if self.chk.to_byte[e.id] {
+            self.emit(Op::IsByte(e.span.start as u32));
+        }
         if let Some(sid) = self.chk.okwrap[e.id] {
             self.wrap_in(sid);
         }
@@ -736,7 +746,18 @@ impl<'a> Comp<'a> {
                         InterpPart::Lit(s) => {
                             self.emit(Op::Push(V::Str(s.as_str().into())));
                         }
-                        InterpPart::Expr(x) => self.expr(x),
+                        InterpPart::Expr(x) => {
+                            self.expr(x);
+                            let t = self.chk.types[x.id].clone();
+                            if t.shown_whole() {
+                                self.dumps.push(DumpSite {
+                                    head: String::new(),
+                                    items: vec![(String::new(), t)],
+                                    stop: false,
+                                });
+                                self.emit(Op::DumpText(self.dumps.len() as u32 - 1));
+                            }
+                        }
                     }
                 }
                 self.emit(Op::Interp(parts.len() as u32));
@@ -1211,6 +1232,10 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             Some(Native::WallNs)
         } else if f.is_extern && f.module == "time" && f.name == "bx_time_zone_files" {
             Some(Native::NoZoneFiles)
+        } else if f.is_extern && f.module == "time" && f.name == "bx_time_iso" {
+            Some(Native::TimeIso)
+        } else if f.is_extern && f.module == "time" && f.name == "bx_time_format" {
+            Some(Native::TimeFormat)
         } else if f.is_extern && f.module == "http" {
             Some(Native::Http(f.name.clone()))
         } else if f.is_extern && f.module == "math" {
@@ -1623,6 +1648,22 @@ impl Vm {
             }
             Some(Native::NoZoneFiles) => {
                 self.procs[pid].as_mut().unwrap().stack.push(V::Bool(false));
+                Ok(Stop::Go)
+            }
+            Some(Native::TimeIso) => {
+                let [V::Int(ns), V::Int(off)] = args[..] else {
+                    unreachable!()
+                };
+                let text = V::Str(time_iso(ns, off).into());
+                self.procs[pid].as_mut().unwrap().stack.push(text);
+                Ok(Stop::Go)
+            }
+            Some(Native::TimeFormat) => {
+                let [V::Str(layout), V::Int(ns), V::Int(off), V::Str(abbr)] = &args[..] else {
+                    unreachable!()
+                };
+                let text = V::Str(time_format(layout, *ns, *off, abbr).into());
+                self.procs[pid].as_mut().unwrap().stack.push(text);
                 Ok(Stop::Go)
             }
             Some(Native::WallNs) => {
@@ -2259,6 +2300,24 @@ impl Vm {
                 }
                 st.push(V::Unit);
             }
+            Op::DumpText(i) => {
+                let v = st.pop().unwrap();
+                let mut text = String::new();
+                dump_fmt(
+                    &v,
+                    &self.p.dumps[i as usize].items[0].1,
+                    &Tables {
+                        structs: &self.p.structs,
+                        hidden: &self.p.hidden,
+                        enums: &self.p.enums,
+                        depth: dump_depth(),
+                    },
+                    0,
+                    false,
+                    &mut text,
+                );
+                st.push(V::Str(text.into()));
+            }
             Op::Interp(k) => {
                 let vals = st.split_off(st.len() - k as usize);
                 let mut s = String::new();
@@ -2316,6 +2375,14 @@ impl Vm {
                     Some(t) => V::Str(t.as_str().into()),
                     None => V::None,
                 });
+            }
+            Op::IsByte(pos) => {
+                if let Some(V::Int(n)) = st.last() {
+                    if !(0..=255).contains(n) {
+                        let m = format!("{n} doesn't fit in a byte (0 to 255)");
+                        return Err(format!("{m}{}", self.at(pos, &m)));
+                    }
+                }
             }
             Op::Filled => {
                 let v = st.pop().unwrap();
@@ -3061,6 +3128,7 @@ fn list_read(name: &str, l: &[V], a: &[V]) -> Result<V, String> {
         "find" => at(&a[0]).map_or(V::None, |i| V::Int(i as i64)),
         "first" => l.first().cloned().unwrap_or(V::None),
         "last" => l.last().cloned().unwrap_or(V::None),
+        "to_bytes" => V::Bytes(as_bytes(l).into()),
         _ => {
             let (V::Int(from), V::Int(to)) = (&a[0], &a[1]) else {
                 unreachable!("checked: Ints")
@@ -3071,6 +3139,15 @@ fn list_read(name: &str, l: &[V], a: &[V]) -> Result<V, String> {
             V::List(shared(l[*from as usize..*to as usize].to_vec()))
         }
     })
+}
+
+/// The items of a List[Byte].
+fn as_bytes(l: &[V]) -> Vec<u8> {
+    let byte = |x: &V| match x {
+        V::Int(n) => *n as u8,
+        _ => unreachable!("checked: bytes"),
+    };
+    l.iter().map(byte).collect()
 }
 
 /// The ones that change the list.
@@ -3095,6 +3172,12 @@ fn list_edit(name: &str, l: &mut Vec<V>, mut a: Vec<V>) -> Result<V, String> {
             *l = at.into_iter().map(|i| l[i].clone()).collect();
         }
         "reverse" => l.reverse(),
+        "append" => {
+            let Some(V::Bytes(b)) = a.pop() else {
+                unreachable!("checked: Bytes")
+            };
+            l.extend(b.iter().map(|x| V::Int(*x as i64)));
+        }
         "pop" => return Ok(l.pop().unwrap_or(V::None)),
         "insert" => {
             if n < 0 || n > l.len() as i64 {
@@ -3185,6 +3268,29 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             } else {
                 V::Str(s.replace(&*from, &st(1)).into())
             }
+        }
+        "repeat" => {
+            let n = int(0).max(0);
+            if (s.len() as i64).checked_mul(n).is_none() {
+                return Err("this text would be too long".into());
+            }
+            V::Str(s.repeat(n as usize).into())
+        }
+        "pad_left" | "pad_right" => {
+            let missing = int(0).saturating_sub(s.chars().count() as i64).max(0);
+            let fill = st(1);
+            if missing > isize::MAX as i64 / fill.len().max(1) as i64 {
+                return Err("this text would be too long".into());
+            }
+            let fill: String = fill.chars().cycle().take(missing as usize).collect();
+            V::Str(
+                if name == "pad_left" {
+                    fill + s
+                } else {
+                    s.to_string() + &fill
+                }
+                .into(),
+            )
         }
         "to_decimal" => Dec::parse(s.trim_matches(|c: char| c.is_ascii() && is_space(c as u8)))
             .map_or(V::None, V::Dec),
@@ -3301,6 +3407,7 @@ fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mu
         (Type::Decimal, V::Dec(d)) => out.push_str(&d.to_string()),
         (Type::Str, V::Str(s)) => dump_quote(s, out),
         (Type::Bytes, V::Bytes(b)) => dump_bytes(b, out),
+        (Type::List(item), V::List(l)) if **item == Type::Byte => dump_bytes(&as_bytes(l), out),
         (Type::Enum(eid), V::Struct(vals)) => {
             // A case value holds its position in the enum first.
             let V::Int(tag) = vals[0] else { unreachable!() };
@@ -3464,6 +3571,7 @@ fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
             Ok(t) => V::Str(t.into()),
             Err(_) => V::None,
         },
+        "to_list" => V::List(shared(b.iter().map(|x| V::Int(*x as i64)).collect())),
         "hex" => {
             use std::fmt::Write;
             let mut t = String::with_capacity(b.len() * 2);
@@ -3926,51 +4034,139 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
-/// A time.Time as std/time.bx's `iso()` writes it.
-fn time_iso(ns: i64, off: i64) -> String {
-    let ns = ns + off * 1_000_000_000;
-    let days = fdiv(ns, 86_400_000_000_000);
-    let rest = ns - days * 86_400_000_000_000;
+/// What clocks `off` seconds east of UTC show, as runtime/date.c.
+struct Clock {
+    days: i64,
+    year: i64,
+    month: i64,
+    day: i64,
+    /// Seconds since midnight.
+    secs: i64,
+    nano: i64,
+}
+
+fn clock_at(ns: i64, off: i64) -> Clock {
+    let secs = fdiv(ns, 1_000_000_000) + off;
+    let days = fdiv(secs, 86_400);
     let z = days + 719468;
     let era = fdiv(z, 146097);
     let doe = z - era * 146097;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    let secs = rest / 1_000_000_000;
-    let mut frac = rest % 1_000_000_000;
-    let mut s = format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
-        secs / 3600,
-        secs / 60 % 60,
-        secs % 60
-    );
-    if frac != 0 {
-        let mut w = 9;
-        while frac % 10 == 0 {
-            frac /= 10;
-            w -= 1;
-        }
-        s.push_str(&format!(".{frac:0w$}"));
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    Clock {
+        days,
+        year: yoe + era * 400 + i64::from(month <= 2),
+        month,
+        day: doy - (153 * mp + 2) / 5 + 1,
+        secs: secs - days * 86_400,
+        nano: ns.rem_euclid(1_000_000_000),
+    }
+}
+
+/// An offset: +05:30, or +0530 without the colon.
+fn offset_text(off: i64, colon: bool) -> String {
+    let a = off.abs();
+    let sep = if colon { ":" } else { "" };
+    let sign = if off < 0 { '-' } else { '+' };
+    let mut s = format!("{sign}{:02}{sep}{:02}", a / 3600, a / 60 % 60);
+    if a % 60 != 0 {
+        s.push_str(&format!("{sep}{:02}", a % 60));
+    }
+    s
+}
+
+/// A time.Time as std/time.bx's `iso()` writes it.
+fn time_iso(ns: i64, off: i64) -> String {
+    let c = clock_at(ns, off);
+    let mut s = time_format("YYYY-MM-DDTHH:mm:ss", ns, off, "");
+    if c.nano != 0 {
+        s.push('.');
+        s.push_str(format!("{:09}", c.nano).trim_end_matches('0'));
     }
     if off == 0 {
         s.push('Z');
     } else {
-        let a = off.abs();
-        s.push_str(&format!(
-            "{}{:02}:{:02}",
-            if off < 0 { '-' } else { '+' },
-            a / 3600,
-            a / 60 % 60
-        ));
-        if a % 60 != 0 {
-            s.push_str(&format!(":{:02}", a % 60));
-        }
+        s.push_str(&offset_text(off, true));
     }
     s
+}
+
+/// `format(layout)`, as runtime/date.c writes it. `abbr`: for `z`.
+fn time_format(layout: &str, ns: i64, off: i64, abbr: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const DAYS: [&str; 7] = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
+    let c = clock_at(ns, off);
+    let (hour, minute, second) = (c.secs / 3600, c.secs / 60 % 60, c.secs % 60);
+    let half = if hour % 12 == 0 { 12 } else { hour % 12 };
+    let month = MONTHS[c.month as usize - 1];
+    let day = DAYS[(c.days + 3).rem_euclid(7) as usize];
+    let mut out = String::new();
+    let mut rest = layout;
+    while let Some(first) = rest.chars().next() {
+        if first == '[' {
+            let words = &rest[1..];
+            let (words, after) = words.split_once(']').unwrap_or((words, ""));
+            out.push_str(words);
+            rest = after;
+            continue;
+        }
+        let run = rest.len() - rest.trim_start_matches(first).len();
+        let token = &rest[..run];
+        rest = &rest[run..];
+        out.push_str(&match token {
+            "YYYY" => format!("{:04}", c.year),
+            "YY" => format!("{:02}", c.year % 100),
+            "MMMM" => month.into(),
+            "MMM" => month[..3].into(),
+            "MM" => format!("{:02}", c.month),
+            "M" => c.month.to_string(),
+            "DD" => format!("{:02}", c.day),
+            "D" => c.day.to_string(),
+            "dddd" => day.into(),
+            "ddd" => day[..3].into(),
+            "HH" => format!("{hour:02}"),
+            "H" => hour.to_string(),
+            "hh" => format!("{half:02}"),
+            "h" => half.to_string(),
+            "A" => if hour < 12 { "AM" } else { "PM" }.into(),
+            "a" => if hour < 12 { "am" } else { "pm" }.into(),
+            "mm" => format!("{minute:02}"),
+            "ss" => format!("{second:02}"),
+            "SSS" => format!("{:03}", c.nano / 1_000_000),
+            "SSSSSS" => format!("{:06}", c.nano / 1000),
+            "SSSSSSSSS" => format!("{:09}", c.nano),
+            "Z" => offset_text(off, true),
+            "ZZ" => offset_text(off, false),
+            "z" if !abbr.is_empty() => abbr.into(),
+            "z" if off == 0 => "UTC".into(),
+            "z" => offset_text(off, true),
+            other => other.to_string(),
+        });
+    }
+    out
 }
 
 /// The text `time.parse` reads: ns since 1970 UTC, and its offset in seconds.

@@ -1,6 +1,7 @@
 // BinX runtime: list tools. sort, contains, find, slice, insert, pop, ...
 //
-// Lists hold one 8-byte word per item, or one byte for Bools (LIST_BYTES).
+// Lists hold one 8-byte word per item, or one byte for the items of a
+// List[Bool] and a List[Byte] (LIST_BYTES).
 // Functions that change a list get it already unshared (as bx_list_push);
 // the others borrow it. `kind` says what an item is, for a list that has
 // been empty since it was made (its descriptor doesn't know yet).
@@ -45,6 +46,7 @@ static int64_t position(const BxList *l, int64_t v, int64_t by) {
     int64_t n = l->len, i = 0;
     if (n == 0) return -1;
     if (is_bytes(l)) {
+        if (v < 0 || v > 255) return -1;
         const uint8_t *at = memchr(l->items, (int)(v & 0xFF), (size_t)n);
         return at ? at - (const uint8_t *)l->items : -1;
     }
@@ -476,5 +478,22 @@ static void sort_by(BxList *l, const BxList *keys, int64_t by) {
     bx_free(a);
 }
 
-void bx_list_sort(BxList *l, int64_t by) { sort_by(l, l, by); }
+// Bytes: how many there are of each, then that many of each.
+static void sort_bytes(BxList *l) {
+    int64_t count[256] = {0}, n = l->len;
+    uint8_t *p = (uint8_t *)l->items;
+    for (int64_t i = 0; i < n; i++) count[p[i]]++;
+    for (int v = 0; v < 256; v++) {
+        memset(p, v, (size_t)count[v]);
+        p += count[v];
+    }
+}
+
+void bx_list_sort(BxList *l, int64_t by) {
+    if (l->len && is_bytes(l)) sort_bytes(l);
+    else sort_by(l, l, by);
+}
+
+// xs.to_bytes(), of a List[Byte].
+BxStr *bx_list_to_bytes(const BxList *l) { return bx_str_from((const char *)l->items, l->len); }
 void bx_list_sort_by(BxList *l, const BxList *keys, int64_t by) { sort_by(l, keys, by); }

@@ -577,6 +577,7 @@ A list is an ordered sequence of values of one type `T`. Indexes start at 0.
 - **Reading**: `contains(v)` gives `Bool`, `find(v)` the first index of an item equal to `v` (`Int?`); both need a `T` that can be compared. `first()` and `last()` give `T?`, `none` for an empty list. `slice(a, b)` gives a new list of the items `a .. b-1`; it panics unless `0 <= a <= b <= len()`.
 - **Changing** (each needs a `var`, 3.3): `pop()` removes the last item and gives it (`T?`); `insert(i, v)` panics unless `0 <= i <= len()`; `remove_at(i)` removes and gives an item, and panics unless `0 <= i < len()`; `truncate(n)` keeps the first `n` items and panics if `n < 0`; `reverse()`.
 - `first`, `last` and `pop` are errors when `T` is an optional.
+- **`List[Byte]`** keeps each item in one byte. `Byte` is only an item type, never the type of a value. Reading an item (`xs[i]`, `for`, `first`, `pop`, the functions given to `sort_by` and `sort_with`) gives an `Int` from 0 to 255. Storing one (`xs[i] = v`, `push`, `insert`, a literal, `List.filled`) takes an `Int`; outside 0 to 255 it's an error when compiling if `v` is a number written there, and otherwise panics with `N doesn't fit in a byte (0 to 255)`, in every build mode. `contains` and `find` take any `Int`. `xs.append(b)` adds the bytes of `b: Bytes` at the end, `xs.to_bytes()` gives `Bytes`, and `b.to_list()` on `Bytes` gives a `List[Byte]`. It's a type of its own: a `List[Int]` isn't one.
 - **Sorting** is stable. `sort()` orders `Int`, `Float`, `Decimal`, `String` and `Bytes`, smallest first; for `Float`, `-0.0` comes before `0.0` and every `NaN` last. `sort_by(key)` takes a function from `T` to one of those types and orders by what it gives (`-0.0` and `0.0` are then equal). `sort_with(before)` takes a `fn(T, T) -> Bool` that says if its first argument goes before its second. How many times these functions are called, and on which items, is not defined. If `before` contradicts itself, the result is the same items in an undefined order.
 
 ```binx
@@ -1354,7 +1355,7 @@ fn main() {
 ### 4.11 `assert` and `assert_eq`
 
 - `assert(c)` panics with `assertion failed` when `c` is `false`. `assert(c, message)` panics with `message`.
-- `assert_eq(actual, expected)` evaluates each argument once, compares them with `==` (so they must be of a type `==` accepts), and panics with `assert_eq failed: got A, expected E` when they differ.
+- `assert_eq(actual, expected)` evaluates each argument once, compares them with `==` (so they must be of a type `==` accepts), and panics with `assert_eq failed: got A, expected E` when they differ. A number, a `Bool` or a `String` is written as inside a string; anything else as `dump` writes it.
 - A user function named `assert` or `assert_eq` is accepted but never called: these names always mean the built-ins.
 
 ```binx
@@ -1567,7 +1568,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 | `process.link(p)` | links the caller and `p`: if either crashes or is stopped, the other is stopped with `a linked process crashed: ...`; a normal finish stops nobody |
 | `process.supervise(children)` | restarts children that crashed or were stopped by a memory limit (5.7), with their original arguments; a child stopped on purpose (`stop`, a link) isn't restarted; gives up after 5 restarts within 10 seconds (or the limits of `supervise_with`), stops the other children and gives `Crashed` |
 | `process.register(p, name)`, `named(name)`, `unregister(name)` | process names, removed when the process ends |
-| `process.set_priority(level)` | `High`, `Normal` (default) or `Low` for the calling process |
+| `level.set_priority()` | `High`, `Normal` (default) or `Low` for the calling process |
 | `process.limit_memory(size)`, `share_memory(size)` | memory limits (5.7) |
 
 **When a stop takes effect.** A process asked to stop:

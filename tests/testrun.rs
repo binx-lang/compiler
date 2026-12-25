@@ -293,3 +293,100 @@ fn coverage_of_constants() {
     assert!(t.contains("not run: 3, 10"), "{t}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `assert_eq` shows whole values when they differ, as `dump` does.
+#[test]
+fn assert_eq_shows_whole_values() {
+    let dir = std::env::temp_dir().join(format!("binx-assert-whole-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("whole_test.bx"),
+        r##"enum Payment {
+  Cash
+  Card(last4: String)
+}
+
+type Line {
+  item: String
+  cents: Int
+}
+
+type Order {
+  id: Int
+  paid: Payment = Cash
+  lines: List[Line] = []
+  #[Sensitive]
+  note: String = "private"
+}
+
+fn list() -> List[Int] {
+  [1, 2, 3]
+}
+
+fn test_equal() {
+  assert_eq(list(), [1, 2, 3])
+  assert_eq(Order(1), Order(1))
+  assert_eq({"a": 1}, {"a": 1})
+  assert_eq("hé".to_bytes(), "hé".to_bytes())
+}
+
+fn test_lists() {
+  assert_eq(list(), [1, 2])
+}
+
+fn test_words() {
+  let words = ["latte", "a \"b\""]
+  assert_eq(words, [])
+}
+
+fn test_types() {
+  let o = Order(id: 7, lines: [Line("latte", 525), Line("croissant aux amandes", 725)])
+  assert_eq(o, Order(id: 7, paid: Card("4242")))
+}
+
+fn test_maps() {
+  assert_eq({"Laval": 1}, {"Laval": 2})
+}
+
+fn test_enums() {
+  let p: Payment = Card("4242")
+  assert_eq(p, Cash)
+}
+
+fn test_bytes() {
+  assert_eq("ab".to_bytes(), "ac".to_bytes())
+}
+
+fn test_numbers() {
+  let price = 1.50
+  assert_eq(price, 2.00)
+  assert_eq([price], [2.00])
+}
+
+fn test_decimals() {
+  assert_eq([19.99], [20.00])
+}
+"##,
+    )
+    .unwrap();
+    let t = text(&binx(&dir, &["test"]));
+    for want in [
+        "1 passed, 8 failed",
+        "got [1, 2, 3], expected [1, 2] (at",
+        r#"got ["latte", "a \"b\""], expected [] (at"#,
+        r#"lines: [
+          Line { item: "latte", cents: 525 },
+          Line { item: "croissant aux amandes", cents: 725 },
+        ],
+        note: [hidden],
+      }, expected Order { id: 7, paid: Card { last4: "4242" }, lines: [], note: [hidden] } (at"#,
+        r#"got {"Laval": 1}, expected {"Laval": 2} (at"#,
+        r#"got Card { last4: "4242" }, expected Cash (at"#,
+        "got <2 bytes: 61 62>, expected <2 bytes: 61 63> (at",
+        "got 1.5, expected 2.0 (at",
+        "got [19.99], expected [20.0] (at",
+    ] {
+        assert!(t.contains(want), "{want}\nisn't in:\n{t}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

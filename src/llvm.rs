@@ -95,6 +95,8 @@ enum K {
 enum Item {
     Int,
     Bool,
+    /// An Int kept as one byte.
+    Byte,
     Float,
 }
 
@@ -107,6 +109,7 @@ impl K {
             Type::Decimal => Some(K::Dec),
             Type::List(i) if **i == Type::Int => Some(K::List(Item::Int)),
             Type::List(i) if **i == Type::Bool => Some(K::List(Item::Bool)),
+            Type::List(i) if **i == Type::Byte => Some(K::List(Item::Byte)),
             Type::List(i) if **i == Type::Float => Some(K::List(Item::Float)),
             Type::Str | Type::Bytes => Some(K::Str),
             _ => None,
@@ -120,6 +123,9 @@ impl K {
             TypeExpr::Named(n, _) if n == "Float" => Some(K::Float),
             TypeExpr::Named(n, _) if n == "Decimal" => Some(K::Dec),
             TypeExpr::Named(n, _) if n == "String" || n == "Bytes" => Some(K::Str),
+            TypeExpr::List(i, _) if matches!(&**i, TypeExpr::Named(n, _) if n == "Byte") => {
+                Some(K::List(Item::Byte))
+            }
             TypeExpr::List(i, _) => match K::of_te(i)? {
                 K::Int => Some(K::List(Item::Int)),
                 K::Bool => Some(K::List(Item::Bool)),
@@ -194,7 +200,7 @@ fn small_helper(f: &Func, chk: &Checked) -> bool {
             }
         }
         let cell = std::cell::RefCell::new((n, recursive));
-        crate::codegen::each_child(
+        crate::ast::each_child(
             e,
             &mut |x| {
                 let mut c = cell.borrow_mut();
@@ -212,6 +218,33 @@ fn small_helper(f: &Func, chk: &Checked) -> bool {
     let (mut n, mut recursive) = (0, false);
     count(&f.body, chk, &me, &mut n, &mut recursive);
     n <= 24 && !recursive
+}
+
+/// A small function without loops or calls: `fn low(n: Int) -> Int { n & 127 }`.
+/// Code LLVM compiles has it inlined. For the rest, BinX's own code for it
+/// takes less time than going to LLVM's, which runs on a stack of its own.
+pub fn leaf(f: &Func, chk: &Checked) -> bool {
+    let mut calls = false;
+    crate::codegen::for_each_expr(&f.body, &mut |e| calls |= calls_any(e, chk));
+    !calls && !has_loop(&f.body) && small_helper(f, chk)
+}
+
+/// Does `e` call a function of the program, or of the runtime?
+fn calls_any(e: &Expr, chk: &Checked) -> bool {
+    if matches!(chk.callees[e.id], Some(Callee::Func { .. })) {
+        return true;
+    }
+    let found = std::cell::Cell::new(false);
+    crate::ast::each_child(
+        e,
+        &mut |x| found.set(found.get() || calls_any(x, chk)),
+        &mut |b| {
+            crate::codegen::for_each_expr(b, &mut |x| {
+                found.set(found.get() || calls_any(x, chk));
+            })
+        },
+    );
+    found.get()
 }
 
 /// The attributes of a small helper, until `inline_small` decides.
@@ -805,7 +838,7 @@ fn record_loop(chk: &Checked, cond: &Expr, body: &Block) -> Option<Record> {
     type Visit<'v> = std::cell::RefCell<&'v mut dyn FnMut(&Expr)>;
     fn walk(e: &Expr, f: &Visit) {
         (f.borrow_mut())(e);
-        crate::codegen::each_child(e, &mut |x| walk(x, f), &mut |b| walk_block(b, f));
+        crate::ast::each_child(e, &mut |x| walk(x, f), &mut |b| walk_block(b, f));
     }
     fn walk_block(b: &[Stmt], f: &Visit) {
         for s in b {
@@ -870,7 +903,7 @@ fn mutates(body: &Block, name: &str) -> bool {
             }
         }
         let found = std::cell::Cell::new(false);
-        crate::codegen::each_child(
+        crate::ast::each_child(
             e,
             &mut |x| found.set(found.get() || in_expr(x, name)),
             &mut |b| found.set(found.get() || mutates(b, name)),
@@ -1177,7 +1210,7 @@ fn tally_ids(f: &Func, chk: &Checked) -> Vec<usize> {
             _ => {}
         }
         let cell = std::cell::RefCell::new(st);
-        crate::codegen::each_child(e, &mut |x| expr(&mut cell.borrow_mut(), chk, x), &mut |b| {
+        crate::ast::each_child(e, &mut |x| expr(&mut cell.borrow_mut(), chk, x), &mut |b| {
             block(&mut cell.borrow_mut(), chk, b)
         });
     }
@@ -1372,7 +1405,7 @@ fn constant_params(prog: &Program, chk: &Checked, lists: bool) -> HashMap<(Strin
                 _ => {}
             }
         }
-        crate::codegen::each_child(e, &mut |x| walk(x, chk, lets, st), &mut |b| {
+        crate::ast::each_child(e, &mut |x| walk(x, chk, lets, st), &mut |b| {
             crate::codegen::for_each_expr(b, &mut |x| walk(x, chk, lets, st))
         });
     }
@@ -1437,7 +1470,7 @@ fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
             std::cell::RefCell::new(Vec::new()),
             std::cell::RefCell::new(HashSet::new()),
         );
-        crate::codegen::each_child(
+        crate::ast::each_child(
             e,
             &mut |x| calls(x, chk, &mut o.borrow_mut(), &mut op.borrow_mut()),
             &mut |b| {
@@ -1630,7 +1663,7 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
             }
             _ => {}
         }
-        crate::codegen::each_child(e, &mut |x| expr(x, chk, st), &mut |b| {
+        crate::ast::each_child(e, &mut |x| expr(x, chk, st), &mut |b| {
             st.borrow_mut().depth += 1;
             block(b, chk, st);
             st.borrow_mut().depth -= 1;
@@ -1936,7 +1969,7 @@ fn loop_facts(chk: &Checked, var: &str, body: &Block) -> (Vec<BoundedIndex>, Vec
             }
             _ => {}
         }
-        crate::codegen::each_child(e, &mut |x| expr(x, chk, st), &mut |b| block(b, chk, st));
+        crate::ast::each_child(e, &mut |x| expr(x, chk, st), &mut |b| block(b, chk, st));
     }
     let st: St = Default::default();
     block(body, chk, &st);
@@ -2078,7 +2111,7 @@ fn scalar_multiplies(chk: &Checked, body: &Block) -> bool {
                 found.set((true, found.get().1));
             }
         }
-        crate::codegen::each_child(e, &mut |x| expr(chk, x, found), &mut |b| {
+        crate::ast::each_child(e, &mut |x| expr(chk, x, found), &mut |b| {
             block(chk, b, found)
         });
     }
@@ -2115,7 +2148,7 @@ fn literal_lets(f: &Func) -> HashMap<String, i64> {
                 }
             }
         }
-        crate::codegen::each_child(e, &mut |x| expr(x, st), &mut |b| block(b, st));
+        crate::ast::each_child(e, &mut |x| expr(x, st), &mut |b| block(b, st));
     }
     fn block(b: &Block, st: &St) {
         for s in b {
@@ -2215,7 +2248,7 @@ fn value_bits(
                 }
             }
         }
-        crate::codegen::each_child(e, &mut |x| walk_e(x, out), &mut |b| collect(b, out, &[]));
+        crate::ast::each_child(e, &mut |x| walk_e(x, out), &mut |b| collect(b, out, &[]));
     }
     /// `bounds`: the variables the enclosing `while`'s condition bounds, if
     /// `b` is its body.
@@ -2397,7 +2430,7 @@ fn loop_step(
 /// Whether an expression reads the variable `v` anywhere inside it.
 fn uses(e: &Expr, v: &str) -> bool {
     let found = std::cell::Cell::new(matches!(&e.kind, ExprKind::Var(n) if n == v));
-    crate::codegen::each_child(e, &mut |x| found.set(found.get() | uses(x, v)), &mut |b| {
+    crate::ast::each_child(e, &mut |x| found.set(found.get() | uses(x, v)), &mut |b| {
         crate::codegen::for_each_expr(b, &mut |x| found.set(found.get() | uses(x, v)))
     });
     found.get()
@@ -2426,7 +2459,7 @@ pub(crate) fn changes(b: &Block, v: &str) -> usize {
                 }
             }
         }
-        crate::codegen::each_child(e, &mut |x| in_expr(x, v, n), &mut |b| {
+        crate::ast::each_child(e, &mut |x| in_expr(x, v, n), &mut |b| {
             n.set(n.get() + changes(b, v))
         });
     }
@@ -2607,6 +2640,7 @@ pub fn generate(
          declare i64 @llvm.smin.i64(i64, i64)\n\
          declare void @bx_compute_panic(ptr, ptr) noreturn cold nounwind\n\
          declare void @bx_compute_panic_bounds(ptr, i64, i64) noreturn cold nounwind\n\
+         declare void @bx_compute_panic_not_a_byte(ptr, i64) noreturn cold nounwind\n\
          declare void @bx_compute_panic_byte_bounds(ptr, i64, i64) noreturn cold nounwind\n\
          declare void @llvm.assume(i1)\n\
          declare void @bx_compute_panic_read_bounds(ptr, i64, i64, i64) noreturn cold nounwind\n\
@@ -3325,6 +3359,11 @@ impl Fg<'_> {
         l.1 == Some(K::List(Item::Bool))
     }
 
+    /// Bools and Bytes: one byte per item.
+    fn byte_sized(k: Option<K>) -> bool {
+        matches!(k, Some(K::List(Item::Bool | Item::Byte)))
+    }
+
     fn is_float_list(l: &V) -> bool {
         l.1 == Some(K::List(Item::Float))
     }
@@ -3390,7 +3429,7 @@ impl Fg<'_> {
         }
         let items = self.header(l, 32, "ptr");
         let p = self.tmp();
-        let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+        let ty = if Self::byte_sized(l.1) { "i8" } else { "i64" };
         self.ins(format!(
             "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"
         ));
@@ -3450,6 +3489,11 @@ impl Fg<'_> {
             self.ins(format!("{t} = load i8, ptr {p}, !tbaa !7{md}"));
             self.ins(format!("{b} = icmp ne i8 {t}, 0"));
             V(b, Some(K::Bool))
+        } else if Self::byte_sized(l.1) {
+            let b = self.tmp();
+            self.ins(format!("{t} = load i8, ptr {p}, !tbaa !7{md}"));
+            self.ins(format!("{b} = zext i8 {t} to i64"));
+            V(b, Some(K::Int))
         } else {
             self.ins(format!("{t} = load i64, ptr {p}, !tbaa !5{md}"));
             V(t, Some(K::Int))
@@ -3470,6 +3514,10 @@ impl Fg<'_> {
         if Self::is_bool_list(l) {
             let b = self.tmp();
             self.ins(format!("{b} = zext i1 {} to i8", v.0));
+            self.ins(format!("store i8 {b}, ptr {p}, !tbaa !7{md}"));
+        } else if Self::byte_sized(l.1) {
+            let b = self.tmp();
+            self.ins(format!("{b} = trunc i64 {} to i8", v.0));
             self.ins(format!("store i8 {b}, ptr {p}, !tbaa !7{md}"));
         } else {
             self.ins(format!("store i64 {}, ptr {p}, !tbaa !5{md}", v.0));
@@ -3495,6 +3543,7 @@ impl Fg<'_> {
                 self.ins(format!("{t} = bitcast double {} to i64", v.0));
                 (t, 0)
             }
+            K::List(Item::Byte) => (v.0, 2),
             _ => (v.0, 0),
         };
         let l = self.tmp();
@@ -3511,7 +3560,7 @@ impl Fg<'_> {
         if self.terminated {
             return V("null".into(), Some(k));
         }
-        let kind = if k == K::List(Item::Bool) { 2 } else { 0 };
+        let kind = if Self::byte_sized(Some(k)) { 2 } else { 0 };
         let l = self.tmp();
         self.ins(format!(
             "{l} = call ptr @bx_cref_list(i64 {kind}, i64 {})",
@@ -3522,7 +3571,7 @@ impl Fg<'_> {
             let items_p = self.header(&lv, 32, "ptr");
             for (i, v) in vals.iter().enumerate() {
                 let p = self.tmp();
-                let ty = if k == K::List(Item::Bool) {
+                let ty = if Self::byte_sized(Some(k)) {
                     "i8"
                 } else {
                     "i64"
@@ -3552,7 +3601,7 @@ impl Fg<'_> {
         self.start(&fast);
         let items = self.header(l, 32, "ptr");
         let p = self.tmp();
-        let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+        let ty = if Self::byte_sized(l.1) { "i8" } else { "i64" };
         self.ins(format!(
             "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {len}"
         ));
@@ -3575,7 +3624,7 @@ impl Fg<'_> {
             Some(k @ (K::Bool | K::Float)) => self.to_abi(v, k),
             _ => v.0.clone(),
         };
-        let kind = if Self::is_bool_list(l) { 2 } else { 0 };
+        let kind = if Self::byte_sized(l.1) { 2 } else { 0 };
         let r = self.tmp();
         self.ins(format!(
             "{r} = call i64 @bx_list_push(ptr {}, i64 {x}, i64 {kind})",
@@ -3713,7 +3762,7 @@ impl Fg<'_> {
         if self.is_safe(&index.id) {
             let items = self.header(l, 32, "ptr");
             let p = self.tmp();
-            let ty = if Self::is_bool_list(l) { "i8" } else { "i64" };
+            let ty = if Self::byte_sized(l.1) { "i8" } else { "i64" };
             self.ins(format!(
                 "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {i}"
             ));
@@ -4061,7 +4110,7 @@ impl Fg<'_> {
                 // bounds check needed, i < its length.
                 let items = self.header(l, 32, "ptr");
                 let p = self.tmp();
-                let ty = if *k == K::Bool { "i8" } else { "i64" };
+                let ty = if Self::byte_sized(l.1) { "i8" } else { "i64" };
                 self.ins(format!(
                     "{p} = getelementptr inbounds {ty}, ptr {items}, i64 {iv}"
                 ));
@@ -4148,6 +4197,28 @@ impl Fg<'_> {
     // ------------------------------------------------------------ expressions
 
     fn expr(&mut self, e: &Expr) -> V {
+        let v = self.expr_inner(e);
+        if self.chk.to_byte[e.id] && !self.terminated {
+            // Stored in a List[Byte].
+            let bad = self.tmp();
+            self.ins(format!("{bad} = icmp ugt i64 {}, 255", v.0));
+            let t = self.label("notbyte");
+            let loc = self
+                .globals
+                .cstr(&self.sm.runtime_loc(e.span.start, "doesn't fit in a byte"));
+            let _ = writeln!(
+                self.traps,
+                "{t}:\n  call void @bx_compute_panic_not_a_byte(ptr {loc}, i64 {})\n  unreachable",
+                v.0
+            );
+            let ok = self.label("ok");
+            self.term(format!("br i1 {bad}, label %{t}, label %{ok}, !prof !0"));
+            self.start(&ok);
+        }
+        v
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> V {
         if self.terminated {
             // Unreachable code still has to produce well-formed IR.
             let l = self.label("dead");

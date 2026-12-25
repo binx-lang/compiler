@@ -111,6 +111,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("runtime.c", include_str!("../runtime/runtime.c")),
     ("sched.c", include_str!("../runtime/sched.c")),
     ("json.c", include_str!("../runtime/json.c")),
+    ("date.c", include_str!("../runtime/date.c")),
     ("dump.c", include_str!("../runtime/dump.c")),
     ("http.c", include_str!("../runtime/http.c")),
     ("float.c", include_str!("../runtime/float.c")),
@@ -3136,6 +3137,26 @@ fn interp_cmd(args: &[String]) {
                 std::io::stdout().flush().ok();
                 exit(code)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file git doesn't have (`.gitignore` hid the assembly once: on a
+    /// Mac, `*.s` is `*.S` too) shows here, not in a link that fails.
+    #[test]
+    fn every_part_of_the_tls_code_is_there() {
+        let here: Vec<&str> = MBEDTLS.iter().map(|(n, _)| *n).collect();
+        for part in [
+            "mlkem/mlkem.c",
+            "mlkem/mlkem_asm.S",
+            "mldsa/mldsa.c",
+            "mldsa/mldsa_asm.S",
+        ] {
+            assert!(here.contains(&part) && compiled_alone(part), "{part}");
         }
     }
 }

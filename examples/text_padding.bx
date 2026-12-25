@@ -1,0 +1,28 @@
+/*
+  Text made longer: `repeat`, and `pad_left`/`pad_right` for tables and
+  numbers with zeros in front. They count characters, not bytes.
+*/
+
+type Stop {
+  city: String
+  parcels: Int
+}
+
+fn main() {
+  let stops = [Stop("Montréal", 1204), Stop("Laval", 87), Stop("Trois-Rivières", 9)]
+
+  print("{"City".pad_right(16, " ")}{"Parcels".pad_left(8, " ")}")
+  print("-".repeat(24))
+  for s in stops {
+    print("{s.city.pad_right(16, ".")}{"{s.parcels}".pad_left(8, " ")}")
+  }
+
+  // An invoice number, a time.
+  print("INV-{"{42}".pad_left(6, "0")}, at {"{9}".pad_left(2, "0")}:{"{5}".pad_left(2, "0")}")
+
+  // Already long enough, nothing to fill with, zero or less.
+  print("[{"Laval".pad_left(3, "*")}] [{"Laval".pad_left(8, "")}] [{"ab".repeat(0)}] [{"ab".repeat(-2)}] [{"".repeat(5)}]")
+
+  // A `fill` of several characters is cut between two of them.
+  print("[{"é".pad_left(6, "àb")}] [{"é".pad_right(6, "àb")}] [{"ab".repeat(3)}] [{"".pad_left(3, "né")}]")
+}

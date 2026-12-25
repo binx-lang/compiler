@@ -307,11 +307,23 @@ impl Parser {
             // A literal or a variable is used as it is (twice, as fresh nodes),
             // so `assert_eq(price, 1.50)` still reads 1.50 as a Decimal when
             // `price` is one. Anything else is evaluated once, into a variable.
+            // The message's nodes are all in `twins`: that's how the checker
+            // knows them, and lets them be of any type.
             let mut pre = Vec::new();
             let mut sides = Vec::new();
             for (var, v) in [("$actual", actual), ("$expected", expected)] {
                 if let Some(copy) = self.fresh(&v) {
-                    sides.push((v, copy));
+                    sides.push((v, InterpPart::Expr(copy)));
+                    continue;
+                }
+                // `[]` and `{}` get their type from the other side.
+                let empty = match &v.kind {
+                    ExprKind::List(items) if items.is_empty() => "[]",
+                    ExprKind::Map(entries) if entries.is_empty() => "{}",
+                    _ => "",
+                };
+                if !empty.is_empty() {
+                    sides.push((v, InterpPart::Lit(empty.into())));
                     continue;
                 }
                 let vs = v.span;
@@ -327,7 +339,8 @@ impl Parser {
                 });
                 let a = self.node(ExprKind::Var(var.into()), vs);
                 let b = self.node(ExprKind::Var(var.into()), vs);
-                sides.push((a, b));
+                self.twins.push((b.id, a.id));
+                sides.push((a, InterpPart::Expr(b)));
             }
             let (r, r2) = sides.pop().unwrap();
             let (l, l2) = sides.pop().unwrap();
@@ -336,9 +349,9 @@ impl Parser {
             let msg = self.node(
                 ExprKind::Interp(vec![
                     InterpPart::Lit("assert_eq failed: got ".into()),
-                    InterpPart::Expr(l),
+                    l,
                     InterpPart::Lit(", expected ".into()),
-                    InterpPart::Expr(r),
+                    r,
                 ]),
                 span,
             );

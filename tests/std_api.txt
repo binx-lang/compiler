@@ -48,7 +48,6 @@ fn command.Output.failed(self) -> Bool
 fn command.Output.output(self) -> String
 fn command.Output.errors(self) -> String
 fn command.Output.check(self) -> Output!
-fn command.last_part(s: String, max: Int) -> String
 fn crypto.sha256(data: Bytes) -> Bytes
 fn crypto.hmac_sha256(key: Bytes, msg: Bytes) -> Bytes
 fn crypto.sha384(data: Bytes) -> Bytes
@@ -178,11 +177,7 @@ fn env.get(name: String) -> String?
 fn env.set(name: String, value: String) -> !
 fn env.load() -> !
 fn env.load_file(path: String) -> !
-fn env.unquote(v: String) -> String
 fn env.settings_json(prefix: String, fields: List[String]) -> String!
-fn env.settings_value(kind: String, raw: String) -> String?
-fn env.settings_want(kind: String) -> String
-fn env.settings_quote(s: String) -> String
 type fs.File
   fs.File.fd: Int
   fs.File.path: String
@@ -222,6 +217,7 @@ fn gzip.decompress_up_to(data: Bytes, max: Int) -> Bytes!
 fn gzip.deflate(data: Bytes, level: Int) -> Bytes
 fn gzip.inflate(data: Bytes, max: Int) -> Bytes!
 fn gzip.crc32(data: Bytes, before: Int) -> Int
+fn gzip.crc32c(data: Bytes, before: Int) -> Int
 enum http.Shutdown
   http.Shutdown.Graceful(seconds: Int)
   http.Shutdown.Immediate
@@ -274,7 +270,6 @@ fn http.reason(code: Int) -> String
 fn http.status_of(kind: Failure) -> Int
 fn http.failure(e: Error) -> Response
 fn http.answer(result: Response!) -> Response
-fn http.error_response(code: Int) -> String
 fn http.respond_to(raw: String, handler: fn(Request) -> Response) -> String
 let http.MAX_BODY
 enum http.Body
@@ -289,18 +284,6 @@ fn http.serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> 
 fn http.serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response))
 fn http.start_plain(conn: net.Conn, _config: Int, handler: fn(Request) -> Response)
-fn http.start_tls(conn: net.Conn, config: Int, handler: fn(Request) -> Response)
-fn http.serve_tls_conn(conn: net.Conn, config: Int, handler: fn(Request) -> Response)
-fn http.tls_read(session: Int) -> String?
-fn http.tls_write(session: Int, data: String) -> Bool
-fn http.tls_close(session: Int)
-fn http.tls_gone(session: Int) -> Bool
-fn http.plain_read(fd: Int) -> String?
-fn http.plain_write(fd: Int, data: String) -> Bool
-fn http.plain_close(fd: Int)
-fn http.plain_gone(fd: Int) -> Bool
-fn http.watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown)
-fn http.serve_conn(conn: net.Conn, handler: fn(Request) -> Response)
 enum http.Streaming
   http.Streaming.NotStreamed
   http.Streaming.Streamed(run: fn(Stream))
@@ -423,7 +406,6 @@ fn http.post(url: String, data: Json) -> Response!
 fn http.put(url: String, data: Json) -> Response!
 fn http.patch(url: String, data: Json) -> Response!
 fn http.send(method: String, url: String) -> Response!
-fn http.unavailable(e: Error) -> Bool
 fn http.pool(calls: List[Call]) -> List[Response!]
 type http.Numbered
   http.Numbered.index: Int
@@ -433,16 +415,12 @@ fn http.stop_faking()
 fn http.sent() -> List[Sent]
 fn http.assert_sent(check: fn(Sent) -> Bool)
 fn http.assert_not_sent(check: fn(Sent) -> Bool)
-fn http.sent_list() -> String
 type http.FakeAsk
   http.FakeAsk.request: Sent?
   http.FakeAsk.list_to: Channel[List[Sent]]
   http.FakeAsk.answer_to: Channel[FakeAnswer]?
 type http.FakeAnswer
   http.FakeAnswer.response: Response?
-fn http.fake_book(responses: Map[String, Response], book: Channel[FakeAsk])
-fn http.fake_answer(responses: Map[String, Response], url: String) -> Response?
-fn http.without_scheme(url: String) -> String
 fn http.matches(pattern: String, text: String) -> Bool
 fn http.faked(method: String, url: String, headers: Map[String, String], body: Bytes) -> Response?!
 type http.Url
@@ -478,11 +456,9 @@ fn http.Reading.hand(self, piece: Bytes) -> !
 type http.Got
   http.Got.body: Bytes
   http.Got.reusable: Bool
-fn http.take_idle(key: String) -> Link?
 enum http.Tried
   http.Tried.Done(result: Response!)
   http.Tried.Stale
-fn http.request_bytes(method: String, u: Url, headers: Map[String, String], body: Bytes, via_proxy: Bool, body_type: String, unpack: Bool) -> Bytes
 fn http.clean(value: String) -> String
 type http.Answer
   http.Answer.code: Int
@@ -490,14 +466,8 @@ type http.Answer
   http.Answer.body: Bytes
   http.Answer.reusable: Bool
 fn http.Answer.response(self) -> Response
-fn http.trailers_done(buf: Bytes) -> Bool
-fn http.hex_value(text: String) -> Int
-fn http.status_of_head(head: String) -> Int
-fn http.form_encode(fields: Map[String, String]) -> String
 fn http.url_encode(text: String) -> String
-fn http.without_header(headers: Map[String, String], name: String) -> Map[String, String]
 fn http.set_header(headers: Map[String, String], name: String, value: String) -> Map[String, String]
-fn http.with_trace(headers: Map[String, String]) -> Map[String, String]
 type http.ClientSpan
   http.ClientSpan.traceparent: String
   http.ClientSpan.parent: String
@@ -507,7 +477,6 @@ type http.ClientSpan
   http.ClientSpan.end_ns: Int
   http.ClientSpan.code: Int
   http.ClientSpan.failure: String
-fn http.report_span(traceparent: String, method: String, url: String, started: Int, result: Response!)
 fn json.encode(value: Json) -> String
 fn json.encode_with_secrets(value: Json) -> String
 fn math.pi() -> Float
@@ -572,8 +541,6 @@ type os.Usage
 fn os.usage() -> Usage
 fn os.signals() -> Channel[String]
 fn os.listen_signals(mask: Int) -> Channel[String]
-fn os.forward_signals(fd: Int, ch: Channel[String])
-fn os.signal_name(n: Int) -> String
 enum process.Exit
   process.Exit.Finished
   process.Exit.Crashed(message: String)
@@ -624,7 +591,6 @@ fn process.supervise_with(children: List[Process], max_restarts: Int, seconds: I
 type process.Ended
   process.Ended.index: Int
   process.Ended.fault: String?
-fn process.report_ended(p: Process, index: Int, out: Channel[Ended])
 fn process.since(times: List[Int], from: Int) -> List[Int]
 enum process.Alarm
   process.Alarm.Stuck(name: String, ms: Int)
@@ -758,7 +724,6 @@ type time.Time
 fn time.Time.since(self) -> Duration
 fn time.Time.until(self) -> Duration
 fn time.Time.between(self, b: Time) -> Duration
-fn time.Time.local_ns(self) -> Int
 fn time.Time.in_zone(self, z: Zone) -> Time
 fn time.Time.utc(self) -> Time
 fn time.Time.with_offset(self, seconds: Int) -> Time
@@ -795,7 +760,6 @@ fn time.Time.month_name(self) -> String
 fn time.Time.weekday_name(self) -> String
 fn time.Time.iso(self) -> String
 fn time.Time.format(self, layout: String) -> String
-fn time.Time.hour12(self) -> Int
 fn time.Time.is_today(self) -> Bool
 fn time.Time.is_tomorrow(self) -> Bool
 fn time.Time.is_yesterday(self) -> Bool
@@ -837,10 +801,8 @@ fn time.Time.diff_in_days(self, other: Time) -> Int
 fn time.Time.diff_in_weeks(self, other: Time) -> Int
 fn time.Time.diff_in_months(self, other_at: Time) -> Int
 fn time.Time.diff_in_years(self, other: Time) -> Int
-fn time.Time.in_month_ns(self) -> Int
 fn time.Time.ago(self) -> String
 fn time.Time.relative_to(self, other: Time) -> String
-fn time.Time.largest_unit(self, b: Time) -> String
 type time.Duration
   time.Duration.ns: Int
 fn time.Duration.in_ms(self) -> Int
@@ -866,8 +828,6 @@ fn time.Zone.date_time_in(self, year: Int, month: Int, day: Int, hour: Int, minu
 fn time.Zone.offset_at(self, secs: Int) -> Int
 fn time.Zone.abbr_at(self, secs: Int) -> String
 fn time.Zone.dst_at(self, secs: Int) -> Bool
-fn time.Zone.kind_at(self, secs: Int) -> Int
-fn time.Zone.has_rule(self) -> Bool
 fn time.Zone.today_in(self) -> Time
 type time.Rule
   time.Rule.std_abbr: String
@@ -889,28 +849,14 @@ fn time.now() -> Time
 fn time.now_ms() -> Int
 fn time.sleep(ms: Int)
 fn time.moment(ns: Int, like: Time) -> Time
-fn time.from_local(local: Int, like: Time) -> Time
 fn time.utc_moment(ns: Int) -> Time
 fn time.from_unix(seconds: Int) -> Time
 fn time.from_unix_ms(ms: Int) -> Time
 fn time.date(year: Int, month: Int, day: Int) -> Time
 fn time.date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time
-fn time.civil_ns(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int
 fn time.civil_secs(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int
-fn time.ns_within(secs: Int, frac: Int) -> Int?
-fn time.out_of_range(text: String) -> Time!
 fn time.zone(name: String) -> Zone!
-fn time.official_name(dir: String, name: String) -> String?
 fn time.utc_zone() -> Zone
-fn time.valid_zone_name(name: String) -> Bool
-fn time.zone_from_file(name: String, path: String) -> Zone!
-fn time.read_tzif(name: String, b: Bytes) -> Zone?
-fn time.parse_rule(s: String) -> Rule?
-fn time.abbr_end(s: String, p: Int) -> Int?
-fn time.abbr_text(s: String, from: Int, to: Int) -> String
-fn time.posix_offset(s: String, p: Int) -> List[Int]?
-fn time.posix_time(s: String, p: Int) -> List[Int]?
-fn time.parse_rule_day(s: String) -> RuleDay?
 fn time.nanoseconds(n: Int) -> Duration
 fn time.microseconds(n: Int) -> Duration
 fn time.milliseconds(n: Int) -> Duration
@@ -918,26 +864,11 @@ fn time.seconds(n: Int) -> Duration
 fn time.minutes(n: Int) -> Duration
 fn time.hours(n: Int) -> Duration
 fn time.days(n: Int) -> Duration
-fn time.decimal_text(n: Int, unit: Int) -> String
-fn time.MONTHS() -> List[String]
-fn time.WEEKDAYS() -> List[String]
-fn time.offset_text(seconds: Int, colon: Bool) -> String
-fn time.fraction_text(ns: Int) -> String
-fn time.run_length(s: String, i: Int) -> Int
-fn time.pad(n: Int, width: Int) -> String
 fn time.parse(text: String) -> Time!
 fn time.parse_format(text: String, layout: String) -> Time!
-fn time.mismatch(text: String, layout: String) -> Time!
-fn time.digits(s: String, at: Int, len: Int) -> Int?
 fn time.is_leap_year(year: Int) -> Bool
 fn time.days_in_month(year: Int, month: Int) -> Int
 fn time.floor_div(a: Int, b: Int) -> Int
-fn time.floor_mod(a: Int, b: Int) -> Int
-fn time.days_from_civil(year: Int, month: Int, day: Int) -> Int
-fn time.civil(days: Int) -> List[Int]
-fn time.year_of_days(days: Int) -> Int
-fn time.month_of_days(days: Int) -> Int
-fn time.day_of_days(days: Int) -> Int
 enum time.Weekday
   time.Weekday.Monday
   time.Weekday.Tuesday
@@ -950,7 +881,6 @@ fn time.Weekday.number(self) -> Int
 fn time.today() -> Time
 fn time.tomorrow() -> Time
 fn time.yesterday() -> Time
-fn time.plural(n: Int, unit: String) -> String
 type tls.Listener
   tls.Listener.tcp: net.Listener
   tls.Listener.config: Int
@@ -980,7 +910,6 @@ fn tls.connect_with(host: String, port: Int, ca_file: String) -> Conn!
 fn tls.connect_alpn(host: String, port: Int, protocols: List[String], ca_file: String) -> Conn!
 fn tls.listen_alpn(port: Int, cert: String, key: String, protocols: List[String]) -> Listener!
 fn tls.listen_using(port: Int, cert: String, key: String, client_ca: String, protocols: List[String]) -> Listener!
-fn tls.alpn_list(protocols: List[String]) -> String!
 type tls.Client
   tls.Client.ca_file: String
   tls.Client.cert: String
@@ -990,7 +919,6 @@ fn tls.Client.configure(self) -> Int!
 fn tls.client() -> Client
 fn tls.connect_using(host: String, port: Int, c: Client, ms: Int) -> Conn!
 fn tls.upgrade_using(tcp: net.Conn, host: String, c: Client, deadline: Int) -> Conn!
-fn tls.handshake_until(tcp: net.Conn, host: String, config: Int, deadline: Int) -> Conn!
 fn tls.upgrade(tcp: net.Conn, host: String) -> Conn!
 fn tls.upgrade_with(tcp: net.Conn, host: String, ca_file: String) -> Conn!
 fn tls.start(host: String, port: Int, config: Int, own: Int) -> Conn!

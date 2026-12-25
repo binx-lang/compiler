@@ -18,7 +18,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 **Write code that breathes.** GitHub shows `.bx` files without colors, so layout carries the reading:
 
 - a blank line between blocks (setup, a loop, the result), and between functions;
-- in a long file, a section heading (`# ======== the pool`) and a table of contents at the top;
+- in a long file, a section heading (`// ======== the pool`) and a table of contents at the top;
 - a comment above each function that isn't obvious from its name, saying what it gives and when it fails;
 - **`//` for comments, never `#`**: `#` is kept for attributes (`#[...]`), and a comment shouldn't look like one;
 - **`/* */` for a long explanation** (a file's header, a note of several paragraphs, an example inside a comment), **`//` for a short note** (a line or a few, above a function or inside code). Editor hovers show both.
@@ -29,15 +29,16 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 
 1. **Type fields go one per line:** write `type User {`, then `id: Int` and `name: String` each on its own line, then `}`. Commas work too (`type User { id: Int, name: String }`), but one per line is the BinX style, and `binx fmt` writes it that way.
 2. **`http.serve` takes a handler that can't fail** (`fn(http.Request) -> http.Response`). Write the fallible part as `fn show(req: http.Request) -> http.Response!` and call it as `http.answer(show(req))`: a `NotFound` becomes a 404, `Invalid` a 400, and so on (see "A web server" below).
-3. **A program starts at `fn main()`, and nothing is shown unless you `print` it.** A function's result that isn't used is silently dropped.
+3. **A program starts at `fn main()`, and nothing is shown unless you `print` it.** An answer nobody uses is an error: use it, or write `let _ = f()`.
 4. **No `$`, no `;`, no `null`, no exceptions, no classes.** `let` can't change, `var` can; optionals are `T?` read with `??` or `match`; failures are `T!` values.
 5. **Built-in methods are few: these are all of them.** Don't reach for others (no `map` or `filter` on lists: write the loop). Standard modules: `references/stdlib.md`.
 
    | Type | All of its methods |
    |---|---|
    | `List[T]` | `len`, `push`, `join`, `contains`, `find` (gives `Int?`), `first`, `last` (give `T?`), `slice(a, b)`; changing a `var`: `sort`, `sort_by(fn(x: T) -> Int { ... })`, `sort_with(fn(a: T, b: T) -> Bool { ... })`, `reverse`, `pop` (gives `T?`), `insert(i, v)`, `remove_at(i)`, `truncate(n)` |
+   | `List[Byte]` | one byte per item (pixels, data to send): items read as `Int`, storing one outside 0 to 255 stops the program (`n & 255` keeps the lowest 8 bits). All of `List`'s, and `append(bytes)`, `to_bytes()`; `b.to_list()` makes one from `Bytes` |
    | `Map[K, V]` | `len`, `has`, `remove`, `keys`, `values`; `m[k]` gives `V?` |
-   | `String` | `len` (bytes), `byte`, `contains`, `starts_with`, `ends_with`, `find` (gives `Int?`), `replace`, `slice`, `split`, `trim`, `upper`, `lower`, `to_int`, `to_float`, `to_decimal` (each gives `T?`), `to_bytes` |
+   | `String` | `len` (bytes), `byte`, `contains`, `starts_with`, `ends_with`, `find` (gives `Int?`), `replace`, `repeat(n)`, `pad_left(n, "0")`, `pad_right(n, " ")` (to `n` characters), `slice`, `split`, `trim`, `upper`, `lower`, `to_int`, `to_float`, `to_decimal` (each gives `T?`), `to_bytes` |
    | `Int` | `to_float`, `to_decimal` |
    | `Float` | `abs`, `ceil`, `floor`, `round`, `trunc`, `sqrt`, `min`, `max`, `fixed`, `is_nan`, `to_int`, `to_decimal` |
 6. **Strings interpolate with `"{expr}"`;** `"a" + 5` and `5.to_string()` are errors: write `"{n}"`.
@@ -48,7 +49,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 - **Keywords** (never names): and, break, continue, else, enum, extern, false, fn, for, if, import, in, let, match, none, not, or, return, spawn, true, type, var, while.
 - **Words with a meaning in context:** self, private, some, ok, err, catch. **Built-in functions:** print, channel, assert, assert_eq, panic, error.
 - **Refused:** null and nil (BinX has no null). **Reserved for later** (can't be names): as, const, defer, impl, interface, is, macro, pub, select, trait, unsafe, where, yield. **Not in BinX, on purpose:** class, try, throw, async, await, goto, `;`, `$`, `===`.
-- **Operators:** `+ - * / %` (integers divide whole), `== != < > <= >=` (numbers; strings only with `==` and `!=`), `and or not`, `+= -= *= /= %=`, `++` and `--` as statements (`n++`), `??` (default for a missing value), `cond ? a : b` (spaces around `?`), `0..n` (n left out), `"{expr}"` inside strings.
+- **Operators:** `+ - * / %` (integers divide whole), `== != < > <= >=` (numbers and text; text goes byte by byte, capitals first; `==` also compares lists, Maps, types and enums, but not a `T?`), `and or not`, `+= -= *= /= %=`, `++` and `--` as statements (`n++`), `??` (default for a missing value), `cond ? a : b` (spaces around `?`), `0..n` (n left out), `"{expr}"` inside strings.
 - **Comments:** `//` and `/* */`. `#` starts an attribute like `#[Sensitive]`; `@inline` above a function is a compiler setting.
 - **Tests:** in a file named `*_test.bx`, functions named `test_...`, with `assert_eq(a, b)` and `assert(cond)`; one that calls failing functions is `fn test_x() -> ! { ... }`. Run them with `binx test`.
 
@@ -129,7 +130,7 @@ fn receipt(id: Int) -> Receipt! {
   Receipt(id: o.id, total: o.total())
 }
 
-// A private helper: lists have only len, push and join, so loops do the rest.
+// A private helper, to show a loop: `xs.contains(x)` does the same.
 private fn has(xs: List[String], x: String) -> Bool {
   for v in xs {
     if v == x {
@@ -235,17 +236,17 @@ These are the mistakes code written from habit (PHP, JavaScript, Go, Rust, Pytho
 | `null`, `nil`, `None` | an optional type `T?`, and `none`; handle it with `??` or `match` |
 | `x != none` | `x ?? default`, or `match x { some(v) -> ...  none -> ... }` |
 | `"total: " + n` | `"total: {n}"`: types never convert by themselves |
-| `class User { ... }` | `type User { name: String }` plus functions; `u.f()` calls `f(u)` |
 | `throw` / `try` / `catch (Exception $e)` | a result type `T!`: `return NotFound("...")`, and `catch` where you handle it |
 | `let j = i++` | `i++` only as a statement on its own line |
 | "gives String, and nothing uses it" | a call's answer was dropped: use it (`x = f(x)`, as values are copied), or `let _ = f()`; mark your own function `@ignorable` if its answer is a detail |
 | "text that the program didn't write" | SQL or HTML built from a visitor's text: give SQL values apart (`where city = ?` and `[city]`), escape for HTML (`http.escape(name)`); a parameter that is SQL is marked `@sql(name)` above its function; `@trusted` only for text you checked |
 | an unused variable or import | remove it (it's an error, as in Go), or name it `_x` / `let _ = f()` |
 | `if count { ... }` (truthy) | `if count > 0 { ... }`: conditions must be `Bool` |
-| `xs == ys` on lists, printing a list or an enum | compare or print item by item; `match` on enums |
+| `print(list)`, `"{list}"` | `dump(list)` while you look for a mistake, or `{names.join(", ")}` for text (`==` does compare lists, Maps, types and enums) |
+| `x.first() == 1`, comparing a `T?` | `(x.first() ?? 0) == 1`, or a `match`: `==` needs a value on both sides |
 | `elseif` | `else if` |
 | `(x) => x * 2`, `lambda x:` | `fn(x: Int) => x * 2`. It copies the variables it uses, so it can't change them: return the new value instead |
-| comments: anything | write `//` (and `/* */` for long ones); `#` works too, but BinX's own code keeps `#` for attributes (`#[` is reserved) |
+| `# a comment` | `// a comment`, or `/* */` for a long one; `#` is accepted, but is kept for attributes (`#[Sensitive]`) |
 
 More:
 
@@ -417,7 +418,7 @@ Methods and constants, the rules the compiler enforces:
 
 ## Processes and channels
 
-`spawn f(args)` starts a lightweight process (a few hundred bytes; a million is normal). Arguments are copied: processes share nothing and talk through channels. A crash stops only its own process. A process that must answer in time calls `process.set_priority(process.High)` first (keep it short: it runs before everything else); background work can use `process.Low`.
+`spawn f(args)` starts a lightweight process (a few hundred bytes; a million is normal). Arguments are copied: processes share nothing and talk through channels. A crash stops only its own process. A process that must answer in time calls `process.High.set_priority()` first (keep it short: it runs before everything else); background work can use `process.Low`.
 
 ```binx
 import process
@@ -470,7 +471,7 @@ fn main() {
 - WebSockets (`import websocket`): in the handler, `websocket.accept(req, fn(ws) => talk(ws))` with `fn talk(ws: websocket.Socket) -> !`; loop on `match ws.receive_text()? { some(text) -> ...  none -> return }` (`none`: they left; `receive()` gives `Text(t)` or `Binary(b)`), `ws.send(text)`, `send_bytes`, `send_json(value)`, `ws.close()`. To put `??` on a received text, take it into a `let` first. A room: one process holds the `List[websocket.Socket]` and calls `here = websocket.send_to_all(here, text)` (examples/servers/chat.bx). Client: `websocket.connect("wss://...")`, or `connect_with(url, websocket.Options(...), http.request().with_token(t))`. Pages of other sites get a 403 unless `Options(origins: ["https://app.example.com"])`. Pings are automatic.
 - HTTP client (docs/http-client.md): `http.get(url)`, or settings then a verb: `http.with_token(t).timeout(5_000).get(url)`; nothing is sent before the verb; `http.request()` is an empty one, for building in steps. `let api = http.base_url(u).with_token(t).timeout(5_000)`; `api.get("/x")?`, `api.post("/x", value)?` (JSON), `api.with_form(map).send("POST", "/x")?`, `with_body(text, type)`, `with_bytes`, `with_query(map)`, `with_headers(map)`, `accept_json()`, `retry(times, ms)`, `connect_timeout`, `max_size`, `without_redirecting()`, `with_cert(cert, key)` (mTLS), `with_ca`. A 4xx/5xx is a Response, not a failure: check `r.code`, or `r.or_fail()?` (404 NotFound, 401, 403, 409, 400/422 Invalid, 5xx Unavailable). `r.header_of(name)`, `r.successful()`. Several at once: `http.pool([api.call("GET", "/a"), ...]) -> List[Response!]`. Tests: `http.fake({"host/path/*": http.json(v)})`, `http.assert_sent(fn(s: http.Sent) => ...)`, `http.stop_faking()`; unmatched requests fail.
 - A big download: `http.sink("orders.csv").get(url)?` writes the answer to a file as it comes (whole, or not there), and `http.each_part(give).get(url)?` calls `give(piece: Bytes) -> !` with each piece; `r.body` is then empty. Without them an answer is in memory, up to 64 MB (`max_size`). To replace a file in one step: write another name, then `fs.rename(from, to)`.
-- `import gzip`: `gzip.compress(bytes) -> Bytes`, `gzip.compress_level(bytes, 0..9)`, `gzip.decompress(bytes) -> Bytes!` (Invalid if not gzip or damaged); raw deflate: `gzip.deflate(b, level)`, `gzip.inflate(b, max)?`; `gzip.crc32(b, 0)`. `.gz` files need no module: `fs.read` decompresses them; `fs.read_raw(path) -> Bytes!` and `fs.open_raw(path)` give one still packed.
+- `import gzip`: `gzip.compress(bytes) -> Bytes`, `gzip.compress_level(bytes, 0..9)`, `gzip.decompress(bytes) -> Bytes!` (Invalid if not gzip or damaged); raw deflate: `gzip.deflate(b, level)`, `gzip.inflate(b, max)?`; `gzip.crc32(b, 0)`, `gzip.crc32c(b, 0)` (Kafka, S3, Snappy). `.gz` files need no module: `fs.read` decompresses them; `fs.read_raw(path) -> Bytes!` and `fs.open_raw(path)` give one still packed.
 - `os.hostname()`, `os.pid()`, `os.system()`, `os.arch()`, `os.executable()`, `os.binx_version()`, `os.usage()` (CPU ns, memory, open files, start time; -1 when a sandbox hides one). Compiled programs only, not the playground.
 
 ## A web server

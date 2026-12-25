@@ -31,6 +31,7 @@ pub fn type_name(c: &Checked, t: &Type) -> String {
         Type::Bool => "Bool".into(),
         Type::Str => "String".into(),
         Type::Bytes => "Bytes".into(),
+        Type::Byte => "Byte".into(),
         Type::Unit => "no value".into(),
         Type::Never => "unknown".into(),
         Type::Struct(i) => c.structs[*i].name.clone(),

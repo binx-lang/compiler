@@ -256,13 +256,16 @@ fn try_loop(
                 (CapKind::Scalar, TypeExpr::Named(t.into(), s.span))
             }
             Type::Decimal => (CapKind::Dec, TypeExpr::Named("Decimal".into(), s.span)),
-            Type::List(item) if matches!(**item, Type::Int | Type::Float | Type::Bool) => {
+            Type::List(item)
+                if matches!(**item, Type::Int | Type::Float | Type::Bool | Type::Byte) =>
+            {
                 if assigned {
                     return None;
                 }
                 let t = match **item {
                     Type::Int => "Int",
                     Type::Float => "Float",
+                    Type::Byte => "Byte",
                     _ => "Bool",
                 };
                 let kind = if fv.items_written.contains(name) {
@@ -520,7 +523,7 @@ impl Free {
             return;
         }
         let me = std::cell::RefCell::new(self);
-        crate::codegen::each_child(e, &mut |x| me.borrow_mut().expr(x, chk), &mut |b| {
+        crate::ast::each_child(e, &mut |x| me.borrow_mut().expr(x, chk), &mut |b| {
             me.borrow_mut().block(b, chk)
         });
     }

@@ -940,3 +940,60 @@ pub fn may_break(body: &Block) -> bool {
     }
     block(body)
 }
+
+/// Calls `f` on each direct sub-expression of `e` and `g` on each block it holds.
+pub fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Block)) {
+    match &e.kind {
+        ExprKind::Interp(parts) => parts.iter().for_each(|p| {
+            if let InterpPart::Expr(x) = p {
+                f(x);
+            }
+        }),
+        ExprKind::List(items) => items.iter().for_each(|x| f(x)),
+        ExprKind::Map(entries) => entries.iter().for_each(|(k, v)| {
+            f(k);
+            f(v);
+        }),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => {
+            f(x)
+        }
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
+            f(l);
+            f(r);
+        }
+        ExprKind::Call { args, .. } => args.iter().for_each(|a| f(&a.value)),
+        ExprKind::Method { recv, args, .. } => {
+            f(recv);
+            args.iter().for_each(|a| f(&a.value));
+        }
+        ExprKind::Field { base, .. } => f(base),
+        ExprKind::Index { base, index } => {
+            f(base);
+            f(index);
+        }
+        ExprKind::If { cond, then, els } => {
+            f(cond);
+            g(then);
+            if let Some(b) = els {
+                g(b);
+            }
+        }
+        ExprKind::Match { scrut, arms } => {
+            f(scrut);
+            arms.iter().for_each(|a| g(&a.body));
+        }
+        // Named one by one, so a new kind can't be forgotten here.
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::BigInt
+        | ExprKind::Decimal(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::None
+        | ExprKind::Var(_)
+        | ExprKind::CodeAddr(_) => {}
+        ExprKind::Catch { .. } | ExprKind::Closure { .. } => {
+            unreachable!("rewritten once checked (check.rs, closures.rs)")
+        }
+    }
+}

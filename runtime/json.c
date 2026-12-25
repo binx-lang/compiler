@@ -110,32 +110,11 @@ static int64_t days_from_civil(int64_t y, int64_t m, int64_t d) {
     return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
 }
 
-// `ns` since 1970 UTC, seen `off` seconds east of UTC: local date and time,
-// then Z or the offset (+05:30), as std/time.bx's iso() writes it.
+// As std/time.bx's iso() writes it (runtime/date.c).
 static void put_time(Buf *b, int64_t ns, int64_t off) {
-    ns += off * 1000000000;
-    int64_t days = time_fdiv(ns, 86400000000000LL), rest = ns - days * 86400000000000LL;
-    int64_t z = days + 719468, era = time_fdiv(z, 146097), doe = z - era * 146097;
-    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
-    int64_t d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
-    int64_t y = yoe + era * 400 + (m <= 2);
-    int64_t secs = rest / 1000000000, frac = rest % 1000000000;
-    char buf[64];
-    int n = snprintf(buf, sizeof buf, "\"%04lld-%02lld-%02lldT%02lld:%02lld:%02lld", (long long)y, (long long)m,
-                     (long long)d, (long long)(secs / 3600), (long long)(secs / 60 % 60), (long long)(secs % 60));
-    if (frac) {
-        int w = 9;
-        while (frac % 10 == 0) { frac /= 10; w--; }
-        n += snprintf(buf + n, sizeof buf - (size_t)n, ".%0*lld", w, (long long)frac);
-    }
-    if (off == 0) buf[n++] = 'Z';
-    else {
-        int64_t a = off < 0 ? -off : off;
-        n += snprintf(buf + n, sizeof buf - (size_t)n, "%c%02lld:%02lld", off < 0 ? '-' : '+', (long long)(a / 3600),
-                      (long long)(a / 60 % 60));
-        if (a % 60) n += snprintf(buf + n, sizeof buf - (size_t)n, ":%02lld", (long long)(a % 60));
-    }
+    char buf[48];
+    buf[0] = '"';
+    int n = 1 + bx_date_iso(buf + 1, ns, off);
     buf[n++] = '"';
     put(b, buf, n);
 }

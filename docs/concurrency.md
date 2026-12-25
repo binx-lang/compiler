@@ -126,9 +126,9 @@ On `channel()`, a writer faster than its reader makes messages pile up, and with
 
 ```
 let jobs: Channel[Order] = channel(1000)   // at most 1000 waiting
-spawn importer(jobs)                        // reads a file of millions of orders, sends each one
+spawn read_orders(jobs)                     // reads a file of millions of orders, sends each one
 for order in jobs {
-  save(order)                               // slower than reading: the importer waits for room
+  save(order)                               // slower than reading: read_orders waits for room
 }
 ```
 
@@ -153,8 +153,9 @@ A bug like a loop that never ends while adding to a list would take all of the s
 import process
 
 fn main() {
+  let config = load_config()
   process.limit_memory("256 MB")       // this process, and every one it starts from now on
-  process.supervise([spawn mailer(config), spawn importer(config)])
+  let _ = process.supervise([spawn mailer(config), spawn importer(config)])
 }
 ```
 
@@ -287,7 +288,8 @@ fn main() {
   let worker = spawn import_orders("orders.csv")
   match worker.wait() {
     Finished -> print("imported")
-    Crashed(message) -> print("the import stopped: {message}")
+    Crashed(message) -> print("the import crashed: {message}")
+    Stopped(reason) -> print("the import was stopped: {reason}")
   }
 }
 ```
@@ -335,6 +337,7 @@ fn main() {
   match result {
     Finished -> print("all done")
     Crashed(message) -> panic(message)
+    Stopped(reason) -> print("stopped: {reason}")
   }
 }
 ```
@@ -354,7 +357,7 @@ Every process starts at `Normal`. One that must answer in time, such as an alarm
 import process
 
 fn watchdog(alarms: Channel[String]) {
-  process.set_priority(process.High)
+  process.High.set_priority()
   for alarm in alarms {
     stop_the_line(alarm)
   }
@@ -457,7 +460,7 @@ panic: deadlock: every process is waiting on a channel, and nothing can wake the
 
 ## How it works
 
-- **M:N scheduling.** BinX starts one worker thread per CPU core (change this with `BINX_WORKERS`; see [cli.md](cli.md)) and spreads processes across them. Each worker has its own run queue. An idle worker steals up to 64 processes from a busy one.
+- **M:N scheduling.** BinX starts one worker thread per CPU core (change this with `BINX_WORKERS`; see [cli.md](cli.md)) and spreads processes across them. Each worker has its own run queue. An idle worker steals up to 64 processes from a busy one. A process that wakes another one keeps it on its own worker, since most of the time it soon waits itself, and that costs no system call. If it computes on instead, a free core takes the waiting one, 0.04 ms later on an Apple M1: an idle worker looks for such work while others are busy, and a process that did this before gets help at once.
 - **Small, growable stacks.** A process starts with a 256-byte stack, and its record is 72 bytes. Every function checks for stack room on entry with two instructions. When the stack runs out, it's moved to a block twice as large. BinX has no pointers into the stack, so moving is always safe. A stack can grow up to 1 GB; past that the process stops with `stack overflow (is there a function that calls itself forever?)`.
 - **Preemption without counters.** A monitor thread checks the workers every 10 ms. When one process has run for a whole time slice, the monitor lowers that worker's stack limit. The process's next function call or loop turn then fails the stack check it was already doing and yields. A busy loop can't freeze the other processes, and normal code pays nothing extra.
 - **Compute functions on their own stack.** Functions that only compute (numbers, true/false and lists of them) are compiled by LLVM, the optimizer behind C's clang and Rust. LLVM code can't have its stack moved, so a process calling one switches to a large, fixed compute stack: 16 MB of address space, of which only the pages actually used take memory. Those functions check the time slice every 4,096 loop turns and on entry to recursive functions, so they stay preemptible too.

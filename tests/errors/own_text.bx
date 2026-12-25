@@ -113,3 +113,30 @@ fn clean(text: String) -> String {
 fn main() {
   print(clean("a"))
 }
+
+// case: this has text that the program didn't write, and `Conn.query` reads it as SQL
+import os
+import sqlite
+
+// Through a List[Byte].
+fn main() -> ! {
+  var sql: List[Byte] = [115]
+  sql.append(os.args().join(" ").to_bytes())
+  let db = sqlite.open(":memory:")
+  print(db.query(sql.to_bytes().to_string() ?? "", []).len())
+}
+
+// case: this has text that the program didn't write, and `Conn.query` reads it as SQL
+import os
+import sqlite
+
+// Byte by byte.
+fn main() -> ! {
+  let given = os.args().join(" ")
+  var sql: List[Int] = []
+  for i in 0..given.len() {
+    sql.push(given.byte(i))
+  }
+  let db = sqlite.open(":memory:")
+  print(db.query(String.from_bytes(sql) ?? "", []).len())
+}

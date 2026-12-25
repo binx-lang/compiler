@@ -529,6 +529,30 @@ var grid = List.filled(9, ".")               // [".", ".", ".", ...]
 
 `List.filled(count, value)` allocates the whole list at once and fills it, like Rust's `vec![value; count]`, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/compute/sieve_tuned.bx`). A count below 0 stops the program with an error.
 
+### Many bytes: `List[Byte]`
+
+An `Int` takes 8 bytes. For pixels, sound, or data to send, `List[Byte]` keeps each item in one byte, and unlike [`Bytes`](#bytes) you can change it:
+
+```binx
+fn main() {
+  var row: List[Byte] = List.filled(6, 0)      // 6 bytes, all 0
+  row[0] = 255
+  row[1] += 40
+  row.push(7)
+  row.append("Hi".to_bytes())                  // many at once
+  print(row.len(), " ", row[1])                // 9 40
+  print(row.to_bytes().hex())                  // ff2800000000074869
+}
+```
+
+- **What you read is an `Int`**, 0 to 255: `row[0] + row[1]` is 295. There's no `Byte` outside a list.
+- **What you store must fit in a byte.** `row[0] = 300` doesn't compile, and a number only known while the program runs stops it: `300 doesn't fit in a byte (0 to 255)`. To keep the lowest 8 bits of any number, write `n & 255`, which needs no check.
+- It has every [list tool](#the-list-tools), and three more: `xs.append(bytes)` adds `Bytes` at the end, `xs.to_bytes()` gives `Bytes`, to write to a file or send, and `b.to_list()` makes a `List[Byte]` from `Bytes`.
+- Literals and `List.filled` make one where a `List[Byte]` is expected; without that, `[1, 2]` is a `List[Int]`.
+- JSON has no bytes: `base64.encode(xs.to_bytes())` makes text of them.
+
+**How fast?** On an Apple M1, building 48 million bytes with `push` takes 19 ms, and 20 for Rust's `Vec<u8>`; the same bytes in a `List[Int]` take 8 times the memory.
+
 **Joining strings.** `xs.join(sep)` puts the strings of a `List[String]` together, with `sep` between them:
 
 ```
@@ -741,6 +765,8 @@ A string must start and end on the same line.
 | `s.trim()` | `String` without surrounding whitespace | |
 | `s.lower()` / `s.upper()` | `String` (ASCII letters) | |
 | `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
+| `s.repeat(n)` | `String`: the text `n` times, empty for 0 or less | `"-".repeat(3)` is `"---"` |
+| `s.pad_left(n, fill)` / `s.pad_right(n, fill)` | `String` made `n` characters long with `fill`, put before or after; already that long, it stays as it is. Counts characters, not bytes, so `"Québec"` is 6 | `"7".pad_left(2, "0")` is `"07"` |
 | `s.to_bytes()` | `Bytes`: the same bytes, as [Bytes](#bytes) (no copy) | `"Hi".to_bytes().hex()` is `"4869"` |
 | `s.to_int()` | `Int?`: `none` if it isn't a whole number that fits | `"42".to_int() ?? 0` |
 
@@ -803,6 +829,7 @@ print(raw.to_string() ?? "not text")                           // not text
 | `b.find(x)` | `Int?`: where the Bytes `x` first appear, or `none` | |
 | `b.to_string()` | `String?`: the bytes as text, or `none` if they aren't valid UTF-8 | |
 | `b.hex()` | `String`: two hex digits per byte, for logs and debugging | `"4869"` |
+| `b.to_list()` | `List[Byte]`: a copy you can change ([docs](#many-bytes-listbyte)) | |
 | `Bytes.from_list(list)` | `Bytes?` from a `List[Int]`; `none` if an item isn't 0 to 255 | |
 
 `+` joins two Bytes, `==` and `!=` compare them, and `?:` gives a default for empty Bytes. Bytes can't be put into a string with `{...}` (they may not be text): use `{b.hex()}`, or `{b.to_string() ?? "?"}`. `dump(b)` shows them as `<4 bytes: c3 e4 01 2c>`.
@@ -1047,7 +1074,7 @@ fn find_order(id: Int) -> Order! {
   if id <= 0 {
     return Invalid("check the order", {"id": "must be positive"})
   }
-  match db_lookup(id) {
+  match load_order(id) {
     some(o) -> o
     none -> NotFound("order {id} not found")
   }
@@ -1244,6 +1271,7 @@ fn main() {
 }
 ```
 
+- `[]` and `{}` take their type from the other side: `names == []`, `counts == {}`.
 - An optional isn't compared by itself: `x == none` is an error, and `match` or `??` says what happens without a value. Inside a type or a list, two `none`s are equal.
 - A type that holds a function, a channel or a process has no `==`: compare the fields you need.
 - A `NaN` in a field makes a value different from itself, as `NaN == NaN` is `false`.
@@ -1659,7 +1687,7 @@ All settings and attributes on one page: [Settings and attributes](attributes.md
 | `error("message")` | The error of a result: `return error("user {id} not found")` in a function returning `User!` or `!`. See [Errors](#errors-t-catch-and-failure-kinds). |
 | `panic("message")` | Stops the process with the message and the line it was called on: `panic: user 23 not found (at app.bx:12)`. It has no value, so it fits anywhere one is expected: `let user = find(23) ?? panic("user 23 not found")`. |
 | `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |
-| `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with the types `==` compares (`Int`, `Float`, `Decimal`, `Bool`, `String`). |
+| `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with everything [`==` compares](#comparing-with-): lists, Maps, types and enums are shown whole, as `dump` shows them. |
 | `dump(a, b, ...)` | Debugging: prints any values readably, then the program goes on. See below. |
 | `dd(a, b, ...)` | Debugging: prints like `dump`, then stops the whole program ("dump and die", from Laravel). |
 
@@ -1674,7 +1702,7 @@ fn main() {
   let user = find_user(23)
   let cities = ["Montreal", "Quebec City"]
   dump(user, cities)
-  dd(user.address, cities.len())
+  dd(user.email, cities.len())
 }
 ```
 
