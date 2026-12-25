@@ -688,7 +688,8 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         } else {
             format!("{}.{}", f.module.replace('$', "."), f.shown())
         };
-        for a in &f.attrs {
+        // (`@ignorable` changes what's accepted, not what the program does.)
+        for a in f.attrs.iter().filter(|a| a.name != "ignorable") {
             let args = if a.args.is_empty() {
                 String::new()
             } else {

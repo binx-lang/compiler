@@ -101,7 +101,7 @@ fn bytes_echo(l: net.Listener) {
         }
       }
       c.write_bytes(got)
-      c.read_bytes()
+      let _ = c.read_bytes()
       c.close()
     }
   }

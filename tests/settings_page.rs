@@ -57,6 +57,7 @@ fn every_setting_and_key_is_on_the_settings_page() {
         "@inline",
         "@noinline",
         "@cold",
+        "@ignorable",
         "@unchecked(overflow)",
         "@unchecked(bounds)",
         "@checked",
@@ -66,7 +67,7 @@ fn every_setting_and_key_is_on_the_settings_page() {
     // The settings the parser accepts: a new one must be added above too.
     let parser = read("src/parser.rs");
     assert!(
-        parser.contains(r#""inline" | "noinline" | "cold" | "checked" => &[],"#),
+        parser.contains(r#""inline" | "noinline" | "cold" | "checked" | "ignorable" => &[],"#),
         "a new setting on a function: add it to docs/settings.md and to this test"
     );
     for key in [

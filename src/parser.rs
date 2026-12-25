@@ -1389,10 +1389,10 @@ impl Parser {
             }
             let allowed: &[&str] = match name.as_str() {
                 "unchecked" => &["overflow", "bounds"],
-                "inline" | "noinline" | "cold" | "checked" => &[],
+                "inline" | "noinline" | "cold" | "checked" | "ignorable" => &[],
                 _ => {
                     return Err(Diag::new(format!("there is no setting `@{name}`"), span).help(
-                        "the settings are `@inline`, `@noinline`, `@cold`, `@checked` (every check on, whatever the profile), and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)",
+                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)",
                     ))
                 }
             };

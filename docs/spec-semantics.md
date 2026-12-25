@@ -1074,6 +1074,8 @@ fn main() {
 
 Comparisons do not chain (`1 < 2 < 3` is an error: `comparisons cannot be chained`). Mixing operand types is always an error (`` `*` cannot be used with Float and Int``), except for the literal conversions of 2.1.
 
+A call that is a statement, or the last line of a `-> !` function, must not give a value: `` `f(x)` gives Int, and nothing uses it``. The exceptions are a call whose type is a result (3.7: its failure passes up), `m.remove(k)`, `ch.receive()`, and a function marked `@ignorable` (3.8). `let _ = f(x)` drops a value on purpose.
+
 ### 3.8 Function settings
 
 A function may be preceded by settings, one per line:
@@ -1081,6 +1083,7 @@ A function may be preceded by settings, one per line:
 | Setting | Effect on meaning |
 |---|---|
 | `@inline`, `@noinline`, `@cold` | none (speed hints only) |
+| `@ignorable` | none: a call of the function may be a statement although it gives a value |
 | `@unchecked(overflow)` | `+ - *` on `Int` wrap instead of panicking in this function (2.3) |
 | `@unchecked(bounds)` | list index and byte position checks are removed in this function; a bad index is undefined behaviour |
 | `@unchecked` | both |

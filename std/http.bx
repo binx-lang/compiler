@@ -679,7 +679,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
     if head_end < 0 {
       // Need more of the request head.
       if buf.len() > 65536 {
-        write(conn, out + error_response(431))
+        let _ = write(conn, out + error_response(431))
         refused = true
         break
       }
@@ -705,7 +705,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
         none -> {
           // Half a head that stopped coming; a quiet connection only closes.
           if late and buf.len() > 0 {
-            write(conn, error_response(408))
+            let _ = write(conn, error_response(408))
             refused = true
           }
           break
@@ -722,7 +722,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
 
     match bx_http_parse_head(buf, head_end) {
       none -> {
-        write(conn, out + error_response(400))
+        let _ = write(conn, out + error_response(400))
         refused = true
         break
       }
@@ -732,7 +732,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
         // less than -1 for a body in chunks.
         let meta = bx_http_meta(buf, head_end, parts[3])
         if meta == -1 {
-          write(conn, out + error_response(400))
+          let _ = write(conn, out + error_response(400))
           refused = true
           break
         }
@@ -764,17 +764,17 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
             }
             Cut -> break
             Late -> {
-              write(conn, error_response(408))
+              let _ = write(conn, error_response(408))
               refused = true
               break
             }
             Malformed -> {
-              write(conn, out + error_response(400))
+              let _ = write(conn, out + error_response(400))
               refused = true
               break
             }
             TooBig -> {
-              write(conn, out + error_response(413))
+              let _ = write(conn, out + error_response(413))
               refused = true
               break
             }
@@ -816,7 +816,7 @@ fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, S
         }
         out = out + res.encode_for(req.method, keep_alive)
         if not keep_alive {
-          write(conn, out)
+          let _ = write(conn, out)
           break
         }
         // Another whole request already here: answer it too before writing.
@@ -879,6 +879,7 @@ type Stream {
 
   // Sends `text` to the client at once. false when it couldn't: the client
   // has gone.
+  @ignorable
   fn write(self, text: String) -> Bool {
     if text.len() == 0 {
       return self.alive()
@@ -891,21 +892,25 @@ type Stream {
   }
 
   // Sends bytes at once (any data, not only text).
+  @ignorable
   fn write_bytes(self, data: Bytes) -> Bool {
     self.write(bx_http_raw(data))
   }
 
   // Sends one Server-Sent Event.
+  @ignorable
   fn send(self, e: Event) -> Bool {
     self.write(e.encode())
   }
 
   // Sends an event with only data: what the browser's `onmessage` gets.
+  @ignorable
   fn data(self, text: String) -> Bool {
     self.send(Event(data: text))
   }
 
   // Sends a named event: the browser's addEventListener(name, ...) gets it.
+  @ignorable
   fn event(self, name: String, text: String) -> Bool {
     self.send(Event(data: text, name: name))
   }
@@ -915,6 +920,7 @@ type Stream {
     seconds, it keeps proxies from closing a quiet connection, and finds
     out sooner that a client has gone.
   */
+  @ignorable
   fn comment(self, text: String) -> Bool {
     self.write(": {one_line(text)}\n\n")
   }

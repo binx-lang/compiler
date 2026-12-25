@@ -66,7 +66,7 @@ fn main() {
   mail.send("a")
   mail.send("b")
   let l = spawn listener(channel())
-  process.register(l, "listener")
+  let _ = process.register(l, "listener")
   for i in 0..5 {
     spawn worker(1000000)
   }

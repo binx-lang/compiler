@@ -93,6 +93,7 @@ type Conn {
   }
 
   // Sends all of `data`. false if the connection is broken.
+  @ignorable
   fn write(self, data: String) -> Bool {
     var done = 0
     while done < data.len() {
@@ -158,6 +159,7 @@ type Conn {
   }
 
   // `write` for binary protocols: sends all of `data`.
+  @ignorable
   fn write_bytes(self, data: Bytes) -> Bool {
     var done = 0
     while done < data.len() {

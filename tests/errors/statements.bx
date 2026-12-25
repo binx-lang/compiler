@@ -388,3 +388,27 @@ fn main() {
     none -> false
   }
 }
+
+// case: `greet("Ana")` gives String, and nothing uses it
+fn greet(name: String) -> String {
+  "Bonjour {name}"
+}
+
+fn main() {
+  greet("Ana")
+}
+
+// case: `add([1, 2, 3], 4)` gives List[Int], and nothing uses it
+fn add(xs: List[Int], n: Int) -> List[Int] {
+  var out = xs
+  out.push(n)
+  out
+}
+
+fn save() -> ! {
+  add([1, 2, 3], 4)
+}
+
+fn main() -> ! {
+  save()
+}

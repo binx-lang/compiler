@@ -237,6 +237,7 @@ var found: User? = none
 - Assigning to a `let` variable is a compile error. Assigning to a field (`user.age = 3`) or list item (`xs[0] = 3`) needs the root variable to be a `var`.
 - Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=`. They work on variables, fields and list items: `xs[0] *= 2`, `user.age += 1`.
 - `i++` and `i--` add or subtract 1. They're statements of their own, on their own line, never part of an expression: `let j = i++` is an error, which avoids the classic "was it incremented before or after?" confusion.
+- **A call's answer nobody uses is an error** too: see [An answer nobody uses](#an-answer-nobody-uses).
 - **Unused variables are errors**, as in Go: a `let` or `var` whose value is never used stops the build. A plain assignment (`y = 3`) doesn't count as using it. Remove the variable, or start its name with `_` (`let _reply = conn.read()`) when ignoring a value is intended, or write `let _ = conn.read()` (a block can have any number of those). `binx check --fix` removes them for you after showing the change (see [cli.md](cli.md#binx-check)). Function parameters and `for` loop variables are exempt.
 - A name can't be declared twice in the same block. An inner block (inside `if`, `for` and so on) may declare a new variable with the same name; it hides the outer one until that block ends.
 - Function parameters are immutable.
@@ -317,13 +318,14 @@ fn checksum(data: Bytes) -> Int {
 |---|---|---|
 | `@inline` | Asks to copy the function into every place that calls it (no call cost; checks often fold away there) | none lost |
 | `@noinline` | Asks never to do that (keeps a rarely used function out of a hot loop) | none lost |
+| `@ignorable` | A call may leave its answer unused (see [below](#an-answer-nobody-uses)) | none lost |
 | `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none lost |
 | `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked in this function: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. As in Rust's release builds and C | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked in this function. As in C | a bad index reads or writes outside the list |
 | `@unchecked` | Both | both |
 | `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere (for code handling money or outside input) | none lost: it adds safety |
 
-- **Every setting is printed** by `binx build`, `run`, `test` and `check`, with where it's written, and that can't be turned off:
+- **Every setting but `@ignorable` is printed** by `binx build`, `run`, `test` and `check`, with where it's written, and that can't be turned off:
   ```
   settings:
     @unchecked(overflow) on `checksum` (src/hash.bx:12)
@@ -924,6 +926,37 @@ fn save_report(path: String, big: Bool) -> ! {
 ```
 
 Without the type (`let n = if big { count(a) } else { count(b) }`), a failure passes up from that line, and `n` is the plain value.
+
+### An answer nobody uses
+
+A call on a line of its own, when the function gives something back, is an error:
+
+```
+fn with_tax(cents: Int) -> Int {
+  cents * 114975 / 100000
+}
+
+fn main() {
+  var price = 1000
+  with_tax(price)              // error: `with_tax(price)` gives Int, and nothing uses it
+  price = with_tax(price)      // what was meant
+}
+```
+
+It's nearly always a mistake: values are copied in BinX, so a function that "changes" one gives the changed copy back, and dropping it does nothing at all. When you do mean to ignore the answer, say so: `let _ = with_tax(price)`.
+
+These need nothing:
+
+- **A call that can fail** (`T!`): it's there for what it does (`db.run("commit")`), and its failure still passes up or is handled.
+- **`map.remove(key)`** and **`channel.receive()`**: removing and waiting are the point.
+- **Functions marked `@ignorable`**, such as writing to a connection (`c.write`, and an event stream's `s.data`), whose answer only says whether the other side is still there, and `p.wait()`. Put the mark on your own functions when the answer is a detail:
+
+```
+@ignorable
+fn log(text: String) -> Bool {
+  ...
+}
+```
 
 ### Kinds of failure: `NotFound`, `Invalid`, ...
 

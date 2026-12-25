@@ -516,7 +516,7 @@ type Manager {
   // Ends the whole connection with GOAWAY and this error code.
   var fn fail(self, code: Int, why: String) {
     let payload = be32(self.last_peer_stream) + be32(code) + why.to_bytes()
-    self.link.write(self.out + frame_bytes(GOAWAY, 0, 0, payload))
+    let _ = self.link.write(self.out + frame_bytes(GOAWAY, 0, 0, payload))
     self.out = empty()
     self.lose("HTTP/2 error: {why}")
   }

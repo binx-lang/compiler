@@ -803,7 +803,7 @@ error: there is no setting `@fast`
   |
 1 | @fast
   |  ^^^^
-  = help: the settings are `@inline`, `@noinline`, `@cold`, `@checked` (every check on, whatever the profile), and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)
+  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), and `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`)
 ```
 
 ### `@unchecked` doesn't know `speed`
@@ -9091,6 +9091,54 @@ error: the result of this line goes nowhere
 5 |     none -> false
   |             ^^^^^
   = help: use the value, or remove the line; where there is nothing to do, like in a `match` case, write `{}`
+```
+
+### `greet("Ana")` gives String, and nothing uses it
+
+```binx
+fn greet(name: String) -> String {
+  "Bonjour {name}"
+}
+
+fn main() {
+  greet("Ana")
+}
+```
+
+```text
+error: `greet("Ana")` gives String, and nothing uses it
+ --> app.bx:6:3
+  |
+6 |   greet("Ana")
+  |   ^^^^^^^^^^^^
+  = help: keep it (`let answer = greet("Ana")`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = greet("Ana")`
+```
+
+### `add([1, 2, 3], 4)` gives List[Int], and nothing uses it
+
+```binx
+fn add(xs: List[Int], n: Int) -> List[Int] {
+  var out = xs
+  out.push(n)
+  out
+}
+
+fn save() -> ! {
+  add([1, 2, 3], 4)
+}
+
+fn main() -> ! {
+  save()
+}
+```
+
+```text
+error: `add([1, 2, 3], 4)` gives List[Int], and nothing uses it
+ --> app.bx:8:3
+  |
+8 |   add([1, 2, 3], 4)
+  |   ^^^^^^^^^^^^^^^^^
+  = help: keep it (`let answer = add([1, 2, 3], 4)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = add([1, 2, 3], 4)`
 ```
 
 ## tags
