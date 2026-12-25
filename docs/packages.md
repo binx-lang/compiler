@@ -210,7 +210,7 @@ A package marked "via a package" stays at the version the package that needs it 
 - **Builds are reproducible.** Every build, on every computer, uses the commits in the lock, until you run `binx add`, `binx remove` or `binx update`, or raise a version in `binx.json` yourself.
 - **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked, and `binx update` stops and tells you the tag moved.
 - **The downloads are checked against it**, on every build and by `binx update` too: files that changed on your computer never get into a new lock.
-- **A package stays in its folder.** One that holds a symbolic link, or that depends on a folder outside itself (`../other`), is refused, since it could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
+- **A downloaded package stays in its folder.** One that holds a symbolic link, or that depends on a folder outside itself (`../other`), is refused, since it could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
 - **Changed files stop the build.** Before using a package, BinX checks its files against the checksum in the lock, those of the folders inside it that it uses (`"parser": "./parser"`) included. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
 
 ## Signed packages
@@ -307,11 +307,11 @@ $ binx add github.com/acme/postgress
 binx: github.com/acme/postgress looks like github.com/binx-packages/postgres, but isn't it: bad packages take names like that. If it's the one you want, say so: binx add --exact github.com/acme/postgress
 ```
 
-It compares with BinX's own packages, and with the ones your project already has: one letter more, less or different, two letters swapped, a `0` for an `o`, a `-` left out, and letters from other alphabets that look the same. `--exact` adds it anyway. A package of another owner with exactly a known name (`github.com/acme/redis`) is added, with a note.
+It compares with BinX's own packages, and with the ones your project already has: one letter more, less or different, two letters swapped, a `0` for an `o`, a `-` left out, and letters from other alphabets that look the same. Names under 5 letters (`mail`, `grpc`) are too close to each other for this: for those, only the `-` and the letters that look the same are caught. It checks the package you add, not the ones it brings: `binx deps` shows those. `--exact` adds it anyway. A package of another owner with exactly a known name (`github.com/acme/redis`) is added, with a note.
 
 ### New versions wait
 
-A hijacked version is usually found out in hours or days. So `binx add` and `binx update` take a version only when it has been out for **7 days**:
+A hijacked version is usually found out in hours or days. So `binx update` takes a version only when it has been out for **7 days**, and so does `binx add` for the packages in the index. For any other package, or when the index can't be reached, `binx add` takes the newest version at once, and a branch (`@main`) never waits:
 
 ```
 $ binx update
@@ -323,7 +323,7 @@ everything is up to date
 - **A security fix doesn't wait.** If the version you use has a known problem and the new one fixes it ([the list](#security-binx-audit)), it's taken right away.
 - **Your own repositories on this computer don't wait** (`file://` addresses and folders).
 - **Change it** in `binx.json`: `"packages": {"wait_days": 14}`, or `0` for no wait.
-- **How BinX knows how old a version is:** not from the author's dates, which anyone can make up. The packages index writes down when it first saw each version, and of which code. For a package the index doesn't have, it's the day your computer first saw that version. If a tag moves to other code, it's new again.
+- **How BinX knows how old a version is:** not from the author's dates, which anyone can make up. The packages index writes down when it first saw each version, and of which code. For a package the index doesn't have, `binx update` counts from the day your computer first saw that version. If a tag moves to other code, it's new again.
 - When a package has no version older than that, `binx add` takes its newest: there's nothing safer to offer.
 
 ### What an update changed
@@ -343,11 +343,11 @@ money wants to use the network, which binx.json doesn't allow: if it should, run
 
 Most updates have no `look` line at all. A list of prices that starts talking to a server is worth five minutes of your time. If you don't like what you see, `git checkout binx.json binx.lock` puts the old version back.
 
-These are signs, not proof: code can hide a server's name by building it from pieces. What it can't do is reach that server without the `network` permission.
+These are signs, not proof: code can hide a server's name by building it from pieces. What it can't do is reach that server without the `network` permission, its own or that of a package it uses.
 
 ## Permissions: what a package can reach
 
-BinX code reaches the world only through the standard library, so the compiler knows exactly what each package can do from its imports: a package that never imports `net`, `tls` or `http` can't open a connection, whatever its code says.
+BinX code reaches the world only through the standard library, so the compiler knows exactly what each package can do from its imports: a package that never imports `net`, `tls` or `http` can't open a connection by itself, whatever its code says. It can still ask another package that may: if `money` uses `postgres`, and you allowed `postgres` the network, `money` reaches it through `postgres`. `binx check --permissions` lists those too (`package money, through package postgres: network`), and [`"strict_network"`](settings.md) limits the servers for everyone.
 
 | Permission | Needed to import | Lets it |
 |---|---|---|

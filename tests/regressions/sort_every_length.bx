@@ -1,0 +1,79 @@
+// Every length up to 300 is sorted: short lists go through fixed networks
+// (2, 4, 8 and 16 values, or two runs of 16 at once), longer ones are merged
+// or split by their bits, and each way has its edges. Checked against a sort
+// that's too simple to be wrong.
+
+// Numbers in an order that depends on `kind`: any, few different, almost
+// sorted, backwards, and the largest and smallest an Int holds.
+fn numbers(n: Int, kind: Int) -> List[Int] {
+  var out: List[Int] = []
+  var x = 88172645463325252 + n
+  for i in 0..n {
+    x = x ^ (x << 13)
+    x = x ^ ((x >> 7) & 0x1FFFFFFFFFFFFFF)
+    x = x ^ (x << 17)
+    let v = match kind {
+      0 -> x
+      1 -> x & 3
+      2 -> if x & 15 == 0 { x & 255 } else { i }
+      3 -> n - i
+      _ -> if x & 1 == 0 { 9_223_372_036_854_775_807 } else { 0 - 9_223_372_036_854_775_807 + (x & 2) }
+    }
+    out.push(v)
+  }
+  out
+}
+
+fn simple(xs: List[Int]) -> List[Int] {
+  var out = xs
+  for i in 1..out.len() {
+    let v = out[i]
+    var j = i
+    while j > 0 and out[j - 1] > v {
+      out[j] = out[j - 1]
+      j -= 1
+    }
+    out[j] = v
+  }
+  out
+}
+
+fn main() {
+  var wrong = 0
+  var lists = 0
+  for n in 0..301 {
+    for kind in 0..5 {
+      let xs = numbers(n, kind)
+      let right = simple(xs)
+
+      var ints = xs
+      ints.sort()
+      if ints != right {
+        wrong += 1
+        print("{n} numbers of kind {kind} aren't sorted")
+      }
+
+      // The same as Floats, and backwards by a key.
+      var floats: List[Float] = []
+      for x in xs {
+        floats.push((x >> 12).to_float())
+      }
+      floats.sort()
+      for i in 0..n {
+        if floats[i] != (right[i] >> 12).to_float() {
+          wrong += 1
+        }
+      }
+
+      var down = xs
+      down.sort_by(fn(x: Int) => 0 - (x >> 1))
+      for i in 1..n {
+        if down[i - 1] >> 1 < down[i] >> 1 {
+          wrong += 1
+        }
+      }
+      lists += 1
+    }
+  }
+  print("{lists} lists, {wrong} wrong")
+}

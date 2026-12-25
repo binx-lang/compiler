@@ -1747,6 +1747,9 @@ struct Checker {
     /// The function type a closure is given to (from `coerce`), which gives
     /// the types of parameters written without one.
     closure_want: Option<Type>,
+    /// The parameters' types when only they are known: `sort_by`'s function
+    /// gives what it likes.
+    closure_takes: Option<Vec<Type>>,
     /// In a closure whose result type is worked out from its body.
     closure_infer: bool,
     /// The function type of a list literal's items, for closures in it.
@@ -1836,6 +1839,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         closures: HashMap::new(),
         frames: std::cell::RefCell::new(Vec::new()),
         closure_want: None,
+        closure_takes: None,
         closure_infer: false,
         item_want: None,
         num_want: None,
@@ -2625,7 +2629,9 @@ impl Checker {
             .sigs
             .iter()
             .filter(|(k, s)| {
-                k.starts_with(&prefix) && !s.method.as_ref().is_some_and(|m| m.private)
+                // `city$default` is a field's default, not a method.
+                k.strip_prefix(&prefix).is_some_and(|n| !n.contains('$'))
+                    && !s.method.as_ref().is_some_and(|m| m.private)
             })
             .collect();
         found.sort_by_key(|(_, s)| s.order);
@@ -3090,9 +3096,10 @@ impl Checker {
         body: &Block,
     ) -> R<Type> {
         let want = self.closure_want.take();
+        let takes = self.closure_takes.take();
         let (wp, wr) = match &want {
             Some(Type::Func(p, r)) => (Some(p.clone()), Some((**r).clone())),
-            _ => (None, None),
+            _ => (takes, None),
         };
         if let (Some(wp), Some(w)) = (&wp, &want) {
             if wp.len() != params.len() {
@@ -4264,7 +4271,7 @@ impl Checker {
                             Some("a missing value is `none`, and only optional types (like `String?`) can hold it")
                         }
                         "_" => Some("`_` throws a value away, so it can't be read: give it a name, like `let result = ...`"),
-                        "this" | "self" => Some("BinX has no `this`: a function gets the value as its first parameter, like `fn describe(c: City) -> String`, called as `city.describe()`"),
+                        "this" | "self" => Some("only a method has `self` (and there's no `this`): write `fn describe(self) -> String { ... }` inside `type City { ... }`, and call it as `city.describe()`"),
                         _ => None,
                     };
                     if let Some(help) = known {
@@ -5893,7 +5900,7 @@ impl Checker {
                 format!("`sort` doesn't know the order of {} values", self.tn(item)),
                 e.span,
             )
-            .help("say what to sort by: `trucks.sort_by(fn(t: Truck) -> String { t.name })`, or which of two goes first: `trucks.sort_with(fn(a: Truck, b: Truck) -> Bool { a.stops < b.stops })`"));
+            .help("say what to sort by: `trucks.sort_by(fn(t) => t.name)`, or which of two goes first: `trucks.sort_with(fn(a, b) => a.stops < b.stops)`"));
         }
         if matches!(name, "contains" | "find") {
             if let Some(inside) = self.no_equality(item, &mut HashSet::new()) {
@@ -5948,12 +5955,32 @@ impl Checker {
         let item = &read_as(item);
         let what = self.tn(item);
         let help = if by_key {
-            format!("give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: {what}) -> String {{ ... }})`")
+            format!("give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x) => ...)`, where `x` is of type {what}")
         } else {
-            format!("give a function that says if its first item goes before its second: `xs.sort_with(fn(a: {what}, b: {what}) -> Bool {{ ... }})`")
+            format!("give a function that says if its first item goes before its second: `xs.sort_with(fn(a, b) => ...)`, where `a` and `b` are of type {what}")
         };
         if args.len() != 1 {
             return Err(Diag::new(format!("`{name}` takes 1 function"), e.span).help(help));
+        }
+        // The items say what a function written here takes.
+        let takes = vec![item.clone(); if by_key { 1 } else { 2 }];
+        if let ExprKind::Closure { params, .. } = &args[0].value.kind {
+            if params.len() != takes.len() {
+                return Err(Diag::new(
+                    format!(
+                        "`{name}` gives its function {} item(s) at a time, but this one takes {}",
+                        takes.len(),
+                        params.len()
+                    ),
+                    args[0].value.span,
+                )
+                .help(help));
+            }
+            if by_key {
+                self.closure_takes = Some(takes);
+            } else {
+                self.closure_want = Some(Type::Func(takes, Box::new(Type::Bool)));
+            }
         }
         let t = self.expr(&args[0].value, true)?;
         let fits = match &t {
@@ -6133,6 +6160,24 @@ impl Checker {
         Ok(Type::Enum(eid))
     }
 
+    /// `err(NotFound)` and `some(Waiting)` read as "when it's this one", but a
+    /// name inside a pattern is a new variable: it would take every value.
+    fn not_a_case(&self, name: &str, t: &Type, span: Span) -> R<()> {
+        let error = matches!(t, Type::Struct(sid) if self.structs[*sid].name == "Error");
+        let help = if error && FAILURE_KINDS.contains(&name) {
+            format!("to handle one kind of failure, write `err(e) -> match e.kind {{ {name} -> ...  _ -> ... }}`, or `catch {name} {{ ... }}` after the call")
+        } else if matches!(t, Type::Enum(eid) if self.case_of(*eid, name, span).is_ok()) {
+            format!("give the value a name and look at it inside: `x -> match x {{ {name} -> ...  _ -> ... }}`")
+        } else {
+            return Ok(());
+        };
+        Err(Diag::new(
+            format!("`{name}` here would be a new variable that takes every value, not the case `{name}`"),
+            span,
+        )
+        .help(help))
+    }
+
     fn match_expr(&mut self, e: &Expr, scrut: &Expr, arms: &[Arm], need_value: bool) -> R<Type> {
         let num = self.num_want.take();
         let st = self.expr_result(scrut, true)?;
@@ -6142,7 +6187,7 @@ impl Checker {
             ));
         }
         let mut branches = Vec::new();
-        for arm in arms {
+        for (i, arm) in arms.iter().enumerate() {
             let ok = match (&arm.pat, &st) {
                 (Pattern::Wildcard, _) => true,
                 (Pattern::None | Pattern::Some(_), Type::Opt(_)) => true,
@@ -6172,9 +6217,13 @@ impl Checker {
                     d
                 });
             }
+            if let Some(d) = never_runs(&arms[..i], arm) {
+                return Err(d);
+            }
             self.scopes.push(HashMap::new());
             if let (Pattern::Some(name), Type::Opt(inner)) = (&arm.pat, &st) {
                 if name != "_" {
+                    self.not_a_case(name, inner, arm.pat_span)?;
                     self.declare(name, arm.pat_span, (**inner).clone(), false)?;
                 }
             }
@@ -6195,6 +6244,7 @@ impl Checker {
                 }
                 for (b, (_, ft)) in binds.iter().zip(&fields) {
                     if b != "_" {
+                        self.not_a_case(b, ft, arm.pat_span)?;
                         self.declare(b, arm.pat_span, ft.clone(), false)?;
                     }
                 }
@@ -6246,6 +6296,24 @@ impl Checker {
         }
         self.join(&branches, e.span, "the arms of this `match`")
     }
+}
+
+/// An arm of a `match` that an arm above it leaves nothing to: the same case
+/// again, or anything after `_`.
+fn never_runs(above: &[Arm], arm: &Arm) -> Option<Diag> {
+    let what = above.iter().find_map(|a| match (&a.pat, &arm.pat) {
+        (Pattern::Wildcard, _) => Some("`_`, which takes every value,".to_string()),
+        (Pattern::Some(_), Pattern::Some(_)) => Some("another `some(...)`".into()),
+        (Pattern::Case(x, _), Pattern::Case(y, _)) if x == y => Some(format!("another `{x}`")),
+        (Pattern::Case(..), _) => None,
+        (x, y) if x == y => Some("the same value".into()),
+        _ => None,
+    })?;
+    Some(
+        Diag::new("this arm never runs", arm.pat_span).help(format!(
+            "{what} is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`"
+        )),
+    )
 }
 
 /// The built-in failure kinds, in the order of the `Failure` enum. Web

@@ -135,6 +135,12 @@ fn edges_match_go() {
     check("edges");
 }
 
+/// The quick way of `time.parse` against the careful one, over 10,000 texts.
+#[test]
+fn both_ways_of_reading_agree() {
+    check("reading");
+}
+
 #[test]
 fn json_writes_and_reads_iso_text() {
     check("json");

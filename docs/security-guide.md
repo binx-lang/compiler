@@ -8,7 +8,7 @@ This page is the practical guide. [Safety and security](security.md) has the ful
 
 **In a hurry?** Three things give you most of it:
 
-1. Turn on [the sandbox](#4-lock-the-program-down) and [strict network mode](#5-choose-which-servers-it-may-call) in `binx.json`.
+1. Turn on [the sandbox](#4-lock-the-program-down) (projects made with `binx new` have it: change `"unsupported"` to `"refuse"` before going live) and [strict network mode](#5-choose-which-servers-it-may-call) in `binx.json`.
 2. Mark secrets with [`#[Sensitive]`](#3-keep-secrets-out-of-logs).
 3. Run [`binx audit`](#7-know-whats-inside) in CI.
 
@@ -55,7 +55,7 @@ You didn't turn anything on. That's how BinX works by default.
 | The program starts doing something it never did | It tells you, or refuses | `binx test --record` once |
 | Somebody looking where nobody should | It tells you | [Set a trap](#8-set-traps) |
 | A package changed after you reviewed it | The build stops | Commit `binx.lock` |
-| SQL injection | A visitor's text inside SQL stops the build | Use `?` or `$1` |
+| SQL injection | A visitor's text inside SQL stops the build, unless a function marked `@trusted` vouches for it, in your code or in a package (`binx check --permissions` lists those) | Use `?` or `$1` |
 | A visitor's text read as HTML (XSS) | The same, in `http.html` | Use `http.escape` |
 | Shell injection | There is no shell | Use `command` |
 | Secrets in logs | Written as `[hidden]` | Mark the field |
@@ -398,7 +398,7 @@ It takes the same way as a [trap](#8-set-traps): the standard error output, and 
 
 ## Before you go live
 
-- [ ] `"sandbox"` is on, with only the folders the program needs.
+- [ ] `"sandbox"` is on, with only the folders the program needs, and `"unsupported": "refuse"`.
 - [ ] `"strict_network"` lists the servers it calls.
 - [ ] [`binx.behaviour`](#9-hold-it-to-what-it-does) lists what the program does, and somebody hears about the rest.
 - [ ] There's a [trap](#8-set-traps) or two, and somebody hears about it.
@@ -409,6 +409,7 @@ It takes the same way as a [trap](#8-set-traps): the standard error output, and 
 - [ ] `binx.lock` is in git, and `.env` isn't.
 - [ ] `binx audit` runs in CI.
 - [ ] Visitors reach it over HTTPS ([`http.serve_tls`](stdlib.md#tls-encrypted-connections), or a proxy in front).
+- [ ] Behind a proxy on the same computer, it listens on `127.0.0.1` only ([`http.serve_at`](stdlib.md#http-an-http11-server)), so nobody goes around the proxy.
 - [ ] It isn't built with `--unchecked`.
 
 ## What BinX can't do for you

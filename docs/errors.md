@@ -1664,6 +1664,125 @@ error: every case of `Route` needs a `Route` value, so none could ever be create
   = help: give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list
 ```
 
+### `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+
+```binx
+fn find(id: Int) -> String! {
+  if id != 1 {
+    return NotFound("order {id} not found")
+  }
+  "Laval"
+}
+
+fn main() {
+  match find(2) {
+    ok(city) -> print(city)
+    err(NotFound) -> print("no such order")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+  --> app.bx:11:5
+   |
+11 |     err(NotFound) -> print("no such order")
+   |     ^^^^^^^^^^^^^
+   = help: to handle one kind of failure, write `err(e) -> match e.kind { NotFound -> ...  _ -> ... }`, or `catch NotFound { ... }` after the call
+```
+
+### `Waiting` here would be a new variable that takes every value, not the case `Waiting`
+
+```binx
+enum Status {
+  Waiting
+  Sent
+}
+
+fn main() {
+  let s: Status? = Sent
+  match s {
+    some(Waiting) -> print("soon")
+    some(_) -> print("on its way")
+    none -> print("no order")
+  }
+}
+```
+
+```text
+error: `Waiting` here would be a new variable that takes every value, not the case `Waiting`
+ --> app.bx:9:5
+  |
+9 |     some(Waiting) -> print("soon")
+  |     ^^^^^^^^^^^^^
+  = help: give the value a name and look at it inside: `x -> match x { Waiting -> ...  _ -> ... }`
+```
+
+### this arm never runs
+
+```binx
+fn main() {
+  let city: String? = "Laval"
+  match city {
+    some(c) -> print(c)
+    none -> print("no city")
+    some(c) -> print("to {c}")
+  }
+}
+```
+
+```text
+error: this arm never runs
+ --> app.bx:6:5
+  |
+6 |     some(c) -> print("to {c}")
+  |     ^^^^^^^
+  = help: another `some(...)` is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`
+```
+
+### this arm never runs
+
+```binx
+fn main() {
+  match 3 {
+    1 -> print("one")
+    _ -> print("many")
+    2 -> print("two")
+  }
+}
+```
+
+```text
+error: this arm never runs
+ --> app.bx:5:5
+  |
+5 |     2 -> print("two")
+  |     ^
+  = help: `_`, which takes every value, is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`
+```
+
+### this arm never runs
+
+```binx
+fn main() {
+  match "Laval" {
+    "Laval" -> print("north")
+    "Laval" -> print("again")
+    _ -> print("elsewhere")
+  }
+}
+```
+
+```text
+error: this arm never runs
+ --> app.bx:4:5
+  |
+4 |     "Laval" -> print("again")
+  |     ^^^^^^^
+  = help: the same value is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`
+```
+
 ## Values, operators and calls
 
 ### `json.decode` takes one argument: the JSON text
@@ -3898,7 +4017,7 @@ error: `this` is not a BinX name
   |
 6 |   this.name
   |   ^^^^
-  = help: BinX has no `this`: a function gets the value as its first parameter, like `fn describe(c: City) -> String`, called as `city.describe()`
+  = help: only a method has `self` (and there's no `this`): write `fn describe(self) -> String { ... }` inside `type City { ... }`, and call it as `city.describe()`
 ```
 
 ### function `explode` is not defined
@@ -4391,6 +4510,29 @@ error: `return` in the middle of a calculation
 9 |     none -> return
   |             ^^^^^^
   = help: the calculation would be left half done: store this value first, `let value = match ... { ... -> return }`, then calculate with `value`
+```
+
+### Truck has no method `drive`
+
+```binx
+type Truck {
+  city: String = "Laval"
+  stops: Int
+}
+
+fn main() {
+  let t = Truck(stops: 3)
+  t.drive()
+}
+```
+
+```text
+error: Truck has no method `drive`
+ --> app.bx:8:5
+  |
+8 |   t.drive()
+  |     ^^^^^
+  = help: write it inside `type Truck`: `fn drive(self) {`
 ```
 
 ## files
@@ -5517,6 +5659,23 @@ error: `{` in a string is never closed
   = help: close it with `}`, or write `\{` for a literal brace
 ```
 
+### unknown escape sequence
+
+```binx
+fn main() {
+  print("Bonjour \été")
+}
+```
+
+```text
+error: unknown escape sequence
+ --> app.bx:2:18
+  |
+2 |   print("Bonjour \été")
+  |                  ^^
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+```
+
 ## list_tools
 
 ### `sort` doesn't know the order of Truck values
@@ -5538,7 +5697,7 @@ error: `sort` doesn't know the order of Truck values
   |
 7 |   xs.sort()
   |   ^^^^^^^^^
-  = help: say what to sort by: `trucks.sort_by(fn(t: Truck) -> String { t.name })`, or which of two goes first: `trucks.sort_with(fn(a: Truck, b: Truck) -> Bool { a.stops < b.stops })`
+  = help: say what to sort by: `trucks.sort_by(fn(t) => t.name)`, or which of two goes first: `trucks.sort_with(fn(a, b) => a.stops < b.stops)`
 ```
 
 ### cannot modify `xs`: it was declared with `let`
@@ -5628,7 +5787,7 @@ error: `sort_by` takes 1 function
   |
 3 |   xs.sort_by()
   |   ^^^^^^^^^^^^
-  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: Int) -> String { ... })`
+  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x) => ...)`, where `x` is of type Int
 ```
 
 ### `sort_by` can't use this: it is fn(Int) -> Bool
@@ -5646,7 +5805,25 @@ error: `sort_by` can't use this: it is fn(Int) -> Bool
   |
 3 |   xs.sort_by(fn(x: Int) -> Bool { x > 1 })
   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x: Int) -> String { ... })`
+  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x) => ...)`, where `x` is of type Int
+```
+
+### `sort_by` gives its function 1 item(s) at a time, but this one takes 2
+
+```binx
+fn main() {
+  var xs = [3, 1, 2]
+  xs.sort_by(fn(a, b) => a < b)
+}
+```
+
+```text
+error: `sort_by` gives its function 1 item(s) at a time, but this one takes 2
+ --> app.bx:3:14
+  |
+3 |   xs.sort_by(fn(a, b) => a < b)
+  |              ^^^^^^^^^^^^^^^^^
+  = help: give a function from an item to what it's sorted by, a number or a text: `xs.sort_by(fn(x) => ...)`, where `x` is of type Int
 ```
 
 ### `sort_with` can't use this: it is Int
@@ -5664,7 +5841,7 @@ error: `sort_with` can't use this: it is Int
   |
 3 |   xs.sort_with(3)
   |                ^
-  = help: give a function that says if its first item goes before its second: `xs.sort_with(fn(a: Int, b: Int) -> Bool { ... })`
+  = help: give a function that says if its first item goes before its second: `xs.sort_with(fn(a, b) => ...)`, where `a` and `b` are of type Int
 ```
 
 ### `insert` takes 2 argument(s), but 1 were given

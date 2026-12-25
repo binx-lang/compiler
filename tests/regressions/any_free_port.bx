@@ -1,0 +1,25 @@
+// native
+// A listener on port 0 gets a free port, and says which.
+import net
+
+fn answer(l: net.Listener) {
+  match l.accept() {
+    some(c) -> {
+      let _ = c.write("bonjour from {l.port > 0}")
+      c.close()
+    }
+    none -> print("no client")
+  }
+}
+
+fn main() -> ! {
+  let a = net.listen(0) ?? panic("no port")
+  let b = net.listen_at(0)
+  print("{a.port > 1023} {b.port > 1023} {a.port != b.port}")
+  spawn answer(a)
+  let c = net.connect("localhost", a.port)
+  print(c.read() ?? "nothing")
+  c.close()
+  a.close_listener()
+  b.close_listener()
+}

@@ -138,3 +138,62 @@ type Stop {
 
 fn main() {
 }
+
+// case: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+fn find(id: Int) -> String! {
+  if id != 1 {
+    return NotFound("order {id} not found")
+  }
+  "Laval"
+}
+
+fn main() {
+  match find(2) {
+    ok(city) -> print(city)
+    err(NotFound) -> print("no such order")
+    err(e) -> print(e.message)
+  }
+}
+
+// case: `Waiting` here would be a new variable that takes every value, not the case `Waiting`
+enum Status {
+  Waiting
+  Sent
+}
+
+fn main() {
+  let s: Status? = Sent
+  match s {
+    some(Waiting) -> print("soon")
+    some(_) -> print("on its way")
+    none -> print("no order")
+  }
+}
+
+// case: this arm never runs
+fn main() {
+  let city: String? = "Laval"
+  match city {
+    some(c) -> print(c)
+    none -> print("no city")
+    some(c) -> print("to {c}")
+  }
+}
+
+// case: this arm never runs
+fn main() {
+  match 3 {
+    1 -> print("one")
+    _ -> print("many")
+    2 -> print("two")
+  }
+}
+
+// case: this arm never runs
+fn main() {
+  match "Laval" {
+    "Laval" -> print("north")
+    "Laval" -> print("again")
+    _ -> print("elsewhere")
+  }
+}

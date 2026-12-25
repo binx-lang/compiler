@@ -69,11 +69,11 @@ What follows a `.` depends on what's before it:
 | A module you imported | Its functions and types | `time.` → `now`, `zone`, `date_time_in`, `Time`, `Zone`... |
 | Text (`String`) | Its methods, with their types | `city.` → `upper() -> String`, `split(String) -> List[String]`, `contains(String) -> Bool`... |
 | A number | Its methods | `n.` → `to_float() -> Float`, `to_decimal() -> Decimal` |
-| A list | `len`, `push`, and `join` for a list of text | `names.` → `len() -> Int`, `push(item: String)`, `join(...)` |
+| A list | Its methods, with their types (`join` for a list of text, `to_bytes` for a `List[Byte]`) | `names.` → `sort()`, `contains(String) -> Bool`, `pop() -> String?`... |
 | A map | `len`, `has`, `remove`, `keys`, `values` | `ages.` → `keys() -> List[String]` |
-| A channel | `send`, `receive`, `close` | |
-| One of your types | Its fields, and your functions whose first parameter is that type (called as methods) | `f.` → `code: String`, `seats: Int`, `describe` |
-| A standard-library type | Its fields and its module's functions that take it first | `t.` (a `time.Time`) → `in_zone`, `add_days`, `is_weekend`, `format`... |
+| A channel | `send`, `receive`, `receive_within`, `close` | |
+| One of your types | Its fields and its methods; after a field, that field's own | `f.` → `code: String`, `seats: Int`, `describe`; `f.code.` → `upper`... |
+| A standard-library type | Its fields and its methods | `t.` (a `time.Time`) → `in_zone`, `add_days`, `is_weekend`, `format`... |
 
 Only what you can actually call that way is offered. For example, `time` has helpers that take a number first, but `n.floor_div(...)` isn't valid code, so they aren't suggested after a number.
 

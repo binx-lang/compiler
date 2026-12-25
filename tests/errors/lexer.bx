@@ -174,3 +174,8 @@ fn main() {
     a {x
     """
 }
+
+// case: unknown escape sequence
+fn main() {
+  print("Bonjour \été")
+}

@@ -281,7 +281,7 @@ type Conn {
   fn run(self, sql: String) -> Int! {
     match self.link {
       Pooled(box) -> {
-        let c = borrow(box)?
+        let c = self.lend(box)?
         let r = c.run(sql)
         c.close()
         r
@@ -309,7 +309,7 @@ type Conn {
   fn execute(self, sql: String, values: List[Value]) -> Outcome! {
     match self.link {
       Pooled(box) -> {
-        let c = borrow(box)?
+        let c = self.lend(box)?
         let r = c.execute(sql, values)
         c.close()
         r
@@ -355,7 +355,7 @@ type Conn {
   fn backup_to(self, path: String) -> ! {
     match self.link {
       Pooled(box) -> {
-        let c = borrow(box)?
+        let c = self.lend(box)?
         match c.backup_to(path) {
           ok -> c.close()
           err(e) -> {
@@ -406,7 +406,7 @@ type Conn {
     }
     match self.link {
       Pooled(box) -> {
-        let c = borrow(box)?
+        let c = self.lend(box)?
         match c.transaction_with(mode, work) {
           ok -> c.close()
           err(e) -> {
@@ -472,11 +472,19 @@ type Conn {
     }
   }
 
+  // A connection of the pool, with this copy's own time limit
+  // (`with_timeout`) in place of the pool's.
+  private fn lend(self, box: Channel[Ask]) -> Conn! {
+    var c = borrow(box)?
+    c.cfg.timeout = self.cfg.timeout
+    c
+  }
+
   // One connection of a pool for yourself (close() gives it back). On a
   // single connection, Invalid: it already is one (as postgres and mysql).
   fn acquire(self) -> Conn! {
     match self.link {
-      Pooled(box) -> borrow(box)
+      Pooled(box) -> self.lend(box)
       Direct(_) -> Invalid("sqlite: acquire takes a connection from a pool (sqlite.pool)")
     }
   }

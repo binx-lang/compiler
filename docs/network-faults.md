@@ -67,7 +67,7 @@ Under a seed, `net.listen(9000)` doesn't open a real port, so the test also runs
 
 Some things happen under a seed even without `--faults`, because real TCP does them too:
 
-- The first write after the other end has closed is sometimes accepted, and its bytes are lost. The error only shows up on the next write. A successful `net.write` means the system took the bytes. It doesn't mean they arrived.
+- The first write after the other end has closed is sometimes accepted, and its bytes are lost. The error only shows up on the next write. A successful `conn.write` means the system took the bytes. It doesn't mean they arrived.
 - A connection nobody accepted is closed when its listener closes.
 - Writing to a closed connection fails. Reading one gives what was already sent, then `none`.
 
@@ -162,7 +162,7 @@ A mistake in them stops the program before it starts, with a message saying what
 
 ## How it works
 
-The simulated network is about 400 lines of C in the runtime, in [`runtime/simnet.c`](https://github.com/binx-lang/compiler/blob/main/runtime/simnet.c):
+The simulated network is about 900 lines of C in the runtime, in [`runtime/simnet.c`](https://github.com/binx-lang/compiler/blob/main/runtime/simnet.c):
 
 - **Sockets:** each simulated socket gets a number no real socket can have. `net`, `tls` and `http` check that number before calling the system. As on the real network, several processes can wait on one socket (acceptors on a listener): something new wakes them all, and those that find nothing wait again.
 - **Connections:** each one is two queues of messages in memory. Every message is stamped with the virtual time it arrives.

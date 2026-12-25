@@ -1,7 +1,7 @@
 // Dates as text: time.Time's `iso()` and `format(layout)`, and what JSON
 // writes for a Time (std/time.bx says what each letter of a layout means).
 // The playground's interpreter has the same in src/interp.rs (time_iso,
-// time_format).
+// time_format). Below them, reading the usual ISO 8601 text (time.parse).
 
 #include "bx.h"
 
@@ -208,4 +208,75 @@ BxStr *bx_time_format(const BxStr *layout, int64_t ns, int64_t off, const BxStr 
     BxStr *r = bx_str_from(out, p - out);
     if (out != small) free(out);
     return r;
+}
+
+// ---------------------------------------------------------------- reading
+
+// Two digits as a number; anything else sets `bad`.
+static inline __attribute__((always_inline)) int64_t two_at(const char *s, unsigned *bad) {
+    unsigned a = (unsigned char)s[0] - '0', b = (unsigned char)s[1] - '0';
+    *bad |= (a > 9) | (b > 9);
+    return a * 10 + b;
+}
+
+static inline __attribute__((always_inline)) int64_t days_since_1970(int64_t y, int64_t m, int64_t d) {
+    y -= m <= 2; // years from the 1st of March, so a leap day comes last
+    int64_t era = y / 400, in_era = y % 400; // y >= 0
+    int64_t yday = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + in_era * 365 + in_era / 4 - in_era / 100 + yday - 719468;
+}
+
+/*
+  The nanoseconds since 1970 of text in its usual form:
+
+    2026-12-17T14:30:05   then a fraction of up to 9 digits or none,
+                          then Z, an offset like -05:00, or nothing
+
+  NOT_READ for any other: `time.parse` (std/time.bx) then reads it step by
+  step, and knows what to say when it's wrong.
+*/
+int64_t bx_time_read(const BxStr *text) {
+    const int64_t NOT_READ = -INT64_MAX;
+    const char *s = text->data;
+    int64_t n = text->len;
+    if (n < 19 || s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != ' ') || s[13] != ':' || s[16] != ':') return NOT_READ;
+    unsigned bad = 0;
+    int64_t y = two_at(s, &bad) * 100 + two_at(s + 2, &bad), mo = two_at(s + 5, &bad), d = two_at(s + 8, &bad);
+    int64_t h = two_at(s + 11, &bad), mi = two_at(s + 14, &bad), sec = two_at(s + 17, &bad);
+    // Years whose every moment an Int of nanoseconds holds.
+    if (bad || y < 1678 || y > 2261 || mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || sec > 59) return NOT_READ;
+    static const unsigned char LONG[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int leap = mo == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    if (d > LONG[mo - 1] + leap) return NOT_READ;
+
+    int64_t i = 19, nano = 0;
+    if (i < n && s[i] == '.') {
+        static const int64_t UNIT[] = {0, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1};
+        int64_t from = ++i;
+        while (i < n && (unsigned char)(s[i] - '0') <= 9) {
+            if (i - from == 9) return NOT_READ;
+            nano = nano * 10 + (s[i++] - '0');
+        }
+        if (i == from) return NOT_READ;
+        nano *= UNIT[i - from];
+    }
+
+    int64_t off = 0;
+    if (i + 6 == n && (s[i] == '+' || s[i] == '-') && s[i + 3] == ':') {
+        int64_t oh = two_at(s + i + 1, &bad), om = two_at(s + i + 4, &bad);
+        if (bad || oh > 23 || om > 59) return NOT_READ;
+        off = (oh * 60 + om) * (s[i] == '-' ? -60 : 60);
+    } else if (i != n && !(i + 1 == n && s[i] == 'Z')) {
+        return NOT_READ;
+    }
+    int64_t secs = ((days_since_1970(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
+    return secs * 1000000000 + nano;
+}
+
+// The offset, in seconds, of a text `bx_time_read` has read.
+int64_t bx_time_read_offset(const BxStr *text) {
+    const char *s = text->data + text->len - 6;
+    if (text->len < 25 || (*s != '+' && *s != '-')) return 0;
+    unsigned bad = 0;
+    return (two_at(s + 1, &bad) * 60 + two_at(s + 4, &bad)) * (*s == '-' ? -60 : 60);
 }

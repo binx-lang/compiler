@@ -1262,6 +1262,8 @@ fn permissions_and_sized_channels() {
         "{list}"
     );
     assert!(!list.contains("package pure"), "{list}");
+    assert!(!list.contains("through package"), "{list}");
+    assert!(!list.contains("vouches"), "{list}");
     assert!(
         list.contains("binx.json has no \"permissions\": packages may use nothing"),
         "{list}"
@@ -1364,6 +1366,64 @@ fn permissions_and_sized_channels() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// `binx check --permissions` also says what a package reaches by asking
+/// another package, and which packages vouch for their own SQL (`@trusted`).
+#[test]
+fn permissions_through_another_package() {
+    let root = std::env::temp_dir().join(format!("binx-through-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    for (name, needs, code) in [
+        (
+            "disk",
+            "",
+            "import fs\n\nfn here(path: String) -> Bool {\n  fs.exists(path)\n}\n",
+        ),
+        (
+            "report",
+            ", \"dependencies\": {\"disk\": \"../disk\"}",
+            "import disk\n\nfn ready() -> Bool {\n  disk.here(\"main.bx\")\n}\n\n@trusted(sql)\nfn table(name: String) -> String {\n  name\n}\n",
+        ),
+    ] {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("binx.json"),
+            format!("{{\"name\": \"{name}\"{needs}}}\n"),
+        )
+        .unwrap();
+        fs::write(dir.join(format!("{name}.bx")), code).unwrap();
+    }
+    fs::write(
+        app.join("binx.json"),
+        "{\"name\": \"shop\", \"dependencies\": {\"report\": \"../report\"}, \"permissions\": {\"disk\": [\"files\"]}}\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("main.bx"),
+        "import report\n\nfn main() {\n  print(report.ready())\n}\n",
+    )
+    .unwrap();
+    assert_eq!(env.run("main.bx"), "true\n");
+    let o = env.binx(&["check", "--permissions", "main.bx"]);
+    let list = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{list}");
+    for want in [
+        "package disk: files\n",
+        "package report, through package disk: files\n",
+        "package report vouches for its own SQL, HTML or code: @trusted at ",
+        "report.bx:7\n",
+    ] {
+        assert!(list.contains(want), "{want} missing:\n{list}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// `binx sbom`: every package with its version, commit and file checksum,
 /// plus the standard library and mbedTLS; the same file every time.
 #[test]
@@ -1421,6 +1481,10 @@ fn sbom_lists_everything_inside() {
         "\"name\": \"Monocypher\"",
         "\"expression\": \"BSD-2-Clause OR CC0-1.0\"",
         "\"name\": \"SQLite\"",
+        "\"name\": \"mlkem-native\"",
+        "\"name\": \"fiat-crypto\"",
+        "\"name\": \"secp256k1\"",
+        "\"name\": \"BoringSSL\"",
         "\"version\": \"3.55.0\"",
         "\"name\": \"Public Domain\"",
         "\"name\": \"money\"",
@@ -1536,6 +1600,16 @@ fn offline_builds_use_only_what_is_here() {
         .output()
         .unwrap();
     assert!(err(&o).contains("binx is offline"), "{}", err(&o));
+
+    // Nor do the commands that look for versions ask the repository.
+    for cmd in [&["update", "--offline"][..], &["outdated", "--offline"][..]] {
+        let o = env.binx(cmd);
+        let said = err(&o) + &String::from_utf8_lossy(&o.stdout);
+        assert!(
+            !o.status.success() && said.contains("binx is offline (--offline)"),
+            "{cmd:?}: {said}"
+        );
+    }
 
     // Vendored, the repository gone: offline builds work. `--offline` after
     // the program file is the program's own argument.

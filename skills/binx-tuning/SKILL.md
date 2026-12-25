@@ -20,7 +20,7 @@ The rule: **start with the default, measure, and change one thing, in one place.
 
 - Put `@checked` on functions that handle money or outside input: they stay fully checked under any profile.
 - `--profile` on the command line wins over binx.json; `--strict` turns every check back on.
-- Measured: `c` equals `--unchecked --no-preempt`. On today's compiler most profiles gain little on typical code (matmul 600x600: 0.60 s in every profile), because the compiler already proves most checks unnecessary. Measure before choosing one; on a web server none is faster than `safe`.
+- `c` equals `--unchecked --no-preempt` for your own code; packages keep every check. Most profiles gain little on typical code, because the compiler already proves most checks unnecessary. Measure before choosing one; on a web server none is faster than `safe`.
 - A profile copies **how the code is built**, not a speed: the processor gets the same checks (or the same missing ones) as that language's compiler emits. Never promise "Rust speed": say "the checks Rust's release build makes", and measure.
 - When a user asks for "Rust speed" or "Go-like behavior", suggest the matching profile and say what it gives up, rather than a list of flags.
 - `binx init` writes `"build": {"profile": "safe"}` into new projects: change that value instead of adding flags.

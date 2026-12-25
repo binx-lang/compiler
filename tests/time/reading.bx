@@ -1,0 +1,65 @@
+// `time.parse` reads the usual form in one pass (runtime/date.c) and every
+// other step by step (std/time.bx). A space at the end takes the second way,
+// so both can be compared: on right texts, and on the same ones with one
+// character changed.
+import time
+
+// What reading gives, as text: the moment and its offset, or the failure.
+fn read(text: String) -> String {
+  match time.parse(text) {
+    ok(t) -> "{t.ns} {t.offset}"
+    err(e) -> e.message.replace(" \"", "\"")
+  }
+}
+
+// The same reading from both ways, or a line saying where they differ.
+fn agree(text: String) -> Bool {
+  let quick = read(text)
+  let careful = read(text + " ").replace(" (expected", "(expected")
+  if quick.replace(" ", "") == careful.replace(" ", "") {
+    return true
+  }
+  print("{text}: {quick}, but step by step: {careful}")
+  false
+}
+
+fn main() {
+  let days = ["1677-09-21", "1677-12-31", "1678-01-01", "1899-12-31", "1900-02-28", "1900-02-29", "1969-12-31", "1970-01-01", "2000-02-29", "2023-02-29", "2024-02-29", "2024-04-31", "2026-00-10", "2026-12-25", "2026-13-01", "2100-02-29", "2261-12-31", "2262-04-11", "2262-04-12", "9999-12-31"]
+  let clocks = ["00:00:00", "08:30:15", "23:59:59", "23:59:60", "24:00:00", "12:60:00", "08:30"]
+  let ends = ["", "Z", "z", ".5", ".123Z", ".123456789Z", ".1234567891Z", ".Z", ",5Z", "+00:00", "-05:00", "+05:45", "-05:17:32", "+24:00", "-05:60", "-0500", "Zz", " Z"]
+  var tried = 0
+  var same = 0
+  for day in days {
+    for clock in clocks {
+      for end in ends {
+        for sep in ["T", " ", "t", "x"] {
+          tried += 1
+          if agree("{day}{sep}{clock}{end}") {
+            same += 1
+          }
+        }
+      }
+    }
+  }
+
+  // One character changed, everywhere.
+  let whole = "2026-12-25T08:30:15.250-05:00"
+  for i in 0..whole.len() {
+    for c in ["0", "9", ":", "/", "-", "+", ".", " ", "Z", "T", "é"] {
+      tried += 1
+      if agree(whole.slice(0, i) + c + whole.slice(i + 1, whole.len())) {
+        same += 1
+      }
+    }
+    tried += 1
+    if agree(whole.slice(0, i)) {
+      same += 1
+    }
+  }
+  print("{same} of {tried} read the same both ways")
+
+  // And what they give, checked with Go.
+  for text in ["2026-12-25T08:30:15Z", "2026-12-25 08:30:15.25-05:00", "1969-12-31T23:59:59.999999999Z", "2000-02-29T00:00:00+05:45"] {
+    print("{text} = {read(text)}")
+  }
+}

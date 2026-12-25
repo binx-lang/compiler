@@ -4,7 +4,7 @@ BinX combines three things that rarely come together: code as simple to read as 
 
 ## Where it shines
 
-**Web services and APIs.** This is what BinX was built around. Each connection gets its own process, so handlers are written as plain top-to-bottom code with no `async`/`await` and no callbacks. A crash in one request stops only that request. JSON encoding and decoding are generated at compile time for your own types. Measured on an M1 Mac, a BinX JSON server answers about 130,000 requests per second in 5 MB of memory, faster than the same server in Go, Erlang and Elixir, and in about a seventh of Rust's memory.
+**Web services and APIs.** This is what BinX was built around. Each connection gets its own process, so handlers are written as plain top-to-bottom code with no `async`/`await` and no callbacks. A crash in one request stops only that request. JSON encoding and decoding are generated at compile time for your own types. Measured on an M1 Mac, a BinX JSON server answers about 150,000 requests per second in 2 to 7 MB of memory, faster than the same server in Rust, Go, Erlang and Elixir, and with 2,000 connections in about a fifth of Rust's memory.
 
 **Real-time and connection-heavy servers.** Chat, notifications, multiplayer game servers, live dashboards, over [WebSockets](stdlib.md#websocket-two-way-connections) or Server-Sent Events. Each user can have their own process holding their state, and a million idle connections fit in about 320 MB. Erlang made this model famous (WhatsApp, Discord); BinX offers it with native speed and a single small executable.
 
@@ -14,7 +14,7 @@ BinX combines three things that rarely come together: code as simple to read as 
 
 **Command-line tools.** Fast startup, one binary to copy, and no runtime to install. Good for internal tools that PHP or Python would make slow or awkward to distribute.
 
-**Number crunching with safety.** Loops over numbers and lists run at C speed with `--unchecked`, and within a few percent of Rust with every safety check on. Simulations, data processing, scoring and analytics fit well, especially inside a server, where time slicing keeps one heavy calculation from freezing everyone else.
+**Number crunching with safety.** Loops over numbers and lists run at C speed with `--unchecked`, and most code stays within a few percent of Rust with every safety check on (matrix multiplication is the exception: [measured](cli.md#fine-tuning-what-other-languages-offer-and-binxs-equivalents)). Simulations, data processing, scoring and analytics fit well, especially inside a server, where time slicing keeps one heavy calculation from freezing everyone else.
 
 **Embedded logic in a larger system, safely.** Because overflow, bounds and null mistakes stop with a clear error instead of corrupting memory, and processes isolate crashes, BinX suits components that must stay up: payment handling, rate limiters, routing, anything facing the internet.
 
@@ -44,7 +44,7 @@ They generate their data so they run anywhere without downloads, but BinX reads 
 
 **The `bio` package** ([github.com/binx-packages/bio](https://github.com/binx-packages/bio)) has the DNA-specific tools, outside the language, as a package you `import`: FASTQ and FASTA readers (plain or gzip, one read at a time so memory stays flat), reverse complement, GC content, Phred qualities and 2-bit k-mer codes. It's plain BinX, tested to 100% coverage, and only the functions you call end up in your program.
 
-How fast: statistics over one million FASTQ reads (318 MB: GC content, mean quality and every 11-base k-mer) take about 1.15 s in a normal, checked BinX build. Measured in CPU cycles, that's level with Rust's noodles library, 6% faster than Rust's standard library and 5% above C, all in the same 35 MB of memory, and BinX still checks overflow and bounds where they don't. With `--unchecked` BinX is 3% above C. See [bench/bio](../bench/bio/README.md).
+How fast: statistics over one million FASTQ reads (318 MB: GC content, mean quality and every 11-base k-mer) take about 1.01 s in a normal, checked BinX build. Measured in CPU cycles, that's 2% faster than Rust's noodles library, 7% faster than Rust's standard library and 2% above C, all in about the same 34 MB of memory, and BinX still checks overflow and bounds where they don't. With `--unchecked` BinX is 1% above C. See [bench/bio](../bench/bio/README.md).
 
 Still missing (on the roadmap): one-line parallel loops, vector (SIMD) instructions, and alignment and BAM/VCF formats in `bio`. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"); BinX differs by having no garbage collector, smaller memory use, single-file executables and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, Rust's rust-bio and noodles, and decades of established tools.
 
@@ -52,10 +52,10 @@ Still missing (on the roadmap): one-line parallel loops, vector (SIMD) instructi
 
 Banks, insurers and governments still run billions of lines of COBOL, mostly batch jobs doing exact decimal arithmetic on fixed-width records. BinX suits this work:
 
-- **Exact money math** with the built-in [`Decimal`](language.md#decimal) type, which works today: base-10, up to 38 digits, with explicit rounding. On 5 million invoice lines it runs in 0.25 s, against 0.23 s for Rust and 1.73 s for Go (see the [README](../README.md#how-it-compares)).
+- **Exact money math** with the built-in [`Decimal`](language.md#decimal) type, which works today: base-10, up to 38 digits, with explicit rounding. On 5 million invoice lines it runs in 0.08 s, against 0.21 s for Rust and 1.46 s for Go (see the [README](../README.md#how-it-compares)).
 - **No silent truncation.** COBOL's classic bug is a result too big for its field losing its leading digits unless every statement has an `ON SIZE ERROR` clause. In BinX, overflow always stops with an error and the line number.
 - **Fast batch runs** at native speed across all cores, with `--no-preempt` for long jobs.
-- **Gradual migration.** A `cobol` package (record layouts like copybooks, packed decimal and EBCDIC conversion, `PIC`-style formatting) would let BinX read the mainframe's own data files, so batch jobs can move one at a time.
+- **Gradual migration.** The [`cobol` package](https://github.com/binx-packages/cobol) (record layouts like copybooks, packed decimal and EBCDIC conversion, `PIC`-style formatting) lets BinX read the mainframe's own data files, so batch jobs can move one at a time.
 
 As with DNA, the COBOL-specific parts belong in an importable package. Only `Decimal` itself needs to be in the language, so that `price * quantity` simply works, and it already is.
 
@@ -79,7 +79,7 @@ Being honest about the current limits:
 
 - **Platforms.** BinX runs on macOS (Apple Silicon) and Linux, on ARM (Raspberry Pi, AWS Graviton and other ARM servers) and on Intel/AMD (x86-64, most cloud servers). Windows, Intel Macs, phones and microcontrollers aren't supported yet.
 - **Missing pieces of the language:** no generics of your own yet. The built-in `List`, `Map` and `Channel` work with any type, but you can't write a generic function or type like `fn first[T]`.
-- **Packages still on the way:** around 30 official packages are ready, among them [PostgreSQL, MySQL and Redis](packages.md), gRPC and Protocol Buffers, RabbitMQ, NATS, SQS and Beanstalkd, queues, mail, AWS, XML, ZIP and compression. SQLite, files, `.env`, HTTPS, [the HTTP client](http-client.md) and running other programs are built in. Still to come: Kafka, templates, JSON Schema, X.509 certificates, WebAuthn and image processing.
+- **Packages:** around 40 official packages are ready, among them [PostgreSQL, MySQL and Redis](packages.md), gRPC and Protocol Buffers, Kafka, RabbitMQ, NATS, SQS and Beanstalkd, queues, migrations, mail, templates, AWS, regular expressions, JSON Schema, XML, ZIP, compression, images, X.509 certificates and passkeys (WebAuthn). SQLite, files, `.env`, HTTPS, [the HTTP client](http-client.md) and running other programs are built in.
 - **No community packages yet:** the package manager works (`binx add`), and anyone can publish a package from a Git repository, but so far every package comes from the BinX project.
 - **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.
 

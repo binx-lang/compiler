@@ -28,8 +28,9 @@ A BinX file ends in `.bx` and is UTF-8 text. At the top level a file holds only:
 - `import name` lines
 - `type` and `enum` declarations
 - `fn` declarations, each optionally preceded by settings like `@unchecked`
+- [constants](#constants-let-outside-functions): `let MAX_LINES = 50`
 
-A program starts at `fn main()`, which takes no parameters and returns nothing. Functions and types can be used before they're declared.
+A program starts at `fn main()`, which takes no parameters and returns nothing, or at `fn main() -> !` if it can fail. Functions and types can be used before they're declared.
 
 ## Keywords
 
@@ -53,9 +54,9 @@ A program starts at `fn main()`, which takes no parameters and returns nothing. 
 | `spawn` | Runs a function call as a new lightweight process. |
 | `extern` | Declares a function implemented in C. Allowed only in the standard library. |
 
-Not keywords, but special names: `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Bool`, `String`, `List`, `Channel`, `Json` and `Error`.
+Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn` only its file may call; `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
 
-Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this`/`self`, `async`/`await`, `try`/`catch` (see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
+Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this` (a method uses `self`), `async`/`await`, `try` and `throw` (a failure is a result, handled with `catch`: see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
 ### Reserved words
 
@@ -250,7 +251,7 @@ A `let` at the top of a file, outside every function, is a constant: a value fix
 ```
 let MAX_LINES = 50
 let GREETING = "Bonjour"
-let TAX_RATE = 14.975                       // a Decimal
+let TAX_RATE: Decimal = 14.975              // without the type, 14.975 is a Float
 let PROVINCES: List[String] = ["QC", "ON"]  // write the type when it can't be read from the value
 let SECONDS_PER_DAY = 24 * 60 * 60          // arithmetic on constants is fine
 
@@ -421,7 +422,8 @@ fn describe(p: Payment) -> String {
 - **`match` must handle every case** (or end with `_ -> ...`). Add a case to an enum later, and the compiler lists every `match` that doesn't handle it yet, with the cases it's missing.
 - **An enum can contain itself**, like an expression tree: `Add(left: Expr, right: Expr)`. One of its cases must not, or no value could ever be created.
 - **An enum can have methods**, written after its cases, exactly as in a type: see [Methods](#methods).
-- **Not yet:** `==` between enums (use `match`), putting an enum in a string with `{...}`, and converting enums to or from JSON.
+- **Compare them with `==`:** `status == Waiting`, or `payment == Card("4242", 1250)` (see [Comparing](#comparing-with-)).
+- **Not yet:** putting an enum in a string with `{...}`, and converting enums to or from JSON.
 
 Enums cost little: a value is one pointer, the case is told apart by the value's own type descriptor (no extra tag field), and `match` checks the case with a single comparison. A full example is `examples/enums.bx`.
 
@@ -496,11 +498,11 @@ type Truck {
 fn main() {
   var trucks = [Truck("Luc", 3), Truck("Ana", 7), Truck("Bob", 3)]
 
-  trucks.sort_by(fn(t: Truck) -> Int { t.stops })
+  trucks.sort_by(fn(t) => t.stops)
   print(trucks[0].name)                     // Luc
 
   // The most stops first; with as many stops, by name.
-  trucks.sort_with(fn(a: Truck, b: Truck) -> Bool {
+  trucks.sort_with(fn(a, b) {
     if a.stops != b.stops {
       return a.stops > b.stops
     }
@@ -518,7 +520,7 @@ fn main() {
 - `key` and `before` can be called any number of times, in any order: they should only look at the items. When both sides of `before` read the same thing (`a.stops > b.stops`), BinX works it out once per item and sorts by that, so `sort_with` is then as fast as `sort_by`.
 - `pop`, `first` and `last` don't exist for a list of optionals (`List[Int?]`), where `none` could be an item: use `len()` and `xs[i]`.
 
-**How fast?** On an Apple M1, sorting a million numbers takes 6.6 ms, against 13.4 ms for the faster of Rust's two sorts; a million texts take 24 to 27 ms, against 178 to 213 for Rust's `sort`. Up to about a hundred numbers, Rust's sort is still a little faster (0.5 µs against 0.4 for 100).
+**How fast?** On an Apple M1, sorting a million numbers takes 6.6 ms, against 13.4 ms for the faster of Rust's two sorts; a million texts take 24 to 27 ms, against 178 to 213 for Rust's `sort`. Short lists are ahead too, from 2 numbers up: 16 numbers take 36 ns against 130, and 100 take 0.5 µs against 0.57.
 
 **A list of many copies of one value**, made in one step:
 
@@ -748,7 +750,7 @@ print(["Montreal", "Quebec", "Laval"].join(", "))
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
 
-A string must start and end on the same line.
+A `"..."` or `'...'` string must start and end on the same line. Longer text goes between [`"""` lines](#text-over-several-lines-).
 
 **Methods:**
 
@@ -938,9 +940,9 @@ Each call that can fail returns from `checkout` with its error when it fails, ex
 | `find(id) catch e { ... }` | Any failure, named `e` (an `Error`). The block gives the value to use instead, or leaves with `return`. |
 | `find(id) catch NotFound { ... }` | Only `NotFound`; every other kind passes up to the caller. `catch NotFound(e) { ... }` also names it. |
 | `save(order) catch e { log(e.message) }` | After something that gives nothing (`-> !`): just do something. |
-| `charge(card) catch e { release(seats); return e }` | Clean up, then pass **the same failure** up: kind, message and fields unchanged. |
+| `charge(card) catch e { ... }`, whose block ends with `return e` | Clean up (`release(seats)`, on its own line), then pass **the same failure** up: kind, message and fields unchanged. |
 | `find(23) ?? guest` | Like `catch guest`. |
-| `match find(23) { ok(u) -> ...  err(e) -> ... }` | Handle both cases yourself. For `!`, the success case is `ok` with nothing to bind. |
+| `match find(23) { ok(u) -> ..., err(e) -> ... }` | Handle both cases yourself. For `!`, the success case is `ok` with nothing to bind. |
 
 ```
 fn show(id: Int) -> Page! {
@@ -1006,7 +1008,7 @@ match find(23) {
 
 **The rules the compiler enforces:**
 
-- **An error can't be lost.** In a function that can fail, `save(u)` on its own line passes its failure up. In one that can't (a plain `main`, or `-> Int`), it is an error: "this can fail, and its error is ignored". Handle it with `catch`, or make the function return a result.
+- **An error can't be lost.** In a function that can fail, `save(u)` on its own line passes its failure up. In one that can't (a plain `main`, or `-> Int`), it is an error: "`save(u)` can fail, and nothing here handles that". Handle it with `catch`, or make the function return a result.
 - **A result isn't its value.** In a function that can't fail, `let u: User = find(23)` is an error: use `catch`, `??` or `match` to get the user out. (In one that can, the failure passes up and `u` is the user.)
 - **`?` only works where an error can go.** In `main` (which returns nothing), or in a function that doesn't return a result, `?` is an error, with a hint to use `match` or change the function's type.
 - **`error("message")` only makes sense as a result.** Return it, or make it the last expression of a function (or of an `if` or `match` arm) that returns a result. On a line of its own anywhere else, such as inside an `if` in the middle of a function, it would make an error and drop it, so the compiler refuses it: write `return error("...")`.
@@ -1055,7 +1057,7 @@ It's nearly always a mistake: values are copied in BinX, so a function that "cha
 These need nothing:
 
 - **A call that can fail** (`T!`): it's there for what it does (`db.run("commit")`), and its failure still passes up or is handled.
-- **`map.remove(key)`** and **`channel.receive()`**: removing and waiting are the point.
+- **`map.remove(key)`**, **`list.pop()`**, **`list.remove_at(i)`** and **`channel.receive()`**: removing and waiting are the point.
 - **Functions marked `@ignorable`**, such as writing to a connection (`c.write`, and an event stream's `s.data`), whose answer only says whether the other side is still there, and `p.wait()`. Put the mark on your own functions when the answer is a detail:
 
 ```
@@ -1162,7 +1164,7 @@ let fee = total >= 5000 ? 0 : 990
 let sign = n > 0 ? "positive" : n < 0 ? "negative" : "zero"   // read as if / else if / else
 print("{n} items: {n >= 3 ? price * n * 9 / 10 : price * n} cents")
 
-let shipping = total >= 5000     // a long one can be split over lines
+let shipping = total >= 5000     // the only calculation whose lines may start with ? and : without parentheses
   ? 0
   : 990
 ```
@@ -1220,6 +1222,8 @@ match user {
 
 A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an enum, every case. For an Int or String, finish with `_`. Like `if`, `match` can produce a value. Its arms go between braces, one per line: `pattern -> statement`, or `pattern -> { ... }` for several lines. Short arms may also share a line, separated by commas: `match n { 0 -> "none", 1 -> "one", _ -> "many" }`.
 
+**The first arm that fits is the one that runs**, so an arm after `_`, or the same case twice, is an error. And a name inside a pattern is a new variable: `err(e)` calls the error `e`. `err(NotFound)` would take every error and call it `NotFound`, so that's refused too: look at the kind with `match e.kind { NotFound -> ... }`, or use [`catch NotFound`](#errors-t-catch-and-failure-kinds).
+
 ## Operators
 
 From lowest to highest precedence:
@@ -1227,7 +1231,7 @@ From lowest to highest precedence:
 | Operators | Meaning | Works on |
 |---|---|---|
 | `c ? a : b` | The short `if`: `a` when `c` is true, else `b` (right-associative; a space before `?`) | `Bool` condition; `a` and `b` of one type |
-| `x catch { ... }`, `x catch Kind e { ... }` | Handle a failure of `x` here | `T!` |
+| `x catch { ... }`, `x catch Kind(e) { ... }` | Handle a failure of `x` here | `T!` |
 | `??` `?:` | One level, right-associative: `??` gives a value or a default (`T?`, or `T!` with a value, on the left); `?:` a value, or a default when empty (`String`, `List`, `Map`, both sides one type). `a ?: b ?? c` is `a ?: (b ?? c)` | see left |
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
@@ -1330,11 +1334,11 @@ fn main() {
 }
 ```
 
-- `import name` first looks for a standard-library module (`net`, `http`, `json`, `time`), then for `name.bx` in the same folder as the importing file.
-- Use a module's types and functions through its name: `shapes.Rect` and `shapes.area`.
+- `import name` first looks for a standard-library module (`http`, `json`, `fs`, `sqlite`, `time`... [all of them](stdlib.md)), then for `name.bx` in the same folder as the importing file.
+- Use a module's types and functions through its name: `shapes.Rect` and `shapes.square`.
 - Each module is loaded once, however many files import it.
 - **An `import` that's never used is an error** (`module json is imported but never used`), as in Go, so unused imports can't pile up. `binx check --fix` removes the line.
-- Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 50 KB in all.
+- Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 130 KB in all on a Mac.
 
 ### Using names without the module: `import shapes.{square, Rect}`
 
@@ -1591,7 +1595,7 @@ fn main() {
 }
 ```
 
-- `spawn f(args)` starts `f` as a new lightweight process and continues at once. Only your own functions can be spawned.
+- `spawn f(args)` starts `f` as a new lightweight process and continues at once. Any named function or method can be spawned, yours or a library's (`spawn time.sleep(200)`), but not a built-in like `print`, or a function kept in a variable.
 - Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash or go over a memory limit. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
 - The arguments are copied into the new process, so processes never share data.
 - `ch.send(x)` doesn't wait on a plain `channel()`, which has no fixed capacity. A channel with a size, `channel(1000)`, makes a sender wait while it's full (see [channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)).
@@ -1672,8 +1676,8 @@ fn main() {
 
 Rules:
 
-- An attribute goes on its own line, above the field or the `type` it marks; `#[Sensitive]` is the only attribute so far.
-- On a method, a function or an `enum` it's an error, and so is any other name (`#[Validate]`, `#[SensitiveParameter]`): the message says where it goes. BinX never shows a function's arguments (a panic shows its message, not the call), so there's nothing to hide on a parameter.
+- An attribute goes on its own line, above the field or the `type` it marks. `#[Sensitive]` and [`#[Tag(...)]`](attributes.md#tags-tag) are the attributes so far.
+- `#[Sensitive]` on a method, a function or an `enum` is an error, and so is any other name (`#[Validate]`, `#[SensitiveParameter]`): the message says where it goes. BinX never shows a function's arguments (a panic shows its message, not the call), so there's nothing to hide on a parameter.
 - `binx fmt` keeps attributes as written.
 
 All settings and attributes on one page: [Settings and attributes](attributes.md).
@@ -1687,7 +1691,7 @@ All settings and attributes on one page: [Settings and attributes](attributes.md
 | `error("message")` | The error of a result: `return error("user {id} not found")` in a function returning `User!` or `!`. See [Errors](#errors-t-catch-and-failure-kinds). |
 | `panic("message")` | Stops the process with the message and the line it was called on: `panic: user 23 not found (at app.bx:12)`. It has no value, so it fits anywhere one is expected: `let user = find(23) ?? panic("user 23 not found")`. |
 | `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |
-| `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00`. Works with everything [`==` compares](#comparing-with-): lists, Maps, types and enums are shown whole, as `dump` shows them. |
+| `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00` (two `Decimal`s). Works with everything [`==` compares](#comparing-with-): lists, Maps, types and enums are shown whole, as `dump` shows them. |
 | `dump(a, b, ...)` | Debugging: prints any values readably, then the program goes on. See below. |
 | `dd(a, b, ...)` | Debugging: prints like `dump`, then stops the whole program ("dump and die", from Laravel). |
 
@@ -1717,7 +1721,7 @@ dump at app.bx:4
   }
   cities = ["Montreal", "Quebec City"]
 dd at app.bx:5
-  user.address = Address { street: "123 Rue Sainte-Catherine", city: "Montreal" }
+  user.email = none
   cities.len() = 2
 ```
 

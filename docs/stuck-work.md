@@ -189,6 +189,7 @@ fn main() -> ! {
 
 ```
 warning: "GET /report" is stuck: no progress for 1 s
+warning: "GET /report" is moving again, after 1 s
 ```
 
 Use the path, not the full address: a query can hold private data, and it would end up in the log.
@@ -328,7 +329,7 @@ The options go before your program's name. Everything after the name is for your
 | It ended normally | Ends too | Ends too |
 | A landmark is late | Passes it on to `--tell` | The same: one stuck job isn't a reason to stop everything |
 
-Only `process.landmark` warnings are passed on. With `landmark_with`, you already chose who is told.
+Warnings from `process.landmark`, from [traps](security-guide.md#8-set-traps) and about the program [doing something new](security-guide.md#9-hold-it-to-what-it-does) are passed on. With `landmark_with`, you already chose who is told.
 
 ### Send yourself a message
 
@@ -348,7 +349,7 @@ The message is given as one argument and no shell reads it, so nothing in it can
 
 ### Starting again without making it worse
 
-If the program ends within a minute of starting, the guard waits before the next try: 1 second, then 2, 4, 8, up to a minute. A program that can't start, because its database is down for example, doesn't take the whole machine with it.
+The guard waits a second before starting it again. If the program keeps ending within a minute of starting, it waits 2 seconds, then 4, 8, up to a minute. A program that can't start, because its database is down for example, doesn't take the whole machine with it.
 
 A frozen program is first asked to stop, and forced after 3 seconds.
 

@@ -19,10 +19,10 @@ For a practical guide, from a form to a locked-down server, read [Security made 
 
 | Check | Stops with | Off under `--unchecked`? |
 |---|---|---|
-| Integer overflow (`+`, `-`, `*`, negation, and the smallest `Int` divided by -1) | `integer overflow` | **Yes**, in your code (it wraps around) |
-| A shift by a count outside 0 to 63 | `shift out of range` | **Yes**, in your code (the count is taken modulo 64) |
-| List index out of bounds | `list index out of bounds` | **Yes**, in your code |
-| Reading bytes outside a `Bytes` (`b.byte(i)`, `b.int32_be(i)`, ...) | `byte index out of bounds` | **Yes**, in your code |
+| Integer overflow (`+`, `-`, `*`, negation, and the smallest `Int` divided by -1) | `integer overflow` | **Yes**, in your code and packages (it wraps around) |
+| A shift by a count outside 0 to 63 | `shift out of range` | **Yes**, in your code and packages (the count is taken modulo 64) |
+| List index out of bounds | `list index out of bounds` | **Yes**, in your code and packages |
+| Reading bytes outside a `Bytes` (`b.byte(i)`, `b.int32_be(i)`, ...) | `byte index out of bounds` | **Yes**, in your code and packages |
 | Division or remainder by zero | `division by zero` | No |
 | A `Decimal` result over 38 digits | `Decimal overflow` | No |
 | Bytes slice out of range | `bytes slice out of range` | No |
@@ -52,12 +52,12 @@ The compiler leaves out checks it can prove are unnecessary, so safety costs les
 - **Automatic memory, no garbage collector.** Values are reference-counted and freed the moment they're no longer used. You never allocate or free memory yourself, so use-after-free and double-free can't happen.
 - **No leaks from cycles.** Values are copied, never shared by reference, so they can't form reference cycles, and channels that hold each other in their messages are [found and freed](memory.md#channels-that-hold-each-other). Every example in the repository passes macOS's `leaks` checker, including programs where processes crash.
 - **No data races.** Processes share no memory. They communicate only through channels, which copy what they carry.
-- **Bounds-checked lists and strings.** Reading past the end stops the process. It doesn't read neighbouring memory. The exception is lists under `--unchecked`.
+- **Bounds-checked lists and strings.** Reading past the end stops the process. It doesn't read neighbouring memory. The exception is lists, and reading bytes, under `--unchecked`.
 - **Sockets and files can't be reached through an old copy.** A connection or file a program holds is a handle, not the system's bare number. The system reuses a closed number for the next connection it opens; a handle carries a generation as well, so an old copy (kept by another process, or used after a crash closed it) fails with "the connection is closed" instead of reading or writing someone else's connection. Closing twice is safe: the second close does nothing (a file's says it's already closed). A number made up by the program is refused the same way.
 
 ## Network-facing code
 
-TLS (`tls`, and HTTPS with `http.serve_tls`) uses [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited library ([`runtime/mbedtls`](https://github.com/binx-lang/compiler/tree/main/runtime/mbedtls), with its version, its checksum and the few lines BinX adds). The one piece of cryptography BinX wrote itself checks old bcrypt password hashes; everything else comes from mbedTLS, [Monocypher](https://monocypher.org), [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native). Connections use the key exchange X25519MLKEM768 when the other side has it, so traffic somebody records today [can't be read with a quantum computer later](stdlib.md#quantum-computers). A TLS client always checks the server's certificate (name, dates, trusted authority) and can't be told not to; only TLS 1.2 and 1.3 with forward-secret key exchange are allowed. See [`tls`](stdlib.md#tls-encrypted-connections).
+TLS (`tls`, and HTTPS with `http.serve_tls`) uses [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6 LTS, a widely audited library ([`runtime/mbedtls`](https://github.com/binx-lang/compiler/tree/main/runtime/mbedtls), with its version, its checksum and the few lines BinX adds). BinX has three parts of its own: P-256 signatures ([`runtime/p256`](https://github.com/binx-lang/compiler/tree/main/runtime/p256), which follows BoringSSL, takes arithmetic from fiat-crypto and secp256k1, and is compared with fiat-crypto's proven code in the tests), SHA-256's inner step on Intel and AMD processors, and the check of old bcrypt password hashes. Everything else comes from mbedTLS, [Monocypher](https://monocypher.org), [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native). Connections use the key exchange X25519MLKEM768 when the other side has it, so traffic somebody records today [can't be read with a quantum computer later](stdlib.md#quantum-computers). A TLS client always checks the server's certificate (name, dates, trusted authority) and can't be told not to; only TLS 1.2 and 1.3 with forward-secret key exchange are allowed. See [`tls`](stdlib.md#tls-encrypted-connections).
 
 The `http` server protects your handler from malformed or oversized input:
 
@@ -90,10 +90,10 @@ binx build --unchecked app.bx -o app
 binx run --unchecked app.bx
 ```
 
-`--unchecked` removes two checks from **your own code**, the ones that cost the most in tight loops:
+`--unchecked` removes two kinds of checks, the ones that cost the most in tight loops, from your code **and from the packages you use**. Only the standard library keeps them. (A [profile](cli.md#profiles-another-languages-trade-offs) such as `--profile c` leaves packages checked.)
 
-1. **Integer overflow.** Nothing stops it: the result wraps around, so `9223372036854775807 + 1` becomes `-9223372036854775808`, a wrong number but a predictable one. The experimental `--like-c` goes one step further, as C does: the compiler may assume overflow never happens, so code after an overflow may behave in ways that look impossible.
-2. **List bounds.** `xs[i]` with a bad `i` reads or writes whatever memory is there. That is **memory corruption**, exactly as in C. It can crash the program, give wrong results or, in the worst case, be exploited.
+1. **Integer overflow**, and shifts. Nothing stops it: the result wraps around, so `9223372036854775807 + 1` becomes `-9223372036854775808`, a wrong number but a predictable one. The experimental `--like-c` goes one step further, as C does: the compiler may assume overflow never happens, so code after an overflow may behave in ways that look impossible.
+2. **List bounds**, and reading bytes. `xs[i]` with a bad `i` reads or writes whatever memory is there. That is **memory corruption**, exactly as in C. It can crash the program, give wrong results or, in the worst case, be exploited.
 
 Everything else stays: division by zero, string slicing, stack overflow, the type system, and the null and match checks.
 
@@ -123,7 +123,7 @@ A check stays whenever any value could make it fail, for example when one caller
 | fib (function calls) | 0.36 s | 0.31 s | 0.31 s | 0.32 s | 0.32 s | 0.35 s |
 | primes | 0.24 s | 0.24 s | 0.23 s | 0.27 s | 0.28 s | 0.23 s |
 | sieve | 0.74 s | **0.70 s** | 0.74 s | 0.75 s | 0.77 s | 0.77 s |
-| matmul | 0.08 s | 0.04 s | 0.04 s | 0.04 s | 0.04 s | 0.09 s |
+| matmul (300×300) | 0.08 s | 0.04 s | 0.04 s | 0.04 s | 0.04 s | 0.09 s |
 
 `--no-preempt` (see [cli.md](cli.md)) doesn't change safety at all: it only turns off time slicing between processes.
 

@@ -31,10 +31,11 @@ static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_RE
 
 // ---------------------------------------------------------------- memory
 //
-// Small blocks (up to 256 bytes: strings, decimals, structs, boxes, list
-// headers, short item buffers, new process stacks) come from 64 KB spans
-// carved out of one reserved address range. Each span holds blocks of one
-// size class (16, 32, ... 256 bytes), and each worker thread keeps a free
+// Small blocks (up to 1,024 bytes: strings, decimals, structs, boxes, list
+// headers, item buffers, new process stacks) come from 64 KB spans carved
+// out of one reserved address range. Each span holds blocks of one size
+// class (16, 32, ... 256 bytes, then 320, 384, 448, 512, 640, 768, 896 and
+// 1,024: at most a fifth is wasted), and each worker thread keeps a free
 // list per class, so allocating and freeing are a few instructions with no
 // lock. A block freed on another thread joins that thread's list. Bigger
 // blocks use malloc. Freed small blocks are reused, not given back to the
@@ -43,8 +44,9 @@ static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_RE
 // BINX_SYSTEM_MALLOC=1 sends every block to malloc, for tools that watch
 // malloc (macOS's `leaks`).
 
-#define SMALL_MAX 256
-#define NCLASS (SMALL_MAX / 16)
+#define SMALL_MAX 1024
+#define STEPS_MAX 256 // up to here, a class every 16 bytes
+#define NCLASS (STEPS_MAX / 16 + 8)
 #define SPAN_SHIFT 16
 #define SPAN ((size_t)1 << SPAN_SHIFT)
 #define ARENA_SIZE ((size_t)64 << 30) // address space only: pages are used as touched
@@ -68,11 +70,28 @@ typedef struct {
 
 // Blocks freed by one thread but allocated by another would pile up in the
 // freeing thread's lists forever (one process starts many, others finish
-// them: the starter keeps carving new memory). So a list longer than
-// 2 * BATCH hands BATCH blocks to a shared pool, where any thread that
-// runs out takes them back. A batch is a free list whose first block keeps
+// them: the starter keeps carving new memory). So a list that reaches two
+// batches hands one to a shared pool, where any thread that runs out takes
+// it back. A batch is a free list whose first block keeps
 // the next batch in its second word.
-#define BATCH 256
+//
+// A batch is 256 blocks, or 64 KB of them when they're bigger than 256 bytes.
+#define EACH_CLASS(X)                                                                              \
+    X(16) X(32) X(48) X(64) X(80) X(96) X(112) X(128) X(144) X(160) X(176) X(192) X(208) X(224)    \
+    X(240) X(256) X(320) X(384) X(448) X(512) X(640) X(768) X(896) X(1024)
+#define BATCH_OF(size) ((size) <= STEPS_MAX ? 256 : (int)(SPAN / (size)))
+#define X(size) {size, 2 * BATCH_OF(size)},
+static const struct {
+    uint32_t size, full; // of the free list: hand over a batch
+} classes[NCLASS] = {EACH_CLASS(X)};
+#undef X
+
+// The class of a block of 257 to 1,024 bytes, by steps of 64.
+static const uint8_t mid_class[] = {16, 17, 18, 19, 20, 20, 21, 21, 22, 22, 23, 23};
+static inline unsigned class_of(size_t size) {
+    return size <= STEPS_MAX ? (unsigned)((size - 1) >> 4) : mid_class[(size - STEPS_MAX - 1) >> 6];
+}
+
 static struct {
     bx_lock_t lock; // all zero bits: unlocked
     _Atomic(void *) batches;
@@ -80,9 +99,10 @@ static struct {
 
 static __attribute__((noinline)) void give_batch(SmallCache *k, unsigned c) {
     void *head = k->free[c], *last = head;
-    for (int i = 1; i < BATCH; i++) last = *(void **)last;
+    int batch = (int)classes[c].full / 2;
+    for (int i = 1; i < batch; i++) last = *(void **)last;
     k->free[c] = *(void **)last;
-    k->nfree[c] -= BATCH;
+    k->nfree[c] -= (uint32_t)batch;
     *(void **)last = NULL;
     bx_lock(&shared_free[c].lock);
     ((void **)head)[1] = atomic_load_explicit(&shared_free[c].batches, memory_order_relaxed);
@@ -98,7 +118,7 @@ static int take_batch(SmallCache *k, unsigned c) {
     bx_unlock(&shared_free[c].lock);
     if (!b) return 0;
     k->free[c] = b;
-    k->nfree[c] = BATCH;
+    k->nfree[c] = classes[c].full / 2;
     return 1;
 }
 
@@ -226,8 +246,8 @@ void bx_turn_move(int64_t n) {
 static __attribute__((noinline)) void *small_refill(size_t size) {
     if (atomic_load_explicit(&arena_state, memory_order_acquire) == 0) pthread_once(&arena_once, arena_init);
     if (atomic_load_explicit(&arena_state, memory_order_acquire) != 1) return big_alloc(size);
-    unsigned c = (unsigned)((size - 1) >> 4);
-    size_t sz = ((size_t)c + 1) * 16;
+    unsigned c = class_of(size);
+    size_t sz = classes[c].size;
     SmallCache *k = cache_get();
     if (!k) k = cache_new();
     grew(k, (int64_t)sz);
@@ -265,7 +285,7 @@ void *bx_alloc(size_t size) {
         bx_profile_alloc(bytes);
     }
 #endif
-    if (__builtin_expect(size - 1 < SMALL_MAX, 1)) {
+    if (__builtin_expect(size - 1 < STEPS_MAX, 1)) {
         unsigned c = (unsigned)((size - 1) >> 4);
         SmallCache *k = arena_lo ? cache_get() : NULL;
         void *p;
@@ -273,6 +293,18 @@ void *bx_alloc(size_t size) {
             k->free[c] = *(void **)p;
             k->nfree[c]--;
             k->bytes += (int64_t)(c + 1) << 4;
+            return p;
+        }
+        return small_refill(size);
+    }
+    if (size - 1 < SMALL_MAX) {
+        unsigned c = class_of(size);
+        SmallCache *k = arena_lo ? cache_get() : NULL;
+        void *p;
+        if (__builtin_expect(k && (p = k->free[c]) != NULL && k->budget == INT64_MAX, 1)) {
+            k->free[c] = *(void **)p;
+            k->nfree[c]--;
+            k->bytes += classes[c].size;
             return p;
         }
         return small_refill(size);
@@ -289,8 +321,8 @@ void bx_free(void *p) {
         if (__builtin_expect(!k, 0)) k = cache_new();
         *(void **)p = k->free[c];
         k->free[c] = p;
-        k->bytes -= (int64_t)(c + 1) << 4;
-        if (__builtin_expect(++k->nfree[c] >= 2 * BATCH, 0)) give_batch(k, c);
+        k->bytes -= classes[c].size;
+        if (__builtin_expect(++k->nfree[c] >= classes[c].full, 0)) give_batch(k, c);
         return;
     }
     if (p) {
@@ -303,7 +335,7 @@ void bx_free(void *p) {
 void *bx_realloc(void *p, size_t size) {
     if (!p) return bx_alloc(size);
     if (is_small(p)) {
-        size_t have = (size_t)span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] * 16;
+        size_t have = classes[span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] - 1].size;
         if (size <= have) return p;
         void *n = bx_alloc(size);
         memcpy(n, p, have);
@@ -961,7 +993,8 @@ static void set_nonblocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_
 // numbers no real one has, so each function below checks first.
 int bx_simnet_active(void);
 int bx_simnet_is(int64_t fd);
-int64_t bx_simnet_listen(int64_t port);
+int64_t bx_simnet_listen(int64_t port, int local);
+int64_t bx_simnet_port(int64_t fd);
 int64_t bx_simnet_accept(int64_t fd);
 int64_t bx_simnet_connect(const BxStr *host, int64_t port);
 int64_t bx_simnet_connected(int64_t fd, const BxStr *host, int64_t port);
@@ -970,7 +1003,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
 void bx_simnet_close(int64_t fd);
 
 // Why a port can't be listened on, for net.listen_at.
-enum { PORT_IN_USE = -1, PORT_NOT_ALLOWED = -2, PORT_INVALID = -3, PORT_FAILED = -4, PORT_REFUSED = -5 };
+enum { PORT_IN_USE = -1, PORT_NOT_ALLOWED = -2, PORT_INVALID = -3, PORT_FAILED = -4, PORT_REFUSED = -5, NOT_AN_ADDRESS = -6 };
 
 static int64_t listen_failed(int e) {
     if (e == EADDRINUSE) return PORT_IN_USE;
@@ -983,18 +1016,29 @@ static int64_t listen_failed(int e) {
 
 #ifdef __APPLE__
 // macOS lets a socket listen on every address of a port that another program
-// already uses on one of them (127.0.0.1, or IPv4 only): both would "work",
-// and clients would reach either one. Taking those addresses first, for a
-// moment, finds that out; Linux refuses by itself.
-static int port_used_elsewhere(int64_t port) {
+// already uses on one of them (127.0.0.1, or IPv4 only), or the other way
+// round: both would "work", and clients would reach either one. Taking the
+// addresses that overlap with `a` first, for a moment, finds that out; Linux
+// refuses by itself.
+static int port_used_elsewhere(const struct sockaddr_storage *a, int64_t port) {
+    int is4 = a->ss_family == AF_INET, every;
+    if (is4) every = ((const struct sockaddr_in *)a)->sin_addr.s_addr == htonl(INADDR_ANY);
+    else every = IN6_IS_ADDR_UNSPECIFIED(&((const struct sockaddr_in6 *)a)->sin6_addr);
     struct sockaddr_in v4 = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
-    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port), .sin6_addr = in6addr_loopback};
-    for (int i = 0; i < 3; i++) { // every IPv4 address, 127.0.0.1, ::1
-        v4.sin_addr.s_addr = htonl(i == 0 ? INADDR_ANY : INADDR_LOOPBACK);
-        int fd = tcp_socket(i < 2 ? AF_INET : AF_INET6), on = 1;
+    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port)};
+    for (int i = 0; i < 4; i++) { // every IPv4 address, 127.0.0.1, every IPv6 address, ::1
+        int four = i < 2, loopback = i % 2;
+        // An IPv6 "every address" is every IPv4 one too.
+        if (four != is4 && !(four && every)) continue;
+        // One address overlaps with "every address", not with 127.0.0.1.
+        if (loopback && !every) continue;
+        v4.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
+        v6.sin6_addr = loopback ? in6addr_loopback : in6addr_any;
+        int fd = tcp_socket(four ? AF_INET : AF_INET6), on = 1;
         if (fd < 0) continue;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-        int bad = i < 2 ? bind(fd, (struct sockaddr *)&v4, sizeof v4) : bind(fd, (struct sockaddr *)&v6, sizeof v6);
+        if (!four) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+        int bad = four ? bind(fd, (struct sockaddr *)&v4, sizeof v4) : bind(fd, (struct sockaddr *)&v6, sizeof v6);
         int used = bad < 0 && errno == EADDRINUSE;
         close(fd);
         if (used) return 1;
@@ -1003,24 +1047,51 @@ static int port_used_elsewhere(int64_t port) {
 }
 #endif
 
-static int64_t raw_listen(int64_t port) {
+// `address` as a socket address: "" is every one of the computer's (IPv4 and
+// IPv6), "localhost" 127.0.0.1. Its length, or 0 when it isn't one.
+static socklen_t listen_address(const BxStr *address, int64_t port, struct sockaddr_storage *out) {
+    struct sockaddr_in *v4 = (struct sockaddr_in *)out;
+    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)out;
+    memset(out, 0, sizeof *out);
+    char text[INET6_ADDRSTRLEN];
+    if (address->len >= (int64_t)sizeof text || memchr(address->data, 0, (size_t)address->len)) return 0;
+    memcpy(text, address->data, (size_t)address->len);
+    text[address->len] = 0;
+    if (!strcmp(text, "localhost")) strcpy(text, "127.0.0.1");
+    if (inet_pton(AF_INET, text, &v4->sin_addr) == 1) {
+        v4->sin_family = AF_INET;
+        v4->sin_port = htons((uint16_t)port);
+        return sizeof *v4;
+    }
+    v6->sin6_addr = in6addr_any;
+    if (*text && inet_pton(AF_INET6, text, &v6->sin6_addr) != 1) return 0;
+    v6->sin6_family = AF_INET6;
+    v6->sin6_port = htons((uint16_t)port);
+    return sizeof *v6;
+}
+
+// Only this computer can reach it: 127.x.x.x, ::1.
+static int is_loopback(const struct sockaddr_storage *a) {
+    if (a->ss_family == AF_INET) return ntohl(((const struct sockaddr_in *)a)->sin_addr.s_addr) >> 24 == 127;
+    return IN6_IS_ADDR_LOOPBACK(&((const struct sockaddr_in6 *)a)->sin6_addr);
+}
+
+static int64_t raw_listen(const BxStr *address, int64_t port) {
     if (port < 0 || port > 65535) return PORT_INVALID;
-    if (bx_simnet_active()) return bx_simnet_listen(port);
+    struct sockaddr_storage addr;
+    socklen_t len = listen_address(address, port, &addr);
+    if (!len) return NOT_AN_ADDRESS;
+    if (bx_simnet_active()) return bx_simnet_listen(port, is_loopback(&addr));
     signal(SIGPIPE, SIG_IGN); // a client hanging up must not kill the server
 #ifdef __APPLE__
-    if (port != 0 && port_used_elsewhere(port)) return PORT_IN_USE;
+    if (port != 0 && port_used_elsewhere(&addr, port)) return PORT_IN_USE;
 #endif
-    int fd = tcp_socket(AF_INET6);
+    int fd = tcp_socket(addr.ss_family);
     if (fd < 0) return listen_failed(errno);
     int on = 1, off = 0;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
-    struct sockaddr_in6 addr;
-    memset(&addr, 0, sizeof addr);
-    addr.sin6_family = AF_INET6;
-    addr.sin6_addr = in6addr_any;
-    addr.sin6_port = htons((uint16_t)port);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(fd, 4096) < 0) {
+    if (addr.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
+    if (bind(fd, (struct sockaddr *)&addr, len) < 0 || listen(fd, 4096) < 0) {
         int64_t why = listen_failed(errno);
         close(fd);
         return why;
@@ -1031,13 +1102,24 @@ static int64_t raw_listen(int64_t port) {
 }
 
 // A listening socket's handle, or why there is none (PORT_IN_USE...).
-int64_t bx_net_listen(int64_t port) {
+int64_t bx_net_listen(const BxStr *address, int64_t port) {
     if (!bx_act_listen(port)) { // acts.c
         BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
         if (p) bx_err_put(p, bx_str_from(bx_act_why(), (int64_t)strlen(bx_act_why())));
         return PORT_REFUSED;
     }
-    return bx_fd_handle(raw_listen(port));
+    return bx_fd_handle(raw_listen(address, port));
+}
+
+// The port a listener has: the one it asked for, or got when it asked for 0.
+int64_t bx_net_port(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd >= 0 && bx_simnet_is(fd)) return bx_simnet_port(fd);
+    struct sockaddr_storage addr;
+    socklen_t n = sizeof addr;
+    if (fd < 0 || getsockname((int)fd, (struct sockaddr *)&addr, &n) < 0) return 0;
+    if (addr.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&addr)->sin_port);
+    return ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
 }
 
 // A connected socket, -1 on error, or -2 if the caller must park and retry.

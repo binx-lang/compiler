@@ -219,9 +219,55 @@ typedef unsigned __int128 Pair;
         (a) = EITHER(s_) ? y_ : x_;                                                                       \
         (b) = EITHER(s_) ? x_ : y_;                                                                       \
     } while (0)
-#define SPLIT_FROM 64
+
 #define S(a, b) SWAP2(v[a], v[b]);
 #define MOST_BITS 10
+// The shortest known network for 16 values.
+#define NET16                                                                                      \
+    S(0, 13) S(1, 12) S(2, 15) S(3, 14) S(4, 8) S(5, 6) S(7, 11) S(9, 10)                          \
+    S(0, 5) S(1, 7) S(2, 9) S(3, 4) S(6, 13) S(8, 14) S(10, 15) S(11, 12)                          \
+    S(0, 1) S(2, 3) S(4, 5) S(6, 8) S(7, 9) S(10, 11) S(12, 13) S(14, 15)                          \
+    S(0, 2) S(1, 3) S(4, 10) S(5, 11) S(6, 7) S(8, 9) S(12, 14) S(13, 15)                          \
+    S(1, 2) S(3, 12) S(4, 6) S(5, 7) S(8, 10) S(9, 11) S(13, 14)                                   \
+    S(1, 4) S(2, 6) S(5, 8) S(7, 10) S(9, 13) S(11, 14)                                            \
+    S(2, 4) S(3, 6) S(9, 12) S(11, 13) S(3, 5) S(6, 8) S(7, 9) S(10, 12)                           \
+    S(3, 4) S(5, 6) S(7, 8) S(9, 10) S(11, 12) S(6, 7) S(8, 9)
+
+#if defined(__aarch64__)
+#ifndef sort_keys_SPLIT_FROM
+#define sort_keys_SPLIT_FROM 129
+#endif
+// Two runs of 9 to 16 numbers each, sorted at once: a register holds one
+// number of each, so the network runs once for both.
+typedef uint64_t Two __attribute__((vector_size(16)));
+#define SWAP_TWO(a, b)                                                                             \
+    do {                                                                                          \
+        Two x_ = (a), y_ = (b), s_ = (Two)(y_ < x_);                                              \
+        (a) = (y_ & s_) | (x_ & ~s_);                                                             \
+        (b) = (x_ & s_) | (y_ & ~s_);                                                             \
+    } while (0)
+#undef S
+#define S(a, b) SWAP_TWO(v[a], v[b]);
+static void sort_keys_two(const uint64_t *a, int64_t na, const uint64_t *b, int64_t nb, uint64_t *oa, uint64_t *ob) {
+    Two v[16];
+    for (int64_t i = 0; i < 8; i++) v[i] = (Two){a[i], b[i]};
+    for (int64_t i = 8; i < 16; i++) v[i] = (Two){i < na ? a[i] : UINT64_MAX, i < nb ? b[i] : UINT64_MAX};
+    NET16
+    for (int64_t i = 0; i < 8; i++) oa[i] = v[i][0], ob[i] = v[i][1];
+    for (int64_t i = 8; i < na; i++) oa[i] = v[i][0];
+    for (int64_t i = 8; i < nb; i++) ob[i] = v[i][1];
+}
+#undef S
+#define S(a, b) SWAP2(v[a], v[b]);
+#else
+#define sort_keys_SPLIT_FROM 64
+#define sort_keys_two(a, na, b, nb, oa, ob) (sort_keys_16(a, na, oa), sort_keys_16(b, nb, ob))
+#endif
+// Shorter lists are only merged: with two runs at once, that's the faster way
+// for longer.
+#define sort_pairs_SPLIT_FROM 64
+#define sort_pairs_two(a, na, b, nb, oa, ob) (sort_pairs_16(a, na, oa), sort_pairs_16(b, nb, ob))
+
 #define SORTER(NAME, T, KEY, LAST)                                                                \
     /* Two sorted runs into `out`. Their lengths differ by 1 at most, so                      */  \
     /* neither end runs off its run.                                                          */  \
@@ -243,6 +289,21 @@ typedef unsigned __int128 Pair;
     /* At most 16 values from `a`, sorted, into `out` (which can be `a`):                         \
        the shortest known networks for 8 and for 16 values. */                                    \
     static void NAME##_16(const T *a, int64_t n, T *out) {                                        \
+        if (n <= 2) {                                                                             \
+            if (n < 1) return;                                                                    \
+            T x = a[0], y = a[n - 1];                                                             \
+            int s = y < x;                                                                        \
+            out[0] = EITHER(s) ? y : x;                                                           \
+            out[n - 1] = EITHER(s) ? x : y;                                                       \
+            return;                                                                               \
+        }                                                                                         \
+        if (n <= 4) {                                                                             \
+            T v[4] = {a[0], a[1], a[2], n == 4 ? a[3] : LAST};                                    \
+            S(0, 2) S(1, 3) S(0, 1) S(2, 3) S(1, 2)                                               \
+            for (int64_t i = 0; i < 3; i++) out[i] = v[i];                                        \
+            if (n == 4) out[3] = v[3];                                                            \
+            return;                                                                               \
+        }                                                                                         \
         if (n <= 8) {                                                                             \
             T v[8];                                                                               \
             for (int64_t i = 0; i < 8; i++) v[i] = i < n ? a[i] : LAST;                           \
@@ -254,14 +315,7 @@ typedef unsigned __int128 Pair;
         T v[16];                                                                                  \
         for (int64_t i = 0; i < 8; i++) v[i] = a[i];                                              \
         for (int64_t i = 8; i < 16; i++) v[i] = i < n ? a[i] : LAST;                              \
-        S(0, 13) S(1, 12) S(2, 15) S(3, 14) S(4, 8) S(5, 6) S(7, 11) S(9, 10)                     \
-        S(0, 5) S(1, 7) S(2, 9) S(3, 4) S(6, 13) S(8, 14) S(10, 15) S(11, 12)                     \
-        S(0, 1) S(2, 3) S(4, 5) S(6, 8) S(7, 9) S(10, 11) S(12, 13) S(14, 15)                     \
-        S(0, 2) S(1, 3) S(4, 10) S(5, 11) S(6, 7) S(8, 9) S(12, 14) S(13, 15)                     \
-        S(1, 2) S(3, 12) S(4, 6) S(5, 7) S(8, 10) S(9, 11) S(13, 14)                              \
-        S(1, 4) S(2, 6) S(5, 8) S(7, 10) S(9, 13) S(11, 14)                                       \
-        S(2, 4) S(3, 6) S(9, 12) S(11, 13) S(3, 5) S(6, 8) S(7, 9) S(10, 12)                      \
-        S(3, 4) S(5, 6) S(7, 8) S(9, 10) S(11, 12) S(6, 7) S(8, 9)                                \
+        NET16                                                                                     \
         for (int64_t i = 0; i < 8; i++) out[i] = v[i];                                            \
         for (int64_t i = 8; i < n; i++) out[i] = v[i];                                            \
     }                                                                                             \
@@ -273,8 +327,12 @@ typedef unsigned __int128 Pair;
             return;                                                                               \
         }                                                                                         \
         int64_t h = n / 2;                                                                        \
-        NAME##_merge(a, h, tmp, !to_tmp);                                                         \
-        NAME##_merge(a + h, n - h, tmp + h, !to_tmp);                                             \
+        if (h >= 8 && n - h <= 16) {                                                              \
+            NAME##_two(a, h, a + h, n - h, in, in + h);                                           \
+        } else {                                                                                  \
+            NAME##_merge(a, h, tmp, !to_tmp);                                                     \
+            NAME##_merge(a + h, n - h, tmp + h, !to_tmp);                                         \
+        }                                                                                         \
         if (in[h - 1] <= in[h]) memcpy(out, in, sizeof(T) * (size_t)n);                           \
         else NAME##_join(in, h, in + h, n - h, out);                                              \
     }                                                                                             \
@@ -282,7 +340,7 @@ typedef unsigned __int128 Pair;
        differ, into about as many places as there are values / 16, and then                       \
        each place by the bits below. Two rounds do for a million values. */                       \
     static void NAME##_split(T *a, int64_t n, T *tmp, int to_tmp) {                               \
-        if (n < SPLIT_FROM) {                                                                     \
+        if (n < NAME##_SPLIT_FROM) {                                                                \
             NAME##_merge(a, n, tmp, to_tmp);                                                      \
             return;                                                                               \
         }                                                                                         \

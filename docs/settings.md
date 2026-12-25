@@ -10,7 +10,7 @@ Everything in BinX you can change, in one place: what it does, how to set it, an
 
 Three rules hold for all of them:
 
-- **A setting that weakens a check is always shown.** `binx build`, `run`, `test` and `check` list them under `settings:`, with where each is written, and that list can't be turned off.
+- **A setting that weakens a check is always shown.** `binx build`, `run`, `test` and `check` list the ones in `binx.json` and in the code under `settings:`, with where each is written, and that list can't be turned off. For a flag such as `--unchecked`, `binx build` prints a note.
 - **A setting BinX doesn't know stops the build** and says what it expects, instead of being ignored. A typo never silently does nothing.
 - **The narrowest one wins.** A function's `@checked` wins over the project's profile; a command-line `--profile` wins over `binx.json`; `--strict` turns every check back on over everything.
 
@@ -100,7 +100,7 @@ For `binx build`, `binx run` and `binx test`:
 |---|---|---|
 | `--profile <name>` | A profile for this build: `safe`, `go`, `rust`, `c` (wins over `binx.json`) | [Profiles](cli.md#profiles-another-languages-trade-offs) |
 | `--no-preempt` | No time slices: a process runs until it waits or finishes. For batch jobs, never servers | [Build](cli.md#binx-build) |
-| `--unchecked` | No overflow or index checks in your code (both). For experiments; prefer a profile or `@unchecked` | [Security](security.md#--unchecked-speed-in-exchange-for-safety) |
+| `--unchecked` | No overflow or index checks in your code and packages (both). For experiments; prefer a profile or `@unchecked` | [Security](security.md#--unchecked-speed-in-exchange-for-safety) |
 | `--like-c` | Experimental: `--unchecked --no-preempt`, plus C's overflow rules and fixed 8 MB stacks (called `--bare-metal` until December 2026; the old name now stops with an error that names this one) | [Which mode to use](cli.md#which-mode-to-use) |
 | `--strict` | Every check on, ignoring `@unchecked` and the profile (audits; `binx test` uses it to compare) | [Build](cli.md#binx-build) |
 | `--with-top` / `--no-top` | Whether `binx top` can watch the program (wins over `binx.json`; `binx run` includes it unless `--no-top`) | [`binx top`](cli.md#binx-top) |

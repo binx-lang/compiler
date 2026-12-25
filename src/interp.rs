@@ -280,6 +280,8 @@ enum Native {
     WallNs,
     /// time.zone(): no time zone files here.
     NoZoneFiles,
+    /// `time.parse` step by step: the runtime's short way isn't here.
+    TimeRead,
     /// A Time as text: `iso()`, `format(layout)`.
     TimeIso,
     TimeFormat,
@@ -1232,6 +1234,8 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             Some(Native::WallNs)
         } else if f.is_extern && f.module == "time" && f.name == "bx_time_zone_files" {
             Some(Native::NoZoneFiles)
+        } else if f.is_extern && f.module == "time" && f.name.starts_with("bx_time_read") {
+            Some(Native::TimeRead)
         } else if f.is_extern && f.module == "time" && f.name == "bx_time_iso" {
             Some(Native::TimeIso)
         } else if f.is_extern && f.module == "time" && f.name == "bx_time_format" {
@@ -1648,6 +1652,11 @@ impl Vm {
             }
             Some(Native::NoZoneFiles) => {
                 self.procs[pid].as_mut().unwrap().stack.push(V::Bool(false));
+                Ok(Stop::Go)
+            }
+            Some(Native::TimeRead) => {
+                let v = V::Int(-i64::MAX);
+                self.procs[pid].as_mut().unwrap().stack.push(v);
                 Ok(Stop::Go)
             }
             Some(Native::TimeIso) => {

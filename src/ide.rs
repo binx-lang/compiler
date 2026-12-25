@@ -66,7 +66,10 @@ fn func_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Func> {
     let end = file.base + file.text.len();
     l.prog.funcs.iter().find(|f| {
         f.name_span.start >= file.base && f.name_span.start <= end && {
-            let last = f.body.last().map_or(f.name_span.end, |s| s.span.end);
+            // The last in the file, not in the list: a `var fn` ends with a
+            // statement nobody wrote, whose place is the function's name.
+            let ends = f.body.iter().map(|s| s.span.end);
+            let last = ends.fold(f.name_span.end, usize::max);
             // The closing brace comes after the last statement: allow the rest
             // of that line and the next.
             let close = file.text[(last - file.base).min(file.text.len())..]
@@ -861,7 +864,8 @@ const BUILTINS: &[(&str, &str)] = &[
 ];
 
 /// What can be written at `at`, in the module of the file there. `recv`:
-/// the name before a `.` being typed (`user.` or `http.`), if any.
+/// what's before a `.` being typed (`user.`, `self.lines.` or `http.`), if
+/// anything.
 pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
     let mut out = Vec::new();
     let module = func_at(l, at)
@@ -896,7 +900,10 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             }
             return out;
         }
-        // `user.`: the value's fields and methods.
+        // `user.`: the value's fields and methods; `user.address.`: those
+        // of its field.
+        let mut path = r.split('.');
+        let r = path.next().unwrap_or_default();
         let ty = scope
             .iter()
             .rev()
@@ -920,6 +927,14 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 };
                 used.or_else(|| named_type(l, &written))
             });
+        let ty = path.fold(ty, |t, field| match t? {
+            Type::Struct(sid) => l.checked.structs[sid]
+                .fields
+                .iter()
+                .find(|(n, _)| n == field)
+                .map(|(_, t)| t.clone()),
+            _ => None,
+        });
         if let Some(t) = ty {
             let inside = f
                 .and_then(|st| st.method.as_ref())
@@ -1093,6 +1108,42 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, out: &mut Vec<Ite
             if **x == Type::Str {
                 method(out, "join", "join(separator: String) -> String".into());
             }
+            let item = type_name(c, x);
+            for t in check::LIST_TOOLS {
+                let bytes_only = check::BYTE_TOOLS.contains(&t.name);
+                if t.name.starts_with('$') || (bytes_only && **x != Type::Byte) {
+                    continue;
+                }
+                let takes: Vec<&str> = t
+                    .params
+                    .iter()
+                    .map(|p| match p {
+                        check::LP::Int => "Int",
+                        check::LP::Item | check::LP::Keys => item.as_str(),
+                        check::LP::Bytes => "Bytes",
+                    })
+                    .collect();
+                let gives = match t.ret {
+                    check::LR::Unit => String::new(),
+                    check::LR::Bool => " -> Bool".into(),
+                    check::LR::OptInt => " -> Int?".into(),
+                    check::LR::Item => format!(" -> {item}"),
+                    check::LR::OptItem => format!(" -> {item}?"),
+                    check::LR::List => format!(" -> List[{item}]"),
+                    check::LR::Bytes => " -> Bytes".into(),
+                };
+                method(
+                    out,
+                    t.name,
+                    format!("{}({}){gives}", t.name, takes.join(", ")),
+                );
+            }
+            method(out, "sort_by", format!("sort_by(key: fn({item}) -> key)"));
+            method(
+                out,
+                "sort_with",
+                format!("sort_with(before: fn({item}, {item}) -> Bool)"),
+            );
         }
         Type::Map(k, v) => {
             method(out, "len", "len() -> Int".into());
@@ -1242,7 +1293,7 @@ fn open_quote(line: &str) -> Option<usize> {
         } else {
             match c {
                 '"' => open.push((i, 0)),
-                '#' if open.is_empty() => return None, // a comment
+                '/' if open.is_empty() && line[i..].starts_with("//") => return None,
                 '{' if !open.is_empty() => open.last_mut().unwrap().1 += 1,
                 '}' if !open.is_empty() => open.last_mut().unwrap().1 -= 1,
                 _ => {}
@@ -1435,9 +1486,14 @@ fn complete_names(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str
             .map_or(0, |p| p + 1)
     };
     let word_start = word(before);
-    let recv = before[..word_start]
-        .strip_suffix('.')
-        .map(|b| b[word(b)..].to_string());
+    // What's before the dot: a name, or fields of one (`self.lines`).
+    let recv = before[..word_start].strip_suffix('.').map(|b| {
+        let mut from = word(b);
+        while let Some(more) = b[..from].strip_suffix('.') {
+            from = word(more);
+        }
+        b[from..].to_string()
+    });
     let Some((l, old, base)) = good else {
         return KEYWORDS
             .iter()
@@ -1491,7 +1547,7 @@ mod tests {
         assert_eq!(open_quote(r#"print("{m["#), None);
         assert_eq!(open_quote(r#"print("{m["Mon"#), Some(10));
         assert_eq!(open_quote(r#"let s = "a \" b"#), Some(8));
-        assert_eq!(open_quote(r#"x # "comment"#), None);
+        assert_eq!(open_quote(r#"x // "comment"#), None);
         assert_eq!(open_quote(r#"print("done") "#), None);
     }
 

@@ -144,9 +144,9 @@ fn main() {
 | `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched. `/`, `.` and `..` are refused. |
 | `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for. It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
 
-**Errors say what happened**, in the error's `message`: `could not open "data.csv": no such file or folder`, `could not remove "out": the folder is not empty`, `could not create "/etc/app.log": permission denied`. Each is a result (`T!`), so the compiler won't let you ignore one.
+**Errors say what happened**, in the error's `message`: `could not open "data.csv": no such file or folder`, `could not remove "out": the folder is not empty`, `could not create "/etc/app.log": permission denied`. Each is a result (`T!`), so the compiler won't let you ignore one. Their kind is `Failed`, also when the file doesn't exist: to answer 404 in a web server, ask `fs.exists(path)` first.
 
-**gzip is built in.** `fs.open` and `fs.read` recognise gzip by its first bytes (not by the name), including files of several gzip parts such as the `bgzip` files used for sequencing data (`.fastq.gz`, `.vcf.gz`). The data's checksum is verified: a damaged file gives `its checksum doesn't match: the data is damaged`, and a cut-off one `the file ends too early (it is truncated)`, never silently wrong data. Writing gzip, and other formats (zstd, bzip2, xz, zip), are on the [roadmap](roadmap.md).
+**gzip is built in.** `fs.open` and `fs.read` recognise gzip by its first bytes (not by the name), including files of several gzip parts such as the `bgzip` files used for sequencing data (`.fastq.gz`, `.vcf.gz`). The data's checksum is verified: a damaged file gives `its checksum doesn't match: the data is damaged`, and a cut-off one `the file ends too early (it is truncated)`, never silently wrong data. To write gzip, use [`gzip.compress`](#gzip) and `fs.write_bytes`. Zstandard, LZ4, Snappy and ZIP are [packages](packages.md).
 
 **Speed.** Reading is buffered (64 KB at a time) and line splitting uses the C library's fastest search. Counting the lines of a 204 MB FASTQ file takes 0.20 s plain and 0.47 s gzipped (36 MB) on an M-series Mac. A file operation keeps its thread busy while the disk answers (as in Go); other threads keep running the other processes.
 
@@ -178,10 +178,11 @@ fn main() -> ! {
 
 | Function | Meaning |
 |---|---|
-| `http.serve(port: Int, handler: fn(http.Request) -> http.Response) -> !` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). If the port can't be opened, it prints `http: cannot listen on port N` and returns. It fails when it can't listen: `Unavailable` when another program already uses the port ("port 8080 is already in use"), `Forbidden` when this one may not use it. With `?`, the program says so and stops; with `catch e`, it can try another port. |
+| `http.serve(port: Int, handler: fn(http.Request) -> http.Response) -> !` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). It fails when it can't listen: `Unavailable` when another program already uses the port ("port 8080 is already in use"), `Forbidden` when this one may not use it. With `?`, the program says so and stops; with `catch e`, it can try another port. |
 | `http.serve_on(listener, 0, handler, shutdown, http.start_plain)` | Serves on a listener you opened yourself (`net.listen`), without TLS: `spawn` it in a test, and stop it with the process. |
 | `http.serve_with(port, handler, shutdown) -> !` | The same, choosing what a stop request does: `http.Graceful(seconds)` or `http.Immediate`. |
-| `http.serve_tls(port, cert, key, handler) -> !` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used it prints why (`https: the private key "key.pem" doesn't belong to the certificate "cert.pem"`) and returns. |
+| `http.serve_at(address, port, handler, shutdown) -> !` | `serve_with`, on one of this computer's addresses only: `http.serve_at("127.0.0.1", 8080, route, http.Graceful(30))` answers programs on this computer, such as nginx in front of it, and nobody else. |
+| `http.serve_tls(port, cert, key, handler) -> !` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used, it fails and says why (`the private key "key.pem" doesn't belong to the certificate "cert.pem"`). |
 | `http.serve_tls_with(port, cert, key, handler, shutdown) -> !` | `serve_tls`, choosing what a stop request does. |
 
 ```
@@ -230,7 +231,7 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 |---|---|---|
 | `req.method` | `String` | `"GET"`, `"POST"` and so on |
 | `req.path` | `String` | The path without the query: `"/users/1"` |
-| `req.query` | `String` | Everything after `?`, or `""` |
+| `req.query` | `String` | Everything after `?`, or `""`. Like the path, as the browser sent it: `%20` for a space, `%C3%A9` for `é`. Reading single values is on the [roadmap](roadmap.md) |
 | `req.version` | `String` | `"HTTP/1.1"` or `"HTTP/1.0"` |
 | `req.body` | `String` | The request body, whether it was sent with a `Content-Length` or in chunks |
 | `req.head` | `String` | The request line and headers as they came, up to and including the blank line (not the body) |
@@ -440,6 +441,8 @@ ws.close()
 | `websocket.connect_with(url, options, request)` | With settings, and an [HTTP request](http-client.md#settings) carrying what the server asks for: `http.request().with_token(token).timeout(5_000)`. Certificates and proxies work as in any request |
 | `websocket.send_to_all(sockets, text) -> List[Socket]` | Sends one text to many connections, and gives those still open. The message is prepared once for everyone |
 
+Pings, and the other side's goodbye, are handled while a process is in `receive()`: a program that only sends should still have one process receiving.
+
 | On a `Socket` | What it does |
 |---|---|
 | `receive() -> Message?!` | Waits for the next message, `Text(text)` or `Binary(data)`; `none` when the other side closed. Fails with `Unavailable` when the connection was lost, `Invalid` when the other side broke the protocol |
@@ -516,6 +519,7 @@ fn main() {
 | `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
 | `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. Go calls this `NextProtos`. |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
+| `tls.listen_on(address, port, cert, key) -> tls.Listener!` | `listen`, on one of this computer's addresses only, like [`net.listen_on`](#net-tcp). |
 | `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins, as in Go). A client offering only others is refused; one offering none gets in. |
 | `c.key_exchange() -> String` | How the connection's keys were agreed on: `"X25519MLKEM768"` (which [holds against quantum computers](#quantum-computers) too), `"X25519"`, `"P-256"` or `"P-384"`. `""` before the handshake: on a server, ask after the first read or write. |
 | `c.alpn() -> String` | The protocol ALPN agreed on (`"h2"`, `"http/1.1"`...), or `""` if none was (the other side doesn't do ALPN). |
@@ -566,7 +570,7 @@ the certificate of "wrong.host.badssl.com" was refused: it is for a different na
 the certificate of "localhost" was refused: it isn't signed by a trusted certificate authority
 ```
 
-The trusted authorities are the system's: `/etc/ssl/cert.pem` on macOS and Alpine, `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu, `/etc/pki/tls/certs/ca-bundle.crt` on Fedora and RHEL. Set `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` to use others, as OpenSSL and Go programs do. A `scratch` container has none: copy a CA bundle in and point `SSL_CERT_FILE` at it.
+On Linux, the distribution's bundle is `/etc/ssl/cert.pem` on Alpine, `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu, `/etc/pki/tls/certs/ca-bundle.crt` on Fedora and RHEL. A `scratch` container has none: copy a CA bundle in and point `SSL_CERT_FILE` at it.
 
 What's on: ECDHE key exchange only (X25519MLKEM768, X25519, P-256, P-384), so past traffic stays secret even if a key leaks later; AES-GCM and ChaCha20-Poly1305; RSA and ECDSA certificates. What's off: TLS 1.0 and 1.1, renegotiation, static RSA key exchange, and old ciphers.
 
@@ -822,7 +826,7 @@ fn main() {
 }
 ```
 
-All of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers): BinX implements no cryptography itself, and programs that don't use it don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
+Nearly all of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers). BinX has three parts of its own, for speed or for old data: signing and checking with P-256 (it follows BoringSSL's method, with arithmetic from fiat-crypto and secp256k1, and is compared with fiat-crypto's proven code in the tests), the inner step of SHA-256 on Intel and AMD processors (their own SHA instructions), and checking old bcrypt password hashes. Programs that don't use cryptography don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
 
 ```binx
 import crypto
@@ -901,11 +905,17 @@ let user: User? = json.decode('{"name": "Ana", "age": 31}')
 | BinX | JSON |
 |---|---|
 | `Int` | number |
+| `Float` | number (NaN and the infinities become `null`) |
+| `Decimal` | number, exact, with its decimals (`2.50`) |
 | `Bool` | `true`/`false` |
 | `String` | string, properly escaped |
 | `List[T]` | array |
+| `Map[String, T]`, `Map[Int, T]` | object |
+| `time.Time` | ISO 8601 text (`"2026-12-17T00:00:00Z"`) |
 | `T?` | the value, or `null` for `none` |
 | Your own `type` | object with the fields in declaration order |
+
+Enums and `Bytes` can't be converted yet: the compiler says so.
 
 The compiler generates the encoder and decoder for each type while it compiles your program. Nothing is looked up at run time, which makes it fast and keeps it type-safe.
 
@@ -913,7 +923,7 @@ The compiler generates the encoder and decoder for each type while it compiles y
 
 - the text isn't valid JSON;
 - a required field is missing, or a value has the wrong type;
-- a number has a fraction or doesn't fit in an `Int`;
+- a number for an `Int` field has a fraction or doesn't fit;
 - there is text after the JSON value;
 - nesting goes deeper than 200 levels.
 
@@ -1001,8 +1011,9 @@ fn main() {
 
 | Function | Meaning |
 |---|---|
-| `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. |
+| `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. Port 0 takes any free one, and the listener's `port` says which: handy in tests. |
 | `net.listen_at(port) -> net.Listener!` | `listen`, saying why when it can't: `Unavailable` when another program uses the port, `Forbidden` when this one may not, `Invalid` when it isn't a port. |
+| `net.listen_on(address, port) -> net.Listener!` | `listen_at`, on one of this computer's addresses only: `"127.0.0.1"`, `"::1"` or `"localhost"` is for programs on this computer, `""` is every address. `Invalid` when it isn't an IP address, `Unavailable` when it isn't this computer's. |
 | `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. A name with several addresses (`localhost` is often `::1`, then `127.0.0.1`) has each tried in turn until one answers, as in Go and Rust. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). In [strict network mode](sandbox.md#strict-network-mode), a server that isn't listed is `Forbidden`. |
 | `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `listener.accept() -> net.Conn?` | Waits for the next client |
@@ -1118,7 +1129,7 @@ The program gets its three standard files and nothing else that's open here: no 
 | `command.new(program)` | The program, looked up in PATH unless it has a `/` |
 | `.args(list)`, `.arg(a)` | Its arguments, added in order |
 | `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
-| `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable` |
+| `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
 | `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name) |
 | `.clean_env()` | Only the variables given with `env`, none of this program's own |
 | `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |
@@ -1177,7 +1188,7 @@ match worker.wait() {
 | `p.wait() -> Exit` | Waits until the process has ended: `Finished`, `Crashed(message)` with the panic's message, file and line, or `Stopped(reason)`. Answers at once if it already ended. |
 | `p.watch(exits: Channel[Exit])` | Sends how the process ended to `exits`, once it ends (a monitor). |
 | `p.restart() -> Process` | Starts the same function again, with the arguments the process was first given. |
-| `p.stop()` / `p.stop_with(reason: String)` | Asks the process to stop: at its next loop turn if running, at once if waiting on a channel, when its wait ends if sleeping or waiting on a socket. `wait` then gives `Stopped(reason)`. Does nothing if it has ended. |
+| `p.stop()` / `p.stop_with(reason: String)` | Asks the process to stop: at its next loop turn if running, at once if sleeping or waiting on a channel, when its wait ends if waiting on a socket. `wait` then gives `Stopped(reason)`. Does nothing if it has ended. |
 | `p.wait_within(ms: Int) -> Exit?` | As `wait`, but gives up after `ms` milliseconds: `none` if the process is still running (it keeps running). |
 | `p.ended() -> Bool` | Has it ended (finished, crashed or stopped)? Doesn't wait. |
 | `process.register(p: Process, name: String) -> Bool` | Gives the process a name to be found by. `false` if another running process has it. The name goes when the process ends. |

@@ -365,6 +365,45 @@ fn main() {
 
 /// Several processes waiting on one simulated socket: the network kept only
 /// the last one, and the others waited for ever, reported as a deadlock.
+/// Port 0 takes a free port and says which, as on the real network
+/// (tests/regressions/any_free_port.bx), and the same one for a seed.
+#[test]
+fn port_zero_says_its_port() {
+    let d = temp("port-zero");
+    let exe = build(
+        &d,
+        "ports",
+        r#"import net
+
+fn answer(l: net.Listener) {
+  match l.accept() {
+    some(c) -> {
+      c.write("bonjour")
+      c.close()
+    }
+    none -> print("no client")
+  }
+}
+
+fn main() -> ! {
+  let a = net.listen_at(0)
+  let b = net.listen_at(0)
+  print(a.port > 1023 and b.port > 1023 and a.port != b.port)
+  spawn answer(a)
+  let c = net.connect("localhost", a.port)
+  print(c.read() ?? "nothing")
+  print(a.port)
+}
+"#,
+    );
+    for seed in ["1", "2", "77"] {
+        let first = out(&exe, &[("BINX_SEED", seed)]);
+        assert!(first.starts_with("true\nbonjour\n"), "{first}");
+        assert_eq!(out(&exe, &[("BINX_SEED", seed)]), first, "seed {seed}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn several_processes_can_wait_on_one_socket() {
     let d = temp("together");

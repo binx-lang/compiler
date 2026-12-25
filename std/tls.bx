@@ -251,11 +251,16 @@ type Conn {
 // (PEM: the server's certificate first, then the chain) and its private
 // key. The error says what's wrong with them, or that the port is taken.
 fn listen(port: Int, cert: String, key: String) -> Listener! {
+  listen_on("", port, cert, key)
+}
+
+// `listen`, on one of this computer's addresses only (see net.listen_on).
+fn listen_on(address: String, port: Int, cert: String, key: String) -> Listener! {
   let config = bx_ssl_server(cert, key)
   if config == 0 {
     return error(bx_os_take_error())
   }
-  match net.listen_at(port) {
+  match net.listen_on(address, port) {
     ok(l) -> Listener(l, config)
     err(e) -> {
       bx_ssl_server_free(config)

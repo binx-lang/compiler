@@ -126,7 +126,7 @@ binx test money_test.bx        # one file
 binx test src/billing          # one folder
 binx test --filter taxes       # tests (or files) whose name contains "taxes"
 binx test --timeout 30         # allow 30 s per test instead of 10
-binx test --unchecked          # run the tests the way --unchecked builds run
+binx test --unchecked          # run the tests with and without the checks, and compare
 binx test --coverage           # also show which lines of your code the tests ran
 binx test --min 80             # fail if the tests run less than 80% of your code
 binx test --seeds 1000         # try 1,000 orders of your processes, to find a race
@@ -221,7 +221,7 @@ binx test --sanitize undefined    # C's undefined behavior (overflow in C code, 
 
 A problem stops the program with the C compiler's report: what went wrong, where, and the stacks of the threads involved. `run` and `build` take the same flag. The build says it's on, under `settings:`, and the program carries it (`binx report ./app`), because a sanitized program is slower and bigger: it's for testing, never for shipping.
 
-**When it's worth it:** in CI, for code that pushes the runtime hard: many processes, channels between them, native code in packages (item 57 on the roadmap), and the bare-metal mode where BinX's own checks are off. BinX runs its own tests under all three on Linux, which is how the scheduler's last data races were found and fixed.
+**When it's worth it:** in CI, for code that pushes the runtime hard: many processes, channels between them, and the bare-metal mode where BinX's own checks are off. BinX runs its own tests under all three on Linux, which is how the scheduler's last data races were found and fixed.
 
 **Where they run:**
 
@@ -265,13 +265,16 @@ A benchmark answers "how fast is this?". Write a function named `bench_...` next
 // money_test.bx
 import money
 
-fn bench_split_bill() -> Int {
-  let parts = money.split(1000.00, 3)
-  parts.len()
+fn bench_split_bill() -> Decimal {
+  money.split(1000.00, 3)
 }
 
-fn bench_sum_to_1000() -> Int {
-  money.sum_to(1000)
+fn bench_adding_to_1000() -> Int {
+  var sum = 0
+  for i in 0..1000 {
+    sum += i
+  }
+  sum
 }
 ```
 

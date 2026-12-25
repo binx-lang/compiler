@@ -658,7 +658,16 @@ fn git(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Version tags of a repository: (version, tag, commit), oldest first.
+/// Asking a repository what it has needs the network: refused offline.
+fn online(url: &str) -> Result<(), String> {
+    if offline() {
+        return Err(format!(
+            "binx is offline (--offline), so it can't ask {url} for its versions"
+        ));
+    }
+    Ok(())
+}
+
 /// The branch a repository's HEAD points to (`master`, `main`...), if git
 /// can tell.
 fn default_branch(url: &str) -> Option<String> {
@@ -669,7 +678,9 @@ fn default_branch(url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Version tags of a repository: (version, tag, commit), oldest first.
 fn tags(url: &str) -> Result<Vec<(Ver, String, String)>, String> {
+    online(url)?;
     let text =
         git(&["ls-remote", "--tags", "--", url]).map_err(|e| format!("cannot reach {url}: {e}"))?;
     let mut by_tag: BTreeMap<String, String> = BTreeMap::new();
@@ -705,6 +716,7 @@ fn tags(url: &str) -> Result<Vec<(Ver, String, String)>, String> {
 /// ref that ends in `/r`, so `main` brings `feature/main` too: only the one
 /// with exactly that name counts, a branch before a tag.
 fn ref_commit(url: &str, r: &str) -> Result<String, String> {
+    online(url)?;
     // `^{}`: the commit an annotated tag points to.
     let text = git(&["ls-remote", "--", url, r, &format!("{r}^{{}}")])
         .map_err(|e| format!("cannot reach {url}: {e}"))?;
