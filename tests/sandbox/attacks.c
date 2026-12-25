@@ -57,6 +57,11 @@ _Noreturn void bx_fatal(const char *m) {
     exit(101);
 }
 
+// The program's temporary folder ("temp" in the rules, which these don't use).
+const char *bx_temp_start(void) {
+    bx_fatal("no temporary folder here");
+}
+
 extern char **environ;
 
 // ---------------------------------------------------------------- the victim
