@@ -778,7 +778,12 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
     if let Some(t) = &l.traps {
         lines.push(format!(
             "  traps: {}; touching one {} (binx.json \"traps\")",
-            t.env.iter().chain(&t.files).cloned().collect::<Vec<_>>().join(", "),
+            t.env
+                .iter()
+                .chain(&t.files)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
             if t.stop { "stops the program" } else { "warns" }
         ));
     }

@@ -143,7 +143,11 @@ fn main() -> ! {
     assert_eq!(counts[..6], [1, 2, 3, 3, 4, 5], "{err}");
     assert!(counts[6] > 5, "{err}");
     assert!(warnings(&o).iter().all(|w| w == FILE), "{err}");
-    assert_eq!(warnings(&o).len() as i64, counts[6], "\"every\": 0 says each one");
+    assert_eq!(
+        warnings(&o).len() as i64,
+        counts[6],
+        "\"every\": 0 says each one"
+    );
 }
 
 #[test]
@@ -238,7 +242,10 @@ fn the_guard_passes_it_on() {
     assert!(run(&d, &["build", "main.bx", "-o", "app"]).status.success());
     run(&d, &["guard", "--tell", "./tell.sh", "./app"]);
     let told = fs::read_to_string(d.join("told.txt")).unwrap();
-    assert!(told.contains("the trap \"OLD_ADMIN_KEY\" was touched"), "{told}");
+    assert!(
+        told.contains("the trap \"OLD_ADMIN_KEY\" was touched"),
+        "{told}"
+    );
 }
 
 #[test]
@@ -254,7 +261,10 @@ fn a_missing_trap_file_is_said_at_the_start_and_the_build_lists_them() {
         said.contains("traps: OLD_ADMIN_KEY, config/nowhere.txt; touching one stops the program"),
         "{said}"
     );
-    let o = Command::new(d.join("app")).current_dir(&d).output().unwrap();
+    let o = Command::new(d.join("app"))
+        .current_dir(&d)
+        .output()
+        .unwrap();
     assert_eq!(out(&o), "open\n");
     assert_eq!(
         warnings(&o),
@@ -269,8 +279,14 @@ fn the_setting_is_checked() {
         (r#"true"#, "is an object, like"),
         (r#"{"env": "KEY"}"#, "needs a list of names in \"env\""),
         (r#"{"files": [""]}"#, "needs a list of names in \"files\""),
-        (r#"{"env": ["A\nfile b"]}"#, "needs a list of names in \"env\""),
-        (r#"{"then": "panic"}"#, "\"then\" is \"warn\" (the default) or \"stop\""),
+        (
+            r#"{"env": ["A\nfile b"]}"#,
+            "needs a list of names in \"env\"",
+        ),
+        (
+            r#"{"then": "panic"}"#,
+            "\"then\" is \"warn\" (the default) or \"stop\"",
+        ),
         (r#"{"every": "1h"}"#, "\"every\" is the seconds between"),
         (r#"{"every": -1}"#, "from 0 to 86400"),
         (r#"{"every": 1.5}"#, "from 0 to 86400"),
@@ -280,6 +296,9 @@ fn the_setting_is_checked() {
         let d = project("bad", &format!("\"traps\": {setting}"), "fn main() {}\n");
         let o = run(&d, &["check", "main.bx"]);
         let err = String::from_utf8_lossy(&o.stderr);
-        assert!(!o.status.success() && err.contains(want), "{setting}: {err}");
+        assert!(
+            !o.status.success() && err.contains(want),
+            "{setting}: {err}"
+        );
     }
 }

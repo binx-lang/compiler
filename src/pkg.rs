@@ -2815,7 +2815,11 @@ pub fn traps(v: &J, file: &Path) -> Result<Traps, String> {
         return Err(bad("is an object, like {\"env\": [\"OLD_ADMIN_KEY\"], \"files\": [\"config/passwords.txt\"]}".into()));
     };
     let names = |k: &str, v: &J| -> Result<Vec<String>, String> {
-        let want = || bad(format!("needs a list of names in \"{k}\", each on one line and not empty"));
+        let want = || {
+            bad(format!(
+                "needs a list of names in \"{k}\", each on one line and not empty"
+            ))
+        };
         let J::Arr(xs) = v else { return Err(want()) };
         xs.iter()
             .map(|x| match x.str() {
