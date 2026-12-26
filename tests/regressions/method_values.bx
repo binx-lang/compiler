@@ -1,0 +1,112 @@
+// A method of a value as a function, and plain functions where one that may fail is wanted.
+import http
+
+
+type Shop {
+  name: String
+  rate: Int
+
+  fn price(self, cents: Int) -> Int {
+    self.add(cents) * self.rate
+  }
+
+  private fn add(self, n: Int) -> Int {
+    n + 1
+  }
+
+  fn adder(self) -> fn(Int) -> Int {
+    self.add
+  }
+
+  fn later(self) -> fn() -> Int {
+    fn() => self.add(9)
+  }
+
+  fn check(self, n: Int) -> Int! {
+    if n < 0 {
+      return Invalid("no {n} at {self.name}")
+    }
+    n
+  }
+
+  fn hello(self) {
+    print("hello from {self.name}")
+  }
+}
+
+enum Size {
+  Small
+  Big(n: Int)
+
+  fn grams(self, extra: Int) -> Int {
+    match self {
+      Small -> extra
+      Big(n) -> n + extra
+    }
+  }
+}
+
+fn twice(n: Int) -> Int {
+  n * 2
+}
+
+fn quiet(n: Int) {
+  print("quiet {n}")
+}
+
+fn apply(f: fn(Int) -> Int, n: Int) -> Int {
+  f(n)
+}
+
+fn try_it(f: fn(Int) -> Int!, n: Int) -> String {
+  match f(n) {
+    ok(v) -> "ok {v}"
+    err(e) -> e.message
+  }
+}
+
+fn run(f: fn(Int) -> !) -> ! {
+  f(3)
+}
+
+type Holder {
+  f: fn(Int) -> Int!
+}
+
+fn worker(f: fn(Int) -> Int, out: Channel[Int]) {
+  out.send(f(5))
+}
+
+fn main() -> ! {
+  var shop = Shop("Marché", 10)
+  let price = shop.price
+  shop.rate = 100
+  print(price(1))
+  print(apply(shop.price, 1))
+  print(apply(Shop("x", 3).price, 1))
+  print(try_it(shop.adder(), 1))
+  let later = shop.later()
+  print(later())
+  print(apply(Big(40).grams, 2))
+  print(try_it(shop.check, -4))
+  print(try_it(twice, 4))
+  print(try_it(shop.price, 4))
+  print(try_it(fn(n: Int) -> Int { n * 7 }, 6))
+  let t = twice
+  print(try_it(t, 21))
+  run(quiet)
+  let h = Holder(shop.price)
+  let f = h.f
+  print(f(1)?)
+  let fs: List[fn(Int) -> Int!] = [twice, shop.price, shop.check]
+  for g in fs {
+    print(g(2)?)
+  }
+  let out: Channel[Int] = channel()
+  spawn worker(shop.price, out)
+  print(out.receive() ?? 0)
+  let hello = shop.hello
+  hello()
+  let r = http.routes().get("/", fn(q: http.Request) => http.text("hi {q.path}"))
+  print(r.answer(http.incoming("GET", "/")).body)
+}

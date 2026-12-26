@@ -1090,6 +1090,9 @@ pub struct Checked {
     pub fnrefs: Vec<Option<String>>,
     /// Each closure (by expression): its types and the variables it copies.
     pub closures: HashMap<usize, ClosureInfo>,
+    /// Function values to wrap in one of another shape, by expression
+    /// (`closures::lower` does).
+    pub adapted: HashMap<usize, Adapted>,
     /// Arguments passed to a `Json` parameter: the type to encode.
     pub json: Vec<Option<Type>>,
     /// Of those, the ones given to `json.encode_with_secrets`: written with
@@ -1768,6 +1771,7 @@ struct Checker {
     /// (a function body's result), for expressions typed by their use.
     tail_want: Option<Type>,
     closures: HashMap<usize, ClosureInfo>,
+    adapted: HashMap<usize, Adapted>,
     /// The closures being checked, innermost last.
     frames: std::cell::RefCell<Vec<Frame>>,
     /// The function type a closure is given to (from `coerce`), which gives
@@ -1785,6 +1789,8 @@ struct Checker {
     /// gives the value (also from inside an `if`, a `match` or a `catch`) is
     /// read as one.
     num_want: Option<Type>,
+    /// In a function `closures::lower` made: checked where it was written.
+    made: bool,
     /// In a method: its type (`module.Owner`), for `private` methods.
     method_owner: Option<String>,
     /// The expression of the statement being checked, when the statement
@@ -1814,6 +1820,18 @@ pub struct ClosureInfo {
     pub ret: Type,
     /// The variables from outside it uses, in the order first used.
     pub captures: Vec<(String, Type)>,
+}
+
+/// A function value that needs a function of its own around it: a method of a
+/// value (`orders.show`), or one that can't fail where one that may is wanted.
+#[derive(Clone, Debug)]
+pub struct Adapted {
+    /// The module of the function where it's written.
+    pub module: String,
+    pub params: Vec<Type>,
+    pub ret: Type,
+    /// `orders.show`: the value goes with it.
+    pub method: bool,
 }
 
 /// A closure being checked: variables in scopes below `floor` are outside it.
@@ -1864,6 +1882,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         callees: vec![None; nexprs],
         fnrefs: vec![None; nexprs],
         closures: HashMap::new(),
+        adapted: HashMap::new(),
+        made: false,
         frames: std::cell::RefCell::new(Vec::new()),
         closure_want: None,
         closure_takes: None,
@@ -2337,6 +2357,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         callees: c.callees,
         fnrefs: c.fnrefs,
         closures: c.closures,
+        adapted: c.adapted,
         json: c.json,
         json_reveal: c.json_reveal,
         hidden: c.hidden,
@@ -2911,6 +2932,7 @@ impl Checker {
         let sig = &self.sigs[&qualify(&f.module, &f.name)];
         self.ret = sig.ret.clone();
         self.fn_name = f.shown();
+        self.made = f.method.is_none() && f.name.contains('$');
         self.method_owner = f.method.as_ref().map(|m| qualify(&f.module, &m.owner));
         let params: Vec<String> = f
             .params
@@ -3915,7 +3937,7 @@ impl Checker {
                 *made = (**item).clone();
             }
         }
-        if self.fit_result(&t, want, Some(e.id)) {
+        if self.fit_result(&t, want, Some(e.id)) || self.fits_function(e, &t, want) {
             return Ok(());
         }
         if *want == Type::Byte && t == Type::Int {
@@ -3959,6 +3981,7 @@ impl Checker {
                 let x = short_text(e).unwrap_or_else(|| "value".into());
                 let literal_text = matches!(e.kind, ExprKind::Str(_));
                 let help = match (&t, want) {
+                    (Type::Func(..), _) if self.uncalled(e).is_some() => self.uncalled(e).unwrap_or_default(),
                     (Type::Opt(inner), w) if **inner == *w => match default_for(w) {
                         Some(v) => format!("`{x}` might be none: give a default, `{x} ?? {v}`, or check it with `match {x} {{ some(v) -> ...  none -> ... }}`"),
                         None => format!("`{x}` might be none: check it with `match {x} {{ some(v) -> ...  none -> ... }}`"),
@@ -4362,7 +4385,10 @@ impl Checker {
                         }
                         // `assert_eq` shows a list or a type as `dump` does.
                         if twin.is_none() && t.shown_whole() {
-                            let help = if t == Type::Bytes {
+                            let forgot = self.uncalled(x);
+                            let help = if let Some(help) = &forgot {
+                                help
+                            } else if t == Type::Bytes {
                                 "Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? \"?\"}`"
                             } else {
                                 "only numbers, Bool and String values can go inside text; for a List of String: `{names.join(\", \")}`; for your own type, one field at a time: `{user.name}`"
@@ -4427,7 +4453,13 @@ impl Checker {
                     if matches!(it.kind, ExprKind::Closure { .. }) {
                         self.closure_want = item_want.clone();
                     }
-                    let t = self.expr(it, true)?;
+                    let mut t = self.expr(it, true)?;
+                    // One that can't fail, among functions that may.
+                    if let Some(want) = &item_want {
+                        if self.fits_function(it, &t, want) {
+                            t = want.clone();
+                        }
+                    }
                     if t == Type::Unit {
                         return Err(Diag::new(
                             "this produces no value to put in a list",
@@ -4521,6 +4553,9 @@ impl Checker {
                     ),
                     e.span,
                 );
+                if let Some(help) = self.uncalled(l).or_else(|| self.uncalled(r)) {
+                    return Err(bad.help(help));
+                }
                 match op {
                     BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul => {
                         if !both(Type::Int) {
@@ -4912,6 +4947,7 @@ impl Checker {
                         ) {
                             let what = short_text(&a.value).unwrap_or_else(|| "...".into());
                             let help = match &t {
+                                Type::Func(..) if self.uncalled(&a.value).is_some() => self.uncalled(&a.value).unwrap_or_default(),
                                 Type::List(item) if **item == Type::Str => format!("to show it: `print({what}.join(\", \"))`; to look at it while debugging: `dump({what})`"),
                                 Type::Struct(_) => format!("print one field: `print({what}.name)`, or put several in a string: `print(\"{{{what}.name}}\")`; to see it all while debugging: `dump({what})`"),
                                 _ => format!("to look at it while debugging: `dump({what})`"),
@@ -5272,22 +5308,13 @@ impl Checker {
                         // calls. `worker.wait()`: Process's own methods, in
                         // std/process.bx.
                         let found = match &rt {
-                            Type::Struct(sid) => {
-                                let st = &self.structs[*sid];
-                                Some(qualify(&st.module, &format!("{}${name}", bare(&st.name))))
-                            }
-                            Type::Enum(eid) => {
-                                let en = &self.enums[*eid];
-                                Some(qualify(&en.module, &format!("{}${name}", bare(&en.name))))
-                            }
                             Type::Proc
                                 if self.module == "process" || self.imports_as("process") =>
                             {
-                                Some(qualify("process", name))
+                                Some(qualify("process", name)).filter(|k| self.sigs.contains_key(k))
                             }
-                            _ => None,
-                        }
-                        .filter(|k| self.sigs.contains_key(k));
+                            _ => self.method_key(&rt, name),
+                        };
                         let Some(key) = found else {
                             let help = match rt {
                                 Type::Str => format!(
@@ -5391,7 +5418,10 @@ impl Checker {
                         let method = self.sigs[&key].method.clone();
                         if let Some(m) = &method {
                             let owner = qualify(&self.sigs[&key].module, &m.owner);
-                            if m.private && self.method_owner.as_deref() != Some(owner.as_str()) {
+                            if m.private
+                                && !self.made
+                                && self.method_owner.as_deref() != Some(owner.as_str())
+                            {
                                 return Err(Diag::new(
                                     format!("`{}` is a private method of `{}`", m.name, m.owner),
                                     *name_span,
@@ -5440,6 +5470,9 @@ impl Checker {
                     }
                 }
                 let bt = self.expr(base, true)?;
+                if let Some(t) = self.method_value(e, &bt, name, *name_span)? {
+                    return Ok(t);
+                }
                 match &bt {
                     Type::Struct(sid) => {
                         match self.structs[*sid].fields.iter().find(|(n, _)| n == name) {
@@ -5742,6 +5775,96 @@ impl Checker {
             Some(module) if !self.may_call_private(module) => Err(private_fn(shown, module, span)),
             _ => Ok(()),
         }
+    }
+
+    /// The function behind method `name` of a value of type `t`.
+    fn method_key(&self, t: &Type, name: &str) -> Option<String> {
+        let (module, owner) = match t {
+            Type::Struct(sid) => (&self.structs[*sid].module, &self.structs[*sid].name),
+            Type::Enum(eid) => (&self.enums[*eid].module, &self.enums[*eid].name),
+            _ => return None,
+        };
+        let key = qualify(module, &format!("{}${name}", bare(owner)));
+        self.sigs.contains_key(&key).then_some(key)
+    }
+
+    /// `orders.show` without parentheses: a function that calls the method on
+    /// this value, copied now as a closure copies what it uses. None when
+    /// `name` isn't a method.
+    fn method_value(&mut self, e: &Expr, base: &Type, name: &str, span: Span) -> R<Option<Type>> {
+        let Some(key) = self.method_key(base, name) else {
+            return Ok(None);
+        };
+        let sig = &self.sigs[&key];
+        let m = sig.method.clone().expect("a method");
+        if m.private
+            && !self.made
+            && self.method_owner.as_deref() != Some(qualify(&sig.module, &m.owner).as_str())
+        {
+            return Err(Diag::new(
+                format!("`{}` is a private method of `{}`", m.name, m.owner),
+                span,
+            )
+            .help(format!("only `{}`'s own methods can use it", m.owner)));
+        }
+        if m.var {
+            return Err(Diag::new(
+                format!("`{name}` changes its value (`var fn`), so it can't be used as a value"),
+                span,
+            )
+            .help(format!("a function value works on a copy, and the change would be lost: call it, `.{name}(...)`")));
+        }
+        if sig.params.contains(&Type::Json) {
+            return Err(Diag::new(
+                format!("`{name}` takes a `Json` parameter, so it can't be used as a value"),
+                span,
+            )
+            .help(format!("call it: `.{name}(value)`")));
+        }
+        let (params, ret) = (sig.params[1..].to_vec(), sig.ret.clone());
+        // So that owntext.rs sees a function with a parameter that is code.
+        self.fnrefs[e.id] = Some(sig.sym.clone());
+        self.adapted.insert(
+            e.id,
+            Adapted {
+                module: self.module.clone(),
+                params: params.clone(),
+                ret: ret.clone(),
+                method: true,
+            },
+        );
+        Ok(Some(Type::Func(params, Box::new(ret))))
+    }
+
+    /// The help for a method used as a value where its answer was meant:
+    /// `order.total` without its `()`.
+    fn uncalled(&self, e: &Expr) -> Option<String> {
+        let (ExprKind::Field { name, .. }, Some(a)) = (&e.kind, self.adapted.get(&e.id)) else {
+            return None;
+        };
+        let gives = if a.params.is_empty() { "()" } else { "(...)" };
+        a.method
+            .then(|| format!("`{name}` is a method: call it with parentheses, `.{name}{gives}`"))
+    }
+
+    /// A function that can't fail, where one that may is wanted: it fits, in
+    /// a function that gives its answer as a success.
+    fn fits_function(&mut self, e: &Expr, t: &Type, want: &Type) -> bool {
+        let (Type::Func(params, ret), Type::Func(wanted, may_fail)) = (t, want) else {
+            return false;
+        };
+        if params != wanted || self.result_of(may_fail) != Some(&**ret) {
+            return false;
+        }
+        let module = self.module.clone();
+        let a = self.adapted.entry(e.id).or_insert(Adapted {
+            module,
+            params: params.clone(),
+            ret: Type::Unit,
+            method: false,
+        });
+        a.ret = (**may_fail).clone();
+        true
     }
 
     /// A function named as a value (`http.serve(8080, route)`).
