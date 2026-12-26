@@ -297,7 +297,7 @@ enum { ST_RUNNING = 0, ST_WAITING = 1, ST_NOTIFIED = 2, ST_CHAN_WAIT = 3 };
 // own stack (see switch.s). C code never runs on a process stack.
 typedef struct BxProc {
     uint64_t fp, lr, sp; // @0 @8 @16  saved when it is switched out
-    _Atomic int state;
+    _Atomic uint8_t state; // ST_...
     uint8_t is_main : 1;
     // The last time it gave others something to do (a message, a new
     // process), it ran on for a while: next time they get a worker at once
@@ -311,11 +311,19 @@ typedef struct BxProc {
     uint8_t io_broken : 1;
     uint8_t io_wait; // the last runtime call asked this process to wait
     uint8_t chan_wait; // it's in a channel's waiters (bx_chan_recv): parks as ST_CHAN_WAIT
-    char *stack_lo, *stack_hi;
+    uint8_t waiting_on; // what it parked for, for binx top: 1 time.sleep, 2 a socket
+    uint8_t prio;       // PRIO_NORMAL (0), PRIO_HIGH or PRIO_LOW: process.set_priority
+    // It's in a channel's list of senders waiting for room (in_swait) or of
+    // receivers waiting for a message (in_rwait, below). Taking itself out of
+    // the list scans it, so it's done only then: with a million processes
+    // waiting on one channel, scanning on every wait was quadratic. in_swait
+    // is SWAIT_WOKEN once it was woken to send, until it has sent.
+    uint8_t in_swait;
+    char *stack_lo, *stack_hi; // @32 @40
     struct BxProc *next;
     // While the process runs a compute function (LLVM code, see
     // src/llvm.rs): the top of the compute stack it runs on. Else NULL.
-    char *cstack;
+    char *cstack; // @56
     // Lists created by compute functions that haven't returned yet: a crash
     // releases them (bx_cref_* in sched.c). Also holds the Process handle of
     // `let p = spawn f()`. NULL until first used.
@@ -323,33 +331,19 @@ typedef struct BxProc {
     // Bytes of memory it holds: what it allocated minus what it freed,
     // added up at the end of each turn (bx_turn_end in runtime.c).
     int64_t mem;
-    // binx top (sched.c, "binx top"): the function it started in, its
-    // number, and its place in a worker's list of live processes.
-    void *fn;
-    int64_t top_id;
-    struct BxProc *top_prev, *top_next;
-    int32_t top_list;
-    uint8_t waiting_on; // what it parked for, for binx top: 1 time.sleep, 2 a socket
-    uint8_t prio;       // PRIO_NORMAL (0), PRIO_HIGH or PRIO_LOW: process.set_priority
-    // It's in a channel's list of senders waiting for room (in_swait) or of
-    // receivers waiting for a message (in_rwait). Taking itself out of the
-    // list scans it, so it's done only then: with a million processes
-    // waiting on one channel, scanning on every wait was quadratic. in_swait
-    // is SWAIT_WOKEN once it was woken to send, until it has sent.
-    uint8_t in_swait, in_rwait;
     // Unique for the program's life. What a process owns (a socket, a file)
     // records this, never the process's address: a finished process's memory
     // is reused for a new one, which must not inherit what the old one used.
     uint64_t serial;
-    // Seeded runs with simulated nodes (simnet.c, the sim module): the node
-    // it runs on. 0 is the test itself; a new process runs on its spawner's.
-    int16_t node;
+    uint32_t swait_no; // its place among a channel's waiting senders: the lowest goes first
     // Whose it is, if it starts in the standard library (acts.c).
     uint16_t owner;
-    uint32_t swait_no; // its place among a channel's waiting senders: the lowest goes first
+    uint8_t in_rwait;
 } BxProc;
-// Every process has one: 8 bytes more made starting processes 10% slower.
-_Static_assert(sizeof(BxProc) <= 136, "a process's record grew: is there room in a flag or a gap?");
+// Every process has one, so a million processes pay for each byte. macOS gives
+// memory in steps of 16 or 32 bytes: 136 bytes took 160. What only binx top
+// or seeded runs need goes in BxProcMore (sched.c).
+_Static_assert(sizeof(BxProc) <= 96, "a process's record grew: does it belong in BxProcMore?");
 
 // What a program does outside itself (acts.c), in the order of KINDS in
 // src/behaviour.rs.
