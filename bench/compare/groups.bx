@@ -1,0 +1,32 @@
+// A million processes, each answering on a channel of its own group of 100:
+// like real programs, which don't send everything through one channel.
+import time
+
+fn worker(out: Channel[Int], i: Int) {
+  out.send(i % 7)
+}
+
+fn group(done: Channel[Int]) {
+  let out: Channel[Int] = channel()
+  for i in 0..100 {
+    spawn worker(out, i)
+  }
+  var sum = 0
+  for _i in 0..100 {
+    sum += out.receive() ?? 0
+  }
+  done.send(sum)
+}
+
+fn main() {
+  let done: Channel[Int] = channel()
+  let t = time.now_ms()
+  for _i in 0..20_000 {
+    spawn group(done)
+  }
+  var sum = 0
+  for _i in 0..20_000 {
+    sum += done.receive() ?? 0
+  }
+  print("{sum} in {time.now_ms() - t} ms")
+}

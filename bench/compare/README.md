@@ -41,11 +41,19 @@ take turns within each round, and each figure is the best of the rounds.
 
 | | Total | Spawn 1M | Peak memory |
 |---|---|---|---|
-| **BinX** (December 26) | **0.92 s** | **0.15 s** | **415 MB** |
+| **BinX** (December 26) | **0.97 s** | **0.15 s** | **354 MB** |
 | Rust + tokio | 1.01 s | 0.17 s | 501 MB |
 | Go | 1.87 s | 0.52 s | 2.6 GB |
 | Erlang | 2.23 s | 0.74 s | 2.5 GB |
 | Elixir | 2.71 s | 1.04 s | 2.9 GB |
+
+BinX's own row is the middle of 5 runs, on December 26. All these processes answer on one
+channel, so what's measured at the end is mostly the wait for it. `groups.bx` is closer to
+real programs: 20,000 groups of 100 processes, each group with a channel of its own. BinX
+runs those two million in 0.20 s, with 272 MB. When a process's record went from 136 bytes
+to 96, `groups.bx` got faster (it took 0.23 s and 317 MB) and `million.bx` slower (0.93 s,
+415 MB): processes start faster, so more of them wait for that one channel at once. That
+costs processor time too, 2.7 s instead of 1.7 over the 8 cores.
 
 **JSON server** (3 rounds). `binx` uses the standard `http` module, which checks every
 header, and encodes the JSON from a value; `binx-text` writes the JSON by hand; `binx-raw`
