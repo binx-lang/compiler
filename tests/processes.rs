@@ -449,7 +449,8 @@ fn main() {
   spawn answer(ask, out)
 
   // Other programs share this computer: the best of some tries counts.
-  // (Nine in ten waited 9 ms before, and wait 0.06 ms now.)
+  // (Nine in ten waited 9 ms before, and wait 0.06 ms now; about 3.3 ms on
+  // Linux when other programs keep every core busy, for its turns are 3 ms.)
   var best = 1_000_000
   for _try in 0..4 {
     var waits: List[Int] = []
@@ -466,7 +467,7 @@ fn main() {
     if most(waits) < best {
       best = most(waits)
     }
-    if best < 3_000 {
+    if best < 6_000 {
       print("soon")
       return
     }
@@ -477,4 +478,43 @@ fn main() {
     );
     let (out, _) = run_measured(&exe);
     assert_eq!(out.trim(), "soon");
+}
+
+/// A process gets its stack when it first runs: until then it takes about
+/// 100 bytes, not 350. One worker and no time slices, so none of the 100,000
+/// starts before they're counted.
+#[test]
+fn a_process_that_waits_for_its_first_turn_has_no_stack_yet() {
+    let binx = env!("CARGO_BIN_EXE_binx");
+    let dir = std::env::temp_dir().join(format!("binx-proc-start-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("start");
+    for own in [false, true] {
+        let mut build = Command::new(binx);
+        build
+            .args(["build", "--no-preempt", "tests/processes/start.bx", "-o"])
+            .arg(&exe);
+        if own {
+            build.env("BINX_LLVM", "0");
+        }
+        assert!(build.status().unwrap().success());
+        for workers in ["1", "8"] {
+            let o = Command::new(&exe)
+                .env("BINX_WORKERS", workers)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            let (said, each) = text.trim_end().rsplit_once('\n').unwrap();
+            assert_eq!(
+                said,
+                "one\n1 Laval 2.5\n1 Laval 2.5 7 Gatineau\n1234 five 2 Longueuil"
+            );
+            if workers == "1" {
+                let each: i64 = each.parse().unwrap();
+                assert!((96..200).contains(&each), "{each} bytes each");
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }

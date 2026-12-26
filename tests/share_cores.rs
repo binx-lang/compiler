@@ -174,10 +174,11 @@ fn main() {
         .env("BINX_WORKERS", "2")
         .output()
         .unwrap();
-    assert_eq!(
+    // "import moves" may follow, if it's told before the program ends.
+    assert!(
+        out(&o).starts_with("import is stuck, told with every core\n"),
+        "{}{}",
         out(&o),
-        "import is stuck, told with every core\n",
-        "{}",
         err(&o)
     );
     let _ = fs::remove_dir_all(&d);

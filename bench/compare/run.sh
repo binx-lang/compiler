@@ -1,14 +1,15 @@
 #!/bin/zsh
-# Runs the same two benchmarks for each language, natively on this machine:
+# Runs the same three benchmarks for each language, natively on this machine:
 #   1. one million lightweight processes (alive at once), time + peak memory
-#   2. a JSON HTTP server under wrk (100 and 2000 connections): req/s,
+#   2. 20,000 groups of 100 processes, a channel per group: time + peak memory
+#   3. a JSON HTTP server under wrk (100 and 2000 connections): req/s,
 #      latency, memory, and CPU time per request (all threads)
 #
-# C runs in part 2 only: it has no lightweight processes for part 1.
+# C runs in part 3 only: it has no lightweight processes for the others.
 #
 #   ./run.sh                      all languages
 #   ./run.sh binx go rust         only these
-#   ROUNDS=5 ONLY=server ./run.sh one part only (million|server), more rounds
+#   ROUNDS=5 ONLY=server ./run.sh one part only (million|groups|server), more rounds
 #
 # Languages take turns within each round, so background load on the machine
 # affects all of them alike; compare the medians.
@@ -25,11 +26,11 @@ mkdir -p bin
 
 build() {
   case $1 in
-    binx)   $BINX build million.bx -o bin/million_bx && $BINX build server.bx -o bin/server_bx && $BINX build server_text.bx -o bin/server_text_bx && $BINX build server_raw.bx -o bin/server_raw_bx ;;
+    binx)   $BINX build million.bx -o bin/million_bx && $BINX build groups.bx -o bin/groups_bx && $BINX build server.bx -o bin/server_bx && $BINX build server_text.bx -o bin/server_text_bx && $BINX build server_raw.bx -o bin/server_raw_bx ;;
     c)      cc -O2 server.c -o bin/server_c ;;
-    go)     go build -o bin/million_go million.go && go build -o bin/server_nethttp_go server_nethttp.go && go build -o bin/server_raw_go server_raw.go ;;
-    rust)   (cd rust && cargo build --release -q) && cp rust/target/release/million bin/million_rust && cp rust/target/release/server bin/server_rust ;;
-    erlang) erlc -o bin million.erl server.erl ;;
+    go)     go build -o bin/million_go million.go && go build -o bin/groups_go groups.go && go build -o bin/server_nethttp_go server_nethttp.go && go build -o bin/server_raw_go server_raw.go ;;
+    rust)   (cd rust && cargo build --release -q) && cp rust/target/release/million bin/million_rust && cp rust/target/release/groups bin/groups_rust && cp rust/target/release/server bin/server_rust ;;
+    erlang) erlc -o bin million.erl groups.erl server.erl ;;
     elixir) : ;;
   esac
 }
@@ -41,6 +42,16 @@ million_cmd() {
     rust)   echo "bin/million_rust" ;;
     erlang) echo "erl +P 2000000 -noshell -pa bin -s million main" ;;
     elixir) echo "elixir --erl +P\ 2000000 million.exs" ;;
+  esac
+}
+
+groups_cmd() {
+  case $1 in
+    binx)   echo "bin/groups_bx" ;;
+    go)     echo "bin/groups_go" ;;
+    rust)   echo "bin/groups_rust" ;;
+    erlang) echo "erl +P 4000000 -noshell -pa bin -s groups main" ;;
+    elixir) echo "elixir --erl +P\ 4000000 groups.exs" ;;
   esac
 }
 
@@ -62,7 +73,7 @@ cpu_s() { ps -o time= -p $1 | awk -F: '{ if (NF == 3) print $1*3600 + $2*60 + $3
 
 for l in $langs; do build $l || { echo "build failed: $l"; exit 1; }; done
 
-if [[ $ONLY != server ]]; then
+if [[ -z $ONLY || $ONLY == million ]]; then
 echo "== 1,000,000 processes"
 for i in $(seq 1 $ROUNDS); do
   for l in $langs; do
@@ -77,7 +88,21 @@ done
 echo
 fi
 
-[[ $ONLY == million ]] && exit 0
+if [[ -z $ONLY || $ONLY == groups ]]; then
+echo "== 20,000 groups of 100 processes"
+for i in $(seq 1 $ROUNDS); do
+  for l in $langs; do
+    [[ $l == c ]] && continue
+    out=$( { /usr/bin/time -l zsh -c "$(groups_cmd $l)" ; } 2>&1 )
+    res=$(echo $out | grep -o '^[0-9]* in [0-9]* ms')
+    peak=$(echo $out | awk '/maximum resident set size/{printf "%d", $1/1048576}')
+    printf "%-8s round %d: sum %s  peak %5s MB\n" $l $i "$res" $peak
+  done
+done
+echo
+fi
+
+[[ -n $ONLY && $ONLY != server ]] && exit 0
 echo "== JSON server under wrk (8 s each)"
 for i in $(seq 1 $ROUNDS); do
   for l in $langs; do

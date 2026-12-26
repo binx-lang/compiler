@@ -37,23 +37,36 @@ runs only one part, with more rounds.
 Go 1.25, Rust 1.99 + tokio 1, Erlang/OTP 29 and Elixir 1.20.5 (Homebrew). Languages
 take turns within each round, and each figure is the best of the rounds.
 
-**1,000,000 processes** (3 rounds; every run returned the correct sum)
+**1,000,000 processes** (December 26, the middle of 7 rounds; every run returned the
+correct sum). The program pauses for half a second so that all of them are alive at once;
+"work" is the time without that pause.
 
-| | Total | Spawn 1M | Peak memory |
+| | Work | Total | Peak memory |
 |---|---|---|---|
-| **BinX** (December 26) | **0.97 s** | **0.15 s** | **354 MB** |
-| Rust + tokio | 1.01 s | 0.17 s | 501 MB |
-| Go | 1.87 s | 0.52 s | 2.6 GB |
-| Erlang | 2.23 s | 0.74 s | 2.5 GB |
-| Elixir | 2.71 s | 1.04 s | 2.9 GB |
+| **BinX** | **0.34 s** | **0.85 s** | **353 MB** |
+| Rust + tokio | 0.53 s | 1.04 s | 501 MB |
+| Go | 1.71 s | 2.27 s | 2.5 GB |
+| Erlang | 1.74 s | 2.39 s | 2.8 GB |
+| Elixir | 2.10 s | 2.99 s | 2.4 GB |
 
-BinX's own row is the middle of 5 runs, on December 26. All these processes answer on one
-channel, so what's measured at the end is mostly the wait for it. `groups.bx` is closer to
-real programs: 20,000 groups of 100 processes, each group with a channel of its own. BinX
-runs those two million in 0.20 s, with 272 MB. When a process's record went from 136 bytes
-to 96, `groups.bx` got faster (it took 0.23 s and 317 MB) and `million.bx` slower (0.93 s,
-415 MB): processes start faster, so more of them wait for that one channel at once. That
-costs processor time too, 2.7 s instead of 1.7 over the 8 cores.
+All of them answer on one channel, so cores mostly stand in line for it: two served it
+faster than eight did. A BinX core that spends a third of its time in that line now rests
+for half a millisecond instead (it took 0.48 s of work before).
+
+**20,000 groups of 100 processes, a channel per group** (`groups.*`; the same day, the
+middle of 7 rounds). Closer to real programs: two million processes, which don't all
+share one channel.
+
+| | Time | Peak memory |
+|---|---|---|
+| **BinX** | **0.20 s** | **94 MB** |
+| Go | 0.45 s | 415 MB |
+| Rust + tokio | 0.55 s | 226 MB |
+| Elixir | 0.80 s | 401 MB |
+| Erlang | 0.87 s | 491 MB |
+
+BinX took 261 MB when a process got its stack at `spawn`. It gets it when it first runs
+now, often the one a finished process just left.
 
 **JSON server** (3 rounds). `binx` uses the standard `http` module, which checks every
 header, and encodes the JSON from a value; `binx-text` writes the JSON by hand; `binx-raw`

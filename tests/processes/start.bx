@@ -1,0 +1,61 @@
+// How processes start: with few arguments and with many, stopped before their
+// first turn, and waiting for it by the thousands (tests/processes.rs).
+import process
+import time
+
+type Order {
+  id: Int
+  city: String
+}
+
+fn one(out: Channel[String]) {
+  out.send("one")
+}
+
+fn four(out: Channel[String], a: Int, b: String, c: Float) {
+  out.send("{a} {b} {c}")
+}
+
+fn five(out: Channel[String], a: Int, b: String, c: Float, o: Order) {
+  out.send("{a} {b} {c} {o.id} {o.city}")
+}
+
+fn eight(out: Channel[String], a: Int, b: Int, c: Int, d: Int, e: String, f: List[Int], o: Order) {
+  out.send("{a}{b}{c}{d} {e} {f.len()} {o.city}")
+}
+
+fn wait_here(go: Channel[Int]) {
+  let _ = go.receive()
+}
+
+fn main() {
+  let out: Channel[String] = channel()
+  spawn one(out)
+  print(out.receive() ?? "?")
+  spawn four(out, 1, "Laval", 2.5)
+  print(out.receive() ?? "?")
+  spawn five(out, 1, "Laval", 2.5, Order(7, "Gatineau"))
+  print(out.receive() ?? "?")
+  spawn eight(out, 1, 2, 3, 4, "five", [6, 7], Order(8, "Longueuil"))
+  print(out.receive() ?? "?")
+
+  // Stopped before their first turn: with few arguments, and with many.
+  let a = spawn four(out, 1, "never", 1.0)
+  let b = spawn five(out, 1, "never", 1.0, Order(1, "never"))
+  process.stop(a)
+  process.stop(b)
+  let _x = process.wait(a)
+  let _y = process.wait(b)
+
+  // Waiting for their first turn, 100,000 processes take a record each, not
+  // a stack.
+  let go: Channel[Int] = channel()
+  let before = process.stats().memory
+  for _i in 0..100_000 {
+    spawn wait_here(go)
+  }
+  let each = (process.stats().memory - before) / 100_000
+  print(each)
+  time.sleep(200)
+  go.close()
+}
