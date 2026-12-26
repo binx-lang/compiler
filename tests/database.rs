@@ -362,11 +362,13 @@ fn binx_json_says_how() {
 fn driver(from: &str, to: &str) -> String {
     let text = "import json\nimport time
 type Row {\n  n: Int
-  fn place(self, name: String) -> Int {\n    self.n\n  }
+  fn size(self) -> Int {\n    self.n\n  }
 }
 type Db {\n  n: Int
-  @fills\n  @sql(q)\n  @values(vs, sqlite)
+  @fills(blocks)\n  @sql(q)\n  @values(vs, sqlite)
   fn query(self, q: String, vs: List[String]) -> List[Row]! {\n    let _ = q\n    let _ = vs\n    [Row(self.n)]\n  }
+  fn blocks(self, q: String, vs: List[String]) -> List[Row]! {\n    self.query(q, vs)\n  }
+  fn few(self) -> List[Row]! {\n    self.query(\"\", [])\n  }
 }
 fn main() {\n  print(\"{Db(1).n} {json.encode(1)} {time.now().unix()}\")\n}\n";
     assert!(from.is_empty() || text.contains(from), "{from}");
@@ -411,7 +413,7 @@ fn a_driver_is_told_what_it_misses() {
         };
         // (The mark that isn't about rows is read first.)
         let text = if says.starts_with("`@values") || says.starts_with("`q`") {
-            text.replace("  @fills\n", "")
+            text.replace("  @fills(blocks)\n", "")
         } else {
             text
         };

@@ -246,19 +246,24 @@ fn fits(
     };
     let ty = &checked.structs[sid];
     let short = ty.name.rsplit('.').next().unwrap_or(&ty.name);
-    // The last column with a name wins, as in the row.
-    let find = |name: &str| gives.iter().find(|g| g.name.as_deref() == Some(name));
+    // (Of two with one name, `a.id` and `b.id`, a driver takes one of them:
+    // it's fine when either is.)
+    let named = |name: &str| -> Vec<&Given> {
+        let all = gives.iter().filter(|g| g.name.as_deref() == Some(name));
+        all.collect()
+    };
     let unknown = gives.iter().any(|g| g.name.is_none());
     for (i, (name, t)) in ty.fields.iter().enumerate() {
-        match find(name) {
-            Some(g) => {
-                let d = column_fits(q, g, t, Some(&format!("{short}.{name}")), &is_time, at);
-                if d.is_some() {
-                    return d;
+        match named(name)[..] {
+            [first, ..] => {
+                let field = format!("{short}.{name}");
+                let fits = |g: &Given| column_fits(q, g, t, Some(&field), &is_time, at);
+                if named(name).into_iter().all(|g| fits(g).is_some()) {
+                    return fits(first);
                 }
             }
-            None if unknown || defaults.get(i).copied().unwrap_or(false) => {}
-            None => {
+            [] if unknown || defaults.get(i).copied().unwrap_or(false) => {}
+            [] => {
                 let names: Vec<&str> = gives.iter().filter_map(|g| g.name.as_deref()).collect();
                 let help = match crate::check::did_you_mean(name, names.iter().copied()) {
                     Some(n) => format!("`{n}` is there: did you mean that? (`{n} as {name}` gives it the field's name)"),

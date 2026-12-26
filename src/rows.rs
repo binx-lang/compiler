@@ -6,11 +6,14 @@
 //!
 //!   @sql(sql)
 //!   @values(params, postgres)
-//!   @fills
+//!   @fills(blocks)
 //!   fn query(self, sql: String, params: List[String?]) -> List[Row]! { ... }
 //!
-//! `@fills`: what it gives, a `Row!` or a `List[Row]!`, can fill the type
-//! wanted where the call is. `@values(params, postgres)`: a call may leave
+//! `@fills(blocks)`: what it gives, a `Row!` or a `List[Row]!`, can fill the
+//! type wanted where the call is. Then the method `blocks` is called in its
+//! place, with the same values: it gives the same rows as a `List[Block]!`,
+//! each block many rows in the form the database sent them, so no `Row` is
+//! made for each one. `@values(params, postgres)`: a call may leave
 //! out `params`, the last parameter; the `{...}` in the SQL are then values,
 //! sent apart from it, with `postgres`'s placeholders. (`mysql` and `sqlite`
 //! are the other two. A third name is the method to call instead, for a
@@ -18,11 +21,12 @@
 //!
 //! How it works: after the first check, which knows the types, the call
 //! becomes one with the placeholders and the list, and a hidden function
-//! written here, in BinX, turns its rows into the type: each column's place
-//! is found once, then each row is read by place. The program is checked
-//! again, so the back ends see nothing new.
+//! written here, in BinX, turns its blocks into the type: each column's
+//! place is found once, then each row is read by place. The program is
+//! checked again, so the back ends see nothing new.
 //!
-//! What a driver's `Row` must have is `NEEDS`; docs/databases.md explains it.
+//! What a driver's `Block` must have is `NEEDS`; docs/databases.md explains
+//! it.
 
 use std::collections::HashMap;
 
@@ -50,7 +54,9 @@ pub struct Query {
 #[derive(Clone, Debug)]
 pub struct Filled {
     pub module: String,
-    /// What the driver gives: `Row!` or `List[Row]!`.
+    /// The driver's method that gives the rows in blocks, and its result:
+    /// `List[Block]!`.
+    pub method: String,
     pub got: Type,
     pub many: bool,
     /// What's wanted: `List[User]`, `User`, `User?`, `Int`.
@@ -77,22 +83,47 @@ pub struct Valued {
     pub ret: Type,
 }
 
-/// The methods a driver's `Row` needs: name, parameters, result.
+/// The methods a driver's `Block` needs: name, parameters, result. Those
+/// that read take the row (0 is the block's first) and the column.
 pub const NEEDS: &[(&str, &[Type], &str)] = &[
+    ("size", &[], "Int"),
     ("place", &[Type::Str], "Int"),
-    ("is_null", &[Type::Int], "Bool"),
-    ("string_at", &[Type::Int], "String?"),
-    ("int_at", &[Type::Int], "Int?"),
-    ("float_at", &[Type::Int], "Float?"),
-    ("decimal_at", &[Type::Int], "Decimal?"),
-    ("bool_at", &[Type::Int], "Bool?"),
-    ("bytes_at", &[Type::Int], "Bytes?"),
-    ("time_at", &[Type::Int], "time.Time?"),
-    ("json_at", &[Type::Int], "String?"),
+    // Where the value of a row and a column is, for the methods below; under
+    // 0 when it's empty (NULL).
+    ("spot", &[Type::Int, Type::Int], "Int"),
+    // How a column can be read without an optional (which takes memory of
+    // its own): INT_NOW, BOOL_NOW, FLOAT_NOW, or 0 for not at all.
+    ("direct", &[Type::Int], "Int"),
+    ("int_now", &[Type::Int], "Int"),
+    ("bool_now", &[Type::Int], "Bool"),
+    ("float_now", &[Type::Int], "Float"),
+    ("string_at", &[Type::Int, Type::Int], "String?"),
+    ("int_at", &[Type::Int, Type::Int], "Int?"),
+    ("float_at", &[Type::Int, Type::Int], "Float?"),
+    ("decimal_at", &[Type::Int, Type::Int], "Decimal?"),
+    ("bool_at", &[Type::Int, Type::Int], "Bool?"),
+    ("bytes_at", &[Type::Int, Type::Int], "Bytes?"),
+    ("time_at", &[Type::Int, Type::Int], "time.Time?"),
+    ("json_at", &[Type::Int, Type::Int], "String?"),
     ("columns_of", &[], "List[String]"),
-    ("refused", &[Type::Int, Type::Str, Type::Str], "!"),
+    (
+        "refused",
+        &[Type::Int, Type::Int, Type::Str, Type::Str],
+        "!",
+    ),
     ("missing", &[Type::Str, Type::Str], "!"),
 ];
+
+/// What `direct` says of a column whose every value, when it isn't NULL, can
+/// be read with `int_now`, `bool_now` or `float_now`.
+fn now(t: &Type) -> Option<(&'static str, i64)> {
+    match t {
+        Type::Int => Some(("int_now", 1)),
+        Type::Bool => Some(("bool_now", 2)),
+        Type::Float => Some(("float_now", 3)),
+        _ => None,
+    }
+}
 
 /// How a column is read into a type: the method, and what the type is called
 /// in messages.
@@ -143,7 +174,7 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
     for f in &mut prog.funcs {
         each_expr_in_mut(&mut f.body, &mut |e| {
             if let Some(v) = chk.valued.get(&e.id) {
-                made.values(e, v);
+                made.values(e, v, chk.rows.get(&e.id));
             }
             if let Some(r) = chk.rows.get(&e.id) {
                 made.fill(e, r);
@@ -359,7 +390,11 @@ impl Made<'_> {
                 n
             }
         };
-        let kind = std::mem::replace(&mut e.kind, ExprKind::None);
+        let mut kind = std::mem::replace(&mut e.kind, ExprKind::None);
+        // (Already done when `values` made a function of it.)
+        if let ExprKind::Method { name, .. } = &mut kind {
+            *name = r.method.clone();
+        }
         let query = self.expr(kind, e.span);
         e.kind = self.call(name, vec![query], e.span);
     }
@@ -372,28 +407,28 @@ impl Made<'_> {
             let Type::List(item) = &r.want else {
                 unreachable!("a list is wanted")
             };
-            c.line("let rows = got?");
+            c.line("let blocks = got?");
             c.line(&format!("var out: {want} = []"));
-            c.line("if rows.len() == 0 {\nreturn out\n}");
-            c.line("let first = rows[0]");
+            c.line("if blocks.len() == 0 {\nreturn out\n}");
+            c.line("let first = blocks[0]");
             let fields = self.places(&mut c, item, &r.defaults);
-            c.line("for row in rows {");
+            c.line("for block in blocks {\nfor r in 0..block.size() {");
             let value = self.values_of_row(&mut c, item, &fields);
-            c.line(&format!("out.push({value})\n}}\nout\n}}"));
+            c.line(&format!("out.push({value})\n}}\n}}\nout\n}}"));
             return c;
         }
         let item = match &r.want {
             Type::Opt(x) => {
                 // (No `catch` here: it's rewritten before this code is.)
-                c.line("let row = match got {\nok(r) -> r\nerr(e) -> match e.kind {\nNotFound -> return none\n_ -> return e\n}\n}");
+                c.line("let blocks = match got {\nok(b) -> b\nerr(e) -> match e.kind {\nNotFound -> return none\n_ -> return e\n}\n}");
                 (**x).clone()
             }
             t => {
-                c.line("let row = got?");
+                c.line("let blocks = got?");
                 t.clone()
             }
         };
-        c.line("let first = row");
+        c.line("let block = blocks[0]\nlet r = 0\nlet first = block");
         let fields = self.places(&mut c, &item, &r.defaults);
         // `Int?`: none too when the only column is NULL.
         let read = match (&r.want, &fields) {
@@ -417,6 +452,7 @@ impl Made<'_> {
                 c.line("let columns = first.columns_of().len()");
                 c.line("if columns != 1 {\nreturn Failed(\"the query gives {columns} columns, where one value was wanted\")\n}");
                 c.line("let c0 = 0");
+                self.directly(c, 0, item);
                 return None;
             }
         };
@@ -436,12 +472,26 @@ impl Made<'_> {
                     literal(&format!("{short}.{name}"))
                 ));
             }
+            self.directly(c, i, t);
             out.push((name.clone(), t.clone(), default));
         }
         Some(out)
     }
 
-    /// Reads `row` into variables, and gives the expression of its value.
+    /// `let d2 = ...`: can column c2, wanted as a `t`, be read directly?
+    fn directly(&self, c: &mut Code, i: usize, t: &Type) {
+        let inner = match t {
+            Type::Opt(x) => &**x,
+            t => t,
+        };
+        if let Some((_, kind)) = now(inner) {
+            c.line(&format!(
+                "let d{i} = c{i} >= 0 and first.direct(c{i}) == {kind}"
+            ));
+        }
+    }
+
+    /// Reads row `r` of `block` into variables, and gives the expression of its value.
     fn values_of_row(
         &self,
         c: &mut Code,
@@ -466,7 +516,7 @@ impl Made<'_> {
         format!("{m}.{short}({})", given.join(", "))
     }
 
-    /// `let v2 = ...`: column c2 of `row`, as a `t`.
+    /// `let v2 = ...`: column c2 of row `r`, as a `t`.
     fn column(&self, c: &mut Code, i: usize, t: &Type, field: &str, default: &Option<String>) {
         let (inner, optional) = match t {
             Type::Opt(x) => (&**x, true),
@@ -479,30 +529,39 @@ impl Made<'_> {
             .map(|(m, w)| (m, w.to_string()))
             .unwrap_or_else(|| ("json_at", self.shown(inner)));
         let refuse = format!(
-            "row.refused(c{i}, {what}, {})?\npanic(\"a value was refused with no reason\")",
+            "block.refused(p{i}, c{i}, {what}, {})?\npanic(\"a value was refused with no reason\")",
             literal(&want)
         );
+        // A column the query doesn't give (c2 is -1) takes the default.
+        c.line(&match default {
+            Some(_) => format!("let p{i} = c{i} < 0 ? 0 : block.spot(r, c{i})"),
+            None => format!("let p{i} = block.spot(r, c{i})"),
+        });
         c.line(&format!("let v{i}: {whole} = "));
         c.text.pop();
         if let Some(d) = default {
             c.line(&format!("if c{i} < 0 {{\n{d}\n}} else {{"));
         }
-        let nothing = if optional {
-            format!("if row.is_null(c{i}) {{\nnone\n}} else {{\n{refuse}\n}}")
-        } else {
-            refuse.clone()
-        };
+        let empty = if optional { "none" } else { &refuse };
+        c.line(&format!("if p{i} < 0 {{\n{empty}\n}} else {{"));
         if method == "json_at" {
             let json = c.module("json");
             let maybe = c.ty(&Type::Opt(Box::new(inner.clone())));
             c.line(&format!(
-                "match row.json_at(c{i}) {{\nsome(text) -> {{\nlet read: {maybe} = {json}.decode(text)\nmatch read {{\nsome(v) -> v\nnone -> {{\n{refuse}\n}}\n}}\n}}\nnone -> {{\n{nothing}\n}}\n}}"
+                "match block.json_at(p{i}, c{i}) {{\nsome(text) -> {{\nlet read: {maybe} = {json}.decode(text)\nmatch read {{\nsome(v) -> v\nnone -> {{\n{refuse}\n}}\n}}\n}}\nnone -> {{\n{refuse}\n}}\n}}"
             ));
         } else {
+            if let Some((read, _)) = now(inner) {
+                c.line(&format!("if d{i} {{\nblock.{read}(p{i})\n}} else {{"));
+            }
             c.line(&format!(
-                "match row.{method}(c{i}) {{\nsome(v) -> v\nnone -> {{\n{nothing}\n}}\n}}"
+                "match block.{method}(p{i}, c{i}) {{\nsome(v) -> v\nnone -> {{\n{refuse}\n}}\n}}"
             ));
+            if now(inner).is_some() {
+                c.line("}");
+            }
         }
+        c.line("}");
         if default.is_some() {
             c.line("}");
         }
@@ -521,7 +580,7 @@ impl Made<'_> {
     // ============================================================ values
 
     /// `db.query("... {city}")` becomes `db.query("... $1", [city])`.
-    fn values(&mut self, e: &mut Expr, v: &Valued) {
+    fn values(&mut self, e: &mut Expr, v: &Valued, fills: Option<&Filled>) {
         let span = e.span;
         let kind = std::mem::replace(&mut e.kind, ExprKind::None);
         let ExprKind::Method {
@@ -562,7 +621,10 @@ impl Made<'_> {
             })
             .collect();
         let (sent, order) = crate::sql::placeholders(&text, v.dialect, &holes, &same);
-        let method = v.with.clone().unwrap_or(name);
+        let method = match fills {
+            Some(r) => r.method.clone(),
+            None => v.with.clone().unwrap_or(name),
+        };
 
         if let [Sent::Text(sql_text)] = &sent[..] {
             // Every value is there, whatever it holds: a plain list.
@@ -604,7 +666,7 @@ impl Made<'_> {
         // function of its own builds both.
         let mut c = Code::default();
         let on = c.ty(&v.on);
-        let ret = c.ty(&v.ret);
+        let ret = c.ty(fills.map_or(&v.ret, |r| &r.got));
         let mut params = vec![format!("on: {on}")];
         for (i, a) in args.iter().enumerate() {
             let t = c.ty(&self.chk.types[a.value.id]);

@@ -1884,16 +1884,30 @@ int64_t bx_bytes_oob_read(const BxStr *s, int64_t at, int64_t width, int64_t siz
 // b.int32_be(at) and the others: a fixed-width number stored in `width`
 // bytes from `at`, big-endian (most significant byte first, as on
 // mainframes and in network protocols) or little-endian, signed or not.
-static uint64_t read_raw(const BxStr *s, int64_t at, int width, int big) {
-    if (at < 0 || at > s->len - width) {
-        char buf[200];
-        read_message(buf, sizeof buf, at, width, s->len);
-        bx_panic_msg(buf);
+static __attribute__((noinline, cold)) void read_outside(const BxStr *s, int64_t at, int width) {
+    char buf[200];
+    read_message(buf, sizeof buf, at, width, s->len);
+    bx_panic_msg(buf);
+}
+// (Inline in each function below, where the width is known: one load, and
+// the bytes turned around in one instruction. Every processor BinX runs on
+// is little-endian.)
+static inline __attribute__((always_inline)) uint64_t read_raw(const BxStr *s, int64_t at, int width, int big) {
+    if (__builtin_expect(at < 0 || at > s->len - width, 0)) read_outside(s, at, width);
+    const char *p = s->data + at;
+    if (width == 2) {
+        uint16_t v;
+        memcpy(&v, p, 2);
+        return big ? __builtin_bswap16(v) : v;
     }
-    const unsigned char *p = (const unsigned char *)s->data + at;
-    uint64_t v = 0;
-    for (int i = 0; i < width; i++) v |= (uint64_t)p[big ? i : width - 1 - i] << (8 * (width - 1 - i));
-    return v;
+    if (width == 4) {
+        uint32_t v;
+        memcpy(&v, p, 4);
+        return big ? __builtin_bswap32(v) : v;
+    }
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return big ? __builtin_bswap64(v) : v;
 }
 int64_t bx_bytes_int16_be(const BxStr *s, int64_t at) { return (int16_t)read_raw(s, at, 2, 1); }
 int64_t bx_bytes_int32_be(const BxStr *s, int64_t at) { return (int32_t)read_raw(s, at, 4, 1); }

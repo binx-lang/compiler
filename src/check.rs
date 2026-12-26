@@ -1801,9 +1801,10 @@ struct Checker {
     /// The same for a database query: the call, and the type.
     row_want: Option<(usize, Type)>,
     /// The functions marked `@fills`, and those marked `@values`.
-    fills: HashSet<String>,
-    /// The row types they give, and where `@fills` is.
-    row_types: Vec<(usize, Span)>,
+    /// (`@fills`: the method that gives the rows in blocks.)
+    fills: HashMap<String, String>,
+    /// Where each `@fills` is: the function's key, how it's shown.
+    fill_marks: Vec<(String, String, Span)>,
     takes_values: HashMap<String, ValueMark>,
     queries: Vec<crate::rows::Query>,
     /// Which parameter of a method is SQL (not counting `self`), and which
@@ -1974,8 +1975,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         filled: HashMap::new(),
         fill_want: None,
         row_want: None,
-        fills: HashSet::new(),
-        row_types: Vec::new(),
+        fills: HashMap::new(),
+        fill_marks: Vec::new(),
         takes_values: HashMap::new(),
         rows: HashMap::new(),
         valued: HashMap::new(),
@@ -6046,12 +6047,15 @@ impl Checker {
         if let Some(a) = f.attr("fills") {
             let ret = self.sigs[key].ret.clone();
             let row = self.row_given(&ret).map(|(row, _)| row);
-            let Some(Type::Struct(sid)) = row else {
+            if row.is_none() {
                 return Err(Diag::new(format!("`@fills` is for a function that gives rows, and `{}` gives {}", f.shown(), self.tn(&ret)), a.span)
-                    .help("it gives a `Row!` or a `List[Row]!`, with `Row` a type of yours that has the methods in docs/databases.md"));
-            };
-            self.row_types.push((sid, a.span));
-            self.fills.insert(key.to_string());
+                    .help("it gives a `Row!` or a `List[Row]!`, with `Row` a type of yours: docs/databases.md shows a whole driver"));
+            }
+            // The method that gives the same rows in blocks: looked at once
+            // every function is known.
+            let method = a.args.first().cloned().unwrap_or_default();
+            self.fill_marks.push((key.to_string(), f.shown(), a.span));
+            self.fills.insert(key.to_string(), method);
         }
         let sql = f.attr("sql").and_then(|s| s.args.first());
         let sql = sql.and_then(|s| f.params.iter().position(|p| p.name == *s));
@@ -6097,19 +6101,33 @@ impl Checker {
         Ok(())
     }
 
-    /// A driver's row type has what filling a type needs.
+    /// A driver's block type has what filling a type needs.
     fn row_types_are_whole(&self) -> R<()> {
-        for (sid, span) in &self.row_types {
-            let row = Type::Struct(*sid);
+        for (key, shown, span) in &self.fill_marks {
+            let given = &self.sigs[key];
+            let with = given
+                .params
+                .first()
+                .and_then(|on| self.method_name(on, &self.fills[key]))
+                .and_then(|k| self.sigs.get(&k))
+                .filter(|s| s.params == given.params);
+            let Some((row, true)) = with.and_then(|s| self.row_given(&s.ret)) else {
+                return Err(Diag::new(format!("`@fills` needs the method that gives the rows of `{shown}` in blocks"), *span)
+                    .help("write `@fills(blocks)` with a method `blocks` of the same type, that takes the same values and gives a `List[Block]!`: docs/databases.md shows a whole driver"));
+            };
             for (name, params, ret) in crate::rows::NEEDS {
                 let sig = self.method_name(&row, name).and_then(|k| self.sigs.get(&k));
                 if sig.is_some_and(|s| s.params[1..] == **params && self.tn(&s.ret) == *ret) {
                     continue;
                 }
                 let mut ps = vec!["self".to_string()];
-                ps.extend(params.iter().map(|p| match p {
-                    Type::Int => "i: Int".to_string(),
-                    _ => "name: String".to_string(),
+                ps.extend(params.iter().enumerate().map(|(i, p)| match (p, i) {
+                    (Type::Int, 0) if params.len() == 1 => "column: Int".to_string(),
+                    (Type::Int, 0) => "row: Int".to_string(),
+                    (Type::Int, _) => "column: Int".to_string(),
+                    (_, 0) => "name: String".to_string(),
+                    (_, 2) => "field: String".to_string(),
+                    _ => "want: String".to_string(),
                 }));
                 return Err(Diag::new(
                     format!(
@@ -6143,7 +6161,7 @@ impl Checker {
             Some((id, _)) if *id == e.id => self.row_want.take().map(|(_, t)| t),
             _ => None,
         };
-        let (Some(want), true) = (want, self.fills.contains(key)) else {
+        let (Some(want), Some(blocks)) = (want, self.fills.get(key).cloned()) else {
             return Ok(ret);
         };
         let Some((row, many)) = self.row_given(&ret) else {
@@ -6216,11 +6234,26 @@ impl Checker {
                     .help("ask for a type of yours with a field for each column, or, for a query with one column, its value: `let count: Int = db.one(\"select count(*) from orders\")`")
             })?,
         }
+        // `@values(values, sqlite, query_with)`: that one's blocks.
+        let with = self.valued.get(&e.id).and_then(|v| v.with.clone());
+        let on = self.sigs[key].params[0].clone();
+        let of = |m: &str| {
+            self.method_name(&on, m)
+                .filter(|k| self.sigs.contains_key(k))
+        };
+        let blocks = with
+            .and_then(|m| self.fills.get(&of(&m)?).cloned())
+            .unwrap_or(blocks);
+        let got = match of(&blocks) {
+            Some(k) => self.sigs[&k].ret.clone(),
+            None => unreachable!("`@fills` names a method that's there"),
+        };
         self.rows.insert(
             e.id,
             crate::rows::Filled {
                 module: self.module.clone(),
-                got: ret,
+                method: blocks,
+                got,
                 many,
                 want: want.clone(),
                 defaults,
