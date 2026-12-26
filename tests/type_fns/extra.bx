@@ -1,0 +1,14 @@
+import http
+import order.{Order}
+
+extend http.Request {
+  fn fake(path: String) -> http.Request {
+    http.incoming("GET", path)
+  }
+}
+
+extend Order {
+  fn latest() -> Order {
+    Order(id: 99)
+  }
+}

@@ -2358,7 +2358,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             None => Type::Unit,
         };
         if let Some(m) = f.method.as_ref().filter(|m| m.extends) {
-            c.extension(f, m, &params[0], &key)?;
+            let on = match params.first() {
+                Some(t) if !m.on_type => t.clone(),
+                _ => c.resolve(&TypeExpr::Named(m.owner.clone(), f.name_span))?,
+            };
+            c.extension(f, m, &on, &key)?;
         }
         let sym = symbol(&f.module, &f.name, f.is_extern);
         let order = c.sigs.len();
@@ -2809,7 +2813,7 @@ impl Checker {
             .filter(|(k, s)| {
                 // `city$default` is a field's default, not a method.
                 k.strip_prefix(&prefix).is_some_and(|n| !n.contains('$'))
-                    && !s.method.as_ref().is_some_and(|m| m.private)
+                    && s.method.as_ref().is_none_or(|m| !m.private && !m.on_type)
             })
             .collect();
         found.sort_by_key(|(_, s)| s.order);
@@ -4564,6 +4568,17 @@ impl Checker {
                                 .help(format!("add `import {name}` at the top of the file")),
                         );
                     }
+                    // In a type, a function without `self` that uses it.
+                    if let ("self", Some(_)) = (name.as_str(), &self.method_owner) {
+                        let f = self
+                            .fn_name
+                            .rsplit(['$', '.'])
+                            .next()
+                            .unwrap_or(&self.fn_name);
+                        return Err(Diag::new(format!("`{f}` has no `self`"), e.span).help(format!(
+                            "to use the value it's called on, give it `self` first: `fn {f}(self)`; without it, `{f}` is a function of the type"
+                        )));
+                    }
                     let known = match name.as_str() {
                         "True" => Some("BinX writes `true` in lowercase"),
                         "False" => Some("BinX writes `false` in lowercase"),
@@ -5307,6 +5322,12 @@ impl Checker {
                         return self.call_key(e, &key, &shown, *name_span, None, args);
                     }
                 }
+                // `Order.find(1)`
+                if let Some((t, on)) = self.type_meant(recv)? {
+                    let key = self.type_fn(&t, &on, name, *name_span)?;
+                    let shown = format!("{on}.{name}");
+                    return self.call_key(e, &key, &shown, *name_span, None, args);
+                }
                 let rt = self.expr(recv, true)?;
                 if fill_call(e) && self.tn(&rt) == "http.Request" {
                     return self.fill(e, name, *name_span, rt);
@@ -5700,6 +5721,11 @@ impl Checker {
                         )));
                     }
                 }
+                // `Order.find`, used as a value.
+                if let Some((t, on)) = self.type_meant(base)? {
+                    let key = self.type_fn(&t, &on, name, *name_span)?;
+                    return self.fn_value(e, &key, &format!("{on}.{name}"));
+                }
                 let bt = self.expr(base, true)?;
                 if let Some(t) = self.method_value(e, &bt, name, *name_span)? {
                     return Ok(t);
@@ -5831,9 +5857,17 @@ impl Checker {
             let suffix = format!("${bare}");
             let owner = self.sigs.iter().find_map(|(k, s)| {
                 let m = s.method.as_ref()?;
-                (s.module == module && k.ends_with(&suffix) && !m.private).then(|| m.owner.clone())
+                (s.module == module && k.ends_with(&suffix) && !m.private)
+                    .then(|| (m.owner.clone(), m.on_type))
             });
-            if let Some(owner) = owner {
+            if let Some((owner, true)) = &owner {
+                return Err(Diag::new(
+                    format!("`{bare}` is a function of the type `{owner}`"),
+                    name_span,
+                )
+                .help(format!("say so: `{owner}.{bare}(...)`")));
+            }
+            if let Some((owner, _)) = owner {
                 let first = args
                     .first()
                     .and_then(|a| short_text(&a.value))
@@ -5858,7 +5892,12 @@ impl Checker {
                 })
                 .filter(|n| !n.starts_with("bx_"))
                 .collect();
-            let other_language = match (module.is_empty(), bare) {
+            // Called without a module's name, in any file.
+            let mine = *shown == *bare;
+            let other_language = match (mine, bare) {
+                (true, "some" | "ok") => {
+                    Some(format!("write the value itself: where a `T?` or a `T!` is wanted, a plain value goes. `{bare}(x)` is only for the branches of a `match`"))
+                }
                 (true, "len" | "count" | "strlen" | "sizeof" | "length") => {
                     Some("length is a method: `cities.len()`, `name.len()`".to_string())
                 }
@@ -5871,6 +5910,7 @@ impl Checker {
                 (true, "float" | "floatval" | "parseFloat" | "Float") => {
                     Some("to read a number from text: `\"4.5\".to_float() ?? 0.0`; from an Int: `n.to_float()`".into())
                 }
+                (true, "err") => Some("return the failure itself: `return NotFound(\"no order {id}\")`, or `return error(\"...\")` when no kind fits. `err(e)` is only for the branches of a `match`".into()),
                 (true, "range") => Some("loop over numbers with `for i in 0..10 {`".into()),
                 (true, "var_dump" | "print_r" | "dd" | "pprint" | "repr") => {
                     Some("to look at any value while debugging: `dump(value)`".into())
@@ -5888,7 +5928,7 @@ impl Checker {
             let help = match (other_language, did_you_mean(bare, names.into_iter())) {
                 (Some(h), _) => h,
                 (None, Some(close)) => format!("did you mean `{close}`?"),
-                (None, None) if module.is_empty() => format!(
+                (None, None) if mine => format!(
                     "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`"
                 ),
                 (None, None) => format!("docs/stdlib.md lists what `{module}` offers"),
@@ -5924,7 +5964,7 @@ impl Checker {
         }
         if params.len() != given {
             // A method counts what's in its parentheses, not `self`.
-            if let Some(m) = &sig.method {
+            if let Some(m) = sig.method.as_ref().filter(|m| !m.on_type) {
                 let shown = format!("{}.{}", m.owner, m.name);
                 let mut ps = vec!["self".to_string()];
                 ps.extend(params[1..].iter().map(|p| self.tn(p)));
@@ -6091,7 +6131,7 @@ impl Checker {
                 "`@values` doesn't know the database `{dialect}`"
             )));
         };
-        let (Some(sql), true) = (sql, f.method.is_some()) else {
+        let (Some(sql), true) = (sql, f.has_self()) else {
             return Err(bad(format!(
                 "`@values` goes on a method that has `@sql(...)` too, and `{}` isn't one",
                 f.shown()
@@ -6401,6 +6441,130 @@ impl Checker {
     /// The function behind method `name` of a value of type `t`: one of its
     /// own, or one that this file, or a module it imports, adds with `extend`.
     fn method_key(&self, t: &Type, name: &str, span: Span) -> R<Option<String>> {
+        let key = self.any_key(t, name, span)?;
+        let method = key.as_ref().and_then(|k| self.sigs[k].method.as_ref());
+        if let Some(m) = method.filter(|m| m.on_type) {
+            return Err(Diag::new(
+                format!("`{name}` is a function of the type `{}`, not of a value", m.owner),
+                span,
+            )
+            .help(format!(
+                "call it on the type: `{}.{name}(...)`; to use the value inside it, give it `self` first: `fn {name}(self, ...)`",
+                m.owner
+            )));
+        }
+        Ok(key)
+    }
+
+    /// `Order` in `Order.find(1)`, or `models.Order`: the type it names, and
+    /// how it's written.
+    fn type_meant(&self, e: &Expr) -> R<Option<(Type, String)>> {
+        let (key, shown, span) = match &e.kind {
+            ExprKind::Var(n) if self.lookup(n).is_none() => {
+                (qualify(&self.module, n), n.clone(), e.span)
+            }
+            ExprKind::Field {
+                base,
+                name,
+                name_span,
+            } => match &base.kind {
+                ExprKind::Var(m) => match self.module_meant(m, base.span) {
+                    // A listed name is shown as the file writes it.
+                    Some(target) if base.span.start == base.span.end => {
+                        (qualify(&target, name), name.clone(), *name_span)
+                    }
+                    Some(target) => (qualify(&target, name), qualify(m, name), *name_span),
+                    None => return Ok(None),
+                },
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let t = match (self.struct_ids.get(&key), self.enum_ids.get(&key)) {
+            (Some(&sid), _) if self.structs[sid].case_of.is_none() => Type::Struct(sid),
+            (_, Some(&eid)) => Type::Enum(eid),
+            _ => return Ok(None),
+        };
+        self.may_name(&key, &shown, span)?;
+        Ok(Some((t, shown)))
+    }
+
+    /// The function `name` of type `t`, for `Order.find`.
+    fn type_fn(&self, t: &Type, shown: &str, name: &str, span: Span) -> R<String> {
+        let found = self.any_key(t, name, span)?;
+        let method = found.as_ref().and_then(|k| self.sigs[k].method.as_ref());
+        if let (Some(key), Some(m)) = (&found, method.filter(|m| m.on_type)) {
+            if m.private
+                && !self.made
+                && self.method_owner.as_deref()
+                    != Some(owner_key(&self.sigs[key].module, m).as_str())
+            {
+                return Err(Diag::new(
+                    format!("`{shown}.{name}` is private to `{}`", m.owner),
+                    span,
+                )
+                .help(format!(
+                    "only the functions and methods of `{}` can call it",
+                    m.owner
+                )));
+            }
+            return Ok(key.clone());
+        }
+        let value = bare(shown).to_lowercase();
+        if method.is_some() {
+            return Err(Diag::new(
+                format!("`{name}` is a method: it's called on a value, not on the type `{shown}`"),
+                span,
+            )
+            .help(format!(
+                "call it on a `{shown}` you have, like `{value}.{name}(...)`"
+            )));
+        }
+        if let Type::Enum(eid) = t {
+            let cases = &self.enums[*eid].cases;
+            if cases.iter().any(|&s| bare(&self.structs[s].name) == name) {
+                let written = match shown.rsplit_once('.') {
+                    Some((m, _)) => format!("{m}.{name}"),
+                    None => name.to_string(),
+                };
+                return Err(
+                    Diag::new(format!("a case is written without `{shown}.`"), span)
+                        .help(format!("write `{written}`")),
+                );
+            }
+        }
+        let has = self.type_fns(t);
+        let d = Diag::new(format!("the type `{shown}` has no function `{name}`"), span);
+        Err(
+            if let Some(close) = did_you_mean(name, has.iter().map(String::as_str)) {
+                d.help(format!("did you mean `{shown}.{close}`?"))
+            } else if !has.is_empty() {
+                d.help(format!("it has: {}", has.join(", ")))
+            } else {
+                d.help(format!(
+                    "write it inside `{shown}`, without `self`: `fn {name}(...) -> {} {{ ... }}`",
+                    bare(shown)
+                ))
+            },
+        )
+    }
+
+    /// The functions a type offers, by name.
+    fn type_fns(&self, t: &Type) -> Vec<String> {
+        let mut has: Vec<(usize, String)> = self
+            .sigs
+            .iter()
+            .filter_map(|(k, s)| {
+                let m = s.method.as_ref().filter(|m| m.on_type && !m.private)?;
+                let its = self.method_name(t, &m.name).as_ref() == Some(k);
+                its.then(|| (s.order, m.name.clone()))
+            })
+            .collect();
+        has.sort();
+        has.into_iter().map(|(_, n)| n).collect()
+    }
+
+    fn any_key(&self, t: &Type, name: &str, span: Span) -> R<Option<String>> {
         if let Some(key) = self.method_name(t, name) {
             if self.sigs.contains_key(&key) {
                 return Ok(Some(key));
@@ -6456,7 +6620,7 @@ impl Checker {
         let adds = |k: &String| {
             let sig = &self.sigs[k];
             let method = sig.method.as_ref();
-            sig.module == module && method.is_some_and(|m| m.extends && !m.private)
+            sig.module == module && method.is_some_and(|m| m.extends && !m.private && !m.on_type)
         };
         let known = self.sigs.contains_key(&qualify(module, name));
         let any = self
@@ -6537,7 +6701,7 @@ impl Checker {
         if home == Some(&f.module) {
             return Err(Diag::new(
                 format!("`{}` is a type of this file", m.owner),
-                f.params[0].ty.span(),
+                f.params.first().map_or(f.name_span, |p| p.ty.span()),
             )
             .help(format!(
                 "write `{}` inside it: `extend` is for the types of other files",

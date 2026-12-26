@@ -7,6 +7,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Language
 
 - **Files in folders** ([docs](docs/language.md#files-in-folders-import-modelsorder)): `import models.{Order, OrderLine}`, `import controllers.{orders, clients}`, `import controllers.admin.reports`. Nothing to declare, and a mistake says what the folder has. A crash names the file with its folder.
+- **Functions of a type** ([docs](docs/language.md#functions-of-a-type-orderfind1)): a function inside a type that doesn't take `self` is called on the type's name, `Order.find(1)`, like a static method in PHP. In enums and `extend` too.
+- **Better help for words from other languages, in every file**: `range(5)`, `strlen(x)` or `some(x)` said what to write only in a program's main file. And `Status.Paid` now says to write `Paid`.
 - **Rows fill your own types** ([docs](docs/databases.md#rows-that-fill-a-type)), in PostgreSQL, MySQL, MariaDB and SQLite: `let users: List[User] = db.query(...)`, `let user: User = db.one(...)`. An empty column never becomes a silent `""` or `0`.
 - **Values go inside the SQL, and stay values** ([docs](docs/databases.md#values-inside-the-sql)): `where city = {city}` is sent apart from the SQL, whatever a visitor wrote in it. Lists work too: `where id in ({ids})`.
 - **SQL is checked when it compiles** ([docs](docs/databases.md#sql-checked-when-it-compiles)), against your `migrations/` or a schema file: a misspelled column, or one that can't fill its field, stops the build. `"database"` in `binx.json` sets it, for databases you don't control.

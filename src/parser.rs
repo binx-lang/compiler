@@ -1267,17 +1267,24 @@ impl Parser {
         self.expect(Tok::Fn, "")?;
         let (mname, name_span) = self.member(Tok::LParen, "for the method")?;
         self.expect(Tok::LParen, "after the method name")?;
-        // `self` first: the value the method is called on.
+        // `self` first: the value the method is called on. Without it, a
+        // function of the type itself: `Order.find(1)`.
         let self_span = self.span();
-        match self.peek() {
-            Tok::Ident(w) if w == "self" => {
-                self.advance();
-            }
-            _ => {
-                return Err(Diag::new(format!("the method `{mname}` must take `self` first"), self_span).help(format!(
-                    "write `fn {mname}(self, ...)`: `self` is the `{owner}` it's called on. A function that doesn't need one belongs outside the type"
-                )));
-            }
+        let on_type = !matches!(self.peek(), Tok::Ident(w) if w == "self");
+        if !on_type {
+            self.advance();
+        } else if var {
+            return Err(Diag::new(
+                format!("the method `{mname}` must take `self` first"),
+                self_span,
+            )
+            .help(format!(
+                "write `var fn {mname}(self, ...)`: `self` is the `{owner}` it changes"
+            )));
+        } else if !matches!(of(self_span), TypeExpr::Named(..)) {
+            return Err(Diag::new(format!("the method `{mname}` must take `self` first"), self_span).help(format!(
+                "write `fn {mname}(self, ...)`: only a type with a name of its own can have functions without `self`"
+            )));
         }
         if self.at(&Tok::Colon) {
             return Err(
@@ -1286,18 +1293,26 @@ impl Parser {
                 )),
             );
         }
-        let mut params = vec![Param {
-            name: "self".into(),
-            span: self_span,
-            ty: of(self_span),
-        }];
-        while self.eat(&Tok::Comma) {
+        let mut params = Vec::new();
+        if !on_type {
+            params.push(Param {
+                name: "self".into(),
+                span: self_span,
+                ty: of(self_span),
+            });
+        }
+        while if params.is_empty() {
+            !self.at(&Tok::RParen)
+        } else {
+            self.eat(&Tok::Comma)
+        } {
             if self.at(&Tok::RParen) {
                 break;
             }
             let (pname, pspan) = self.ident("for the parameter")?;
             if pname == "self" {
-                return Err(Diag::new("`self` is written once, first", pspan));
+                return Err(Diag::new("`self` is written once, first", pspan)
+                    .help(format!("write `fn {mname}(self, ...)`")));
             }
             self.type_colon("parameter", &pname)?;
             let ty = self.type_expr()?;
@@ -1375,6 +1390,7 @@ impl Parser {
                 private,
                 var,
                 extends,
+                on_type,
             }),
             private: false,
         })

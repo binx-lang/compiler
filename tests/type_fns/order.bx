@@ -1,0 +1,56 @@
+type Order {
+  id: Int
+  city: String = "Montreal"
+
+  fn find(id: Int) -> Order! {
+    if id < 1 {
+      return NotFound("order {id} not found")
+    }
+    Order.made(id)
+  }
+
+  fn all() -> List[Order] {
+    [Order.made(1), Order.made(2)]
+  }
+
+  private fn made(id: Int) -> Order {
+    Order(id: id)
+  }
+
+  fn next(self) -> Order! {
+    Order.find(self.id + 1)
+  }
+}
+
+enum Status {
+  Paid
+  Open(days: Int)
+
+  fn from(text: String) -> Status? {
+    match text {
+      "paid" -> Paid
+      "open" -> Open(3)
+      _ -> none
+    }
+  }
+
+  fn name(self) -> String {
+    match self {
+      Paid -> "paid"
+      Open(d) -> "open {d}"
+    }
+  }
+}
+
+// Alone, for the playground, which has no imports of its own files.
+fn main() -> ! {
+  let order = Order.find(7)
+  let status = Status.from("paid") ?? Open(1)
+  print("{order.next().id} {status.name()}")
+
+  let other = match Status.from("lost") {
+    some(s) -> s.name()
+    none -> "no status"
+  }
+  print(other)
+}

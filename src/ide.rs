@@ -355,13 +355,14 @@ fn signature(l: &Loaded, f: &Func) -> String {
         );
     }
     let method = f.method.as_ref();
+    let on_value = f.has_self();
     let ps: Vec<String> = f
         .params
         .iter()
         .enumerate()
         .map(|(i, p)| {
             // A method's `self` has no type written.
-            if i == 0 && method.is_some() {
+            if i == 0 && on_value {
                 "self".to_string()
             } else {
                 format!("{}: {}", p.name, l.sm.text(p.ty.span()))
@@ -902,6 +903,36 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             }
             return out;
         }
+        // `Order.`, or `models.Order.`: the type's own functions.
+        if !scope.iter().any(|b| b.name == r) {
+            let (m, name) = r.rsplit_once('.').unwrap_or(("", r));
+            let real = |m: &str| match l.prog.aliases.get(&module).and_then(|a| a.get(m)) {
+                Some(g) => g.clone(),
+                None => m.to_string(),
+            };
+            let listed = l.prog.named.get(&module).into_iter().flatten();
+            let home = match listed.into_iter().find(|(n, ..)| n == name) {
+                Some((_, from, _)) if m.is_empty() => real(from),
+                _ if m.is_empty() => module.clone(),
+                _ => real(m),
+            };
+            let inside = f.and_then(|f| f.method.as_ref()).map(|m| m.owner.as_str());
+            for g in l.prog.funcs.iter().filter(|g| g.module == home) {
+                let Some(t) = g.method.as_ref().filter(|t| t.on_type && t.owner == name) else {
+                    continue;
+                };
+                if !t.private || home == module && inside == Some(name) {
+                    out.push(Item {
+                        label: t.name.clone(),
+                        kind: 3,
+                        detail: signature(l, g),
+                    });
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
         // `user.`: the value's fields and methods; `user.address.`: those
         // of its field.
         let mut path = r.split('.');
@@ -1233,7 +1264,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         }
         let Some((tm, tn)) = owner else { continue };
         let short = tn.rsplit('.').next().unwrap_or(tn);
-        if &g.module != tm || m.owner != short {
+        if &g.module != tm || m.owner != short || m.on_type {
             continue;
         }
         if m.private && inside != Some((tm.as_str(), short)) {
@@ -1249,7 +1280,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
                 .get(here)
                 .is_some_and(|all| all.contains(&g.module))
     }) {
-        let Some(m) = g.method.as_ref().filter(|m| m.extends) else {
+        let Some(m) = g.method.as_ref().filter(|m| m.extends && !m.on_type) else {
             continue;
         };
         let key = check::qualify(&g.module, &g.name);

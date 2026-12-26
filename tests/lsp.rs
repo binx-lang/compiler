@@ -965,3 +965,66 @@ fn main() {
     );
     assert!(c.contains("\"encode\"") && c.contains("\"decode\""), "{c}");
 }
+
+/// `Order.` offers the type's own functions, and `order.` its methods.
+#[test]
+fn functions_of_a_type_in_the_editor() {
+    const SRC: &str = r#"type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+
+  private fn made() -> Int {
+    1
+  }
+
+  fn title(self) -> String {
+    "{self.id + Order.made()}"
+  }
+}
+
+fn main() {
+  let order = Order.find(7)
+  print(order.title())
+}
+"#;
+    let d = temp("typefns");
+    let app = d.join("app");
+    fs::write(app.join("main.bx"), SRC).unwrap();
+    let uri = format!("file://{}", app.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+    let at = |line_has: &str, word: &str| {
+        format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{}}}"#,
+            pos(SRC, line_has, word)
+        )
+    };
+    let c = lsp.request("textDocument/completion", &at("= Order.find", "find"));
+    assert!(
+        c.contains("\"find\"") && c.contains("fn Order.find(id: Int) -> Order"),
+        "{c}"
+    );
+    assert!(
+        !c.contains("\"title\""),
+        "a method isn't called on the type: {c}"
+    );
+    assert!(!c.contains("\"made\""), "private to Order: {c}");
+    let c = lsp.request("textDocument/completion", &at("Order.made()}", "made"));
+    assert!(c.contains("\"made\""), "its own methods can: {c}");
+    let c = lsp.request("textDocument/completion", &at("print(order.title", "title"));
+    assert!(c.contains("\"title\"") && !c.contains("\"find\""), "{c}");
+    let h = lsp.request("textDocument/hover", &at("= Order.find", "find"));
+    assert!(h.contains("find(id: Int) -> Order"), "{h}");
+}

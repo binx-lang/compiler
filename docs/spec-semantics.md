@@ -151,6 +151,8 @@ is never found by `x.f(...)`, and a method is never found by `f(x, ...)`. Both
 are errors that name the other spelling. Adding a function or method anywhere
 therefore never changes which one an existing call reaches.
 
+**Functions of a type.** A function written in the same place without `self` belongs to `T` itself. It's called as `T.f(a, b)`, or `m.T.f(a, b)` from another module, with `T` written as a type is there (a listed name included), and `T.f` with no call after it is a function value. Methods and functions of a type share one set of names. Calling one on a value (`x.f()`), a method on the type (`T.g()`), or either by its bare name, is an error that says how to write it. A local variable named `T` hides the type in both forms. A `var fn` always takes `self`. `private` holds such a function to the functions and methods of `T`. In an `extend T { ... }`, `T` must be a type with a name (not `List[Int]`), and the files that can call the function are those that could call a method added there.
+
 - A method can't share its name with a field of its type.
 - In a plain method `self` is immutable.
 - A `private fn` method may be called only from methods of the same type.

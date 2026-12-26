@@ -411,7 +411,7 @@ fn main() {
 ```
 
 Methods and constants, the rules the compiler enforces:
-- A type's fields come first, then its methods. Every method takes `self` first, with no type written. Enums take methods after their cases.
+- A type's fields come first, then its methods. A method takes `self` first, with no type written; a function without `self` belongs to the type and is called on its name: `fn find(id: Int) -> Order!` is `Order.find(1)` (PHP's `Order::find(1)`). Enums take methods after their cases.
 - `x.f()` reaches only a method of `x`'s type (or a built-in one). A plain `fn f(x: T)` is called `f(x)`; a method is never called `f(x)`. Don't write helper functions to call with a dot on `Int`, `String` or `Float`: call them plainly.
 - A plain method can't change `self`: return a changed copy (`var o = self`, change `o`, return `o`). `var fn add(self, x: Int) { self.items.push(x) }` changes the value it's called on; it returns nothing, and is called on its own line, on a `var`: `order.add(3)`, never on `xs[i]`.
 - `private fn` inside a type: only that type's methods call it. Use it for inner steps.

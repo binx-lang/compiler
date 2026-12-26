@@ -754,7 +754,7 @@ Field     = IDENT ":" Type ;
 EnumDecl  = [ "private" ] "enum" IDENT Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
 Method    = { Setting } [ "private" ] [ "var" ] "fn" IDENT
-            "(" "self" { "," Param } [ "," ] ")" [ "->" Type ] Block Term ;
+            "(" [ ( "self" | Param ) { "," Param } [ "," ] ] ")" [ "->" Type ] Block Term ;
 Extend    = "extend" Type Open { NL } Method { { NL } Method } { NL } "}" Term ;
 Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 ```
@@ -1600,7 +1600,7 @@ fn main() -> ! {
 
 `x.f(a, b)` is the method form of a call. The grammar does not distinguish
 method calls on values from calls to another module's function
-(`math.pi()`); the checker does.
+(`math.pi()`) or to a function of a type (`Order.find(1)`); the checker does.
 
 ### 9.13 `match`
 

@@ -1508,7 +1508,7 @@ fn main() {
 
 The rules, all checked when the program compiles:
 
-- **Fields first, then methods.** Every method takes `self` first; you don't write its type.
+- **Fields first, then methods.** A method takes `self` first; you don't write its type. Without `self`, it's [a function of the type](#functions-of-a-type-orderfind1).
 - **`x.name()` means one thing: a method of `x`'s type** (or a built-in one, like `text.len()`). It never finds a function of the same name somewhere else, so a new function in another file or package can't change what your code calls. A plain function is called with the value inside the parentheses: `double(n)`, `geo.area(shape)`.
 - **A method can't have the name of a field** of its type, so `order.city` is always the field and `order.total()` always the method.
 - **A plain `fn` can't change `self`.** To change a copy, write `var copy = self`, change it, and return it, as `with_city` does above. That's how the standard library's settings read: `http.with_token(t).timeout(5_000)`.
@@ -1521,6 +1521,44 @@ The rules, all checked when the program compiles:
 Methods cost nothing extra: `order.total()` compiles to the same direct call as a plain function, with no table to look it up in.
 
 How this compares with PHP: `type` is a class without inheritance, `fn` inside it is a public method, `private fn` a private one, and values are copies, never shared objects. See [faq.md](faq.md#why-doesnt-binx-have-classes) for why.
+
+### Functions of a type: `Order.find(1)`
+
+A function inside a type that doesn't take `self` belongs to the type, not to one of its values. It's called on the type's name, like a static method in PHP (`Order::find(1)`):
+
+```
+type Order {
+  id: Int
+  city: String = "Montreal"
+
+  // A function of the type: no `self`.
+  fn find(id: Int) -> Order! {
+    if id < 1 {
+      return NotFound("order {id} not found")
+    }
+    Order(id: id)
+  }
+
+  // A method: it reads the order it's called on.
+  fn label(self) -> String {
+    "{self.id}, {self.city}"
+  }
+}
+
+fn main() -> ! {
+  let order = Order.find(7)
+  print(order.label())
+}
+```
+
+- Use one where the type's name makes the call clearer: finding one, making one from something else (`Status.from("paid")`), or listing all of them.
+- From another file it's `orders.Order.find(1)`, or `Order.find(1)` after `import orders.{Order}`.
+- `private fn` without `self` can be called only by the type's own functions and methods.
+- It's a value too: `let find = Order.find`.
+- Enums have them as well, and `extend` can add one to another file's type: `extend http.Request { fn fake() -> http.Request { ... } }`, then `http.Request.fake()`.
+- A type still holds no shared variables: a function of the type works with what it's given.
+
+It costs the same as any function call.
 
 ### Adding methods to other types: `extend`
 

@@ -188,9 +188,17 @@ pub struct Method {
     /// Written in `extend Type { ... }`, outside the type: `owner` is then
     /// the type as written there (`http.Request`, `List[Int]`).
     pub extends: bool,
+    /// `fn find(id: Int)`, without `self`: a function of the type, called on
+    /// its name, `Order.find(1)`.
+    pub on_type: bool,
 }
 
 impl Func {
+    /// A method called on a value, which is its first parameter.
+    pub fn has_self(&self) -> bool {
+        self.method.as_ref().is_some_and(|m| !m.on_type)
+    }
+
     /// The name as written in BinX: `total` for a function, `Order.total` for a method.
     pub fn shown(&self) -> String {
         match &self.method {

@@ -605,6 +605,13 @@ fn rewrite(
         _ => {}
     };
     for f in prog.funcs.iter_mut().filter(|f| f.module == module) {
+        // `extend Order { fn latest() ... }`: no `self` says the type.
+        if let Some(m) = f.method.as_mut().filter(|m| m.extends && m.on_type) {
+            if let Some(home) = names.get(&m.owner) {
+                used.borrow_mut().insert(m.owner.clone());
+                m.owner = format!("{home}.{}", m.owner);
+            }
+        }
         for p in &mut f.params {
             ty(&mut p.ty, names, &used);
         }

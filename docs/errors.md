@@ -6363,8 +6363,8 @@ error: method `P.a` is defined twice
 type P {
   n: Int
 
-  fn make() -> P {
-    P(1)
+  var fn make(n: Int) {
+    self.n = n
   }
 }
 
@@ -6374,11 +6374,159 @@ fn main() {
 
 ```text
 error: the method `make` must take `self` first
- --> app.bx:4:11
+ --> app.bx:4:15
   |
-4 |   fn make() -> P {
-  |           ^
-  = help: write `fn make(self, ...)`: `self` is the `P` it's called on. A function that doesn't need one belongs outside the type
+4 |   var fn make(n: Int) {
+  |               ^
+  = help: write `var fn make(self, ...)`: `self` is the `P` it changes
+```
+
+### `total` has no `self`
+
+```binx
+type Order {
+  cents: Int
+
+  fn total() -> Int {
+    self.cents
+  }
+}
+
+fn main() {
+  print("{Order(5).cents}")
+}
+```
+
+```text
+error: `total` has no `self`
+ --> app.bx:5:5
+  |
+5 |     self.cents
+  |     ^^^^
+  = help: to use the value it's called on, give it `self` first: `fn total(self)`; without it, `total` is a function of the type
+```
+
+### the type `Order` has no function `fnd`
+
+```binx
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{Order.fnd(1).id}")
+}
+```
+
+```text
+error: the type `Order` has no function `fnd`
+  --> app.bx:10:17
+   |
+10 |   print("{Order.fnd(1).id}")
+   |                 ^^^
+   = help: did you mean `Order.find`?
+```
+
+### `total` is a method: it's called on a value, not on the type `Order`
+
+```binx
+type Order {
+  cents: Int
+
+  fn total(self) -> Int {
+    self.cents
+  }
+}
+
+fn main() {
+  print("{Order.total()}")
+}
+```
+
+```text
+error: `total` is a method: it's called on a value, not on the type `Order`
+  --> app.bx:10:17
+   |
+10 |   print("{Order.total()}")
+   |                 ^^^^^
+   = help: call it on a `Order` you have, like `order.total(...)`
+```
+
+### `find` is a function of the type `Order`, not of a value
+
+```binx
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{Order(1).find(2).id}")
+}
+```
+
+```text
+error: `find` is a function of the type `Order`, not of a value
+  --> app.bx:10:20
+   |
+10 |   print("{Order(1).find(2).id}")
+   |                    ^^^^
+   = help: call it on the type: `Order.find(...)`; to use the value inside it, give it `self` first: `fn find(self, ...)`
+```
+
+### `find` is a function of the type `Order`
+
+```binx
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{find(2).id}")
+}
+```
+
+```text
+error: `find` is a function of the type `Order`
+  --> app.bx:10:11
+   |
+10 |   print("{find(2).id}")
+   |           ^^^^
+   = help: say so: `Order.find(...)`
+```
+
+### a case is written without `Status.`
+
+```binx
+enum Status {
+  Paid
+  Open
+}
+
+fn main() {
+  let now = Status.Paid
+  dump(now)
+}
+```
+
+```text
+error: a case is written without `Status.`
+ --> app.bx:7:20
+  |
+7 |   let now = Status.Paid
+  |                    ^^^^
+  = help: write `Paid`
 ```
 
 ### a field comes after a method

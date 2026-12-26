@@ -353,6 +353,7 @@ fn main() -> ! {
 | `Route::get('/orders/{id}', ...)`, middleware, groups | `http.routes().get('/orders/{id}', orders.show)`, `.before(check)`, `.group("/admin", ...)` ([Routes](web.md#routes)) |
 | `$request->query('page', 1)`, `->file('photo')`, `->ip()` | `req.query("page").int() ?? 1`, `req.file("photo")`, `req.ip()` ([all of them](web.md#coming-from-laravel)) |
 | `$request->validate([...])`, Form Requests | `let order: NewOrder = req.validated()` ([Filling a type](web.md#filling-a-type)) |
+| `Order::find(1)`, any static method | `Order.find(1)`: [a function in the type without `self`](language.md#functions-of-a-type-orderfind1) |
 | Macros (`Request::macro`, `Str::macro`) | [`extend`](language.md#adding-methods-to-other-types-extend) |
 
 ## What PHP has that BinX doesn't yet
