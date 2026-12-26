@@ -27,6 +27,7 @@ extern fn bx_proc_unregister(name: String)
 extern fn bx_proc_limit_memory(size: String)
 extern fn bx_proc_share_memory(size: String)
 extern fn bx_proc_share_cores(n: Int)
+extern fn bx_proc_leave_cores()
 extern fn bx_proc_memory() -> Int
 extern fn bx_proc_set_priority(prio: Int)
 extern fn bx_proc_priority() -> Int
@@ -509,6 +510,7 @@ fn landmark_with(name: String, ms: Int, tell: fn(Alarm)) -> Landmark {
 // Waits next to the work, and tells when it's late.
 private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tell: fn(Alarm)) {
   High.set_priority()
+  bx_proc_leave_cores()
   while true {
     let last = bx_proc_mark_last(mark.id)
     let left = ms - (time.now_ms() - last)

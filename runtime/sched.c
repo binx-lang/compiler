@@ -1367,6 +1367,31 @@ static int poll_io(BxWorker *w, const struct timespec *timeout) {
 
 // Called by an idle worker: is every process stuck on a channel for good?
 static void loops_when_idle(void); // below, with channels
+
+// Every worker sleeps, nothing is queued, no socket or timer is waited for,
+// and yet `ready` processes should be running: the scheduler lost them. It
+// must never happen, and if it does it's BinX's fault, so the program says so
+// (once) instead of only standing still. Two seconds without a single turn:
+// the counts can be off for a moment, while a process is on its way.
+static void lost_processes(int64_t ready) {
+    static _Atomic uint64_t seen;
+    static _Atomic int64_t since;
+    static _Atomic int told;
+    uint64_t turns = 1;
+    for (int i = 0; i < nworkers; i++) turns += atomic_load_explicit(&workers[i].turns, memory_order_relaxed);
+    int64_t now = bx_time_now_ms();
+    if (atomic_exchange(&seen, turns) != turns) {
+        atomic_store(&since, now);
+        return;
+    }
+    if (now - atomic_load(&since) < 2000 || atomic_exchange(&told, 1)) return;
+    fflush(stdout);
+    fprintf(stderr,
+            "warning: this program stands still: %lld process%s ready to run, but BinX doesn't run %s. That's a bug in "
+            "BinX, not in your program: please report it (`binx report`)\n",
+            (long long)ready, ready == 1 ? " is" : "es are", ready == 1 ? "it" : "them");
+}
+
 static void check_deadlock(void) {
     for (int round = 0; round < 2; round++) {
         int64_t act = 0, io = 0;
@@ -1375,7 +1400,8 @@ static void check_deadlock(void) {
             act += atomic_load(&workers[i].n_active);
             io += atomic_load(&workers[i].n_io);
         }
-        if (act != 0 || io != 0 || any_queued()) return;
+        if (io != 0 || any_queued()) return;
+        if (act != 0) return lost_processes(act);
         // Looks stuck: confirm once more a moment later (counts may be mid-update).
         struct timespec ts = {0, 2000000};
         nanosleep(&ts, NULL);
@@ -2034,25 +2060,31 @@ void bx_proc_share_cores(int64_t n) {
     BxProc *p = bx_current();
     BxCRefs *c = crefs_of(p);
     BxCores *old = c->cores, *from = c->cores_from, *g = from;
-    // One being stopped may run its last turn without a place (worker_loop).
-    int held = bx_tls_worker->cores == old;
     if (n < nworkers) { // else it can never be reached
         g = calloc(1, sizeof *g);
         if (!g) bx_fatal("out of memory");
         g->lock = BX_LOCK_INIT;
         g->limit = (int)n;
-        g->running = held;
+        g->running = 1; // this process
         g->refs = 1;
         g->outer = cores_keep(from);
     } else {
         cores_keep(g);
     }
-    c->cores = g;
-    if (held) {
-        bx_tls_worker->cores = g;
-        if (old != from) cores_give(old, from);
-    }
+    c->cores = bx_tls_worker->cores = g;
+    if (old != from) cores_give(old, from);
     cores_drop(old);
+}
+
+// The watcher of a landmark runs outside every limit: a group whose places
+// are all taken is one of the things it must be able to tell.
+void bx_proc_leave_cores(void) {
+    BxCRefs *c = bx_current()->crefs;
+    if (!c || !c->cores) return;
+    cores_give(c->cores, NULL);
+    cores_drop(c->cores);
+    cores_drop(c->cores_from);
+    c->cores = c->cores_from = bx_tls_worker->cores = NULL;
 }
 
 // os.cores(): how many processes can run at once, here.
@@ -2627,9 +2659,11 @@ static void *worker_loop(void *arg) {
         // a full run queue can't starve the processes waiting on them.
         if (w->turns % 61 == 0) poll_io(w, &NO_WAIT);
         BxProc *p = find_work(w);
-        // process.share_cores: a place first. (One being stopped only ends.)
+        // process.share_cores: a place first. One being stopped needs one too:
+        // it was sent here to use the place that came free, and only the end
+        // of a turn that has one sends the next.
         BxCRefs *c = __atomic_load_n(&p->crefs, __ATOMIC_ACQUIRE);
-        if (__builtin_expect(c && c->cores, 0) && !stop_asked(p)) {
+        if (__builtin_expect(c && c->cores, 0)) {
             BxCores *g = c->cores;
             if (!cores_take(g, p)) continue;
             w->cores = g;

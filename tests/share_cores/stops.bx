@@ -1,0 +1,51 @@
+// Processes stopped while they wait for a place, again and again: whoever
+// waits behind them still gets one (tests/share_cores.rs).
+import process
+
+fn forever() {
+  var n = 0
+  while true {
+    n = (n + 1) % 1000
+  }
+}
+
+fn say(out: Channel[Int]) {
+  out.send(1)
+}
+
+fn round(limit: Int, done: Channel[Int]) {
+  process.share_cores(limit)
+  let out: Channel[Int] = channel(100)
+  let busy = [spawn forever(), spawn forever(), spawn forever(), spawn forever(), spawn forever()]
+  for _i in 0..20 {
+    spawn say(out)
+  }
+  for p in busy {
+    process.stop(p)
+  }
+  var got = 0
+  for _i in 0..20 {
+    got += out.receive() ?? 0
+  }
+  for p in busy {
+    let _ = process.wait(p)
+  }
+  done.send(got)
+}
+
+fn main() {
+  let done: Channel[Int] = channel(30)
+  var got = 0
+  for i in 0..30 {
+    spawn round(i % 3 + 1, done)
+    got += done.receive() ?? 0
+  }
+  // And several at once.
+  for i in 0..30 {
+    spawn round(i % 3 + 1, done)
+  }
+  for _i in 0..30 {
+    got += done.receive() ?? 0
+  }
+  print(got)
+}

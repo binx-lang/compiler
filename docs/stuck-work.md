@@ -21,12 +21,28 @@ Both only warn. Nothing is stopped unless you ask for it.
 BinX already notices some cases by itself:
 
 - When **every** process waits on a channel that nothing can wake, the program stops with [`deadlock`](concurrency.md#deadlock-detection).
+- When the whole program stands still although processes are ready to run, it [says so](#who-notices-what): that would be a bug in BinX itself, never in your program.
 - `binx test` stops a test that runs for more than 10 seconds (`--timeout` changes it).
 - BinX's own commands tell you what they wait for when something takes long: `binx: still waiting for https://example.com/shop (10 s)`.
 
 But when **one** process is stuck and the others go on, BinX can't know. A worker waiting for its next job looks exactly like one waiting for an answer that never comes. The first may wait all weekend; the second is a problem after a minute. Only you know which is which, and how long is too long.
 
 A tool that guesses would warn about idle workers every night, and people learn to ignore a tool like that. So you say what to watch and for how long.
+
+### Who notices what
+
+| What went wrong | Who tells you | After | What happens |
+|---|---|---|---|
+| Every process waits for a message nobody can send | BinX, by itself | at once | The program stops: `panic: deadlock: every process is waiting on a channel` |
+| Processes are ready, and BinX runs none of them | BinX, by itself | 2 seconds | A warning: `this program stands still: 22 processes are ready to run, but BinX doesn't run them` |
+| One process is stuck, and the others go on | [A landmark](#landmarks) you put there | the time you chose | A warning, or what you write in `tell` |
+| The whole program is frozen, or gone | [`binx guard`](#binx-guard-the-watcher-outside) | the time you chose | A warning, and a restart if you ask for it |
+
+The second row is from a real case. While [`process.share_cores`](concurrency.md#how-many-cores-a-job-may-use) was being written, a program with 22 processes ready to run froze without a word:
+
+- **What happened.** Think of a shop with one counter and numbered tickets: whoever leaves the counter calls the next number. A process that was stopped while it waited was called, left without going to the counter, and called nobody. Everyone behind it waited for good.
+- **What would have told us.** A landmark on the work did: `warning: "rounds" is stuck: no progress for 2 s`. But there was none in that program, and BinX's deadlock check said nothing, because the processes weren't waiting for a message: they were ready.
+- **What changed.** The bug is gone, a test fails if it returns, and BinX now notices this kind of freeze without a landmark.
 
 ## Landmarks
 
@@ -83,6 +99,7 @@ all orders are in
 - The time is for one step, not for the whole job. An import of six hours is fine with a landmark of one minute, as long as something is reached every minute.
 - A landmark ends with the process that made it. If that process crashes, you see the crash, not a second warning.
 - A landmark never hides a real deadlock: BinX still finds it and stops the program.
+- It isn't held back by [a limit on cores](concurrency.md#how-many-cores-a-job-may-use): the small process beside it runs outside the limit, so a job that takes every place it was given can't silence its own alarm.
 
 ### How long should the time be?
 

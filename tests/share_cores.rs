@@ -71,6 +71,31 @@ fn sleeping_crashing_and_many() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The first version froze here: a stopped process ended without passing on
+/// the place it was given.
+#[test]
+fn stopped_while_waiting_for_a_place() {
+    let d = dir("stops");
+    let exe = build(&d, "stops");
+    for workers in [1, 2, 8] {
+        let mut run = Command::new(&exe)
+            .env("BINX_WORKERS", workers.to_string())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while run.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() > 120 {
+                let _ = run.kill();
+                panic!("{workers} workers: frozen");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(out(&run.wait_with_output().unwrap()), "1200\n");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// Four cores do it faster than two, and two faster than one. Other
 /// programs share this computer: the best of some tries counts.
 #[test]
@@ -101,6 +126,61 @@ fn fewer_cores_take_longer() {
         seen.push(t);
     }
     panic!("milliseconds on 1, 2, 4 and all cores: {seen:?}");
+}
+
+/// A landmark's watcher doesn't count in the group of the process that made
+/// it, which keeps the only place for itself here.
+#[test]
+fn a_full_group_cant_silence_an_alarm() {
+    let d = dir("alarm");
+    fs::write(
+        d.join("alarm.bx"),
+        r#"import os
+import process
+import time
+
+fn tell(alarm: process.Alarm) {
+  match alarm {
+    Stuck(name, _) -> print("{name} is stuck, told with {os.cores() > 1 ? "every core" : "one core"}")
+    Moving(name, _) -> print("{name} moves")
+  }
+}
+
+fn job(done: Channel[Bool]) {
+  process.share_cores(1)
+  let mark = process.landmark_with("import", 100, tell)
+  time.sleep(20)
+  let end = time.now_ms() + 600
+  var n = 0
+  while time.now_ms() < end {
+    n += 1
+  }
+  mark.done()
+  done.send(n > 0)
+}
+
+fn main() {
+  let done: Channel[Bool] = channel()
+  spawn job(done)
+  let _ = done.receive()
+}
+"#,
+    )
+    .unwrap();
+    let exe = d.join("alarm");
+    let o = binx(&d, &["build", "alarm.bx", "-o", "alarm"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = Command::new(&exe)
+        .env("BINX_WORKERS", "2")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out(&o),
+        "import is stuck, told with every core\n",
+        "{}",
+        err(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
 }
 
 #[test]

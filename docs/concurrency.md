@@ -269,6 +269,7 @@ Start 10,000 processes there, and at most 4 run at the same moment; the others t
 - **It can be changed:** call it again in the same process, `process.share_cores(1_000)` to use them all again. But a process stays within the limit it was *started* with: inside a job limited to 4, a process can ask for 2, and asking for 8 leaves it at 4.
 - **What already runs isn't touched**, only the process that calls it and the ones it starts afterwards.
 - **How many, not which:** the operating system chooses the cores.
+- **[Landmarks](stuck-work.md#landmarks) don't count:** the watcher of a landmark set inside the job runs outside the limit, so it can tell you when the job itself is stuck.
 
 **For the whole program**, in `binx.json`:
 
@@ -489,6 +490,8 @@ If every process is waiting on a channel, and no socket or timer can ever wake o
 ```
 panic: deadlock: every process is waiting on a channel, and nothing can wake them
 ```
+
+The opposite can't be your program's fault: processes are ready to run, and none runs. If BinX ever loses track of them like that, it says so after 2 seconds instead of standing still in silence. [Who notices what](stuck-work.md#who-notices-what) compares the ways to hear about stuck work.
 
 ## How it works
 
