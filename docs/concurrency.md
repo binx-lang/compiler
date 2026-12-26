@@ -1,6 +1,6 @@
 # Concurrency
 
-BinX runs code in **lightweight processes**, in the spirit of Erlang and Go. A process is far cheaper than an operating-system thread: a million of them fit in about 320 MB. You write ordinary code that looks blocking, and there's no `async`/`await`.
+BinX runs code in **lightweight processes**, in the spirit of Erlang and Go. A process is far cheaper than an operating-system thread: a million of them fit in about 415 MB. You write ordinary code that looks blocking, and there's no `async`/`await`.
 
 ## Starting processes
 
@@ -183,7 +183,7 @@ process stopped: it used more than 256 MB, its memory limit
     every process but `main` starts with a memory limit of 256 MB (binx.json "processes")
   ```
 
-  It costs nothing per process: a million processes take the same time and memory with it as without (0.92 s, 340 MB).
+  It costs nothing per process: a million processes take the same time and memory with it as without.
 
 ### A limit they share: `together`
 
@@ -496,7 +496,7 @@ The opposite can't be your program's fault: processes are ready to run, and none
 ## How it works
 
 - **M:N scheduling.** BinX starts one worker thread per CPU core (change this with `BINX_WORKERS`; see [cli.md](cli.md)) and spreads processes across them. Each worker has its own run queue. An idle worker steals up to 64 processes from a busy one. A process that wakes another one keeps it on its own worker, since most of the time it soon waits itself, and that costs no system call. If it computes on instead, a free core takes the waiting one, 0.04 ms later on an Apple M1: an idle worker looks for such work while others are busy, and a process that did this before gets help at once. A queue gets a second core once its last process would wait 0.2 ms: many tiny requests stay together, which is faster than passing them around, and longer work spreads out.
-- **Small, growable stacks.** A process starts with a 256-byte stack, and its record is 72 bytes. Every function checks for stack room on entry with two instructions. When the stack runs out, it's moved to a block twice as large. BinX has no pointers into the stack, so moving is always safe. A stack can grow up to 1 GB; past that the process stops with `stack overflow (is there a function that calls itself forever?)`.
+- **Small, growable stacks.** A process starts with a 256-byte stack, and its record is 136 bytes. Every function checks for stack room on entry with two instructions. When the stack runs out, it's moved to a block twice as large. BinX has no pointers into the stack, so moving is always safe. A stack can grow up to 1 GB; past that the process stops with `stack overflow (is there a function that calls itself forever?)`.
 - **Preemption without counters.** A monitor thread checks the workers every 10 ms. When one process has run for a whole time slice, the monitor lowers that worker's stack limit. The process's next function call or loop turn then fails the stack check it was already doing and yields. A busy loop can't freeze the other processes, and normal code pays nothing extra.
 - **Compute functions on their own stack.** Functions that only compute (numbers, true/false and lists of them) are compiled by LLVM, the optimizer behind C's clang and Rust. LLVM code can't have its stack moved, so a process calling one switches to a large, fixed compute stack: 16 MB of address space, of which only the pages actually used take memory. Those functions check the time slice every 4,096 loop turns and on entry to recursive functions, so they stay preemptible too.
 - **`--no-preempt`.** Turns time slicing off for the whole program: processes switch only when they wait or finish, like Rust's tokio. See [cli.md](cli.md).
@@ -511,7 +511,7 @@ The same programs on the same M1 Mac (details in `bench/compare/README.md`):
 
 | 1,000,000 processes alive at once | Total time | Peak memory |
 |---|---|---|
-| **BinX** | **0.95 s** | **323 MB** |
+| **BinX** | **0.92 s** | **415 MB** |
 | Rust + tokio | 1.05 s | 501 MB |
 | Go | 2.15 s | 2.6 GB |
 | Erlang/OTP 29 | 2.50 s | 2.4 GB |
