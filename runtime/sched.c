@@ -73,20 +73,36 @@ static int nworkers;
 static _Atomic unsigned rr;
 
 static _Atomic int spinning; // workers actively looking for work
-// A queue this long is worth waking another worker for. Shorter bursts of
-// work stay on one worker: handing work over costs more than it saves
-// (the monitor still gets help for a queue that stays non-empty).
-static const int share_at = 8;
+
+// A queue whose last process would wait this long is worth waking another
+// worker for: as many processes as are there, times how long this worker's
+// turns take lately. (Counting processes alone called for help at 8 requests
+// of a few microseconds each: the workers then spent more on handing them
+// over, and on being in each other's way in the system, than on the work.)
+#define SHARE_US 200
+static uint64_t share_ticks; // SHARE_US in ticks()
+static int worth_sharing(const BxWorker *w, int64_t n) {
+    return n > 1 && (uint64_t)n * (uint64_t)__atomic_load_n(&w->turn_len, __ATOMIC_RELAXED) > share_ticks;
+}
 
 // A shorter queue is worth it too once it has waited: the process that made
 // it wait computes on. A process that did so the last time gets help at
 // once (BxProc.runs_on); for the others, an idle worker looks every
 // WATCH_US whether something waits behind a long turn (watch).
 #define LONG_US 20
+#define STALL_US 100
 #define WATCH_US 100
 #define WATCH_MAX_US 500
 #define WATCH_ON_US 5000
-static uint64_t long_ticks; // LONG_US in ticks()
+static uint64_t long_ticks, stall_ticks; // LONG_US and STALL_US in ticks()
+
+// Does a turn that has taken `t` so far keep the others waiting? One longer
+// than LONG_US does on a worker whose turns usually are. Where they're short,
+// the system may have held it up a little: only STALL_US counts.
+static int runs_long(const BxWorker *w, uint64_t t) {
+    return t > stall_ticks || (t > long_ticks && (uint64_t)w->turn_len > long_ticks);
+}
+
 static _Atomic int watching; // a worker is looking
 static uint64_t *watch_seen; // each worker's turns at the last look (the watching worker's)
 static _Thread_local int roused; // this worker's last sleep ended because another one woke it
@@ -101,6 +117,13 @@ static inline uint64_t ticks(void) {
     return __builtin_ia32_rdtsc();
 #endif
 }
+
+#if defined(__APPLE__)
+uint64_t bx_sys_began(void) { return ticks(); }
+void bx_sys_ended(uint64_t began) {
+    if (bx_tls_worker) bx_tls_worker->in_system += ticks() - began;
+}
+#endif
 
 static uint64_t ticks_of_us(uint64_t us) {
 #if defined(__aarch64__)
@@ -630,14 +653,14 @@ static void push(BxWorker *w, BxProc *p) {
     }
     if (w != bx_tls_worker) notify(w); // another worker's queue: make sure it runs
     else {
-        int help = n >= share_at; // a backlog here
+        int help = worth_sharing(w, n); // a backlog here
         if (w->in_turn) {
-            uint64_t now = ticks();
+            uint64_t now = ticks() - w->in_system;
             if (!w->gave_at) w->gave_at = now;
             // At most one wake-up every LONG_US: each costs a system call.
             // Without a watching worker (the program was quiet), one is
             // woken to be it.
-            if ((w->current->runs_on || now - w->gave_at > long_ticks || !atomic_load(&watching)) &&
+            if ((w->current->runs_on || runs_long(w, now - w->gave_at) || !atomic_load(&watching)) &&
                 now - w->helped_at > long_ticks) {
                 w->helped_at = now;
                 help = 1;
@@ -756,7 +779,7 @@ static int any_queued(void) {
 // Is some worker's queue long enough to be worth sharing?
 static int backlog(void) {
     for (int i = 0; i < nworkers; i++)
-        if (PEEK(workers[i].qlen) >= share_at) return 1;
+        if (worth_sharing(&workers[i], PEEK(workers[i].qlen))) return 1;
     return 0;
 }
 
@@ -1514,7 +1537,7 @@ static BxProc *find_work(BxWorker *w) {
                 atomic_store(&w->sleeping, AWAKE);
             }
         }
-        if (woke >= share_at) wake_idle(); // several processes woke: share them
+        if (worth_sharing(w, woke)) wake_idle(); // several processes woke: share them
         atomic_fetch_add(&spinning, 1);
     }
 }
@@ -2490,8 +2513,10 @@ static void *worker_loop(void *arg) {
         bx_turn_begin(run_budget(p));
         // What waits already waits for this turn: as if it had just been
         // given its work (see push).
+        w->turn_at = ticks();
+        w->in_system = 0;
         if (PEEK(w->qlen)) {
-            w->gave_at = ticks();
+            w->gave_at = w->turn_at;
             if (p->runs_on && w->gave_at - w->helped_at > long_ticks && atomic_load(&spinning) == 0) {
                 w->helped_at = w->gave_at;
                 wake_idle();
@@ -2500,8 +2525,12 @@ static void *worker_loop(void *arg) {
         w->in_turn = 1;
         bx_run_proc(w, p);
         w->in_turn = 0;
+        uint64_t now = ticks() - w->in_system;
+        int64_t len = w->turn_len + ((int64_t)(now - w->turn_at) - w->turn_len) / 8;
+        if (len < 0) len = 0; // Intel: another core's clock can be a little behind
+        __atomic_store_n(&w->turn_len, len, __ATOMIC_RELAXED);
         if (w->gave_at) {
-            p->runs_on = ticks() - w->gave_at > long_ticks;
+            p->runs_on = runs_long(w, now - w->gave_at);
             w->gave_at = 0;
         }
         bx_ws_let_go(w); // WebSocket answers it kept
@@ -4658,6 +4687,8 @@ int main(int argc, char **argv) {
     workers = aligned_alloc(_Alignof(BxWorker), sizeof(BxWorker) * (size_t)nworkers);
     watch_seen = calloc((size_t)nworkers, sizeof(uint64_t));
     long_ticks = ticks_of_us(LONG_US);
+    share_ticks = ticks_of_us(SHARE_US);
+    stall_ticks = ticks_of_us(STALL_US);
     if (!workers || !watch_seen) bx_fatal("out of memory");
     memset(workers, 0, sizeof(BxWorker) * (size_t)nworkers);
     // One slot per possible socket. Untouched pages cost no memory.
