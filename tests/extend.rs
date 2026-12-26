@@ -70,7 +70,77 @@ fn two_files_adding_one_name_are_refused_where_it_is_used() {
     );
     assert!(e.contains("`shout` could be two methods"), "{e}");
     assert!(e.contains("`a`") && e.contains("`b`"), "{e}");
-    assert!(h.contains("import only one of them"), "{h}");
+    assert!(
+        h.contains("say which one: `a.shout(...)`, with the value first"),
+        "{h}"
+    );
+    // Under the name it's imported as; and this file's own can't be named.
+    let main = "import a as loud\nimport b as louder\n\nfn main() {\n  print(\"x\".shout())\n}\n";
+    let (_, h) = refused("two-as", &[("a.bx", SHOUT), ("b.bx", SHOUT)], main);
+    assert!(h.contains("say which one: `loud.shout(...)`"), "{h}");
+}
+
+#[test]
+fn the_files_name_says_which_one() {
+    let adds = |said: &str| {
+        format!("extend String {{\n  fn said(self, times: Int) -> String {{\n    \"{said} {{self}} {{times}}\"\n  }}\n\n  private fn hush(self) -> String {{\n    self\n  }}\n}}\n\nextend List[Int] {{\n  fn said(self, times: Int) -> String {{\n    \"{said} a list {{times}}\"\n  }}\n\n  var fn grow(self) {{\n    self.push(1)\n  }}\n}}\n")
+    };
+    let (a, b) = (adds("a"), adds("b"));
+    let files = [("a.bx", a.as_str()), ("b.bx", b.as_str())];
+    let d = dir("which");
+    for (file, text) in files {
+        fs::write(d.join(file), text).unwrap();
+    }
+    let main = "import a\nimport b as other\n\nfn main() {\n  print(a.said(\"Laval\", 1))\n  print(other.said(\"Laval\", 2))\n  print(other.said([1, 2], 3))\n  let f = fn(s: String) => a.said(s, 4)\n  print(f(\"Quebec\"))\n}\n";
+    fs::write(d.join("main.bx"), main).unwrap();
+    for how in ["1", "0"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", "main.bx"])
+            .env("BINX_LLVM", how)
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "a Laval 1\nb Laval 2\nb a list 3\na Quebec 4\n",
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    fs::remove_dir_all(&d).unwrap();
+
+    for (call, error, help) in [
+        (
+            "print(a.said())",
+            "`a.said` needs the value it's for",
+            "put the",
+        ),
+        (
+            "print(a.said(3, 1))",
+            "but this is Int",
+            "a method added to",
+        ),
+        (
+            "print(a.said(\"x\"))",
+            "takes 1 argument(s), but 0 were given",
+            "it is declared as",
+        ),
+        (
+            "a.grow([1])",
+            "`a.grow` is a `var fn`",
+            "call it on the value: `x.grow(...)`",
+        ),
+        (
+            "print(a.hush(\"x\"))",
+            "function `a.hush` is not defined",
+            "",
+        ),
+    ] {
+        let main = format!("import a\n\nfn main() {{\n  {call}\n}}\n");
+        let (e, h) = refused("which-wrong", &files, &main);
+        assert!(e.contains(error), "{call}: {e}");
+        assert!(h.contains(help), "{call}: {h}");
+    }
 }
 
 #[test]

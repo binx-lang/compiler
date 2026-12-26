@@ -885,12 +885,14 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 .cloned()
                 .unwrap_or_else(|| r.to_string());
             for g in &l.prog.funcs {
-                if g.module == real && !g.is_extern && !g.private && g.method.is_none() {
+                // (Names with a `$` are the closures the compiler made functions.)
+                let made = g.name.contains('$') && !g.name.ends_with("$let");
+                if g.module == real && !g.is_extern && !g.private && g.method.is_none() && !made {
                     out.push(name_item(l, g));
                 }
             }
             for t in &l.prog.types {
-                if t.module == real {
+                if t.module == real && !t.private && !t.name.contains('$') {
                     out.push(Item {
                         label: t.name.clone(),
                         kind: 22,
@@ -954,12 +956,13 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
         }
     }
     for g in &l.prog.funcs {
-        if g.module == module && g.method.is_none() && seen.insert(g.name.clone()) {
+        let made = g.name.contains('$') && !g.name.ends_with("$let");
+        if g.module == module && g.method.is_none() && !made && seen.insert(g.name.clone()) {
             out.push(name_item(l, g));
         }
     }
     for t in &l.prog.types {
-        if t.module == module && seen.insert(t.name.clone()) {
+        if t.module == module && !t.name.contains('$') && seen.insert(t.name.clone()) {
             out.push(Item {
                 label: t.name.clone(),
                 kind: 22,
@@ -1075,7 +1078,6 @@ fn name_item(l: &Loaded, g: &Func) -> Item {
     }
 }
 
-/// Fields and methods of a value of type `t`.
 /// The module of the function the cursor is in.
 fn st_module(f: Option<&Func>) -> &str {
     f.map_or("", |f| f.module.as_str())
@@ -1100,6 +1102,21 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
                     kind: 5,
                     detail: format!("{n}: {}", type_name(c, ft)),
                 });
+            }
+            // The two calls the compiler writes for each type they fill.
+            if c.structs[*sid].name == "http.Request" {
+                let fills = "let order: NewOrder = req.validated()";
+                method(
+                    out,
+                    "validated",
+                    format!("validated() -> your type!, as in {fills}"),
+                );
+                let fills = "let f: Filters = req.query_values()";
+                method(
+                    out,
+                    "query_values",
+                    format!("query_values() -> your type!, as in {fills}"),
+                );
             }
         }
         Type::List(x) => {

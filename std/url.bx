@@ -20,7 +20,7 @@ import time
 // ================================================================ values
 
 // What a Value's `source` holds.
-enum Kept {
+private enum Kept {
   NotSent
   // The value itself.
   Exact

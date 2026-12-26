@@ -327,6 +327,9 @@ fn main() -> ! {
 | `date("Y-m-d")` | `time.now().format("YYYY-MM-DD")` |
 | `password_hash`, `password_verify` | `crypto.password_hash(pw)?`, `crypto.password_verify(pw, stored, crypto.Argon2())` |
 | `htmlspecialchars($name)`, `e($name)` | `http.escape(name)` |
+| `$_GET['page'] ?? 1`, `$_POST`, `$_COOKIE`, `$_FILES` | `req.query("page").int() ?? 1`, `req.form(...)`, `req.cookie(...)`, `req.file(...)` ([how](web.md#reading-what-was-sent)) |
+| `setcookie()`, `header('Location: ...')` | `res.with_cookie("theme", "dark")`, `http.redirect("/orders")` |
+| `parse_url()`, `urlencode()`, `parse_str()` | [`url.parse`, `url.encode`, `url.pairs_in`](stdlib.md#url-addresses-and-the-values-in-them) |
 | PHPUnit, Pest | `fn test_total() { assert_eq(total(2), 1050) }` in `shop_test.bx`, and `binx test` ([Testing](testing.md)) |
 
 **SQL and HTML take only text your program wrote.** Building a query from a visitor's text, SQL injection's way in, doesn't compile: `db.query("... where city = '{city}'", [])` is an error, and `db.query("... where city = ?", [city])` is right. In HTML, `http.escape(name)` makes a visitor's text safe ([more](attributes.md#text-that-is-code)).
@@ -345,7 +348,10 @@ fn main() -> ! {
 | Blade | [`template`](https://github.com/binx-packages/template) |
 | `Http::` | [`http`](http-client.md), built in, with nearly the same words |
 | Reverb, broadcasting | [`websocket`](stdlib.md#websocket-two-way-connections), built in |
-| `Route::get('/orders/{id}')` | A `match` on `req.path`, and `req.path.replace("/orders/", "").to_int()` for the id |
+| `Route::get('/orders/{id}', ...)`, middleware, groups | `http.routes().get('/orders/{id}', orders.show)`, `.before(check)`, `.group("/admin", ...)` ([Routes](web.md#routes)) |
+| `$request->query('page', 1)`, `->file('photo')`, `->ip()` | `req.query("page").int() ?? 1`, `req.file("photo")`, `req.ip()` ([all of them](web.md#coming-from-laravel)) |
+| `$request->validate([...])`, Form Requests | `let order: NewOrder = req.validated()` ([Filling a type](web.md#filling-a-type)) |
+| Macros (`Request::macro`, `Str::macro`) | [`extend`](language.md#adding-methods-to-other-types-extend) |
 
 ## What PHP has that BinX doesn't yet
 
@@ -355,8 +361,7 @@ Until these arrive (see the [roadmap](roadmap.md)), here's what to use instead:
 |---|---|
 | Interfaces, inheritance | A `type` with its own methods; put one type inside another, or use an enum for "one of several kinds" |
 | Your own exception classes | The built-in kinds (`NotFound`, `Invalid`, `Conflict`...), each with a message and a Map of fields |
-| `$_GET`, `$_POST`, `$_COOKIE`, sessions, uploaded forms | `req.query` and `req.body` are the raw text: take them apart with `split`, or send JSON and read it with `json.decode` |
-| Routes with parameters | See the table above |
+| Sessions | Keep a random code in a [cookie](web.md#cookies), and what it stands for in your database or [`redis`](https://github.com/binx-packages/redis) |
 | `preg_match` | String methods (`contains`, `find`, `split`), or the [`regex`](https://github.com/binx-packages/regex) package |
 | Laravel itself | A Laravel-like framework is planned |
 

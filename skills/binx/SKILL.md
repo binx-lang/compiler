@@ -28,7 +28,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 ## Read this first: the mistakes AI assistants make most
 
 1. **Type fields go one per line:** write `type User {`, then `id: Int` and `name: String` each on its own line, then `}`. Commas work too (`type User { id: Int, name: String }`), but one per line is the BinX style, and `binx fmt` writes it that way.
-2. **`http.serve` takes a handler that can't fail** (`fn(http.Request) -> http.Response`). Write the fallible part as `fn show(req: http.Request) -> http.Response!` and call it as `http.answer(show(req))`: a `NotFound` becomes a 404, `Invalid` a 422, and so on (see "A web server" below).
+2. **Web servers use `http.routes()`** (see "A web server" below): don't match on `req.path` or split a query string by hand. A route's function may return `http.Response!`: a `NotFound` becomes a 404, `Invalid` a 422, and so on. `http.serve(port, f)` alone takes a function that can't fail: `http.answer(show(req))`.
 3. **A program starts at `fn main()`, and nothing is shown unless you `print` it.** An answer nobody uses is an error: use it, or write `let _ = f()`.
 4. **No `$`, no `;`, no `null`, no exceptions, no classes.** `let` can't change, `var` can; optionals are `T?` read with `??` or `match`; failures are `T!` values.
 5. **Built-in methods are few: these are all of them.** Don't reach for others (no `map` or `filter` on lists: write the loop). Standard modules: `references/stdlib.md`.
@@ -270,6 +270,7 @@ More:
 - **Secrets:** put `#[Sensitive]` on the line above a field holding a password, key or token (or above `type` for a whole secret type). `json.encode`, logs and `dump` then write `[hidden]`; the code still reads the real value. Use `json.encode_with_secrets(x)` only where the secret must be sent.
 - **Settings:** describe them as a type and fill it at start: `let config = env.settings(Config)?` (`database_url` reads `DATABASE_URL`; `env.settings(Config, "APP_")` for a prefix). Fields: String, Int, Float, Decimal, Bool, or optional. It fails listing every missing or unreadable variable at once. Prefer this to scattered `env.get(...)` calls.
 - **Modules:** `import shapes` loads `shapes.bx` beside the file; use `shapes.Rect`, `shapes.area(r)`. `import shapes.{area, Rect}` lets the file write `area(r)` and `Rect` (functions, types, constants; never methods); `import math as m` calls the module `m` (one name per module per file, never a standard module's name). A listed name can't also name a variable, function, type or constant of the file, and an unused listed name is an error. Prefer `module.f` by default; list names only for ones a file uses often. **A file's inner steps are `private fn`**: callable only by that file and the `*_test.bx` files next to it; in a package, mark every function its users shouldn't call `private`. Standard modules: `fs`, `http`, `json`, `net`, `tls`, `time`, `os`, `env`, `math`, `crypto`, `base64`, `gzip`, `process`, `sqlite`, `command`, `websocket`, `sim`, `traps`.
+- **Methods for a type that isn't yours:** `extend http.Request { fn expects_json(self) -> Bool { ... } }` at the top level; files that import that module can call them. It only adds, never replaces. `private type` and `private enum` keep a type to its file.
 - **No classes, no inheritance, no interfaces, no generics of your own:** use types with methods, enums, functions and closures.
 
 ## Errors: results, not exceptions
@@ -482,31 +483,66 @@ fn main() {
 ```binx
 import http
 
-type Hello {
-  message: String
-  version: Int
+type Order {
+  id: Int
+  city: String
 }
 
-fn show(req: http.Request) -> http.Response! {
-  let id = req.path.replace("/orders/", "").to_int() ?? 0
-  if id <= 0 {
-    return NotFound("order not found")
-  }
-  http.json(Hello(message: "order {id}", version: 1))
+type NewOrder {
+  city: String
+  pallets: Int = 1
 }
 
-fn route(req: http.Request) -> http.Response {
-  match req.path {
-    "/" -> http.json(Hello(message: "Hello from BinX", version: 1))
-    "/health" -> http.text("ok")
-    _ -> http.answer(show(req))          // a failure becomes its status
+type Orders {
+  list: List[Order]
+
+  fn index(self, req: http.Request) -> http.Response {
+    let city = req.query("city").text() ?? "Montreal"      // ?city=Laval
+    var found: List[Order] = []
+    for o in self.list {
+      if o.city == city {
+        found.push(o)
+      }
+    }
+    http.json(found)
   }
+
+  fn show(self, req: http.Request) -> http.Response! {
+    let id = req.param("id").int() ?? 0
+    for o in self.list {
+      if o.id == id {
+        return http.json(o)
+      }
+    }
+    NotFound("no order {id}")                              // a 404
+  }
+
+  fn store(self, req: http.Request) -> http.Response! {
+    let order: NewOrder = req.validated()                  // a form or JSON; a 422 naming each wrong field
+    http.json(order).status(201)
+  }
+}
+
+fn routes(orders: Orders) -> http.Routes {
+  http.routes()
+    .get("/orders", orders.index)
+    .get('/orders/{id}', orders.show)                      // single quotes: {id} isn't a variable
+    .post("/orders", orders.store)
 }
 
 fn main() -> ! {
-  http.serve(8080, route)?
+  routes(Orders([Order(1, "Laval")])).serve(8080)?
 }
 ```
+
+- **Routes:** `.get/.post/.put/.patch/.delete/.any(path, f)`, `.group("/admin", routes)`, `.before(check)` (`fn(req) -> !`), `.around(wrap)` (`fn(req, next) -> http.Response!`), `.in_order()`. A fixed path wins over `{id}`. `f` may be a function or a value's method, `orders.show`. 404 and 405 are answered by themselves.
+- **Values:** `req.param(n)`, `req.query(n)`, `req.form(n)`, `req.cookie(n)`, then `.text()`, `.int()`, `.decimal()`, `.float()`, `.bool()`, `.date()` (each `T?`: the default goes after `??`), `.list()`, `.sent()`, or `.required()?`. `req.query_string` is the raw text. There is no `req.input()`.
+- **Whole types:** `let order: NewOrder = req.validated()` (form or JSON), `let f: Filters = req.query_values()`. The type must be written on the `let`; defaults and `T?` make a field optional.
+- **Uploads:** `req.file("photo")` is an `http.Upload?`: `f.data`, `f.extension()` (by its contents), `f.store("photos")?` (a new safe name). Never build a path from `f.name`.
+- **Cookies and redirects:** `res.with_cookie("theme", "dark")`, `res.set_cookie(http.Cookie(name: ..., value: ..., days: 30))`, `res.without_cookie(n)`, `http.redirect("/orders")` (only this site; another one is `http.redirect_away`).
+- **Who asks:** `req.ip()`, `req.url().host`, `req.headers()`, `req.secure`, `req.tls()` (version, JA4 `fingerprint`, client `certificate`). The `#` part of an address never reaches a server.
+- **Tests:** `routes(o).answer(http.incoming("GET", "/orders/1"))`, with `.with_header`, `.with_form(map)`, `.with_body(text, type)`.
+- All of it, with examples: `references/web.md`.
 
 Each request runs in its own process, so one slow or crashing request never blocks the others.
 
@@ -614,6 +650,7 @@ The complete documentation is in `references/`, one file per topic:
 | `references/security.md` | What BinX checks, and what the unchecked modes give up |
 | `references/critical-systems.md` | Services that must stay up: real-time, priorities, permissions, SBOM, reproducible builds, compatibility |
 | `references/memory.md` | How memory works without a garbage collector, and what it costs |
+| `references/web.md` | Routes, reading requests, forms, uploads, cookies, redirects |
 | `references/http-client.md` | Calling other servers, retries, downloads, faking answers in tests |
 | `references/sqlite.md` | The built-in database |
 | `references/protobuf.md` | `binx protoc` and the code it writes |

@@ -686,6 +686,77 @@ fn main() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// After `req.`: what a request has, the two calls that fill a type, and
+/// what this file adds with `extend`. After `http.`: no private type.
+#[test]
+fn a_request_in_the_editor() {
+    const SRC: &str = r#"import http
+
+type NewOrder {
+  city: String
+}
+
+extend http.Request {
+  fn wants_json(self) -> Bool {
+    (self.header("Accept") ?? "").contains("json")
+  }
+}
+
+fn store(req: http.Request) -> http.Response! {
+  let order: NewOrder = req.validated()
+  http.text("{order.city} {req.wants_json()}")
+}
+
+fn main() -> ! {
+  http.routes().post("/orders", store).serve(8080)
+}
+"#;
+    let d = temp("request");
+    let app = d.join("app");
+    fs::write(app.join("main.bx"), SRC).unwrap();
+    let uri = format!("file://{}", app.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+    let mut after = |line_has: &str, dot: &str| {
+        let (li, l) = SRC
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(line_has))
+            .unwrap();
+        let col = l.find(dot).unwrap() + dot.len();
+        lsp.request(
+            "textDocument/completion",
+            &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{li},"character":{col}}}}}"#),
+        )
+    };
+    let c = after("req.validated()", "req.");
+    for want in [
+        "\"validated\"",
+        "\"query_values\"",
+        "\"query\"",
+        "\"wants_json\"",
+    ] {
+        assert!(c.contains(want), "{want} in {c}");
+    }
+    let c = after("http.text(", "http.");
+    assert!(c.contains("\"Upload\""), "{c}");
+    assert!(!c.contains("\"Filler\""), "a private type: {c}");
+    assert!(!c.contains('$'), "{c}");
+    lsp.request("shutdown", "null");
+    lsp.notify("exit", "null");
+    assert!(lsp.child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// Methods and constants as an editor shows them: a dot lists a value's
 /// methods (private ones only inside its type), constants complete and
 /// hover under their own names, and BinX's inner names never show.

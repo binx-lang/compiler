@@ -231,13 +231,23 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 |---|---|---|
 | `req.method` | `String` | `"GET"`, `"POST"` and so on |
 | `req.path` | `String` | The path without the query: `"/users/1"` |
-| `req.query` | `String` | Everything after `?`, or `""`. Like the path, as the browser sent it: `%20` for a space, `%C3%A9` for `é`. Reading single values is on the [roadmap](roadmap.md) |
+| `req.query_string` | `String` | Everything after `?`, or `""`. Like the path, as the browser sent it: `%20` for a space, `%C3%A9` for `é`. `req.query("page")` reads one value of it |
 | `req.version` | `String` | `"HTTP/1.1"` or `"HTTP/1.0"` |
 | `req.body` | `String` | The request body, whether it was sent with a `Content-Length` or in chunks |
 | `req.head` | `String` | The request line and headers as they came, up to and including the blank line (not the body) |
 | `req.body_bytes()` | `Bytes` | The same body as `Bytes`, for binary uploads (images, protobuf, gzipped data): the exact bytes, not copied |
 | `req.header(name)` | `String?` | A header's value; the name is case-insensitive |
-| `req.headers()` | `List[http.Header]` | Every header (`name` lowercased, `value`) |
+| `req.headers()` | `List[http.Header]` | Every header (`name` lowercased, `value`), in the order they came |
+| `req.param(name)`, `req.query(name)`, `req.form(name)`, `req.cookie(name)` | [`url.Value`](#url-addresses-and-the-values-in-them) | [One value that was sent](web.md#reading-what-was-sent): `req.query("page").int() ?? 1` |
+| `req.validated()`, `req.query_values()` | your type, or a failure | [A type filled](web.md#filling-a-type) from the form or JSON, or from the address: `let order: NewOrder = req.validated()` |
+| `req.file(name)`, `req.files(name)` | `http.Upload?`, `List[http.Upload]` | [Uploaded files](web.md#uploaded-files) |
+| `req.url()` | [`url.Url`](#url-addresses-and-the-values-in-them) | The whole address in parts: scheme, host, port, path, query |
+| `req.ip()` | `String` | The address of who connected ([behind a proxy](web.md#who-is-asking), the proxy's) |
+| `req.secure`, `req.tls()` | `Bool`, `http.Tls?` | Whether it came over HTTPS, and what is known from it: the TLS version, the JA4 `fingerprint` that [tells browsers and bots apart](web.md#who-is-asking), the visitor's `certificate` |
+| `req.content_type()` | `String` | `"application/json"`, lowercase and without its settings; `""` when not said |
+| `req.query_names()`, `req.form_names()` | `List[String]` | The names that were sent, each once |
+| `req.route` | `String` | The [route](web.md#routes) that answers, as it was written: `/orders/{id}` |
+| `req.with(name, value)`, `req.note(name)` | `http.Request`, `url.Value` | [A note](web.md#routes) for whoever handles the request next |
 
 ### Making a response
 
@@ -250,6 +260,8 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `http.bytes(data, content_type)` | 200 with binary data as the body (`Bytes`): an image, a download, gzipped or protobuf data. `http.bytes(gzip.compress(page.to_bytes()), "text/html").with_header("Content-Encoding", "gzip")` |
 | `res.status(code)` | The same response with another status code |
 | `res.with_header(name, value)` | The same response with an extra header |
+| `res.with_cookie(name, value)`, `res.set_cookie(http.Cookie(...))`, `res.without_cookie(name)` | The same response, setting or removing [a cookie](web.md#cookies) |
+| `http.redirect(path)`, `http.redirect_away(address)` | 303, to [another page of this site](web.md#redirects), or to another site |
 
 These chain: `http.text("gone").status(410).with_header("Cache-Control", "no-store")`.
 
@@ -360,9 +372,28 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | `http.failure(e)` | The response for an `Error`: its status and JSON body |
 | `http.status_of(kind)` | The status for a `Failure` kind: `http.status_of(e.kind)` |
 
+### Routes
+
+`http.routes()` says which function answers which address: `.get('/orders/{id}', orders.show)`, groups, and checks that run before. [Requests, forms and routes](web.md) shows all of it, with a small API.
+
+### Limits
+
+`http.set_limits(http.Limits(...))`, before `serve`, changes what a server puts up with:
+
+| Setting | Default | What it limits |
+|---|---|---|
+| `head` | 60 | Seconds from the connection, or a request's first byte, to the end of its headers |
+| `body` | 60 | Seconds between two parts of a request's body |
+| `idle` | 75 | Seconds between an answer and the client's next request |
+| `closing` | 2 | Seconds to go on listening after refusing a request, so the client can read why |
+| `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory |
+| `max_fields` | 1,000 | Fields and files read from one form |
+
 ### Testing a handler without a network
 
 `http.respond_to(raw, handler)` gives the full response text your handler produces for one raw request, exactly as the server would send it. Malformed requests get the same error response the server sends. It needs no sockets, so it also works in the browser playground.
+
+`http.incoming(method, address)` makes a request by itself, for a function that takes one or for [routes](web.md#testing): `app.answer(http.incoming("GET", "/orders/2"))`.
 
 ```
 let res = http.respond_to("GET /users?page=2 HTTP/1.1\r\nHost: example\r\n\r\n", route)
@@ -379,7 +410,7 @@ The server answers bad input itself, before your handler runs:
 | Invalid `Content-Length` | `400 Bad Request`, then closes |
 | Two answers to where the body ends: different `Content-Length`s, one together with `Transfer-Encoding`, an encoding other than `chunked` | `400 Bad Request`, then closes |
 | Request head larger than 64 KB | `431 Request Header Fields Too Large`, then closes |
-| Body larger than 16 MB | `413 Content Too Large`, then closes |
+| Body larger than 16 MB ([`max_body`](#limits)) | `413 Content Too Large`, then closes |
 | A client that asks before sending its body (`Expect: 100-continue`, as curl does with a big one) | `100 Continue`, then the body is read; one larger than 16 MB gets its `413` without being sent |
 
 If your handler crashes (a panic), only that connection's process stops. Its memory and socket are released, and every other connection keeps being served.
@@ -556,6 +587,10 @@ fn main() {
 | `tls.upgrade_using(tcp, host, settings, deadline) -> tls.Conn!` | `upgrade` with settings; `deadline` is a `time.now_ms()` moment. |
 | `tls.listen_clients(port, cert, key, client_ca) -> tls.Listener!` | A server that **requires** each client's certificate, signed by an authority in `client_ca`. A client without one, or with one from another authority, is refused during the handshake. |
 | `tls.listen_using(port, cert, key, client_ca, protocols) -> tls.Listener!` | Every server option at once: client certificates required (as `listen_clients`) unless `client_ca` is `""`, and ALPN (as `listen_alpn`) unless `protocols` is `[]`. gRPC with mTLS needs both: `tls.listen_using(443, cert, key, "certs/clients-ca.pem", ["h2"])`. |
+| `c.peer_certificate() -> tls.Certificate?` | The other side's certificate in full: `subject`, `issuer`, `serial`, `fingerprint` (its SHA-256), `valid_from` and `valid_until`. `none` when it showed none. |
+| `c.version()`, `c.cipher()` | `"TLS 1.3"` or `"TLS 1.2"`, and how it's encrypted. `""` before the handshake. |
+| `c.server_name() -> String` | On a server: the name of the site the client asked for (SNI). |
+| `c.fingerprint() -> String` | On a server: the client's [JA4 fingerprint](web.md#who-is-asking), which tells which program it is. |
 | `c.peer_subject() -> String` | Who the other side's certificate names, like `"CN=montreal-payments, O=Shop"`: the server's, or with mutual TLS the client's, to decide what it may do. `""` when it showed none. Read it after the first read or write: the handshake happens then. |
 
 The errors say what's wrong: only one of the certificate and key given, a file that can't be read, a key that doesn't belong to its certificate, or a handshake that took too long.
@@ -927,7 +962,16 @@ The compiler generates the encoder and decoder for each type while it compiles y
 - there is text after the JSON value;
 - nesting goes deeper than 200 levels.
 
-Keys the type doesn't have are ignored. Missing optional fields become `none`.
+Keys the type doesn't have are ignored. A missing field that has a [default value](language.md#default-values) gets it, and a missing optional one becomes `none`:
+
+```
+type Filters {
+  city: String = "Montreal"
+  page: Int = 1
+}
+
+let f: Filters? = json.decode('{"page": 3}')     // Filters("Montreal", 3)
+```
 
 A full JSON API is in `examples/servers/users_api.bx`.
 
@@ -1550,3 +1594,31 @@ Anything else is copied. Put words in brackets so their letters aren't read as t
 |---|---|
 | `time.now_ms() -> Int` | Milliseconds from a fixed point in the past, never going backwards: for measuring how long something takes (the wall clock can be changed under you) |
 | `time.sleep(ms)` | Pauses the calling process; the others keep running |
+
+## `url`: addresses, and the values in them
+
+```
+import url
+
+let u = url.parse("https://example.com/orders?city=Laval&page=2#totals")?
+print(u.host)                               // example.com
+print(u.port)                               // 443
+print(u.query("page").int() ?? 1)           // 2
+print(u.fragment)                           // totals
+print(u.with_query("page", "3").text())     // https://example.com/orders?city=Laval&page=3#totals
+```
+
+| | |
+|---|---|
+| `url.parse(text) -> url.Url!` | An address in parts: a whole one, or a path like `/orders?page=2`. `Invalid`, saying why, when it isn't one |
+| `u.scheme`, `u.user`, `u.password`, `u.host`, `u.port` | `""` (0 for the port) when it has none. The port is the scheme's usual one when it isn't written. `password` is [hidden](language.md#hiding-secrets-sensitive) in logs |
+| `u.path`, `u.query_string`, `u.fragment` | As they're written, with their `%` codes. The fragment is what follows the `#` |
+| `u.query(name) -> url.Value` | One value of the query string |
+| `u.with_query(name, value)`, `u.without_query(name)` | The same address with this value set, or taken out |
+| `u.origin()`, `u.text()` | `"https://example.com"`, and the whole address |
+| `url.encode(text)`, `url.decode(text)` | `%` codes, for a part of a path or a value, and back |
+| `url.pairs_in(text) -> List[url.Pair]`, `url.names_in(text)` | Every `name` and `value` in `"page=2&city=Laval"`, and the names, each once |
+
+A `url.Value` is one value somebody may have sent, from an address, a form or a cookie: `.text()`, `.int()`, `.decimal()`, `.float()`, `.bool()`, `.date()`, `.list()`, `.sent()` and `.required()` ([what each reads](web.md#reading-what-was-sent)). `url.value_in("page=2", "page")` and `url.value(name, text)` make one.
+
+Nothing a stranger can write in an address stops the program: a `%` that isn't part of a code stays as it is, and bytes that aren't UTF-8 become `�`, as in browsers. `parse` refuses spaces, line breaks and `\`, which programs read in different ways: that difference is how some addresses get past a check.

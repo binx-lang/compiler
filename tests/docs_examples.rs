@@ -99,6 +99,7 @@ fn is_code(code: &[&str]) -> bool {
                 "import ",
                 "type ",
                 "enum ",
+                "extend ",
                 "print(",
                 "spawn ",
                 "match ",
@@ -123,6 +124,10 @@ fn is_code(code: &[&str]) -> bool {
 
 /// The name a line at the left margin declares.
 fn declares(line: &str) -> Option<String> {
+    // `extend http.Request {` declares methods, under no name of its own.
+    if line.starts_with("extend ") {
+        return Some(line.trim_end_matches([' ', '{']).to_string());
+    }
     let line = line.strip_prefix("private ").unwrap_or(line);
     let rest = ["fn ", "type ", "enum ", "let "]
         .iter()

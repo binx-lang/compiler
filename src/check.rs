@@ -2812,6 +2812,14 @@ impl Checker {
         })
     }
 
+    /// The name this file imports `global` under: `w` for `import web as w`.
+    fn written_as(&self, global: &str) -> String {
+        let all = self.aliases.get(&self.module);
+        all.and_then(|a| a.iter().find(|(_, g)| *g == global))
+            .map_or(global, |(w, _)| w)
+            .to_string()
+    }
+
     /// Does the current module import `m`? Counts the import as used.
     fn imports_module(&self, m: &str) -> bool {
         let yes = self
@@ -5219,8 +5227,11 @@ impl Checker {
                 // `module.function(...)` / `module.Type(...)`
                 if let ExprKind::Var(m) = &recv.kind {
                     if let Some(target) = self.module_meant(m, recv.span) {
-                        let key = qualify(&target, name);
                         let shown = qualify(m, name);
+                        let key = match self.added_by(&target, name, &shown, *name_span, args)? {
+                            Some(key) => key,
+                            None => qualify(&target, name),
+                        };
                         return self.call_key(e, &key, &shown, *name_span, None, args);
                     }
                 }
@@ -5958,9 +5969,72 @@ impl Checker {
                 ),
                 span,
             )
-            .help("import only one of them in this file, or rename one"));
+            .help(match self.sigs[two].module.as_str() {
+                "" => "rename this file's own".to_string(),
+                m => {
+                    let m = self.written_as(m);
+                    format!("say which one: `{m}.{name}(...)`, with the value first inside the parentheses")
+                }
+            }));
         }
         Ok(here.first().map(|k| k.to_string()))
+    }
+
+    /// `web.wants_json(req)`: the method that `module` adds with `extend`,
+    /// said with the module's name. It's how to choose when two add one
+    /// under the same name.
+    fn added_by(
+        &mut self,
+        module: &str,
+        name: &str,
+        shown: &str,
+        span: Span,
+        args: &[Arg],
+    ) -> R<Option<String>> {
+        let adds = |k: &String| {
+            let sig = &self.sigs[k];
+            let method = sig.method.as_ref();
+            sig.module == module && method.is_some_and(|m| m.extends && !m.private)
+        };
+        let known = self.sigs.contains_key(&qualify(module, name));
+        let any = self
+            .extended
+            .iter()
+            .find_map(|((_, n), all)| all.iter().find(|k| n == name && adds(k)))
+            .cloned();
+        let (Some(any), false) = (any, known) else {
+            return Ok(None);
+        };
+        let Some(first) = args.first() else {
+            let owner = &self.sigs[&any].method.as_ref().unwrap().owner;
+            return Err(
+                Diag::new(format!("`{shown}` needs the value it's for"), span).help(format!(
+                    "`{shown}` is a method added to {owner}: put the {owner} first, inside the parentheses"
+                )),
+            );
+        };
+        let t = self.expr(&first.value, true)?;
+        let found = self
+            .extended
+            .get(&(t.clone(), name.to_string()))
+            .and_then(|all| all.iter().find(|k| self.sigs[*k].module == module))
+            .cloned();
+        let Some(key) = found else {
+            let owner = &self.sigs[&any].method.as_ref().unwrap().owner;
+            return Err(Diag::new(
+                format!("`{shown}` is for a {owner}, but this is {}", self.tn(&t)),
+                first.value.span,
+            )
+            .help(format!("`{shown}` is a method added to {owner}")));
+        };
+        if self.sigs[&key].method.as_ref().unwrap().var {
+            return Err(Diag::new(
+                format!("`{shown}` is a `var fn`: it changes the value it's called on"),
+                span,
+            )
+            .help(format!("call it on the value: `x.{name}(...)`")));
+        }
+        Ok(Some(key))
     }
 
     /// The error for a method that some module adds to `t`, but none that

@@ -119,6 +119,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/memory.md"),
     ),
     (
+        "web",
+        "Answering web requests: routes, reading the address, forms, uploads and cookies, filling a type, redirects, who is asking, and testing it",
+        include_str!("../docs/web.md"),
+    ),
+    (
         "http-client",
         "Calling other servers: settings, retries, redirects, downloads, and faking answers in tests",
         include_str!("../docs/http-client.md"),

@@ -114,8 +114,8 @@ fn set_limits(l: Limits) {
   bx_http_set_limit(BODY, l.body * 1000)
   bx_http_set_limit(IDLE, l.idle * 1000)
   bx_http_set_limit(CLOSING, l.closing * 1000)
-  let _ = bx_http_most(MOST_BYTES, l.max_body)
-  let _ = bx_http_most(MOST_FIELDS, l.max_fields)
+  let _ = bx_http_most(0, l.max_body)
+  let _ = bx_http_most(1, l.max_fields)
 }
 
 // The limits' numbers in the runtime (sched.c, http_limits).
@@ -228,7 +228,7 @@ type Request {
     if r.wrong.has("") {
       return Invalid("the body must be a JSON object, like \{\"city\": \"Laval\"}")
     }
-    Invalid(WRONG, r.wrong)
+    Invalid("some values are missing or wrong", r.wrong)
   }
 
   // ---- files
@@ -699,9 +699,14 @@ private fn error_response(code: Int) -> String {
   text(reason(code)).status(code).encode_response(false)
 }
 
-// What bx_http_most counts.
-let MOST_BYTES = 0
-let MOST_FIELDS = 1
+// `max_body` and `max_fields` of `Limits`, as they are now.
+private fn most_bytes() -> Int {
+  bx_http_most(0, 0)
+}
+
+private fn most_fields() -> Int {
+  bx_http_most(1, 0)
+}
 
 // ---------------------------------------------------------------- cookies
 
@@ -776,13 +781,11 @@ private fn setting(text: String) -> String {
 
 // ---------------------------------------------------------------- filling a type
 
-let WRONG = "some values are missing or wrong"
-
 // What a form or a query string sent, as JSON text for the type `shape`
 // describes; Invalid names every field that's missing or wrong.
 private fn fill_from(pairs: String, shape: String) -> String! {
   let sent = url.pairs_in(pairs)
-  let most = bx_http_most(MOST_FIELDS, 0)
+  let most = most_fields()
   if sent.len() > most {
     return Invalid("a form can have at most {most} fields")
   }
@@ -795,7 +798,7 @@ private fn fill_from(pairs: String, shape: String) -> String! {
   }
   f.fill("")
   if f.wrong.len() > 0 {
-    return Invalid(WRONG, f.wrong)
+    return Invalid("some values are missing or wrong", f.wrong)
   }
   f.out.join("")
 }
@@ -1342,7 +1345,7 @@ private fn parts(req: Request) -> List[Part] {
   var at = first + mark.len()
   // Up to a limit, so a body of nothing but separators can't keep the
   // server busy.
-  let most = bx_http_most(MOST_FIELDS, 0)
+  let most = most_fields()
   while out.len() < most {
     // "--" after the separator ends the form.
     if at + 2 > data.len() or data.byte(at) == 45 {
@@ -1922,7 +1925,7 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
     return read_chunks(bx_http_bytes(start, head_end, start.len()), conn, sock, read)
   }
   let length = meta / 2
-  if length > bx_http_most(MOST_BYTES, 0) {
+  if length > most_bytes() {
     return TooBig
   }
   var buf = start
@@ -1955,7 +1958,7 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
     if line >= 0 {
       let size = line / 2048
       let data = at + line % 2048
-      if body.len() + size > bx_http_most(MOST_BYTES, 0) {
+      if body.len() + size > most_bytes() {
         return TooBig
       }
 
@@ -2283,7 +2286,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         } else {
           // A client that asked whether to send its body (curl, with a big
           // one) waits for this. One too big gets its 413 without sending it.
-          if wants_continue(head, parts[3]) and buf.len() == head_end and meta / 2 <= bx_http_most(MOST_BYTES, 0) {
+          if wants_continue(head, parts[3]) and buf.len() == head_end and meta / 2 <= most_bytes() {
             if not write(conn, "HTTP/1.1 100 Continue\r\n\r\n") {
               break
             }

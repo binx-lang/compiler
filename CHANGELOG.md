@@ -6,6 +6,17 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Routes, forms, cookies and uploads in `http`** ([the guide](docs/web.md)): `http.routes().get('/orders/{id}', orders.show).serve(8080)`, groups, checks before and around, `req.query("page").int() ?? 1`, `req.file("photo")`, cookies that are safe by default, and `http.redirect`.
+- **A type filled from a form, JSON or an address** ([docs](docs/web.md#filling-a-type)): `let order: NewOrder = req.validated()`. Every wrong or missing field is in the 422 at once.
+- **Changed: `req.query` is a function.** The raw text after the `?` is now `req.query_string`.
+- **Changed: `json.decode` uses a field's default value** when the text doesn't have it ([docs](docs/stdlib.md#json)), instead of giving `none` for the whole value.
+- **`extend` adds methods to another file's or package's type** ([docs](docs/language.md#adding-methods-to-other-types-extend)), like Laravel's macros but checked: `extend http.Request { fn expects_json(self) -> Bool { ... } }`. It never replaces one.
+- **A method can be passed by name** ([docs](docs/language.md#functions-as-values)): `orders.show` instead of `fn(req) => orders.show(req)`. And a function that can't fail goes where one that may is wanted.
+- **`private type` and `private enum`** ([docs](docs/language.md#private-functions-and-types-private)) keep a type to its file.
+- **Everything a server can see of a visitor** ([docs](docs/web.md#who-is-asking)): `req.ip()`, `req.url()` in parts, the TLS version, a client's certificate, and the JA4 fingerprint, which tells browsers from bots that pretend to be one. `http.serve_tls_clients` asks visitors for a certificate.
+- **`url`** ([docs](docs/stdlib.md#url-addresses-and-the-values-in-them)): takes addresses apart, the `#` part included, and writes `%` codes.
+- **Limits for big uploads** ([docs](docs/stdlib.md#limits)): `max_body` and `max_fields` in `http.Limits`.
+- **Fixed: a type's `private fn` couldn't be called in a closure** written inside that type.
 - **A calculation ends at the end of its line; over several lines it goes in parentheses** ([how](docs/language.md#long-calculations)). `let t = price` with `- discount` on the next line used to lose the discount without a word: now it's an error, and so is any line whose result goes nowhere, like `price * 2` or `price == 5`. When a line ends with the sign, `binx check --fix` writes the parentheses.
 - **Inside a calculation, you only calculate** ([the rules](docs/language.md#a-calculation-only-calculates)), as in Go and Swift: changing a variable, `break`, `continue` and `return` are for a line of their own, or an `if`, `match` or `catch` that is the whole value. `let v = match p { ... none -> continue }` works as before.
 - **`binx fmt` keeps calculations in parentheses tidy:** `- discount` at the start of a line keeps its space, like `+ shipping`, and what's inside nested brackets is indented under its own line.

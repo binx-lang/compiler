@@ -7,10 +7,24 @@ type Greeting {
   city: String
 }
 
-fn handle(req: http.Request) -> http.Response {
-  match req.path {
-    "/" -> http.json(Greeting("Bonjour from {{name}}!", "Montreal"))
-    "/health" -> http.text("ok")
-    _ -> http.text("not found: {req.path}").status(404)
-  }
+fn all() -> http.Routes {
+  http.routes()
+    .get("/", home)
+    .get("/health", health)
+    .get('/hello/{name}', hello)
+}
+
+// ?city=Laval changes the city.
+fn home(req: http.Request) -> http.Response {
+  let city = req.query("city").text() ?? "Montreal"
+  http.json(Greeting("Bonjour from {{name}}!", city))
+}
+
+fn health(req: http.Request) -> http.Response {
+  http.text("ok")
+}
+
+fn hello(req: http.Request) -> http.Response! {
+  let name = req.param("name").required()
+  http.json(Greeting("Bonjour, {name}!", "Montreal"))
 }
