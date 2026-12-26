@@ -1,18 +1,23 @@
 import http
 import routes
 
-fn get(path: String) -> http.Response {
-  routes.handle(http.Request("GET", path, "", "HTTP/1.1", "", ""))
+fn get(address: String) -> http.Response {
+  routes.all().answer(http.incoming("GET", address))
 }
 
 fn test_home_says_bonjour() {
   let res = get("/")
   assert_eq(res.code, 200)
   assert(res.body.contains("Bonjour"), "the home page said {res.body}")
+  assert(get("/?city=Laval").body.contains("Laval"))
 }
 
 fn test_health() {
   assert_eq(get("/health").body, "ok")
+}
+
+fn test_hello_says_the_name() {
+  assert(get("/hello/Ana").body.contains("Bonjour, Ana!"))
 }
 
 fn test_unknown_pages_are_404() {

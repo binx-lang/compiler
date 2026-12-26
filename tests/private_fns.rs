@@ -168,16 +168,12 @@ fn a_test_file_never_reaches_into_a_package() {
 }
 
 #[test]
-fn private_goes_only_on_functions() {
+fn private_goes_on_functions_and_types() {
     let d = dir("only");
     for (src, want) in [
         (
-            "private type Secret {\n  n: Int\n}\n",
-            "error: `private` goes before `fn`, but this is `type`",
-        ),
-        (
             "private let MAX = 5\n",
-            "error: `private` goes before `fn`, but this is `let`",
+            "error: `private` goes before `fn`, `type` or `enum`, but this is `let`",
         ),
         (
             "@inline\ntype T {\n  n: Int\n}\n",
@@ -185,12 +181,48 @@ fn private_goes_only_on_functions() {
         ),
         (
             "@inline\nprivate type T {\n  n: Int\n}\n",
-            "error: `private` goes before `fn`, but this is `type`",
+            "error: a setting like `@inline` goes right before a function, but this is `type`",
         ),
     ] {
         fs::write(d.join("lib.bx"), src).unwrap();
         let o = binx(&d, &["check", "lib.bx"]);
         assert_eq!(first_line(&o), want, "for:\n{src}");
     }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// `private type` and `private enum`: named only by their own file and its
+/// tests, whatever way the name is used.
+#[test]
+fn private_types_stay_in_their_file() {
+    let d = dir("types");
+    fs::write(
+        d.join("shop.bx"),
+        "private type Draft {\n  n: Int = 0\n}\n\nprivate enum Step {\n  Start\n  Stop(n: Int)\n}\n\nfn total() -> Int {\n  match Stop(2) {\n    Start -> Draft().n\n    Stop(n) -> n\n  }\n}\n",
+    )
+    .unwrap();
+    for (line, name) in [
+        ("let x = shop.Draft(n: 1)", "shop.Draft"),
+        ("let x: List[shop.Draft] = []", "shop.Draft"),
+        ("let x = shop.Start", "shop.Start"),
+        ("let x = shop.Stop(1)", "shop.Stop"),
+        ("let x: shop.Step? = none", "shop.Step"),
+    ] {
+        fs::write(
+            d.join("main.bx"),
+            format!("import shop\n\nfn main() {{\n  {line}\n  dump(x)\n}}\n"),
+        )
+        .unwrap();
+        let o = binx(&d, &["check", "main.bx"]);
+        let want = format!("error: `{name}` is private to the `shop` module");
+        assert_eq!(first_line(&o), want, "for: {line}");
+    }
+    fs::write(
+        d.join("shop_test.bx"),
+        "import shop\n\nfn test_draft() {\n  assert_eq(shop.Draft(n: 3).n, 3)\n  assert_eq(shop.total(), 2)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["test", "shop_test.bx"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let _ = fs::remove_dir_all(&d);
 }

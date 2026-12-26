@@ -1,0 +1,88 @@
+// Forms are filled by a quick path (bx_url_flat, runtime/url.c), and by
+// Filler (std/http.bx) for whatever is out of the ordinary. Both must give
+// the same: the interpreter has only the second one.
+import http
+
+type Plain {
+  name: String
+  boxes: Int
+  price: Decimal
+  weight: Float
+  fragile: Bool
+  note: String?
+  floor: Int?
+  city: String = "Montreal"
+  page: Int = 1
+  gift: Bool = true
+}
+
+type One {
+  a: String
+}
+
+type Num {
+  n: Int?
+  d: Decimal?
+  f: Float?
+  b: Bool?
+}
+
+fn plain(req: http.Request) -> http.Response! {
+  let v: Plain = req.validated()
+  http.json(v)
+}
+
+fn one(req: http.Request) -> http.Response! {
+  let v: One = req.validated()
+  http.json(["{v.a.len()}", v.a])
+}
+
+fn num(req: http.Request) -> http.Response! {
+  let v: Num = req.query_values()
+  http.json(v)
+}
+
+fn main() {
+  let app = http.routes().post("/plain", plain).post("/one", one).get("/num", num)
+  let post = fn(path: String, body: String) -> String {
+    let res = app.answer(http.incoming("POST", path).with_body(body, "application/x-www-form-urlencoded; charset=UTF-8"))
+    "{res.code} {res.body}"
+  }
+
+  let whole = "name=Ana&boxes=3&price=19.90&weight=2.5"
+  for more in ["", "&fragile=on", "&fragile=1&note=ring+twice&floor=-2&city=Qu%C3%A9bec&page=9&gift=0", "&note=&floor=+&city=&page=", "&fragile=maybe", "&floor=2.5", "&boxes=4", "&name=", "&extra=1", "&tag[]=1", "&&&", "&note", "&gift=off&fragile=YES", "&page=x"] {
+    print(more)
+    print("  {post("/plain", whole + more)}")
+  }
+  print(post("/plain", ""))
+  print(post("/plain", "boxes=x&price=y"))
+
+  // Text that JSON writes another way, or that isn't text at all.
+  for t in ["%22quoted%22", "back%5Cslash", "%00%01%1F%7F", "tab%09line%0D%0A", "%F0%9F%98%80", "%FF", "%C3", "+%20+", "a%2Bb+c", "%", "%2", "%zz", "%7B%22a%22%3A1%7D", "%E2%80%A8", "=", "==b"] {
+    print("{t}: {post("/one", "a={t}")}")
+  }
+  // Half a letter at the end of a value, the other half in the next name.
+  print(post("/one", "a=%C3&%A9=1"))
+
+  for n in ["0", "-0", "-5", "+5", "007", "5.", ".5", "5.0", "-0.5", "1e3", "0x10", "1_000", " 5 ", "%095", "123456789012345", "1234567890123456", "9223372036854775807", "9223372036854775808", "0.1", "19.90", "1.123456789012345", "NaN", "inf", "true", "TRUE", "yes", "off", "-", "--1", "1-"] {
+    let q = n.replace(" ", "+").replace("+5", "%2B5")
+    // One at a time: a mistake in one would hide what the others became.
+    for field in ["n", "d", "f", "b"] {
+      let res = app.answer(http.incoming("GET", "/num?{field}={q}"))
+      print("{n} as {field}: {res.code} {res.body}")
+    }
+  }
+
+  // Around the sizes where the quick path steps aside.
+  for n in [22, 23, 24, 25, 60] {
+    var body = "a=last"
+    for i in 0..n {
+      body = "x{i}={i}&" + body
+    }
+    print("{n}: {post("/one", body)}")
+  }
+  for n in [4093, 4094, 4095, 9000] {
+    print("{n}: {post("/one", "a=" + "b".repeat(n)).slice(0, 12)}")
+    print("{n}: {post("/one", "a=" + "%22".repeat(n / 3)).slice(0, 12)}")
+  }
+}

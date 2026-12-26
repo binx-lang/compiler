@@ -1,0 +1,6 @@
+{"id":1,"city":"Montreal","page":3,"rate":1.5,"price":19.90,"open":true,"tags":["new","web"],"extra":{"a":1},"note":"none given","size":7,"gone":null,"line":{"sku":"X1","qty":4},"lines":[]}
+{"id":2,"city":"Montreal","page":3,"rate":1.5,"price":19.90,"open":true,"tags":[],"extra":{"a":1},"note":null,"size":null,"gone":null,"line":{"sku":"X1","qty":4},"lines":[{"sku":"A","qty":1},{"sku":"B","qty":9}]}
+none
+none
+[{"sku":"A","qty":1},{"sku":"B","qty":1}]
+{"x":{"sku":"A","qty":1}}

@@ -40,6 +40,8 @@ extern fn bx_ssl_set_alpn(config: Int, list: String) -> Int
 extern fn bx_ssl_alpn(session: Int) -> String
 extern fn bx_ssl_key_exchange(session: Int) -> String
 extern fn bx_ssl_peer_subject(session: Int) -> String
+extern fn bx_ssl_about(session: Int, what: Int) -> String
+extern fn bx_ssl_peer_certificate(session: Int) -> List[String]
 extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
 extern fn bx_ssl_handshake(session: Int) -> Int
 extern fn bx_ssl_read(session: Int, max: Int) -> String?
@@ -83,6 +85,20 @@ type Listener {
   }
 }
 
+// The certificate that one side of a connection showed.
+type Certificate {
+  // Who it's for: "CN=montreal-payments, O=Shop".
+  subject: String
+  // Who signed it.
+  issuer: String
+  // The number its issuer gave it, and the SHA-256 of all of it, in
+  // hexadecimal. The second is what to compare to recognize one certificate.
+  serial: String
+  fingerprint: String
+  valid_from: time.Time
+  valid_until: time.Time
+}
+
 // One encrypted connection.
 type Conn {
   session: Int
@@ -97,6 +113,48 @@ type Conn {
   */
   fn peer_subject(self) -> String {
     bx_ssl_peer_subject(self.session)
+  }
+
+  // The certificate the other side showed, in full: the server's, or with
+  // mutual TLS the client's. none when it showed none.
+  fn peer_certificate(self) -> Certificate? {
+    let c = bx_ssl_peer_certificate(self.session)
+    if c.len() == 0 {
+      return none
+    }
+    let from = time.parse(c[4]) catch _e {
+      time.from_unix(0)
+    }
+    let until = time.parse(c[5]) catch _e {
+      time.from_unix(0)
+    }
+    Certificate(c[0], c[1], c[2], c[3], from, until)
+  }
+
+  // "TLS 1.3" or "TLS 1.2"; "" before the handshake.
+  fn version(self) -> String {
+    bx_ssl_about(self.session, 0)
+  }
+
+  // How the connection is encrypted: "TLS1-3-AES-256-GCM-SHA384".
+  fn cipher(self) -> String {
+    bx_ssl_about(self.session, 1)
+  }
+
+  // On a server: the name of the site the client asked for (SNI), or "".
+  fn server_name(self) -> String {
+    bx_ssl_about(self.session, 2)
+  }
+
+  /*
+    On a server: the client's JA4 fingerprint, "t13d1516h2_8daaf6152771_e5627efa2ab1".
+    It comes from what the client says it can do when it connects, so it
+    tells which program it is, not who: every copy of the same browser gives
+    the same one. A bot that says it's Chrome gives another. A clue, not a
+    proof: a careful bot can copy a browser's.
+  */
+  fn fingerprint(self) -> String {
+    bx_ssl_about(self.session, 3)
   }
 
   // The protocol ALPN agreed on ("h2", "http/1.1"...), or "" if none was.

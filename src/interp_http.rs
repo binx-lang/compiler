@@ -9,6 +9,7 @@ use crate::interp::{shared, V};
 fn bytes(v: &V) -> &[u8] {
     match v {
         V::Str(s) => s.as_bytes(),
+        V::Bytes(b) => b,
         _ => b"",
     }
 }
@@ -245,8 +246,116 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
         }
         // No slow clients where there's no network.
         "bx_http_limit" => V::Int(0),
+        "bx_http_most" => V::Int(if int(&args[0]) == 0 { 16 << 20 } else { 1000 }),
+        "bx_url_text" => V::Str(url::readable(bytes(&args[0])).into()),
+        "bx_url_decode" => V::Str(url::decoded(bytes(&args[0]), false).into()),
+        "bx_url_pair" => {
+            let want = bytes(&args[1]);
+            let found = url::pairs(bytes(&args[0]))
+                .rfind(|(n, _)| url::decoded(n, true).as_bytes() == want);
+            found.map_or(V::None, |(_, v)| V::Str(url::decoded(v, true).into()))
+        }
+        "bx_url_pairs" => {
+            let read = |b: &[u8]| V::Str(url::decoded(b, true).into());
+            let all = url::pairs(bytes(&args[0])).flat_map(|(n, v)| [read(n), read(v)]);
+            V::List(shared(all.collect()))
+        }
+        // Only a quicker way: the slow one gives the same.
+        "bx_url_flat" => V::None,
+        "bx_url_cookie" => url::cookie(bytes(&args[0]), bytes(&args[1]))
+            .map_or(V::None, |v| V::Str(url::decoded(v, false).into())),
+        "bx_url_part" => url::part(bytes(&args[0]), bytes(&args[1]), bytes(&args[2]))
+            .map_or(V::None, |v| V::Str(v.into())),
+        "bx_http_find" => {
+            let (b, what) = (bytes(&args[0]), bytes(&args[1]));
+            let from = int(&args[2]);
+            let found = usize::try_from(from)
+                .ok()
+                .and_then(|i| b.get(i..))
+                .and_then(|rest| rest.windows(what.len().max(1)).position(|w| w == what));
+            V::Int(found.map_or(-1, |i| i as i64 + from))
+        }
         "bx_http_wait" => V::Unit,
         "bx_http_waited" => V::Bool(false),
         _ => return None,
     })
+}
+
+/// The values in an address, a form or a Cookie header: runtime/url.c.
+mod url {
+    /// Bytes as text; each one that isn't UTF-8 becomes `\u{fffd}`.
+    pub fn readable(mut b: &[u8]) -> String {
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(b) {
+                Ok(s) => return out + s,
+                Err(e) => {
+                    let (good, rest) = b.split_at(e.valid_up_to());
+                    out += &String::from_utf8_lossy(good);
+                    out.push('\u{fffd}');
+                    b = &rest[1..];
+                }
+            }
+        }
+    }
+
+    pub fn decoded(b: &[u8], plus: bool) -> String {
+        let digit = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16));
+        let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+        while i < b.len() {
+            match (b[i], digit(i + 1), digit(i + 2)) {
+                (b'%', Some(high), Some(low)) => {
+                    out.push((high * 16 + low) as u8);
+                    i += 2;
+                }
+                (b'+', ..) if plus => out.push(b' '),
+                (c, ..) => out.push(c),
+            }
+            i += 1;
+        }
+        readable(&out)
+    }
+
+    fn cut(b: &[u8], at: u8) -> (&[u8], Option<&[u8]>) {
+        match b.iter().position(|c| *c == at) {
+            Some(i) => (&b[..i], Some(&b[i + 1..])),
+            None => (b, None),
+        }
+    }
+
+    /// Each name and value of "page=2&city=Laval", as they're written.
+    pub fn pairs(b: &[u8]) -> impl DoubleEndedIterator<Item = (&[u8], &[u8])> {
+        b.split(|c| *c == b'&').filter(|p| !p.is_empty()).map(|p| {
+            let (name, value) = cut(p, b'=');
+            (name, value.unwrap_or_default())
+        })
+    }
+
+    pub fn cookie<'a>(b: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+        b.split(|c| *c == b';').find_map(|p| {
+            let (n, v) = cut(p.trim_ascii_start(), b'=');
+            let v = v.filter(|_| decoded(n, false).as_bytes() == name)?;
+            let quoted = v.strip_prefix(b"\"").and_then(|v| v.strip_suffix(b"\""));
+            Some(quoted.unwrap_or(v))
+        })
+    }
+
+    pub fn part(route: &[u8], path: &[u8], name: &[u8]) -> Option<String> {
+        fn parts(b: &[u8]) -> Vec<&[u8]> {
+            b.split(|c| *c == b'/').filter(|p| !p.is_empty()).collect()
+        }
+        let got = parts(path);
+        for (i, want) in parts(route).into_iter().enumerate() {
+            let inside = want.strip_prefix(b"{").and_then(|w| w.strip_suffix(b"}"));
+            let Some(inside) = inside else { continue };
+            if inside == name && i < got.len() {
+                return Some(decoded(got[i], false));
+            }
+            if inside.strip_suffix(b"...") == Some(name) {
+                let rest = got.get(i..).unwrap_or_default();
+                return Some(decoded(&rest.join(&b'/'), false));
+            }
+        }
+        None
+    }
 }

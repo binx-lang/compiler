@@ -1,0 +1,56 @@
+import http
+
+extend http.Request {
+  // Whether the visitor's program asks for JSON.
+  fn expects_json(self) -> Bool {
+    self.accepts("json")
+  }
+
+  private fn accepts(self, what: String) -> Bool {
+    (self.header("Accept") ?? "").contains(what)
+  }
+
+  fn bearer_token(self) -> String? {
+    let h = self.header("Authorization") ?? ""
+    if h.starts_with("Bearer ") {
+      return h.slice(7, h.len())
+    }
+    none
+  }
+}
+
+extend http.Routes {
+  fn resource(self, path: String, show: fn(http.Request) -> http.Response!) -> http.Routes {
+    self.get(path, show).get(path + '/{id}', show)
+  }
+}
+
+extend String {
+  fn slug(self) -> String {
+    self.trim().lower().replace(" ", "-")
+  }
+}
+
+extend List[Int] {
+  fn sum(self) -> Int {
+    var all = 0
+    for n in self {
+      all += n
+    }
+    all
+  }
+
+  var fn double(self) {
+    let old = self
+    self = []
+    for n in old {
+      self.push(n * 2)
+    }
+  }
+}
+
+extend Int {
+  fn dollars(self) -> String {
+    "{self / 100}.{(self % 100 < 10) ? "0" : ""}{self % 100} $"
+  }
+}

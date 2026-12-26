@@ -111,6 +111,8 @@ pub struct TypeDecl {
     pub cases: Option<Vec<CaseDecl>>,
     /// `#[Sensitive]` on the whole type: every field hidden, wherever it is.
     pub sensitive: bool,
+    /// `private type`, `private enum`: named only in its own file.
+    pub private: bool,
 }
 
 /// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.
@@ -166,6 +168,9 @@ pub struct Method {
     pub private: bool,
     /// `var fn`: may change `self`; called only on a `var`; returns nothing.
     pub var: bool,
+    /// Written in `extend Type { ... }`, outside the type: `owner` is then
+    /// the type as written there (`http.Request`, `List[Int]`).
+    pub extends: bool,
 }
 
 impl Func {

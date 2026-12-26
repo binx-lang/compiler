@@ -31,7 +31,8 @@ use std::fmt::Write;
 
 use crate::ast::*;
 use crate::check::{
-    builtin_table, byte_sized, conn_bit, is_ref, needs_box, symbol, Callee, Checked, Type,
+    builtin_table, byte_sized, conn_bit, is_ref, needs_box, symbol, Callee, Checked, FieldDefault,
+    Type,
 };
 use crate::diag::SourceMap;
 
@@ -3097,6 +3098,42 @@ impl<'a> Gen<'a> {
         label
     }
 
+    /// Pushes the default values a text read into a type may leave out, for
+    /// the runtime to take the ones it needs (`Defaults` in runtime/bx.h).
+    /// Gives whether each is a reference to release afterwards.
+    fn push_defaults(&mut self, defaults: &[FieldDefault]) -> Vec<bool> {
+        let mut given = Vec::new();
+        for d in defaults {
+            self.emit(format!("bl {}", d.sym));
+            let site = self.call_site();
+            self.body.push_str(&site);
+            let o = is_ref(&self.chk.structs[d.sid].fields[d.field].1);
+            self.push_owned(o);
+            given.push(o);
+        }
+        given
+    }
+
+    /// The table saying whose defaults were just pushed goes in `table`
+    /// (`.quad count`, then a type's descriptor and a field's position for
+    /// each), and where they are in `values`. Both 0 when there are none.
+    fn defaults_args(&mut self, defaults: &[FieldDefault], table: &str, values: &str) {
+        if defaults.is_empty() {
+            self.emit(format!("mov {table}, #0"));
+            self.emit(format!("mov {values}, #0"));
+            return;
+        }
+        let mut body = format!(".quad {}", defaults.len());
+        for d in defaults {
+            let l = self.json_desc(&Type::Struct(d.sid));
+            let _ = write!(body, "\n    .quad {l}, {}", d.field);
+        }
+        let label = self.label("jsondef");
+        let _ = writeln!(self.json_data, ".p2align 3\n{label}:\n    {body}");
+        self.load_addr(table, &label);
+        self.emit(format!("mov {values}, sp"));
+    }
+
     /// The `dd`/`dump` shape descriptor of `t` (runtime/dump.c), once per type:
     ///   .quad kind [, ...]   kind 0 Int, 1 Bool, 2 String, 3 type, 4 List,
     ///   5 optional (reference inside), 6 optional Int/Bool/Float (boxed),
@@ -3446,15 +3483,21 @@ impl<'a> Gen<'a> {
                 self.drop_base(owned);
             }
             ExprKind::Method { recv, args, .. } => match self.callee(e) {
-                Callee::JsonDecode => {
+                Callee::JsonDecode(defaults) => {
                     let Type::Opt(inner) = self.ty(e).clone() else {
                         unreachable!()
                     };
                     let desc = self.json_desc(&inner);
                     let owned = self.base(&args[0].value);
                     self.push_owned(owned);
+                    let given = self.push_defaults(&defaults);
+                    self.emit(format!("ldr x0, [sp, #{}]", 16 * given.len()));
                     self.load_addr("x1", &desc);
+                    self.defaults_args(&defaults, "x2", "x3");
                     self.call("bx_json_decode");
+                    for o in given.into_iter().rev() {
+                        self.drop_base(o);
+                    }
                     self.drop_base(owned);
                     let _ = recv;
                 }

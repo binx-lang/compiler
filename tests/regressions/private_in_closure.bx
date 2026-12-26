@@ -1,0 +1,17 @@
+// A closure in a type's method can call its private methods.
+type A {
+  n: Int
+
+  private fn step(self) -> Int {
+    self.n + 1
+  }
+
+  fn maker(self) -> fn() -> Int {
+    fn() => self.step()
+  }
+}
+
+fn main() {
+  let f = A(4).maker()
+  print(f())
+}

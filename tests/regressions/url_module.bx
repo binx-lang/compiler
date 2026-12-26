@@ -1,0 +1,24 @@
+// The url module: addresses in parts, and values read from them.
+import url
+
+fn main() -> ! {
+  let u = url.parse("https://ana:p%40ss@Example.com:8443/post/1%20a?page=2&city=Montr%C3%A9al+Nord&tag[]=a&tag[]=b&x#/part/1")
+  print("{u.scheme} {u.user} {u.password} {u.host} {u.port} {u.path} {u.query_string} {u.fragment}")
+  print(u.text())
+  print(u.query("page").int() ?? 1)
+  print(u.query("city").text() ?? "none")
+  print(u.query("tag").list().join("|"))
+  print(u.query("x").sent())
+  print(u.query("nope").int() ?? 7)
+  print(u.with_query("page", "3 & 4").without_query("tag[]").text())
+  for bad in ["", "example.com", "https://", "//a", "https://a b", "http://a:99999", "https://good.com\\@evil.com", "http://[::1", "1http://a"] {
+    match url.parse(bad) {
+      ok(x) -> print("OK {bad} -> {x.host}")
+      err(e) -> print("{bad}: {e.message}")
+    }
+  }
+  print(url.parse("http://[::1]:81/a").text())
+  print(url.parse("/orders?a=1").text())
+  print(url.decode("%zz%4") + url.decode("%FF%C3%A9%C3"))
+  print(url.cookie_in("a=1; theme=\"dark\"; theme=no", "theme").text() ?? "none")
+}

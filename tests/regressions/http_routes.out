@@ -1,0 +1,34 @@
+GET / -> 200 home route=/ id=- path=- by=-
+GET /orders -> 200 [{"id":1,"city":"Montreal"}]
+GET /orders/ -> 200 [{"id":1,"city":"Montreal"}]
+GET /orders -> 200 [{"id":2,"city":"Laval"}]
+GET /orders/2 -> 200 {"id":2,"city":"Laval"}
+GET /orders/9 -> 404 {"error":"no such order","fields":{}}
+GET /orders/new -> 200 new route=/orders/new id=- path=- by=-
+GET /orders/new/lines -> 200 lines route=/orders/{id}/lines id=new path=- by=-
+GET /orders/7/lines -> 200 lines route=/orders/{id}/lines id=7 path=- by=-
+GET /orders/7/nope -> 404 Not Found
+GET /caf%C3%A9 -> 200 coffee route=/café id=- path=- by=-
+GET /files -> 200 files route=/files/{path...} id=- path= by=-
+GET /files/a/b%20c.txt -> 200 files route=/files/{path...} id=- path=a/b c.txt by=-
+GET /ping -> 200 pong route=/ping id=- path=- by=-
+GET /admin -> 403 {"error":"admins only","fields":{}}
+GET /admin/ -> 403 {"error":"admins only","fields":{}}
+GET //orders//2 -> 200 {"id":2,"city":"Laval"}
+GET /nothing -> 404 Not Found
+GET /%zz -> 404 Not Found
+GET /orders/%2e%2e%2fetc -> 404 {"error":"no such order","fields":{}}
+HEAD /orders/2 -> 200 {"id":2,"city":"Laval"}
+PUT /orders/2 -> 405 Method Not Allowed [Allow: GET, HEAD]
+OPTIONS /orders -> 204  [Allow: GET, POST, HEAD]
+PURGE /ping -> 200 pong route=/ping id=- path=- by=-
+DELETE /admin/orders/2 -> 403 {"error":"admins only","fields":{}}
+DELETE /admin/orders/2 -> 200 removed route=/admin/orders/{id} id=2 path=- by=Ana & co [X-Wrapped: 1]
+POST /orders -> 303  [Location: /orders] [Set-Cookie: last_city=Trois-Rivi%C3%A8res%20%26%20co; Path=/; Secure; HttpOnly; SameSite=Lax] [Set-Cookie: theme=dark%3B%20Domain%3Devil; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=None] [Set-Cookie: old=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax]
+POST /orders -> 422 {"error":"some values are missing or wrong","fields":{"city":"required"}}
+GET /where -> 200 127.0.0.1 http shop.example 8080 /where x=1 http://shop.example:8080/where?x=1 theme=dark blue
+GET /orders/new -> 200 any route=/orders/{id} id=new path=- by=-
+POST /orders/new -> 405 Method Not Allowed [Allow: GET, HEAD]
+POST /upload -> 200 me.png text/html 10 gif city=Laval names=city files=1
+POST /upload -> 200 me.png text/html 10 gif city=Laval names=city files=1
+13

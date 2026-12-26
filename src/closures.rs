@@ -20,7 +20,7 @@
 //! and reference counting frees everything.
 
 use crate::ast::*;
-use crate::check::{Callee, Checked, ClosureInfo, Type};
+use crate::check::{Adapted, Callee, Checked, ClosureInfo, Filled, Type};
 use crate::diag::Span;
 
 /// Rewrites the program's closures and calls through function values.
@@ -51,6 +51,7 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
             changed = true;
         }
     });
+    changed |= adapt(prog, chk, next_id) | fill(prog, chk, next_id);
     if chk.closures.is_empty() {
         return changed;
     }
@@ -86,6 +87,348 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
         prog.types.append(&mut new_types);
     }
     true
+}
+
+/// Puts a function around each value in `chk.adapted`, before the closures:
+///
+/// - `orders.show` becomes the struct `{ code, orders }`, whose function
+///   calls `$env.$value.show(req)`: a closure that copied `orders`.
+/// - `home`, a function that can't fail where one that may is wanted, becomes
+///   a function that calls it and gives its answer as a success.
+/// - Any other value (a variable, a closure) is copied into a struct as
+///   `orders` is, and called from there.
+fn adapt(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
+    let mut funcs = Vec::new();
+    let mut types = Vec::new();
+    // A value stays inside what goes around it, and is met again there.
+    let mut done = std::collections::HashSet::new();
+    for f in &mut prog.funcs {
+        let host = f.name.clone();
+        each_expr_in_mut(&mut f.body, &mut |e| {
+            let Some(info) = chk.adapted.get(&e.id) else {
+                return;
+            };
+            if !done.insert(e.id) {
+                return;
+            }
+            let name = format!("{host}$value{}", done.len());
+            let named = !info.method && chk.fnrefs[e.id].is_some();
+            let (func, decl, value) = around(&name, e, info, named, next_id, chk);
+            *e = value;
+            funcs.push(func);
+            types.extend(decl);
+        });
+    }
+    let changed = !funcs.is_empty();
+    prog.funcs.append(&mut funcs);
+    prog.types.append(&mut types);
+    changed
+}
+
+/// `req.validated()`, where a `NewOrder` goes, becomes a call to a function
+/// of its own:
+///
+///     fn main$filled1($req: http.Request) -> NewOrder! {
+///       let $text = $req.filled_text("{!city s!pallets i}", false)?
+///       let $value: NewOrder? = json.decode($text)
+///       match $value {
+///         some($v) -> $v
+///         none -> { $req.refused("{!city s!pallets i}")?  panic(...) }
+///       }
+///     }
+fn fill(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
+    let mut funcs = Vec::new();
+    for f in &mut prog.funcs {
+        let host = f.name.clone();
+        each_expr_in_mut(&mut f.body, &mut |e| {
+            let Some(info) = chk.filled.get(&e.id) else {
+                return;
+            };
+            let ExprKind::Method { recv, .. } = std::mem::replace(&mut e.kind, ExprKind::None)
+            else {
+                return;
+            };
+            let name = format!("{host}$filled{}", funcs.len() + 1);
+            funcs.push(filler(&name, info, e.span, next_id, chk));
+            e.kind = ExprKind::Call {
+                name,
+                name_span: e.span,
+                args: vec![Arg {
+                    name: None,
+                    value: *recv,
+                }],
+            };
+        });
+    }
+    let changed = !funcs.is_empty();
+    prog.funcs.append(&mut funcs);
+    changed
+}
+
+fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Checked) -> Func {
+    let mut fresh = |kind: ExprKind| {
+        let id = *next_id;
+        *next_id += 1;
+        Expr { id, kind, span }
+    };
+    let ty = rewritten(&info.ty, chk, span);
+    let mut call = |on: &str, name: &str, args: Vec<ExprKind>| {
+        let recv = Box::new(fresh(ExprKind::Var(on.into())));
+        let args = args
+            .into_iter()
+            .map(|k| Arg {
+                name: None,
+                value: fresh(k),
+            })
+            .collect();
+        fresh(ExprKind::Method {
+            recv,
+            name: name.into(),
+            name_span: span,
+            args,
+        })
+    };
+    let shape = || ExprKind::Str(info.shape.clone());
+    let text = call(
+        "$req",
+        "filled_text",
+        vec![shape(), ExprKind::Bool(info.query)],
+    );
+    let value = call("$json", "decode", vec![ExprKind::Var("$text".into())]);
+    let refused = call("$req", "refused", vec![shape()]);
+
+    let stmt = |kind: StmtKind| Stmt { kind, span };
+    let keep = |name: &str, ty: Option<TypeExpr>, value: Expr| {
+        stmt(StmtKind::Let {
+            name: name.into(),
+            name_span: span,
+            mutable: false,
+            ty,
+            value,
+        })
+    };
+    let why = fresh(ExprKind::Str("a value was refused with no reason".into()));
+    let stop = fresh(ExprKind::Call {
+        name: "panic".into(),
+        name_span: span,
+        args: vec![Arg {
+            name: None,
+            value: why,
+        }],
+    });
+    let arm = |pat: Pattern, body: Vec<Stmt>| Arm {
+        pat,
+        pat_span: span,
+        body,
+    };
+    let found = fresh(ExprKind::Var("$v".into()));
+    let arms = vec![
+        arm(
+            Pattern::Some("$v".into()),
+            vec![stmt(StmtKind::Expr(found))],
+        ),
+        arm(
+            Pattern::None,
+            vec![
+                stmt(StmtKind::Expr(fresh(ExprKind::Try(Box::new(refused))))),
+                stmt(StmtKind::Expr(stop)),
+            ],
+        ),
+    ];
+    let scrut = Box::new(fresh(ExprKind::Var("$value".into())));
+    let body = vec![
+        keep("$text", None, fresh(ExprKind::Try(Box::new(text)))),
+        keep(
+            "$value",
+            Some(TypeExpr::Opt(Box::new(ty.clone()), span)),
+            value,
+        ),
+        stmt(StmtKind::Expr(fresh(ExprKind::Match { scrut, arms }))),
+    ];
+    Func {
+        module: info.module.clone(),
+        is_extern: false,
+        name: name.to_string(),
+        name_span: span,
+        params: vec![Param {
+            name: "$req".into(),
+            span,
+            ty: rewritten(&info.request, chk, span),
+        }],
+        ret: Some(TypeExpr::Res(Some(Box::new(ty)), span)),
+        body,
+        attrs: Vec::new(),
+        method: None,
+        private: false,
+    }
+}
+
+/// The function `name` around the function value `e`, the struct that holds
+/// what it needs (nothing for a `named` function), and what stands for `e`.
+fn around(
+    name: &str,
+    e: &mut Expr,
+    info: &Adapted,
+    named: bool,
+    next_id: &mut usize,
+    chk: &Checked,
+) -> (Func, Option<TypeDecl>, Expr) {
+    let span = e.span;
+    let mut fresh = |kind: ExprKind| {
+        let id = *next_id;
+        *next_id += 1;
+        Expr { id, kind, span }
+    };
+    let known = |t: &Type| rewritten(t, chk, span);
+    let held = "$value".to_string();
+    let mut params: Vec<Param> = Vec::new();
+    let mut args: Vec<Arg> = Vec::new();
+    for (i, t) in info.params.iter().enumerate() {
+        let p = format!("$p{i}");
+        params.push(Param {
+            name: p.clone(),
+            span,
+            ty: known(t),
+        });
+        args.push(Arg {
+            name: None,
+            value: fresh(ExprKind::Var(p)),
+        });
+    }
+
+    let mut body = Vec::new();
+    let mut decl = None;
+    let (call, value) = if named {
+        let call = match &e.kind {
+            ExprKind::Field {
+                base,
+                name,
+                name_span,
+            } => ExprKind::Method {
+                recv: Box::new(Expr {
+                    id: fresh(ExprKind::None).id,
+                    kind: base.kind.clone(),
+                    span: base.span,
+                }),
+                name: name.clone(),
+                name_span: *name_span,
+                args,
+            },
+            ExprKind::Var(f) => ExprKind::Call {
+                name: f.clone(),
+                name_span: span,
+                args,
+            },
+            _ => unreachable!("a function's name"),
+        };
+        (call, ExprKind::Var(name.to_string()))
+    } else {
+        let env = format!("{name}$env");
+        let method = match &e.kind {
+            ExprKind::Field { name, .. } => name.clone(),
+            _ => String::new(),
+        };
+        let (held_expr, held_type) = match std::mem::replace(&mut e.kind, ExprKind::None) {
+            ExprKind::Field { base, .. } if info.method => {
+                let t = chk.types[base.id].clone();
+                (*base, t)
+            }
+            kind => (
+                Expr {
+                    id: e.id,
+                    kind,
+                    span,
+                },
+                chk.types[e.id].clone(),
+            ),
+        };
+        let field = |name: &str, ty| FieldDecl {
+            name: name.into(),
+            span,
+            ty,
+            sensitive: false,
+            default: None,
+        };
+        decl = Some(TypeDecl {
+            module: info.module.clone(),
+            name: env.clone(),
+            name_span: span,
+            fields: vec![
+                field("$code", TypeExpr::Named("Int".into(), span)),
+                field(&held, known(&held_type)),
+            ],
+            cases: None,
+            sensitive: false,
+            private: false,
+        });
+        params.push(Param {
+            name: "$env".into(),
+            span,
+            ty: TypeExpr::Named(env.clone(), span),
+        });
+        let read = ExprKind::Field {
+            base: Box::new(fresh(ExprKind::Var("$env".into()))),
+            name: held.clone(),
+            name_span: span,
+        };
+        let call = if info.method {
+            ExprKind::Method {
+                recv: Box::new(fresh(read)),
+                name: method,
+                name_span: span,
+                args,
+            }
+        } else {
+            let value = fresh(read);
+            body.push(Stmt {
+                kind: StmtKind::Let {
+                    name: held.clone(),
+                    name_span: span,
+                    mutable: false,
+                    ty: None,
+                    value,
+                },
+                span,
+            });
+            args.push(Arg {
+                name: Some(("$env".into(), span)),
+                value: fresh(ExprKind::Var(held.clone())),
+            });
+            ExprKind::Call {
+                name: held,
+                name_span: span,
+                args,
+            }
+        };
+        let code = fresh(ExprKind::CodeAddr(name.to_string()));
+        let made = ExprKind::Call {
+            name: env,
+            name_span: span,
+            args: [code, held_expr]
+                .into_iter()
+                .map(|value| Arg { name: None, value })
+                .collect(),
+        };
+        let shape = Type::Func(info.params.clone(), Box::new(info.ret.clone()));
+        (call, ExprKind::AsFunc(Box::new(fresh(made)), known(&shape)))
+    };
+    body.push(Stmt {
+        kind: StmtKind::Expr(fresh(call)),
+        span,
+    });
+    let func = Func {
+        module: info.module.clone(),
+        is_extern: false,
+        name: name.to_string(),
+        name_span: span,
+        params,
+        ret: (info.ret != Type::Unit).then(|| known(&info.ret)),
+        body,
+        attrs: Vec::new(),
+        method: None,
+        private: false,
+    };
+    (func, decl, fresh(value))
 }
 
 /// `t` for the second check. The numbers of `T!` types depend on the order
@@ -230,6 +573,7 @@ fn build(
             fields,
             cases: None,
             sensitive: false,
+            private: false,
         });
         let ctor = fresh(ExprKind::Call {
             name: env_type,

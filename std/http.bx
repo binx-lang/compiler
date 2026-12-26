@@ -37,6 +37,7 @@ import os
 import process
 import time
 import tls
+import url
 
 extern fn bx_http_head_end(data: String) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
@@ -65,6 +66,13 @@ extern fn bx_net_gone(h: Int) -> Bool
 extern fn bx_tls_gone(h: Int) -> Bool
 extern fn bx_io_broken() -> Bool
 extern fn bx_ws_socket(session: Int) -> Int
+extern fn bx_net_peer(sock: Int) -> String
+extern fn bx_http_most(what: Int, set: Int) -> Int
+extern fn bx_url_part(route: String, path: String, name: String) -> String?
+extern fn bx_url_flat(pairs: String, shape: String) -> String?
+extern fn bx_url_pairs(pairs: String) -> List[String]
+extern fn bx_http_find(data: Bytes, what: Bytes, from: Int) -> Int
+extern fn bx_http_keep(handler: fn(Request) -> Response) -> fn(Request) -> Response
 
 // What `serve_with` does on SIGTERM or Ctrl+C.
 enum Shutdown {
@@ -76,10 +84,12 @@ enum Shutdown {
 }
 
 /*
-  How long a server waits for a client, in seconds (0: for ever). They're
-  nginx's: without them, a few clients that never finish their requests
-  could hold a server's connections. They say nothing about how long a
-  handler, or an answer it streams, may take.
+  What a server puts up with: how long it waits for a client, in seconds
+  (0: for ever), and how much it reads.
+
+  The waits are nginx's. Without them, a few clients that never finish their
+  requests could hold a server's connections. They say nothing about how
+  long a handler, or an answer it streams, may take.
 */
 type Limits {
   // From the connection, or a request's first byte, to the end of its head.
@@ -91,6 +101,12 @@ type Limits {
   // After refusing a request (400, 408, 413, 431): how long to go on
   // listening, so a client that is still sending can read why.
   closing: Int = 2
+  // The most a request's body may hold, in bytes (16 MB): more is refused
+  // with a 413. It's kept in memory, so think of how many can come at once.
+  max_body: Int = 16_777_216
+  // The most fields and files read from one form. A form with more is refused
+  // by `validated`, and the rest of it isn't seen by `form` and `file`.
+  max_fields: Int = 1000
 }
 
 // Other limits for this program's servers. Call it before `serve`:
@@ -101,6 +117,8 @@ fn set_limits(l: Limits) {
   bx_http_set_limit(BODY, l.body * 1000)
   bx_http_set_limit(IDLE, l.idle * 1000)
   bx_http_set_limit(CLOSING, l.closing * 1000)
+  let _ = bx_http_most(0, l.max_body)
+  let _ = bx_http_most(1, l.max_fields)
 }
 
 // The limits' numbers in the runtime (sched.c, http_limits).
@@ -114,28 +132,181 @@ type Header {
   value: String
 }
 
+/*
+  A visitor's request. Everything in it comes from outside: anyone can send
+  any text in any of it, except `ip()`.
+*/
 type Request {
   method: String
+  // The address without its query string, as the visitor sent it.
   path: String
-  // The part of the URL after `?`, or "".
-  query: String
+  // What follows the `?` of the address, or "": `query` reads one value.
+  query_string: String
   version: String
   // The raw request line and headers; read them with `header` or `headers`.
   head: String
   body: String
+  // Whether it came over HTTPS to this server.
+  secure: Bool = false
+  // The address of who connected: see `ip`.
+  peer: String = ""
+  // The route that answers, as it was written ('/orders/{id}'), or "".
+  route: String = ""
+  // What the program noted on it: see `with`.
+  noted: String = ""
+  // The connection it came on, over HTTPS: see `tls`.
+  session: Int = 0
+
+  // ---- values
+
+  // A value of the address's query string: for /orders?page=2,
+  // `req.query("page").int() ?? 1`.
+  fn query(self, name: String) -> url.Value {
+    url.value_in(self.query_string, name)
+  }
+
+  // The part of the path a route calls `{name}`: for '/orders/{id}',
+  // `req.param("id").int()`.
+  fn param(self, name: String) -> url.Value {
+    url.value(name, bx_url_part(self.route, self.path, name))
+  }
+
+  // A field of the form that was sent (POST), with files or without.
+  fn form(self, name: String) -> url.Value {
+    match self.content_type() {
+      "application/x-www-form-urlencoded" -> url.value_in(self.body, name)
+      "multipart/form-data" -> url.value_in(text_fields(self), name)
+      _ -> url.value(name, none)
+    }
+  }
+
+  // A cookie the browser sent back: `req.cookie("theme").text() ?? "light"`.
+  fn cookie(self, name: String) -> url.Value {
+    url.cookie_in(self.header("Cookie") ?? "", name)
+  }
+
+  // The names in the query string, each once.
+  fn query_names(self) -> List[String] {
+    url.names_in(self.query_string)
+  }
+
+  // The names of the form's fields, each once; files have names of their own.
+  fn form_names(self) -> List[String] {
+    match self.content_type() {
+      "application/x-www-form-urlencoded" -> url.names_in(self.body)
+      "multipart/form-data" -> url.names_in(text_fields(self))
+      _ -> []
+    }
+  }
+
+  // ---- filling a type
+
+  // The JSON that a type is filled from; the compiler writes the call, for
+  // `let order: NewOrder = req.validated()`, and says what the type has
+  // (Checker::shape, src/check.rs).
+  private fn filled_text(self, shape: String, query: Bool) -> String! {
+    if query {
+      return fill_from(self.query_string, shape)
+    }
+    let kind = self.content_type()
+    if kind == "multipart/form-data" {
+      return fill_from(text_fields(self), shape)
+    }
+    if kind == "application/x-www-form-urlencoded" or self.body == "" {
+      return fill_from(self.body, shape)
+    }
+    if kind == "application/json" or kind.ends_with("+json") {
+      return self.body
+    }
+    Invalid("send a form or JSON, and say which in the Content-Type header")
+  }
+
+  // Why a body of JSON didn't fill the type.
+  private fn refused(self, shape: String) -> ! {
+    var r = JsonCheck(self.body.to_bytes(), shape.to_bytes())
+    r.check("")
+    if r.broken or r.wrong.len() == 0 {
+      return Invalid("the body isn't valid JSON")
+    }
+    if r.wrong.has("") {
+      return Invalid("the body must be a JSON object, like \{\"city\": \"Laval\"}")
+    }
+    Invalid("some values are missing or wrong", r.wrong)
+  }
+
+  // ---- files
+
+  // The file sent in the form's field `name`, or none.
+  fn file(self, name: String) -> Upload? {
+    self.files(name).first()
+  }
+
+  // Every file sent in that field (`<input type="file" multiple>`).
+  fn files(self, name: String) -> List[Upload] {
+    var out: List[Upload] = []
+    for p in parts(self) {
+      // A file field left empty is sent as a file with no name.
+      if (p.name == name or p.name == "{name}[]") and p.is_file and p.file != "" {
+        out.push(Upload(p.name, p.file, p.content_type, self.body_bytes().slice(p.from, p.end)))
+      }
+    }
+    out
+  }
+
+  // ---- who and what
+
+  // The IP address of who connected: "203.0.113.7", or "2001:db8::7". Behind
+  // a proxy (nginx, a load balancer) that's the proxy: the visitor's is then
+  // in a header the proxy adds, which counts only when nobody can reach this
+  // server around the proxy.
+  fn ip(self) -> String {
+    self.peer
+  }
+
+  // The whole address in parts. The host is what the visitor's browser says
+  // it is (its Host header): don't build links to send by email from it.
+  fn url(self) -> url.Url {
+    let scheme = if self.secure { "https" } else { "http" }
+    let host = self.header("Host") ?? ""
+    var u = url.parse("{scheme}://{host}/") catch _e {
+      url.Url(scheme: scheme, port: if self.secure { 443 } else { 80 })
+    }
+    u.path = self.path
+    u.query_string = self.query_string
+    u
+  }
+
+  // How the connection is encrypted and what is known of the visitor's
+  // program from it: `fingerprint` tells browsers and bots apart. none over
+  // plain HTTP, and behind a proxy that handles HTTPS itself (nginx,
+  // Cloudflare): that proxy has it then, and can send it in a header. Read
+  // it while answering: once the connection closes, it's none too.
+  fn tls(self) -> Tls? {
+    if self.session == 0 {
+      return none
+    }
+    let c = tls.Conn(self.session, 0)
+    let version = c.version()
+    if version == "" {
+      return none
+    }
+    Tls(
+      version: version,
+      cipher: c.cipher(),
+      key_exchange: c.key_exchange(),
+      protocol: c.alpn(),
+      server_name: c.server_name(),
+      fingerprint: c.fingerprint(),
+      certificate: c.peer_certificate(),
+    )
+  }
 
   // The value of header `name` (any case), or none.
   fn header(self, name: String) -> String? {
     bx_http_header(self.head, name)
   }
 
-  // The request body as Bytes: for binary uploads (images, protobuf,
-  // gzipped data). The same bytes as `req.body`, not copied.
-  fn body_bytes(self) -> Bytes {
-    self.body.to_bytes()
-  }
-
-  // Every header, names lowercased.
+  // Every header, names lowercased, in the order they came.
   fn headers(self) -> List[Header] {
     let pairs = bx_http_header_pairs(self.head)
     var out: List[Header] = []
@@ -146,6 +317,97 @@ type Request {
     }
     out
   }
+
+  // What the body is, lowercase and without its settings:
+  // "application/json", "multipart/form-data". "" when it isn't said.
+  fn content_type(self) -> String {
+    let whole = self.header("Content-Type") ?? ""
+    whole.slice(0, whole.find(";") ?? whole.len()).trim().lower()
+  }
+
+  // The request body as Bytes: for binary uploads (images, protobuf,
+  // gzipped data). The same bytes as `req.body`, not copied.
+  fn body_bytes(self) -> Bytes {
+    self.body.to_bytes()
+  }
+
+  // ---- notes
+
+  // The same request with a note for whoever handles it next, like who is
+  // logged in: a check passes it on with `http.Routes.around`.
+  fn with(self, name: String, value: String) -> Request {
+    var r = self
+    let pair = "{url.encode(name)}={url.encode(value)}"
+    r.noted = if r.noted == "" { pair } else { "{r.noted}&{pair}" }
+    r
+  }
+
+  // A note `with` left. Never something the visitor sent.
+  fn note(self, name: String) -> url.Value {
+    url.value_in(self.noted, name)
+  }
+
+  // ---- for tests
+
+  // The same request with this header, instead of the one it had.
+  fn with_header(self, name: String, value: String) -> Request {
+    var r = self
+    var head = ""
+    for h in self.headers() {
+      if h.name != name.lower() {
+        head = head + "{h.name}: {h.value}\r\n"
+      }
+    }
+    r.head = "{self.method} {self.path} {self.version}\r\n{head}{one_line(name)}: {one_line(value)}\r\n\r\n"
+    r
+  }
+
+  // The same request with a body of this content type.
+  fn with_body(self, body: String, content_type: String) -> Request {
+    var r = self.with_header("Content-Type", content_type)
+    r.body = body
+    r
+  }
+
+  // The same request with these form fields as its body.
+  fn with_form(self, fields: Map[String, String]) -> Request {
+    self.with_body(form_encode(fields), "application/x-www-form-urlencoded")
+  }
+}
+
+// An HTTPS connection, as this server sees it.
+type Tls {
+  // "TLS 1.3" or "TLS 1.2".
+  version: String
+  cipher: String
+  // "X25519MLKEM768", which holds against quantum computers too, "X25519"...
+  key_exchange: String
+  // What was agreed with ALPN, "http/1.1", or "".
+  protocol: String
+  // The name of the site the visitor asked for.
+  server_name: String
+  // The JA4 fingerprint of the visitor's program: see `tls.Conn.fingerprint`.
+  fingerprint: String
+  // The visitor's certificate, when the server asks for one (mutual TLS).
+  certificate: tls.Certificate?
+}
+
+// A request made by the program itself, to try a handler or routes in a
+// test, without a network:
+//
+//   let res = app.answer(http.incoming("GET", "/orders?city=Laval"))
+fn incoming(method: String, address: String) -> Request {
+  let ask = address.find("?") ?? address.len()
+  let query = if ask < address.len() { address.slice(ask + 1, address.len()) } else { "" }
+  Request(
+    method: method,
+    path: address.slice(0, ask),
+    query_string: query,
+    version: "HTTP/1.1",
+    head: "{method} {one_line(address)} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    body: "",
+    peer: "127.0.0.1",
+  )
 }
 
 type Response {
@@ -168,6 +430,25 @@ type Response {
     var r = self
     r.headers.push(Header(name, value))
     r
+  }
+
+  // The same response, setting a cookie that lasts until the browser
+  // closes. Safe unless told otherwise: see `http.Cookie`.
+  fn with_cookie(self, name: String, value: String) -> Response {
+    self.set_cookie(Cookie(name: name, value: value))
+  }
+
+  // The same response, setting this cookie:
+  //
+  //   res.set_cookie(http.Cookie(name: "theme", value: "dark", days: 30))
+  fn set_cookie(self, c: Cookie) -> Response {
+    self.with_header("Set-Cookie", c.encode_cookie())
+  }
+
+  // The same response, removing a cookie. One set with a path or a domain
+  // of its own needs the same ones: `set_cookie` with `days: -1`.
+  fn without_cookie(self, name: String) -> Response {
+    self.set_cookie(Cookie(name: name, value: "", days: -1))
   }
 
   fn encode_response(self, keep_alive: Bool) -> String {
@@ -270,6 +551,25 @@ fn text(body: String) -> Response {
 @html(body)
 fn html(body: String) -> Response {
   Response(200, "text/html; charset=utf-8", body, [], NotStreamed)
+}
+
+// Sends the browser to another page of this site: `http.redirect("/orders")`.
+// It asks for it with GET, so it's the way to end a form's POST. A path only:
+// an address of another site stops the request, since one a visitor could
+// choose (`?next=https://...`) would lend them this site's name. For another
+// site on purpose, `redirect_away`.
+fn redirect(path: String) -> Response {
+  let here = path.starts_with("/") and not path.starts_with("//") and not path.starts_with("/\\")
+  if not here {
+    panic("http.redirect goes to a page of this site, a path like /orders: for another site, use http.redirect_away")
+  }
+  redirect_away(path)
+}
+
+// Sends the browser to any address, another site's too. Never one a visitor
+// chose.
+fn redirect_away(address: String) -> Response {
+  text("").status(303).with_header("Location", address)
 }
 
 // Text that is safe inside HTML, between tags or inside a quoted attribute:
@@ -402,6 +702,1221 @@ private fn error_response(code: Int) -> String {
   text(reason(code)).status(code).encode_response(false)
 }
 
+// `max_body` and `max_fields` of `Limits`, as they are now.
+private fn most_bytes() -> Int {
+  bx_http_most(0, 0)
+}
+
+private fn most_fields() -> Int {
+  bx_http_most(1, 0)
+}
+
+// ---------------------------------------------------------------- cookies
+
+// When a browser sends a cookie with a request that starts on another site.
+enum SameSite {
+  // When the visitor follows a link here, but not with forms, pictures or
+  // scripts of other sites. The usual choice.
+  Lax
+  // Never, not even when following a link.
+  Strict
+  // Always: for a page shown inside other sites. Only over HTTPS.
+  AnySite
+}
+
+/*
+  A cookie to send. As it is, scripts in the page can't read it, it only
+  travels over HTTPS (browsers accept it on localhost too, except Safari),
+  and other sites' forms don't send it.
+*/
+type Cookie {
+  name: String
+  value: String
+  // How long it lasts: `days` and `seconds` together. Both 0, until the
+  // browser closes; less than 0 removes it.
+  days: Int = 0
+  seconds: Int = 0
+  // The pages it's sent to: this path and those under it.
+  path: String = "/"
+  // "" for this host only; "example.com" for its subdomains too.
+  domain: String = ""
+  secure: Bool = true
+  http_only: Bool = true
+  same_site: SameSite = Lax
+
+  // The text of its Set-Cookie header. The name and value are written with
+  // % codes, so nothing in them can add settings of their own.
+  fn encode_cookie(self) -> String {
+    var out = "{url.encode(self.name)}={url.encode(self.value)}; Path={setting(self.path)}"
+    let lasts = self.days * 86400 + self.seconds
+    if lasts > 0 {
+      out = "{out}; Max-Age={lasts}"
+    } else if lasts < 0 {
+      out = "{out}; Max-Age=0"
+    }
+    if self.domain != "" {
+      out = "{out}; Domain={setting(self.domain)}"
+    }
+    // Browsers refuse SameSite=None without Secure.
+    let any = match self.same_site {
+      AnySite -> true
+      _ -> false
+    }
+    if self.secure or any {
+      out = out + "; Secure"
+    }
+    if self.http_only {
+      out = out + "; HttpOnly"
+    }
+    let site = match self.same_site {
+      Lax -> "Lax"
+      Strict -> "Strict"
+      AnySite -> "None"
+    }
+    "{out}; SameSite={site}"
+  }
+}
+
+// A cookie's path or domain: a `;` would end it and start another setting.
+private fn setting(text: String) -> String {
+  text.replace(";", "%3B")
+}
+
+// ---------------------------------------------------------------- filling a type
+
+// What a form or a query string sent, as JSON text for the type `shape`
+// describes; Invalid names every field that's missing or wrong.
+private fn fill_from(pairs: String, shape: String) -> String! {
+  // Up to 24 values: `max_fields` may allow fewer.
+  if most_fields() < 24 {
+    return fill_slowly(pairs, shape)
+  }
+  match bx_url_flat(pairs, shape) {
+    some(json) -> json
+    none -> fill_slowly(pairs, shape)
+  }
+}
+
+// The same for any type and any form, saying what's wrong with it.
+private fn fill_slowly(pairs: String, shape: String) -> String! {
+  let all = bx_url_pairs(pairs)
+  let most = most_fields()
+  if all.len() / 2 > most {
+    return Invalid("a form can have at most {most} fields")
+  }
+  var f = Filler(shape: shape.to_bytes())
+  for i in 0..all.len() / 2 {
+    // A field left empty is sent as "": it counts as missing.
+    if all[2 * i + 1].trim() != "" {
+      f.note(all[2 * i], all[2 * i + 1])
+    }
+  }
+  f.fill("")
+  if f.wrong.len() > 0 {
+    return Invalid("some values are missing or wrong", f.wrong)
+  }
+  f.out.join("")
+}
+
+// How many values make a form big enough for a Map of its names.
+private fn few() -> Int {
+  16
+}
+
+/*
+  Reads a type's short form (Checker::shape in src/check.rs) and writes JSON
+  for it. A type in a type is sent as PHP reads it: `address[city]`,
+  `lines[0][sku]`; a list as `tag=a&tag=b` or `tag[]=a&tag[]=b`.
+*/
+private type Filler {
+  shape: Bytes
+  at: Int = 0
+  // Name, value, name, value: what was sent, but the empty ones.
+  sent: List[String] = []
+  // Where each name's last value is, once there are many: a form has a few,
+  // and looking through them is quicker.
+  places: Map[String, Int] = {}
+  // The names with something inside: "lines" and "lines[0]" for lines[0][sku].
+  groups: Map[String, Bool] = {}
+  out: List[String] = []
+  wrong: Map[String, String] = {}
+
+  var fn note(self, name: String, value: String) {
+    let plain = if name.ends_with("[]") { name.slice(0, name.len() - 2) } else { name }
+    self.sent.push(plain)
+    self.sent.push(value)
+    if self.sent.len() == 2 * few() {
+      for i in 0..few() {
+        self.places[self.sent[2 * i]] = 2 * i + 1
+      }
+    } else if self.sent.len() > 2 * few() {
+      self.places[plain] = self.sent.len() - 1
+    }
+    if not plain.contains("[") {
+      return
+    }
+    // Eight deep is more than any form needs.
+    var depth = 0
+    var i = 1
+    while i < plain.len() and depth < 8 {
+      if plain.byte(i) == 91 {
+        self.groups[plain.slice(0, i)] = true
+        depth += 1
+      }
+      i += 1
+    }
+  }
+
+  // Where the last value called `name` is in `sent`, or -1.
+  private fn place(self, name: String) -> Int {
+    if self.sent.len() >= 2 * few() {
+      return self.places[name] ?? -1
+    }
+    var i = self.sent.len() - 2
+    while i >= 0 {
+      if self.sent[i] == name {
+        return i + 1
+      }
+      i -= 2
+    }
+    -1
+  }
+
+  private fn has(self, name: String) -> Bool {
+    self.place(name) >= 0 or self.groups.has(name)
+  }
+
+  // Writes the value called `name`, of the type at `at`, and goes past it.
+  var fn fill(self, name: String) {
+    let kind = self.shape.byte(self.at)
+    match kind {
+      123 -> self.fill_fields(name)
+      91 -> self.fill_list(name)
+      109 -> self.fill_map(name)
+      63 -> {
+        self.at += 1
+        if self.has(name) {
+          self.fill(name)
+        } else {
+          self.at = past_type(self.shape, self.at)
+          self.out.push("null")
+        }
+      }
+      _ -> {
+        self.at += 1
+        let place = self.place(name)
+        if place >= 0 {
+          self.one(kind, name, self.sent[place])
+        } else if kind == 98 {
+          // A box left unchecked isn't sent at all.
+          self.out.push("false")
+        } else {
+          self.wrong[dotted(name)] = "required"
+        }
+      }
+    }
+  }
+
+  private var fn one(self, kind: Int, name: String, text: String) {
+    match scalar(kind, text) {
+      some(json) -> self.out.push(json)
+      none -> self.wrong[dotted(name)] = must_be(kind)
+    }
+  }
+
+  // `{!city s~page i}`.
+  private var fn fill_fields(self, name: String) {
+    self.at += 1
+    self.out.push("\{")
+    var first = true
+    while self.shape.byte(self.at) != 125 {
+      let has_default = self.shape.byte(self.at) == 126
+      let space = space_after(self.shape, self.at)
+      let field = piece(self.shape, self.at + 1, space)
+      let key = if name == "" { field } else { "{name}[{field}]" }
+      self.at = space + 1
+      if has_default and not self.has(key) {
+        self.at = past_type(self.shape, self.at)
+        continue
+      }
+      self.out.push(first ? "\"" : ",\"")
+      self.out.push(field)
+      self.out.push("\":")
+      first = false
+      self.fill(key)
+    }
+    self.at += 1
+    self.out.push("}")
+  }
+
+  private var fn fill_list(self, name: String) {
+    self.at += 1
+    let item = self.at
+    let kind = self.shape.byte(item)
+    self.out.push("[")
+    if self.groups.has(name) {
+      // lines[0][sku]: from 0, up to the first number not sent.
+      var i = 0
+      while self.has("{name}[{i}]") {
+        if i > 0 {
+          self.out.push(",")
+        }
+        self.at = item
+        self.fill("{name}[{i}]")
+        i += 1
+      }
+    } else {
+      var i = 0
+      for j in 0..self.sent.len() / 2 {
+        if self.sent[2 * j] != name {
+          continue
+        }
+        if i > 0 {
+          self.out.push(",")
+        }
+        self.one(kind, "{name}[{i}]", self.sent[2 * j + 1])
+        i += 1
+      }
+    }
+    self.at = past_type(self.shape, item)
+    self.out.push("]")
+  }
+
+  // rates[gst]=5&rates[qst]=9.975
+  private var fn fill_map(self, name: String) {
+    self.at += 1
+    let item = self.at
+    let inside = "{name}["
+    var done: Map[String, Bool] = {}
+    self.out.push("\{")
+    for j in 0..self.sent.len() / 2 {
+      let full = self.sent[2 * j]
+      if self.groups.has(name) and full.starts_with(inside) {
+        let rest = full.slice(inside.len(), full.len())
+        let key = rest.slice(0, rest.find("]") ?? rest.len())
+        if not done.has(key) {
+          self.out.push((done.len() > 0 ? "," : "") + json.encode(key) + ":")
+          done[key] = true
+          self.at = item
+          self.fill("{inside}{key}]")
+        }
+      }
+    }
+    self.at = past_type(self.shape, item)
+    self.out.push("}")
+  }
+}
+
+// The byte after the type that starts at `from`.
+private fn past_type(shape: Bytes, from: Int) -> Int {
+  var at = from
+  // A list, a Map or an optional: of what follows.
+  while shape.byte(at) == 91 or shape.byte(at) == 109 or shape.byte(at) == 63 {
+    at += 1
+  }
+  if shape.byte(at) != 123 {
+    return at + 1
+  }
+  var depth = 0
+  while true {
+    let c = shape.byte(at)
+    at += 1
+    if c == 123 {
+      depth += 1
+    } else if c == 125 {
+      depth -= 1
+      if depth == 0 {
+        return at
+      }
+    }
+  }
+  at
+}
+
+private fn space_after(shape: Bytes, from: Int) -> Int {
+  var at = from
+  while shape.byte(at) != 32 {
+    at += 1
+  }
+  at
+}
+
+// `lines[0][sku]` as `lines.0.sku`: how errors name a field.
+private fn dotted(name: String) -> String {
+  name.replace("][", ".").replace("[", ".").replace("]", "")
+}
+
+// `text` as JSON, for a kind of value; none when it isn't one.
+private fn scalar(kind: Int, text: String) -> String? {
+  match kind {
+    115 -> json.encode(text)
+    105 -> match text.trim().to_int() {
+      some(n) -> "{n}"
+      none -> none
+    }
+    102 -> match text.trim().to_float() {
+      some(n) -> if n.is_nan() or n.abs() > 1.7976931348623157e308 { none } else { json.encode(n) }
+      none -> none
+    }
+    100 -> match text.trim().to_decimal() {
+      some(n) -> "{n}"
+      none -> none
+    }
+    98 -> match url.value("", text).bool() {
+      some(b) -> "{b}"
+      none -> none
+    }
+    116 -> match url.value("", text).date() {
+      some(t) -> json.encode(t)
+      none -> none
+    }
+    _ -> none
+  }
+}
+
+private fn is_date(text: String) -> Bool {
+  match url.value("", text).date() {
+    some(_) -> true
+    none -> false
+  }
+}
+
+private fn must_be(kind: Int) -> String {
+  match kind {
+    115 -> "must be text"
+    105 -> "must be a whole number"
+    102 -> "must be a number"
+    100 -> "must be a number"
+    98 -> "must be true or false"
+    116 -> "must be a date"
+    91 -> "must be a list"
+    _ -> "must have fields of its own"
+  }
+}
+
+// Finds what is wrong in JSON that didn't fill a type: only used once it
+// failed, so it can take its time.
+private type JsonCheck {
+  text: Bytes
+  shape: Bytes
+  at: Int = 0
+  in_shape: Int = 0
+  broken: Bool = false
+  wrong: Map[String, String] = {}
+
+  // The next byte that isn't a space; 0 at the end.
+  fn next(self) -> Int {
+    let i = past_spaces(self.text, self.at)
+    if i < self.text.len() { self.text.byte(i) } else { 0 }
+  }
+
+  // Checks the value at `at` against the type at `in_shape`, past both.
+  var fn check(self, path: String) {
+    self.at = past_spaces(self.text, self.at)
+    let from = self.in_shape
+    let kind = self.shape.byte(from)
+    let c = self.next()
+    let nothing = c == 110
+    if kind == 63 and not nothing {
+      self.in_shape += 1
+      self.check(path)
+      return
+    }
+
+    if kind == 91 and c == 91 {
+      self.check_list(path)
+    } else if (kind == 123 or kind == 109) and c == 123 {
+      self.check_object(path, kind == 109)
+    } else {
+      let end = past_value(self.text, self.at)
+      let value = piece(self.text, self.at, end)
+      if end == self.at {
+        self.broken = true
+      } else if nothing and kind != 63 {
+        self.wrong[path] = "required"
+      } else if not nothing and not fits_kind(kind, c, value) {
+        self.wrong[path] = must_be(kind)
+      }
+      self.at = end
+    }
+    self.in_shape = past_type(self.shape, from)
+  }
+
+  private var fn check_list(self, path: String) {
+    let item = self.in_shape + 1
+    var i = 0
+    self.at += 1
+    while self.next() != 93 and not self.broken {
+      self.in_shape = item
+      self.check(path == "" ? "{i}" : "{path}.{i}")
+      i += 1
+      self.comma(93)
+    }
+    self.at = past_spaces(self.text, self.at) + 1
+  }
+
+  private var fn check_object(self, path: String, any_name: Bool) {
+    let start = self.in_shape
+    let before = if path == "" { "" } else { "{path}." }
+    var seen: Map[String, Bool] = {}
+    self.at += 1
+    while self.next() != 125 and not self.broken {
+      self.at = past_spaces(self.text, self.at)
+      let end = past_value(self.text, self.at)
+      let name = piece(self.text, self.at + 1, end - 1)
+      let quoted = self.next() == 34
+      self.at = end
+      if not quoted or self.next() != 58 {
+        self.broken = true
+        return
+      }
+      self.at = past_spaces(self.text, self.at) + 1
+      seen[name] = true
+      let place = if any_name { start + 1 } else { place_of(self.shape, start, name) }
+      if place < 0 {
+        self.at = past_value(self.text, past_spaces(self.text, self.at))
+      } else {
+        self.in_shape = place
+        self.check(before + name)
+      }
+      self.comma(125)
+    }
+    self.at = past_spaces(self.text, self.at) + 1
+
+    var at = start + 1
+    while not any_name and self.shape.byte(at) != 125 {
+      let space = space_after(self.shape, at)
+      let name = piece(self.shape, at + 1, space)
+      if self.shape.byte(at) == 33 and self.shape.byte(space + 1) != 63 and not seen.has(name) {
+        self.wrong[before + name] = "required"
+      }
+      at = past_type(self.shape, space + 1)
+    }
+  }
+
+  // Past a `,`, or at the byte that ends the list or object.
+  private var fn comma(self, end: Int) {
+    let c = self.next()
+    if c == 44 {
+      self.at = past_spaces(self.text, self.at) + 1
+    } else if c != end {
+      self.broken = true
+    }
+  }
+}
+
+private fn past_spaces(text: Bytes, from: Int) -> Int {
+  var i = from
+  while i < text.len() and (text.byte(i) == 32 or text.byte(i) == 10 or text.byte(i) == 13 or text.byte(i) == 9) {
+    i += 1
+  }
+  i
+}
+
+// The byte after the JSON value that starts at `from`.
+private fn past_value(text: Bytes, from: Int) -> Int {
+  var i = from
+  var depth = 0
+  var quoted = false
+  while i < text.len() {
+    let c = text.byte(i)
+    if quoted {
+      if c == 92 {
+        i += 1
+      } else if c == 34 {
+        quoted = false
+        if depth == 0 {
+          return i + 1
+        }
+      }
+    } else if c == 34 {
+      quoted = true
+    } else if c == 123 or c == 91 {
+      depth += 1
+    } else if c == 125 or c == 93 {
+      if depth == 0 {
+        return i
+      }
+      depth -= 1
+      if depth == 0 {
+        return i + 1
+      }
+    } else if depth == 0 and (c == 44 or c == 58 or c == 32 or c == 10 or c == 13 or c == 9) {
+      return i
+    }
+    i += 1
+  }
+  text.len()
+}
+
+// Where the type of field `name` starts, in the fields that start at `from`.
+private fn place_of(shape: Bytes, from: Int, name: String) -> Int {
+  var at = from + 1
+  while shape.byte(at) != 125 {
+    let space = space_after(shape, at)
+    if piece(shape, at + 1, space) == name {
+      return space + 1
+    }
+    at = past_type(shape, space + 1)
+  }
+  -1
+}
+
+// Whether a JSON value, which starts with the byte `c`, is of a kind.
+private fn fits_kind(kind: Int, c: Int, value: String) -> Bool {
+  let number = c == 45 or c >= 48 and c <= 57
+  match kind {
+    115 -> c == 34
+    105 -> number and not value.contains(".") and not value.lower().contains("e")
+    102 -> number
+    100 -> number
+    98 -> c == 116 or c == 102
+    116 -> c == 34 and is_date(value.slice(1, value.len() - 1))
+    120 -> true
+    _ -> false
+  }
+}
+
+// ---------------------------------------------------------------- uploads
+
+/*
+  A file sent with a form. `name` and `content_type` are what the visitor's
+  browser says, so they can be anything: `extension` looks at the file
+  itself, and `store` picks a name of its own.
+*/
+type Upload {
+  field: String
+  // The file's name on the visitor's computer, without its folders.
+  name: String
+  content_type: String
+  data: Bytes
+
+  fn size(self) -> Int {
+    self.data.len()
+  }
+
+  // What the file really is, from its first bytes: "jpg", "png", "gif",
+  // "webp", "avif", "pdf", "zip" (Word and Excel files too), "gz", "mp4",
+  // "mp3"; "" for anything else, text included.
+  fn extension(self) -> String {
+    kind_of(self.data)
+  }
+
+  // Writes it to this path, over a file that is already there.
+  fn save(self, path: String) -> ! {
+    fs.write_bytes(path, self.data)
+  }
+
+  // Writes it in `folder`, made if it isn't there, under a name nobody can
+  // guess, and gives that name: "f3a9...c1.jpg".
+  fn store(self, folder: String) -> String! {
+    fs.make_dir(folder)?
+    let kind = self.extension()
+    let name = crypto.random_bytes(20).hex() + if kind == "" { "" } else { ".{kind}" }
+    fs.write_bytes("{folder}/{name}", self.data)?
+    name
+  }
+}
+
+private fn begins(data: Bytes, at: Int, with: String) -> Bool {
+  if data.len() < at + with.len() {
+    return false
+  }
+  for i in 0..with.len() {
+    if data.byte(at + i) != with.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+private fn kind_of(d: Bytes) -> String {
+  if d.len() >= 3 and d.byte(0) == 255 and d.byte(1) == 216 and d.byte(2) == 255 {
+    return "jpg"
+  }
+  if d.len() >= 8 and d.byte(0) == 137 and begins(d, 1, "PNG\r\n") {
+    return "png"
+  }
+  if begins(d, 0, "GIF87a") or begins(d, 0, "GIF89a") {
+    return "gif"
+  }
+  if begins(d, 0, "RIFF") and begins(d, 8, "WEBP") {
+    return "webp"
+  }
+  if begins(d, 4, "ftypavif") {
+    return "avif"
+  }
+  if begins(d, 4, "ftyp") {
+    return "mp4"
+  }
+  if begins(d, 0, "%PDF-") {
+    return "pdf"
+  }
+  if d.len() >= 4 and begins(d, 0, "PK") and d.byte(2) == 3 and d.byte(3) == 4 {
+    return "zip"
+  }
+  if d.len() >= 2 and d.byte(0) == 31 and d.byte(1) == 139 {
+    return "gz"
+  }
+  if begins(d, 0, "ID3") {
+    return "mp3"
+  }
+  ""
+}
+
+// One part of a multipart/form-data body: its bytes are body[from..end].
+private type Part {
+  name: String
+  is_file: Bool
+  file: String
+  content_type: String
+  from: Int
+  end: Int
+}
+
+// The parts of a form sent with files (RFC 7578); none when the body isn't
+// one, and those read so far when it ends in the middle.
+private fn parts(req: Request) -> List[Part] {
+  var out: List[Part] = []
+  let kind = req.header("Content-Type") ?? ""
+  if req.content_type() != "multipart/form-data" {
+    return out
+  }
+  let boundary = parameter(kind, "boundary") ?? ""
+  if boundary == "" or boundary.len() > 200 {
+    return out
+  }
+
+  let data = req.body_bytes()
+  let mark = "--{boundary}".to_bytes()
+  let next = "\r\n--{boundary}".to_bytes()
+  let blank = "\r\n\r\n".to_bytes()
+  let first = bx_http_find(data, mark, 0)
+  if first < 0 {
+    return out
+  }
+  var at = first + mark.len()
+  // Up to a limit, so a body of nothing but separators can't keep the
+  // server busy.
+  let most = most_fields()
+  while out.len() < most {
+    // "--" after the separator ends the form.
+    if at + 2 > data.len() or data.byte(at) == 45 {
+      return out
+    }
+    let head_end = bx_http_find(data, blank, at)
+    if head_end < 0 or head_end - at > 16384 {
+      return out
+    }
+    let end = bx_http_find(data, next, head_end + 2)
+    if end < 0 {
+      return out
+    }
+    // A request line in front, so its headers are read as a request's are.
+    let head = "PART{bx_http_bytes(req.body, at, head_end)}\r\n\r\n"
+    let about = bx_http_header(head, "Content-Disposition") ?? ""
+    match parameter(about, "name") {
+      some(name) -> {
+        let file = parameter(about, "filename")
+        let is_file = match file {
+          some(_) -> true
+          none -> false
+        }
+        let type_of = bx_http_header(head, "Content-Type") ?? ""
+        let from = if head_end + 4 > end { end } else { head_end + 4 }
+        out.push(Part(name, is_file, base_name(file ?? ""), type_of, from, end))
+      }
+      none -> {}
+    }
+    at = end + next.len()
+  }
+  out
+}
+
+// The text fields of a form with files, as a query string.
+private fn text_fields(req: Request) -> String {
+  var out = ""
+  for p in parts(req) {
+    if not p.is_file {
+      let value = url.encode(bx_http_bytes(req.body, p.from, p.end))
+      out = out + (out == "" ? "" : "&") + "{url.encode(p.name)}={value}"
+    }
+  }
+  out
+}
+
+// A setting of a header's value: `name` in `form-data; name="photo"`.
+private fn parameter(value: String, name: String) -> String? {
+  let b = value.to_bytes()
+  var i = 0
+  while i < b.len() and b.byte(i) != 59 {
+    i += 1
+  }
+  while i < b.len() {
+    // Past the `;` and spaces, then up to the `=`.
+    while i < b.len() and (b.byte(i) == 59 or b.byte(i) == 32 or b.byte(i) == 9) {
+      i += 1
+    }
+    let from = i
+    while i < b.len() and b.byte(i) != 61 and b.byte(i) != 59 {
+      i += 1
+    }
+    let found = (b.slice(from, i).to_string() ?? "").trim().lower() == name
+    if i >= b.len() or b.byte(i) == 59 {
+      continue
+    }
+    i += 1
+    var text: List[Byte] = []
+    if i < b.len() and b.byte(i) == 34 {
+      i += 1
+      while i < b.len() and b.byte(i) != 34 {
+        if b.byte(i) == 92 and i + 1 < b.len() and b.byte(i + 1) == 34 {
+          i += 1
+        }
+        text.push(b.byte(i))
+        i += 1
+      }
+      // The closing quote, and anything up to the next setting.
+      while i < b.len() and b.byte(i) != 59 {
+        i += 1
+      }
+    } else {
+      while i < b.len() and b.byte(i) != 59 {
+        text.push(b.byte(i))
+        i += 1
+      }
+    }
+    if found {
+      return text.to_bytes().to_string() ?? ""
+    }
+  }
+  none
+}
+
+// A file's name without its folders (some browsers send them), and without
+// characters that aren't for a name.
+private fn base_name(path: String) -> String {
+  let b = path.to_bytes()
+  var out: List[Byte] = []
+  for i in 0..b.len() {
+    let c = b.byte(i)
+    if c == 47 or c == 92 {
+      out = []
+    } else if c >= 32 and c != 127 {
+      out.push(c)
+    }
+  }
+  let name = out.to_bytes().to_string() ?? ""
+  if name == "." or name == ".." { "" } else { name }
+}
+
+// ---------------------------------------------------------------- routes
+
+// What happens on the way to a route's handler.
+private enum Step {
+  Check(check: fn(Request) -> !)
+  Around(wrap: fn(Request, fn(Request) -> Response!) -> Response!)
+}
+
+private type Route {
+  method: String
+  path: String
+  handler: fn(Request) -> Response!
+  steps: List[Step]
+}
+
+// One place in the tree of paths: what can follow it, and the routes that
+// end there. A place is a number, its position in `Routes.places`; -1 none.
+private type Place {
+  fixed: Map[String, Int]
+  // `{id}`: any one part.
+  any: Int
+  // `{path...}`: everything that's left.
+  rest: Int
+  routes: List[Int]
+}
+
+/*
+  Which function answers which address.
+
+    let app = http.routes()
+      .get("/", home)
+      .get('/orders/{id}', orders.show)
+      .post("/orders", orders.store)
+
+    app.serve(8080)?
+
+  A path with `{id}` goes in single quotes: in double ones, `{id}` would be
+  a variable. `{id}` takes one part of the path, whatever it is, for
+  `req.param("id")`; `{path...}`, at the end, takes all that's left. A `/`
+  at the end of an address changes nothing.
+
+  A fixed path wins over one with `{id}`, in whatever order they're written;
+  `in_order` makes the first match win instead. An address no route has
+  gets a 404, and one asked with another method a 405. GET routes answer
+  HEAD too.
+*/
+type Routes {
+  list: List[Route] = []
+  places: List[Place] = []
+  // Paths without `{...}`, straight to their place.
+  exact: Map[String, Int] = {}
+  steps: List[Step] = []
+  ordered: Bool = false
+
+  // ---- adding routes
+
+  fn get(self, path: String, handler: fn(Request) -> Response!) -> Routes {
+    self.on("GET", path, handler)
+  }
+
+  fn post(self, path: String, handler: fn(Request) -> Response!) -> Routes {
+    self.on("POST", path, handler)
+  }
+
+  fn put(self, path: String, handler: fn(Request) -> Response!) -> Routes {
+    self.on("PUT", path, handler)
+  }
+
+  fn patch(self, path: String, handler: fn(Request) -> Response!) -> Routes {
+    self.on("PATCH", path, handler)
+  }
+
+  fn delete(self, path: String, handler: fn(Request) -> Response!) -> Routes {
+    self.on("DELETE", path, handler)
+  }
+
+  // Whatever the method; a route for the method itself comes first.
+  fn any(self, path: String, handler: fn(Request) -> Response!) -> Routes {
+    self.on("*", path, handler)
+  }
+
+  // A route for any method, by its name: "PURGE".
+  fn on(self, method: String, path: String, handler: fn(Request) -> Response!) -> Routes {
+    self.add(Route(method, path, handler, []))
+  }
+
+  // Every route of `inner`, under `prefix`, with its own checks:
+  //
+  //   .group("/admin", admin_routes(db).before(only_admins))
+  fn group(self, prefix: String, inner: Routes) -> Routes {
+    var out = self
+    for r in inner.list {
+      var steps = inner.steps
+      for s in r.steps {
+        steps.push(s)
+      }
+      let path = if r.path == "/" { prefix } else { (prefix == "/" ? "" : prefix) + r.path }
+      out = out.add(Route(r.method, path, r.handler, steps))
+    }
+    out
+  }
+
+  // ---- what happens around them
+
+  // Runs `check` before every route here, wherever they're written: its
+  // failure is the answer (Forbidden: a 403), and the route doesn't run.
+  fn before(self, check: fn(Request) -> !) -> Routes {
+    var out = self
+    out.steps.push(Check(check))
+    out
+  }
+
+  // Runs `wrap` around every route here. It gets the request and `next`,
+  // which goes on to the route: it can change the request, the answer, or
+  // answer itself.
+  //
+  //   fn timed(req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
+  //     let start = time.now_ms()
+  //     let res = next(req)
+  //     res.with_header("Server-Timing", "app;dur={time.now_ms() - start}")
+  //   }
+  fn around(self, wrap: fn(Request, fn(Request) -> Response!) -> Response!) -> Routes {
+    var out = self
+    out.steps.push(Around(wrap))
+    out
+  }
+
+  // The first route written that fits an address wins, as in Laravel,
+  // instead of the fixed ones.
+  fn in_order(self) -> Routes {
+    var out = self
+    out.ordered = true
+    out
+  }
+
+  // ---- answering
+
+  // The answer to one request: for a server started another way
+  // (`http.serve_tls(443, cert, key, app.answer)`), and for tests.
+  fn answer(self, req: Request) -> Response {
+    let at = if self.ordered { -1 } else { self.exact[req.path] ?? self.walk(0, req.path.to_bytes(), 0) }
+    if at < 0 and not self.ordered {
+      return refusal(req, [])
+    }
+    let fitting = if self.ordered { self.fitting(req.path) } else { self.places[at].routes }
+
+    // The method itself, then HEAD as a GET, then `any`: or, with
+    // `in_order`, the first that takes it.
+    var best = -1
+    for i in fitting {
+      let method = self.list[i].method
+      if method == req.method or (self.ordered and takes(method, req.method)) {
+        return self.run(self.list[i], req)
+      }
+      if takes(method, req.method) and (best < 0 or method == "GET") {
+        best = i
+      }
+    }
+    if best >= 0 {
+      return self.run(self.list[best], req)
+    }
+
+    var allowed: List[String] = []
+    for i in fitting {
+      if not allowed.contains(self.list[i].method) {
+        allowed.push(self.list[i].method)
+      }
+    }
+    refusal(req, allowed)
+  }
+
+  // Every route that `path` fits, in the order they were added.
+  private fn fitting(self, path: String) -> List[Int] {
+    var out: List[Int] = []
+    for i in 0..self.list.len() {
+      if fits(self.list[i].path, path) {
+        out.push(i)
+      }
+    }
+    out
+  }
+
+  // Serves them on `port`, as `http.serve` does.
+  fn serve(self, port: Int) -> ! {
+    serve(port, fn(req: Request) => self.answer(req))
+  }
+
+  // Each route as text, "GET /orders/{id}": for a list of what there is.
+  fn describe(self) -> List[String] {
+    var out: List[String] = []
+    for r in self.list {
+      out.push("{r.method} {r.path}")
+    }
+    out
+  }
+
+  // ---- inside
+
+  private fn run(self, r: Route, req: Request) -> Response {
+    var q = req
+    q.route = r.path
+    let steps = if self.steps.len() == 0 { r.steps } else { joined(self.steps, r.steps) }
+    answer(through(steps, 0, r.handler, q))
+  }
+
+  // Adds a route to the list and to the tree.
+  private fn add(self, r: Route) -> Routes {
+    var out = self
+    let at = out.list.len()
+    if out.places.len() == 0 {
+      out.places.push(Place({}, -1, -1, []))
+    }
+    let names = checked(r.path)
+    var here = 0
+    for name in names {
+      let place = out.places[here]
+      let next = if name.starts_with("\{") {
+        if name.ends_with("...}") { place.rest } else { place.any }
+      } else {
+        place.fixed[name] ?? -1
+      }
+      if next >= 0 {
+        here = next
+        continue
+      }
+      let new = out.places.len()
+      out.places.push(Place({}, -1, -1, []))
+      var changed = out.places[here]
+      if name.ends_with("...}") and name.starts_with("\{") {
+        changed.rest = new
+      } else if name.starts_with("\{") {
+        changed.any = new
+      } else {
+        changed.fixed[name] = new
+      }
+      out.places[here] = changed
+      here = new
+    }
+
+    var last = out.places[here]
+    for i in last.routes {
+      if out.list[i].method == r.method and not out.ordered {
+        let twin = out.list[i].path
+        panic("two routes answer {r.method} {r.path}" + (twin == r.path ? "" : ": the other one is {twin}"))
+      }
+    }
+    last.routes.push(at)
+    out.places[here] = last
+    out.list.push(r)
+    if not r.path.contains("\{") {
+      out.exact[r.path] = here
+    }
+    out
+  }
+
+  // The place of path[from..], after the place `here`: -1 for none. The
+  // fixed parts first; when they lead nowhere, `{id}`; then `{path...}`.
+  private fn walk(self, here: Int, path: Bytes, from: Int) -> Int {
+    if here >= self.places.len() {
+      return -1
+    }
+    var at = from
+    while at < path.len() and path.byte(at) == 47 {
+      at += 1
+    }
+    if at >= path.len() {
+      let found = self.places[here].routes.len() > 0
+      return if found { here } else { self.places[here].rest }
+    }
+    var end = at
+    while end < path.len() and path.byte(end) != 47 {
+      end += 1
+    }
+    if self.places[here].fixed.len() > 0 {
+      let part = url.decode(piece(path, at, end))
+      match self.places[here].fixed[part] {
+        some(next) -> {
+          let found = self.walk(next, path, end)
+          if found >= 0 {
+            return found
+          }
+        }
+        none -> {}
+      }
+    }
+    if self.places[here].any >= 0 {
+      let found = self.walk(self.places[here].any, path, end)
+      if found >= 0 {
+        return found
+      }
+    }
+    self.places[here].rest
+  }
+}
+
+// No routes yet: add them with `.get(...)`, `.post(...)` and the others.
+fn routes() -> Routes {
+  Routes()
+}
+
+// path[from..end] as text; "" when it isn't UTF-8, which no route is.
+private fn piece(path: Bytes, from: Int, end: Int) -> String {
+  path.slice(from, end).to_string() ?? ""
+}
+
+// The answer when no route takes the request: the methods there are at its
+// address, if any.
+private fn refusal(req: Request, methods: List[String]) -> Response {
+  if methods.len() == 0 {
+    return text("Not Found").status(404)
+  }
+  var allowed = methods
+  if allowed.contains("GET") {
+    allowed.push("HEAD")
+  }
+  let res = if req.method == "OPTIONS" { text("").status(204) } else { text("Method Not Allowed").status(405) }
+  res.with_header("Allow", allowed.join(", "))
+}
+
+private fn joined(a: List[Step], b: List[Step]) -> List[Step] {
+  var out = a
+  for s in b {
+    out.push(s)
+  }
+  out
+}
+
+// The steps from `i` on, then the handler.
+private fn through(steps: List[Step], i: Int, handler: fn(Request) -> Response!, req: Request) -> Response! {
+  if i >= steps.len() {
+    return handler(req)
+  }
+  match steps[i] {
+    Check(check) -> {
+      check(req)?
+      through(steps, i + 1, handler, req)
+    }
+    Around(wrap) -> wrap(req, fn(q: Request) => through(steps, i + 1, handler, q))
+  }
+}
+
+private fn takes(route: String, method: String) -> Bool {
+  route == method or route == "*" or (route == "GET" and method == "HEAD")
+}
+
+private fn is_open(part: String) -> Bool {
+  part.starts_with("\{")
+}
+
+// The parts of a route's path, "/orders/{id}" as ["orders", "{id}"]. A path
+// that can't work stops the program when it starts, saying why.
+private fn checked(path: String) -> List[String] {
+  if not path.starts_with("/") {
+    panic("a route's path starts with /, and this one doesn't: {path}")
+  }
+  var out: List[String] = []
+  var names: List[String] = []
+  for part in path.split("/") {
+    if part == "" {
+      continue
+    }
+    if out.len() > 0 and is_open(out[out.len() - 1]) and out[out.len() - 1].ends_with("...}") {
+      panic("only the last part of a route's path can have ...: {path}")
+    }
+    if part.contains("\{") or part.contains("\}") {
+      if not is_open(part) or not part.ends_with("}") or part.len() < 3 {
+        panic("\{name} takes a whole part of a route's path, between two /: {path}")
+      }
+      let name = part.slice(1, part.len() - 1).replace("...", "")
+      if names.contains(name) {
+        panic("two parts of a route's path have the same name, {name}: {path}")
+      }
+      names.push(name)
+    }
+    out.push(part)
+  }
+  out
+}
+
+// Whether an address fits a route's path.
+private fn fits(route: String, path: String) -> Bool {
+  let want = filled(route)
+  let got = filled(path)
+  for i in 0..want.len() {
+    if want[i].starts_with("\{") and want[i].ends_with("...}") {
+      return true
+    }
+    if i >= got.len() {
+      return false
+    }
+    if not is_open(want[i]) and want[i] != url.decode(got[i]) {
+      return false
+    }
+  }
+  got.len() == want.len()
+}
+
+private fn filled(path: String) -> List[String] {
+  var out: List[String] = []
+  for part in path.split("/") {
+    if part != "" {
+      out.push(part)
+    }
+  }
+  out
+}
+
 // ---------------------------------------------------------------- testing
 
 // The full response `handler` gives to one raw request (request line,
@@ -422,7 +1937,7 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
       }
       match read_body(raw, head_end, meta, 0, 0, nothing_more) {
         Whole(body, _) -> {
-          let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), body)
+          let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), body, false, "127.0.0.1")
           handler(req).encode_for(req.method, stays_open(meta))
         }
         TooBig -> error_response(413)
@@ -433,9 +1948,6 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
 }
 
 // ---------------------------------------------------------------- request bodies
-
-// The most a request's body may hold: 16 MB.
-let MAX_BODY = 16_777_216
 
 enum Body {
   // The body, and what came after it: the start of the next request.
@@ -464,7 +1976,7 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
     return read_chunks(bx_http_bytes(start, head_end, start.len()), conn, sock, read)
   }
   let length = meta / 2
-  if length > MAX_BODY {
+  if length > most_bytes() {
     return TooBig
   }
   var buf = start
@@ -497,7 +2009,7 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
     if line >= 0 {
       let size = line / 2048
       let data = at + line % 2048
-      if body.len() + size > MAX_BODY {
+      if body.len() + size > most_bytes() {
         return TooBig
       }
 
@@ -579,7 +2091,18 @@ fn serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Respo
 
 // `serve_tls`, with your choice of shutdown.
 fn serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
-  let server = tls.listen(port, cert, key)?
+  serve_secure(tls.listen(port, cert, key)?, handler, shutdown)
+}
+
+// `serve_tls_with`, for visitors who have a certificate of their own (mutual
+// TLS): one signed by an authority in the PEM file `client_ca`, or the
+// connection is refused. `req.tls()` has it, to decide what each may do.
+// Usual between a company's own services.
+fn serve_tls_clients(port: Int, cert: String, key: String, client_ca: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
+  serve_secure(tls.listen_clients(port, cert, key, client_ca)?, handler, shutdown)
+}
+
+private fn serve_secure(server: tls.Listener, handler: fn(Request) -> Response, shutdown: Shutdown) {
   serve_on(server.tcp, server.config, handler, shutdown, start_tls)
   // Every connection has finished (or the time is up): the certificate and
   // key can go.
@@ -597,9 +2120,12 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   if look > 0 {
     spawn watch_limits(look)
   }
+  // Kept for as long as the program runs, so that no connection needs a
+  // copy of what it holds (its routes, its settings).
+  let kept = bx_http_keep(handler)
   while true {
     match server.accept() {
-      some(conn) -> start(conn, config, handler)
+      some(conn) -> start(conn, config, kept)
       none -> {
         if bx_http_draining() {
           break
@@ -721,6 +2247,7 @@ private fn hear_out(sock: Int) {
 // One connection, plain or TLS: `read`, `write` and `close` act on `conn`,
 // and `sock` is the socket under it.
 private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: fn(Int, String) -> Bool, close: fn(Int), gone: fn(Int) -> Bool, handler: fn(Request) -> Response, secure: Bool) {
+  let peer = bx_net_peer(sock)
   var buf = ""
   var out = ""
   // The last answer was a refusal: see hear_out.
@@ -810,7 +2337,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         } else {
           // A client that asked whether to send its body (curl, with a big
           // one) waits for this. One too big gets its 413 without sending it.
-          if wants_continue(head, parts[3]) and buf.len() == head_end and meta / 2 <= MAX_BODY {
+          if wants_continue(head, parts[3]) and buf.len() == head_end and meta / 2 <= most_bytes() {
             if not write(conn, "HTTP/1.1 100 Continue\r\n\r\n") {
               break
             }
@@ -838,7 +2365,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
             }
           }
         }
-        let req = Request(parts[0], parts[1], parts[2], parts[3], head, body)
+        let req = Request(parts[0], parts[1], parts[2], parts[3], head, body, secure, peer, "", "", secure ? conn : 0)
 
         let res = handler(req)
         // Decided after the handler: if a shutdown began meanwhile, this
@@ -2722,27 +4249,14 @@ private fn form_encode(fields: Map[String, String]) -> String {
     if out != "" {
       out = out + "&"
     }
-    out = out + "{url_encode(name)}={url_encode(fields[name] ?? "")}"
+    out = out + "{url.encode(name)}={url.encode(fields[name] ?? "")}"
   }
   out
 }
 
-// Every byte but letters, digits and -._~ as %XX.
+// `url.encode`, by its older name.
 fn url_encode(text: String) -> String {
-  let hex = "0123456789ABCDEF"
-  var out = ""
-  var i = 0
-  while i < text.len() {
-    let c = text.byte(i)
-    let plain = c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 45 or c == 46 or c == 95 or c == 126
-    if plain {
-      out = out + text.slice(i, i + 1)
-    } else {
-      out = out + "%" + hex.slice(c / 16, c / 16 + 1) + hex.slice(c % 16, c % 16 + 1)
-    }
-    i += 1
-  }
-  out
+  url.encode(text)
 }
 
 // The headers without `name` (in any case).

@@ -740,7 +740,7 @@ arguments, function-type parameters) accepts one trailing comma.
 
 ```
 Module    = { NL } { TopItem { NL } } EOF ;
-TopItem   = Import | Function | TypeDecl | EnumDecl | Constant | Extern ;
+TopItem   = Import | Function | TypeDecl | EnumDecl | Extend | Constant | Extern ;
 
 Import    = "import" IDENT [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
 Function  = { Setting } [ "private" ] FnSig Block Term ;
@@ -748,18 +748,21 @@ Extern    = "extern" FnSig Term ;      (* standard library modules only *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
 Param     = IDENT ":" Type ;
 Setting   = "@" IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] Term { NL } ;
-TypeDecl  = { Attribute } "type" IDENT Open { { NL } { Attribute } Field ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
+TypeDecl  = { Attribute } [ "private" ] "type" IDENT Open { { NL } { Attribute } Field ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Attribute = ATTR NL { NL } ;           (* `#[Sensitive]`, the only one so far *)
 Field     = IDENT ":" Type ;
-EnumDecl  = "enum" IDENT Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
+EnumDecl  = [ "private" ] "enum" IDENT Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
 Method    = { Setting } [ "private" ] [ "var" ] "fn" IDENT
             "(" "self" { "," Param } [ "," ] ")" [ "->" Type ] Block Term ;
+Extend    = "extend" Type Open { NL } Method { { NL } Method } { NL } "}" Term ;
 Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 ```
 
-`private` is a word only in front of a method's `fn`; elsewhere it is an
-ordinary name. A field or case after the first method is an error ("a field
+`private` is a word only in front of `fn`, `var fn`, `type` and `enum`, and
+`extend` only where a top-level item starts; elsewhere they are ordinary
+names. The type after `extend` is not an optional, a result or a function
+type. A field or case after the first method is an error ("a field
 comes after a method"). A `var fn` has no `->` part. A `var` at the top level
 is an error ("a `var` outside functions would be one value shared by the
 whole program").
@@ -835,8 +838,9 @@ private to its module: it may be called, or named as a value, only by code
 of the same module, and by a test file (a main file named `*_test.bx`) of
 the same project; never by code using it as a package. Anywhere else it is an
 error ("`shop.taxes` is private to the `shop` module"), and an import list
-naming it is an error at the import. `private` before anything but `fn` is
-an error ("`private` goes before `fn`").
+naming it is an error at the import. `private type` and `private enum` hold
+the type's name, and an enum's cases, to the same code. `private` before
+anything else is an error ("`private` goes before `fn`, `type` or `enum`").
 A function name is a single identifier: there is no `fn Type.name` form
 (methods are ordinary functions called with `.`; see 9.12).
 

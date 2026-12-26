@@ -130,10 +130,15 @@ fn main() {
 
 | Laravel | BinX |
 |---|---|
-| Routes and controllers | One handler function `fn route(req: http.Request) -> http.Response` that `match`es on `req.path` and calls one function per page; `http.serve(8080, route)` |
+| Routes and controllers | `http.routes().get('/orders/{id}', orders.show).post("/orders", orders.store)`, where `orders` is a type holding the database; `.serve(8080)` |
+| `$request->query('page', 1)`, `->input()`, `->cookie()` | `req.query("page").int() ?? 1`, `req.form("email").text()`, `req.cookie("theme").text()` |
+| Form Request, `$request->validate()` | `let order: NewOrder = req.validated()`: a type with defaults and optionals; checks of your own come after, with `Invalid(msg, fields)` |
+| `$request->file('photo')->store()` | `req.file("photo")`, then `f.store("photos")?` |
+| `redirect()`, `cookie()` | `http.redirect("/orders")`, `res.with_cookie("theme", "dark")` |
+| Macros | `extend http.Request { ... }` |
 | A controller action that can fail | `fn show(req: http.Request) -> http.Response!`, wrapped as `http.answer(show(req))` |
 | `response()->json($data)` | `http.json(value)` (any type you declared); `.status(201)` |
-| Middleware | A function that takes the request and the next handler, or checks at the top of `route` |
+| Middleware | `.before(check)` (`fn(req) -> !`) or `.around(wrap)` (`fn(req, next) -> http.Response!`) on the routes or a group |
 | Form Requests and validation | A `validate` function returning `T!` with `Invalid(message, fields)` |
 | Queues and jobs (`dispatch`, Horizon) | The `queue` package (github.com/binx-packages/queue) for jobs that must survive a restart; inside one program, processes and channels: `spawn worker(jobs)` reading from `channel_named("emails")`; `process.supervise` restarts crashed workers |
 | `php artisan queue:work --memory=128` | `process.limit_memory("128 MB")`, or `binx.json` `"processes": {"memory": "128 MB"}` |

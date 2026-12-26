@@ -349,16 +349,32 @@ BxStr *bx_json_encode_revealed(int64_t v, const int64_t *d) { return encode_valu
 // json.decode: parses JSON text into a value shaped by descriptor `d` (the
 // same descriptors as encoding; a type's descriptor also ends with its
 // struct descriptor). Strict: the text must be exactly one JSON value of
-// the right shape. Unknown object keys are ignored; a missing key is none
-// for an optional field and an error otherwise. Any error gives NULL
-// (none) and releases whatever was built.
+// the right shape. Unknown object keys are ignored; a missing key gives the
+// field's default value, or none for an optional without one, and is an
+// error otherwise. Any error gives NULL (none) and releases whatever was
+// built.
+
+// The default values of the fields a text may leave out, made by the program
+// just before the call: `table` is a count, then for each the type's
+// descriptor and the field's position; `values` holds them, in the opposite
+// order, 16 bytes apart (the program's stack). NULL when no field has one.
+typedef struct {
+    const int64_t *table, *values;
+} BxDefaults;
 
 typedef struct {
     const unsigned char *p, *end;
     int depth;
+    BxDefaults defaults;
 } Rd;
 
 enum { MAX_DEPTH = 200 };
+
+// Whether a value of shape `d` is a reference.
+static int holds_ref(const int64_t *d) {
+    if (d[0] == 15) d = (const int64_t *)d[1]; // a hidden field: its real shape
+    return (d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10 || d[0] == 14;
+}
 
 static void ws(Rd *r) {
     while (r->p < r->end && (*r->p == ' ' || *r->p == '\t' || *r->p == '\n' || *r->p == '\r')) r->p++;
@@ -537,13 +553,27 @@ static int json_number(Rd *r, const char **p, int64_t *n) {
     return 1;
 }
 
+// The default value of field `i` of the type described by `d`, for text that
+// leaves the field out: 1 and an owned value in *out if it has one.
+static int take_default(const BxDefaults *df, const int64_t *d, int64_t i, int64_t *out) {
+    int64_t n = df->table ? df->table[0] : 0;
+    for (int64_t k = 0; k < n; k++) {
+        if (df->table[1 + 2 * k] != (int64_t)d || df->table[2 + 2 * k] != i) continue;
+        // Pushed in order, 16 bytes each: the last one is first in memory.
+        int64_t v = df->values[2 * (n - 1 - k)];
+        if (holds_ref((const int64_t *)d[3 + 2 * i]) && v) bx_retain((void *)v);
+        *out = v;
+        return 1;
+    }
+    return 0;
+}
+
 static int list_kind_of(const int64_t *item) {
     return item[0] == 0 || item[0] == 8 ? LIST_VALS : item[0] == 1 ? LIST_BYTES : LIST_REFS;
 }
 
 static void drop_value(int64_t v, const int64_t *d) {
-    if (d[0] == 15) d = (const int64_t *)d[1]; // a hidden field: its real shape
-    if (((d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10 || d[0] == 14) && v) bx_release((void *)v);
+    if (holds_ref(d) && v) bx_release((void *)v);
 }
 
 // One value of shape `d`. 1 on success (owned result in *out).
@@ -599,7 +629,7 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
                 if (kd[0] == 2) {
                     k = (int64_t)bx_str_from(key.p, key.len);
                 } else {
-                    Rd kr = {(const unsigned char *)key.p, (const unsigned char *)key.p + key.len, 0};
+                    Rd kr = {(const unsigned char *)key.p, (const unsigned char *)key.p + key.len, 0, {0, 0}};
                     if (!read_int(&kr, &k) || kr.p != kr.end) break; // "12" for an Int key
                 }
                 int64_t v;
@@ -743,11 +773,13 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
                 break;
             }
         buf_free(&key);
-        // Every field must be given, except optionals (none when missing).
+        // A field left out gets its default value; without one, only an
+        // optional can be left out (none).
         for (int64_t i = 0; ok && i < n; i++) {
+            if (seen[i / 64] >> (i % 64) & 1 || take_default(&r->defaults, d, i, &fields[i])) continue;
             const int64_t *fd = (const int64_t *)d[3 + 2 * i];
             int64_t k = (fd[0] == 15 ? (const int64_t *)fd[1] : fd)[0];
-            if (!(seen[i / 64] >> (i % 64) & 1) && k != 5 && k != 6 && k != 7) ok = 0;
+            if (k != 5 && k != 6 && k != 7) ok = 0;
         }
         if (seen != few) bx_free(seen);
         if (!ok) {
@@ -763,9 +795,10 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
 }
 
 // json.decode: the value (owned), or NULL (none) if `text` isn't JSON of
-// shape `d`. For an Int/Bool result, the value comes boxed.
-void *bx_json_decode(const BxStr *text, const int64_t *d) {
-    Rd r = {(const unsigned char *)text->data, (const unsigned char *)text->data + text->len, 0};
+// shape `d`. For an Int/Bool result, the value comes boxed. `table` and
+// `values`: the fields' default values (BxDefaults).
+void *bx_json_decode(const BxStr *text, const int64_t *d, const int64_t *table, const int64_t *values) {
+    Rd r = {(const unsigned char *)text->data, (const unsigned char *)text->data + text->len, 0, {table, values}};
     int64_t v;
     if (!decode(&r, d, &v)) return NULL;
     ws(&r);

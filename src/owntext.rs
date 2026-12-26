@@ -377,6 +377,10 @@ impl<'a, 'b> Body<'a, 'b> {
             ExprKind::Field { base, .. } => {
                 if self.own.checked.fnrefs[e.id].is_some() {
                     self.as_value(e);
+                    // `orders.show`: what `orders` is made of.
+                    if self.own.checked.adapted.contains_key(&e.id) {
+                        self.expr(base);
+                    }
                     return OUTSIDE;
                 }
                 if self.own.checked.const_uses.contains(&e.id) {

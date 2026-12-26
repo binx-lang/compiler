@@ -270,7 +270,9 @@ enum Op {
     SpawnInd(u32),
     /// To JSON text; true: with `#[Sensitive]` fields as they are.
     JsonEnc(Rc<Type>, bool),
-    JsonDec(Rc<Type>),
+    /// The type to read, and which fields (type, position) the values
+    /// pushed after the text are the defaults of.
+    JsonDec(Rc<(Type, Vec<(usize, usize)>)>),
 }
 
 enum Native {
@@ -1043,12 +1045,17 @@ impl<'a> Comp<'a> {
                         self.expr(&args[1].value);
                         self.emit(Op::Filled);
                     }
-                    Callee::JsonDecode => {
+                    Callee::JsonDecode(defaults) => {
                         self.expr(&args[0].value);
+                        for d in &defaults {
+                            let f = self.func(&d.sym);
+                            self.emit(Op::Call(f, 0));
+                        }
                         let Type::Opt(inner) = self.ty(e).clone() else {
                             panic!("interp: json.decode type")
                         };
-                        self.emit(Op::JsonDec(Rc::new(*inner)));
+                        let places = defaults.iter().map(|d| (d.sid, d.field)).collect();
+                        self.emit(Op::JsonDec(Rc::new((*inner, places))));
                     }
                     c => panic!("interp: unexpected callee {c:?} for a method"),
                 }
@@ -1240,7 +1247,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             Some(Native::TimeIso)
         } else if f.is_extern && f.module == "time" && f.name == "bx_time_format" {
             Some(Native::TimeFormat)
-        } else if f.is_extern && f.module == "http" {
+        } else if f.is_extern && (f.module == "http" || f.module == "url") {
             Some(Native::Http(f.name.clone()))
         } else if f.is_extern && f.module == "math" {
             Some(Native::Math(f.name.clone()))
@@ -2811,7 +2818,10 @@ impl Vm {
                     .stack
                     .push(V::Str(s.into()));
             }
-            Op::JsonDec(t) => {
+            Op::JsonDec(what) => {
+                let (t, places) = &*what;
+                let values = st.split_off(st.len() - places.len());
+                let defaults: Defaults = places.iter().copied().zip(values).collect();
                 let V::Str(s) = st.pop().unwrap() else {
                     unreachable!()
                 };
@@ -2820,7 +2830,7 @@ impl Vm {
                     i: 0,
                     depth: 0,
                 };
-                let v = match json_decode(&mut r, &t, &self.p.structs) {
+                let v = match json_decode(&mut r, t, &self.p.structs, &defaults) {
                     Some(v) => {
                         r.ws();
                         if r.i == r.b.len() {
@@ -4261,7 +4271,11 @@ fn time_parse(s: &str) -> Option<(i64, i64)> {
     Some((secs.checked_mul(1_000_000_000)?.checked_add(frac)?, off))
 }
 
-fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
+/// The default values of fields, by type and position, for the fields a text
+/// leaves out.
+type Defaults = HashMap<(usize, usize), V>;
+
+fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> Option<V> {
     r.ws();
     r.peek()?;
     match t {
@@ -4290,7 +4304,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
             } else if **inner == Type::Never {
                 None
             } else {
-                json_decode(r, inner, structs)
+                json_decode(r, inner, structs, defaults)
             }
         }
         Type::List(item) => {
@@ -4310,7 +4324,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
                 return Some(V::List(shared(items)));
             }
             loop {
-                items.push(json_decode(r, item, structs)?);
+                items.push(json_decode(r, item, structs, defaults)?);
                 r.ws();
                 match r.peek()? {
                     b',' => r.i += 1,
@@ -4360,7 +4374,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
                         }
                         MKey::I(n)
                     };
-                    let v = json_decode(r, vt, structs)?;
+                    let v = json_decode(r, vt, structs, defaults)?;
                     *m.slot(k) = v;
                     r.ws();
                     match r.peek()? {
@@ -4400,7 +4414,9 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
                     }
                     r.i += 1;
                     match fields.iter().position(|(n, _)| *n == key) {
-                        Some(fi) => vals[fi] = Some(json_decode(r, &fields[fi].1, structs)?),
+                        Some(fi) => {
+                            vals[fi] = Some(json_decode(r, &fields[fi].1, structs, defaults)?)
+                        }
                         None => {
                             if !r.skip() {
                                 return None;
@@ -4419,8 +4435,8 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs) -> Option<V> {
                 }
             }
             let mut out = Vec::with_capacity(fields.len());
-            for (v, (_, ft)) in vals.into_iter().zip(fields) {
-                match v {
+            for (i, (v, (_, ft))) in vals.into_iter().zip(fields).enumerate() {
+                match v.or_else(|| defaults.get(&(*sid, i)).cloned()) {
                     Some(v) => out.push(v),
                     None if matches!(ft, Type::Opt(_)) => out.push(V::None),
                     None => return None,

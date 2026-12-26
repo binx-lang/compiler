@@ -67,6 +67,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 | [Getting started](docs/getting-started.md) | Install, first program, first web server |
 | [BinX for PHP developers](docs/from-php.md) | PHP and BinX side by side |
 | [The language](docs/language.md) | Every feature, with examples |
+| [Requests, forms and routes](docs/web.md) | Web pages and APIs: routes, forms, uploads, cookies |
 | [Standard library](docs/stdlib.md) | `http`, `json`, `fs`, `sqlite`, `crypto`, `websocket` and more |
 | [Concurrency](docs/concurrency.md) | Processes, channels, crash isolation |
 | [When work gets stuck](docs/stuck-work.md) | Landmarks and `binx guard`: be told when work stops moving |

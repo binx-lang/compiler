@@ -226,6 +226,8 @@ type http.Limits
   http.Limits.body: Int = 60
   http.Limits.idle: Int = 75
   http.Limits.closing: Int = 2
+  http.Limits.max_body: Int = 16_777_216
+  http.Limits.max_fields: Int = 1000
 fn http.set_limits(l: Limits)
 let http.HEAD
 let http.BODY
@@ -237,13 +239,44 @@ type http.Header
 type http.Request
   http.Request.method: String
   http.Request.path: String
-  http.Request.query: String
+  http.Request.query_string: String
   http.Request.version: String
   http.Request.head: String
   http.Request.body: String
+  http.Request.secure: Bool = false
+  http.Request.peer: String = ""
+  http.Request.route: String = ""
+  http.Request.noted: String = ""
+  http.Request.session: Int = 0
+fn http.Request.query(self, name: String) -> url.Value
+fn http.Request.param(self, name: String) -> url.Value
+fn http.Request.form(self, name: String) -> url.Value
+fn http.Request.cookie(self, name: String) -> url.Value
+fn http.Request.query_names(self) -> List[String]
+fn http.Request.form_names(self) -> List[String]
+fn http.Request.file(self, name: String) -> Upload?
+fn http.Request.files(self, name: String) -> List[Upload]
+fn http.Request.ip(self) -> String
+fn http.Request.url(self) -> url.Url
+fn http.Request.tls(self) -> Tls?
 fn http.Request.header(self, name: String) -> String?
-fn http.Request.body_bytes(self) -> Bytes
 fn http.Request.headers(self) -> List[Header]
+fn http.Request.content_type(self) -> String
+fn http.Request.body_bytes(self) -> Bytes
+fn http.Request.with(self, name: String, value: String) -> Request
+fn http.Request.note(self, name: String) -> url.Value
+fn http.Request.with_header(self, name: String, value: String) -> Request
+fn http.Request.with_body(self, body: String, content_type: String) -> Request
+fn http.Request.with_form(self, fields: Map[String, String]) -> Request
+type http.Tls
+  http.Tls.version: String
+  http.Tls.cipher: String
+  http.Tls.key_exchange: String
+  http.Tls.protocol: String
+  http.Tls.server_name: String
+  http.Tls.fingerprint: String
+  http.Tls.certificate: tls.Certificate?
+fn http.incoming(method: String, address: String) -> Request
 type http.Response
   http.Response.code: Int
   http.Response.content_type: String
@@ -252,6 +285,9 @@ type http.Response
   http.Response.stream: Streaming = NotStreamed
 fn http.Response.status(self, code: Int) -> Response
 fn http.Response.with_header(self, name: String, value: String) -> Response
+fn http.Response.with_cookie(self, name: String, value: String) -> Response
+fn http.Response.set_cookie(self, c: Cookie) -> Response
+fn http.Response.without_cookie(self, name: String) -> Response
 fn http.Response.encode_response(self, keep_alive: Bool) -> String
 fn http.Response.encode_for(self, method: String, keep_alive: Bool) -> String
 fn http.Response.successful(self) -> Bool
@@ -265,13 +301,59 @@ fn http.json(value: Json) -> Response
 fn http.bytes(data: Bytes, content_type: String) -> Response
 fn http.text(body: String) -> Response
 fn http.html(body: String) -> Response
+fn http.redirect(path: String) -> Response
+fn http.redirect_away(address: String) -> Response
 fn http.escape(text: String) -> String
 fn http.reason(code: Int) -> String
 fn http.status_of(kind: Failure) -> Int
 fn http.failure(e: Error) -> Response
 fn http.answer(result: Response!) -> Response
+enum http.SameSite
+  http.SameSite.Lax
+  http.SameSite.Strict
+  http.SameSite.AnySite
+type http.Cookie
+  http.Cookie.name: String
+  http.Cookie.value: String
+  http.Cookie.days: Int = 0
+  http.Cookie.seconds: Int = 0
+  http.Cookie.path: String = "/"
+  http.Cookie.domain: String = ""
+  http.Cookie.secure: Bool = true
+  http.Cookie.http_only: Bool = true
+  http.Cookie.same_site: SameSite = Lax
+fn http.Cookie.encode_cookie(self) -> String
+type http.Upload
+  http.Upload.field: String
+  http.Upload.name: String
+  http.Upload.content_type: String
+  http.Upload.data: Bytes
+fn http.Upload.size(self) -> Int
+fn http.Upload.extension(self) -> String
+fn http.Upload.save(self, path: String) -> !
+fn http.Upload.store(self, folder: String) -> String!
+type http.Routes
+  http.Routes.list: List[Route] = []
+  http.Routes.places: List[Place] = []
+  http.Routes.exact: Map[String, Int] = {}
+  http.Routes.steps: List[Step] = []
+  http.Routes.ordered: Bool = false
+fn http.Routes.get(self, path: String, handler: fn(Request) -> Response!) -> Routes
+fn http.Routes.post(self, path: String, handler: fn(Request) -> Response!) -> Routes
+fn http.Routes.put(self, path: String, handler: fn(Request) -> Response!) -> Routes
+fn http.Routes.patch(self, path: String, handler: fn(Request) -> Response!) -> Routes
+fn http.Routes.delete(self, path: String, handler: fn(Request) -> Response!) -> Routes
+fn http.Routes.any(self, path: String, handler: fn(Request) -> Response!) -> Routes
+fn http.Routes.on(self, method: String, path: String, handler: fn(Request) -> Response!) -> Routes
+fn http.Routes.group(self, prefix: String, inner: Routes) -> Routes
+fn http.Routes.before(self, check: fn(Request) -> !) -> Routes
+fn http.Routes.around(self, wrap: fn(Request, fn(Request) -> Response!) -> Response!) -> Routes
+fn http.Routes.in_order(self) -> Routes
+fn http.Routes.answer(self, req: Request) -> Response
+fn http.Routes.serve(self, port: Int) -> !
+fn http.Routes.describe(self) -> List[String]
+fn http.routes() -> Routes
 fn http.respond_to(raw: String, handler: fn(Request) -> Response) -> String
-let http.MAX_BODY
 enum http.Body
   http.Body.Whole(body: String, rest: String)
   http.Body.Cut
@@ -283,6 +365,7 @@ fn http.serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdo
 fn http.serve_at(address: String, port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Response) -> !
 fn http.serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
+fn http.serve_tls_clients(port: Int, cert: String, key: String, client_ca: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response))
 fn http.start_plain(conn: net.Conn, _config: Int, handler: fn(Request) -> Response)
 enum http.Streaming
@@ -889,10 +972,22 @@ type tls.Listener
 fn tls.Listener.accept(self) -> Conn?
 fn tls.Listener.close_listener(self)
 fn tls.Listener.free_config(self)
+type tls.Certificate
+  tls.Certificate.subject: String
+  tls.Certificate.issuer: String
+  tls.Certificate.serial: String
+  tls.Certificate.fingerprint: String
+  tls.Certificate.valid_from: time.Time
+  tls.Certificate.valid_until: time.Time
 type tls.Conn
   tls.Conn.session: Int
   tls.Conn.config: Int
 fn tls.Conn.peer_subject(self) -> String
+fn tls.Conn.peer_certificate(self) -> Certificate?
+fn tls.Conn.version(self) -> String
+fn tls.Conn.cipher(self) -> String
+fn tls.Conn.server_name(self) -> String
+fn tls.Conn.fingerprint(self) -> String
 fn tls.Conn.alpn(self) -> String
 fn tls.Conn.key_exchange(self) -> String
 fn tls.Conn.read(self) -> String?
@@ -929,6 +1024,45 @@ fn tls.handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn!
 fn traps.caught(text: String) -> Bool
 fn traps.sprung(what: String)
 fn traps.count() -> Int
+type url.Value
+  url.Value.name: String
+  url.Value.source: String
+  url.Value.how: Kept
+fn url.Value.text(self) -> String?
+fn url.Value.int(self) -> Int?
+fn url.Value.decimal(self) -> Decimal?
+fn url.Value.float(self) -> Float?
+fn url.Value.bool(self) -> Bool?
+fn url.Value.date(self) -> time.Time?
+fn url.Value.list(self) -> List[String]
+fn url.Value.sent(self) -> Bool
+fn url.Value.required(self) -> String!
+fn url.value(name: String, text: String?) -> Value
+fn url.value_in(pairs: String, name: String) -> Value
+fn url.cookie_in(header: String, name: String) -> Value
+type url.Pair
+  url.Pair.name: String
+  url.Pair.value: String
+fn url.pairs_in(pairs: String) -> List[Pair]
+fn url.names_in(pairs: String) -> List[String]
+type url.Url
+  url.Url.scheme: String = ""
+  url.Url.user: String = ""
+  url.Url.#[Sensitive]
+  url.Url.password: String = ""
+  url.Url.host: String = ""
+  url.Url.port: Int = 0
+  url.Url.path: String = "/"
+  url.Url.query_string: String = ""
+  url.Url.fragment: String = ""
+fn url.Url.query(self, name: String) -> Value
+fn url.Url.origin(self) -> String
+fn url.Url.text(self) -> String
+fn url.Url.with_query(self, name: String, value: String) -> Url
+fn url.Url.without_query(self, name: String) -> Url
+fn url.parse(text: String) -> Url!
+fn url.encode(text: String) -> String
+fn url.decode(text: String) -> String
 let websocket.WRITING
 let websocket.READING
 let websocket.SAID_CLOSE

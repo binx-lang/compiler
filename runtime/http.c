@@ -77,18 +77,17 @@ static inline unsigned char lower(unsigned char c) { return c >= 'A' && c <= 'Z'
 // what `f` last returned (0 if every line was visited).
 typedef int (*HeaderFn)(const char *name, int64_t nlen, const char *val, int64_t vlen, void *ctx);
 
-static int each_header(const char *p, const char *e, HeaderFn f, void *ctx) {
+static inline __attribute__((always_inline)) int each_header(const char *p, const char *e, HeaderFn f, void *ctx) {
     const char *h = find_crlf(p, e); // skip the request line
     if (!h) return 0;
     h += 2;
     while (h < e) {
-        const char *le = find_crlf(h, e);
+        const char *colon = h;
+        while (colon < e && is_token((unsigned char)*colon)) colon++;
+        if (colon == h && e - h >= 2 && h[0] == '\r' && h[1] == '\n') break; // the blank line that ends the head
+        if (colon == h || colon == e || *colon != ':') return -1;
+        const char *le = find_crlf(colon, e);
         if (!le) le = e;
-        if (le == h) break; // the blank line that ends the head
-        const char *colon = memchr(h, ':', (size_t)(le - h));
-        if (!colon || colon == h) return -1;
-        for (const char *c = h; c < colon; c++)
-            if (!is_token((unsigned char)*c)) return -1;
         const char *v = colon + 1, *ve = le;
         while (v < ve && (*v == ' ' || *v == '\t')) v++;
         while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
@@ -164,7 +163,8 @@ static const char *head_end_of(const BxStr *head) {
 static int find_header(const BxStr *head, const char *name, int64_t len, Find *f) {
     f->name = name;
     f->len = len;
-    return each_header(head->data, head_end_of(head), find_fn, f) == 1;
+    // each_header stops at the blank line that ends the head.
+    return each_header(head->data, head->data + head->len, find_fn, f) == 1;
 }
 
 // The value of header `name` (any case) in `head`, or none.
@@ -316,6 +316,13 @@ BxStr *bx_http_response(int64_t code, const BxStr *reason, const BxStr *ctype, c
     PUT(body->data, body->len);
 #undef PUT
     return s;
+}
+
+// Where `what` begins in `data`, from `from` on; -1 when it isn't there.
+int64_t bx_http_find(const BxStr *data, const BxStr *what, int64_t from) {
+    if (from < 0 || from > data->len) return -1;
+    const char *p = memmem(data->data + from, (size_t)(data->len - from), what->data, (size_t)what->len);
+    return p ? p - data->data : -1;
 }
 
 // Bytes from..to of s (clamped), without the UTF-8 boundary check of

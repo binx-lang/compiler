@@ -381,6 +381,17 @@ void bx_profile_alloc(int64_t bytes);
 // A stack for signal handlers, for this thread (profile.c).
 void bx_alt_stack(void);
 
+// Around a network system call. macOS lets one core at a time do most of that
+// work, so another worker doesn't make it go faster: its time doesn't count
+// when deciding whether to wake one. Linux does it on every core.
+#if defined(__APPLE__)
+uint64_t bx_sys_began(void);
+void bx_sys_ended(uint64_t began);
+#else
+static inline uint64_t bx_sys_began(void) { return 0; }
+static inline void bx_sys_ended(uint64_t began) { (void)began; }
+#endif
+
 void bx_turn_begin(int64_t budget); // budget: bytes it may grow by, or INT64_MAX
 int64_t bx_turn_end(void);          // bytes the turn added (may be negative)
 int64_t bx_turn_used(void);         // so far in this turn
@@ -432,6 +443,9 @@ typedef struct BxWorker {
     // When the running process first gave others something to do this turn
     // (0: it hasn't), and when a worker was last woken for it.
     uint64_t gave_at, helped_at;
+    uint64_t turn_at;     // when this turn began
+    int64_t turn_len;     // how long its turns take lately, in ticks (other workers read it)
+    uint64_t in_system;   // how much of this turn went to the network's system calls (macOS)
     int in_turn; // a process runs (not the scheduler itself)
 } __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing
 

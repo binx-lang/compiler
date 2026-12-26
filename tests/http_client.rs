@@ -88,7 +88,7 @@ type City {
 fn route(req: http.Request) -> http.Response {
   match req.path {
     "/city" -> http.json(City("Montreal", 1_762_949))
-    "/echo" -> http.text("{req.method} {req.query} {req.header("authorization") ?? "-"} {req.header("content-type") ?? "-"} {req.body}")
+    "/echo" -> http.text("{req.method} {req.query_string} {req.header("authorization") ?? "-"} {req.header("content-type") ?? "-"} {req.body}")
     "/agent" -> http.text("{req.header("user-agent") ?? "-"} {req.header("accept") ?? "-"} {req.header("x-city") ?? "-"}")
     "/trace" -> http.text("{req.header("traceparent") ?? "-"} {req.header("baggage") ?? "-"}")
     "/old" -> http.text("moved").status(302).with_header("Location", "/city")

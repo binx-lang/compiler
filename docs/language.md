@@ -54,7 +54,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing, 
 | `spawn` | Runs a function call as a new lightweight process. |
 | `extern` | Declares a function implemented in C. Allowed only in the standard library. |
 
-Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn` only its file may call; `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
+Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type` or `enum` only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this` (a method uses `self`), `async`/`await`, `try` and `throw` (a failure is a result, handled with `catch`: see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
@@ -1396,7 +1396,7 @@ fn main() {
 - A module is imported once per file, under one name: `import math` and `import math as m` together are an error.
 - An import takes names in braces or a new name, not both.
 
-### Private functions: `private fn`
+### Private functions and types: `private`
 
 A file's own steps, which other files shouldn't call, are `private fn`:
 
@@ -1413,7 +1413,7 @@ private fn taxes(price: Int) -> Int {
 
 - `shop.total(100)` works anywhere; `shop.taxes(100)` in another file is an error that says it's private to `shop`, and editors don't offer it after `shop.`. So a package can change or remove its private steps without breaking anyone's code.
 - **Test files next to it can test it:** a test file (a name ending in `_test.bx`, like `shop_test.bx` or `prices_test.bx`) in the same folder calls `shop.taxes` like any function, as Go's tests can. A package's private functions stay private even to your tests: you test a package through what it offers.
-- `private` goes only on functions. A type's methods take it too, with the same idea: [`private fn`](#methods) inside a type is called only by that type's methods. Types and constants are always usable by the files that import them.
+- `private type` and `private enum` do the same for a type only this file needs: other files can't name it. A type's methods take `private` too: [`private fn`](#methods) inside a type is called only by that type's methods. Constants are always usable by the files that import them.
 
 In other languages: Go marks the same thing with a lowercase first letter, Rust with the absence of `pub`; in PHP it's like a `private` method of a class that only groups functions.
 
@@ -1482,6 +1482,46 @@ Methods cost nothing extra: `order.total()` compiles to the same direct call as 
 
 How this compares with PHP: `type` is a class without inheritance, `fn` inside it is a public method, `private fn` a private one, and values are copies, never shared objects. See [faq.md](faq.md#why-doesnt-binx-have-classes) for why.
 
+### Adding methods to other types: `extend`
+
+A file can add methods to a type that isn't its own: one of another file or package, or a built-in one like `String` or `List[Int]`. It's what macros are in Laravel (`Str::macro`), checked by the compiler:
+
+```
+// web.bx
+import http
+
+extend http.Request {
+  fn expects_json(self) -> Bool {
+    (self.header("Accept") ?? "").contains("json")
+  }
+}
+
+extend String {
+  fn slug(self) -> String {
+    self.trim().lower().replace(" ", "-")
+  }
+}
+```
+
+Every file that imports `web` can then write `req.expects_json()` and `"Old Port".slug()`. Files that don't, can't: what a type can do depends only on the imports at the top of the file you're reading.
+
+- **`extend` only adds.** A name the type already has, for a method or a field, is an error: no package can change what `req.header(...)` does.
+- **Two files or packages that add the same name** can both be imported. `req.wants_json()` is then an error, since it could mean either, until you say which one, with the name you imported it under and the value first:
+
+  ```
+  import acme_web as acme
+  import web
+
+  acme.wants_json(req)
+  web.wants_json(req)
+  ```
+- The added methods work like any other: they take `self` first, `var fn` changes it, `private fn` is for this file's own steps. They can't reach the type's private methods, nor add fields.
+- It takes one exact type: `extend List[Int]` adds to lists of `Int` and no others. For a type of your own file, write the method inside it.
+
+`extend` is a word only at the start of a line outside functions: a variable can still be called `extend`.
+
+In other languages: `extension` in Swift and Kotlin's extension functions; Go has nothing like it, and Rust needs a trait.
+
 ## Functions as values
 
 A function's name can be passed as a value. Its type is written `fn(ParamTypes) -> Result`:
@@ -1498,6 +1538,26 @@ fn inc(n: Int) -> Int {
 print(twice(inc, 5))          // 7
 http.serve(8080, route)?       // the web server takes your handler this way
 ```
+
+**A method of a value** can be passed too, by its name without parentheses. It takes the value with it, copied at that moment, as a closure does:
+
+```
+type Shop {
+  rate: Int
+
+  fn price(self, cents: Int) -> Int {
+    cents * (100 + self.rate) / 100
+  }
+}
+
+let shop = Shop(15)
+print(twice(shop.price, 200))           // 264
+let app = http.routes().get('/orders/{id}', orders.show)     // a route, answered by a method
+```
+
+In PHP it's `$shop->price(...)`. A `var fn` can't be passed: it would change a copy.
+
+**A function that can't fail goes where one that may is wanted**: `fn(Int) -> Int` fits `fn(Int) -> Int!`, and `fn(Int)` fits `fn(Int) -> !`. The other way round is an error, since a failure would have nowhere to go.
 
 ### Closures
 

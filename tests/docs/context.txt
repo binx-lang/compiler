@@ -370,3 +370,24 @@ fn ship(o: Order) {
 fn save(o: Order) -> ! {
   print(o.id)
 }
+=== language.md:orders
+let orders = Orders([])
+=== language.md:Orders
+type Orders {
+  list: List[Order]
+
+  fn show(self, req: http.Request) -> http.Response! {
+    NotFound("no order")
+  }
+}
+=== user_of
+fn user_of(session: String) -> String! {
+  if session == "" {
+    return Unauthorized("log in first")
+  }
+  session
+}
+=== store_order
+fn store_order(o: NewOrder) {
+  print(o.city)
+}

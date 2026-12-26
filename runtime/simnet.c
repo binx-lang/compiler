@@ -293,6 +293,9 @@ int64_t bx_simnet_listen(int64_t port, int local) {
     return fd;
 }
 
+// The node at the other end of a connection.
+int64_t bx_simnet_peer(int64_t fd) { return is_sim(fd) ? sock(fd)->from : 0; }
+
 int64_t bx_simnet_port(int64_t fd) { return is_sim(fd) ? sock(fd)->port : 0; }
 
 // The next connection, -1 if the listener was stopped or closed, -2 to park.

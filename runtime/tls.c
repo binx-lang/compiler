@@ -12,6 +12,8 @@
 // bx_os_take_error(), as in fs.c.
 
 #include "bx.h"
+#include "ja4.h"
+#include <mbedtls/sha256.h>
 
 void bx_trap_file(const char *path); // runtime/traps.c
 static void set_err(const char *fmt, ...);
@@ -542,6 +544,7 @@ typedef struct {
     // Data bx_tls_gone decrypted while looking: the next read returns it.
     char *early;
     int64_t early_len;
+    BxHello hello; // server: what the client said first
 } Session;
 
 // The session behind handle `h`, with a reference for the caller (give it
@@ -569,6 +572,7 @@ static void session_put(Session *s) {
     if (--s->refs > 0) return;
     mbedtls_ssl_free(&s->ssl);
     free(s->early);
+    bx_hello_end(&s->hello);
     config_free(s->cfg);
     pthread_mutex_destroy(&s->lock);
     free(s);
@@ -621,7 +625,7 @@ static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
     }
 }
 
-static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
+static int recv_some(void *ctx, unsigned char *buf, size_t len) {
     Session *s = ctx;
     if (bx_fd_of(s->sock) != s->fd) return MBEDTLS_ERR_NET_RECV_FAILED;
     if (bx_simnet_is(s->fd)) {
@@ -640,6 +644,13 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
         }
         return MBEDTLS_ERR_NET_RECV_FAILED;
     }
+}
+
+static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
+    Session *s = ctx;
+    int n = recv_some(ctx, buf, len);
+    if (n > 0 && !s->client && !s->hello.done) bx_hello_take(&s->hello, buf, (size_t)n);
+    return n;
 }
 
 static pthread_once_t cleanup_once = PTHREAD_ONCE_INIT;
@@ -899,6 +910,60 @@ BxStr *bx_ssl_key_exchange(int64_t sess) {
     BxStr *out = bx_str_from(name, (int64_t)strlen(name));
     session_done(s);
     return out;
+}
+
+// Text about a session: 0 the TLS version, "TLS 1.3"; 1 its cipher; 2 the
+// name of the site the client asked for, on a server; 3 the client's JA4
+// fingerprint, on a server. "" when there's none, or before the handshake.
+BxStr *bx_ssl_about(int64_t sess, int64_t what) {
+    Session *s = session_use(sess);
+    if (!s) return bx_str_from("", 0);
+    const char *text = "";
+    if (mbedtls_ssl_is_handshake_over(&s->ssl)) {
+        if (what == 0) text = mbedtls_ssl_get_version_number(&s->ssl) == MBEDTLS_SSL_VERSION_TLS1_3 ? "TLS 1.3" : "TLS 1.2";
+        if (what == 1) text = mbedtls_ssl_get_ciphersuite(&s->ssl);
+        if (what == 2) text = s->hello.site;
+        if (what == 3) text = s->hello.ja4;
+    }
+    BxStr *out = bx_str_from(text, (int64_t)strlen(text));
+    session_done(s);
+    return out;
+}
+
+static void *seconds_text(const mbedtls_x509_time *t) {
+    char text[40];
+    int n = snprintf(text, sizeof text, "%04d-%02d-%02dT%02d:%02d:%02dZ", t->year, t->mon, t->day, t->hour, t->min, t->sec);
+    return bx_str_from(text, n);
+}
+
+static void *hex_text(const uint8_t *p, size_t n) {
+    char text[200];
+    size_t k = 0;
+    for (size_t i = 0; i < n && k + 2 < sizeof text; i++) k += (size_t)sprintf(text + k, "%02x", p[i]);
+    return bx_str_from(text, (int64_t)k);
+}
+
+// The certificate the other side showed: its subject, issuer, serial number,
+// SHA-256, and the two moments it's valid between. An empty list for none.
+void *bx_ssl_peer_certificate(int64_t sess) {
+    Session *s = session_use(sess);
+    const mbedtls_x509_crt *crt = s ? mbedtls_ssl_get_peer_cert(&s->ssl) : NULL;
+    BxList *l = bx_list_new(1, crt ? 6 : 0);
+    if (crt) {
+        char name[1024];
+        uint8_t h[32];
+        int n = mbedtls_x509_dn_gets(name, sizeof name, &crt->subject);
+        l->items[0] = bx_str_from(name, n > 0 ? n : 0);
+        n = mbedtls_x509_dn_gets(name, sizeof name, &crt->issuer);
+        l->items[1] = bx_str_from(name, n > 0 ? n : 0);
+        l->items[2] = hex_text(crt->serial.p, crt->serial.len);
+        mbedtls_sha256(crt->raw.p, crt->raw.len, h, 0);
+        l->items[3] = hex_text(h, sizeof h);
+        l->items[4] = seconds_text(&crt->valid_from);
+        l->items[5] = seconds_text(&crt->valid_to);
+    }
+    if (s) session_done(s);
+    return l;
 }
 
 // The subject of the certificate the other side showed, like

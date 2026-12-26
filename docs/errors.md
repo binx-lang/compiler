@@ -10461,3 +10461,531 @@ error: BinX has no attribute `#[tag]`
   | ^^^^^
   = help: write it `#[Tag(...)]`, like `#[Tag(sql)]`
 ```
+
+## web
+
+### `http.Request` has a method named `header` already
+
+```binx
+import http
+
+extend http.Request {
+  fn header(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `http.Request` has a method named `header` already
+ --> app.bx:4:6
+  |
+4 |   fn header(self) -> Int {
+  |      ^^^^^^
+  = help: `extend` adds methods and never replaces one, so what a type does can't change from outside: pick another name
+```
+
+### `http.Request` has a field named `body` already
+
+```binx
+import http
+
+extend http.Request {
+  fn body(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `http.Request` has a field named `body` already
+ --> app.bx:4:6
+  |
+4 |   fn body(self) -> Int {
+  |      ^^^^
+  = help: a field and a method can't share a name, or `x.body` would mean two things: rename one (a method that sets it is often `with_body`)
+```
+
+### `String` has a method named `upper` already
+
+```binx
+extend String {
+  fn upper(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `String` has a method named `upper` already
+ --> app.bx:2:6
+  |
+2 |   fn upper(self) -> Int {
+  |      ^^^^^
+  = help: `extend` adds methods and never replaces one, so what a type does can't change from outside: pick another name
+```
+
+### `List[Int]` has a method named `sort` already
+
+```binx
+extend List[Int] {
+  fn sort(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `List[Int]` has a method named `sort` already
+ --> app.bx:2:6
+  |
+2 |   fn sort(self) -> Int {
+  |      ^^^^
+  = help: `extend` adds methods and never replaces one, so what a type does can't change from outside: pick another name
+```
+
+### `Channel[Int]` has a method named `send` already
+
+```binx
+extend Channel[Int] {
+  fn send(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Channel[Int]` has a method named `send` already
+ --> app.bx:2:6
+  |
+2 |   fn send(self) -> Int {
+  |      ^^^^
+  = help: `extend` adds methods and never replaces one, so what a type does can't change from outside: pick another name
+```
+
+### `Process` has a method named `wait` already
+
+```binx
+import process
+
+extend Process {
+  fn wait(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  print(process.memory().bytes)
+}
+```
+
+```text
+error: `Process` has a method named `wait` already
+ --> app.bx:4:6
+  |
+4 |   fn wait(self) -> Int {
+  |      ^^^^
+  = help: `extend` adds methods and never replaces one, so what a type does can't change from outside: pick another name
+```
+
+### `Order` is a type of this file
+
+```binx
+type Order {
+  id: Int
+}
+
+extend Order {
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Order` is a type of this file
+ --> app.bx:6:12
+  |
+6 |   fn total(self) -> Int {
+  |            ^^^^
+  = help: write `total` inside it: `extend` is for the types of other files
+```
+
+### method `Int.half` is defined twice
+
+```binx
+extend Int {
+  fn half(self) -> Int {
+    self / 2
+  }
+}
+
+extend Int {
+  fn half(self) -> Int {
+    self / 2
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: method `Int.half` is defined twice
+ --> app.bx:8:6
+  |
+8 |   fn half(self) -> Int {
+  |      ^^^^
+  = help: rename one of them: each method name is used once in `Int`
+```
+
+### `extend` adds methods to a type, and `Int?` can't have any
+
+```binx
+extend Int? {
+  fn half(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `extend` adds methods to a type, and `Int?` can't have any
+ --> app.bx:1:8
+  |
+1 | extend Int? {
+  |        ^^^^
+  = help: name the type itself, like `extend http.Request {` or `extend String {`
+```
+
+### `extend` adds methods, but this is `n`
+
+```binx
+extend Int {
+  n: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `extend` adds methods, but this is `n`
+ --> app.bx:2:3
+  |
+2 |   n: Int
+  |   ^
+  = help: a type's fields and cases can't be added to from outside: write methods, `fn name(self) { ... }`. To keep more with a value, declare a type of your own with a `Int` in it
+```
+
+### this adds nothing to `Int`
+
+```binx
+extend Int {
+}
+
+fn main() {
+}
+```
+
+```text
+error: this adds nothing to `Int`
+ --> app.bx:1:8
+  |
+1 | extend Int {
+  |        ^^^
+  = help: write the methods between the braces: `fn name(self) { ... }`
+```
+
+### this `{` is never closed
+
+```binx
+extend Int {
+  fn half(self) -> Int {
+    1
+  }
+```
+
+```text
+error: this `{` is never closed
+ --> app.bx:1:12
+  |
+1 | extend Int {
+  |            ^
+  = help: add a `}` to close the methods added to `Int`; if it looks closed, a `{` inside it is the one missing its `}`
+```
+
+### `walk` is a private method of `Routes`
+
+```binx
+import http
+
+extend http.Routes {
+  fn place(self) -> Int {
+    self.walk(0, "/".to_bytes(), 0)
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `walk` is a private method of `Routes`
+ --> app.bx:5:10
+  |
+5 |     self.walk(0, "/".to_bytes(), 0)
+  |          ^^^^
+  = help: only `Routes`'s own methods can call it
+```
+
+### `walk` is a private method of `Routes`
+
+```binx
+import http
+
+fn main() {
+  let f = http.routes().walk
+  let _ = f(0, "/".to_bytes(), 0)
+}
+```
+
+```text
+error: `walk` is a private method of `Routes`
+ --> app.bx:4:25
+  |
+4 |   let f = http.routes().walk
+  |                         ^^^^
+  = help: only `Routes`'s own methods can use it
+```
+
+### `up` changes its value (`var fn`), so it can't be used as a value
+
+```binx
+type Counter {
+  n: Int
+
+  var fn up(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  let c = Counter(1)
+  let f = c.up
+  f()
+}
+```
+
+```text
+error: `up` changes its value (`var fn`), so it can't be used as a value
+  --> app.bx:11:13
+   |
+11 |   let f = c.up
+   |             ^^
+   = help: a function value works on a copy, and the change would be lost: call it, `.up(...)`
+```
+
+### the value of `x` must be Int, but this is fn() -> Int
+
+```binx
+type Order {
+  id: Int
+
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  let x: Int = Order(1).total
+  print(x)
+}
+```
+
+```text
+error: the value of `x` must be Int, but this is fn() -> Int
+  --> app.bx:10:16
+   |
+10 |   let x: Int = Order(1).total
+   |                ^^^^^^^^^^^^^^
+   = help: `total` is a method: call it with parentheses, `.total()`
+```
+
+### cannot put fn() -> Int into a string
+
+```binx
+type Order {
+  id: Int
+
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  let o = Order(1)
+  print("{o.total}")
+}
+```
+
+```text
+error: cannot put fn() -> Int into a string
+  --> app.bx:11:11
+   |
+11 |   print("{o.total}")
+   |           ^^^^^^^
+   = help: `total` is a method: call it with parentheses, `.total()`
+```
+
+### `+` cannot be used with fn() -> Int and Int
+
+```binx
+type Order {
+  id: Int
+
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  let o = Order(1)
+  print(o.total + 1)
+}
+```
+
+```text
+error: `+` cannot be used with fn() -> Int and Int
+  --> app.bx:11:9
+   |
+11 |   print(o.total + 1)
+   |         ^^^^^^^^^^^
+   = help: `total` is a method: call it with parentheses, `.total()`
+```
+
+### a fn() -> Int can't be printed directly
+
+```binx
+type Order {
+  id: Int
+
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  print(Order(1).total)
+}
+```
+
+```text
+error: a fn() -> Int can't be printed directly
+  --> app.bx:10:9
+   |
+10 |   print(Order(1).total)
+   |         ^^^^^^^^^^^^^^
+   = help: `total` is a method: call it with parentheses, `.total()`
+```
+
+### `validated` needs to know which type to fill
+
+```binx
+import http
+
+fn store(req: http.Request) -> http.Response! {
+  let order = req.validated()
+  http.json(order)
+}
+
+fn main() {
+  print(store(http.incoming("GET", "/")).code)
+}
+```
+
+```text
+error: `validated` needs to know which type to fill
+ --> app.bx:4:19
+  |
+4 |   let order = req.validated()
+  |                   ^^^^^^^^^
+  = help: say it where the value goes: `let order: NewOrder = req.validated()`, with `NewOrder` a type of yours that has a field for each value
+```
+
+### `query_values` fills a type of yours, but this must be Int
+
+```binx
+import http
+
+fn page(req: http.Request) -> Int! {
+  let n: Int = req.query_values()
+  n
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/")) ?? 0)
+}
+```
+
+```text
+error: `query_values` fills a type of yours, but this must be Int
+ --> app.bx:4:20
+  |
+4 |   let n: Int = req.query_values()
+  |                    ^^^^^^^^^^^^
+  = help: declare a type with a field for each value, like `type NewOrder { city: String  pallets: Int }`, and read it: `let order: NewOrder = req.query_values()`
+```
+
+### enum Size can't be filled from a form or JSON
+
+```binx
+import http
+
+enum Size {
+  Small
+  Large
+}
+
+type NewOrder {
+  size: Size
+}
+
+fn store(req: http.Request) -> NewOrder! {
+  req.validated()
+}
+
+fn main() {
+  print(store(http.incoming("GET", "/")) catch e { return })
+}
+```
+
+```text
+error: enum Size can't be filled from a form or JSON
+  --> app.bx:13:7
+   |
+13 |   req.validated()
+   |       ^^^^^^^^^
+   = help: its fields can be text, numbers, Bool, time.Time, other types made of those, and lists and optionals of them
+```

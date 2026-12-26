@@ -1,0 +1,180 @@
+
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":false,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&fragile=on
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":true,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&fragile=1&note=ring+twice&floor=-2&city=Qu%C3%A9bec&page=9&gift=0
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":true,"note":"ring twice","floor":-2,"city":"Québec","page":9,"gift":false}
+&note=&floor=+&city=&page=
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":false,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&fragile=maybe
+  422 {"error":"some values are missing or wrong","fields":{"fragile":"must be true or false"}}
+&floor=2.5
+  422 {"error":"some values are missing or wrong","fields":{"floor":"must be a whole number"}}
+&boxes=4
+  200 {"name":"Ana","boxes":4,"price":19.90,"weight":2.5,"fragile":false,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&name=
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":false,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&extra=1
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":false,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&tag[]=1
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":false,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&&&
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":false,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&note
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":false,"note":null,"floor":null,"city":"Montreal","page":1,"gift":true}
+&gift=off&fragile=YES
+  200 {"name":"Ana","boxes":3,"price":19.90,"weight":2.5,"fragile":true,"note":null,"floor":null,"city":"Montreal","page":1,"gift":false}
+&page=x
+  422 {"error":"some values are missing or wrong","fields":{"page":"must be a whole number"}}
+422 {"error":"some values are missing or wrong","fields":{"name":"required","boxes":"required","price":"required","weight":"required"}}
+422 {"error":"some values are missing or wrong","fields":{"name":"required","boxes":"must be a whole number","price":"must be a number","weight":"required"}}
+%22quoted%22: 200 ["8","\"quoted\""]
+back%5Cslash: 200 ["10","back\\slash"]
+%00%01%1F%7F: 200 ["4","\u0000\u0001\u001f"]
+tab%09line%0D%0A: 200 ["10","tab\tline\r\n"]
+%F0%9F%98%80: 200 ["4","😀"]
+%FF: 200 ["3","�"]
+%C3: 200 ["3","�"]
++%20+: 422 {"error":"some values are missing or wrong","fields":{"a":"required"}}
+a%2Bb+c: 200 ["5","a+b c"]
+%: 200 ["1","%"]
+%2: 200 ["2","%2"]
+%zz: 200 ["3","%zz"]
+%7B%22a%22%3A1%7D: 200 ["7","{\"a\":1}"]
+%E2%80%A8: 200 ["3"," "]
+=: 200 ["1","="]
+==b: 200 ["3","==b"]
+200 ["3","�"]
+0 as n: 200 {"n":0,"d":null,"f":null,"b":null}
+0 as d: 200 {"n":null,"d":0,"f":null,"b":null}
+0 as f: 200 {"n":null,"d":null,"f":0.0,"b":null}
+0 as b: 200 {"n":null,"d":null,"f":null,"b":false}
+-0 as n: 200 {"n":0,"d":null,"f":null,"b":null}
+-0 as d: 200 {"n":null,"d":0,"f":null,"b":null}
+-0 as f: 200 {"n":null,"d":null,"f":-0.0,"b":null}
+-0 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+-5 as n: 200 {"n":-5,"d":null,"f":null,"b":null}
+-5 as d: 200 {"n":null,"d":-5,"f":null,"b":null}
+-5 as f: 200 {"n":null,"d":null,"f":-5.0,"b":null}
+-5 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
++5 as n: 200 {"n":5,"d":null,"f":null,"b":null}
++5 as d: 200 {"n":null,"d":5,"f":null,"b":null}
++5 as f: 200 {"n":null,"d":null,"f":5.0,"b":null}
++5 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+007 as n: 200 {"n":7,"d":null,"f":null,"b":null}
+007 as d: 200 {"n":null,"d":7,"f":null,"b":null}
+007 as f: 200 {"n":null,"d":null,"f":7.0,"b":null}
+007 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+5. as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+5. as d: 200 {"n":null,"d":5,"f":null,"b":null}
+5. as f: 200 {"n":null,"d":null,"f":5.0,"b":null}
+5. as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+.5 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+.5 as d: 200 {"n":null,"d":0.5,"f":null,"b":null}
+.5 as f: 200 {"n":null,"d":null,"f":0.5,"b":null}
+.5 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+5.0 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+5.0 as d: 200 {"n":null,"d":5.0,"f":null,"b":null}
+5.0 as f: 200 {"n":null,"d":null,"f":5.0,"b":null}
+5.0 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+-0.5 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+-0.5 as d: 200 {"n":null,"d":-0.5,"f":null,"b":null}
+-0.5 as f: 200 {"n":null,"d":null,"f":-0.5,"b":null}
+-0.5 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+1e3 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+1e3 as d: 200 {"n":null,"d":1000,"f":null,"b":null}
+1e3 as f: 200 {"n":null,"d":null,"f":1000.0,"b":null}
+1e3 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+0x10 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+0x10 as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+0x10 as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+0x10 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+1_000 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+1_000 as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+1_000 as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+1_000 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+ 5  as n: 200 {"n":5,"d":null,"f":null,"b":null}
+ 5  as d: 200 {"n":null,"d":5,"f":null,"b":null}
+ 5  as f: 200 {"n":null,"d":null,"f":5.0,"b":null}
+ 5  as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+%095 as n: 200 {"n":5,"d":null,"f":null,"b":null}
+%095 as d: 200 {"n":null,"d":5,"f":null,"b":null}
+%095 as f: 200 {"n":null,"d":null,"f":5.0,"b":null}
+%095 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+123456789012345 as n: 200 {"n":123456789012345,"d":null,"f":null,"b":null}
+123456789012345 as d: 200 {"n":null,"d":123456789012345,"f":null,"b":null}
+123456789012345 as f: 200 {"n":null,"d":null,"f":123456789012345.0,"b":null}
+123456789012345 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+1234567890123456 as n: 200 {"n":1234567890123456,"d":null,"f":null,"b":null}
+1234567890123456 as d: 200 {"n":null,"d":1234567890123456,"f":null,"b":null}
+1234567890123456 as f: 200 {"n":null,"d":null,"f":1234567890123456.0,"b":null}
+1234567890123456 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+9223372036854775807 as n: 200 {"n":9223372036854775807,"d":null,"f":null,"b":null}
+9223372036854775807 as d: 200 {"n":null,"d":9223372036854775807,"f":null,"b":null}
+9223372036854775807 as f: 200 {"n":null,"d":null,"f":9.223372036854776e18,"b":null}
+9223372036854775807 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+9223372036854775808 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+9223372036854775808 as d: 200 {"n":null,"d":9223372036854775808,"f":null,"b":null}
+9223372036854775808 as f: 200 {"n":null,"d":null,"f":9.223372036854776e18,"b":null}
+9223372036854775808 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+0.1 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+0.1 as d: 200 {"n":null,"d":0.1,"f":null,"b":null}
+0.1 as f: 200 {"n":null,"d":null,"f":0.1,"b":null}
+0.1 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+19.90 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+19.90 as d: 200 {"n":null,"d":19.90,"f":null,"b":null}
+19.90 as f: 200 {"n":null,"d":null,"f":19.9,"b":null}
+19.90 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+1.123456789012345 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+1.123456789012345 as d: 200 {"n":null,"d":1.123456789012345,"f":null,"b":null}
+1.123456789012345 as f: 200 {"n":null,"d":null,"f":1.123456789012345,"b":null}
+1.123456789012345 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+NaN as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+NaN as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+NaN as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+NaN as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+inf as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+inf as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+inf as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+inf as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+true as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+true as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+true as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+true as b: 200 {"n":null,"d":null,"f":null,"b":true}
+TRUE as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+TRUE as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+TRUE as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+TRUE as b: 200 {"n":null,"d":null,"f":null,"b":true}
+yes as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+yes as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+yes as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+yes as b: 200 {"n":null,"d":null,"f":null,"b":true}
+off as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+off as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+off as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+off as b: 200 {"n":null,"d":null,"f":null,"b":false}
+- as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+- as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+- as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+- as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+--1 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+--1 as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+--1 as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+--1 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+1- as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+1- as d: 422 {"error":"some values are missing or wrong","fields":{"d":"must be a number"}}
+1- as f: 422 {"error":"some values are missing or wrong","fields":{"f":"must be a number"}}
+1- as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
+22: 200 ["4","last"]
+23: 200 ["4","last"]
+24: 200 ["4","last"]
+25: 200 ["4","last"]
+60: 200 ["4","last"]
+4093: 200 ["4093",
+4093: 200 ["1364",
+4094: 200 ["4094",
+4094: 200 ["1364",
+4095: 200 ["4095",
+4095: 200 ["1365",
+9000: 200 ["9000",
+9000: 200 ["3000",
